@@ -1850,17 +1850,15 @@ jobs:
   # ===========================================================================
   ci-required:
     name: CI required
-    # Not `always()`: a job-level always() runs even in a CANCELLED run, so
-    # every pull_request run that a newer push superseded (cancel-in-progress)
-    # stayed queued until a hosted runner was free to run this job, and an
-    # API cancel of a queued run did nothing until then (lane GATES,
-    # 2026-11-01: 100+ cancelled runs stayed queued; only force-cancel
-    # cleared them). A cancelled run reports nothing: the newer run, or the
-    # merge queue's next group, carries the check. A run whose jobs failed or
-    # timed out is not cancelled, so this still runs and fails there. In the
-    # merge queue (and on main) it stays always(): GitHub counts a skipped
-    # required check as passed, so a cancelled gate run must report failure.
-    if: ${{ always() && (github.event_name == 'merge_group' || github.ref == 'refs/heads/main' || !cancelled()) }}
+    # always(), on every event (REVIEW-C on #2020, Commander 2026-11-08): GitHub
+    # counts a SKIPPED required check as passed, so a run cancelled on a pull
+    # request's final head (by hand, or by a script that clears the queue) must
+    # report `CI required` failed, never skipped. Its cancelled needs fail the
+    # check below. The cost: a superseded run (cancel-in-progress) keeps one
+    # queue place until a hosted runner runs this job for a few seconds (lane
+    # GATES, 2026-11-01: 100+ cancelled runs waited so); its failure lands on
+    # the old head, where no landing reads it.
+    if: always()
     needs:
       - plan
       - build
@@ -1897,6 +1895,9 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Every job that ran, passed
+        # always(): in a cancelled run a step's default success() is false, and
+        # a job whose only step was skipped concludes success.
+        if: always()
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
