@@ -45,7 +45,7 @@
      "source": "parity"
     },
     {
-     "date": "2026-12-04T08:59:42Z",
+     "date": "2026-12-04T17:12:34Z",
      "documents_path": "/home/runner/work/_temp/t4-new/documents.json",
      "engine_kind": "tex",
      "engine_sha256": "eed8d2e8072174b0bcbb5345cf7a37ddabce1281a9089c846cc614a997857041",
@@ -95,16 +95,11 @@
   "tlpdb_sha256": "50f564d8438549d29274e29cd9cfb4cdad2caa65d32517a2390c6d6f4472ab00"
  },
  "partial": [
-  "nightly-5k L0: 40 of 50 shard(s) done; 1000 document(s) not returned; 3020 document(s) unmeasured",
-  "nightly-5k L0: the new T4 run has 350 of the v1 one-off baseline's 440 IDs",
-  "nightly-5k L1: 40 of 50 shard(s) done; 1000 document(s) not returned; 3020 document(s) unmeasured",
-  "nightly-5k L1: the new T4 run has 350 of the v1 one-off baseline's 440 IDs",
-  "nightly-5k L2: 40 of 50 shard(s) done; 1000 document(s) not returned; 3020 document(s) unmeasured",
-  "nightly-5k L2: the new T4 run has 350 of the v1 one-off baseline's 440 IDs",
-  "nightly-5k L3: 40 of 50 shard(s) done; 1000 document(s) not returned; 3020 document(s) unmeasured",
-  "nightly-5k L3: the new T4 run has 350 of the v1 one-off baseline's 440 IDs",
-  "nightly-5k P-T2: the new T4 run has 350 of the v1 one-off baseline's 440 IDs",
-  "nightly-5k crashes: 40 of 50 shard(s) done; 1000 document(s) not returned; 3020 document(s) unmeasured"
+  "nightly-5k L0: 3790 document(s) unmeasured",
+  "nightly-5k L1: 3790 document(s) unmeasured",
+  "nightly-5k L2: 3790 document(s) unmeasured",
+  "nightly-5k L3: 3790 document(s) unmeasured",
+  "nightly-5k crashes: 3790 document(s) unmeasured"
  ],
  "red": 31,
  "red_tiers": [],
@@ -1257,7 +1252,7 @@
     "invalid": null,
     "note": "v1 one-off (decision 1, 2026-10-01); CROSS-ORACLE, v1 measured against texlive.tlpdb ca39e6791582 (/usr/local/texlive/2026), the board's 50f564d84385 (/home/runner/work/_temp/texlive/2026)",
     "of": 440,
-    "partial": "the new T4 run has 350 of the v1 one-off baseline's 440 IDs",
+    "partial": null,
     "passed": 0,
     "skipped": 0,
     "source": "https://github.com/flash-tex/flashtex/issues/1315#issuecomment-5922325696",
@@ -1277,15 +1272,15 @@
    "metric": "L0",
    "new": {
     "excluded": {
-     "harness error": 3020,
-     "oracle": 980
+     "harness error": 3790,
+     "oracle": 1210
     },
     "host": "runnervm5g69j",
     "invalid": null,
     "note": null,
     "of": 0,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
-    "partial": "40 of 50 shard(s) done; 1000 document(s) not returned; 3020 document(s) unmeasured",
+    "partial": "3790 document(s) unmeasured",
     "passed": 0,
     "skipped": 0,
     "source": "nightly",
@@ -1301,7 +1296,7 @@
     "invalid": null,
     "note": "v1 one-off (decision 1, 2026-10-01); CROSS-ORACLE, v1 measured against texlive.tlpdb ca39e6791582 (/usr/local/texlive/2026), the board's 50f564d84385 (/home/runner/work/_temp/texlive/2026)",
     "of": 440,
-    "partial": "the new T4 run has 350 of the v1 one-off baseline's 440 IDs",
+    "partial": null,
     "passed": 7,
     "skipped": 0,
     "source": "https://github.com/flash-tex/flashtex/issues/1315#issuecomment-5922325696",
@@ -1321,15 +1316,15 @@
    "metric": "L1",
    "new": {
     "excluded": {
-     "harness error": 3020,
-     "oracle": 980
+     "harness error": 3790,
+     "oracle": 1210
     },
     "host": "runnervm5g69j",
     "invalid": null,
     "note": null,
     "of": 0,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
-    "partial": "40 of 50 shard(s) done; 1000 document(s) not returned; 3020 document(s) unmeasured",
+    "partial": "3790 document(s) unmeasured",
     "passed": 0,
     "skipped": 0,
     "source": "nightly",
@@ -1345,7 +1340,7 @@
     "invalid": null,
     "note": "v1 one-off (decision 1, 2026-10-01); CROSS-ORACLE, v1 measured against texlive.tlpdb ca39e6791582 (/usr/local/texlive/2026), the board's 50f564d84385 (/home/runner/work/_temp/texlive/2026)",
     "of": 440,
-    "partial": "the new T4 run has 350 of the v1 one-off baseline's 440 IDs",
+    "partial": null,
     "passed": 5,
     "skipped": 0,
     "source": "https://github.com/flash-tex/flashtex/issues/1315#issuecomment-5922325696",
@@ -1365,15 +1360,15 @@
    "metric": "L2",
    "new": {
     "excluded": {
-     "harness error": 3020,
-     "oracle": 980
+     "harness error": 3790,
+     "oracle": 1210
     },
     "host": "runnervm5g69j",
     "invalid": null,
     "note": null,
     "of": 0,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
-    "partial": "40 of 50 shard(s) done; 1000 document(s) not returned; 3020 document(s) unmeasured",
+    "partial": "3790 document(s) unmeasured",
     "passed": 0,
     "skipped": 0,
     "source": "nightly",
@@ -1389,7 +1384,7 @@
     "invalid": null,
     "note": "v1 one-off (decision 1, 2026-10-01); CROSS-ORACLE, v1 measured against texlive.tlpdb ca39e6791582 (/usr/local/texlive/2026), the board's 50f564d84385 (/home/runner/work/_temp/texlive/2026)",
     "of": 440,
-    "partial": "the new T4 run has 350 of the v1 one-off baseline's 440 IDs",
+    "partial": null,
     "passed": 0,
     "skipped": 0,
     "source": "https://github.com/flash-tex/flashtex/issues/1315#issuecomment-5922325696",
@@ -1409,15 +1404,15 @@
    "metric": "L3",
    "new": {
     "excluded": {
-     "harness error": 3020,
-     "oracle": 980
+     "harness error": 3790,
+     "oracle": 1210
     },
     "host": "runnervm5g69j",
     "invalid": null,
     "note": null,
     "of": 0,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
-    "partial": "40 of 50 shard(s) done; 1000 document(s) not returned; 3020 document(s) unmeasured",
+    "partial": "3790 document(s) unmeasured",
     "passed": 0,
     "skipped": 0,
     "source": "nightly",
@@ -1433,7 +1428,7 @@
     "invalid": null,
     "note": "v1 one-off (decision 1, 2026-10-01); CROSS-ORACLE, v1 measured against texlive.tlpdb ca39e6791582 (/usr/local/texlive/2026), the board's 50f564d84385 (/home/runner/work/_temp/texlive/2026)",
     "of": 440,
-    "partial": "the new T4 run has 350 of the v1 one-off baseline's 440 IDs",
+    "partial": null,
     "passed": 0,
     "skipped": 0,
     "source": "https://github.com/flash-tex/flashtex/issues/1315#issuecomment-5922325696",
@@ -1453,15 +1448,15 @@
    "metric": "crashes",
    "new": {
     "excluded": {
-     "harness error": 3020,
-     "oracle": 980
+     "harness error": 3790,
+     "oracle": 1210
     },
     "host": "runnervm5g69j",
     "invalid": null,
     "note": null,
     "of": 0,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
-    "partial": "40 of 50 shard(s) done; 1000 document(s) not returned; 3020 document(s) unmeasured",
+    "partial": "3790 document(s) unmeasured",
     "passed": 0,
     "skipped": 0,
     "source": "nightly",
