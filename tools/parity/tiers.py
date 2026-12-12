@@ -146,6 +146,55 @@ def qpdf_version():
 # running a TeX engine to convergence, then one traced pass
 
 
+# When a run has converged (every engine, every tier: run_tex, and parity.py's
+# L-level reference). A pass has converged when its PDF is the previous
+# pass's and its log asks for no rerun, or when it is a fixed point: the PDF
+# and every other file the runs have written (all but the log) are, byte for
+# byte, what the previous pass left. The next pass then reads exactly the
+# input this one read, so a rerun request that every pass repeats can never
+# be satisfied: natbib's `Citation(s) may have changed.` over a .bbl that no
+# pass changes, or a listing whose text contains `Rerun to get` (LaTeX's own
+# \enddocument printed by a package manual). Such documents were left out
+# as not converging (engines.py class e). A file counts as written once its
+# time is not older than the second before a pass started.
+CONVERGE_V = 2
+
+
+class Settle:
+    """The convergence test of one run, called around each pass."""
+
+    def __init__(self, work, log_path):
+        self.work, self.log = work, os.path.abspath(log_path)
+        self.written, self.state, self.pdf, self.fixed_point = set(), None, None, False
+        self.t0 = 0
+
+    def start(self):
+        self.t0 = (time.time_ns() // 10**9 - 1) * 10**9
+
+    def done(self, pdf, log_text):
+        """Whether the pass that just ended (its PDF `pdf`, its log text) converged."""
+        for root, _, files in os.walk(self.work):
+            for name in files:
+                path = os.path.join(root, name)
+                try:
+                    if os.stat(path).st_mtime_ns >= self.t0:
+                        self.written.add(os.path.relpath(path, self.work))
+                except OSError:
+                    continue
+        state = {}
+        for rel in sorted(self.written):
+            path = os.path.join(self.work, rel)
+            if os.path.abspath(path) != self.log and os.path.isfile(path):
+                state[rel] = pharness.sha256_file(path)
+        cur = pharness.sha256_file(pdf)
+        same_pdf, fixed = cur == self.pdf, state == self.state
+        self.pdf, self.state = cur, state
+        if same_pdf and "Rerun to get" not in log_text:
+            return True
+        self.fixed_point = same_pdf and fixed
+        return self.fixed_point
+
+
 def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=False, timeout=None):
     """Copy the source tree to `workdir`, run `engine -fmt=pdflatex` until the
     PDF stops changing and the log asks for no rerun (at most PASSES), then,
@@ -168,9 +217,10 @@ def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=
     args = pcapture.interaction_args() + [f"-jobname={stem}", pcapture.first_line(entry)]
     meta = {"ok": False, "passes": 0, "traced": bool(trace)}
     t0 = time.time()
-    previous = None
+    settle = Settle(workdir, logp)
     for _ in range(PASSES):
         pcapture.drop_stale_pdf(pdf)
+        settle.start()
         code, timed_out = pcapture.run_engine(engine, FMT, args, workdir, extra_env, timeout=PASS_TIMEOUT)
         meta["passes"] += 1
         if timed_out or not pcapture.compiled_exit(code) or not os.path.isfile(pdf):
@@ -180,16 +230,17 @@ def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=
             meta["why"] = (f"exit {code}" + (" (timeout)" if timed_out else "") + (f": {m.group(1)[:160]}" if m else ""))
             meta["seconds"] = round(time.time() - t0, 2)
             return meta, None, None
-        cur = pharness.sha256_file(pdf)
         txt = pharness.read_text(logp)
         # the last pass's exit status (1 with --no-halt-on-error after an error) and its errors
         meta["exit"], meta["errors"] = code, pcapture.error_count(txt)
-        if cur == previous and "Rerun to get" not in txt:
+        if settle.done(pdf, txt):
             meta["ok"] = True
+            if settle.fixed_point:
+                meta["fixed_point"] = True
             break
-        previous = cur
     else:
         meta["why"] = f"did not converge in {PASSES} passes"
+    meta["converge_v"] = CONVERGE_V
     cap = None
     if trace and meta["ok"]:
         converged = pdf + ".converged"
@@ -322,6 +373,8 @@ def stale_entry(meta, odir, src=None):
     keep_generated rule from a tree (`src`) that ships one."""
     if meta.get("ok") and meta.get("generated_v") != GENERATED_V and src and ships_conversion(src):
         return True
+    if not meta.get("ok") and "did not converge" in (meta.get("why") or "") and meta.get("converge_v") != CONVERGE_V:
+        return True  # a fixed point may converge now (Settle)
     if meta.get("log_unread"):
         fpp = os.path.join(odir, FINGERPRINT)
         try:
