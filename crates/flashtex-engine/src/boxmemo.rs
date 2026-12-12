@@ -2439,6 +2439,22 @@ impl Globals {
         self.bm_with_rec(|r| r.packed = true);
     }
 
+    /// A recording starts a paragraph (`new_graf`, changes/boxmemo.ch). At
+    /// the call's own nest level that sets the enclosing vertical list's
+    /// `prev_graf` to 0 (tex.web §1091) outside `eq_define`, and no key
+    /// holds what it was: the end check (`Frame::prev_graf`) sees no change
+    /// when it was 0 already, and a replay where it was not leaves it
+    /// (x-review on #2223: `\\prevgraf=1` then the call, on `[1]` where
+    /// pdfTeX gives `[0]`). Such a call is refused.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_new_graf(&mut self) {
+        let outer = self.bm_with_rec(|r| r.start.nest_ptr).unwrap_or(i32::MAX);
+        if self.nest_ptr <= outer {
+            self.bm_abort("OuterList");
+        }
+    }
+
     /// A recording made object `n` (a `\pdfstartlink`'s `pdf_new_objnum`;
     /// changes/boxmemo.ch): a replay makes its own.
     #[cold]

@@ -320,6 +320,13 @@ box_code: begin scan_register_num; fetch_box(cur_box);
   if bm_rec_on then flashtex_bm_box_use(cur_val,3);
 @z
 
+@x pdftex.web l.29927 - a recording that starts a paragraph at its own level sets that list's |prev_graf|
+begin prev_graf:=0;
+@y
+begin if bm_rec_on then flashtex_bm_new_graf;
+prev_graf:=0;
+@z
+
 @x pdftex.web l.31632 (after changes/intrinsics.ch) - ... and every assignment
 if intr_rec_on then flashtex_intr_command;
 case cur_cmd of
@@ -531,6 +538,7 @@ procedure flashtex_bm_font_changed; external;
 procedure flashtex_bm_font_set(@!n:integer;@!a:integer;@!b:integer;@!v:integer); external;
 procedure flashtex_bm_hyph_changed; external;
 procedure flashtex_bm_packed; external;
+procedure flashtex_bm_new_graf; external;
 procedure flashtex_bm_obj_ref(@!t:integer;@!n:integer); external;
 procedure flashtex_bm_new_obj(@!n:integer); external;
 
