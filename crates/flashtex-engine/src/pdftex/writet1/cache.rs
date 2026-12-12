@@ -11,7 +11,7 @@
 //! content hash), the map entry's slant, extension and subset flag, the
 //! descriptor's font name, glyph sets (`gl_tree`, `tx_tree`), all-glyphs flag
 //! and font dimensions as they come in, the persistent `lastargOtherSubr3`
-//! and `t1_fontname_offset`,
+//! , `t1_fontname_offset` and charstring operand stack,
 //! and where the font buffer starts. A hit gives the same bytes, the same
 //! changes to the descriptor and the same statics afterwards.
 //!
@@ -47,7 +47,8 @@ struct Key {
     font_dim: Vec<(i32, bool)>,
     tx_tree: Option<BTreeSet<i32>>,
     gl_tree: Option<BTreeSet<Vec<u8>>>,
-    /// writet1.c's statics: `lastargOtherSubr3`, `t1_fontname_offset`.
+    /// writet1.c's statics: `lastargOtherSubr3`, `t1_fontname_offset`,
+    /// `cc_stack`.
     persist: Persist,
     fb_base: i32,
 }

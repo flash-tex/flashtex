@@ -26,6 +26,7 @@ use crate::pdftex::writefont::{
     FdEntry, FONTBBOX1_CODE, FONTNAME_CODE, FONT_KEYS, ITALIC_ANGLE_CODE, STEMV_CODE,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 const CHARSTRINGS: &[u8] = b"/CharStrings";
 const SUBRS: &[u8] = b"/Subrs";
@@ -881,6 +882,18 @@ impl Type1<'_, '_> {
             }
             return Ok(());
         }
+        // writet1.c's `cc_stack`/`stack_ptr` are file statics that no font
+        // start resets (pdfTeX 1.40.29 writet1.c: `cs_init` and `writet1`
+        // leave them, only `cc_clear` empties them): the walks start on the
+        // stack the last font's walks left, and leave theirs to the next.
+        self.cs.set_stack(&self.persist.cc_stack);
+        let walked = self.mark_walks();
+        self.persist.cc_stack = self.cs.stack_values();
+        walked
+    }
+
+    /// The walks of [`Self::mark_glyphs`]: `.notdef`, then the glyph set.
+    fn mark_walks(&mut self) -> Result<()> {
         let mut env = MarkEnv {
             len_iv: self.len_iv,
             last_arg_other_subr3: &mut self.persist.last_arg_other_subr3,
@@ -888,10 +901,23 @@ impl Type1<'_, '_> {
             host: &mut *self.host,
         };
         self.cs.mark(&mut env, Target::Glyph(NOTDEF))?;
-        // the glyph set as it is now: a `seac` adds to it as the walks go
-        let glyphs: Vec<Vec<u8>> = env.glyph_set.iter().flatten().cloned().collect();
-        for glyph in &glyphs {
-            self.cs.mark(&mut env, Target::Glyph(glyph))?;
+        // libavl's traverser over the live tree: a `seac` adds its base and
+        // accent as the walks go, and after an insertion `avl_t_next`
+        // refreshes, so a name added after the current one is visited too
+        // (marking a glyph that is not in the font warns again: "glyph
+        // `acute' undefined" twice), one added before it is not
+        let mut cur: Option<Vec<u8>> = None;
+        loop {
+            let next = env.glyph_set.as_ref().and_then(|set| match &cur {
+                None => set.first().cloned(),
+                Some(c) => set
+                    .range::<[u8], _>((Bound::Excluded(c.as_slice()), Bound::Unbounded))
+                    .next()
+                    .cloned(),
+            });
+            let Some(glyph) = next else { break };
+            self.cs.mark(&mut env, Target::Glyph(&glyph))?;
+            cur = Some(glyph);
         }
         Ok(())
     }
@@ -1256,6 +1282,31 @@ pub(super) mod tests {
         assert_eq!(alone.host.warnings.len(), 1);
         assert!(alone.host.warnings[0].contains("no /FontName before /Encoding"));
         assert_ne!(&alone.out.bytes[at..at + 6], b"XYZXYZ");
+    }
+
+    #[test]
+    fn the_operand_stack_is_kept_from_font_to_font() {
+        // writet1.c's `cc_stack`/`stack_ptr` are statics that only
+        // `cc_clear` empties (#2408): an operand an earlier font's walks
+        // left is under `.notdef`'s `hsbw`, which takes exactly two.
+        let mut persist = Persist {
+            cc_stack: vec![7],
+            ..Persist::default()
+        };
+        // a font embedded whole is not walked: the stack stays
+        embed_after(&pfa(), 0, 0, &[], &mut persist).unwrap();
+        assert_eq!(persist.cc_stack, [7]);
+        let e = embed_after(&pfa(), F_SUBSETTED, 0, &["A"], &mut persist)
+            .err()
+            .unwrap();
+        assert_eq!(
+            e.0,
+            "CharString (/.notdef): more arguments on stack (3) than required (2)"
+        );
+        // with an empty stack the walks end on it empty (`endchar` clears)
+        let mut persist = Persist::default();
+        embed_after(&pfa(), F_SUBSETTED, 0, &["A"], &mut persist).unwrap();
+        assert!(persist.cc_stack.is_empty());
     }
 
     #[test]
