@@ -53,6 +53,14 @@
   flush_list(p);
 @z
 
+@x pdftex.web l.4541 - a box a recording frees may be one of its holes
+    hlist_node,vlist_node,unset_node: begin flush_node_list(list_ptr(p));
+@y
+    hlist_node,vlist_node,unset_node: begin
+      if bm_rec_on then flashtex_bm_free_box(p);
+      flush_node_list(list_ptr(p));
+@z
+
 @x pdftex.web l.5044 - a recording that leaves its own semantic level is abandoned there
 begin free_avail(head); decr(nest_ptr); cur_list:=nest[nest_ptr];
 @y
@@ -367,6 +375,13 @@ box_code: begin scan_register_num; fetch_box(cur_box);
   if bm_rec_on then flashtex_bm_box_use(cur_val,3);
 @z
 
+@x pdftex.web l.30171 - ... and one whose list it moves (\.{\\unhbox}, \.{\\unvbox})
+else  begin link(tail):=list_ptr(p); change_box(null);
+@y
+else  begin link(tail):=list_ptr(p); change_box(null);
+  if bm_rec_on then flashtex_bm_box_use(cur_val,4);
+@z
+
 @x pdftex.web l.30768 - a character of math code "8000 reads its active character's meaning
 begin cur_cs:=cur_chr+active_base;
 cur_cmd:=eq_type(cur_cs); cur_chr:=equiv(cur_cs);
@@ -571,6 +586,7 @@ procedure flashtex_bm_loaded; external;
 procedure flashtex_bm_new_cs(@!p:pointer); external;
 procedure flashtex_bm_freed(@!p:pointer); external;
 procedure flashtex_bm_pop_nest; external;
+procedure flashtex_bm_free_box(@!p:pointer); external;
 procedure flashtex_bm_call(@!n:integer;@!s:integer;@!w:pointer); external;
 procedure flashtex_bm_group(@!c:group_code); external;
 procedure flashtex_bm_unsave; external;
