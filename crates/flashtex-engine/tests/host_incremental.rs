@@ -1131,7 +1131,9 @@ fn a_performance_mode_switched_live_changes_no_page() {
     std::fs::create_dir_all(&out).unwrap();
     let mut text = article(12);
     std::fs::write(proj.join("main.tex"), &text).unwrap();
-    let mut c = Client::connect_with(&host.1, &[], Some("balanced")).unwrap();
+    // (High Performance keeps the page cache unpacked: the baseline the
+    // packed cache is measured against below; Balanced packs too)
+    let mut c = Client::connect_with(&host.1, &[], Some("high-performance")).unwrap();
     let caps = c
         .hello
         .get("capabilities")
@@ -1144,7 +1146,12 @@ fn a_performance_mode_switched_live_changes_no_page() {
         c.hello
     );
     let hp = c.hello.get("profile").expect("HELLO.profile");
-    assert_eq!(hp.str_field("mode"), Some("balanced"), "{}", c.hello);
+    assert_eq!(
+        hp.str_field("mode"),
+        Some("high-performance"),
+        "{}",
+        c.hello
+    );
     let mut view = View::default();
     let first = compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
     let cache = |done: &Json| {
@@ -1155,9 +1162,9 @@ fn a_performance_mode_switched_live_changes_no_page() {
     let unpacked = cache(&first.done);
     let mut id = 1;
     for (mode, frac) in [
-        ("high-performance", 0.8),
+        ("balanced", 0.8),
         ("low-memory", 0.3),
-        ("balanced", 0.6),
+        ("high-performance", 0.6),
         ("low-memory", 0.5),
     ] {
         c.set_profile(mode).unwrap();
