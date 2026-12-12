@@ -230,7 +230,7 @@ impl Stack {
             // that is refused here.
             let grown = self.values.len() + n.unsigned_abs() as usize;
             if grown > CC_STACK_SIZE {
-                return Err(Fail(format!(
+                return Err(Fail::from(format!(
                     "CharString: invalid access ({n}) to stack ({} entries)",
                     self.values.len()
                 )));

@@ -1228,7 +1228,7 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(
             e.0,
-            "CharString (/.notdef): more arguments on stack (3) than required (2)"
+            b"CharString (/.notdef): more arguments on stack (3) than required (2)"
         );
         // with an empty stack the walks end on it empty (`endchar` clears)
         let mut persist = Persist::default();
