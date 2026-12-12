@@ -2272,6 +2272,45 @@ impl Core {
         b.logs = out_logs;
     }
 
+    /// Drop the newest checkpoint as if it had never been taken: the open
+    /// log becomes the previous checkpoint's, holding the pre-image at that
+    /// checkpoint of every chunk written since (none left: plain memory).
+    fn drop_newest(&mut self) {
+        let _m = crate::memstat::scope(crate::memstat::tag::LOG);
+        self.drop_part();
+        self.set_also(None);
+        if self.ids.pop().is_none() {
+            return;
+        }
+        let open = self.logs.pop().expect("a log per checkpoint");
+        let Some(prev) = self.logs.pop() else {
+            self.free_log(open);
+            let t = self.touched.clone();
+            self.saved().copy_from_slice(&t);
+            return;
+        };
+        let logs = [prev, open];
+        let mut cs: Vec<u32> = logs.iter().flat_map(|l| l.chunk_ids()).collect();
+        cs.sort_unstable();
+        cs.dedup();
+        let live = |c: u32| self.chunk_ptr(c as usize) as *const u64;
+        let bufs = rewound(self.nchunks, &cs, &live, &logs);
+        for log in logs {
+            self.free_log(log);
+        }
+        self.clear_saved();
+        let mut log = Log::default();
+        for (i, &c) in cs.iter().enumerate() {
+            let dst = self.slab.take();
+            let src = &bufs[i * CHUNK_WORDS..(i + 1) * CHUNK_WORDS];
+            // SAFETY: a slab chunk of CHUNK_WORDS words.
+            unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, CHUNK_WORDS) };
+            log.entries.push((c, dst));
+            self.saved()[c as usize] = 1;
+        }
+        self.logs.push(log);
+    }
+
     /// Drop every checkpoint `keep` rejects, except the newest, merging each
     /// dropped log into its predecessor (the older value of a word wins).
     fn retain(&mut self, keep: &dyn Fn(CheckpointId) -> bool) {
@@ -3158,6 +3197,12 @@ impl Arena {
 
     pub fn retain(&mut self, keep: &dyn Fn(CheckpointId) -> bool) {
         self.core_mut().retain(keep)
+    }
+
+    /// Drop the newest checkpoint, which `retain` keeps, as if it had never
+    /// been taken (the XeTeX intrinsics verifier's checkpoint).
+    pub fn drop_newest(&mut self) {
+        self.core_mut().drop_newest()
     }
 
     /// Drop every checkpoint and log: the space becomes plain memory again.
@@ -4158,35 +4203,61 @@ range_mut! {
 /// (views are made only of arrays created at their full length and never
 /// resized: web2c's fixed arrays, never `xmalloc_array`'d), and writes pass
 /// the same barrier as `Arr`'s.
-pub struct ArrView<T> {
+///
+/// The length is the const parameter `N`, the array's length as web2rust
+/// knows it when it writes the routine, and [`Arr::view`] checks it against
+/// the array's own. So every subscript is still checked against the array's
+/// length, but against a constant: the check needs no register and no load,
+/// and for a constant subscript (`eqtb`'s parameters, `mem`'s fixed heads)
+/// the compiler drops it, as its outcome is known when the code is compiled
+/// (lane PERF-COLD).
+pub struct ArrView<T, const N: usize> {
     ptr: *mut T,
-    len: usize,
     flags: *const u8,
     core: *mut Core,
 }
 
-impl<T> Clone for ArrView<T> {
+impl<T, const N: usize> Clone for ArrView<T, N> {
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<T> Copy for ArrView<T> {}
+impl<T, const N: usize> Copy for ArrView<T, N> {}
+
+#[cold]
+#[inline(never)]
+fn view_len_mismatch(len: usize, n: usize) -> ! {
+    panic!("array view of length {n} made of an array of length {len}")
+}
 
 impl<T> Arr<T> {
-    /// This array's view (see [`ArrView`]). Only for an array whose length
-    /// never changes: a view keeps the length it was made with.
+    /// This array's view (see [`ArrView`]), of length `N`, which is the
+    /// array's length. Only for an array whose length never changes: a view
+    /// keeps the length it was made with.
+    ///
+    /// `N` is the array's length by construction: web2rust writes the same
+    /// expression as `N` and as the length `Globals::new` creates the array
+    /// with (`__arena.arr(__r_NAME, LEN)`), and it makes views only of an
+    /// array that is never (re)allocated (`--array-view`), whose length
+    /// nothing changes after (`alloc_len`, `resize_len` and the checkpoint's
+    /// `len_mut` serve only the growable arrays). So the check here is a
+    /// debug assertion, which every debug-built test runs at every view: in
+    /// a release build a check per routine call cost more than the constant
+    /// bound saved (PERF-COLD, PR #2411).
     #[inline(always)]
-    pub fn view(&self) -> ArrView<T> {
+    pub fn view<const N: usize>(&self) -> ArrView<T, N> {
+        if cfg!(debug_assertions) && self.len != N {
+            view_len_mismatch(self.len, N);
+        }
         ArrView {
             ptr: self.ptr,
-            len: self.len,
             flags: self.flags,
             core: self.core,
         }
     }
 }
 
-impl<T> ArrView<T> {
+impl<T, const N: usize> ArrView<T, N> {
     const SIZE: usize = std::mem::size_of::<T>();
     const STRADDLES: bool = !Self::SIZE.is_power_of_two();
 
@@ -4227,8 +4298,8 @@ impl<T> ArrView<T> {
     /// Element `i` for reading, bounds-checked.
     #[inline(always)]
     pub fn get(&self, i: usize) -> &T {
-        if i >= self.len {
-            out_of_bounds(i, self.len);
+        if i >= N {
+            out_of_bounds(i, N);
         }
         // SAFETY: in bounds; the elements live as long as the arena, which
         // outlives the routine holding the view.
@@ -4249,8 +4320,8 @@ impl<T> ArrView<T> {
     /// Element `i` for writing, bounds-checked and through the barrier.
     #[inline(always)]
     pub fn get_mut(&mut self, i: usize) -> &mut T {
-        if i >= self.len {
-            out_of_bounds(i, self.len);
+        if i >= N {
+            out_of_bounds(i, N);
         }
         self.touch(i);
         // SAFETY: in bounds; the generated code holds no other reference to
@@ -4259,7 +4330,7 @@ impl<T> ArrView<T> {
     }
 }
 
-impl<T> Index<usize> for ArrView<T> {
+impl<T, const N: usize> Index<usize> for ArrView<T, N> {
     type Output = T;
     #[inline(always)]
     fn index(&self, i: usize) -> &T {
@@ -4267,7 +4338,7 @@ impl<T> Index<usize> for ArrView<T> {
     }
 }
 
-impl<T> IndexMut<usize> for ArrView<T> {
+impl<T, const N: usize> IndexMut<usize> for ArrView<T, N> {
     #[inline(always)]
     fn index_mut(&mut self, i: usize) -> &mut T {
         self.get_mut(i)
@@ -5224,6 +5295,30 @@ mod tests {
         assert!(arr[..] == before[..]);
     }
 
+    /// A range written through `slice_mut` (`input_ln`'s copy of a line into
+    /// `buffer`, `alloc_len`, `arr[lo..hi]`) saves every chunk it spans, the
+    /// last one too: here ranges of 1-3,000 bytes from every offset around
+    /// a chunk's end.
+    #[test]
+    fn ranges_written_through_slice_mut_are_saved_whole() {
+        let mut p = Plan::new(8);
+        let r = p.reserve::<u8>("t", 8 * CHUNK_BYTES);
+        let mut a = p.build();
+        let mut arr = a.arr(r, 8 * CHUNK_BYTES);
+        for (i, x) in arr.slice_mut(0, 8 * CHUNK_BYTES).iter_mut().enumerate() {
+            *x = i as u8;
+        }
+        for lo in (CHUNK_BYTES - 8..CHUNK_BYTES + 8).chain([3 * CHUNK_BYTES - 1]) {
+            for len in [1, 2, 9, CHUNK_BYTES, 3000] {
+                let before = arr.to_vec();
+                let id = a.checkpoint();
+                arr.slice_mut(lo, lo + len).fill(0xEE);
+                a.restore_discard(id).unwrap();
+                assert!(arr[..] == before[..], "slice_mut({lo}, {})", lo + len);
+            }
+        }
+    }
+
     #[test]
     fn scalar_spill_goes_through_the_barrier() {
         let (mut a, _arr) = space(10);
@@ -5277,6 +5372,28 @@ mod tests {
         a.checkpoint();
         a.restore_discard(id).unwrap();
         assert!(arr[..] == before[..]);
+    }
+
+    /// Dropping the newest checkpoint (which `retain` keeps) leaves the
+    /// others restorable, the open log covering the writes on either side.
+    #[test]
+    fn drop_newest_leaves_the_previous_checkpoint_whole() {
+        let (mut a, mut arr) = space(100_000);
+        scribble(&mut arr, 3, 20_000);
+        let p = a.checkpoint();
+        let at_p = arr.to_vec();
+        scribble(&mut arr, 4, 2000);
+        let c = a.checkpoint();
+        scribble(&mut arr, 5, 2000);
+        a.drop_newest();
+        assert_eq!(a.checkpoint_ids(), &[p]);
+        assert!(!a.checkpoint_ids().contains(&c));
+        scribble(&mut arr, 6, 2000);
+        a.restore_discard(p).unwrap();
+        assert!(arr[..] == at_p[..]);
+        // the last one: plain memory again
+        a.drop_newest();
+        assert!(a.checkpoint_ids().is_empty());
     }
 
     #[test]
