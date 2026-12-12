@@ -82,8 +82,15 @@
 //! font file that is a symbolic link, listed under its target
 //! ([`FontCatalog::from_files`]).
 //!
-//! The engine's `find_native_font` (`xetex_ext.rs`) does not call this
-//! yet; the native-fonts work wires it in.
+//! On Linux the catalog is what TeX Live's fontconfig build is handed
+//! (#2545; [`fclist`]): faces in `FcFontList`'s order, so the first of
+//! two files sharing a name is fontconfig's; a variable font's named
+//! instances (face index `instance << 16 | face`) and the variable font
+//! itself as faces of their own, as `FcFreeTypeQueryAll` lists them; and
+//! `.woff` files. Measured on the NixOS PC (2026-12-12, fontconfig
+//! 2.18.3, TeX Live 2026's fonts and the system's): the same file and
+//! face index as `xetex` for all 14376 names of the sweep. On macOS the
+//! catalog stays one face per file and face index in scan order.
 
 pub mod catalog;
 pub mod fclist;
