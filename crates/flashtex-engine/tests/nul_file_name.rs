@@ -80,6 +80,12 @@ fn a_nul_ends_the_file_name_the_system_sees() {
         out.status.code(),
         String::from_utf8_lossy(&out.stdout)
     );
-    assert_eq!(std::fs::read(d.join("w")).ok().as_deref(), Some(&b"w\n"[..]));
-    assert_eq!(std::fs::read(d.join(" v.tex")).ok().as_deref(), Some(&b"v\n"[..]));
+    assert_eq!(
+        std::fs::read(d.join("w")).ok().as_deref(),
+        Some(&b"w\n"[..])
+    );
+    assert_eq!(
+        std::fs::read(d.join(" v.tex")).ok().as_deref(),
+        Some(&b"v\n"[..])
+    );
 }
