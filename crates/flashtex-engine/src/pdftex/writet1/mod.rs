@@ -90,6 +90,12 @@ impl Host for Globals {
 pub struct Persist {
     /// cs_mark's `static integer lastargOtherSubr3 = 3`.
     last_arg_other_subr3: i32,
+    /// writet1.c's `static integer t1_fontname_offset`: where the last
+    /// subset font's `/FontName` line put its subset tag, in the font
+    /// buffer. C never resets it, so a subset font whose clear part has no
+    /// `/FontName` before `/Encoding` gets its tag written at the offset
+    /// the previous subset font left (pdfTeX asserts only on 0).
+    fontname_offset: i32,
     /// The charstring operand stack, `cc_stack[0..stack_ptr]`: writet1.c's
     /// `static integer cc_stack[CC_STACK_SIZE], *stack_ptr = cc_stack;`
     /// (pdfTeX 1.40.29, TeX Live 2026 `texk/web2c/pdftexdir/writet1.c`).
@@ -102,6 +108,7 @@ pub struct Persist {
 }
 crate::codec_struct!(Persist {
     last_arg_other_subr3,
+    fontname_offset,
     cc_stack
 });
 
@@ -109,6 +116,7 @@ impl Default for Persist {
     fn default() -> Self {
         Persist {
             last_arg_other_subr3: 3,
+            fontname_offset: 0,
             cc_stack: Vec::new(),
         }
     }
