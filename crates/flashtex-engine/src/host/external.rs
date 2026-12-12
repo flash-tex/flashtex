@@ -329,7 +329,7 @@ const MAX_INPUT: u64 = 64 << 20;
 /// no writer cannot hang the host) and the checks use the opened handle's
 /// metadata (`fstat`), then the bytes are read from that same handle: a
 /// swap of the name between check and read cannot substitute another file.
-fn read(p: &Path) -> Option<Vec<u8>> {
+pub fn read(p: &Path) -> Option<Vec<u8>> {
     read_checked(p, |_| true)
 }
 
@@ -337,7 +337,7 @@ fn read(p: &Path) -> Option<Vec<u8>> {
 /// which must be the very file that was opened (same device and inode), so
 /// a link swapped after the check is refused rather than followed
 /// (REVIEW-SEC2 on #2403).
-fn read_checked(p: &Path, ok: impl FnOnce(&Path) -> bool) -> Option<Vec<u8>> {
+pub fn read_checked(p: &Path, ok: impl FnOnce(&Path) -> bool) -> Option<Vec<u8>> {
     read_handle(open_nonblocking(p)?, p, ok)
 }
 
@@ -522,7 +522,7 @@ fn copy_to_scratch(scratch: &Path, files: &[(String, Vec<u8>)]) -> Option<String
 }
 
 /// The data sources a `.bcf` names (`parse_bcf`).
-fn bcf_sources(d: &[u8]) -> Vec<String> {
+pub fn bcf_sources(d: &[u8]) -> Vec<String> {
     let t = String::from_utf8_lossy(d);
     let mut v = vec![];
     for l in t.lines() {
