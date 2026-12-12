@@ -59,9 +59,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 // (v2: the key's stat signatures hold the change time, `StatSig::ctime_ns`;
-// v3: the pages a base holds are references to it; v4: the record holds
-// the diagnostics notes and definition sites, `crate::diag`)
-const MAGIC: &[u8] = b"flashtex xetex S0 v4";
+// v3: the pages a base holds are references to it; v4: the run's environment
+// and kpathsea files (#2058); v5: the record holds the diagnostics notes and
+// definition sites, `crate::diag`)
+const MAGIC: &[u8] = b"flashtex xetex S0 v5";
 
 /// A base file (see the module documentation).
 const BASE_MAGIC: &[u8] = b"flashtex xetex S0 base v1";
