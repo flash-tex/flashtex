@@ -181,13 +181,13 @@ pub enum Mode {
     Verify,
 }
 
-/// `FLASHTEX_INTRINSICS`: `on`, `verify` (`report`, slice 1's name), else
-/// off.
+/// `FLASHTEX_INTRINSICS`: `off` (or `0`), `verify` (`report`, slice 1's
+/// name), else on: the default, as in the pdfTeX engine.
 pub fn mode() -> Mode {
     match std::env::var("FLASHTEX_INTRINSICS").as_deref() {
-        Ok("on") => Mode::On,
+        Ok("off" | "0") => Mode::Off,
         Ok("verify" | "report") => Mode::Verify,
-        _ => Mode::Off,
+        _ => Mode::On,
     }
 }
 
@@ -510,6 +510,10 @@ pub struct Report {
     /// into `intr_on` (`intr_after_restore`).
     pub mode: Mode,
     fault: Fault,
+    /// `FLASHTEX_INTRINSICS_DEBUG`: say on stderr why calls are not
+    /// replayed and recordings are abandoned (read with the mode: the crate
+    /// keeps no process-wide state, tests/no_process_state.rs).
+    debug: bool,
     store: Store,
     rec: Option<Rec>,
     pub(crate) stats: Stats,
@@ -538,13 +542,6 @@ impl Report {
         self.verifier_cks.retain(|&k| k != id);
         self.verifier_cks.len() < n
     }
-}
-
-/// `FLASHTEX_INTRINSICS_DEBUG`: say on stderr why calls are not replayed
-/// and recordings are abandoned.
-fn debug() -> bool {
-    static D: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *D.get_or_init(|| std::env::var_os("FLASHTEX_INTRINSICS_DEBUG").is_some())
 }
 
 fn bump<K: Ord>(m: &mut BTreeMap<K, u64>, k: K) {
@@ -590,6 +587,7 @@ impl Globals {
         *r = Report {
             mode,
             fault: fault(),
+            debug: std::env::var_os("FLASHTEX_INTRINSICS_DEBUG").is_some(),
             store,
             ..Report::default()
         };
@@ -641,7 +639,7 @@ impl Globals {
             return false;
         }
         self.host.intrinsics.stats.offers += 1;
-        if debug() {
+        if self.host.intrinsics.debug {
             eprintln!(
                 "intrinsics: offer {} at line {} mode {} level {}",
                 self.host.intrinsics.stats.offers,
@@ -732,7 +730,7 @@ impl Globals {
         for i in order {
             let e = &entries[i];
             if !e.ctx.holds(&ctx) {
-                if debug() {
+                if self.host.intrinsics.debug {
                     eprintln!(
                         "intrinsics: variant {} context {:?}, now {ctx:?}",
                         e.id, e.ctx
@@ -742,7 +740,7 @@ impl Globals {
                 continue;
             }
             if let Err((w, p)) = self.intr_reads_hold(&e.reads) {
-                if debug() {
+                if self.host.intrinsics.debug {
                     eprintln!(
                         "intrinsics: variant {} {w} of \\{} ({p})",
                         e.id,
@@ -764,7 +762,7 @@ impl Globals {
                 continue;
             }
             if self.host.intrinsics.fault != Fault::NoRoom && !self.intr_room(&e.needs, &hw_now) {
-                if debug() {
+                if self.host.intrinsics.debug {
                     eprintln!("intrinsics: variant {} needs {:?}", e.id, e.needs);
                 }
                 why = "HighWater";
@@ -1006,7 +1004,7 @@ impl Globals {
         };
         self.intr_rec_on = false;
         self.intr_churn = self.host.intrinsics.churn_on != 0;
-        if debug() {
+        if self.host.intrinsics.debug {
             eprintln!(
                 "intrinsics: recording of \\{} abandoned: {why} (cmd {} chr {} cs {})",
                 self.intr_cs_name(rec.cs),
@@ -1047,7 +1045,7 @@ impl Globals {
         let r = &mut self.host.intrinsics;
         r.stats.checked += 1;
         r.stats.differing += 1;
-        if debug() {
+        if r.debug {
             eprintln!("intrinsics: check differs: {classes:?} {details:?}");
         }
         for d in details.into_iter().take(3) {
@@ -1616,7 +1614,7 @@ impl Globals {
     }
 
     fn intr_commit(&mut self, mut rec: Rec) {
-        if debug() {
+        if self.host.intrinsics.debug {
             let mut big: Vec<(usize, i32)> = rec
                 .reads
                 .iter()
