@@ -834,6 +834,9 @@ fn a_font_identifiers_name_printed_by_a_call_is_in_the_key() {
          \\font\\bar=cmr10 at 11.5pt \\bar \\measure\\message{[\\res]}\\measure\\message{[\\res]}\\measure\\message{[\\res]}\\end\n",
         &[("cmr10.tfm", tfm)],
     );
-    assert!(log.contains("[\\foo] [\\foo] [\\bar] [\\bar] [\\bar]"), "{log}");
+    assert!(
+        log.contains("[\\foo] [\\foo] [\\bar] [\\bar] [\\bar]"),
+        "{log}"
+    );
     assert_eq!(stat(&s, "hits"), 1, "{s}");
 }
