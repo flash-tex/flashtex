@@ -244,7 +244,7 @@ impl Globals {
                     self.first = (self.last).wrapping_add(1i32);
                 }
                 // §1451
-                if ((self.etex_p() || (self.buffer[crate::ix::U((self.cur_input.loc_field) as usize)] == 42i32)) && (self.format_ident == 66704i32)) {
+                if ((self.etex_p() || ((*self.buffer.at::<200001>(crate::ix::U((self.cur_input.loc_field) as usize))) == 42i32)) && (self.format_ident == 66704i32)) {
                     {
                         self.no_new_control_sequence = false;
                         // §1399
@@ -392,7 +392,7 @@ impl Globals {
                         self.primitive(66960i32, set_shape, widow_penalties_loc);
                         self.primitive(66961i32, set_shape, display_widow_penalties_loc);
                         // §1451
-                        if (self.buffer[crate::ix::U((self.cur_input.loc_field) as usize)] == 42i32) {
+                        if ((*self.buffer.at::<200001>(crate::ix::U((self.cur_input.loc_field) as usize))) == 42i32) {
                             self.cur_input.loc_field = (self.cur_input.loc_field).wrapping_add(1i32);
                         }
                         self.eTeX_mode = 1i32;
@@ -406,7 +406,7 @@ impl Globals {
                     self.no_new_control_sequence = true;
                 } else {
                     // §1391
-                    if (((self.format_ident == 0i32) || (self.buffer[crate::ix::U((self.cur_input.loc_field) as usize)] == 38i32)) || self.dump_line) {
+                    if (((self.format_ident == 0i32) || ((*self.buffer.at::<200001>(crate::ix::U((self.cur_input.loc_field) as usize))) == 38i32)) || self.dump_line) {
                         {
                             if (self.format_ident != 0i32) {
                                 self.initialize();
@@ -421,7 +421,7 @@ impl Globals {
                                 }
                             }
                             { let mut __f0 = ::core::mem::take(&mut self.fmt_file); let __r = self.w_close(&mut __f0); self.fmt_file = __f0; __r };
-                            while ((self.cur_input.loc_field < self.cur_input.limit_field) && (self.buffer[crate::ix::U((self.cur_input.loc_field) as usize)] == 32i32)) {
+                            while ((self.cur_input.loc_field < self.cur_input.limit_field) && ((*self.buffer.at::<200001>(crate::ix::U((self.cur_input.loc_field) as usize))) == 32i32)) {
                                 self.cur_input.loc_field = (self.cur_input.loc_field).wrapping_add(1i32);
                             }
                         }
