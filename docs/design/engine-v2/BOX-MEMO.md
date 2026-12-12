@@ -1152,6 +1152,11 @@ is the recording's high mark if it raised it; if not, the variant is taken only 
 `max_buf_stack` is at least what it was at the recording's call (a restored checkpoint can leave it
 lower), so a replay leaves the high mark the normal path would.
 
+A span that read no line (it ends on the line it began on) leaves the buffer's line alone: the
+text before the call is not in the key, and a replay that put the recorded run's back showed in
+the next error's context on that line (`\show`'s "l.1 ..."; lane AUDIT-SPANS,
+`spans_on_one_line_keep_the_text_before_them`).
+
 A span whose recording reached its file's end is not kept (`SpanEof`): e-TeX's `\everyeof` keeps
 the file open there (`eof_seen`, a fake empty line) and its tokens can end the picture, but the
 recorded lines do not say the file ends after them (rewritten with a line more, the normal path
