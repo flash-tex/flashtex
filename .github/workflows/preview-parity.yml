@@ -89,8 +89,8 @@ jobs:
     timeout-minutes: 45
     env:
       # As ci.yml's engine-parity-hosted: texlive/texlive:latest-medium as of
-      # 2026-09-27 (TeX Live 2026, pdfTeX 1.40.29), pinned by digest.
-      TEXLIVE_IMAGE: texlive/texlive@sha256:961215b30a17099ee677cedbb9163fe755ebca1d7e8b0b9fa73248a2f53bd198
+      # 2026-12-06 (TeX Live 2026, pdfTeX 1.40.29; LaTeX 2026-11-01), pinned by digest.
+      TEXLIVE_IMAGE: texlive/texlive@sha256:30fe2ba10175996c10d72832a65e40efab83e97b622b2dec9a6bd769928b4608
       SOURCE_DATE_EPOCH: "0"
       FORCE_SOURCE_DATE: "1"
     outputs:

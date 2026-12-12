@@ -1047,9 +1047,10 @@ jobs:
           - {shard: engine tests 2/2, id: tests-1, steps: tests, jobs: 4, slice: 1/2, cache: tests}
     env: &engine-hosted-env
       FLASHTEX_REQUIRE_TEXLIVE: "1"
-      # texlive/texlive:latest-medium as of 2026-09-27 (TeX Live 2026, pdfTeX
-      # 1.40.29). Pinned by digest; see .github/actions/texlive-2026.
-      TEXLIVE_IMAGE: texlive/texlive@sha256:961215b30a17099ee677cedbb9163fe755ebca1d7e8b0b9fa73248a2f53bd198
+      # texlive/texlive:latest-medium as of 2026-12-06 (TeX Live 2026, pdfTeX
+      # 1.40.29; LaTeX 2026-11-01 PL 0, expl3 2026-11-26: the kernel of the board's
+      # scheme-full pin, the same package revisions; before: 961215b3… of 2026-09-27). Pinned by digest; see .github/actions/texlive-2026.
+      TEXLIVE_IMAGE: texlive/texlive@sha256:30fe2ba10175996c10d72832a65e40efab83e97b622b2dec9a6bd769928b4608
     steps: &engine-hosted-steps
       - uses: actions/checkout@v4
       - uses: ./.github/actions/texlive-2026
