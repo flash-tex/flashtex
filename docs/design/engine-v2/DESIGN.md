@@ -373,7 +373,8 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
   flash-tex/flashtex** (owner, 2026-10-04; release asset downloads redirect to a CDN that
   answers `Range` with 206, measured 2026-10-04): tag `texbundle-tl2026-<n>`, packed by
   `bundle-publish.yml` from the official `texlive/texlive` image, scheme-full, pinned by
-  digest (owner, 2026-10-04; LaTeX 2026-06-01 PL 0) and mirrored to GHCR, whole packages
+  digest (owner, 2026-10-04; LaTeX 2026-06-01 PL 0; re-pinned 2026-12-12 to the image of
+  2026-12-06, LaTeX 2026-11-01 PL 0, as `texbundle-tl2026-6`) and mirrored to GHCR, whole packages
   only, two packs byte-identical; the app ships `flashtex-bundle.lock` (`tools/bundle/tl2026/`) and asks
   before the first download. `notex-gate.yml` compiles the parity fixtures and an arXiv
   sample from the bundle on a Mac without TeX Live against pdflatex's PDFs from the same
@@ -870,6 +871,15 @@ custom Metal glyph renderer.
   LATEX-2026-11-DRY-RUN, reviews/2026-10-05.md §4.4; due before 2026-11-01). *LaTeX
   2026-11-01 was released on 2026-11-01* (latex-project.org/news), so the dry run is now
   the upgrade lane of §11 (reviews/2026-11-08.md §5).
+  *Upgrade lane, 2026-12-12 (lane latex-2611):* the board's, the nightly's and the bundle's
+  pin moves to `texlive/texlive@sha256:eab4fd94…` (2026-12-06: LaTeX 2026-11-01 PL 0, expl3
+  2026-11-26, pdfTeX 1.40.29, biber 2.24), and T2's checkouts to latex2e
+  `release-2026-11-01` and latex3 `2026-11-26`. On that tree (NixOS PC, engine at main
+  `1ac9f7b25`): both formats build with logs equal to pdfTeX's but for the known string
+  count (#2039); lockstep 1,468/1,468; parity fixtures P-T1 and P-T2 88/88; T2 1,693/1,732 executions for both pdfTeX and the
+  engine, the same 39 failures (38 latex-lab tests that fail on that tree's own l3build and
+  packages, and m3graphics001 for want of Ghostscript) with the same diffs, 0 engine-only. The
+  merge-queue's scheme-medium pin (`ci.yml`, LaTeX 2026-06-01) is not moved yet.
 
 ---
 

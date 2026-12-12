@@ -172,6 +172,18 @@ copies each failing test's `.diff` into DIR (as
 test fails in several configs) right after its directory runs, before
 the next clean.
 
+## Totals on the 2026-11-01 pins (2026-12-12)
+
+On the board's pinned image (`texlive/texlive@sha256:eab4fd94…`, LaTeX 2026-11-01), on the
+NixOS PC: 1,732 executions; pdfTeX passes 1,693 and fails 39, and the engine (main
+`1ac9f7b25`) fails the same 39 with the same diffs (m3graphics001's differs only in the
+program path in pdfTeX's error line), 0 engine-only (`compare_failures.py` exit 0). Per dir:
+base 822/0, cyrillic 1/0, graphics@etex 32/0, tools 143/0, amsmath 45/0, firstaid 32/0,
+latex-lab 379/38, l3kernel 211/1, both backend rows 14/0. `EXPECTED-FAILURES.txt` lists the
+39 with their reasons. 33 latex-lab failures are one cause: the image's l3build runs
+`show-pdf-tags` only for a `--INSERT-PDF-TAGS <opts>|<file>` line, which the release's
+`support/regression-test.tex` does not write, so every "Show PDF Tags" test has an empty XML.
+
 ## Totals (reference engine, 2026-09-29)
 
 Per-dir check results, `--suite all` exit 0 (PASS/FAIL count unique test
