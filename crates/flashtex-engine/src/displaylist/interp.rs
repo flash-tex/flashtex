@@ -1630,7 +1630,10 @@ mod tests {
         };
         let oc = page(b"/OC/rm@oc1 BDC 1 0 0 1 74.5 14.2 cm 0 0 1 rg 0 0 10 10 re f EMC");
         assert_ne!(oc.flags & flags::INCOMPLETE, 0);
-        assert_eq!(oc.unsupported, vec!["optional content (BDC /OC)".to_string()]);
+        assert_eq!(
+            oc.unsupported,
+            vec!["optional content (BDC /OC)".to_string()]
+        );
         let tagged = page(b"/P <</MCID 0>> BDC /Artifact BMC 0 0 10 10 re f EMC EMC");
         assert_eq!(tagged.flags & flags::INCOMPLETE, 0);
         assert!(tagged.unsupported.is_empty());
