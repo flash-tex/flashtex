@@ -1054,6 +1054,15 @@ class OwnerBar(unittest.TestCase):
         self.assertIn("909745461c89", sb.fmt_cell(c))
         same = sb.t4_v1_cells(base, "nightly-5k", new, board_oracle=base["oracle"])["L0"]
         self.assertNotIn("CROSS-ORACLE", same["note"])
+        # DESIGN §13 CROSS-ORACLE, from the LaTeX 2026-11-01 re-pin on: only beside a 100 % new cell
+        repinned = dict(pc, latex_format="2026-11-01")
+        self.assertEqual(sb.t4_v1_cells(base, "nightly-5k", new, board_oracle=repinned)["L0"]["status"],
+                         "baseline")
+        short = {"L0": sb.cell("measured", 3, 4)}
+        c = sb.t4_v1_cells(base, "nightly-5k", short, board_oracle=repinned)["L0"]
+        self.assertEqual(c["status"], "missing")
+        self.assertIn("new is 3/4", c["note"])
+        self.assertEqual(sb.t4_v1_cells(base, "nightly-5k", short, board_oracle=pc)["L0"]["status"], "baseline")
         # the committed baseline names the Mac's oracle
         self.assertEqual(sb.load_t4_v1_baseline(sb.T4_V1_BASELINE)["oracle"]["tlpdb_sha256"][:12], "ca39e6791582")
 
@@ -1357,6 +1366,29 @@ class T3V1Baseline(unittest.TestCase):
         self.assertEqual(c["verdict"], "ahead (v1 one-off)")
         same = row(self.board(self.baseline(), oracle=self.ORACLE), "fixtures", "L0")
         self.assertNotIn("CROSS-ORACLE", sb.fmt_cell(same["old"]))
+
+    def test_cross_oracle_cell_counts_only_beside_a_100_percent_new_cell(self):
+        # DESIGN §13 CROSS-ORACLE (2026-12-12), from the LaTeX 2026-11-01 re-pin on
+        repinned = dict(self.ORACLE, tlpdb_sha256="ca" * 32, latex_format="2026-11-01")
+        b = self.board(self.baseline(), oracle=repinned)  # new: 4/4 on every metric
+        r = row(b, "fixtures", "L0")
+        self.assertEqual(r["old"]["status"], "baseline")
+        self.assertEqual(r["verdict"], "ahead (v1 one-off)")
+        # one document at L1, not L3: new L2/L3 below 100 %, so their v1 cells read missing
+        recs = [("a", 1, True)] + [(i, 3, True) for i in self.IDS[1:] + ["z"]]
+        b = self.board(self.baseline(), oracle=repinned, new_recs=recs)
+        r = row(b, "fixtures", "L3")
+        self.assertEqual(r["old"]["status"], "missing")
+        self.assertIn("CROSS-ORACLE (DESIGN §13)", sb.fmt_cell(r["old"]))
+        self.assertIn("new is 4/5", sb.fmt_cell(r["old"]))
+        self.assertEqual(r["verdict"], "missing")
+        self.assertEqual(row(b, "fixtures", "L0")["old"]["status"], "baseline")  # still 5/5
+        self.assertFalse(b["all_green"])
+        # before the re-pin, and on the board's own tree, the rule does not apply
+        for oracle in (dict(repinned, latex_format="2025-11-01"), dict(repinned, latex_format=None),
+                       dict(self.ORACLE, latex_format="2026-11-01")):
+            r = row(self.board(self.baseline(), oracle=oracle, new_recs=recs), "fixtures", "L3")
+            self.assertEqual(r["old"]["status"], "baseline", oracle)
 
     def test_cli_reads_the_committed_baseline_by_default(self):
         d = tempfile.mkdtemp()

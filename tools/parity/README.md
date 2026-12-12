@@ -678,6 +678,14 @@ the board's own oracle is another one (the PC's is `909745461c89`, LaTeX
 1 accepts this for frozen v1, whose rates are far below the new engine's. It
 never changes a verdict at v1's 0/440 P-T2, but the board states it.
 
+**The CROSS-ORACLE rule (DESIGN §13, 2026-12-12).** From the LaTeX 2026-11-01
+re-pin on (the board's oracle records `latex_format` 2026-11-01 or later), a
+CROSS-ORACLE v1 cell, T3's or T4's, counts only while the new cell on its row is
+100 % (old cannot exceed that). Otherwise it reads **missing**, and the row is
+not green, until v1 is re-measured on the board's tree. Before the re-pin the
+cell only states the cross-oracle comparison (`scoreboard.py`,
+`cross_oracle_rule_applies`, `cross_oracle_hold`).
+
 **An oracle PDF that cannot be read.** When qpdf (or the parser) fails on the
 oracle's own PDF, P-T2 was not measured: the document is a **harness error**
 (`PT2OracleUnreadable`), unmeasured, and its tier reads partial. It is not the
