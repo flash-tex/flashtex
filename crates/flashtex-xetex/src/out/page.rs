@@ -427,8 +427,46 @@ impl<'a, M: Metrics> Builder<'a, M> {
             b.doc.diag("pdf:bxobj without pdf:exobj on the page".into());
             b.end_form(None);
         }
+        b.fill_page_background();
         let page = b.streams.pop().expect("the page");
         Ok(page.finish())
+    }
+
+    /// pdfdoc.c's `doc_fill_page_background` at the end of a page: the
+    /// background colour in effect, unless it is white, fills the page's
+    /// box under everything else (dvipdfmx's page `background` stream,
+    /// written before the page's contents).
+    fn fill_page_background(&mut self) {
+        let Some(c) = self.doc.bgcolor.clone() else {
+            return;
+        };
+        // pdf_color_is_white: gray or RGB all 1, CMYK all 0
+        let white = match c.0.len() {
+            1 | 3 => c.0.iter().all(|&v| v == 1.0),
+            4 => c.0.iter().all(|&v| v == 0.0),
+            _ => false,
+        };
+        if white {
+            return;
+        }
+        let page = self.streams.first_mut().expect("the page");
+        let [x0, y0, x1, y1] = page.dl.pdf_box;
+        page.dl.paths.push(Path {
+            paint: paint::FILL,
+            matrix: 0,
+            stroke: None,
+            segs: rect_segs(x0, y0, x1 - x0, y1 - y0),
+        });
+        let n = page.dl.paths.len() as u32 - 1;
+        // After the page's opening SAVE: under everything, in its own state.
+        let items = [
+            Item::Save,
+            Item::FillColor(flashtex_display_list::page::Color(c.0)),
+            Item::Path(n),
+            Item::Restore,
+        ];
+        let at = 1.min(page.dl.items.len());
+        page.dl.items.splice(at..at, items);
     }
 
     pub fn cur(&mut self) -> &mut Stream {
@@ -1755,6 +1793,41 @@ pub(crate) mod tests {
             (got[0].1[2] - got[0].1[0] - 20.0 * bp).abs() < 2e-5,
             "{got:?}"
         );
+    }
+
+    /// `background` (and `pdf:bgcolor`) set dvipdfmx's background colour,
+    /// which fills each page from then on when the page ends, once, unless
+    /// it is white (pdfdoc.c's `doc_fill_page_background`). TL's
+    /// spotxcolor test sets `background gray 1` on page 4: xdvipdfmx paints
+    /// nothing, the port painted a white page; a background set on one page
+    /// was also missing from the next.
+    #[test]
+    fn the_background_lasts_and_white_is_not_painted() {
+        // the page's fills and the fill colours told before them
+        fn fills(b: &Built) -> Vec<Vec<f64>> {
+            let mut col = Vec::new();
+            let mut out = Vec::new();
+            for it in &b.dl.items {
+                match it {
+                    Item::FillColor(c) => col = c.0.clone(),
+                    Item::Path(_) => out.push(col.clone()),
+                    _ => {}
+                }
+            }
+            out
+        }
+        let mut doc = Doc::new();
+        let mut page = |body: Vec<u8>, n: u32| {
+            let b = Builder::page(&mut doc, &NoTfm, 1000, n, &page_bytes(&body)).unwrap();
+            fills(&b)
+        };
+        assert_eq!(page(special("background gray 0.5"), 1), [vec![0.5]]);
+        assert_eq!(page(Vec::new(), 2), [vec![0.5]]);
+        assert!(page(special("background gray 1"), 3).is_empty());
+        let mut two = special("background rgb 1 0 0");
+        two.extend(special("pdf:bgcolor [0 1 0]"));
+        assert_eq!(page(two, 4), [vec![0.0, 1.0, 0.0]]);
+        assert!(page(special("background cmyk 0 0 0 0"), 5).is_empty());
     }
 
     /// `pdf:bcolor`/`pdf:scolor` with `fill` and `stroke` (spc_pdfm.c),
