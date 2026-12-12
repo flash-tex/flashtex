@@ -6,10 +6,10 @@ gate a branch must pass is proportional to what it changed.
 
 | Piece | What it does |
 |---|---|
-| `ci.yml` | Tiered. **`merge_group` runs only the gate** (target ≤ 12 min with engine parity, ≤ 5 without): workspace build, the touched crates' fmt/clippy/tests, the licence boundary, the bundled inventory, the generated-table gates, trip, etrip and pdfTeX's regression tests on Linux, and the **new engine's parity gates** (lockstep, P-T1/P-T2 on the fixtures, the engine's tests; three shards on the NixOS PC) when the group touches engine-affecting paths. **After the merge** (push to `main`, and nightly): the Mac app, the iPad simulator, the Rust workspace on Linux and macOS, `flashtex-xetex`, every macOS leg, fixed forward through the `main-red` issue (the PR's owner fixes within 2 h or the Commander reverts). **Pull requests** run the gate's set (engine parity on GitHub-hosted Ubuntu), plus the Mac app, the iPad and the old engine's fixtures only when they touch `apps/`. |
+| `ci.yml` | Tiered. **`merge_group` runs only the gate** (target ≤ 12 min with engine parity, ≤ 5 without): workspace build, the touched crates' fmt/clippy/tests, the licence boundary, the bundled inventory, the generated-table gates, trip, etrip and pdfTeX's regression tests on Linux, and the **new engine's parity gates** (lockstep, P-T1/P-T2 on the fixtures, the engine's tests; three shards on the NixOS PC) when the group touches engine-affecting paths. **After the merge** (push to `main`, and nightly): the Mac app, the iPad simulator, the Rust workspace on Linux and macOS, `flashtex-xetex`, every macOS leg, fixed forward through the `main-red` issue (the PR's owner fixes within 2 h or the Commander reverts). **Pull requests** run the gate's set (engine parity on GitHub-hosted Ubuntu), plus the Mac app, the iPad and the macOS parity fixtures (`parity fixtures (self-hosted|GitHub-hosted macOS)`; the old engine's job until S7) only when they touch `apps/`. |
 | `nightly.yml` | On a schedule (08:17 UTC) and on demand: the heavy suites. The parity scoreboard's `arxiv` (149 pinned e-prints) and `templates` tiers on a self-hosted Mac with TeX Live; the new engine's **T2** (LaTeX suites) and fixture-wide **incremental soundness** test on the NixOS PC; the macOS legs that left the merge queue; the whole workspace in the **debug** profile on both OSes, which nothing else covers; the tests of every crate in `scripts/rust-test-exclude.txt` and the clippy of every crate in `scripts/clippy-debt.txt`, without gating, so a list that can shrink is noticed within a day. |
 | `sweeps.yml` | On demand (`gh workflow run sweeps.yml -f ref=<branch>`) or the `run-sweeps` label: the incremental engine's **soundness sweeps** (gates.sh's sound-a … sound-d, span, readers), sharded across GitHub-hosted Ubuntu jobs, one summary table. Lanes run their sweeps here; timing runs on the M1 Max (`t7-reference.yml`). See [`sweeps.yml`](#sweepsyml-the-soundness-sweeps-on-hosted-runners). |
-| `t7-reference.yml` | Nightly (04:23 UTC, main) and on demand (`gh workflow run t7-reference.yml -f ref=<branch> [-f docs=…] [-f quick=true] [-f t7_args='…']`): **T7, the P4 gate's latency number** (DESIGN §8, §12), `scripts/t7-reference.sh` on the heavy self-hosted M1 Max (mac-m1max-a-2, the owner's reference class) with all its refusals. A refused run (battery, Low Power Mode, a speed limit, a load that does not settle: exit 4 or 3) passes with a warning and says why; a missed target (1) or a harness error (2) is red. The evidence directory is the artifact and `table.md` the run summary. Never overlaps itself or the heavy runner's other jobs (`flashtex-mac-heavy`); 120-minute limit. |
+| `t7-reference.yml` | Nightly (04:23 UTC, main) and on demand (`gh workflow run t7-reference.yml -f ref=<branch> [-f docs=…] [-f quick=true] [-f t7_args='…']`): **T7, the P4 gate's latency number** (DESIGN §8, §12), `scripts/t7-reference.sh` on the heavy self-hosted M1 Max (mac-m1max-a-2, the owner's reference class) with all its refusals. A refused run (battery, Low Power Mode, a speed limit, a load that does not settle: exit 4 or 3) passes with a warning and says why; a missed target (1) or a harness error (2) is red. The evidence directory is the artifact and `table.md` the run summary. Never overlaps itself or the heavy runner's other jobs (`flashtex-mac-heavy`); 120-minute limit. **Runs only while the repository variable `FLASHTEX_HEAVY_MAC` is 1** (a reference Mac with the `flashtex-heavy` label is registered); otherwise a one-step hosted job warns "T7 NOT MEASURED" instead of queueing for a runner that does not exist (mac-m1max-a-2 left in October 2026). |
 | `t7-hosted.yml` | On demand (`gh workflow run t7-hosted.yml -f ref=<branch> [-f docs=…] [-f quick=true]`) or a push to `t7-hosted/**`: **a T7 smoke run on a GitHub-hosted Apple-Silicon Mac** (macos-15, M1 VM, 3 vCPU), `scripts/t7-reference.sh --force`: always NON-REFERENCE, never the P4 number. It proves the harness runs every document (the ten T7 documents and infdesc by default) and phase: a harness error (exit 2) is red; missed rows (1) pass with a warning and are listed in the run summary. |
 | `notex-gate.yml` | Weekly (Mondays 05:17 UTC, `flash-tex/flashtex` only), on demand, and from `bundle-publish.yml` on the packed bundle: the **no-TeX-Live gate** (DESIGN §4.4, D12). On a hosted Mac with no TeX Live, the engine builds its format from the published bundle and compiles `tools/bundle/tl2026/gate.json` (parity fixtures and a 30-paper arXiv sample); each PDF must equal TeX Live's pdflatex byte for byte, apart from `gaps.json`. Not part of `CI required`. |
 | `release.yml` | On a `v*` tag or a manual run with a version: builds the helpers, packages `FlashTeX.app` into `FlashTeX.dmg` (signed + notarized when the secrets exist), tars the CLI tools for macOS arm64 and Linux x86_64, publishes the GitHub release with `SHA256SUMS`, then points the website at it. |
@@ -267,6 +267,26 @@ do nothing" is one click, not an investigation.
 Target: a `merge_group` run's critical path **≤ 12 minutes when the group
 touches the engine, ≤ 5 minutes otherwise**.
 
+**On the NixOS PC, with a hosted fallback (2026-11-01).** The gate's jobs are
+minutes long but waited up to 64 minutes for GitHub-hosted runners (the org's
+free plan runs about ten at once, shared with every pull request). When
+`FLASHTEX_SELFHOSTED_LINUX` is 1 and neither the group's own pull request nor
+any pull request in the queue is cross-repository (§9.3; a failed lookup counts
+as a fork), `plan` sets `gate_route=pc`: `build`, `quick`, the checks' Linux leg
+and the engine's parity (three shards) run as `build-pc`, `quick-pc`,
+`checks-pc` and `engine-parity` on the PC's existing runners, each with a warm
+per-runner build directory (`scripts/ci/pc-gate-target.sh`). The hosted
+`gate-pc` job (`scripts/ci/gate-pc.py supervise`) watches them: all passed is
+the gate's result; one failed is red; one not picked up within **5 minutes**
+(`gate_pc_wait`) sends the whole gate to the `*-fallback` copies on hosted
+runners, and a PC job that starts later stands down in seconds. Why 5: a free PC
+runner starts a job in seconds (wait p50 0, p75 1.6 min), one still waiting at
+5 minutes is behind a lane's long job (p90 14), and a hosted job waits 1–3
+minutes at the median. `CI required` (the only required check) judges the PC
+jobs through `gate-pc`'s outputs, never through `needs`, so a PC job that is
+never picked up cannot hold the queue. To try it by hand:
+`gh workflow run ci.yml --ref <branch> -f gate_only=true -f gate_runner=pc [-f gate_pc_wait=0]`.
+
 | Job | Runner | What |
 |---|---|---|
 | `plan` | ubuntu | tier, deduplication, runner choice, path filters |
@@ -423,8 +443,10 @@ slowest shard, not the sum. Two jobs carry the shards:
   once), pull requests and every push to `main`. Described below.
 * **`engine parity (NixOS, <shard>)`**, three shards (lockstep, P-T fixtures,
   engine tests), on the `flashtex-linux` runners (the owner's PC, TeX Live 2026
-  first on their `PATH`): only a full manual run (`workflow_dispatch` without
-  `gate_only`, PC switch on) — never a pull request (§9.3). Each shard keeps a **per-runner**
+  first on their `PATH`): a merge group on the PC route (`gate-pc`), every push
+  to `main` (since 2026-11-08) and a full manual run (`workflow_dispatch` without
+  `gate_only`), PC switch on, each supervised by `gate-pc` with the hosted
+  `engine-parity-fallback` after 5 minutes — never a pull request (§9.3). Each shard keeps a **per-runner**
   `CARGO_TARGET_DIR` under `~/.cache/flashtex-ci/<runner>/` (the warm cache: a
   run rebuilds only what changed). Per runner, not one shared directory: cargo
   locks a target directory for a whole build, so shards sharing one would build
@@ -671,8 +693,9 @@ Routing uses the same eligibility as the Macs but its own switch,
 `FLASHTEX_SELFHOSTED_LINUX` (unset: it follows `FLASHTEX_SELFHOSTED_MAC`):
 `plan`'s `selfhosted_linux` output is `true` for merge_group, push to main and
 workflow_dispatch when that switch is `1` — never for `pull_request` or a
-branch push. In `ci.yml` the PC now runs **only engine parity on a full manual
-run** (`engine_nixos` in `plan`); nothing in the merge queue waits for it. Until
+branch push. In `ci.yml` the PC runs the merge queue's Linux legs (`gate-pc`,
+above), and engine parity on every push to `main` and on a full manual run
+(`engine_nixos` in `plan`); nothing waits for it more than 5 minutes. Until
 2026-10-05 it ran the workspace build, the Linux leg of the Rust workspace and
 engine parity in every merge group, and up to 8 groups at a time queued for its
 three runners (up to 50 minutes; with the slice's CPU cap, the three runners also
