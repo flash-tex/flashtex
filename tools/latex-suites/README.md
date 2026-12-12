@@ -314,7 +314,13 @@ per-engine diff scoping through it, `-c`/`-e` command shape).
 ## Pins
 
 `PINS.txt` holds `<repo> <tag> <sha>` for `latex2e`/`latex3`, matching the
-installed TeX Live (now: format `2025-11-01`, expl3 `2026-01-19`). `fetch.sh`
+board's pinned oracle, the `texlive/texlive` image that `p5-scoreboard.yml` and
+`nightly.yml` pin by digest (now: format `2026-11-01`, expl3 `2026-11-26`, image of
+2026-12-06; until 2026-12-12 they matched MacTeX's format `2025-11-01`, expl3
+`2026-01-19`). On a Mac whose MacTeX is older than the pins, `run.py`'s exit code
+against `EXPECTED-FAILURES.txt` does not describe that tree; the gate is
+`engine-parity.sh t2`, which compares the engine with the reference on the same
+tree (`compare_failures.py`). `fetch.sh`
 shallow-clones them into `.cache/` (git-ignored; never committed) and aborts
 on SHA mismatch. To bump: read the installed `\fmtversion` (`kpsewhich
 latex.ltx`) and `\ExplFileDate` (`kpsewhich expl3.sty`), find the matching

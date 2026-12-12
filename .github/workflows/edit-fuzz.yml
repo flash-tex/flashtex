@@ -63,7 +63,7 @@ jobs:
       FLASHTEX_REQUIRE_TEXLIVE: "1"
       TEXLIVE_IMAGE: texlive/texlive@sha256:961215b30a17099ee677cedbb9163fe755ebca1d7e8b0b9fa73248a2f53bd198
       # (scheme-full, unicode-m3.yml's: the Unicode fixtures' fonts)
-      TEXLIVE_FULL: texlive/texlive@sha256:a7ae4dfa9d521b5db14446872fa488b839021d1f604d0a3c74461784895f2a67
+      TEXLIVE_FULL: texlive/texlive@sha256:eab4fd9417b9cbbdf2bc4e74cba339b8430c74efe35232ec95eb648119ca5064
       SOURCE_DATE_EPOCH: "0"
       FORCE_SOURCE_DATE: "1"
     steps:
