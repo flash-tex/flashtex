@@ -99,6 +99,9 @@
 //! peak. The rerun's own result is shipped whatever it is, and replays stay
 //! off until a compile ends below 7/8 (a host), so a document that stays
 //! near the limit is compiled once per edit, without replays.
+//! A compile that converges ends in the old run's allocator, so the check
+//! subtracts the debt its history carries ([`mem_debt`], BOX-MEMO.md §18):
+//! a converged pass is checked as one that ran to its end.
 //!
 //! Not covered (the residual the ruling accepts, BOX-MEMO.md K8 and §18): a
 //! document pdfTeX stops on only because the normal path's drift took more
@@ -181,6 +184,28 @@ thread_local! {
     static REPLAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Replays and recordings are switched off (`set_replays_off`).
     static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many words less room than `hi_mem_min - lo_mem_max` the run's
+    /// history had where the engine now is ([`mem_debt`]): set when a
+    /// checkpoint is restored, from what a convergence left in it.
+    static DEBT: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+
+/// The words of main memory a state's allocator shows free less than the
+/// history it stands for had ("Near the limit", converged compiles): a
+/// compile that converges keeps the old run's states from the convergence
+/// point on, whose `lo_mem_max` and `hi_mem_min` are the old run's,
+/// while the new run had taken more of main memory (or less) by that point.
+/// Each checkpoint keeps the debt the run had when it was taken
+/// (`Globals::checkpoint`); a convergence adds the difference to the old
+/// run's later ones (`crate::incr`), and a restore sets the debt to its
+/// checkpoint's. A run from the format has none.
+pub fn mem_debt() -> i32 {
+    DEBT.with(|d| d.get())
+}
+
+/// See [`mem_debt`].
+pub fn set_mem_debt(d: i32) {
+    DEBT.with(|c| c.set(d));
 }
 
 /// A call was replayed.
@@ -192,6 +217,7 @@ pub(crate) fn note_replay() {
 /// yet.
 pub fn new_run() {
     REPLAYS.with(|r| r.set(0));
+    DEBT.with(|d| d.set(0));
     MEM_FULL.with(|f| f.set(false));
     MEM_NEAR.with(|f| f.set(false));
 }
@@ -345,10 +371,19 @@ impl Globals {
     /// `catch_exit` for a resident one, not a run its host paused): if it
     /// came within an eighth of main memory's end, it is treated as one that
     /// ran out (module documentation, "Near the limit").
+    /// The room counts the run's history ([`mem_debt`]): a compile that
+    /// converged ends in the old run's allocator, less what the new run
+    /// had taken more by the convergence point.
     pub fn flashtex_cap_run_end(&mut self) {
-        if self.hi_mem_min - self.lo_mem_max < mem_max / 8 {
+        if i64::from(self.cap_room()) - i64::from(mem_debt()) < i64::from(mem_max / 8) {
             self.cap_mem_full(true);
         }
+    }
+
+    /// The words neither kind of node has taken yet, `hi_mem_min -
+    /// lo_mem_max` (module documentation, "Near the limit").
+    pub fn cap_room(&self) -> i32 {
+        self.hi_mem_min - self.lo_mem_max
     }
 
     pub fn flashtex_cap_mem_full(&mut self) {

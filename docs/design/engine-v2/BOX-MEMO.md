@@ -1108,13 +1108,20 @@ the format with replays and recordings off, by piece 2's path, and that run is s
   report's `cold_reason` for `incr`, and in `host`'s report mode (`cold-after-memory`,
   `cold-after-memory-near`). The tests assert the reason, so a near-limit test cannot pass on
   piece 2 by accident (REVIEW-6 on #2502).
-- Not settled: an incremental compile that converges early (the host stops the run and keeps the
-  previous run's tail) does not reach `catch_exit`'s end check. The structural comparison does not
-  require `lo_mem_max` and `hi_mem_min` to be equal (`iso::scalar_covered` counts them as the
-  allocator's bookkeeping), so the converged run's room is not shown to equal the previous run's
-  checked end. A compile carrying replays that converges with less room than the previous run had
-  is therefore not checked; whether that can put it within an eighth when the previous run was not
-  is open (#2502's review, item 4).
+- A compile that converges (the Commander's ruling on #2502's item 4). The host stops the new run
+  at the convergence point and keeps the old run's later states, whose `lo_mem_max` and
+  `hi_mem_min` are the old run's: the structural comparison does not require them to be equal
+  (`iso::scalar_covered` counts them as the allocator's bookkeeping). The run that finishes the pass
+  from the old run's last checkpoint therefore ends with the old run's room, though the new run may
+  have taken more of main memory by the convergence point. Each checkpoint now keeps its room and
+  the run's *debt*, the words less room its history had than its allocator shows
+  (`Globals::checkpoint`, `capacity::mem_debt`). A convergence adds the old run's room less the new
+  run's at the convergence point to the debt of the old run's checkpoints from there on (`crate::incr`),
+  a restore sets the run's debt to its checkpoint's, and the end check counts it
+  (`hi_mem_min - lo_mem_max - debt < mem_max/8`). So a converged pass that replayed and came within
+  an eighth of main memory's end is made again without replays, as one that did not converge is,
+  and so is every later pass of the compile. A checkpoint read from S₀'s or S₁'s file has no room on
+  record; a convergence with one of those adds nothing (the estimate a run from the format avoids).
 - Replays stay off until a compile ends below 7/8 of main memory (as after piece 2's overflow), so a
   document that stays near the limit is compiled once per edit, without replays, not twice.
 - Cost: one extra compile from the format, once, for a document that uses more than 7/8 of main
@@ -1127,6 +1134,12 @@ fourth call replayed and without piece 3 it said `[survived]` and exited 0 (it w
 487). With piece 3 the log and the exit status are the normal path's. `tests/incremental.rs`
 `a_run_that_replayed_and_ends_near_main_memorys_end_is_compiled_again` is the host's case: without
 piece 3 the edit's compile ends with status 0 and a PDF where the scratch run stops and removes it.
+`a_converged_pass_that_replayed_and_ends_near_main_memorys_end_is_compiled_again` is the converged
+case: the edit adds a box of about 660,000 words dropped again, so its two passes converge with a previous
+run that ended with about 1,000,000 words of room; without the debt neither pass is checked against
+the new run's room. `tests/intrinsics.rs`
+`a_run_that_replayed_and_ends_near_main_memorys_end_is_made_again` is the command-line case with D9
+on (REVIEW-6's item 2).
 
 **Known divergences (accepted by the ruling).**
 - A document that pdfTeX overflows only through a drift larger than an eighth of main memory

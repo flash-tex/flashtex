@@ -543,6 +543,61 @@ fn a_run_that_replayed_and_runs_out_of_main_memory_is_made_again() {
     assert!(!on.err.contains(common::MEMORY_NEARLY), "{}", on.err);
 }
 
+#[test]
+fn a_run_that_replayed_and_ends_near_main_memorys_end_is_made_again() {
+    // (#2309, the ruling's third piece, with D9 on; REVIEW-6's item 2) the
+    // case above with its steps stopped one before the step a replaying run
+    // runs out at: the normal path runs out of memory earlier (pdfTeX
+    // too), but with the fourth call replayed the run had room for every
+    // step and said `[survived]`. Nothing overflowed, so the second piece
+    // did not fire; the run ended within an eighth of main memory's end,
+    // so it is made again without replays, and the log is the normal
+    // path's
+    let case = |steps: usize| {
+        common::memory_drift_case_to(
+            "hook",
+            "\\def\\kloop{\\ifnum\\count3<1000 \\advance\\count3 1 \\kern0.1pt \\expandafter\\kloop\\fi}\n\
+             \\setbox0\\hbox{\\count3=0 \\kloop}\n\
+             \\def\\hook{\\begingroup\\global\\count2=1 \\ifnum\\pdfstrcmp{\\romannumeral30000000}{}=0 \\fi\\endgroup}",
+            &format!("\\def\\keep{{{}}}", "k".repeat(60_000)),
+            "\\global\\setbox\\count1=\\hbox{\\copy0\\copy0\\copy0\\copy0\\copy0\\copy0}",
+            steps,
+        )
+    };
+    // the last step's number before the overflow
+    let last = |log: &str| -> usize {
+        let at = log.find(common::MEMORY_FULL).expect(log);
+        log[..at]
+            .split_whitespace()
+            .rev()
+            .find_map(|w| w.parse().ok())
+            .expect("the last step's number")
+    };
+    let d = scratch("memory-near");
+    std::fs::write(d.join("t.tex"), case(10_000)).unwrap();
+    let normal = last(&run(&d, "off", "hook").log);
+    // with replays and without the rule: the step the replaying run runs
+    // out at
+    ENV.with(|e| e.borrow_mut().push(("FLASHTEX_MEM_RERUN", "0")));
+    let replaying = last(&run(&d, "on", "hook").log);
+    assert!(replaying > normal, "{replaying} {normal}");
+    let src = case(replaying - 1);
+    std::fs::write(d.join("t.tex"), &src).unwrap();
+    let on = run(&d, "on", "hook");
+    assert!(on.log.contains("[survived]"), "{}", on.log);
+    ENV.with(|e| e.borrow_mut().clear());
+    let off = run(&d, "off", "hook");
+    assert!(off.log.contains(common::MEMORY_FULL), "{}", off.log);
+    assert!(!off.log.contains("[survived]"), "{}", off.log);
+    assert!(!off.err.contains(common::MEMORY_AGAIN), "{}", off.err);
+    let on = run(&d, "on", "hook");
+    assert_eq!(off.log, on.log, "log with intrinsics on differs");
+    assert!(on.err.contains(common::MEMORY_AGAIN), "{}", on.err);
+    // the third piece fired (the replaying run survived), not the second
+    assert!(on.err.contains(common::MEMORY_NEARLY), "{}", on.err);
+    assert!(!on.err.contains(common::MEMORY_RAN_OUT), "{}", on.err);
+}
+
 /// `\globaldefs<0` turns every global assignment local (tex.web §1214): a
 /// replay of the hook's `\global` and `\gdef` operations would be wrong, so
 /// a negative value, like a positive one, is a precondition failure. Inside

@@ -7972,6 +7972,11 @@ impl Session {
                 lines: obs.shifts.clone(),
             };
             let notes_new = g.record_of(new_id)?.notes;
+            // #2309 (the Commander's ruling on #2502's item 4): the room the
+            // old run's history had at the convergence point, and the new
+            // run's there (the convergence test does not compare
+            // `lo_mem_max` and `hi_mem_min`, `iso::scalar_covered`)
+            let rooms = (g.mem_room_of(old), g.mem_room_of(new_id));
             g.redo_to_remapped_with(old, &in_remap, adopt.take())?;
             // READ-TRACK (`crate::dormant`): the dormant line's new words in
             // every kept state from the convergence point on, before the
@@ -7999,6 +8004,17 @@ impl Session {
             if let Some(at) = chain.iter().position(|&i| i == old) {
                 for &id in &chain[at..] {
                     self.reloc.entry(id).or_default().push(&step);
+                }
+                // #2309: those checkpoints now stand for a history that had
+                // the new run's room at the convergence point, not the old
+                // run's: what the new run took more (or less) is their
+                // debt, so the end check of the run that finishes the
+                // compile from one of them (`Globals::flashtex_cap_run_end`)
+                // counts it, as the end check of a compile that did not
+                // converge would. (Unknown for a checkpoint read from S₁'s
+                // file: then none.)
+                if let (Some(o), Some(n)) = rooms {
+                    g.add_mem_debt(&chain[at..], o - n);
                 }
             }
             // The journal: the new run's so far, then the old run's after
