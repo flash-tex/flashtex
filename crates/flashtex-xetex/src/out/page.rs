@@ -224,8 +224,12 @@ impl Stream {
     /// Tell the reader the fill colour and alpha `fill`/`alpha` (those of
     /// the state unless given) before something is painted with them.
     pub fn sync_fill(&mut self, fill: Option<&Col>, alpha: Option<f64>) {
+        // a pattern or separation colour set by PDF operators is in effect:
+        // what the operators set is drawn with, as in dvipdfmx (which writes
+        // a colour only at a colour special)
+        let keep = fill.is_none() && self.gs.odd_fill;
         let want = fill.cloned().unwrap_or_else(|| self.gs.fill.clone());
-        if want != self.gs.told_fill {
+        if !keep && want != self.gs.told_fill {
             self.push(Item::FillColor(Color(want.0.clone())));
             self.gs.told_fill = want;
         }
@@ -237,7 +241,7 @@ impl Stream {
     }
 
     pub fn sync_stroke(&mut self) {
-        if self.gs.stroke != self.gs.told_stroke {
+        if !self.gs.odd_stroke && self.gs.stroke != self.gs.told_stroke {
             self.push(Item::StrokeColor(Color(self.gs.stroke.0.clone())));
             self.gs.told_stroke = self.gs.stroke.clone();
         }
