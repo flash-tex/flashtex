@@ -386,7 +386,9 @@ impl<'a, M: Metrics> Builder<'a, M> {
     ) -> Result<Built, String> {
         let (w, h) = page_size(doc, bytes);
         if page_no == 1 {
-            doc.check_gotos = config_flags(bytes) & 0x10 == 0;
+            let (flags, grow) = first_page_config(bytes);
+            doc.check_gotos = flags & 0x10 == 0;
+            doc.annot_grow = grow;
         }
         let mut b = Builder {
             doc,
@@ -1084,6 +1086,9 @@ impl<'a, M: Metrics> Builder<'a, M> {
         } else {
             self.doc.tracking.as_ref().and_then(|t| t.goto.clone())
         };
+        // pdf_doc_break_annot: the rectangle grown by `-g`
+        let (gx, gy) = self.doc.annot_grow;
+        let r = [r[0] - gx, r[1] - gy, r[2] + gx, r[3] + gy];
         self.add_annot(dict, r, name, goto);
     }
 
@@ -1325,13 +1330,15 @@ fn link_action(d: &super::pdfobj::Dict) -> (LinkKind, Vec<u8>, Vec<u8>) {
     }
 }
 
-/// The `-C` flags the `dvipdfmx:config C …` specials of a page give, from
-/// TeX Live's default 0 (`dvipdfmx.cfg` has no `C`): dvipdfmx.c's
-/// `read_config_special` as its command line, `strtol(…, 0)`, a negative
-/// value replacing the flags and another or-ed in. dvipdfmx reads the first
-/// page's before it opens the document, so they decide `check_gotos`.
-fn config_flags(bytes: &[u8]) -> i64 {
+/// The first page's `dvipdfmx:config` specials as dvipdfmx's
+/// `read_config_special` reads them (dvipdfmx.c, before it opens the
+/// document): the `C` flags, a negative value replacing them and another
+/// or-ed in (they decide `check_gotos`), and `g`, the annotation grow
+/// amount (`-g x[,y]`, `dpx_util_read_length`, bp; y is x when not
+/// given), the last one given.
+fn first_page_config(bytes: &[u8]) -> (i64, (f64, f64)) {
     let mut flags: i64 = 0;
+    let mut grow = (0.0, 0.0);
     for s in super::special::scan_specials(bytes) {
         let mut p = super::pdfobj::Parser::new(&s);
         let Some(w) = p.word() else { continue };
@@ -1341,19 +1348,60 @@ fn config_flags(bytes: &[u8]) -> i64 {
             _ => continue,
         };
         let mut q = super::pdfobj::Parser::new(rest);
-        if q.word() != Some(b"C") {
-            continue;
-        }
-        let Some(v) = q.word().and_then(strtol0) else {
-            continue;
-        };
-        if v < 0 {
-            flags = -v;
-        } else {
-            flags |= v;
+        match q.word() {
+            Some(b"C") => {
+                let Some(v) = q.word().and_then(strtol0) else {
+                    continue;
+                };
+                if v < 0 {
+                    flags = -v;
+                } else {
+                    flags |= v;
+                }
+            }
+            Some(b"g") => {
+                let Some(arg) = q.word() else { continue };
+                let arg = String::from_utf8_lossy(arg).into_owned();
+                let g = match arg.split_once(',') {
+                    Some((x, y)) => read_length(x).zip(read_length(y)),
+                    None => read_length(&arg).map(|x| (x, x)),
+                };
+                if let Some(g) = g {
+                    grow = g;
+                }
+            }
+            _ => {}
         }
     }
-    flags
+    (flags, grow)
+}
+
+/// dpxutil.c's `dpx_util_read_length` with no magnification: a decimal
+/// number and an optional unit (`true` allowed before it), in bp; `None`
+/// for no number or an unknown unit.
+fn read_length(s: &str) -> Option<f64> {
+    let s = s.trim_start();
+    let n = s
+        .char_indices()
+        .take_while(|&(i, c)| c.is_ascii_digit() || c == '.' || (i == 0 && (c == '-' || c == '+')))
+        .count();
+    let v: f64 = s[..n].parse().ok()?;
+    let unit = s[n..].trim();
+    let unit = unit.strip_prefix("true").map_or(unit, str::trim_start);
+    let u = match unit {
+        "" => 1.0,
+        "pt" => 72.0 / 72.27,
+        "in" => 72.0,
+        "cm" => 72.0 / 2.54,
+        "mm" => 72.0 / 25.4,
+        "bp" => 1.0,
+        "pc" => 12.0 * 72.0 / 72.27,
+        "dd" => 1238.0 / 1157.0 * 72.0 / 72.27,
+        "cc" => 12.0 * 1238.0 / 1157.0 * 72.0 / 72.27,
+        "sp" => 72.0 / (72.27 * 65536.0),
+        _ => return None,
+    };
+    Some(v * u)
 }
 
 /// C's `strtol(s, NULL, 0)` of a whole word: an optional sign, then `0x`
@@ -1511,6 +1559,78 @@ pub(crate) mod tests {
                 (uri, a.rect)
             })
             .collect()
+    }
+
+    /// `dvipdfmx:config g 1.0pt` on the first page grows every tracked
+    /// link by 1 pt on each side (dvipdfmx's `-g`, pdf_doc_break_annot), as
+    /// on page 2; `g 2pt,3pt` gives the two sides their own amounts. TL's
+    /// hvextern manual sets it: xdvipdfmx's links were 1 pt larger all
+    /// round than the port's.
+    #[test]
+    fn links_grow_by_the_first_pages_config_g() {
+        let pt = |x: f64| (x * 65536.0).round() as i32;
+        let bp = 72.0 / 72.27;
+        let close = |a: f64, b: f64| (a - b).abs() < 2e-5;
+        let page = |config: &str| {
+            let mut body = special(config);
+            body.extend(special(
+                "dvipdfmx:catch_phantom true height 8pt depth 1.5pt",
+            ));
+            body.extend(link("a"));
+            body.extend(right4(pt(20.0)));
+            body.extend(special("pdf:eann"));
+            body
+        };
+        let mut doc = Doc::new();
+        let plain = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&page("x:none"))).unwrap();
+        let r0 = links(&plain)[0].1;
+        let mut doc = Doc::new();
+        let b1 = Builder::page(
+            &mut doc,
+            &NoTfm,
+            1000,
+            1,
+            &page_bytes(&page("dvipdfmx:config g 1.0pt")),
+        )
+        .unwrap();
+        let b2 = Builder::page(&mut doc, &NoTfm, 1000, 2, &page_bytes(&page("x:none"))).unwrap();
+        for b in [&b1, &b2] {
+            let r = links(b)[0].1;
+            for i in 0..4 {
+                let d = if i < 2 { -bp } else { bp };
+                assert!(close(r[i], r0[i] + d), "{r:?} {r0:?}");
+            }
+        }
+        let mut doc = Doc::new();
+        let b = Builder::page(
+            &mut doc,
+            &NoTfm,
+            1000,
+            1,
+            &page_bytes(&page("dvipdfmx:config g 2pt,3pt")),
+        )
+        .unwrap();
+        let r = links(&b)[0].1;
+        assert!(
+            close(r[0], r0[0] - 2.0 * bp) && close(r[1], r0[1] - 3.0 * bp),
+            "{r:?}"
+        );
+        assert!(
+            close(r[2], r0[2] + 2.0 * bp) && close(r[3], r0[3] + 3.0 * bp),
+            "{r:?}"
+        );
+        // config specials after the first page change nothing
+        let mut doc = Doc::new();
+        let _ = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&page("x:none"))).unwrap();
+        let b = Builder::page(
+            &mut doc,
+            &NoTfm,
+            1000,
+            2,
+            &page_bytes(&page("dvipdfmx:config g 1pt")),
+        )
+        .unwrap();
+        assert_eq!(links(&b)[0].1, r0);
     }
 
     /// `dvipdfmx:catch_phantom`, rules and `pdf:nolink` inside
