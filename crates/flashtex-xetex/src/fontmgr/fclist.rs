@@ -317,8 +317,14 @@ mod tests {
             bucket(&otf)
         );
         // Directory order in (opentype first), fontconfig's out.
+        // (leaked: the key's names outlive every face it is asked about)
+        let empty: &'static PatternNames = Box::leak(Box::new(PatternNames {
+            full_names: Vec::new(),
+            families: Vec::new(),
+            styles: Vec::new(),
+        }));
         let order = fc_list_order(vec![otf.clone(), ttf], |_| {
-            (Path::new("/nonexistent"), 0, &EMPTY)
+            (Path::new("/nonexistent"), 0, empty)
         });
         // Faces that cannot be opened keep their order (bucket 0 each)...
         assert_eq!(order[0].file, otf.file);
@@ -482,10 +488,4 @@ mod tests {
             wrong
         );
     }
-
-    static EMPTY: PatternNames = PatternNames {
-        full_names: Vec::new(),
-        families: Vec::new(),
-        styles: Vec::new(),
-    };
 }

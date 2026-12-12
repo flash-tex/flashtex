@@ -725,10 +725,31 @@ fn the_platform_search_is_lazy_and_falls_back_to_every_font() {
     // its own full name finds nothing.
     let dup = spec("Bold", "Testa Bold Copy", "Testa-Bold", 700, BOLD, 0.0);
     std::fs::write(fonts.0.join("dup.otf"), face_bytes(&dup)).unwrap();
+    // Which file is the earlier depends on the catalog's order: the scan
+    // order, or on Linux fontconfig's hash of the (temporary) paths. The
+    // later file is skipped: no name finds it.
+    let copy_first = FontCatalog::scan(std::slice::from_ref(&fonts.0))
+        .faces()
+        .iter()
+        .find(|f| f.path.ends_with("dup.otf") || f.path.ends_with("Testa-Bold.otf"))
+        .unwrap()
+        .path
+        .ends_with("dup.otf");
+    let first = if copy_first { "dup.otf" } else { "Testa-Bold.otf" };
     let mut m = fonts.mgr();
     assert_eq!(find(&mut m, "Testa").as_deref(), Some("Testa-Regular"));
-    assert_eq!(find(&mut m, "Testa Bold Copy"), None);
-    assert_eq!(find(&mut m, "Testa Bold").as_deref(), Some("Testa-Bold"));
+    for name in ["Testa Bold", "Testa Bold Copy", "Testa-Bold"] {
+        let l = m.locate_with(name, 10 << 16, &mut |_, _| None);
+        // (the skipped file's full name may find nothing, or the kept face
+        // through the family and style)
+        if let Some(l) = l {
+            assert!(l.path.ends_with(first), "{name}: {}", l.path);
+        } else {
+            assert_eq!(name, if copy_first { "Testa Bold" } else { "Testa Bold Copy" });
+        }
+    }
+    let l = m.locate_with("Testa-Bold", 10 << 16, &mut |_, _| None).unwrap();
+    assert!(l.path.ends_with(first));
 }
 
 #[test]
