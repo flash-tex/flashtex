@@ -1828,6 +1828,18 @@ impl Core {
             }
         }
         debug_assert_eq!(back.len(), a.latest.len());
+        // (REVIEW-A on #2042: a chunk the move back took to its state at the
+        // checkpoint before and the redo does not bring back would stay
+        // there; the check below sees only the logs from `k` on, so this one
+        // is loud under the sweeps' verify too)
+        if verify.is_some() && back.len() != a.latest.len() {
+            eprintln!(
+                "FLASHTEX_VERIFY_PREPARED: a lazy move: the redo brings back {} of the {} chunks the move back took",
+                back.len(),
+                a.latest.len()
+            );
+            std::process::abort();
+        }
         self.copy_in(&a.at_to);
         self.copy_in(&back);
         let moved = a.at_to.len() + back.len();
