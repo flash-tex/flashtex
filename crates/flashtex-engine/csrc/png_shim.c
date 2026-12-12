@@ -84,6 +84,16 @@ ftpng *ftpng_open(const char *name, int *err)
     return p;
 }
 
+/* ftpng_open_mem's handles report an error by the longjmp alone: the
+ * engine's own decode of the same file prints libpng's message, once, as
+ * pdfTeX does (libpng's default error function would print it a second
+ * time from the worker). */
+static void quiet_error(png_structp png_ptr, png_const_charp msg)
+{
+    (void) msg;
+    png_longjmp(png_ptr, 1);
+}
+
 static void read_mem(png_structp png_ptr, png_bytep out, png_size_t n)
 {
     ftpng *p = (ftpng *) png_get_io_ptr(png_ptr);
@@ -107,7 +117,7 @@ ftpng *ftpng_open_mem(const unsigned char *data, size_t len, int *err)
     p->mem = data;
     p->mem_len = len;
     if ((p->png = png_create_read_struct(PNG_LIBPNG_VER_STRING,
-                                         NULL, NULL, warn)) == NULL) {
+                                         NULL, quiet_error, warn)) == NULL) {
         *err = 2;
         ftpng_close(p);
         return NULL;
