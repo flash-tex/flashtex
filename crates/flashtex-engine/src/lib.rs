@@ -38,11 +38,15 @@ pub mod bibtex;
 pub mod boxfrag;
 #[cfg(not(feature = "tex82"))]
 pub mod boxmemo;
+#[cfg(not(feature = "tex82"))]
+pub mod capacity;
 #[cfg(all(feature = "distribution", not(feature = "tex82")))]
 pub use flashtex_runtime::bundle;
 #[cfg(not(feature = "tex82"))]
 pub mod checkpoint;
 pub mod cli;
+#[cfg(not(feature = "tex82"))]
+pub mod csindex;
 #[cfg(not(feature = "tex82"))]
 pub mod diag;
 #[cfg(not(feature = "tex82"))]
@@ -54,6 +58,7 @@ pub mod fmtimage;
 #[cfg(feature = "distribution")]
 pub use flashtex_runtime::formats;
 pub use flashtex_runtime::fswatch;
+pub use flashtex_runtime::kpseinputs;
 pub mod generated;
 pub mod hashcache;
 #[cfg(not(feature = "tex82"))]

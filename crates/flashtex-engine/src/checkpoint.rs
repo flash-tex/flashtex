@@ -458,6 +458,11 @@ pub struct Pending {
     opens_tail: (usize, Vec<String>, Vec<Option<system::Instance>>),
     /// The read-set of the old run (at its latest state).
     rs_old: crate::readset::ReadSet,
+    /// The old run's external effects (`\write18`, pipes) from the
+    /// target's count on, which the restore cuts and a reattach puts back:
+    /// the next compile's barrier test counts them (`incr`'s
+    /// `old_effects_end`).
+    effects_tail: (usize, Vec<system::ExternalEffect>),
 }
 
 /// The anchor's bookkeeping `Globals::forget_anchor` clears
@@ -1328,6 +1333,10 @@ impl Globals {
             term.get(rec.terminal_len..).unwrap_or(&[]).to_vec(),
         );
         let notes_tail = (rec.notes, crate::diag::notes_from(rec.notes));
+        let effects_tail = (
+            rec.effects_len,
+            system::external_effects_since(rec.effects_len),
+        );
         let rs_old = self.layer().rs.clone();
         self.spill_scalars();
         let t_pre = t0.elapsed();
@@ -1350,6 +1359,7 @@ impl Globals {
             records,
             rs_old,
             opens_tail,
+            effects_tail,
         });
         let r = self
             .restore_ext(&rec)
@@ -1487,6 +1497,7 @@ impl Globals {
             records,
             rs_old,
             opens_tail,
+            effects_tail,
         } = p;
         self.spill_scalars();
         if lazy {
@@ -1577,6 +1588,8 @@ impl Globals {
         crate::diag::append(&notes_tail.1, 0);
         system::truncate_opens(opens_tail.0);
         system::append_opens_kept(&opens_tail.1, &opens_tail.2);
+        system::truncate_external_effects(effects_tail.0);
+        system::append_external_effects(&effects_tail.1);
         let r = self.restore_ext(&live);
         if std::env::var_os("FLASHTEX_INCR_DEBUG").is_some() {
             let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
@@ -1726,6 +1739,7 @@ impl Globals {
             records,
             rs_old,
             opens_tail,
+            effects_tail,
         } = p;
         system::guard_outputs(vec![]);
         let at_id: ExtRecord = if branch.ids().first() == Some(&id) {
@@ -1926,6 +1940,13 @@ impl Globals {
                 }
             }
         }
+        // (before the old run's bytes go back: what the new run wrote last
+        // to a file the old run opens again later, `keep_instances_before_jump`)
+        system::keep_instances_before_jump(
+            now.opens,
+            old_opens_after(usize::MAX),
+            &open_outputs(&now),
+        );
         // Output files: the new run's bytes up to their length now, then the
         // old run's from their length at `id`. A file open at `id` is
         // spliced there; one the old run opened (again) after `id` is the
@@ -1999,6 +2020,11 @@ impl Globals {
             .to_vec();
         system::truncate_opens(now.opens);
         system::append_opens_kept(&old_after, &old_kept);
+        // The external effects likewise: the new run's, then the old run's
+        // after `id` (the convergence test has their counts equal at `id`).
+        system::truncate_external_effects(now.effects_len);
+        let eskip = at_id.effects_len.saturating_sub(effects_tail.0);
+        system::append_external_effects(effects_tail.1.get(eskip..).unwrap_or(&[]));
         system::truncate_terminal(now.terminal_len);
         let skip = at_id.terminal_len.saturating_sub(terminal_tail.0);
         system::append_terminal(terminal_tail.1.get(skip..).unwrap_or(&[]));
@@ -2059,6 +2085,31 @@ impl Globals {
             }
         }
         records.retain(|(i, _)| ids.contains(i));
+    }
+
+    /// Drop checkpoint `id` alone, keeping every other one. The newest goes
+    /// as if it had never been taken (`Arena::drop_newest`, where
+    /// `retain_checkpoints` keeps the newest): the open log becomes the
+    /// previous checkpoint's, and so does the line journal since it.
+    ///
+    /// Precondition: `id` is its caller's own, made and given up within a
+    /// stretch of the run (the intrinsics verifier's, BOX-MEMO's full
+    /// verification); never one a page, a restart point or a pending
+    /// branch still holds.
+    pub fn drop_checkpoint(&mut self, id: CheckpointId) {
+        let pending = self.layer_ref().is_some_and(|l| l.pending.is_some());
+        if pending || self.arena.checkpoint_ids().last() != Some(&id) {
+            // (a pending branch may start at the newest: `retain_checkpoints`
+            // keeps it)
+            self.retain_checkpoints(&|k| k != id);
+            return;
+        }
+        self.arena.drop_newest();
+        let records = &mut self.layer().records;
+        if let Some(k) = records.iter().rposition(|(i, _)| *i == id) {
+            let (_, r) = records.remove(k);
+            crate::lineshift::unrecord(r.lines.here);
+        }
     }
 
     /// `retain_checkpoints` for the pending branch (the old run's future,
