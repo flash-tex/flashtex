@@ -345,7 +345,7 @@ jobs:
           # with no queueing, where the PC's three runners queued the gate for
           # up to 50 minutes). The PC twin runs only on a full manual run with
           # its switch on (and the PC keeps nightly.yml's suites).
-          # Since 2026-11-08 (lane GATES) also on the push to main, which waits
+          # From 2026-11-08 (lane GATES) to 2026-12-12 also on the push to main, which waits
           # for nobody: gate-pc supervises the PC shards there too and falls
           # back to the hosted ones after gate_pc_wait minutes, so a busy or
           # offline PC (11-03 to 11-08) costs main's run 5 minutes, and a free
@@ -403,9 +403,13 @@ jobs:
             if [ "$gate_route" = "pc" ]; then
               engine_nixos=true
             elif [ "$selfhosted_linux" = "true" ] && [ "$tier" = "all" ]; then
-              # A full manual run, or the push to main: selfhosted_linux is
-              # only ever true for those, merge groups and gate-only runs.
-              case "$EVENT" in workflow_dispatch|push) engine_nixos=true ;; esac
+              # A full manual run only. Not the push to main since 2026-12-12
+              # (lane CI-FLOW): the merge group already ran these shards on the
+              # PC against the very commit main now points at, and with two PC
+              # runners main's three shards halved the merge queue's rate. On
+              # main they run hosted (engine_hosted), which also keeps the
+              # Actions caches warm for pull requests.
+              case "$EVENT" in workflow_dispatch) engine_nixos=true ;; esac
             fi
             if [ "$engine_nixos" != "true" ] || [ "$ENGINE_PARITY_HOSTED" = "true" ]; then
               engine_hosted=true
