@@ -366,6 +366,23 @@ final class DocumentFilesTests: XCTestCase {
         XCTAssertEqual(model.activeText, "Hello edited\n")
     }
 
+    /// A UTF-8 file that starts with a byte-order mark: opened, it is
+    /// unchanged on disk (not "modified externally"), and it saves.
+    func testUTF8FileWithAByteOrderMarkIsUnchangedAndSaves() throws {
+        let dir = try tempDir("bom")
+        let url = dir.appendingPathComponent("paper.tex")
+        try (Data([0xEF, 0xBB, 0xBF]) + Data("Hello\n".utf8)).write(to: url)
+        let model = ShellModel()
+        model.files.policy = .disabled(reason: "test: no helper binary")
+        XCTAssertEqual(model.openTex(at: url), .opened)
+        XCTAssertEqual(model.checkDiskStatus(), .unchanged, "the file as opened")
+        XCTAssertNil(model.files.conflict)
+        model.updateActiveText(model.activeText + "More.\n")
+        XCTAssertTrue(model.saveTex(), model.captureNote ?? "")
+        XCTAssertNil(model.files.conflict)
+        XCTAssertEqual(model.checkDiskStatus(), .unchanged, "after its own save")
+    }
+
     /// A discarded buffer restored after its file vanished has no file on
     /// disk holding it: it is unsaved, so quitting asks, autosave writes it
     /// (recreating the file) and opening another file asks again. It read as
@@ -471,6 +488,133 @@ final class DocumentFilesTests: XCTestCase {
         XCTAssertTrue(model.saveTex())
         XCTAssertEqual(try disk(url), "edited\n")
         XCTAssertFalse(model.isDirty)
+    }
+
+    /// Autosave never restarts the helper under a save still unanswered: a
+    /// restart (the helper is rebound when requests are outstanding) dropped
+    /// the late receipt, so the user's own write later read as "modified on
+    /// disk". The pass is deferred instead and runs once the reply landed.
+    func testAutosaveWaitsForAnUnansweredSaveInsteadOfRestartingTheHelper() async throws {
+        let dir = try tempDir("autosave-busy")
+        let url = dir.appendingPathComponent("paper.tex")
+        try "base\n".write(to: url, atomically: true, encoding: .utf8)
+        let autosave = EditorPreferences.shared.autosave
+        EditorPreferences.shared.autosave = true
+        defer { EditorPreferences.shared.autosave = autosave }
+
+        let model = ShellModel()
+        model.files.policy = fake([])
+        model.files.helperTimeout = 0.4
+        XCTAssertEqual(model.openTex(at: url), .opened)
+        model.documentWatcher.stop() // as in the late-receipt test: the watcher is not what this pins
+        model.files.policy = fake(["--mode", "late", "--delay", "1.2"])
+
+        model.updateActiveText("first\n")
+        model.flushPendingAutosave() // times out: the reply is outstanding
+        XCTAssertTrue(model.files.helperBusy)
+        let restarts = model.files.helperRestarts // (the policy change above restarted it once)
+        model.updateActiveText("second\n")
+        model.flushPendingAutosave() // the helper is busy: deferred, not restarted
+        XCTAssertEqual(model.files.helperRestarts, restarts, "no restart under an unanswered save")
+        try await waitUntil("the late receipt for 'first' to be reconciled",
+                            state: { "savedText=\(model.savedText ?? "nil") late=\(model.files.lateReplies) restarts=\(model.files.helperRestarts)" }) {
+            model.savedText == "first\n"
+        }
+        XCTAssertNil(model.files.conflict)
+        // The deferred pass runs now and is no conflict: its expectation is the reconciled text.
+        model.files.policy = fake([])
+        model.flushPendingAutosave()
+        XCTAssertNil(model.files.conflict, model.captureNote ?? "")
+        XCTAssertEqual(try disk(url), "second\n")
+        XCTAssertFalse(model.isDirty)
+    }
+
+    /// The same deferral with no quiet time (`FLASHTEX_AUTOSAVE_MS=0`, the
+    /// synchronous setting): the deferred pass is re-armed on a timer. It
+    /// went through `scheduleAutosave()`, which performs the pass at once at
+    /// 0, so the busy helper deferred it again, recursively, on the main
+    /// thread, until the stack overflowed (the test process crashes there).
+    func testAutosaveDeferralWithNoQuietTimeIsATimerNotRecursion() async throws {
+        let dir = try tempDir("autosave-busy-zero")
+        let url = dir.appendingPathComponent("paper.tex")
+        try "base\n".write(to: url, atomically: true, encoding: .utf8)
+        let autosave = EditorPreferences.shared.autosave
+        EditorPreferences.shared.autosave = true
+        defer { EditorPreferences.shared.autosave = autosave }
+
+        let model = ShellModel()
+        model.files.policy = fake([])
+        model.files.helperTimeout = 0.4
+        XCTAssertEqual(model.openTex(at: url), .opened)
+        model.documentWatcher.stop()
+        model.files.policy = fake(["--mode", "late", "--delay", "1.2"])
+        model.autosaveSuppressed = false // the live path, as in the app
+        model.autosaveDelay = 0          // FLASHTEX_AUTOSAVE_MS=0
+        model.autosaveRetryDelay = 600   // the retry stays armed for the test to run by hand
+
+        model.updateActiveText("first\n") // saved at once; times out: the reply is outstanding
+        XCTAssertTrue(model.files.helperBusy)
+        let restarts = model.files.helperRestarts
+        model.updateActiveText("second\n") // the helper is busy: deferred to a timer, and this returns
+        XCTAssertTrue(model.autosavePending, "the deferred pass is armed again")
+        XCTAssertEqual(model.files.helperRestarts, restarts, "no restart under an unanswered save")
+        try await waitUntil("the late receipt for 'first' to be reconciled",
+                            state: { "savedText=\(model.savedText ?? "nil") late=\(model.files.lateReplies)" }) {
+            model.savedText == "first\n"
+        }
+        model.files.policy = fake([])
+        model.flushPendingAutosave() // the armed retry, now
+        XCTAssertNil(model.files.conflict, model.captureNote ?? "")
+        XCTAssertEqual(try disk(url), "second\n")
+        XCTAssertFalse(model.isDirty)
+    }
+
+    /// A deferral that ended without a pass going ahead (here: the retry ran
+    /// with autosave switched off) leaves no start behind. Before, the start
+    /// was cleared only when a pass saved, so the next busy spell measured
+    /// from it, counted as past the limit at once, and restarted the helper
+    /// under an unanswered save: the late receipt was dropped (S-REVIEW
+    /// MINOR on #2443).
+    func testADeferralThatEndedLeavesNoStartBehind() async throws {
+        let dir = try tempDir("autosave-busy-stale")
+        let url = dir.appendingPathComponent("paper.tex")
+        try "base\n".write(to: url, atomically: true, encoding: .utf8)
+        let autosave = EditorPreferences.shared.autosave
+        EditorPreferences.shared.autosave = true
+        defer { EditorPreferences.shared.autosave = autosave }
+
+        let model = ShellModel()
+        model.files.policy = fake([])
+        model.files.helperTimeout = 0.4 // the restart limit is max(2 x 0.4, 1) = 1 s
+        XCTAssertEqual(model.openTex(at: url), .opened)
+        model.documentWatcher.stop()
+        model.files.policy = fake(["--mode", "late", "--delay", "4"])
+
+        model.updateActiveText("first\n")
+        model.flushPendingAutosave() // times out: the reply is outstanding
+        XCTAssertTrue(model.files.helperBusy)
+        let restarts = model.files.helperRestarts
+        model.updateActiveText("second\n")
+        model.flushPendingAutosave() // deferred: the deferral starts now
+        XCTAssertTrue(model.autosavePending)
+        EditorPreferences.shared.autosave = false
+        model.flushPendingAutosave() // the retry runs with autosave off: the deferral is over
+        XCTAssertFalse(model.autosavePending)
+
+        try await pump(1.2) // past the 1 s limit, measured from that old start
+        XCTAssertTrue(model.files.helperBusy, "the first save's reply is still outstanding")
+        EditorPreferences.shared.autosave = true
+        model.updateActiveText("third\n")
+        model.flushPendingAutosave() // a new busy spell: deferred again, not a restart
+        XCTAssertEqual(model.files.helperRestarts, restarts, "no restart under an unanswered save")
+        XCTAssertTrue(model.autosavePending, "the deferred pass is armed again")
+        try await waitUntil("the late receipt for 'first' to be reconciled",
+                            state: { "savedText=\(model.savedText ?? "nil") late=\(model.files.lateReplies) restarts=\(model.files.helperRestarts)" }) {
+            model.savedText == "first\n"
+        }
+        model.files.policy = fake([])
+        model.flushPendingAutosave()
+        XCTAssertEqual(try disk(url), "third\n")
     }
 
     func testLateSaveReceiptIsReconciledWithoutLosingLaterEdits() async throws {
@@ -657,6 +801,186 @@ final class DocumentFilesTests: XCTestCase {
         XCTAssertEqual(model.files.lateReplies.count, 1, "only the save answered late: \(model.files.lateReplies)")
         XCTAssertEqual(model.activeText, "edited\n", "the buffer is untouched")
         model.documentWatcher.stop()
+    }
+
+    /// Lane APP-LAG-AUDIT: the timed autosave never holds the main thread
+    /// for the helper. It used to hash the buffer twice, JSON-encode it and
+    /// wait for the helper's compare-and-replace (two fsyncs) on main: tens
+    /// of milliseconds at 3 MB at every typing pause, up to `helperTimeout`
+    /// with a slow helper. Here the fake answers every save 1 s late (well
+    /// inside the wait): the autosave returns at once, its outcome is applied
+    /// when the reply comes, a ⌘S made while it is in flight waits for it and
+    /// finds no conflict with its write, and a member is saved the same way.
+    func testTimedAutosaveWaitsForTheHelperOffTheMainThread() async throws {
+        let dir = try tempDir("bg-autosave")
+        let url = dir.appendingPathComponent("paper.tex")
+        try "base\n".write(to: url, atomically: true, encoding: .utf8)
+        try "chapter\n".write(to: dir.appendingPathComponent("chapter.tex"), atomically: true, encoding: .utf8)
+        let originalAutosave = EditorPreferences.shared.autosave
+        EditorPreferences.shared.autosave = true
+        addTeardownBlock { @MainActor in EditorPreferences.shared.autosave = originalAutosave }
+
+        let model = ShellModel()
+        model.files.policy = fake([])
+        model.files.helperTimeout = 20
+        XCTAssertEqual(model.openTex(at: url), .opened)
+        let opened = await model.project.openDocument("chapter.tex")
+        XCTAssertEqual(opened, .opened(path: "chapter.tex"))
+        // The fake's own write fires the watcher, whose probe would go to the
+        // same slow fake; DocumentWatcherTests cover the watcher.
+        model.documentWatcher.stop()
+        model.files.policy = fake(["--mode", "late", "--delay", "1"])
+        let restartsBefore = model.files.helperRestarts
+
+        // 1. The entry: the autosave returns before the reply.
+        model.updateActiveText("edited\n")
+        var t0 = Date()
+        model.flushPendingAutosave(inBackground: true)
+        var held = Date().timeIntervalSince(t0)
+        XCTAssertLessThan(held, 0.6, "the autosave held the main thread for the helper's reply (\(held) s)")
+        XCTAssertEqual(model.files.backgroundSavesSent, 1)
+        XCTAssertTrue(model.files.backgroundSavesInFlight)
+        XCTAssertTrue(model.isDirty, "saved only once the reply is applied")
+        try await waitUntil("the background save to be applied",
+                            state: { "savedText=\(model.savedText ?? "nil") note=\(model.captureNote ?? "nil") status=\(model.files.status)" }) {
+            model.savedText == "edited\n"
+        }
+        XCTAssertFalse(model.files.backgroundSavesInFlight)
+        XCTAssertFalse(model.isDirty)
+        XCTAssertEqual(try disk(url), "edited\n")
+        XCTAssertEqual(model.captureNote, "Saved paper.tex")
+        XCTAssertNil(model.files.conflict)
+        XCTAssertEqual(model.files.lateReplies, [], "the reply came inside the wait")
+
+        // 2. ⌘S while an autosave is in flight: it waits for that save, then
+        // saves against the baseline it moved (no spurious conflict).
+        model.updateActiveText("edited twice\n")
+        model.flushPendingAutosave(inBackground: true)
+        XCTAssertTrue(model.files.backgroundSavesInFlight)
+        model.updateActiveText("edited thrice\n")
+        XCTAssertTrue(model.saveTex(), "⌘S after the autosave's own write: \(model.captureNote ?? "nil")")
+        XCTAssertFalse(model.files.backgroundSavesInFlight, "the ⌘S settled the autosave first")
+        XCTAssertNil(model.files.conflict)
+        XCTAssertEqual(try disk(url), "edited thrice\n")
+        XCTAssertEqual(model.savedText, "edited thrice\n")
+        XCTAssertFalse(model.isDirty)
+
+        // 3. A member, the same way.
+        guard case .switched = model.project.switchDocument(to: "chapter.tex") else { return XCTFail("no switch to chapter.tex") }
+        model.updateActiveText("chapter edited\n")
+        XCTAssertTrue(model.project.isDirty("chapter.tex"))
+        t0 = Date()
+        model.flushPendingAutosave(inBackground: true)
+        held = Date().timeIntervalSince(t0)
+        XCTAssertLessThan(held, 0.6, "the member's autosave held the main thread (\(held) s)")
+        XCTAssertEqual(model.files.backgroundSavesSent, 3)
+        try await waitUntil("the member's background save to be applied",
+                            state: { "dirty=\(model.project.isDirty("chapter.tex")) status=\(model.files.status)" }) {
+            !model.project.isDirty("chapter.tex")
+        }
+        XCTAssertEqual(try disk(dir.appendingPathComponent("chapter.tex")), "chapter edited\n")
+        XCTAssertNil(model.project.saveConflict(for: "chapter.tex"))
+        XCTAssertEqual(model.files.helperRestarts, restartsBefore + 1, "only the policy switch restarted the helper; no reply was lost")
+        XCTAssertEqual(model.files.lateReplies, [])
+    }
+
+    /// REVIEW-E (#2277): the unsaved-edit checks (the quit question, Open,
+    /// Reload, restore) settle an autosave in flight before they look. They
+    /// used to count the edits it was writing as unsaved: ⌘Q asked to save
+    /// them, and Don't Save answered while the autosave wrote them anyway.
+    /// Edits typed while it was out stay unsaved, and are the only ones asked about.
+    func testUnsavedChecksSettleTheAutosaveInFlight() async throws {
+        let dir = try tempDir("bg-autosave-dirty")
+        let url = dir.appendingPathComponent("paper.tex")
+        try "base\n".write(to: url, atomically: true, encoding: .utf8)
+        let originalAutosave = EditorPreferences.shared.autosave
+        EditorPreferences.shared.autosave = true
+        addTeardownBlock { @MainActor in EditorPreferences.shared.autosave = originalAutosave }
+
+        let model = ShellModel()
+        model.files.policy = fake([])
+        model.files.helperTimeout = 20
+        XCTAssertEqual(model.openTex(at: url), .opened)
+        model.documentWatcher.stop()
+        model.files.policy = fake(["--mode", "late", "--delay", "1"])
+
+        // 1. Quitting while the autosave is out: nothing is unsaved once it lands.
+        model.updateActiveText("edited\n")
+        model.flushPendingAutosave(inBackground: true)
+        XCTAssertTrue(model.files.backgroundSavesInFlight)
+        XCTAssertFalse(AppDelegate.quitNeedsAsking(model), "the quit question counted the edits the autosave was writing")
+        XCTAssertFalse(model.files.backgroundSavesInFlight)
+        XCTAssertEqual(try disk(url), "edited\n")
+        XCTAssertEqual(model.savedText, "edited\n")
+
+        // 2. Open/Reload's check, the same way.
+        model.updateActiveText("edited twice\n")
+        model.flushPendingAutosave(inBackground: true)
+        XCTAssertTrue(model.files.backgroundSavesInFlight)
+        XCTAssertFalse(model.hasUnsavedDocuments, "Open/Reload counted the edits the autosave was writing")
+        XCTAssertEqual(try disk(url), "edited twice\n")
+
+        // 3. Typed on while it was out: those edits (only) are unsaved.
+        model.updateActiveText("edited thrice\n")
+        model.flushPendingAutosave(inBackground: true)
+        model.updateActiveText("edited four times\n")
+        XCTAssertTrue(AppDelegate.quitNeedsAsking(model))
+        XCTAssertEqual(model.savedText, "edited thrice\n")
+        XCTAssertEqual(try disk(url), "edited thrice\n")
+        XCTAssertTrue(model.hasUnsavedDocuments)
+        XCTAssertNil(model.files.conflict)
+    }
+
+    /// REVIEW-E (#2277): a ⌘S made while the autosave chain's first save is
+    /// out waits for that save only, and the chain never writes the document
+    /// the ⌘S saved a second time. The settle used to wait for every save
+    /// the chain started meanwhile (the next document's too), and that next
+    /// one was the very member the ⌘S then saved again.
+    func testASaveDuringTheAutosaveChainWaitsForOneSaveAndWritesOnce() async throws {
+        let dir = try tempDir("bg-autosave-chain")
+        let url = dir.appendingPathComponent("paper.tex")
+        let chapterURL = dir.appendingPathComponent("chapter.tex")
+        try "base\n".write(to: url, atomically: true, encoding: .utf8)
+        try "chapter\n".write(to: chapterURL, atomically: true, encoding: .utf8)
+        let originalAutosave = EditorPreferences.shared.autosave
+        EditorPreferences.shared.autosave = true
+        addTeardownBlock { @MainActor in EditorPreferences.shared.autosave = originalAutosave }
+
+        let model = ShellModel()
+        model.files.policy = fake([])
+        model.files.helperTimeout = 20
+        XCTAssertEqual(model.openTex(at: url), .opened)
+        let opened = await model.project.openDocument("chapter.tex")
+        XCTAssertEqual(opened, .opened(path: "chapter.tex"))
+        model.documentWatcher.stop()
+        guard case .switched = model.project.switchDocument(to: "chapter.tex") else { return XCTFail("no switch to chapter.tex") }
+        model.updateActiveText("chapter edited\n")
+        guard case .switched = model.project.switchDocument(to: "paper.tex") else { return XCTFail("no switch to paper.tex") }
+        model.updateActiveText("edited\n")
+        model.files.policy = fake(["--mode", "late", "--delay", "1"])
+
+        // The chain [paper.tex, chapter.tex]: the entry's save goes out first.
+        model.flushPendingAutosave(inBackground: true)
+        XCTAssertEqual(model.files.backgroundSavesSent, 1)
+        XCTAssertTrue(model.files.backgroundSaveInFlight(for: url))
+
+        // ⌘S on the member: settles the entry's save, then saves the member itself.
+        guard case .saved = model.project.saveDocumentNow("chapter.tex") else {
+            return XCTFail("the member's ⌘S failed: \(model.captureNote ?? "nil")")
+        }
+        XCTAssertEqual(model.files.backgroundSavesSent, 1, "the ⌘S waited for the chain's next save (the member it then saved again)")
+        XCTAssertFalse(model.files.backgroundSavesInFlight)
+        XCTAssertEqual(model.savedText, "edited\n")
+        XCTAssertFalse(model.project.isDirty("chapter.tex"))
+
+        // The chain goes on from a later turn and skips the member the ⌘S saved.
+        try await pump(0.5)
+        XCTAssertEqual(model.files.backgroundSavesSent, 1, "the chain wrote the member the ⌘S had saved")
+        XCTAssertFalse(model.files.backgroundSavesInFlight)
+        XCTAssertEqual(try disk(url), "edited\n")
+        XCTAssertEqual(try disk(chapterURL), "chapter edited\n")
+        XCTAssertNil(model.files.conflict)
+        XCTAssertNil(model.project.saveConflict(for: "chapter.tex"))
     }
 
     func testGarbageReplyIsAProtocolFailureNotASave() throws {
