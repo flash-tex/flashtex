@@ -112,9 +112,19 @@ def drop_stale_pdf(pdf):
         os.remove(pdf)
 
 
-def error_count(log_text):
-    """The errors a run's log reports: its lines that begin with `! ` (TeX's
-    `print_err`; `! Emergency stop.` and `! ==> Fatal error` included)."""
+def error_count(log_text, exit_code=None):
+    """The errors a run reports: none when it exited 0, else its log's lines
+    that begin with `! ` (TeX's `print_err`; `! Emergency stop.` and `! ==>
+    Fatal error` included).
+
+    pdfTeX exits 0 only when no error was issued (web2c's tex.ch: `uexit(1)`
+    when `history` is past `warning_issued`), so an exit of 0 is exact where
+    the log is not: a line TeX wraps at `max_print_line` can begin with `! `.
+    arXiv 2510.20094v2's overfull-box display wraps just before a cmsy `!`
+    (`\rightarrow`) at the default 79, so its pdflatex reference counted one
+    error that the candidate's run (TRACE_ENV's 10000) never wrote."""
+    if exit_code == 0:
+        return 0
     return len(re.findall(r"^! ", log_text, re.M))
 
 

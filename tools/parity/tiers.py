@@ -183,7 +183,7 @@ def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=
         cur = pharness.sha256_file(pdf)
         txt = pharness.read_text(logp)
         # the last pass's exit status (1 with --no-halt-on-error after an error) and its errors
-        meta["exit"], meta["errors"] = code, pcapture.error_count(txt)
+        meta["exit"], meta["errors"] = code, pcapture.error_count(txt, code)
         if cur == previous and "Rerun to get" not in txt:
             meta["ok"] = True
             break
