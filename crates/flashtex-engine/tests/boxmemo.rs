@@ -104,6 +104,13 @@ fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
         "{tag}: {}",
         verify.stats
     );
+    // the comparisons leave no checkpoint behind (#2141)
+    assert_eq!(
+        stat(&verify.stats, "checkpoints_at_end"),
+        0,
+        "{tag}: {}",
+        verify.stats
+    );
     // every admitted call is also compared on the whole engine state
     assert_eq!(
         stat(&verify.stats, "full_verified"),
@@ -173,6 +180,72 @@ fn the_key_falls_back() {
         .concat(),
     );
     assert!(stat(&s, "hits") >= 1, "{s}");
+}
+
+#[test]
+fn a_replay_keeps_the_normal_paths_capacity_errors() {
+    // (lane AUDIT-GROUPS, #2265) a replay pushes none of TeX's stacks, and
+    // the key holds no stack position: a call recorded with room to spare
+    // was replayed where its normal path stops with `TeX capacity
+    // exceeded` -- here six groups 250 levels deep (grouping levels=255),
+    // and four macro levels 9993 deep (input stack size=10000). On main the
+    // replay went on (`[survived 250]`). The parameter and save stacks
+    // follow
+    let s = check(
+        "capacity-levels",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure{\\begingroup\\begingroup\\begingroup\\begingroup\\begingroup\\begingroup\
+         \\setbox0\\hbox{\\vrule width 2pt}\\global\\dimen1=\\wd0 \\endgroup\\endgroup\\endgroup\\endgroup\\endgroup\\endgroup}\n\
+         \\measure\\measure\\measure\n\
+         \\def\\nest{\\begingroup\\ifnum\\currentgrouplevel<250 \\expandafter\\nest\\fi}\n\
+         \\nest\\measure\\message{[survived \\the\\currentgrouplevel]}\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+    // (the offer 250 levels deep is a miss of its own kind)
+    assert_eq!(stat(&s, "Room"), 1, "{s}");
+    let s = check(
+        "capacity-input",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\ia{\\ib\\relax}\\def\\ib{\\ic\\relax}\\def\\ic{\\id\\relax}\\def\\id{\\ie\\relax}\n\
+         \\def\\ie{\\if\\relax\\relax\\global\\dimen1=2pt\\fi\\relax}\n\
+         \\def\\measure{\\begingroup\\ia\\endgroup}\n\
+         \\measure\\measure\\measure\n\
+         \\def\\r{\\ifnum\\count1<9993 \\advance\\count1 1 \\expandafter\\r\\else\\count1=0 \\expandafter\\measure\\fi\\relax}\n\
+         \\r\\message{[survived]}\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+    assert_eq!(stat(&s, "Room"), 1, "{s}");
+    // the parameter stack (parameter stack size=20000): `\ia`'s nine
+    // arguments, under 2222 calls of `\r` that each hold nine
+    let s = check(
+        "capacity-param",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\ia#1#2#3#4#5#6#7#8#9{\\global\\dimen1=2pt\\relax}\n\
+         \\def\\measure{\\begingroup\\ia123456789\\endgroup}\n\
+         \\measure\\measure\\measure\n\
+         \\def\\r#1#2#3#4#5#6#7#8#9{\\ifnum\\count1<2221 \\advance\\count1 1 \\expandafter\\rr\\else\\count1=0 \\expandafter\\measure\\fi\\relax}\n\
+         \\def\\rr{\\r123456789}\n\
+         \\rr\\message{[survived]}\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+    assert_eq!(stat(&s, "Room"), 1, "{s}");
+    // the save stack (save size=200000): the call saves 510 registers in
+    // its group, 195 groups deep that each saved as many (1024 words a
+    // group, which leaves 313). Each group sets them to 1 and back to 0:
+    // e-TeX saves nothing for a value assigned again, and the registers
+    // must be what they were where the call was recorded (its key)
+    let s = check(
+        "capacity-save",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\setall{\\ifnum\\count255<255 \\count\\count255=1 \\dimen\\count255=1sp \\advance\\count255 1 \\expandafter\\setall\\fi}\n\
+         \\def\\zeroall{\\ifnum\\count255<255 \\count\\count255=0 \\dimen\\count255=0sp \\advance\\count255 1 \\expandafter\\zeroall\\fi}\n\
+         \\def\\measure{\\begingroup\\count255=0 \\setall\\setbox0\\hbox{\\vrule width 2pt}\\global\\dimen255=\\wd0 \\endgroup}\n\
+         \\measure\\measure\\measure\n\
+         \\def\\nest{\\begingroup\\count255=0 \\setall\\count255=0 \\zeroall\\count255=0 \\ifnum\\currentgrouplevel<195 \\expandafter\\nest\\fi}\n\
+         \\nest\\measure\\message{[survived \\the\\currentgrouplevel]}\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+    assert_eq!(stat(&s, "Room"), 1, "{s}");
 }
 
 #[test]
@@ -261,6 +334,36 @@ fn a_tail_that_reads_past_the_call_never_replays() {
          \\measure{2pt}2\\measure{2pt}2\\measure{2pt}2\\message{[\\the\\dimen1|\\the\\count1]}\\end\n",
     );
     assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
+fn material_left_at_the_adjust_heads_is_dead() {
+    // (#2264, lane FUZZ-REPLAY) a paragraph's line (tex.web §888), an
+    // `\\hbox` in vertical mode (§1076) and pdfTeX's `\\vadjust pre` move
+    // their `\\vadjust` material to `adjust_head` (`pre_adjust_head`) and
+    // leave its link pointing there; the box is freed later, at other
+    // places on the two paths. The full verifier walked those dead links
+    // and reported `box dimension differs` on a correct replay
+    for (tag, body) in [
+        ("adjust-par", "\\noindent\\vadjust{\\kern3pt}\\par"),
+        ("adjust-pre", "\\noindent\\vadjust pre{\\kern3pt}\\par"),
+        ("adjust-hbox", "\\hbox{\\vadjust{\\kern3pt}}"),
+    ] {
+        let s = check(
+            tag,
+            &[
+                "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+                 \\hsize=100pt \\tolerance=10000 \\parfillskip=0pt plus 1fil\n\
+                 \\def\\measure#1{\\setbox0\\vbox{",
+                body,
+                "}\\global\\dimen1=\\ht0 \\setbox0\\hbox{}}\n\
+                 \\measure{1}\\message{[\\the\\dimen1]}\\measure{1}\\message{[\\the\\dimen1]}\
+                 \\measure{1}\\message{[\\the\\dimen1]}\\end\n",
+            ]
+            .concat(),
+        );
+        assert!(stat(&s, "hits") >= 2, "{tag}: {s}");
+    }
 }
 
 #[test]
@@ -375,6 +478,35 @@ fn lastskip_glue_and_local_groups() {
          \\one\\one\\one\\end\n",
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn changes_a_call_makes_to_its_list_in_place() {
+    // (lane AUDIT-GROUPS, #2266) commands that change the call's list
+    // without appending to it: `\\over` on an empty math list sets
+    // `incompleat_noad` (tex.web §1181); `\\limits` sets the tail op
+    // noad's subtype (§1159); `^` fills the tail noad's script, with a
+    // group's list at its `}` (§1176, §1186); a letter `\\nullfont` lacks
+    // sets `space_factor` (§1034), in a box and in a paragraph. On main a
+    // replay left them all as they were: the math calls are refused now,
+    // and the space factor is replayed
+    let s = check(
+        "in-place",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\catcode`\\^=7 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0\n\
+         \\def\\measure#1{\\begingroup\\setbox0\\hbox{\\vrule width 2pt}\\global\\dimen1=\\wd0 \\endgroup#1}\n\
+         \\def\\m#1{\\setbox1\\hbox{$#1\\showlists$}}\n\
+         \\m{\\measure\\over}\\m{\\measure\\over}\\m{\\measure\\over}\n\
+         \\m{\\mathop{x}\\measure\\limits}\\m{\\mathop{x}\\measure\\limits}\\m{\\mathop{x}\\measure\\limits}\n\
+         \\m{x\\measure{^y}}\\m{x\\measure{^y}}\\m{x\\measure{^y}}\n\
+         \\m{x\\measure{^{yy}}}\\m{x\\measure{^{yy}}}\\m{x\\measure{^{yy}}}\n\
+         \\def\\h{\\setbox1\\hbox{\\spacefactor=1234 \\measure A\\message{[\\the\\spacefactor]}}}\n\
+         \\h\\h\\h\n\
+         \\def\\p{\\setbox1\\vbox{\\noindent\\spacefactor=1234 \\measure A\\message{[\\the\\spacefactor]}}}\n\
+         \\p\\p\\p\\end\n",
+    );
+    // (the space factor's calls replay, in the box and in the paragraph)
+    assert!(stat(&s, "hits") >= 4, "{s}");
 }
 
 #[test]
@@ -495,6 +627,24 @@ fn boxes_at_the_calls_level_not_its_own_never_replay() {
 }
 
 #[test]
+fn a_call_that_ends_its_paragraph_never_replays() {
+    // (lane AUDIT-GROUPS, #2268) `\\par\\noindent` in a call made in an
+    // empty paragraph: `end_graf` pops the paragraph and frees its head,
+    // which the next paragraph's `push_nest` takes back from `get_avail`,
+    // so the end check found the same list; the `\\parskip` glue went to
+    // the enclosing `\\vbox`. On main a replay dropped it
+    let s = check(
+        "repar",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0 \\parskip=3pt\n\
+         \\def\\measure{\\par\\noindent}\n\
+         \\def\\one{\\setbox1\\vbox{\\hrule\\noindent\\measure\\vrule width 1pt\\par}\\showbox1 }\n\
+         \\one\\one\\one\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
 fn a_box_made_in_a_group_is_not_the_calls_after_it() {
     // (lane FANCYHDR, a hole found on the way) a box register the call sets
     // inside a group gets back its old box when the group ends; read after
@@ -557,6 +707,100 @@ fn protrusion_around_a_replayed_call_is_the_normal_paths() {
         &[("cmr10.tfm", tfm)],
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+/// (lane TESTGAPS2, #1977's loops [5]-[7]) `\measure`'s body reads `\foo`
+/// in place (changes/throughput.ch) in the way `read` says, after
+/// `defs`; three calls, then `\foo` becomes `\outer`, which makes the
+/// fourth call's reading of it an error ("Forbidden control sequence
+/// found while scanning ..."). A replay that kept the recording would
+/// skip the error: the log with BOX-MEMO on would lack it. `\foo` is in
+/// the key only because #1977 has those loops stand aside while a
+/// recording is in progress; calls 2 and 3 replay, call 4 misses.
+fn an_outer_control_sequence_read_in_place(tag: &str, defs: &str, read: &str) {
+    let s = check(
+        tag,
+        &format!(
+            "\\catcode`\\{{=1 \\catcode`\\}}=2 \\catcode`\\#=6 \\scrollmode\n\
+             \\def\\foo{{}}{defs}\n\
+             \\def\\measure#1{{\\begingroup\\setbox0\\hbox{{{read}\\vrule width #1}}\
+             \\global\\dimen1=\\wd0 \\endgroup}}\n\
+             \\measure{{1pt}}\\message{{[\\the\\dimen1]}}\\measure{{1pt}}\\message{{[\\the\\dimen1]}}\
+             \\measure{{1pt}}\\message{{[\\the\\dimen1]}}\n\
+             \\outer\\def\\foo{{}}\n\
+             \\measure{{1pt}}\\message{{[\\the\\dimen1]}}\\end\n"
+        ),
+    );
+    assert!(stat(&s, "recordings") >= 1, "{tag}: {s}");
+    assert_eq!(stat(&s, "hits"), 2, "{tag}: {s}");
+}
+
+#[test]
+fn an_outer_control_sequence_in_a_delimited_argument_is_in_the_key() {
+    // [5]: `macro_call`'s delimited parameter, matched in place. The
+    // loop starts after the argument's first stored token, which
+    // `get_token` reads as before; so `\foo` comes second.
+    an_outer_control_sequence_read_in_place("outer-delimited", "\\def\\eat#1.{}", "\\eat x\\foo.");
+}
+
+#[test]
+fn an_outer_control_sequence_in_a_braced_argument_is_in_the_key() {
+    // [6]: `macro_call`'s undelimited argument, a group copied in place
+    an_outer_control_sequence_read_in_place("outer-braced", "\\def\\eat#1{}", "\\eat{\\foo}");
+}
+
+#[test]
+fn an_outer_control_sequence_in_a_definition_is_in_the_key() {
+    // [7]: `scan_toks`'s body of a `\def`, copied in place
+    an_outer_control_sequence_read_in_place("outer-def", "", "\\def\\tmp{\\foo}");
+}
+
+#[test]
+fn a_font_identifier_made_by_a_call_never_replays() {
+    // (#2184) `\\font\\b=cmr10` of a font already loaded makes `\\b` the
+    // font's identifier (`eqtb[font_id_base+f]`, `font_id_text(f)`, what
+    // `\\the\\font` and box displays name) outside `eq_define`; `\\font\\c`
+    // between the calls makes it `\\c`. A replay would leave `\\c` where the
+    // call makes it `\\b` again, so the recording is abandoned and nothing
+    // replays
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "font-id",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0\n\
+         \\font\\a=cmr10 \\a\n\
+         \\def\\measure#1{\\begingroup\\font\\b=cmr10 \\setbox0\\hbox{\\b #1}\\global\\dimen1=\\wd0 \\endgroup}\n\
+         \\def\\show{\\setbox1\\hbox{x}\\showbox1 \\message{[\\expandafter\\string\\the\\font|\\the\\dimen1]}}\n\
+         \\measure{x}\\show\\measure{x}\\show\\font\\c=cmr10 \\show\\measure{x}\\show\
+         \\font\\c=cmr10 \\measure{x}\\show\\measure{x}\\show\\end\n",
+        &[("cmr10.tfm", tfm)],
+    );
+    // (`0` pins this fix's refusal. A later change that replays `\\font`
+    // and sets the identifier itself, #2184's other option, changes it)
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
+fn a_callers_parameter_read_past_the_call_is_not_the_calls() {
+    // (#2198) `\\count1=5` reads on past the body for more digits. The
+    // `#1` after `\\measure` in the caller pushes the caller's argument at
+    // the input level the body had, so its `7` and `\\relax` looked like the
+    // call's own. They are not in its key: once the argument is `8\\relax`
+    // the count is 58, not the recorded 57. Such a read is past the call
+    // and abandons the recording
+    let s = check(
+        "caller-param",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure{\\global\\count1=5}\\def\\caller#1{\\measure#1}\n\
+         \\def\\show{\\message{[\\the\\count1]}}\n\
+         \\caller{7\\relax}\\show\\caller{7\\relax}\\show\\caller{7\\relax}\\show\n\
+         \\caller{8\\relax}\\show\\caller{8\\relax}\\show\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert!(stat(&s, "Level") >= 1, "{s}");
 }
 
 #[test]
@@ -668,6 +912,23 @@ fn saved_discards_are_never_replayed() {
          \\vsize=100pt \\maxdepth=0pt \\output={\\measure{\\pagediscards}\\show\\setbox0\\box255 \\deadcycles=0 }\n\
          \\hrule height 1pt\\penalty-10000 \\vskip 7pt\\hrule height 1pt\\penalty-10000\n\
          \\vskip 7pt\\hrule height 1pt\\penalty-10000 \\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
+fn a_call_that_starts_an_empty_paragraph_never_replays() {
+    // (lane AUDIT-WRITES) `\\noindent\\par` at the call's own vertical level,
+    // on an empty list (here a `\\vbox` whose one line `\\lastbox` took
+    // back), appends nothing, but `new_graf` sets that list's `prev_graf` to
+    // 0 (tex.web §1091) outside `eq_define`, and `\\prevgraf` reads it. On
+    // main a replay left the line count: off `[0] [0] [0]`, on `[0] [1] [1]`
+    let s = check(
+        "prevgraf",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure#1{\\begingroup\\noindent\\par\\endgroup}\n\
+         \\def\\one{\\setbox2\\vbox{x\\par\\setbox3\\lastbox\\measure{}\\message{[\\the\\prevgraf]}}}\n\
+         \\one\\one\\one\\end\n",
     );
     assert_eq!(stat(&s, "hits"), 0, "{s}");
 }
