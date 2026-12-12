@@ -29,11 +29,16 @@ struct Run {
 
 /// Run `\input t` in INITEX with the intrinsics in `mode`.
 fn run(dir: &Path, mode: &str, names: &str) -> Run {
+    run_args(dir, mode, names, &["-ini", "\\input t"])
+}
+
+/// [`run`] with the command line `args`.
+fn run_args(dir: &Path, mode: &str, names: &str, args: &[&str]) -> Run {
     let pool = Path::new(env!("CARGO_MANIFEST_DIR")).join("pdftex.pool");
     let stats = dir.join(format!("stats-{mode}.txt"));
     let _ = std::fs::remove_file(&stats);
     let out = Command::new(env!("CARGO_BIN_EXE_flashtex-initex"))
-        .args(["-ini", "\\input t"])
+        .args(args)
         .current_dir(dir)
         .env("FLASHTEX_POOL", pool)
         .env("FLASHTEX_RESOLVER", "cwd")
@@ -71,11 +76,35 @@ fn stat(stats: &str, key: &str) -> u64 {
 /// Run `src` off, on and verify; the logs must agree and the verifier find
 /// nothing. Returns the "on" statistics.
 fn check(tag: &str, src: &str) -> String {
+    check_with(tag, src, &[], &["-ini", "\\input t"])
+}
+
+/// [`check`] in e-TeX's mode.
+fn check_etex(tag: &str, src: &str) -> String {
+    check_with(tag, src, &[], &["-ini", "-etex", "\\input t"])
+}
+
+/// [`check`], in e-TeX mode with `etex`.
+fn check_in(tag: &str, src: &str, etex: bool) -> String {
+    let args: &[&str] = if etex {
+        &["-ini", "-etex", "\\input t"]
+    } else {
+        &["-ini", "\\input t"]
+    };
+    check_with(tag, src, &[], args)
+}
+
+/// [`check`] with `files` (name, bytes) next to `t.tex`, and the command
+/// line `args`.
+fn check_with(tag: &str, src: &str, files: &[(&str, &[u8])], args: &[&str]) -> String {
     let d = scratch(tag);
+    for (n, b) in files {
+        std::fs::write(d.join(n), b).unwrap();
+    }
     std::fs::write(d.join("t.tex"), src).unwrap();
-    let off = run(&d, "off", "hook");
-    let on = run(&d, "on", "hook");
-    let verify = run(&d, "verify", "hook");
+    let off = run_args(&d, "off", "hook", args);
+    let on = run_args(&d, "on", "hook", args);
+    let verify = run_args(&d, "verify", "hook", args);
     assert_eq!(off.log, on.log, "{tag}: log with intrinsics on differs");
     assert_eq!(
         off.log, verify.log,
@@ -91,6 +120,13 @@ fn check(tag: &str, src: &str) -> String {
         stat(&verify.stats, "verified"),
         stat(&on.stats, "replays"),
         "{tag}"
+    );
+    // each check drops its checkpoint (#2141)
+    assert_eq!(
+        stat(&verify.stats, "checkpoints_at_end"),
+        0,
+        "{tag}: {}",
+        verify.stats
     );
     on.stats
 }
@@ -157,6 +193,56 @@ fn tracing_falls_back() {
     assert_eq!(stat(&s, "Tracing"), 1, "{s}");
 }
 
+/// In `error_stop_mode` an error answered with an empty line changes no
+/// count (`error` returns before `incr(error_count)`), `history` is already
+/// `error_message_issued` after an earlier error, and before the log is
+/// open (the first line, not `\input`) it writes no log and leaves the
+/// terminal at the start of a line. Before, the recording took such a run
+/// for pure and the replays dropped two of the three `Invalid code` errors.
+#[test]
+fn an_error_answered_at_the_terminal_is_not_pure() {
+    let d = scratch("err");
+    let pool = Path::new(env!("CARGO_MANIFEST_DIR")).join("pdftex.pool");
+    let errors = |mode: &str| {
+        let stats = d.join(format!("stats-{mode}.txt"));
+        let mut child = Command::new(env!("CARGO_BIN_EXE_flashtex-initex"))
+            .args([
+                "-ini",
+                "\\catcode`\\{=1 \\catcode`\\}=2 \\undefined\
+                 \\def\\hook{\\catcode1=300 }\\hook\\hook\\hook\\end",
+            ])
+            .current_dir(&d)
+            .env("FLASHTEX_POOL", &pool)
+            .env("FLASHTEX_RESOLVER", "cwd")
+            .env("SOURCE_DATE_EPOCH", "0")
+            .env("FORCE_SOURCE_DATE", "1")
+            .env("FLASHTEX_INTRINSICS", mode)
+            .env("FLASHTEX_INTRINSIC_NAMES", "hook")
+            .env("FLASHTEX_INTRINSICS_STATS", &stats)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run flashtex-initex");
+        use std::io::Write;
+        // an empty answer to each prompt (EOF at a prompt is a fatal error)
+        let _ = child.stdin.take().unwrap().write_all(b"\n\n\n\n\n\n");
+        let out = child.wait_with_output().unwrap();
+        let term = String::from_utf8_lossy(&out.stdout).into_owned();
+        let s = std::fs::read_to_string(&stats).unwrap_or_default();
+        (term.matches("! Invalid code").count(), s)
+    };
+    let (off, _) = errors("off");
+    assert_eq!(off, 3);
+    let (on, s) = errors("on");
+    assert_eq!(on, 3, "{s}");
+    assert_eq!(stat(&s, "replays"), 0, "{s}");
+    assert_eq!(stat(&s, "Error"), 1, "{s}");
+    let (verify, s) = errors("verify");
+    assert_eq!(verify, 3, "{s}");
+    assert_eq!(stat(&s, "verify_differences"), 0, "{s}");
+}
+
 #[test]
 fn impure_macro_is_not_replayed() {
     // \message writes to the log; \hbox typesets; \aftergroup leaves the group
@@ -174,6 +260,46 @@ fn impure_macro_is_not_replayed() {
         let s = check(tag, &src);
         assert_eq!(stat(&s, "replays"), 0, "{tag}: {s}");
     }
+}
+
+/// `print_cs` prints a control symbol with a space after it when its
+/// character is a letter, so a run that prints one (here e-TeX's
+/// `\detokenize`, which `\edef`'s `scan_toks` runs itself, not through
+/// `expand`) reads that character's category. Before, nothing recorded it:
+/// the hook kept replaying `\@ ` after `\@` stopped being a letter.
+#[test]
+fn a_printed_control_symbol_reads_its_characters_category() {
+    let s = check_etex(
+        "detok",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\scrollmode\\catcode`\\@=11\n\
+         \\def\\hook{\\edef\\w{\\detokenize{\\@}}}\n\
+         \\hook\\hook\\message{[\\meaning\\w]}\\catcode`\\@=12\n\
+         \\hook\\message{[\\meaning\\w]}\\hook\\message{[\\meaning\\w]}\\end\n",
+    );
+    // calls 2 and 4 replay; call 3 sees the new category and records again
+    assert_eq!(stat(&s, "replays"), 2, "{s}");
+    assert_eq!(stat(&s, "Deps"), 1, "{s}");
+}
+
+#[test]
+fn everyeof_read_past_the_run_is_not_the_runs() {
+    // (#2199) `\\count1=5` reads on past the body for more digits; at the
+    // end of `u.tex` e-TeX pushes `\\everyeof` at the input level the body
+    // had, so `7\\relax` looked like the run's own. Once `\\everyeof` is
+    // `8\\relax` the count is 58, not the recorded 57: such a read is past
+    // the run and abandons the recording. (`\\relax` first: a call that is
+    // the first token of an `\\input` file is not offered.)
+    let s = check_with(
+        "everyeof",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\hook{\\global\\count1=5}\\def\\show{\\message{[\\the\\count1]}}\n\
+         \\everyeof{7\\relax}\\input u \\show\\input u \\show\\input u \\show\n\
+         \\everyeof{8\\relax}\\input u \\show\\input u \\show\\end\n",
+        &[("u.tex", &b"\\relax\\hook\n"[..])],
+        &["-ini", "-etex", "\\input t"],
+    );
+    assert_eq!(stat(&s, "replays"), 0, "{s}");
+    assert!(stat(&s, "Level") >= 1, "{s}");
 }
 
 #[test]
@@ -199,6 +325,25 @@ fn register_arithmetic_is_a_dependency() {
 }
 
 #[test]
+fn a_callers_parameter_read_past_the_run_is_not_the_runs() {
+    // (#2198) `\\count1=5` reads on past the body for more digits; the
+    // caller's `#1` pushes its argument at the input level the body had, so
+    // `7\\relax` looked like the run's own. Once the argument is `8\\relax`
+    // the count is 58, not the recorded 57: such a read is past the run and
+    // abandons the recording
+    let s = check(
+        "caller-param",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\hook{\\global\\count1=5}\\def\\caller#1{\\hook#1}\n\
+         \\def\\show{\\message{[\\the\\count1]}}\n\
+         \\caller{7\\relax}\\show\\caller{7\\relax}\\show\\caller{7\\relax}\\show\n\
+         \\caller{8\\relax}\\show\\caller{8\\relax}\\show\\end\n",
+    );
+    assert_eq!(stat(&s, "replays"), 0, "{s}");
+    assert!(stat(&s, "Level") >= 1, "{s}");
+}
+
+#[test]
 fn verify_all_on_the_test_file() {
     // every parameterless macro big_switch expands is a candidate
     let d = scratch("all");
@@ -215,6 +360,77 @@ fn verify_all_on_the_test_file() {
     assert_eq!(off.log, all.log);
     assert_eq!(stat(&all.stats, "verify_differences"), 0, "{}", all.stats);
     assert!(stat(&all.stats, "verified") >= 2, "{}", all.stats);
+}
+
+/// #2141: a check dropped its checkpoint with `retain_checkpoints`, which
+/// keeps the newest, so every check left one behind (its log kept every
+/// chunk the run wrote after it, and write logging stayed on). Over many
+/// checks, a `\shipout` and a redefined dependency (recorded again), the
+/// run ends with no checkpoint, its log as with the intrinsics off.
+#[test]
+fn checks_leave_no_checkpoint() {
+    let d = scratch("orphan");
+    let calls = "\\hook\\show".repeat(12);
+    std::fs::write(
+        d.join("t.tex"),
+        format!("{PRELUDE}{calls}\\shipout\\hbox{{}}{calls}\\def\\a{{x}}{calls}\\end\n"),
+    )
+    .unwrap();
+    let off = run(&d, "off", "hook");
+    let verify = run(&d, "verify", "hook");
+    assert_eq!(off.log, verify.log);
+    assert_eq!(
+        stat(&verify.stats, "verify_differences"),
+        0,
+        "{}",
+        verify.stats
+    );
+    assert!(stat(&verify.stats, "verified") >= 30, "{}", verify.stats);
+    assert_eq!(
+        stat(&verify.stats, "checkpoints_at_end"),
+        0,
+        "{}",
+        verify.stats
+    );
+}
+
+/// Both paths make a `\def`'s list from the same free node, so the `eqtb`
+/// entry they leave is the same word and only the tokens at that node can
+/// tell them apart. A replay that ends each list it makes with another
+/// token (`FLASHTEX_INTRINSICS_FAULT=token`) must be a difference in every
+/// verified call; before, the verifier compared such a list only by its
+/// reference count and passed both calls.
+#[test]
+fn verify_compares_a_list_at_the_same_node_by_its_tokens() {
+    let d = scratch("samenode");
+    std::fs::write(
+        d.join("t.tex"),
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\scrollmode\\def\\a{A}\\def\\b{B}\
+         \\def\\hook{\\def\\y{\\a\\b}}\n\
+         \\hook\\hook\\message{[\\meaning\\y]}\\hook\\message{[\\meaning\\y]}\\end\n",
+    )
+    .unwrap();
+    let pool = Path::new(env!("CARGO_MANIFEST_DIR")).join("pdftex.pool");
+    let stats = d.join("stats-fault.txt");
+    let out = Command::new(env!("CARGO_BIN_EXE_flashtex-initex"))
+        .args(["-ini", "\\input t"])
+        .current_dir(&d)
+        .env("FLASHTEX_POOL", pool)
+        .env("FLASHTEX_RESOLVER", "cwd")
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .env("FLASHTEX_INTRINSICS", "verify")
+        .env("FLASHTEX_INTRINSIC_NAMES", "hook")
+        .env("FLASHTEX_INTRINSICS_FAULT", "token")
+        .env("FLASHTEX_INTRINSICS_STATS", &stats)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run flashtex-initex");
+    assert!(out.status.code().is_some(), "{out:?}");
+    let s = std::fs::read_to_string(&stats).unwrap();
+    assert_eq!(stat(&s, "verified"), 2, "{s}");
+    assert_eq!(stat(&s, "verify_differences"), 2, "{s}");
+    assert!(s.contains("same node, tokens"), "{s}");
 }
 
 /// The `\tracingstats` memory lines of a log (`Memory usage before: ...`).
@@ -266,4 +482,153 @@ fn memory_usage_is_pdftex_s_while_replaying() {
         want,
         "the memory lines differ from pdftex's"
     );
+}
+
+#[test]
+fn a_replay_keeps_the_normal_paths_capacity_errors() {
+    // (lane AUDIT-OVERFLOW, #2308) a replay puts nothing in the buffer or
+    // the pool and pushes no input level: a call recorded with room to
+    // spare was replayed where its normal path stops with `TeX capacity
+    // exceeded` (on main: `[survived]`, exit 0), or, for the groups it
+    // makes again, stopped there with the replay's context instead of the
+    // call's
+    let h = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n";
+    let mut cases = common::capacity_cases("hook", "\\global\\count2=1 ", 3000, 6188);
+    // four macro levels, 9993 levels deep (stack_size=10000)
+    cases.push((
+        "! TeX capacity exceeded, sorry [input stack size=10000]",
+        format!(
+            "{h}\\def\\ia{{\\ib\\relax}}\\def\\ib{{\\ic\\relax}}\\def\\ic{{\\id\\relax}}\\def\\id{{\\ie\\relax}}\n\
+             \\def\\ie{{\\if\\relax\\relax\\global\\count2=2 \\fi\\relax}}\n\
+             \\def\\hook{{\\begingroup\\ia\\endgroup}}\n\\hook\\hook\\hook\n\
+             \\def\\s{{\\relax\\hook\\relax}}\
+             \\def\\r{{\\advance\\count1 1 \\ifnum\\count1<9993 \\expandafter\\r\\else\\expandafter\\s\\fi\\relax}}\n\
+             \\r\\message{{[survived]}}\\end\n"
+        ),
+    ));
+    // six groups at level 250 (grouping levels=255)
+    cases.push((
+        "! TeX capacity exceeded, sorry [grouping levels=255]",
+        format!(
+            "{h}\\def\\hook{{\\begingroup\\begingroup\\begingroup\\begingroup\\begingroup\\begingroup\
+             \\global\\count2=2 \\endgroup\\endgroup\\endgroup\\endgroup\\endgroup\\endgroup}}\n\
+             \\hook\\hook\\hook\n\
+             \\def\\nest{{\\begingroup\\advance\\count1 1 \\ifnum\\count1<250 \\expandafter\\nest\\fi}}\n\
+             \\nest\\relax\\hook\\message{{[survived]}}\\end\n"
+        ),
+    ));
+    for (i, (want, src)) in cases.into_iter().enumerate() {
+        let tag = format!("capacity-{i}");
+        let d = scratch(&tag);
+        std::fs::write(d.join("t.tex"), &src).unwrap();
+        let off = run(&d, "off", "hook");
+        assert!(off.log.contains(want), "{tag}: {}", off.log);
+        let s = check(&tag, &src);
+        assert!(stat(&s, "replays") >= 2, "{tag}: {s}");
+    }
+}
+
+/// `\globaldefs<0` turns every global assignment local (tex.web §1214): a
+/// replay of the hook's `\global` and `\gdef` operations would be wrong, so
+/// a negative value, like a positive one, is a precondition failure. Inside
+/// the group the hook's global assignments are local, and once the group
+/// ends `\n` and `\last` are again what was set before it.
+#[test]
+fn negative_globaldefs_falls_back() {
+    let s = check(
+        "pre-neg",
+        &format!(
+            "{PRELUDE}\\hook\\hook\\show\\n=99 \\def\\last{{X}}\\show\n\
+             {{\\globaldefs=-1 \\hook\\show\\hook\\show\\hook\\show}}\\show\n\
+             \\hook\\show\\n=98 \\def\\last{{Y}}\\globaldefs=-1 \\hook\\show\\globaldefs=0 \\show\\end\n"
+        ),
+    );
+    assert_eq!(stat(&s, "GlobalDefs"), 4, "{s}");
+}
+
+/// Each tracing parameter on its own stops a replay: the normal path would
+/// print what it traces (here `\tracingifs` the hook's `\ifx`, and
+/// `\tracingassigns` its assignments) and a replay prints nothing. In
+/// e-TeX mode: four of them are e-TeX's.
+#[test]
+fn each_tracing_parameter_falls_back_alone() {
+    for p in [
+        "tracingmacros",
+        "tracingcommands",
+        "tracingassigns",
+        "tracingrestores",
+        "tracinggroups",
+        "tracingifs",
+    ] {
+        let s = check_in(
+            &format!("trace-{p}"),
+            &format!("{PRELUDE}\\hook\\hook\\{p}=1 \\hook\\show\\{p}=0 \\hook\\show\\end\n"),
+            true,
+        );
+        assert_eq!(stat(&s, "Tracing"), 1, "{p}: {s}");
+    }
+}
+
+/// A dependency redefined globally (`\gdef`, `geq_define`) fails the guard
+/// as a local redefinition does (`eq_define`).
+#[test]
+fn a_global_redefinition_of_a_dependency_falls_back() {
+    let s = check(
+        "gredef",
+        &format!(
+            "{PRELUDE}\\hook\\hook\\show\n\\gdef\\a{{AA}}\\hook\\show\\hook\\show\n\
+             {{\\global\\let\\b=\\a}}\\hook\\show\\end\n"
+        ),
+    );
+    assert!(stat(&s, "Deps") >= 2, "{s}");
+}
+
+/// `\partokenname` (pdfTeX 1.40.24) changes the token a non-`\long`
+/// macro's argument may not hold. Recorded while it is `\x`, the hook
+/// passes `\par` to such a macro; once it is `\par` again the normal path
+/// stops with "Runaway argument", which a replay would skip.
+#[test]
+fn a_changed_par_token_falls_back() {
+    let s = check(
+        "partoken",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\foo#1{\\def\\got{#1}}\\def\\hook{\\foo{\\par}}\n\
+         \\partokenname\\x \\hook\\hook\\hook\\message{[\\meaning\\got]}\n\
+         \\partokenname\\par \\hook\\message{[\\meaning\\got]}\\end\n",
+    );
+    assert!(stat(&s, "replays") >= 1, "{s}");
+    assert_eq!(stat(&s, "ParToken"), 1, "{s}");
+}
+
+/// `\escapechar` is the first integer pair a recording keeps (the guard
+/// checks it with the macro's own meaning): a hook that prints a control
+/// sequence's name gives another name once `\escapechar` changes.
+#[test]
+fn a_changed_escapechar_falls_back() {
+    let s = check(
+        "escape",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\hook{\\edef\\w{\\string\\relax}}\n\
+         \\hook\\hook\\hook\\message{[\\meaning\\w]}\n\
+         \\escapechar=`\\/ \\hook\\message{[\\meaning\\w]}\\hook\\message{[\\meaning\\w]}\\end\n",
+    );
+    assert!(stat(&s, "replays") >= 2, "{s}");
+    assert!(stat(&s, "WordDeps") >= 1, "{s}");
+}
+
+/// `align_state` is part of the guard: recorded in a paragraph, a hook
+/// whose body holds an alignment tab is called again in an `\halign` cell,
+/// where the normal path's `&` ends the cell (tex.web §342) and a replay
+/// would only `\let`.
+#[test]
+fn a_changed_align_state_falls_back() {
+    let s = check(
+        "align",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\&=4 \\scrollmode\n\
+         \\def\\hook{\\let\\z=&}\n\
+         \\indent\\hook\\hook\\hook\\message{[\\meaning\\z]}\\par\n\
+         \\halign{#\\cr\\relax\\hook\\message{[\\meaning\\z]}\\cr}\\message{[\\meaning\\z]}\\end\n",
+    );
+    assert!(stat(&s, "replays") >= 1, "{s}");
+    assert!(stat(&s, "Align") >= 1, "{s}");
 }
