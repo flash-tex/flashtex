@@ -413,27 +413,11 @@ impl<M: Metrics> Builder<'_, M> {
         Some((f, s))
     }
 
-    /// `background SPEC`, `pdf:bgcolor SPEC`: the page's background, a
-    /// filled rectangle under everything else.
+    /// `background SPEC`, `pdf:bgcolor SPEC`: dvipdfmx's background colour
+    /// (`pdf_doc_set_bgcolor`), painted when a page ends
+    /// ([`Builder::fill_page_background`]).
     fn background(&mut self, c: Col) {
-        let page = self.streams.first_mut().expect("the page");
-        let [x0, y0, x1, y1] = page.dl.pdf_box;
-        page.dl.paths.push(Path {
-            paint: paint::FILL,
-            matrix: 0,
-            stroke: None,
-            segs: super::page::rect_segs(x0, y0, x1 - x0, y1 - y0),
-        });
-        let n = page.dl.paths.len() as u32 - 1;
-        // After the page's opening SAVE: under everything, in its own state.
-        let items = [
-            Item::Save,
-            Item::FillColor(flashtex_display_list::page::Color(c.0)),
-            Item::Path(n),
-            Item::Restore,
-        ];
-        let at = 1.min(page.dl.items.len());
-        page.dl.items.splice(at..at, items);
+        self.doc.bgcolor = Some(c);
     }
 
     fn x_special(&mut self, r: &[u8]) {
