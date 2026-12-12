@@ -580,7 +580,7 @@ final class EngineV3PagesView: NSView {
     @discardableResult
     func activate(_ link: DL3Link) -> EngineV3Links.Action? {
         guard let session, let model = session.model else { return nil }
-        let action = model.activateEngineV3Link(link, pages: session.pages.mapValues(\.page))
+        let action = model.activateEngineV3Link(link, pages: session.pages.mapValues(\.page), pageCount: session.pageCount)
         if case .reveal(let target) = action { reveal(target, explicit: true) }
         return action
     }
