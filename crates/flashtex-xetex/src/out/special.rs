@@ -1050,6 +1050,12 @@ impl<M: Metrics> Builder<'_, M> {
         match self.doc.named.get(&name).cloned() {
             Some(Named::Form(id)) => self.place_form(id, &t),
             Some(Named::Image(id)) => self.place_image(id, &t),
+            // spc_handler_pdfm_uxobj: an XObject not yet made is reserved
+            // (pdf_ximage_reserve) and placed; its `pdf:bxobj` makes it
+            None => {
+                let id = self.reserve_form(name);
+                self.place_form(id, &t);
+            }
             _ => self
                 .doc
                 .diag(format!("pdf:uxobj: no XObject @{}", lossy(&name))),
@@ -1065,8 +1071,19 @@ impl<M: Metrics> Builder<'_, M> {
             return;
         };
         let ti = t.info();
-        let attr = crate::pic::dpx_form_bounds(f.dl.pdf_box, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
-        let (m1, v) = scale_to_fit_f(&ti, attr);
+        let (m1, v) = if self.doc.reserved_forms.contains(&id) {
+            // pdf_ximage_scale_image's "maybe reserved" case: no scaling,
+            // the user's bbox or the unit square
+            let v = if ti.has_bbox {
+                ti.bbox
+            } else {
+                [0.0, 0.0, 1.0, 1.0]
+            };
+            ([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], v)
+        } else {
+            let attr = crate::pic::dpx_form_bounds(f.dl.pdf_box, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            scale_to_fit_f(&ti, attr)
+        };
         let place = Mat(m1.map(fx)).then(&Mat(ti.matrix.map(fx)));
         if ti.clip {
             let (x, y) = self.user_point();

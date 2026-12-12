@@ -1242,10 +1242,35 @@ impl<'a, M: Metrics> Builder<'a, M> {
         }
         let name = f.form_name.clone().unwrap_or_default();
         let mut built = f.finish();
+        // a form a `pdf:uxobj` reserved is made now, under its id
+        // (pdf_ximage_defineresource)
+        if let Some(super::doc::Named::Form(id)) = self.doc.named.get(&name) {
+            let id = *id;
+            if self.doc.reserved_forms.remove(&id) {
+                built.dl.index = id;
+                self.doc.forms[id as usize - 1] = std::sync::Arc::new(built);
+                return;
+            }
+        }
         let id = self.doc.forms.len() as u32 + 1;
         built.dl.index = id;
         self.doc.forms.push(std::sync::Arc::new(built));
         self.doc.named.insert(name, super::doc::Named::Form(id));
+    }
+
+    /// `pdf:uxobj @name` before `pdf:bxobj @name` (dvipdfmx's
+    /// `pdf_ximage_reserve`): form `name` is given an id now and made, under
+    /// that id, when its `pdf:exobj` comes. Until then it is empty.
+    pub fn reserve_form(&mut self, name: Vec<u8>) -> u32 {
+        let mut f = Stream::new(StreamKind::Form, 0, Fx::ZERO, Mat::IDENTITY);
+        f.form_name = Some(name.clone());
+        let mut built = f.finish();
+        let id = self.doc.forms.len() as u32 + 1;
+        built.dl.index = id;
+        self.doc.forms.push(std::sync::Arc::new(built));
+        self.doc.named.insert(name, super::doc::Named::Form(id));
+        self.doc.reserved_forms.insert(id);
+        id
     }
 
     /// Draw form `id` (its origin) at the current point.

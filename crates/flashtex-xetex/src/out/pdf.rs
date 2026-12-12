@@ -3922,6 +3922,48 @@ mod tests {
         assert_eq!(g[2], [0.0, 0.0, r(xm), r(t - hb), r(xm), r(t), r(wb)]);
     }
 
+    /// `pdf:uxobj @name` before `pdf:bxobj @name` places the form made
+    /// later, unscaled at the current point (dvipdfmx's
+    /// `pdf_ximage_reserve` and the "maybe reserved" case of
+    /// `pdf_ximage_scale_image`). TL's tkz-tab manual uses pgf shadings
+    /// on page 1 that it defines on page 2; the port drew nothing.
+    #[test]
+    fn a_form_used_before_it_is_made_is_drawn() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let mut doc = Doc::new();
+        let p1 = special("pdf:uxobj @later");
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&p1)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let mut p2 = special("pdf:bxobj @later width 20pt height 10pt");
+        p2.push(137); // put_rule inside the form
+        p2.extend_from_slice(&(5i32 << 16).to_be_bytes());
+        p2.extend_from_slice(&(10i32 << 16).to_be_bytes());
+        p2.extend(special("pdf:exobj"));
+        p2.extend(special("pdf:uxobj @later"));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 2, &page_bytes(&p2)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        assert_eq!(doc.forms.len(), 1);
+        assert!(doc.reserved_forms.is_empty());
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let text = String::from_utf8_lossy(&bytes);
+        // page 1 places it unscaled at the origin (72, H - 72)
+        assert!(text.contains("q 1 0 0 1 72 720 cm /Fm1 Do Q"), "{text}");
+        // page 2 too: the form's own box is 20 pt by 10 pt
+        assert_eq!(text.matches("cm /Fm1 Do Q").count(), 2, "{text}");
+        let bbox = text.find("/BBox").expect("the form");
+        assert!(
+            text[bbox..].starts_with("/BBox [0 0 19.92528 9.96264]"),
+            "{}",
+            &text[bbox..bbox + 40]
+        );
+    }
+
     /// A form that only a named object refers to is written: pgf's soft
     /// mask is a `pdf:bxobj @pgfsmask5` form that no page draws, named
     /// only by `pdf:put @pgfextgs << /pgfsmask5 << /SMask << /G @pgfsmask5

@@ -222,6 +222,9 @@ pub struct Doc {
     pub fonts: Fonts,
     pub images: Images,
     pub named: HashMap<Vec<u8>, Named>,
+    /// Forms a `pdf:uxobj` used before their `pdf:bxobj` (dvipdfmx's
+    /// `pdf_ximage_reserve`): placed with no scaling, made when defined.
+    pub reserved_forms: std::collections::HashSet<u32>,
     /// Named objects closed by `pdf:close`.
     pub closed: Vec<Vec<u8>>,
     pub outlines: Vec<Outline>,
