@@ -134,15 +134,18 @@ struct E<'a> {
     /// `--inline NAME=always|never` (main.rs): routine name -> attribute.
     inline: HashMap<String, String>,
     /// `--array-view` (main.rs): the fixed-length arena arrays a routine
-    /// indexes through a local view (`crate::arena::ArrView`), and whether
-    /// the routine being emitted does.
-    views: HashSet<String>,
+    /// indexes through a local view (`crate::arena::ArrView`), each with its
+    /// length (a Rust expression of type `usize`: the view's const
+    /// parameter), and whether the routine being emitted does.
+    views: HashMap<String, String>,
     view_on: bool,
     /// The views the routine being emitted uses.
     used_views: std::cell::RefCell<std::collections::BTreeSet<String>>,
     /// `--total-division` (main.rs): `div` and `mod` by a divisor that may
     /// be 0 or -1 never panic (`int_div`).
     total_division: bool,
+    /// `--exact-abs` (main.rs): see `exact_abs`.
+    exact_abs_on: bool,
 }
 
 /// How a global is stored.
@@ -600,7 +603,7 @@ impl<'a> E<'a> {
     fn view_of(&self, b: &Expr) -> Option<String> {
         match b {
             Expr::Var(g)
-                if self.view_on && self.views.contains(g) && self.lookup_local(g).is_none() =>
+                if self.view_on && self.views.contains_key(g) && self.lookup_local(g).is_none() =>
             {
                 self.used_views.borrow_mut().insert(g.clone());
                 Some(format!("__av_{}", rid(g)))
@@ -770,12 +773,23 @@ impl<'a> E<'a> {
                 self.ex(x)
             }
         };
+        // `--exact-abs`: an integer `abs` compared, or divided, as its exact
+        // value (see `exact_abs`).
+        let wide = |x: &Expr| match self.exact_abs(x) {
+            Some(s) => s,
+            None => format!("(({}) as i64)", self.ex(x)),
+        };
+        let exact = !real && (self.exact_abs(a).is_some() || self.exact_abs(b).is_some());
         match o {
             "=" => format!("({} == {})", ca(a), ca(b)),
             "<>" => format!("({} != {})", ca(a), ca(b)),
+            "<" | ">" | "<=" | ">=" if exact => format!("({} {o} {})", wide(a), wide(b)),
             "<" | ">" | "<=" | ">=" => format!("({} {o} {})", ca(a), ca(b)),
             "and" => format!("({} && {})", self.cond(a), self.cond(b)),
             "or" => format!("({} || {})", self.cond(a), self.cond(b)),
+            "div" | "mod" if self.exact_abs(a).is_some() => {
+                format!("({} as i32)", self.int_div(o, wide(a), b, wide(b)))
+            }
             "div" | "mod" => self.int_div(o, self.ex(a), b, self.ex(b)),
             // Pascal's `/` is real division whatever the operands are.
             "/" => {
@@ -1902,6 +1916,7 @@ pub fn emit(
     array_views: &[String],
     translate: &[String],
     total_division: bool,
+    exact_abs: bool,
 ) -> Result<(), String> {
     for (n, _) in inline {
         if !p.routines.iter().any(|r| r.name == *n) {
@@ -1975,10 +1990,11 @@ pub fn emit(
         arena_globals: HashMap::new(),
         index_type: index_type.map(str::to_string),
         inline: inline.iter().cloned().collect(),
-        views: HashSet::new(),
+        views: HashMap::new(),
         view_on: false,
         used_views: std::cell::RefCell::new(std::collections::BTreeSet::new()),
         total_division,
+        exact_abs_on: exact_abs,
     };
 
     // Array type aliases become `[T; N]`, so that an array of them can live
@@ -2004,7 +2020,7 @@ pub fn emit(
                 if len != cap || allocs.contains_key(&g.name) {
                     return Err(format!("--array-view {}: not a fixed-length array", g.name));
                 }
-                e.views.insert(g.name.clone());
+                e.views.insert(g.name.clone(), len.clone());
             }
         }
         kinds.push(k);
@@ -2015,7 +2031,7 @@ pub fn emit(
         }
     }
     for n in array_views {
-        if !e.views.contains(n) {
+        if !e.views.contains_key(n) {
             return Err(format!("--array-view {n}: not an array global"));
         }
     }
@@ -2408,6 +2424,27 @@ impl<'a> E<'a> {
         format!("({x}).{m}({y})")
     }
 
+    /// With `--exact-abs`, `abs(x)` of a 32-bit integer `x` as an `i64`
+    /// expression of its exact value. web2c's C `abs` negates a negative
+    /// `x`, which is undefined for the most negative value; clang, which
+    /// builds TeX Live's macOS binaries, assumes it does not happen, so a
+    /// comparison or a division of the result behaves as if it were exact
+    /// (`\dimen0=\count0 sp` with `\count0` at -2^31 is "Dimension too
+    /// large", where `wrapping_abs` would let it through).
+    fn exact_abs(&self, e: &Expr) -> Option<String> {
+        match e {
+            Expr::Call(f, args) if self.exact_abs_on && f == "abs" && args.len() == 1 => {
+                match resolve(&self.ty_of(&args[0]), self.p) {
+                    Ty::Int | Ty::Sub(..) => {
+                        Some(format!("((({}) as i64).abs())", self.ex(&args[0])))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Whether `e` is made of literals and outer-block constants only.
     fn is_const(&self, e: &Expr) -> bool {
         match e {
@@ -2530,9 +2567,19 @@ fn emit_routine(s: &mut String, r: &Routine, e: &mut E) {
     e.seq(&r.body, &mut body, 2);
     e.view_on = false;
     for g in std::mem::take(&mut *e.used_views.borrow_mut()) {
+        // The length is the view's const parameter, so that a subscript's
+        // check compares with a constant (and folds away for a constant
+        // subscript); `Arr::view` checks it against the array's length. A
+        // length that is not a literal is a const block.
+        let n = &e.views[&g];
+        let n = if n.bytes().all(|b| b.is_ascii_digit()) {
+            n.clone()
+        } else {
+            format!("{{ {n} }}")
+        };
         let _ = writeln!(
             s,
-            "        #[allow(unused_mut)]\n        let mut __av_{0} = self.{0}.view();",
+            "        #[allow(unused_mut)]\n        let mut __av_{0} = self.{0}.view::<{n}>();",
             rid(&g)
         );
     }

@@ -409,6 +409,30 @@ final class ProjectDocumentsTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: project.main, encoding: .utf8), "\\begin{document}\nMain.\n\\input{chapter}\n\\end{document}\n", "the entry file is untouched")
     }
 
+    /// A member reloaded from a file that starts with a UTF-8 byte-order
+    /// mark keeps the mark: the buffer holds it (U+FEFF, byte for byte with
+    /// the file) and the next save writes it back. The reload decoded with
+    /// `String(data:encoding:)`, which drops the mark, so the save silently
+    /// rewrote the file without it.
+    func testAMemberReloadedFromABOMFileKeepsTheMarkOnSave() async throws {
+        let project = try TempProject()
+        defer { project.remove() }
+        let model = ShellModel()
+        XCTAssertEqual(model.openTex(at: project.main), .opened)
+        let p = model.project
+        _ = await p.openDiscoveredIncludes()
+        let chapterURL = project.root.appendingPathComponent("project/chapter.tex")
+        let bom = Data([0xEF, 0xBB, 0xBF])
+        try (bom + Data("external\n".utf8)).write(to: chapterURL)
+        XCTAssertNil(p.reloadDocumentFromDisk("chapter.tex"))
+        XCTAssertEqual(model.activePath, "chapter.tex")
+        XCTAssertEqual(Data(model.activeText.utf8), bom + Data("external\n".utf8), "the buffer is the file, byte for byte")
+        XCTAssertFalse(p.isDirty("chapter.tex"))
+        model.updateActiveText(model.activeText + "more\n")
+        guard case .saved = p.saveDocumentNow("chapter.tex") else { return XCTFail("save: \(p.status)") }
+        XCTAssertEqual(try Data(contentsOf: chapterURL), bom + Data("external\nmore\n".utf8), "the mark is written back")
+    }
+
     // MARK: transitive discovery
 
     func testClosureIsDepthFirstRefusesCyclesAndListsDiamondsOnce() async throws {
@@ -472,6 +496,48 @@ final class ProjectDocumentsTests: XCTestCase {
         // A direct refresh (tests, `flushChrome`) still makes it here.
         model.updateActiveText("\\input{chapter}\n")
         model.flushChrome()
+        XCTAssertEqual(chrome.closure.paths, ["chapter.tex"])
+    }
+
+    /// Opening the window and opening a tab change the document set: the
+    /// model's own refreshes make that closure off the main thread too (it
+    /// reads every unopened include from disk: 144 ms of main thread per
+    /// tab opened in a 1,152-page book, lane APP-LAG-AUDIT). Only a direct
+    /// refresh makes it on main.
+    func testOpeningATabMakesTheClosureOffTheMainThread() async throws {
+        let project = try TempProject(main: "\\input{chapter}\n\\input{appendix}\n", chapter: "Chapter.\n",
+                                      extra: ["appendix.tex": "Appendix.\n"])
+        defer { project.remove() }
+        let model = ShellModel()
+        XCTAssertEqual(model.openTex(at: project.main), .opened)
+        let chrome = model.chrome
+        func settle(_ what: String, _ cond: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(15)
+            while !cond() {
+                guard Date() < deadline else { XCTFail("timed out waiting for \(what)"); return }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
+        try await settle("the open's closure") { chrome.closure.paths == ["chapter.tex", "appendix.tex"] }
+        XCTAssertEqual(chrome.closuresMadeOnMain, 0, "the window's first closure is made off the main thread")
+        let offMain = chrome.closuresMadeOffMain
+        XCTAssertGreaterThan(offMain, 0)
+
+        // A tab opens: the document set changes, the closure follows (the
+        // chapter's node is now open), still made off the main thread.
+        let opened = await model.project.openDocument("chapter.tex")
+        XCTAssertEqual(opened, .opened(path: "chapter.tex"))
+        try await settle("the opened tab's closure") {
+            chrome.closure.nodes.first { $0.resolvedPath == "chapter.tex" }?.state == .open
+        }
+        XCTAssertEqual(chrome.closuresMadeOnMain, 0, "a tab opened makes its closure off the main thread")
+        XCTAssertGreaterThan(chrome.closuresMadeOffMain, offMain)
+        XCTAssertEqual(chrome.closure, model.project.discoverClosure())
+
+        // A direct refresh (tests, `flushChrome`) still makes it here.
+        model.updateActiveText("\\input{chapter}\n")
+        model.flushChrome()
+        XCTAssertEqual(chrome.closuresMadeOnMain, 1)
         XCTAssertEqual(chrome.closure.paths, ["chapter.tex"])
     }
 

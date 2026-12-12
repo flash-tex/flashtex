@@ -65,6 +65,21 @@ Its P-T2 is measured.
   if its own conversion would fail (no shell escape, no Ghostscript). Each document's
   P-T record gives `seeded_conversions`, and the report and summary line
   count the seeded documents.
+- **`-halt-on-error` for both, unless `--no-halt-on-error`.** By default
+  pdflatex stops at a document's first `! ` error, so the document is
+  excluded by the oracle. That happens to about a quarter of arXiv
+  e-prints, though arXiv and every editor run them on in nonstopmode.
+  With `--no-halt-on-error` both engines run on past every error. A pass
+  that exits 1 counts as compiled only with a PDF it wrote itself: the
+  output PDF is removed before each pass (`capture.drop_stale_pdf`), because
+  a TeX Live doc directory ships its document's PDF beside it. P-T1 then
+  compares the error messages and the recovery like any other line. The
+  last pass's exit status and its log's error count (`! ` lines,
+  `capture.error_count`) are recorded for both. The candidate reaches L0 and
+  passes P-T2 only with the same values as the oracle's (`same_errors`): the
+  same PDF after another number of errors is not the same run. Every
+  cache key made this way says so (`capture.NO_HALT_V`). A halting run's
+  keys and verdicts are unchanged.
 - **The random seed is pinned** (DESIGN §4.5). pdfTeX seeds
   `\pdfuniformdeviate` from the clock, so l3kernel's `\int_rand` and pgf's
   random numbers differ from run to run. Every pass of every TeX engine the
@@ -662,6 +677,14 @@ the board's own oracle is another one (the PC's is `909745461c89`, LaTeX
 2026-06-01), T4's old cells say **CROSS-ORACLE** with both identities. Decision
 1 accepts this for frozen v1, whose rates are far below the new engine's. It
 never changes a verdict at v1's 0/440 P-T2, but the board states it.
+
+**An oracle PDF that cannot be read.** When qpdf (or the parser) fails on the
+oracle's own PDF, P-T2 was not measured: the document is a **harness error**
+(`PT2OracleUnreadable`), unmeasured, and its tier reads partial. It is not the
+engine failing P-T2. It used to be counted as that: on the hosted board of
+2026-11-13 to 11-15 qpdf was refused every oracle PDF, 4110 documents "failed",
+the arXiv and T4 rows read "below bar", and the three tiers without a bar read
+"equal" to v1's 0 %. A PDF of the candidate's that cannot be read still fails.
 
 **P-T2's size cap.** The comparison reads a qdf copy of each PDF, in which
 every stream is decoded. T4's 2511.15561v1, a 12.7 MB PDF with large images,
