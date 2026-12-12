@@ -146,7 +146,8 @@ def qpdf_version():
 # running a TeX engine to convergence, then one traced pass
 
 
-def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=False, timeout=None):
+def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=False, timeout=None,
+            times=None):
     """Copy the source tree to `workdir`, run `engine -fmt=pdflatex` until the
     PDF stops changing and the log asks for no rerun (at most PASSES), then,
     with `trace`, one more pass through `capture.capture`. Every pass runs as
@@ -155,7 +156,10 @@ def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=
     ({relative path: file}) is copied into the tree first, times kept: the
     oracle's conversions (GENERATED). `stream` and `timeout` go to the
     capture (the traced pass's log as a named pipe; its time limit, default
-    capture.TIMEOUT). Returns (meta, Capture or None, pdf path or None)."""
+    capture.TIMEOUT). Before the traced pass, the times of the files the
+    converged run wrote are recorded in `meta["written_mtimes"]`, and those
+    that `times` (the oracle's record) also names are given the oracle's
+    times (`pin_written`). Returns (meta, Capture or None, pdf path or None)."""
     shutil.rmtree(workdir, ignore_errors=True)
     shutil.copytree(doc["dir"], workdir)
     for rel, src in sorted((seed or {}).items()):
@@ -192,6 +196,9 @@ def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=
         meta["why"] = f"did not converge in {PASSES} passes"
     cap = None
     if trace and meta["ok"]:
+        meta["written_mtimes"] = written_mtimes(doc["dir"], workdir)
+        if times:
+            pin_written(workdir, meta["written_mtimes"], times)
         converged = pdf + ".converged"
         shutil.copyfile(pdf, converged)
         t1 = time.time()
@@ -224,6 +231,52 @@ def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=
                 meta["why"] = "the traced pass wrote no PDF"
     meta["seconds"] = round(time.time() - t0, 2)
     return meta, cap, (pdf if meta["ok"] else None)
+
+
+# A file the run writes carries the time it was written, and a document can
+# read that time back: \pdffilemoddate (l3pdffile's and embedfile's embedded
+# files, written by `filecontents` in pass 1 and embedded with their /ModDate)
+# prints it in the log and puts it in the PDF. The oracle's entry is made once,
+# the candidate runs later, so the two traced passes would read different
+# times for no typesetting reason. `run_tex` therefore records, after the
+# converged passes and before the traced one, the time of every file the run
+# wrote (`written_mtimes`: not in the source tree, or not with its time
+# there), and gives each such file of the candidate's tree that the oracle's
+# record names the oracle's time (`pin_written`). Its contents are the
+# candidate's own; a file the traced pass writes again gets that pass's time
+# on both sides. An entry made before this rule has no record and pins nothing.
+def written_mtimes(src, work):
+    """{relative path: st_mtime_ns} of the files in `work` that the run wrote:
+    absent from the source tree `src`, or there with another time."""
+    out = {}
+    for root, _, files in os.walk(work):
+        for name in files:
+            path = os.path.join(root, name)
+            rel = os.path.relpath(path, work)
+            try:
+                t = os.stat(path).st_mtime_ns
+            except OSError:
+                continue
+            shipped = os.path.join(src, rel)
+            try:
+                if os.stat(shipped).st_mtime_ns == t:
+                    continue
+            except OSError:
+                pass
+            out[rel] = t
+    return out
+
+
+def pin_written(work, written, times):
+    """Give each file of `written` (this run's) that `times` (the oracle's
+    record) also names the oracle's time; returns the paths pinned."""
+    pinned = []
+    for rel in sorted(written):
+        t = times.get(rel)
+        if t is not None:
+            os.utime(os.path.join(work, rel), ns=(t, t))
+            pinned.append(rel)
+    return pinned
 
 
 def trace_complete(log):
@@ -470,6 +523,11 @@ def keep_generated(src, work, dest):
                     shutil.copy2(os.path.join(work, r), os.path.join(dest, r))
                     out.append(r)
     return sorted(set(out))
+
+
+def oracle_times(meta):
+    """The oracle's `written_mtimes`, for `run_tex(times=)` ({} for an entry made before them)."""
+    return dict(meta.get("written_mtimes") or {}) if meta.get("ok") else {}
 
 
 def oracle_seed(meta, cache):

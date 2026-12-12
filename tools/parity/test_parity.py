@@ -1609,6 +1609,32 @@ class PTWithOracle(unittest.TestCase):
         finally:
             capture.SHELL_ESCAPE = old
 
+    def test_written_files_get_the_oracles_times(self):
+        """A file the run writes (`filecontents`, pass 1) and then reads the
+        date of (\\pdffilemoddate, as l3pdffile's and embedfile's embedded
+        files do) carries each run's own time. The candidate runs later than
+        the oracle, so its traced pass reads another date, unless the files
+        its run wrote are given the times of the oracle's (`times`)."""
+        src = os.path.join(self.d, "src")
+        os.makedirs(src)
+        with open(os.path.join(src, "main.tex"), "w") as f:
+            f.write("\\begin{filecontents}[noheader]{gen.tex}\nembedded\n\\end{filecontents}\n"
+                    "\\documentclass{article}\\begin{document}"
+                    "\\typeout{DATE=\\pdffilemoddate{gen.tex}}Made \\pdffilemoddate{gen.tex}.\\end{document}\n")
+        doc = {"dir": src, "entry": "main.tex"}
+        mo, co, _ = tiers.run_tex(doc, PDFTEX, os.path.join(self.d, "oracle"))
+        self.assertTrue(mo["ok"], mo.get("why"))
+        self.assertIn("gen.tex", mo["written_mtimes"])
+        self.assertNotIn("main.tex", mo["written_mtimes"])  # copied with its time: not written by the run
+        time.sleep(1.1)  # \\pdffilemoddate counts whole seconds
+        _, own, _ = tiers.run_tex(doc, PDFTEX, os.path.join(self.d, "own"))
+        self.assertFalse(tiers.compare_pt1(co, own)["log_equal"])
+        mc, cc, _ = tiers.run_tex(doc, PDFTEX, os.path.join(self.d, "cand"), times=tiers.oracle_times(mo))
+        self.assertTrue(mc["ok"], mc.get("why"))
+        self.assertEqual(os.stat(os.path.join(self.d, "cand", "gen.tex")).st_mtime_ns, mo["written_mtimes"]["gen.tex"])
+        r = tiers.compare_pt1(co, cc)
+        self.assertTrue(r["ok"], r.get("log_line"))
+
     @unittest.skipUnless(shutil.which("gs"), "needs Ghostscript for epstopdf")
     def test_pipeline_twice_keeps_eps_dates_equal(self):
         """The whole per-document flow (parity.main), run twice some seconds

@@ -65,6 +65,18 @@ Its P-T2 is measured.
   if its own conversion would fail (no shell escape, no Ghostscript). Each document's
   P-T record gives `seeded_conversions`, and the report and summary line
   count the seeded documents.
+- **Files the run writes carry the oracle's times.** A document can read
+  back the date of a file its own run wrote: `filecontents` writes it in
+  pass 1, and `\pdffilemoddate` (l3pdffile's and embedfile's embedded
+  files) prints the date in the log and puts it in the PDF. The oracle's
+  entry is made once and the candidate runs later, so the two traced passes
+  would read different dates. After the converged passes, before the traced
+  one, `tiers.run_tex` records the time of every file the run wrote (absent
+  from the source tree, or there with another time: `written_mtimes`, kept
+  in the oracle's entry), and gives each such file of the candidate's tree
+  that the oracle's record names the oracle's time (`pin_written`). The
+  contents stay the candidate's own. An entry made before this rule has no
+  record and pins nothing; delete it to make it again.
 - **`-halt-on-error` for both, unless `--no-halt-on-error`.** By default
   pdflatex stops at a document's first `! ` error, so the document is
   excluded by the oracle. That happens to about a quarter of arXiv
