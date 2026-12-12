@@ -7425,7 +7425,10 @@ impl Session {
                         let held = std::mem::take(&mut o.probe_shifts);
                         drop(o);
                         let (edits, changed, shifts, fixed_writes) = again.ok_or("no edits")?;
-                        if let Err(e) = g.reattach_pending() {
+                        // (lazily: the restore to `p2` next takes the word
+                        // space from it, `arena::Core::restore_after_lazy`;
+                        // anything else first makes it whole)
+                        if let Err(e) = g.reattach_pending_lazily() {
                             return self.cold(t0, stop_at, Some(format!("revalidation: {e}")));
                         }
                         if let Err(e) = self.held_shifts(r, p2, &held, &edits) {
