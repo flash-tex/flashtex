@@ -1094,6 +1094,15 @@ impl<'a, E: Env> Interp<'a, E> {
                 self.unsupported("sh");
             }
             b"d0" | b"d1" => {}
+            // Optional content (`/OC /name BDC`, ocgx2, ocg-p, animate's
+            // layers): whether it shows depends on the catalog's
+            // /OCProperties, which the display list does not carry, and a
+            // viewer that hides it also skips its `cm`s, so what follows
+            // moves (Core Graphics; ocgx2's toggled layer).
+            b"BDC" if matches!(ops.first(), Some(Obj::Name(n)) if n == b"OC") => {
+                self.set_span(at);
+                self.unsupported("optional content (BDC /OC)");
+            }
             b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP" | b"BX" | b"EX" => {}
             _ => {
                 let what = format!("operator {}", String::from_utf8_lossy(op));
@@ -1601,6 +1610,30 @@ mod tests {
             .map(|v| fx(v).to_sp() as i32)
             .collect();
         assert_eq!(x, want);
+    }
+
+    /// Optional content makes the page INCOMPLETE; other marked content
+    /// (tagging's `/P <<...>> BDC`, `/Artifact BMC`) is drawn as before.
+    #[test]
+    fn optional_content_is_unsupported() {
+        let page = |s: &[u8]| {
+            interpret(
+                &mut TestEnv,
+                StreamKind::Page,
+                0,
+                s,
+                fx("792"),
+                Mat::IDENTITY,
+                &[],
+            )
+            .page
+        };
+        let oc = page(b"/OC/rm@oc1 BDC 1 0 0 1 74.5 14.2 cm 0 0 1 rg 0 0 10 10 re f EMC");
+        assert_ne!(oc.flags & flags::INCOMPLETE, 0);
+        assert_eq!(oc.unsupported, vec!["optional content (BDC /OC)".to_string()]);
+        let tagged = page(b"/P <</MCID 0>> BDC /Artifact BMC 0 0 10 10 re f EMC EMC");
+        assert_eq!(tagged.flags & flags::INCOMPLETE, 0);
+        assert!(tagged.unsupported.is_empty());
     }
 
     #[test]
