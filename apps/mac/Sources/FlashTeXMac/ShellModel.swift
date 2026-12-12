@@ -437,6 +437,18 @@ final class ShellModel {
     @ObservationIgnored private var autosaveWork: DispatchWorkItem?
     /// Quit's Don't Save answered for this window (`holdAutosaveForQuit`).
     @ObservationIgnored private var autosaveHeldForQuit = false
+    /// Whether an autosave pass is armed (a timer, or a deferral's retry).
+    var autosavePending: Bool { autosaveWork != nil }
+    /// This model's `autosaveInterval` / `autosaveSuppressedUnderTest` (a
+    /// test runs the live timer, or the synchronous 0 path, through these).
+    @ObservationIgnored var autosaveDelay: TimeInterval = ShellModel.autosaveInterval
+    @ObservationIgnored var autosaveSuppressed: Bool = ShellModel.autosaveSuppressedUnderTest
+    /// How soon a pass deferred to an unanswered save tries again
+    /// (`performAutosave`): at least this, whatever `autosaveDelay` is.
+    @ObservationIgnored var autosaveRetryDelay: TimeInterval = 0.25
+    /// When autosave first deferred to an unanswered save, and when it last
+    /// did (`performAutosave`), on the monotonic clock (`systemUptime`).
+    @ObservationIgnored private var autosaveDeferral: (since: TimeInterval, last: TimeInterval)?
     /// Asynchronous (helper-routed) saves per document path — autosave and
     /// Command-S alike — that have not answered yet (`enqueueSave`).
     @ObservationIgnored private var savesInFlight: [String: (id: Int, task: Task<Void, Never>)] = [:]
@@ -839,11 +851,24 @@ final class ShellModel {
         // A buffer with no file keeps a crash draft instead, whatever the
         // setting (UntitledDrafts.swift); never a Save panel.
         guard documentURL == nil || EditorPreferences.shared.autosave else { return }
+        let item = DispatchWorkItem { [weak self] in self?.performAutosave(inBackground: true) }
+        autosaveWork = item
+        guard !autosaveSuppressed else { return } // flushPendingAutosave() performs it, on demand
+        if autosaveDelay == 0 { flushPendingAutosave(); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + autosaveDelay, execute: item)
+    }
+
+    /// Arms a deferred pass again, always on a timer. `scheduleAutosave()`
+    /// performs the pass at once when the delay is 0 (`FLASHTEX_AUTOSAVE_MS=0`),
+    /// so a deferral that went through it recursed on the main thread
+    /// (performAutosave -> scheduleAutosave -> flushPendingAutosave -> ...)
+    /// for as long as the helper stayed busy, and overflowed the stack.
+    private func scheduleAutosaveRetry() {
+        autosaveWork?.cancel()
         let item = DispatchWorkItem { [weak self] in self?.performAutosave() }
         autosaveWork = item
-        guard !Self.autosaveSuppressedUnderTest else { return } // flushPendingAutosave() performs it, on demand
-        if Self.autosaveInterval == 0 { flushPendingAutosave(); return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.autosaveInterval, execute: item)
+        guard !autosaveSuppressed else { return } // flushPendingAutosave() performs it, on demand
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(autosaveDelay, autosaveRetryDelay), execute: item)
     }
 
     /// Saves each dirty document through its normal conflict-checked save
@@ -851,18 +876,123 @@ final class ShellModel {
     /// keeps the buffer, records the conflict, and is not retried until the
     /// conflict is resolved. A document with a save still in flight is
     /// skipped here; `enqueueSave` re-arms autosave if it was edited meanwhile.
-    private func performAutosave() {
+    ///
+    /// `inBackground` (the timer; lane APP-LAG-AUDIT): each save is hashed,
+    /// encoded, sent and awaited off the main thread, one after another, and
+    /// applied on main as it lands (`saveEntryTexInBackground`,
+    /// `ProjectDocuments.saveDocumentInBackground`). On main that was the
+    /// buffer's SHA-256 twice, its JSON encoding and the helper's
+    /// compare-and-replace with two fsyncs — tens of milliseconds at 3 MB at
+    /// every typing pause, up to `helperTimeout` with a slow helper. A member
+    /// edited while its save was in flight is saved again after it.
+    private func performAutosave(inBackground: Bool = false) {
         autosaveWork = nil
-        if documentURL == nil { keepUntitledDraft(); return } // UntitledDrafts.swift
-        guard EditorPreferences.shared.autosave else { return }
-        let entry = project.entryPath
-        if project.isDirty(entry), files.conflict == nil, savesInFlight[entry] == nil {
-            saveEntryTex()
+        guard !autosaveHeldForQuit else { return } // Don't Save answered (AppDelegate.confirmQuit)
+        // A pass that ends here also ends any deferral (below): a start left
+        // behind would make a later, unrelated busy spell restart the helper
+        // at once, the very thing the deferral prevents (S-REVIEW on #2443).
+        if documentURL == nil { autosaveDeferral = nil; keepUntitledDraft(); return } // UntitledDrafts.swift
+        guard EditorPreferences.shared.autosave else { autosaveDeferral = nil; return }
+        // A save whose reply is still outstanding (it outlived its wait):
+        // the file layer rebinds a busy helper, which would drop that late
+        // receipt, and the next save would then call the user's own write an
+        // external change. Defer the whole pass; it runs again later. A
+        // helper that never answers is still restarted (its recovery), once
+        // two waits have passed. The clock is monotonic, and a deferral
+        // nothing continued for that long (no pass ran: autosave was off,
+        // another file was opened) is over: the next one starts afresh.
+        if files.helperBusy {
+            let now = ProcessInfo.processInfo.systemUptime
+            let limit = max(2 * files.helperTimeout, 1)
+            let gap = limit + max(autosaveDelay, autosaveRetryDelay) // longer than any retry's wait
+            let since = autosaveDeferral.flatMap { now - $0.last <= gap ? $0.since : nil } ?? now
+            if now - since < limit {
+                if since == now { FlashTeXLog.write("autosave: deferred, a save is still unanswered") }
+                autosaveDeferral = (since, now)
+                scheduleAutosaveRetry() // never synchronous: see there
+                return
+            }
+            FlashTeXLog.write("autosave: the helper has not answered for \(Int(now - since)) s; saving (it restarts)")
         }
+        autosaveDeferral = nil
+        let entry = project.entryPath
+        var due: [String] = []
+        if project.isDirty(entry), files.conflict == nil, savesInFlight[entry] == nil { due.append(entry) }
         for path in documents.map(\.path) where path != entry && project.isDirty(path) && savesInFlight[path] == nil {
             if project.saveConflict(for: path) != nil { continue } // not retried until that member's conflict is resolved (#789)
-            _ = project.saveDocumentNow(path)
+            due.append(path)
         }
+        guard inBackground else {
+            for path in due { if path == entry { saveEntryTex() } else { _ = project.saveDocumentNow(path) } }
+            return
+        }
+        // A chain in flight (or a ⌘S's background save) re-arms it once none is (`rearmDeferredAutosave`).
+        guard !autosaveChainActive, !files.backgroundSavesInFlight else { autosaveAfterBackground = true; return }
+        autosaveChainActive = true
+        autosaveInBackground(due[...], entry: entry, generation: projectGeneration)
+    }
+
+    /// The timer's autosave asked for while background saves were in flight:
+    /// armed again once none is (`rearmDeferredAutosave`).
+    @ObservationIgnored private var autosaveAfterBackground = false
+    /// An `autosaveInBackground` chain has documents left (between two of
+    /// its saves none may be in flight): a second chain never starts beside it.
+    @ObservationIgnored private var autosaveChainActive = false
+
+    /// `path` still wants the autosave: dirty, no save of it in flight, no
+    /// unresolved conflict (the entry's `files.conflict`, a member's own, #789).
+    private func autosaveDue(_ path: String, entry: String) -> Bool {
+        guard project.isDirty(path), savesInFlight[path] == nil else { return false }
+        return path == entry ? files.conflict == nil : project.saveConflict(for: path) == nil
+    }
+
+    /// Background saves of `due`, one after another (each starts once the
+    /// previous one's outcome is applied, so none waits behind another).
+    /// Each document is checked again when its turn comes: one a ⌘S saved
+    /// meanwhile is not written twice.
+    private func autosaveInBackground(_ due: ArraySlice<String>, entry: String, generation: Int) {
+        guard projectGeneration == generation else {
+            // Another project: its own edits arm its own autosave.
+            autosaveChainActive = false
+            autosaveAfterBackground = false
+            return
+        }
+        guard let path = due.first else {
+            autosaveChainActive = false
+            rearmDeferredAutosave()
+            return
+        }
+        let rest = due.dropFirst()
+        guard autosaveDue(path, entry: entry) else { autosaveInBackground(rest, entry: entry, generation: generation); return }
+        // (An edit made while it is in flight re-arms the autosave itself.)
+        // The next save starts from a later run-loop turn, never from inside
+        // the outcome just applied: a main-thread operation that settled this
+        // save (a ⌘S, a disk probe) finishes first and never waits for the next.
+        let next: @MainActor () -> Void = { [weak self] in
+            // The chain's end needs no later turn (nothing more to start).
+            guard !rest.isEmpty else { self?.autosaveInBackground(rest, entry: entry, generation: generation); return }
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated { self?.autosaveInBackground(rest, entry: entry, generation: generation) }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+        let started = path == entry ? saveEntryTexInBackground(completion: next) : project.saveDocumentInBackground(path, completion: next)
+        if !started { autosaveInBackground(rest, entry: entry, generation: generation) }
+    }
+
+    /// An autosave the timer asked for while background saves were in
+    /// flight: armed again once none is and no chain is running.
+    func rearmDeferredAutosave() {
+        guard autosaveAfterBackground, !autosaveChainActive, !files.backgroundSavesInFlight else { return }
+        autosaveAfterBackground = false
+        scheduleAutosave()
+    }
+
+    /// Drops a pending autosave without performing it (quit with Don't Save).
+    func cancelPendingAutosave() {
+        autosaveWork?.cancel()
+        autosaveWork = nil
+        autosaveAfterBackground = false
     }
 
     /// Runs `save` for `path` only after any save of that path already in
@@ -895,11 +1025,12 @@ final class ShellModel {
     /// `autosaveInterval` (real time is suppressed under XCTest, see
     /// `autosaveSuppressedUnderTest`, so tests exercise the write through
     /// here rather than a live timer that could race the test). A no-op when
-    /// no edit scheduled one.
-    func flushPendingAutosave() {
+    /// no edit scheduled one. Synchronous (quit, tests); `inBackground` is
+    /// the timer's way (tests of it).
+    func flushPendingAutosave(inBackground: Bool = false) {
         guard let pending = autosaveWork else { return }
         pending.cancel()
-        performAutosave()
+        performAutosave(inBackground: inBackground)
     }
 
     /// Quit's Don't Save for this window (`AppDelegate.confirmQuit`): no
@@ -908,8 +1039,7 @@ final class ShellModel {
     /// window cancels the quit.
     func holdAutosaveForQuit() {
         autosaveHeldForQuit = true
-        autosaveWork?.cancel()
-        autosaveWork = nil
+        cancelPendingAutosave()
     }
 
     /// The quit was cancelled: the window stays open, and its unsaved edits
