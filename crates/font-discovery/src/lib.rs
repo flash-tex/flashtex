@@ -563,6 +563,10 @@ mod tests {
     fn cache_round_trips_and_keys_on_directory_mtimes() {
         let s = Staged::new("cache", &LM[..3]);
         let cache = s.0.join("cache").join("index.json");
+        // Make the cache's directory before the first scan stamps `s.0`:
+        // creating it afterwards changes `s.0`'s mtime, so `b` would be a
+        // rescan whenever a second boundary falls between the two calls.
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
         let a = FontIndex::scan_cached(std::slice::from_ref(&s.0), &cache);
         assert!(cache.is_file());
         let text = std::fs::read_to_string(&cache).unwrap();
