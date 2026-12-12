@@ -735,7 +735,11 @@ fn the_platform_search_is_lazy_and_falls_back_to_every_font() {
         .unwrap()
         .path
         .ends_with("dup.otf");
-    let first = if copy_first { "dup.otf" } else { "Testa-Bold.otf" };
+    let first = if copy_first {
+        "dup.otf"
+    } else {
+        "Testa-Bold.otf"
+    };
     let mut m = fonts.mgr();
     assert_eq!(find(&mut m, "Testa").as_deref(), Some("Testa-Regular"));
     for name in ["Testa Bold", "Testa Bold Copy", "Testa-Bold"] {
@@ -745,10 +749,19 @@ fn the_platform_search_is_lazy_and_falls_back_to_every_font() {
         if let Some(l) = l {
             assert!(l.path.ends_with(first), "{name}: {}", l.path);
         } else {
-            assert_eq!(name, if copy_first { "Testa Bold" } else { "Testa Bold Copy" });
+            assert_eq!(
+                name,
+                if copy_first {
+                    "Testa Bold"
+                } else {
+                    "Testa Bold Copy"
+                }
+            );
         }
     }
-    let l = m.locate_with("Testa-Bold", 10 << 16, &mut |_, _| None).unwrap();
+    let l = m
+        .locate_with("Testa-Bold", 10 << 16, &mut |_, _| None)
+        .unwrap();
     assert!(l.path.ends_with(first));
 }
 

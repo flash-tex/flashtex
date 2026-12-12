@@ -421,7 +421,11 @@ mod tests {
         let mut got = String::new();
         for f in super::super::CatalogFace::read_listed(&path, 0, true) {
             let v = values_of(&f.path, f.index, &f.pattern).unwrap();
-            let ps = if f.pattern.variable { "" } else { &f.names.ps_name };
+            let ps = if f.pattern.variable {
+                ""
+            } else {
+                &f.names.ps_name
+            };
             got.push_str(&format!(
                 "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 f.index,
@@ -436,7 +440,56 @@ mod tests {
         }
         assert_eq!(got, want);
         // Without fontconfig's listing (macOS), the face alone.
-        assert_eq!(super::super::CatalogFace::read_listed(&path, 0, false).len(), 1);
+        assert_eq!(
+            super::super::CatalogFace::read_listed(&path, 0, false).len(),
+            1
+        );
+    }
+
+    /// #2545 (c): fontconfig lists a `.woff` file (FreeType opens it), as
+    /// `fc-query -f '%{index}\t%{postscriptname}\t%{family}\t%{style}\t%{fullname}\t%{weight}\t%{width}\t%{fontformat}\n'`
+    /// (fontconfig 2.18.4, Homebrew, 2026-12-12) gives it for TeX Live
+    /// 2026's `Gentium-Regular.woff`.
+    #[test]
+    fn a_woff_file_is_read_as_fontconfig_reads_it() {
+        let Some(path) = ["/usr/local/texlive/2026", "/opt/texlive/2026"]
+            .iter()
+            .map(|r| {
+                std::path::PathBuf::from(format!(
+                    "{r}/texmf-dist/fonts/opentype/SIL/gentium-sil/Gentium-Regular.woff"
+                ))
+            })
+            .find(|p| p.exists())
+        else {
+            eprintln!("skipped: no TeX Live 2026 Gentium .woff");
+            return;
+        };
+        let faces = super::super::CatalogFace::read_listed(&path, 0, true);
+        assert_eq!(faces.len(), 1);
+        let f = &faces[0];
+        let v = values_of(&f.path, f.index, &f.pattern).unwrap();
+        assert_eq!(
+            (
+                f.index,
+                f.names.ps_name.as_str(),
+                v.families,
+                v.styles,
+                v.full_names,
+                v.weight,
+                v.width,
+                v.fontformat
+            ),
+            (
+                0,
+                "Gentium-Regular",
+                vec!["Gentium".to_string()],
+                vec!["Regular".to_string()],
+                vec!["Gentium".to_string()],
+                FcNum::Double(80.0),
+                FcNum::Double(100.0),
+                "TrueType"
+            )
+        );
     }
 
     /// #2545: on the NixOS PC, `FcFontList` lists TeX Live's

@@ -188,10 +188,15 @@ pub fn instance_pattern_names(records: &[NameRecord], strid: u16) -> PatternName
         .filter(|r| !matches!(r.name_id, 2 | 4 | 17 | 22))
         .cloned()
         .collect();
-    recs.extend(records.iter().filter(|r| r.name_id == strid).map(|r| NameRecord {
-        name_id: 2,
-        ..r.clone()
-    }));
+    recs.extend(
+        records
+            .iter()
+            .filter(|r| r.name_id == strid)
+            .map(|r| NameRecord {
+                name_id: 2,
+                ..r.clone()
+            }),
+    );
     let mut p = pattern_names(&recs);
     if p.styles.is_empty() {
         // FreeType's style name for the face, else fontconfig's default
@@ -278,7 +283,9 @@ impl CatalogFace {
     /// (`readNames` then returns an empty collection, and the face is
     /// never added; it is left out of the catalog altogether).
     pub fn read(path: &Path, index: u32) -> Option<CatalogFace> {
-        CatalogFace::read_listed(path, index, false).into_iter().next()
+        CatalogFace::read_listed(path, index, false)
+            .into_iter()
+            .next()
     }
 
     /// The patterns fontconfig lists for face `index` of the file at
@@ -490,9 +497,7 @@ fn scan_index(
 
 /// The (file, face) pairs of a scan: its fonts' faces, then its `.woff`
 /// files (one face each: WOFF 1.0 holds no collection).
-fn listed_files(
-    index: &flashtex_font_discovery::FontIndex,
-) -> Vec<(PathBuf, u32)> {
+fn listed_files(index: &flashtex_font_discovery::FontIndex) -> Vec<(PathBuf, u32)> {
     index
         .files()
         .iter()
@@ -548,7 +553,10 @@ impl FontCatalog {
 
     /// [`FontCatalog::from_files`] with fontconfig's listing (`fc`) or
     /// Core Text's, whatever the platform.
-    pub fn from_files_as<I: IntoIterator<Item = (PathBuf, u32)>>(files: I, fc: bool) -> FontCatalog {
+    pub fn from_files_as<I: IntoIterator<Item = (PathBuf, u32)>>(
+        files: I,
+        fc: bool,
+    ) -> FontCatalog {
         let mut seen = std::collections::HashSet::new();
         let mut faces = Vec::new();
         for (path, index) in files {

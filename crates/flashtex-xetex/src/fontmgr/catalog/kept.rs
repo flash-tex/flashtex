@@ -280,7 +280,11 @@ pub(super) fn save(
             "face",
             &[
                 &p,
-                &format!("{}{}", face.index, if face.pattern.variable { "v" } else { "" }),
+                &format!(
+                    "{}{}",
+                    face.index,
+                    if face.pattern.variable { "v" } else { "" }
+                ),
                 &list(&face.pattern.full_names),
                 &list(&face.pattern.families),
                 &list(&face.pattern.styles),

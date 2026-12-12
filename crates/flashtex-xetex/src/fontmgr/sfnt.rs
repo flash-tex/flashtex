@@ -534,7 +534,9 @@ impl<'a> Face<'a> {
         let mut instances = Vec::new();
         let ibase = base + 20 * num_axes;
         for i in 0..num_instances {
-            let r = self.src.read(ibase + instance_size * i, instance_size as usize)?;
+            let r = self
+                .src
+                .read(ibase + instance_size * i, instance_size as usize)?;
             let coords: Vec<i32> = (0..num_axes as usize)
                 .map(|j| u32_at(&r, 4 + 4 * j).map(|v| v as i32))
                 .collect::<Option<_>>()?;
@@ -635,13 +637,11 @@ pub fn tt_face_get_name(records: &[NameRecord], nameid: u16) -> Option<String> {
                     apple_roman = Some(n);
                 }
             }
-            3 => {
-                if (win.is_none() || r.language & 0x3FF == 0x009)
-                    && matches!(r.encoding, 0 | 1 | 10)
-                {
-                    is_english = r.language & 0x3FF == 0x009;
-                    win = Some(n);
-                }
+            3 if (win.is_none() || r.language & 0x3FF == 0x009)
+                && matches!(r.encoding, 0 | 1 | 10) =>
+            {
+                is_english = r.language & 0x3FF == 0x009;
+                win = Some(n);
             }
             _ => {}
         }
@@ -654,7 +654,11 @@ pub fn tt_face_get_name(records: &[NameRecord], nameid: u16) -> Option<String> {
             if code == 0 {
                 break;
             }
-            s.push(if (32..=127).contains(&code) { code as u8 as char } else { '?' });
+            s.push(if (32..=127).contains(&code) {
+                code as u8 as char
+            } else {
+                '?'
+            });
         }
         s
     };
@@ -664,7 +668,11 @@ pub fn tt_face_get_name(records: &[NameRecord], nameid: u16) -> Option<String> {
             if c == 0 {
                 break;
             }
-            s.push(if (32..=127).contains(&c) { c as char } else { '?' });
+            s.push(if (32..=127).contains(&c) {
+                c as char
+            } else {
+                '?'
+            });
         }
         s
     };
@@ -740,7 +748,11 @@ fn sfnt_name_filtered(records: &[NameRecord], id: u16, keep: fn(u8) -> bool) -> 
 /// alphanumerics of its subfamily name. `None` where FreeType gives no
 /// name, and for a name over 127 bytes (FreeType then hashes it with
 /// MurmurHash3, not modelled).
-pub fn instance_postscript_name(records: &[NameRecord], fvar: &Fvar, instance: u32) -> Option<String> {
+pub fn instance_postscript_name(
+    records: &[NameRecord],
+    fvar: &Fvar,
+    instance: u32,
+) -> Option<String> {
     let mut prefix = sfnt_name_filtered(records, 25, sfnt_is_alphanumeric)
         .or_else(|| sfnt_name_filtered(records, 16, sfnt_is_alphanumeric))
         .or_else(|| sfnt_name_filtered(records, 1, sfnt_is_alphanumeric))?;
