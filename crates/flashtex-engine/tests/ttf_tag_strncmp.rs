@@ -100,7 +100,10 @@ fn tags_equal_up_to_a_nul_are_one_table() {
     };
     let arvo = kpsewhich(&texbin, "Arvo-Bold.ttf");
     if arvo.as_os_str().is_empty() {
-        common::no_texlive();
+        // TeX Live is here but its scheme lacks the arvo package (the hosted
+        // runners' small scheme): not a missing TeX Live, so a skip even
+        // under FLASHTEX_REQUIRE_TEXLIVE=1
+        eprintln!("Arvo-Bold.ttf is not in this TeX Live; skipping");
         return;
     }
     let ours = Path::new(env!("CARGO_BIN_EXE_flashtex-initex"));
