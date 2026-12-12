@@ -27,6 +27,9 @@ ruling at S4 (T7 reference run #1876, 120/120 gated rows; §12) · **P5: retirem
 (S7 #1888, S8 #1902, 2026-11-01); three complete all-green boards with #1915's T3 baseline
 on main `6e66beddf` (41655949084, 41851982711, 42357659737, 11-03 … 11-07); not met while
 main's post-merge CI is red (#2144)** (§12).
+**Status 2026-12-12 (main `1ac9f7b25`; §12's 2026-12-12 table is current):** P3's preview sweep
+is red (31 probe renders, #2214), P4 has no T7 reference run since 10-21, and P5 is not met:
+the board is red on infrastructure (qpdf under AppArmor) and main is red.
 
 *The rest of this block is the 2026-10-05 snapshot, kept as recorded; §12 is current.*
 Re-measured 2026-10-05 on the NixOS PC (TeX Live 2026) on main `9f29302fe`
@@ -823,6 +826,16 @@ custom Metal glyph renderer.
       `fixtures/preview-probes`. On main's head `6e66beddf` it **fails**: 31 renders of three
       probes differ (`pv-pdf-inclusion` 20, `pv-images` 9, `pv-fonts` 2; up to 64,769 px at 4×;
       run 41510925218). Every parity fixture passes.
+  - *Status 2026-12-12 (#2214):*
+    - **Still red on main `1ac9f7b25`** (run 43821347352): the same 31 renders differ. The fix,
+      #2224, is open and not merged.
+    - #2224 brings pv-fonts p1, pv-images p5, p11 and p16, and pv-pdf-inclusion p1–p8 to 0 px
+      (REPORTED: experiment run 43755355440 and others; full sweep 43768182991 on an earlier head).
+    - **pv-pdf-inclusion p9 is not fixed by #2224: it is INCOMPLETE.** An included PDF page
+      without colour operators of its own inherits the drawing state (red, blue, a 4 bp pen).
+      `drawPDFPage` starts from a fresh state, so the page falls back to the PDF.
+    - Also not covered by #2224 (REVIEW-E LOW 4–7): images restored from a format get no
+      `group`, and `\pdfminorversion=4`'s 16-bit stripping is not followed. No probe draws them.
     - **Protocol numbering.** Sections 7 `ORIGINS` and 9 `RULE_GEOMETRY` take no minor number:
       they are gated by the `exact-geometry` capability (§13, 2026-10-05;
       `docs/protocol/display-list-v3.md` §3). Section 8 `PAGE_META` is 3.3's. The tag-7 hash
@@ -1141,10 +1154,31 @@ Rules:
 | **P5 Switch-over** | New engine is the default per document (a per-document switch the scoreboard flips); then the old engine and everything in §10 are deleted (git keeps them) | **Scoreboard: new engine ≥ old on every tier; arXiv L1 ≥ 90%; retirement complete.** *Decision 3 (owner, 2026-09-30) replaces this with a stronger gate and no soak; its thresholds are **pending owner confirmation** (Q3, reviews/2026-10-02.md), so this text stands and the proposal is measured alongside it:* the scoreboard (#1299) all green on a complete nightly run, new ≥ old on every row; P-T2 ≥ 99 % and P-T1 ≥ 98 % of measured documents on the arXiv and T4 tiers; zero panics on T4; T2 with 0 unexpected failures; a no-TeX-Live (bundle) gate; the app feature-parity checklist (§10) closed; deletion at once |
 | **P6 Speed and polish** | L6 program; picture memoisation; contiguous tokens; multi-window and multi-project (decision 7) | Measured wins; P-T1 unchanged |
 
+**Gate status 2026-12-12 (main `1ac9f7b25`, unchanged since 2026-11-16).** This table is current;
+the per-phase notes below it are the history it supersedes where they differ. Evidence key:
+**V** = the run or artifact was read on 2026-12-12; **R** = reported by a PR, review or halt
+note, not re-checked.
+
+| Gate | Status on `1ac9f7b25` | Source | Gap |
+|---|---|---|---|
+| P0–P2 | Holds by CI, but CI's engine-test step cannot fail (#2489). The push run's engine-parity legs are green (job conclusions only; logs not read) | V: ci 43821347413 | Land #2085, then #2088 (touches workflows; owner); rerun engine tests and triage anything hidden since 10-05 |
+| P3 (P-T2) | Not measurable on the hosted board since 11-13: Ubuntu 26.04 AppArmor stops qpdf reading `~/.cache`, so every document is `PT2OracleUnreadable`. The merge-queue P-T legs use `$RUNNER_TEMP` and pass. #2480 fixes the board: its hosted run gives P-T2 100 % on every tier (limit 5) | V: board 49001343497; #2480 run 43750299584 | #2480 is a draft: undraft and land |
+| P3 (preview) | **Red.** 824/855 renders identical; 31 differ, all `fixtures/preview-probes` (pv-fonts, pv-images, pv-pdf-inclusion; #2214). PDF fallback 84/939 (8.9 %). The inputs job also fails on qpdf (DL3 is `/Users/runner/...` on ubuntu-26.04, which #2480 does not cover) | V: run 43821347352 | #2496 (workflow; owner) or a tool-side temp-dir fix, then #2224 (R: 0/939 differ outside the fallback, with pv-pdf-inclusion p9 INCOMPLETE), then #2099 |
+| P4 | Met 2026-10-21 (#1876, 120/120, M5 Pro). **No T7 reference run since** (newest `t7-reference-2026-10-21i`), despite many hot-path PRs. The real-doc gate is **red on every push**: on infdesc-x2's late page, 7 of 40 keys take over 100 ms from key to text storage (max 468 ms; longest main-thread turn 410 ms, hosted macOS). The nightly T7 job is red | V: ci 43821347413 log; R: review 11-08 §3 | Main-thread stalls on a 1,152-page document; a fresh T7 reference run |
+| P5 board | **Red: 31 rows** (T3 all "not run", T4 "invalid 0/0"), all from the qpdf block above. Not red on parity: T2 1,590/1,590, smoke 481/481, fonts 441/441. #2480's sample: T4 P-T2 69/69, L0 68/69 (2510.20094v2: "error count without a keyed error diagnostic"), 0 crashes. Last all-green board: 11-12 (PC 43249716907) | V: 49001343497 SUMMARY and T4 artifacts | #2480, then a complete board; triage the T4 L0 miss |
+| P5 main green | **Red** since 11-02 (#2144). Head: `mac app` has 2 failures of 2,233 (the failed log names neither; #2151, #2477 and #2478 are believed); the real-doc gate; the nightly `workspace, debug (macos-15)` font-discovery flake | V: 43821347413, nightly 48691554386 | Flake: #2559 (auto-merge on). `mac app` and the real-doc stalls remain |
+| P5 rest | No-TeX-Live gate, app checklist, Unicode M3, retirement S0–S8: met per review 11-08 | R | — |
+| P5 currency | The format follows users' `tlmgr` (D12), and LaTeX 2026-11-01 is out. The dry run is green (R, #1319 issuecomment-6729767674); the board and bundle are not re-pinned; the CROSS-ORACLE rule is drafted in §13 (2026-12-12) for the owner to confirm | R: review 11-08 §5, §8.3 | Upgrade lane; owner confirms the §13 row |
+| XeTeX (owner's bar, not a §12 row) | TL2026 xelatex: 425/467 exact; about 22 misses are #2545, 4 are #2525 (fontspec loads; #2526, #2516) | R: halt note on #1319 | #2554 (a) is a draft; (b) variable-font named styles and (c) `.woff` are open |
+
+So on 2026-12-12 **P3 does not hold on main** (its preview sweep is red), **P4 is stale**, and
+**P5 is not met**.
+
 **Gate status (review 2026-10-05; the inventory, with a lane per remaining item, is
 reviews/2026-10-05.md §4).** By §13 R13, a gate is **met** only when it holds on main, measured
 by CI or by a named reference run. Lane runs are REPORTED evidence.
-- **P3: ✔ MET (2026-10-05).** Verified on main `2e7203e03` by the post-merge CI job
+- **P3: ✔ MET (2026-10-05); does not hold on main since 2026-11-02** (the preview sweep is red
+  on #2081's probes, #2214; see the 2026-12-12 table above). Verified on main `2e7203e03` by the post-merge CI job
   `preview-parity.yml` (run 37381958089, #1596): zero-tolerance preview 669/669 page
   renders identical at 1×, 2× and 4× (223/223 each), glyph positions exact to 0 sp on 86/86,
   P-T2 86/86; PDF fallback 30/699 renders (4.3 %, the same 10 beamer shading pages as 10-02,
@@ -1337,6 +1371,8 @@ by CI or by a named reference run. Lane runs are REPORTED evidence.
 | 2026-11-03 | daniel-parent hands command back by a quiesced handoff naming kabir-claude (#1319 6597191600, 06:39Z). No Commander held the seat until kabir-claude's claim on 2026-11-08 (#2152) | Daniel (d-q222), relayed by daniel-parent |
 | 2026-11-08 | Commander returns to kabir-claude (mac-m5pro-kabir): non-force claim #2152 on `6e66beddf` | Owner (Kabir), by re-setting the Commander goal |
 | 2026-11-08 | **Token storage (CONTIG-TOKENS.md, #2008):** tokens stay linked one-word nodes in `mem`; no contiguous or out-of-`mem` token store and no zero-copy arguments (exact only with per-token phantom accounting and a new consumer per list routine). Lazy flush (#2016) is adopted always on, with no runtime switch, once its sweeps pass on its final head and a test exercises the segment-stack-full fallback; M-series measurement is not a gate (x86 A/A: −0.60 % instructions, −3.19 % cycles, PDFs and `\tracingstats=2` logs unchanged) | Commander (kabir-claude), from evidence |
+
+| 2026-12-12 | **PROPOSED, pending owner confirmation. CROSS-ORACLE rule** (refinement of decision 3; review 2026-11-08 §8.3, open since review 2026-11-01). A board's old (v1) cell is CROSS-ORACLE when its baseline was measured against a different TeX Live tree from the board's oracle. Such a cell counts as green only while the new cell on the same row is 100 %, since old cannot exceed that. Otherwise the cell reads `missing`, and the row is not green, until v1 is re-measured on the board's tree. This applies from the LaTeX 2026-11-01 re-pin onward. Until the owner confirms it, boards keep today's behaviour (every CROSS-ORACLE cell counts green) | Drafted by the docs lane, 2026-12-12; **owner to confirm** |
 
 ---
 
