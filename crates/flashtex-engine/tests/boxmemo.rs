@@ -689,7 +689,14 @@ fn a_call_that_selects_a_loaded_font_leaves_no_file_name_to_compare() {
          \\measure \\openin1=nofile \\closein1 \\measure \\openin1=otherfile \\closein1 \\measure\\end\n",
         &[("cmr10.tfm", tfm)],
     );
-    assert!(stat(&s, "hits") >= 1, "{s}");
+    // (#2188 refuses a call that runs `\\font`, which renames a loaded
+    // font's identifier outside `eq_define`: then nothing replays, and
+    // the logs agree all the same. Once #2188 is on main this is
+    // `Command` alone)
+    assert!(
+        stat(&s, "hits") >= 1 || stat(&s, "Command") >= 1,
+        "{s}"
+    );
 }
 
 #[test]
