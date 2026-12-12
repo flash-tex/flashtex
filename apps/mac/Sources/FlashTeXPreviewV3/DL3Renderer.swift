@@ -916,6 +916,9 @@ public enum DL3Renderer {
                 case .image: if Self.outsideClip(CGRect(x: 0, y: 0, width: 1, height: 1), in: ctx) { ctx.restoreGState(); continue }
                 }
                 switch img.payload {
+                case .image(let pdfPage):
+                    // The XObject in the unit square, as the PDF's `cm` then `Do`.
+                    DL3Renderer.drawPDFPage(pdfPage, in: ctx)
                 case .raster(let cgImage):
                     ctx.interpolationQuality = .default // what Core Graphics uses for a PDF image without /Interpolate (measured: .none and .medium/.high differ)
                     // Core Graphics draws a PDF's image XObject whose device
@@ -937,9 +940,6 @@ public enum DL3Renderer {
                     // (`drawPDFPage` neither rotates nor clips).
                     ctx.concatenate(matrix)
                     ctx.clip(to: box)
-                    DL3Renderer.drawPDFPage(pdfPage, in: ctx)
-                case .image(let pdfPage):
-                    // The XObject in the unit square, as the PDF's `cm` then `Do`.
                     DL3Renderer.drawPDFPage(pdfPage, in: ctx)
                 }
                 ctx.restoreGState()
