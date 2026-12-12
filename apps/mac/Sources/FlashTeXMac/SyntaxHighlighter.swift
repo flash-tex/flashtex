@@ -72,6 +72,19 @@ struct SyntaxTheme: Sendable {
 final class SyntaxPainter {
     static let key = NSAttributedString.Key.foregroundColor
     static let padding = 4_000
+    /// Lines an edit re-lexes before leaving the rest to `catchUpStep`: past
+    /// the painted window (`padding` characters either side of the visible
+    /// lines) for ordinary line lengths; whatever is painted beyond is
+    /// repainted as the catch-up reaches it.
+    static let relexLineBudget = 300
+    /// Lines per idle catch-up step: one step per run-loop turn, small
+    /// enough that a keystroke arriving meanwhile waits for little.
+    static let catchUpLines = 500
+    private var catchUpScheduled = false
+    /// Idle catch-up steps run (tests).
+    private(set) var catchUpSteps = 0
+    /// `window(for:)` before the view is on screen: either side of the caret.
+    static let offScreenPadding = 16_000
 
     private(set) var highlighter = SyntaxHighlighter()
     /// Disjoint, sorted ranges whose temporary colours match the highlighter.
@@ -140,6 +153,31 @@ final class SyntaxPainter {
         guard enabled else { conceal?.didReset(); return }
         extend(to: Self.window(for: tv))
         conceal?.didReset()
+        if !Self.isOnScreen(tv) { paintWhenOnScreen() }
+    }
+
+    /// `attach` runs from `makeNSView`, before the text view has a window or
+    /// a size: the window painted then is only the caret's neighbourhood
+    /// (`window(for:)`). Paint the real visible window once the view is on
+    /// screen. A scroll does that too (`scrolled`, from the clip view's bounds
+    /// change), and so does the clip view growing (its frame change, observed
+    /// by `SourceEditorView.Coordinator.attach`); this covers a view that gets
+    /// its window and size with neither. Bounded by time: the next run-loop
+    /// turn, then a check every 50 ms for two seconds.
+    private func paintWhenOnScreen(until deadline: DispatchTime = .now() + .seconds(2),
+                                   after delay: DispatchTimeInterval = .milliseconds(0)) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, let tv = self.textView else { return }
+            if Self.isOnScreen(tv) {
+                self.scrolled()
+            } else if DispatchTime.now() < deadline {
+                self.paintWhenOnScreen(until: deadline, after: .milliseconds(50))
+            }
+        }
+    }
+
+    static func isOnScreen(_ tv: NSTextView) -> Bool {
+        tv.window != nil && !tv.visibleRect.isEmpty && tv.layoutManager != nil && tv.textContainer != nil
     }
 
     func clear() {
@@ -198,7 +236,12 @@ final class SyntaxPainter {
             return
         }
         conceal?.textEdited(range: range, replacementLength: replacementLength) // before the edit: it reads the old line table
-        let dirty = highlighter.edit(range: range, replacementLength: replacementLength, text: text)
+        // Bounded: an opened `\begin{verbatim}`/`\begin{comment}` changes every
+        // line below it, and lexing all of them here held the keystroke
+        // (55 K lines at 3 MB). The rest is caught up in idle steps.
+        let dirty = highlighter.edit(range: range, replacementLength: replacementLength, text: text,
+                                     lineBudget: Self.relexLineBudget)
+        if highlighter.staleFrom != nil { scheduleCatchUp() }
         lastEditLinesLexed = highlighter.lastEditLinesLexed
         shiftPainted(edit: range, replacementLength: replacementLength)
         // Nothing here may touch layout (`Self.window(for:)`, glyph queries):
@@ -294,10 +337,40 @@ final class SyntaxPainter {
         return result
     }
 
+    /// After a bounded edit: the stale tail is re-lexed a step per run-loop
+    /// turn (keystrokes interleave), each step's lines repainted where painted.
+    private func scheduleCatchUp() {
+        guard !catchUpScheduled else { return }
+        catchUpScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.catchUpScheduled = false
+            self.catchUpStep()
+        }
+    }
+
+    private func catchUpStep() {
+        guard !resetScheduled, let tv = textView, let storage = tv.textStorage, highlighter.staleFrom != nil else { return }
+        guard storage.editedMask.isEmpty, highlighter.length == storage.length else { scheduleCatchUp(); return }
+        catchUpSteps += 1
+        if let d = highlighter.catchUp(lines: Self.catchUpLines, text: storage.string as NSString), d.length > 0 {
+            pendingDirty = pendingDirty.map { NSUnionRange($0, d) } ?? d
+            flush()
+        }
+        if highlighter.staleFrom != nil { scheduleCatchUp() }
+    }
+
     private func extend(to window: NSRange) {
         guard let tv = textView, let lm = tv.layoutManager else { return }
         let text = tv.textStorage?.string as NSString? ?? ""
         let whole = NSRange(location: 0, length: text.length)
+        // Scrolled past a stale point: the lines through the window first.
+        if let stale = highlighter.staleFrom, highlighter.length == text.length,
+           highlighter.line(at: max(0, min(NSMaxRange(window), text.length) - 1)) > stale,
+           let d = highlighter.catchUp(through: highlighter.line(at: max(0, min(NSMaxRange(window), text.length) - 1)), text: text) {
+            pendingDirty = pendingDirty.map { NSUnionRange($0, d) } ?? d
+            if highlighter.staleFrom != nil { scheduleCatchUp() }
+        }
         var count = 0
         for gap in gaps(in: window) {
             let r = NSIntersectionRange(gap, whole)
@@ -307,6 +380,10 @@ final class SyntaxPainter {
         }
         if count > 0 { paints += 1; runsPainted += count }
         painted = Self.merged(painted + [window])
+        if pendingDirty != nil, !flushScheduled { // lines caught up above that were painted before
+            flushScheduled = true
+            DispatchQueue.main.async { [weak self] in self?.flushScheduled = false; self?.flush() }
+        }
     }
 
     @discardableResult
@@ -327,7 +404,15 @@ final class SyntaxPainter {
     static func window(for tv: NSTextView) -> NSRange {
         let length = tv.textStorage?.length ?? 0
         guard let lm = tv.layoutManager, let container = tv.textContainer, tv.window != nil,
-              !tv.visibleRect.isEmpty else { return NSRange(location: 0, length: length) }
+              !tv.visibleRect.isEmpty else {
+            // Not on screen yet (`attach` from `makeNSView`): the caret's
+            // neighbourhood, not the whole buffer. Painting a whole book here
+            // left ~490 K temporary-attribute runs in the layout manager at
+            // 3 MB, which every later keystroke paid for (lane REVIEW-APP).
+            let caret = min(max(0, tv.selectedRange().location), length)
+            let start = max(0, caret - offScreenPadding), end = min(length, caret + offScreenPadding)
+            return NSRange(location: start, length: end - start)
+        }
         let glyphs = lm.glyphRange(forBoundingRect: tv.visibleRect, in: container)
         let visible = lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         let start = max(0, visible.location - padding)
