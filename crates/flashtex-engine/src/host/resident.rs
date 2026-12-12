@@ -2886,6 +2886,7 @@ mod tests {
     /// and once the tick has passed, the copy is signed again without the
     /// bytes being compared at every edit.
     #[test]
+    #[cfg(unix)]
     fn an_edit_applies_to_another_program_s_write_within_the_tick() {
         use flashtex_display_list::json::{obj, s as js, Json};
         let dir = std::env::temp_dir().join(format!("ftx-apply-racy-{}", std::process::id()));
