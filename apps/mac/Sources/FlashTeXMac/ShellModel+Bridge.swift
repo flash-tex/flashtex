@@ -63,8 +63,12 @@ extension ShellModel {
     /// active document on the bridge.
     func attachBridge(executable: URL, arguments: [String] = [], storeDirectory: URL, provider: ConversionProvider = .none,
                       environment: [String: String]? = nil) {
-        Task { await attachBridgeAndWait(executable: executable, arguments: arguments, storeDirectory: storeDirectory,
-                                         provider: provider, environment: environment) }
+        bridgeAttachPending = true
+        Task {
+            defer { bridgeAttachPending = false }
+            await attachBridgeAndWait(executable: executable, arguments: arguments, storeDirectory: storeDirectory,
+                                      provider: provider, environment: environment)
+        }
     }
 
     @discardableResult

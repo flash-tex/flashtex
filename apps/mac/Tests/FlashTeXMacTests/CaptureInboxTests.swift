@@ -209,6 +209,67 @@ final class CaptureInboxTests: XCTestCase {
         XCTAssertEqual(refused, .refused("no proposal"))
     }
 
+    /// #2151: SwiftUI builds the inspector's Captures panel, and runs its
+    /// `onAppear`, while the inspector is still collapsed, so every window
+    /// that opened advertised and launched a bridge of its own on the app's
+    /// one capture store; those exited `store_in_use` and relaunched while
+    /// another window was being typed into. Only a shown panel prepares, and
+    /// a window attaches no bridge while another window's session holds the store.
+    func testOnlyAShownPanelPreparesAndASecondWindowLaunchesNoBridgeOnTheAppsStore() async throws {
+        let store = try BridgeClientTests.tempStore()
+        var env = EnvironmentOverride()
+        defer { env.restore() }
+        env.set("FLASHTEX_BRIDGE_STORE", store.path)
+        env.set("FLASHTEX_CAPTURES_AUTO_ATTACH", "1")
+        // The fakes, discoverable as the real helpers are, so that an attach that should not happen would.
+        func wrapper(_ name: String, _ script: URL) throws -> String {
+            let url = store.deletingLastPathComponent().appendingPathComponent("\(name)-\(UUID().uuidString)")
+            try "#!/bin/sh\nexec \(BridgeClientTests.python.path) '\(script.path)' \"$@\"\n".write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            return url.path
+        }
+        let bridgeWrapper = try wrapper("fake-bridge", BridgeClientTests.fakeBridge)
+        let ledgerWrapper = try wrapper("fake-ledger", BridgeClientTests.fakeEditLedger)
+        defer { for p in [bridgeWrapper, ledgerWrapper] { try? FileManager.default.removeItem(atPath: p) } }
+        env.set("FLASHTEX_BRIDGE", bridgeWrapper)
+        env.set("FLASHTEX_EDIT_LEDGER", ledgerWrapper)
+        let nearby = NearbyState(store: PairStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("pairs-\(UUID()).json")), loopbackOnly: true)
+        defer { nearby.stopAdvertising() }
+
+        let first = ShellModel()
+        first.autoCompile = false
+        let ok = await first.attachBridgeAndWait(executable: BridgeClientTests.python, arguments: [BridgeClientTests.fakeBridge.path],
+                                                 storeDirectory: store, ledger: ShellModelBridgeTests.fakeLedger, discoverLedger: false)
+        XCTAssertTrue(ok, first.captureNote ?? first.bridgeStatus)
+        defer { first.detachBridge() }
+        XCTAssertTrue(BridgeSession.storeClaimed(store))
+
+        let second = ShellModel()
+        second.autoCompile = false
+        XCTAssertFalse(second.captureInboxVisible)
+        second.prepareCaptureInbox(nearby: nearby) // the collapsed inspector's onAppear
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertFalse(nearby.isAdvertising, "a collapsed Captures panel started advertising")
+        XCTAssertNil(second.bridge, "a collapsed Captures panel attached a bridge")
+        XCTAssertEqual(second.bridgeStatus, "no bridge attached")
+
+        second.captureInboxVisible = true
+        second.prepareCaptureInbox(nearby: nearby)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertTrue(nearby.isAdvertising, "a shown Captures panel advertises")
+        XCTAssertNil(second.bridge, "a second window launched a bridge on the store the first window's bridge holds")
+        XCTAssertEqual(second.bridgeStatus, "no bridge attached")
+
+        // Once the first window lets go of the store, a shown panel attaches as before.
+        first.detachBridge()
+        XCTAssertFalse(BridgeSession.storeClaimed(store))
+        second.prepareCaptureInbox(nearby: nearby)
+        XCTAssertTrue(second.bridgeAttachPending || second.bridge != nil, "a shown panel attaches when no window holds the store")
+        try await ShellModelBridgeTests.waitUntil { !second.bridgeAttachPending }
+        XCTAssertTrue(second.bridgeAttached, second.bridgeStatus)
+        second.detachBridge()
+    }
+
     func testCodeRequestFlagIsPublishedOnNearbyState() {
         let nearby = NearbyState(store: PairStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("pairs-\(UUID()).json")), loopbackOnly: true)
         XCTAssertFalse(nearby.codeRequested)

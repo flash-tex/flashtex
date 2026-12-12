@@ -212,6 +212,9 @@ final class ShellModel {
     var bridgeCaptures: [BridgeSession.Capture] = []
     var bridgeDestination: TransferV1.Anchor?
     private(set) var bridge: BridgeSession?
+    /// `attachBridge` has started an attach that has not finished yet (the
+    /// session is made in a task): `prepareCaptureInbox` starts no second one.
+    @ObservationIgnored var bridgeAttachPending = false
     /// Deadline for each `capture_status` during restart reconciliation.
     var bridgeStatusTimeout: TimeInterval = 15
 
