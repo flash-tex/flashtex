@@ -238,10 +238,15 @@ thread_local! {
 impl MapCache {
     fn get(k: &MapKey) -> Option<MapParse> {
         MAP_CACHE.with(|c| {
-            c.borrow()
-                .iter()
-                .find(|(key, _)| key == k)
-                .map(|(_, v)| v.clone())
+            let mut c = c.borrow_mut();
+            let i = c.iter().position(|(key, _)| key == k)?;
+            // a cache file cut short in place since it was mapped: forget
+            // it (reading it on would end in SIGBUS)
+            if !c[i].1.file_intact() {
+                c.remove(i);
+                return None;
+            }
+            Some(c[i].1.clone())
         })
     }
 
@@ -278,8 +283,9 @@ mod disk {
     use sha2::{Digest, Sha256};
     use std::path::{Path, PathBuf};
 
-    // (2: the signature holds the change time, `StatSig::ctime_ns`)
-    const MAGIC: &[u8] = b"flashtex-fontmap 2\n";
+    // (2: the signature holds the change time, `StatSig::ctime_ns`;
+    // 3: the header carries the body's length and hash128)
+    const MAGIC: &[u8] = b"flashtex-fontmap 3\n";
 
     fn mode_byte(m: Mode) -> u8 {
         match m {
@@ -372,7 +378,15 @@ mod disk {
         if rehashed && sha256_file(&k.path)? != hash {
             return None;
         }
+        // The body: its length and checksum, then itself. A file cut
+        // short or damaged is a miss.
+        let body_len = u64::dec(&mut r).ok()?;
+        let sum = <[u64; 2]>::dec(&mut r).ok()?;
         let body = want.len() + r.pos;
+        if (buf.len() - body) as u64 != body_len || crate::persist::hash128(&buf[body..]) != sum {
+            debug(&format!("damaged {}", f.display()));
+            return None;
+        }
         // The same content under a new signature: keep the new one, so
         // that the next process need not hash the file again. (The new
         // file replaces this one by a rename; this mapping stays valid.)
@@ -380,13 +394,21 @@ mod disk {
             let mut w = Vec::with_capacity(buf.len());
             w.extend_from_slice(&want);
             signature(k, &hash, &mut w);
+            body_header(&buf[body..], &mut w);
             w.extend_from_slice(&buf[body..]);
             let _ = crate::formats::write_atomic_cache(&f, &w);
         }
         // The parse stays in the mapped file (`super::fmtable`).
-        let base = Base::mapped(map, body)?;
+        let base = Base::mapped(map, body, &f)?;
         debug(&format!("disk hit {}", k.path));
         Some(Arc::new(base))
+    }
+
+    /// The body's length and checksum (`persist::hash128`: 16 bytes a
+    /// step, a few milliseconds over pdftex.map's 7 MB), checked on open.
+    fn body_header(body: &[u8], w: &mut Vec<u8>) {
+        (body.len() as u64).enc(w);
+        crate::persist::hash128(body).enc(w);
     }
 
     /// The content's stat signature and SHA-256.
@@ -419,6 +441,7 @@ mod disk {
         let mut w = Vec::with_capacity(compact.len() + 256);
         header(k, &mut w);
         signature(k, &sha256(data), &mut w);
+        body_header(compact, &mut w);
         let body = w.len();
         w.extend_from_slice(compact);
         let _ = std::fs::create_dir_all(f.parent().unwrap_or(Path::new(".")));
@@ -430,7 +453,7 @@ mod disk {
         if map.bytes().get(body..) != Some(compact) {
             return None;
         }
-        Base::mapped(map, body).map(Arc::new)
+        Base::mapped(map, body, &f).map(Arc::new)
     }
 }
 
@@ -1311,8 +1334,11 @@ fn find(h: &[u8], n: &[u8]) -> Option<usize> {
     h.windows(n.len()).position(|w| w == n)
 }
 
-/// `strtol(s, &e, 10)` on a whole C string: the value and the number of
-/// bytes it used (0 if none).
+/// `(int) strtol(s, &e, 10)` on a whole C string: the value and the number
+/// of bytes it used (0 if none). `strtol` gives a `long` (64 bits on
+/// TeX Live's macOS arm64 build, DESIGN.md §13), `LONG_MAX` or `LONG_MIN`
+/// for a number beyond it; the cast to `int` keeps its low 32 bits, so
+/// `4294967463` is 167 and `99999999999999999999` is -1.
 fn strtol10(s: &[u8]) -> (i32, usize) {
     let mut i = 0;
     while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) {
@@ -1330,14 +1356,51 @@ fn strtol10(s: &[u8]) -> (i32, usize) {
         _ => false,
     };
     let start = i;
-    let mut v: i64 = 0;
+    // the magnitude, while it is at most 2^63 (LONG_MIN's)
+    let mut v: u64 = 0;
+    let mut overflow = false;
     while i < s.len() && s[i].is_ascii_digit() {
-        v = (v * 10 + (s[i] - b'0') as i64).min(i64::MAX / 20);
+        match v
+            .checked_mul(10)
+            .and_then(|x| x.checked_add((s[i] - b'0') as u64))
+        {
+            Some(x) if x <= 1 << 63 => v = x,
+            _ => overflow = true,
+        }
         i += 1;
     }
     if i == start {
         return (0, 0);
     }
-    let v = if neg { -v } else { v };
-    (v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32, i)
+    let long: i64 = match (neg, overflow) {
+        (false, true) => i64::MAX,
+        (true, true) => i64::MIN,
+        (false, false) => i64::try_from(v).unwrap_or(i64::MAX),
+        (true, false) => (v as i64).wrapping_neg(),
+    };
+    (long as i32, i)
+}
+
+#[cfg(test)]
+mod strtol_tests {
+    use super::strtol10;
+
+    #[test]
+    fn strtol_then_int_cast() {
+        assert_eq!(strtol10(b"167"), (167, 3));
+        assert_eq!(strtol10(b"-167x"), (-167, 4));
+        assert_eq!(strtol10(b" +5"), (5, 3));
+        assert_eq!(strtol10(b"x"), (0, 0));
+        assert_eq!(strtol10(b"-"), (0, 0));
+        // beyond int: the low 32 bits of the long
+        assert_eq!(strtol10(b"4294967463"), (167, 10));
+        assert_eq!(strtol10(b"2147483648"), (i32::MIN, 10));
+        assert_eq!(strtol10(b"-4294967295"), (1, 11));
+        // beyond long: LONG_MAX (low bits -1) or LONG_MIN (low bits 0)
+        assert_eq!(strtol10(b"9223372036854775807"), (-1, 19));
+        assert_eq!(strtol10(b"9223372036854775808"), (-1, 19));
+        assert_eq!(strtol10(b"99999999999999999999"), (-1, 20));
+        assert_eq!(strtol10(b"-9223372036854775808"), (0, 20));
+        assert_eq!(strtol10(b"-99999999999999999999"), (0, 21));
+    }
 }

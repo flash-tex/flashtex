@@ -674,6 +674,9 @@ impl Engine {
                         "the display list's source map is made in one run, not the other".into(),
                     );
                 }
+                // (the environment and kpathsea's configuration files: the
+                // point key holds the switches, not those; #2058)
+                m.key.check_config()?;
                 m.key.check(m.key.clock, line)?;
                 m.key.check_arm()?;
                 if let Some(d) = m.font_dirs {
@@ -1550,6 +1553,8 @@ impl Engine {
         let mem_len = g.mem.len();
         g.host.dl.set_on(dl_on, mem_len);
         system::set_no_pdf(g, c.no_pdf);
+        // (after the restore above: S₀ holds the mode of the run that took it)
+        g.set_intrinsics_verify(crate::intrinsics::enabled());
         // S₀ is armed by the run's first `big_switch` (`crate::ckpt`); a run
         // from S₀ or a page asks for no S₀
         g.ckpt_request = if want_s0 { REQ_LOOKUP } else { 0 };
@@ -1585,6 +1590,7 @@ impl Engine {
                     Start::Format => g.run_after_format(),
                     Start::S0 | Start::Page(_) => g.resume_main_control(),
                 }
+                g.write_intrinsics_report();
                 system::final_end(g)
             })),
             Err(e) => {
