@@ -80,6 +80,9 @@ pub struct FontIndex {
     dirs: Vec<(PathBuf, u64)>,
     /// Files that were skipped, with the reason (not fonts, unreadable).
     errors: Vec<(PathBuf, String)>,
+    /// `.woff` files, in walk order, when the scan was asked to list them
+    /// ([`FontIndex::scan_traced_woff`]); not read here.
+    woff: Vec<PathBuf>,
 }
 
 /// How deep a font directory is walked (`/usr/share/fonts/truetype/dejavu`
@@ -105,14 +108,30 @@ impl FontIndex {
     /// of them changed (an entry added, removed or renamed changes its
     /// directory's modification time).
     pub fn scan_traced(dirs: &[PathBuf], on_dir: &mut dyn FnMut(&Path)) -> FontIndex {
+        FontIndex::scan_traced_opt(dirs, false, on_dir)
+    }
+
+    /// [`FontIndex::scan_traced`] that also lists the `.woff` files it
+    /// meets ([`FontIndex::woff_files`]), unread: fontconfig lists WOFF
+    /// files (FreeType reads them), and the XeTeX port's Linux catalog
+    /// follows fontconfig (#2545).
+    pub fn scan_traced_woff(dirs: &[PathBuf], on_dir: &mut dyn FnMut(&Path)) -> FontIndex {
+        FontIndex::scan_traced_opt(dirs, true, on_dir)
+    }
+
+    fn scan_traced_opt(dirs: &[PathBuf], woff: bool, on_dir: &mut dyn FnMut(&Path)) -> FontIndex {
         let mut index = FontIndex::default();
         let mut seen = BTreeSet::new();
         let mut budget = MAX_FILES;
         for dir in dirs {
             let mtime = dir_mtime(dir);
             index.dirs.push((dir.clone(), mtime));
-            walk(dir, 0, &mut budget, on_dir, &mut |path| {
+            walk(dir, 0, &mut budget, woff, on_dir, &mut |path| {
                 if !seen.insert(path.to_path_buf()) {
+                    return;
+                }
+                if is_woff(path) {
+                    index.woff.push(path.to_path_buf());
                     return;
                 }
                 match sfnt::read_faces(path) {
@@ -159,6 +178,11 @@ impl FontIndex {
 
     pub fn errors(&self) -> &[(PathBuf, String)] {
         &self.errors
+    }
+
+    /// The `.woff` files a [`FontIndex::scan_traced_woff`] met.
+    pub fn woff_files(&self) -> &[PathBuf] {
+        &self.woff
     }
 
     /// Every family name, sorted, deduplicated -- except the hidden system
@@ -339,7 +363,7 @@ impl FontIndex {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(FontIndex { files, dirs, errors: Vec::new() })
+        Some(FontIndex { files, dirs, errors: Vec::new(), woff: Vec::new() })
     }
 }
 
@@ -372,7 +396,7 @@ fn dir_mtime(dir: &Path) -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn walk(dir: &Path, depth: usize, budget: &mut usize, on_dir: &mut dyn FnMut(&Path), visit: &mut dyn FnMut(&Path)) {
+fn walk(dir: &Path, depth: usize, budget: &mut usize, woff: bool, on_dir: &mut dyn FnMut(&Path), visit: &mut dyn FnMut(&Path)) {
     if depth > MAX_DEPTH || *budget == 0 {
         return;
     }
@@ -392,12 +416,16 @@ fn walk(dir: &Path, depth: usize, budget: &mut usize, on_dir: &mut dyn FnMut(&Pa
         // casks, a project's `fonts -> ../shared`) is walked.
         let Ok(meta) = std::fs::metadata(&path) else { continue };
         if meta.is_dir() {
-            walk(&path, depth + 1, budget, on_dir, visit);
-        } else if meta.is_file() && is_font_file(&path) {
+            walk(&path, depth + 1, budget, woff, on_dir, visit);
+        } else if meta.is_file() && (is_font_file(&path) || (woff && is_woff(&path))) {
             *budget -= 1;
             visit(&path);
         }
     }
+}
+
+fn is_woff(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("woff"))
 }
 
 fn is_font_file(path: &Path) -> bool {

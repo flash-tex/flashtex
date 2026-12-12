@@ -15,10 +15,10 @@
 //!
 //! The values are fontconfig's own (`FcFreeTypeQueryFaceInternal`); they
 //! are modelled here from the face's `name` table ([`PatternNames`]),
-//! `OS/2`, `head` and table directory. Not modelled: variable fonts (their
-//! weight is a range in fontconfig, and fontconfig lists their named
-//! instances as faces of their own), `.woff` files, and fontconfig's
-//! scan-time configuration rules. Only the Linux build applies this order
+//! `OS/2`, `head`, `fvar` and table directory, for each pattern
+//! fontconfig lists: a face, a variable font's named instances and its own
+//! variable pattern ([`super::CatalogFace::read_listed`]). Not modelled:
+//! fontconfig's scan-time configuration rules. Only the Linux build applies this order
 //! ([`fc_list_order`] from [`super::FontCatalog`]); TeX Live's macOS build
 //! asks Core Text, where the question does not arise.
 
@@ -37,10 +37,32 @@ pub struct FcListValues {
     pub full_names: Vec<String>,
     pub file: String,
     pub index: u32,
-    pub weight: f64,
-    pub width: f64,
+    pub weight: FcNum,
+    pub width: FcNum,
     pub slant: i32,
     pub fontformat: &'static str,
+}
+
+/// A weight or width: a double, or for a variable font's own pattern the
+/// range its axis spans.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FcNum {
+    Double(f64),
+    Range(f64, f64),
+}
+
+impl FcNum {
+    /// `FcListValueHash`: a double `(FcChar32) (int) v`, a range
+    /// `FcRangeHash` (`b ^ (b << 1) ^ (e << 9)` of the ends times 100).
+    fn hash(self) -> u32 {
+        match self {
+            FcNum::Double(v) => double_hash(v),
+            FcNum::Range(b, e) => {
+                let (b, e) = ((b * 100.0) as i32, (e * 100.0) as i32);
+                (b ^ b.wrapping_shl(1) ^ e.wrapping_shl(9)) as u32
+            }
+        }
+    }
 }
 
 /// `FcStrCaseWalkerNext`'s folding of one character: ASCII and Unicode
@@ -80,8 +102,8 @@ pub fn list_hash(v: &FcListValues) -> u32 {
         ^ str_hash_ignore_case(&v.file)
         ^ v.index
         ^ strings(&v.full_names)
-        ^ double_hash(v.weight)
-        ^ double_hash(v.width)
+        ^ v.weight.hash()
+        ^ v.width.hash()
         ^ (v.slant as u32)
         ^ str_hash_ignore_case(v.fontformat)
 }
@@ -119,9 +141,10 @@ pub fn weight_from_opentype(ot: f64) -> f64 {
     if ot == MAP[i].0 {
         return MAP[i].1;
     }
+    // fcweight.c's `lerp`: y1 + (x - x1) * dy / dx
     let (o1, f1) = MAP[i - 1];
     let (o2, f2) = MAP[i];
-    f1 + (f2 - f1) * (ot - o1) / (o2 - o1)
+    f1 + (ot - o1) * (f2 - f1) / (o2 - o1)
 }
 
 /// fcfreetype.c's `usWidthClass` switch (`None` for a class out of range).
@@ -180,13 +203,50 @@ fn slant_of_styles(styles: &[String]) -> Option<i32> {
 }
 
 /// The values fontconfig gives face `index` of `path`, from its pattern
-/// names and the file's `OS/2`, `head` and table directory; `None` when
-/// the face cannot be opened.
+/// names and the file's `OS/2`, `head`, `fvar` and table directory; `None`
+/// when the face cannot be opened.
+///
+/// A named instance (`index >> 16`, from 1) scales the `OS/2` weight and
+/// width by its `wght` and `wdth` coordinates over the axes' defaults; a
+/// variable font's own pattern (`names.variable`) has, for a `wght` or
+/// `wdth` axis that varies, the axis's range instead (the weight's ends
+/// mapped by `FcWeightFromOpenTypeDouble`).
 pub fn values_of(path: &Path, index: u32, names: &PatternNames) -> Option<FcListValues> {
     let src = FileBytes::open(path).ok()?;
     let face = Face::open(&src, index)?;
     let os2 = face.os2();
     let mac_style = face.mac_style().unwrap_or(0);
+    let instance = index >> 16;
+    let fvar = if instance != 0 || names.variable {
+        face.fvar()
+    } else {
+        None
+    };
+    let axis = |t: &[u8; 4]| {
+        fvar.as_ref()
+            .and_then(|f| f.axes.iter().position(|a| a.tag.to_be_bytes() == *t))
+    };
+    // fcfreetype.c's `weight_mult`/`width_mult`: coordinate over default.
+    let mult = |t: &[u8; 4]| -> f64 {
+        let (Some(f), Some(k)) = (fvar.as_ref(), axis(t)) else {
+            return 1.0;
+        };
+        let Some(ns) = f.instances.get((instance as usize).wrapping_sub(1)) else {
+            return 1.0;
+        };
+        let value = f64::from(ns.coords[k]) / 65536.0;
+        let def = f64::from(f.axes[k].def) / 65536.0;
+        if def != 0.0 {
+            value / def
+        } else {
+            1.0
+        }
+    };
+    let (weight_mult, width_mult) = if instance != 0 {
+        (mult(b"wght"), mult(b"wdth"))
+    } else {
+        (1.0, 1.0)
+    };
     let (weight, width, italic) = match os2 {
         Some((w, wd, sel)) => {
             let w = if (1..10).contains(&w) {
@@ -195,12 +255,26 @@ pub fn values_of(path: &Path, index: u32, names: &PatternNames) -> Option<FcList
                 f64::from(w)
             };
             (
-                weight_from_opentype(w),
-                width_from_class(wd).unwrap_or(100.0),
+                weight_from_opentype(w * weight_mult),
+                width_from_class(wd).unwrap_or(100.0) * width_mult,
                 sel & 0x201 != 0,
             )
         }
         None => (100.0, 100.0, mac_style & 2 != 0),
+    };
+    let range = |t: &[u8; 4]| -> Option<(f64, f64)> {
+        let a = &fvar.as_ref()?.axes[axis(t)?];
+        (a.min != a.max).then(|| (f64::from(a.min) / 65536.0, f64::from(a.max) / 65536.0))
+    };
+    let (weight, width) = if names.variable {
+        (
+            range(b"wght").map_or(FcNum::Double(weight), |(lo, hi)| {
+                FcNum::Range(weight_from_opentype(lo), weight_from_opentype(hi))
+            }),
+            range(b"wdth").map_or(FcNum::Double(width), |(lo, hi)| FcNum::Range(lo, hi)),
+        )
+    } else {
+        (FcNum::Double(weight), FcNum::Double(width))
     };
     let fontformat = if face.table(b"CFF ").is_some() || face.table(b"CFF2").is_some() {
         "CFF"
@@ -274,8 +348,8 @@ mod tests {
             full_names: vec!["FreeSerif".into()],
             file: file.into(),
             index: 0,
-            weight: 80.0,
-            width: 100.0,
+            weight: FcNum::Double(80.0),
+            width: FcNum::Double(100.0),
             slant: 0,
             fontformat,
         }
@@ -294,6 +368,75 @@ mod tests {
         assert_eq!(weight_from_opentype(700.0), 200.0);
         assert_eq!(weight_from_opentype(450.0), 90.0);
         assert_eq!(weight_from_opentype(2000.0), 215.0);
+    }
+
+    /// #2545 (b): fontconfig lists a variable font's named instances (but
+    /// the one at the default coordinates) and the variable font itself
+    /// as patterns of their own. Expected: `fc-query -f
+    /// '%{index}\t%{postscriptname}\t%{family}\t%{style}\t%{fullname}\t%{weight}\t%{width}\t%{variable}\n'`
+    /// (fontconfig 2.18.4, Homebrew, 2026-12-12) over TeX Live 2026's
+    /// `JunicodeVF-Roman.ttf`; the PostScript names are FreeType's
+    /// (`FT_Get_Postscript_Name` of each instance), which XeTeX's
+    /// `readNames` keys the face under.
+    #[test]
+    fn variable_font_instances_are_fontconfigs() {
+        let Some(path) = ["/usr/local/texlive/2026", "/opt/texlive/2026"]
+            .iter()
+            .map(|r| {
+                std::path::PathBuf::from(format!(
+                    "{r}/texmf-dist/fonts/truetype/public/junicodevf/JunicodeVF-Roman.ttf"
+                ))
+            })
+            .find(|p| p.exists())
+        else {
+            eprintln!("skipped: no TeX Live 2026 JunicodeVF");
+            return;
+        };
+        let want = "\
+0	JunicodeVF-Regular	Junicode VF	Regular	Junicode VF Regular	80	100	False
+65536	JunicodeVFRoman-Light	Junicode VF	Light	Junicode VF Light	50	100	False
+196608	JunicodeVFRoman-Medium	Junicode VF	Medium	Junicode VF Medium	100	100	False
+262144	JunicodeVFRoman-SmBold	Junicode VF	SmBold	Junicode VF SmBold	180	100	False
+327680	JunicodeVFRoman-Bold	Junicode VF	Bold	Junicode VF Bold	200	100	False
+393216	JunicodeVFRoman-CondMedium	Junicode VF	Cond Medium	Junicode VF Cond Medium	100	75	False
+458752	JunicodeVFRoman-CondLight	Junicode VF	Cond Light	Junicode VF Cond Light	50	75	False
+524288	JunicodeVFRoman-Cond	Junicode VF	Cond	Junicode VF Cond	80	75	False
+589824	JunicodeVFRoman-SmCondMedium	Junicode VF	SmCond Medium	Junicode VF SmCond Medium	100	87.5	False
+655360	JunicodeVFRoman-SmCondLight	Junicode VF	SmCond Light	Junicode VF SmCond Light	50	87.5	False
+720896	JunicodeVFRoman-SmCond	Junicode VF	SmCond	Junicode VF SmCond	80	87.5	False
+786432	JunicodeVFRoman-SmExp	Junicode VF	SmExp	Junicode VF SmExp	80	112.5	False
+851968	JunicodeVFRoman-SmExpMedium	Junicode VF	SmExp Medium	Junicode VF SmExp Medium	100	112.5	False
+917504	JunicodeVFRoman-SmExpSmBold	Junicode VF	SmExp SmBold	Junicode VF SmExp SmBold	180	112.5	False
+983040	JunicodeVFRoman-SmExpBold	Junicode VF	SmExp Bold	Junicode VF SmExp Bold	200	112.5	False
+1048576	JunicodeVFRoman-Exp	Junicode VF	Exp	Junicode VF Exp	80	125	False
+1114112	JunicodeVFRoman-ExpMedium	Junicode VF	Exp Medium	Junicode VF Exp Medium	100	125	False
+1179648	JunicodeVFRoman-ExpSmBold	Junicode VF	Exp SmBold	Junicode VF Exp SmBold	180	125	False
+1245184	JunicodeVFRoman-ExpBold	Junicode VF	Exp Bold	Junicode VF Exp Bold	200	125	False
+0		Junicode VF			[50 200]	[75 125]	True
+";
+        let num = |n: FcNum| match n {
+            FcNum::Double(v) => format!("{v}"),
+            FcNum::Range(a, b) => format!("[{a} {b}]"),
+        };
+        let mut got = String::new();
+        for f in super::super::CatalogFace::read_listed(&path, 0, true) {
+            let v = values_of(&f.path, f.index, &f.pattern).unwrap();
+            let ps = if f.pattern.variable { "" } else { &f.names.ps_name };
+            got.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                f.index,
+                ps,
+                v.families.join(","),
+                v.styles.join(","),
+                v.full_names.join(","),
+                num(v.weight),
+                num(v.width),
+                if f.pattern.variable { "True" } else { "False" }
+            ));
+        }
+        assert_eq!(got, want);
+        // Without fontconfig's listing (macOS), the face alone.
+        assert_eq!(super::super::CatalogFace::read_listed(&path, 0, false).len(), 1);
     }
 
     /// #2545: on the NixOS PC, `FcFontList` lists TeX Live's
@@ -322,6 +465,7 @@ mod tests {
             full_names: Vec::new(),
             families: Vec::new(),
             styles: Vec::new(),
+            variable: false,
         }));
         let order = fc_list_order(vec![otf.clone(), ttf], |_| {
             (Path::new("/nonexistent"), 0, empty)
@@ -359,11 +503,10 @@ mod tests {
                 "{root}/texmf-dist/fonts/{kind}/public/gnu-freefont/FreeSerif.{ext}"
             ))
         };
-        let catalog = FontCatalog::from_files(vec![
-            (file("opentype", "otf"), 0),
-            (file("truetype", "ttf"), 0),
-        ])
-        .fc_list_ordered();
+        let catalog = FontCatalog::from_files_as(
+            vec![(file("opentype", "otf"), 0), (file("truetype", "ttf"), 0)],
+            true,
+        );
         let mut m = FontMgr::new(std::sync::Arc::new(catalog));
         let l = m
             .locate_with("FreeSerif", 10 << 16, &mut |_, _| None)
@@ -430,7 +573,7 @@ mod tests {
                     .map(|f| (f.path.clone(), f.face_index)),
             )
         } else {
-            super::super::FontCatalog::scan(&dirs).fc_list_ordered()
+            super::super::FontCatalog::scan_as(&dirs, true)
         };
         let ours: Vec<_> = cat
             .faces()

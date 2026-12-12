@@ -114,11 +114,17 @@ pub fn read_names(records: &[NameRecord], ps_name: Option<String>) -> NameCollec
 /// encoding, language and table order),
 /// which decides the spelling fontconfig keeps of two names equal but for
 /// case and blanks, and so [`super::fclist`]'s hash.
+///
+/// `variable` marks fontconfig's pattern of a variable font itself
+/// (`FcFreeTypeQueryAll`'s instance 0x8000: families only, its weight and
+/// width ranges), listed besides the face's default instance and its named
+/// instances (#2545).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PatternNames {
     pub full_names: Vec<String>,
     pub families: Vec<String>,
     pub styles: Vec<String>,
+    pub variable: bool,
 }
 
 pub fn pattern_names(records: &[NameRecord]) -> PatternNames {
@@ -169,6 +175,72 @@ pub fn pattern_names(records: &[NameRecord]) -> PatternNames {
     p
 }
 
+/// The pattern names of named instance `strid` (its `subfamilyNameID`):
+/// `FcFreeTypeQueryFaceInternal` for a named instance skips name ids 4,
+/// 17 and 22 and looks up the instance's name id where it looks up id 2,
+/// so the instance's styles are that name's strings and its full names
+/// those of id 18 only; without one, fontconfig makes the full name of
+/// the English family (trailing blanks removed), a space and the English
+/// style (leading blanks removed).
+pub fn instance_pattern_names(records: &[NameRecord], strid: u16) -> PatternNames {
+    let mut recs: Vec<NameRecord> = records
+        .iter()
+        .filter(|r| !matches!(r.name_id, 2 | 4 | 17 | 22))
+        .cloned()
+        .collect();
+    recs.extend(records.iter().filter(|r| r.name_id == strid).map(|r| NameRecord {
+        name_id: 2,
+        ..r.clone()
+    }));
+    let mut p = pattern_names(&recs);
+    if p.styles.is_empty() {
+        // FreeType's style name for the face, else fontconfig's default
+        p.styles.push("Regular".to_string());
+    }
+    if p.full_names.is_empty() {
+        // `FcFreeTypeQueryFaceInternal`'s first "en" value of each.
+        let english = |ids: &[u16]| -> Option<String> {
+            let mut c: Vec<&NameRecord> = recs
+                .iter()
+                .filter(|r| ids.contains(&r.name_id))
+                .filter(|r| match r.platform {
+                    3 => r.language & 0x3FF == 0x009,
+                    1 => r.language == 0,
+                    _ => false,
+                })
+                .collect();
+            let rank = |r: &NameRecord| {
+                (
+                    match r.platform {
+                        3 => 0,
+                        0 => 1,
+                        _ => 2,
+                    },
+                    ids.iter().position(|i| *i == r.name_id),
+                )
+            };
+            c.sort_by_key(|r| rank(r));
+            c.first().map(|r| {
+                if r.platform == 1 {
+                    sfnt::decode_mac_roman(&r.bytes)
+                } else {
+                    sfnt::decode_utf16be(&r.bytes)
+                }
+            })
+        };
+        let family = english(&[21, 16, 1]).or_else(|| p.families.first().cloned());
+        let style = english(&[2]).or_else(|| p.styles.first().cloned());
+        if let (Some(f), Some(st)) = (family, style) {
+            p.full_names.push(format!(
+                "{} {}",
+                f.trim_end_matches(|c: char| c.is_ascii_whitespace()),
+                st.trim_start_matches(|c: char| c.is_ascii_whitespace())
+            ));
+        }
+    }
+    p
+}
+
 /// What `XeTeXFontMgr::getOpSizeRecAndStyleFlags` reads from a face
 /// through FreeType and HarfBuzz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,20 +278,64 @@ impl CatalogFace {
     /// (`readNames` then returns an empty collection, and the face is
     /// never added; it is left out of the catalog altogether).
     pub fn read(path: &Path, index: u32) -> Option<CatalogFace> {
-        let src = FileBytes::open(path).ok()?;
-        let face = Face::open(&src, index)?;
-        face.mac_style()?;
+        CatalogFace::read_listed(path, index, false).into_iter().next()
+    }
+
+    /// The patterns fontconfig lists for face `index` of the file at
+    /// `path`, each as a catalog face (empty when FreeType could not open
+    /// it): the face itself and, with `instances` (fontconfig's listing,
+    /// Linux) and a variable font, `FcFreeTypeQueryAll`'s named instances
+    /// at other than the default coordinates (face index `(i << 16) |
+    /// index`; fontconfig's names for the instance, XeTeX's `readNames`
+    /// reads the `name` table and FreeType's PostScript name of the
+    /// instance) and the pattern of the variable font itself (face index
+    /// `index`, the default's names; listed when it varies weight, width
+    /// or optical size), in that order.
+    pub fn read_listed(path: &Path, index: u32, instances: bool) -> Vec<CatalogFace> {
+        let Ok(src) = FileBytes::open(path) else {
+            return Vec::new();
+        };
+        let Some(face) = Face::open(&src, index) else {
+            return Vec::new();
+        };
+        if face.mac_style().is_none() {
+            return Vec::new();
+        }
         let records = face.name_records();
         let ps = face.postscript_name(&records);
-        Some(CatalogFace {
+        let names = read_names(&records, ps);
+        let make = |index: u32, pattern: PatternNames, names: NameCollection| CatalogFace {
             path: path.to_path_buf(),
             index,
-            pattern: pattern_names(&records),
-            names: read_names(&records, ps),
+            pattern,
+            names,
             style: OnceLock::new(),
             design: Mutex::new(None),
             fetch: None,
-        })
+        };
+        let mut out = vec![make(index, pattern_names(&records), names.clone())];
+        let fvar = if instances { face.fvar() } else { None };
+        if let Some(fvar) = fvar {
+            for (i, ns) in fvar.listed_instances() {
+                let ps = sfnt::instance_postscript_name(&records, &fvar, i);
+                out.push(make(
+                    (i << 16) | index,
+                    instance_pattern_names(&records, ns.strid),
+                    read_names(&records, ps),
+                ));
+            }
+            let varies = fvar.axes.iter().any(|a| {
+                matches!(&a.tag.to_be_bytes(), b"wght" | b"wdth" | b"opsz") && a.min != a.max
+            });
+            if varies {
+                let mut p = pattern_names(&records);
+                p.full_names.clear();
+                p.styles.clear();
+                p.variable = true;
+                out.push(make(index, p, names));
+            }
+        }
+        out
     }
 
     /// A face whose names came from [`NameCache`]: its style data is read
@@ -352,6 +468,60 @@ pub fn os_extra_dirs() -> Vec<PathBuf> {
     out
 }
 
+/// Whether the catalog lists the installed fonts as TeX Live's XeTeX on
+/// this platform sees them through fontconfig (`XeTeXFontMgr_FC`, Linux):
+/// paths as found, `.woff` files, variable fonts' named instances and
+/// `FcFontList`'s order (#2545). Elsewhere TeX Live's XeTeX asks Core Text.
+pub const FC_LISTING: bool = cfg!(target_os = "linux");
+
+/// `font-discovery`'s scan of `dirs`, with `.woff` files under
+/// fontconfig's listing.
+fn scan_index(
+    dirs: &[PathBuf],
+    fc: bool,
+    on_dir: &mut dyn FnMut(&Path),
+) -> flashtex_font_discovery::FontIndex {
+    if fc {
+        flashtex_font_discovery::FontIndex::scan_traced_woff(dirs, on_dir)
+    } else {
+        flashtex_font_discovery::FontIndex::scan_traced(dirs, on_dir)
+    }
+}
+
+/// The (file, face) pairs of a scan: its fonts' faces, then its `.woff`
+/// files (one face each: WOFF 1.0 holds no collection).
+fn listed_files(
+    index: &flashtex_font_discovery::FontIndex,
+) -> Vec<(PathBuf, u32)> {
+    index
+        .files()
+        .iter()
+        .map(|f| (f.path.clone(), f.face_index))
+        .chain(index.woff_files().iter().map(|p| (p.clone(), 0)))
+        .collect()
+}
+
+/// The path a file of the scan is listed under, or `None` for a face
+/// listed already. Without fontconfig's listing a symbolic link is listed
+/// as its target, and a face once whichever path reaches it (Core Text);
+/// with it every path string once (fontconfig's directories).
+fn listed_path(
+    path: PathBuf,
+    index: u32,
+    fc: bool,
+    seen: &mut std::collections::HashSet<(PathBuf, u32)>,
+) -> Option<PathBuf> {
+    if fc {
+        return seen.insert((path.clone(), index)).then_some(path);
+    }
+    let is_link = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
+    // One face per real file: duplicates are found through the canonical
+    // path (a linked directory too), but only a linked file is renamed.
+    let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    let path = if is_link { real.clone() } else { path };
+    seen.insert((real, index)).then_some(path)
+}
+
 /// fontconfig's `allFonts`: every face XeTeX can find by name, in search
 /// order.
 #[derive(Debug, Default)]
@@ -363,29 +533,36 @@ impl FontCatalog {
     /// The faces of the given files, in the given order; a face FreeType
     /// could not open is left out.
     ///
-    /// A file that is a symbolic link is listed under the path it resolves
-    /// to, once: the face of a link and of its target is one face, and
-    /// Core Text reports the target (measured: macOS's
-    /// `/Library/Fonts/Arial Unicode.ttf` links to the copy in
+    /// On macOS (Core Text), a file that is a symbolic link is listed
+    /// under the path it resolves to, once: the face of a link and of its
+    /// target is one face, and Core Text reports the target (measured:
+    /// macOS's `/Library/Fonts/Arial Unicode.ttf` links to the copy in
     /// `/System/Library/Fonts/Supplemental`, which is the path `xetex`
-    /// writes).
+    /// writes). On Linux (fontconfig's listing, [`FC_LISTING`]) every path
+    /// is kept as found, as fontconfig's `FC_FILE` is, and a variable
+    /// font's named instances and variable pattern are faces too
+    /// ([`CatalogFace::read_listed`]).
     pub fn from_files<I: IntoIterator<Item = (PathBuf, u32)>>(files: I) -> FontCatalog {
+        FontCatalog::from_files_as(files, FC_LISTING)
+    }
+
+    /// [`FontCatalog::from_files`] with fontconfig's listing (`fc`) or
+    /// Core Text's, whatever the platform.
+    pub fn from_files_as<I: IntoIterator<Item = (PathBuf, u32)>>(files: I, fc: bool) -> FontCatalog {
         let mut seen = std::collections::HashSet::new();
         let mut faces = Vec::new();
         for (path, index) in files {
-            let is_link =
-                std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
-            // One face per real file: duplicates are found through the
-            // canonical path (a linked directory too), but only a linked
-            // file is renamed.
-            let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            let path = if is_link { real.clone() } else { path };
-            if !seen.insert((real, index)) {
+            let Some(path) = listed_path(path, index, fc, &mut seen) else {
                 continue;
-            }
-            faces.extend(CatalogFace::read(&path, index));
+            };
+            faces.extend(CatalogFace::read_listed(&path, index, fc));
         }
-        FontCatalog { faces }.host_order()
+        let c = FontCatalog { faces };
+        if fc {
+            c.fc_list_ordered()
+        } else {
+            c
+        }
     }
 
     /// [`FontCatalog::from_files`] with the names of each face taken from
@@ -396,29 +573,34 @@ impl FontCatalog {
         files: I,
         cache: &mut NameCache,
     ) -> FontCatalog {
+        let fc = FC_LISTING;
         let mut seen = std::collections::HashSet::new();
         let mut faces = Vec::new();
         for (path, index) in files {
-            let is_link =
-                std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
-            let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            let path = if is_link { real.clone() } else { path };
-            if !seen.insert((real, index)) {
+            let Some(path) = listed_path(path, index, fc, &mut seen) else {
                 continue;
-            }
+            };
             let stamp = file_stamp(&path);
-            if let Some((pattern, names)) = stamp.and_then(|st| cache.get(&path, index, st)) {
-                faces.push(CatalogFace::from_cache(path, index, pattern, names));
+            if let Some(pats) = stamp.and_then(|st| cache.get(&path, index, st)) {
+                for (i, pattern, names) in pats {
+                    faces.push(CatalogFace::from_cache(path.clone(), i, pattern, names));
+                }
                 continue;
             }
-            if let Some(face) = CatalogFace::read(&path, index) {
-                if let Some(st) = stamp {
-                    cache.put(&path, index, st, &face.pattern, &face.names);
+            let read = CatalogFace::read_listed(&path, index, fc);
+            if let Some(st) = stamp {
+                if !read.is_empty() {
+                    cache.put(&path, index, st, &read);
                 }
-                faces.push(face);
             }
+            faces.extend(read);
         }
-        FontCatalog { faces }.host_order()
+        let c = FontCatalog { faces };
+        if fc {
+            c.fc_list_ordered()
+        } else {
+            c
+        }
     }
 
     /// This catalog in `FcFontList`'s order ([`super::fclist`], #2545):
@@ -428,16 +610,6 @@ impl FontCatalog {
         let faces =
             super::fclist::fc_list_order(self.faces, |f| (f.path.as_path(), f.index, &f.pattern));
         FontCatalog { faces }
-    }
-
-    /// The installed faces in the order TeX Live's XeTeX on this platform
-    /// walks them: `FcFontList`'s on Linux (fontconfig), the scan order
-    /// elsewhere (TeX Live's macOS build asks Core Text instead).
-    fn host_order(self) -> FontCatalog {
-        #[cfg(target_os = "linux")]
-        return self.fc_list_ordered();
-        #[cfg(not(target_os = "linux"))]
-        self
     }
 
     /// [`FontCatalog::system`] through the name cache at
@@ -473,22 +645,25 @@ impl FontCatalog {
         dirs: &[PathBuf],
         on_dir: &mut dyn FnMut(&Path),
     ) -> (FontCatalog, flashtex_font_discovery::FontIndex) {
-        let index = flashtex_font_discovery::FontIndex::scan_traced(dirs, on_dir);
+        let index = scan_index(dirs, FC_LISTING, on_dir);
         let mut cache = NameCache::load(cache_path);
-        let catalog = FontCatalog::from_files_cached(
-            index.files().iter().map(|f| (f.path.clone(), f.face_index)),
-            &mut cache,
-        );
+        let catalog = FontCatalog::from_files_cached(listed_files(&index), &mut cache);
         cache.save(cache_path);
         (catalog, index)
     }
 
     /// The catalog of the fonts in `dirs`, in `font-discovery`'s scan order
     /// (directories in the order given, entries sorted, `.otf`, `.ttf` and
-    /// `.ttc` only), on Linux then in `FcFontList`'s order.
+    /// `.ttc` only), on Linux with `.woff` files too and then in
+    /// `FcFontList`'s order.
     pub fn scan(dirs: &[PathBuf]) -> FontCatalog {
-        let index = flashtex_font_discovery::FontIndex::scan(dirs);
-        FontCatalog::from_files(index.files().iter().map(|f| (f.path.clone(), f.face_index)))
+        FontCatalog::scan_as(dirs, FC_LISTING)
+    }
+
+    /// [`FontCatalog::scan`] with fontconfig's listing (`fc`) or Core
+    /// Text's, whatever the platform.
+    pub fn scan_as(dirs: &[PathBuf], fc: bool) -> FontCatalog {
+        FontCatalog::from_files_as(listed_files(&scan_index(dirs, fc, &mut |_| {})), fc)
     }
 
     /// The installed fonts and a project's own `fonts/` directory:
@@ -600,15 +775,19 @@ pub struct NameCache {
     changed: bool,
 }
 
+/// The patterns of one (file, face): ([`CatalogFace::read_listed`]) each
+/// face index with its pattern and names.
+type Pats = Vec<(u32, PatternNames, NameCollection)>;
+
 #[derive(Clone)]
 struct Entry {
     stamp: (u64, u128),
-    pattern: PatternNames,
-    names: NameCollection,
+    pats: Pats,
 }
 
-/// The format of the cache file; another version is ignored.
-const NAME_CACHE_VERSION: &str = "flashtex-xetex font names 2";
+/// The format of the cache file; another version is ignored (3: a face's
+/// named instances and variable pattern, #2545).
+const NAME_CACHE_VERSION: &str = "flashtex-xetex font names 3";
 
 impl NameCache {
     /// `$FLASHTEX_CACHE_DIR`, else the user's cache directory
@@ -660,23 +839,27 @@ impl NameCache {
                 let index = e.get("index")?.as_u64()? as u32;
                 let size = e.get("size")?.as_u64()?;
                 let mtime: u128 = e.get("mtime")?.as_str()?.parse().ok()?;
-                let pattern = PatternNames {
-                    full_names: strs(e.get("pfull"))?,
-                    families: strs(e.get("pfam"))?,
-                    styles: strs(e.get("pstyle"))?,
-                };
-                let names = NameCollection {
-                    family_names: strs(e.get("fam"))?,
-                    style_names: strs(e.get("style"))?,
-                    full_names: strs(e.get("full"))?,
-                    ps_name: e.get("ps")?.as_str()?.to_string(),
-                };
+                let mut pats = Vec::new();
+                for p in e.get("pats")?.as_arr()? {
+                    let pattern = PatternNames {
+                        full_names: strs(p.get("pfull"))?,
+                        families: strs(p.get("pfam"))?,
+                        styles: strs(p.get("pstyle"))?,
+                        variable: p.get("var").is_some(),
+                    };
+                    let names = NameCollection {
+                        family_names: strs(p.get("fam"))?,
+                        style_names: strs(p.get("style"))?,
+                        full_names: strs(p.get("full"))?,
+                        ps_name: p.get("ps")?.as_str()?.to_string(),
+                    };
+                    pats.push((p.get("index")?.as_u64()? as u32, pattern, names));
+                }
                 Some((
                     (path, index),
                     Entry {
                         stamp: (size, mtime),
-                        pattern,
-                        names,
+                        pats,
                     },
                 ))
             })();
@@ -687,34 +870,24 @@ impl NameCache {
         c
     }
 
-    fn get(
-        &mut self,
-        path: &Path,
-        index: u32,
-        stamp: (u64, u128),
-    ) -> Option<(PatternNames, NameCollection)> {
+    fn get(&mut self, path: &Path, index: u32, stamp: (u64, u128)) -> Option<Pats> {
         let key = (path.to_path_buf(), index);
         let e = self.old.get(&key).filter(|e| e.stamp == stamp)?.clone();
-        let out = (e.pattern.clone(), e.names.clone());
+        let out = e.pats.clone();
         self.new.push((key, e));
         Some(out)
     }
 
-    fn put(
-        &mut self,
-        path: &Path,
-        index: u32,
-        stamp: (u64, u128),
-        p: &PatternNames,
-        n: &NameCollection,
-    ) {
+    fn put(&mut self, path: &Path, index: u32, stamp: (u64, u128), faces: &[CatalogFace]) {
         self.changed = true;
         self.new.push((
             (path.to_path_buf(), index),
             Entry {
                 stamp,
-                pattern: p.clone(),
-                names: n.clone(),
+                pats: faces
+                    .iter()
+                    .map(|f| (f.index, f.pattern.clone(), f.names.clone()))
+                    .collect(),
             },
         ));
     }
@@ -737,13 +910,26 @@ impl NameCache {
                 m.insert("index".into(), Value::Num(f64::from(*i)));
                 m.insert("size".into(), Value::Num(e.stamp.0 as f64));
                 m.insert("mtime".into(), Value::Str(e.stamp.1.to_string()));
-                m.insert("pfull".into(), arr(&e.pattern.full_names));
-                m.insert("pfam".into(), arr(&e.pattern.families));
-                m.insert("pstyle".into(), arr(&e.pattern.styles));
-                m.insert("fam".into(), arr(&e.names.family_names));
-                m.insert("style".into(), arr(&e.names.style_names));
-                m.insert("full".into(), arr(&e.names.full_names));
-                m.insert("ps".into(), Value::Str(e.names.ps_name.clone()));
+                let pats = e
+                    .pats
+                    .iter()
+                    .map(|(index, pattern, names)| {
+                        let mut m = BTreeMap::new();
+                        m.insert("index".into(), Value::Num(f64::from(*index)));
+                        if pattern.variable {
+                            m.insert("var".into(), Value::Num(1.0));
+                        }
+                        m.insert("pfull".into(), arr(&pattern.full_names));
+                        m.insert("pfam".into(), arr(&pattern.families));
+                        m.insert("pstyle".into(), arr(&pattern.styles));
+                        m.insert("fam".into(), arr(&names.family_names));
+                        m.insert("style".into(), arr(&names.style_names));
+                        m.insert("full".into(), arr(&names.full_names));
+                        m.insert("ps".into(), Value::Str(names.ps_name.clone()));
+                        Value::Obj(m)
+                    })
+                    .collect();
+                m.insert("pats".into(), Value::Arr(pats));
                 Value::Obj(m)
             })
             .collect();
@@ -865,6 +1051,7 @@ pub fn read_bundle_font_index(tree: &Path, text: &str) -> Vec<CatalogFace> {
                     full_names: strs(e.get("pfull"))?,
                     families: strs(e.get("pfam"))?,
                     styles: strs(e.get("pstyle"))?,
+                    variable: false,
                 },
                 NameCollection {
                     family_names: strs(e.get("fam"))?,
