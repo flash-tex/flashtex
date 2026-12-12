@@ -3730,6 +3730,21 @@ impl Globals {
             // appended the tail itself (it removes none at its own level)
             let start_tail = self.bm_with_rec(|r| r.start.tail).unwrap_or(0);
             self.nest_ptr > outer || self.cur_list.tail_field != start_tail
+        } else if (c == k::spacer || c == k::ex_space)
+            && self.nest_ptr == outer
+            && self.cur_list.mode_field.abs() == k::hmode
+            && self
+                .bm_eq(INT_BASE + k::pdf_adjust_interword_glue_code)
+                .int()
+                > 0
+        {
+            // `append_normal_space` widens the glue by the code of the
+            // character at `tail` (or before an auto kern, through
+            // `save_tail`). While the tail is still the one from before the
+            // call, neither that node nor its kind is in the key, so even a
+            // recording whose tail is no character would replay wrongly
+            // after one (`\\pdfadjustinterwordglue` itself is in K2)
+            self.bm_with_rec(|r| r.start.tail) != Some(self.cur_list.tail_field)
         } else {
             // (`\\lastbox` and `\\vsplit`: `flashtex_bm_begin_box`, which
             // `\\setbox`, `\\raise` and the other box contexts reach too)
