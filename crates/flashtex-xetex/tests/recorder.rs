@@ -54,17 +54,43 @@ const QUERIES_FLS: &[&str] = &[
     "INPUT ./sub.tex",
 ];
 
+/// A page shipped out. TeX Live's XeTeX lists the `.xdv` it wrote with
+/// `-no-pdf`, but not the PDF of a normal run (`xelatex -recorder`,
+/// latexmk's default): xdvipdfmx, at the end of a pipe, writes that
+/// (XeTeX_ext.c's `open_dvi_output` calls `open_output` only with
+/// `-no-pdf`). MacTeX 2026 `xetex -ini [-no-pdf] -recorder t.tex`.
+const SHIPOUT: &str = "\\catcode`\\{=1 \\catcode`\\}=2
+\\input sub
+\\shipout\\hbox{}
+\\end
+";
+
+const SHIPOUT_PDF_FLS: &[&str] = &["INPUT t.tex", "OUTPUT t.log", "INPUT sub.tex"];
+
+const SHIPOUT_XDV_FLS: &[&str] = &[
+    "INPUT t.tex",
+    "OUTPUT t.log",
+    "INPUT sub.tex",
+    "OUTPUT t.xdv",
+];
+
 #[test]
 fn the_fls_lists_what_was_opened() {
-    check("open", DOC, XETEX_FLS);
+    check("open", DOC, true, XETEX_FLS);
 }
 
 #[test]
 fn the_fls_lists_what_the_file_primitives_found() {
-    check("queries", QUERIES, QUERIES_FLS);
+    check("queries", QUERIES, true, QUERIES_FLS);
 }
 
-fn check(case: &str, doc: &str, expected: &[&str]) {
+#[test]
+fn the_fls_lists_the_xdv_but_not_the_pdf() {
+    check("xdv", SHIPOUT, true, SHIPOUT_XDV_FLS);
+    check("pdf", SHIPOUT, false, SHIPOUT_PDF_FLS);
+}
+
+fn check(case: &str, doc: &str, no_pdf: bool, expected: &[&str]) {
     let d = std::env::temp_dir().join(format!(
         "flashtex-xetex-recorder-{case}-{}",
         std::process::id()
@@ -74,7 +100,11 @@ fn check(case: &str, doc: &str, expected: &[&str]) {
     std::fs::write(d.join("t.tex"), doc).unwrap();
     std::fs::write(d.join("sub.tex"), "\\relax\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
-        .args(["-ini", "-no-pdf", "-recorder", "t.tex"])
+        .args(if no_pdf {
+            &["-ini", "-no-pdf", "-recorder", "t.tex"][..]
+        } else {
+            &["-ini", "-recorder", "t.tex"][..]
+        })
         .current_dir(&d)
         .env("FLASHTEX_RESOLVER", "cwd")
         .env("SOURCE_DATE_EPOCH", "0")
