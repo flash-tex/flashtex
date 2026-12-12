@@ -41,9 +41,9 @@ use crate::persist::{Codec, Reader};
 use crate::system::{self, FileRead, ReadLog, StatSig, Stream};
 use std::collections::HashMap;
 
-/// v1: the first; v2: the generation of the S₀ file it was saved over
-/// (`Head::s0_gen`).
-pub const MAGIC: &[u8] = b"flashtex S1 v2";
+/// v1: the first; v2: the configuration (#2058); v3: the generation of the
+/// S₀ file it was saved over (`Head::s0_gen`).
+pub const MAGIC: &[u8] = b"flashtex S1 v3";
 
 /// A read of the journal between S₀ and S₁: `system::FileRead` without its
 /// content (path, hash, signature, (closed_at, written_before, stamp, size)).
@@ -452,6 +452,15 @@ pub fn prepare(g: &mut Globals, i: Input) -> Result<S0Image, String> {
     let mut buf = [0u8; CHUNK_BYTES];
     for c in 0..g.arena.chunks() {
         if !g.arena.touched(c) {
+            // Never written in this process: S₁ still holds it wherever the
+            // S₀ file it extends holds other bytes, so that S₁ alone fixes
+            // the state over that file. Another save of S₀ under the same
+            // key, written after this process opened or saved its own, can
+            // hold bytes here that this run's state does not
+            // (daniel-parent's review of #2031).
+            if !s0.same(c, view.chunk(c)) {
+                chunks.push(c as u32);
+            }
             continue;
         }
         buf.copy_from_slice(view.chunk(c));
@@ -620,6 +629,7 @@ impl File {
             return Err("S1 file: its counts do not match its record".into());
         }
         h.key.check(clock, first_line)?;
+        h.key.check_config()?;
         h.key.check_arm()?;
         for (p, len, bytes, hash) in &h.outputs {
             if bytes.is_none() && hash_prefix(p, *len).ok() != Some(*hash) {
