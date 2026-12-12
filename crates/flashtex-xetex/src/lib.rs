@@ -53,6 +53,7 @@ pub mod generated;
 pub mod host;
 pub mod intrinsics;
 mod intrinsics_verify;
+pub mod icu_cnv;
 pub mod iso;
 pub mod native;
 pub mod out;
