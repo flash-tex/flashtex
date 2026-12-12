@@ -1950,7 +1950,15 @@ fn an_export_leaves_the_next_keystroke_incremental() {
             let (ev, done) = events(&mut c, id);
             let pdf = PathBuf::from(done.str_field("pdf").unwrap_or_default());
             if *export {
-                let dir = exports.join("ftx-export");
+                // (the session's own directory in `export_dir`:
+                // `ftx-export-<session hash>`)
+                let dir = pdf.parent().unwrap().to_path_buf();
+                assert_eq!(dir.parent(), Some(exports.as_path()), "{tag}: {done}");
+                let name = dir.file_name().unwrap().to_string_lossy();
+                assert!(
+                    name.starts_with(&format!("{}-", flashtex_engine::host::export_dir::DIR)),
+                    "{tag}: {done}"
+                );
                 assert_eq!(pdf, dir.join("main.pdf"), "{tag}: {done}");
                 assert_eq!(
                     done.str_field("log"),
