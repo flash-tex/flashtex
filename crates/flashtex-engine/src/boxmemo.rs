@@ -620,6 +620,11 @@ struct Rec {
     /// A foreign box register just fetched, waiting for what is done with
     /// it (`flashtex_bm_box_use`): (register, box).
     pending_box: Option<(i32, i32)>,
+    /// A register the call wrote, just fetched, whose box is or holds a
+    /// hole: only its dimensions, a test or a move may follow (`\copy`
+    /// would read the hole's contents, which the key does not hold).
+    /// (register, whether its box is the hole itself)
+    pending_own: Option<(i32, bool)>,
     kb: Vec<(i32, Vec<i32>)>,
     /// (register, box node, key) of each box moved out of a foreign register
     holes: Vec<(i32, i32, Vec<i32>)>,
@@ -861,6 +866,28 @@ fn next_version(parent: i32, change: [i32; 4]) -> i32 {
     *t.get_or_insert_with(HashMap::new)
         .entry((parent, change))
         .or_insert_with(fresh_version)
+}
+
+/// The number that names font key `key` (`Globals::bm_font_key`): the same
+/// number for the same words and another for any other key, the keys
+/// compared in full (an interned table, as `next_version`'s is; BOX-MEMO.md
+/// §3: no hash stands for a key, so two fonts cannot share a number).
+fn font_key_number(key: Vec<u64>) -> i32 {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static TABLE: Mutex<Option<HashMap<Box<[u64]>, i32>>> = Mutex::new(None);
+    let mut t = TABLE.lock().unwrap_or_else(|e| e.into_inner());
+    let t = t.get_or_insert_with(HashMap::new);
+    let n = t.len() as i32;
+    *t.entry(key.into_boxed_slice()).or_insert(n)
+}
+
+thread_local! {
+    /// The font first made at each font number on this thread, by its key's
+    /// number (`font_key_number`; `Globals::flashtex_bm_font_new`). An entry
+    /// is never replaced: a version that no font made at `f` has changed
+    /// then says that `f`, if it is there, is this font.
+    static FONT_FIRST: RefCell<HashMap<i32, i32>> = RefCell::new(HashMap::new());
 }
 
 /// The number that names a font identifier's name `name`: the same number
@@ -2533,6 +2560,137 @@ impl Globals {
         self.bm_font_version = next_version(self.bm_font_version, [n, a, b, v]);
     }
 
+    /// Font `f` was made (`read_font_info`, pdfTeX's `auto_expand_font`,
+    /// `letter_space_font`, `copy_font_info`; lane AUDIT-SPANS), and `w` is
+    /// the first word of `font_info` made for it. A font number names a font
+    /// only in its timeline: an edit's restore takes the fonts made after
+    /// its checkpoint away, and the run after it may make another font at
+    /// the same number, while the version, which names only the changes
+    /// made to fonts (`\hyphenchar` on each, as NFSS sets it), stays what
+    /// it was. So a font is named by what it is (`bm_font_key`, compared in
+    /// full), and the first font made at each number on this thread leaves
+    /// the version alone (a cold run's calls keep their hits across its
+    /// font loads), while another one at that number is a change, named by
+    /// the number and the key: two states with one version made the same
+    /// fonts at the same numbers.
+    ///
+    /// The first font stays the first (lane F-FONTKEY): were the entry
+    /// replaced by the latest font, a timeline that made that one again
+    /// would leave the version alone too, and one version would name two
+    /// fonts at `f`.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_font_new(&mut self, f: i32, w: i32) {
+        if f == k::null_font {
+            // (`letter_space_font` when its `read_font_info` found no file:
+            // it then writes on the null font, which no key describes)
+            self.bm_font_version = fresh_version();
+            return;
+        }
+        let id = font_key_number(self.bm_font_key(f, w));
+        let other = FONT_FIRST.with(|t| *t.borrow_mut().entry(f).or_insert(id) != id);
+        if other {
+            self.bm_font_version = next_version(self.bm_font_version, [-3, f, id, 0]);
+        }
+    }
+
+    /// What font `f` is, as the place that made it left it, by value and in
+    /// full (lane F-FONTKEY; it was a 64-bit hash of some of this, which
+    /// two fonts could share, and which left the ligature and kerning
+    /// program, the kerns and the extensible recipes out):
+    /// - its name and area, by their characters;
+    /// - every entry the font arrays hold for it: sizes, check sum,
+    ///   `\hyphenchar` and `\skewchar` (a load takes them from the
+    ///   defaults), the boundary characters, the nine bases and
+    ///   `bchar_label` as they are (places in `font_info`: an expanded font
+    ///   shares its parent's characters, heights, depths, programs and
+    ///   parameters, and the places say whose they are), pdfTeX's font type
+    ///   and expansion entries, and its local fonts when it is a virtual
+    ///   font (a letter-spaced font's is the font it spaces);
+    /// - every word of `font_info` made for it, `w` to `fmem_ptr`: for a
+    ///   font read or copied all of it (character words, widths, heights,
+    ///   depths, italic corrections, the ligature and kerning program, the
+    ///   kerns, the extensible recipes and the parameters), for an expanded
+    ///   font its widths, italic corrections and kerns.
+    ///
+    /// Left out: `font_glue` (a call that shares a font's glue keys its
+    /// fields, `Entry::font_glues`) and what only a shipout reads or sets
+    /// (`font_used`, the PDF resource entries, a virtual font's packets).
+    fn bm_font_key(&self, f: i32, w: i32) -> Vec<u64> {
+        let fu = f as usize;
+        let n = |x: i32| x as u32 as u64;
+        let end = self.fmem_ptr.max(w);
+        let mut k: Vec<u64> = Vec::with_capacity(64 + (end - w) as usize);
+        for s in [self.font_name[fu], self.font_area[fu]] {
+            if s >= 0 && s < self.str_ptr {
+                let (a, b) = (self.str_start[s as usize], self.str_start[s as usize + 1]);
+                k.push(n(b - a));
+                k.extend((a..b).map(|i| n(self.str_pool[i as usize])));
+            } else {
+                // (no length is this large)
+                k.push(u64::MAX);
+                k.push(n(s));
+            }
+        }
+        k.extend(
+            [
+                self.font_size[fu],
+                self.font_dsize[fu],
+                self.font_check[fu].0 as i32,
+                self.font_params[fu],
+                self.font_bc[fu],
+                self.font_ec[fu],
+                self.hyphen_char[fu],
+                self.skew_char[fu],
+                self.font_bchar[fu],
+                self.font_false_bchar[fu],
+                self.bchar_label[fu],
+                self.char_base[fu],
+                self.width_base[fu],
+                self.height_base[fu],
+                self.depth_base[fu],
+                self.italic_base[fu],
+                self.lig_kern_base[fu],
+                self.kern_base[fu],
+                self.exten_base[fu],
+                self.param_base[fu],
+                self.pdf_font_type[fu],
+                self.pdf_font_blink[fu],
+                self.pdf_font_elink[fu],
+                self.pdf_font_stretch[fu],
+                self.pdf_font_shrink[fu],
+                self.pdf_font_step[fu],
+                self.pdf_font_expand_ratio[fu],
+                self.pdf_font_auto_expand[fu] as i32,
+                self.pdf_font_lp_base[fu],
+                self.pdf_font_rp_base[fu],
+                self.pdf_font_ef_base[fu],
+                self.pdf_font_kn_bs_base[fu],
+                self.pdf_font_st_bs_base[fu],
+                self.pdf_font_sh_bs_base[fu],
+                self.pdf_font_kn_bc_base[fu],
+                self.pdf_font_kn_ac_base[fu],
+                self.vf_default_font[fu],
+                self.vf_local_font_num[fu],
+            ]
+            .map(n),
+        );
+        let (d, m) = (self.vf_default_font[fu], self.vf_local_font_num[fu]);
+        for i in d..d.saturating_add(m) {
+            for a in [&self.vf_e_fnts, &self.vf_i_fnts] {
+                k.push(if i >= 0 && (i as usize) < a.len() {
+                    n(a[i as usize])
+                } else {
+                    u64::MAX
+                });
+            }
+        }
+        k.push(n(w));
+        k.push(n(end - w));
+        k.extend((w..end).map(|i| self.font_info[i as usize].0));
+        k
+    }
+
     /// Font `f`'s identifier is about to be named by string `t`
     /// (changes/boxmemo.ch: `\\font`, `\\letterspacefont` and
     /// `\\pdfcopyfont`, before they write `eqtb[font_id_base+f]` and
@@ -2856,6 +3014,7 @@ impl Globals {
             box_stack: vec![],
             gboxes: vec![],
             pending_box: None,
+            pending_own: None,
             kb: vec![],
             holes: vec![],
             ops: vec![],
@@ -3471,7 +3630,7 @@ impl Globals {
     #[inline(never)]
     pub fn flashtex_bm_box(&mut self, n: i32) {
         let pending = self
-            .bm_with_rec(|r| r.pending_box.is_some())
+            .bm_with_rec(|r| r.pending_box.is_some() || r.pending_own.is_some())
             .unwrap_or(false);
         if pending {
             // the previous fetch was not a dimension, a test or a move: the
@@ -3480,6 +3639,23 @@ impl Globals {
         }
         let written = self.bm_with_rec(|r| r.boxes.contains(&n)).unwrap_or(false);
         if written {
+            let holes: Vec<i32> = self
+                .bm_with_rec(|r| r.holes.iter().map(|h| h.1).collect())
+                .unwrap_or_default();
+            let p = self.bm_box_value(n);
+            if !holes.is_empty() && p != 0 {
+                // (`\\setbox2\\box9` makes the hole itself the register's box)
+                let own = if holes.contains(&p) {
+                    Some((n, true))
+                } else if self.bm_holds_hole(p, &holes) {
+                    Some((n, false))
+                } else {
+                    None
+                };
+                if own.is_some() {
+                    self.bm_with_rec(|r| r.pending_own = own);
+                }
+            }
             return;
         }
         let p = self.bm_box_value(n);
@@ -3494,17 +3670,57 @@ impl Globals {
         self.bm_with_rec(|r| r.pending_box = Some((n, p)));
     }
 
+    /// `flush_node_list` frees box `p` during a recording. A hole freed
+    /// leaves its address to the next node of its size: a box the call then
+    /// makes there would be taken for the hole at the end, and a replay
+    /// would splice the register's box in its place (lane DRAFTS-BM2).
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_free_box(&mut self, p: i32) {
+        let hole = self
+            .bm_with_rec(|r| r.holes.iter().any(|h| h.1 == p))
+            .unwrap_or(false);
+        if hole {
+            self.bm_abort("HoleFreed");
+        }
+    }
+
     /// The box register a recording just fetched is used: `k` 1 for a
     /// dimension (`\wd` & co.), 2 for a test (`\ifvoid`, `\ifhbox`), 3 for a
-    /// move (`\box`, which voids the register).
+    /// move (`\box`, which voids the register), 4 for a move of its list
+    /// (`\unhbox`, `\unvbox`, which void it too).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_box_use(&mut self, n: i32, k: i32) {
+        // (a register the call wrote, holding a hole: a move takes the hole
+        // node along, its contents unread)
+        if let Some(Some((m, is_hole))) = self.bm_with_rec(|r| r.pending_own.take()) {
+            if m != n || (is_hole && k == 4) {
+                // (`\\unhbox` of the hole itself moves its list into the
+                // output: the contents, which the key does not hold)
+                self.bm_abort("BoxContent");
+            } else if k == 3 && self.cur_list.mode_field.abs() == k::mmode {
+                // (into a formula: as for a foreign box, below)
+                self.bm_abort("MathHole");
+            }
+            return;
+        }
         let Some(Some((m, p))) = self.bm_with_rec(|r| r.pending_box.take()) else {
             return;
         };
-        if m != n {
+        // a foreign box's list moved into the call's output is its contents,
+        // which the key does not hold
+        if m != n || k == 4 {
             return self.bm_abort("BoxContent");
+        }
+        // A box moved into a formula becomes a noad's `sub_box`, and
+        // `mlist_to_hlist` reads more of it than the key holds: `clean_box`
+        // takes it as it is and "simplifies a trivial box" by its list (a
+        // character and a kern: the kern is freed, tex.web §721), and
+        // `make_scripts` and `make_op` change its width and shift (§756,
+        // §750); `rebox` frees it
+        if k == 3 && self.cur_list.mode_field.abs() == k::mmode {
+            return self.bm_abort("MathHole");
         }
         let key = self.bm_box_key(p);
         self.bm_with_rec(|r| {
@@ -3516,6 +3732,33 @@ impl Globals {
                 r.kb.push((n, key));
             }
         });
+    }
+
+    /// Whether box `p` holds one of `holes` anywhere in its lists (the
+    /// lists `boxfrag` takes: a box's, a glue's leaders, a discretionary's).
+    fn bm_holds_hole(&self, p: i32, holes: &[i32]) -> bool {
+        let mut stack = vec![self.mem[(p + 5) as usize].hh().rh()];
+        while let Some(mut q) = stack.pop() {
+            while q != 0 {
+                if q < self.hi_mem_min {
+                    let t = self.mem[q as usize].hh().b0();
+                    if t == k::hlist_node || t == k::vlist_node || t == k::unset_node {
+                        if holes.contains(&q) {
+                            return true;
+                        }
+                        stack.push(self.mem[(q + 5) as usize].hh().rh());
+                    } else if t == k::glue_node {
+                        stack.push(self.mem[(q + 1) as usize].hh().rh());
+                    } else if t == k::disc_node {
+                        let d = self.mem[(q + 1) as usize].hh();
+                        stack.push(d.lh());
+                        stack.push(d.rh());
+                    }
+                }
+                q = self.mem[q as usize].hh().rh();
+            }
+        }
+        false
     }
 
     /// What a box's surroundings can see of it without reading its
@@ -3652,6 +3895,23 @@ impl Globals {
         }
     }
 
+    /// `pop_nest`, during a recording: the call leaves its own semantic
+    /// level. Abandoned there, not at the end: `init_math` on an empty
+    /// paragraph pops it and `push_math` pushes the display at the same
+    /// level, and `after_math` appends the display to the list below and
+    /// `resume_par` pushes the paragraph again (tex.web §1145, §1199,
+    /// §1200), so the end saw the level, the mode and the tail as at the
+    /// start and committed a call without its display (#2495).
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_pop_nest(&mut self) {
+        let n = self.nest_ptr;
+        let below = self.bm_with_rec(|r| n < r.start.nest_ptr).unwrap_or(false);
+        if below {
+            self.bm_abort("OuterList");
+        }
+    }
+
     /// `main_control` at `reswitch`, and `prefixed_command`, during a
     /// recording.
     #[cold]
@@ -3777,7 +4037,13 @@ impl Globals {
         let ok = if self.cur_chr == k::vsplit_code {
             false
         } else if self.cur_chr == k::last_box_code {
+            // nor a hole: it would go into a register the call wrote,
+            // whose contents the call may then read (`\\copy`)
+            let t = self.cur_list.tail_field;
             self.nest_ptr > outer
+                && !self
+                    .bm_with_rec(|r| r.holes.iter().any(|h| h.1 == t))
+                    .unwrap_or(false)
         } else {
             true
         };
@@ -3862,7 +4128,7 @@ impl Globals {
             // paragraph, no page builder
             Some("OuterList")
         } else if self
-            .bm_with_rec(|r| r.pending_box.is_some())
+            .bm_with_rec(|r| r.pending_box.is_some() || r.pending_own.is_some())
             .unwrap_or(false)
         {
             Some("BoxContent")
@@ -3937,6 +4203,17 @@ impl Globals {
             let holes: Vec<i32> = rec.holes.iter().map(|h| h.1).collect();
             if end.tail == start.tail {
                 return self.bm_abort_taken(rec, "Hole");
+            }
+            // A replay splices in the register's box of the moment as it is
+            // (`frag_make`), so the normal path must have left the hole as
+            // the key saw it: `box_end` shifts a box moved by `\raise`,
+            // `\lower`, `\moveleft` or `\moveright` (tex.web §1076)
+            if rec
+                .holes
+                .iter()
+                .any(|(_, p, key)| self.bm_box_key(*p) != *key)
+            {
+                return self.bm_abort_taken(rec, "HoleChanged");
             }
             let first = self.bm_link(start.tail);
             match self.frag_take(first, 0, &holes, &rec.new_objs) {

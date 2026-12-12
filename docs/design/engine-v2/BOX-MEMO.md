@@ -163,7 +163,7 @@ offer, with no hashes, so it cannot collide (D8's lesson).
 | K2 | every `eqtb` entry from `glue_base` to `eqtb_size` (glue, local, int and dimen regions) **except the box registers** | **conservatively**: all of them, at the call. Pointer values are taken by content: glue specs by their four fields, token lists by their tokens, `\parshape` by its words. Typesetting reads parameters directly (`hpack` reads `\hbadness`, `append_to_vlist` reads `\baselineskip`, ...); the conservative snapshot covers every such implicit read without a hook per site |
 | K3 | the meaning of every control sequence the recording read before writing it | precisely: `get_next`'s delivered `cur_cs`, `\csname`/`\ifcsname` look-ups (the D9 read points, with BOX-MEMO's own hooks), and the active character a math character of math code `"8000` stands for (tex.web §1152 reads its meaning directly). By content: macros by their tokens, the rest by `(eq_type, equiv)` |
 | K4 | e-TeX's sparse registers (`\count`, `\dimen`, `\skip`, `\muskip` and `\toks` above 255) | conservatively: every entry of the sparse trees, by (type, number, value), values by content as in K2 |
-| K5 | the fonts and the hyphenation exceptions | two **version words** in the word space, `bm_font_version` and `bm_hyph_version`. Each gets a fresh, never-reused number at every `\fontdimen`, `\hyphenchar`, `\skewchar`, pdfTeX font-code (`\efcode`, `\lpcode`, `\rpcode`, ...), `\pdfcopyfont`/`\letterspacefont` and `\hyphenation`. A restore takes them back with the arrays they describe, and since a number is never reused, a version names exactly one state |
+| K5 | the fonts and the hyphenation exceptions | two **version words** in the word space, `bm_font_version` and `bm_hyph_version`. Each gets a fresh, never-reused number at every `\fontdimen`, `\hyphenchar`, `\skewchar`, pdfTeX font-code (`\efcode`, `\lpcode`, `\rpcode`, ...), `\pdfcopyfont`/`\letterspacefont` and `\hyphenation`. A restore takes them back with the arrays they describe, and since a number is never reused, a version names exactly one state. A font made (`read_font_info`, pdfTeX's expanded, letter-spaced and copied fonts) at a number where this thread made another font before (another timeline: an edit's restore took that one away) is a change too, named by the number and by what the font is; the first font at each number is not (and stays the first), so a cold run's font loads cost no hits (lane AUDIT-SPANS, #2219; test `a_call_measuring_a_font_loaded_at_another_fonts_number`). **What a font is** is an exact key, compared in full and interned as the versions are, never a hash (`bm_font_key`, lane F-FONTKEY): its name and area by their characters; every entry the font arrays hold for it as its maker left it (sizes, check sum, the `\hyphenchar` and `\skewchar` a load takes from the defaults, boundary characters, the bases as places in `font_info`, pdfTeX's type and expansion entries, a virtual font's local fonts); and every word of `font_info` made for it, which for a font read or copied is all of it, the ligature and kerning program, the kerns and the extensible recipes included (neither a name nor a check sum pins those: test `a_call_kerning_in_a_copy_of_a_font_that_differs_only_in_its_kerns`), and for an expanded font its widths, italic corrections and kerns (the rest is its parent's, named by its place) |
 | K7 | names `\ifcsname` looked up and did not find; box registers read while void | each is still absent or undefined, and still void |
 | K6 | the context | `\globaldefs = 0`, no pending `\afterassignment`, the mode, and `interaction`. Tracing parameters are in K2, and a recording that printed anything is abandoned (§4.1) |
 
@@ -208,6 +208,10 @@ later.
   current one, after the call ended its own paragraph (`\par\noindent` sets the enclosing vertical
   list's `prev_graf` to 0 and may append `\parskip` there, with `nest_ptr`, the mode and `tail` back
   as they were; #2449).
+  Leaving the call's nest level is refused where it happens
+  (`pop_nest`), even when the level is pushed again before the end: on an empty paragraph,
+  `init_math` pops it and `push_math` pushes the display at the same level, `after_math` appends the
+  display below and `resume_par` pushes the paragraph again, with the same head (#2495).
 - **The page builder.** `\pagegoal` and the other `\page...` dimensions, `\deadcycles`,
   `\insertpenalties`, `\interactionmode`. At the end, the page and contribution lists, `page_so_far`,
   `last_glue`/`last_penalty`/`last_kern`, `output_active` and `insert_penalties` must be as at the
@@ -520,6 +524,23 @@ How a draw call is recorded and replayed:
   - At replay, that node is spliced into the rebuilt fragment where the recording found it.
   - `\copy`, `\unhbox` and `\unvbox` of a box not made by the call abandon the recording, because
     they read its contents.
+  - So does anything else that reads the hole's contents or changes it, since a replay splices the
+    register's box in as it is (lane AUDIT-MATH):
+    - `\copy` or `\unhcopy` of a register the call wrote whose box is or holds the hole, and
+      `\unhbox` of the hole itself (`\setbox2\box9\unhbox2`);
+    - `\lastbox` taking the hole back off a list;
+    - the hole freed (`flush_node_list`, as when a register set to it or to a box around it is set
+      again): a box made later can take its address, and the end would take it for the hole
+      (lane DRAFTS-BM2);
+    - a hole the normal path left with other dimensions or another shift than the key's
+      (`\raise`, `\lower`, `\moveleft` and `\moveright` set its shift in `box_end`, tex.web
+      §1076);
+    - a box moved in math mode. It becomes a noad's `sub_box`: `make_scripts` widens and shifts
+      it (§756), `make_op` shifts it (§750), `clean_box` frees the kern of a box that is a
+      character and a kern (§721), and `rebox` frees it.
+
+    `\unhbox` and `\unvbox` of a box the call made around the hole still replay: they move the
+    hole node and don't read it.
 - **The rest of the outer list is untouched.** These are also recorded and replayed: `space_factor`
   (box_end sets it to 1000), the voided register, and the mode (unchanged).
 - **The page builder never runs.** In restricted horizontal mode it cannot.
