@@ -121,7 +121,10 @@ pub enum PngHeaderError {
 
 /// The header of the PNG file `path`, read as `read_png_info` reads it:
 /// `png_create_read_struct` with no error function and a warning function
-/// that drops warnings, then `png_read_info`.
+/// that drops warnings, then `png_read_info`. `read_png_info` also sets
+/// `PNG_MAXIMUM_INFLATE_WINDOW`, which XeTeX's `png_scan_file` does not; that
+/// only concerns compressed ancillary chunks before `IDAT` (`iCCP`, `zTXt`,
+/// `iTXt`), which change none of the four values.
 pub fn png_header(path: &[u8]) -> Result<PngHeader, PngHeaderError> {
     if !super::xpdf::LINKED {
         return Err(PngHeaderError::Open);

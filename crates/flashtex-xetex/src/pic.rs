@@ -57,6 +57,17 @@ impl PixelSize {
     }
 }
 
+// The port reads PNG headers and PDF pictures through TeX Live's libpng and
+// xpdf, which the pdfTeX engine links unless it is built with `tex82` (its
+// scratch trip build, which reads no pictures); there every PNG would be
+// "Unable to load picture". No XeTeX build turns `tex82` on (Cargo.toml
+// takes the engine without default features); this keeps it so (REVIEW-5 on
+// #2505).
+const _: () = assert!(
+    flashtex_engine::pdftex::xpdf::LINKED,
+    "the XeTeX port reads pictures through the engine's libpng and xpdf: build flashtex-engine without `tex82`"
+);
+
 // ---- PNG (pngimage.c over libpng's png_read_info) ------------------------
 
 /// `check_for_png`: `png_sig_cmp` on the first four bytes.
