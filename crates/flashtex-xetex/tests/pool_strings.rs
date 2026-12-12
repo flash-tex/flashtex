@@ -68,7 +68,10 @@ fn a_runs_pool_statistics_are_tex_lives() {
             &d.join("s.log"),
             &["strings out of", "string characters out of"]
         ),
-        [" 6 strings out of 498558", " 23 string characters out of 6219985"]
+        [
+            " 6 strings out of 498558",
+            " 23 string characters out of 6219985"
+        ]
     );
     let _ = std::fs::remove_dir_all(&d);
 }
