@@ -20,7 +20,8 @@
 % * |intr_rec_on|: a recording is in progress. The hooks behind it report
 %   every state the recorded run reads (the meaning of every control
 %   sequence |get_next| delivers, |\csname| and |\ifcsname| look-ups, the
-%   internal quantities |scan_something_internal| fetches), every change it
+%   internal quantities |scan_something_internal| fetches, the category of
+%   each control symbol's character |print_cs| prints), every change it
 %   makes (|eq_define|, |geq_define|, |eq_word_define|, |geq_word_define|,
 %   |new_save_level|, |unsave|), every command and expandable primitive it
 %   runs, and the points where a run stops being a pure function of what it
@@ -60,6 +61,13 @@ text(p):=make_string; pool_ptr:=pool_ptr+d;
 @!stat incr(cs_count);@+tats@;@/
 if intr_on then flashtex_intr_new_cs(p);
 end
+@z
+
+@x pdftex.web l.6693 - printing a control symbol reads its character's category
+      if cat_code(p-single_base)=letter then print_char(" ");
+@y
+      if intr_rec_on then flashtex_intr_read(cat_code_base+p-single_base);
+      if cat_code(p-single_base)=letter then print_char(" ");
 @z
 
 @x pdftex.web l.7122 - a recorded run opens a group
@@ -161,6 +169,25 @@ exit:end;
 @<If an alignment entry has just ended, take appropriate action@>;
 exit: if intr_rec_on then flashtex_intr_next;
 end;
+@z
+
+@x pdftex.web l.8527 - ... and so is one that ends an alignment entry (#2183)
+@<If an alignment entry has just ended, take appropriate action@>=
+if cur_cmd<=car_ret then if cur_cmd>=tab_mark then if align_state=0 then
+  @<Insert the \(v)\<v_j> template and |goto restart|@>
+@y
+@<If an alignment entry has just ended, take appropriate action@>=
+if cur_cmd<=car_ret then if cur_cmd>=tab_mark then if align_state=0 then
+  begin if intr_rec_on then flashtex_intr_next;
+  @<Insert the \(v)\<v_j> template and |goto restart|@>;
+  end
+@z
+
+@x pdftex.web l.8782 - ... and so is a parameter's |out_param|, before its list is read (#2198)
+begin begin_token_list(param_stack[param_start+cur_chr-1],parameter);
+@y
+begin if intr_rec_on then flashtex_intr_next;
+begin_token_list(param_stack[param_start+cur_chr-1],parameter);
 @z
 
 @x pdftex.web l.8836 - ... and so is the end of a file, before its \.{\\everyeof} is read (#2199)
