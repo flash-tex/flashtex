@@ -4237,6 +4237,66 @@ mod tests {
         assert_eq!(ps, ["PDF", "Text", "ImageC", "ImageB", "ImageI"]);
     }
 
+    /// An image and a form are drawn under the constant alpha in effect:
+    /// pgf's `/pgf@ca.4 gs` before a TikZ node's `\includegraphics` (TeX
+    /// Live's tikz-network manual, p. 36: xdvipdfmx's `/pgf@ca.4 gs ... /Im1
+    /// Do`). The alpha reached the stream only before a path was painted, so
+    /// the image was drawn opaque.
+    #[test]
+    fn an_image_and_a_form_are_drawn_under_the_alpha_in_effect() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let dir = std::env::temp_dir().join(format!("ftx-alpha-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.png");
+        std::fs::write(&file, png((1, 1, 8, 0), &[])).unwrap();
+        let mut doc = Doc::new();
+        let mut body = special("pdf:obj @pgfextgs <<>>");
+        body.extend(special("pdf:put @resources << /ExtGState @pgfextgs >>"));
+        body.extend(special("pdf:put @pgfextgs << /pgf@ca.4 << /ca .4 >> >>"));
+        body.extend(special("pdf:bxobj @f width 10pt height 10pt"));
+        body.extend(special("pdf:code 0 0 5 5 re f"));
+        body.extend(special("pdf:exobj"));
+        body.extend(special("pdf:code q /pgf@ca.4 gs"));
+        body.extend(special(&format!(
+            "pdf:image width 10pt height 10pt ({})",
+            file.display()
+        )));
+        body.extend(special("pdf:code Q q /pgf@ca.4 gs"));
+        body.extend(special("pdf:uxobj @f"));
+        body.extend(special("pdf:code Q"));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&bytes);
+        let content = &text[..text.find("endstream").unwrap()];
+        let ops: Vec<&str> = content
+            .lines()
+            .filter(|l| l.ends_with(" gs") || l.ends_with(" Do Q") || *l == "q" || *l == "Q")
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                "q",
+                "q",
+                "/Gsf0_4 gs",
+                "q 9.9626401 0 0 9.9626401 72 720 cm /Im1 Do Q",
+                "Q",
+                "q",
+                "/Gsf0_4 gs",
+                "q 1 0 0 1 72 720 cm /Fm1 Do Q",
+                "Q"
+            ],
+            "{content}"
+        );
+    }
+
     /// A PNG's chunks with dummy CRCs (png_passthrough does not check them).
     fn png(ihdr: (u32, u32, u8, u8), extra: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
         let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];

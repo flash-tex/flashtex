@@ -1215,6 +1215,7 @@ impl<M: Metrics> Builder<'_, M> {
         } else {
             let n = s.matrix(m.to_f64());
             s.use_image(id);
+            s.sync_alpha(false);
             s.push(Item::Image { id, matrix: n });
         }
         if clip {

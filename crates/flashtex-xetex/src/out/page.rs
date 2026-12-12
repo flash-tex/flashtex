@@ -236,6 +236,21 @@ impl Stream {
         }
     }
 
+    /// Tell the reader the constant alphas of the state before an image
+    /// or a form is drawn: `Do` paints under the graphics state's `ca`
+    /// (an image, and a form's fills) and `CA` (a form's strokes), as
+    /// xdvipdfmx's stream has them where pgf's `/pgf@ca.4 gs` set them.
+    pub fn sync_alpha(&mut self, stroke: bool) {
+        if self.gs.fill_alpha != self.gs.told_fill_alpha {
+            self.push(Item::FillAlpha(self.gs.fill_alpha));
+            self.gs.told_fill_alpha = self.gs.fill_alpha;
+        }
+        if stroke && self.gs.stroke_alpha != self.gs.told_stroke_alpha {
+            self.push(Item::StrokeAlpha(self.gs.stroke_alpha));
+            self.gs.told_stroke_alpha = self.gs.stroke_alpha;
+        }
+    }
+
     pub fn sync_stroke(&mut self) {
         if self.gs.stroke != self.gs.told_stroke {
             self.push(Item::StrokeColor(Color(self.gs.stroke.0.clone())));
@@ -1258,6 +1273,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let s = self.cur();
         let n = s.matrix(m.to_f64());
         s.use_form(id);
+        s.sync_alpha(true);
         s.push(Item::Form { id, matrix: n });
     }
 }
