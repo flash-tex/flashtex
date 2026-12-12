@@ -441,8 +441,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
 
     /// DVI units to bp (exact to 10⁻¹² bp).
     pub fn dvi_to_bp(&self, d: i32) -> Fx {
-        let n = d as i128 * ONE * 100 * self.mag as i128;
-        Fx(super::div_round(n, 6_578_176 * 1000))
+        dvi_to_bp(d, self.mag)
     }
 
     /// The current point in dvipdfmx's user space (bp, relative to the
@@ -1405,8 +1404,66 @@ pub fn rect_corners(x: f64, y0: f64, w: f64, y1: f64) -> [(f64, f64); 4] {
     [(x, y0), (x + w, y0), (x + w, y1), (x, y1)]
 }
 
+/// DVI units at magnification `mag` to bp (exact to 10⁻¹² bp):
+/// `d·10¹⁴·mag / 6578176000`, rounded half away from zero.
+fn dvi_to_bp(d: i32, mag: i32) -> Fx {
+    // The same rational in lowest terms, `d·mag·5¹¹ / 3212` (6578176000 =
+    // 2¹⁶·5³·803, 10¹⁴ = 2¹⁴·5¹⁴), so the same rounding: in 64 bits where
+    // the product fits, as a page's coordinates do at any usual
+    // magnification (a 128-bit division is a library call, at every glyph).
+    if let Some(n) = (i64::from(d) * i64::from(mag)).checked_mul(48_828_125) {
+        const D: i64 = 3212;
+        let (q, r) = (n / D, n % D);
+        return Fx((if 2 * r.abs() >= D { q + n.signum() } else { q }) as i128);
+    }
+    let n = d as i128 * ONE * 100 * mag as i128;
+    Fx(super::div_round(n, 6_578_176 * 1000))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
+
+    /// The 64-bit form of `dvi_to_bp` is the 128-bit rational's rounding,
+    /// halves and the ends of the range included.
+    #[test]
+    fn dvi_to_bp_in_64_bits_is_the_exact_rounding() {
+        let exact = |d: i32, mag: i32| {
+            let n = d as i128 * ONE * 100 * mag as i128;
+            Fx(super::super::div_round(n, 6_578_176 * 1000))
+        };
+        let mut ds: Vec<i32> = vec![
+            0,
+            1,
+            -1,
+            2,
+            -2,
+            803,
+            -803,
+            1606,
+            3212,
+            -3212,
+            i32::MAX,
+            i32::MIN,
+        ];
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..200_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            ds.push(x as i32);
+            ds.push((x as i32) >> (x % 31));
+        }
+        for mag in [1, 500, 999, 1000, 1001, 1200, 2000, 32768, i32::MAX] {
+            for &d in &ds {
+                assert_eq!(dvi_to_bp(d, mag).0, exact(d, mag).0, "d {d} mag {mag}");
+            }
+        }
+        // (ties: 3212 / 2 = 1606 over the reduced denominator)
+        for d in -5000..5000 {
+            assert_eq!(dvi_to_bp(d, 1000).0, exact(d, 1000).0, "d {d}");
+        }
+    }
+
     use super::*;
 
     pub struct NoTfm;
