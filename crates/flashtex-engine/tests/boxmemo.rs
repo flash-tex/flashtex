@@ -1163,6 +1163,42 @@ fn spans_after_an_endinput_on_their_line_are_not_replayed() {
 }
 
 #[test]
+fn spans_that_reach_the_files_end_are_not_replayed() {
+    // (lane AUDIT-SPANS) e-TeX's `\everyeof`: at the end of the picture's
+    // file its tokens are read and the file stays open (`eof_seen`, a fake
+    // empty line); here they end the picture. Its recording reads no line
+    // the file ends with, so a replay neither knows the file must end there
+    // (rewritten with a third line, the normal path reads it inside the
+    // picture) nor leaves `eof_seen` set (the normal path then closes the
+    // file; a replay reads `\everyeof` a second time, an extra `\end{pic}`)
+    let pic = "\\begin{pic}\\vrule width 3pt height 2pt\\kern2pt\n\
+               \\vrule height 5pt width 1pt\\global\\advance\\n by 1 \\def\\x{y}\n";
+    let s = check_files(
+        "span-eof",
+        &[
+            ("p.tex", pic),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\everyeof{\\end{pic}}\\one\\one\n\
+                     \\toks0={\\begin{pic}\\vrule width 3pt height 2pt\\kern2pt}\
+                     \\toks2={\\vrule height 5pt width 1pt\\global\\advance\\n by 1 \\def\\x{y}}\
+                     \\toks4={\\vrule height 6pt width 4pt}\n\
+                     \\immediate\\openout3=p.tex \\immediate\\write3{\\the\\toks0}\
+                     \\immediate\\write3{\\the\\toks2}\\immediate\\write3{\\the\\toks4}\\immediate\\closeout3\n\
+                     \\one\\one\\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert!(stat(&s, "SpanEof") >= 1, "{s}");
+}
+
+#[test]
 fn spans_with_a_savepos_are_not_replayed() {
     // (REVIEW-A on #1997) a `remember picture` picture: its `\pdfsavepos`
     // node is not one `boxfrag` keeps, so the span is never recorded
@@ -1273,6 +1309,34 @@ fn spans_fall_back_when_the_file_changed() {
     );
     // the second input before the rewrite, the second after it
     assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
+#[test]
+fn spans_on_one_line_keep_the_text_before_them() {
+    // (lane AUDIT-SPANS) a picture that ends on the line it began on reads
+    // no line, and its key holds the line from `\begin{pic}` on, not the
+    // text before it. With that text rewritten between inputs (to the same
+    // length: `\relax` to `\empty`) the picture replays, and must leave the
+    // buffer's line as the file has it: `\show`'s error context after it on
+    // that line prints the line ("l.1 \empty ...", short enough to be
+    // printed whole), not the recorded run's
+    let s = check_files(
+        "span-prefix",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\empty{}\n\
+                 \\def\\pv#1{\\toks0={#1\\begin{pic}\\end{pic}\\show a}\
+                 \\immediate\\openout3=p.tex \\immediate\\write3{\\the\\toks0}\\immediate\\closeout3 }\n\
+                 \\pv\\relax\\one\\one\\pv\\empty\\one\\one\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    // the second input before the rewrite, both after it
+    assert_eq!(stat(&s, "hits"), 3, "{s}");
 }
 
 #[test]
