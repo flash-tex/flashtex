@@ -80,6 +80,11 @@ fn check(tag: &str, src: &str) -> String {
 
 /// [`check`] with `files` (name, bytes) next to `t.tex`.
 fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
+    check_log(tag, src, files).0
+}
+
+/// [`check_with`], returning the "on" statistics and the log.
+fn check_log(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> (String, String) {
     let d = scratch(tag);
     for (n, b) in files {
         std::fs::write(d.join(n), b).unwrap();
@@ -124,7 +129,7 @@ fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
         verify.stats,
         on.stats
     );
-    on.stats
+    (on.stats, off.log)
 }
 
 /// `\measure{W}` measures what a frame adds around a rule of width W, in a
@@ -328,6 +333,59 @@ fn a_penalty_over_waiting_contributions_is_not_the_one_over_none() {
          \\hbox{}\\vskip10pt\\relax\\measure\\message{[\\the\\pagetotal]}\n\
          \\hbox{}\\vskip20pt\\relax\\measure\\message{[\\the\\pagetotal]}\\end\n",
     );
+}
+
+/// The main vertical list's prelude for the page-builder tests below.
+const PAGE_PRELUDE: &str = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+    \\vsize=100pt \\maxdepth=2pt \\output={\\global\\setbox9\\box255 \\deadcycles=0 }\n";
+
+#[test]
+fn a_page_built_over_waiting_contributions_is_never_recorded() {
+    // (x-review on #2544) a `build_page` that finds anything on the
+    // contribution list abandons the recording, whoever put it there: what
+    // it does depends on the page so far and on `last_glue` & co., which
+    // are not in the key. Expected values: TeX Live 2026 `pdftex -ini -etex`.
+    //
+    // A lone kern stays waiting (`build_page` returns at it, tex.web
+    // §1000): the `\\par` call over it was saved as doing nothing and
+    // replayed over a waiting `\\vskip`. On printed [0.0pt]
+    let (s, log) = check_log(
+        "page-kern",
+        &format!(
+            "{PAGE_PRELUDE}\\def\\measure{{\\par}}\n\
+             \\hbox{{}}\\kern5pt\\relax\\par \\measure \\vskip10pt\\relax \\measure \
+             \\message{{[\\the\\pagetotal]}}\\end\n"
+        ),
+        &[],
+    );
+    assert!(log.contains("[15.0pt]"), "{log}");
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    // a call's own glue and penalty, recorded on an empty page (which
+    // discards both), replayed as nothing on a page with a box: on printed
+    // [0.0pt] [0.0pt]
+    let (s, log) = check_log(
+        "page-own-glue",
+        &format!(
+            "{PAGE_PRELUDE}\\def\\measure{{\\vskip10pt\\penalty0 }}\n\
+             \\prevdepth=0pt \\measure\\message{{[\\the\\pagetotal]}} \\hbox{{}}\\measure\
+             \\message{{[\\the\\pagetotal]}}\\end\n"
+        ),
+        &[],
+    );
+    assert!(log.contains("[0.0pt] [10.0pt]"), "{log}");
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    // ... and `\\lastpenalty` after a replay over a waiting `\\penalty50`
+    // read 50, where the normal path's page builder took it: on printed [50]
+    let (s, log) = check_log(
+        "page-own-penalty",
+        &format!(
+            "{PAGE_PRELUDE}\\def\\measure{{\\penalty0 }}\n\
+             \\measure \\penalty50 \\measure \\message{{[\\the\\lastpenalty]}}\\end\n"
+        ),
+        &[],
+    );
+    assert!(log.contains("[0]"), "{log}");
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
 }
 
 /// pdfTeX's output in INITEX: pages of rules, a link's object, a form.

@@ -2452,10 +2452,26 @@ impl Globals {
     /// something waiting it moves it, so the entry holds only over the same
     /// case (`Entry::contrib`; REVIEW-4 on #2544: a `\\penalty0` call recorded
     /// over none replayed as nothing over a waiting `\\vskip`).
+    ///
+    /// Only a `build_page` that finds the contribution list empty does
+    /// nothing; one that finds anything there abandons the recording,
+    /// whoever put it there (x-review on #2544). What it does with the
+    /// items depends on the page so far (`page_contents`, a glue or kern
+    /// discarded at the top of an empty page, a lone kern left waiting) and
+    /// on `last_glue`/`last_penalty`/`last_kern`, none of which is in the
+    /// key: a `\\par` over a waiting kern that left it there replayed over a
+    /// waiting `\\vskip` (`\\pagetotal` 0pt where pdfTeX has 15pt), and a
+    /// `\\vskip\\penalty0` recorded on an empty page, which discards both,
+    /// replayed as nothing on a page with a box (0pt, not 10pt).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_build_page(&mut self) {
+        // (first: the abandoned key keeps `Entry::contrib` too, so a call
+        // over no contributions is not taken for this refusal)
         self.bm_with_rec(|r| r.built_page = true);
+        if self.bm_contrib_waits() {
+            self.bm_abort("Page");
+        }
     }
 
     /// Whether contributions wait on the main vertical list's contribution
