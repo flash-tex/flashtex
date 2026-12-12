@@ -43,9 +43,9 @@ fn expected_help() -> String {
     let mut skipping = false;
     for line in tl.lines() {
         if line.starts_with('-') || line.starts_with('[') || line.is_empty() {
-            skipping = refused.iter().any(|r| {
-                line.starts_with(r) && line[r.len()..].starts_with(|c: char| c == ' ' || c == '=')
-            });
+            skipping = refused
+                .iter()
+                .any(|r| line.starts_with(r) && line[r.len()..].starts_with([' ', '=']));
         }
         if skipping || line.starts_with("Email bug reports") {
             continue;
