@@ -48,8 +48,7 @@ const K: f64 = 65781.76;
 pub struct Options {
     /// `/Producer`.
     pub producer: String,
-    /// `/CreationDate` and `/ModDate` (`D:...`), unless the document gives
-    /// them.
+    /// `/CreationDate` (`D:...`), unless the document gives one.
     pub date: Option<String>,
     /// Compress streams (zlib level 9).
     pub compress: bool,
@@ -110,6 +109,9 @@ struct Writer<'a> {
     names_obj: Option<u32>,
     /// The glyphs (native fonts) and codes (TFM fonts) each font draws.
     used: BTreeMap<u16, BTreeSet<u16>>,
+    /// By `.enc` file: the `/Encoding` entry and ToUnicode object its Type 1
+    /// fonts share ([`Writer::shared_encoding`]).
+    encodings: BTreeMap<Vec<u8>, (String, Option<u32>)>,
     page_group: Vec<bool>,
     /// For a native font with CID-keyed CFF outlines: each glyph id's CID
     /// (the font's charset), which the content stream writes as the code.
@@ -152,6 +154,7 @@ impl<'a> Writer<'a> {
             named_queue: Vec::new(),
             names_obj: None,
             used: BTreeMap::new(),
+            encodings: BTreeMap::new(),
             page_group: Vec::new(),
             cids: BTreeMap::new(),
             agl: None,
@@ -614,6 +617,11 @@ impl<'a> Writer<'a> {
         let mut out = b"<<".to_vec();
         let mut done = BTreeSet::new();
         for (k, v) in sup.resources.0.clone() {
+            // pdf_doc_finish_page / pdf_doc_end_grabbing set `/ProcSet`
+            // last, replacing the document's own
+            if k == b"ProcSet" {
+                continue;
+            }
             let ours = cats.get(&k).cloned().unwrap_or_default();
             write_name(&k, &mut out);
             out.push(b' ');
@@ -647,7 +655,7 @@ impl<'a> Writer<'a> {
             out.extend_from_slice(&v);
             out.extend_from_slice(b">>");
         }
-        out.extend_from_slice(b" /ProcSet [/PDF /Text /ImageB /ImageC /ImageI]>>");
+        out.extend_from_slice(b" /ProcSet [/PDF /Text /ImageC /ImageB /ImageI]>>");
         Ok(out)
     }
 
@@ -1089,8 +1097,11 @@ impl<'a> Writer<'a> {
                 self.native_font(num, &r, &data, *index, *cff, ps_name, &used)
             }
             ResKind::Type1 {
-                ps_name, encoding, ..
-            } => self.type1_font(num, &r, ps_name, encoding, &used),
+                ps_name,
+                encoding,
+                enc,
+                ..
+            } => self.type1_font(num, &r, ps_name, encoding, enc.as_deref(), &used),
             ResKind::Missing => {
                 // nothing can draw it; Helvetica stands in so the PDF is valid
                 self.object(num, b"<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>");
@@ -1111,8 +1122,6 @@ impl<'a> Writer<'a> {
         used: &BTreeSet<u16>,
     ) -> Result<(), String> {
         let font = data.font.as_ref().map_err(String::clone)?;
-        let upm = font.units_per_em as f64;
-        let k = 1000.0 / upm;
         let info = FaceInfo::read(&r.program, index);
         // the codes of the content stream: glyph ids, or the CIDs of a
         // CID-keyed CFF font (its charset)
@@ -1136,8 +1145,24 @@ impl<'a> Writer<'a> {
             };
             let (file_key, sub, program, subset) = made.as_ref().as_ref().map_err(String::clone)?;
             let ff = self.alloc();
-            self.stream(ff, sub.as_bytes(), program, true);
-            Some((format!(" /{file_key} {ff} 0 R"), *subset))
+            // a TrueType program's `/Length1` (sfnt_create_FontFile_stream)
+            let dict = if *file_key == "FontFile2" {
+                format!("{sub}/Length1 {}", program.len())
+            } else {
+                sub.to_string()
+            };
+            self.stream(ff, dict.as_bytes(), program, true);
+            // the `/CIDSet` of a PDF before 2.0
+            let cid_set = if self.doc.version.0 < 2 {
+                let codes: BTreeSet<u16> = used.iter().map(|&g| code_of(g)).collect();
+                let set = cid_set(&r.program, index, cff, used, &codes);
+                let cs = self.alloc();
+                self.stream(cs, b"", &set, true);
+                format!(" /CIDSet {cs} 0 R")
+            } else {
+                String::new()
+            };
+            Some((format!(" /{file_key} {ff} 0 R{cid_set}"), *subset))
         };
         // a CFF font is named by its CFF's Name INDEX (cidtype0.c
         // `cff_get_name`), not the `name` table: the faces of a collection
@@ -1173,26 +1198,9 @@ impl<'a> Writer<'a> {
             file.unwrap_or_default(),
         );
         self.object(fd, d.as_bytes());
-        // widths
-        let mut wa = String::from("[");
-        let mut prev: Option<u16> = None;
+        // widths, as xdvipdfmx writes them
         let by_code: BTreeMap<u16, u16> = used.iter().map(|&g| (code_of(g), g)).collect();
-        for (&c, &g) in &by_code {
-            let w = n(font.advance(g) as f64 * k, 3);
-            if prev.is_some_and(|p| p + 1 == c) {
-                let _ = write!(wa, " {w}");
-            } else {
-                if prev.is_some() {
-                    wa.push(']');
-                }
-                let _ = write!(wa, " {c} [{w}");
-            }
-            prev = Some(c);
-        }
-        if prev.is_some() {
-            wa.push(']');
-        }
-        wa.push_str(" ]");
+        let (dw, wa) = cid_widths(font, &r.program, index, cff, &by_code);
         // a CID-keyed font's own character collection, else Identity
         let ros = if cids.is_some() {
             font.cff_table().and_then(super::cffcid::ros)
@@ -1221,9 +1229,10 @@ impl<'a> Writer<'a> {
         let mut d = String::new();
         let _ = write!(
             d,
-            "<</Type /Font /Subtype /{} /BaseFont /{base} /CIDSystemInfo {csi} /FontDescriptor {fd} 0 R /DW {} /W {wa}{}>>",
+            "<</Type /Font /Subtype /{} /BaseFont /{base} /CIDSystemInfo {csi} /FontDescriptor {fd} 0 R /DW {}{}{}>>",
             if cff { "CIDFontType0" } else { "CIDFontType2" },
-            n(font.advance(0) as f64 * k, 3),
+            fmt_num(dw, 8),
+            wa.map(|w| format!(" /W {w}")).unwrap_or_default(),
             if cff { "" } else { " /CIDToGIDMap /Identity" }
         );
         self.object(cid, d.as_bytes());
@@ -1260,7 +1269,9 @@ impl<'a> Writer<'a> {
         let mut d = String::new();
         let _ = write!(
             d,
-            "<</Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H /DescendantFonts [{cid} 0 R]{tu}>>"
+            "<</Type /Font /Subtype /Type0 /BaseFont /{base}{} /Encoding /Identity-H /DescendantFonts [{cid} 0 R]{tu}>>",
+            // a CIDFontType0's Type0 font is named with its CMap (type0.c)
+            if cff { "-Identity-H" } else { "" }
         );
         self.object(num, d.as_bytes());
         Ok(())
@@ -1272,6 +1283,7 @@ impl<'a> Writer<'a> {
         r: &FontRes,
         ps_name: &str,
         encoding: &[Vec<u8>],
+        enc: Option<&(Vec<u8>, Vec<u8>)>,
         used: &BTreeSet<u16>,
     ) -> Result<(), String> {
         let t1 = flashtex_pdf::type1::Type1Font::parse_pfb(&r.program)
@@ -1333,51 +1345,101 @@ impl<'a> Writer<'a> {
             let _ = write!(wa, " {}", n(w, 8));
         }
         wa.push_str(" ]");
-        let mut diffs = String::from("[");
-        let mut prev: Option<u16> = None;
-        for &c in used {
-            let name = encoding
-                .get(c as usize)
-                .map(|n| String::from_utf8_lossy(n).into_owned())
-                .unwrap_or_else(|| ".notdef".into());
-            if prev.is_none_or(|p| p + 1 != c) {
-                let _ = write!(diffs, " {c}");
+        // the encoding and ToUnicode: an `.enc` file's, shared by all its
+        // fonts (`pdf_encoding_complete`, `pdf_close_fonts`); for the
+        // program's built-in encoding no `/Encoding` and a ToUnicode of
+        // the font's own (type1.c's `pdf_create_ToUnicode_CMap(fullname, ..)`)
+        let (enc_entry, tu) = match enc {
+            Some((ident, enc_name)) => self.shared_encoding(ident, enc_name, encoding),
+            None => {
+                let name = format!("{base}-UTF16");
+                (
+                    String::new(),
+                    self.type1_to_unicode(name.as_bytes(), encoding, used),
+                )
             }
-            let mut nb = Vec::new();
-            write_name(name.as_bytes(), &mut nb);
-            diffs.push(' ');
-            diffs.push_str(&String::from_utf8_lossy(&nb));
-            prev = Some(c);
+        };
+        let tu = tu
+            .map(|t| format!(" /ToUnicode {t} 0 R"))
+            .unwrap_or_default();
+        let d = format!(
+            "<</Type /Font /Subtype /Type1 /BaseFont /{base} /FirstChar {first} /LastChar {last} /Widths {wa}{enc_entry} /FontDescriptor {fd} 0 R{tu}>>"
+        );
+        self.object(num, d.as_bytes());
+        Ok(())
+    }
+
+    /// An `.enc` file's encoding as the fonts using it share it (written at
+    /// its first font): the `/Encoding` entry (`create_encoding_resource`:
+    /// `/BaseEncoding /WinAnsiEncoding` when `is_similar_charset`, and
+    /// `make_encoding_differences` for the codes any of its fonts uses) and
+    /// the ToUnicode CMap `enc_name-UTF16` of those codes.
+    fn shared_encoding(
+        &mut self,
+        ident: &[u8],
+        enc_name: &[u8],
+        encoding: &[Vec<u8>],
+    ) -> (String, Option<u32>) {
+        if let Some(e) = self.encodings.get(ident) {
+            return e.clone();
         }
-        diffs.push_str(" ]");
-        // ToUnicode by the encoding's glyph names, as xdvipdfmx writes it
-        // (pdf_create_ToUnicode_CMap): none if a used name has no text
-        let names: BTreeMap<u16, Vec<u8>> = used
+        let mut union = BTreeSet::new();
+        for (id, u) in &self.used {
+            if let Some(ResKind::Type1 { enc: Some(e), .. }) =
+                self.doc.fonts.resource(*id).map(|r| &r.kind)
+            {
+                if e.0 == ident {
+                    union.extend(u.iter().copied());
+                }
+            }
+        }
+        let (base, diffs) = encoding_differences(encoding, &union);
+        let entry = if !diffs.is_empty() {
+            let e = self.alloc();
+            let d = format!(
+                "<<{} /Differences [{diffs} ]>>",
+                if base {
+                    " /BaseEncoding /WinAnsiEncoding"
+                } else {
+                    ""
+                }
+            );
+            self.object(e, d.as_bytes());
+            format!(" /Encoding {e} 0 R")
+        } else if base {
+            " /Encoding /WinAnsiEncoding".to_string()
+        } else {
+            String::new()
+        };
+        let mut name = enc_name.to_vec();
+        name.extend_from_slice(b"-UTF16");
+        let tu = self.type1_to_unicode(&name, encoding, &union);
+        self.encodings.insert(ident.to_vec(), (entry.clone(), tu));
+        (entry, tu)
+    }
+
+    /// `pdf_create_ToUnicode_CMap`: the ToUnicode stream of these codes'
+    /// glyph names, written; none if a name has no text or none has any.
+    fn type1_to_unicode(
+        &mut self,
+        name: &[u8],
+        encoding: &[Vec<u8>],
+        codes: &BTreeSet<u16>,
+    ) -> Option<u32> {
+        let names: BTreeMap<u16, Vec<u8>> = codes
             .iter()
             .filter_map(|&c| {
                 encoding
                     .get(c as usize)
-                    .filter(|n| !n.is_empty())
+                    .filter(|n| !n.is_empty() && n.as_slice() != b".notdef")
                     .map(|n| (c, n.clone()))
             })
             .collect();
-        let cmap = super::tounicode::encoding_to_unicode(&names, &self.agl()).and_then(|map| {
-            let name = format!("{base}-UTF16");
-            super::tounicode::cmap_stream(name.as_bytes(), &map, false)
-        });
-        let tu = match cmap {
-            Some(cmap) => {
-                let tu = self.alloc();
-                self.stream(tu, b"", cmap.as_bytes(), true);
-                format!(" /ToUnicode {tu} 0 R")
-            }
-            None => String::new(),
-        };
-        let d = format!(
-            "<</Type /Font /Subtype /Type1 /BaseFont /{base} /FirstChar {first} /LastChar {last} /Widths {wa} /Encoding <</Type /Encoding /Differences {diffs}>> /FontDescriptor {fd} 0 R{tu}>>"
-        );
-        self.object(num, d.as_bytes());
-        Ok(())
+        let map = super::tounicode::encoding_to_unicode(&names, &self.agl())?;
+        let cmap = super::tounicode::cmap_stream(name, &map, false)?;
+        let tu = self.alloc();
+        self.stream(tu, b"", cmap.as_bytes(), true);
+        Some(tu)
     }
 
     // ---- the document --------------------------------------------------------
@@ -1645,13 +1707,35 @@ impl<'a> Writer<'a> {
     }
 
     fn finish(mut self) -> Vec<u8> {
-        // the document information
+        // the document information, as pdf_doc_close_docinfo leaves it:
+        // `/Creator` is the XDV comment from the start (pdf_open_document),
+        // so the document's own, even an empty one, replaces it; then each
+        // of the eight standard keys that is not a string, or is an empty
+        // one, is removed (any other key stays as given); then
+        // `/Producer` and `/CreationDate` if missing (no `/ModDate`)
         let info = self.alloc();
-        let mut di = self.doc.docinfo.clone();
-        di.0.retain(|(_, v)| !matches!(v, Obj::Str(s) if s.is_empty()));
-        if di.get(b"Creator").is_none() {
-            if let Some(c) = &self.doc.dvi_comment {
-                di.set(b"Creator", Obj::Str(c.clone()));
+        let mut di = Dict::default();
+        if let Some(c) = &self.doc.dvi_comment {
+            di.set(b"Creator", Obj::Str(c.clone()));
+        }
+        di.merge(&self.doc.docinfo);
+        for k in [
+            &b"Title"[..],
+            b"Author",
+            b"Subject",
+            b"Keywords",
+            b"Creator",
+            b"Producer",
+            b"CreationDate",
+            b"ModDate",
+        ] {
+            let keep = match di.get(k) {
+                Some(Obj::Str(s)) => !s.is_empty(),
+                Some(_) => false,
+                None => true,
+            };
+            if !keep {
+                di.remove(k);
             }
         }
         if di.get(b"Producer").is_none() {
@@ -1663,9 +1747,6 @@ impl<'a> Writer<'a> {
         if let Some(date) = &self.opts.date {
             if di.get(b"CreationDate").is_none() {
                 di.set(b"CreationDate", Obj::Str(date.clone().into_bytes()));
-            }
-            if di.get(b"ModDate").is_none() {
-                di.set(b"ModDate", Obj::Str(date.clone().into_bytes()));
             }
         }
         let body = self.ser(&Obj::Dict(di));
@@ -1938,6 +2019,184 @@ fn font_program(
         // CIDs are its glyph ids, PDF 32000-1 §9.7.4.2)
         Err(_) => ("FontFile3", "/Subtype /OpenType", whole.to_vec(), false),
     })
+}
+
+/// `PDFUNIT` (cidtype0.c, cidtype2.c): `v` font units in thousandths of
+/// an em, rounded to an integer (`ROUND(1000.0*v/unitsPerEm, 1)`).
+fn pdfunit(v: f64, upm: u16) -> f64 {
+    (1000.0 * v / upm as f64 + 0.5).floor()
+}
+
+/// The `/DW` and `/W` of a CIDFont whose glyph `g` has CID `code_of(g)`,
+/// as xdvipdfmx writes them: every width `PDFUNIT`-rounded, `/DW` that of
+/// `.notdef` for CFF outlines (`add_CIDHMetrics`, cidtype0.c) and for
+/// TrueType outlines the advance most of the subset's glyphs have
+/// (`tt_build_tables`, tt_glyf.c: `.notdef`, the used glyphs and their
+/// composite components, each once; the smallest such advance on a tie,
+/// none above the em), CIDs whose width is `/DW`'s left out of `/W`, the
+/// others grouped in runs of consecutive CIDs (`c [w1 w2 ...]`), no `/W`
+/// when none is left (`add_TTCIDHMetrics`, cidtype2.c).
+fn cid_widths(
+    font: &flashtex_pdf::truetype::TrueTypeFont,
+    program: &[u8],
+    index: u32,
+    cff: bool,
+    by_code: &BTreeMap<u16, u16>,
+) -> (f64, Option<String>) {
+    let upm = font.units_per_em;
+    let mut dw = font.advance(0) as f64;
+    if !cff {
+        let used: BTreeSet<u16> = by_code.values().copied().collect();
+        let mut count: BTreeMap<u16, u32> = BTreeMap::new();
+        for g in glyf_closure(program, index, &used) {
+            let a = font.advance(g);
+            if a <= upm {
+                *count.entry(a).or_default() += 1;
+            }
+        }
+        // the first (smallest) advance with the highest count
+        let mut best: Option<(u16, u32)> = None;
+        for (&a, &c) in &count {
+            if best.is_none_or(|(_, b)| c > b) {
+                best = Some((a, c));
+            }
+        }
+        if let Some((a, _)) = best {
+            if a != 0 {
+                dw = a as f64;
+            }
+        }
+    }
+    let dw = pdfunit(dw, upm);
+    let mut wa = String::from("[");
+    let mut prev: Option<u16> = None;
+    for (&c, &g) in by_code {
+        let w = pdfunit(font.advance(g) as f64, upm);
+        if w == dw {
+            if prev.take().is_some() {
+                wa.push(']');
+            }
+            continue;
+        }
+        if prev.is_some_and(|p| p + 1 == c) {
+            let _ = write!(wa, " {}", fmt_num(w, 8));
+        } else {
+            if prev.is_some() {
+                wa.push(']');
+            }
+            let _ = write!(wa, " {c} [{}", fmt_num(w, 8));
+        }
+        prev = Some(c);
+    }
+    if prev.is_some() {
+        wa.push(']');
+    }
+    if wa == "[" {
+        return (dw, None);
+    }
+    wa.push_str(" ]");
+    (dw, Some(wa))
+}
+
+/// The bytes of a CIDFont's `/CIDSet` (bit `7 - c % 8` of byte `c / 8`
+/// for CID `c`), as xdvipdfmx writes it. For CFF outlines
+/// (`CIDFont_type0_add_CIDSet`, cidtype0.c): `.notdef` and the CIDs
+/// `codes`, through the largest. For TrueType outlines (cidtype2.c): every
+/// glyph id from 1 through the subset's last, the subset holding the used
+/// glyphs at their ids and each further composite component in the lowest
+/// free slot (`find_empty_slot`, tt_glyf.c).
+fn cid_set(
+    program: &[u8],
+    index: u32,
+    cff: bool,
+    used: &BTreeSet<u16>,
+    codes: &BTreeSet<u16>,
+) -> Vec<u8> {
+    if cff {
+        let last = codes.last().copied().unwrap_or(0) as usize;
+        let mut set = vec![0u8; last / 8 + 1];
+        for c in std::iter::once(0).chain(codes.iter().copied()) {
+            set[c as usize / 8] |= 1 << (7 - c % 8);
+        }
+        return set;
+    }
+    let held: BTreeSet<u16> = std::iter::once(0).chain(used.iter().copied()).collect();
+    let mut extra = glyf_closure(program, index, used).difference(&held).count();
+    let mut last = held.last().copied().unwrap_or(0) as usize;
+    let mut slot = 0usize;
+    while extra > 0 {
+        slot += 1;
+        if !held.contains(&(slot as u16)) {
+            extra -= 1;
+            last = last.max(slot);
+        }
+    }
+    let mut set = vec![0u8; last / 8 + 1];
+    for g in 1..=last {
+        set[g / 8] |= 1 << (7 - g % 8);
+    }
+    set
+}
+
+/// `.notdef`, the glyphs of `used` and every glyph their composite glyphs
+/// draw (`glyf`/`loca` of face `index`): the glyphs a TrueType subset of
+/// `used` holds.
+fn glyf_closure(data: &[u8], index: u32, used: &BTreeSet<u16>) -> BTreeSet<u16> {
+    use super::tounicode::table;
+    let rd16 = |t: &[u8], o: usize| t.get(o..o + 2).map(|s| u16::from_be_bytes([s[0], s[1]]));
+    let rd32 = |t: &[u8], o: usize| {
+        t.get(o..o + 4)
+            .map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+    };
+    let mut out = BTreeSet::new();
+    let (Some(head), Some(loca), Some(glyf)) = (
+        table(data, index, b"head"),
+        table(data, index, b"loca"),
+        table(data, index, b"glyf"),
+    ) else {
+        out.insert(0);
+        out.extend(used);
+        return out;
+    };
+    let long = rd16(head, 50) == Some(1);
+    let at = |g: u16| -> Option<(usize, usize)> {
+        let (s, e) = if long {
+            (rd32(loca, 4 * g as usize)?, rd32(loca, 4 * g as usize + 4)?)
+        } else {
+            (
+                2 * rd16(loca, 2 * g as usize)? as u32,
+                2 * rd16(loca, 2 * g as usize + 2)? as u32,
+            )
+        };
+        Some((s as usize, e as usize))
+    };
+    let mut stack: Vec<u16> = std::iter::once(0).chain(used.iter().copied()).collect();
+    while let Some(g) = stack.pop() {
+        if !out.insert(g) {
+            continue;
+        }
+        let Some((s, e)) = at(g) else { continue };
+        let Some(d) = glyf.get(s..e) else { continue };
+        if d.len() < 10 || (rd16(d, 0).unwrap_or(0) as i16) >= 0 {
+            continue;
+        }
+        let mut p = 10;
+        while let (Some(flags), Some(part)) = (rd16(d, p), rd16(d, p + 2)) {
+            stack.push(part);
+            p += 4 + if flags & 1 != 0 { 4 } else { 2 };
+            if flags & 8 != 0 {
+                p += 2;
+            } else if flags & 0x40 != 0 {
+                p += 4;
+            } else if flags & 0x80 != 0 {
+                p += 8;
+            }
+            if flags & 0x20 == 0 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// What the PDF writer last made for one face (`super::fonts::FaceData`),
@@ -2315,6 +2574,302 @@ fn push_hex_tj(c: &mut Vec<u8>, code: u32, width: usize) {
     }
     c.extend_from_slice(b">Tj\n");
 }
+
+/// An `.enc` encoding's base and `Differences` entries for the codes its
+/// fonts use: `is_similar_charset` against WinAnsi (64 codes alike, a
+/// `.notdef` counting as alike), then `make_encoding_differences`
+/// (`pdfencoding.c`): the used codes whose glyph differs from the base's,
+/// a run's first code before its names; `.notdef` is no glyph.
+fn encoding_differences(encoding: &[Vec<u8>], used: &BTreeSet<u16>) -> (bool, String) {
+    let glyph = |c: usize| {
+        encoding
+            .get(c)
+            .filter(|n| !n.is_empty() && n.as_slice() != b".notdef")
+    };
+    let same = (0..256)
+        .filter(|&c| glyph(c).is_none_or(|n| n.as_slice() == WIN_ANSI[c].as_bytes()))
+        .count();
+    let base = same >= 64;
+    let mut diffs = String::new();
+    let mut skipping = true;
+    for (c, win) in WIN_ANSI.iter().enumerate() {
+        match glyph(c).filter(|_| used.contains(&(c as u16))) {
+            Some(n) if !(base && n.as_slice() == win.as_bytes()) => {
+                if skipping {
+                    let _ = write!(diffs, " {c}");
+                }
+                let mut nb = Vec::new();
+                write_name(n, &mut nb);
+                diffs.push(' ');
+                diffs.push_str(&String::from_utf8_lossy(&nb));
+                skipping = false;
+            }
+            _ => skipping = true,
+        }
+    }
+    (base, diffs)
+}
+
+/// `WinAnsiEncoding[]` (`pdfencoding.c`): the base xdvipdfmx gives an
+/// `.enc` encoding that agrees with it in 64 codes (`is_similar_charset`).
+const WIN_ANSI: [&str; 256] = [
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    ".notdef",
+    "space",
+    "exclam",
+    "quotedbl",
+    "numbersign",
+    "dollar",
+    "percent",
+    "ampersand",
+    "quotesingle",
+    "parenleft",
+    "parenright",
+    "asterisk",
+    "plus",
+    "comma",
+    "hyphen",
+    "period",
+    "slash",
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "colon",
+    "semicolon",
+    "less",
+    "equal",
+    "greater",
+    "question",
+    "at",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z",
+    "bracketleft",
+    "backslash",
+    "bracketright",
+    "asciicircum",
+    "underscore",
+    "grave",
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "f",
+    "g",
+    "h",
+    "i",
+    "j",
+    "k",
+    "l",
+    "m",
+    "n",
+    "o",
+    "p",
+    "q",
+    "r",
+    "s",
+    "t",
+    "u",
+    "v",
+    "w",
+    "x",
+    "y",
+    "z",
+    "braceleft",
+    "bar",
+    "braceright",
+    "asciitilde",
+    "bullet",
+    "Euro",
+    "bullet",
+    "quotesinglbase",
+    "florin",
+    "quotedblbase",
+    "ellipsis",
+    "dagger",
+    "daggerdbl",
+    "circumflex",
+    "perthousand",
+    "Scaron",
+    "guilsinglleft",
+    "OE",
+    "bullet",
+    "Zcaron",
+    "bullet",
+    "bullet",
+    "quoteleft",
+    "quoteright",
+    "quotedblleft",
+    "quotedblright",
+    "bullet",
+    "endash",
+    "emdash",
+    "tilde",
+    "trademark",
+    "scaron",
+    "guilsinglright",
+    "oe",
+    "bullet",
+    "zcaron",
+    "Ydieresis",
+    "space",
+    "exclamdown",
+    "cent",
+    "sterling",
+    "currency",
+    "yen",
+    "brokenbar",
+    "section",
+    "dieresis",
+    "copyright",
+    "ordfeminine",
+    "guillemotleft",
+    "logicalnot",
+    "hyphen",
+    "registered",
+    "macron",
+    "degree",
+    "plusminus",
+    "twosuperior",
+    "threesuperior",
+    "acute",
+    "mu",
+    "paragraph",
+    "periodcentered",
+    "cedilla",
+    "onesuperior",
+    "ordmasculine",
+    "guillemotright",
+    "onequarter",
+    "onehalf",
+    "threequarters",
+    "questiondown",
+    "Agrave",
+    "Aacute",
+    "Acircumflex",
+    "Atilde",
+    "Adieresis",
+    "Aring",
+    "AE",
+    "Ccedilla",
+    "Egrave",
+    "Eacute",
+    "Ecircumflex",
+    "Edieresis",
+    "Igrave",
+    "Iacute",
+    "Icircumflex",
+    "Idieresis",
+    "Eth",
+    "Ntilde",
+    "Ograve",
+    "Oacute",
+    "Ocircumflex",
+    "Otilde",
+    "Odieresis",
+    "multiply",
+    "Oslash",
+    "Ugrave",
+    "Uacute",
+    "Ucircumflex",
+    "Udieresis",
+    "Yacute",
+    "Thorn",
+    "germandbls",
+    "agrave",
+    "aacute",
+    "acircumflex",
+    "atilde",
+    "adieresis",
+    "aring",
+    "ae",
+    "ccedilla",
+    "egrave",
+    "eacute",
+    "ecircumflex",
+    "edieresis",
+    "igrave",
+    "iacute",
+    "icircumflex",
+    "idieresis",
+    "eth",
+    "ntilde",
+    "ograve",
+    "oacute",
+    "ocircumflex",
+    "otilde",
+    "odieresis",
+    "divide",
+    "oslash",
+    "ugrave",
+    "uacute",
+    "ucircumflex",
+    "udieresis",
+    "yacute",
+    "thorn",
+    "ydieresis",
+];
 
 /// Six capital letters naming a subset, from the font and its glyphs.
 fn subset_tag(name: &str, used: &BTreeSet<u16>) -> String {
@@ -2756,6 +3311,41 @@ mod tests {
     use flashtex_display_list::page::{Page, StreamKind};
     use flashtex_pdf::reader::{Obj, PdfFile};
 
+    /// xdvipdfmx 20260317's `/Encoding` of `lm-ec.enc` (TeX Live 2026
+    /// `xetex`) when ec-lmr10 draws `abc xyz` and ec-lmbx10 `abcdk` and
+    /// codes 128..139: one WinAnsi-based encoding for both fonts,
+    /// Differences only for the union's codes WinAnsi has otherwise.
+    #[test]
+    fn enc_file_encoding_differences() {
+        let mut ec: Vec<Vec<u8>> = WIN_ANSI.iter().map(|n| n.as_bytes().to_vec()).collect();
+        let names = [
+            "Abreve", "Aogonek", "Cacute", "Ccaron", "Dcaron", "Ecaron", "Eogonek", "Gbreve",
+            "Lacute", "Lcaron", "Lslash", "Nacute",
+        ];
+        for (i, n) in names.iter().enumerate() {
+            ec[128 + i] = n.as_bytes().to_vec();
+        }
+        ec[11] = b"ff".to_vec(); // unused: not written
+        let used: BTreeSet<u16> = b"abcdkxyz"
+            .iter()
+            .map(|&c| c as u16)
+            .chain(128..140)
+            .collect();
+        assert_eq!(
+            encoding_differences(&ec, &used),
+            (
+                true,
+                " 128 /Abreve /Aogonek /Cacute /Ccaron /Dcaron /Ecaron /Eogonek /Gbreve /Lacute /Lcaron /Lslash /Nacute".to_string()
+            )
+        );
+        // fewer than 64 codes like WinAnsi: no base, every used glyph
+        let other: Vec<Vec<u8>> = (0..256).map(|c| format!("g{c}").into_bytes()).collect();
+        assert_eq!(
+            encoding_differences(&other, &[3u16, 4, 9].into_iter().collect()),
+            (false, " 3 /g3 /g4 9 /g9".to_string())
+        );
+    }
+
     /// A page drawing glyph `gid` of `path` (face 0) at 10 pt, written.
     fn one_glyph_pdf(path: &str, gid: u16) -> Vec<u8> {
         glyphs_pdf(path, &[gid], None)
@@ -2952,8 +3542,10 @@ mod tests {
             .resolve(&f.get("DescendantFonts").and_then(Obj::as_array).unwrap()[0])
             .as_dict()
             .unwrap();
-        let w = d.get("W").and_then(Obj::as_array).unwrap();
-        assert_eq!(w[0].as_number(), Some(cid.to_string().as_str()));
+        // a full-width glyph: its width is .notdef's, so `/DW`'s, and
+        // xdvipdfmx writes no `/W` (measured with FandolSong)
+        assert_eq!(d.get("DW").and_then(Obj::as_number), Some("1000"));
+        assert!(d.get("W").is_none());
         let fd = pdf
             .resolve(d.get("FontDescriptor").unwrap())
             .as_dict()
@@ -3037,6 +3629,172 @@ mod tests {
             let g = font.glyph_id(c).unwrap();
             assert_eq!(rev.get(&g), Some(&c));
         }
+    }
+
+    /// The document information as xdvipdfmx (TeX Live 2026) leaves it,
+    /// measured (#2358): a non-string standard key is dropped, an empty
+    /// string only for the eight standard keys, an empty `/Creator`
+    /// removes the XDV comment's, and there is no `/ModDate`.
+    #[test]
+    fn the_document_information_is_xdvipdfmxs() {
+        use super::super::pdfobj::Parser;
+        let mut doc = Doc::new();
+        doc.dvi_comment = Some(b" XeTeX output 1970.01.01:0000".to_vec());
+        let d = Parser::new(
+            b"<</Title /NotAString /Creator () /Keywords 5 /Trapped () /Foo () /Bar /Baz /Author (Me)>>",
+        )
+        .object()
+        .and_then(|o| o.as_dict().cloned())
+        .unwrap();
+        doc.docinfo.merge(&d);
+        let opts = Options {
+            producer: "P".into(),
+            date: Some("D:19700101000000Z".into()),
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let pdf = PdfFile::parse(&bytes).unwrap();
+        let info = pdf.info().unwrap();
+        let keys: Vec<&str> = info.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "Author",
+                "Bar",
+                "CreationDate",
+                "Foo",
+                "Producer",
+                "Trapped"
+            ]
+        );
+        assert_eq!(info.get("Foo"), Some(&Obj::String(Vec::new())));
+        // without a `/Creator` of its own, the XDV comment's
+        let mut doc = Doc::new();
+        doc.dvi_comment = Some(b" XeTeX output".to_vec());
+        let bytes = write(&doc, &opts).unwrap().0;
+        let pdf = PdfFile::parse(&bytes).unwrap();
+        let info = pdf.info().unwrap();
+        assert_eq!(
+            info.get("Creator"),
+            Some(&Obj::String(b" XeTeX output".to_vec()))
+        );
+        assert!(info.get("ModDate").is_none());
+    }
+
+    /// `SOURCE_DATE_EPOCH` as dvipdfmx's `strtoll` reads it.
+    #[test]
+    fn source_date_epoch_is_read_as_dvipdfmx_reads_it() {
+        use super::super::source_date_epoch as sde;
+        assert_eq!(sde(b"0"), Some(0));
+        assert_eq!(sde(b""), Some(0));
+        assert_eq!(sde(b" 12"), Some(12));
+        assert_eq!(sde(b"+12"), Some(12));
+        assert_eq!(sde(b"-0"), Some(0));
+        assert_eq!(sde(b"-5"), None);
+        assert_eq!(sde(b"12 "), None);
+        assert_eq!(sde(b" "), None);
+        assert_eq!(sde(b"1e3"), None);
+        assert_eq!(sde(b"99999999999999999999"), None);
+        assert_eq!(
+            String::from_utf8(super::super::make_pdf_time(0, true)).unwrap(),
+            "D:19700101000000Z"
+        );
+    }
+
+    /// `/DW` and `/W` as xdvipdfmx writes them, measured (TeX Live 2026
+    /// xetex + xdvipdfmx 20260317, the text drawn by `\font\f="[path]"`):
+    /// JetBrains Mono (in the repository) has every width `/DW`'s, so no
+    /// `/W`; Georgia (macOS) and DejaVu Sans (TeX Live), when present, have
+    /// a `/DW` most of the subset's glyphs share, composite components
+    /// counted, and integer widths in runs.
+    #[test]
+    fn cid_widths_are_xdvipdfmxs() {
+        let widths = |path: &str, text: &str| -> Option<(f64, Option<String>)> {
+            let data = std::fs::read(path).ok()?;
+            let font = flashtex_pdf::truetype::TrueTypeFont::parse(data.clone()).unwrap();
+            let by_code: BTreeMap<u16, u16> = text
+                .chars()
+                .filter(|c| *c != ' ')
+                .map(|c| font.glyph_id(c).unwrap())
+                .map(|g| (g, g))
+                .collect();
+            Some(cid_widths(&font, &data, 0, false, &by_code))
+        };
+        let jb = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../apps/mac/Sources/FlashTeXMac/Resources/Fonts/JetBrainsMono-Regular.ttf"
+        );
+        assert_eq!(widths(jb, "Héllo wörld ÆŒ ñ ü"), Some((600.0, None)));
+        if let Some(g) = widths(
+            "/System/Library/Fonts/Supplemental/Georgia.ttf",
+            "The quick brown fox jumps over the lazy dog Ééàü",
+        ) {
+            assert_eq!(
+                g,
+                (
+                    500.0,
+                    Some(
+                        "[ 55 [619] 68 [504 560 454 574 483 325 509 582 293 292 536 286 881 \
+                         591 539 571 560 410 432 345 575 497 737 505 492 444] 101 [653] \
+                         106 [504] 112 [483] 129 [575] ]"
+                            .into()
+                    )
+                )
+            );
+        }
+        if let Some(d) = widths(
+            "/Library/TeX/Root/texmf-dist/fonts/truetype/public/dejavu/DejaVuSans.ttf",
+            "Ééàüñ ÅÇ ŷ ẅ ǖ",
+        ) {
+            assert_eq!(
+                d,
+                (
+                    500.0,
+                    Some(
+                        "[ 135 [684] 137 [698] 139 [632] 162 [613] 171 [615] 179 [634] \
+                         190 [634] 313 [592] 408 [634] 2430 [818] ]"
+                            .into()
+                    )
+                )
+            );
+        }
+    }
+
+    /// `/CIDSet` as xdvipdfmx writes it, measured (TeX Live 2026 xetex +
+    /// xdvipdfmx 20260317): JetBrains Mono (TrueType: glyphs 1 through the
+    /// subset's last), LM Roman 10 Italic and LM Mono 10 (CFF: the CIDs).
+    #[test]
+    fn cid_sets_are_xdvipdfmxs() {
+        let set = |path: &str, cff: bool, text: &str| -> String {
+            let data =
+                std::fs::read(format!("{}/../../{path}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let font = flashtex_pdf::truetype::TrueTypeFont::parse(data.clone()).unwrap();
+            let used: BTreeSet<u16> = text
+                .chars()
+                .filter(|c| *c != ' ')
+                .map(|c| font.glyph_id(c).unwrap())
+                .collect();
+            cid_set(&data, 0, cff, &used, &used)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        assert_eq!(
+            set(
+                "apps/mac/Sources/FlashTeXMac/Resources/Fonts/JetBrainsMono-Regular.ttf",
+                false,
+                "Héllo wörld ÆŒ ñ ü"
+            ),
+            format!("7f{}e0", "ff".repeat(44))
+        );
+        assert_eq!(
+            set("apps/mac/Fonts/lmroman10-italic.otf", true, "Italic"),
+            "8000000800100000608000000040"
+        );
+        assert_eq!(
+            set("apps/mac/Fonts/lmmono10-regular.otf", true, "mono"),
+            "8000000000000000001440"
+        );
     }
 
     /// The descriptor's entries as xdvipdfmx's `tt_get_fontdesc` writes
@@ -3644,6 +4402,39 @@ mod tests {
         }
     }
 
+    /// `/ProcSet` as xdvipdfmx (TeX Live 2026) writes it, measured
+    /// (#2359): `[/PDF /Text /ImageC /ImageB /ImageI]`, replacing one the
+    /// document put in the page's resources (not a second key).
+    #[test]
+    fn procset_is_xdvipdfmxs_and_replaces_the_documents() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let mut doc = Doc::new();
+        let body = special("pdf:put @resources <</ProcSet [/PDF]>>");
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(text.matches("/ProcSet").count(), 1, "{text}");
+        let pdf = PdfFile::parse(&bytes).unwrap();
+        let page = pdf.pages().unwrap()[0];
+        let res = pdf.page_attr(page, "Resources").unwrap();
+        let res = pdf.resolve(res).as_dict().unwrap();
+        let ps: Vec<&str> = res
+            .get("ProcSet")
+            .and_then(Obj::as_array)
+            .unwrap()
+            .iter()
+            .filter_map(Obj::as_name)
+            .collect();
+        assert_eq!(ps, ["PDF", "Text", "ImageC", "ImageB", "ImageI"]);
+    }
+
     /// A PNG's chunks with dummy CRCs (png_passthrough does not check them).
     fn png(ihdr: (u32, u32, u8, u8), extra: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
         let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -3733,5 +4524,152 @@ mod tests {
             0x80, 0xff, 0xff, 0x00, 0xff, 0xff, 0x00,
         ];
         assert_eq!(png_soft_mask(&rows, 4, 7, 5, &[0, 0x80, 0xff, 0x40]), want);
+    }
+
+    /// The page of #2361's measured case written by `write`: destinations
+    /// a, b, c, z; links to b (GoTo), c (`/Dest`) and nowhere; outline
+    /// entries to a (`/Dest`) and b (GoTo), in that order; with `config`
+    /// first if given.
+    fn goto_case(config: Option<&str>) -> Vec<u8> {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let mut doc = Doc::new();
+        let mut body = Vec::new();
+        if let Some(c) = config {
+            body.extend(special(c));
+        }
+        for (n, x) in [("a", 1), ("b", 3), ("c", 5), ("z", 7)] {
+            body.extend(special(&format!(
+                "pdf:dest ({n}) [@thispage /XYZ {x} {} null]",
+                x + 1
+            )));
+        }
+        let ann =
+            |d: &str| format!("pdf:ann width 10bp height 10bp depth 0bp <</Subtype /Link {d}>>");
+        body.extend(special(&ann("/A <</S /GoTo /D (b)>>")));
+        body.extend(special("pdf:outline 1 <</Title (A) /Dest (a)>>"));
+        body.extend(special(&ann("/Dest (c)")));
+        body.extend(special(&ann("/A <</S /GoTo /D (nowhere)>>")));
+        body.extend(special(
+            "pdf:outline 1 <</Title (B) /A <</S /GoTo /D (b)>> >>",
+        ));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        write(&doc, &opts).unwrap().0
+    }
+
+    /// The destination names of `pdf`: the `/Dests` tree's keys, each
+    /// link's and each outline entry's target, in order.
+    fn goto_names_of(pdf: &PdfFile) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let s = |o: Option<&Obj>| match o.map(|o| pdf.resolve(o)) {
+            Some(Obj::String(b)) => String::from_utf8_lossy(b).into_owned(),
+            _ => "?".into(),
+        };
+        let target = |d: &std::collections::BTreeMap<String, Obj>| match d.get("A") {
+            Some(a) => s(pdf.resolve(a).as_dict().and_then(|a| a.get("D"))),
+            None => s(d.get("Dest")),
+        };
+        let cat = pdf.catalog().unwrap();
+        let names = pdf.resolve(cat.get("Names").unwrap()).as_dict().unwrap();
+        let tree = pdf.resolve(names.get("Dests").unwrap()).as_dict().unwrap();
+        let keys = tree
+            .get("Names")
+            .and_then(Obj::as_array)
+            .unwrap()
+            .iter()
+            .step_by(2)
+            .map(|k| s(Some(k)))
+            .collect();
+        let page = pdf.pages().unwrap()[0];
+        let links = pdf
+            .page_attr(page, "Annots")
+            .and_then(Obj::as_array)
+            .unwrap()
+            .iter()
+            .map(|a| target(pdf.resolve(a).as_dict().unwrap()))
+            .collect();
+        let root = pdf.resolve(cat.get("Outlines").unwrap()).as_dict().unwrap();
+        let mut outline = Vec::new();
+        let mut it = root.get("First").map(|o| pdf.resolve(o));
+        while let Some(e) = it.and_then(Obj::as_dict) {
+            outline.push(target(e));
+            it = e.get("Next").map(|o| pdf.resolve(o));
+        }
+        (keys, links, outline)
+    }
+
+    /// Without `dvipdfmx:config C 0x0010`, xdvipdfmx (TeX Live 2026)
+    /// renames the destinations GoTos use in the order it meets them and
+    /// drops the others (#2361, measured): b 0, a 1, c 2, nowhere 3; z is
+    /// gone and nowhere was never defined.
+    #[test]
+    fn goto_destinations_are_renamed_as_xdvipdfmx_renames_them() {
+        let pdf = PdfFile::parse(&goto_case(None)).unwrap();
+        let (keys, links, outline) = goto_names_of(&pdf);
+        assert_eq!(keys, ["0", "1", "2"]);
+        assert_eq!(links, ["0", "2", "3"]);
+        assert_eq!(outline, ["1", "0"]);
+        // with `C 0x0010` (hyperref's), every name stays
+        for c in ["dvipdfmx:config C 0x0010", "dvipdfmx:config C 16"] {
+            let pdf = PdfFile::parse(&goto_case(Some(c))).unwrap();
+            let (keys, links, outline) = goto_names_of(&pdf);
+            assert_eq!(keys, ["a", "b", "c", "z"]);
+            assert_eq!(links, ["b", "c", "nowhere"]);
+            assert_eq!(outline, ["a", "b"]);
+        }
+    }
+
+    /// A GoTo action given by reference (`/A @act`) is renamed in its own
+    /// object, as `pdf_doc_add_goto` changes the object it dereferences
+    /// (measured, xdvipdfmx TeX Live 2026): with links to y (inline) then
+    /// `@act` (x), the names are y 0, x 1 and `@act`'s `/D` is `(1)`. An
+    /// action two entries share is renamed twice: its `/D` becomes `(1)`
+    /// while `/Dests` holds only `(0)`, as in dvipdfmx.
+    #[test]
+    fn goto_actions_given_by_reference_are_renamed_in_place() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let case = |shared: bool| {
+            let mut doc = Doc::new();
+            let mut body = Vec::new();
+            body.extend(special("pdf:dest (x) [@thispage /XYZ 1 2 null]"));
+            body.extend(special("pdf:dest (y) [@thispage /XYZ 3 4 null]"));
+            body.extend(special("pdf:obj @act <</S /GoTo /D (x)>>"));
+            let ann = |d: &str| {
+                format!("pdf:ann width 10bp height 10bp depth 0bp <</Subtype /Link {d}>>")
+            };
+            if !shared {
+                body.extend(special(&ann("/A <</S /GoTo /D (y)>>")));
+            }
+            body.extend(special(&ann("/A @act")));
+            body.extend(special(if shared {
+                "pdf:outline 1 <</Title (T) /A @act>>"
+            } else {
+                "pdf:outline 1 <</Title (T) /Dest (y)>>"
+            }));
+            let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+            doc.pages.push(std::sync::Arc::new(built));
+            let opts = Options {
+                producer: "test".into(),
+                date: None,
+                compress: false,
+            };
+            let bytes = write(&doc, &opts).unwrap().0;
+            let pdf = PdfFile::parse(&bytes).unwrap();
+            goto_names_of(&pdf)
+        };
+        let (keys, links, outline) = case(false);
+        assert_eq!(keys, ["0", "1"]);
+        assert_eq!(links, ["0", "1"]);
+        assert_eq!(outline, ["0"]);
+        let (keys, links, outline) = case(true);
+        assert_eq!(keys, ["0"]);
+        assert_eq!(links, ["1"]);
+        assert_eq!(outline, ["1"]);
     }
 }
