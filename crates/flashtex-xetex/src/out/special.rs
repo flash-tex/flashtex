@@ -11,6 +11,7 @@
 //! A special that is not understood is counted by its first word
 //! ([`Doc::unknown`]) and reported, never silently dropped.
 
+use super::cmap::{reencode, CMap, ToUnicode};
 use super::doc::{Col, Named, Outline, Phantom, Tracking};
 use super::page::{fx, Builder, Metrics};
 use super::pdfobj::{Dict, Obj, Parser};
@@ -129,6 +130,168 @@ pub fn paper_of(s: &[u8]) -> Option<Option<(Fx, Fx)>> {
         }
     }
     Some(Some((fx(w?), fx(h?))))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HtmlTag {
+    Open,
+    Close,
+    Empty,
+}
+
+/// spc_html.c's read_html_tag: `<name key="value" key='value' ...>`,
+/// `</name>`, `<name .../>`; the name and keys lowercased. An attribute
+/// without a quoted value is an error (the whole tag is not read).
+/// A tag's name, its attributes (key, value) and its kind.
+type HtmlTagParts = (Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>, HtmlTag);
+
+fn html_tag(r: &[u8]) -> Option<HtmlTagParts> {
+    let sp = |c: u8| c.is_ascii_whitespace() || c == 0x0b;
+    let mut i = 0;
+    let skip = |i: &mut usize| {
+        while *i < r.len() && sp(r[*i]) {
+            *i += 1;
+        }
+    };
+    skip(&mut i);
+    if r.get(i) != Some(&b'<') {
+        return None;
+    }
+    i += 1;
+    skip(&mut i);
+    let mut kind = HtmlTag::Open;
+    if r.get(i) == Some(&b'/') {
+        kind = HtmlTag::Close;
+        i += 1;
+        skip(&mut i);
+    }
+    let delim = |c: u8| c == b'>' || c == b'/' || sp(c);
+    let st = i;
+    while i < r.len() && i - st < 127 && !delim(r[i]) {
+        i += 1;
+    }
+    if i == st || i >= r.len() || !delim(r[i]) {
+        return None;
+    }
+    let name = r[st..i].to_ascii_lowercase();
+    skip(&mut i);
+    let mut attrs = Vec::new();
+    while i < r.len() && r[i] != b'/' && r[i] != b'>' {
+        // parse_key_val
+        let ks = i;
+        while i < r.len() && (r[i].is_ascii_alphanumeric() || r[i] == b'-' || r[i] == b':') {
+            i += 1;
+        }
+        if i == ks || i + 2 >= r.len() || r[i] != b'=' || !matches!(r[i + 1], b'"' | b'\'') {
+            return None;
+        }
+        let key = r[ks..i].to_ascii_lowercase();
+        let q = r[i + 1];
+        i += 2;
+        let vs = i;
+        while i < r.len() && r[i] != q {
+            i += 1;
+        }
+        if i >= r.len() {
+            return None;
+        }
+        attrs.push((key, r[vs..i].to_vec()));
+        i += 1;
+        skip(&mut i);
+    }
+    if r.get(i) == Some(&b'/') {
+        kind = HtmlTag::Empty;
+        i += 1;
+        skip(&mut i);
+    }
+    if r.get(i) != Some(&b'>') {
+        return None;
+    }
+    Some((name, attrs, kind))
+}
+
+/// spc_html.c's fqurl: `name` after the `<base href>` (its trailing `/`
+/// dropped, a `/` put between unless `name` starts with one).
+fn fqurl(base: Option<&[u8]>, name: &[u8]) -> Vec<u8> {
+    let mut q = Vec::new();
+    if let Some(b) = base.filter(|b| !b.is_empty()) {
+        q.extend_from_slice(b);
+        if q.last() == Some(&b'/') {
+            q.pop();
+        }
+        if !name.is_empty() && name[0] != b'/' {
+            q.push(b'/');
+        }
+    }
+    q.extend_from_slice(name);
+    q
+}
+
+/// `dvipdfmx:config g X` or `g X,Y` (dvipdfmx.c's read_config_special,
+/// then its `-g` option): the annotation margin, `(x, y)` in bp; `None` if
+/// `s` is no such special. dpxutil.c's dpx_util_read_length reads each
+/// length: a number, then a unit (bp without one; `true` allowed).
+pub fn config_grow(s: &[u8]) -> Option<(f64, f64)> {
+    let r = trim(s).strip_prefix(b"dvipdfmx:")?;
+    let mut p = Parser::new(r);
+    if !p.keyword(b"config") {
+        return None;
+    }
+    p.skip_white();
+    // parse_ident's characters
+    let ident = |p: &mut Parser| -> Vec<u8> {
+        let st = p.i;
+        while p.i < p.s.len()
+            && (p.s[p.i].is_ascii_alphanumeric() || b"!\"#$&'*+,-.:;=?@\\^_`|~".contains(&p.s[p.i]))
+        {
+            p.i += 1;
+        }
+        p.s[st..p.i].to_vec()
+    };
+    let opt = ident(&mut p);
+    // getopt: `-g` takes the next argument, `-gX` the rest of the word
+    let arg = match opt.as_slice() {
+        b"g" => {
+            p.skip_white();
+            ident(&mut p)
+        }
+        [b'g', rest @ ..] => rest.to_vec(),
+        _ => return None,
+    };
+    let len = |t: &[u8]| -> f64 {
+        // parse_float_decimal and atof, then the unit
+        let mut i = 0;
+        if matches!(t.first(), Some(b'+' | b'-')) {
+            i = 1;
+        }
+        while i < t.len() && (t[i].is_ascii_digit() || t[i] == b'.') {
+            i += 1;
+        }
+        let v: f64 = std::str::from_utf8(&t[..i])
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0.0);
+        let u = t[i..].strip_prefix(b"true").unwrap_or(&t[i..]);
+        let k = match u {
+            b"pt" => 72.0 / 72.27,
+            b"in" => 72.0,
+            b"cm" => 72.0 / 2.54,
+            b"mm" => 72.0 / 25.4,
+            b"pc" => 12.0 * 72.0 / 72.27,
+            b"dd" => 1238.0 / 1157.0 * 72.0 / 72.27,
+            b"cc" => 12.0 * 1238.0 / 1157.0 * 72.0 / 72.27,
+            b"sp" => 72.0 / (72.27 * 65536.0),
+            _ => 1.0,
+        };
+        v * k
+    };
+    Some(match arg.iter().position(|&c| c == b',') {
+        Some(c) => (len(&arg[..c]), len(&arg[c + 1..])),
+        None => {
+            let g = len(&arg);
+            (g, g)
+        }
+    })
 }
 
 fn trim(s: &[u8]) -> &[u8] {
@@ -325,9 +488,11 @@ impl<M: Metrics> Builder<'_, M> {
         } else if let Some(r) = t.strip_prefix(b"background") {
             let mut p = Parser::new(r);
             match read_color(&mut p) {
-                Some(c) => self.background(c),
+                Some(c) => self.set_background(c),
                 None => self.doc.diag(format!("bad colour in `{}'", lossy(t))),
             }
+        } else if let Some(r) = t.strip_prefix(b"html:") {
+            self.html_special(r);
         } else if let Some(r) = t.strip_prefix(b"dvipdfmx:") {
             self.dvipdfmx_special(r);
         } else if t.starts_with(b"papersize=") {
@@ -357,19 +522,21 @@ impl<M: Metrics> Builder<'_, M> {
                     .diag(format!("bad colour in `color push{}'", lossy(r)));
                 return;
             };
-            self.doc.colors.push((c.clone(), c.clone()));
-            self.set_colors(Some(c.clone()), Some(c));
+            if self.doc.color_push((c.clone(), c.clone())) {
+                self.set_colors(Some(c.clone()), Some(c));
+            }
         } else if p.keyword(b"pop") {
-            self.doc.colors.pop();
+            self.doc.color_pop();
             self.reset_color();
         } else {
             let Some(c) = read_color(&mut p) else {
                 self.doc.diag(format!("bad colour in `color{}'", lossy(r)));
                 return;
             };
-            // `color SPEC`: the stack is that colour alone.
+            // `color SPEC` (pdf_color_clear_stack, pdf_color_set): the
+            // stack is emptied and its bottom entry is that colour.
             self.doc.colors.clear();
-            self.doc.colors.push((c.clone(), c.clone()));
+            self.doc.color_base = Some((c.clone(), c.clone()));
             self.set_colors(Some(c.clone()), Some(c));
         }
     }
@@ -382,9 +549,7 @@ impl<M: Metrics> Builder<'_, M> {
     fn pdf_colors(&mut self, p: &mut Parser) -> Option<(Col, Col)> {
         let (cf, cs) = self
             .doc
-            .colors
-            .last()
-            .cloned()
+            .color_current()
             .unwrap_or((Col::black(), Col::black()));
         let read = |p: &mut Parser, default: &Col| -> Option<Col> {
             if p.at_end() {
@@ -413,9 +578,21 @@ impl<M: Metrics> Builder<'_, M> {
         Some((f, s))
     }
 
-    /// `background SPEC`, `pdf:bgcolor SPEC`: the page's background, a
-    /// filled rectangle under everything else.
-    fn background(&mut self, c: Col) {
+    /// `background SPEC`, `pdf:bgcolor SPEC`, `x:backgroundcolor SPEC`
+    /// (pdf_doc_set_bgcolor): the background of this page, filled when it
+    /// ends, and of the pages after it until another; white is none
+    /// (pdf_color_is_white).
+    fn set_background(&mut self, c: Col) {
+        let white = match c.0.len() {
+            4 => c.0.iter().all(|&v| v == 0.0),
+            _ => c.0.iter().all(|&v| v == 1.0),
+        };
+        self.doc.bgcolor = (!white).then_some(c);
+    }
+
+    /// The page's background, a filled rectangle under everything else
+    /// (doc_fill_page_background, at the end of the page).
+    pub fn fill_background(&mut self, c: Col) {
         let page = self.streams.first_mut().expect("the page");
         let [x0, y0, x1, y1] = page.dl.pdf_box;
         page.dl.paths.push(Path {
@@ -469,7 +646,7 @@ impl<M: Metrics> Builder<'_, M> {
             }
             b"backgroundcolor" => {
                 if let Some(c) = read_pdf_color(&mut p) {
-                    self.background(c);
+                    self.set_background(c);
                 }
             }
             _ => self.doc.unknown_special(&format!("x:{}", lossy(&cmd))),
@@ -499,6 +676,24 @@ impl<M: Metrics> Builder<'_, M> {
             self.doc.unknown_special("pdf:");
             return;
         };
+        // spc_pdfm.c's `parse_pdf_dict_with_tounicode`: the dictionary of
+        // these is read tainted after a `pdf:tounicode` of a Shift-JIS-like
+        // CMap
+        p.tainted = self.doc.tounicode.unescape_backslash
+            && matches!(
+                cmd.as_slice(),
+                b"ann"
+                    | b"annot"
+                    | b"annotate"
+                    | b"annotation"
+                    | b"bann"
+                    | b"bannot"
+                    | b"beginann"
+                    | b"outline"
+                    | b"out"
+                    | b"docinfo"
+                    | b"docview"
+            );
         match cmd.as_slice() {
             b"pagesize" | b"papersize" => {} // read before the page
             // PDF 1.4 to 1.7, what the writer writes (dvipdfmx's range); a
@@ -528,13 +723,28 @@ impl<M: Metrics> Builder<'_, M> {
             // dvipdfmx reads it before the run (the trailer's /ID)
             b"trailerid" => self.doc.ignored_special("pdf:trailerid"),
             b"literal" => {
-                if p.keyword(b"direct") {
+                // spc_handler_pdfm_literal: `reverse` and `direct` in any
+                // order and number, matched as prefixes (as the C's
+                // strncmp does); `reverse` is ignored with a warning
+                let mut direct = false;
+                loop {
+                    p.skip_white();
+                    if p.rest().starts_with(b"reverse") {
+                        p.i += 7;
+                        self.doc.ignored_special("pdf:literal reverse");
+                    } else if p.rest().starts_with(b"direct") {
+                        p.i += 6;
+                        direct = true;
+                    } else {
+                        break;
+                    }
+                }
+                if p.at_end() {
+                    return;
+                }
+                if direct {
                     self.literal(p.rest());
                 } else {
-                    let reverse = p.keyword(b"reverse");
-                    if reverse {
-                        self.doc.ignored_special("pdf:literal reverse");
-                    }
                     // the origin moved to the current point, and back
                     let (x, y) = self.user_point();
                     let (x, y) = self.rel(x, y);
@@ -589,27 +799,30 @@ impl<M: Metrics> Builder<'_, M> {
                     self.doc.diag(format!("bad colour in `pdf:{}'", lossy(r)));
                     return;
                 };
-                self.doc.colors.push((f.clone(), s.clone()));
-                self.set_colors(Some(f), Some(s));
+                if self.doc.color_push((f.clone(), s.clone())) {
+                    self.set_colors(Some(f), Some(s));
+                }
             }
             b"scolor" | b"setcolor" | b"sc" => {
                 let Some((f, s)) = self.pdf_colors(&mut p) else {
                     self.doc.diag(format!("bad colour in `pdf:{}'", lossy(r)));
                     return;
                 };
+                // the top entry, which is the bottom one when nothing is
+                // pushed
                 match self.doc.colors.last_mut() {
                     Some(top) => *top = (f.clone(), s.clone()),
-                    None => self.doc.colors.push((f.clone(), s.clone())),
+                    None => self.doc.color_base = Some((f.clone(), s.clone())),
                 }
                 self.set_colors(Some(f), Some(s));
             }
             b"ecolor" | b"endcolor" | b"ec" | b"endgray" | b"egray" | b"eg" => {
-                self.doc.colors.pop();
+                self.doc.color_pop();
                 self.reset_color();
             }
             b"bgcolor" | b"bgc" | b"bbc" | b"bbg" => {
                 if let Some(c) = read_pdf_color(&mut p) {
-                    self.background(c);
+                    self.set_background(c);
                 }
             }
             b"image" | b"img" | b"epdf" => self.image_special(&mut p, true),
@@ -631,7 +844,7 @@ impl<M: Metrics> Builder<'_, M> {
                 match p.object() {
                     Some(o) => {
                         let o = self.fixup(o);
-                        self.doc.named.insert(name, Named::Obj(o));
+                        self.define(name, Named::Obj(o));
                     }
                     None => self
                         .doc
@@ -677,7 +890,7 @@ impl<M: Metrics> Builder<'_, M> {
                 }
                 self.doc.tracking = Some(Tracking {
                     dict: d,
-                    depth: self.stack.len(),
+                    depth: self.depth(),
                     rect: None,
                     name,
                     broken: false,
@@ -688,25 +901,24 @@ impl<M: Metrics> Builder<'_, M> {
                 self.break_annot();
                 self.doc.tracking = None;
             }
+            // spc_handler_pdfm_dest: a string and an array, or nothing
             b"dest" | b"destination" => {
-                let name = match p.object() {
-                    Some(Obj::Str(s)) | Some(Obj::Name(s)) => s,
-                    _ => {
-                        self.doc
-                            .diag(format!("pdf:dest without a name: `{}'", lossy(r)));
-                        return;
-                    }
-                };
-                let Some(o) = p.object() else {
-                    self.doc
-                        .diag(format!("pdf:dest without a destination: `{}'", lossy(r)));
+                let Some(Obj::Str(name)) = p.object() else {
+                    self.doc.diag(format!(
+                        "pdf:dest: PDF string expected for destination name: `{}'",
+                        lossy(r)
+                    ));
                     return;
                 };
-                match self.fixup(o) {
-                    Obj::Array(a) => self.add_dest(name, &a),
-                    o => self.doc.dests.push((name, o)),
+                match p.object().map(|o| self.fixup(o)) {
+                    Some(Obj::Array(a)) => self.add_dest(name, &a),
+                    _ => self.doc.diag(format!(
+                        "pdf:dest: Destination not specified as an array object: `{}'",
+                        lossy(r)
+                    )),
                 }
             }
+            b"names" => self.names_special(&mut p),
             b"outline" | b"out" => {
                 // `[-]`: closed, `[]`: open; without either, dvipdfmx's
                 // default (`-O 0`, TeX Live's `dvipdfmx.cfg`): closed.
@@ -742,14 +954,30 @@ impl<M: Metrics> Builder<'_, M> {
             b"docview" => {
                 if let Some(Obj::Dict(d)) = p.object() {
                     let d = self.text_dict(d);
-                    self.doc.catalog.merge(&d);
+                    docview(&mut self.doc.catalog, d);
+                }
+            }
+            // dvipdfmx's `spc_handler_pdfm_bop`/`eop`: the rest of the
+            // special (white space skipped) is the new stream's content;
+            // nothing there changes nothing
+            b"bop" | b"eop" => {
+                p.skip_white();
+                let r = p.rest();
+                if !r.is_empty() {
+                    let s = Some(std::sync::Arc::new(r.to_vec()));
+                    if cmd == b"bop" {
+                        self.doc.bop = s;
+                    } else {
+                        self.doc.eop = s;
+                    }
                 }
             }
             b"mapline" => {
                 let line = trim(p.rest()).to_vec();
                 self.doc.fonts.map_line(&line);
             }
-            b"tounicode" | b"mapfile" | b"encrypt" => {
+            b"tounicode" => self.tounicode(&mut p),
+            b"mapfile" | b"encrypt" => {
                 self.doc.ignored_special(&format!("pdf:{}", lossy(&cmd)));
             }
             _ => self.doc.unknown_special(&format!("pdf:{}", lossy(&cmd))),
@@ -792,13 +1020,87 @@ impl<M: Metrics> Builder<'_, M> {
     /// `pdf:docinfo` and `pdf:docview`: [`fixup_dict`](Self::fixup_dict),
     /// with its text strings made UTF-16BE ([`text_strings`]).
     fn text_dict(&mut self, mut d: Dict) -> Dict {
-        if let Err(k) = text_strings(&mut d) {
-            self.doc.diag(format!(
+        let mut warn = Vec::new();
+        match text_strings_with(&mut d, &self.doc.tounicode, &mut warn) {
+            Ok(()) => {}
+            Err(Stop::Failed(k)) => warn.push(format!(
                 "Input string conversion (to UTF16BE) failed for {}...",
                 lossy(&k)
-            ));
+            )),
+            Err(Stop::Fatal(e)) => self.doc.errors.push(e),
+        }
+        for w in warn {
+            self.doc.diag(w);
         }
         self.fixup_dict(d)
+    }
+
+    /// `pdf:tounicode CMAP [/Key ...]` (spc_pdfm.c's
+    /// `spc_handler_pdfm_tounicode`): from now on the text strings of
+    /// [`text_dict`](Self::text_dict) are decoded through the CMap, and the
+    /// array's names are text keys too (for the rest of the document, even
+    /// after another `pdf:tounicode`). A CMap that does not load leaves no
+    /// CMap (strings are read as UTF-8 again) and adds no keys.
+    fn tounicode(&mut self, p: &mut Parser) {
+        const IDENT: &[u8] = b"!\"#$&'*+,-.0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ\\^_`abcdefghijklmnopqrstuvwxyz|~";
+        let tu = &mut self.doc.tounicode;
+        tu.cmap = None;
+        tu.unescape_backslash = false;
+        if p.at_end() {
+            self.doc.diag("Missing CMap name for pdf:tounicode.".into());
+            return;
+        }
+        let st = p.i;
+        while p.i < p.s.len() && IDENT.contains(&p.s[p.i]) {
+            p.i += 1;
+        }
+        let name = p.s[st..p.i].to_vec();
+        if name.is_empty() {
+            self.doc.diag("Missing ToUnicode mapping name...".into());
+            return;
+        }
+        let mut warn = Vec::new();
+        let found = tu.cache.find(&name, &mut warn);
+        for w in warn {
+            self.doc.diag(w);
+        }
+        let tu = &mut self.doc.tounicode;
+        match found {
+            Err(e) => {
+                self.doc.errors.push(e);
+                return;
+            }
+            Ok(None) => {
+                self.doc.diag(format!(
+                    "Failed to load ToUnicode mapping: {}",
+                    lossy(&name)
+                ));
+                return;
+            }
+            Ok(Some(id)) => tu.cmap = Some(id),
+        }
+        tu.unescape_backslash = [&b"RKSJ"[..], b"B5", b"GBK", b"KSC"]
+            .iter()
+            .any(|k| name.windows(k.len()).any(|w| w == *k));
+        if p.at_end() {
+            return;
+        }
+        match p.object() {
+            Some(Obj::Array(a)) => {
+                for k in a {
+                    match k {
+                        Obj::Name(n) => self.doc.tounicode.extra_keys.push(n),
+                        _ => self
+                            .doc
+                            .diag("Invalid argument specified in pdf:tounicode special.".into()),
+                    }
+                }
+            }
+            Some(_) => self
+                .doc
+                .diag("Invalid argument specified in pdf:unicode special.".into()),
+            None => {}
+        }
     }
 
     /// The current point as `@xpos`/`@ypos` give it: the DVI position
@@ -807,6 +1109,73 @@ impl<M: Metrics> Builder<'_, M> {
     fn stream_point_device(&self) -> (Fx, Fx) {
         let (x, y) = self.user_point();
         self.cur_ref().gs.dev_ctm.apply(x, y)
+    }
+
+    /// `pdf:put @resources <<...>>` (spc_pdfm.c's safeputresdict): each
+    /// category's entries join the ones there, and an entry already there
+    /// keeps its value ("Object ... already defined in dict! (ignored)");
+    /// a category given by name (`/ExtGState @gs`) takes the entries there
+    /// into that dictionary and replaces them by the name. A category that
+    /// is neither a dictionary nor a name stops the special.
+    fn put_resources(&mut self, d: Dict) {
+        let lossy_k = |k: &[u8]| String::from_utf8_lossy(k).into_owned();
+        for (cat, v) in d.0 {
+            let old = self.cur_ref().sup.resources.get(&cat).cloned();
+            // the entries of `from` that `into` lacks, added to it
+            let join = |this: &mut Self, into: &mut Dict, from: Dict| {
+                for (k, v) in from.0 {
+                    if into.get(&k).is_some() {
+                        this.doc.diag(format!(
+                            "Object \"{}\" already defined in dict! (ignored)",
+                            lossy_k(&k)
+                        ));
+                    } else {
+                        into.0.push((k, v));
+                    }
+                }
+            };
+            match v {
+                Obj::Dict(new) => match old {
+                    Some(Obj::Dict(mut o)) => {
+                        join(self, &mut o, new);
+                        self.cur().sup.resources.set(&cat, Obj::Dict(o));
+                    }
+                    Some(Obj::Named(n)) => {
+                        let mut o = self.doc.named_dict(&n).cloned().unwrap_or_default();
+                        join(self, &mut o, new);
+                        if let Some(Named::Obj(Obj::Dict(d))) = self.doc.named.get_mut(&n) {
+                            *d = o;
+                        }
+                    }
+                    _ => self.cur().sup.resources.set(&cat, Obj::Dict(new)),
+                },
+                Obj::Named(n) => {
+                    if old.as_ref() == Some(&Obj::Named(n.clone())) {
+                        continue;
+                    }
+                    let from = match old {
+                        Some(Obj::Dict(o)) => Some(o),
+                        Some(Obj::Named(m)) => self.doc.named_dict(&m).cloned(),
+                        _ => None,
+                    };
+                    if let Some(from) = from {
+                        let mut o = self.doc.named_dict(&n).cloned().unwrap_or_default();
+                        join(self, &mut o, from);
+                        if let Some(Named::Obj(Obj::Dict(d))) = self.doc.named.get_mut(&n) {
+                            *d = o;
+                        }
+                    }
+                    self.cur().sup.resources.set(&cat, Obj::Named(n));
+                }
+                _ => {
+                    self.doc.diag(format!(
+                        "Invalid type (not DICT) for page/form resource dict entry: key=\"{}\"",
+                        lossy_k(&cat)
+                    ));
+                    return;
+                }
+            }
+        }
     }
 
     fn put(&mut self, p: &mut Parser) {
@@ -822,7 +1191,7 @@ impl<M: Metrics> Builder<'_, M> {
         match name.as_slice() {
             b"resources" => {
                 if let Some(d) = first_dict() {
-                    self.cur().sup.resources.merge(&d);
+                    self.put_resources(d);
                 }
             }
             b"thispage" => {
@@ -862,16 +1231,86 @@ impl<M: Metrics> Builder<'_, M> {
                         "pdf:put to @{}, which is not a dictionary or array",
                         lossy(&name)
                     )),
-                    None => {
-                        // dvipdfmx makes the object on a put to an unknown name
-                        let o = match objs.len() {
-                            1 => objs.pop().expect("one"),
-                            _ => Obj::Array(objs),
-                        };
-                        self.doc.named.insert(name, Named::Obj(o));
-                    }
+                    // spc_handler_pdfm_put: nothing is made
+                    None => self
+                        .doc
+                        .diag(format!("Specified object not exist: {}", lossy(&name))),
                 }
             }
+        }
+    }
+
+    /// `pdf:names /Category [(key) value ...]` or `pdf:names /Category
+    /// (key) value` (spc_pdfm.c's spc_handler_pdfm_names): entries of the
+    /// catalog's name trees. `/Dests` entries are destinations as
+    /// `pdf:dest` makes them; an unknown category, a key that is not a
+    /// string or one already there stops the special (entries before it
+    /// stay).
+    fn names_special(&mut self, p: &mut Parser) {
+        let Some(Obj::Name(cat)) = p.object() else {
+            self.doc
+                .diag("pdf:names: PDF name expected but not found.".into());
+            return;
+        };
+        let pairs: Vec<(Obj, Obj)> = match p.object().map(|o| self.fixup(o)) {
+            Some(Obj::Array(a)) => {
+                if a.len() % 2 != 0 {
+                    self.doc
+                        .diag("pdf:names: Array size not multiple of 2 for pdf:names.".into());
+                    return;
+                }
+                let mut it = a.into_iter();
+                std::iter::from_fn(|| Some((it.next()?, it.next()?))).collect()
+            }
+            Some(Obj::Str(k)) => match p.object() {
+                Some(v) => vec![(Obj::Str(k), self.fixup(v))],
+                None => {
+                    self.doc
+                        .diag("pdf:names: PDF object expected but not found.".into());
+                    return;
+                }
+            },
+            _ => {
+                self.doc
+                    .diag("pdf:names: Invalid object type for pdf:names.".into());
+                return;
+            }
+        };
+        for (k, v) in pairs {
+            let Obj::Str(k) = k else {
+                self.doc
+                    .diag("pdf:names: Name tree key must be string.".into());
+                return;
+            };
+            if !NAME_CATEGORIES.contains(&cat.as_slice()) {
+                self.doc.diag(format!(
+                    "pdf:names: Unknown name dictionary category \"{}\".",
+                    lossy(&cat)
+                ));
+                return;
+            }
+            if cat == b"Dests" {
+                match v {
+                    Obj::Array(a) => self.add_dest(k, &a),
+                    o => self.doc.dests.push((k, o)),
+                }
+                continue;
+            }
+            if self
+                .doc
+                .name_trees
+                .get(&cat)
+                .is_some_and(|t| t.contains_key(&k))
+            {
+                self.doc
+                    .diag(format!("pdf:names: Object @{} already defined.", lossy(&k)));
+                return;
+            }
+            self.doc
+                .name_trees
+                .entry(cat.clone())
+                .or_default()
+                .insert(k, v);
         }
     }
 
@@ -888,9 +1327,30 @@ impl<M: Metrics> Builder<'_, M> {
             ));
             return;
         };
-        let dict = match p.object() {
-            Some(Obj::Dict(d)) => self.fixup_dict(d),
-            _ => Dict::default(),
+        // spc_handler_pdfm_stream_with_type: the data is the stream's
+        // decoded data; of the special's dictionary, /Length is dropped,
+        // or else /Filter (a /Filter given with a /Length stays). A
+        // dictionary that does not read loses the stream.
+        let dict = if p.peek() == Some(b'<') {
+            match p.object() {
+                Some(Obj::Dict(d)) => {
+                    let mut d = self.fixup_dict(d);
+                    if d.remove(b"Length").is_none() {
+                        d.remove(b"Filter");
+                    }
+                    d
+                }
+                _ => {
+                    self.doc.diag(format!(
+                        "pdf:{} @{}: Parsing dictionary failed.",
+                        lossy(cmd),
+                        lossy(&name)
+                    ));
+                    return;
+                }
+            }
+        } else {
+            Dict::default()
         };
         let data = if cmd == b"fstream" {
             let f = String::from_utf8_lossy(&s).into_owned();
@@ -908,7 +1368,19 @@ impl<M: Metrics> Builder<'_, M> {
         } else {
             s
         };
-        self.doc.named.insert(name, Named::Stream(dict, data));
+        self.define(name, Named::Stream(dict, data));
+    }
+
+    /// `pdf:obj`, `pdf:stream`, `pdf:fstream` (specials.c's
+    /// spc_push_object, pdfnames.c's pdf_names_add_object): a name already
+    /// defined keeps its first object ("Object @name already defined.").
+    fn define(&mut self, name: Vec<u8>, o: Named) {
+        if self.doc.named.contains_key(&name) {
+            self.doc
+                .diag(format!("Object @{} already defined.", lossy(&name)));
+            return;
+        }
+        self.doc.named.insert(name, o);
     }
 
     /// `pdf:ann [@name] dims|bbox <<dict>>`: an annotation at the current
@@ -973,6 +1445,114 @@ impl<M: Metrics> Builder<'_, M> {
         }
         let r = self.annot_rect(&t);
         self.expand_annot(r);
+    }
+
+    /// `html:<a href="...">`, `<a name="...">`, `</a>`, `<base href="...">`
+    /// (spc_html.c's spc_handler_html_default). A link is a `pdf:bann`
+    /// with `<</Type /Annot /Subtype /Link /C [0 0 1] /A <</Type /Action
+    /// /S /URI /URI (url)>>>>` (or `/Dest (name)` for `#name` with no
+    /// base), a name a destination `[@thispage /XYZ null y+24 null]`.
+    /// Other tags are ignored, as the C ignores them.
+    fn html_special(&mut self, r: &[u8]) {
+        let Some((name, attrs, kind)) = html_tag(r) else {
+            if !trim(r).is_empty() {
+                self.doc.diag(format!("html: tag not read: `{}'", lossy(r)));
+            }
+            return;
+        };
+        let attr = |k: &[u8]| {
+            attrs
+                .iter()
+                .rev()
+                .find(|(a, _)| a == k)
+                .map(|(_, v)| v.clone())
+        };
+        match (name.as_slice(), kind) {
+            // spc_html.c defines HTML_TAG_TYPE_EMPTY and _OPEN both as 1,
+            // so `<a .../>` opens an anchor exactly as `<a ...>` does and
+            // its "Empty html anchor tag???" branch never runs.
+            (b"a", HtmlTag::Open | HtmlTag::Empty) => {
+                if self.doc.html_anchor.is_some() {
+                    self.doc.diag("html: Nested html anchors found!".into());
+                    return;
+                }
+                match (attr(b"href"), attr(b"name")) {
+                    (Some(_), Some(_)) => self.doc.diag(
+                        "html: Sorry, you can't have both \"href\" and \"name\" in anchor tag..."
+                            .into(),
+                    ),
+                    (Some(href), None) => {
+                        let url = fqurl(self.doc.html_base.as_deref(), &href);
+                        let n = |v: &str| Obj::Num(v.as_bytes().to_vec());
+                        let mut d = Dict(vec![
+                            (b"Type".to_vec(), Obj::Name(b"Annot".to_vec())),
+                            (b"Subtype".to_vec(), Obj::Name(b"Link".to_vec())),
+                            (b"C".to_vec(), Obj::Array(vec![n("0"), n("0"), n("1")])),
+                        ]);
+                        match url.strip_prefix(b"#") {
+                            Some(dest) => d.set(b"Dest", Obj::Str(dest.to_vec())),
+                            None => d.set(
+                                b"A",
+                                Obj::Dict(Dict(vec![
+                                    (b"Type".to_vec(), Obj::Name(b"Action".to_vec())),
+                                    (b"S".to_vec(), Obj::Name(b"URI".to_vec())),
+                                    (b"URI".to_vec(), Obj::Str(url)),
+                                ])),
+                            ),
+                        }
+                        if self.doc.tracking.is_some() {
+                            self.break_annot();
+                        }
+                        self.doc.tracking = Some(Tracking {
+                            dict: d,
+                            depth: self.stack.len(),
+                            rect: None,
+                            name: None,
+                            broken: false,
+                            goto: None,
+                        });
+                        self.doc.html_anchor = Some(true);
+                    }
+                    (None, Some(nm)) => {
+                        let (_, y) = self.stream_point_device();
+                        let arr = [
+                            Obj::Named(format!("page{}", self.page_no).into_bytes()),
+                            Obj::Name(b"XYZ".to_vec()),
+                            Obj::Null,
+                            Obj::num(y.to_f64() + 24.0, 8),
+                            Obj::Null,
+                        ];
+                        self.add_dest(nm, &arr);
+                        self.doc.html_anchor = Some(false);
+                    }
+                    (None, None) => self
+                        .doc
+                        .diag("html: You should have \"href\" or \"name\" in anchor tag!".into()),
+                }
+            }
+            (b"a", HtmlTag::Close) => match self.doc.html_anchor.take() {
+                Some(true) => {
+                    self.break_annot();
+                    self.doc.tracking = None;
+                }
+                Some(false) => {}
+                None => self
+                    .doc
+                    .diag("html: No corresponding opening tag for html anchor.".into()),
+            },
+            (b"base", HtmlTag::Close) => self.doc.diag("html: Close tag for \"base\"???".into()),
+            (b"base", _) => match attr(b"href") {
+                Some(h) => self.doc.html_base = Some(h),
+                None => self
+                    .doc
+                    .diag("html: \"href\" not found for \"base\" tag!".into()),
+            },
+            (b"img", HtmlTag::Close) => self.doc.diag("html: Close tag for \"img\"???".into()),
+            // A gap: spc_html.c (ENABLE_HTML_IMG_SUPPORT) places the image
+            // via spc_put_image; it is counted as ignored here.
+            (b"img", _) => self.doc.ignored_special("html:<img>"),
+            _ => {}
+        }
     }
 
     /// `dvipdfmx:` specials (dvipdfmx's spc_dvipdfmx.c): `config`, read
@@ -1067,7 +1647,7 @@ impl<M: Metrics> Builder<'_, M> {
         let ti = t.info();
         let attr = crate::pic::dpx_form_bounds(f.dl.pdf_box, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
         let (m1, v) = scale_to_fit_f(&ti, attr);
-        let place = Mat(m1.map(fx)).then(&Mat(ti.matrix.map(fx)));
+        let place = dev_concat(Mat(m1.map(fx)).then(&Mat(ti.matrix.map(fx))));
         if ti.clip {
             let (x, y) = self.user_point();
             let (x, y) = self.rel(x, y);
@@ -1180,7 +1760,7 @@ impl<M: Metrics> Builder<'_, M> {
             scale_to_fit_f(&ti, img.attr_bbox)
         };
         // image space -> user space with the reference point at (0, 0)
-        let place = Mat(m1.map(fx)).then(&Mat(ti.matrix.map(fx)));
+        let place = dev_concat(Mat(m1.map(fx)).then(&Mat(ti.matrix.map(fx))));
         // The form's /Matrix is flashtex_pdf's (`from_pdf_page_box`):
         // xdvipdfmx's (`set_transform_matrix`) less (llx, lly) for a
         // rotated page, made up here; the clip and the link box are in
@@ -1210,13 +1790,9 @@ impl<M: Metrics> Builder<'_, M> {
             s.push(Item::Clip(n));
         }
         let m = draw.then(&Mat::translate(x, y)).then(&ctm);
-        if img.kind == super::images::Kind::Bmp {
-            s.unsupported(format!("BMP image {}", img.path), None);
-        } else {
-            let n = s.matrix(m.to_f64());
-            s.use_image(id);
-            s.push(Item::Image { id, matrix: n });
-        }
+        let n = s.matrix(m.to_f64());
+        s.use_image(id);
+        s.push(Item::Image { id, matrix: n });
         if clip {
             s.restore();
         }
@@ -1333,6 +1909,20 @@ impl Dims {
             matrix,
             error,
         }
+    }
+}
+
+/// `pdf_dev_concat`'s check: a matrix whose determinant is below
+/// `OUR_EPSILON` (2.5e-16) is not concatenated ("Transformation matrix not
+/// invertible."), so the image is drawn as if it were the identity
+/// (measured: a picture XeTeX sized to nothing, `pdf:image matrix 0.0 0.0
+/// 0.0 0.0 0.0 0.0`, is drawn as the unit square at the current point).
+fn dev_concat(m: Mat) -> Mat {
+    let [a, b, c, d, _, _] = m.to_f64();
+    if (a * d - b * c).abs() < 2.5e-16 {
+        Mat::IDENTITY
+    } else {
+        m
     }
 }
 
@@ -1523,6 +2113,35 @@ pub fn read_transform(p: &mut Parser) -> Mat {
     Mat(read_dims(p).info().matrix.map(fx))
 }
 
+/// The name trees dvipdfmx writes (pdfdoc.c's `name_dict_categories`, in
+/// its order).
+pub const NAME_CATEGORIES: [&[u8]; 10] = [
+    b"Dests",
+    b"AP",
+    b"JavaScript",
+    b"Pages",
+    b"Templates",
+    b"IDS",
+    b"URLS",
+    b"EmbeddedFiles",
+    b"AlternatePresentations",
+    b"Renditions",
+];
+
+/// `pdf:docview <<...>>` into the catalog (spc_pdfm.c's
+/// spc_handler_pdfm_docview): a `/ViewerPreferences` dictionary merges
+/// into the one the catalog has ("Avoid overriding whole
+/// ViewerPreferences"), every other entry replaces.
+fn docview(catalog: &mut Dict, mut d: Dict) {
+    if let Some(Obj::Dict(old)) = catalog.get_mut(b"ViewerPreferences") {
+        if let Some(Obj::Dict(add)) = d.get(b"ViewerPreferences") {
+            old.merge(add);
+            d.remove(b"ViewerPreferences");
+        }
+    }
+    catalog.merge(&d);
+}
+
 /// The keys whose string values dvipdfmx takes for text strings
 /// (spc_pdfm.c's `default_taintkeys`).
 const TEXT_KEYS: [&[u8]; 11] = [
@@ -1547,25 +2166,70 @@ const TEXT_KEYS: [&[u8]; 11] = [
 /// as the C's error does (strings after it stay as they are); its key is
 /// the error.
 pub fn text_strings(d: &mut Dict) -> Result<(), Vec<u8>> {
+    match text_strings_with(d, &ToUnicode::default(), &mut Vec::new()) {
+        Ok(()) => Ok(()),
+        Err(Stop::Failed(k)) => Err(k),
+        Err(Stop::Fatal(_)) => unreachable!("no CMap"),
+    }
+}
+
+/// Why [`text_strings_with`] stopped.
+pub enum Stop {
+    /// A string under this key did not convert (the C's warning).
+    Failed(Vec<u8>),
+    /// A fatal dvipdfmx error: the run fails.
+    Fatal(String),
+}
+
+/// `modify_strings` with `pdf:tounicode`'s state ([`ToUnicode`]): the text
+/// keys are the default ones and those `pdf:tounicode` added; with a CMap
+/// in effect, every string under one that does not start with the byte
+/// order mark, ASCII or not, is decoded through the CMap
+/// ([`super::cmap::reencode`]), else it is read as UTF-8 as
+/// [`text_strings`] says. `warn` gets the CMap's warnings.
+pub fn text_strings_with(d: &mut Dict, tu: &ToUnicode, warn: &mut Vec<String>) -> Result<(), Stop> {
+    let cmap = tu.cmap.map(|id| tu.cache.get(id).clone());
+    let cx = (tu, cmap.as_deref());
     for (k, v) in d.0.iter_mut() {
-        text_strings_of(k, v)?;
+        text_strings_of(k, v, cx, warn)?;
     }
     Ok(())
 }
 
-fn text_strings_of(k: &[u8], v: &mut Obj) -> Result<(), Vec<u8>> {
+fn text_strings_of(
+    k: &[u8],
+    v: &mut Obj,
+    cx: (&ToUnicode, Option<&CMap>),
+    warn: &mut Vec<String>,
+) -> Result<(), Stop> {
     match v {
         Obj::Str(s) => {
-            if TEXT_KEYS.contains(&k) && !s.starts_with(b"\xfe\xff") && s.iter().any(|&c| c > 127) {
+            let (tu, cmap) = cx;
+            let key = TEXT_KEYS.contains(&k) || tu.extra_keys.iter().any(|x| x == k);
+            if !key || s.starts_with(b"\xfe\xff") {
+                return Ok(());
+            }
+            if let Some(cmap) = cmap {
+                match reencode(cmap, s, warn) {
+                    Ok(Some(u)) => *s = u,
+                    Ok(None) => return Err(Stop::Failed(k.to_vec())),
+                    Err(e) => return Err(Stop::Fatal(e)),
+                }
+            } else if s.iter().any(|&c| c > 127) {
                 match utf8_to_utf16be(s) {
                     Some(u) => *s = u,
-                    None => return Err(k.to_vec()),
+                    None => return Err(Stop::Failed(k.to_vec())),
                 }
             }
             Ok(())
         }
-        Obj::Array(a) => a.iter_mut().try_for_each(|e| text_strings_of(k, e)),
-        Obj::Dict(d) => text_strings(d),
+        Obj::Array(a) => a
+            .iter_mut()
+            .try_for_each(|e| text_strings_of(k, e, cx, warn)),
+        Obj::Dict(d) => {
+            d.0.iter_mut()
+                .try_for_each(|(k, v)| text_strings_of(k, v, cx, warn))
+        }
         _ => Ok(()),
     }
 }
@@ -1630,6 +2294,40 @@ mod tests {
             .unwrap();
         assert!((w.to_f64() - 595.2756).abs() < 1e-3);
         assert_eq!(paper_of(b"pdf:dest (x) [@thispage /Fit]"), None);
+    }
+
+    /// Measured (TeX Live 2026 xdvipdfmx): `dvipdfmx:config g 2.5pt` on
+    /// the first page grows the links of every page by 2.4907 bp (`/Rect
+    /// [74.74 704.239 90.182 722.491]` for a box 77.23 706.73 87.691 720),
+    /// a `g 10` on the second page changes nothing.
+    #[test]
+    fn config_grow_lengths() {
+        let g = |s: &str| config_grow(s.as_bytes());
+        let (x, y) = g("dvipdfmx:config g 2.5pt").unwrap();
+        assert!((x - 2.4906600).abs() < 1e-6 && x == y);
+        assert_eq!(g("dvipdfmx:config g 10"), Some((10.0, 10.0)));
+        assert_eq!(g("dvipdfmx:config g 1bp,2bp"), Some((1.0, 2.0)));
+        assert_eq!(g("dvipdfmx:config C 0x0010"), None);
+        assert_eq!(g("pdf:config g 1"), None);
+    }
+
+    #[test]
+    fn html_tags() {
+        let (n, a, k) = html_tag(b" <A HREF=\"https://e.x/\" target='t'>").unwrap();
+        assert_eq!((n.as_slice(), k), (&b"a"[..], HtmlTag::Open));
+        assert_eq!(a[0], (b"href".to_vec(), b"https://e.x/".to_vec()));
+        assert_eq!(a[1], (b"target".to_vec(), b"t".to_vec()));
+        assert_eq!(html_tag(b"</a>").unwrap().2, HtmlTag::Close);
+        assert_eq!(html_tag(b"<base href=\"x\"/>").unwrap().2, HtmlTag::Empty);
+        assert!(html_tag(b"<a href=x>").is_none());
+        assert!(html_tag(b"<a href=\"x\"").is_none());
+        // measured: base http://b.example/dir/ makes #here and page.html
+        // http://b.example/dir/#here and http://b.example/dir/page.html
+        let b = Some(&b"http://b.example/dir/"[..]);
+        assert_eq!(fqurl(b, b"#here"), b"http://b.example/dir/#here");
+        assert_eq!(fqurl(b, b"page.html"), b"http://b.example/dir/page.html");
+        assert_eq!(fqurl(b, b"/abs"), b"http://b.example/dir/abs");
+        assert_eq!(fqurl(None, b"#here"), b"#here");
     }
 
     #[test]
@@ -1710,6 +2408,35 @@ mod tests {
         );
         let mut bad = Dict(vec![(b"T".to_vec(), Obj::Str(vec![0xff]))]);
         assert_eq!(text_strings(&mut bad), Err(b"T".to_vec()));
+    }
+
+    /// Measured (TeX Live 2026 xdvipdfmx): `pdf:docview <</ViewerPreferences
+    /// <</HideToolbar true /FitWindow true>> /PageMode /UseOutlines>>`, then
+    /// `pdf:docview <</ViewerPreferences <</HideMenubar true>> >>`, gives a
+    /// catalog with `/PageMode /UseOutlines` and all three preferences.
+    #[test]
+    fn docview_merges_viewer_preferences() {
+        let dict = |s: &str| match Parser::new(s.as_bytes()).object() {
+            Some(Obj::Dict(d)) => d,
+            o => panic!("{o:?}"),
+        };
+        let mut cat = Dict::default();
+        docview(
+            &mut cat,
+            dict("<</ViewerPreferences <</HideToolbar true /FitWindow true>> /PageMode /UseOutlines>>"),
+        );
+        docview(
+            &mut cat,
+            dict("<</ViewerPreferences <</HideMenubar true>> >>"),
+        );
+        assert_eq!(
+            cat.get(b"PageMode"),
+            Some(&Obj::Name(b"UseOutlines".to_vec()))
+        );
+        let vp = cat.get(b"ViewerPreferences").unwrap().as_dict().unwrap();
+        for k in [&b"HideToolbar"[..], b"FitWindow", b"HideMenubar"] {
+            assert_eq!(vp.get(k), Some(&Obj::Bool(true)), "{}", lossy(k));
+        }
     }
 
     #[test]
