@@ -90,6 +90,15 @@ struct RealDocStallLimits {
 /// 883) and the line `FLASHTEX_REALDOC_LINE` (default 112, a prose line on page 887 of the oracle's
 /// 1,152). Without the document the test skips; `FLASHTEX_REQUIRE_REALDOC=1` (ci.yml's
 /// `real-doc gate` job) makes that a failure. `scripts/realdoc-gate.sh` runs it locally.
+///
+/// Profiling the late phase locally (lane app-stall, 2026-12-12): `FLASHTEX_REALDOC_PROBE=1`
+/// prints main's named sections over it (`MainThreadProbe`: count, total, longest);
+/// `FLASHTEX_REALDOC_GO_FILE=<path>` writes `<path>.ready` (the test's pid) before the late phase
+/// and waits for `<path>` (up to 120 s), so a profiler can attach first (`xctrace record
+/// --template 'Time Profiler' --attach <pid>`); `FLASHTEX_REALDOC_SKIP_COLD=1` skips the cold
+/// phase, so the first compile settles as on the hosted VM (a slower first compile is over
+/// before typing changes it: 1,152 pages after the `.aux` rerun, where this Mac's faster
+/// one typed into can settle elsewhere).
 @MainActor
 final class EngineV3RealDocTypingTests: XCTestCase {
     private var env = EnvironmentOverride()
@@ -268,12 +277,29 @@ final class EngineV3RealDocTypingTests: XCTestCase {
 
         // cold: typing while the first compile is still running.
         let coldRunning = s.compiling
-        let cold = try await typePhase("cold", keys, into: tv, session: s)
+        let cold = e["FLASHTEX_REALDOC_SKIP_COLD"] == "1" ? Phase(name: "cold", keys: [], report: .init(), wanted: 0)
+            : try await typePhase("cold", keys, into: tv, session: s)
         try await waitUntil("the first compile settled", timeout: 1800) { !s.compiling && s.pageCount > 0 }
         try await Task.sleep(nanoseconds: 500_000_000)
+        print("RealDocTyping after the first compile: pages \(s.pageCount), status \(s.statusNote)")
 
         // late: typing at the late page, each key a compile there; timed until it settles.
         try placeCaret()
+        if let go = e["FLASHTEX_REALDOC_GO_FILE"] {
+            FileManager.default.createFile(atPath: go + ".ready", contents: Data("\(getpid())".utf8))
+            let until = Date().addingTimeInterval(120)
+            while !FileManager.default.fileExists(atPath: go), Date() < until { try await Task.sleep(nanoseconds: 100_000_000) }
+        }
+        let probe = e["FLASHTEX_REALDOC_PROBE"] == "1"
+        if probe { MainThreadProbe.start() }
+        defer {
+            if probe {
+                MainThreadProbe.stop()
+                for (k, b) in MainThreadProbe.buckets.sorted(by: { $0.value.maxNs > $1.value.maxNs }).prefix(12) {
+                    print(String(format: "RealDocTyping late section %@: n %d, total %.1f ms, longest %.1f ms", k, b.count, Double(b.totalNs) / 1e6, Double(b.maxNs) / 1e6))
+                }
+            }
+        }
         let late = try await typePhase("late", keys, into: tv, session: s) {
             let deadline = Date().addingTimeInterval(120)
             while s.compiling, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }

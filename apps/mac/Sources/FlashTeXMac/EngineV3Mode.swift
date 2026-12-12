@@ -38,26 +38,39 @@ enum EngineV3Mode: String, Equatable, Sendable {
     /// case) among the leading comment lines of `text`, after a byte-order
     /// mark: the program it names, if a line names one.
     static func magicComment(_ text: String) -> Program? {
-        // only the head: this runs on every compile
-        var head = Substring(text.prefix(4096))
-        if head.first == "\u{feff}" { head = head.dropFirst() }
-        for line in head.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).prefix(20) {
-            let l = line.drop(while: { $0 == " " || $0 == "\t" })
-            if l.isEmpty { continue }
-            guard l.hasPrefix("%") else { break }
-            let body = l.drop(while: { $0 == "%" }).drop(while: { $0 == " " || $0 == "\t" }).lowercased()
-            guard body.hasPrefix("!") else { continue }
-            let afterBang = body.dropFirst().drop(while: { $0 == " " || $0 == "\t" })
-            guard afterBang.hasPrefix("tex"), let eq = afterBang.firstIndex(of: "=") else { continue }
-            let key = afterBang[afterBang.index(afterBang.startIndex, offsetBy: 3) ..< eq].trimmingCharacters(in: .whitespaces)
-            guard key == "program" || key == "ts-program" else { continue }
-            let value = afterBang[afterBang.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
-            switch value {
-            case "xelatex": return .known(.unicode, format: "xelatex")
-            case "xetex": return .known(.unicode, format: "xetex")
-            case "pdflatex", "latex": return .known(.classic, format: "pdflatex")
-            default: return .unsupported(value)
+        // Only the head (its first 4,096 characters, 20 lines), read a line
+        // at a time up to the first that is not a comment: this runs on
+        // every compile and every redraw of the mode's status item, and
+        // cutting the whole head into lines first was most of that.
+        let limit = 4096, maxLines = 20
+        var i = text.startIndex, count = 0
+        if i < text.endIndex, text[i] == "\u{feff}" { i = text.index(after: i); count = 1 }
+        for _ in 0 ..< maxLines {
+            let start = i
+            while i < text.endIndex, count < limit, !text[i].isNewline { i = text.index(after: i); count += 1 }
+            let l = text[start ..< i].drop(while: { $0 == " " || $0 == "\t" })
+            if !l.isEmpty {
+                guard l.hasPrefix("%") else { return nil }
+                let body = l.drop(while: { $0 == "%" }).drop(while: { $0 == " " || $0 == "\t" }).lowercased()
+                if body.hasPrefix("!") {
+                    let afterBang = body.dropFirst().drop(while: { $0 == " " || $0 == "\t" })
+                    if afterBang.hasPrefix("tex"), let eq = afterBang.firstIndex(of: "=") {
+                        let key = afterBang[afterBang.index(afterBang.startIndex, offsetBy: 3) ..< eq].trimmingCharacters(in: .whitespaces)
+                        if key == "program" || key == "ts-program" {
+                            let value = afterBang[afterBang.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
+                            switch value {
+                            case "xelatex": return .known(.unicode, format: "xelatex")
+                            case "xetex": return .known(.unicode, format: "xetex")
+                            case "pdflatex", "latex": return .known(.classic, format: "pdflatex")
+                            default: return .unsupported(value)
+                            }
+                        }
+                    }
+                }
             }
+            // past the newline, unless the head ends here
+            guard i < text.endIndex, count < limit else { return nil }
+            i = text.index(after: i); count += 1
         }
         return nil
     }

@@ -535,9 +535,18 @@ final class ShellModel {
     /// reports its rows, so there is nothing to carry over.
     func diagnosticReport(for path: String, currentText: String) -> EditorDiagnostics.Report {
         guard let source = markSource else { return .empty }
+        // What of the rows a report for `path` reads, once per result and
+        // path: at each key only that is rebased, not every row of the
+        // result (a long book's thousands: lane app-stall, 2026-12-12).
+        let plan: EditorDiagnostics.PathPlan
+        if let c = markPlanCache, c.revision == engineV3MarksRevision, c.path == path { plan = c.plan } else {
+            plan = EditorDiagnostics.plan(for: source.result, path: path)
+            markPlanCache = (engineV3MarksRevision, path, plan)
+        }
         return EditorDiagnostics.report(for: source.result, resultID: source.id, path: path,
-                                        compiledText: compiledDocuments[path], currentText: currentText)
+                                        compiledText: compiledDocuments[path], currentText: currentText, plan: plan)
     }
+    @ObservationIgnored private var markPlanCache: (revision: Int, path: String, plan: EditorDiagnostics.PathPlan)?
     @ObservationIgnored private var editorMarksCache: (key: EditorMarksKey, report: EditorDiagnostics.Report)?
     /// Identity of the mark last reached by ⌘⇧]/⌘⇧[, so marks sharing a
     /// start offset are each visited once (Navigation.swift).
