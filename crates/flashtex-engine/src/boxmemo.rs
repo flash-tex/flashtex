@@ -3597,6 +3597,13 @@ impl Globals {
             chr != k::a_leaders - 1
         } else if c == k::remove_item || c == k::set_aux {
             self.nest_ptr > outer
+        } else if c == k::limit_switch {
+            // `\\limits` & co. at the call's own level set the subtype of the
+            // tail noad from before the call (tex.web §1159; a noad the call
+            // appended there moved the tail, `OuterList`). One that already
+            // had it changes nothing the end check sees, yet a replay where
+            // the noad has another leaves it (x-review on #2282)
+            self.nest_ptr > outer
         } else if c == k::make_box {
             if chr == k::vsplit_code {
                 false
