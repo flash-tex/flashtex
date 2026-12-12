@@ -60,6 +60,14 @@ pub struct Key {
     pub build: [u64; 2],
     /// The pinned clock (seconds, microseconds).
     pub clock: (i64, i32),
+    /// The calendar day `\year`, `\month` and `\day` took from `clock`
+    /// when the key was made, in that process's time zone
+    /// (`pdftex::utils::calendar_day`; `None` where the date does not come
+    /// from the clock). A later process compares it with today in its own
+    /// time zone (`same_day`): `clock` alone, converted with the time zone
+    /// of now, lets another zone's date through (daniel-parent's review of
+    /// #2038).
+    pub day: Option<(i32, i32, i32)>,
     pub source_date_epoch: Option<String>,
     pub force_source_date: Option<String>,
     /// The first line (the command line's file name or TeX code).
@@ -163,6 +171,7 @@ fn env_value(name: &str) -> Option<String> {
 crate::codec_struct!(Key {
     build,
     clock,
+    day,
     source_date_epoch,
     force_source_date,
     first_line,
@@ -210,17 +219,19 @@ pub fn clock_now() -> (i64, i32) {
     })
 }
 
-/// Whether a state taken with clock `then` may stand for a run at `now`
-/// (DESIGN.md §13, 2026-11-01): only on the same calendar day, in local
-/// time (`pdftex::utils::calendar_day`; always where the date does not come
-/// from the clock). Every LaTeX run reads `\time`, `\day`, `\month`, `\year`
+/// Whether a state whose run took the calendar day `then` (its `Key::day`,
+/// or the session's) may stand for a run at `now` (DESIGN.md §13,
+/// 2026-11-01): only on the same calendar day, `now` in the local time of
+/// now (`pdftex::utils::calendar_day`; always where the date does not come
+/// from the clock). The day is the one the state holds, not its clock
+/// converted again, so a time zone changed in between cannot let another
+/// date through. Every LaTeX run reads `\time`, `\day`, `\month`, `\year`
 /// and the creation date before S₀ (expl3's date constants, at its
 /// `\everyjob`), so a state of another day holds another `\today`; within
 /// the day the preview keeps the state's `\time` and creation date, and an
 /// export, a run of its own, is exact.
-pub fn same_day(then: (i64, i32), now: (i64, i32)) -> Result<(), String> {
-    let day = crate::pdftex::utils::calendar_day;
-    if day(then.0) != day(now.0) {
+pub fn same_day(then: Option<(i32, i32, i32)>, now: (i64, i32)) -> Result<(), String> {
+    if then != crate::pdftex::utils::calendar_day(now.0) {
         return Err("S0 was taken on another day".into());
     }
     Ok(())
@@ -931,6 +942,7 @@ pub fn make_key_from(
             config_files,
             build: engine_build(),
             clock,
+            day: crate::pdftex::utils::calendar_day(clock.0),
             source_date_epoch: std::env::var("SOURCE_DATE_EPOCH").ok(),
             force_source_date: std::env::var("FORCE_SOURCE_DATE").ok(),
             first_line: first_line.to_vec(),
@@ -976,7 +988,7 @@ impl Session {
     pub fn open_s0(o: RunOptions, path: &str) -> Result<(Session, OpenReport), String> {
         let mut s: Option<Session> = None;
         let (g, s0, rep) = read_s0(path, &mut |key| {
-            same_day(key.clock, clock_now())?;
+            same_day(key.day, clock_now())?;
             let t = Session::new(o.clone(), Some(key.clock));
             // (first: the cheapest, and it names what changed)
             key.check_config()?;
@@ -1517,8 +1529,9 @@ pub fn read_s0(
 // page-aligned, `S0_PAGE`; v6: the key's stat signatures hold the change
 // time, `StatSig::ctime_ns`; v7: the records hold READ-TRACK's counts,
 // `crate::dormant::Dorm`; v8: the forms the preamble wrote,
-// `displaylist::KeptForm`)
-const MAGIC: &[u8] = b"flashtex S0 v9";
+// `displaylist::KeptForm`; v9: the configuration, `Key::config` (#2058);
+// v10: the calendar day the run took, `Key::day`)
+const MAGIC: &[u8] = b"flashtex S0 v10";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).
@@ -1572,9 +1585,10 @@ mod key_tests {
             return; // the date does not come from the clock
         }
         let t0 = (1_600_000_000, 0);
-        assert!(same_day(t0, (t0.0 + 60, 0)).is_ok());
-        assert!(same_day(t0, (t0.0 + 86_400, 0)).is_err());
-        assert!(same_day((t0.0 + 86_400, 0), t0).is_err());
+        let day = |t: (i64, i32)| crate::pdftex::utils::calendar_day(t.0);
+        assert!(same_day(day(t0), (t0.0 + 60, 0)).is_ok());
+        assert!(same_day(day(t0), (t0.0 + 86_400, 0)).is_err());
+        assert!(same_day(day((t0.0 + 86_400, 0)), t0).is_err());
     }
 
     /// A directory opened so that its times can be set: a plain open does
@@ -1616,6 +1630,7 @@ mod key_tests {
         let mut key = Key {
             build: engine_build(),
             clock: (0, 0),
+            day: None,
             source_date_epoch: std::env::var("SOURCE_DATE_EPOCH").ok(),
             force_source_date: std::env::var("FORCE_SOURCE_DATE").ok(),
             first_line: b"main".to_vec(),
@@ -1695,6 +1710,7 @@ mod key_tests {
         let key = |value: Option<&str>, run: String| Key {
             build: engine_build(),
             clock: (0, 0),
+            day: None,
             source_date_epoch: None,
             force_source_date: None,
             first_line: vec![],
