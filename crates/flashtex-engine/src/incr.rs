@@ -630,6 +630,15 @@ struct Obs {
     cursor: usize,
     s0: Option<CheckpointId>,
     keep_r: Option<CheckpointId>,
+    /// The fixed inputs the run took (`Session::fixed_inputs`,
+    /// `fixed_created`): files an earlier stopped run was rewriting, which
+    /// hold that run's partial output on disk until a run rewrites them
+    /// again. Stopped before it does, this run leaves them so, though its
+    /// journal, seeded up to its restart point (`truncate_journal`), lists
+    /// no output of them when it opened them after that point: a stopped
+    /// run's own outputs (`own_outputs`) are these as well.
+    fixed_carry: Vec<String>,
+    created_carry: Vec<String>,
     /// `Options::branch_window`, and the pages before each checkpoint the
     /// run started with (`known_ck`, which `thin` prunes to the live chain,
     /// as it was: it holds the old run's future too).
@@ -2316,6 +2325,14 @@ fn own_outputs(j: &ReadLog) -> Vec<String> {
         .filter(|f| outs.contains(&norm(&f.path)) && !f.written_before)
         .map(|f| f.path.clone())
         .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// `v` with the files of `carry` (`Obs::fixed_carry`), sorted, once each.
+fn with_carry(mut v: Vec<String>, carry: &[String]) -> Vec<String> {
+    v.extend(carry.iter().cloned());
     v.sort();
     v.dedup();
     v
@@ -4712,8 +4729,8 @@ impl Session {
         self.journal = system::record_reads_into(None);
         if let Some(j) = &self.journal {
             self.lookup_dirs = j.dirs.clone();
-            self.fixed_inputs = own_outputs(j);
-            self.fixed_created = created_outputs(j);
+            self.fixed_inputs = with_carry(own_outputs(j), &obs.fixed_carry);
+            self.fixed_created = with_carry(created_outputs(j), &obs.created_carry);
         }
         let g = self.g.as_mut().unwrap();
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
@@ -4734,15 +4751,35 @@ impl Session {
         Ok(())
     }
 
+    /// The fixed inputs the paused run took (`Obs::fixed_carry`,
+    /// `created_carry`).
+    fn paused_carry(&mut self) -> (Vec<String>, Vec<String>) {
+        let Some(g) = self.g.as_mut() else {
+            return Default::default();
+        };
+        let Some(o) = g.layer().observer.take() else {
+            return Default::default();
+        };
+        let o = match o.into_any().downcast::<Obs>() {
+            Ok(o) => o,
+            Err(_) => return Default::default(),
+        };
+        let r = (o.fixed_carry.clone(), o.created_carry.clone());
+        g.layer().observer = Some(o);
+        r
+    }
+
     /// A paused run and the files as they are now: `Some(false)` if
     /// nothing changed since it read them, `Some(true)` if something did
     /// that it has already read (its newest checkpoint is not a restart
     /// point for the change), `None` otherwise.
     fn paused_vs_changes(&mut self) -> Option<bool> {
         let live = system::reads_so_far()?;
-        // (what it is writing itself, the `.aux`, is not a change)
-        let own = own_outputs(&live);
-        let created = created_outputs(&live);
+        // (what it is writing itself, the `.aux`, is not a change; nor what
+        // it took as fixed inputs, `Obs::fixed_carry`)
+        let (carry, created_carry) = self.paused_carry();
+        let own = with_carry(own_outputs(&live), &carry);
+        let created = with_carry(created_outputs(&live), &created_carry);
         let saved = self.journal.replace(live);
         let saved_fixed = std::mem::replace(&mut self.fixed_inputs, own);
         let saved_created = std::mem::replace(&mut self.fixed_created, created);
@@ -4799,6 +4836,10 @@ impl Session {
             .observer
             .take()
             .and_then(|o| o.into_any().downcast::<Obs>().ok());
+        let (carry, created_carry) = obs
+            .as_ref()
+            .map(|o| (o.fixed_carry.clone(), o.created_carry.clone()))
+            .unwrap_or_default();
         self.reemit_from = obs
             .filter(|o| !o.new_pages.is_empty())
             .and_then(|o| o.keep_r);
@@ -4832,12 +4873,19 @@ impl Session {
         // pass takes the files that run read and rewrote (the `.aux` the
         // abandoned pass was to act on) as that run read them; the pass
         // after it sees the change
-        self.fixed_inputs = self.journal.as_ref().map(own_outputs).unwrap_or_default();
-        self.fixed_created = self
-            .journal
-            .as_ref()
-            .map(created_outputs)
-            .unwrap_or_default();
+        // (with the files the abandoned pass took as fixed inputs: an
+        // earlier stopped run's partial output, `Obs::fixed_carry`)
+        self.fixed_inputs = with_carry(
+            self.journal.as_ref().map(own_outputs).unwrap_or_default(),
+            &carry,
+        );
+        self.fixed_created = with_carry(
+            self.journal
+                .as_ref()
+                .map(created_outputs)
+                .unwrap_or_default(),
+            &created_carry,
+        );
         let g = self.g.as_mut().unwrap();
         let l = g.layer();
         l.aux_done = b.aux_done;
@@ -6848,6 +6896,8 @@ impl Session {
             cursor: self.cursor,
             s0: self.s0.as_ref().map(|s| s.id),
             keep_r: None,
+            fixed_carry: self.fixed_inputs.clone(),
+            created_carry: self.fixed_created.clone(),
             branch_window: self.opts.branch_window,
             known_pages: self
                 .pages
@@ -7707,11 +7757,14 @@ impl Session {
             .zip(self.journal.as_ref())
             .map(|(l, j)| being_written(l, j))
             .unwrap_or_default();
+        let (carry, created_carry) = self.paused_carry();
         let mut fixed = self.fixed_inputs.clone();
         fixed.extend(own);
         fixed.extend(writing);
+        fixed.extend(carry);
         let mut created = self.fixed_created.clone();
         created.extend(live.as_ref().map(created_outputs).unwrap_or_default());
+        created.extend(created_carry);
         let saved_fixed = std::mem::replace(&mut self.fixed_inputs, fixed);
         let saved_created = std::mem::replace(&mut self.fixed_created, created);
         let again = self.changes();
@@ -8047,6 +8100,10 @@ impl Session {
             let frames: Vec<[u64; 2]> = self.pages.iter().map(|p| p.frame).collect();
             self.pages.truncate(last_pages);
             let mut o2 = self.observer(t0, last_pages, None);
+            // (the rest of the same run: the files it took as fixed inputs
+            // are still another stopped run's partial output)
+            o2.fixed_carry = obs.fixed_carry.clone();
+            o2.created_carry = obs.created_carry.clone();
             if obs.dormant.is_some() {
                 o2.old_frames = frames;
                 o2.cpu0 = obs.cpu0;
