@@ -59,6 +59,20 @@ PT2_MAX_QDF_BYTES = int(float(os.environ.get("FLASHTEX_PT2_MAX_QDF_MB", "1024"))
 class PT2TooLarge(Exception):
     """A PDF whose P-T2 normalisation is over PT2_MAX_QDF_BYTES. Not a PdfError: compare_pt2
     lets it through, and parity.score_safe records the document as a harness error."""
+
+
+class PT2OracleUnreadable(Exception):
+    """The oracle's own PDF could not be normalised (qpdf) or read (pdftext): P-T2 was not
+    measured. Not a PdfError: compare_pt2 lets it through, and parity.score_safe records the
+    document as a harness error (unmeasured; its tier reads partial), never as the engine
+    failing P-T2. It used to read as that. On the hosted board of 2026-11-13 to 11-15 qpdf was
+    refused every oracle PDF (Ubuntu 26.04's AppArmor profile of qpdf, and a cache under
+    ~/.cache), and all 4110 documents "failed" P-T2 with "oracle PDF: qpdf exit 2: open ...:
+    Permission denied": the arXiv and T4 rows read "below bar", and the fixtures, templates
+    and packages rows, 0 % too, read "equal" to v1's 0 % (p5-scoreboard 43723688890). A PDF
+    of the candidate's that cannot be read is still the candidate failing."""
+
+
 TAG = re.compile(r"^[A-Z]{6}\+")
 SNIP = 200
 # What a run converts with \write18 (epstopdf.sty's `<name>-eps-converted-to.pdf`,
@@ -151,14 +165,15 @@ def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=
     entry = doc["entry"]
     stem = os.path.splitext(os.path.basename(entry))[0]
     pdf, logp = os.path.join(workdir, stem + ".pdf"), os.path.join(workdir, stem + ".log")
-    args = ["-interaction=nonstopmode", "-halt-on-error", f"-jobname={stem}", pcapture.first_line(entry)]
+    args = pcapture.interaction_args() + [f"-jobname={stem}", pcapture.first_line(entry)]
     meta = {"ok": False, "passes": 0, "traced": bool(trace)}
     t0 = time.time()
     previous = None
     for _ in range(PASSES):
+        pcapture.drop_stale_pdf(pdf)
         code, timed_out = pcapture.run_engine(engine, FMT, args, workdir, extra_env, timeout=PASS_TIMEOUT)
         meta["passes"] += 1
-        if timed_out or code != 0 or not os.path.isfile(pdf):
+        if timed_out or not pcapture.compiled_exit(code) or not os.path.isfile(pdf):
             txt = pharness.read_text(logp) if os.path.isfile(logp) else ""
             m = re.search(r"^(! .*)$", txt, re.M)
             meta["exit"] = code
@@ -166,13 +181,15 @@ def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=
             meta["seconds"] = round(time.time() - t0, 2)
             return meta, None, None
         cur = pharness.sha256_file(pdf)
-        if cur == previous and "Rerun to get" not in pharness.read_text(logp):
+        txt = pharness.read_text(logp)
+        # the last pass's exit status (1 with --no-halt-on-error after an error) and its errors
+        meta["exit"], meta["errors"] = code, pcapture.error_count(txt)
+        if cur == previous and "Rerun to get" not in txt:
             meta["ok"] = True
             break
         previous = cur
     else:
         meta["why"] = f"did not converge in {PASSES} passes"
-    meta["exit"] = 0
     cap = None
     if trace and meta["ok"]:
         converged = pdf + ".converged"
@@ -225,10 +242,14 @@ ORACLE_CACHE_V = 6
 
 
 def oracle_key(doc, version, trace, tree_hash, v=ORACLE_CACHE_V):
-    return sha(json.dumps({"tree": tree_hash, "entry": doc["entry"], "pdftex": version, "fmt": FMT,
-                           "trace": pcapture.TRACE if trace else None, "env": pcapture.TRACE_ENV,
-                           "passes": PASSES, "shell_escape": pcapture.SHELL_ESCAPE, "argv0": pcapture.PROGRAM,
-                           "seed": pcapture.SEED, "v": v}, sort_keys=True))
+    k = {"tree": tree_hash, "entry": doc["entry"], "pdftex": version, "fmt": FMT,
+         "trace": pcapture.TRACE if trace else None, "env": pcapture.TRACE_ENV,
+         "passes": PASSES, "shell_escape": pcapture.SHELL_ESCAPE, "argv0": pcapture.PROGRAM,
+         "seed": pcapture.SEED, "v": v}
+    if not pcapture.HALT_ON_ERROR:  # only then, so every halting entry keeps its key
+        k["halt_on_error"] = False
+        k["no_halt_v"] = pcapture.NO_HALT_V
+    return sha(json.dumps(k, sort_keys=True))
 
 
 # The oracle work directories (`work-<pid>`) this process is using. Every exit
@@ -815,11 +836,12 @@ def signature(pdf, work, name):
 
 
 def compare_pt2(ref_pdf, cand_pdf, work):
-    """P-T2 on two PDFs; every sub-check is reported, `ok` only when all pass."""
+    """P-T2 on two PDFs; every sub-check is reported, `ok` only when all pass. Raises
+    PT2OracleUnreadable (and PT2TooLarge) where it cannot be measured."""
     try:
         rp, rf = signature(ref_pdf, work, "oracle")
     except (pdftext.PdfError, OSError, subprocess.SubprocessError) as e:
-        return {"ok": False, "why": f"oracle PDF: {e}"[:300]}
+        raise PT2OracleUnreadable(f"P-T2 not measured: the oracle's PDF could not be read: {e}"[:300]) from e
     try:
         cp, cf = signature(cand_pdf, work, "candidate")
     except (pdftext.PdfError, OSError, subprocess.SubprocessError) as e:
