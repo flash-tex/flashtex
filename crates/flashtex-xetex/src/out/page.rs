@@ -1551,41 +1551,6 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// `background` (and `pdf:bgcolor`) set dvipdfmx's background colour,
-    /// which fills each page from then on when the page ends, once, unless
-    /// it is white (pdfdoc.c's `doc_fill_page_background`). TL's
-    /// spotxcolor test sets `background gray 1` on page 4: xdvipdfmx paints
-    /// nothing, the port painted a white page; a background set on one page
-    /// was also missing from the next.
-    #[test]
-    fn the_background_lasts_and_white_is_not_painted() {
-        // the page's fills and the fill colours told before them
-        fn fills(b: &Built) -> Vec<Vec<f64>> {
-            let mut col = Vec::new();
-            let mut out = Vec::new();
-            for it in &b.dl.items {
-                match it {
-                    Item::FillColor(c) => col = c.0.clone(),
-                    Item::Path(_) => out.push(col.clone()),
-                    _ => {}
-                }
-            }
-            out
-        }
-        let mut doc = Doc::new();
-        let mut page = |body: Vec<u8>, n: u32| {
-            let b = Builder::page(&mut doc, &NoTfm, 1000, n, &page_bytes(&body)).unwrap();
-            fills(&b)
-        };
-        assert_eq!(page(special("background gray 0.5"), 1), [vec![0.5]]);
-        assert_eq!(page(Vec::new(), 2), [vec![0.5]]);
-        assert!(page(special("background gray 1"), 3).is_empty());
-        let mut two = special("background rgb 1 0 0");
-        two.extend(special("pdf:bgcolor [0 1 0]"));
-        assert_eq!(page(two, 4), [vec![0.0, 1.0, 0.0]]);
-        assert!(page(special("background cmyk 0 0 0 0"), 5).is_empty());
-    }
-
     /// `dvipdfmx:catch_phantom`, rules and `pdf:nolink` inside
     /// `pdf:bann`/`pdf:eann`, as TeX Live 2026's xdvipdfmx treats them
     /// (measured on plain XeTeX: a link around a rule alone has no
@@ -1828,6 +1793,41 @@ pub(crate) mod tests {
             (got[0].1[2] - got[0].1[0] - 20.0 * bp).abs() < 2e-5,
             "{got:?}"
         );
+    }
+
+    /// `background` (and `pdf:bgcolor`) set dvipdfmx's background colour,
+    /// which fills each page from then on when the page ends, once, unless
+    /// it is white (pdfdoc.c's `doc_fill_page_background`). TL's
+    /// spotxcolor test sets `background gray 1` on page 4: xdvipdfmx paints
+    /// nothing, the port painted a white page; a background set on one page
+    /// was also missing from the next.
+    #[test]
+    fn the_background_lasts_and_white_is_not_painted() {
+        // the page's fills and the fill colours told before them
+        fn fills(b: &Built) -> Vec<Vec<f64>> {
+            let mut col = Vec::new();
+            let mut out = Vec::new();
+            for it in &b.dl.items {
+                match it {
+                    Item::FillColor(c) => col = c.0.clone(),
+                    Item::Path(_) => out.push(col.clone()),
+                    _ => {}
+                }
+            }
+            out
+        }
+        let mut doc = Doc::new();
+        let mut page = |body: Vec<u8>, n: u32| {
+            let b = Builder::page(&mut doc, &NoTfm, 1000, n, &page_bytes(&body)).unwrap();
+            fills(&b)
+        };
+        assert_eq!(page(special("background gray 0.5"), 1), [vec![0.5]]);
+        assert_eq!(page(Vec::new(), 2), [vec![0.5]]);
+        assert!(page(special("background gray 1"), 3).is_empty());
+        let mut two = special("background rgb 1 0 0");
+        two.extend(special("pdf:bgcolor [0 1 0]"));
+        assert_eq!(page(two, 4), [vec![0.0, 1.0, 0.0]]);
+        assert!(page(special("background cmyk 0 0 0 0"), 5).is_empty());
     }
 
     /// `pdf:bcolor`/`pdf:scolor` with `fill` and `stroke` (spc_pdfm.c),

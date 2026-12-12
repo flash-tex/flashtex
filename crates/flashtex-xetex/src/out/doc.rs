@@ -222,9 +222,6 @@ pub struct Doc {
     pub fonts: Fonts,
     pub images: Images,
     pub named: HashMap<Vec<u8>, Named>,
-    /// dvipdfmx's background colour (`background`, `pdf:bgcolor`): it lasts
-    /// across pages until set again; none is white (pdfdoc.c's `bgcolor`).
-    pub bgcolor: Option<Col>,
     /// Named objects closed by `pdf:close`.
     pub closed: Vec<Vec<u8>>,
     pub outlines: Vec<Outline>,
@@ -243,6 +240,9 @@ pub struct Doc {
     pub version: (u32, u32),
     /// dvipdfmx's colour stack: (fill, stroke). It lasts across pages.
     pub colors: Vec<(Col, Col)>,
+    /// dvipdfmx's background colour (`background`, `pdf:bgcolor`): it lasts
+    /// across pages until set again; none is white (pdfdoc.c's `bgcolor`).
+    pub bgcolor: Option<Col>,
     pub tracking: Option<Tracking>,
     /// `dvipdfmx:catch_phantom`'s mode.
     pub phantom: Phantom,
