@@ -41,6 +41,7 @@
 
 pub mod fixed;
 pub mod interp;
+mod pdfdict;
 
 use crate::generated::Globals;
 use crate::resolver::Format;
@@ -91,6 +92,7 @@ pub fn enabled() -> bool {
 // `tests::eqtb_locations_match_the_translation` checks that `pdf_ship_out`
 // and `pdf_print_mag_bp` still read them.
 const COUNT_BASE: usize = crate::generated::consts::count_base as usize;
+const PDF_PAGE_RESOURCES_LOC: usize = crate::generated::consts::pdf_page_resources_loc as usize;
 const MAG_LOC: usize =
     (crate::generated::consts::int_base + crate::generated::consts::mag_code) as usize;
 
@@ -453,6 +455,12 @@ pub fn init_from_env() {
         font_formats: std::env::var("FLASHTEX_DISPLAY_LIST_FONT_FORMATS")
             .ok()
             .map(|s| parse_font_formats(&s)),
+        // A file's reader is our own: it takes SHADING, unless
+        // FLASHTEX_DISPLAY_LIST_ACCEPT is set and does not list it (the
+        // socket host's export for a client that does not take it).
+        shading: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
+            parse_font_formats(&s).contains(flashtex_display_list::accept::SHADING)
+        }),
         ..Peer::default()
     };
     init_with_sink(Box::new(StreamSink { w: Some(w), peer }));
@@ -563,6 +571,9 @@ pub struct Peer {
     /// sends it the shifts since the last, and re-declares only the spans
     /// they do not place.
     pub span_shift: bool,
+    /// The reader accepts `shading` (spec §4.8); without it, a stream with
+    /// SHADING items is sent with them UNSUPPORTED, INCOMPLETE.
+    pub shading: bool,
     /// The number of `State::span_shifts` this reader's spans account for.
     shift_seq: u64,
 }
@@ -616,7 +627,18 @@ impl Peer {
                 return false;
             }
         }
-        send(if e.form { kind::FORM } else { kind::PAGE }, &e.body)
+        let (k, sk) = if e.form {
+            (kind::FORM, StreamKind::Form)
+        } else {
+            (kind::PAGE, StreamKind::Page)
+        };
+        match (!self.shading)
+            .then(|| flashtex_display_list::page::without_shadings(sk, &e.body))
+            .flatten()
+        {
+            Some(body) => send(k, &body),
+            None => send(k, &e.body),
+        }
     }
 
     /// A `SOURCES` body for the spans (and their files) the reader does not
@@ -1684,6 +1706,7 @@ impl Globals {
             env: WidthEnv {
                 g: self,
                 prefix: prefix.clone(),
+                form: cap.form,
             },
             queries: HashMap::new(),
         };
@@ -1700,7 +1723,7 @@ impl Globals {
             interp::interpret(&mut env, kind, cap.id, &cap.bytes, bh, ctm, &cap.markers)
         };
         let mut queries: Vec<(Query, Answer)> = env.queries.into_iter().collect();
-        queries.sort_unstable_by_key(|q| q.0);
+        queries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let page = &mut out.page;
         page.width = wsp;
         page.height = hsp;
@@ -1779,8 +1802,9 @@ impl Globals {
         let mut env = WidthEnv {
             g: self,
             prefix: prefix.to_vec(),
+            form: m.emitted.form,
         };
-        let same = m.queries.iter().all(|(q, a)| q.ask(&mut env) == *a);
+        let same = m.queries.iter().all(|(q, a)| q.clone().ask(&mut env) == *a);
         same && m
             .emitted
             .fonts
@@ -1848,12 +1872,16 @@ struct Memo {
 }
 
 /// A question the interpreter asks the engine (`interp::Env`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Query {
     Width(u32, u8),
     Advance(u32, u8),
     FontProblem(u32),
     Typeset(u32, u8),
+    /// A shading of the stream's resources, by name: the resources are not
+    /// in the memo's digest (pgf's shadings are forms with the same `/Sh
+    /// sh` stream and different resources).
+    Shading(Vec<u8>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -1862,6 +1890,7 @@ enum Answer {
     Advance(Option<(i64, i64)>),
     FontProblem(Option<String>),
     Typeset(bool),
+    Shading(Option<Vec<u8>>),
 }
 
 impl Query {
@@ -1872,6 +1901,7 @@ impl Query {
             Query::Advance(f, c) => Answer::Advance(env.advance(f, c)),
             Query::FontProblem(f) => Answer::FontProblem(env.font_problem(f)),
             Query::Typeset(f, c) => Answer::Typeset(env.typeset(f, c)),
+            Query::Shading(name) => Answer::Shading(env.shading(&name)),
         }
     }
 }
@@ -1922,11 +1952,22 @@ impl interp::Env for Recording<'_> {
     fn resname_prefix(&self) -> &[u8] {
         self.env.resname_prefix()
     }
+    fn shading(&mut self, name: &[u8]) -> Option<Vec<u8>> {
+        let q = Query::Shading(name.to_vec());
+        if let Some(Answer::Shading(a)) = self.queries.get(&q) {
+            return a.clone();
+        }
+        let a = self.env.shading(name);
+        self.queries.insert(q, Answer::Shading(a.clone()));
+        a
+    }
 }
 
 struct WidthEnv<'a> {
     g: &'a mut Globals,
     prefix: Vec<u8>,
+    /// The stream is a form's (`pdf_cur_form`), not a page's.
+    form: bool,
 }
 
 impl interp::Env for WidthEnv<'_> {
@@ -2018,6 +2059,26 @@ impl interp::Env for WidthEnv<'_> {
     }
     fn resname_prefix(&self) -> &[u8] {
         &self.prefix
+    }
+    /// From the stream's resources as pdfTeX will write them after it
+    /// (`@<Print additional resources@>`): the form's `\pdfxform resources`
+    /// (`obj_xform_resources`) or the page's `\pdfpageresources`.
+    fn shading(&mut self, name: &[u8]) -> Option<Vec<u8>> {
+        let g = &mut *self.g;
+        let toks = if self.form {
+            let k = g.pdf_cur_form;
+            if k <= 0 || k as usize >= g.obj_tab.len() {
+                return None;
+            }
+            let data = g.obj_tab[k as usize].int4;
+            *g.pdf_mem.get((data + 5) as usize)?
+        } else {
+            g.eqtb[PDF_PAGE_RESOURCES_LOC - 1].hh().rh()
+        };
+        if toks == 0 {
+            return None;
+        }
+        pdfdict::shading(&g.dl_tokens(toks), name)
     }
 }
 
