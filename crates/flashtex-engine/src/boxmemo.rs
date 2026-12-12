@@ -2985,6 +2985,21 @@ impl Globals {
             }
         }
         if token && !token_matters(t) {
+            if d == SEEN_WRITTEN {
+                // what `p` held before the call is back (an `\\endgroup`),
+                // but the call's own value is still saved in a group of it:
+                // `p` stays [`SEEN_WRITTEN`], so a later read finds the
+                // call's values as its own and the one from before by `pre`
+                // (x-review on #2064: made [`SEEN_TOKEN`] here, a later
+                // local write pushed the call's value to `pre`, and the full
+                // read after the outer `\\endgroup` keyed nothing)
+                self.bm_with_rec(|r| {
+                    if !r.k3.iter().any(|x| *x == (p, Meaning::Token)) {
+                        r.k3.push((p, Meaning::Token));
+                    }
+                });
+                return;
+            }
             Self::bm_set_seen(p, SEEN_TOKEN);
             self.bm_with_rec(|r| r.k3.push((p, Meaning::Token)));
             return;
