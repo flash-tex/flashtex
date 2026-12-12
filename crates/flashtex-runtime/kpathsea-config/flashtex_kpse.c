@@ -175,6 +175,16 @@ void flashtex_kpse_forget_disk_dirs(void *k)
   }
 }
 
+/* The files kpathsea's configuration is read from (texmf.cnf, the fontmaps,
+   ls-R and the alias databases: its `record_input`, which -recorder uses in
+   web2c), noted on the Rust side (resolver.rs, `kpathsea_inputs`). */
+extern void flashtex_kpse_note_input(const char *path);
+
+static void flashtex_record_input(const_string path)
+{
+  flashtex_kpse_note_input(path);
+}
+
 /* ENV is a NULL-terminated list of name, value pairs set in the environment
    before any configuration is read. The bundle resolver uses it; the TeX
    Live one passes none. */
@@ -182,6 +192,7 @@ void *flashtex_kpse_new(const char *argv0, const char *progname, const char *eng
                         const char *const *env, int mktextfm)
 {
   kpathsea kpse = kpathsea_new();
+  kpse->record_input = flashtex_record_input;
   kpathsea_set_program_name(kpse, argv0, progname);
   if (engine && *engine)
     kpathsea_xputenv(kpse, "engine", engine);
@@ -210,12 +221,15 @@ void *flashtex_kpse_new(const char *argv0, const char *progname, const char *eng
   return kpse;
 }
 
-/* The directory of ls-R's index cache (db.c, packed_build), copied; NULL
-   for none. Called before an instance reads ls-R. */
-void flashtex_kpse_set_lsr_cache(const char *dir)
+/* The directory of ls-R's index cache (db.c, packed_build) and the build
+   salt its files are keyed by, copied; NULL for none. Called before an
+   instance reads ls-R. */
+void flashtex_kpse_set_lsr_cache(const char *dir, const char *salt)
 {
   free(flashtex_lsr_cache_dir);
   flashtex_lsr_cache_dir = dir ? xstrdup(dir) : NULL;
+  free(flashtex_lsr_cache_salt);
+  flashtex_lsr_cache_salt = salt ? xstrdup(salt) : NULL;
 }
 
 /* The kpse_file_format_type whose name (as `kpsewhich --help-formats`
@@ -327,6 +341,23 @@ int flashtex_kpse_name_ok(void *k, const char *fname, int write)
 {
   kpathsea kpse = (kpathsea) k;
   return write ? kpathsea_out_name_ok(kpse, fname) : kpathsea_in_name_ok(kpse, fname);
+}
+
+/* flashtex_kpse_name_ok with the refusal naming INVOCATION, the engine's
+   argv[0] as given: a web2c program's kpathsea is set up from its own
+   argv[0] (kpse_set_program_name), so its refusal reads `/path/pdftex: Not
+   writing to ...', but this instance may have been set up from kpsewhich's
+   path (KpathseaResolver::for_texlive, for SELFAUTOLOC). */
+int flashtex_kpse_name_ok_as(void *k, const char *fname, int write,
+                             const char *invocation)
+{
+  kpathsea kpse = (kpathsea) k;
+  string saved = kpse->invocation_name;
+  int ok;
+  kpse->invocation_name = (string) invocation;
+  ok = flashtex_kpse_name_ok(k, fname, write);
+  kpse->invocation_name = saved;
+  return ok;
 }
 
 /* The same checks without the message, for a caller that reports a refusal

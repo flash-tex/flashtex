@@ -71,8 +71,9 @@ fn pdf_mode_writes_the_pdf_from_the_display_list() {
     assert_eq!(f.get("Subtype").and_then(Obj::as_name), Some("Type0"));
     assert_eq!(f.get("Encoding").and_then(Obj::as_name), Some("Identity-H"));
     let base = f.get("BaseFont").and_then(Obj::as_name).unwrap();
+    // named with its CMap, as xdvipdfmx names a CIDFontType0's (type0.c)
     assert!(
-        base.ends_with("+LMMono10-Regular") && base.len() == 7 + 16,
+        base.ends_with("+LMMono10-Regular-Identity-H") && base.len() == 7 + 16 + 11,
         "{base}"
     );
     let cid = pdf
@@ -121,7 +122,10 @@ fn pdf_mode_writes_the_pdf_from_the_display_list() {
     let names = pdf.resolve(cat.get("Names").unwrap()).as_dict().unwrap();
     let dests = pdf.resolve(names.get("Dests").unwrap()).as_dict().unwrap();
     let list = dests.get("Names").and_then(Obj::as_array).unwrap();
-    assert_eq!(list[0], Obj::String(b"here".to_vec()));
+    // no `dvipdfmx:config C 0x0010` (hyperref's): xdvipdfmx renames the
+    // outline's destination `here` to `0` (measured with TeX Live 2026;
+    // out::doc::Goto)
+    assert_eq!(list[0], Obj::String(b"0".to_vec()));
     let outlines = pdf.resolve(cat.get("Outlines").unwrap()).as_dict().unwrap();
     let first = pdf
         .resolve(outlines.get("First").unwrap())
