@@ -73,6 +73,8 @@ pub mod accept {
     pub const FONT_PROGRAM_REFS: &str = "font-program-refs";
     /// FONT with an empty program and a `file` the client reads (§11.1).
     pub const FONT_FILES: &str = "font-files";
+    /// SHADING items (spec §4.8); also the LaTeX host's capability.
+    pub const SHADING: &str = "shading";
 }
 
 /// 3.3 host capability: the host answers RESOLVE and LOCATE (spec §11.6).
