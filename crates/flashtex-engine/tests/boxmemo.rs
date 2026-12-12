@@ -287,7 +287,11 @@ fn the_page_discards_tail_is_dead_once_the_list_is_flushed() {
     // e-TeX's page_disc (\savingvdiscards=1); the third page break flushes
     // the list, leaving tail_page_disc at a freed node. The full verifier
     // walked it as a list and compared the free list's links there, which
-    // the normal path's call and the replay leave differently
+    // the normal path's call and the replay leave differently. The second
+    // page's \vss is an error ("Infinite glue shrinkage found on current
+    // page"), and the error count is in the key (#2294): an empty paragraph
+    // sets it back to 0 before the third call, so that the call can replay
+    // a recording made at 0
     let s = check(
         "page-disc-tail",
         "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\&=4 \\scrollmode\n\
@@ -302,6 +306,7 @@ fn the_page_discards_tail_is_dead_once_the_list_is_flushed() {
          x{\\penalty100 \\vss} \\savingvdiscards=0\n\
          \\measure\\message{[\\the\\dimen1]}\n\
          \\penalty-20000\\deadcycles=0 \\output={\\out}\n\
+         \\noindent\\par\n\
          \\measure\\message{[\\the\\dimen1]}\n\
          \\end\n",
     );
