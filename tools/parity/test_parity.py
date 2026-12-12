@@ -2907,6 +2907,9 @@ class QpdfConfined(unittest.TestCase):
                     "    -*) ;;\n"
                     "    */.*|*[!f]) echo \"qpdf: open $a: Permission denied\" >&2; exit 2 ;;\n"
                     "  esac\n"
+                    "  # and nothing outside $HOME and /tmp (QPDF_DENY stands for such a tree)\n"
+                    "  if [ -n \"$QPDF_DENY\" ]; then case \"$a\" in \"$QPDF_DENY\"/*)\n"
+                    "    echo \"qpdf: open $a: Permission denied\" >&2; exit 2 ;; esac; fi\n"
                     "done\n"
                     "exec '%s' \"$@\"\n" % real)
         os.chmod(os.path.join(bin_, "qpdf"), 0o755)
@@ -2944,6 +2947,28 @@ class QpdfConfined(unittest.TestCase):
         # "it can't be told" (True) is what a refused open gave: every v1 entry was made again
         self.assertFalse(tiers.embeds_type3(self.cached))
         self.assertEqual(os.listdir(os.path.dirname(self.cached)), ["reference.pdf"])
+
+    def test_pt2_runs_where_qpdf_may_neither_read_nor_write_the_work_tree(self):
+        # The preview sweep's inputs job: the work tree is /Users/runner/work/_temp/dl3 on the
+        # Linux runner (the path the macOS runner reads images from), outside what the profile
+        # allows, so every P-T2 was "qpdf exit 2: qpdf: open .../pt2/oracle.qdf.pdf: Permission
+        # denied" (preview parity 43821347352). qpdf goes through tempfile.gettempdir() instead.
+        dl3 = os.path.join(self.d, "Users", "runner", "work", "_temp", "dl3")
+        os.makedirs(dl3)
+        os.environ["QPDF_DENY"] = dl3
+        self.addCleanup(os.environ.pop, "QPDF_DENY", None)
+        cand = os.path.join(dl3, "candidate.pdf")
+        shutil.copyfile(self.cached, cand)
+        p = subprocess.run(["qpdf", "--qdf", cand, os.path.join(self.work, "o.pdf")], capture_output=True)
+        self.assertEqual(p.returncode, 2)  # the stand-in refuses the tree
+        rec = tiers.compare_pt2(self.cached, cand, os.path.join(dl3, "pt2"))
+        self.assertTrue(rec["ok"], rec)
+        self.assertEqual(rec["pages"], [1, 1])
+        self.assertEqual(os.listdir(os.path.join(dl3, "pt2")), [])
+        out = os.path.join(dl3, "pt2", "x.qdf.pdf")
+        tiers.normalise_pdf(cand, out)
+        self.assertTrue(os.path.getsize(out) > 0)
+        self.assertEqual(sorted(os.listdir(os.path.join(dl3, "pt2"))), ["x.qdf.pdf"])
 
     def test_the_link_is_removed_when_qpdf_fails(self):
         bad = os.path.join(os.path.dirname(self.cached), "bad.pdf")

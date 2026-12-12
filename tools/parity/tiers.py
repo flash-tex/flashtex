@@ -843,9 +843,23 @@ def normalise_pdf(pdf, out):
         import resource
         resource.setrlimit(resource.RLIMIT_FSIZE, (cap + 1, cap + 1))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    def run(src, dst):
+        return subprocess.run([q] + QPDF_ARGS + [src, dst], capture_output=True, timeout=300,
+                              preexec_fn=limit if cap > 0 else None)
     with qpdf_readable(pdf, beside=out) as src:  # `pdf` may be where qpdf is not let in (the cache)
-        p = subprocess.run([q] + QPDF_ARGS + [src, out], capture_output=True, timeout=300,
-                           preexec_fn=limit if cap > 0 else None)
+        p = run(src, out)
+    if p.returncode == 2 and b"Permission denied" in p.stderr:
+        # Nor may qpdf write everywhere: its AppArmor profile lets it in under $HOME and /tmp
+        # only, and the preview sweep's work tree is /Users/runner/work/_temp/dl3 on the Linux
+        # runner too (preview-parity.yml: the path the macOS runner reads the images from).
+        # There every P-T2 was "qpdf exit 2: qpdf: open .../pt2/oracle.qdf.pdf: Permission
+        # denied" (preview parity 43821347352). Both ends then go through a new directory
+        # under tempfile.gettempdir(), and the result is moved to `out`.
+        with qpdf_readable(pdf) as src:
+            tmp = os.path.join(os.path.dirname(src), "out.pdf")
+            p = run(src, tmp)
+            if os.path.isfile(tmp):
+                shutil.move(tmp, out)
     size = os.path.getsize(out) if os.path.isfile(out) else 0
     if cap > 0 and (p.returncode == -25 or size > cap):  # -25: SIGXFSZ
         try:

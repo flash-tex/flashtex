@@ -703,9 +703,11 @@ open ...: Permission denied" from the day `ubuntu-latest` became 26.04
 (2026-11-13; p5-scoreboard 43723688890: P-T2 0 of 4110, P-T1 100 %, L0-L3
 99.9 to 100 %). `tiers.py` now
 hands qpdf a hard link to its input, named `*.pdf`, beside the file it writes
-(`qpdf_readable`), so the cache may be anywhere. The work directory is where
-qpdf writes: on such a host it must not be under a hidden directory of `$HOME`
-(`$RUNNER_TEMP` and `/tmp` are fine).
+(`qpdf_readable`), so the cache may be anywhere. Where qpdf may not write the
+work directory either (outside `$HOME` and `/tmp`, as the preview sweep's
+`/Users/runner/work/_temp/dl3` on the Linux runner: preview parity
+43821347352), `normalise_pdf` runs qpdf again with its input and output in a
+new directory under `tempfile.gettempdir()` and moves the result into place.
 
 **Issues and the gate.** `--issues apply` opens or updates one issue per red
 tier, on complete runs only: a row behind v1, below a target (arXiv L1, T2's
