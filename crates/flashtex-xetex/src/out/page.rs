@@ -424,10 +424,16 @@ impl<'a, M: Metrics> Builder<'a, M> {
         page.dl.height = clamp_i32(h.to_sp());
         b.streams.push(page);
         // The colour in effect (dvipdfmx's colour stack lasts across pages).
-        if let Some((f, s)) = b.doc.colors.last().cloned() {
+        let start = b.doc.color_current();
+        b.cur().sup.start_colors = Some(start.clone().unwrap_or((Col::black(), Col::black())));
+        if let Some((f, s)) = start {
             b.set_colors(Some(f), Some(s));
         }
         b.run(bytes)?;
+        // pdf_doc_end_page: the background in effect, under the page
+        if let Some(c) = b.doc.bgcolor.clone() {
+            b.fill_background(c);
+        }
         // An annotation still open at the end of the page breaks here and
         // continues on the next page.
         b.break_annot();
@@ -437,7 +443,13 @@ impl<'a, M: Metrics> Builder<'a, M> {
             b.end_form(None);
         }
         let page = b.streams.pop().expect("the page");
-        Ok(page.finish())
+        let open_saves = page.stack.len();
+        let mut built = page.finish();
+        built.sup.open_saves = open_saves;
+        // `pdf_doc_finish_page`: the page keeps the bop and eop of now
+        built.sup.bop = b.doc.bop.clone();
+        built.sup.eop = b.doc.eop.clone();
+        Ok(built)
     }
 
     pub fn cur(&mut self) -> &mut Stream {
@@ -531,7 +543,8 @@ impl<'a, M: Metrics> Builder<'a, M> {
                     let w = rds(&mut i, 4)?;
                     self.rule(a, w);
                     if op == 132 {
-                        self.r.h = self.r.h.wrapping_add(w);
+                        // dvi.c's `do_setrule`: `dvi_right(width)`
+                        self.right(w);
                     }
                 }
                 133..=136 => {
@@ -684,7 +697,8 @@ impl<'a, M: Metrics> Builder<'a, M> {
                         gids.push(rd(&mut i, 2)? as u16);
                     }
                     self.set_glyphs(&xy, &gids);
-                    self.r.h = self.r.h.wrapping_add(w);
+                    // dvi.c's `do_glyphs`: `dvi_right(width)`
+                    self.right(w);
                 }
                 248 => return Ok(()), // post: past the last page
                 _ => return Err(format!("XDV opcode {op} in a page")),
@@ -1177,7 +1191,8 @@ impl<'a, M: Metrics> Builder<'a, M> {
         r
     }
 
-    /// A move to the right by `d` (DVI's `right`, `w` and `x`): dvipdfmx's
+    /// A move to the right by `d` (DVI's `right`, `w` and `x`, and the
+    /// advance after a character, a set rule and a glyph run): dvipdfmx's
     /// `dvi_right`. With `dvipdfmx:catch_phantom` on, the box the move
     /// crosses widens the link being tracked.
     fn right(&mut self, d: i32) {
@@ -1280,6 +1295,9 @@ impl<'a, M: Metrics> Builder<'a, M> {
         } else {
             self.doc.tracking.as_ref().and_then(|t| t.goto.clone())
         };
+        // pdf_doc_break_annot: grown by `dvipdfmx:config g`
+        let (gx, gy) = self.doc.annot_grow;
+        let r = [r[0] - gx, r[1] - gy, r[2] + gx, r[3] + gy];
         self.add_annot(dict, r, name, goto);
     }
 
@@ -1399,9 +1417,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
     pub fn reset_color(&mut self) {
         let (f, s) = self
             .doc
-            .colors
-            .last()
-            .cloned()
+            .color_current()
             .unwrap_or((Col::black(), Col::black()));
         self.set_colors(Some(f), Some(s));
     }
@@ -1419,7 +1435,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         f.dl.height = clamp_i32((bbox[3] - bbox[1]).to_sp());
         f.form_name = Some(name);
         f.form_origin = (ux, uy);
-        if let Some((fc, sc)) = self.doc.colors.last().cloned() {
+        if let Some((fc, sc)) = self.doc.color_current() {
             f.gs.fill = fc;
             f.gs.stroke = sc;
         }
@@ -1582,7 +1598,14 @@ fn strtol0(w: &[u8]) -> Option<i64> {
 /// page (dvipdfmx scans a page's specials for it before the page), else
 /// the size an earlier page set, else the default paper.
 fn page_size(doc: &mut Doc, bytes: &[u8]) -> (Fx, Fx) {
+    let first = !doc.config_read;
+    doc.config_read = true;
     for s in super::special::scan_specials(bytes) {
+        if first {
+            if let Some(g) = super::special::config_grow(&s) {
+                doc.annot_grow = g;
+            }
+        }
         if let Some(sz) = super::special::paper_of(&s) {
             match sz {
                 Some(sz) => doc.paper = Some(sz),
@@ -1719,6 +1742,39 @@ pub(crate) mod tests {
     /// one after `pdf:link` does; `pdf:xann width 50pt height 8pt depth 1pt`
     /// is a 50 by 9 pt rectangle). beamer's navigation symbols are such links
     /// (the export gate's u11-beamer-fontspec).
+    /// A TFM font's character advances with `dvi_right` (dvi.c `dvi_set`),
+    /// so under `catch_phantom` its advance widens a link to the phantom's
+    /// height and depth, not only to the glyph's box. TeX Live 2026 on
+    /// `\font\x=cmr10 \x a` inside a link under `dvipdfmx:catch_phantom
+    /// true height 20pt depth 5pt`: `/Rect [133.768 652.254 138.75
+    /// 677.161]`, 25 pt high (issue #2485, review of #2493).
+    #[test]
+    fn a_tfm_characters_advance_catches_the_phantom() {
+        let mut doc = Doc::new();
+        let pt = |x: f64| (x * 65536.0).round() as i32;
+        let mut body = Vec::new();
+        // fnt_def1 0: a TFM font at 10 pt (NoTfm: 5 pt wide, 7 high, 2 deep)
+        body.extend_from_slice(&[243, 0]);
+        body.extend_from_slice(&[0; 4]);
+        body.extend_from_slice(&pt(10.0).to_be_bytes());
+        body.extend_from_slice(&pt(10.0).to_be_bytes());
+        body.extend_from_slice(&[0, 6]);
+        body.extend_from_slice(b"nofont");
+        body.push(171);
+        body.extend(special("dvipdfmx:catch_phantom true height 20pt depth 5pt"));
+        body.extend(link("a"));
+        body.push(b'a');
+        body.extend(special("pdf:eann"));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        let got = links(&built);
+        assert_eq!(got.len(), 1);
+        let bp = 72.0 / 72.27;
+        let r = got[0].1;
+        let close = |a: f64, b: f64| (a - b).abs() < 2e-5;
+        assert!(close(r[2] - r[0], 5.0 * bp), "{r:?}");
+        assert!(close(r[3] - r[1], 25.0 * bp), "{r:?}");
+    }
+
     #[test]
     fn links_widen_by_phantom_moves_and_not_by_rules() {
         let mut doc = Doc::new();
