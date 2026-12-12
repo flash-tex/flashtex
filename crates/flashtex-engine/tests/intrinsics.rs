@@ -29,20 +29,16 @@ struct Run {
 
 /// Run `\input t` in INITEX with the intrinsics in `mode`.
 fn run(dir: &Path, mode: &str, names: &str) -> Run {
-    run_in(dir, mode, names, false)
+    run_args(dir, mode, names, &["-ini", "\\input t"])
 }
 
-/// [`run`], in e-TeX mode with `etex`.
-fn run_in(dir: &Path, mode: &str, names: &str, etex: bool) -> Run {
+/// [`run`] with the command line `args`.
+fn run_args(dir: &Path, mode: &str, names: &str, args: &[&str]) -> Run {
     let pool = Path::new(env!("CARGO_MANIFEST_DIR")).join("pdftex.pool");
     let stats = dir.join(format!("stats-{mode}.txt"));
     let _ = std::fs::remove_file(&stats);
     let out = Command::new(env!("CARGO_BIN_EXE_flashtex-initex"))
-        .args(if etex {
-            &["-ini", "-etex", "\\input t"][..]
-        } else {
-            &["-ini", "\\input t"][..]
-        })
+        .args(args)
         .current_dir(dir)
         .env("FLASHTEX_POOL", pool)
         .env("FLASHTEX_RESOLVER", "cwd")
@@ -80,16 +76,35 @@ fn stat(stats: &str, key: &str) -> u64 {
 /// Run `src` off, on and verify; the logs must agree and the verifier find
 /// nothing. Returns the "on" statistics.
 fn check(tag: &str, src: &str) -> String {
-    check_in(tag, src, false)
+    check_with(tag, src, &[], &["-ini", "\\input t"])
+}
+
+/// [`check`] in e-TeX's mode.
+fn check_etex(tag: &str, src: &str) -> String {
+    check_with(tag, src, &[], &["-ini", "-etex", "\\input t"])
 }
 
 /// [`check`], in e-TeX mode with `etex`.
 fn check_in(tag: &str, src: &str, etex: bool) -> String {
+    let args: &[&str] = if etex {
+        &["-ini", "-etex", "\\input t"]
+    } else {
+        &["-ini", "\\input t"]
+    };
+    check_with(tag, src, &[], args)
+}
+
+/// [`check`] with `files` (name, bytes) next to `t.tex`, and the command
+/// line `args`.
+fn check_with(tag: &str, src: &str, files: &[(&str, &[u8])], args: &[&str]) -> String {
     let d = scratch(tag);
+    for (n, b) in files {
+        std::fs::write(d.join(n), b).unwrap();
+    }
     std::fs::write(d.join("t.tex"), src).unwrap();
-    let off = run_in(&d, "off", "hook", etex);
-    let on = run_in(&d, "on", "hook", etex);
-    let verify = run_in(&d, "verify", "hook", etex);
+    let off = run_args(&d, "off", "hook", args);
+    let on = run_args(&d, "on", "hook", args);
+    let verify = run_args(&d, "verify", "hook", args);
     assert_eq!(off.log, on.log, "{tag}: log with intrinsics on differs");
     assert_eq!(
         off.log, verify.log,
@@ -105,6 +120,13 @@ fn check_in(tag: &str, src: &str, etex: bool) -> String {
         stat(&verify.stats, "verified"),
         stat(&on.stats, "replays"),
         "{tag}"
+    );
+    // each check drops its checkpoint (#2141)
+    assert_eq!(
+        stat(&verify.stats, "checkpoints_at_end"),
+        0,
+        "{tag}: {}",
+        verify.stats
     );
     on.stats
 }
@@ -240,6 +262,46 @@ fn impure_macro_is_not_replayed() {
     }
 }
 
+/// `print_cs` prints a control symbol with a space after it when its
+/// character is a letter, so a run that prints one (here e-TeX's
+/// `\detokenize`, which `\edef`'s `scan_toks` runs itself, not through
+/// `expand`) reads that character's category. Before, nothing recorded it:
+/// the hook kept replaying `\@ ` after `\@` stopped being a letter.
+#[test]
+fn a_printed_control_symbol_reads_its_characters_category() {
+    let s = check_etex(
+        "detok",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\scrollmode\\catcode`\\@=11\n\
+         \\def\\hook{\\edef\\w{\\detokenize{\\@}}}\n\
+         \\hook\\hook\\message{[\\meaning\\w]}\\catcode`\\@=12\n\
+         \\hook\\message{[\\meaning\\w]}\\hook\\message{[\\meaning\\w]}\\end\n",
+    );
+    // calls 2 and 4 replay; call 3 sees the new category and records again
+    assert_eq!(stat(&s, "replays"), 2, "{s}");
+    assert_eq!(stat(&s, "Deps"), 1, "{s}");
+}
+
+#[test]
+fn everyeof_read_past_the_run_is_not_the_runs() {
+    // (#2199) `\\count1=5` reads on past the body for more digits; at the
+    // end of `u.tex` e-TeX pushes `\\everyeof` at the input level the body
+    // had, so `7\\relax` looked like the run's own. Once `\\everyeof` is
+    // `8\\relax` the count is 58, not the recorded 57: such a read is past
+    // the run and abandons the recording. (`\\relax` first: a call that is
+    // the first token of an `\\input` file is not offered.)
+    let s = check_with(
+        "everyeof",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\hook{\\global\\count1=5}\\def\\show{\\message{[\\the\\count1]}}\n\
+         \\everyeof{7\\relax}\\input u \\show\\input u \\show\\input u \\show\n\
+         \\everyeof{8\\relax}\\input u \\show\\input u \\show\\end\n",
+        &[("u.tex", &b"\\relax\\hook\n"[..])],
+        &["-ini", "-etex", "\\input t"],
+    );
+    assert_eq!(stat(&s, "replays"), 0, "{s}");
+    assert!(stat(&s, "Level") >= 1, "{s}");
+}
+
 #[test]
 fn register_arithmetic_is_a_dependency() {
     // \advance reads the register: while the count changes from call to
@@ -263,6 +325,25 @@ fn register_arithmetic_is_a_dependency() {
 }
 
 #[test]
+fn a_callers_parameter_read_past_the_run_is_not_the_runs() {
+    // (#2198) `\\count1=5` reads on past the body for more digits; the
+    // caller's `#1` pushes its argument at the input level the body had, so
+    // `7\\relax` looked like the run's own. Once the argument is `8\\relax`
+    // the count is 58, not the recorded 57: such a read is past the run and
+    // abandons the recording
+    let s = check(
+        "caller-param",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\hook{\\global\\count1=5}\\def\\caller#1{\\hook#1}\n\
+         \\def\\show{\\message{[\\the\\count1]}}\n\
+         \\caller{7\\relax}\\show\\caller{7\\relax}\\show\\caller{7\\relax}\\show\n\
+         \\caller{8\\relax}\\show\\caller{8\\relax}\\show\\end\n",
+    );
+    assert_eq!(stat(&s, "replays"), 0, "{s}");
+    assert!(stat(&s, "Level") >= 1, "{s}");
+}
+
+#[test]
 fn verify_all_on_the_test_file() {
     // every parameterless macro big_switch expands is a candidate
     let d = scratch("all");
@@ -279,6 +360,38 @@ fn verify_all_on_the_test_file() {
     assert_eq!(off.log, all.log);
     assert_eq!(stat(&all.stats, "verify_differences"), 0, "{}", all.stats);
     assert!(stat(&all.stats, "verified") >= 2, "{}", all.stats);
+}
+
+/// #2141: a check dropped its checkpoint with `retain_checkpoints`, which
+/// keeps the newest, so every check left one behind (its log kept every
+/// chunk the run wrote after it, and write logging stayed on). Over many
+/// checks, a `\shipout` and a redefined dependency (recorded again), the
+/// run ends with no checkpoint, its log as with the intrinsics off.
+#[test]
+fn checks_leave_no_checkpoint() {
+    let d = scratch("orphan");
+    let calls = "\\hook\\show".repeat(12);
+    std::fs::write(
+        d.join("t.tex"),
+        format!("{PRELUDE}{calls}\\shipout\\hbox{{}}{calls}\\def\\a{{x}}{calls}\\end\n"),
+    )
+    .unwrap();
+    let off = run(&d, "off", "hook");
+    let verify = run(&d, "verify", "hook");
+    assert_eq!(off.log, verify.log);
+    assert_eq!(
+        stat(&verify.stats, "verify_differences"),
+        0,
+        "{}",
+        verify.stats
+    );
+    assert!(stat(&verify.stats, "verified") >= 30, "{}", verify.stats);
+    assert_eq!(
+        stat(&verify.stats, "checkpoints_at_end"),
+        0,
+        "{}",
+        verify.stats
+    );
 }
 
 /// Both paths make a `\def`'s list from the same free node, so the `eqtb`
