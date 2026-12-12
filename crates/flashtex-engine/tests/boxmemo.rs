@@ -467,6 +467,33 @@ fn long_shapes_are_never_keys() {
 }
 
 #[test]
+fn a_formula_before_a_replayed_call_is_not_state() {
+    // (lane AUDIT-MATH) a call that typesets a formula leaves
+    // `mlist_to_hlist`'s style, size, mu and penalties as its formula ended;
+    // a replay leaves the last formula's before it. Every conversion sets
+    // them before it reads them, so the full verifier holds them dead, as
+    // it holds `cur_mlist`
+    let Some((files, fonts)) = math_fonts() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "math-scratch",
+        &[
+            "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\catcode`\\^=7 \\scrollmode\n",
+            fonts,
+            "\\def\\measure{\\begingroup\\setbox0\\hbox{$x^2$}\\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\long\\def\\one#1{#1\\global\\dimen1=0pt \\measure\\message{[\\the\\dimen1]}}\n\
+             \\one{}\\one{}\\one{\\setbox3\\hbox{$\\scriptscriptstyle u$}}\n\
+             \\one{\\setbox3\\vbox{\\hsize=100pt \\noindent$a$\\par}}\\one{\\setbox3\\hbox{$\\scriptstyle u$}}\\end\n",
+        ]
+        .concat(),
+        &files,
+    );
+    assert!(stat(&s, "hits") >= 3, "{s}");
+}
+
+#[test]
 fn boxes_set_at_the_calls_level_replay() {
     // (lane FANCYHDR) fancyhdr's head and foot run `\normalsize` at the
     // call's own level, whose `\size@update` sets `\strutbox` there: a box
