@@ -4846,11 +4846,19 @@ impl Globals {
             // `eTeX_aux` the display's box or `delim_ptr`: pointers, which a
             // replay cannot make again; the call must leave them alone)
             Some("OuterList")
-        } else if end.eaux != start.eaux
-            || end.tail_noad != start.tail_noad
-            || (end.aux != start.aux && start.mode.abs() == k::mmode)
+        } else if (if graf {
+            // (a span that began a paragraph: its outer list is saved)
+            self.nest[start.nest_ptr as usize].eTeX_aux_field
+        } else {
+            end.eaux
+        }) != start.eaux
+            || !(start.tail..)
+                .zip(&start.tail_noad)
+                .all(|(p, w)| self.mem[p as usize].0 == *w)
+            || (end.aux != start.aux && start.mode.abs() == k::mmode && span_f.is_none())
         {
-            // (a scalar `aux` the replay sets: `Entry::aux`)
+            // (a scalar `aux` the replay sets: `Entry::aux`; the list's old
+            // tail noad as it was, also under what a span appended after it)
             Some("OuterList")
         } else if self
             .bm_with_rec(|r| r.pending_box.is_some())
@@ -4930,7 +4938,7 @@ impl Globals {
         let mut rec = ST.with(|s| s.borrow_mut().rec.take()).unwrap();
         // (how much of the buffer, the pool and the string table it used:
         // unknown when it may have been cut short at the top, #2308)
-        if self.cap_need(&rec.cap).is_none() {
+        if self.bm_cap_need(&rec).is_none() {
             return self.bm_abort_taken(rec, "Capacity");
         }
         for n in gboxes {
@@ -5189,6 +5197,17 @@ impl Globals {
     }
 
     /// Abandon a recording already taken out of the state (its end check).
+    /// What a recording used of the buffer, the pool and the string table
+    /// (`crate::capacity`), a span's buffer measured by its high mark
+    /// instead (`Globals::cap_need_span`).
+    fn bm_cap_need(&self, rec: &Rec) -> Option<crate::capacity::Need> {
+        if rec.span.is_some() || rec.call != rec.cs {
+            self.cap_need_span(&rec.cap)
+        } else {
+            self.cap_need(&rec.cap)
+        }
+    }
+
     fn bm_abort_taken(&mut self, rec: Rec, why: &str) {
         ST.with(|s| s.borrow_mut().rec = Some(rec));
         self.bm_rec_on = true;
@@ -5265,6 +5284,8 @@ impl Globals {
             s.clock += 1;
             let now = s.clock;
             s.aborts.remove(&rec.cs);
+            // (`bm_finish` checked it can tell)
+            let cap = self.bm_cap_need(&rec).unwrap_or_default();
             let k2hash = k2_hash_of(&rec.k2);
             let k2: std::rc::Rc<[i32]> = s
                 .store
@@ -5315,8 +5336,6 @@ impl Globals {
                 v.retain(|p| !rec.created.contains(p));
                 v
             };
-            // (`bm_finish` checked it can tell)
-            let cap = self.cap_need(&rec.cap).unwrap_or_default();
             let entry = Entry {
                 doomed: false,
                 cap,

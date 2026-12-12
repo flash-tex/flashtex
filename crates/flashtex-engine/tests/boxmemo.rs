@@ -1493,7 +1493,7 @@ fn a_replay_keeps_the_buffers_and_the_pools_overflows() {
         let tag = format!("capacity-cap{i}");
         let d = scratch(&tag);
         std::fs::write(d.join("t.tex"), &src).unwrap();
-        let off = run(&d, "off", "measure");
+        let off = run_spans(&d, "off", "measure", "");
         assert!(off.log.contains(want), "{tag}: {}", off.log);
         let s = check(&tag, &src);
         assert!(stat(&s, "hits") >= 2, "{tag}: {s}");
