@@ -3991,6 +3991,9 @@ impl Session {
             // The session's clock is the one S₀ was taken with.
             clock = key.clock;
             crate::pdftex::utils::pin_clock(Some(key.clock));
+            // (the switches, the resolver, the environment: #2058; first,
+            // the cheapest, and it names what changed)
+            key.check_config()?;
             key.check(key.clock, &first_line)?;
             // (the format a full run loads now: `Key::check_format`)
             key.check_format()?;
@@ -4884,10 +4887,13 @@ impl Session {
         let t0 = Instant::now();
         // the disk as it is now for this compile's lookups and checks (its
         // directories outside the document as the watches vouch for them)
-        {
+        // (and the display list's font keys kept from before, as they vouch
+        // for what those were made from, for this compile only)
+        let _fonts = {
             let _check = crate::fswatch::check();
             system::refresh_disk_dirs();
-        }
+            crate::displaylist::compile_scope()
+        };
         let i0 = crate::os::thread_counts();
         let f0 = crate::os::events();
         let mut paused_how = "";

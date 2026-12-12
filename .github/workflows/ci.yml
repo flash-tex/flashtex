@@ -116,7 +116,10 @@ jobs:
   # instead of the same three expressions copied onto a dozen `if:` lines.
   plan:
     name: plan
-    runs-on: ubuntu-latest
+    # In the merge queue with the PC's switch on, on the PC (lane CI-FLOW,
+    # 2026-12-12): see "The gate on the NixOS PC, direct" at gate-pc. plan
+    # checks out nothing; it only reads the API.
+    runs-on: ${{ (vars.FLASHTEX_SELFHOSTED_LINUX == '1' && (github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.gate_only && inputs.gate_runner == 'pc'))) && fromJSON('["self-hosted","Linux","X64","flashtex-linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -181,6 +184,9 @@ jobs:
       gate_pc_wait: ${{ steps.p.outputs.gate_pc_wait }}
       # How many PC jobs gate-pc must see pass: 3 legs plus 3 engine shards.
       pc_expected: ${{ steps.p.outputs.pc_expected }}
+      # 'true' in a merge group routed to the PC: no gate-pc supervisor and no
+      # hosted fallback; `CI required` (on the PC too) needs the PC jobs.
+      pc_direct: ${{ steps.p.outputs.pc_direct }}
     steps:
       - name: Decide
         id: p
@@ -339,7 +345,7 @@ jobs:
           # with no queueing, where the PC's three runners queued the gate for
           # up to 50 minutes). The PC twin runs only on a full manual run with
           # its switch on (and the PC keeps nightly.yml's suites).
-          # Since 2026-11-08 (lane GATES) also on the push to main, which waits
+          # From 2026-11-08 (lane GATES) to 2026-12-12 also on the push to main, which waits
           # for nobody: gate-pc supervises the PC shards there too and falls
           # back to the hosted ones after gate_pc_wait minutes, so a busy or
           # offline PC (11-03 to 11-08) costs main's run 5 minutes, and a free
@@ -397,9 +403,13 @@ jobs:
             if [ "$gate_route" = "pc" ]; then
               engine_nixos=true
             elif [ "$selfhosted_linux" = "true" ] && [ "$tier" = "all" ]; then
-              # A full manual run, or the push to main: selfhosted_linux is
-              # only ever true for those, merge groups and gate-only runs.
-              case "$EVENT" in workflow_dispatch|push) engine_nixos=true ;; esac
+              # A full manual run only. Not the push to main since 2026-12-12
+              # (lane CI-FLOW): the merge group already ran these shards on the
+              # PC against the very commit main now points at, and with two PC
+              # runners main's three shards halved the merge queue's rate. On
+              # main they run hosted (engine_hosted), which also keeps the
+              # Actions caches warm for pull requests.
+              case "$EVENT" in workflow_dispatch) engine_nixos=true ;; esac
             fi
             if [ "$engine_nixos" != "true" ] || [ "$ENGINE_PARITY_HOSTED" = "true" ]; then
               engine_hosted=true
@@ -509,6 +519,15 @@ jobs:
             [ "$gate_route" = "pc" ] && pc_expected=3
             [ "$engine_nixos" = "true" ] && pc_expected=$((pc_expected + 3))
             echo "pc_expected=$pc_expected"
+            pc_direct=false
+            # (and a manual gate_only run with gate_runner=pc, to measure it)
+            if [ "$gate_route" = "pc" ]; then
+              case "$EVENT" in
+                merge_group) pc_direct=true ;;
+                workflow_dispatch) [ "${GATE_RUNNER:-auto}" = "pc" ] && pc_direct=true ;;
+              esac
+            fi
+            echo "pc_direct=$pc_direct"
           } >> "$GITHUB_OUTPUT"
 
           {
@@ -595,13 +614,15 @@ jobs:
       # gate-pc.py stood-down reads this run's jobs
       actions: read
     runs-on: [self-hosted, Linux, X64, flashtex-linux]
-    # Every run step in a scope of its own inside flashtex.slice (MemoryMax 10G,
-    # MemoryHigh 9G, no swap, nice 10), never in the runner's own cgroup: a
+    # Every run step in a scope of its own inside flashtex-ci.slice (a child of
+    # flashtex.slice that caps the PC's two runners at 8G combined; the scope
+    # MemoryMax 8G, MemoryHigh 7G, no swap, nice 19: the owner's PC rule,
+    # 2026-12-12), never in the runner's own cgroup: a
     # reclaim stall there stalls the listener and GitHub drops the job
     # (nightly.yml's T4, 37423737667). No systemd --user, no step (it fails).
     defaults: &pc-scope
       run:
-        shell: systemd-run --user --scope --quiet --slice=flashtex.slice -p MemoryMax=10G -p MemoryHigh=9G -p MemorySwapMax=0 nice -n 10 bash --noprofile --norc -eo pipefail {0}
+        shell: systemd-run --user --scope --quiet --slice=flashtex-ci.slice -p MemoryMax=8G -p MemoryHigh=7G -p MemorySwapMax=0 nice -n 19 bash --noprofile --norc -eo pipefail {0}
     timeout-minutes: 30
     env: *build-env
     steps: *build-steps
@@ -1149,10 +1170,21 @@ jobs:
   # Fork safety (§9.3): gate_route=pc never on pull_request (and the PC jobs
   # repeat that guard); in the merge queue only when no queued pull request is
   # cross-repository, and any failed lookup counts as a fork.
+  # The gate on the NixOS PC, direct (lane CI-FLOW, 2026-12-12). Measured
+  # 2026-12-12 20:20-20:40Z: GitHub ran only 5-7 hosted jobs at once for this
+  # repository with ~240 runs queued, and a hosted job created then waited
+  # 35-55 minutes. A PC-routed merge group still had three hosted stages (plan,
+  # this supervisor, `CI required`), each waiting that long, while the PC sat
+  # idle. So in a merge group with the PC's switch on (plan's `pc_direct`),
+  # plan and `CI required` run on the PC as well, this supervisor is skipped,
+  # and `CI required` needs the PC jobs directly: no hosted job at all, and no
+  # fallback. A PC that is off holds the group until it is back (the merge
+  # queue's check timeout); switch FLASHTEX_SELFHOSTED_LINUX to 0 to send new
+  # groups to hosted runners.
   gate-pc:
     name: gate on the NixOS PC (supervisor)
     needs: [plan]
-    if: needs.plan.outputs.gate_route == 'pc' || needs.plan.outputs.engine_nixos == 'true'
+    if: (needs.plan.outputs.gate_route == 'pc' || needs.plan.outputs.engine_nixos == 'true') && needs.plan.outputs.pc_direct != 'true'
     runs-on: ubuntu-latest
     # the longest PC job's limit (checks-pc, 75) plus the wait
     timeout-minutes: 95
@@ -1329,6 +1361,13 @@ jobs:
       FLASHTEX_NO_ACTIVATE: "1"
       FLASHTEX_KEYCHAIN_OFF: "1"
       FLASHTEX_REVIEW_HISTORY_DIR: "off"
+      # EditorInstantTests' key budget over the same run's floor (keyBound):
+      # 100 ms on a Mac (whose floor p95 is 8-29 ms), 250 here. On this 3-vCPU
+      # VM's debug build, key -> glyph p95 while 20 compiles each publish 3,000
+      # problems was 60-270 ms over seven runs of main and #1922, against a
+      # floor of 27-256 ms, so floor + 100 failed one run in three. The
+      # freezes the tests guard against cost seconds a key (lane GATES).
+      FLASHTEX_EDITOR_KEY_BUDGET_MS: "250"
     steps:
       - uses: actions/checkout@v4
       - name: Select the newest stable Xcode
@@ -1800,7 +1839,14 @@ jobs:
       # queue) and, after the merge, its instruction budget on a self-hosted Mac
       - real-doc-gate
       - real-doc-instr
-    runs-on: ubuntu-latest
+      # The PC jobs, judged directly only when plan says `pc_direct` (a merge
+      # group on the PC); otherwise through gate-pc's outputs, as above. On
+      # the push to main a PC that is off holds this job until its shards run.
+      - build-pc
+      - quick-pc
+      - checks-pc
+      - engine-parity
+    runs-on: ${{ (vars.FLASHTEX_SELFHOSTED_LINUX == '1' && (github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.gate_only && inputs.gate_runner == 'pc'))) && fromJSON('["self-hosted","Linux","X64","flashtex-linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Every job that ran, passed
@@ -1823,6 +1869,15 @@ jobs:
           # A filter must not be able to skip parity by accident, so plan's
           # outputs going missing counts as "required" too.
           gate_pc = needs["gate-pc"].get("outputs", {})
+          pc_direct = plan_out.get("pc_direct") == "true"
+          if pc_direct:
+              # gate-pc was skipped by design: judge the PC jobs themselves.
+              legs = {k: needs[k]["result"] for k in ("build-pc", "quick-pc", "checks-pc")}
+              gate_pc = {"gate": "success" if all(v == "success" for v in legs.values()) else "failure",
+                         "engine": "success" if needs["engine-parity"]["result"] == "success" else "not passed"}
+              for k, v in legs.items():
+                  if v != "success":
+                      bad[k + " (the gate on the NixOS PC, direct)"] = v
           pc_engine = "success" if gate_pc.get("engine") == "success" else "not passed"
           if (os.environ["EVENT"] == "merge_group" and plan_out.get("engine") != "false"
                   and "success" not in (pc_engine,
