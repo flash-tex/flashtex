@@ -208,6 +208,10 @@ later.
   current one, after the call ended its own paragraph (`\par\noindent` sets the enclosing vertical
   list's `prev_graf` to 0 and may append `\parskip` there, with `nest_ptr`, the mode and `tail` back
   as they were; #2449).
+  Leaving the call's nest level is refused where it happens
+  (`pop_nest`), even when the level is pushed again before the end: on an empty paragraph,
+  `init_math` pops it and `push_math` pushes the display at the same level, `after_math` appends the
+  display below and `resume_par` pushes the paragraph again, with the same head (#2495).
 - **The page builder.** `\pagegoal` and the other `\page...` dimensions, `\deadcycles`,
   `\insertpenalties`, `\interactionmode`. At the end, the page and contribution lists, `page_so_far`,
   `last_glue`/`last_penalty`/`last_kern`, `output_active` and `insert_penalties` must be as at the
