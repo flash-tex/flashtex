@@ -64,6 +64,7 @@ pub mod statediff;
 pub mod system;
 pub mod ucnv;
 mod ucnv_sbcs;
+mod undefined;
 pub mod xetex_ext;
 
 pub use generated::Globals;
