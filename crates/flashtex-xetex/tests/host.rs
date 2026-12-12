@@ -1314,6 +1314,92 @@ fn a_reopened_document_goes_on_from_its_persisted_s0() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #2058: a persisted S₀ is not opened under another configuration than
+/// its run's, with the same command line: an environment variable kpathsea
+/// reads for a setting (`max_print_line`, which a run takes at its start
+/// and S₀ holds). A host opened with it set runs from the start and writes
+/// what a from-scratch compile with it writes; without `Key::check_config`
+/// it went on from S₀ (the log wrapped at the old width). A control with
+/// nothing changed goes on from S₀.
+#[test]
+fn a_persisted_s0_is_not_opened_under_another_environment() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flashtex-host-s0env-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let doc = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\n\\section{One}\\label{one}\nSome words, ffi. See section~\\ref{one}.\n\\typeout{A line longer than seventy-nine characters, so that the log wraps it where max_print_line says.}\n\\end{document}\n";
+    let (proj, out) = project(&dir, doc);
+    let cache = dir.join("cache");
+    let cache_s = cache.to_string_lossy().into_owned();
+    // one compile by a new host with `envs`; the host ends (and its S₀ is
+    // written); its start and outputs
+    let compile = |envs: &[(&str, &str)], tag: &str| -> (String, String, Vec<Vec<u8>>) {
+        let h = start_with(&dir, envs, &dir.join(format!("{tag}.err")));
+        let mut c = Client::connect(&h.sock).unwrap();
+        c.compile(&request(1, &proj, &out)).unwrap();
+        let (_, done) = events(&mut c, 1);
+        c.bye().unwrap();
+        let mut h = h;
+        let t = Instant::now();
+        while h.child.try_wait().unwrap().is_none() {
+            assert!(
+                t.elapsed() < Duration::from_secs(120),
+                "the host did not end"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let start = done
+            .get("starts")
+            .and_then(Json::as_array)
+            .and_then(|a| a.first())
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+        let got = ["main.pdf", "main.log", "main.aux"]
+            .iter()
+            .map(|n| std::fs::read(Path::new(&out).join(n)).unwrap_or_default())
+            .collect();
+        (
+            done.str_field("status").unwrap_or("").to_string(),
+            start,
+            got,
+        )
+    };
+    let base = [
+        ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+        ("FLASHTEX_S0_CACHE", cache_s.as_str()),
+    ];
+    let (status, _, _) = compile(&base, "first");
+    assert_eq!(status, "ok");
+    let (_, start, _) = compile(&base, "control");
+    assert_eq!(start, "s0", "the control goes on from S0");
+    let wide: Vec<(&str, &str)> = base
+        .iter()
+        .copied()
+        .chain([("max_print_line", "200")])
+        .collect();
+    let (status, start, got) = compile(&wide, "wide");
+    assert_eq!(status, "ok");
+    assert_eq!(
+        start, "fresh",
+        "another max_print_line refuses the stored S0"
+    );
+    let (_, _, want) = compile(
+        &[
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_INPROCESS", "0"),
+            ("max_print_line", "200"),
+        ],
+        "wide-ref",
+    );
+    for (n, (a, b)) in ["PDF", "log", ".aux"].iter().zip(got.iter().zip(&want)) {
+        assert!(a == b, "the {n} differs from a from-scratch compile's");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A persisted S₀ is saved when the engine is idle (`host::inproc`,
 /// `Engine::save_pending`): a keystroke right after a cold compile runs
 /// first. The file then written is the one a save made at once writes,
@@ -1341,6 +1427,12 @@ fn an_s0_saved_after_a_keystroke_is_the_one_saved_at_once() {
                 ("FLASHTEX_S0_CACHE", cache_s.as_str()),
                 // (no save before the second compile: it comes at once)
                 ("FLASHTEX_UNICODE_SAVE_IDLE_MS", "3000"),
+                // (no signature is racy: a stat signature's `racy` word says
+                // whether it was taken within 2 s of its file's times, so
+                // it depends on how long the runs took, not on what the
+                // save holds; the `.aux`'s one in S₀'s key was 1 at once
+                // and 0 after the keystroke on a loaded PC, #2528)
+                ("FLASHTEX_RACY_MS", "0"),
             ],
             &dir.join(format!("{tag}.err")),
         );
@@ -1454,11 +1546,28 @@ fn an_s0_saved_after_a_keystroke_is_the_one_saved_at_once() {
     );
     let edited = doc.replace("Some words", "Some more words");
     let later = saved(&dir.join("cache-b"), &[doc, &edited], "later");
+    // (the first byte that differs and is not volatile, with the three
+    // files' bytes around it, in hex)
+    let hex = |x: &[u8], p: usize| -> String {
+        x[p.saturating_sub(56)..(p + 24).min(x.len())]
+            .chunks(8)
+            .map(|c| c.iter().map(|b| format!("{b:02x}")).collect::<String>())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let unmasked =
+        (0..at_once.len().min(later.len())).find(|&p| !volatile[p] && at_once[p] != later[p]);
     assert!(
-        at_once.len() == later.len()
-            && (0..at_once.len()).all(|p| volatile[p] || at_once[p] == later[p]),
-        "the S0 saved after a keystroke differs from the one saved at once: {}",
-        diff(&at_once, &later)
+        at_once.len() == later.len() && unmasked.is_none(),
+        "the S0 saved after a keystroke differs from the one saved at once: {}; \
+         first byte not volatile: {unmasked:?}{}",
+        diff(&at_once, &later),
+        unmasked.map_or(String::new(), |p| format!(
+            "\n at once: {}\n again:   {}\n later:   {}",
+            hex(&at_once, p),
+            hex(&again, p),
+            hex(&later, p)
+        ))
     );
     let log = std::fs::read_to_string(dir.join("later.err")).unwrap_or_default();
     assert!(log.contains("\"saved_s0\""), "the save was made: {log}");
@@ -2196,6 +2305,100 @@ fn a_converged_run_writes_what_a_run_of_its_own_writes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The line-break iterator across a convergence restart from S0 (the run
+/// restarts at `s0`, and the convergence tests restore branches with
+/// `Globals::restore_branch`): the old run left XeTeX_ext.c's iterator
+/// open for the locale string `"zh"`; an edit to `"ja"` makes the same
+/// string number in the restarted run, so `linebreak_start` keeps whatever
+/// iterator the restore left open. The restarted run must break the
+/// Japanese text as a run of its own does (ICU's `line_normal`, not
+/// `line_cj`). #2238's test covers a restart from a page (ja-JP to zh-CN).
+#[test]
+fn a_restart_from_s0_reopens_the_line_break_iterator_it_had() {
+    let ipaex = texlive()
+        && flashtex_engine::system::find_file(
+            "ipaexm.ttf",
+            flashtex_engine::resolver::Format::TrueType,
+        )
+        .is_some();
+    if !ipaex {
+        eprintln!("skipped: no TeX Live or no ipaexm.ttf (TeX Live's ipaex)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flashtex-host-brk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let ja = "あぁいぃうぅえぇおぉかっきゃくゅけょこゎ「漢字」ー々ゝゞヽヾ…‥。、！？・ァアィイ";
+    let mut body = String::new();
+    for i in 1..=24 {
+        body.push_str(&format!("\\section{{Part {i}}}\n"));
+        if i == 4 {
+            body.push_str("\\XeTeXlinebreaklocale \"zh\"\n");
+        }
+        for _ in 0..3 {
+            body.push_str(&para.repeat(2));
+            if i >= 4 {
+                body.push_str(&ja.repeat(3));
+            }
+            body.push_str("\n\n");
+        }
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\setmainfont{{ipaexm.ttf}}\n\
+         \\XeTeXlinebreakskip=0pt plus 1pt\n\\begin{{document}}\n{body}\\end{{document}}\n"
+    );
+    let edited = doc.replacen(
+        "\\XeTeXlinebreaklocale \"zh\"",
+        "\\XeTeXlinebreaklocale \"ja\"",
+        1,
+    );
+    assert_ne!(doc, edited);
+    let sub = dir.join("run");
+    let (proj, out) = project(&sub, &doc);
+    let err = sub.join("host.err");
+    let o = Path::new(&out);
+    let compile = |c: &mut Client, id: i64, text: &str| {
+        let mut r = request(id, &proj, &out);
+        r.buffers = vec![("main.tex".into(), text.to_string())];
+        c.compile(&r).unwrap();
+        events(c, id).1
+    };
+    let h = start_with(
+        &sub,
+        &[
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+        ],
+        &err,
+    );
+    let mut c = Client::connect(&h.sock).unwrap();
+    compile(&mut c, 1, &doc);
+    compile(&mut c, 2, &doc);
+    let done = compile(&mut c, 3, &edited);
+    let got = std::fs::read(o.join("main.pdf")).unwrap();
+    c.bye().unwrap();
+    drop(h);
+    let log = std::fs::read_to_string(&err).unwrap();
+    assert!(log.contains("[conv]"), "no restart from a page: {log}");
+    let h = start_with(
+        &sub,
+        &[
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_INPROCESS", "0"),
+        ],
+        &sub.join("host2.err"),
+    );
+    let mut c = Client::connect(&h.sock).unwrap();
+    compile(&mut c, 1, &edited);
+    compile(&mut c, 2, &edited);
+    let want = std::fs::read(o.join("main.pdf")).unwrap();
+    c.bye().unwrap();
+    drop(h);
+    assert!(got == want, "the PDFs differ ({done:?}): {log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The convergence jump with unicode-math (changes/checkpoint.ch, "Dead
 /// native characters"): every script in an OpenType math font leaves a
 /// native character node xetex.web never frees, at a place that moves with
@@ -2547,6 +2750,16 @@ fn the_font_lists_name_the_families_a_lookup_finds() {
 /// vouched for by the kernel's events at the next compile's check of S₀
 /// (no `stat`), and a change to it is still seen: the compile after it
 /// runs the preamble again.
+///
+/// The host runs with no racy window (`FLASHTEX_RACY_MS=0`, as
+/// `flashtex_runtime::fswatch`'s own test): a signature is racy, and never
+/// kept, within 2 s of the file's modification time *or its change time*
+/// (`StatSig`), and the change time of a file just written cannot be put
+/// back. With the window, the second compile's check kept the signature
+/// only where the first two compiles took over 2 s: a cold format build,
+/// or a slow runner. A warm M5 Pro takes 0.6 s, and the test failed there
+/// every time (main's `rust flashtex-xetex (macos-15)`, run 42912571683).
+/// Without the window the change is seen by the watcher's event alone.
 #[test]
 fn files_outside_the_document_are_watched_and_their_changes_seen() {
     if !texlive() {
@@ -2555,17 +2768,12 @@ fn files_outside_the_document_are_watched_and_their_changes_seen() {
     }
     let dir = std::env::temp_dir().join(format!("flashtex-host-fswatch-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    // the file outside the document, its time in the past (a signature taken
-    // within its file's time tick is racy: compared by content, not kept)
+    // the file outside the document
     let ext = dir.join("ext").join("ext.tex");
     std::fs::create_dir_all(ext.parent().unwrap()).unwrap();
-    let write_ext = |word: &str, ago: u64| {
-        std::fs::write(&ext, format!("\\def\\extword{{{word}}}\n")).unwrap();
-        let f = std::fs::File::options().write(true).open(&ext).unwrap();
-        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(ago))
-            .unwrap();
-    };
-    write_ext("Alpha", 7200);
+    let write_ext =
+        |word: &str| std::fs::write(&ext, format!("\\def\\extword{{{word}}}\n")).unwrap();
+    write_ext("Alpha");
     let ext = std::fs::canonicalize(&ext).unwrap();
     let doc = |body: &str| {
         format!(
@@ -2576,7 +2784,11 @@ fn files_outside_the_document_are_watched_and_their_changes_seen() {
     };
     let (proj, out) = project(&dir, &doc("One"));
     let err = dir.join("host.err");
-    let h = start_with(&dir, &[("FLASHTEX_FSWATCH_DEBUG", "1")], &err);
+    let h = start_with(
+        &dir,
+        &[("FLASHTEX_FSWATCH_DEBUG", "1"), ("FLASHTEX_RACY_MS", "0")],
+        &err,
+    );
     let mut c = Client::connect(&h.sock).unwrap();
     let log = || std::fs::read_to_string(Path::new(&out).join("main.log")).unwrap();
     let compile = |c: &mut Client, id: i64, text: String| {
@@ -2592,9 +2804,10 @@ fn files_outside_the_document_are_watched_and_their_changes_seen() {
     // signature from the watcher's first `stat` of it
     compile(&mut c, 2, doc("Two"));
     assert!(log().contains("EXT:Alpha"), "{}", log());
-    // the file changes (another time in the past): the next compile's check
-    // sees its event, `stat`s it again, and the preamble runs again
-    write_ext("Beta", 3600);
+    // the file changes (to another length: its signature differs on any
+    // file system's time stamps): the next compile's check sees its event,
+    // `stat`s it again, and the preamble runs again
+    write_ext("Beta");
     compile(&mut c, 3, doc("Two"));
     assert!(log().contains("EXT:Beta"), "{}", log());
     c.bye().unwrap();
