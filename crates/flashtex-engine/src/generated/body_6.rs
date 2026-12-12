@@ -25,7 +25,7 @@ impl Globals {
         let mut p: halfword = 0; // §929
         let mut r: halfword = 0; // §929
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         // goto labels: restart, exit
         let mut __goto_1: i32 = 0;
         'l_dispatch_1: loop {
@@ -156,9 +156,9 @@ impl Globals {
         let mut clr: scaled = 0; // §933
         let mut t: small_number = 0; // §933
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         p = __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].int();
         if (p >= self.hi_mem_min) {
             {
@@ -277,9 +277,9 @@ impl Globals {
         let mut delta1: scaled = 0; // §939
         let mut delta2: scaled = 0; // §939
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         self.cur_style = style;
         // §880
         {
@@ -328,9 +328,9 @@ impl Globals {
         let mut max_d: scaled = 0; // §903
         let mut delta: scaled = 0; // §903
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         mlist = self.cur_mlist;
         penalties = self.mlist_penalties;
         style = self.cur_style;
@@ -831,7 +831,7 @@ impl Globals {
     pub fn push_alignment(&mut self) {
         let mut p: halfword = 0; // §949
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         p = self.get_node(align_stack_node_size);
         { let __v1063 = self.align_ptr; __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v1063); }
         { let __v1064 = self.cur_align; __av_mem[crate::ix::U((p) as usize)].set_hh_lh(__v1064); }
@@ -854,7 +854,7 @@ impl Globals {
     pub fn pop_alignment(&mut self) {
         let mut p: halfword = 0; // §949
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         {
             { let __ix1073 = self.cur_head; let __v1074 = self.avail; __av_mem[crate::ix::U((__ix1073) as usize)].set_hh_rh(__v1074); }
             self.avail = self.cur_head;
@@ -889,7 +889,7 @@ impl Globals {
     // §959
     pub fn get_preamble_token(&mut self) {
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         'l_restart_b: loop {
             self.get_token();
             while ((self.cur_chr == span_code) && (self.cur_cmd == tab_mark)) {
@@ -931,9 +931,9 @@ impl Globals {
         let mut save_cs_ptr: halfword = 0; // §951
         let mut p: halfword = 0; // §951
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_done_f: {
             save_cs_ptr = self.cur_cs;
             self.push_alignment();
@@ -1116,7 +1116,7 @@ impl Globals {
     // §964
     pub fn init_span(&mut self, mut p: halfword) {
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         self.push_nest();
         if (self.cur_list.mode_field == (105i32).wrapping_neg()) {
             self.cur_list.aux_field.set_hh_lh(1000i32);
@@ -1137,7 +1137,7 @@ impl Globals {
     // §963
     pub fn init_row(&mut self) {
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         self.push_nest();
         self.cur_list.mode_field = ((106i32).wrapping_neg()).wrapping_sub(self.cur_list.mode_field);
         if (self.cur_list.mode_field == (105i32).wrapping_neg()) {
@@ -1166,7 +1166,7 @@ impl Globals {
     // §965
     pub fn init_col(&mut self) {
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         { let __ix1098 = (self.cur_align).wrapping_add(5i32); let __v1099 = self.cur_cmd; __av_mem[crate::ix::U((__ix1098) as usize)].set_hh_lh(__v1099); }
         if (self.cur_cmd == omit) {
             self.align_state = 0i32;
@@ -1194,7 +1194,7 @@ impl Globals {
         let mut o: glue_ord = 0; // §968
         let mut n: halfword = 0; // §968
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             if (self.cur_align == null) {
                 self.confusion(1332i32);
@@ -1411,9 +1411,9 @@ impl Globals {
     pub fn fin_row(&mut self) {
         let mut p: halfword = 0; // §976
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         if (self.cur_list.mode_field == (105i32).wrapping_neg()) {
             {
                 p = self.hpack(__av_mem[crate::ix::U((self.cur_list.head_field) as usize)].hh().rh(), 0i32, additional);
@@ -1467,9 +1467,9 @@ impl Globals {
         let mut rule_save: scaled = 0; // §977
         let mut aux_save: memory_word = memory_word::default(); // §977
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         if (self.cur_group != align_group) {
             self.confusion(1338i32);
         }
@@ -1942,9 +1942,9 @@ impl Globals {
         let mut finite_shrink: halfword = 0;
         let mut q: halfword = 0; // §1003
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         if self.no_shrink_error_yet {
             {
                 self.no_shrink_error_yet = false;
@@ -2048,7 +2048,7 @@ impl Globals {
         let mut t: halfword = 0; // §1006
         let mut run: bool = false; // §1006
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         if ((((((__av_mem[crate::ix::U((l) as usize)].hh().rh() != null) && (__av_mem[crate::ix::U((l) as usize)].hh().b0() == hlist_node)) && (__av_mem[crate::ix::U(((l).wrapping_add(1i32)) as usize)].int() == 0i32)) && (__av_mem[crate::ix::U(((l).wrapping_add(3i32)) as usize)].int() == 0i32)) && (__av_mem[crate::ix::U(((l).wrapping_add(2i32)) as usize)].int() == 0i32)) && (__av_mem[crate::ix::U(((l).wrapping_add(5i32)) as usize)].hh().rh() == null)) {
             l = __av_mem[crate::ix::U((l) as usize)].hh().rh();
         } else {
@@ -2109,7 +2109,7 @@ impl Globals {
         let mut t: halfword = 0; // §1006
         let mut run: bool = false; // §1006
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         find_protchar_right = null;
         if (r == null) {
             return find_protchar_right;
@@ -2172,7 +2172,7 @@ impl Globals {
         let mut r: halfword = 0; // §1006
         let mut n: i32 = 0; // §1006
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_done_f: {
             if (__av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].hh().rh() == null) {
                 l = self.first_p;
@@ -2260,9 +2260,9 @@ impl Globals {
         let mut shortfall: scaled = 0; // §1007
         let mut g: scaled = 0; // §1845
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             // §1008
             if ((((pi) as i64).abs()) >= ((inf_penalty) as i64)) {
@@ -3227,9 +3227,9 @@ impl Globals {
         let mut cur_line: halfword = 0; // §1054
         let mut LR_ptr: halfword = 0; // §1054
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         LR_ptr = self.cur_list.eTeX_aux_field;
         // §1055
         q = __av_mem[crate::ix::U(((self.best_bet).wrapping_add(1i32)) as usize)].hh().rh();
@@ -3721,7 +3721,7 @@ impl Globals {
         let mut w: scaled = 0; // §1084
         let mut k: font_index = 0; // §1084
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         // goto labels: continue, done
         let mut __goto_1: i32 = 0;
         'l_dispatch_1: loop {
@@ -4103,7 +4103,7 @@ impl Globals {
         let mut k: str_number = 0; // §1107
         let mut u: pool_pointer = 0; // §1107
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             'l_common_ending_f: {
                 'l_found2_f: {
@@ -4746,9 +4746,9 @@ impl Globals {
         let mut first_child: bool = false; // §1138
         let mut c: ASCII_code = 0; // §1138
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         if self.trie_not_ready {
             {
                 'l_done_f: {
@@ -5214,9 +5214,9 @@ impl Globals {
         let mut j: small_number = 0; // §1071
         let mut c: i32 = 0; // §1071
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_done_f: {
             self.pack_begin_line = self.cur_list.ml_field;
             // §993
@@ -6161,7 +6161,7 @@ impl Globals {
         let mut j: quarterword = 0; // §1680
         let mut s: str_number = 0; // §1680
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_done_f: {
             p = self.nest_ptr;
             { let __v1516 = self.cur_list; self.nest[crate::ix::U((p) as usize)] = __v1516; }
@@ -6412,9 +6412,9 @@ impl Globals {
         let mut u: pool_pointer = 0; // §1112
         let mut v: pool_pointer = 0; // §1112
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             'l_not_found1_f: {
                 self.scan_left_brace();
@@ -6659,7 +6659,7 @@ impl Globals {
         let mut q: halfword = 0; // §1146
         let mut r: halfword = 0; // §1146
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         prev_p = temp_head;
         __av_mem[crate::ix::U((temp_head) as usize)].set_hh_rh(p);
         while (p != null) {
@@ -6761,9 +6761,9 @@ impl Globals {
         let mut prev_dp: scaled = 0; // §1148
         let mut t: small_number = 0; // §1148
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_done_f: {
             prev_p = p;
             least_cost = awful_bad;
@@ -6972,7 +6972,7 @@ impl Globals {
         let mut do_marks: bool = false;
         let mut i: small_number = 0; // §1826
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         if (l < 4i32) {
             {
                 {
@@ -7115,9 +7115,9 @@ impl Globals {
         let mut p: halfword = 0; // §1155
         let mut q: halfword = 0; // §1155
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             'l_done_f: {
                 self.cur_val = n;
@@ -7309,7 +7309,7 @@ impl Globals {
     // §1165
     pub fn freeze_page_specs(&mut self, mut s: small_number) {
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         self.page_contents = s;
         { let __v1559 = __av_eqtb[crate::ix::U(((29907i32) - 1) as usize)].int(); self.page_so_far[crate::ix::U((0i32) as usize)] = __v1559; }
         self.page_max_depth = __av_eqtb[crate::ix::U(((29908i32) - 1) as usize)].int();
@@ -7340,7 +7340,7 @@ impl Globals {
     // §1170
     pub fn box_error(&mut self, mut n: eight_bits) {
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         self.error();
         self.begin_diagnostic();
         self.print_nl(1010i32);
@@ -7356,9 +7356,9 @@ impl Globals {
     pub fn ensure_vbox(&mut self, mut n: eight_bits) {
         let mut p: halfword = 0; // §1171
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         p = __av_eqtb[crate::ix::U((((box_base).wrapping_add(n)) - 1) as usize)].hh().rh();
         if (p != null) {
             if (__av_mem[crate::ix::U((p) as usize)].hh().b0() == hlist_node) {
@@ -7412,9 +7412,9 @@ impl Globals {
         let mut save_vfuzz: scaled = 0; // §1190
         let mut save_split_top_skip: halfword = 0; // §1190
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             // §1191
             if (__av_mem[crate::ix::U((self.best_page_break) as usize)].hh().b0() == penalty_node) {
@@ -7774,9 +7774,9 @@ impl Globals {
         let mut h: scaled = 0; // §1172
         let mut w: scaled = 0; // §1172
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             if ((__av_mem[crate::ix::U((contrib_head) as usize)].hh().rh() == null) || self.output_active) {
                 break 'l_exit_f;
@@ -8246,9 +8246,9 @@ impl Globals {
     pub fn app_space(&mut self) {
         let mut q: halfword = 0; // §1222
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         if ((self.cur_list.aux_field.hh().lh() >= 2000i32) && (__av_eqtb[crate::ix::U(((26641i32) - 1) as usize)].hh().rh() != zero_glue)) {
             q = self.new_param_glue(xspace_skip_code);
         } else {
@@ -8377,9 +8377,9 @@ impl Globals {
     pub fn its_all_over(&mut self) -> bool {
         let mut its_all_over: bool = false;
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             if self.privileged() {
                 {
@@ -8422,7 +8422,7 @@ impl Globals {
     pub fn append_glue(&mut self) {
         let mut s: small_number = 0; // §1239
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         s = self.cur_chr;
         match s {
             fil_code => {
@@ -8465,7 +8465,7 @@ impl Globals {
     pub fn append_kern(&mut self) {
         let mut s: quarterword = 0; // §1240
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         s = self.cur_chr;
         self.scan_dimen((s == mu_glue), false, false);
         {
@@ -8489,7 +8489,7 @@ impl Globals {
     pub fn off_save(&mut self) {
         let mut p: halfword = 0; // §1243
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         if (self.cur_group == bottom_level) {
             // §1245
             {
@@ -8618,7 +8618,7 @@ impl Globals {
     // §1249
     pub fn normal_paragraph(&mut self) {
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         if (__av_eqtb[crate::ix::U(((29296i32) - 1) as usize)].int() != 0i32) {
             self.eq_word_define(29296i32, 0i32);
         }
@@ -8644,7 +8644,7 @@ impl Globals {
         let mut p: halfword = 0; // §1254
         let mut a: small_number = 0; // §1254
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         if (box_context < box_flag) {
             // §1255
             {
@@ -8799,9 +8799,9 @@ impl Globals {
         let mut k: halfword = 0; // §1258
         let mut n: halfword = 0; // §1258
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             match self.cur_chr {
                 box_code => {
@@ -9100,9 +9100,9 @@ impl Globals {
         let mut p: halfword = 0; // §1265
         let mut d: scaled = 0; // §1265
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         d = __av_eqtb[crate::ix::U(((29910i32) - 1) as usize)].int();
         self.unsave();
         self.save_ptr = (self.save_ptr).wrapping_sub(3i32);
@@ -9152,9 +9152,9 @@ impl Globals {
     // §1270
     pub fn new_graf(&mut self, mut indented: bool) {
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         self.cur_list.pg_field = 0i32;
         if ((self.cur_list.mode_field == vmode) || (self.cur_list.head_field != self.cur_list.tail_field)) {
             {
@@ -9198,9 +9198,9 @@ impl Globals {
         let mut p: halfword = 0; // §1272
         let mut q: halfword = 0; // §1272
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         if (self.cur_chr > 0i32) {
             {
                 p = self.new_null_box();
@@ -9289,7 +9289,7 @@ impl Globals {
     // §1278
     pub fn begin_insert_or_adjust(&mut self) {
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         if (self.cur_cmd == vadjust) {
             self.cur_val = 255i32;
         } else {
@@ -9341,7 +9341,7 @@ impl Globals {
         let mut p: halfword = 0; // §1280
         let mut c: halfword = 0; // §1280
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         if (self.cur_chr == 0i32) {
             c = 0i32;
         } else {
@@ -9364,7 +9364,7 @@ impl Globals {
     // §1282
     pub fn append_penalty(&mut self) {
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         self.scan_int();
         {
             self.prev_tail = self.cur_list.tail_field;
@@ -9388,7 +9388,7 @@ impl Globals {
         let mut tx: halfword = 0; // §1284
         let mut m: quarterword = 0; // §1284
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             if ((self.cur_list.mode_field == vmode) && (self.cur_list.tail_field == self.cur_list.head_field)) {
                 // §1285
@@ -9496,9 +9496,9 @@ impl Globals {
         let mut r: halfword = 0; // §1289
         let mut c: i32 = 0; // §1289
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             'l_done_f: {
                 if (self.cur_chr > copy_code) {
@@ -9604,7 +9604,7 @@ impl Globals {
         let mut p: halfword = 0; // §1292
         let mut f: internal_font_number = 0; // §1292
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             if (self.cur_list.tail_field != self.cur_list.head_field) {
                 {
@@ -9640,9 +9640,9 @@ impl Globals {
         let mut p: halfword = 0; // §1296
         let mut c_node: halfword = 0; // §1296
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         {
             self.prev_tail = self.cur_list.tail_field;
             { let __ix1718 = self.cur_list.tail_field; let __v1719 = self.new_disc(); __av_mem[crate::ix::U((__ix1718) as usize)].set_hh_rh(__v1719); }
@@ -9698,7 +9698,7 @@ impl Globals {
         let mut q: halfword = 0; // §1298
         let mut n: i32 = 0; // §1298
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             'l_done_f: {
                 self.unsave();
@@ -9851,9 +9851,9 @@ impl Globals {
         let mut delta: scaled = 0; // §1302
         let mut i: four_quarters = four_quarters::default(); // §1302
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         self.scan_char_num();
         f = __av_eqtb[crate::ix::U(((cur_font_loc) - 1) as usize)].hh().rh();
         p = self.new_character(f, self.cur_val);
