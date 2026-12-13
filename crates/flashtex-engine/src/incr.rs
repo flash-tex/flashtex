@@ -590,6 +590,10 @@ struct Obs {
     /// old run had made at its end: one after a checkpoint is a barrier
     /// there (DESIGN.md §5.3).
     old_effects_end: usize,
+    /// The old run's external effects, all of them (`old_effects_end`):
+    /// those after a convergence point that `Obs::later_effects_kept`
+    /// shows would do the same are no barrier.
+    old_effects: std::sync::Arc<Vec<system::ExternalEffect>>,
     /// DESIGN.md §5.3 rule (c): the edits' line shifts (`crate::lineshift`).
     shifts: Vec<crate::lineshift::Shift>,
     /// The line shifts each old page checkpoint still owes (`Reloc`): its
@@ -1098,7 +1102,19 @@ impl Obs {
         // before the first one are kept, and the run goes on live from the
         // last page checkpoint before it (`rerun_point`, `after_run`), which
         // re-does it and everything after it.
-        let barrier_later = o.effects_len < self.old_effects_end;
+        // An effect a deterministic tool made, whose run would read the
+        // same and leave what it left (`later_effects_kept`), is no
+        // barrier: keeping the pages after it is re-doing it.
+        let barrier_later = o.effects_len < self.old_effects_end
+            && match self.later_effects_kept(g, &o, new) {
+                Ok(()) => false,
+                Err(why) => {
+                    if self.debug {
+                        eprintln!("[incr] a later external effect is a barrier: {why}");
+                    }
+                    true
+                }
+            };
         // DESIGN.md §5.3 rule (c): the old run's first read or print of a
         // line number from here on that the edit may have moved
         // (`crate::lineshift`) is a barrier too; and the run goes on live
@@ -1129,6 +1145,17 @@ impl Obs {
             .find(|p| self.changed.contains(p))
         {
             return Err(format!("the old run reads the changed {p} later"));
+        }
+        // (b'') ... nor a file one of the new run's commands rewrote since
+        // the compile began: `changed` is what had changed when it began.
+        // imakeidx's `\printindex` reads the `.ind` its makeindex just
+        // wrote, and `theindex`'s `\twocolumn` ships a page with the file
+        // open: an index entry edited before it, the old run's later pages
+        // held the old index.
+        if let Some(p) = self.rewritten_since_read(&o, new, from, until) {
+            return Err(format!(
+                "the old run reads {p} later, which a command rewrote"
+            ));
         }
         // (b') ... nor a file one of the runs writes (DESIGN.md §5.3's
         // barrier "`\read` of a file written in this run"): what the new run
@@ -1625,6 +1652,186 @@ impl Obs {
             }
         }
         self.probe_shifts = self.shifts.clone();
+        Ok(())
+    }
+
+    /// A file the old run reads from its checkpoint record `o` on (a stream
+    /// open there, or a later read before `until`, the journal's index)
+    /// that a command of the new run (an external effect it made since its
+    /// restart: one not in the old run's list) has rewritten since the old
+    /// run read it, if any. Not the edited files (`changed`, test (b) and
+    /// the edits' remap) nor those the runs write (test (b')).
+    fn rewritten_since_read(
+        &self,
+        o: &ExtRecord,
+        new: &ExtRecord,
+        from: usize,
+        until: usize,
+    ) -> Option<String> {
+        let live = system::external_effects();
+        let kept = live
+            .iter()
+            .zip(self.old_effects.iter())
+            .take_while(|(a, b)| a.seq == b.seq)
+            .count();
+        if new.effects_len <= kept {
+            return None;
+        }
+        let norm = |p: &str| p.strip_prefix("./").unwrap_or(p).to_string();
+        let outs = system::outputs_since(0);
+        let skip = |p: &str| {
+            let n = norm(p);
+            p.is_empty()
+                || self.changed.iter().any(|c| norm(c) == n)
+                || self.old_outputs.contains(&n)
+                || outs.iter().any(|x| norm(x) == n)
+        };
+        let all = &self.old_journal_all;
+        let open = o.files.iter().filter_map(|f| match &f.stream {
+            Stream::In { path, .. } => all[..from.min(all.len())]
+                .iter()
+                .rev()
+                .find(|r| r.path == *path && r.closed_at.is_none()),
+            _ => None,
+        });
+        let later = all[from.min(all.len())..until.min(all.len())]
+            .iter()
+            .filter(|r| r.closed_at.is_none());
+        let mut seen: HashMap<&str, bool> = HashMap::new();
+        for r in open.chain(later) {
+            if skip(&r.path) {
+                continue;
+            }
+            let same = *seen.entry(r.path.as_str()).or_insert_with(|| {
+                StatSig::of(&r.path).as_ref() == Some(&r.stat)
+                    || std::fs::read(&r.path)
+                        .ok()
+                        .is_some_and(|d| crate::persist::hash128(&d) == r.hash)
+            });
+            if !same {
+                return Some(r.path.clone());
+            }
+        }
+        None
+    }
+
+    /// Whether every external effect the old run made after its checkpoint
+    /// record `o` (DESIGN.md §5.3's barriers) would be made again exactly
+    /// as it was by the run that converges here: each is a run of a
+    /// deterministic tool the engine runs itself (`\write18` to makeindex,
+    /// `system::ToolMemo`) that would read what it read and that left
+    /// what is on disk now. Then keeping the old run's later pages is
+    /// re-doing them, as latexmk reruns a tool only when its inputs
+    /// changed, and a miss leaves the effect a barrier, re-done live.
+    ///
+    /// The run that converges goes on as the old run did (the rest of the
+    /// test), so it would run the same commands, and each tool's inputs:
+    ///
+    /// * a file the runs write (an index's `.idx`): open in both here with
+    ///   the same bytes (`written_same`: the jump puts the old run's later
+    ///   bytes after them, so it holds what the old run's tool read), or
+    ///   open in neither and holding now what the tool read (if the old
+    ///   run writes it again first, it writes what it wrote: the bytes the
+    ///   tool read);
+    /// * a file an earlier one of these tools wrote: what that one wrote;
+    /// * any other file, a style file kpathsea found, a name's
+    ///   readability: the same now.
+    ///
+    /// What they wrote is on disk now as the last of them left each file
+    /// (none of the new run's commands wrote it since).
+    fn later_effects_kept(
+        &self,
+        g: &Globals,
+        o: &ExtRecord,
+        new: &ExtRecord,
+    ) -> Result<(), String> {
+        let later = self
+            .old_effects
+            .get(o.effects_len..self.old_effects_end)
+            .ok_or("the old run's effects are not known")?;
+        let live = system::outputs_since(0);
+        // the files the runs write, by `file_key`
+        let tex: HashMap<String, &str> = self
+            .old_outputs
+            .iter()
+            .map(String::as_str)
+            .chain(live.iter().map(String::as_str))
+            .map(|p| (system::file_key(p), p))
+            .collect();
+        let open = |r: &ExtRecord, p: &str| {
+            let k = system::out_key(p);
+            r.files.iter().any(|f| match &f.stream {
+                Stream::Out { path, .. } | Stream::In { path, .. } => system::out_key(path) == k,
+                _ => false,
+            })
+        };
+        let mut left: HashMap<String, Option<[u64; 2]>> = HashMap::new();
+        for e in later {
+            let cmd = || String::from_utf8_lossy(&e.command).into_owned();
+            let m = e
+                .memo
+                .as_ref()
+                .ok_or_else(|| format!("{} {} is no tool run it can keep", e.kind, cmd()))?;
+            for (name, found) in &m.lookups {
+                #[cfg(feature = "makeindex")]
+                let now = crate::makeindex::find_ist_now(name);
+                #[cfg(not(feature = "makeindex"))]
+                let now: Option<Vec<u8>> = None;
+                if now != *found {
+                    return Err(format!("{}: its style file is found elsewhere now", cmd()));
+                }
+            }
+            for (p, h) in &m.reads {
+                let k = system::file_key(p);
+                if let Some(w) = left.get(&k) {
+                    if w != h {
+                        return Err(format!(
+                            "{}: {p} is not what the tool before it left",
+                            cmd()
+                        ));
+                    }
+                    continue;
+                }
+                let same = match tex.get(&k) {
+                    Some(t) => {
+                        written_same(g, o, new, t)
+                            || (!open(o, t)
+                                && !open(new, t)
+                                && h.is_some()
+                                && system::read_logical(t)
+                                    .ok()
+                                    .map(|d| crate::persist::hash128(&d))
+                                    == *h)
+                    }
+                    None if system::is_own_output(p) => false,
+                    None => system::tool_read_hash(p) == Ok(*h),
+                };
+                if !same {
+                    return Err(format!("{}: {p} would be read with other bytes", cmd()));
+                }
+            }
+            for (p, ok) in &m.access {
+                let k = system::file_key(p);
+                let now = match left.get(&k) {
+                    Some(w) => w.is_some(),
+                    None => match tex.get(&k) {
+                        Some(t) => written_same(g, o, new, t) || system::readable(p),
+                        None => system::readable(p),
+                    },
+                };
+                if now != *ok {
+                    return Err(format!("{}: whether {p} is readable has changed", cmd()));
+                }
+            }
+            for (p, h) in &m.writes {
+                left.insert(system::file_key(p), *h);
+            }
+        }
+        for (k, h) in &left {
+            if tex.contains_key(k) || system::disk_hash(k) != *h {
+                return Err(format!("{k} is not as the old run's tool left it"));
+            }
+        }
         Ok(())
     }
 
@@ -6867,6 +7074,7 @@ impl Session {
             old_last_byte_reads_end: None,
             old_matrix_uses_end: None,
             old_effects_end: 0,
+            old_effects: Default::default(),
             shifts: vec![],
 
             old_lines: HashMap::new(),
@@ -7077,6 +7285,7 @@ impl Session {
         obs.old_last_byte_reads_end = Some(crate::pdftex::last_byte_reads());
         obs.old_matrix_uses_end = Some(crate::pdftex::matrix_uses());
         obs.old_effects_end = system::external_effects_len();
+        obs.old_effects = std::sync::Arc::new(system::external_effects());
         obs.changed_lookup_last = self.changed_lookup_last;
         crate::os::phase_mark('f');
         let t1 = Instant::now();
