@@ -3341,7 +3341,7 @@ impl Observer for Obs {
             // PROTECT_PAGES pages): the first keystroke after a cold open
             // of Infinite Descent x2 spent 124 of its 224 ms here, merging
             // the open's checkpoints around the new cursor, before its page.
-            if self.newer_waiting(g) || (self.first_incremental && !self.edit_out) {
+            if self.newer_waiting(g) {
                 self.thin_due = true;
             } else {
                 self.thin(g);
