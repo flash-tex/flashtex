@@ -29,20 +29,16 @@ struct Run {
 
 /// Run `\input t` in INITEX with the intrinsics in `mode`.
 fn run(dir: &Path, mode: &str, names: &str) -> Run {
-    run_in(dir, mode, names, false)
+    run_args(dir, mode, names, &["-ini", "\\input t"])
 }
 
-/// [`run`], in e-TeX mode with `etex`.
-fn run_in(dir: &Path, mode: &str, names: &str, etex: bool) -> Run {
+/// [`run`] with the command line `args`.
+fn run_args(dir: &Path, mode: &str, names: &str, args: &[&str]) -> Run {
     let pool = Path::new(env!("CARGO_MANIFEST_DIR")).join("pdftex.pool");
     let stats = dir.join(format!("stats-{mode}.txt"));
     let _ = std::fs::remove_file(&stats);
     let out = Command::new(env!("CARGO_BIN_EXE_flashtex-initex"))
-        .args(if etex {
-            &["-ini", "-etex", "\\input t"][..]
-        } else {
-            &["-ini", "\\input t"][..]
-        })
+        .args(args)
         .current_dir(dir)
         .env("FLASHTEX_POOL", pool)
         .env("FLASHTEX_RESOLVER", "cwd")
@@ -80,16 +76,35 @@ fn stat(stats: &str, key: &str) -> u64 {
 /// Run `src` off, on and verify; the logs must agree and the verifier find
 /// nothing. Returns the "on" statistics.
 fn check(tag: &str, src: &str) -> String {
-    check_in(tag, src, false)
+    check_with(tag, src, &[], &["-ini", "\\input t"])
+}
+
+/// [`check`] in e-TeX's mode.
+fn check_etex(tag: &str, src: &str) -> String {
+    check_with(tag, src, &[], &["-ini", "-etex", "\\input t"])
 }
 
 /// [`check`], in e-TeX mode with `etex`.
 fn check_in(tag: &str, src: &str, etex: bool) -> String {
+    let args: &[&str] = if etex {
+        &["-ini", "-etex", "\\input t"]
+    } else {
+        &["-ini", "\\input t"]
+    };
+    check_with(tag, src, &[], args)
+}
+
+/// [`check`] with `files` (name, bytes) next to `t.tex`, and the command
+/// line `args`.
+fn check_with(tag: &str, src: &str, files: &[(&str, &[u8])], args: &[&str]) -> String {
     let d = scratch(tag);
+    for (n, b) in files {
+        std::fs::write(d.join(n), b).unwrap();
+    }
     std::fs::write(d.join("t.tex"), src).unwrap();
-    let off = run_in(&d, "off", "hook", etex);
-    let on = run_in(&d, "on", "hook", etex);
-    let verify = run_in(&d, "verify", "hook", etex);
+    let off = run_args(&d, "off", "hook", args);
+    let on = run_args(&d, "on", "hook", args);
+    let verify = run_args(&d, "verify", "hook", args);
     assert_eq!(off.log, on.log, "{tag}: log with intrinsics on differs");
     assert_eq!(
         off.log, verify.log,
@@ -245,6 +260,46 @@ fn impure_macro_is_not_replayed() {
         let s = check(tag, &src);
         assert_eq!(stat(&s, "replays"), 0, "{tag}: {s}");
     }
+}
+
+/// `print_cs` prints a control symbol with a space after it when its
+/// character is a letter, so a run that prints one (here e-TeX's
+/// `\detokenize`, which `\edef`'s `scan_toks` runs itself, not through
+/// `expand`) reads that character's category. Before, nothing recorded it:
+/// the hook kept replaying `\@ ` after `\@` stopped being a letter.
+#[test]
+fn a_printed_control_symbol_reads_its_characters_category() {
+    let s = check_etex(
+        "detok",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\scrollmode\\catcode`\\@=11\n\
+         \\def\\hook{\\edef\\w{\\detokenize{\\@}}}\n\
+         \\hook\\hook\\message{[\\meaning\\w]}\\catcode`\\@=12\n\
+         \\hook\\message{[\\meaning\\w]}\\hook\\message{[\\meaning\\w]}\\end\n",
+    );
+    // calls 2 and 4 replay; call 3 sees the new category and records again
+    assert_eq!(stat(&s, "replays"), 2, "{s}");
+    assert_eq!(stat(&s, "Deps"), 1, "{s}");
+}
+
+#[test]
+fn everyeof_read_past_the_run_is_not_the_runs() {
+    // (#2199) `\\count1=5` reads on past the body for more digits; at the
+    // end of `u.tex` e-TeX pushes `\\everyeof` at the input level the body
+    // had, so `7\\relax` looked like the run's own. Once `\\everyeof` is
+    // `8\\relax` the count is 58, not the recorded 57: such a read is past
+    // the run and abandons the recording. (`\\relax` first: a call that is
+    // the first token of an `\\input` file is not offered.)
+    let s = check_with(
+        "everyeof",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\hook{\\global\\count1=5}\\def\\show{\\message{[\\the\\count1]}}\n\
+         \\everyeof{7\\relax}\\input u \\show\\input u \\show\\input u \\show\n\
+         \\everyeof{8\\relax}\\input u \\show\\input u \\show\\end\n",
+        &[("u.tex", &b"\\relax\\hook\n"[..])],
+        &["-ini", "-etex", "\\input t"],
+    );
+    assert_eq!(stat(&s, "replays"), 0, "{s}");
+    assert!(stat(&s, "Level") >= 1, "{s}");
 }
 
 #[test]
@@ -447,6 +502,50 @@ fn memory_usage_is_pdftex_s_while_replaying() {
     );
 }
 
+#[test]
+fn a_replay_keeps_the_normal_paths_capacity_errors() {
+    // (lane AUDIT-OVERFLOW, #2308) a replay puts nothing in the buffer or
+    // the pool and pushes no input level: a call recorded with room to
+    // spare was replayed where its normal path stops with `TeX capacity
+    // exceeded` (on main: `[survived]`, exit 0), or, for the groups it
+    // makes again, stopped there with the replay's context instead of the
+    // call's
+    let h = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n";
+    let mut cases = common::capacity_cases("hook", "\\global\\count2=1 ", 3000, 6188);
+    // four macro levels, 9993 levels deep (stack_size=10000)
+    cases.push((
+        "! TeX capacity exceeded, sorry [input stack size=10000]",
+        format!(
+            "{h}\\def\\ia{{\\ib\\relax}}\\def\\ib{{\\ic\\relax}}\\def\\ic{{\\id\\relax}}\\def\\id{{\\ie\\relax}}\n\
+             \\def\\ie{{\\if\\relax\\relax\\global\\count2=2 \\fi\\relax}}\n\
+             \\def\\hook{{\\begingroup\\ia\\endgroup}}\n\\hook\\hook\\hook\n\
+             \\def\\s{{\\relax\\hook\\relax}}\
+             \\def\\r{{\\advance\\count1 1 \\ifnum\\count1<9993 \\expandafter\\r\\else\\expandafter\\s\\fi\\relax}}\n\
+             \\r\\message{{[survived]}}\\end\n"
+        ),
+    ));
+    // six groups at level 250 (grouping levels=255)
+    cases.push((
+        "! TeX capacity exceeded, sorry [grouping levels=255]",
+        format!(
+            "{h}\\def\\hook{{\\begingroup\\begingroup\\begingroup\\begingroup\\begingroup\\begingroup\
+             \\global\\count2=2 \\endgroup\\endgroup\\endgroup\\endgroup\\endgroup\\endgroup}}\n\
+             \\hook\\hook\\hook\n\
+             \\def\\nest{{\\begingroup\\advance\\count1 1 \\ifnum\\count1<250 \\expandafter\\nest\\fi}}\n\
+             \\nest\\relax\\hook\\message{{[survived]}}\\end\n"
+        ),
+    ));
+    for (i, (want, src)) in cases.into_iter().enumerate() {
+        let tag = format!("capacity-{i}");
+        let d = scratch(&tag);
+        std::fs::write(d.join("t.tex"), &src).unwrap();
+        let off = run(&d, "off", "hook");
+        assert!(off.log.contains(want), "{tag}: {}", off.log);
+        let s = check(&tag, &src);
+        assert!(stat(&s, "replays") >= 2, "{tag}: {s}");
+    }
+}
+
 /// `\globaldefs<0` turns every global assignment local (tex.web §1214): a
 /// replay of the hook's `\global` and `\gdef` operations would be wrong, so
 /// a negative value, like a positive one, is a precondition failure. Inside
@@ -622,7 +721,9 @@ fn a_call_that_leaves_its_nest_level_is_never_replayed() {
         assert_eq!(stat(&s, "replays") > 0, replays, "{tag}: {s}");
         let d = scratch(&format!("nest-{tag}-oracle"));
         std::fs::write(d.join("t.tex"), &src).unwrap();
-        let log = run_in(&d, "on", "hook", true).log.replace('\n', "");
+        let log = run_args(&d, "on", "hook", &["-ini", "-etex", "\\input t"])
+            .log
+            .replace('\n', "");
         assert!(log.contains(want), "{tag}: {log}");
     }
 }
