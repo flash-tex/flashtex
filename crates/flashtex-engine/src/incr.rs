@@ -3718,6 +3718,13 @@ pub struct Session {
     /// restored run's differ from: the next pass restarts there at the
     /// latest, so that they are shipped again (a display holds them).
     reemit_from: Option<CheckpointId>,
+    /// How many pages abandoned runs shipped (0: none since a run last
+    /// ended): the display holds their versions of pages up to here, so no
+    /// run may converge before it has shipped them again (#2808). The
+    /// convergence keeps the old run's later pages, which the host then
+    /// takes as current where it last sent the abandoned run's: an undo
+    /// during a long run left that run's text in the preview.
+    reemit_pages: usize,
     /// `arm_window`'s run from `\document`'s start: S₀, the key's cover,
     /// the pass's flag and the anchor's bookkeeping, put back when its
     /// comparison at the anchor holds.
@@ -3876,6 +3883,7 @@ impl Session {
             no_tests: false,
             before_pass: None,
             reemit_from: None,
+            reemit_pages: 0,
             anchor_saved: None,
             midline_refill: None,
             stale_midline: vec![],
@@ -4799,6 +4807,9 @@ impl Session {
             .observer
             .take()
             .and_then(|o| o.into_any().downcast::<Obs>().ok());
+        if let Some(o) = obs.as_ref().filter(|o| !o.new_pages.is_empty()) {
+            self.reemit_pages = self.reemit_pages.max(o.pages_so_far());
+        }
         self.reemit_from = obs
             .filter(|o| !o.new_pages.is_empty())
             .and_then(|o| o.keep_r);
@@ -4989,7 +5000,16 @@ impl Session {
             self.more_passes(t0, &mut rep)?;
         }
         rep.cursor = self.cursor;
+        self.reshipped_if_done();
         Ok(rep)
+    }
+
+    /// A compile whose runs ended (none paused) has shipped again what
+    /// abandoned runs had shipped (`reemit_pages`, #2808).
+    fn reshipped_if_done(&mut self) {
+        if self.paused.is_none() {
+            self.reemit_pages = 0;
+        }
     }
 
     /// DESIGN.md §5.5: while the last pass changed a file it read (its
@@ -5333,7 +5353,7 @@ impl Session {
                     pos(*e).is_some() && pos(*e) >= pos(s0_id)
                 })
         });
-        if changed.is_empty() && bad_lookup.is_none() && reemit.is_none() {
+        if changed.is_empty() && bad_lookup.is_none() && reemit.is_none() && self.reemit_pages == 0 {
             self.fixed_created.clear();
             return Ok(Report {
                 mode: "unchanged".into(),
@@ -5478,7 +5498,12 @@ impl Session {
         }
         // READ-REVALIDATE: a later restart point, if what holds this one
         // back left nothing behind (`crate::revalidate`)
-        let probe = if ordinary == Some(r) && patch.is_none() && !self.no_tests && !s1_open {
+        let probe = if ordinary == Some(r)
+            && patch.is_none()
+            && !self.no_tests
+            && !s1_open
+            && self.reemit_pages == 0
+        {
             self.revalidation(r, &edits, &changed, bad_lookup, &[])
         } else {
             None
@@ -7311,6 +7336,8 @@ impl Session {
             .collect();
         obs.old_reads_end = old_reads_end;
         obs.converge = self.opts.converge && !std::mem::take(&mut self.no_tests);
+        // (the pages abandoned runs shipped are shipped again first, #2808)
+        obs.next_test = obs.next_test.max(self.reemit_pages);
         obs.pdf = rec.files.iter().find_map(|f| match &f.stream {
             Stream::Out { path, len, .. } if path.ends_with(".pdf") => Some((path.clone(), *len)),
             _ => None,
@@ -7713,6 +7740,14 @@ impl Session {
     /// Continue a run stopped at its requested page, to convergence or the
     /// end.
     pub fn finish(&mut self) -> Result<Report, String> {
+        let r = self.finish_run();
+        if r.is_ok() {
+            self.reshipped_if_done();
+        }
+        r
+    }
+
+    fn finish_run(&mut self) -> Result<Report, String> {
         let _m = crate::memstat::scope(crate::memstat::tag::ENGINE);
         // (the hosts change the working directory only between compiles)
         let _cwd = crate::os::cwd_scope();
