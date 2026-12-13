@@ -467,6 +467,14 @@ final class EngineV3PagesView: NSView {
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); relayout() }
     override func viewDidEndLiveResize() { relayout() }
     override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize) }
+    /// The pane is shown again (the narrow layout's Show preview: a
+    /// collapsed split column is hidden). While hidden its visible rect is
+    /// empty, so every page view was let go (`updateVisible`) and the pane
+    /// came back blank until a scroll (#2579): the visible pages are drawn now.
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        if abs(available - (laidOut?.width ?? -1)) > 0.5 { relayout() } else { updateVisible() }
+    }
 
     @objc func scrolled() { updateVisible() }
     @objc func userScrolled() { session?.model?.caretFollow.userDidScrollPreview() }
