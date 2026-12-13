@@ -1005,9 +1005,18 @@ fn utf16_to_name(units: &[i32]) -> Vec<u8> {
 
 /// The run's file lookup: `kpse_find_file(name, format, must_exist)` the way
 /// web2c's `open_input` asks it, through the pdfTeX engine's resolver.
+///
+/// A font metric file that must exist is asked for with `must_exist`, as
+/// `open_input` asks: kpathsea then runs `mktextfm` for a name it does not
+/// find (an EC or Sauter font at a size without a TFM file is made on the
+/// spot), and writes `mktextfm NAME` to `missfont.log` when that fails.
+/// A format file keeps the plain lookup: for a missing one kpathsea would
+/// run `mktexfmt`, which is not taken up here.
 fn lookup(name: &str, format: Format, must_exist: bool) -> Option<String> {
     if format == Format::Tex && must_exist {
         flashtex_engine::system::find_input(name)
+    } else if format == Format::Tfm && must_exist {
+        flashtex_engine::system::find_file_must_exist(name, format)
     } else {
         flashtex_engine::system::find_file(name, format)
     }
@@ -1875,6 +1884,15 @@ impl Globals {
         if s.is_empty() {
             return self.empty_string();
         }
+        // texmfmp.h's `checkpoolpointer(poolptr, len)`, with the C string's
+        // length in bytes: no TeX error, the message on stderr and
+        // `exit(1)` (TeX Live 2026's xetex: `string pool overflow [6250000
+        // bytes]`, nothing in a log, exit status 1).
+        let pool_size = crate::generated::consts::pool_size;
+        if self.pool_ptr as usize + s.len() >= pool_size as usize {
+            eprint!("\nstring pool overflow [{pool_size} bytes]\n");
+            exit_process(self, 1);
+        }
         for c in decode_utf8_lenient(s) {
             if c > 0xffff {
                 let r = c - 0x10000;
@@ -1981,10 +1999,24 @@ impl Globals {
         let n = self.raw_file_name();
         name_ok(&n, "openin_any", 'a')
     }
-    /// kpathsea's `kpse_out_name_ok` (texmf.cnf's `openout_any`).
+    /// kpathsea's `kpse_out_name_ok` (texmf.cnf's `openout_any`), asked of
+    /// the run's kpathsea instance, as the pdfTeX engine asks it; a refusal
+    /// is kpathsea's message on stderr after `argv[0]` as given:
+    /// `/path/xetex: Not writing to ../x.tex (openout_any = p; no extended
+    /// check).` (tex-file.c, #2453).
     pub fn kpse_out_name_ok(&mut self) -> bool {
         let n = self.raw_file_name();
-        name_ok(&n, "openout_any", 'p')
+        if flashtex_engine::system::out_name_ok_silent(&n) {
+            return true;
+        }
+        let choice = texmf_var("openout_any").unwrap_or_else(|| "p".into());
+        eprint!(
+            "\n{}: Not writing to {} (openout_any = {}; no extended check).\n",
+            invocation_name(),
+            n,
+            choice
+        );
+        false
     }
     /// `-output-comment` (texmfmp.c truncates it to 255 bytes), or -1.
     pub fn output_comment_length(&mut self) -> i32 {
@@ -2007,9 +2039,18 @@ impl Globals {
         let cmd = utf16_to_name(&units);
         flashtex_engine::system::runsystem(&cmd)
     }
-    /// texmfmp.c's `calledit`: the editor is not run in phase S0; the
-    /// program ends as TeX Live's does after the editor.
-    pub fn call_edit(&mut self, _s: i32, _l: i32, _n: i32) {
+    /// texmfmp.c's `calledit` (tex.ch [51.1333]), after `E` at an error
+    /// prompt: the editor command of `TEXEDIT` run as the pdfTeX engine runs
+    /// it (`flashtex_engine::system::run_editor`), then the program ends
+    /// with status 1. Its `%s` is `Xchr(filename[i])` for each UTF-16 unit
+    /// of the name, and xetex.h's `Xchr(x)` is `x` stored in a `char`: the
+    /// unit's low byte (`é日.tex` gives the bytes E9 E5 `.tex`, as TeX
+    /// Live's XeTeX does). The input files are only read; the process ends.
+    pub fn call_edit(&mut self, s: i32, l: i32, n: i32) {
+        let name: Vec<u8> = (s..s + l)
+            .map(|k| self.str_pool[k as usize] as u8)
+            .collect();
+        flashtex_engine::system::run_editor(&name, n);
         exit_process(self, 1)
     }
 }
