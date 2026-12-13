@@ -34,6 +34,10 @@ struct SourceEditorView: NSViewRepresentable {
     @Binding var text: String
     var selection: ShellModel.Selection?
     var pendingEdit: ShellModel.PendingEdit?
+    /// The document shown (its project path). A whole-buffer reset that keeps
+    /// it (a reload from disk, a revert) is one undoable step; one that
+    /// changes it is a document switch. Nil: no reset is undoable.
+    var documentID: String? = nil
     var marks: [EditorDiagnostics.Mark] = []
     /// Editor revision the buffer is at; completion metadata binds to it.
     var editorRevision: Int?
@@ -249,6 +253,14 @@ struct SourceEditorView: NSViewRepresentable {
         // still holds that instance the comparison is a pointer check.
         var textReset = false
         if text != co.lastKnownText {
+            // The same document replaced (a reload after an outside change):
+            // the text view's undo stack holds ranges into the text before, so
+            // the replacement goes on it as one step (#2744: `u` after a reload
+            // replayed the old steps at stale offsets, deleting characters of
+            // the new text, and autosave wrote the damage).
+            let undoable = documentID != nil && documentID == co.lastDocumentID && tv.allowsUndo && tv.undoManager != nil
+            let before = undoable ? tv.string : nil
+            let caretBefore = tv.selectedRange()
             co.programmaticChanges += 1
             co.liveShare.suspended += 1 // a reset is a document switch or a reload, not typing
             tv.string = text // drops temporary attributes; repaint marks below
@@ -258,7 +270,9 @@ struct SourceEditorView: NSViewRepresentable {
             co.textResets += 1
             co.textWasReset()
             textReset = true
+            if let before { co.registerResetUndo(restoring: before, caret: caretBefore, in: tv) }
         }
+        co.lastDocumentID = documentID
         if liveShare != nil || co.liveShare.link != nil { co.syncLiveShare(liveShare, in: tv, textReset: textReset) }
         co.marks.update(marks, in: tv, reset: textReset)
         co.gutter?.update(marks: marks)
@@ -573,6 +587,28 @@ struct SourceEditorView: NSViewRepresentable {
         private(set) var currentLine: Int?
         /// Definition targets routed to the owner (evidence for tests).
         private(set) var definitionRequests: [EditorIntelligence.DefinitionTarget] = []
+        /// `SourceEditorView.documentID` at the last update.
+        var lastDocumentID: String?
+
+        /// Undo of a same-document reset: the text before it comes back as an
+        /// ordinary edit (the model and autosave follow, and the edit's own
+        /// undo is the redo), with the caret where it was; the steps below it
+        /// on the stack were recorded against that text.
+        func registerResetUndo(restoring old: String, caret: NSRange, in tv: NSTextView) {
+            guard let undo = tv.undoManager else { return }
+            undo.registerUndo(withTarget: tv) { tv in
+                let full = NSRange(location: 0, length: (tv.string as NSString).length)
+                tv.breakUndoCoalescing()
+                tv.insertText(old, replacementRange: full)
+                tv.undoManager?.setActionName("Reload from Disk")
+                tv.breakUndoCoalescing()
+                let length = (tv.string as NSString).length
+                let location = min(caret.location, length)
+                tv.setSelectedRange(NSRange(location: location, length: 0))
+            }
+            undo.setActionName("Reload from Disk")
+        }
+
         /// The String instance last set on, or read from, the text view.
         /// It is the storage's text when set: the shadow starts again from it.
         var lastKnownText: String {

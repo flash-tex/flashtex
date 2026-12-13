@@ -65,6 +65,7 @@ final class SourceEditorViewTests: XCTestCase {
                 }),
                 selection: model.selection,
                 pendingEdit: model.pendingEdit,
+                documentID: model.activePath,
                 marks: model.editorMarks,
                 onCaretChange: { model.caretUTF16 = $0 },
                 onSelectionChange: { model.caretLengthUTF16 = $0.length },
@@ -464,6 +465,51 @@ final class SourceEditorViewTests: XCTestCase {
     }
 
     // MARK: capture insertion undo
+
+    /// #2744: the document reloaded from disk (an outside change, no unsaved
+    /// edits) puts the reload on the undo stack as one step, so `u` first
+    /// brings back the text before it, and the steps below it apply to the
+    /// text they were recorded on. `u` used to replay the old typing at stale
+    /// offsets, deleting characters of the new text.
+    func testUndoAfterAReloadRestoresTheTextBeforeItThenTheTypingBelow() async throws {
+        let model = ShellModel()
+        model.replaceProject(entryText: "\\title{A Short Book}\none wedding held mid-river.\n")
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        let undo = try XCTUnwrap(tv.undoManager)
+        let typed = "\\title{A Short Book}\none wedding held mid-river. MINE\n"
+        let at = ("\\title{A Short Book}\none wedding held mid-river." as NSString).length
+        tv.setSelectedRange(NSRange(location: at, length: 0))
+        tv.insertText(" MINE", replacementRange: NSRange(location: at, length: 0))
+        XCTAssertEqual(model.activeText, typed)
+        try await turn()
+
+        // The file changed on disk and is reloaded into the model (`reloadCleanEntry`).
+        let disk = "\\title{THEIRS A Short Book}\none wedding held mid-river. MINE\n"
+        model.updateActiveText(disk)
+        try await waitUntil("the reload in the view") { tv.string == disk }
+        try await turn()
+        XCTAssertEqual(undo.undoActionName, "Reload from Disk")
+
+        undo.undo()
+        XCTAssertEqual(tv.string, typed, "the first undo brings back the text before the reload, nothing else")
+        try await waitUntil("the model follows") { model.activeText == typed }
+        try await turn()
+        undo.undo()
+        XCTAssertEqual(tv.string, "\\title{A Short Book}\none wedding held mid-river.\n", "then the typing, at the offsets it was typed at")
+        try await waitUntil("the model follows the typing undo") { model.activeText == tv.string }
+        undo.redo()
+        undo.redo()
+        XCTAssertEqual(tv.string, disk, "redo goes forward to the reloaded text")
+
+        // A document switch is not a reload: nothing goes on the stack.
+        try await turn()
+        model.documents.append(.init(path: "b.tex", text: "other document\n"))
+        model.activePath = "b.tex"
+        try await waitUntil("the switch in the view") { tv.string == "other document\n" }
+        XCTAssertNotEqual(undo.undoActionName, "Reload from Disk")
+    }
 
     func testCaptureInsertionIsOneUndoStepDeliveredToTheModelOnce() async throws {
         let model = ShellModel()
