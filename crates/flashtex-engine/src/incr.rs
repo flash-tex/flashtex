@@ -1216,9 +1216,11 @@ impl Obs {
                             Some((_, p)) if !barrier_later => {
                                 format!("the old run reads {p} later, which the runs write")
                             }
-                            _ if barrier_later => {
-                                "the old run reads a barrier (an external effect) later".into()
-                            }
+                            _ if barrier_later => format!(
+                                "the old run reads a barrier (an external effect) later, and \
+                                 has no page checkpoint before it to keep (line {:?})",
+                                line_barrier.as_ref().map(|b| &b.1)
+                            ),
                             _ => format!(
                                 "the old run reads a moved line number next ({:?}), or has no \
                              later checkpoint the line shift can be put right in (its end's \
@@ -1246,7 +1248,10 @@ impl Obs {
         let mut avl_diffs = vec![];
         if !new.cstate.same_as(&o.cstate) {
             if !crate::objrows::enabled() || !new.cstate.same_but_avl(&o.cstate) {
-                return Err("pdfTeX's C-part state differs".into());
+                return Err(format!(
+                    "pdfTeX's C-part state differs ({})",
+                    new.cstate.difference_detail(&o.cstate).unwrap_or_default()
+                ));
             }
             avl_diffs = new.cstate.avl.differences(&o.cstate.avl);
         }
@@ -1589,8 +1594,8 @@ impl Obs {
             .ok_or("the old checkpoint has no record")?;
         let new = g.record_of(id)?;
         crate::revalidate::same_since(g, &pp.probe, &o, &new, &self.edits, true)?;
-        if !new.cstate.same_as(&o.cstate) {
-            return Err("pdfTeX's C-part state differs".into());
+        if let Some(part) = new.cstate.difference_detail(&o.cstate) {
+            return Err(format!("pdfTeX's C-part state differs ({part})"));
         }
         let t = Instant::now();
         let d = g.diff_pending(old)?;
@@ -1648,8 +1653,8 @@ impl Obs {
             .iter()
             .map(|s| s.with_tags(g))
             .collect::<Result<Vec<_>, _>>()?;
-        if !new.cstate.same_as(&o.cstate) {
-            return Err("pdfTeX's C-part state differs".into());
+        if let Some(part) = new.cstate.difference_detail(&o.cstate) {
+            return Err(format!("pdfTeX's C-part state differs ({part})"));
         }
         // (the convergence test's dead `pdf_last_byte` rests on the old
         // run's whole future, which a restart at `P2` does not keep:
@@ -2085,15 +2090,39 @@ fn same_words_inner(
         }
     }
     if (!left.is_empty() || side_any) && relabel {
+        // The strings rule (`crate::iso::Iso::strings`, #2835): the string
+        // pools or the names differ (BOX-MEMO's verifier compares by words)
+        let strs = !crate::iso::by_words()
+            && left.iter().any(|w| {
+                matches!(w.region, "str_pool" | "str_start" | "hash")
+                    || matches!(w.scalar, Some("pool_ptr" | "str_ptr" | "hash_high"))
+            });
+        let str_diff = strs.then(|| {
+            let mut sd = crate::iso::StrDiff::default();
+            for w in &left {
+                match w.region {
+                    "str_start" => sd.start.push(w.index),
+                    "str_pool" => sd.pool.push(w.index),
+                    "hash" => sd
+                        .slots
+                        .push(w.index as i32 + crate::generated::consts::hash_base),
+                    _ => {}
+                }
+            }
+            sd
+        });
         // Nodes allocated in other places: compare the structures.
-        if let Some(w) = left.iter().find(|w| w.region != "mem" && !iso_covers(g, w)) {
+        if let Some(w) = left
+            .iter()
+            .find(|w| w.region != "mem" && !iso_covers(g, w, strs))
+        {
             if debug && w.region == "pdf_mem" {
                 eprintln!("[incr] {}", pdf_mem_owner(g, w.index));
             }
             if debug {
                 let out: Vec<_> = left
                     .iter()
-                    .filter(|w| w.region != "mem" && !iso_covers(g, w))
+                    .filter(|w| w.region != "mem" && !iso_covers(g, w, strs))
                     .cloned()
                     .collect();
                 eprintln!("[incr] uncovered: {}", crate::statediff::summary(&out));
@@ -2139,6 +2168,7 @@ fn same_words_inner(
                 }),
                 g.hyph_list.len(),
                 dest_dims_dead,
+                str_diff.as_ref(),
                 &mut *stop,
             )
         };
@@ -3107,7 +3137,23 @@ fn drop_free_mem(
 /// reads whole (their live parts; the rest is dead or relaxed before), and
 /// the scalars it reads, holds dead between commands, or that only say
 /// where the allocator will put the next node.
-fn iso_covers(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
+fn iso_covers(g: &Globals, w: &crate::statediff::WordDiff, strs: bool) -> bool {
+    // the strings rule (`crate::iso::Iso::strings`, #2835): the walk
+    // compares the strings by their texts and the names position by
+    // position; the pool's and the hash's fill levels and the count of
+    // names only say where the next string or name goes (and the count is
+    // end-of-run accounting)
+    if strs
+        && (matches!(w.region, "str_pool" | "str_start" | "hash" | "dest_names")
+            || matches!(
+                w.scalar,
+                Some("pool_ptr" | "str_ptr" | "hash_high" | "hash_used" | "cs_count")
+            )
+            || crate::iso::str_word(w.scalar, w.region)
+            || named_obj_info(g, w))
+    {
+        return true;
+    }
     // the objects' data not yet shipped (`Iso::object`)
     if pdf_mem_word_is(g, w, &[PdfMemField::Walked, PdfMemField::DeadInWrittenForm]) {
         return true;
@@ -3148,6 +3194,29 @@ fn iso_covers(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
             })
         }
     }
+}
+
+/// Under the strings rule: an `obj_tab` word that differs only in
+/// `obj_info`, where both states hold a named object's (minus a string
+/// number, which the walk compares by its text: `Iso::objects`).
+fn named_obj_info(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
+    use crate::generated::types::obj_entry;
+    if w.region != "obj_tab" {
+        return false;
+    }
+    let size = std::mem::size_of::<obj_entry>();
+    let at = std::mem::offset_of!(obj_entry, int0);
+    let (_, rel) = g.arena.region_at(w.off);
+    if rel % size != at & !7 {
+        return false;
+    }
+    let shift = (at & 7) * 8;
+    let mask = 0xffff_ffffu64 << shift;
+    let (o, n) = (
+        (w.old >> shift) as u32 as i32,
+        (w.new >> shift) as u32 as i32,
+    );
+    w.old & !mask == w.new & !mask && o < 0 && n < 0
 }
 
 /// `FLASHTEX_CHECKMEM`: walk the live state from the roots and print the
