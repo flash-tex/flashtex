@@ -1039,6 +1039,18 @@ impl Obs {
                                 ));
                             }
                         }
+                        // A file that changed with no edit to place its
+                        // change: what the old run reads of it from here on
+                        // may not be the file's now. `finish` adds the files
+                        // that changed while the run was stopped to `changed`
+                        // only; the stopped run had not opened such a file,
+                        // the old run had it open here (edit fuzz, lane
+                        // fuzz-2: beamer frames `\input` at the end, a frame
+                        // edited while a preamble edit's compile ran, and the
+                        // old run's frame pages were kept).
+                        None if self.changed.contains(path) => {
+                            return Err(format!("{path} changed, and the old run reads it from {x}"));
+                        }
                         None => {
                             if x != y {
                                 return Err(format!("{path}: at {y}, the old run at {x}"));
