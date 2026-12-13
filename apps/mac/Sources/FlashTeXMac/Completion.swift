@@ -3863,6 +3863,8 @@ final class CompletingTextView: NSTextView {
     var editTailDroppedCount = 0
     /// Every rect passed on to be redrawn (tests).
     var onInvalidate: ((NSRect) -> Void)?
+    /// DIAG (not for merge): every invalidation entry point, tagged.
+    var onAnyInvalidate: ((NSRect, String) -> Void)?
     /// The line-number gutter, redrawn when the edit in progress turns out to
     /// have moved lines (SourceEditorView's textDidChange; EditorEditTail.swift).
     weak var gutterAfterEdit: LineNumberGutter?
@@ -3910,6 +3912,7 @@ final class CompletingTextView: NSTextView {
         set {
             externalInvalidations += 1
             defer { externalInvalidations -= 1 }
+            if newValue { onAnyInvalidate?(bounds, "needsDisplay") }
             super.needsDisplay = newValue
         }
     }
@@ -3917,6 +3920,7 @@ final class CompletingTextView: NSTextView {
     override func setNeedsDisplay(_ invalidRect: NSRect) {
         externalInvalidations += 1
         defer { externalInvalidations -= 1 }
+        onAnyInvalidate?(invalidRect, "setNeedsDisplay")
         super.setNeedsDisplay(invalidRect)
     }
 
@@ -3926,6 +3930,7 @@ final class CompletingTextView: NSTextView {
     }
 
     override func setNeedsDisplay(_ rect: NSRect, avoidAdditionalLayout flag: Bool) {
+        onAnyInvalidate?(rect, "avoid-raw")
         let rect = editTailFilter(rect)
         guard !rect.isNull else { return }
         onInvalidate?(rect)

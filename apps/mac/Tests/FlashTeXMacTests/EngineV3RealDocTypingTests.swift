@@ -149,6 +149,32 @@ final class EngineV3RealDocTypingTests: XCTestCase {
         let displays = ProcessInfo.processInfo.environment["FLASHTEX_REALDOC_DISPLAYS"] == "1"
         if displays { LayerDisplayCounter.install(); LayerDisplayCounter.byClass = [:] }
         defer { if displays { LayerDisplayCounter.report("RealDocTyping \(name)") } }
+        let invalMode = ProcessInfo.processInfo.environment["FLASHTEX_REALDOC_INVAL"] ?? ""
+        let inval = !invalMode.isEmpty, invalStacks = invalMode == "2"
+        var invalN = 0, invalPx = 0.0, invalBig: [String: (n: Int, px: Double)] = [:]
+        if inval, let ctv = tv as? CompletingTextView {
+            let vis = ctv.visibleRect
+            _ = vis
+            ctv.onAnyInvalidate = { r, tag in
+                let live = ctv.visibleRect
+                let a = r.intersection(live)
+                if a.isNull { var e = invalBig["offscreen " + tag] ?? (0, 0); e.n += 1; invalBig["offscreen " + tag] = e; return }
+                invalN += 1; invalPx += Double(a.width * a.height) * 4
+                guard invalStacks else { return }
+                let frames = Thread.callStackSymbols.dropFirst(1).map { l -> String in let parts = l.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: true); return parts.count > 3 ? String(parts[3].prefix(60)) : l }
+                    .filter { $0.contains("FlashTeXMac") && !$0.contains("onAnyInvalidate") && !$0.contains("etNeedsDisplay") && !$0.contains("needsDisplay") && !$0.contains("closure") && !$0.contains("EditTailLayoutManager") && !$0.contains("TemporaryAttribute") }
+                    .prefix(4)
+                let k = String(format: "%@ h%.0f ext %d ", tag, (a.height / 50).rounded() * 50, ctv.externalInvalidations) + frames.joined(separator: " < ")
+                var e = invalBig[k] ?? (0, 0); e.n += 1; e.px += Double(a.width * a.height) * 4; invalBig[k] = e
+            }
+        }
+        defer {
+            if inval, let ctv = tv as? CompletingTextView {
+                ctv.onAnyInvalidate = nil
+                print(String(format: "RealDocTyping \(name) inval: n %d, %.1f Mpx visible-clipped, visible %.0fx%.0f", invalN, invalPx / 1e6, ctv.visibleRect.width, ctv.visibleRect.height))
+                for (k, v) in invalBig.sorted(by: { $0.value.px > $1.value.px }).prefix(25) { print(String(format: "RealDocTyping \(name) inval big n %d %.1f Mpx: %@", v.n, v.px / 1e6, k)) }
+            }
+        }
         let bodies = ProcessInfo.processInfo.environment["FLASHTEX_REALDOC_BODIES"] == "1"
         if bodies { ViewBodyProbe.start() }
         defer { if bodies { ViewBodyProbe.stop(); print("RealDocTyping \(name) bodies: \(ViewBodyProbe.counts.sorted { $0.key < $1.key })") } }
