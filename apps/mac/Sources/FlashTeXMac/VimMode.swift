@@ -893,7 +893,7 @@ final class VimMode {
         case "A": beginRecording(key); enterInsert(at: contentEnd(caret))
         case "o": beginRecording(key); openLine(below: true)
         case "O": beginRecording(key); openLine(below: false)
-        case "v": mode = .visual; visualAnchor = caret; textView?.setSelectedRange(NSRange(location: caret, length: min(1, length - caret)))
+        case "v": mode = .visual; visualAnchor = caret; textView?.setSelectedRange(NSRange(location: caret, length: charAfter(caret) - caret)) // the whole character (#2773)
         case "V": mode = .visualLine; visualAnchor = caret; updateVisualSelection()
         case "d", "c", "y", ">", "<":
             beginRecording(key)
