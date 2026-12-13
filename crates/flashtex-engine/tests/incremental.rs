@@ -362,17 +362,18 @@ fn an_input_file_missing_for_a_moment_costs_one_short_run() {
     let dir = e.dir.join("missing-input");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let part = |n: &str| -> String {
-        let body: String = (0..30).map(|i| para(i, n)).collect();
+    let part = |n: &str, k: usize| -> String {
+        let body: String = (0..k).map(|i| para(i, n)).collect();
         format!("\\section{{Part {n}}}\\label{{sec:{n}}}\nSee section~\\ref{{sec:c}} on page~\\pageref{{sec:c}}.\n{body}")
     };
     let doc = "\\documentclass{article}\n\\begin{document}\n\\tableofcontents\n\
                \\input{a}\n\\input{b}\n\\input{c}\n\\end{document}\n";
+    // (the file that goes is the last and short: the restart is late)
     let files = [
         ("doc.tex", doc.to_string()),
-        ("a.tex", part("a")),
-        ("b.tex", part("b")),
-        ("c.tex", part("c")),
+        ("a.tex", part("a", 40)),
+        ("b.tex", part("b", 40)),
+        ("c.tex", part("c", 8)),
     ];
     let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
     let mut h = Host::start(&e, &dir);
