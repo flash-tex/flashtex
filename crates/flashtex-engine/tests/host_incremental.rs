@@ -4802,7 +4802,7 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
                 // the key's build, after the header length, the magic and
                 // the S₀ tag (`host::s1::Head`)
                 let mut d = std::fs::read(&s1_file).unwrap();
-                let at = 8 + 8 + b"flashtex S1 v2".len() + 16;
+                let at = 8 + 8 + b"flashtex S1 v3".len() + 16;
                 d[at] ^= 1;
                 std::fs::write(&s1_file, d).unwrap();
             }
@@ -4877,6 +4877,194 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
         let _ = std::fs::remove_dir_all(&o2);
     }
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// daniel-parent's review of #2031: S₁ held only the chunks this process
+/// wrote that differ from the S₀ file it extends, so a chunk this process
+/// never touched (all zero here) that another save of S₀ under the same key
+/// holds nonzero was left out, and a reopen kept that save's bytes. The
+/// other save is made from the first: the same header (its key, and what
+/// it says of its content), with every absent chunk of its pages filled.
+/// A host opens the first save, and
+/// the other replaces the file before its S₁ is written: that S₁ must hold
+/// every chunk filled (as this process has it, zero), and a reopen loads
+/// the other save with it and equals a scratch compile.
+#[test]
+fn a_stored_s1_holds_the_chunks_another_save_of_its_s0_has_that_this_run_never_wrote() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1-untouched");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    let pin = ("FLASHTEX_PIN_CLOCK", "1600000000.0");
+    s1_store_env(&proj, &out, &cache, "u1", &[pin]);
+    let of = |ext: &str| {
+        std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x == ext))
+    };
+    // (the host below writes an S₁ of its own)
+    std::fs::remove_file(of("s1").unwrap()).unwrap();
+    let s0 = of("s0").unwrap();
+    let (other, filled) = with_absent_chunks_filled(&std::fs::read(&s0).unwrap());
+    let cache_env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap()), pin];
+    let (tx, notes) = std::sync::mpsc::channel();
+    let a = start_host_lines("u2", &cache_env, Some(tx));
+    let mut c = Client::connect(&a.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    let o = s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+    assert_eq!(o.done.str_field("mode"), Some("open"), "{}", o.done);
+    // the other save over the file the host opened (a new file: its
+    // mapping stays the first save's), then the host idle until its S₁
+    let tmp = cache.join("other.part");
+    std::fs::write(&tmp, &other).unwrap();
+    std::fs::rename(&tmp, &s0).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(900);
+    let mut said = None;
+    while said.is_none() && Instant::now() < deadline {
+        match notes.recv_timeout(Duration::from_millis(200)) {
+            Ok(l) if l.contains("\"saved_s1\"") || l.contains("\"no_s1\"") => said = Some(l),
+            Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    assert!(
+        said.as_deref().is_some_and(|l| l.contains("\"saved_s1\"")),
+        "no S1 was stored: {said:?}"
+    );
+    let _ = c.bye();
+    drop(a);
+    let (held, _) = stored_chunks(&std::fs::read(of("s1").unwrap()).unwrap());
+    let left_out: Vec<u32> = filled
+        .iter()
+        .filter(|c| held.binary_search(c).is_err())
+        .copied()
+        .collect();
+    assert!(
+        left_out.is_empty(),
+        "S1 left out {} of the {} chunks the other save holds and this run never wrote",
+        left_out.len(),
+        filled.len()
+    );
+    let host = start_host_env("u3", &cache_env);
+    let scratch = start_host("u4");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    let o = s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+    assert_eq!(o.done.str_field("mode"), Some("open"), "{}", o.done);
+    assert!(
+        o.done.int_field("s1_pages").is_some(),
+        "S1 not used: {}",
+        o.done
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "x");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "S1 over another save of S0 with chunks this run never wrote",
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The 16 KB pages of a stored S₀ or S₁ file, and the 1 KB chunks it holds
+/// (`host::S0Image`'s layout: the header's length, the header, whose last
+/// fields are the chunks, the pages and the hash of the chunks'
+/// content, `host::data_hash`, then the pages from the next 16 KB): the
+/// chunks, the pages, and where the chunks' list starts and the pages'
+/// list starts in the header.
+fn stored_layout(f: &[u8]) -> (Vec<u32>, Vec<u32>, usize, usize) {
+    const PAGE: usize = 16384;
+    const CHUNK: usize = 1024;
+    let u64_at = |b: &[u8], i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+    let u32s = |b: &[u8], i: usize, n: usize| -> Vec<u32> {
+        (0..n)
+            .map(|k| u32::from_le_bytes(b[i + 4 * k..i + 4 * k + 4].try_into().unwrap()))
+            .collect()
+    };
+    let hlen = u64_at(f, 0) as usize;
+    let head = &f[8..8 + hlen];
+    let np = (f.len() - (8 + hlen).next_multiple_of(PAGE)) / PAGE;
+    // (after the pages: the content hash, two u64)
+    let pages_at = hlen - 16 - 8 - 4 * np;
+    assert_eq!(
+        u64_at(head, pages_at),
+        np as u64,
+        "not a stored S0/S1 layout"
+    );
+    // (the chunks' count: a pair of later chunk numbers, read as one
+    // length, is at least 2^32)
+    let n = (0..=np * (PAGE / CHUNK))
+        .find(|&n| pages_at >= 8 + 4 * n && u64_at(head, pages_at - 8 - 4 * n) == n as u64)
+        .expect("the stored chunks");
+    let chunks_at = pages_at - 8 - 4 * n;
+    (
+        u32s(head, chunks_at + 8, n),
+        u32s(head, pages_at + 8, np),
+        chunks_at,
+        pages_at,
+    )
+}
+
+/// [`stored_layout`]'s chunks and pages.
+fn stored_chunks(f: &[u8]) -> (Vec<u32>, Vec<u32>) {
+    let (c, p, _, _) = stored_layout(f);
+    (c, p)
+}
+
+/// A stored S₀ file with every chunk of its pages that it leaves out (all
+/// zero) put in, filled with bytes; and those chunks. The rest of its
+/// header is the file's, the content hash included.
+fn with_absent_chunks_filled(f: &[u8]) -> (Vec<u8>, Vec<u32>) {
+    const PAGE: usize = 16384;
+    const CHUNK: usize = 1024;
+    let per = (PAGE / CHUNK) as u32;
+    let (present, pages, chunks_at, pages_at) = stored_layout(f);
+    let hlen = u64::from_le_bytes(f[..8].try_into().unwrap()) as usize;
+    let head = &f[8..8 + hlen];
+    let more: Vec<u32> = pages
+        .iter()
+        .flat_map(|&pg| pg * per..(pg + 1) * per)
+        .filter(|c| present.binary_search(c).is_err())
+        .collect();
+    assert!(!more.is_empty(), "no chunk of S0's pages is left out");
+    let mut all: Vec<u32> = present.iter().chain(&more).copied().collect();
+    all.sort_unstable();
+    let mut h = head[..chunks_at].to_vec();
+    h.extend_from_slice(&(all.len() as u64).to_le_bytes());
+    for c in &all {
+        h.extend_from_slice(&c.to_le_bytes());
+    }
+    h.extend_from_slice(&head[pages_at..]);
+    let mut data = f[(8 + hlen).next_multiple_of(PAGE)..].to_vec();
+    for &c in &more {
+        let k = pages.binary_search(&(c / per)).unwrap();
+        let at = k * PAGE + (c % per) as usize * CHUNK;
+        for (i, b) in data[at..at + CHUNK].iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(37) | 1;
+        }
+    }
+    let mut o = (h.len() as u64).to_le_bytes().to_vec();
+    o.extend_from_slice(&h);
+    o.resize((8 + h.len()).next_multiple_of(PAGE), 0);
+    o.extend_from_slice(&data);
+    (o, more)
 }
 
 /// Lane COLD-OPEN: BOX-MEMO records only in an edit's window, in a session
@@ -5050,6 +5238,71 @@ fn a_reopen_from_s1_puts_back_a_file_rewritten_after_it() {
         &o2,
         "main.tex",
         "the reopen",
+    );
+    let (pdf, log) = (
+        std::fs::read(out.join("main.pdf")).unwrap(),
+        std::fs::read(out.join("main.log")).unwrap(),
+    );
+    let _ = c.bye();
+    drop(host);
+    let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+    assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
+    assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Review of #1899 (lane REVIEW): S₁ holds the chunks that differ from the
+/// S₀ file it was written over, and named that S₀ only by its key; an S₀
+/// file written again with the same key and other bytes (a preamble edit
+/// and its revert retake S₀, PREAMBLE-FAST) took the old S₁ over another
+/// base. S₁ now names the S₀ file's content too (the hash in its header,
+/// `host::data_hash`): with the stored S₀ file's hash another (as a
+/// same-key rewrite gives), the reopen refuses S₁ (`s1_error`) and runs
+/// from S₀, and the PDF and the log equal a scratch compile's.
+#[test]
+fn a_reopen_refuses_s1_over_another_s0_file() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1other");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store(&proj, &out, &cache, "s1oa");
+    // (the S₀ file's content hash is the last 16 bytes of its header)
+    let s0 = std::fs::read_dir(&cache)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "s0"))
+        .unwrap();
+    let mut b = std::fs::read(&s0).unwrap();
+    let hlen = u64::from_le_bytes(b[..8].try_into().unwrap()) as usize;
+    b[8 + hlen - 16] ^= 1;
+    std::fs::write(&s0, &b).unwrap();
+    let cache_env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
+    let host = start_host_env("s1ob", &cache_env);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    let o = s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+    assert_eq!(
+        o.done.int_field("s1_pages"),
+        None,
+        "S1 was used: {}",
+        o.done
+    );
+    assert!(
+        o.done
+            .str_field("s1_error")
+            .is_some_and(|e| e.contains("another S0 file")),
+        "S1 refused for another reason: {}",
+        o.done
     );
     let (pdf, log) = (
         std::fs::read(out.join("main.pdf")).unwrap(),
