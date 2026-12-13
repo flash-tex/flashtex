@@ -4939,12 +4939,27 @@ impl Session {
         // pass takes the files that run read and rewrote (the `.aux` the
         // abandoned pass was to act on) as that run read them; the pass
         // after it sees the change
-        self.fixed_inputs = self.journal.as_ref().map(own_outputs).unwrap_or_default();
-        self.fixed_created = self
-            .journal
+        // A run that stopped on a fatal error has no pass after it
+        // (`more_passes`), nor has the next compile's after a fatal run of
+        // its own: the files it cut short are what that compile finds, as
+        // after a fatal compile that nothing abandoned (#2815; edit fuzz,
+        // lane fuzz-2: a `.toc` the fatal run had emptied, read whole by
+        // the next compile's restart as the run before it had read it).
+        let fatal = self
+            .g
             .as_ref()
-            .map(created_outputs)
-            .unwrap_or_default();
+            .is_some_and(|g| g.history == FATAL_ERROR_STOP);
+        if fatal {
+            self.fixed_inputs.clear();
+            self.fixed_created.clear();
+        } else {
+            self.fixed_inputs = self.journal.as_ref().map(own_outputs).unwrap_or_default();
+            self.fixed_created = self
+                .journal
+                .as_ref()
+                .map(created_outputs)
+                .unwrap_or_default();
+        }
         let g = self.g.as_mut().unwrap();
         let l = g.layer();
         l.aux_done = b.aux_done;

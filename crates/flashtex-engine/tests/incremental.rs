@@ -446,6 +446,65 @@ fn an_edit_before_the_pdf_opens_after_a_fatal_compile_is_incremental() {
     compile_and_check(&e, &mut h, &dir, &[], "the file back");
 }
 
+/// #2815 after a stopped compile: the complete run before it stopped on a
+/// fatal error (an `\input` file missing), which left the `.toc` it had
+/// opened empty. The next compile is stopped before it reaches its edit and
+/// abandoned (`abandon_paused`); the one after it took the files the fatal
+/// run wrote as fixed inputs, "as that run read them", for a pass after it
+/// to correct. No pass follows a fatal run, so its restart kept the full
+/// `.toc` the fatal run had read, where a scratch run reads the empty one
+/// (edit fuzz, lane fuzz-2: a book's contents page, interleaved edits).
+#[test]
+fn a_compile_after_an_abandoned_one_finds_what_a_fatal_run_cut_short() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("fatal-abandoned-toc");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sec = |n: usize, w: &str| -> String {
+        let body: String = (0..6).map(|i| para(i, w)).collect();
+        // (a typewriter title in bold: the font substitution's warning is
+        // in the log where the `.toc` is read, or at the first section)
+        format!("\\section{{Part {n} \\texttt{{t}}}}\n{body}")
+    };
+    let body: String = (0..8).map(|n| sec(n, "word")).collect();
+    let base = format!(
+        "\\documentclass{{article}}\n\\begin{{document}}\n\\tableofcontents\n\\newpage\n{body}\\end{{document}}\n"
+    );
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    let fatal = base.replace("\\end{document}", "\\input{gone}\n\\end{document}");
+    let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &fatal)], "fatal");
+    assert_eq!(field(&r, "fatal"), "true", "{r}");
+    let reference = dir.with_extension("ref");
+    copy_dir(&dir, &reference);
+    // (late in the document, stopped after a page: then an edit before
+    // where it started, which it has not reached)
+    let first = fatal.replacen("Part 6 ", "Part six ", 1);
+    assert_ne!(first, fatal);
+    std::fs::write(dir.join("doc.tex"), &first).unwrap();
+    let r = h.cmd("compile-interrupt 1 1");
+    assert!(r.contains("\"preempted\":true"), "not stopped: {r}");
+    let second = first.replacen(
+        "Paragraph 2 with the word word",
+        "Paragraph 2 with the word other",
+        1,
+    );
+    assert_ne!(second, first);
+    std::fs::write(dir.join("doc.tex"), &second).unwrap();
+    std::fs::write(reference.join("doc.tex"), &second).unwrap();
+    let r2 = h.cmd("compile");
+    assert_eq!(field(&r2, "fatal"), "true", "{r2}");
+    check_against(&e, &dir, &reference, &r2, "after the abandoned compile");
+}
+
 fn para(i: usize, word: &str) -> String {
     format!(
         "Paragraph {i} with the word {word}, and enough text to fill a few lines \
