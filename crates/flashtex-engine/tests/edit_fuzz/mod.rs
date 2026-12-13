@@ -1936,8 +1936,41 @@ fn parse_steps(text: &str) -> Vec<FuzzStep> {
         .filter(|l| !l.trim().is_empty())
         .map(|l| {
             let j = Json::parse(l).unwrap();
+            let arr = |k: &str| match j.get(k) {
+                Some(Json::Arr(v)) => v.clone(),
+                _ => vec![],
+            };
             match j.int_field("revert") {
                 Some(to) => FuzzStep::Revert { to: to as usize },
+                // {"write":[[name, text or null]..],"splices":[[file,at,delete,insert]..]}
+                None if j.get("write").is_some() || j.get("splices").is_some() => {
+                    let item = |v: &Json, i: usize| match v {
+                        Json::Arr(a) => a.get(i).cloned(),
+                        _ => None,
+                    };
+                    FuzzStep::Files {
+                        write: arr("write")
+                            .iter()
+                            .map(|w| {
+                                (
+                                    item(w, 0).unwrap().as_str().unwrap().to_string(),
+                                    item(w, 1).and_then(|t| t.as_str().map(str::to_string)),
+                                )
+                            })
+                            .collect(),
+                        splices: arr("splices")
+                            .iter()
+                            .map(|w| {
+                                (
+                                    item(w, 0).unwrap().as_str().unwrap().to_string(),
+                                    item(w, 1).unwrap().as_i64().unwrap() as usize,
+                                    item(w, 2).unwrap().as_i64().unwrap() as usize,
+                                    item(w, 3).unwrap().as_str().unwrap().to_string(),
+                                )
+                            })
+                            .collect(),
+                    }
+                }
                 None => FuzzStep::Splice {
                     file: j.str_field("file").unwrap().to_string(),
                     at: j.int_field("at").unwrap() as usize,
