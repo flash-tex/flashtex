@@ -1961,7 +1961,10 @@ fn fuzz_replay(
         let mut in_flight = false;
         for (k, s) in steps.iter().enumerate() {
             id += 1;
-            let _ = std::fs::remove_dir_all(base.join("pre"));
+            // (kept for the compile after one in flight: `fuzz_compare`)
+            if !in_flight {
+                let _ = std::fs::remove_dir_all(base.join("pre"));
+            }
             let mut r = request(id);
             match s {
                 FuzzStep::Splice {
@@ -2040,6 +2043,10 @@ fn fuzz_replay(
                 _ => false,
             };
             if interleave && !in_flight && wire_at(k) && next_ok && k % 5 != 4 {
+                // (the output directory as the first finds it: the one the
+                // second starts from too, whatever the stopped first wrote,
+                // for a second that stops on a fatal error)
+                copy_dir(&out, &base.join("pre"));
                 c.compile(&r).unwrap();
                 // (0-2 of its pages, or its DONE, before the next is sent)
                 let n = k % 3;
