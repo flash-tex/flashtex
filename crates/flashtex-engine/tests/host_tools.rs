@@ -783,3 +783,74 @@ fn edits_tools_and_preemption_leave_the_output_files_exact() {
     }
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Issue #2867 (found by lane x-review-5): page one writes and closes
+/// `tool-data.txt`; a shell command on page two reads it and removes it.
+/// An edit on page two restores a checkpoint after page one, where the
+/// file was there: the command must find it, as in a run from scratch, so
+/// that checkpoint cannot be restored (the command removed what the run
+/// had written by then) and the restart walks back past the `\openout`.
+/// An edit after the command still restores a checkpoint after it.
+#[test]
+fn a_restore_sees_an_output_a_later_command_removed() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let host = start_host("cmdremoved", &[]);
+    let d = scratch("cmdremoved");
+    let doc = "\\documentclass{article}\n\\begin{document}\n\
+               Page one.\n\
+               \\immediate\\openout9=tool-data.txt\n\
+               \\immediate\\write9{data}\n\
+               \\immediate\\closeout9\n\
+               \\newpage Page two.\n\
+               \\immediate\\write18{if test -f out/tool-data.txt; then printf found > out/flag.tex; else printf missing > out/flag.tex; fi; rm -f out/tool-data.txt}\n\
+               \\makeatletter\\everyeof{\\noexpand}\\edef\\flag{\\@@input flag.tex }\\everyeof{}\\makeatother\n\
+               \\typeout{FLAG=[\\flag]}\\flag\n\
+               \\newpage Page three.\n\n\\newpage Page four.\n\\end{document}\n";
+    std::fs::write(d.join("main.tex"), doc).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut r = req(1, &d, "off");
+    r.shell_escape = "on".into();
+    let cy = cycle(&mut c, &r);
+    eprintln!("first: {:?}", cy.dones);
+    let flag = || {
+        let log = std::fs::read_to_string(d.join("out/main.log")).unwrap();
+        log.lines()
+            .find(|l| l.starts_with("FLAG="))
+            .unwrap_or("none")
+            .to_string()
+    };
+    // (`\@@input`'s end of line is a space)
+    assert_eq!(flag(), "FLAG=[found ]");
+    let mut text = doc.to_string();
+    for (id, at, insert) in [
+        (2, "Page two.", "More "),
+        (3, "Page three.", "Less "),
+        (4, "Page four.", "Last "),
+    ] {
+        let mut r = req(id, &d, "off");
+        r.shell_escape = "on".into();
+        let e = Edit {
+            path: "main.tex".into(),
+            offset: text.find(at).unwrap() as u64,
+            delete: 0,
+            insert: insert.into(),
+        };
+        apply(&mut text, &e);
+        r.edits = vec![e];
+        let cy = cycle(&mut c, &r);
+        eprintln!("edit {insert:?}: {:?}", cy.dones);
+        // (after the command, a checkpoint after it is restored; before it,
+        // the restart is before page one's `\openout`, where on main
+        // `changed_outside` refuses the file the command removed, and the
+        // compile is cold: #2848 keeps it incremental)
+        if id == 4 {
+            let done = cy.dones.first().unwrap().to_string();
+            assert!(done.contains("\"pass_modes\":[\"incremental\"]"), "{done}");
+        }
+        assert_eq!(flag(), "FLAG=[found ]", "edit {insert:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

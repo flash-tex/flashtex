@@ -117,6 +117,21 @@ fn rewritten_since(rec: &ExtRecord) -> Result<system::PutBack, String> {
     system::instances_at(rec.opens, &open_outputs(rec))
 }
 
+/// Why restoring `rec` cannot give the files the run had there: one
+/// `rewritten_since` cannot put back, or one a shell command after `rec`
+/// changed (`system::changed_by_command_since`, #2867). One rule for the
+/// restart point's walk-back (`Globals::restorable`) and the restores'
+/// refusal.
+fn unrestorable(rec: &ExtRecord) -> Result<system::PutBack, String> {
+    let put = rewritten_since(rec).map_err(|p| {
+        format!("{p} was opened for output again since the checkpoint (and before it), its instance there not kept")
+    })?;
+    match system::changed_by_command_since(rec.effects_len, rec.opens) {
+        Some(why) => Err(why),
+        None => Ok(put),
+    }
+}
+
 /// The files open for output at `rec`, by `system::out_key`.
 fn open_outputs(rec: &ExtRecord) -> Vec<String> {
     rec.files
@@ -1094,17 +1109,16 @@ impl Globals {
             .iter()
             .rev()
             .find(|(i, _)| *i == id)
-            .is_some_and(|(_, r)| rewritten_since(r).is_ok())
+            .is_some_and(|(_, r)| unrestorable(r).is_ok())
     }
 
     /// Why [`restorable`](Self::restorable) says no (`None`: it does not):
-    /// the file reopened since whose instance there is not kept.
+    /// the file reopened since whose instance there is not kept, or one a
+    /// later shell command changed.
     pub fn unrestorable_why(&mut self, id: CheckpointId) -> Option<String> {
         match self.layer().records.iter().rev().find(|(i, _)| *i == id) {
             None => Some("no record".into()),
-            Some((_, r)) => rewritten_since(r).err().map(|k| {
-                format!("{k} was opened for output again since, its instance there not kept")
-            }),
+            Some((_, r)) => unrestorable(r).err(),
         }
     }
 
@@ -1232,9 +1246,7 @@ impl Globals {
     pub fn restore_discard(&mut self, id: CheckpointId) -> Result<(), String> {
         system::file_trace(|| format!("restore_discard {id}"));
         let rec = self.record_of(id)?;
-        let put = rewritten_since(&rec).map_err(|p| {
-            format!("{p} was opened for output again since checkpoint {id} (and before it)")
-        })?;
+        let put = unrestorable(&rec).map_err(|why| format!("checkpoint {id}: {why}"))?;
         if let Some(why) = changed_outside(&rec, &[]) {
             return Err(why);
         }
@@ -1268,9 +1280,7 @@ impl Globals {
         }
         system::file_trace(|| format!("restore {id}"));
         let rec = self.record_of(id)?;
-        let put = rewritten_since(&rec).map_err(|p| {
-            format!("{p} was opened for output again since checkpoint {id} (and before it)")
-        })?;
+        let put = unrestorable(&rec).map_err(|why| format!("checkpoint {id}: {why}"))?;
         let mut read_back = system::opens_since(rec.opens);
         read_back.extend(system::outputs_since(rec.reads.2));
         if let Some(why) = changed_outside(&rec, &read_back) {
@@ -2051,7 +2061,11 @@ impl Globals {
         // after `id` (the convergence test has their counts equal at `id`).
         system::truncate_external_effects(now.effects_len);
         let eskip = at_id.effects_len.saturating_sub(effects_tail.0);
-        system::append_external_effects(effects_tail.1.get(eskip..).unwrap_or(&[]));
+        system::append_external_effects_at(
+            effects_tail.1.get(eskip..).unwrap_or(&[]),
+            at_id.opens,
+            now.opens,
+        );
         system::truncate_terminal(now.terminal_len);
         let skip = at_id.terminal_len.saturating_sub(terminal_tail.0);
         system::append_terminal(terminal_tail.1.get(skip..).unwrap_or(&[]));
