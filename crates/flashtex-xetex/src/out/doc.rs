@@ -364,6 +364,10 @@ pub struct Doc {
     pub image_names: HashMap<u32, String>,
     pub form_names: HashMap<u32, String>,
     pub ximages: u32,
+    /// Forms placed by `pdf:uxobj` before their `pdf:bxobj`
+    /// (`pdf_ximage_reserve`): name to form id and XObject number. The id
+    /// holds an empty form until the form is made.
+    pub reserved: HashMap<Vec<u8>, (u32, u32)>,
     pub named: HashMap<Vec<u8>, Named>,
     /// Named objects closed by `pdf:close`.
     pub closed: Vec<Vec<u8>>,
