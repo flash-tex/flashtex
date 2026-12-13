@@ -163,6 +163,9 @@ pub struct Stats {
     /// many differed.
     pub full_verified: u64,
     pub full_differences: u64,
+    /// The word space's checkpoints at the end of the run: the full
+    /// verification leaves none of its own (#2141).
+    pub checkpoints_at_end: u64,
     /// Control sequences a replay entered again (`Op::NewCs`, §12.3).
     pub entered: u64,
     /// K3's macro bodies compared token by token, the comparisons §12.4's
@@ -738,6 +741,19 @@ fn with_config<R>(f: impl FnOnce(&Config) -> R) -> R {
 
 pub fn mode() -> Mode {
     with_config(|c| c.mode)
+}
+
+/// BOX-MEMO off on this thread from now on, whatever the environment says
+/// (`crate::incr`: a compile that read a destination's unset words after a
+/// replay is redone from scratch without it, and the session keeps it off,
+/// so that the next compile does not redo itself again; lane REVIEW).
+pub fn disable() {
+    with_config(|_| ());
+    CONFIG.with(|c| {
+        if let Some(c) = c.borrow_mut().as_mut() {
+            c.mode = Mode::Off;
+        }
+    });
 }
 
 /// Macros BOX-MEMO records anywhere, not only in an edit's window (§6), and
@@ -2711,6 +2727,10 @@ impl Globals {
             return;
         }
         let m = mode();
+        // (switched off on this thread since the engine started: `disable`)
+        if m == Mode::Off {
+            return;
+        }
         ST.with(|s| s.borrow_mut().stats.offers += 1);
         // preconditions (K6). `error_count` (BOX-MEMO.md §17, errors): a
         // call that ends a paragraph (a `\parbox`, a `\vbox` of text) sets
@@ -3001,7 +3021,7 @@ impl Globals {
         let Some(rec) = rec else { return };
         if rec.verify.is_some() {
             if let Some(fv) = FULL.with(|f| f.borrow_mut().take()) {
-                self.retain_checkpoints(&|id| id != fv.ck);
+                self.drop_checkpoint(fv.ck);
             }
         }
         if dbg {
@@ -3899,6 +3919,18 @@ impl Globals {
         .contains(&c)
         {
             false
+        } else if (c == k::par_end || c == k::math_shift)
+            && self.nest_ptr == outer
+            && self.cur_list.mode_field == k::hmode
+        {
+            // the paragraph the call was made in ends (`end_graf`, or a
+            // display's `line_break`, tex.web §1096, §1145): `pop_nest`
+            // frees its head, which the next paragraph's `push_nest` takes
+            // back from `get_avail`, so the end check would find the same
+            // list where its lines and `\\parskip` went to the enclosing
+            // one (#2268). (In a paragraph the call may append nothing, so
+            // this costs no replay.)
+            false
         } else if c == k::leader_ship {
             chr != k::a_leaders - 1
         } else if c == k::remove_item || c == k::set_aux {
@@ -4516,7 +4548,7 @@ impl Globals {
         })();
         self.best_page_break = bpb;
         let ck = fv.ck;
-        self.retain_checkpoints(&|id| id != ck);
+        self.drop_checkpoint(ck);
         let fail = with_config(|c| c.verify_fail);
         ST.with(|s| {
             let mut s = s.borrow_mut();
@@ -4649,6 +4681,11 @@ impl Globals {
             ))
         });
         let (ops, last_badness, rs_locs) = taken?;
+        // (the call's scratch nodes are neither made nor freed: the
+        // variable-size memory may then hold, where the normal path left
+        // them, other words; a destination's unset words show them,
+        // `pdftex::garbage`, lane REVIEW)
+        crate::pdftex::set_garbage(true);
         // the body, used up: as `get_next` pops it
         self.end_token_list();
         // the L5 read-set (DESIGN.md §5.5), as D9's `intr_report_reads`
@@ -4768,6 +4805,8 @@ impl Globals {
 
     /// The end of the run: the statistics.
     pub fn flashtex_bm_finish(&mut self) {
+        let n = self.arena.checkpoint_ids().len() as u64;
+        ST.with(|s| s.borrow_mut().stats.checkpoints_at_end = n);
         write_stats(true);
     }
 }
