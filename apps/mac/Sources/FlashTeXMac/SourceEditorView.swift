@@ -1044,9 +1044,13 @@ struct SourceEditorView: NSViewRepresentable {
             let insertion = EditorIntelligence.newline(in: text, caret: sel.location, indentUnit: EditorPreferences.shared.indentString,
                                                        closeEnvironments: parent.autoClosePairs.contains("{"),
                                                        rules: EditorPreferences.shared.environmentRules)
-            guard insertion.text != "\n" else { return false } // plain Return: AppKit's own path
-            tv.insertText(insertion.text, replacementRange: sel)
-            tv.setSelectedRange(NSRange(location: sel.location + insertion.caretOffset, length: 0))
+            // A CRLF document's new lines are CRLF too (#2751: Return and the
+            // auto-closed `\end` wrote bare `\n`, mixing line endings).
+            let eol = LineBreakStyle.near(sel.location, in: text)
+            guard insertion.text != "\n" || eol != "\n" else { return false } // plain Return: AppKit's own path
+            tv.insertText(LineBreakStyle.adapt(insertion.text, to: eol), replacementRange: sel)
+            let caret = LineBreakStyle.offset(insertion.caretOffset, in: insertion.text, eol: eol)
+            tv.setSelectedRange(NSRange(location: sel.location + caret, length: 0))
             return true
         }
 
