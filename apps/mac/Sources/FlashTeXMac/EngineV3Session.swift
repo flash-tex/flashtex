@@ -185,6 +185,9 @@ final class EngineV3Session {
     /// The compile in progress stopped on a fatal error (a `fatal` DIAG):
     /// its DONE keeps the last good pages after the ones it made, stale.
     @ObservationIgnored private(set) var compileFatal = false
+    /// The compile sent to recover from a stop in a run-written file
+    /// (`EngineV3AuxRecovery`): a stop in that compile is not retried.
+    @ObservationIgnored private var auxRecoveryID = -1
     /// Project trust (EngineV3Trust.swift): false → shell escape off and the
     /// pane asks "Trust this project?".
     private(set) var projectTrusted = true
@@ -1897,6 +1900,42 @@ final class EngineV3Session {
     }
 
     /// View ▸ Show TeX Log: opens the last compile's `.log` in the default app.
+    /// The run stopped on an error in a file it wrote (#2793: a half-typed
+    /// `\section` left an end-of-file token in `main.toc`, and every later
+    /// run stopped reading it, before reaching the fixed source): those
+    /// files are deleted and the document compiled again, once per stop.
+    /// Returns the files removed.
+    @discardableResult
+    func recoverFromPoisonedAuxiliaryFiles(model: ShellModel) -> [String] {
+        guard let project else { return [] }
+        let files = diags.filter { $0.severity == "error" }.compactMap(\.file)
+            + diagnostics.filter { $0["severity"]?.string == "error" }.compactMap { $0["file"]?.string }
+        let bad = EngineV3AuxRecovery.poisoned(files: files, output: project.output, root: project.root)
+        guard !bad.isEmpty else { return [] }
+        let removed = EngineV3AuxRecovery.remove(bad, under: project.output)
+        guard !removed.isEmpty else { return [] }
+        log("auxiliary files: the run stopped in \(removed.joined(separator: ", ")), which it wrote; deleted, compiling again")
+        auxRecoveryID = nextID
+        statusNote = "stopped in \(removed.joined(separator: ", ")) (written by an earlier run): deleted it, compiling again"
+        DispatchQueue.main.async { [weak self, weak model] in
+            guard let self, let model else { return }
+            self.compileNow(model: model, reason: "aux-recover")
+        }
+        return removed
+    }
+
+    /// Typeset › Clear Auxiliary Files and Recompile: every file a run reads
+    /// back (`.aux`, `.toc`, `.lof`, …) is deleted, then a compile (#2793).
+    @discardableResult
+    func clearAuxiliaryFilesAndRecompile(model: ShellModel) -> [String] {
+        guard let project else { compileNow(model: model); return [] }
+        let removed = EngineV3AuxRecovery.remove(EngineV3AuxRecovery.runAuxiliaryFiles(output: project.output), under: project.output)
+        log("auxiliary files: cleared \(removed.count) (\(removed.prefix(8).joined(separator: ", "))\(removed.count > 8 ? ", …" : ""))")
+        statusNote = "cleared \(removed.count) auxiliary file\(removed.count == 1 ? "" : "s"), compiling again"
+        compileNow(model: model, reason: "explicit")
+        return removed
+    }
+
     func showTeXLog() {
         guard let url = texLogURL else { model?.navigationNote = "No TeX log yet: compile first (⌘B)."; return }
         NSWorkspace.shared.open(url)
@@ -2193,6 +2232,7 @@ final class EngineV3Session {
                        ?? diagnostics.lazy.compactMap({ UnicodeFonts.need(message: $0["message"]?.string ?? "", detail: $0["detail"]?.string) }).first }) {
                     model.engineV3NeedsUnicodeFonts(need)
                 }
+                if compileFatal, compileID != auxRecoveryID, let model { recoverFromPoisonedAuxiliaryFiles(model: model) }
                 if stale.isEmpty { snapshot = nil } // the compile's pages replaced the stored ones
                 // (pages TeX made recovering from errors are a document's too; a stopped run's are not all there)
                 if status == "ok" || (status == "error" && !compileFatal), compileID >= lastSentID { scheduleSnapshotSave() }
