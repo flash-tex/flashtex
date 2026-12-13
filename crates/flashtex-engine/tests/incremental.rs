@@ -2261,6 +2261,79 @@ fn an_unwritten_form_converges() {
     }
 }
 
+/// #2835: an edit that makes the run look up a control sequence it never
+/// defines, inside a group (TikZ's `\pgfutil@ifundefined{tikz@polar@dir@70}`
+/// for a node at a new angle), leaves a name in the hash and a string in the
+/// pool that the old run lacks, and gives every later string (hyperref's
+/// destination names) another number. The name is undefined in both runs
+/// and nothing names it, so the run converges (`Iso::strings`); where a
+/// macro holds the name, it does not. Every compile equals scratch runs.
+#[test]
+fn an_undefined_name_converges() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("dead-name");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, keep: bool| -> String {
+        let mut s =
+            String::from("\\documentclass{article}\n\\usepackage{hyperref}\n\\begin{document}\n");
+        s.push_str(&para(0, "eta"));
+        // looked up in a group: undefined again at its end
+        s.push_str(&format!(
+            "{{\\expandafter\\ifx\\csname probe@{word}\\endcsname\\relax\\fi}}%\n"
+        ));
+        if keep {
+            // a macro holds the name: the runs' states differ
+            s.push_str(&format!(
+                "\\xdef\\kept{{\\expandafter\\noexpand\\csname kept@{word}\\endcsname}}%\n"
+            ));
+        }
+        for k in 0..6 {
+            s.push_str(&format!("\\section{{Part {k}}}\\label{{sec:{k}}}\n"));
+            for i in 0..6 {
+                s.push_str(&para(k * 6 + i, "eta"));
+            }
+        }
+        if keep {
+            s.push_str("\\expandafter\\ifx\\kept\\relax relax\\else other\\fi\n");
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    for keep in [false, true] {
+        let mut h = Host::start(&e, &dir);
+        for k in 0..4 {
+            let r = compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc("alpha", keep))],
+                "settle",
+            );
+            if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+                break;
+            }
+        }
+        for (word, what) in [
+            ("beta", "a new name"),
+            (
+                "alpha",
+                "the revert: the old run has the name the new one lacks",
+            ),
+            ("gamma", "another new name"),
+        ] {
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word, keep))], what);
+            assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
+            if !keep {
+                assert_ne!(field(&r, "converged_at"), "null", "{what}: {r}");
+            }
+        }
+    }
+}
+
 /// P4-FINISH: with a `\pdfsetmatrix` in effect, `\pdfdest` reads the
 /// dimensions it left unset (pdftex.web's `set_rect_dimens`): the
 /// convergence test compares them while the old run has such a read ahead.
