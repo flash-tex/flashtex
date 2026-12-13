@@ -124,8 +124,12 @@ fn start_host_lines(
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let sock = PathBuf::from(format!("/tmp/fth-{}-{n}-{name}.sock", std::process::id()));
+    // FLASHTEX_FUZZ_HOST_ARGS: more arguments for every host (the edit
+    // fuzz under `--budget N`, so that retention thins small documents)
+    let more = std::env::var("FLASHTEX_FUZZ_HOST_ARGS").unwrap_or_default();
     let mut child = Command::new(env!("CARGO_BIN_EXE_flashtex-host"))
         .args(["--socket", sock.to_str().unwrap()])
+        .args(more.split_whitespace())
         .env("FLASHTEX_POOL", pool())
         .env("FLASHTEX_FORMATS", fmt_dir())
         .env("SOURCE_DATE_EPOCH", "0")
