@@ -31,6 +31,37 @@ final class DarkAppearanceTests: XCTestCase {
         XCTAssertEqual(d.0, d.1, accuracy: 1e-9)
     }
 
+    /// #2806: a large dark (not black) fill -- metropolis' frame-title bar
+    /// and standout slide, #23373B -- keeps its colour in the dark
+    /// appearance, and the light text on it stays light. Inverted, the bar
+    /// became pale under light-grey text. Black ink and pale boxes still invert.
+    func testADarkSurfaceKeepsItsColourAndLightTextStaysLight() throws {
+        let teal: [Double] = [35.0 / 255, 55.0 / 255, 59.0 / 255]
+        XCTAssertNotNil(DL3Renderer.surfaceKept(teal))
+        XCTAssertNil(DL3Renderer.surfaceKept([0]), "black ink still becomes light")
+        XCTAssertNil(DL3Renderer.surfaceKept([0.9]), "a pale box still becomes dark")
+        let title = DL3Renderer.color([250.0 / 255, 250.0 / 255, 250.0 / 255], .dark, text: true)
+        XCTAssertEqual(title.components?.first ?? 0, 250.0 / 255, accuracy: 1e-6, "near-white title text stays near-white")
+        let ink = DL3Renderer.color([0], .dark, text: true)
+        XCTAssertGreaterThan(ink.components?.first ?? 0, 0.9, "black text still becomes light")
+
+        var page = DL3Page(kind: .page, index: 0)
+        page.box = [0, 0, 100, 100]
+        func sp(_ bp: Double) -> Int32 { Int32(bp * K) }
+        page.items = [
+            .fillColor(teal), .rule(kind: .fill, x: 0, y: sp(10), w: sp(100), h: sp(30)),   // the title bar: rows 10–40 from the top
+            .fillColor([0.9]), .rule(kind: .fill, x: 0, y: sp(50), w: sp(100), h: sp(20)),  // a pale box: rows 50–70
+            .fillColor([0]), .rule(kind: .fill, x: 0, y: sp(80), w: sp(100), h: sp(10)),    // black: rows 80–90
+        ]
+        let prepared = DL3PreparedPage(page: page, fonts: [:], images: [:], problems: [])
+        let dark = try XCTUnwrap(DL3Renderer.rasterize(prepared, scale: 1, appearance: .dark))
+        let px = rgba(dark)
+        func at(_ row: Int) -> [UInt8] { Array(pixel(px, dark, x: 50, y: row).prefix(3)) }
+        XCTAssertTrue(zip(at(25), [35, 55, 59] as [UInt8]).allSatisfy { abs(Int($0) - Int($1)) <= 2 }, "the bar keeps its own dark colour: \(at(25))")
+        XCTAssertLessThan(at(60).map(Int.init).reduce(0, +), 3 * 60, "the pale box is dark")
+        XCTAssertGreaterThan(at(85).map(Int.init).reduce(0, +), 3 * 200, "the black box is light")
+    }
+
     func rgba(_ img: CGImage) -> [UInt8] { DL3Parity.rgba(img) }
 
     func pixel(_ px: [UInt8], _ img: CGImage, x: Int, y: Int) -> [UInt8] {
