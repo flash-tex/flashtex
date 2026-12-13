@@ -51,14 +51,19 @@ pub fn path_for(s0: &Path) -> PathBuf {
     s0.with_extension("sigs")
 }
 
-/// Store `key`'s signatures at `path` (whole or not at all: a temporary
-/// file renamed over it).
+/// Store `key`'s signatures at `path`: whole or not at all (a temporary
+/// file of this process's own, renamed over it), its content hashed (a
+/// file mixing two writers' bytes is refused).
 pub fn write(path: &Path, key: &Key) -> Result<(), String> {
     let mut b = vec![];
     MAGIC.to_vec().enc(&mut b);
     key_tag(key).enc(&mut b);
     of(key).enc(&mut b);
-    let tmp = path.with_extension("sigs.tmp");
+    let h = crate::persist::hash128(&b);
+    h.enc(&mut b);
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("sigs.{}.{n}.tmp", std::process::id()));
     std::fs::write(&tmp, &b).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -74,7 +79,12 @@ pub fn apply(path: &Path, key: &mut Key) -> bool {
         if Vec::<u8>::dec(&mut r)? != MAGIC {
             return Err("not a signatures file".into());
         }
-        Ok((<[u64; 2]>::dec(&mut r)?, Sigs::dec(&mut r)?))
+        let x = (<[u64; 2]>::dec(&mut r)?, Sigs::dec(&mut r)?);
+        let end = r.pos;
+        if <[u64; 2]>::dec(&mut r)? != crate::persist::hash128(&b[..end]) || r.pos != b.len() {
+            return Err("a damaged signatures file".into());
+        }
+        Ok(x)
     })();
     let Ok((tag, (f, p, d))) = read else {
         return false;
@@ -96,4 +106,57 @@ pub fn apply(path: &Path, key: &mut Key) -> bool {
         x.1 = s;
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(hash: u64, sig_len: u64) -> Key {
+        let sig = StatSig {
+            len: sig_len,
+            ..StatSig::default()
+        };
+        Key {
+            build: super::super::engine_build(),
+            clock: (0, 0),
+            source_date_epoch: None,
+            force_source_date: None,
+            first_line: b"main".to_vec(),
+            job_name: "main".into(),
+            files: vec![("/x/pre.sty".into(), [hash, 0], sig)],
+            prefixes: vec![],
+            lookups: vec![],
+            barriers: vec![],
+            written: vec![],
+            dirs: vec![("/x".into(), sig)],
+            arm: vec![],
+            config: vec![],
+            config_files: vec![],
+        }
+    }
+
+    /// The signatures go to the key they were taken for, and to no other
+    /// (another file content: another tag); a damaged file gives none.
+    #[test]
+    fn signatures_apply_to_their_own_key_only() {
+        let d = std::env::temp_dir().join(format!("flashtex-sigs-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = path_for(&d.join("0123.s0"));
+        write(&p, &key(1, 7)).unwrap();
+        let mut k = key(1, 0);
+        assert!(apply(&p, &mut k));
+        assert_eq!(k, key(1, 7));
+        let mut other = key(2, 0);
+        assert!(!apply(&p, &mut other));
+        assert_eq!(other, key(2, 0));
+        let mut b = std::fs::read(&p).unwrap();
+        let at = b.len() - 20;
+        b[at] ^= 1;
+        std::fs::write(&p, &b).unwrap();
+        let mut k = key(1, 0);
+        assert!(!apply(&p, &mut k));
+        assert_eq!(k, key(1, 0));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

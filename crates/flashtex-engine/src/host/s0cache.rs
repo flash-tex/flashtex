@@ -6,8 +6,9 @@
 //! background, after it has opened its first document:
 //!
 //! * **What.** Only the cache's own names: 32 lowercase hex digits and
-//!   `.s0` or `.s1`. A document's pair is one entry, last used when the
-//!   newer of the two was written or touched; nothing else in the directory
+//!   `.s0`, `.s1` or `.sigs` (S₀'s settled signatures, `host::settled`).
+//!   A document's files are one entry, last used when the newest was
+//!   written or touched; nothing else in the directory
 //!   is looked at (a writer's temporary file is `host::S0Image::write`'s).
 //! * **Order and cap.** Least recently used first, until the entries'
 //!   bytes on disk are within the performance mode's cap ([`cap`]: Low
@@ -70,12 +71,12 @@ pub fn hold(paths: &[&Path]) {
     FIRST.notify_all();
 }
 
-/// The cache's name for `p`: its document's hash, if it is `HASH.s0` or
-/// `HASH.s1`.
+/// The cache's name for `p`: its document's hash, if it is `HASH.s0`,
+/// `HASH.s1` or `HASH.sigs`.
 fn entry_of(p: &Path) -> Option<String> {
     let ext = p.extension()?.to_str()?;
     let stem = p.file_stem()?.to_str()?;
-    let ok = matches!(ext, "s0" | "s1")
+    let ok = matches!(ext, "s0" | "s1" | "sigs")
         && stem.len() == 32
         && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     ok.then(|| stem.to_string())
@@ -213,6 +214,7 @@ mod tests {
         // (a pair: last used when its newer file was)
         let b0 = file(&d, &format!("{}.s0", h('b')), 100, 6 * day);
         let b1 = file(&d, &format!("{}.s1", h('b')), 100, 4 * day);
+        let b2 = file(&d, &format!("{}.sigs", h('b')), 100, 4 * day);
         let held = file(&d, &format!("{}.s0", h('c')), 100, 7 * day);
         let recent = file(&d, &format!("{}.s0", h('d')), 100, 60);
         let kept = file(&d, &format!("{}.s0", h('e')), 100, 3 * day);
@@ -233,12 +235,12 @@ mod tests {
         // the cap leaves room for the held, the recent and the newest only
         let cap = size(&held) + size(&recent) + size(&kept);
         let r = prune(&d, cap);
-        assert!(!a.exists() && !b0.exists() && !b1.exists());
+        assert!(!a.exists() && !b0.exists() && !b1.exists() && !b2.exists());
         assert!(held.exists() && recent.exists() && kept.exists());
         for f in &foreign {
             assert!(f.exists(), "{}", f.display());
         }
-        assert_eq!((r.entries, r.files), (2, 3));
+        assert_eq!((r.entries, r.files), (2, 4));
         let _ = std::fs::remove_dir_all(&d);
     }
 

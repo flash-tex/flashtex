@@ -23,6 +23,7 @@ fn deps(tries: &[&str], listed: &[String]) -> Result<LookupDirs, &'static str> {
         tries: tries.iter().map(|s| s.to_string()).collect(),
         listed: listed.to_vec(),
         above: vec![],
+        db_dirs: vec![],
     })
 }
 
