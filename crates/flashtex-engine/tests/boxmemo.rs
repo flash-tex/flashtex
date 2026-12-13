@@ -1148,10 +1148,7 @@ fn a_call_that_selects_a_loaded_font_leaves_no_file_name_to_compare() {
     // font's identifier outside `eq_define`: then nothing replays, and
     // the logs agree all the same. Once #2188 is on main this is
     // `Command` alone)
-    assert!(
-        stat(&s, "hits") >= 1 || stat(&s, "Command") >= 1,
-        "{s}"
-    );
+    assert!(stat(&s, "hits") >= 1 || stat(&s, "Command") >= 1, "{s}");
 }
 
 #[test]
