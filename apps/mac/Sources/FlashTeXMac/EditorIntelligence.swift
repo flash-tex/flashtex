@@ -841,7 +841,7 @@ final class HoverController: NSResponder {
     }
 
     func present(_ info: EditorIntelligence.QuickInfo, in tv: NSTextView) {
-        presentContent(NSHostingController(rootView: QuickInfoView(info: info)), range: info.range, in: tv)
+        presentContent(Self.fittedHost(QuickInfoView(info: info)), range: info.range, in: tv)
         presented.append(info)
         if presented.count > 32 { presented.removeFirst(presented.count - 32) }
     }
@@ -850,18 +850,50 @@ final class HoverController: NSResponder {
     /// is open — the one hover-popover slot every hover surface shares (a
     /// math preview and quick info never show at once).
     func presentContent(_ controller: NSViewController, range: NSRange, in tv: NSTextView) {
-        guard let lm = tv.layoutManager, let container = tv.textContainer else { return }
+        guard tv.layoutManager != nil, tv.textContainer != nil else { return }
         dismiss()
-        let glyphs = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-        var anchor = lm.boundingRect(forGlyphRange: glyphs, in: container)
-        anchor = anchor.offsetBy(dx: tv.textContainerInset.width, dy: tv.textContainerInset.height)
+        let anchor = Self.anchorRect(for: range, in: tv, near: lastPoint)
         let p = NSPopover()
         p.behavior = .applicationDefined
         p.animates = false
         p.contentViewController = controller
+        // The final size before `show` (#2802): placed for one size and then
+        // resized, the popover kept a position meant for a taller one (up
+        // to ~300 pt above the token in the editor's lower half).
+        if controller.preferredContentSize.width > 0, controller.preferredContentSize.height > 0 {
+            p.contentSize = controller.preferredContentSize
+        }
         popover = p
         shownRange = range
         p.show(relativeTo: anchor, of: tv, preferredEdge: .maxY)
+    }
+
+    /// Popover content at its fitted size, fixed (#2802): a hosting
+    /// controller's default sizing updates the popover's size after it is
+    /// shown, and the popover then keeps the origin it chose for the first size.
+    static func fittedHost<V: View>(_ view: V) -> NSHostingController<V> {
+        let host = NSHostingController(rootView: view)
+        host.sizingOptions = []
+        let size = host.sizeThatFits(in: CGSize(width: 10_000, height: 10_000))
+        host.preferredContentSize = NSSize(width: ceil(size.width), height: ceil(size.height))
+        return host
+    }
+
+    /// Where the popover points (text-view coordinates): the line fragment
+    /// of `range` under `point` (#2802). A token that wraps has a bounding
+    /// box two lines tall and as wide as the text; the popover centred on
+    /// that pointed away from the line the pointer is on.
+    static func anchorRect(for range: NSRange, in tv: NSTextView, near point: NSPoint) -> NSRect {
+        guard let lm = tv.layoutManager, let container = tv.textContainer else { return .zero }
+        let origin = tv.textContainerOrigin
+        let glyphs = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        var rects: [NSRect] = []
+        lm.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                                   in: container) { r, _ in rects.append(r.offsetBy(dx: origin.x, dy: origin.y)) }
+        guard let first = rects.first else {
+            return lm.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: origin.x, dy: origin.y)
+        }
+        return rects.first(where: { point.y >= $0.minY && point.y < $0.maxY }) ?? first
     }
 
     /// Records a presented math preview for `presentedMathPreviews` (evidence
