@@ -313,8 +313,118 @@ fn named_color(w: &[u8]) -> Option<Col> {
 }
 
 impl<M: Metrics> Builder<'_, M> {
-    /// Carry out one special.
+    /// Carry out one special. On a page at `\mag` 1000, what it writes
+    /// into the page as dvipdfmx writes it is kept with the items it made
+    /// ([`super::doc::DpxOut`]).
     pub fn special(&mut self, s: &[u8]) {
+        let on_page = self.streams.len() == 1 && self.mag == 1000;
+        let start = self.cur_ref().dl.items.len();
+        let cw = self.cur_ref().sup.color_writes.len();
+        self.dpx_buf = None;
+        self.dpx_reset_fonts = false;
+        self.special_inner(s);
+        if let Some(bytes) = self.dpx_buf.take() {
+            if on_page && self.streams.len() == 1 {
+                let reset_fonts = self.dpx_reset_fonts;
+                let st = self.cur();
+                let end = st.dl.items.len();
+                st.sup.dpx.push(super::doc::DpxOut {
+                    start,
+                    end,
+                    cw,
+                    bytes,
+                    reset_fonts,
+                });
+            }
+        }
+    }
+
+    /// The special being carried out writes `b` into the page (claiming
+    /// the items it makes for these bytes).
+    fn dpx(&mut self, b: &[u8]) {
+        self.dpx_buf
+            .get_or_insert_with(Vec::new)
+            .extend_from_slice(b);
+    }
+
+    /// `pdf_dev_concat`'s ` a b c d e f cm` (none for the identity).
+    fn dpx_concat(&mut self, m: [f64; 6]) {
+        self.dpx(b"");
+        let eps = 2.5e-16;
+        if (m[0] - 1.0).abs() > eps
+            || m[1].abs() > eps
+            || m[2].abs() > eps
+            || (m[3] - 1.0).abs() > eps
+            || m[4].abs() > eps
+            || m[5].abs() > eps
+        {
+            let mut b = vec![b' '];
+            for (i, v) in m.iter().enumerate() {
+                if i > 0 {
+                    b.push(b' ');
+                }
+                super::pdfdev::p_dtoa(*v, if i < 4 { 5 } else { 3 }, &mut b);
+            }
+            b.extend_from_slice(b" cm");
+            self.dpx(&b);
+        }
+    }
+
+    /// `pdf_dev_put_image` on a page at `\mag` 1000: ` q`, `ti->matrix`
+    /// moved to the special's point (less `pdf:bcontent`'s origin) after
+    /// `pdf_ximage_scale_image`'s `m1`, the clip `r` (`pdf_dev_rectclip`
+    /// in the fitted space), ` /name Do` and ` Q`, which resets
+    /// dvipdfmx's fonts.
+    fn dpx_put(&mut self, ti: &Info, m1: &[f64; 6], r: Option<[f64; 4]>, name: &str) {
+        if self.streams.len() != 1 || self.mag != 1000 {
+            return;
+        }
+        let (_, (rx, ry)) = self.dpx_point();
+        let mut m = ti.matrix;
+        m[4] += rx;
+        m[5] += ry;
+        concat(&mut m, m1);
+        self.dpx(b" q");
+        self.dpx_concat(m);
+        if let Some(r) = r {
+            let mut b = b" n ".to_vec();
+            for (i, v) in [r[0], r[1], r[2] - r[0], r[3] - r[1]].iter().enumerate() {
+                if i > 0 {
+                    b.push(b' ');
+                }
+                super::pdfdev::p_dtoa(*v, 3, &mut b);
+            }
+            b.extend_from_slice(b" re W n");
+            self.dpx(&b);
+        }
+        self.dpx(format!(" /{name} Do Q").as_bytes());
+        self.dpx_reset_fonts = true;
+    }
+
+    /// `pdf_dev_gsave`: ` q`, and the SAVE item made, dvipdfmx's own.
+    fn dpx_gsave(&mut self) {
+        self.dpx(b" q");
+        let s = self.cur();
+        let at = s.dl.items.len();
+        s.save();
+        s.sup.dpx_saves.insert(at);
+    }
+
+    /// The special's current point as dvipdfmx has it, `spe->x_user`,
+    /// `spe->y_user` (bp, from DVI units in double precision), and less
+    /// `pdf:bcontent`'s origin (`spc_get_current_point`).
+    fn dpx_point(&self) -> ((f64, f64), (f64, f64)) {
+        let d = super::pdfdev::dvi2pts();
+        let (x, y) = (self.r.h as f64 * d, -(self.r.v as f64) * d);
+        let (cx, cy) = self
+            .cur_ref()
+            .coords
+            .last()
+            .map_or((0.0, 0.0), |&(x, y)| (x.to_f64(), y.to_f64()));
+        ((x, y), (x - cx, y - cy))
+    }
+
+    fn special_inner(&mut self, s: &[u8]) {
         let t = trim(s);
         if let Some(r) = t.strip_prefix(b"pdf:") {
             self.pdf_special(r);
@@ -359,7 +469,7 @@ impl<M: Metrics> Builder<'_, M> {
             };
             self.doc.colors.push((c.clone(), c.clone()));
             self.set_colors(Some(c.clone()), Some(c));
-            self.note_color_write(true);
+            self.note_color_write();
         } else if p.keyword(b"pop") {
             self.doc.colors.pop();
             self.reset_color(true);
@@ -372,7 +482,7 @@ impl<M: Metrics> Builder<'_, M> {
             self.doc.colors.clear();
             self.doc.colors.push((c.clone(), c.clone()));
             self.set_colors(Some(c.clone()), Some(c));
-            self.note_color_write(true);
+            self.note_color_write();
         }
     }
 
@@ -448,9 +558,11 @@ impl<M: Metrics> Builder<'_, M> {
             return;
         };
         match cmd.as_slice() {
-            b"gsave" => self.cur().save(),
+            b"gsave" => self.dpx_gsave(),
             b"grestore" => {
-                self.cur().restore();
+                // `pdf_dev_grestore`, its fonts and the colour stack's top
+                let ok = self.cur().restore();
+                self.dpx(if ok { b" Q" } else { b"" });
                 self.reset_color(false);
             }
             b"scale" => {
@@ -458,15 +570,15 @@ impl<M: Metrics> Builder<'_, M> {
                     self.doc.diag(format!("bad `x:{}'", lossy(r)));
                     return;
                 };
-                let m = Mat([fx(sx), Fx::ZERO, Fx::ZERO, fx(sy), Fx::ZERO, Fx::ZERO]);
-                self.concat_about_point(m);
+                self.xtx_transform([sx, 0.0, 0.0, sy]);
             }
             b"rotate" => {
                 let Some(a) = p.number() else {
                     self.doc.diag(format!("bad `x:{}'", lossy(r)));
                     return;
                 };
-                self.concat_about_point(rotation(a));
+                let t = a * std::f64::consts::PI / 180.0;
+                self.xtx_transform([t.cos(), t.sin(), -t.sin(), t.cos()]);
             }
             b"fontmapline" => {
                 let line = trim(p.rest()).to_vec();
@@ -481,8 +593,22 @@ impl<M: Metrics> Builder<'_, M> {
         }
     }
 
+    /// `x:scale`, `x:rotate` (spc_handler_xtx_do_transform): `[a b c d]`
+    /// about the special's point as dvipdfmx has it, `spe->x_user`, which
+    /// is not less `pdf:bcontent`'s origin.
+    fn xtx_transform(&mut self, [a, b, c, d]: [f64; 4]) {
+        let ((x, y), _) = self.dpx_point();
+        let m = [a, b, c, d, (1.0 - a) * x - c * y, (1.0 - d) * y - b * x];
+        self.dpx_concat(m);
+        let snap = |v: f64| if v.abs() < 1e-12 { 0.0 } else { v };
+        let m = Mat(m.map(|v| fx(snap(v))));
+        let s = self.cur();
+        s.gs.ctm = m.then(&s.gs.ctm);
+        s.gs.dev_ctm = m.then(&s.gs.dev_ctm);
+    }
+
     /// Concatenate `m` to the CTM as a transformation about the current
-    /// point (dvipdfmx's `pdf:btrans`, `x:scale`, `x:rotate`).
+    /// point (dvipdfmx's `pdf:btrans`).
     pub fn concat_about_point(&mut self, m: Mat) {
         let (ux, uy) = self.user_point();
         let (x, y) = self.rel(ux, uy);
@@ -526,33 +652,73 @@ impl<M: Metrics> Builder<'_, M> {
                     self.doc.version.1 = m;
                 }
             }
-            b"code" | b"direct" => self.literal(p.rest()),
-            // `pdf:page:` and `pdf:direct:` (spc_pdfm.c's
-            // pdft_compat_handlers): operators written as they are
-            b"page:" | b"direct:" => self.literal(p.rest()),
+            // ` ` and the operators, written as they are
+            // (spc_handler_pdfm_code); `pdf:page:` and `pdf:direct:` are
+            // spc_pdfm.c's pdft_compat_handlers for the same
+            b"code" | b"direct" | b"page:" | b"direct:" => {
+                if !p.at_end() {
+                    let ops = p.rest();
+                    self.dpx(b" ");
+                    self.dpx(ops);
+                    self.literal(ops);
+                }
+            }
             // dvipdfmx reads it before the run (the trailer's /ID)
             b"trailerid" => self.doc.ignored_special("pdf:trailerid"),
             b"literal" => {
-                if p.keyword(b"direct") {
-                    self.literal(p.rest());
-                } else {
-                    let reverse = p.keyword(b"reverse");
-                    if reverse {
+                // spc_handler_pdfm_literal
+                let mut direct = false;
+                loop {
+                    if p.keyword(b"reverse") {
                         self.doc.ignored_special("pdf:literal reverse");
+                    } else if p.keyword(b"direct") {
+                        direct = true;
+                    } else {
+                        break;
                     }
+                }
+                if p.at_end() {
+                    return;
+                }
+                let ops = p.rest();
+                if direct {
+                    self.dpx(b" ");
+                    self.dpx(ops);
+                    self.literal(ops);
+                } else {
                     // the origin moved to the current point, and back
+                    let (_, (cx, cy)) = self.dpx_point();
+                    self.dpx_concat([1.0, 0.0, 0.0, 1.0, cx, cy]);
+                    self.dpx(b" ");
+                    self.dpx(ops);
+                    self.dpx_concat([1.0, 0.0, 0.0, 1.0, -cx, -cy]);
                     let (x, y) = self.user_point();
                     let (x, y) = self.rel(x, y);
                     {
                         let s = self.cur();
                         s.gs.ctm = Mat::translate(x, y).then(&s.gs.ctm);
                     }
-                    self.literal(p.rest());
+                    self.literal(ops);
                     let s = self.cur();
                     s.gs.ctm = Mat::translate(-x, -y).then(&s.gs.ctm);
                 }
             }
             b"content" => {
+                // ` q 1 0 0 1 x y cm `, the operators, ` Q`
+                // (spc_handler_pdfm_content), x y the current point
+                if p.at_end() {
+                    return;
+                }
+                let ops = p.rest();
+                let (_, (cx, cy)) = self.dpx_point();
+                let mut b = b" q 1 0 0 1 ".to_vec();
+                super::pdfdev::p_dtoa(cx, 3, &mut b);
+                b.push(b' ');
+                super::pdfdev::p_dtoa(cy, 3, &mut b);
+                b.extend_from_slice(b" cm ");
+                b.extend_from_slice(ops);
+                b.extend_from_slice(b" Q");
+                self.dpx(&b);
                 let (x, y) = self.user_point();
                 let (x, y) = self.rel(x, y);
                 {
@@ -560,33 +726,46 @@ impl<M: Metrics> Builder<'_, M> {
                     s.save();
                     s.gs.ctm = Mat::translate(x, y).then(&s.gs.ctm);
                 }
-                self.literal(p.rest());
+                self.literal(ops);
                 self.cur().restore();
-                self.reset_color(false);
             }
             b"bcontent" => {
+                // `pdf_dev_gsave`, then the origin moved to the current
+                // point (from the coordinate stack's top), pushed
+                let (_, (cx, cy)) = self.dpx_point();
+                self.dpx_gsave();
+                self.dpx_concat([1.0, 0.0, 0.0, 1.0, cx, cy]);
                 let (x, y) = self.user_point();
                 let (tx, ty) = self.coord_top();
                 let (dx, dy) = self.dev_rel(x, y);
                 let s = self.cur();
-                s.save();
                 s.coords.push((x, y));
                 s.gs.ctm = Mat::translate(x - tx, y - ty).then(&s.gs.ctm);
                 s.gs.dev_ctm = Mat::translate(dx, dy).then(&s.gs.dev_ctm);
             }
             b"econtent" => {
+                // the coordinate popped, `pdf_dev_grestore`, and the
+                // colour stack's top (`pdf_dev_reset_color(0)`)
                 let s = self.cur();
                 s.coords.pop();
-                s.restore();
+                let ok = s.restore();
+                self.dpx(if ok { b" Q" } else { b"" });
                 self.reset_color(false);
             }
             b"btrans" | b"begintransform" | b"begintrans" | b"bt" => {
-                let m = read_transform(&mut p);
-                self.cur().save();
-                self.concat_about_point(m);
+                // spc_handler_pdfm_btrans: about the current point
+                let ti = read_dims(&mut p).info();
+                let (_, (cx, cy)) = self.dpx_point();
+                let mut m = ti.matrix;
+                m[4] += (1.0 - m[0]) * cx - m[2] * cy;
+                m[5] += (1.0 - m[3]) * cy - m[1] * cx;
+                self.dpx_gsave();
+                self.dpx_concat(m);
+                self.concat_about_point(Mat(ti.matrix.map(fx)));
             }
             b"etrans" | b"endtransform" | b"endtrans" | b"et" => {
-                self.cur().restore();
+                let ok = self.cur().restore();
+                self.dpx(if ok { b" Q" } else { b"" });
                 self.reset_color(false);
             }
             b"bcolor" | b"begincolor" | b"bc" | b"begingray" | b"bgray" | b"bg" => {
@@ -596,7 +775,7 @@ impl<M: Metrics> Builder<'_, M> {
                 };
                 self.doc.colors.push((f.clone(), s.clone()));
                 self.set_colors(Some(f), Some(s));
-                self.note_color_write(true);
+                self.note_color_write();
             }
             b"scolor" | b"setcolor" | b"sc" => {
                 let Some((f, s)) = self.pdf_colors(&mut p) else {
@@ -608,7 +787,7 @@ impl<M: Metrics> Builder<'_, M> {
                     None => self.doc.colors.push((f.clone(), s.clone())),
                 }
                 self.set_colors(Some(f), Some(s));
-                self.note_color_write(true);
+                self.note_color_write();
             }
             b"ecolor" | b"endcolor" | b"ec" | b"endgray" | b"egray" | b"eg" => {
                 self.doc.colors.pop();
@@ -628,6 +807,21 @@ impl<M: Metrics> Builder<'_, M> {
                     _ => None,
                 };
                 self.end_form(d);
+                // back on the page, `pdf_doc_end_grabbing` resets dvipdfmx's
+                // fonts and colour (`pdf_dev_reset_color(0)`)
+                if self.streams.len() == 1 && self.mag == 1000 {
+                    let s = self.cur();
+                    let at = s.dl.items.len();
+                    let cw = s.sup.color_writes.len();
+                    s.sup.dpx.push(super::doc::DpxOut {
+                        start: at,
+                        end: at,
+                        cw,
+                        bytes: Vec::new(),
+                        reset_fonts: true,
+                    });
+                    self.note_color_write();
+                }
             }
             b"obj" | b"object" => {
                 let Some(Obj::Named(name)) = p.object() else {
@@ -1093,6 +1287,9 @@ impl<M: Metrics> Builder<'_, M> {
             let n = s.dl.paths.len() as u32 - 1;
             s.push(Item::Clip(n));
         }
+        if let Some(name) = self.doc.form_names.get(&id).cloned() {
+            self.dpx_put(&ti, &m1, ti.clip.then_some(v), &name);
+        }
         self.draw_form(id, place);
         if ti.clip {
             self.cur().restore();
@@ -1214,9 +1411,12 @@ impl<M: Metrics> Builder<'_, M> {
         let (x, y) = self.user_point();
         let (x, y) = self.rel(x, y);
         let ctm = self.cur_ref().gs.ctm;
-        let dev_ref = self.dev_ref();
         let to_stream = place.then(&Mat::translate(x, y)).then(&ctm);
         let clip = ti.clip;
+        let bmp = img.kind == super::images::Kind::Bmp;
+        let put = (!bmp && (raster || img.rotate == 0))
+            .then(|| self.doc.image_names.get(&id).cloned())
+            .flatten();
         let s = self.cur();
         if clip {
             s.save();
@@ -1231,27 +1431,18 @@ impl<M: Metrics> Builder<'_, M> {
             s.push(Item::Clip(n));
         }
         let m = draw.then(&Mat::translate(x, y)).then(&ctm);
-        // dvipdfmx's own matrix: `ti->matrix` moved to the reference point
-        // (less `pdf:bcontent`'s origin), after `pdf_ximage_scale_image`'s
-        let dev = dev_ref
-            .filter(|_| !clip && (raster || img.rotate == 0))
-            .map(|(rx, ry)| {
-                let mut mm = ti.matrix;
-                mm[4] += rx;
-                mm[5] += ry;
-                concat(&mut mm, &m1);
-                mm
-            });
-        if img.kind == super::images::Kind::Bmp {
+        if bmp {
             s.unsupported(format!("BMP image {}", img.path), None);
         } else {
             let n = s.matrix(m.to_f64());
             s.use_image(id);
-            s.sup.images.push(dev);
             s.push(Item::Image { id, matrix: n });
         }
         if clip {
             s.restore();
+        }
+        if let Some(name) = put {
+            self.dpx_put(&ti, &m1, clip.then_some(v), &name);
         }
         if self.doc.tracking.is_some() {
             // the image's box through the placement and dvipdfmx's own CTM
@@ -1269,21 +1460,6 @@ impl<M: Metrics> Builder<'_, M> {
             self.expand_annot(r);
         }
     }
-}
-
-/// A rotation by `deg` degrees, counterclockwise (PDF space, y up).
-pub fn rotation(deg: f64) -> Mat {
-    let r = deg.to_radians();
-    let (s, c) = r.sin_cos();
-    let snap = |v: f64| if v.abs() < 1e-12 { 0.0 } else { v };
-    Mat([
-        fx(snap(c)),
-        fx(snap(s)),
-        fx(snap(-s)),
-        fx(snap(c)),
-        Fx::ZERO,
-        Fx::ZERO,
-    ])
 }
 
 /// dvipdfmx's dimension and transformation keywords.

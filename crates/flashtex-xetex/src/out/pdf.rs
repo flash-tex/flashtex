@@ -886,17 +886,20 @@ impl<'a> Writer<'a> {
             };
         }
         let mut rule_no = 0;
-        let mut image_no = 0;
+
         // the depth of a coloured font's run's `q`, in one
         let mut xtx_depth: Option<usize> = None;
         // `pdf_dev_reset_color`'s, on pages
         // (in a form, only the colour in effect: the form keeps its own
         // colour operators)
         let page = sup.origin.is_some();
-        let mut writes = sup.color_writes.iter().peekable();
+        let mut writes = sup.color_writes.iter().enumerate().peekable();
         macro_rules! color_writes {
             ($upto:expr) => {
-                while let Some(w) = writes.next_if(|w| w.at <= $upto) {
+                color_writes!($upto, usize::MAX)
+            };
+            ($upto:expr, $before:expr) => {
+                while let Some((_, w)) = writes.next_if(|(n, w)| w.at <= $upto && *n < $before) {
                     // the colour in effect from here, as the page builder's
                     // graphics state has it
                     st.dl_stroke = w.stroke.clone();
@@ -905,12 +908,11 @@ impl<'a> Writer<'a> {
                         continue;
                     }
                     for (stroke, v) in [(true, &w.stroke), (false, &w.fill)] {
-                        let have = if stroke {
-                            &mut st.dpx_stroke
-                        } else {
-                            &mut st.dpx_fill
-                        };
-                        if w.force || have != v {
+                        // `pdf_dev_set_color` writes the colour unless it
+                        // is the graphics state's, but `pdf_color_compare`
+                        // (TeX Live 2026) never finds two colours equal:
+                        // a reset that is not forced is written too
+                        {
                             leave(&mut c, &mut dev, &mut in_text, &mut group, false);
                             dpx_color(&mut c, v, stroke);
                             let have = if stroke {
@@ -929,15 +931,68 @@ impl<'a> Writer<'a> {
                 }
             };
         }
+        // The specials' page content as dvipdfmx writes it (pages at
+        // `\mag` 1000): written in place of the items each one made, of
+        // which only dvipdfmx's own `q` and `Q` count here.
+        let dpx_page = page;
+        let mut dpx_ops = sup.dpx.iter().peekable();
+        let mut silent_until = 0usize;
+        macro_rules! dpx_ops {
+            ($upto:expr) => {
+                while let Some(d) = dpx_ops.next_if(|d| d.start <= $upto) {
+                    color_writes!($upto, d.cw);
+                    // `dvi_do_special`'s `graphics_mode`
+                    leave(&mut c, &mut dev, &mut in_text, &mut group, false);
+                    c.extend_from_slice(&d.bytes);
+                    if d.reset_fonts {
+                        dev.reset_fonts();
+                    }
+                    silent_until = silent_until.max(d.end);
+                }
+            };
+        }
         for (idx, it) in p.items.iter().enumerate() {
+            dpx_ops!(idx);
             color_writes!(idx);
+            if idx < silent_until {
+                match it {
+                    Item::Save if sup.dpx_saves.contains(&idx) => {
+                        st_stack.push(st.clone());
+                        depth += 1;
+                    }
+                    Item::Restore if sup.dpx_restores.contains(&idx) => {
+                        dev.reset_fonts();
+                        if let Some(t) = st_stack.pop() {
+                            st = t;
+                        }
+                        depth = depth.saturating_sub(1);
+                    }
+                    Item::FillColor(col) => st.dl_fill = col.0.clone(),
+                    Item::StrokeColor(col) => st.dl_stroke = col.0.clone(),
+                    // (an image or form the special put: its resource)
+                    Item::Image { id, .. } => {
+                        res.images.insert(*id);
+                        if doc.images.get(*id).is_some_and(|i| i.kind == Kind::Png) {
+                            res.group |= png_has_alpha(doc, *id);
+                        }
+                    }
+                    Item::Form { id, .. } => {
+                        res.forms.insert(*id);
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             match it {
                 Item::Glyph {
                     font, code, x, y, ..
                 } => {
                     let dg = sup.glyphs.get(glyph_no).copied();
                     glyph_no += 1;
-                    sync!(true, matches!(st.want_tr, 1 | 2));
+                    // (dvipdfmx draws a glyph in the colour the page has)
+                    if !dpx_page {
+                        sync!(true, matches!(st.want_tr, 1 | 2));
+                    }
                     res.fonts.insert(*font);
                     let fr = doc.fonts.resource(*font);
                     let two_byte = matches!(fr.map(|r| &r.kind), Some(ResKind::Native { .. }));
@@ -954,7 +1009,10 @@ impl<'a> Writer<'a> {
                     let ctm = dg
                         .and_then(|g| g.ctm)
                         .filter(|m| m[0] * m[3] - m[1] * m[2] != 0.0);
-                    let want_group = ctm.filter(|m| *m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+                    // (on a page, the specials' transformations are in
+                    // the stream as dvipdfmx writes them)
+                    let want_group =
+                        ctm.filter(|m| !dpx_page && *m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
                     let dev_font = dg
                         .filter(|_| ctm.is_some() && sup.origin.is_some())
                         .and_then(|g| {
@@ -1210,7 +1268,9 @@ impl<'a> Writer<'a> {
                 } => {
                     let dr = sup.rules.get(rule_no).copied();
                     rule_no += 1;
-                    sync!(*kind == RuleKind::Fill, *kind != RuleKind::Fill);
+                    if !dpx_page {
+                        sync!(*kind == RuleKind::Fill, *kind != RuleKind::Fill);
+                    }
                     // dvipdfmx's rule, in its user space
                     let ctm = dr
                         .and_then(|r| r.ctm)
@@ -1220,7 +1280,8 @@ impl<'a> Writer<'a> {
                             c.extend_from_slice(b"ET\n");
                             in_text = false;
                         }
-                        let want_group = Some(m).filter(|m| *m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+                        let want_group =
+                            Some(m).filter(|m| !dpx_page && *m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
                         if group != want_group {
                             leave(&mut c, &mut dev, &mut in_text, &mut group, false);
                         }
@@ -1321,8 +1382,6 @@ impl<'a> Writer<'a> {
                     c.push(b'\n');
                 }
                 Item::Image { id, matrix: mk } => {
-                    let dm = sup.images.get(image_no).copied().flatten();
-                    image_no += 1;
                     res.images.insert(*id);
                     if doc.images.get(*id).is_some_and(|i| i.kind == Kind::Png) {
                         // a PNG with alpha needs the page's transparency group
@@ -1330,28 +1389,8 @@ impl<'a> Writer<'a> {
                     }
                     let name = self.image_name(*id);
                     // (an image mask paints with the fill colour)
-                    sync!(true, false);
-                    if let (Some(m), Some(_)) = (dm, sup.origin) {
-                        // `pdf_dev_put_image`: ` q`, its `cm` (`pdf_dev_concat`
-                        // leaves out the identity), ` /Name Do`, ` Q`
-                        if in_text {
-                            c.extend_from_slice(b"ET\n");
-                            in_text = false;
-                        }
-                        leave(&mut c, &mut dev, &mut in_text, &mut group, false);
-                        c.extend_from_slice(b" q");
-                        if m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
-                            c.push(b' ');
-                            for (i, v) in m.iter().enumerate() {
-                                if i > 0 {
-                                    c.push(b' ');
-                                }
-                                p_dtoa(*v, if i < 4 { 5 } else { 3 }, &mut c);
-                            }
-                            c.extend_from_slice(b" cm");
-                        }
-                        let _ = write!(Bytes(&mut c), " /{name} Do Q");
-                        continue;
+                    if !dpx_page {
+                        sync!(true, false);
                     }
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
                     nl!();
@@ -1397,6 +1436,7 @@ impl<'a> Writer<'a> {
                 _ => {}
             }
         }
+        dpx_ops!(usize::MAX);
         color_writes!(usize::MAX);
         leave(&mut c, &mut dev, &mut in_text, &mut group, false);
         if sup.origin.is_some() {
@@ -5003,8 +5043,9 @@ mod tests {
     }
 
     /// Text under a transformation (`x:scale`, as graphicx's `\scalebox`
-    /// writes it): xdvipdfmx's text in DVI units inside `q M cm`, each
-    /// operator apart from the next.
+    /// writes it): `x:gsave`'s ` q`, `x:scale`'s `cm`, xdvipdfmx's text in
+    /// its user space, `x:grestore`'s ` Q` and colour reset, as xdvipdfmx
+    /// writes them.
     #[test]
     fn scaled_text_is_xdvipdfmxs_text_under_its_cm() {
         use super::super::page::tests::{page_bytes, special, NoTfm};
@@ -5041,11 +5082,11 @@ mod tests {
         let pdf = PdfFile::parse(&bytes).unwrap();
         let page = pdf.pages().unwrap()[0];
         let content = String::from_utf8(pdf.page_content(page).unwrap()).unwrap();
-        assert!(
-            content.contains(" cm\n BT /F1 9.9626 Tf 0 0 Td[<0024>]TJ ET Q\n"),
-            "{content}"
+        assert_eq!(
+            content,
+            " q 1 0 0 1 72 720 cm 0 G 0 g q 2 0 0 2 0 0 cm \
+             BT /F1 9.9626 Tf 0 0 Td[<0024>]TJ ET Q 0 G 0 g Q\n"
         );
-        assert!(content.contains("q 2 0 0 2 0 0 cm"), "{content}");
     }
 
     /// A coloured font's run: `do_glyphs`' colour push, `q`, the opacity's

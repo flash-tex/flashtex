@@ -1,0 +1,117 @@
+//! Specials that write page content (`pdf:code`, `pdf:literal`,
+//! `pdf:content`, `pdf:bcontent`/`pdf:econtent`, `pdf:btrans`/`pdf:etrans`,
+//! `x:gsave`/`x:grestore`, `x:scale`, `x:rotate`): the page's content
+//! stream is xdvipdfmx's, byte for byte. Their operators are copied as
+//! they are, dvipdfmx's own `q`/`cm`/`Q` are written around them as
+//! spc_pdfm.c and spc_xtx.c write them, and text under them is placed in
+//! dvipdfmx's user space. The writer used to rewrite the operators as the
+//! display list reads them (paths in stream space) and put text under a
+//! transformation inside its own `q M cm`.
+//!
+//! The expected stream is TeX Live 2026's (`xetex -ini` through
+//! xdvipdfmx, MacTeX 2026, 2026-12-13) for the same input, with the page
+//! origin of TeX Live's default A4 paper (`72 769.89`; MacTeX's installer
+//! sets letter, `72 720`). Two details it shows: `x:scale` and `x:rotate`
+//! turn about the special's point not less `pdf:bcontent`'s origin, and
+//! every colour reset after dvipdfmx's own `Q` is written, as TeX Live
+//! 2026's `pdf_color_compare` never finds two colours equal.
+
+use flashtex_pdf::reader::PdfFile;
+use std::path::PathBuf;
+use std::process::Command;
+
+const INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{%
+\special{pdf:bcontent}\special{pdf:code 1 0 0 RG 0 0 m 10 10 l S }%
+\kern10bp\special{pdf:literal 0 0 m 5 5 l S}\special{pdf:content 0 0 m 1 1 l S}%
+\special{pdf:btrans rotate 30}A\special{pdf:etrans}%
+\special{x:gsave}\special{x:scale 2 3}A\special{x:grestore}%
+\special{pdf:econtent}%
+\special{x:gsave}\special{x:rotate 45}A\special{x:grestore}A}
+\end
+"#;
+
+const EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g",
+    // pdf:bcontent, pdf:code (its trailing space kept)
+    " q 1 0 0 1 0 -10.122 cm 1 0 0 RG 0 0 m 10 10 l S ",
+    // pdf:literal, pdf:content
+    " 1 0 0 1 10 0 cm 0 0 m 5 5 l S 1 0 0 1 -10 0 cm",
+    " q 1 0 0 1 10 0 cm 0 0 m 1 1 l S Q",
+    // pdf:btrans rotate 30, text, pdf:etrans
+    " q .86603 .5 -.5 .86603 1.34 -5 cm BT /F1 9.9626 Tf 10 0 Td[<001b>]TJ ET Q 0 G 0 g",
+    // x:gsave, x:scale 2 3, text, x:grestore, pdf:econtent
+    " q 2 0 0 3 -15.23 20.244 cm BT /F1 9.9626 Tf 15.23 0 Td[<001b>]TJ ET Q 0 G 0 g Q 0 G 0 g",
+    // x:rotate 45 outside pdf:bcontent
+    " q .70711 .70711 -.70711 .70711 -1.165 -17.433 cm",
+    " BT /F1 9.9626 Tf 20.461 -10.122 Td[<001b>]TJ ET Q 0 G 0 g",
+    " BT /F1 9.9626 Tf 25.691 -10.122 Td[<001b>]TJ ET Q\n",
+);
+
+/// An image clipped to its `bbox` under `pdf:btrans`, and one that is not:
+/// `pdf_dev_put_image`'s ` q`, `cm`, ` n x y w h re W n`, ` /Im0 Do Q` in
+/// dvipdfmx's user space, after which the text sets its font again.
+const IMAGE_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{A%
+\special{pdf:btrans rotate 10}\special{pdf:image bbox 0.5 0.5 1.5 2 clip 1 width 20bp (a.png)}\special{pdf:etrans}A%
+\special{pdf:image width 10bp (a.png)}A}
+\end
+"#;
+
+const IMAGE_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g BT /F1 9.9626 Tf 0 -10.122 Td[<001b>]TJ ET",
+    " q .98481 .17365 -.17365 .98481 -1.678 -1.062 cm",
+    " q 40 0 0 40 -4.77 -20.122 cm n .25 .25 .5 .75 re W n /Im0 Do Q Q 0 G 0 g",
+    " BT /F1 9.9626 Tf 5.23 -10.122 Td[<001b>]TJ ET",
+    " q 10 0 0 10 10.461 -10.122 cm /Im0 Do Q",
+    " BT /F1 9.9626 Tf 10.461 -10.122 Td[<001b>]TJ ET Q\n",
+);
+
+/// A 2x2 grey PNG.
+const PNG: [u8; 71] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0x57, 0xdd, 0x52,
+    0xf8, 0x00, 0x00, 0x00, 0x0e, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x68, 0x68, 0x60, 0x68,
+    0x68, 0x00, 0x00, 0x06, 0x06, 0x02, 0x01, 0x2c, 0xc1, 0x50, 0xd7, 0x00, 0x00, 0x00, 0x00, 0x49,
+    0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+#[test]
+fn content_specials_are_written_as_xdvipdfmx_writes_them() {
+    assert_eq!(page_content("specials", INPUT), EXPECTED);
+}
+
+#[test]
+fn images_are_put_as_xdvipdfmx_puts_them_under_a_transformation() {
+    assert_eq!(page_content("image", IMAGE_INPUT), IMAGE_EXPECTED);
+}
+
+/// The first page's content stream of `input` run by `flashtex-xetex -ini`.
+fn page_content(tag: &str, input: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("flashtex-xetex-dpx-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let font =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/mac/Fonts/lmmono10-regular.otf");
+    std::fs::copy(&font, dir.join("lmmono10-regular.otf")).unwrap();
+    std::fs::write(dir.join("a.png"), PNG).unwrap();
+    std::fs::write(dir.join("e.tex"), input).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
+        .current_dir(&dir)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .env("FLASHTEX_RESOLVER", "cwd")
+        .args(["-ini", "-interaction=nonstopmode", "e.tex"])
+        .output()
+        .expect("run flashtex-xetex");
+    let bytes = std::fs::read(dir.join("e.pdf")).unwrap_or_else(|_| {
+        panic!("no PDF: {}", String::from_utf8_lossy(&out.stderr));
+    });
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let pages = pdf.pages().unwrap();
+    let content = String::from_utf8(pdf.page_content(pages[0]).unwrap()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    content
+}

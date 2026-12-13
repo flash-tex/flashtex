@@ -375,6 +375,12 @@ pub struct Builder<'a, M: Metrics> {
     /// since the last glyph (see [`DevGlyph`]).
     page_ctm: Mat,
     after_special: bool,
+    /// The page content the special being carried out writes, as
+    /// dvipdfmx writes it (`Some` while one runs on a page at `\mag`
+    /// 1000, see [`super::doc::DpxOut`]), and whether it wrote any.
+    pub dpx_buf: Option<Vec<u8>>,
+    /// The special resets dvipdfmx's fonts after its bytes.
+    pub dpx_reset_fonts: bool,
 }
 
 /// dvipdfmx's default page origin: one inch from the left and from the
@@ -422,6 +428,8 @@ impl<'a, M: Metrics> Builder<'a, M> {
             here: (0, NO_COLUMN),
             page_ctm: Mat::IDENTITY,
             after_special: false,
+            dpx_buf: None,
+            dpx_reset_fonts: false,
         };
         // dvipdfmx's MediaBox is the size to 0.01 bp; its content starts
         // with `q 1 0 0 1 72 H-72 cm`, H the size itself (measured).
@@ -460,22 +468,6 @@ impl<'a, M: Metrics> Builder<'a, M> {
         }
         let page = b.streams.pop().expect("the page");
         Ok(page.finish())
-    }
-
-    /// A special's reference point as dvipdfmx's `spc_put_image` takes it
-    /// (bp, less `pdf:bcontent`'s origin), on a page at `\mag` 1000 drawn at
-    /// the page's own CTM (no transformation of the specials in effect).
-    pub fn dev_ref(&self) -> Option<(f64, f64)> {
-        let s = self.cur_ref();
-        if self.streams.len() != 1 || self.mag != 1000 || s.gs.ctm != self.page_ctm {
-            return None;
-        }
-        let d = super::pdfdev::dvi2pts();
-        let (cx, cy) = s
-            .coords
-            .last()
-            .map_or((0.0, 0.0), |&(x, y)| (x.to_f64(), y.to_f64()));
-        Some((self.r.h as f64 * d - cx, -(self.r.v as f64) * d - cy))
     }
 
     /// For a glyph at DVI position (h, v): dvipdfmx's position (less
@@ -1401,7 +1393,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             .cloned()
             .unwrap_or((Col::black(), Col::black()));
         self.set_colors(Some(f), Some(s));
-        self.note_color_write(force);
+        self.note_color_write();
         // after dvipdfmx's own `Q` (`x:grestore`, `pdf:econtent`, ...)
         let st = self.cur();
         if !force && matches!(st.dl.items.last(), Some(Item::Restore)) {
@@ -1410,9 +1402,8 @@ impl<'a, M: Metrics> Builder<'a, M> {
         }
     }
 
-    /// Where dvipdfmx writes the colour stack's top (`pdf_dev_reset_color`):
-    /// always if `force`d, else if its graphics state has another colour.
-    pub fn note_color_write(&mut self, force: bool) {
+    /// Where dvipdfmx writes the colour stack's top (`pdf_dev_reset_color`).
+    pub fn note_color_write(&mut self) {
         let (f, s) = self
             .doc
             .colors
@@ -1423,7 +1414,6 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let at = st.dl.items.len();
         st.sup.color_writes.push(ColorWrite {
             at,
-            force,
             fill: dpx_rounded(f).0,
             stroke: dpx_rounded(s).0,
         });
