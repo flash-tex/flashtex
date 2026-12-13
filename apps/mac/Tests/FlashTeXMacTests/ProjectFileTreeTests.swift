@@ -587,6 +587,53 @@ final class ProjectFileTreeTests: XCTestCase {
         outline.expandItem(nil, expandChildren: true)
         try check("re-expanded")
     }
+
+    /// #2779: a tab switch changed one row's spoken label (the active file)
+    /// and the tree reloaded and re-expanded every folder. The rows are the
+    /// same rows, so they are redrawn in place; the selection follows.
+    func testATabSwitchRedrawsRowsInPlaceWithoutReloadingTheTree() async throws {
+        let (m, _) = try await bookProject()
+        let scope = m.project.projectRoot?.path ?? ""
+        defer {
+            if var all = UserDefaults.standard.dictionary(forKey: ProjectTreeExpansion.defaultsKey) {
+                all[scope] = nil
+                UserDefaults.standard.set(all, forKey: ProjectTreeExpansion.defaultsKey)
+            }
+        }
+        UserDefaults.standard.set(true, forKey: ProjectTreeMode.defaultsKey)
+        let hostView = NSHostingView(rootView: ProjectSection().environment(m))
+        hostView.frame = NSRect(x: 0, y: 0, width: 280, height: 420)
+        let window = HostedWindowSupport.window(contentRect: hostView.frame, styleMask: [.titled, .closable])
+        window.isReleasedWhenClosed = false
+        window.contentView = hostView
+        window.orderFrontRegardless() // never makeKey
+        defer { window.orderOut(nil) }
+        hostView.layoutSubtreeIfNeeded()
+        var found: NSOutlineView?
+        try await waitFor("the Project tree is hosted") {
+            found = Self.descendants(hostView).compactMap { $0 as? NSOutlineView }.first { $0.accessibilityLabel() == "Project tree" }
+            return found != nil
+        }
+        let outline = try XCTUnwrap(found)
+        let coordinator = try XCTUnwrap(outline.dataSource as? SidebarTree.Coordinator)
+        let active = "book/front-matter/titlepage.tex"
+        try await waitFor("active file selected") { self.selectedID(outline) == active }
+        let reloads = coordinator.reloads, inPlace = coordinator.inPlaceUpdates
+        let label = coordinator.nodes["main.tex"]?.row.accessibilityLabel
+
+        _ = m.project.switchDocument(to: "main.tex")
+        m.flushChrome()
+        try await waitFor("the selection follows the switch") { self.selectedID(outline) == "main.tex" }
+        try await waitFor("the rows were updated") { coordinator.nodes["main.tex"]?.row.accessibilityLabel != label }
+        XCTAssertEqual(coordinator.reloads, reloads, "a tab switch does not reload the tree")
+        XCTAssertGreaterThan(coordinator.inPlaceUpdates, inPlace)
+        XCTAssertTrue(outline.isItemExpanded(coordinator.nodes["folder:book/front-matter"]), "the expansion is untouched")
+
+        XCTAssertFalse(SidebarTree.Coordinator.sameShape([SidebarTree.Row(id: "a", icon: "", iconColor: .labelColor, title: "a")],
+                                                         [SidebarTree.Row(id: "b", icon: "", iconColor: .labelColor, title: "a")]),
+                       "another id is another shape: a reload")
+        m.files.detachHelper()
+    }
 }
 
 /// The parts of a drag `SidebarTree` reads: its source and its pasteboard.
