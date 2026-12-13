@@ -25,11 +25,13 @@
 use super::{current32, next32, SaScript, SENTINEL};
 
 /// `brkitr/thaidict.dict` and the others: `Dict` data files (udata header,
-/// then the `DictionaryData` indexes and a `BytesTrie`).
-static THAI_DICT: &[u8] = include_bytes!("../../../../third_party/icu/brkitr/thaidict.dict");
-static LAO_DICT: &[u8] = include_bytes!("../../../../third_party/icu/brkitr/laodict.dict");
-static BURMESE_DICT: &[u8] = include_bytes!("../../../../third_party/icu/brkitr/burmesedict.dict");
-static KHMER_DICT: &[u8] = include_bytes!("../../../../third_party/icu/brkitr/khmerdict.dict");
+/// then the `DictionaryData` indexes and a `BytesTrie`). Compiled-in,
+/// read-only data, so `const` rather than `static`: the crate keeps no
+/// process-wide state (tests/no_process_state.rs).
+const THAI_DICT: &[u8] = include_bytes!("../../../../third_party/icu/brkitr/thaidict.dict");
+const LAO_DICT: &[u8] = include_bytes!("../../../../third_party/icu/brkitr/laodict.dict");
+const BURMESE_DICT: &[u8] = include_bytes!("../../../../third_party/icu/brkitr/burmesedict.dict");
+const KHMER_DICT: &[u8] = include_bytes!("../../../../third_party/icu/brkitr/khmerdict.dict");
 
 // --- UText over UTF-16 -----------------------------------------------------
 
@@ -416,18 +418,17 @@ impl Dictionary {
 
     /// The engine's dictionary: `brkitr/thaidict.dict`, `laodict.dict`,
     /// `burmesedict.dict` or `khmerdict.dict` (`loadDictionaryMatcherFor`
-    /// of the script).
-    pub(super) fn of(engine: SaScript) -> &'static Dictionary {
-        use std::sync::OnceLock;
-        static D: [OnceLock<Dictionary>; 4] = [const { OnceLock::new() }; 4];
-        let (k, data) = match engine {
-            SaScript::Thai => (0, THAI_DICT),
-            SaScript::Lao => (1, LAO_DICT),
-            SaScript::Myanmar => (2, BURMESE_DICT),
-            SaScript::Khmer => (3, KHMER_DICT),
+    /// of the script). Opening reads a few header words and borrows the
+    /// trie in place, so it is done per call rather than cached in a
+    /// process-wide table.
+    pub(super) fn of(engine: SaScript) -> Dictionary {
+        Dictionary::open(match engine {
+            SaScript::Thai => THAI_DICT,
+            SaScript::Lao => LAO_DICT,
+            SaScript::Myanmar => BURMESE_DICT,
+            SaScript::Khmer => KHMER_DICT,
             SaScript::Other => unreachable!("no dictionary engine"),
-        };
-        D[k].get_or_init(|| Dictionary::open(data))
+        })
     }
 
     fn transform(&self, c: i32) -> i32 {
@@ -686,7 +687,7 @@ pub(super) fn divide_up_dictionary_range(
     range_end: usize,
     found_breaks: &mut Vec<usize>,
 ) -> u32 {
-    let dict = Dictionary::of(engine);
+    let dict = &Dictionary::of(engine);
     let mut text = UText { s: text, pos: 0 };
     if engine == SaScript::Thai {
         text.set_index(range_start);
