@@ -1658,13 +1658,20 @@ impl Engine {
             new_pages = r.pages;
             opens = r.opens;
             if let Some(c) = r.conv {
+                // (the verdict only with the measurement's notes on: only
+                // then are the last run's pages kept to check a claim
+                // against, and without them every claim read "UNSOUND")
                 if !rep.cancelled && rep.failure.is_none() {
-                    let t = crate::conv::truth(
-                        &c,
-                        final_pages.as_deref().unwrap_or(&[]),
-                        &self.last_pages,
-                    );
-                    eprintln!("[conv] run: {}; {}", c.summary(), t);
+                    if crate::conv::on() {
+                        let t = crate::conv::truth(
+                            &c,
+                            final_pages.as_deref().unwrap_or(&[]),
+                            &self.last_pages,
+                        );
+                        eprintln!("[conv] run: {}; {}", c.summary(), t);
+                    } else {
+                        eprintln!("[conv] run: {}", c.summary());
+                    }
                 }
                 if let Some(b) = c.branch {
                     g.arena.drop_branch(b);
