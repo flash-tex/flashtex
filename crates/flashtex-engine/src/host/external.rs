@@ -320,7 +320,12 @@ impl RuleKey {
             if g.letter {
                 a.push("-l".to_string());
             }
-            a.extend(["-s".to_string(), g.style.clone(), "-t".to_string(), format!("{base}.{log}")]);
+            a.extend([
+                "-s".to_string(),
+                g.style.clone(),
+                "-t".to_string(),
+                format!("{base}.{log}"),
+            ]);
         }
         a.extend(["-o".to_string(), format!("{base}.{ext}"), self.source()]);
         a
@@ -354,14 +359,22 @@ fn aux_glossaries(aux: &[u8]) -> Vec<Glossary> {
             letter = v[0] == "letter";
         }
     }
-    let Some(style) = style.filter(|s| s.ends_with(".ist") && !s.contains('/') && !s.starts_with('.')) else {
+    let Some(style) =
+        style.filter(|s| s.ends_with(".ist") && !s.contains('/') && !s.starts_with('.'))
+    else {
         return vec![];
     };
     let ok = |e: &str| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric());
     let mut out: Vec<Glossary> = vec![];
     for (input, output, log) in declared {
         if ok(&input) && ok(&output) && ok(&log) && !out.iter().any(|g| g.input == input) {
-            out.push(Glossary { input, output, log, style: style.clone(), letter });
+            out.push(Glossary {
+                input,
+                output,
+                log,
+                style: style.clone(),
+                letter,
+            });
         }
     }
     out
@@ -651,7 +664,10 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
     // makeindex with the package's style (what makeglossaries runs).
     let aux = format!("{jobname}.aux");
     if written.contains(&aux) {
-        for g in read(&out.join(&aux)).map(|d| aux_glossaries(&d)).unwrap_or_default() {
+        for g in read(&out.join(&aux))
+            .map(|d| aux_glossaries(&d))
+            .unwrap_or_default()
+        {
             let input = format!("{jobname}.{}", g.input);
             if !written.contains(&input) {
                 continue;
@@ -1246,8 +1262,12 @@ impl Job {
         match r.key.tool {
             #[cfg(feature = "makeindex")]
             Tool::Makeindex => {
-                let args: Vec<Vec<u8>> =
-                    r.key.makeindex_args().into_iter().map(String::into_bytes).collect();
+                let args: Vec<Vec<u8>> = r
+                    .key
+                    .makeindex_args()
+                    .into_iter()
+                    .map(String::into_bytes)
+                    .collect();
                 // One buffer for both streams, as the program's share one file.
                 let term = std::cell::RefCell::new(Vec::new());
                 struct Shared<'a>(&'a std::cell::RefCell<Vec<u8>>);
@@ -1515,18 +1535,45 @@ mod tests {
         let aux = b"\\relax\n\\providecommand\\@newglossary[4]{}\n\\@newglossary{main}{glg}{gls}{glo}\n\\@newglossary{acronym}{alg}{acr}{acn}\n\\providecommand\\@glsorder[1]{}\n\\providecommand\\@istfilename[1]{}\n\\@istfilename{main.ist}\n\\@glsorder{word}\n\\gdef \\@abspage@last{1}\n";
         let g = aux_glossaries(aux);
         assert_eq!(g.len(), 2, "{g:?}");
-        let key = |g: &Glossary| RuleKey { tool: Tool::Makeindex, base: "main".into(), glossary: Some(g.clone()) };
-        assert_eq!(key(&g[0]).makeindex_args(), ["-s", "main.ist", "-t", "main.glg", "-o", "main.gls", "main.glo"]);
-        assert_eq!(key(&g[1]).makeindex_args(), ["-s", "main.ist", "-t", "main.alg", "-o", "main.acr", "main.acn"]);
+        let key = |g: &Glossary| RuleKey {
+            tool: Tool::Makeindex,
+            base: "main".into(),
+            glossary: Some(g.clone()),
+        };
+        assert_eq!(
+            key(&g[0]).makeindex_args(),
+            ["-s", "main.ist", "-t", "main.glg", "-o", "main.gls", "main.glo"]
+        );
+        assert_eq!(
+            key(&g[1]).makeindex_args(),
+            ["-s", "main.ist", "-t", "main.alg", "-o", "main.acr", "main.acn"]
+        );
         assert_eq!(key(&g[0]).source(), "main.glo");
-        let index = RuleKey { tool: Tool::Makeindex, base: "main".into(), glossary: None };
-        assert_eq!(index.makeindex_args(), ["-o", "main.ind", "main.idx"], "the index as before");
+        let index = RuleKey {
+            tool: Tool::Makeindex,
+            base: "main".into(),
+            glossary: None,
+        };
+        assert_eq!(
+            index.makeindex_args(),
+            ["-o", "main.ind", "main.idx"],
+            "the index as before"
+        );
         let letter = String::from_utf8_lossy(aux).replace("{word}", "{letter}");
-        assert_eq!(key(&aux_glossaries(letter.as_bytes())[0]).makeindex_args()[0], "-l");
+        assert_eq!(
+            key(&aux_glossaries(letter.as_bytes())[0]).makeindex_args()[0],
+            "-l"
+        );
         let xindy = String::from_utf8_lossy(aux).replace("main.ist", "main.xdy");
-        assert!(aux_glossaries(xindy.as_bytes()).is_empty(), "xindy is not run");
+        assert!(
+            aux_glossaries(xindy.as_bytes()).is_empty(),
+            "xindy is not run"
+        );
         let unsafe_style = String::from_utf8_lossy(aux).replace("main.ist", "../x.ist");
-        assert!(aux_glossaries(unsafe_style.as_bytes()).is_empty(), "a style outside the output directory");
+        assert!(
+            aux_glossaries(unsafe_style.as_bytes()).is_empty(),
+            "a style outside the output directory"
+        );
         assert!(aux_glossaries(b"\\relax\n").is_empty());
     }
 

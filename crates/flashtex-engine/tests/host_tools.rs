@@ -448,7 +448,11 @@ fn glossaries_are_made_as_makeglossaries_makes_them() {
     std::fs::write(d.join("main.tex"), GLS_DOC).unwrap();
     let mut c = Client::connect(&host.1).unwrap();
     let cy = cycle(&mut c, &req(1, &d, "auto"));
-    let mut files: Vec<&str> = cy.events("run").iter().filter_map(|r| r.str_field("file")).collect();
+    let mut files: Vec<&str> = cy
+        .events("run")
+        .iter()
+        .filter_map(|r| r.str_field("file"))
+        .collect();
     files.sort();
     assert_eq!(files, ["main.acn", "main.glo"], "{cy:?}");
     assert_eq!(cy.dones.last().unwrap().str_field("cause"), Some("tools"));
@@ -458,7 +462,11 @@ fn glossaries_are_made_as_makeglossaries_makes_them() {
     for f in ["main.aux", "main.glo", "main.acn", "main.ist"] {
         std::fs::copy(d.join("out").join(f), h.join(f)).unwrap();
     }
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
     let st = Command::new(bin.join("makeglossaries"))
         .args(["-q", "main"])
         .env("PATH", path)
