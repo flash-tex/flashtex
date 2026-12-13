@@ -3742,6 +3742,8 @@ pub struct Session {
     pub g: Option<Box<Globals>>,
     first_line: Vec<u8>,
     clock: (i64, i32),
+    /// The calendar day the runs took from `clock` (`host::same_day`).
+    day: Option<(i32, i32, i32)>,
     s0: Option<host::S0>,
     /// The document's pages as the last complete run left them.
     pub pages: Vec<Page>,
@@ -3947,6 +3949,7 @@ impl Session {
             g: None,
             first_line,
             clock,
+            day: crate::pdftex::utils::calendar_day(clock.0),
             s0: None,
             pages: vec![],
             ck_pages: HashMap::new(),
@@ -4085,9 +4088,14 @@ impl Session {
         let t0 = Instant::now();
         let first_line = self.first_line.clone();
         let mut clock = self.clock;
+        let mut day = self.day;
         let (g, s0, orep) = host::read_s0(path, &mut |key| {
+            // (a state of another day holds another `\today`: checked
+            // before the clock is pinned, so a refusal leaves it as it was)
+            host::same_day(key.day, host::clock_now())?;
             // The session's clock is the one S₀ was taken with.
             clock = key.clock;
+            day = key.day;
             crate::pdftex::utils::pin_clock(Some(key.clock));
             // (the switches, the resolver, the environment: #2058; first,
             // the cheapest, and it names what changed)
@@ -4100,6 +4108,7 @@ impl Session {
             key.check_arm()
         })?;
         self.clock = clock;
+        self.day = day;
         // BOX-MEMO records only in an edit's window, as after a run from the
         // format (`cold`): left unset, this thread's first run recorded every
         // registered call (the window's "anywhere", the command line's), and
@@ -4997,6 +5006,20 @@ impl Session {
             system::refresh_disk_dirs();
             crate::displaylist::compile_scope()
         };
+        // A new calendar day since the session's clock was taken (DESIGN.md
+        // §13, 2026-11-01): every state holds the old day's `\today`, so
+        // this compile runs from the format with the clock of now, and its
+        // S₀ replaces the stored one (`host::same_day`).
+        let now = host::clock_now();
+        if host::same_day(self.day, now).is_err() {
+            if self.paused.is_some() {
+                self.abandon_paused(false)?;
+            }
+            self.clock = now;
+            self.day = crate::pdftex::utils::calendar_day(now.0);
+            crate::pdftex::utils::pin_clock(Some(now));
+            self.force_cold = Some("a new day: the clock moved on".into());
+        }
         let i0 = crate::os::thread_counts();
         let f0 = crate::os::events();
         let mut paused_how = "";

@@ -758,6 +758,8 @@ pub fn make_key(t: &Taken, clock: (i64, i32), first_line: &[u8]) -> Result<Key, 
         config_files,
         build: flashtex_engine::host::engine_build(),
         clock,
+        // the calendar day, as the engine's own S0 key holds it (#2038)
+        day: flashtex_engine::pdftex::utils::calendar_day(clock.0),
         source_date_epoch: std::env::var("SOURCE_DATE_EPOCH").ok(),
         force_source_date: std::env::var("FORCE_SOURCE_DATE").ok(),
         first_line: first_line.to_vec(),
