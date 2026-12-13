@@ -363,9 +363,17 @@ impl<M: Metrics> Builder<'_, M> {
     }
 
     /// `pdf_dev_concat`'s ` a b c d e f cm` (none for the identity).
-    fn dpx_concat(&mut self, m: [f64; 6]) {
+    fn dpx_concat(&mut self, m: [f64; 6]) -> bool {
         self.dpx(b"");
         let eps = 2.5e-16;
+        // pdf_dev_concat refuses a matrix that is not invertible: no `cm`,
+        // its CTM kept (TeX Live 2026: `x:scale 1e-9 1e-9` writes none,
+        // `x:scale 1e-5 1e-5` does)
+        if (m[0] * m[3] - m[1] * m[2]).abs() < eps {
+            self.doc
+                .diag("Transformation matrix not invertible.".into());
+            return false;
+        }
         if (m[0] - 1.0).abs() > eps
             || m[1].abs() > eps
             || m[2].abs() > eps
@@ -383,6 +391,7 @@ impl<M: Metrics> Builder<'_, M> {
             b.extend_from_slice(b" cm");
             self.dpx(&b);
         }
+        true
     }
 
     /// `pdf_dev_put_image` on a page at `\mag` 1000: ` q`, `ti->matrix`
@@ -400,7 +409,7 @@ impl<M: Metrics> Builder<'_, M> {
         m[5] += ry;
         concat(&mut m, m1);
         self.dpx(b" q");
-        self.dpx_concat(m);
+        let _ = self.dpx_concat(m);
         if let Some(r) = r {
             let mut b = b" n ".to_vec();
             for (i, v) in [r[0], r[1], r[2] - r[0], r[3] - r[1]].iter().enumerate() {
@@ -601,14 +610,30 @@ impl<M: Metrics> Builder<'_, M> {
     /// about the special's point as dvipdfmx has it, `spe->x_user`, which
     /// is not less `pdf:bcontent`'s origin.
     fn xtx_transform(&mut self, [a, b, c, d]: [f64; 4]) {
+        let about = |(x, y): (f64, f64)| [a, b, c, d, (1.0 - a) * x - c * y, (1.0 - d) * y - b * x];
         let ((x, y), _) = self.dpx_point();
-        let m = [a, b, c, d, (1.0 - a) * x - c * y, (1.0 - d) * y - b * x];
-        self.dpx_concat(m);
+        if !self.dpx_concat(about((x, y))) {
+            return;
+        }
+        // The display list's CTM takes points relative to a form's origin
+        // (`rel`, as glyphs and literals take them; the form is written
+        // with no /Matrix) and magnified: so is the pivot. Under
+        // `pdf:bcontent` the stream's `cm` is about dvipdfmx's point, not
+        // less its origin, and the display list follows the stream.
+        let pivot = if self.cur_ref().coords.is_empty() {
+            let (ux, uy) = self.user_point();
+            let (rx, ry) = self.rel(ux, uy);
+            (rx.to_f64(), ry.to_f64())
+        } else {
+            (x, y)
+        };
         let snap = |v: f64| if v.abs() < 1e-12 { 0.0 } else { v };
-        let m = Mat(m.map(|v| fx(snap(v))));
+        let m = Mat(about(pivot).map(|v| fx(snap(v))));
+        // dvipdfmx's own CTM, about its point
+        let md = Mat(about((x, y)).map(|v| fx(snap(v))));
         let s = self.cur();
         s.gs.ctm = m.then(&s.gs.ctm);
-        s.gs.dev_ctm = m.then(&s.gs.dev_ctm);
+        s.gs.dev_ctm = md.then(&s.gs.dev_ctm);
     }
 
     /// Concatenate `m` to the CTM as a transformation about the current
@@ -692,10 +717,10 @@ impl<M: Metrics> Builder<'_, M> {
                 } else {
                     // the origin moved to the current point, and back
                     let (_, (cx, cy)) = self.dpx_point();
-                    self.dpx_concat([1.0, 0.0, 0.0, 1.0, cx, cy]);
+                    let _ = self.dpx_concat([1.0, 0.0, 0.0, 1.0, cx, cy]);
                     self.dpx(b" ");
                     self.dpx(ops);
-                    self.dpx_concat([1.0, 0.0, 0.0, 1.0, -cx, -cy]);
+                    let _ = self.dpx_concat([1.0, 0.0, 0.0, 1.0, -cx, -cy]);
                     let (x, y) = self.user_point();
                     let (x, y) = self.rel(x, y);
                     {
@@ -738,7 +763,7 @@ impl<M: Metrics> Builder<'_, M> {
                 // point (from the coordinate stack's top), pushed
                 let (_, (cx, cy)) = self.dpx_point();
                 self.dpx_gsave();
-                self.dpx_concat([1.0, 0.0, 0.0, 1.0, cx, cy]);
+                let _ = self.dpx_concat([1.0, 0.0, 0.0, 1.0, cx, cy]);
                 let (x, y) = self.user_point();
                 let (tx, ty) = self.coord_top();
                 let (dx, dy) = self.dev_rel(x, y);
@@ -764,8 +789,9 @@ impl<M: Metrics> Builder<'_, M> {
                 m[4] += (1.0 - m[0]) * cx - m[2] * cy;
                 m[5] += (1.0 - m[3]) * cy - m[1] * cx;
                 self.dpx_gsave();
-                self.dpx_concat(m);
-                self.concat_about_point(Mat(ti.matrix.map(fx)));
+                if self.dpx_concat(m) {
+                    self.concat_about_point(Mat(ti.matrix.map(fx)));
+                }
             }
             b"etrans" | b"endtransform" | b"endtrans" | b"et" => {
                 let ok = self.cur().restore();

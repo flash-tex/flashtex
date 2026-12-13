@@ -261,6 +261,19 @@ impl Stream {
         }
     }
 
+    /// Tell the reader the fill and stroke colours `f` and `s` now, as
+    /// the writer takes them from a colour write or a page's start.
+    fn tell_colors(&mut self, f: Col, s: Col) {
+        if f != self.gs.told_fill {
+            self.push(Item::FillColor(Color(f.0.clone())));
+            self.gs.told_fill = f;
+        }
+        if s != self.gs.told_stroke {
+            self.push(Item::StrokeColor(Color(s.0.clone())));
+            self.gs.told_stroke = s;
+        }
+    }
+
     fn sync_text_render(&mut self, mode: u8) {
         if mode != self.gs.told_tr {
             self.push(Item::TextRender(mode));
@@ -491,6 +504,12 @@ impl<'a, M: Metrics> Builder<'a, M> {
         // The colour in effect (dvipdfmx's colour stack lasts across pages).
         if let Some((f, s)) = b.doc.colors.last().cloned() {
             b.set_colors(Some(f), Some(s));
+        }
+        // The writer starts a \mag 1000 page in the colour stack's top
+        // (`pdf_dev_bop`, pdf.rs): so is the reader told.
+        let cur = b.cur();
+        if let Some((f, s)) = cur.sup.bop_colors.clone() {
+            cur.tell_colors(Col(f), Col(s));
         }
         b.run(bytes)?;
         // An annotation still open at the end of the page breaks here and
@@ -1444,13 +1463,14 @@ impl<'a, M: Metrics> Builder<'a, M> {
             .cloned()
             .unwrap_or((Col::black(), Col::black()));
         self.set_colors(Some(f), Some(s));
-        self.note_color_write();
-        // after dvipdfmx's own `Q` (`x:grestore`, `pdf:econtent`, ...)
+        // after dvipdfmx's own `Q` (`x:grestore`, `pdf:econtent`, ...),
+        // before the colour items the write may add
         let st = self.cur();
         if !force && matches!(st.dl.items.last(), Some(Item::Restore)) {
             let at = st.dl.items.len() - 1;
             st.sup.dpx_restores.insert(at);
         }
+        self.note_color_write();
     }
 
     /// Where dvipdfmx writes the colour stack's top (`pdf_dev_reset_color`).
@@ -1461,13 +1481,20 @@ impl<'a, M: Metrics> Builder<'a, M> {
             .last()
             .cloned()
             .unwrap_or((Col::black(), Col::black()));
+        let (f, s) = (dpx_rounded(f), dpx_rounded(s));
         let st = self.cur();
         let at = st.dl.items.len();
         st.sup.color_writes.push(ColorWrite {
             at,
-            fill: dpx_rounded(f).0,
-            stroke: dpx_rounded(s).0,
+            fill: f.0.clone(),
+            stroke: s.0.clone(),
         });
+        // The writer's display-list colour is the written one from here
+        // (pdf.rs `color_writes!`): tell the reader too, so that what it
+        // was told and the writer agree. Else a paint in the colour told
+        // before the write gets no FILL_COLOR, and the writer, holding the
+        // written colour, writes that one in its place.
+        st.tell_colors(f, s);
     }
 
     // ---- forms (pdf:bxobj ... pdf:exobj) ------------------------------------
