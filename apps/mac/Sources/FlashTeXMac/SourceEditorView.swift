@@ -65,6 +65,12 @@ struct SourceEditorView: NSViewRepresentable {
     /// `makeNSView`; nil (the default) leaves AppKit's. The untitled document
     /// starts on its empty line under `\section{Introduction}` (ContentView).
     var initialCaretUTF16: () -> Int? = { nil }
+    /// Which document the buffer is (ShellModel.editorDocumentIdentity). A
+    /// whole-buffer reset to another document puts the caret at its start; a
+    /// reset of the same document (a reload from disk, a revert) keeps the
+    /// caret where it was, clamped. NSTextView's `string` setter would leave
+    /// it after the last character either way (#2660).
+    var documentIdentity: String = ""
     var onSelectionChange: (NSRange) -> Void = { _ in }
     var onEditApplied: (ShellModel.PendingEdit, String) -> Void = { _, _ in }
     /// A pending edit the view could not apply (the buffer moved on since it
@@ -166,7 +172,10 @@ struct SourceEditorView: NSViewRepresentable {
         tv.setAccessibilityLabel("LaTeX source") // FlashTeXAccessibility: VoiceOver names the editor
         tv.setAccessibilityHelp("LaTeX source editor. Moving the selection announces the line and column, and any diagnostic under the insertion point.")
         tv.string = text
-        if let caret = initialCaretUTF16(), caret >= 0, caret <= (tv.string as NSString).length {
+        context.coordinator.documentIdentity = documentIdentity
+        // A file opens at its start, not after the `string` setter's caret at the end (#2660).
+        let caret = initialCaretUTF16() ?? 0
+        if caret >= 0, caret <= (tv.string as NSString).length {
             context.coordinator.programmaticChanges += 1 // placed, not moved: nothing is announced
             tv.setSelectedRange(NSRange(location: caret, length: 0)) // onCaretChange → model.caretUTF16
             context.coordinator.programmaticChanges -= 1
@@ -251,7 +260,14 @@ struct SourceEditorView: NSViewRepresentable {
         if text != co.lastKnownText {
             co.programmaticChanges += 1
             co.liveShare.suspended += 1 // a reset is a document switch or a reload, not typing
-            tv.string = text // drops temporary attributes; repaint marks below
+            let kept = tv.selectedRange()
+            tv.string = text // drops temporary attributes; repaint marks below; caret at the end
+            // Another document starts at its start (a tab switch's remembered
+            // caret arrives as `selection` below); the same one keeps its caret (#2660).
+            let caret = documentIdentity == co.documentIdentity
+                ? ProjectDocuments.clamp(kept, to: text) : NSRange(location: 0, length: 0)
+            co.documentIdentity = documentIdentity
+            tv.setSelectedRange(caret) // onCaretChange → model.caretUTF16
             co.liveShare.suspended -= 1
             co.programmaticChanges -= 1
             co.lastKnownText = text
@@ -635,6 +651,8 @@ struct SourceEditorView: NSViewRepresentable {
         /// pending edit, navigation selection); the delegate then neither writes
         /// the binding nor announces.
         var programmaticChanges = 0
+        /// `SourceEditorView.documentIdentity` of the text last put in the view.
+        var documentIdentity = ""
         /// A pending edit was applied to the view but `onEditApplied` has not run yet.
         private(set) var awaitingEditDelivery = false
         /// Monotonic time of the last text change the user made (0 = never).
