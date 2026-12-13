@@ -125,7 +125,13 @@ struct Writer<'a> {
     faces: HashMap<[u8; 32], Arc<FaceData>>,
     /// What the PDF does not carry as the document asks (reported).
     pub warnings: Vec<String>,
+    /// Pages' content streams made ahead ([`Writer::prepare_pages`]).
+    prepared: HashMap<usize, Prepared>,
 }
+
+/// A page's content stream made ahead: its resources, its data and the
+/// data's compression (when the PDF's streams are compressed).
+type Prepared = (Res, Vec<u8>, Option<Vec<u8>>);
 
 /// The resources a content stream uses.
 #[derive(Default)]
@@ -161,6 +167,7 @@ impl<'a> Writer<'a> {
             agl: None,
             faces: HashMap::new(),
             warnings: Vec::new(),
+            prepared: HashMap::new(),
         }
     }
 
@@ -212,16 +219,16 @@ impl<'a> Writer<'a> {
     /// A stream object: `dict` is its entries without `/Length` (and
     /// without `/Filter` when `compress`).
     fn stream(&mut self, num: u32, dict: &[u8], data: &[u8], compress: bool) {
-        let z;
-        let (data, filter): (&[u8], &[u8]) = if compress && self.opts.compress {
-            z = self::compress(data);
-            if z.is_empty() && !data.is_empty() {
-                (data, b"")
-            } else {
-                (&z, b" /Filter /FlateDecode")
-            }
-        } else {
-            (data, b"")
+        let z = (compress && self.opts.compress).then(|| self::compress(data));
+        self.stream_as(num, dict, data, z.as_deref());
+    }
+
+    /// [`Writer::stream`] with its data's compression already made (`z`:
+    /// `Some` where the stream is compressed, empty where zlib failed).
+    fn stream_as(&mut self, num: u32, dict: &[u8], data: &[u8], z: Option<&[u8]>) {
+        let (data, filter): (&[u8], &[u8]) = match z {
+            Some(z) if !z.is_empty() || data.is_empty() => (z, b" /Filter /FlateDecode"),
+            _ => (data, b""),
         };
         self.begin(num);
         self.out.extend_from_slice(b"<<");
@@ -463,14 +470,66 @@ impl<'a> Writer<'a> {
 
     // ---- pages and forms -------------------------------------------------------
 
+    /// The content streams of pages `i..` (a batch), each with its
+    /// compression, made on as many threads as the machine has: zlib at
+    /// level 9 on a page's text is most of the time a PDF takes to write,
+    /// and each stream is compressed alone, so the bytes are those one
+    /// thread makes. `content` only reads the writer.
+    fn prepare_pages(&mut self, i: usize) {
+        const BATCH: usize = 64;
+        let doc = self.doc;
+        let end = (i + BATCH).min(doc.pages.len());
+        let compress = self.opts.compress;
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, 8)
+            .min(end - i);
+        let me = &*self;
+        let make = |k: usize| {
+            let b = &doc.pages[k];
+            let mut res = Res::default();
+            let c = me.content(&b.dl, &b.sup, &mut res);
+            let z = compress.then(|| self::compress(&c));
+            (k, (res, c, z))
+        };
+        let made: Vec<(usize, Prepared)> = if threads <= 1 {
+            (i..end).map(make).collect()
+        } else {
+            let next = std::sync::atomic::AtomicUsize::new(i);
+            std::thread::scope(|s| {
+                let workers: Vec<_> = (0..threads)
+                    .map(|_| {
+                        s.spawn(|| {
+                            let mut v = vec![];
+                            loop {
+                                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                if k >= end {
+                                    break v;
+                                }
+                                v.push(make(k));
+                            }
+                        })
+                    })
+                    .collect();
+                workers
+                    .into_iter()
+                    .flat_map(|w| w.join().expect("a page's content"))
+                    .collect()
+            })
+        };
+        self.prepared.extend(made);
+    }
+
     fn page(&mut self, i: usize) -> Result<(), String> {
         let doc = self.doc;
         let b = &doc.pages[i];
         let num = self.pages[i];
-        let mut res = Res::default();
-        let content = self.content(&b.dl, &b.sup, &mut res);
+        if !self.prepared.contains_key(&i) {
+            self.prepare_pages(i);
+        }
+        let (res, content, z) = self.prepared.remove(&i).expect("prepared");
         let contents = self.alloc();
-        self.stream(contents, b"", &content, true);
+        self.stream_as(contents, b"", &content, z.as_deref());
         let resources = self.resources(&res, &b.sup)?;
         // annotations
         let mut annots = Vec::new();
@@ -661,7 +720,7 @@ impl<'a> Writer<'a> {
     }
 
     /// A page's or form's content stream, from its display list.
-    fn content(&mut self, p: &Page, sup: &Supplement, res: &mut Res) -> Vec<u8> {
+    fn content(&self, p: &Page, sup: &Supplement, res: &mut Res) -> Vec<u8> {
         let doc = self.doc;
         let h = p.pdf_box[3];
         let x_of = |sp: i32| sp as f64 / K;
