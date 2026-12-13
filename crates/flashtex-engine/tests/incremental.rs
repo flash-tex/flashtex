@@ -71,6 +71,14 @@ fn env() -> Option<Env> {
 
 const ARGS: &[&str] = &["-fmt=pdflatex", "-interaction=nonstopmode", "doc.tex"];
 
+/// Checkpoints at shipouts, read points and the `.aux` points only: no
+/// segment or timed ones, which are spaced in engine time. A test that
+/// asserts which restart a compile took (`revalidated`, `restart_pages`)
+/// runs its host with these, or what it sees depends on the machine's
+/// load: on a loaded runner a timed checkpoint inside a page gave a
+/// revalidation window of its own (merge-queue run 49146920931).
+const UNTIMED: &[(&str, &str)] = &[("FLASHTEX_SEGMENT_S", "off"), ("FLASHTEX_TIMED_S", "0")];
+
 fn engine_env(c: &mut Command, e: &Env) {
     c.env("FLASHTEX_POOL", &e.pool)
         .env("FLASHTEX_FORMATS", &e.fmt)
@@ -545,11 +553,7 @@ fn structural_edits_equal_scratch_runs() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let base = refs_doc("", 8);
-    let mut h = Host::start_env(
-        &e,
-        &dir,
-        &[("FLASHTEX_SEGMENT_S", "off"), ("FLASHTEX_TIMED_S", "0")],
-    );
+    let mut h = Host::start_env(&e, &dir, UNTIMED);
     for _ in 0..3 {
         let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "settle");
         if r.contains("\"mode\":\"unchanged\"") {
@@ -6105,7 +6109,7 @@ fn the_recorder_leaves_the_journal_keys_alone() {
         let _ = std::fs::remove_file(&s0);
         let mut got = vec![];
         {
-            let mut h = Host::start_engine(&e, &dir, &[], engine, &[], Stdio::null());
+            let mut h = Host::start_engine(&e, &dir, &[], engine, UNTIMED, Stdio::null());
             for (what, files) in &steps {
                 let files: Vec<(&str, &str)> =
                     files.iter().map(|(n, t)| (*n, t.as_str())).collect();
@@ -6132,7 +6136,7 @@ fn the_recorder_leaves_the_journal_keys_alone() {
                 "doc.fls does not list the files as pdfTeX does:\n{fls}"
             );
         }
-        let mut h = Host::start_engine(&e, &dir, &[], engine, &[], Stdio::null());
+        let mut h = Host::start_engine(&e, &dir, &[], engine, UNTIMED, Stdio::null());
         let reference = dir.with_extension("ref");
         copy_dir(&dir, &reference);
         let r = h.cmd(&format!("open {}", s0.display()));
@@ -6714,7 +6718,7 @@ fn a_revalidation_leaves_out_what_a_destination_never_set() {
             .iter()
             .map(|(a, b)| (a.as_str(), b.as_str()))
             .collect();
-        let mut h = Host::start(&e, &dir);
+        let mut h = Host::start_env(&e, &dir, UNTIMED);
         let mut step = |files: &[(&str, &str)], what: &str| {
             for (name, text) in files {
                 std::fs::write(dir.join(name), text).unwrap();
@@ -6807,7 +6811,7 @@ fn a_kept_destination_shipped_under_a_matrix_after_a_revalidation() {
         .iter()
         .map(|(a, b)| (a.as_str(), b.as_str()))
         .collect();
-    let mut h = Host::start(&e, &dir);
+    let mut h = Host::start_env(&e, &dir, UNTIMED);
     let mut step = |files: &[(&str, &str)], what: &str| {
         for (name, text) in files {
             std::fs::write(dir.join(name), text).unwrap();
