@@ -3116,3 +3116,96 @@ fn an_include_in_a_subdirectory_writes_its_aux_under_the_output_directory() {
     assert_eq!(auxes[0], auxes[1], "in process and a run of its own");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #2705: a document reopened from its persisted S₀ stopped following
+/// edits after the first paragraph. Each compile said `ok` and typeset a
+/// page, but the PDF kept the old text; an edit in the first paragraph
+/// (which S₀'s key covers: a run from the start) brought everything back.
+/// Here a host with the cache compiles; a second host goes on from S₀,
+/// then compiles an edit to the second paragraph, whose PDF must be a
+/// from-scratch compile's of the edited text, not the one before.
+#[test]
+fn a_reopened_document_follows_edits_after_its_first_paragraph() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("reopen-edits");
+    let doc = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\nHello world from a fontspec document. ZZZ\n\nSecond paragraph here.\n\\end{document}\n";
+    let edited = doc.replace("Second paragraph here.", "Second paragraph here. RR");
+    let (proj, out) = project(&dir, doc);
+    let cache = dir.join("cache");
+    let cache_s = cache.to_string_lossy().into_owned();
+    let with_cache = [
+        ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+        ("FLASHTEX_S0_CACHE", cache_s.as_str()),
+    ];
+    let pdf = || std::fs::read(Path::new(&out).join("main.pdf")).unwrap_or_default();
+    // one host's compiles of `texts` in the editor's buffer; (DONE `starts`
+    // of each, the PDF after each)
+    let session = |envs: &[(&str, &str)], texts: &[&str], tag: &str| -> Vec<(String, Vec<u8>)> {
+        let h = start_with(&dir, envs, &dir.join(format!("{tag}.err")));
+        let mut c = Client::connect(&h.sock).unwrap();
+        let mut got = vec![];
+        for (i, t) in texts.iter().enumerate() {
+            let id = i as i64 + 1;
+            let mut r = request(id, &proj, &out);
+            r.buffers = vec![("main.tex".into(), t.to_string())];
+            c.compile(&r).unwrap();
+            let (_, done) = events(&mut c, id);
+            assert_eq!(done.str_field("status"), Some("ok"), "{tag}: compile {id}");
+            let start = done
+                .get("starts")
+                .and_then(Json::as_array)
+                .and_then(|a| a.first())
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            got.push((start, pdf()));
+        }
+        c.bye().unwrap();
+        let mut h = h;
+        let t = Instant::now();
+        while h.child.try_wait().unwrap().is_none() {
+            assert!(
+                t.elapsed() < Duration::from_secs(120),
+                "{tag}: the host did not end"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        got
+    };
+    session(&with_cache, &[doc], "first");
+    let reopened = session(&with_cache, &[doc, &edited], "reopened");
+    assert_eq!(reopened[0].0, "s0", "the reopen goes on from S0");
+    let _ = std::fs::remove_dir_all(&out);
+    let scratch_env = [
+        ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+        ("FLASHTEX_UNICODE_INPROCESS", "0"),
+    ];
+    let want = session(&scratch_env, &[&edited], "scratch");
+    // the control: the same two compiles in one host, without a persisted S₀
+    let _ = std::fs::remove_dir_all(&out);
+    let fresh_cache = dir.join("cache2").to_string_lossy().into_owned();
+    let control = session(
+        &[
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_S0_CACHE", fresh_cache.as_str()),
+        ],
+        &[doc, &edited],
+        "control",
+    );
+    assert!(
+        control[1].1 != control[0].1 && control[1].1 == want[0].1,
+        "control: one host follows the edit"
+    );
+    assert!(
+        reopened[1].1 != reopened[0].1,
+        "the edit changed the PDF (it kept the text before the edit)"
+    );
+    assert!(
+        reopened[1].1 == want[0].1,
+        "the edited PDF is a from-scratch compile's"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
