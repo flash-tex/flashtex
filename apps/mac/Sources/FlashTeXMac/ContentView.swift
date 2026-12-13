@@ -588,6 +588,9 @@ private struct StatusBreadcrumb: View {
     @Environment(ShellModel.self) var model
     @State private var items: [DocumentOutline.Item] = []
     @State private var chain: [DocumentOutline.Item] = []
+    /// The document a scan was started for (running or done): later
+    /// revisions of it wait for the typing to settle.
+    @State private var scannedPath: String?
 
     var body: some View {
         let _ = ViewBodyProbe.note("StatusBreadcrumb") // KeystrokeInvalidationTests
@@ -617,8 +620,14 @@ private struct StatusBreadcrumb: View {
         // zero-size children (IsolatedTask.swift), so a keystroke re-evaluates
         // those, not the breadcrumb or the status bar around it.
         .background(IsolatedTask(id: { "\(model.activePath)@\(model.chrome.editorRevision)" }) { _ in
-            if !items.isEmpty { try? await Task.sleep(for: .milliseconds(150)) }
+            // Only a document's first scan starts at once. Each scan holds the
+            // text it reads until it ends, and the editor reuses a text a few
+            // keys old as a later one's buffer only when nothing holds it
+            // (EditorTextShadow.Spares): keys typed during a first scan, or in
+            // a document with no sections (no items), each started another.
+            if !items.isEmpty || scannedPath == model.activePath { try? await Task.sleep(for: .milliseconds(150)) }
             guard !Task.isCancelled else { return }
+            scannedPath = model.activePath
             let scanned = await DocumentOutline.scanOffMain(model.activeText)
             guard !Task.isCancelled else { return }
             items = scanned
