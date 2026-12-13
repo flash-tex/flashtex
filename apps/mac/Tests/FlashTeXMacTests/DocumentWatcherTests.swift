@@ -140,6 +140,8 @@ final class DocumentWatcherTests: XCTestCase {
         XCTAssertEqual(model.captureNote, "main.tex was renamed to renamed.tex outside FlashTeX; it is saved under the new name.")
         XCTAssertEqual(model.documentWatcher.url?.lastPathComponent, "renamed.tex")
         XCTAssertTrue(model.documentWatcher.isWatching)
+        XCTAssertEqual(model.project.entryPath, "renamed.tex", "the tab and the Project tree follow too")
+        XCTAssertEqual(model.activePath, "renamed.tex")
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertNil(model.files.conflict)
 
@@ -153,6 +155,7 @@ final class DocumentWatcherTests: XCTestCase {
         try FileManager.default.moveItem(at: renamed, to: url)
         let back = await settles { model.documentURL?.lastPathComponent == "main.tex" }
         XCTAssertTrue(back, "documentURL \(model.documentURL?.path ?? "nil")")
+        XCTAssertEqual(model.project.entryPath, "main.tex")
         model.documentWatcher.stop()
     }
 

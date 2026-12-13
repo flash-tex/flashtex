@@ -928,9 +928,45 @@ final class ProjectDocuments {
         for (path, url) in current where memberWatchers[path]?.url != url {
             let watcher = memberWatchers[path] ?? DocumentWatcher()
             watcher.onChange = { [weak self] in self?.memberChangedOnDisk(path) }
+            watcher.onRenamed = { [weak self] to in self?.memberRenamedOnDisk(path, to: to) }
             watcher.watch(url)
             memberWatchers[path] = watcher
         }
+    }
+
+    /// `path`'s file was renamed outside the app (`mv c.tex c2.tex`) to
+    /// `to`, still under the project root: the tab follows it, as the entry
+    /// does (#2772: it was reported deleted and autosave paused), unsaved
+    /// edits and all. The active document's `\input`/`\include` of it is
+    /// rewritten (one undoable edit); another document's is named in the
+    /// note as now including a missing file (no tab switch under typing).
+    @discardableResult
+    func memberRenamedOnDisk(_ path: String, to: URL) -> Bool {
+        guard path != entryPath, let root = projectRoot, isOpen(path) else { return false }
+        let prefix = root.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        let target = to.resolvingSymlinksInPath().standardizedFileURL.path
+        guard target.hasPrefix(prefix) else { return false } // moved out of the project: reported as gone
+        let newPath = String(target.dropFirst(prefix.count))
+        guard newPath != path, !isOpen(newPath), case .file = Self.rootedFile(newPath, under: root),
+              let i = model.documents.firstIndex(where: { $0.path == path }) else { return false }
+        model.documents[i].path = newPath
+        if model.activePath == path { model.activePath = newPath }
+        retarget(path, to: newPath)
+        if saveConflicts[newPath]?.kind == .deletedExternally { saveConflicts[newPath] = nil } // it was not deleted: it moved
+        armMemberWatchers()
+        // The active document's references are rewritten (one undoable edit);
+        // another tab is not switched to under the user's typing, so its
+        // reference is named instead.
+        let edits = ReferenceRewrite.plan(oldPath: path, newPath: newPath, documents: model.documents)
+        let here = edits.filter { $0.path == model.activePath && !isDirty($0.path) }
+        let elsewhere = Set(edits.map(\.path)).subtracting(here.map(\.path)).sorted()
+        if !here.isEmpty { applyReferenceEdits(here) }
+        status = "\(path) was renamed to \(newPath) on disk; its tab follows it"
+            + (here.isEmpty ? "" : "; the reference in \(model.activePath) is updated")
+            + (elsewhere.isEmpty ? "" : "; \(elsewhere.joined(separator: ", ")) still include\(elsewhere.count == 1 ? "s" : "") \(path), now a missing file")
+        model.captureNote = status.prefix(1).uppercased() + status.dropFirst() + "."
+        FlashTeXLog.write("project: " + status)
+        return true
     }
 
     /// `path`'s file changed on disk: with no unsaved edits its buffer and

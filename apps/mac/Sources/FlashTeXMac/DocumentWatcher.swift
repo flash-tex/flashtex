@@ -188,6 +188,16 @@ extension ShellModel {
         }
         let url = folder.appendingPathComponent(renamed.lastPathComponent) // the folder as the user opened it
         let before = documentURL
+        // The entry's tab and the Project tree follow too (#2772: they kept
+        // the old name while the title and saves had moved on).
+        let entry = project.entryPath
+        let dir = (entry as NSString).deletingLastPathComponent
+        let newEntry = dir.isEmpty ? url.lastPathComponent : dir + "/" + url.lastPathComponent
+        if newEntry != entry, !project.isOpen(newEntry), let i = documents.firstIndex(where: { $0.path == entry }) {
+            documents[i].path = newEntry
+            if activePath == entry { activePath = newEntry }
+            project.retarget(entry, to: newEntry)
+        }
         engineChoicePending = true
         documentURL = url
         engineDocumentSaved(from: before)
