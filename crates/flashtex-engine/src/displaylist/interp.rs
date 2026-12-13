@@ -18,6 +18,15 @@ use flashtex_display_list::page::{
     flags, paint, Color, Item, Page, Path, RuleKind, Seg, StreamKind, Stroke, NO_COLUMN,
 };
 use std::collections::HashMap;
+use std::sync::Arc;
+
+/// A tiling pattern as the PDF has it (FILL_PATTERN, spec §4.11): its
+/// stream dictionary and its cell's content stream.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    pub dict: Vec<u8>,
+    pub content: Vec<u8>,
+}
 
 /// Where the traversal was in the stream when it output a node.
 #[derive(Clone, Copy, Debug)]
@@ -121,6 +130,19 @@ pub trait Env {
     fn soft_mask_form(&mut self, _obj: u32) -> Result<u32, String> {
         Err("gs /SMask".into())
     }
+    /// Colour space `/<name>` of this stream's resources, when it is a
+    /// pattern space v3 carries: `[/Pattern /DeviceGray]`, `/DeviceRGB` or
+    /// `/DeviceCMYK` (uncoloured patterns: the base's component count), or
+    /// `/Pattern` (coloured: 0). Else `None`.
+    fn pattern_space(&mut self, _name: &[u8]) -> Option<u8> {
+        None
+    }
+    /// Pattern `/<name>` of this stream's resources, when v3 carries it (a
+    /// tiling pattern whose cell needs no resources, spec §4.11), or why
+    /// not.
+    fn pattern(&mut self, _name: &[u8]) -> Result<Arc<Pattern>, String> {
+        Err("fill colour space".into())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -139,13 +161,23 @@ struct Col {
     /// 1, 3 or 4 components; 0 for an unsupported space.
     n: u8,
     v: Vec<Fx>,
+    /// In a pattern colour space (`cs`): the base's components (0 for a
+    /// coloured pattern), and the pattern once `scn` names one v3 carries
+    /// (`v` is then the uncoloured pattern's colour).
+    space: Option<u8>,
+    pat: Option<Arc<Pattern>>,
 }
 
 impl Col {
     fn black() -> Col {
+        Col::device(1, vec![Fx::ZERO])
+    }
+    fn device(n: u8, v: Vec<Fx>) -> Col {
         Col {
-            n: 1,
-            v: vec![Fx::ZERO],
+            n,
+            v,
+            space: None,
+            pat: None,
         }
     }
     fn wire(&self) -> Color {
@@ -844,9 +876,26 @@ impl<'a, E: Env> Interp<'a, E> {
     }
 
     fn tell_fill(&mut self) {
+        self.tell_fill_as(false);
+    }
+
+    /// The fill colour for what follows; `path`: a PATH fills with it, the
+    /// one item a fill in a pattern is sent for (spec §4.11: glyphs and
+    /// rules in a pattern stay UNSUPPORTED).
+    fn tell_fill_as(&mut self, path: bool) {
         self.tell_fill_alpha();
+        if self.gs.fill.pat.is_some() && !path {
+            self.unsupported("fill colour space");
+            return;
+        }
         if self.gs.fill != self.gs.told_fill {
-            if self.gs.fill.n == 0 {
+            if let Some(p) = self.gs.fill.pat.clone() {
+                self.page.items.push(Item::FillPattern {
+                    dict: p.dict.clone(),
+                    content: p.content.clone(),
+                    color: self.gs.fill.v.iter().map(|x| x.to_f64()).collect(),
+                });
+            } else if self.gs.fill.n == 0 || self.gs.fill.space.is_some() {
                 self.unsupported("fill colour space");
             } else {
                 self.page.items.push(Item::FillColor(self.gs.fill.wire()));
@@ -1066,7 +1115,7 @@ impl<'a, E: Env> Interp<'a, E> {
                     _ => Self::nums::<4>(ops).map(|a| a.to_vec()),
                 };
                 if let Some(v) = v {
-                    let c = Col { n, v };
+                    let c = Col::device(n, v);
                     if op[0].is_ascii_lowercase() {
                         self.gs.fill = c;
                         self.gs.inherited &= !state::FILL;
@@ -1083,6 +1132,23 @@ impl<'a, E: Env> Interp<'a, E> {
                     Some(Obj::Name(nm)) if nm == b"DeviceCMYK" => 4,
                     _ => 0,
                 };
+                // A pattern space (pgf's `/pgfprgb cs`, `/Pattern cs`): the
+                // fill's colour is the pattern `scn` names (spec §4.11).
+                if op == b"cs" && n == 0 {
+                    let space = match ops.last() {
+                        Some(Obj::Name(nm)) if nm == b"Pattern" => Some(0),
+                        Some(Obj::Name(nm)) => self.env.pattern_space(nm),
+                        _ => None,
+                    };
+                    if space.is_some() {
+                        self.gs.fill = Col {
+                            space,
+                            ..Col::device(0, vec![])
+                        };
+                        self.gs.inherited &= !state::FILL;
+                        return;
+                    }
+                }
                 // The space's initial colour: black.
                 let v = match n {
                     1 => vec![Fx::ZERO],
@@ -1090,7 +1156,7 @@ impl<'a, E: Env> Interp<'a, E> {
                     4 => vec![Fx::ZERO, Fx::ZERO, Fx::ZERO, Fx::ONE],
                     _ => vec![],
                 };
-                let c = Col { n, v };
+                let c = Col::device(n, v);
                 if op == b"cs" {
                     self.gs.fill = c;
                     self.gs.inherited &= !state::FILL;
@@ -1098,6 +1164,30 @@ impl<'a, E: Env> Interp<'a, E> {
                     self.gs.stroke = c;
                     self.gs.inherited &= !state::STROKE;
                 }
+            }
+            b"scn" if self.gs.fill.space.is_some() => {
+                // `c1 … cn /P scn` (uncoloured) or `/P scn` (coloured)
+                let base = self.gs.fill.space.unwrap_or(0);
+                let (name, nums) = match ops.split_last() {
+                    Some((Obj::Name(nm), rest)) => (Some(nm.clone()), rest),
+                    _ => (None, ops),
+                };
+                let v: Vec<Fx> = nums
+                    .iter()
+                    .filter_map(|o| if let Obj::Num(v) = o { Some(*v) } else { None })
+                    .collect();
+                let pat = match name {
+                    Some(nm) if v.len() == base as usize && nums.len() == v.len() => {
+                        self.env.pattern(&nm).ok()
+                    }
+                    _ => None,
+                };
+                self.gs.fill = Col {
+                    space: Some(base),
+                    pat,
+                    ..Col::device(base, v)
+                };
+                self.gs.inherited &= !state::FILL;
             }
             b"sc" | b"scn" | b"SC" | b"SCN" => {
                 let fill = op[0] == b's';
@@ -1111,9 +1201,9 @@ impl<'a, E: Env> Interp<'a, E> {
                     .filter_map(|o| if let Obj::Num(v) = o { Some(*v) } else { None })
                     .collect();
                 let c = if n != 0 && v.len() == n as usize && ops.len() == v.len() {
-                    Col { n, v }
+                    Col::device(n, v)
                 } else {
-                    Col { n: 0, v: vec![] }
+                    Col::device(0, vec![])
                 };
                 if fill {
                     self.gs.fill = c;
@@ -1649,7 +1739,7 @@ impl<'a, E: Env> Interp<'a, E> {
         self.set_span(at);
         let ctm = self.gs.ctm;
         let mut done = false;
-        if bits != 0 && clip.is_none() && ctm.is_translation() {
+        if bits != 0 && clip.is_none() && ctm.is_translation() && self.gs.fill.pat.is_none() {
             if let Some(r) = self.as_rule(bits, &fx_path, only_re, &ctm) {
                 match r.0 {
                     RuleKind::Fill => self.tell_fill(),
@@ -1668,7 +1758,7 @@ impl<'a, E: Env> Interp<'a, E> {
         };
         if bits != 0 && !done {
             if bits & (paint::FILL | paint::FILL_EVEN_ODD) != 0 {
-                self.tell_fill();
+                self.tell_fill_as(true);
             }
             let stroke = if bits & paint::STROKE != 0 {
                 self.tell_stroke();
@@ -2472,6 +2562,98 @@ mod tests {
             incomplete(s("xyz").as_bytes(), &mut Marked),
             vec!["a glyph TeX did not typeset in its font".to_string()]
         );
+    }
+
+    #[test]
+    fn a_fill_in_a_pattern_is_a_fill_pattern() {
+        // pgf's `pattern=...`: `/pgfprgb cs r g b /pgfpat3 scn`, the space
+        // `[/Pattern /DeviceRGB]` and the pattern a tiling `\pdfobj stream`
+        // (beautybook's page backgrounds).
+        struct PatEnv;
+        impl Env for PatEnv {
+            fn width(&mut self, font: u32, code: u8) -> Option<i64> {
+                TestEnv.width(font, code)
+            }
+            fn resname_prefix(&self) -> &[u8] {
+                b""
+            }
+            fn pattern_space(&mut self, name: &[u8]) -> Option<u8> {
+                (name == b"pgfprgb").then_some(3)
+            }
+            fn pattern(&mut self, name: &[u8]) -> Result<Arc<Pattern>, String> {
+                if name == b"pgfpat3" {
+                    Ok(Arc::new(Pattern {
+                        dict: b"<< /PatternType 1 >>".to_vec(),
+                        content: b"0 0 1 1 re f".to_vec(),
+                    }))
+                } else {
+                    Err("fill colour space".into())
+                }
+            }
+        }
+        let run = |s: &str| {
+            interpret(
+                &mut PatEnv,
+                StreamKind::Page,
+                0,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+        };
+        let out = run("/pgfprgb cs 0.5 0.25 1 /pgfpat3 scn 0 0 m 5 0 l 5 5 l h f 0 0 5 5 re f");
+        assert!(
+            out.page.unsupported.is_empty(),
+            "{:?}",
+            out.page.unsupported
+        );
+        let pat = Item::FillPattern {
+            dict: b"<< /PatternType 1 >>".to_vec(),
+            content: b"0 0 1 1 re f".to_vec(),
+            color: vec![0.5, 0.25, 1.0],
+        };
+        assert_eq!(out.page.items.iter().filter(|i| **i == pat).count(), 1);
+        // the rectangle stays a PATH (a RULE has no pattern)
+        assert_eq!(
+            out.page
+                .items
+                .iter()
+                .filter(|i| matches!(i, Item::Path(_)))
+                .count(),
+            2
+        );
+        assert!(!out
+            .page
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Rule { .. })));
+        // A coloured pattern (`/Pattern cs /P scn`) carries no colour.
+        let out = run("/Pattern cs /pgfpat3 scn 0 0 5 5 re f");
+        assert!(out.page.unsupported.is_empty());
+        assert!(out
+            .page
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::FillPattern { color, .. } if color.is_empty())));
+        // A pattern v3 does not carry, a glyph or a rule in one, a stroke
+        // in a pattern space: as before.
+        for s in [
+            "/pgfprgb cs 0.5 0.25 1 /other scn 0 0 5 5 re f",
+            "/pgfprgb cs 0.5 0.25 1 /pgfpat3 scn BT /F1 10 Tf 1 1 Td (o) Tj ET",
+            "/pgfprgb CS 0.5 0.25 1 /pgfpat3 SCN 0 0 m 5 5 l S",
+            "/pgfprgb cs 0.5 /pgfpat3 scn 0 0 5 5 re f",
+        ] {
+            assert!(!run(s).page.unsupported.is_empty(), "{s}");
+        }
+        // Back to a device colour: a plain fill again.
+        let out = run("/pgfprgb cs 0.5 0.25 1 /pgfpat3 scn 0 0 5 5 re f 1 0 0 rg 0 0 5 5 re f");
+        assert!(out.page.unsupported.is_empty());
+        assert!(out
+            .page
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::FillColor(_))));
     }
 
     #[test]

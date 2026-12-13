@@ -36,6 +36,9 @@ public enum DL3 {
     /// The `HELLO` `accept` entry for SOFT_MASK (§4.10): a luminosity
     /// `/SMask` (pgf's fadings, beamer's shadows).
     public static let softMaskCapability = "soft-mask"
+    /// The `HELLO` `accept` entry for FILL_PATTERN (§4.11): a fill in a
+    /// tiling pattern (pgf's `pattern=`).
+    public static let patternCapability = "pattern"
     /// The host capability (`HELLO.capabilities`) for `TRIM`: the client
     /// sends TRIM only to a host that lists it.
     public static let trimCapability = "trim-v1"
@@ -180,6 +183,12 @@ public enum DL3Item: Equatable, Sendable {
     /// `form` drawn under matrix `matrix` on black, clipped to its box
     /// (§4.10, `accept` `soft-mask`); graphics state.
     case softMask(form: UInt32, matrix: UInt32)
+    /// From here on, PATHs fill with the tiling pattern whose stream
+    /// dictionary and cell content are `dict` and `content`, as the PDF has
+    /// them, in colour `color` (DeviceGray, DeviceRGB or DeviceCMYK by its
+    /// count; empty for a coloured pattern), in the stream's default space
+    /// (§4.11, `accept` `pattern`); graphics state, as the fill colour.
+    case fillPattern(dict: [UInt8], content: [UInt8], color: [Double])
 }
 
 public struct DL3Stroke: Equatable, Sendable {
@@ -430,6 +439,14 @@ public struct DL3Page: Equatable, Sendable {
                 let m = try d.u32()
                 let n = Int(try d.u32())
                 out.append(.shading(matrix: m, dict: Array(try d.take(n))))
+            case 0x16:
+                let dict = Array(try d.take(Int(try d.u32())))
+                let content = Array(try d.take(Int(try d.u32())))
+                let n = Int(try d.u8())
+                guard [0, 1, 3, 4].contains(n) else { throw DL3Error("pattern colour with \(n) components") }
+                var v: [Double] = []
+                for _ in 0 ..< n { v.append(try d.f64()) }
+                out.append(.fillPattern(dict: dict, content: content, color: v))
             default: throw DL3Error("unknown item opcode 0x\(String(o, radix: 16))")
             }
         }
