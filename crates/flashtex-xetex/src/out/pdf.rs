@@ -4417,14 +4417,155 @@ mod tests {
         assert_eq!(ps, ["PDF", "Text", "ImageC", "ImageB", "ImageI"]);
     }
 
-    /// A PNG's chunks with dummy CRCs (png_passthrough does not check them).
+    /// An image and a form are drawn under the constant alpha in effect:
+    /// pgf's `/pgf@ca.4 gs` before a TikZ node's `\includegraphics` (TeX
+    /// Live's tikz-network manual, p. 36: xdvipdfmx's `/pgf@ca.4 gs ... /Im1
+    /// Do`). The alpha reached the stream only before a path was painted, so
+    /// the image was drawn opaque.
+    #[test]
+    fn an_image_and_a_form_are_drawn_under_the_alpha_in_effect() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let dir = std::env::temp_dir().join(format!("ftx-alpha-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.png");
+        std::fs::write(&file, png((1, 1, 8, 0), &[])).unwrap();
+        let mut doc = Doc::new();
+        let mut body = special("pdf:obj @pgfextgs <<>>");
+        body.extend(special("pdf:put @resources << /ExtGState @pgfextgs >>"));
+        body.extend(special("pdf:put @pgfextgs << /pgf@ca.4 << /ca .4 >> >>"));
+        body.extend(special("pdf:bxobj @f width 10pt height 10pt"));
+        body.extend(special("pdf:code 0 0 5 5 re f"));
+        body.extend(special("pdf:exobj"));
+        body.extend(special("pdf:code q /pgf@ca.4 gs"));
+        body.extend(special(&format!(
+            "pdf:image width 10pt height 10pt ({})",
+            file.display()
+        )));
+        body.extend(special("pdf:code Q q /pgf@ca.4 gs"));
+        body.extend(special("pdf:uxobj @f"));
+        body.extend(special("pdf:code Q"));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&bytes);
+        let content = &text[..text.find("endstream").unwrap()];
+        let ops: Vec<&str> = content
+            .lines()
+            .filter(|l| l.ends_with(" gs") || l.ends_with(" Do Q") || *l == "q" || *l == "Q")
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                "q",
+                "q",
+                "/Gsf0_4 gs",
+                "q 9.9626401 0 0 9.9626401 72 720 cm /Im1 Do Q",
+                "Q",
+                "q",
+                "/Gsf0_4 gs",
+                "q 1 0 0 1 72 720 cm /Fm1 Do Q",
+                "Q"
+            ],
+            "{content}"
+        );
+    }
+
+    /// An included PDF page is a form: what it strokes has the stroke
+    /// alpha in effect (TL's CreationBoites manual: a tcolorbox watermark
+    /// under pgf's `/pgf@CA0.33 gs`, whose strokes xdvipdfmx draws at 0.33
+    /// and the port drew at 1).
+    #[test]
+    fn a_pdf_image_is_drawn_under_the_stroke_alpha_in_effect() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let dir = std::env::temp_dir().join(format!("ftx-calpha-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("b.pdf");
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>".to_string(),
+            "<< /Length 12 >>\nstream\n0 0 5 5 re S\nendstream".to_string(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offs.push(pdf.len());
+            pdf.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).bytes());
+        for o in offs {
+            pdf.extend(format!("{o:010} 00000 n \n").bytes());
+        }
+        pdf.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .bytes(),
+        );
+        std::fs::write(&file, pdf).unwrap();
+        let mut doc = Doc::new();
+        let mut body = special("pdf:obj @pgfextgs <<>>");
+        body.extend(special("pdf:put @resources << /ExtGState @pgfextgs >>"));
+        body.extend(special("pdf:put @pgfextgs << /pgf@CA.4 << /CA .4 >> >>"));
+        body.extend(special("pdf:code q /pgf@CA.4 gs"));
+        body.extend(special(&format!(
+            "pdf:image width 10pt height 10pt ({})",
+            file.display()
+        )));
+        body.extend(special("pdf:code Q"));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&bytes);
+        let content = &text[..text.find("endstream").unwrap()];
+        let ops: Vec<&str> = content
+            .lines()
+            .filter(|l| l.ends_with(" gs") || l.contains(" Do"))
+            .collect();
+        assert_eq!(ops.len(), 2, "{content}");
+        assert_eq!(ops[0], "/Gss0_4 gs", "{content}");
+        assert!(ops[1].ends_with(" Do Q"), "{content}");
+    }
+
+    /// A PNG's chunks, each with its CRC (png_passthrough does not check
+    /// them; libpng, which reads a drawn picture's size, does).
     fn png(ihdr: (u32, u32, u8, u8), extra: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
         let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
         let mut chunk = |k: &[u8; 4], b: &[u8]| {
             v.extend((b.len() as u32).to_be_bytes());
             v.extend(k);
             v.extend(b);
-            v.extend([0; 4]);
+            // CRC-32 of the type and the data (PNG's, as zlib's crc32):
+            // a picture's size is read with libpng (#2505), which refuses
+            // a wrong one
+            let mut c = 0xFFFF_FFFFu32;
+            for &x in k.iter().chain(b) {
+                c ^= x as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 {
+                        0xEDB8_8320 ^ (c >> 1)
+                    } else {
+                        c >> 1
+                    };
+                }
+            }
+            v.extend((!c).to_be_bytes());
         };
         let mut h = ihdr.0.to_be_bytes().to_vec();
         h.extend(ihdr.1.to_be_bytes());
