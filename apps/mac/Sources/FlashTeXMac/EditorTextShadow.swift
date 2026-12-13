@@ -143,9 +143,8 @@ extension EditorTextShadow {
             var edits = spare.pending
             Self.append(edit, to: &edits)
             for e in edits {
-                let u = spare.text.utf8
-                let a = u.index(u.startIndex, offsetBy: e.at), b = u.index(a, offsetBy: e.delete)
-                moved += u.count - e.at - e.delete + e.insert.utf8.count
+                let (a, b, count) = Self.range(of: e, in: spare.text)
+                moved += count - e.at - e.delete + e.insert.utf8.count
                 spare.text.replaceSubrange(a ..< b, with: e.insert)
             }
             guard spare.text.utf8.count == total else { clear(); return nil }
@@ -156,6 +155,19 @@ extension EditorTextShadow {
                 Self.copiedBytes &+= total // still shared: the standard library copied it
             }
             return spare.text
+        }
+
+        /// The string indices of `e`'s bytes in `s`, and `s`'s UTF-8 length.
+        /// A function of its own: a `utf8` view still alive at
+        /// `replaceSubrange` is a second reference to the buffer, which is
+        /// then copied, not edited in place. An unoptimised build (`swift
+        /// test`, CI's `mac app` job) keeps a local alive to the end of its
+        /// scope, so there no keystroke was ever in place (3 MB, 43 keys:
+        /// 0 reused at -Onone, 38 at -O; with this function 38 at both).
+        private static func range(of e: Edit, in s: String) -> (String.Index, String.Index, Int) {
+            let u = s.utf8
+            let a = u.index(u.startIndex, offsetBy: e.at)
+            return (a, u.index(a, offsetBy: e.delete), u.count)
         }
 
         /// `old` became `new` by `edit`: every kept text now lacks `edit` too.
