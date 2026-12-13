@@ -519,6 +519,25 @@ mod tests {
         assert_eq!(look("Junicode VF Regular Bold"), full("Junicode VF Regular Bold"));
         assert_eq!(look("JunicodeVFRoman-Cond"), full("Junicode VF Regular Cond"));
         assert_eq!(look("Junicode VF Regular"), None);
+        // The default face's full name ends in the `name` table's
+        // subfamily, not its instance's: `PennstanderVF.ttf` (id 4
+        // `Pennstander Thin`, id 2 `Regular`, default instance `Thin`).
+        let penn = path
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.join("pennstander-otf/PennstanderVF.ttf"))
+            .filter(|p| p.exists());
+        if let Some(penn) = penn {
+            let faces = super::super::CatalogFace::read_listed(&penn, 0, false);
+            let row = |k: usize| {
+                let n = &faces[k].names;
+                format!("{} {} {}", n.ps_name, n.style_names.join(","), n.full_names.join(","))
+            };
+            assert_eq!(faces.len(), 18);
+            assert_eq!(row(0), "Pennstander-Thin Thin Pennstander Thin Regular");
+            assert_eq!(row(3), "Pennstander-Regular Regular Pennstander Thin Regular");
+            assert_eq!(row(9), "Pennstander-ItalicThin ItalicThin Pennstander Thin ItalicThin");
+        }
     }
 
     /// Core Text lists `.woff` files too: TeX Live 2026's `xetex` on

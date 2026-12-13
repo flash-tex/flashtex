@@ -289,14 +289,20 @@ pub struct CatalogFace {
 /// instance: full name the `name` table's full name (id 4), a space and
 /// the instance's subfamily name; style that subfamily name; PostScript
 /// name the instance's (`postScriptNameID`) or the face's, `_` and the
-/// subfamily name with blanks as `-`; the default face keeps its own
-/// PostScript name. So `STIXTwoText.ttf` is `STIX Two Text Regular`
-/// (`STIXTwoText`), `STIX Two Text Medium` (`STIXTwoText_Medium`) ... and
-/// `NotoSansSyriac-Regular.ttf` `Noto Sans Syriac Regular Regular`.
+/// subfamily name with blanks as `-`. The default face is named after the
+/// instance at the default coordinates too, but its full name ends in the
+/// `name` table's subfamily (id 2) and it keeps its own PostScript name.
+/// So `STIXTwoText.ttf` is `STIX Two Text Regular` (`STIXTwoText`), `STIX
+/// Two Text Medium` (`STIXTwoText_Medium`) ...,
+/// `NotoSansSyriac-Regular.ttf` `Noto Sans Syriac Regular Regular`, and
+/// TeX Live's `PennstanderVF.ttf` (id 4 `Pennstander Thin`, id 2
+/// `Regular`, default instance `Thin`) `Pennstander Thin Regular` with
+/// style `Thin`, as is its instance `Regular`.
 /// Measured on macOS 26 (2026-12-13) through `NSFontManager`'s family
 /// members and `CTFontCopyName`, as `XeTeXFontMgr_Mac` reads them, for
 /// every installed variable font not hidden (STIX Two Text, Skia, Kefa III,
-/// Noto Sans Syriac, Noto Sans Nag Mundari).
+/// Noto Sans Syriac, Noto Sans Nag Mundari) and TeX Live's three
+/// (Junicode VF, Pennstander) registered for the process.
 ///
 /// XeTeX opens every one of these faces as face 0 of the file
 /// (`getFileNameFromCTFont`: FreeType's face whose PostScript name is Core
@@ -336,8 +342,8 @@ fn core_text_faces(
             .or_else(|| pick(&|r| r.platform == 0 || r.platform == 3))
     };
     let pattern_families = pattern_names(records).families;
-    let named = |style: String, ps: String| {
-        let full = format!("{full} {style}");
+    let named = |style: String, full_style: &str, ps: String| {
+        let full = format!("{full} {full_style}");
         let pattern = PatternNames {
             full_names: vec![full.clone()],
             families: pattern_families.clone(),
@@ -352,7 +358,9 @@ fn core_text_faces(
         };
         (pattern, names)
     };
-    let mut out = vec![named(english(default.strid)?, names.ps_name.clone())];
+    let default_style = english(default.strid)?;
+    let id2 = english(2).unwrap_or_else(|| default_style.clone());
+    let mut out = vec![named(default_style, &id2, names.ps_name.clone())];
     for (_, ns) in fvar.listed_instances() {
         let Some(style) = english(ns.strid) else {
             continue;
@@ -361,7 +369,7 @@ fn core_text_faces(
             .then(|| english(ns.psid))
             .flatten()
             .unwrap_or_else(|| format!("{}_{}", names.ps_name, style.replace(' ', "-")));
-        out.push(named(style, ps));
+        out.push(named(style.clone(), &style, ps));
     }
     Some(out)
 }
