@@ -879,7 +879,12 @@ custom Metal glyph renderer.
   count (#2039); lockstep 1,468/1,468; parity fixtures P-T1 and P-T2 88/88; T2 1,693/1,732 executions for both pdfTeX and the
   engine, the same 39 failures (38 latex-lab tests that fail on that tree's own l3build and
   packages, and m3graphics001 for want of Ghostscript) with the same diffs, 0 engine-only. The
-  merge-queue's scheme-medium pin (`ci.yml`, LaTeX 2026-06-01) is not moved yet.
+  merge-queue gate moves with it, in the same change (lane p5-currency, 2026-12-13): `ci.yml`'s
+  hosted scheme-medium pin to `texlive/texlive@sha256:30fe2ba1…` (`latest-medium` of
+  2026-12-06, the same latex, l3kernel, latex-lab, hyperref and tagpdf revisions), and the
+  NixOS PC runners' tree (`~/texlive/2026`) to the scheme-full image's tree, swapped in
+  before the change entered the merge queue. The bundle gains `nameref`, `backref` and
+  `fandol-braille`, which left `hyperref` and `fandol` after LaTeX 2026-06-01.
 
 ---
 
