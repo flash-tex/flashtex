@@ -6683,6 +6683,8 @@ impl Globals {
             self.synctex_tag_counter = (self.synctex_tag_counter).wrapping_add(1i32);
             self.cur_input.synctex_tag_field = self.synctex_tag_counter;
         }
+        // §572
+        self.synctex_start_input();
         // §573
         {
             self.line = 1i32;
