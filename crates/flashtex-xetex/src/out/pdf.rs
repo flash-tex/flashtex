@@ -4543,14 +4543,29 @@ mod tests {
         assert!(ops[1].ends_with(" Do Q"), "{content}");
     }
 
-    /// A PNG's chunks with dummy CRCs (png_passthrough does not check them).
+    /// A PNG's chunks, each with its CRC (png_passthrough does not check
+    /// them; libpng, which reads a drawn picture's size, does).
     fn png(ihdr: (u32, u32, u8, u8), extra: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
         let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
         let mut chunk = |k: &[u8; 4], b: &[u8]| {
             v.extend((b.len() as u32).to_be_bytes());
             v.extend(k);
             v.extend(b);
-            v.extend([0; 4]);
+            // CRC-32 of the type and the data (PNG's, as zlib's crc32):
+            // a picture's size is read with libpng (#2505), which refuses
+            // a wrong one
+            let mut c = 0xFFFF_FFFFu32;
+            for &x in k.iter().chain(b) {
+                c ^= x as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 {
+                        0xEDB8_8320 ^ (c >> 1)
+                    } else {
+                        c >> 1
+                    };
+                }
+            }
+            v.extend((!c).to_be_bytes());
         };
         let mut h = ihdr.0.to_be_bytes().to_vec();
         h.extend(ihdr.1.to_be_bytes());
