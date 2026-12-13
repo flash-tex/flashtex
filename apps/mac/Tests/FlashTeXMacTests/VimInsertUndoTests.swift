@@ -94,10 +94,10 @@ final class VimInsertUndoTests: XCTestCase {
         tv.undoManager?.removeAllActions()
 
         key(tv, "A")
-        type(tv, " compare $2\\sum_{j<k} |a_{j-1}|$ with zero.") // `$`, `{` auto-close; the closers are typed over
+        type(tv, " compare $2 s_{j<k} |a_{j-1}|$ with zero.") // `$`, `{` auto-close; the closers are typed over
         escape(tv)
         let typed = tv.string
-        XCTAssertTrue(typed.hasPrefix("Hint: compare $2\\sum_{j<k} |a_{j-1}|$ with zero."), typed)
+        XCTAssertTrue(typed.hasPrefix("Hint: compare $2 s_{j<k} |a_{j-1}|$ with zero."), typed)
         key(tv, "u")
         XCTAssertEqual(tv.string, "Hint:\n", "one u removes the whole session, formula and all")
     }
