@@ -1,10 +1,10 @@
 {
   "schema": "flashtex-supported-latex/1",
   "generator": "apps/mac/scripts/gen-supported-latex.py render",
-  "compiler_version": "flashtex-engine b5e9f5b90364",
+  "compiler_version": "flashtex-engine d75f773b1661",
   "license": "MIT",
   "unsupported_behaviour": "a command outside this list still runs as pdfLaTeX runs it; the list is what completion offers",
-  "measurement": {"package_smoke": {"documents": 484, "engine_commit": "b5e9f5b9036445a8f56a25d11eb420d508f2fff5", "equal": 481, "oracle": {"latex_format": "2026-06-01", "pdftex_sha256": "1c5ff71156ee990c3a18402cf06d3671ecf748bd84fb3983dbd5d62b600bc40b", "platform": "Linux 6.18.57 x86_64", "tlpdb_sha256": "909745461c89882e1afdaff0851db7277f055e2cdb35cd45630cf9b7e7d58934", "version": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)"}, "source": "https://github.com/flash-tex/flashtex/actions/runs/40090722145"}, "probe_oracle": {"tlpdb_sha256": "cd45bcfe3bf6513bceea3f6a3d0261b849d9c9dcd0e9055dbfca724d8b37f31f", "version": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)"}, "vocabulary": "the LaTeX kernel (article class) and every verified package loaded by at least 20 of the 400 papers of tools/package-smoke/sample-400.json"},
+  "measurement": {"package_smoke": {"documents": 484, "engine_commit": "d75f773b16610a47140583d9a16c0ef9625b4dae", "equal": 480, "oracle": {"latex_format": "2026-11-01", "pdftex_sha256": "1c5ff71156ee990c3a18402cf06d3671ecf748bd84fb3983dbd5d62b600bc40b", "platform": "Linux 7.0.0-1020-azure x86_64", "tlpdb_sha256": "cd45bcfe3bf6513bceea3f6a3d0261b849d9c9dcd0e9055dbfca724d8b37f31f", "version": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)"}, "source": "https://github.com/flash-tex/flashtex/actions/runs/49151991363"}, "probe_oracle": {"tlpdb_sha256": "cd45bcfe3bf6513bceea3f6a3d0261b849d9c9dcd0e9055dbfca724d8b37f31f", "version": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)"}, "vocabulary": "the LaTeX kernel (article class) and every verified package loaded by at least 20 of the 400 papers of tools/package-smoke/sample-400.json"},
   "presentation": "apps/mac/supported-latex/annotations.json: the order, modes, origins, argument shapes and glyphs of the measured names it annotates (f16430793:apps/mac/Sources/FlashTeXMac/Resources/supported-latex.json (flashtex-compiler --supported json 0.1.0, sha256 2e121907fabb))",
   "commands": [
     {"name": "section", "mode": "text", "origin": "text_dispatch", "arguments": "{...}", "description": "LaTeX kernel", "renders": true, "source": "latex"},
@@ -8453,7 +8453,7 @@
     {"name": "cabin", "document": "tools/package-smoke/cabin.tex", "verdict": "equal", "papers": 0, "vocabulary": false},
     {"name": "calc", "document": "tools/package-smoke/calc.tex", "verdict": "equal", "papers": 18, "vocabulary": false},
     {"name": "calrsfs", "document": "tools/package-smoke/calrsfs.tex", "verdict": "equal", "papers": 1, "vocabulary": false},
-    {"name": "cancel", "document": "tools/package-smoke/cancel.tex", "verdict": "equal", "papers": 12, "vocabulary": false},
+    {"name": "cancel", "document": "tools/package-smoke/cancel.tex", "verdict": "excluded", "reason": "the reference does not compile it on this TeX Live; the candidate fails identically: exit 1", "papers": 12, "vocabulary": false},
     {"name": "capt-of", "document": "tools/package-smoke/capt-of.tex", "verdict": "equal", "papers": 2, "vocabulary": false},
     {"name": "caption", "document": "tools/package-smoke/caption.tex", "verdict": "equal", "papers": 75, "vocabulary": true},
     {"name": "caption2", "document": "tools/package-smoke/caption2-smoke.tex", "verdict": "equal", "papers": 1, "vocabulary": false},
