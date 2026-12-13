@@ -5069,17 +5069,8 @@ fn command_scene() -> Scene {
         .as_deref()
         .and_then(|d| std::fs::metadata(d).ok())
         .map(|m| crate::os::file_id(&m));
-    // The files the run has made or changed: the engine's outputs and every
-    // file a command changed. In a subfolder listed before and unchanged
-    // since (`LISTINGS`) only these are stamped again.
-    let mut tracked: std::collections::HashSet<String> =
-        STAMPS.with(|s| s.borrow().keys().cloned().collect());
-    for e in EXTERNAL_EFFECTS.lock().unwrap().iter() {
-        tracked.extend(e.changed.iter().map(|c| c.path.clone()));
-    }
     let mut w = Walk {
         skip: od_id,
-        tracked,
         m: &mut m,
         left: SCENE_MAX,
     };
@@ -5109,12 +5100,13 @@ type Listing = (Stamp, std::sync::Arc<Vec<(String, bool, Option<Stamp>)>>);
 
 thread_local! {
     /// The subfolders' listings, by path. A folder whose stamp is the same
-    /// has the same entries (adding, removing or renaming one changes it);
-    /// what its files hold may have changed, so the run's own files
-    /// (`command_scene`'s `tracked`) are stamped again. Not the others: a
-    /// file in a subfolder the run never wrote, that a command rewrites in
-    /// place, is not seen (the project's figures need not be stamped at
-    /// every command; lane W18-RESTORE).
+    /// has the same entries (adding, removing or renaming one changes it),
+    /// so it is not read again; what its files hold may have changed, so
+    /// every file is stamped again. A command that rewrites a file in place
+    /// (`printf one > sub/val.tex`) leaves the folder's stamp alone: with
+    /// only the run's known files stamped again, its first such rewrite was
+    /// never seen, nor any later one, and a restore read what the last
+    /// command left (review lane x-review-6).
     static LISTINGS: std::cell::RefCell<std::collections::HashMap<String, Listing>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
@@ -5123,7 +5115,6 @@ thread_local! {
 struct Walk<'a> {
     /// The folder not to enter (the output directory, listed on its own).
     skip: Option<u64>,
-    tracked: std::collections::HashSet<String>,
     m: &'a mut std::collections::HashMap<String, Stamp>,
     /// Entries still to list (`SCENE_MAX`).
     left: usize,
@@ -5195,11 +5186,7 @@ impl Walk<'_> {
                 continue;
             }
             let k = out_key(&path);
-            let st = if !fresh && self.tracked.contains(&k) {
-                disk_stamp(&path)
-            } else {
-                *st
-            };
+            let st = if fresh { *st } else { disk_stamp(&path) };
             if let Some(st) = st {
                 self.m.insert(k, st);
             }

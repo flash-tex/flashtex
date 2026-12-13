@@ -925,3 +925,60 @@ fn restore_after_a_command_removed(c: &mut Client, name: &str, ids: i64, made: &
     }
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// #2867 for a file in a subfolder that a command rewrites in place
+/// (`printf ... > sub/val.tex`: the folder's stamp does not change). Page
+/// one's command writes `one`, page two reads it and a second command
+/// writes `two`. An edit on page two must not restore the checkpoint after
+/// page one, where the file held `one`: the restore would read `two`.
+/// (Review lane x-review-6: the kept listing of an unchanged subfolder
+/// hid both commands' changes.)
+#[test]
+fn a_restore_sees_a_subfolder_file_a_command_rewrote_in_place() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let host = start_host("cmdinplace", &[]);
+    let mut c = Client::connect(&host.1).unwrap();
+    let d = scratch("cmdinplace");
+    std::fs::create_dir_all(d.join("sub")).unwrap();
+    std::fs::write(d.join("sub/val.tex"), "zero").unwrap();
+    let doc = "\\documentclass{article}\n\\begin{document}\n\
+         Page one.\n\\immediate\\write18{printf one > sub/val.tex}\n\
+         \\newpage Page two.\n\
+         \\makeatletter\\everyeof{\\noexpand}\\edef\\val{\\@@input sub/val.tex }\\everyeof{}\\makeatother\n\
+         \\typeout{VAL=[\\val]}\\val\n\
+         \\immediate\\write18{printf two > sub/val.tex}\n\
+         \\newpage Page three.\n\n\\newpage Page four.\n\\end{document}\n";
+    std::fs::write(d.join("main.tex"), doc).unwrap();
+    let val = || {
+        let log = std::fs::read_to_string(d.join("out/main.log")).unwrap();
+        log.lines()
+            .find(|l| l.starts_with("VAL="))
+            .unwrap_or("none")
+            .to_string()
+    };
+    let mut r = req(1, &d, "off");
+    r.shell_escape = "on".into();
+    let cy = cycle(&mut c, &r);
+    eprintln!("first: {:?}", cy.dones);
+    assert_eq!(val(), "VAL=[one ]");
+    let mut text = doc.to_string();
+    for (id, at, insert) in [(2, "Page two.", "More "), (3, "Page three.", "Less ")] {
+        let mut r = req(id, &d, "off");
+        r.shell_escape = "on".into();
+        let e = Edit {
+            path: "main.tex".into(),
+            offset: text.find(at).unwrap() as u64,
+            delete: 0,
+            insert: insert.into(),
+        };
+        apply(&mut text, &e);
+        r.edits = vec![e];
+        let cy = cycle(&mut c, &r);
+        eprintln!("edit {insert:?}: {:?}", cy.dones);
+        assert_eq!(val(), "VAL=[one ]", "edit {insert:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
