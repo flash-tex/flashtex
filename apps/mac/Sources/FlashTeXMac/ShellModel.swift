@@ -1061,6 +1061,16 @@ final class ShellModel {
 
     /// An unopened file the project reads changed on disk (ProjectDocuments'
     /// include watchers): the engine compiles again.
+    /// Its window closed (ProjectWindows.closed, #2717): the watchers stop
+    /// and the engine session ends for good, so an outside edit of an
+    /// included file no longer starts a host and a whole-document compile
+    /// for a window that is gone.
+    func windowClosed() {
+        project.stopWatching()
+        manifest.stopWatching()
+        engineV3.end()
+    }
+
     func implicitFilesChanged() {
         if engineV3Enabled { engineV3.compileNow(model: self, reason: "files") }
     }
