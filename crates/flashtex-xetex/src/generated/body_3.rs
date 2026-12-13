@@ -985,14 +985,20 @@ impl Globals {
                     }
                     assign_glue => {
                         {
-                            self.cur_val = self.eqtb[crate::ix::U(((m) - 1) as usize)].hh().rh();
-                            self.cur_val_level = glue_val;
+                            self.flashtex_reg_read(m);
+                            {
+                                self.cur_val = self.eqtb[crate::ix::U(((m) - 1) as usize)].hh().rh();
+                                self.cur_val_level = glue_val;
+                            }
                         }
                     }
                     assign_mu_glue => {
                         {
-                            self.cur_val = self.eqtb[crate::ix::U(((m) - 1) as usize)].hh().rh();
-                            self.cur_val_level = mu_val;
+                            self.flashtex_reg_read(m);
+                            {
+                                self.cur_val = self.eqtb[crate::ix::U(((m) - 1) as usize)].hh().rh();
+                                self.cur_val_level = mu_val;
+                            }
                         }
                     }
                     set_aux => {
@@ -1260,10 +1266,16 @@ impl Globals {
                                                 }
                                             }
                                             glue_val => {
-                                                self.cur_val = self.eqtb[crate::ix::U((((skip_base).wrapping_add(self.cur_val)) - 1) as usize)].hh().rh();
+                                                {
+                                                    self.flashtex_reg_read((skip_base).wrapping_add(self.cur_val));
+                                                    self.cur_val = self.eqtb[crate::ix::U((((skip_base).wrapping_add(self.cur_val)) - 1) as usize)].hh().rh();
+                                                }
                                             }
                                             mu_val => {
-                                                self.cur_val = self.eqtb[crate::ix::U((((mu_skip_base).wrapping_add(self.cur_val)) - 1) as usize)].hh().rh();
+                                                {
+                                                    self.flashtex_reg_read((mu_skip_base).wrapping_add(self.cur_val));
+                                                    self.cur_val = self.eqtb[crate::ix::U((((mu_skip_base).wrapping_add(self.cur_val)) - 1) as usize)].hh().rh();
+                                                }
                                             }
                                             _ => {}
                                         }

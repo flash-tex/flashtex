@@ -73,6 +73,9 @@ pub struct PageCk {
     pub regs: usize,
     /// `Host::warns` then.
     pub warns: [u64; 2],
+    /// Skip registers whose value the word space holds as another run had
+    /// it: a restore puts these values in (`crate::regtrack::GlueFix`).
+    pub fix: std::sync::Arc<Vec<crate::regtrack::GlueFix>>,
 }
 
 /// The run's state outside the word space that a checkpoint keeps besides
@@ -419,6 +422,7 @@ impl Globals {
                 dorm,
                 regs,
                 warns: self.host.warns,
+                fix: Default::default(),
             });
         }
         self.conv_test(pages);

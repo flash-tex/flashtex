@@ -53,6 +53,8 @@ pub struct OldPage {
     pub regs: usize,
     /// `PageCk::warns`.
     pub warns: [u64; 2],
+    /// `PageCk::fix`.
+    pub fix: Arc<Vec<crate::regtrack::GlueFix>>,
 }
 
 /// An edit of a user's file: bytes `prefix..old_end` of the old text
@@ -133,6 +135,8 @@ pub struct Old {
     /// (`crate::regtrack`): their new words, and where the jump goes on
     /// from (an index into `pages`).
     pub reg_jump: Option<(Vec<(usize, u64)>, usize)>,
+    /// Likewise for skip registers ([`GlueJump`]).
+    pub glue_jump: Option<GlueJump>,
     /// The claim's test passed but for `history`, higher in the new run
     /// ([`Raise`]).
     pub raise: Option<Raise>,
@@ -209,8 +213,12 @@ impl Old {
             Some(d) => self.target(i).min(d.to),
             None => self.target(i),
         };
-        match &self.reg_jump {
+        let t = match &self.reg_jump {
             Some((_, to)) => t.min(*to),
+            None => t,
+        };
+        match &self.glue_jump {
+            Some(g) => t.min(g.to),
             None => t,
         }
     }
@@ -284,7 +292,15 @@ impl Globals {
                 let mut dormant = None;
                 let mut reg_jump = None;
                 let mut raise = None;
-                let r = self.conv_check(&c, i, &mut dormant, &mut reg_jump, &mut raise);
+                let mut glue_jump = None;
+                let r = self.conv_check(
+                    &c,
+                    i,
+                    &mut dormant,
+                    &mut reg_jump,
+                    &mut raise,
+                    &mut glue_jump,
+                );
                 let ms = t.elapsed().as_secs_f64() * 1e3;
                 if on() {
                     eprintln!("[conv] page {pages}: {r:?} ({ms:.2} ms)");
@@ -297,6 +313,13 @@ impl Globals {
                     }
                     if let Some(h) = &raise {
                         eprintln!("[conv]   history: {} from here on", h.level);
+                    }
+                    if let Some(g) = &glue_jump {
+                        eprintln!(
+                            "[conv]   {} skip registers the old run does not read: kept to page {}",
+                            g.fixes.len(),
+                            c.pages[g.to].pages
+                        );
                     }
                     if let Some((w, to)) = &reg_jump {
                         eprintln!(
@@ -312,6 +335,7 @@ impl Globals {
                     c.claim = Some((pages, i));
                     c.dormant = dormant;
                     c.reg_jump = reg_jump;
+                    c.glue_jump = glue_jump;
                     c.raise = raise;
                     if jumps() {
                         let t = Instant::now();
@@ -557,6 +581,12 @@ impl Globals {
                         .wrapping_sub(op.warns[k])
                         .wrapping_add(new_warns[k])
                 }),
+                // (the skip registers the old run does not read: this
+                // run's values, `crate::regtrack::GlueFix`)
+                fix: match &c.glue_jump {
+                    Some(g) => Arc::new(crate::regtrack::merge_fixes(&p.fix, &g.fixes)),
+                    None => p.fix.clone(),
+                },
             });
         }
         let op_dorm = op.dorm;
@@ -573,6 +603,7 @@ impl Globals {
             return Err("the register log is not as the records say".into());
         }
         let carried_warns = carried.last().map(|p| p.warns);
+        let l_fix = carried.last().map(|p| p.fix.clone()).unwrap_or_default();
         let l_rec = carried
             .last()
             .map(|p| p.rec.clone())
@@ -663,6 +694,10 @@ impl Globals {
         self.host.dl.set_tables(c.tables.clone());
         if let Err(e) = self.restore(l_id) {
             fail("restore", e);
+        }
+        // (`L`'s skip registers as this run has them: `crate::regtrack`)
+        if !l_fix.is_empty() {
+            self.put_glue_fixes(&l_fix);
         }
         if let Err(e) = self.restore_record(&l_rec, Some(&term)) {
             fail("restore the files", e);
@@ -758,6 +793,7 @@ impl Globals {
         dormant: &mut Option<crate::dormant::Jump>,
         reg_jump: &mut Option<(Vec<(usize, u64)>, usize)>,
         raise: &mut Option<Raise>,
+        glue_jump: &mut Option<GlueJump>,
     ) -> Result<usize, String> {
         let op = &c.pages[i];
         let new = &self
@@ -928,8 +964,22 @@ impl Globals {
         // here on, set aside: `crate::regtrack`)
         let regtrack = crate::regtrack::enabled();
         let (regs, mut left): (Vec<WordDiff>, Vec<WordDiff>) = left.into_iter().partition(|w| {
-            regtrack && w.region == "eqtb" && crate::regtrack::reg_of(w.index as i32 + 1).is_some()
+            regtrack
+                && w.region == "eqtb"
+                && crate::regtrack::reg_of(w.index as i32 + 1)
+                    .is_some_and(|r| !crate::regtrack::is_glue(r))
         });
+        // (skip registers 0..255 whose value the old run does not read from
+        // here on: compared with the old state as it would be with the new
+        // run's values in them, [`glue_regs`])
+        if !regtrack && !op.fix.is_empty() {
+            return Err("skip registers held fixed, and the register log is off".into());
+        }
+        let (overlay, glue) = if regtrack {
+            glue_regs(g, &d, &layout, op, &mut left)?
+        } else {
+            (crate::iso::Overlay::default(), vec![])
+        };
         // (`history`: [`Raise`])
         if let Some(h) = layout.iter().find(|s| s.name == "history") {
             let at = left.iter().position(|w| {
@@ -1024,6 +1074,7 @@ impl Globals {
                 pointers: &c.eqtb_pointers,
             }),
             dormant: level.map_or(-1, |l| l.j),
+            overlay: (!overlay.words.is_empty()).then_some(&overlay),
         };
         let mut never = || false;
         let t1 = Instant::now();
@@ -1117,9 +1168,18 @@ impl Globals {
         // the registers: the old run's pages are the new run's up to its
         // last page checkpoint before it reads one (`crate::regtrack`)
         // (followed only where nothing else differs: the log is long)
-        match r {
+        let r = match r {
             Ok(n) if !regs.is_empty() => {
-                let to = reg_reach(c, i, &regs)?;
+                let to = reach(
+                    c,
+                    i,
+                    regs.iter().map(|w| {
+                        let reg = crate::regtrack::reg_of(w.index as i32 + 1).expect("a register");
+                        // (the register's value: `int` of its word)
+                        let v = crate::generated::types::memory_word::from_bits(w.new).int();
+                        (reg, Some(v))
+                    }),
+                )?;
                 let t = c
                     .target(i)
                     .min(to)
@@ -1141,8 +1201,243 @@ impl Globals {
                 Ok(n)
             }
             r => r,
+        };
+        // the skip registers likewise (`crate::regtrack::GlueFix`)
+        match r {
+            Ok(n) if !glue.is_empty() => {
+                let to = reach(c, i, glue.iter().map(|(r, v, _)| (*r, *v)))?;
+                let t = c
+                    .target(i)
+                    .min(to)
+                    .min(dormant.as_ref().map_or(usize::MAX, |d| d.to))
+                    .min(reg_jump.as_ref().map_or(usize::MAX, |r| r.1));
+                if t == i
+                    || !flashtex_engine::dormant::worth(
+                        c.pages[i].pages,
+                        c.pages[t].pages,
+                        c.doc_pages.len(),
+                    )
+                {
+                    return Err(format!(
+                        "{} skip registers differ, which the old run reads before page {}",
+                        glue.len(),
+                        c.pages[to].pages + 1
+                    ));
+                }
+                *glue_jump = Some(GlueJump {
+                    fixes: glue.into_iter().map(|(_, _, f)| f).collect(),
+                    to,
+                });
+                Ok(n)
+            }
+            r => r,
         }
     }
+}
+
+/// The claim's test passed but for skip registers the old run does not
+/// read (`crate::regtrack::GlueFix`): the new run's values, and where the
+/// jump goes on from (an index into `Old::pages`). The old run's page
+/// checkpoints the jump takes over keep the old run's values in their word
+/// space, with these as their fixes (`PageCk::fix`); a restore of one puts
+/// them in.
+#[derive(Clone, Debug)]
+pub struct GlueJump {
+    pub fixes: Vec<crate::regtrack::GlueFix>,
+    pub to: usize,
+}
+
+/// XeTeX's `null` (`min_halfword`): a glue specification's reference count
+/// when one pointer holds it.
+const NULL: i32 = -0x0FFF_FFFF;
+
+/// The skip registers 0..255 whose value differs between the old state at
+/// `op` and the live one, or that `op` holds fixed (`PageCk::fix`), where
+/// each state's value is a static specification or one only the register
+/// holds (`regtrack::GlueVal`). Returns the old state's words as they would
+/// be with each register holding the new run's value instead (an
+/// [`crate::iso::Overlay`] for the structural comparison: the old value's
+/// reference dropped -- a static specification's count lowered, an own
+/// specification's words dead, `iso::DEAD_NODE_WORD`, or holding the new
+/// value -- and the new value's taken -- a static specification's count
+/// raised, or its words put in cells above `lo_mem_max`, which no state
+/// reads), with `left` amended to the words that then differ; and each
+/// register with its new value for `regtrack::follow` and its fix. A
+/// register that differs otherwise is left in `left` (the comparison reads
+/// it as it is); one `op` holds fixed must be followed: `Err` where it
+/// cannot.
+#[allow(clippy::type_complexity)]
+fn glue_regs(
+    g: &Globals,
+    d: &ChunkDiff,
+    layout: &[ScalarSlot],
+    op: &OldPage,
+    left: &mut Vec<WordDiff>,
+) -> Result<
+    (
+        crate::iso::Overlay,
+        Vec<(u16, Option<i32>, crate::regtrack::GlueFix)>,
+    ),
+    String,
+> {
+    use crate::regtrack::{is_glue, reg_of, rh_of, static_glue, with_rh, GlueFix, GlueVal};
+    let mut ov = crate::iso::Overlay::default();
+    let mut out = vec![];
+    let off_of = |n: &str| g.arena.regions.iter().find(|r| r.name == n).map(|r| r.off);
+    let (Some(mem_off), Some(eqtb_off)) = (off_of("mem"), off_of("eqtb")) else {
+        return Ok((ov, out));
+    };
+    let mut locs: Vec<i32> = left
+        .iter()
+        .filter(|w| w.region == "eqtb")
+        .map(|w| w.index as i32 + 1)
+        .filter(|&p| reg_of(p).is_some_and(is_glue))
+        .collect();
+    for f in op.fix.iter() {
+        if !locs.contains(&f.loc) {
+            locs.push(f.loc);
+        }
+    }
+    if locs.is_empty() {
+        return Ok((ov, out));
+    }
+    let old_word = |off: usize| d.old_word(&g.arena, off);
+    let live_word =
+        |off: usize| u64::from_le_bytes(g.arena.read(off, 8).try_into().expect("8 bytes"));
+    let old_scalar = |name: &str| -> Option<i32> {
+        let s = layout.iter().find(|s| s.name == name)?;
+        let w = old_word(s.off & !7);
+        Some(((w >> ((s.off & 7) * 8)) & 0xFFFF_FFFF) as u32 as i32)
+    };
+    let mem = |p: i32| mem_off + p as usize * 8;
+    // a glue pointer's value in a state, `None` where another pointer
+    // shares the specification
+    let value = |word: &dyn Fn(usize) -> u64, p: i32| -> Option<GlueVal> {
+        if static_glue(p) {
+            return Some(GlueVal::Static(p));
+        }
+        if p <= crate::generated::consts::lo_mem_stat_max || p as usize >= g.mem.len() {
+            return None;
+        }
+        let w = [0, 1, 2, 3].map(|k| word(mem(p) + k * 8));
+        (rh_of(w[0]) == NULL).then_some(GlueVal::Spec(w))
+    };
+    // (orders and the three dimensions: what a specification means)
+    let same = |a: &GlueVal, b: &GlueVal| match (a, b) {
+        (GlueVal::Static(x), GlueVal::Static(y)) => x == y,
+        (GlueVal::Spec(x), GlueVal::Spec(y)) => {
+            x[0] >> 32 == y[0] >> 32 && (1..4).all(|k| x[k] as u32 == y[k] as u32)
+        }
+        _ => false,
+    };
+    let (Some(lo), Some(hi)) = (old_scalar("lo_mem_max"), old_scalar("hi_mem_min")) else {
+        return Err("skip registers: no memory bounds".into());
+    };
+    let mut gap = lo + 1;
+    for p in locs {
+        let forced = op.fix.iter().any(|f| f.loc == p);
+        let skip = |why: &str| -> Result<(), String> {
+            if forced {
+                Err(format!(
+                    "\\skip{} (held fixed): {why}",
+                    reg_of(p).unwrap_or(0) % 256
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        let eo = eqtb_off + (p as usize - 1) * 8;
+        let (xo, xn) = (old_word(eo), live_word(eo));
+        if xo >> 32 != xn >> 32 {
+            skip("its type or level differs")?;
+            continue;
+        }
+        let (po, pn) = (rh_of(xo), rh_of(xn));
+        let (Some(vo), Some(vn)) = (value(&old_word, po), value(&live_word, pn)) else {
+            skip("a shared specification")?;
+            continue;
+        };
+        if !forced && same(&vo, &vn) {
+            continue;
+        }
+        let adj = |ov: &mut crate::iso::Overlay, s: i32, by: i32| {
+            let off = mem(s);
+            let w = ov.get(off).unwrap_or_else(|| old_word(off));
+            ov.put(off, with_rh(w, rh_of(w).wrapping_add(by)));
+        };
+        // the new value's reference
+        let to = match (&vo, &vn) {
+            (_, GlueVal::Static(s)) => {
+                adj(&mut ov, *s, 1);
+                *s
+            }
+            (GlueVal::Spec(_), GlueVal::Spec(w)) => {
+                for (k, &b) in w.iter().enumerate() {
+                    ov.put(mem(po) + k * 8, b);
+                }
+                po
+            }
+            (GlueVal::Static(_), GlueVal::Spec(w)) => {
+                if gap + 4 >= hi {
+                    skip("no room above lo_mem_max")?;
+                    continue;
+                }
+                let a = gap;
+                gap += 4;
+                for (k, &b) in w.iter().enumerate() {
+                    ov.put(mem(a) + k * 8, b);
+                }
+                a
+            }
+        };
+        // the old value's
+        match (&vo, &vn) {
+            (GlueVal::Static(s), _) => adj(&mut ov, *s, -1),
+            (GlueVal::Spec(_), GlueVal::Static(_)) => {
+                for k in 0..4 {
+                    ov.put(mem(po) + k * 8, crate::iso::DEAD_NODE_WORD);
+                }
+            }
+            (GlueVal::Spec(_), GlueVal::Spec(_)) => {}
+        }
+        ov.put(eo, with_rh(xo, to));
+        let reg = reg_of(p).expect("a skip register");
+        if on() {
+            eprintln!(
+                "[conv]   skip register {}: {vo:?} -> {vn:?}{}",
+                reg % 256,
+                if forced { " (held fixed)" } else { "" }
+            );
+        }
+        let v_new = match vn {
+            GlueVal::Static(s) => Some(s),
+            GlueVal::Spec(_) => None,
+        };
+        out.push((reg, v_new, GlueFix { loc: p, val: vn }));
+    }
+    // `left`: the words that differ with the overlay's in the old state
+    for (&off, &v) in &ov.words {
+        let live = live_word(off);
+        match left.iter().position(|w| w.off == off) {
+            Some(k) if v == live => {
+                left.remove(k);
+            }
+            Some(k) => left[k].old = v,
+            None if v != live => {
+                let (r, rel) = g.arena.region_at(off);
+                left.push(WordDiff {
+                    off,
+                    old: v,
+                    new: live,
+                    region: r.name,
+                    index: rel / r.elem.max(1),
+                    scalar: None,
+                });
+            }
+            None => {}
+        }
+    }
+    Ok((ov, out))
 }
 
 /// How far the old run's page checkpoints after `c.pages[i]` hold the
@@ -1151,36 +1446,36 @@ impl Globals {
 /// the last such checkpoint, an index into `c.pages`. `Err` where the old
 /// run drops a value later (from there the runs can compare equal: no jump
 /// now), or its log is not whole.
-fn reg_reach(c: &Old, i: usize, regs: &[WordDiff]) -> Result<usize, String> {
+fn reach(
+    c: &Old,
+    i: usize,
+    regs: impl Iterator<Item = (u16, Option<i32>)> + Clone,
+) -> Result<usize, String> {
+    let n_regs = regs.clone().count();
     let t = c.target(i);
     let (a, b) = (c.pages[i].regs, c.pages[t].regs);
     if !c.regs.whole(a, b) {
         return Err(format!(
-            "{} registers differ, and the old run's register log is not whole",
-            regs.len()
+            "{n_regs} registers differ, and the old run's register log is not whole"
         ));
     }
     let bounds: Vec<usize> = c.pages[i + 1..=t].iter().map(|p| p.regs - a).collect();
     let ev = &c.regs.ev[a..b];
     let mut to = t;
-    for w in regs {
-        let reg = crate::regtrack::reg_of(w.index as i32 + 1).expect("a register");
-        // (the register's value: `int` of its word)
-        let v_new = crate::generated::types::memory_word::from_bits(w.new).int();
+    for (reg, v_new) in regs {
         let (n, stop) = crate::regtrack::follow(ev, &bounds, reg, v_new);
+        let name = ["count", "dimen", "skip", "muskip"][reg as usize / 256];
         if on() {
             eprintln!(
-                "[conv]   register {}{}: {:#x} -> {:#x}, unread to page {} ({stop:?})",
-                if reg < 256 { "count" } else { "dimen" },
+                "[conv]   register {name}{}: new {v_new:?}, unread to page {} ({stop:?})",
                 reg % 256,
-                w.old,
-                w.new,
                 c.pages[i + n].pages
             );
         }
         if stop == crate::regtrack::Stop::Killed {
             return Err(format!(
-                "a register differs ({w}), which the old run sets again after page {}",
+                "\\{name}{} differs, which the old run sets again after page {}",
+                reg % 256,
                 c.pages[i + n].pages
             ));
         }

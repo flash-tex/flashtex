@@ -71,6 +71,7 @@ impl Globals {
                                 self.print_esc(65687i32);
                                 self.print_int((n).wrapping_sub(1205783i32));
                                 self.print_char(61i32);
+                                self.flashtex_reg_read(n);
                                 self.print_spec(self.eqtb[crate::ix::U(((n) - 1) as usize)].hh().rh(), 65689i32);
                             }
                         } else {
@@ -78,6 +79,7 @@ impl Globals {
                                 self.print_esc(65688i32);
                                 self.print_int((n).wrapping_sub(1206039i32));
                                 self.print_char(61i32);
+                                self.flashtex_reg_read(n);
                                 self.print_spec(self.eqtb[crate::ix::U(((n) - 1) as usize)].hh().rh(), 65625i32);
                             }
                         }
@@ -1472,6 +1474,9 @@ impl Globals {
             if self.intr_verify_on {
                 self.flashtex_intr_op(1i32, p, t, e);
             }
+            if ((p >= skip_base) && (p < local_base)) {
+                self.flashtex_reg_define_ptr(p, t, e, 0i32);
+            }
             if (((self.eTeX_mode == 1i32) && (self.eqtb[crate::ix::U(((p) - 1) as usize)].hh().b0() == t)) && (self.eqtb[crate::ix::U(((p) - 1) as usize)].hh().rh() == e)) {
                 {
                     if (self.eqtb[crate::ix::U(((7892325i32) - 1) as usize)].int() > 0i32) {
@@ -1543,6 +1548,9 @@ impl Globals {
     pub fn geq_define(&mut self, mut p: halfword, mut t: quarterword, mut e: halfword) {
         if self.intr_verify_on {
             self.flashtex_intr_op(9i32, p, t, e);
+        }
+        if ((p >= skip_base) && (p < local_base)) {
+            self.flashtex_reg_define_ptr(p, t, e, 1i32);
         }
         if (self.eqtb[crate::ix::U(((7892325i32) - 1) as usize)].int() > 0i32) {
             self.restore_trace(p, 65862i32);
@@ -1677,7 +1685,7 @@ impl Globals {
                                             { let __ix191 = self.save_ptr; let __v192 = self.eqtb[crate::ix::U(((undefined_control_sequence) - 1) as usize)]; self.save_stack[crate::ix::U((__ix191) as usize)] = __v192; }
                                         }
                                         // §313
-                                        if (p >= count_base) {
+                                        if ((p >= count_base) || ((p >= skip_base) && (p < local_base))) {
                                             self.flashtex_reg_restore(p);
                                         }
                                         if ((p < int_base) || (p > eqtb_size)) {

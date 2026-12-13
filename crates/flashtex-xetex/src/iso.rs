@@ -252,11 +252,42 @@ pub struct Old<'a> {
     table: Vec<*const u64>,
     d: &'a ChunkDiff,
     g: &'a Globals,
+    /// Words read otherwise than the old run has them ([`HostSide::overlay`]).
+    overlay: Option<&'a Overlay>,
+}
+
+/// Words of the old state replaced for the comparison (`crate::conv`'s
+/// skip registers: the old state with a register holding the new run's
+/// value), by byte offset; the chunks they lie in, for a quick miss.
+#[derive(Clone, Debug, Default)]
+pub struct Overlay {
+    pub words: HashMap<usize, u64>,
+    pub chunks: Vec<usize>,
+}
+
+impl Overlay {
+    pub fn put(&mut self, off: usize, w: u64) {
+        self.words.insert(off, w);
+        let c = off >> CHUNK_SHIFT;
+        if !self.chunks.contains(&c) {
+            self.chunks.push(c);
+        }
+    }
+    #[inline]
+    pub fn get(&self, off: usize) -> Option<u64> {
+        if !self.chunks.contains(&(off >> CHUNK_SHIFT)) {
+            return None;
+        }
+        self.words.get(&off).copied()
+    }
 }
 
 impl Space for Old<'_> {
     #[inline]
     fn word(&self, off: usize) -> u64 {
+        if let Some(w) = self.overlay.and_then(|o| o.get(off)) {
+            return w;
+        }
         let c = off >> CHUNK_SHIFT;
         match self.table.get(c) {
             // SAFETY: the table holds chunk pointers of CHUNK_BYTES each,
@@ -2365,6 +2396,9 @@ pub struct HostSide<'a> {
     pub eqtb_scan: Option<EqtbScan<'a>>,
     /// READ-TRACK (`crate::dormant`): the dormant input level, or -1.
     pub dormant: i32,
+    /// The old state's words read as these instead (`crate::conv`'s skip
+    /// registers).
+    pub overlay: Option<&'a Overlay>,
 }
 
 /// The display list's side table for [`Iso::check`]: the chunks of it either
@@ -2405,6 +2439,7 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
             table: d.table(&g.arena),
             d,
             g,
+            overlay: host.overlay,
         };
         let o = St {
             sp: &old,
