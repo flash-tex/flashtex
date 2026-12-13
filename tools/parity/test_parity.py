@@ -1015,6 +1015,30 @@ def elapsed_log(stop=893544, start=12, inner=13, reg=4161, dim="0.0635pt", other
         "Output written on main.pdf (1 page, 9 bytes).", ""])
 
 
+class ErrorCount(unittest.TestCase):
+    # arXiv 2510.20094v2's pdflatex log (max_print_line 79): an overfull box's
+    # display wraps just before a cmsy `!`, so a line begins with `! ` in a run
+    # that issued no error and exited 0
+    WRAPPED = "\n".join([
+        "Overfull \\hbox (7.8995pt too wide) in paragraph at lines 2396--2397",
+        " []\\OT1/cmr/m/it/10.95 Large-$\\OML/cmm/m/it/10.95 ^^L$ \\OT1/cmr/m/it/10.95 ex-p",
+        "licit ap-prox-i-ma-tion.[] \\OT1/cmr/m/n/10.95 Note that for fixed $\\OML/cmm/m/i",
+        "t/10.95 m$ \\OT1/cmr/m/n/10.95 and $\\OML/cmm/m/it/10.95 ^^L \\OMS/cmsy/m/n/10.95 ",
+        "! 1$\\OT1/cmr/m/n/10.95 , we have the es-ti-mate from Eq. ([][]2.6[][])",
+        " []", ""])
+
+    def test_exit_zero_has_no_errors_whatever_the_log_wraps(self):
+        self.assertEqual(capture.error_count(self.WRAPPED), 1)  # the log alone miscounts
+        self.assertEqual(capture.error_count(self.WRAPPED, 0), 0)
+        self.assertEqual(capture.error_count("! Undefined control sequence.\nl.3 \\foo\n", 1), 1)
+
+    def test_l0_passes_against_a_reference_cached_with_the_miscount(self):
+        """The T4 L0 miss: the candidate's unwrapped log (exit 0, 0 errors)
+        against a pdflatex reference cached as exit 0 with 1 error."""
+        self.assertTrue(parity.same_errors({"exit": 0, "errors": 0}, {"exit": 0, "errors": 1}))
+        self.assertFalse(parity.same_errors({"exit": 1, "errors": 2}, {"exit": 1, "errors": 1}))
+
+
 class PTElapsed(unittest.TestCase):
     """Commander ruling (lane P5-PT1-SKIPS): P-T1 masks the values
     `\\pdfelapsedtime` puts into a traced log, and only those
