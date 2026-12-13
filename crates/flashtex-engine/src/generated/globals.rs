@@ -565,7 +565,7 @@ pub struct Globals {
     // §696
     pub obj_tab_size: i32,
     // §696
-    pub obj_tab: crate::arena::Arr<obj_entry>,
+    pub obj_tab: crate::objrows::Watched<obj_entry>,
     // §696
     pub head_tab: crate::arena::Arr<i32>,
     // §696
@@ -2277,7 +2277,7 @@ impl Globals {
             pdf_last_fs: 0,
             pdf_dummy_font: 0,
             obj_tab_size: 0,
-            obj_tab: __arena.arr(__r_obj_tab, 0),
+            obj_tab: crate::objrows::Watched::new(__arena.arr(__r_obj_tab, 0)),
             head_tab: __arena.arr(__r_head_tab, 10),
             pages_tail: 0,
             obj_ptr: 0,

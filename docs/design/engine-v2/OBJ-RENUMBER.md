@@ -1,0 +1,195 @@
+# OBJ-RENUMBER: converging when an edit renumbers PDF objects that the old run will not touch again
+
+Lane **incr-4** (2026-12-13). This note extends DESIGN.md §5.3 (restart and converge), whose
+"as built" text says: "PDF object and font numbers are not relocatable yet: they must be
+equal." DESIGN.md stays the source of truth: where the two disagree, DESIGN.md wins and this
+note is wrong.
+
+Figures marked **measured** were taken on the Mac (main `64562e2d8d`, release build,
+`flashtex-host iserve`, MacTeX TL2026 as the oracle). Figures marked **belief** are not
+measured.
+
+## 1. The problem (#2834)
+
+A `\vspace{1cm}` on a new line 99 of `book/real-numbers/series-sums.tex` in *Infinite
+Descent* ×2 (1,152 pages) restarts at page 370 and re-typesets the remaining 782 pages.
+
+**The oracle's numbering (measured).** Two TL2026 pdflatex outputs, before and after the edit
+(each one pass with converged auxiliary files):
+- Objects 1–5271 have the same numbers in both.
+- Objects 5272–5282 are permuted.
+- Every object from 5283 on has the same number again.
+
+In detail:
+- One named destination moves from page 374 to page 375 (`theorem.9.3.13`). The old run
+  numbered it 5272 and the new run 5282.
+- The ten objects between shift down by one in the new run: a forward-referenced
+  destination, five link annotations, page 375's resources, page 375 itself, its content
+  stream, and one destination of page 375.
+- Page 372 shows the same pattern on a smaller scale (5244 → 5242).
+
+pdfTeX allocates a destination's number when it meets `\pdfdest` or a link that names it, and a
+page's number when the page ships. A destination that moves across a page break therefore swaps
+places with the page object. The total count does not change, so `obj_ptr` is equal again
+after the page.
+
+**What the convergence test sees (measured, a diagnostic build that reports every difference
+instead of stopping at the first).** At every test from page 403 to the end, the states differ
+only in object bookkeeping:
+
+| part | differences |
+|---|---|
+| C part, `avl` | 11 entries: page keys 372 and 375, and nine named destinations (`page.352`, `page.355`, `proof.148`, `Item.361`, `theorem.9.3.13`, `theorem.I.3.6`, `.7`, `.8`, `.23`) |
+| `obj_tab` | 21 words in 16 rows: 5236–5246, 5259, 5272–5282, 5295 (`obj_info`, `obj_link`, `obj_offset`) |
+| `dest_names` | 3 words (the object numbers of three named destinations) |
+| `str_pool`, `str_start` | 46 + 5 words: the destination names were made in another order (#2851's strings rule compares strings by their text) |
+
+Rows 5259 and 5295 differ only in `obj_link`: they are pages 373 and 376, whose link points
+to the page before them. Four of the destinations (`theorem.I.3.6`, `.7`, `.8`, `.23`) are
+forward references made by links on pages 372–375. They are written much later: their
+`\pdfdest` is in the book's second copy, on pages 907–930 (`theorem.I.3.8` is written with
+page 927's object, 11952).
+
+Nothing else differs. In particular:
+- no box, whatsit or register holds a permuted number;
+- the pending object stream holds none: it has been flushed by page 403.
+
+## 2. Why not relocate the old run's later bytes
+
+DESIGN.md's specification (§5.3, "PDF object numbers ... are relocatable") pictures the old
+run's later output being renumbered. That is the wrong tool for this class of edit:
+- **No shift is needed.** Numbers realign after the permuted window, and the old run's later
+  pages are byte-identical to the new run's. What differs is a handful of rows in pdfTeX's
+  tables that the old run's later pages never read, plus a few forward references that are
+  written much later.
+- **Renumbering written bytes is not exact.** Objects live in deflated object streams whose
+  headers list numbers and offsets. Changing a number's digit count moves every later offset
+  in the stream. A byte-identical result would need re-deflating with pdfTeX's exact zlib
+  settings and re-laying-out every stream: a second PDF writer.
+- **A constant shift is a different problem.** If an edit adds or removes objects, `obj_ptr`
+  differs at every later page. Every later object would be renumbered, so every later page's
+  bytes would change: there is nothing to keep. That class is out of scope here.
+
+So the step is not "renumber the old future". It is: **converge modulo object rows the old
+future never touches, and put the new run's rows in.**
+
+## 3. The rule
+
+At a convergence test at checkpoint *k*, after every existing rule has explained what it can,
+let the remaining differences be:
+- **R**: a set of `obj_tab` rows, words other than `obj_aux`;
+- **K**: a set of `avl` keys (type and number or name) whose objects differ;
+- **D**: a set of `dest_names` entries.
+
+If nothing else differs, the test passes, provided all of these hold:
+
+1. **Same allocation.** `obj_ptr` and `sys_obj_ptr` are equal. Every row in R is below them.
+2. **Only plain rows.** In both states, every row in R is one of:
+   - a page;
+   - a pages node;
+   - an unchained object (`obj_type_others`: annotations, content streams, resources);
+   - a destination whose `obj_dest_ptr` is null, or that is already written, so only its
+     being non-null is read (`pdf_fix_dest`; `iso::object`).
+
+   Forms, images, raw objects, outlines, threads and fonts hold pointers into `mem` or
+   `pdf_mem`, or numbers in the C part. A row of one of those types in R fails the test.
+   `obj_aux` (`int4`) words stay with the structural walk: a difference there that the walk
+   cannot explain fails as today.
+3. **Same lists outside R.** For every object type, the type's list (`head_tab[t]`, then
+   `obj_link`) is the same sequence of row numbers in both states once the rows in R are left
+   out. `crate::iso`'s list walk is extended to skip R.
+4. **Names resolve.** For a named row (`obj_info < 0`) or a `dest_names` entry, the name's text
+   in the new state is a name in the old state's string pool. The word put into the old state
+   is then the old pool's string number for that text. Without #2851's strings rule the pools
+   must be equal, and nothing needs translating.
+5. **The old future never touches them.** From *k* to the old run's end point, the old run:
+   - never reads or writes a row in R (the `obj_tab` access journal, §4);
+   - never looks up or inserts a key in K (the `avl` journal, §4).
+
+   `dest_names` needs no journal: pdfTeX only appends to it (`append_dest_name`) and reads it
+   at the end of the job (`sort_dest_names`, the Names tree), and the end always re-runs. The
+   first touch is a barrier, like a moved line number: the old run's pages are kept up to the
+   last page checkpoint before it, and the run goes on live from there (`Obs::rerun_point`).
+
+**The jump.** It puts the new run's words for R and D (names translated by item 4) into every
+kept state of the old run from *k* on (`Arena::set_from`, as READ-TRACK puts a dormant line's
+words in). It puts the new run's `avl` entries for K into every kept record
+(`patch_records_after`). The old run's checkpoints after the barrier are not kept, as with
+every barrier.
+
+**Soundness.** Let O be the old state at *k*, N the new one, and L the locations in R, K and D.
+Everything outside L is equal (the existing test). The old future from *k* reads no location in
+L (item 5). So, step by step, it reads the same values from O as it would from N, computes the
+same thing, writes the same bytes, and leaves L untouched. A fresh run from N is therefore the
+old future with L holding N's values, and that is exactly the state the jump builds. Two
+details:
+- **A permuted number in a plain location** (a register, a token list, a whatsit) is equal in
+  both states, or the test fails. Equal numbers print as the same bytes. Using such a number
+  to reach an object goes through a row read or an `avl` lookup, which item 5 journals.
+- **The end of the job** reads every row (cross-reference table, Pages tree, Names tree). It
+  re-runs from the patched state, so it sees N's rows.
+
+**What the TeX side may observe.** The brief requires refusing whenever the TeX side has
+observed a number that changes. The rule meets that without a separate tracker, because every
+path to the TeX side is covered:
+- `\pdflastobj`, `\pdflastxform`, `\pdflastximage`, `\pdflastannot` and `\pdflastlink` read
+  scalars. A scalar is outside L, so it must be equal for the test to pass.
+- `\pdfpageref` and `goto page` look the object up in `avl`, which is journalled.
+- A number observed before *k* is in a register, a macro or an output file: it is state or an
+  external effect, so it is compared as today.
+- `\pdfrefobj n`, `\pdfrefxform n` and `useobjnum n` check the object through `obj_tab`
+  (`pdf_check_obj` walks the type's list), which is journalled.
+
+## 4. The journals
+
+- **`obj_tab` accesses.**
+  - The array becomes a watched array. web2rust emits `crate::arena::Watched<obj_entry>` for
+    `obj_tab`: a newtype over `Arr` whose `Index`/`IndexMut` note the row when it is below a
+    threshold. The threshold is the row count at the last checkpoint, so new objects cost one
+    compare.
+  - The rows noted since the last checkpoint go into the checkpoint's record (sorted, without
+    repeats), as `crate::lineshift` does with its line journal (`Rec::here`).
+  - Engine-side reads that are not the engine running (the convergence test, `Reloc`, `iso`)
+    go through the unwatched slice (`Deref`), so they note nothing.
+  - BOX-MEMO's replay reads (`bm_obj_is`, `bm_obj_dims`) go through `Index` and are noted: a
+    replay is the engine running.
+- **`avl` keys.** `avl_find_obj` and `avl_put_obj` note a 64-bit hash of (type, key). A
+  collision can only add a barrier. The hashes go into the same record.
+- **Cost (belief).** A page touches few old rows: the previous page's row, the current pages
+  node, re-used forms. The records grow by tens of words per page. Persisted S₁ records carry
+  the journals. A record without them (an older S₁) counts as "touched everything", so the
+  rule does not apply.
+
+## 5. Expected effect on #2834 (belief, to be measured)
+
+- Today every test from page 403 on fails on the C part (`avl`). With the rule, the test at
+  page 403 passes R, K and D.
+- The first touch in the old future is the lookup of `theorem.I.3.6` (or `.7`, `.8`, `.23`),
+  when its `\pdfdest` comes on page ~907. The old run's pages 403–906 are kept, and the run
+  goes on live from there.
+- The live run can converge again once those destinations are written and their object
+  stream is flushed (≤ 100 objects, a few pages).
+- The other barriers the test reports at page 403 (an external effect and a moved line number
+  later in the old run, kept to checkpoint 3657) apply as well. Where they fall decides the
+  final count.
+- Pages 373–402 stay blocked by the line-number barrier (#2834 item 2); that is a separate
+  problem.
+
+## 6. Soundness cases (each must fail without its guard)
+
+1. **Basic.** An annotation moves across a page break, and the page objects permute. The later
+   pages converge, and the output equals a fresh compile.
+2. **Lookup later.** The same, plus `\pdfpageref` of the moved page on a later page. Without
+   the `avl` journal, the kept page would print the old number.
+3. **Row touched later.** A `\count` holds a permuted object's number, and a later page uses
+   it in `\pdfrefobj`. Without the access journal, the old row is read.
+4. **Forward destination.** A link names a destination defined after the convergence point.
+   Its `\pdfdest` must be a barrier.
+5. **Typed row.** A form (`\pdfxform`) is in the permuted window. The test must refuse.
+
+## 7. Out of scope
+
+- A constant shift (`obj_ptr` differs); see §2.
+- Font, image, form, raw-object, outline and thread rows in R.
+- Permuted numbers held in a pending object stream (`pdf_os_*`): equality is required, so such
+  a test waits for the flush.
