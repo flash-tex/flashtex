@@ -1878,7 +1878,17 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             let (x, y) = w(self, 0);
             self.later("saved cur_align", lh(x), lh(y));
             let (x1, y1) = w(self, 1);
-            self.ptr(K::List, lh(x1), lh(y1)); // the saved preamble
+            if ALIGN_BY_WORDS.with(|c| c.get()) {
+                // an enclosing alignment's preamble, saved while a nested
+                // one runs: tabskip glue and alignrecords, whose `info` is no
+                // node type, as the live one at `align_head` (`roots`), and
+                // compared by its words the same way (lane AUDIT-MATH: a
+                // call in a `\\vbox{\\halign}` in a cell, "unknown node type
+                // 76")
+                self.later("saved preamble", lh(x1), lh(y1));
+            } else {
+                self.ptr(K::List, lh(x1), lh(y1)); // the saved preamble
+            }
             self.later("saved cur_span", rh(x1), rh(y1));
             let (x2, y2) = w(self, 2);
             self.later("saved cur_loop", int(x2), int(y2));
@@ -2215,6 +2225,27 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             // (plain-100: 33 pages re-typeset per keystroke instead of 2;
             // P6-HYPEROPT).
             if (h == TEMP_HEAD || h == BACKUP_HEAD) && self.scratch_heads_dead {
+                continue;
+            }
+            // The migration heads' links are dead the same way while their
+            // tails are null (#2264). `hpack` writes `link(adjust_tail)` as
+            // it moves material there, and pdftex.web reads `link(adjust_head)`
+            // and `link(pre_adjust_head)` only where the tail is not the head
+            // (tex.web §888 a paragraph's line, §1076 `box_end` after §1085's
+            // `\hbox`, §1205 a display after §1199's `hpack`), in the command
+            // that set the tail to the head; the tail is null again by the
+            // command's end (alignments' `fin_col` uses `cur_tail` and its
+            // own head instead). Each link is left pointing at the
+            // material it last moved (a paragraph's `\vadjust`, freed with
+            // its box since): two paths that freed it at different places
+            // differed there (BOX-MEMO's verifier, a false difference).
+            if (h == ADJUST_HEAD || h == PRE_ADJUST_HEAD)
+                && self.scratch_heads_dead
+                && o.sc("adjust_tail") == NULL
+                && n.sc("adjust_tail") == NULL
+                && o.sc("pre_adjust_tail") == NULL
+                && n.sc("pre_adjust_tail") == NULL
+            {
                 continue;
             }
             // Inside an alignment the preamble (`link(align_head)`) alternates
@@ -2599,7 +2630,15 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                 // for an `\eqno`, and misread the save stack below
                 // (`\label` in `equation`: full-100, sweep budget-d's
                 // verify mode).
-                MATH_GROUP | DISC_GROUP | MATH_CHOICE_GROUP | INSERT_GROUP => 1,
+                MATH_GROUP | DISC_GROUP | MATH_CHOICE_GROUP => 1,
+                // pdfTeX's `begin_insert_or_adjust` saves two words, the
+                // insertion number and `\vadjust pre`'s flag (pdftex.web
+                // `save_ptr := save_ptr + 2`, and `- 2` at the group's end;
+                // `show_save_groups` still reads TeX's one). With one, the
+                // flag was read as the enclosing group's restore entry
+                // (lane AUDIT-MATH: "save entry 5 of type 123" for a call
+                // replayed in a footnote)
+                INSERT_GROUP => 2,
                 VCENTER_GROUP => 2,
                 MATH_SHIFT_GROUP => {
                     let inner_mm =

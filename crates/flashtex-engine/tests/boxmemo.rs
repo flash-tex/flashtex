@@ -104,6 +104,13 @@ fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
         "{tag}: {}",
         verify.stats
     );
+    // the comparisons leave no checkpoint behind (#2141)
+    assert_eq!(
+        stat(&verify.stats, "checkpoints_at_end"),
+        0,
+        "{tag}: {}",
+        verify.stats
+    );
     // every admitted call is also compared on the whole engine state
     assert_eq!(
         stat(&verify.stats, "full_verified"),
@@ -281,6 +288,36 @@ fn a_tail_that_reads_past_the_call_never_replays() {
 }
 
 #[test]
+fn material_left_at_the_adjust_heads_is_dead() {
+    // (#2264, lane FUZZ-REPLAY) a paragraph's line (tex.web §888), an
+    // `\\hbox` in vertical mode (§1076) and pdfTeX's `\\vadjust pre` move
+    // their `\\vadjust` material to `adjust_head` (`pre_adjust_head`) and
+    // leave its link pointing there; the box is freed later, at other
+    // places on the two paths. The full verifier walked those dead links
+    // and reported `box dimension differs` on a correct replay
+    for (tag, body) in [
+        ("adjust-par", "\\noindent\\vadjust{\\kern3pt}\\par"),
+        ("adjust-pre", "\\noindent\\vadjust pre{\\kern3pt}\\par"),
+        ("adjust-hbox", "\\hbox{\\vadjust{\\kern3pt}}"),
+    ] {
+        let s = check(
+            tag,
+            &[
+                "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+                 \\hsize=100pt \\tolerance=10000 \\parfillskip=0pt plus 1fil\n\
+                 \\def\\measure#1{\\setbox0\\vbox{",
+                body,
+                "}\\global\\dimen1=\\ht0 \\setbox0\\hbox{}}\n\
+                 \\measure{1}\\message{[\\the\\dimen1]}\\measure{1}\\message{[\\the\\dimen1]}\
+                 \\measure{1}\\message{[\\the\\dimen1]}\\end\n",
+            ]
+            .concat(),
+        );
+        assert!(stat(&s, "hits") >= 2, "{tag}: {s}");
+    }
+}
+
+#[test]
 fn the_page_discards_tail_is_dead_once_the_list_is_flushed() {
     // (#2433, lane FUZZ-ALIGN) the second page keeps its top \parskip in
     // e-TeX's page_disc (\savingvdiscards=1); the third page break flushes
@@ -351,6 +388,30 @@ fn links_recorded_after_an_object_stream_began() {
              \\one\\one\\one\\one\\end\n",
         ]
         .concat(),
+    );
+    assert!(stat(&s, "hits") >= 3, "{s}");
+}
+
+#[test]
+fn calls_in_inserts_and_vadjusts_compare_their_save_stack() {
+    // (lane AUDIT-MATH) pdfTeX's `\\insert` and `\\vadjust` save two words
+    // below their group's boundary (the number and `\\vadjust pre`'s flag);
+    // the full verifier read one and took the flag for a restore entry of
+    // the group around them. Whether that misread failed depended on what
+    // the save stack held there before: the box group of an `\\hbox` with a
+    // character in it, as plain.tex's `\\p@renwd` leaves it, makes it fail
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "insert-group",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\font\\f=cmr10 \\setbox0=\\hbox{\\f B}\n\
+         \\def\\measure{\\dimen0=1pt\\relax}\n\
+         \\setbox1\\vbox{\\insert100{\\measure x}\\insert100{\\measure x}\\insert100{\\measure x}}\n\
+         \\setbox1\\vbox{\\noindent\\f x\\vadjust{\\measure x}\\vadjust pre{\\measure x}\\par}\\end\n",
+        &[("cmr10.tfm", tfm)],
     );
     assert!(stat(&s, "hits") >= 3, "{s}");
 }
@@ -671,6 +732,25 @@ fn boxes_set_at_the_calls_level_replay() {
 }
 
 #[test]
+fn a_call_whose_command_reads_a_parameter_after_it_never_replays() {
+    // (lane AUDIT-MATH) a body ending in `\\let#1= ` (expl3's
+    // `\\cs_set_eq:NN`) leaves `\\let` to read its source after the call:
+    // here a parameter of the macro the call is in, whose `out_param`
+    // pushes the argument's list at the level the body had. Before, the
+    // recording did not see the read past it and kept `a`; the next call
+    // replayed `\\let\\x=a` and left `b` to be typeset
+    let s = check(
+        "read-past-param",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure#1{\\let#1= }\\def\\caller#1{\\measure\\x#1}\n\
+         \\def\\show{\\message{[\\meaning\\x]}\\let\\x\\relax}\\let\\x\\relax\n\
+         \\caller a\\show\\caller b\\show\\caller c\\show\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert_eq!(stat(&s, "Level"), 1, "{s}");
+}
+
+#[test]
 fn boxes_at_the_calls_level_not_its_own_never_replay() {
     // a box left at the call's level that is not the call's alone: one
     // moved out of a register it did not make (`\\box9`, a hole), one whose
@@ -688,6 +768,24 @@ fn boxes_at_the_calls_level_not_its_own_never_replay() {
          \\def\\one{\\setbox1\\hbox{\\measure{1pt}\\showbox8 }\\showbox1 }\n\
          \\one\\one\\one\n\
          \\def\\measure#1{\\setbox8\\hbox{\\kern#1}\\box8 }\n\
+         \\one\\one\\one\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
+fn a_call_that_ends_its_paragraph_never_replays() {
+    // (lane AUDIT-GROUPS, #2268) `\\par\\noindent` in a call made in an
+    // empty paragraph: `end_graf` pops the paragraph and frees its head,
+    // which the next paragraph's `push_nest` takes back from `get_avail`,
+    // so the end check found the same list; the `\\parskip` glue went to
+    // the enclosing `\\vbox`. On main a replay dropped it
+    let s = check(
+        "repar",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0 \\parskip=3pt\n\
+         \\def\\measure{\\par\\noindent}\n\
+         \\def\\one{\\setbox1\\vbox{\\hrule\\noindent\\measure\\vrule width 1pt\\par}\\showbox1 }\n\
          \\one\\one\\one\\end\n",
     );
     assert_eq!(stat(&s, "hits"), 0, "{s}");
@@ -871,6 +969,26 @@ fn a_replayed_paragraph_in_another_language_matches_the_normal_path() {
 }
 
 #[test]
+fn a_callers_parameter_read_past_the_call_is_not_the_calls() {
+    // (#2198) `\\count1=5` reads on past the body for more digits. The
+    // `#1` after `\\measure` in the caller pushes the caller's argument at
+    // the input level the body had, so its `7` and `\\relax` looked like the
+    // call's own. They are not in its key: once the argument is `8\\relax`
+    // the count is 58, not the recorded 57. Such a read is past the call
+    // and abandons the recording
+    let s = check(
+        "caller-param",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure{\\global\\count1=5}\\def\\caller#1{\\measure#1}\n\
+         \\def\\show{\\message{[\\the\\count1]}}\n\
+         \\caller{7\\relax}\\show\\caller{7\\relax}\\show\\caller{7\\relax}\\show\n\
+         \\caller{8\\relax}\\show\\caller{8\\relax}\\show\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert!(stat(&s, "Level") >= 1, "{s}");
+}
+
+#[test]
 fn whatsits_of_a_call_act_at_its_shipout() {
     // (lane AUDIT-WHATSIT) the shipout-time whatsits a recorded call
     // leaves, replayed: a `\\write` and a `\\special shipout` /
@@ -1045,6 +1163,25 @@ fn hyphenation_exceptions_are_part_of_the_key() {
         &[("cmr10.tfm", tfm)],
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn calls_in_a_nested_alignment_compare_the_outer_preamble_by_words() {
+    // (lane AUDIT-MATH) an alignment in a cell of another (amsmath's
+    // `pmatrix` in `align`) saves the outer preamble on the alignment
+    // stack; its alignrecords' `info` is no node type, and the full
+    // verifier walked it as a node list ("unknown node type 76") for
+    // every call replayed in the inner alignment
+    let s = check(
+        "nested-align",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\&=4 \\scrollmode\n\
+         \\def\\measure{\\dimen0=1pt\\relax}\n\
+         \\setbox1\\vbox{\\halign{#&#\\cr a&\\vbox{\\halign{#\\cr\\relax\\measure x\\cr\\relax\\measure y\\cr\
+         \\relax\\measure z\\cr}}\\cr}}\n\
+         \\setbox1\\vbox{\\halign{#\\cr\\vbox{\\halign{#&#\\cr\\relax\\measure x&\\relax\\measure y\\cr\
+         \\relax\\measure z&w\\cr}}\\cr}}\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 4, "{s}");
 }
 
 /// e-TeX's penalty arrays are K2 values kept by content, not by pointer
