@@ -65,7 +65,7 @@ final class SourceEditorViewTests: XCTestCase {
                 }),
                 selection: model.selection,
                 pendingEdit: model.pendingEdit,
-                documentID: model.activePath,
+                documentID: model.editorDocumentIdentity, // as ContentView
                 marks: model.editorMarks,
                 onCaretChange: { model.caretUTF16 = $0 },
                 onSelectionChange: { model.caretLengthUTF16 = $0.length },
@@ -465,6 +465,28 @@ final class SourceEditorViewTests: XCTestCase {
     }
 
     // MARK: capture insertion undo
+
+    /// Review of #2744: the untitled window's buffer is `main.tex` too, so
+    /// an Open of a project's `main.tex` into it kept the document key and
+    /// went on the stack as a reload: one ⌘Z too many brought back the blank
+    /// template over the opened file (and autosave wrote it). An open is
+    /// another document: no step, a stack of its own.
+    func testAnOpenIntoTheUntitledWindowLeavesNoWayBackToTheTemplate() async throws {
+        let model = ShellModel(startup: .untitledDocument, launchHooks: false)
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("open-undo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("main.tex")
+        let mine = "\\documentclass{article}\n\\begin{document}\nMine.\n\\end{document}\n"
+        try mine.write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertEqual(model.openTex(at: url), .opened)
+        try await waitUntil("the opened file in the view") { tv.string == mine }
+        try await turn()
+        XCTAssertFalse(tv.undoManager?.canUndo ?? false, "nothing to undo: the template was another document")
+    }
 
     /// #2744: the document reloaded from disk (an outside change, no unsaved
     /// edits) puts the reload on the undo stack as one step, so `u` first

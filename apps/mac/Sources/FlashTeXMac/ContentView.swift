@@ -180,7 +180,7 @@ struct EditorPane: View {
                 text: Binding(get: { model.activeText }, set: { t in PerfSignposts.interval("modelUpdate") { model.updateActiveText(t) } }),
                 selection: model.selection,
                 pendingEdit: model.pendingEdit,
-                documentID: model.activePath, // a reload's reset is undoable, a switch's is not (#2744)
+                documentID: model.editorDocumentIdentity, // a reload's reset is undoable, a switch's or an open's is not (#2744)
                 marks: model.editorMarks,
                 editorRevision: model.editorRevision,
                 projectIndexMetadata: model.completionMetadata,

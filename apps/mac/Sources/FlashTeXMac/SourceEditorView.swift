@@ -281,6 +281,9 @@ struct SourceEditorView: NSViewRepresentable {
             textReset = true
             if let before, before != text { co.registerResetUndo(restoring: before, in: tv) }
         }
+        if !textReset, let previous = co.lastDocumentID, let documentID, previous != documentID {
+            co.carryUndoStack(from: previous, to: documentID) // a first Save / Save As renames the same text: its history stays
+        }
         co.lastDocumentID = documentID
         if liveShare != nil || co.liveShare.link != nil { co.syncLiveShare(liveShare, in: tv, textReset: textReset) }
         co.marks.update(marks, in: tv, reset: textReset)
@@ -619,6 +622,14 @@ struct SourceEditorView: NSViewRepresentable {
         /// caret kept where it is; the steps below it on the stack were
         /// recorded against that text. Both directions are this step (the
         /// replacement itself registers nothing), so redo goes forward again.
+        /// The shown text got a new `documentID` without changing (the
+        /// untitled buffer saved, Save As): its stack goes with it, unless
+        /// the new ID already has one of its own.
+        func carryUndoStack(from old: String, to new: String) {
+            guard undoManagers[new] == nil, let m = undoManagers.removeValue(forKey: old) else { return }
+            undoManagers[new] = m
+        }
+
         func registerResetUndo(restoring old: String, in tv: NSTextView) {
             guard let undo = tv.undoManager else { return }
             undo.registerUndo(withTarget: tv) { [weak self] tv in
