@@ -140,6 +140,10 @@ pub struct Built {
     /// Its `PAGE`/`FORM` body (`out::encode`), once made: a resident run
     /// restarted after this page sends it again (`Output::resume`).
     pub frame: std::sync::OnceLock<Vec<u8>>,
+    /// The digest of `frame` (`out::digest`), once made: what an
+    /// incremental client is known to hold is compared with it
+    /// (`out::FrameDigests`).
+    pub digest: std::sync::OnceLock<u64>,
     /// A page: how many forms had been made when it shipped.
     pub forms_at: usize,
     /// A resident run's page: what it was built from, so that a later run
@@ -278,6 +282,10 @@ pub struct Doc {
     /// `dvipdfmx:config C` with 0x0010 on the first page (dvipdfmx.c reads
     /// the first page's config specials before it opens the document).
     pub check_gotos: bool,
+    /// dvipdfmx's annotation grow amount (`dvipdfmx:config g` on the first
+    /// page, bp): a tracked link's rectangle is this much larger on each
+    /// side (`pdf_doc_break_annot`).
+    pub annot_grow: (f64, f64),
     /// The destinations renamed so far: old name to new.
     pub gotos: HashMap<Vec<u8>, Vec<u8>>,
     /// Specials not understood, by their first word, with their count.
@@ -287,12 +295,6 @@ pub struct Doc {
     pub diagnostics: Vec<String>,
     /// The paper size of a page without `pdf:pagesize` (bp).
     pub default_paper: Option<(Fx, Fx)>,
-    /// `dvipdfmx:config g x[,y]` of the first page (dvipdfmx reads the
-    /// first page's config specials before it sets up the document, later
-    /// pages' too late): the margin a `pdf:bann` link's rectangle grows by
-    /// (bp), and whether the first page has been read for it.
-    pub annot_grow: (f64, f64),
-    pub config_read: bool,
     /// The size the last `pdf:pagesize`/`papersize` gave, kept for later
     /// pages (dvipdfmx keeps it).
     pub paper: Option<(Fx, Fx)>,

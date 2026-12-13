@@ -432,7 +432,8 @@ keys it with the forms' hashes too.
   graphics state, `sh` — a shading SHADING does not carry or a client did
   not accept (§4.8), `inline image`, a pattern or separation
   colour space, `Tr 4–7` — text clipping, an XObject that is not pdfTeX's
-  `/Im` or `/Fm`, an unknown operator), and an `UNSUPPORTED` item marks
+  `/Im` or `/Fm`, optional content — `/OC … BDC`, whose visibility is the
+  catalog's, an unknown operator), and an `UNSUPPORTED` item marks
   where. The other items are still exact. A client that needs the page
   pixel-identical renders the PDF page instead (`DONE.pdf`).
 - **NO_GEOMETRY**: the page was shipped in `\pdfdraftmode` (no content
