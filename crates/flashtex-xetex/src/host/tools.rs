@@ -633,6 +633,44 @@ mod tests {
         (Job::parse(&j, &out).unwrap(), base)
     }
 
+    /// #2649's review: a biber document gets the glossaries rule too, and
+    /// glossaries' `numbers` glossary (JOB.nlo -> JOB.nls) is
+    /// makeglossaries', not nomencl's makeindex rule's.
+    #[test]
+    fn glossaries_with_biber_and_numbers() {
+        let base = std::env::temp_dir().join(format!("ft-xetex-glsnum-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let out = base.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("main.bcf"), "<bcf:controlfile/>\n").unwrap();
+        std::fs::write(
+            out.join("main.aux"),
+            "\\relax\n\\@newglossary{main}{glg}{gls}{glo}\n\\@newglossary{numbers}{nlg}{nls}{nlo}\n\\@istfilename{main.ist}\n",
+        )
+        .unwrap();
+        std::fs::write(out.join("main.glo"), "\\glossaryentry{a}{1}\n").unwrap();
+        std::fs::write(out.join("main.nlo"), "\\glossaryentry{one}{1}\n").unwrap();
+        let j = Json::parse(&format!(
+            r#"{{"id": 1, "root": "{}", "main": "main.tex", "output_dir": "{}"}}"#,
+            base.display(),
+            out.display()
+        ))
+        .unwrap();
+        let job = Job::parse(&j, &out).unwrap();
+        let r = rules(&job);
+        assert!(r.iter().any(|r| r.tool == "biber"));
+        let gls = r
+            .iter()
+            .find(|r| r.tool == "makeglossaries")
+            .expect("a glossaries rule beside biber's");
+        assert_eq!(gls.outputs, ["main.gls", "main.nls"]);
+        assert!(
+            !r.iter().any(|r| r.file == "main.nlo"),
+            "no nomencl makeindex on the numbers glossary"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// latexmk's nomencl and glossaries rules (its `nomenclature_latexmkrc`
     /// and `glossaries_latexmkrc`), as the pdfTeX host applies them:
     /// makeindex with `nomencl.ist` on `main.nlo`, and makeglossaries for
