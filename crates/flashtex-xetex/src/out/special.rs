@@ -34,7 +34,10 @@ pub fn scan_specials(b: &[u8]) -> Vec<Vec<u8>> {
         i += 1;
         let skip = match op {
             0..=127 | 138 | 140..=142 | 147 | 152 | 161 | 166 | 171..=234 => 0,
-            128..=131 | 133..=136 | 235..=238 => (op as usize & 3) + 1,
+            // set1..4, put1..4, fnt1..4: 1 to 4 bytes
+            128..=131 => op as usize - 127,
+            133..=136 => op as usize - 132,
+            235..=238 => op as usize - 234,
             132 | 137 => 8,
             139 => 44,
             143..=146 => op as usize - 142,
@@ -1647,6 +1650,22 @@ fn lossy(b: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `put1` and `fnt1` have one byte of parameter, like `set1` (dvi.c's
+    /// dvi_scan_specials): a special after them is found. TL's tkz-tab
+    /// manual switches fonts with `fnt1` before hyperref's `dvipdfmx:config
+    /// C 0x0010` on page 1; the scan lost its place there, the flag was
+    /// missed, and every link's destination was renamed (`(0)`, `(1)`, ...)
+    /// where xdvipdfmx keeps hyperref's names.
+    #[test]
+    fn specials_after_put_and_fnt_are_scanned() {
+        let mut b = vec![235, 5, 239, 3, b'a', b'b', b'c', 133, 65, 239, 1, b'x'];
+        b.extend([236, 0, 5, 134, 0, 65, 239, 1, b'y', 128, 66, 239, 1, b'z']);
+        assert_eq!(
+            scan_specials(&b),
+            [b"abc".to_vec(), b"x".to_vec(), b"y".to_vec(), b"z".to_vec()]
+        );
+    }
 
     #[test]
     fn paper_specials() {
