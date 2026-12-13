@@ -246,6 +246,7 @@ Burmese Word Break Dictionary Data (burmesedict.txt)
  #  --------------------------------------------------------------------------
 
 ----------------------------------------------------------------------------
+
 Routines of src/out/ (agl.rs, tounicode.rs, cffcid.rs, pdf.rs, doc.rs,
 page.rs, special.rs) port parts of dvipdfm-x 20260317, the xdvipdfmx of TeX
 Live 2026 (texk/dvipdfm-x: agl.c, tt_cmap.c, tt_gsub.c, tt_post.c, type0.c,
