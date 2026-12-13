@@ -4176,3 +4176,98 @@ fn a_picture_replaced_in_place_is_sent_again() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The register log's read filter (`regtrack::Log::read`) and a group's end
+/// (`regtrack::Loc::NewSlot`): an edit changes the value `\count200` keeps
+/// at the outer level. On a later page a group sets it to the old run's
+/// value, which e-TeX does not save in the old run (it has that value) and
+/// saves in the new run; the group reads it, and the text after the group
+/// prints it: the new run's value is back there, the old run's is not. The
+/// read after the group is the location's second read in a row in the log
+/// (the group's end is logged under no location), so it must not be
+/// filtered out: the compile after the edit must print the new value, as a
+/// run of its own does.
+#[test]
+fn a_read_after_a_group_that_gives_the_new_run_s_value_back_stops_convergence() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("groupend-read");
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let mut body = String::new();
+    for i in 1..=24 {
+        body.push_str(&format!("\\section{{Part {i}}}\\label{{p{i}}}\n"));
+        if i == 10 {
+            body.push_str("\\keptcount=5 ");
+        }
+        if i == 22 {
+            body.push_str("{\\keptcount=5 \\count201=\\keptcount}Kept: \\the\\keptcount. ");
+        }
+        for _ in 0..4 {
+            body.push_str(&para.repeat(3));
+            body.push_str("\n\n");
+        }
+        body.push_str(&format!("See~\\ref{{p{}}}.\n\n", 25 - i));
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\countdef\\keptcount=200\n\
+         \\begin{{document}}\n{body}\\end{{document}}\n"
+    );
+    let edited = doc.replacen("\\keptcount=5 ", "\\keptcount=7 ", 1);
+    let (proj, out) = project(&dir, &doc);
+    let err = dir.join("host.err");
+    let o = Path::new(&out);
+    let outputs = || {
+        (
+            std::fs::read(o.join("main.pdf")).unwrap(),
+            std::fs::read_to_string(o.join("main.aux")).unwrap(),
+        )
+    };
+    let compile = |c: &mut Client, id: i64, text: &str| {
+        let mut r = request(id, &proj, &out);
+        r.buffers = vec![("main.tex".into(), text.to_string())];
+        c.compile(&r).unwrap();
+        events(c, id).1
+    };
+    let h = start_with(
+        &dir,
+        &[
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+        ],
+        &err,
+    );
+    let mut c = Client::connect(&h.sock).unwrap();
+    compile(&mut c, 1, &doc);
+    compile(&mut c, 2, &doc);
+    let done = compile(&mut c, 3, &edited);
+    let got = outputs();
+    c.bye().unwrap();
+    drop(h);
+    let log = std::fs::read_to_string(&err).unwrap();
+    assert!(!log.contains("UNSOUND"), "{log}");
+    let h = start_with(
+        &dir,
+        &[
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_INPROCESS", "0"),
+        ],
+        &dir.join("ref.err"),
+    );
+    let mut c = Client::connect(&h.sock).unwrap();
+    compile(&mut c, 1, &edited);
+    compile(&mut c, 2, &edited);
+    let want = outputs();
+    c.bye().unwrap();
+    drop(h);
+    let conv: Vec<&str> = log.lines().filter(|l| l.starts_with("[conv]")).collect();
+    assert!(
+        got.0 == want.0,
+        "the PDFs differ ({done:?}); the conv log:\n{}",
+        conv.join("\n")
+    );
+    assert_eq!(got.1, want.1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
