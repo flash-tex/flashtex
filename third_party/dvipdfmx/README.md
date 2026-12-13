@@ -69,6 +69,9 @@ it, and what they follow.
 | `specials.c` | `03ddb8848b10ea71451e52da36a519900bdbc141e76909cbafcdfcff11a8d050` | `special.rs`: the DVI position |
 | `pdfximage.c` | `b47f205cc7911c941415901bf7cacc206bc0f5893cc09ef83751fb3f1f5ba7d1` | `special.rs`: `scale_to_fit_I`, `scale_to_fit_F` |
 | `unicode.c` | `48718547ac5a9a8fe466e297a078160b5766f106e174376404eb3954e7494a2e` | `special.rs`: `UC_UTF8_decode_char` |
+| `pkfont.c` | `a4afda7c177d447547d080a56c8204485939cd20bdee8428cdc96d5f30b617a9` | `pkfont.rs`: `truedpi`, `pdf_font_load_pkfont`, `create_pk_CharProc_stream`, `pk_decode_packed`, `pk_decode_bitmap`; `pdf.rs`: the Type 3 font dictionary |
+| `pdffont.c` | `35b680c037d5171998ed03631f4989e4c6a6910017594c719d27dc2dba03b8ee` | `fonts.rs`: a simple font's last resort, `pdf_font_open_pkfont` |
+| `tfm.c` | `e6a0451c67a9bd00c8ac166d666b598c1475a0db40282668acc6ec0f51764df0` | `pkfont.rs`: `tfm_get_design_size` |
 
 The list is the C files `src/out/` names (`grep -E '[a-z_0-9]+\.c\b'
 crates/flashtex-xetex/src/out/*.rs`); a new port of a dvipdfm-x routine adds
