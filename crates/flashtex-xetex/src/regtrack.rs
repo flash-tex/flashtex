@@ -98,6 +98,11 @@ pub struct Log {
     /// it set since.
     read_last: Vec<u64>,
     dirty: Vec<u32>,
+    /// The locations defined to the value they had since the last page
+    /// checkpoint (`EQ_OLD`): a group's end can give the new run's saved
+    /// value back there ([`Loc::NewSlot`]), so it makes their next read
+    /// count again.
+    eq_old: Vec<u32>,
 }
 
 impl Log {
@@ -124,6 +129,13 @@ impl Log {
         let (w, b) = ((e.key >> 6) as usize, 1u64 << (e.key & 63));
         if self.read_last.len() <= w {
             self.read_last.resize(w + 1, 0);
+        }
+        if e.key == 0 {
+            for &k in &self.eq_old {
+                self.read_last[(k >> 6) as usize] &= !(1u64 << (k & 63));
+            }
+        } else if e.kind & DEFINE != 0 && e.kind & EQ_OLD != 0 && !self.eq_old.contains(&e.key) {
+            self.eq_old.push(e.key);
         }
         let x = &mut self.read_last[w];
         if e.kind == READ {
@@ -153,6 +165,7 @@ impl Log {
             full_at: self.full_at.filter(|&f| f <= n),
             read_last: vec![],
             dirty: vec![],
+            eq_old: vec![],
         }
     }
 
@@ -163,6 +176,7 @@ impl Log {
             self.read_last[w as usize] = 0;
         }
         self.dirty.clear();
+        self.eq_old.clear();
     }
 
     /// Whether the events `a..b` are all kept.
@@ -935,6 +949,29 @@ mod tests {
             (vec![], Stop::Equal)
         );
         assert!(name_of(key).contains("1570"));
+    }
+
+    #[test]
+    fn a_read_after_a_group_s_end_counts_again_after_a_definition_to_the_old_value() {
+        // (the old run's value again in a group: the new run saves its own,
+        // which the group's end gives back; the read after it is the one
+        // that reads the differing value)
+        let mut log = Log {
+            on: true,
+            ..Log::default()
+        };
+        log.push(ev(DEFINE | ETEX | EQ_OLD, 3, 2));
+        log.read(7);
+        log.push(Ev {
+            key: 0,
+            ..ev(GROUP_END, 2, 0)
+        });
+        log.read(7);
+        let n = log.ev.len();
+        assert_eq!(
+            trace(&log.ev, &[n], 7, None, Loc::Eqtb),
+            (vec![], Stop::Read)
+        );
     }
 
     #[test]
