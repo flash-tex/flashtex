@@ -131,6 +131,12 @@ pub struct Stream {
     pub stack: Vec<GState>,
     /// `pdf:bcontent`'s coordinate stack (dvipdfmx user space, bp).
     pub coords: Vec<(Fx, Fx)>,
+    /// dvipdfmx's own graphics-state stack (`pdf_dev_gsave`), the
+    /// [`GState::dev_ctm`] of each: pushed by `pdf:bcontent`, `pdf:btrans`
+    /// and `x:gsave`, popped by their ends. A literal `q`/`Q` never
+    /// touches it, so pgf's `pdf:bcontent` ... `q` ... `pdf:econtent`
+    /// (whose `Q` ends the literal `q`) still ends the `bcontent`.
+    pub dev_stack: Vec<Mat>,
     /// The box height in bp: page-space y is `height − Y` (spec §4.2).
     pub height: Fx,
     /// The glyph matrix the reader has (`u32::MAX`: none yet, spec §4.3).
@@ -161,6 +167,7 @@ impl Stream {
             gs: GState::new(ctm),
             stack: Vec::new(),
             coords: Vec::new(),
+            dev_stack: Vec::new(),
             height,
             told_matrix: u32::MAX,
             glyph_matrix_memo: None,
@@ -197,6 +204,33 @@ impl Stream {
     pub fn save(&mut self) {
         self.stack.push(self.gs.clone());
         self.push(Item::Save);
+    }
+
+    /// dvipdfmx's `pdf_dev_gsave` with the stream's `q`.
+    pub fn dev_save(&mut self) {
+        self.dev_stack.push(self.gs.dev_ctm);
+        self.save();
+    }
+
+    /// dvipdfmx's `pdf_dev_grestore` with the stream's `Q`: its own CTM is
+    /// the one of its last gsave, whatever literal `q`/`Q` came between
+    /// (with nothing saved it warns and keeps its state).
+    pub fn dev_restore(&mut self) -> bool {
+        let dev = self.dev_stack.pop();
+        let ok = self.restore();
+        if let Some(d) = dev {
+            self.gs.dev_ctm = d;
+        }
+        ok
+    }
+
+    /// A literal `Q`: the stream's state is restored; dvipdfmx's own is
+    /// not (it writes literal PDF code without reading it).
+    pub fn literal_restore(&mut self) -> bool {
+        let dev = self.gs.dev_ctm;
+        let ok = self.restore();
+        self.gs.dev_ctm = dev;
+        ok
     }
 
     /// `Q`: false (and nothing done) when there is nothing to restore.

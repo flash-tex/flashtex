@@ -133,7 +133,7 @@ impl<M: Metrics> Builder<'_, M> {
         match op {
             b"q" => self.cur().save(),
             b"Q" => {
-                self.cur().restore();
+                self.cur().literal_restore();
             }
             b"cm" => {
                 if a.len() == 6 {

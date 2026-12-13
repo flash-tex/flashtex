@@ -448,9 +448,9 @@ impl<M: Metrics> Builder<'_, M> {
             return;
         };
         match cmd.as_slice() {
-            b"gsave" => self.cur().save(),
+            b"gsave" => self.cur().dev_save(),
             b"grestore" => {
-                self.cur().restore();
+                self.cur().dev_restore();
                 self.reset_color();
             }
             b"scale" => {
@@ -569,7 +569,7 @@ impl<M: Metrics> Builder<'_, M> {
                 let (tx, ty) = self.coord_top();
                 let (dx, dy) = self.dev_rel(x, y);
                 let s = self.cur();
-                s.save();
+                s.dev_save();
                 s.coords.push((x, y));
                 s.gs.ctm = Mat::translate(x - tx, y - ty).then(&s.gs.ctm);
                 s.gs.dev_ctm = Mat::translate(dx, dy).then(&s.gs.dev_ctm);
@@ -577,16 +577,16 @@ impl<M: Metrics> Builder<'_, M> {
             b"econtent" => {
                 let s = self.cur();
                 s.coords.pop();
-                s.restore();
+                s.dev_restore();
                 self.reset_color();
             }
             b"btrans" | b"begintransform" | b"begintrans" | b"bt" => {
                 let m = read_transform(&mut p);
-                self.cur().save();
+                self.cur().dev_save();
                 self.concat_about_point(m);
             }
             b"etrans" | b"endtransform" | b"endtrans" | b"et" => {
-                self.cur().restore();
+                self.cur().dev_restore();
                 self.reset_color();
             }
             b"bcolor" | b"begincolor" | b"bc" | b"begingray" | b"bgray" | b"bg" => {
@@ -1914,5 +1914,42 @@ mod tests {
             crate::pic::dpx_form_bounds([10.0, 10.0, 80.0, 50.0], rot),
             [10.0, 10.0, 60.0, 80.0]
         );
+    }
+
+    /// dvipdfmx's own CTM follows its own gsave stack, not literal `q`/`Q`:
+    /// pgf's `pdf:bcontent`, `q -1 0 0 -1 0 0 cm q`, `pdf:econtent` (whose
+    /// `Q` ends the literal `q`) leaves it as it was, so `@xpos`/`@ypos`
+    /// after it are where they were before (TeX Live's PixelArtTikz manual:
+    /// xdvipdfmx's `DTLrow.1` is at `[28.22 409]`, ours was at `[-30.74
+    /// -273.49]`).
+    #[test]
+    fn xpos_follows_dvipdfmx_gsaves_not_literal_q() {
+        use super::super::doc::{Doc, Named};
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let mut doc = Doc::new();
+        let mut body = special("pdf:obj @before [@xpos @ypos]");
+        for s in [
+            "pdf:bcontent",
+            "pdf:code q -1 0 0 -1 0 0 cm q",
+            "pdf:econtent",
+            "pdf:bcontent",
+            "pdf:code -1 0 0 -1 0 0 cm",
+            "pdf:code q",
+            "pdf:econtent",
+            "pdf:btrans matrix 1 0 0 1 5 7",
+            "pdf:code q",
+            "pdf:etrans",
+            "pdf:obj @after [@xpos @ypos]",
+            "pdf:code Q Q Q",
+        ] {
+            body.extend(special(s));
+        }
+        Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        let get = |n: &[u8]| match doc.named.get(n) {
+            Some(Named::Obj(o)) => o.clone(),
+            o => panic!("{o:?}"),
+        };
+        assert_eq!(get(b"after"), get(b"before"));
     }
 }
