@@ -240,6 +240,42 @@ impl Dev {
         self.ts.offset = 0;
     }
 
+    /// `pdf_dev_set_rule`: a rule whose smaller side is at most 5 bp is a
+    /// line along its longer side, any other a filled rectangle.
+    pub fn set_rule(&mut self, out: &mut Vec<u8>, xpos: i32, ypos: i32, width: i32, height: i32) {
+        self.graphics_mode(out);
+        out.extend_from_slice(b" q ");
+        let width_in_bp = width.min(height) as f64 * self.dvi2pts;
+        if !(0.0..=5.0).contains(&width_in_bp) {
+            for v in [xpos, ypos, width, height] {
+                p_dtoa(self.dvi2pts * v as f64, self.precision, out);
+                out.push(b' ');
+            }
+            out.extend_from_slice(b"re f");
+        } else {
+            let (w, p0, p1) = if width > height {
+                let y = ypos.wrapping_add(height / 2);
+                (height, (xpos, y), (xpos.wrapping_add(width), y))
+            } else {
+                let x = xpos.wrapping_add(width / 2);
+                (width, (x, ypos), (x, ypos.wrapping_add(height)))
+            };
+            // `dev_sprint_line`
+            p_dtoa(w as f64 * self.dvi2pts, (self.precision + 1).min(DEV_PRECISION_MAX), out);
+            out.extend_from_slice(b" w ");
+            for (v, op) in [(p0.0, None), (p0.1, Some(b'm')), (p1.0, None), (p1.1, Some(b'l'))] {
+                self.sprint_bp(out, v);
+                out.push(b' ');
+                if let Some(op) = op {
+                    out.push(op);
+                    out.push(b' ');
+                }
+            }
+            out.push(b'S');
+        }
+        out.extend_from_slice(b" Q");
+    }
+
     /// `pdf_dev_graphics_mode`: end the string and the text object.
     pub fn graphics_mode(&mut self, out: &mut Vec<u8>) {
         match self.motion {
@@ -446,6 +482,19 @@ mod tests {
         assert_eq!(
             String::from_utf8(o).unwrap(),
             " BT /F1 9.9626 Tf 0 0 Td[<003e>-100<0032>]TJ 0 -11.955 Td[<0048>]TJ ET"
+        );
+    }
+
+    #[test]
+    fn a_thin_rule_is_a_line_and_a_thick_one_a_rectangle() {
+        let mut d = Dev::new();
+        let mut o = Vec::new();
+        // \rule{100pt}{0.4pt}, then a 10pt square
+        d.set_rule(&mut o, 0, 0, 6553600, 26214);
+        d.set_rule(&mut o, 0, 0, 655360, 655360);
+        assert_eq!(
+            String::from_utf8(o).unwrap(),
+            " q .3985 w 0 .199 m 99.626 .199 l S Q q 0 0 9.963 9.963 re f Q"
         );
     }
 }

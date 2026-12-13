@@ -123,6 +123,20 @@ pub struct Supplement {
     /// Pages: the colour stack's top at the page's start (fill, stroke),
     /// which dvipdfmx sets after its origin (`pdf_dev_bop`).
     pub bop_colors: Option<(Vec<f64>, Vec<f64>)>,
+    /// By `RULE` item, in order: the rule as `pdf_dev_set_rule` takes it.
+    pub rules: Vec<DevRule>,
+}
+
+/// A rule as `pdf_dev_set_rule` takes it: its lower left corner in
+/// dvipdfmx's user space and its size (DVI units), and the CTM relative
+/// to the origin as [`DevGlyph::ctm`] has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DevRule {
+    pub xpos: i32,
+    pub ypos: i32,
+    pub width: i32,
+    pub height: i32,
+    pub ctm: Option<[f64; 6]>,
 }
 
 /// A glyph as `pdf_dev_set_string` takes it: its position in dvipdfmx's

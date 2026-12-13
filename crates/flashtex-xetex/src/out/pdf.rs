@@ -122,6 +122,29 @@ impl Default for TextGs {
 /// A colour as `pdf_color_set_color` writes it: ` v ... G` (or `RG`,
 /// `K`; lower case for the fill), each value rounded to 0.001 and
 /// written with `%g`.
+/// A colour from a colour special as dvipdfmx writes it, and any other
+/// (a literal's) in full.
+fn any_color(c: &mut Vec<u8>, v: &[f64], stroke: bool) {
+    if v.iter().all(|&x| ((x / 0.001 + 0.5).floor() * 0.001 - x).abs() < 1e-9) {
+        dpx_color(c, v, stroke);
+        return;
+    }
+    let op: &[u8] = match (v.len(), stroke) {
+        (1, true) => b" G",
+        (1, false) => b" g",
+        (3, true) => b" RG",
+        (3, false) => b" rg",
+        (4, true) => b" K",
+        (4, false) => b" k",
+        _ => return,
+    };
+    for &x in v {
+        c.push(b' ');
+        push_num(c, x, 5);
+    }
+    c.extend_from_slice(op);
+}
+
 fn dpx_color(c: &mut Vec<u8>, v: &[f64], stroke: bool) {
     let op: &[u8] = match (v.len(), stroke) {
         (1, true) => b" G",
@@ -749,8 +772,13 @@ impl<'a> Writer<'a> {
     fn content(&mut self, p: &Page, sup: &Supplement, res: &mut Res) -> Vec<u8> {
         let doc = self.doc;
         let h = p.pdf_box[3];
-        // dvipdfmx's origin, set by the page's first `q`
-        let (ox, oy) = sup.origin.unwrap_or((0.0, 0.0));
+        // dvipdfmx's origin, set by the page's first `q`, as written there
+        let written = |v: f64| {
+            let mut b = Vec::new();
+            p_dtoa(v, 3, &mut b);
+            std::str::from_utf8(&b).ok().and_then(|t| t.parse().ok()).unwrap_or(v)
+        };
+        let (ox, oy) = sup.origin.map_or((0.0, 0.0), |(x, y)| (written(x), written(y)));
         let x_of = |sp: i32| sp as f64 / K - ox;
         let y_of = |sp: i32| h - sp as f64 / K - oy;
         let off = |m: [f64; 6]| [m[0], m[1], m[2], m[3], m[4] - ox, m[5] - oy];
@@ -797,21 +825,31 @@ impl<'a> Writer<'a> {
         // has another, before something is painted with it.
         macro_rules! sync {
             ($fill:expr, $stroke:expr) => {
-                let nf = $fill && st.dl_fill != st.pdf_fill;
-                let ns = $stroke && st.dl_stroke != st.pdf_stroke;
-                if nf || ns {
-                    leave(&mut c, &mut dev, &mut in_text, &mut group, true);
+                let nf = st.dl_fill != st.pdf_fill;
+                let ns = st.dl_stroke != st.pdf_stroke;
+                // both, as a colour special sets them (`pdf_color_push`)
+                if ($fill && nf) || ($stroke && ns) {
+                    leave(&mut c, &mut dev, &mut in_text, &mut group, false);
                     if ns {
-                        color_op(&mut c, &st.dl_stroke, true);
+                        any_color(&mut c, &st.dl_stroke, true);
                         st.pdf_stroke = st.dl_stroke.clone();
                     }
                     if nf {
-                        color_op(&mut c, &st.dl_fill, false);
+                        any_color(&mut c, &st.dl_fill, false);
                         st.pdf_fill = st.dl_fill.clone();
                     }
                 }
             };
         }
+        // A line of its own for an operator after dvipdfmx's text or colour.
+        macro_rules! nl {
+            () => {
+                if !matches!(c.last(), None | Some(b'\n' | b' ')) {
+                    c.push(b'\n');
+                }
+            };
+        }
+        let mut rule_no = 0;
         for (idx, it) in p.items.iter().enumerate() {
             match it {
                 Item::Glyph {
@@ -1035,8 +1073,35 @@ impl<'a> Writer<'a> {
                     w,
                     h: rh,
                 } => {
-                    leave(&mut c, &mut dev, &mut in_text, &mut group, true);
+                    let dr = sup.rules.get(rule_no).copied();
+                    rule_no += 1;
                     sync!(*kind == RuleKind::Fill, *kind != RuleKind::Fill);
+                    // dvipdfmx's rule, in its user space
+                    let ctm = dr
+                        .and_then(|r| r.ctm)
+                        .filter(|m| m[0] * m[3] - m[1] * m[2] != 0.0 && sup.origin.is_some());
+                    if let (Some(r), Some(m)) = (dr, ctm) {
+                        if in_text {
+                            c.extend_from_slice(b"ET\n");
+                            in_text = false;
+                        }
+                        let want_group = Some(m).filter(|m| *m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+                        if group != want_group {
+                            leave(&mut c, &mut dev, &mut in_text, &mut group, false);
+                        }
+                        if let (None, Some(m)) = (group, want_group) {
+                            if !matches!(c.last(), None | Some(b'\n' | b' ')) {
+                                c.push(b'\n');
+                            }
+                            c.extend_from_slice(b"q ");
+                            write_matrix(&mut c, &m);
+                            c.extend_from_slice(b" cm\n");
+                            group = Some(m);
+                        }
+                        dev.set_rule(&mut c, r.xpos, r.ypos, r.width, r.height);
+                        continue;
+                    }
+                    leave(&mut c, &mut dev, &mut in_text, &mut group, true);
                     let (l, t) = (x_of(*x), y_of(*y));
                     let (wb, hb) = (*w as f64 / K, *rh as f64 / K);
                     let b = t - hb;
@@ -1078,6 +1143,7 @@ impl<'a> Writer<'a> {
                         path.paint & (paint::FILL | paint::FILL_EVEN_ODD) != 0,
                         path.paint & paint::STROKE != 0
                     );
+                    nl!();
                     c.extend_from_slice(b"q ");
                     let m = off(p.matrix(path.matrix));
                     if m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
@@ -1123,6 +1189,7 @@ impl<'a> Writer<'a> {
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
                     // (an image mask paints with the fill colour)
                     sync!(true, false);
+                    nl!();
                     res.images.insert(*id);
                     if doc.images.get(*id).is_some_and(|i| i.kind == Kind::Png) {
                         // a PNG with alpha needs the page's transparency group
@@ -1137,6 +1204,7 @@ impl<'a> Writer<'a> {
                 Item::Form { id, matrix: mk } => {
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
                     sync!(true, true);
+                    nl!();
                     res.forms.insert(*id);
                     c.extend_from_slice(b"q ");
                     write_matrix(&mut c, &off(p.matrix(*mk)));
@@ -1151,6 +1219,7 @@ impl<'a> Writer<'a> {
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
                     if raw.paints {
                         sync!(true, true);
+                        nl!();
                         c.extend_from_slice(b"q ");
                         write_matrix(&mut c, &off(raw.ctm));
                         c.extend_from_slice(b" cm\n");
@@ -1159,6 +1228,7 @@ impl<'a> Writer<'a> {
                     } else {
                         // the colours so far first, as the stream had them
                         sync!(true, true);
+                        nl!();
                         c.extend_from_slice(&raw.ops);
                         c.push(b'\n');
                         // it may set a colour (one the display list cannot
@@ -2645,24 +2715,6 @@ fn type1_flags(font_name: &str, italic_angle: &str, force_bold: bool) -> u32 {
         f |= 64;
     }
     f
-}
-
-fn color_op(c: &mut Vec<u8>, v: &[f64], stroke: bool) {
-    let op = match (v.len(), stroke) {
-        (1, false) => "g",
-        (1, true) => "G",
-        (3, false) => "rg",
-        (3, true) => "RG",
-        (4, false) => "k",
-        (4, true) => "K",
-        _ => return,
-    };
-    for x in v {
-        push_num(c, *x, 5);
-        c.push(b' ');
-    }
-    c.extend_from_slice(op.as_bytes());
-    c.push(b'\n');
 }
 
 fn write_matrix(c: &mut Vec<u8>, m: &[f64; 6]) {

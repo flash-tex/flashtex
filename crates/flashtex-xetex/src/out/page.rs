@@ -20,7 +20,7 @@
 //! it. Positions are exact decimals ([`Fx`], 10⁻¹² bp), rounded once to
 //! scaled points for the display list (spec §4.2).
 
-use super::doc::{Annot, Built, Col, DevGlyph, Doc, Phantom, Raw, Supplement};
+use super::doc::{Annot, Built, Col, DevGlyph, DevRule, Doc, Phantom, Raw, Supplement};
 use super::fonts::{
     FontDef, NativeDef, TfmDef, XDV_FLAG_COLORED, XDV_FLAG_EMBOLDEN, XDV_FLAG_EXTEND,
     XDV_FLAG_SLANT, XDV_FLAG_VERTICAL,
@@ -425,7 +425,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 .last()
                 .cloned()
                 .unwrap_or((Col::black(), Col::black()));
-            page.sup.bop_colors = Some((f.0, s.0));
+            page.sup.bop_colors = Some((dpx_rounded(f).0, dpx_rounded(s).0));
         }
         page.dl.pdf_box = [0.0, 0.0, bw.to_f64(), bh.to_f64()];
         page.dl.width = clamp_i32(w.to_sp());
@@ -963,6 +963,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let (ux, uy) = self.user_point();
         let (x0, y0) = self.rel(ux, uy);
         let (wb, hb) = (self.dvi_to_bp(w), self.dvi_to_bp(a));
+        let (xpos, ypos, dev_ctm) = self.dev_place(self.r.h, self.r.v);
         let ctm = self.cur_ref().gs.ctm;
         // A rule does not widen a link: dvipdfmx's `dvi_rule` draws it and
         // never calls `pdf_doc_expand_box` (measured, TeX Live 2026: a link
@@ -989,6 +990,13 @@ impl<'a, M: Metrics> Builder<'a, M> {
             let (lx, by) = ctm.apply(x0, y0);
             let (l, b) = s.to_page(lx, by);
             let (r, t) = s.to_page(lx + wb, by + hb);
+            s.sup.rules.push(DevRule {
+                xpos,
+                ypos,
+                width: w,
+                height: a,
+                ctm: dev_ctm,
+            });
             s.push(Item::Rule {
                 kind,
                 x: l,
@@ -1293,8 +1301,14 @@ impl<'a, M: Metrics> Builder<'a, M> {
 
     // ---- colours -------------------------------------------------------------
 
-    /// Set the PDF fill and/or stroke colour (dvipdfmx's `pdf_dev_set_color`).
+    /// Set the fill and/or stroke colour as dvipdfmx's `pdf_dev_set_color`
+    /// writes it: each value rounded to 0.001 (`pdf_color_to_string`).
     pub fn set_colors(&mut self, fill: Option<Col>, stroke: Option<Col>) {
+        self.set_literal_colors(fill.map(dpx_rounded), stroke.map(dpx_rounded));
+    }
+
+    /// Set the fill and/or stroke colour as a literal's operators give it.
+    pub fn set_literal_colors(&mut self, fill: Option<Col>, stroke: Option<Col>) {
         let s = self.cur();
         if let Some(f) = fill {
             s.gs.fill = f;
@@ -1332,8 +1346,8 @@ impl<'a, M: Metrics> Builder<'a, M> {
         f.form_name = Some(name);
         f.form_origin = (ux, uy);
         if let Some((fc, sc)) = self.doc.colors.last().cloned() {
-            f.gs.fill = fc;
-            f.gs.stroke = sc;
+            f.gs.fill = dpx_rounded(fc);
+            f.gs.stroke = dpx_rounded(sc);
         }
         self.streams.push(f);
     }
@@ -1511,6 +1525,12 @@ fn page_size(doc: &mut Doc, bytes: &[u8]) -> (Fx, Fx) {
 /// offsets), in `pdf_dev_set_rect`'s order.
 pub fn rect_corners(x: f64, y0: f64, w: f64, y1: f64) -> [(f64, f64); 4] {
     [(x, y0), (x + w, y0), (x + w, y1), (x, y1)]
+}
+
+
+/// A colour as dvipdfmx writes it: `%g` of each value rounded to 0.001.
+fn dpx_rounded(c: Col) -> Col {
+    Col(c.0.into_iter().map(|v| (v / 0.001 + 0.5).floor() * 0.001).collect())
 }
 
 #[cfg(test)]
