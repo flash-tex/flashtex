@@ -2841,9 +2841,15 @@ fn a_moved_link_converges_once_its_object_stream_is_written() {
             .parse()
             .unwrap_or_else(|_| panic!("{what}: no convergence: {r}"));
         let before = diffs_before(&r, at);
-        assert_eq!(before.len(), 1, "{what}: one test before the stream is written: {r}");
+        assert_eq!(
+            before.len(),
+            1,
+            "{what}: one test before the stream is written: {r}"
+        );
         assert!(
-            before[0].1.starts_with("the object stream being filled differs"),
+            before[0]
+                .1
+                .starts_with("the object stream being filled differs"),
             "{what}: {r}"
         );
     }
