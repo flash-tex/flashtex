@@ -70,15 +70,21 @@ fn pdf_mode_writes_the_pdf_from_the_display_list() {
     let f = *fonts.values().next().unwrap();
     assert_eq!(f.get("Subtype").and_then(Obj::as_name), Some("Type0"));
     assert_eq!(f.get("Encoding").and_then(Obj::as_name), Some("Identity-H"));
+    // xdvipdfmx's names (pdf_font_open_type0): the Type 0 font's is the
+    // CIDFontType0 font's with its CMap, `TAG+LMMono10-Regular-Identity-H`
     let base = f.get("BaseFont").and_then(Obj::as_name).unwrap();
     assert!(
-        base.ends_with("+LMMono10-Regular") && base.len() == 7 + 16,
+        base.ends_with("+LMMono10-Regular-Identity-H") && base.len() == 7 + 16 + 11,
         "{base}"
     );
     let cid = pdf
         .resolve(&f.get("DescendantFonts").and_then(Obj::as_array).unwrap()[0])
         .as_dict()
         .unwrap();
+    assert_eq!(
+        cid.get("BaseFont").and_then(Obj::as_name),
+        Some(&base[..base.len() - 11])
+    );
     assert_eq!(
         cid.get("Subtype").and_then(Obj::as_name),
         Some("CIDFontType0")

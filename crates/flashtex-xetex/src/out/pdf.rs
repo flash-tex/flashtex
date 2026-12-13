@@ -1251,10 +1251,13 @@ impl<'a> Writer<'a> {
             }
             None => String::new(),
         };
+        // pdf_font_open_type0: a CIDFontType0 font's Type 0 font is named
+        // for its CMap too (`-Identity-H`), a CIDFontType2 font's is not
+        let suffix = if cff { "-Identity-H" } else { "" };
         let mut d = String::new();
         let _ = write!(
             d,
-            "<</Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H /DescendantFonts [{cid} 0 R]{tu}>>"
+            "<</Type /Font /Subtype /Type0 /BaseFont /{base}{suffix} /Encoding /Identity-H /DescendantFonts [{cid} 0 R]{tu}>>"
         );
         self.object(num, d.as_bytes());
         Ok(())
