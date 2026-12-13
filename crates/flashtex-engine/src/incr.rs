@@ -411,12 +411,15 @@ pub struct Report {
     /// journal's reads, putting it on S₀, and the fill's restore, search,
     /// test and whole pass (the host's DONE, `s1_ms`).
     pub s1_ms: Vec<(&'static str, f64)>,
+    /// The last pass stopped on a fatal error: the compile ran no further
+    /// pass (`more_passes`).
+    pub fatal: bool,
 }
 
 impl Report {
     pub fn json(&self) -> String {
         format!(
-            "{{\"mode\":\"{}\",\"cold_reason\":{},\"status\":{},\"paused\":{},\"restart_pages\":{},\"cursor\":{},\"restart_mid_page\":{},\"restart_preamble\":{},\"restart_midline\":{},\"revalidated\":{},\"revalidated_at_read\":{},\"arm_revalidated\":{},\"preamble_patched\":{},\"restart_gap\":{},\"converged_at\":{},\"rerun_from\":{},\"dormant\":{},\"rerun_pages\":{},\"pages\":{},\"find_s\":{:.6},\"key_s\":{:.6},\"changes_s\":{:.6},\"restore_s\":{:.6},\"page_s\":{:.6},\"total_s\":{:.6},\"tests\":{},\"test_s\":{:.6},\"log_bytes\":{},\"checkpoints\":{},\"diffs\":{:?},\"page_times\":[{}],\"edited\":{},\"passes\":{},\"pass_modes\":{:?},\"pass_s\":[{}],\"oscillation\":{},\"ck_stats\":{},\"l5\":{:?},\"rs_events\":{},\"preempted\":{},\"deferred\":{},\"dead_cells\":{},\"s1_pages\":{},\"s1_error\":{},\"s1_fill_converged\":{}}}",
+            "{{\"mode\":\"{}\",\"cold_reason\":{},\"status\":{},\"paused\":{},\"restart_pages\":{},\"cursor\":{},\"restart_mid_page\":{},\"restart_preamble\":{},\"restart_midline\":{},\"revalidated\":{},\"revalidated_at_read\":{},\"arm_revalidated\":{},\"preamble_patched\":{},\"restart_gap\":{},\"converged_at\":{},\"rerun_from\":{},\"dormant\":{},\"rerun_pages\":{},\"pages\":{},\"find_s\":{:.6},\"key_s\":{:.6},\"changes_s\":{:.6},\"restore_s\":{:.6},\"page_s\":{:.6},\"total_s\":{:.6},\"tests\":{},\"test_s\":{:.6},\"log_bytes\":{},\"checkpoints\":{},\"diffs\":{:?},\"page_times\":[{}],\"edited\":{},\"passes\":{},\"pass_modes\":{:?},\"pass_s\":[{}],\"oscillation\":{},\"ck_stats\":{},\"l5\":{:?},\"rs_events\":{},\"preempted\":{},\"deferred\":{},\"dead_cells\":{},\"s1_pages\":{},\"s1_error\":{},\"s1_fill_converged\":{},\"fatal\":{}}}",
             self.mode,
             self.cold_reason
                 .as_ref()
@@ -496,6 +499,7 @@ impl Report {
             self.s1_fill_converged
                 .map(|p| p.to_string())
                 .unwrap_or_else(|| "null".into()),
+            self.fatal,
         )
     }
 }
@@ -5003,6 +5007,35 @@ impl Session {
     fn more_passes(&mut self, t0: Instant, rep: &mut Report) -> Result<(), String> {
         let mut seen: Vec<Vec<(String, [u64; 2])>> = vec![];
         while rep.passes < MAX_PASSES {
+            // A pass that stopped on a fatal error (`history` is
+            // `fatal_error_stop`: a missing `\input` file in nonstop mode,
+            // `\end` never reached, an emergency stop) ends the compile, as
+            // latexmk stops at a run with errors: the next pass would read
+            // what the stopped run truncated (an `.aux` cut at the stop, a
+            // `.toc` opened and never written) and typeset every page from
+            // the document's start again, only to stop at the same place.
+            // The compile is one run on what it found, the run's own state
+            // stays the last complete run's up to the stop, and when the
+            // cause goes (the file is back) the next compile restarts
+            // before it like any edit there: an `\input` file missing for a
+            // moment (a `git checkout`) cost two passes of the whole book
+            // while it was gone and two more when it came back (#2815).
+            // The files it was rewriting and had read (the `.aux`) are read
+            // by the next compile as it read them (`fixed_inputs`, as after
+            // a stopped run): what it left in them is a partial output, not
+            // an input, and the next compile restarts before the cause.
+            if self
+                .g
+                .as_ref()
+                .is_some_and(|g| g.history == FATAL_ERROR_STOP)
+            {
+                rep.fatal = true;
+                if let Some(j) = &self.journal {
+                    self.fixed_inputs = own_outputs(j);
+                    self.fixed_created = created_outputs(j);
+                }
+                break;
+            }
             let Some(lookup_or_key) = self.dirty() else {
                 break;
             };
@@ -8574,6 +8607,9 @@ pub const DEFAULT_PREAMBLE_LINE_S: f64 = 0.001;
 
 /// DESIGN.md §5.5: at most this many passes per compile.
 pub const MAX_PASSES: usize = 5;
+
+/// `fatal_error_stop` (tex.web §76).
+const FATAL_ERROR_STOP: i32 = crate::generated::consts::fatal_error_stop;
 
 /// Drop checkpoints until the undo logs fit `budget` (DESIGN.md §5.2:
 /// dense near the cursor, log-spaced elsewhere, the spacing driven by the

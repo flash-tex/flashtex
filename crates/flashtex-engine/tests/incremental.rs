@@ -201,6 +201,13 @@ fn strict_log(log: &[u8]) -> Vec<u8> {
     out.join("\n").into_bytes()
 }
 
+/// The log of a run that stopped on a fatal error, after which pdfTeX
+/// writes no PDF (pdftex.web §1513).
+fn fatal_log(log: &Path) -> bool {
+    const LINE: &[u8] = b" ==> Fatal error occurred, no output PDF file produced!";
+    std::fs::read(log).is_ok_and(|b| b.windows(LINE.len()).any(|w| w == LINE))
+}
+
 /// The directory's files but the PDF and the log, with their contents: what
 /// the next from-scratch run may read.
 fn dir_state(d: &Path) -> Vec<(String, Vec<u8>)> {
@@ -267,7 +274,9 @@ fn check_against_env(
         c.env("FLASHTEX_PREVIEW", "1");
         c.stdin(Stdio::null()).stdout(Stdio::null());
         c.status().unwrap();
-        if seen.contains(&dir_state(reference)) {
+        // (a run that stopped on a fatal error ends the chain, as it ends
+        // the host's compile: `incr::Session::more_passes`)
+        if seen.contains(&dir_state(reference)) || fatal_log(&reference.join("doc.log")) {
             break;
         }
     }
@@ -336,6 +345,65 @@ fn a_failed_run_then_a_revert() {
         "the revert compiled from scratch: {r}"
     );
     compile_and_check(&e, &mut h, &dir, &[], "settle again");
+}
+
+/// #2815: an `\input` file missing for a moment (a `git checkout`) and back
+/// with the same bytes. The compile while it is missing stops on the fatal
+/// error after one pass (the next would read the `.aux` and `.toc` the
+/// stopped run cut short and typeset every page again); the compile when it
+/// is back restarts before the `\input`, as an edit there does, and needs no
+/// second pass: the run's `.aux` is the one before it went.
+#[test]
+fn an_input_file_missing_for_a_moment_costs_one_short_run() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("missing-input");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let part = |n: &str| -> String {
+        let body: String = (0..30).map(|i| para(i, n)).collect();
+        format!("\\section{{Part {n}}}\\label{{sec:{n}}}\nSee section~\\ref{{sec:c}} on page~\\pageref{{sec:c}}.\n{body}")
+    };
+    let doc = "\\documentclass{article}\n\\begin{document}\n\\tableofcontents\n\
+               \\input{a}\n\\input{b}\n\\input{c}\n\\end{document}\n";
+    let files = [
+        ("doc.tex", doc.to_string()),
+        ("a.tex", part("a")),
+        ("b.tex", part("b")),
+        ("c.tex", part("c")),
+    ];
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &files, "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    let pages: usize = field(
+        &compile_and_check(&e, &mut h, &dir, &[], "settled"),
+        "pages",
+    )
+    .parse()
+    .unwrap();
+    std::fs::rename(dir.join("c.tex"), dir.join("c.away")).unwrap();
+    let r = compile_and_check(&e, &mut h, &dir, &[], "the file gone");
+    assert_eq!(field(&r, "status"), "1", "{r}");
+    assert_eq!(field(&r, "fatal"), "true", "{r}");
+    assert_eq!(field(&r, "passes"), "1", "the file gone: {r}");
+    std::fs::rename(dir.join("c.away"), dir.join("c.tex")).unwrap();
+    let r = compile_and_check(&e, &mut h, &dir, &[], "the file back");
+    assert_eq!(field(&r, "status"), "0", "{r}");
+    assert_eq!(field(&r, "passes"), "1", "the file back: {r}");
+    let restart: usize = field(&r, "restart_pages").parse().unwrap();
+    assert!(
+        restart * 2 > pages,
+        "the file back: restarted at page {restart} of {pages}: {r}"
+    );
+    let r = compile_and_check(&e, &mut h, &dir, &[], "settled again");
+    assert!(r.contains("\"mode\":\"unchanged\""), "{r}");
 }
 
 fn para(i: usize, word: &str) -> String {

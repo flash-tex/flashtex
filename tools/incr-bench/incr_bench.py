@@ -231,6 +231,8 @@ out = open(a.out, 'a') if a.out else None
 
 # DESIGN.md 5.5: the reference is from-scratch runs repeated like the host's passes
 MAX_PASSES = 5
+# pdfTeX's last words after a fatal error (pdftex.web §1513), on the terminal
+FATAL = b' ==> Fatal error occurred, no output PDF file produced!'
 SKIP = ('.pdf', '.log', '.synctex', '.synctex.gz', '.fls')
 
 
@@ -274,7 +276,8 @@ def run_cli(pre, content, tag, times):
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=900)
         runs += 1
         after = state(d)
-        if runs >= MAX_PASSES or after in seen:
+        # (a run that stopped on a fatal error ends the chain, as it ends the host's compile, #2815)
+        if runs >= MAX_PASSES or after in seen or FATAL in p.stdout:
             break
     res = snapshot(d)
     res['<stdout>'] = p.stdout
