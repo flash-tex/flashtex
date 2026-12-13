@@ -477,6 +477,10 @@ func pngHeader(_ url: URL) -> (depth: Int, colorType: Int)? {
 ///   while ImageIO expands it to 8 bits; Core Graphics draws a 1-bit image
 ///   magnified otherwise than its 8-bit expansion (pv-images p5, p16:
 ///   up to 1,703 px apart, Δ 252);
+/// * so is a 1-bit palette image (`/Indexed` with `/BitsPerComponent 1`),
+///   which ImageIO gives as 8-bit indices: a 977 × 393 one drawn 85 pt wide
+///   at 1x was 2,375 px apart, Δ 229 (probe-images p2), and 0 px drawn as
+///   the 1-bit grey is. (2- and 4-bit palettes were 0 px apart as they are.)
 /// * 16-bit grey or RGB with alpha keeps its colour at 16 bits, but the
 ///   SMask holds only the alpha's high byte (`/BitsPerComponent 8`), while
 ///   ImageIO keeps all 16 bits of alpha (pv-images p11: Δ 2 over the image).
@@ -485,14 +489,17 @@ func pngSamplesAsPDFTeXWrites(_ img: CGImage, _ header: (depth: Int, colorType: 
     guard !img.bitmapInfo.contains(.floatComponents), let data = img.dataProvider?.data,
           let space = img.colorSpace, let base = CFDataGetBytePtr(data) else { return img }
     let w = img.width, h = img.height, rowBytes = img.bytesPerRow, count = CFDataGetLength(data)
-    if header.colorType == 0, [1, 2, 4].contains(header.depth), img.bitsPerComponent == 8, img.bitsPerPixel == 8,
-       space.model == .monochrome, count >= rowBytes * (h - 1) + w {
+    let grey = header.colorType == 0 && [1, 2, 4].contains(header.depth) && space.model == .monochrome
+    let palette = header.colorType == 3 && header.depth == 1 && space.model == .indexed
+    if grey || palette, img.bitsPerComponent == 8, img.bitsPerPixel == 8, count >= rowBytes * (h - 1) + w {
         let d = header.depth, top = (1 << d) - 1, packed = (w * d + 7) / 8
         var out = [UInt8](repeating: 0, count: packed * h)
         for y in 0 ..< h {
             for x in 0 ..< w {
-                // ImageIO's expansion is v·255/top: back to v, exactly.
-                let v = (Int(base[y * rowBytes + x]) * top + 127) / 255
+                // ImageIO's grey expansion is v·255/top: back to v, exactly;
+                // a palette image's samples are its indices.
+                let s = Int(base[y * rowBytes + x])
+                let v = palette ? min(s, top) : (s * top + 127) / 255
                 let bit = x * d
                 out[y * packed + bit / 8] |= UInt8(v << (8 - d - bit % 8))
             }

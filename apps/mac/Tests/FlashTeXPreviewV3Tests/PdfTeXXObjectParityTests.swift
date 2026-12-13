@@ -246,6 +246,65 @@ final class PdfTeXXObjectParityTests: XCTestCase {
         }
     }
 
+    /// A 1-bit palette PNG (colour type 3), written by hand: `bits` are its
+    /// rows of indices, one bit each, padded to a byte; the palette is
+    /// black and white. zlib's stored blocks, so no compressor is needed.
+    static func oneBitPalettePNG(width w: Int, height h: Int, bits: [UInt8]) -> Data {
+        func be32(_ v: UInt32) -> [UInt8] { [UInt8(v >> 24), UInt8(v >> 16 & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v & 0xFF)] }
+        func crc(_ b: [UInt8]) -> UInt32 {
+            var c: UInt32 = 0xFFFF_FFFF
+            for x in b { c ^= UInt32(x); for _ in 0 ..< 8 { c = c & 1 != 0 ? 0xEDB8_8320 ^ (c >> 1) : c >> 1 } }
+            return ~c
+        }
+        func chunk(_ type: String, _ body: [UInt8]) -> [UInt8] {
+            let t = Array(type.utf8) + body
+            return be32(UInt32(body.count)) + t + be32(crc(t))
+        }
+        let row = (w + 7) / 8
+        var raw: [UInt8] = []
+        for y in 0 ..< h { raw.append(0); raw += bits[y * row ..< (y + 1) * row] } // filter type 0
+        var z: [UInt8] = [0x78, 0x01], a: UInt32 = 1, b: UInt32 = 0
+        for x in raw { a = (a + UInt32(x)) % 65521; b = (b + a) % 65521 }
+        var i = 0
+        repeat {
+            let n = min(65535, raw.count - i), last: UInt8 = i + n == raw.count ? 1 : 0
+            z += [last, UInt8(n & 0xFF), UInt8(n >> 8), UInt8(~n & 0xFF), UInt8((~n >> 8) & 0xFF)] + raw[i ..< i + n]
+            i += n
+        } while i < raw.count
+        z += be32(b << 16 | a)
+        let ihdr = be32(UInt32(w)) + be32(UInt32(h)) + [1, 3, 0, 0, 0]
+        let png: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] + chunk("IHDR", ihdr)
+            + chunk("PLTE", [0, 0, 0, 255, 255, 255]) + chunk("IDAT", z) + chunk("IEND", [])
+        return Data(png)
+    }
+
+    /// probe-images p2: a 1-bit palette PNG, which pdfTeX copies as a
+    /// `/BitsPerComponent 1` `/Indexed /DeviceRGB` image, minified as
+    /// \includegraphics[width=3cm,height=3cm,keepaspectratio] drew a
+    /// 977 × 393 one (85 bp wide). Drawn from ImageIO's 8-bit indices it
+    /// was 2,375 px apart at 1x (Δ 229).
+    func testAOneBitPaletteImage() throws {
+        let w = 977, h = 393, row = (w + 7) / 8
+        var bits = [UInt8](repeating: 0, count: row * h)
+        // Thin strokes, as in a scanned line drawing: what minifying blends.
+        for y in 0 ..< h { for x in 0 ..< w where (x + y) % 23 < 3 || (x * 7 + y * 3) % 41 < 2 || y % 31 == 0 {
+            bits[y * row + x / 8] |= UInt8(0x80 >> (x % 8))
+        } }
+        let url = try Self.write(Self.oneBitPalettePNG(width: w, height: h, bits: bits), "png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let info: DL3JSON = .object(["id": .int(1), "key": .string(url.lastPathComponent), "type": .string("png"), "file": .string(url.path),
+                                     "width": .int(Int64(w)), "height": .int(Int64(h))])
+        let mine = try DL3RenderImage.load(info).get()
+        let placements: [[CGAffineTransform]] = [[CGAffineTransform(a: 1, b: 0, c: 0, d: 1, tx: 188.037, ty: 317.212),
+                                                  CGAffineTransform(a: 0.36267, b: 0, c: 0, d: 0.36267, tx: 0, ty: 0),
+                                                  CGAffineTransform(a: 234.48, b: 0, c: 0, d: 94.32, tx: 0, ty: 0)]]
+        let image = "/Type /XObject /Subtype /Image /Width \(w) /Height \(h) /BitsPerComponent 1 /ColorSpace [/Indexed /DeviceRGB 1 <000000FFFFFF>]"
+        let reference = Self.pdf(content: Self.ops(placements), xobject: (image, Data(bits)))
+        for d in Self.diffs(Self.prepared(mine, placements), reference) {
+            XCTAssertEqual(d.pixels, 0, "1-bit palette PNG at \(d.scale)x: \(d.pixels) px differ (max Δ \(d.maxDelta))")
+        }
+    }
+
     /// pv-images p11: a 16-bit RGBA PNG's SMask holds only the alpha's high
     /// byte (writepng.c), so the alpha the preview draws is hi·257.
     func testSixteenBitAlphaIsTheSMasksHighByte() throws {
