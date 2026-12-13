@@ -154,6 +154,9 @@ fn page(o: &mut String, tag: &str, p: &Page) {
                 }
                 writeln!(o)
             }
+            Item::Shading { matrix, dict } => {
+                writeln!(o, "sh {matrix} {}", String::from_utf8_lossy(dict))
+            }
             Item::FillAlpha(a) => writeln!(o, "ca {}", b(*a)),
             Item::StrokeAlpha(a) => writeln!(o, "CA {}", b(*a)),
             Item::LineState(s) => {
