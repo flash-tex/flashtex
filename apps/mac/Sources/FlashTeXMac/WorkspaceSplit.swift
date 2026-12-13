@@ -57,6 +57,19 @@ class ThinSplitViewController: NSSplitViewController {
         guard splitViewItems.count > 1 else { return false }
         return super.splitView(splitView, shouldHideDividerAt: dividerIndex)
     }
+
+    /// Points the divider's grab zone reaches past its drawn line on each
+    /// side. The line stays a hairline; a press within this distance drags
+    /// it instead of starting a selection in the pane beside it (#2680:
+    /// only a press within ~1 pt grabbed it, 3 of 8 aimed presses).
+    static let dividerGrabOutset: CGFloat = 3
+
+    override func splitView(_ splitView: NSSplitView, effectiveRect proposedEffectiveRect: NSRect,
+                            forDrawnRect drawnRect: NSRect, ofDividerAt dividerIndex: Int) -> NSRect {
+        let proposed = super.splitView(splitView, effectiveRect: proposedEffectiveRect, forDrawnRect: drawnRect, ofDividerAt: dividerIndex)
+        let o = Self.dividerGrabOutset
+        return proposed.union(splitView.isVertical ? drawnRect.insetBy(dx: -o, dy: 0) : drawnRect.insetBy(dx: 0, dy: -o))
+    }
 }
 
 // MARK: - editor | preview
