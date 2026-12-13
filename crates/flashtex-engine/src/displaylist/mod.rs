@@ -2054,12 +2054,15 @@ impl interp::Env for WidthEnv<'_> {
     fn resname_prefix(&self) -> &[u8] {
         &self.prefix
     }
-    /// What form `/Fm<form>` reads (`interp::Output::reads`): known when
-    /// pdfTeX has written the form (`is_obj_written`; a form written after
-    /// the page that draws it is not), from the display list emitted for it.
+    /// What image `/Im<image>` reads of the state it is drawn in
+    /// (`Globals::dl_image_reads`): an included PDF page what its content
+    /// paints with before it sets it, a raster image nothing.
     fn image_reads(&mut self, image: u32) -> u16 {
         self.g.dl_image_reads(image)
     }
+    /// What form `/Fm<form>` reads (`interp::Output::reads`): known when
+    /// pdfTeX has written the form (`is_obj_written`; a form written after
+    /// the page that draws it is not), from the display list emitted for it.
     fn form_reads(&mut self, form: u32) -> Option<u16> {
         let g = &*self.g;
         // pdfTeX's list of form objects (`head_tab`, `obj_link`); `obj_info`
