@@ -75,11 +75,23 @@ extension EngineV3Session {
         return nil
     }
 
-    /// Forward search from a byte offset of a document.
+    /// Forward search from a byte offset of a document. A line that made
+    /// no glyph (a blank line, `\begin{env}`, `\label`, a comment) goes to
+    /// the nearest line of the same file that did, the next one first, as
+    /// pdflatex's SyncTeX lands it (#2697): the start of a later line, the
+    /// end of an earlier one, within `nearbyLines`.
     func place(path: String, byte: Int, in text: String) -> EngineV3Place? {
         let (line, col) = Self.lineAndColumn(byte: byte, in: text)
-        return place(path: path, line: line, col: col)
+        if let hit = place(path: path, line: line, col: col) { return hit }
+        for d in 1 ... Self.nearbyLines {
+            if let hit = place(path: path, line: line + d, col: 0) { return hit }
+            if line - d >= 1, let hit = place(path: path, line: line - d, col: Int(UInt16.max) - 1) { return hit }
+        }
+        return nil
     }
+
+    /// How far a line without glyphs looks for one with them (each way).
+    static let nearbyLines = 20
 
     /// Reverse search: the source of the glyph under `point` (page points) of page `i`.
     func source(page i: Int, at point: CGPoint) -> (path: String, line: Int, col: Int?)? {
