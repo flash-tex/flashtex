@@ -2131,12 +2131,20 @@ fn settle(doc: &mut Doc, conn: &Conn, id: i64, limit: bool) {
     server::send_json(&conn.out, kind::TOOL, &Json::Obj(kv));
 }
 
-/// Whether the run's terminal ends in pdfTeX's fatal error that removes
-/// the PDF (`pdftex_fail`, utils.c): " ==> Fatal error occurred, no
-/// output PDF file produced!".
+/// Whether the run ended in pdfTeX's own fatal error, which removes the
+/// PDF (`pdftex_fail`, utils.c): its terminal has the line " ==> Fatal
+/// error occurred, no output PDF file produced!" by itself.
+///
+/// TeX's fatal errors (an emergency stop, "File ended while scanning use
+/// of \textbf", `history = fatal_error_stop`) end with the same words as
+/// an error message, "!  ==> Fatal error occurred, ...": not this line.
+/// Those runs report the pages TeX shipped before the stop, and the
+/// client keeps the later ones stale (#2233 matched both, so a fatal TeX
+/// error reported every page as current).
 fn no_output_pdf(term: &[u8]) -> bool {
     const LINE: &[u8] = b" ==> Fatal error occurred, no output PDF file produced!";
-    term.windows(LINE.len()).any(|w| w == LINE)
+    term.split(|&b| b == b'\n')
+        .any(|l| l.strip_suffix(b"\r").unwrap_or(l) == LINE)
 }
 
 /// Once the engine has been idle for keep-warm + the profile's
@@ -2866,6 +2874,20 @@ fn reading(g: &crate::generated::Globals) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::line_change;
+
+    /// pdfTeX's fatal error (`pdftex_fail`) is the line by itself; TeX's
+    /// fatal error prints the same words after "! " and is not it.
+    #[test]
+    fn only_pdftex_fail_is_a_run_without_its_pdf() {
+        use super::no_output_pdf;
+        let fail = b"[1]\n!pdfTeX error: pdftex (file main.pdf): fwrite() failed\n \
+                     ==> Fatal error occurred, no output PDF file produced!\n";
+        assert!(no_output_pdf(fail));
+        let tex = b"! Emergency stop.\n<*> main.tex\n           \n\
+                    !  ==> Fatal error occurred, no output PDF file produced!\n\
+                    Transcript written on main.log.\n";
+        assert!(!no_output_pdf(tex));
+    }
 
     /// A root given with `..` in it (or through a link) still holds the
     /// files the display list names under the resolved directory.
