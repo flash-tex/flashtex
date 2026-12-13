@@ -956,16 +956,33 @@ impl<'a> Writer<'a> {
             color_writes!(idx);
             if idx < silent_until {
                 match it {
-                    Item::Save if sup.dpx_saves.contains(&idx) => {
+                    // Every `q` and `Q` (the builder pairs them) saves and
+                    // restores the writer's state, a literal's too: its
+                    // `Q` restores the text render mode and colours the
+                    // reader was told (`pdf:code q` ... `Q` round fake
+                    // bold in a pgf scope). Only dvipdfmx's own count for
+                    // `pdf_dev_eop` and reset its fonts.
+                    Item::Save => {
                         st_stack.push(st.clone());
-                        depth += 1;
+                        if sup.dpx_saves.contains(&idx) {
+                            depth += 1;
+                        }
                     }
-                    Item::Restore if sup.dpx_restores.contains(&idx) => {
-                        dev.reset_fonts();
-                        if let Some(t) = st_stack.pop() {
+                    Item::Restore => {
+                        let own = sup.dpx_restores.contains(&idx);
+                        if let Some(mut t) = st_stack.pop() {
+                            if !own {
+                                // dvipdfmx's graphics state does not see a
+                                // literal's `Q`
+                                t.dpx_fill = std::mem::take(&mut st.dpx_fill);
+                                t.dpx_stroke = std::mem::take(&mut st.dpx_stroke);
+                            }
                             st = t;
                         }
-                        depth = depth.saturating_sub(1);
+                        if own {
+                            dev.reset_fonts();
+                            depth = depth.saturating_sub(1);
+                        }
                     }
                     Item::FillColor(col) => st.dl_fill = col.0.clone(),
                     Item::StrokeColor(col) => st.dl_stroke = col.0.clone(),
