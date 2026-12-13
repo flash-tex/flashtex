@@ -1242,17 +1242,22 @@ impl Obs {
                 && !self.old_journal_files[until.max(from).min(files_end)..]
                     .iter()
                     .any(|p| self.changed.contains(p))
-                && self.rewritten_since_read(&o, new, until.max(from), files_end).is_none()
-                && self.old_journal_all[start..].iter().enumerate().all(|(i, f)| {
-                    let p = f.path.as_str();
-                    p.is_empty()
-                        || !written(p)
-                        || reopened_after(g, &o, f)
-                        || *same
-                            .entry(system::out_key(p))
-                            .or_insert_with(|| written_same(g, &o, new, p))
-                        || reread_same(&o, new, &since[..start - from_all + i], f, &mut now)
-                })
+                && self
+                    .rewritten_since_read(&o, new, until.max(from), files_end)
+                    .is_none()
+                && self.old_journal_all[start..]
+                    .iter()
+                    .enumerate()
+                    .all(|(i, f)| {
+                        let p = f.path.as_str();
+                        p.is_empty()
+                            || !written(p)
+                            || reopened_after(g, &o, f)
+                            || *same
+                                .entry(system::out_key(p))
+                                .or_insert_with(|| written_same(g, &o, new, p))
+                            || reread_same(&o, new, &since[..start - from_all + i], f, &mut now)
+                    })
         };
         self.end_same = end_same;
         let mut rerun_from =
@@ -3485,8 +3490,13 @@ fn end_kept(
         return Err("the old run's end reads a file that differs".into());
     }
     let chain = g.checkpoints();
-    let at = chain.iter().position(|&i| i == last).ok_or("the last page checkpoint is gone")?;
-    let l = *chain[at + 1..].last().ok_or("no checkpoint inside the end")?;
+    let at = chain
+        .iter()
+        .position(|&i| i == last)
+        .ok_or("the last page checkpoint is gone")?;
+    let l = *chain[at + 1..]
+        .last()
+        .ok_or("no checkpoint inside the end")?;
     if end.page_cks.contains(&l) || end.ck_pages.get(&l).is_none_or(|&n| n < end.pages) {
         return Err(format!("checkpoint {l} is not past the last page"));
     }
@@ -3499,7 +3509,10 @@ fn end_kept(
     }
     let written = |p: &str| {
         let k = system::out_key(p);
-        obs.old_outputs.iter().chain(jn.outputs.iter()).any(|o| system::out_key(o) == k)
+        obs.old_outputs
+            .iter()
+            .chain(jn.outputs.iter())
+            .any(|o| system::out_key(o) == k)
     };
     // (a file the runs write, open for input here: what the end reads on
     // from it, the convergence test did not compare)
@@ -3510,13 +3523,19 @@ fn end_kept(
             }
         }
     }
-    let reads = jn.files.get(a.reads.0..b.reads.0).ok_or("the journal lacks the end's reads")?;
+    let reads = jn
+        .files
+        .get(a.reads.0..b.reads.0)
+        .ok_or("the journal lacks the end's reads")?;
     if let Some(f) = reads.iter().find(|f| f.stamp.is_some()) {
         return Err(format!("the end reads the date of {}", f.path));
     }
     // (a file looked for and not found that is there now: one the new run
     // created before the convergence point)
-    let lookups = jn.lookups.get(a.reads.1..b.reads.1).ok_or("the journal lacks the end's lookups")?;
+    let lookups = jn
+        .lookups
+        .get(a.reads.1..b.reads.1)
+        .ok_or("the journal lacks the end's lookups")?;
     let mut verify = crate::lookupproof::Verifier::new();
     for k in lookups {
         if verify.lookup_again_deps(k).0 != k.found {
