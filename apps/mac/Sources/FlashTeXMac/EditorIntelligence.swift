@@ -611,14 +611,17 @@ final class LineNumberGutter: NSRulerView {
     /// the last line) until the caret moved; scrolling copies the ruler's
     /// old pixels and redraws only the exposed strip (#2753).
     override var clientView: NSView? {
-        didSet {
-            guard clientView !== oldValue else { return }
-            if let old = oldValue { NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: old) }
-            clientWidth = clientView?.frame.width
-            guard let view = clientView else { return }
-            view.postsFrameChangedNotifications = true
-            NotificationCenter.default.addObserver(self, selector: #selector(clientFrameChanged(_:)), name: NSView.frameDidChangeNotification, object: view)
-        }
+        didSet { if clientView !== oldValue { observe(clientView, instead: oldValue) } }
+    }
+
+    private func observe(_ view: NSView?, instead old: NSView?) {
+        let center = NotificationCenter.default
+        if let old { center.removeObserver(self, name: NSView.frameDidChangeNotification, object: old) }
+        clientWidth = view?.frame.width
+        guard let view else { return }
+        view.postsFrameChangedNotifications = true
+        center.removeObserver(self, name: NSView.frameDidChangeNotification, object: view) // once, however it was set
+        center.addObserver(self, selector: #selector(clientFrameChanged(_:)), name: NSView.frameDidChangeNotification, object: view)
     }
 
     @objc private func clientFrameChanged(_ note: Notification) {
@@ -631,6 +634,7 @@ final class LineNumberGutter: NSRulerView {
     init(scrollView: NSScrollView) {
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = scrollView.documentView
+        observe(clientView, instead: nil) // (property observers may not run from init)
         ruleThickness = 40
         // macOS 14+ defaults `clipsToBounds` to false, and the ruler's
         // full-bounds background/hairline fill can paint outside the scroll
