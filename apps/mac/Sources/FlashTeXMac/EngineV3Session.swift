@@ -3147,20 +3147,28 @@ enum EngineV3Edits {
         return used
     }
 
-    /// Where the fast path last measured a document (lane LIVE-30MS), in the
-    /// text as it was after that edit: the UTF-8 bytes before UTF-16
-    /// position `prefix16` and from `suffix16` to the end. A keystroke then
-    /// counts only the text between an anchor and the edit, not the whole
-    /// document (a backspace counted every byte after it: 10 ms in a 4 MB
-    /// file). Valid while every change to the text goes through
-    /// `fastSplice` (the session drops them otherwise) and for the byte
-    /// length the host holds (`bytes`).
+    /// Where the fast path last measured a document (lane LIVE-30MS): points
+    /// of the text as it was after the last edit, each a UTF-16 offset and
+    /// the UTF-8 bytes before it. A keystroke then counts only the text
+    /// between the nearest point and the edit, not the whole document (a
+    /// backspace counted every byte after it: 10 ms in a 4 MB file). Each
+    /// edit leaves two points (256 units before it, and its end) and keeps
+    /// the earlier ones outside it, shifted, so edits that alternate between
+    /// two places (a linked `\begin`/`\end` rename writes both names on every
+    /// key) find a point near each. Valid while every change to the text
+    /// goes through `fastSplice` (the session drops them otherwise) and for
+    /// the byte length the host holds (`bytes`).
     struct Anchors: Equatable {
+        struct Point: Equatable { var u16: Int; var u8: Int }
         var length16: Int
         var bytes: Int
-        var prefix16: Int, prefix8: Int
-        var suffix16: Int, suffix8: Int
+        /// Most recent first; on character boundaries.
+        var points: [Point]
+        static let capacity = 6
     }
+
+    /// UTF-16 units `utf8Count` read (tests: bounded work per keystroke).
+    nonisolated(unsafe) private(set) static var unitsCounted = 0
 
     /// The fast path's splice: the byte offset of the edit, the bytes it
     /// deleted, the text's byte length after it, and new anchors, from the
@@ -3168,41 +3176,54 @@ enum EngineV3Edits {
     /// change in length, and the byte length before (`base`). `anchors`
     /// from the previous edit spare counting the text far from the edit; a
     /// stale or unusable one is counted from the ends (the old way).
-    static func fastSplice(text: NSString, edited r: NSRange, delta: Int, base: Int,
-                           anchors: Anchors?) -> (prefix: Int, delete: Int, total: Int, anchors: Anchors) {
+    /// `deletedBytes(prefix, units)`, when the caller holds the old text,
+    /// gives the UTF-8 length of the `units` UTF-16 units the edit replaced,
+    /// which start at byte `prefix` (nil: count the text after the edit).
+    static func fastSplice(text: NSString, edited r: NSRange, delta: Int, base: Int, anchors: Anchors?,
+                           deletedBytes: ((_ prefix: Int, _ units: Int) -> Int?)? = nil)
+        -> (prefix: Int, delete: Int, total: Int, anchors: Anchors) {
         let length = text.length, oldLength = length - delta
-        let a = anchors.flatMap { $0.length16 == oldLength && $0.bytes == base ? $0 : nil }
-        // Before the edit the text is the old one: from an anchor at or
-        // before the edit (no edit since was before it), else from 0.
-        let prefix: Int
-        if let a, r.location >= a.prefix16 {
-            prefix = a.prefix8 + utf8Count(text, NSRange(location: a.prefix16, length: r.location - a.prefix16))
-        } else {
-            prefix = utf8Count(text, NSRange(location: 0, length: r.location))
+        let points = anchors.flatMap { $0.length16 == oldLength && $0.bytes == base ? $0.points : nil } ?? []
+        let replaced = r.length - delta // UTF-16 units the edit removed
+        let oldEnd = r.location + replaced
+        func count(_ from: Int, _ to: Int) -> Int {
+            guard to > from else { return 0 }
+            unitsCounted &+= to - from
+            return utf8Count(text, NSRange(location: from, length: to - from))
         }
-        let insertBytes = utf8Count(text, r)
-        let end = NSMaxRange(r), tail = length - end
-        let suffix: Int
-        if r.length - delta == 0 {
-            suffix = base - prefix // nothing deleted: every old byte after the edit
-        } else if let a, tail >= oldLength - a.suffix16 {
-            // the anchored end is after the edit (in the new text it starts
-            // at length - (oldLength - suffix16)), so unchanged
-            let from = length - (oldLength - a.suffix16)
-            suffix = a.suffix8 + utf8Count(text, NSRange(location: end, length: from - end))
+        // Before the edit the text is the old one: from the nearest point at
+        // or before the edit, else from 0.
+        var before = Anchors.Point(u16: 0, u8: 0)
+        for p in points where p.u16 <= r.location && p.u16 > before.u16 { before = p }
+        let prefix = before.u8 + count(before.u16, r.location)
+        let insertBytes = count(r.location, NSMaxRange(r))
+        let delete: Int
+        if replaced == 0 {
+            delete = 0
+        } else if let d = deletedBytes?(prefix, replaced), d >= 0, prefix + d <= base {
+            delete = d
         } else {
-            suffix = utf8Count(text, NSRange(location: end, length: tail))
+            // The bytes after the edit, from the nearest point at or after its
+            // old end (in the new text it sits `delta` further), else the end.
+            var after = Anchors.Point(u16: oldLength, u8: base)
+            for p in points where p.u16 >= oldEnd && p.u16 < after.u16 { after = p }
+            let suffix = (base - after.u8) + count(NSMaxRange(r), after.u16 + delta)
+            delete = base - prefix - suffix
         }
-        let delete = base - prefix - suffix
-        let total = prefix + insertBytes + suffix
-        // New anchors: the suffix at the edit's end; the prefix up to 256
-        // units before the edit (a few backspaces stay after it), on a
-        // character boundary (never inside a surrogate pair).
+        let total = base - delete + insertBytes
+        // New points: up to 256 units before the edit (a few backspaces stay
+        // after it), on a character boundary (never inside a surrogate pair),
+        // and the edit's end; then the earlier ones outside the edit.
         var p = max(0, r.location - 256)
         if p > 0 { p = text.rangeOfComposedCharacterSequence(at: p).location }
-        let p8 = prefix - utf8Count(text, NSRange(location: p, length: r.location - p))
-        return (prefix, delete, total,
-                Anchors(length16: length, bytes: total, prefix16: p, prefix8: p8, suffix16: end, suffix8: suffix))
+        var next = [Anchors.Point(u16: p, u8: prefix - count(p, r.location)),
+                    Anchors.Point(u16: NSMaxRange(r), u8: prefix + insertBytes)]
+        for q in points {
+            let moved: Anchors.Point
+            if q.u16 <= r.location { moved = q } else if q.u16 >= oldEnd { moved = .init(u16: q.u16 + delta, u8: q.u8 + total - base) } else { continue }
+            if next.count < Anchors.capacity, !next.contains(where: { $0.u16 == moved.u16 }) { next.append(moved) }
+        }
+        return (prefix, delete, total, Anchors(length16: length, bytes: total, points: next))
     }
 
     /// The shortest single splice turning `old` into `new` (common prefix
