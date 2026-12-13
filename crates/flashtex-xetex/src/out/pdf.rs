@@ -117,6 +117,14 @@ struct Writer<'a> {
     /// For a native font with CID-keyed CFF outlines: each glyph id's CID
     /// (the font's charset), which the content stream writes as the code.
     cids: BTreeMap<u16, BTreeMap<u16, u16>>,
+    /// For a `Type1C` font: its subset and `BaseFont`, made before any font
+    /// is written because it drops codes from `used` that the encodings
+    /// the fonts share then leave out (`pdf_close_fonts` loads every font
+    /// before it completes the encodings).
+    /// (With the codes the pages use, for the ToUnicode of the CFF's own
+    /// encoding, made before.)
+    #[allow(clippy::type_complexity)]
+    type1c: BTreeMap<u16, Result<(super::type1c::Subset, String, BTreeSet<u16>), String>>,
     /// The Adobe Glyph List, as xdvipdfmx loads it (`agl_init_map`), read
     /// when a font first needs a glyph name's text (a resident engine's
     /// runs share it: `FontCache::agl`).
@@ -164,6 +172,7 @@ impl<'a> Writer<'a> {
             encodings: BTreeMap::new(),
             page_group: Vec::new(),
             cids: BTreeMap::new(),
+            type1c: BTreeMap::new(),
             agl: None,
             faces: HashMap::new(),
             warnings: Vec::new(),
@@ -285,6 +294,41 @@ impl<'a> Writer<'a> {
             }
         }
         self.used = all_used;
+        let ids: Vec<u16> = self.used.keys().copied().collect();
+        for id in ids {
+            let Some(r) = doc.fonts.resource(id) else {
+                continue;
+            };
+            let ResKind::Type1C {
+                ps_name, encoding, ..
+            } = &r.kind
+            else {
+                continue;
+            };
+            let used = self.used.get(&id).cloned().unwrap_or_default();
+            let mut codes = [false; 256];
+            for &c in &used {
+                if let Some(u) = codes.get_mut(c as usize) {
+                    *u = true;
+                }
+            }
+            let base = format!("{}+{ps_name}", subset_tag(ps_name, &used));
+            let made = super::type1c::open(&r.program, 0)
+                .ok_or_else(|| format!("{ps_name}: not a CFF font"))
+                .and_then(|(cff, _)| {
+                    super::type1c::subset(cff, encoding, &codes, base.as_bytes())
+                        .map_err(|e| format!("{ps_name}: {e}"))
+                });
+            if let Ok(s) = &made {
+                let kept: BTreeSet<u16> = used
+                    .iter()
+                    .copied()
+                    .filter(|&c| c > 255 || s.used[c as usize])
+                    .collect();
+                self.used.insert(id, kept);
+            }
+            self.type1c.insert(id, made.map(|s| (s, base, used)));
+        }
         for i in 0..doc.pages.len() {
             self.page(i)?;
         }
@@ -752,9 +796,11 @@ impl<'a> Writer<'a> {
                     let fr = doc.fonts.resource(*font);
                     let (two_byte, adjust) = match fr.map(|r| &r.kind) {
                         Some(ResKind::Native { .. }) => (true, None),
-                        Some(ResKind::Type1 { slant, extend, .. })
-                            if *slant != 0 || *extend != 0 =>
-                        {
+                        Some(
+                            ResKind::Type1 { slant, extend, .. }
+                            | ResKind::TrueType { slant, extend, .. }
+                            | ResKind::Type1C { slant, extend, .. },
+                        ) if *slant != 0 || *extend != 0 => {
                             let e = if *extend != 0 {
                                 *extend as f64 / 1000.0
                             } else {
@@ -1170,6 +1216,35 @@ impl<'a> Writer<'a> {
                 enc,
                 ..
             } => self.type1_font(num, &r, ps_name, encoding, enc.as_deref(), &used),
+            ResKind::Type1C { encoding, enc, .. } => {
+                self.type1c_font(num, &r, encoding, enc.as_deref(), &used)
+            }
+            ResKind::TrueType {
+                ps_name,
+                encoding,
+                enc,
+                ..
+            } => self.truetype_font(
+                num,
+                &r,
+                ps_name,
+                encoding.as_deref().map(|e| &e[..]),
+                enc.as_deref(),
+                &used,
+            ),
+            ResKind::Pk {
+                pk,
+                point_size,
+                encoding,
+                enc,
+            } => self.pk_font(
+                num,
+                pk,
+                *point_size,
+                encoding.as_deref().map(|e| &e[..]),
+                enc.as_deref(),
+                &used,
+            ),
             ResKind::Missing => {
                 // nothing can draw it; Helvetica stands in so the PDF is valid
                 self.object(num, b"<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>");
@@ -1246,7 +1321,7 @@ impl<'a> Writer<'a> {
         };
         let d = format!(
             "<</Type /FontDescriptor /FontName /{base}{}{}>>",
-            info.descriptor_entries(std_vw),
+            info.descriptor_entries(std_vw, true),
             file.unwrap_or_default(),
         );
         self.object(fd, d.as_bytes());
@@ -1419,6 +1494,219 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// pkfont.c's `pdf_font_load_pkfont`: the Type 3 font of a PK file's
+    /// glyphs used, each glyph procedure a compressed stream. With an
+    /// `.enc` file (`enc`), `pdf_close_fonts` then adds that file's shared
+    /// `/Encoding` and ToUnicode, as to every simple font but TrueType.
+    fn pk_font(
+        &mut self,
+        num: u32,
+        pk: &[u8],
+        point_size: f64,
+        encoding: Option<&[Vec<u8>]>,
+        enc: Option<&(Vec<u8>, Vec<u8>)>,
+        used: &BTreeSet<u16>,
+    ) -> Result<(), String> {
+        let t = super::pkfont::load(pk, used, point_size, encoding)?;
+        let mut procs = String::new();
+        for (_, name, proc) in &t.procs {
+            let o = self.alloc();
+            self.stream(o, b"", proc, true);
+            let _ = write!(procs, "/{} {o} 0 R ", String::from_utf8_lossy(name));
+        }
+        let cp = self.alloc();
+        self.object(cp, format!("<<{procs}>>").as_bytes());
+        let own = match &t.differences {
+            Some(d) => {
+                let e = self.alloc();
+                self.object(
+                    e,
+                    format!("<</Type /Encoding /Differences [{d} ]>>").as_bytes(),
+                );
+                format!(" /Encoding {e} 0 R")
+            }
+            None => String::new(),
+        };
+        let wa = self.alloc();
+        let mut w = String::from("[");
+        for v in &t.widths {
+            let _ = write!(w, " {}", n(*v, 8));
+        }
+        w.push_str(" ]");
+        self.object(wa, w.as_bytes());
+        let shared = match (enc, encoding) {
+            (Some((ident, enc_name)), Some(names)) => {
+                let (entry, tu) = self.shared_encoding(ident, enc_name, names);
+                let tu = tu
+                    .map(|t| format!(" /ToUnicode {t} 0 R"))
+                    .unwrap_or_default();
+                format!("{entry}{tu}")
+            }
+            _ => String::new(),
+        };
+        let [x0, y0, x1, y1] = t.bbox;
+        let s = n(t.scale, 8);
+        let d = format!(
+            "<</Type /Font /Subtype /Type3 /CharProcs {cp} 0 R /Resources <</ProcSet [/PDF /ImageB]>>{own} /FontBBox [{} {} {} {}] /Widths {wa} 0 R /FontMatrix [{s} 0 0 {s} 0 0] /FirstChar {} /LastChar {}{shared}>>",
+            n(x0, 8),
+            n(y0, 8),
+            n(x1, 8),
+            n(y1, 8),
+            t.first,
+            t.last
+        );
+        self.object(num, d.as_bytes());
+        Ok(())
+    }
+
+    /// A TFM font drawn by a TrueType file, as `pdf_font_load_truetype`
+    /// writes it ([`super::ttsimple`]): `/Subtype /TrueType`, the subset
+    /// program as `FontFile2`, the descriptor `tt_get_fontdesc` gives a
+    /// simple font (no `/Style`), and `Widths` from the font's `hmtx`. With
+    /// an `.enc` file no `/Encoding` (`pdf_close_fonts` writes one for a
+    /// TrueType font only for a predefined encoding, which an `.enc` file is
+    /// not) and the encoding's shared ToUnicode; without one
+    /// `/MacRomanEncoding` and no ToUnicode.
+    fn truetype_font(
+        &mut self,
+        num: u32,
+        r: &FontRes,
+        ps_name: &str,
+        encoding: Option<&[Vec<u8>]>,
+        enc: Option<&(Vec<u8>, Vec<u8>)>,
+        used: &BTreeSet<u16>,
+    ) -> Result<(), String> {
+        let mut codes = [false; 256];
+        for &c in used {
+            if let Some(u) = codes.get_mut(c as usize) {
+                *u = true;
+            }
+        }
+        let agl = self.agl();
+        let simple = super::ttsimple::build(&r.program, 0, encoding, &codes, &agl)
+            .map_err(|e| format!("{ps_name}: {e}"))?;
+        let info = FaceInfo::read(&r.program, 0);
+        let tag = subset_tag(ps_name, used);
+        let base = format!("{tag}+{ps_name}");
+        let ff = self.alloc();
+        let d = format!(" /Length1 {}", simple.font_file.len());
+        self.stream(ff, d.as_bytes(), &simple.font_file, true);
+        let fd = self.alloc();
+        let d = format!(
+            "<</Type /FontDescriptor /FontName /{base}{} /FontFile2 {ff} 0 R>>",
+            info.descriptor_entries(None, false)
+        );
+        self.object(fd, d.as_bytes());
+        let (first, last) = match (used.iter().next(), used.iter().next_back()) {
+            (Some(&f), Some(&l)) => (f.min(255), l.min(255)),
+            _ => (0, 0),
+        };
+        let mut wa = String::from("[");
+        for c in first..=last {
+            let _ = write!(wa, " {}", n(simple.widths[c as usize], 8));
+        }
+        wa.push_str(" ]");
+        let (enc_entry, tu) = match (enc, encoding) {
+            (Some((ident, enc_name)), Some(names)) => {
+                let (_, tu) = self.shared_encoding(ident, enc_name, names);
+                (String::new(), tu)
+            }
+            _ => (" /Encoding /MacRomanEncoding".to_string(), None),
+        };
+        let tu = tu
+            .map(|t| format!(" /ToUnicode {t} 0 R"))
+            .unwrap_or_default();
+        let d = format!(
+            "<</Type /Font /Subtype /TrueType /BaseFont /{base} /FirstChar {first} /LastChar {last} /Widths {wa}{enc_entry} /FontDescriptor {fd} 0 R{tu}>>"
+        );
+        self.object(num, d.as_bytes());
+        Ok(())
+    }
+
+    /// A TFM font drawn by an OpenType (CFF) file, as
+    /// `pdf_font_load_type1c` writes it ([`super::type1c`]): `/Subtype
+    /// /Type1` with the subset as `FontFile3` (`/Subtype /Type1C`), the
+    /// descriptor `tt_get_fontdesc` gives a simple font with the Private
+    /// DICT's `StdVW` as `/StemV` and the `/CharSet`, `Widths` from the
+    /// charstrings. With an `.enc` file the shared `/Encoding` and
+    /// ToUnicode, as for Type 1; with the CFF's own encoding no `/Encoding`
+    /// and a ToUnicode named after the font.
+    fn type1c_font(
+        &mut self,
+        num: u32,
+        r: &FontRes,
+        encoding: &[Vec<u8>],
+        enc: Option<&(Vec<u8>, Vec<u8>)>,
+        used: &BTreeSet<u16>,
+    ) -> Result<(), String> {
+        let (sub, base, orig) = match self.type1c.get(&r.id) {
+            Some(Ok((s, b, u))) => (
+                (
+                    s.program.clone(),
+                    s.widths,
+                    s.used,
+                    s.charset.clone(),
+                    s.std_vw,
+                    s.glyphs,
+                ),
+                b.clone(),
+                u.clone(),
+            ),
+            Some(Err(e)) => return Err(e.clone()),
+            None => return Err("Type1C font not prepared".into()),
+        };
+        let (program, widths, kept, charset, std_vw, glyphs) = sub;
+        let info = FaceInfo::read(&r.program, 0);
+        let ff = self.alloc();
+        self.stream(ff, b" /Subtype /Type1C", &program, true);
+        let mut cs = Vec::new();
+        super::pdfobj::write_string(&charset, &mut cs);
+        let fd = self.alloc();
+        let d = format!(
+            "<</Type /FontDescriptor /FontName /{base}{} /CharSet {} /FontFile3 {ff} 0 R>>",
+            info.descriptor_entries(std_vw, false),
+            String::from_utf8_lossy(&cs)
+        );
+        self.object(fd, d.as_bytes());
+        // add_SimpleMetrics
+        let codes: Vec<u16> = (0..256u16).filter(|&c| kept[c as usize]).collect();
+        let (first, last, wa) = match (codes.first(), codes.last()) {
+            (Some(&f), Some(&l)) if glyphs > 1 => {
+                let mut wa = String::from("[");
+                for c in f..=l {
+                    let w = if kept[c as usize] {
+                        (widths[c as usize] / 0.1 + 0.5).floor() * 0.1
+                    } else {
+                        0.0
+                    };
+                    let _ = write!(wa, " {}", n(w, 8));
+                }
+                wa.push_str(" ]");
+                (f, l, wa)
+            }
+            _ => (0, 0, "[ 0 ]".to_string()),
+        };
+        let (enc_entry, tu) = match enc {
+            Some((ident, enc_name)) => self.shared_encoding(ident, enc_name, encoding),
+            None => {
+                let name = format!("{base}-UTF16");
+                (
+                    String::new(),
+                    self.type1_to_unicode(name.as_bytes(), encoding, &orig),
+                )
+            }
+        };
+        let _ = used;
+        let tu = tu
+            .map(|t| format!(" /ToUnicode {t} 0 R"))
+            .unwrap_or_default();
+        let d = format!(
+            "<</Type /Font /Subtype /Type1 /BaseFont /{base} /FirstChar {first} /LastChar {last} /Widths {wa}{enc_entry} /FontDescriptor {fd} 0 R{tu}>>"
+        );
+        self.object(num, d.as_bytes());
+        Ok(())
+    }
+
     /// An `.enc` file's encoding as the fonts using it share it (written at
     /// its first font): the `/Encoding` entry (`create_encoding_resource`:
     /// `/BaseEncoding /WinAnsiEncoding` when `is_similar_charset`, and
@@ -1434,16 +1722,28 @@ impl<'a> Writer<'a> {
             return e.clone();
         }
         let mut union = BTreeSet::new();
+        let mut type3 = false;
         for (id, u) in &self.used {
-            if let Some(ResKind::Type1 { enc: Some(e), .. }) =
-                self.doc.fonts.resource(*id).map(|r| &r.kind)
+            // (`pdf_encoding_add_usedchars`: every simple font using it,
+            // Type 3 too)
+            let kind = self.doc.fonts.resource(*id).map(|r| &r.kind);
+            if let Some(
+                ResKind::Type1 { enc: Some(e), .. }
+                | ResKind::TrueType { enc: Some(e), .. }
+                | ResKind::Type1C { enc: Some(e), .. }
+                | ResKind::Pk { enc: Some(e), .. },
+            ) = kind
             {
                 if e.0 == ident {
                     union.extend(u.iter().copied());
+                    type3 |= matches!(kind, Some(ResKind::Pk { .. }));
                 }
             }
         }
-        let (base, diffs) = encoding_differences(encoding, &union);
+        // `pdf_encoding_complete`'s `with_base`: no base encoding for one a
+        // Type 3 font uses (`FLAG_USED_BY_TYPE3`) before PDF 1.4
+        let with_base = !type3 || self.doc.version >= (1, 4);
+        let (base, diffs) = encoding_differences(encoding, &union, with_base);
         let entry = if !diffs.is_empty() {
             let e = self.alloc();
             let d = format!(
@@ -2355,9 +2655,10 @@ impl FaceInfo {
     /// `/Ascent`, `/Descent`, `/StemV` (`stem_v`, or a CFF's own `StdVW`),
     /// `/CapHeight` (and `/XHeight`) from an `OS/2` of version 2 exactly,
     /// else the typo ascender, `/AvgWidth` when not 0, `/FontBBox` from
-    /// `head`, `/ItalicAngle` from `post`, `/Flags`, `/Style` with the
-    /// Panose bytes. Numbers to eight decimals, as dvipdfmx's `p_dtoa`.
-    fn descriptor_entries(&self, stem_v: Option<f64>) -> String {
+    /// `head`, `/ItalicAngle` from `post`, `/Flags`, and with `style` (a
+    /// CID-keyed font, not a simple TrueType one) `/Style` with the Panose
+    /// bytes. Numbers to eight decimals, as dvipdfmx's `p_dtoa`.
+    fn descriptor_entries(&self, stem_v: Option<f64>, style: bool) -> String {
         let u = |v: i16| fmt_num(self.pdfunit(v as f64), 8);
         let mut d = String::new();
         let _ = write!(
@@ -2391,6 +2692,9 @@ impl FaceInfo {
             fmt_num(self.italic_angle, 8),
             self.flags()
         );
+        if !style {
+            return d;
+        }
         let mut panose = Vec::with_capacity(12);
         panose.extend_from_slice(&self.family_class.to_be_bytes());
         panose.extend_from_slice(&self.panose);
@@ -2558,7 +2862,11 @@ fn push_hex_tj(c: &mut Vec<u8>, code: u32, width: usize) {
 /// `.notdef` counting as alike), then `make_encoding_differences`
 /// (`pdfencoding.c`): the used codes whose glyph differs from the base's,
 /// a run's first code before its names; `.notdef` is no glyph.
-fn encoding_differences(encoding: &[Vec<u8>], used: &BTreeSet<u16>) -> (bool, String) {
+fn encoding_differences(
+    encoding: &[Vec<u8>],
+    used: &BTreeSet<u16>,
+    with_base: bool,
+) -> (bool, String) {
     let glyph = |c: usize| {
         encoding
             .get(c)
@@ -2567,7 +2875,7 @@ fn encoding_differences(encoding: &[Vec<u8>], used: &BTreeSet<u16>) -> (bool, St
     let same = (0..256)
         .filter(|&c| glyph(c).is_none_or(|n| n.as_slice() == WIN_ANSI[c].as_bytes()))
         .count();
-    let base = same >= 64;
+    let base = with_base && same >= 64;
     let mut diffs = String::new();
     let mut skipping = true;
     for (c, win) in WIN_ANSI.iter().enumerate() {
@@ -3378,7 +3686,7 @@ mod tests {
             .chain(128..140)
             .collect();
         assert_eq!(
-            encoding_differences(&ec, &used),
+            encoding_differences(&ec, &used, true),
             (
                 true,
                 " 128 /Abreve /Aogonek /Cacute /Ccaron /Dcaron /Ecaron /Eogonek /Gbreve /Lacute /Lcaron /Lslash /Nacute".to_string()
@@ -3387,7 +3695,7 @@ mod tests {
         // fewer than 64 codes like WinAnsi: no base, every used glyph
         let other: Vec<Vec<u8>> = (0..256).map(|c| format!("g{c}").into_bytes()).collect();
         assert_eq!(
-            encoding_differences(&other, &[3u16, 4, 9].into_iter().collect()),
+            encoding_differences(&other, &[3u16, 4, 9].into_iter().collect(), true),
             (false, " 3 /g3 /g4 9 /g9".to_string())
         );
     }
@@ -3748,7 +4056,7 @@ mod tests {
             let data = std::fs::read(path).unwrap();
             let font = flashtex_pdf::truetype::TrueTypeFont::parse(data.clone()).unwrap();
             let std_vw = super::super::cffcid::private_value(font.cff_table().unwrap(), 11);
-            FaceInfo::read(&data, 0).descriptor_entries(std_vw)
+            FaceInfo::read(&data, 0).descriptor_entries(std_vw, true)
         };
         assert_eq!(
             entries("lmmono10-regular.otf"),
@@ -3769,7 +4077,7 @@ mod tests {
             ..FaceInfo::default()
         };
         assert_eq!(
-            none.descriptor_entries(None),
+            none.descriptor_entries(None, true),
             " /Ascent 430 /Descent -59 /StemV 87 /CapHeight 430 \
              /FontBBox [0 0 0 0] /ItalicAngle 0 /Flags 6 \
              /Style <</Panose (\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000)>>"

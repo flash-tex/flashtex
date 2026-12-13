@@ -19,7 +19,9 @@ pub const LIST_FILES: [&str; 3] = ["texglyphlist.txt", "pdfglyphlist.txt", "glyp
 /// later ones are only its `alternate`s).
 #[derive(Default)]
 pub struct Agl {
-    map: HashMap<Vec<u8>, Vec<i32>>,
+    /// Each name's entries in the order loaded: the first, then its
+    /// `alternate`s.
+    map: HashMap<Vec<u8>, Vec<Vec<i32>>>,
 }
 
 /// `modifiers[]`.
@@ -155,13 +157,13 @@ impl Agl {
             if unicodes.is_empty() {
                 continue; // "AGL entry ignored (no mapping)"
             }
-            self.map.entry(name).or_insert(unicodes);
+            self.map.entry(name).or_default().push(unicodes);
         }
     }
 
     /// `agl_lookup_list`.
     fn lookup(&self, name: &[u8]) -> Option<&Vec<i32>> {
-        self.map.get(name)
+        self.map.get(name).and_then(|e| e.first())
     }
 
     /// The entry of one name component: its own, unless it has none or a
@@ -386,6 +388,20 @@ fn guess_name(g: &[u8]) -> Option<usize> {
 
 /// `agl_normalized_name`'s `name`: before a `.`; a small capital's
 /// lower-case base; else without a variant key.
+/// `agl_lookup_list` with its `alternate`s: every entry of `name` (their
+/// Unicode values), and the entries' normalized name when they have a
+/// suffix (`agl_normalized_name`: `a.sc`, `Asmall`, `onesuperior`), which
+/// truetype.c's `findparanoiac` looks up instead.
+pub fn entries<'a>(agl: &'a Agl, name: &[u8]) -> (&'a [Vec<i32>], Option<Vec<u8>>) {
+    let all = agl.map.get(name).map_or(&[][..], |e| &e[..]);
+    let base = normalized_name(name);
+    let suffix = match name.iter().position(|&b| b == b'.') {
+        Some(dot) => dot + 1 < name.len(),
+        None => base.len() != name.len(),
+    };
+    (all, suffix.then_some(base))
+}
+
 fn normalized_name(g: &[u8]) -> Vec<u8> {
     if let Some(dot) = g.iter().position(|&b| b == b'.') {
         return g[..dot].to_vec();
@@ -413,6 +429,18 @@ mod tests {
         a.load_list(b"Delta;2206\n");
         a.load_list(b"A;0041\na;0061\nf;0066\ni;0069\nDelta;0394\nepsilon;03B5\nparenleft;0028\nperiodcentered;00B7\nAacute;00C1\naacute;00E1\n");
         a
+    }
+
+    #[test]
+    fn entries_in_load_order() {
+        let a = agl();
+        // Delta: texglyphlist's, then its alternate from glyphlist
+        let (e, base) = entries(&a, b"Delta");
+        assert_eq!(e, &[vec![0x2206], vec![0x394]]);
+        assert_eq!(base, None);
+        // a small capital is looked up as its base (truetype.c's findparanoiac)
+        assert_eq!(entries(&a, b"Asmall").1, Some(b"a".to_vec()));
+        assert!(entries(&a, b"nosuchglyph").0.is_empty());
     }
 
     #[test]

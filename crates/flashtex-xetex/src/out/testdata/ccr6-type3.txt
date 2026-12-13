@@ -1,0 +1,137 @@
+68 /x44
+45.5 0 5 -1 41 33 d1
+q
+36 0 0 34 5 -1 cm
+BI
+/W 36
+/H 34
+/IM true
+/BPC 1
+ID 000001ffff0000001fff0000000fff00000003fff07ffc01fff07fff80fff07fffe07ff07ffff07ff07ffff83ff07ffff83ff07ffffc1ff07ffffc1ff07ffffe1ff07ffffe0ff07ffffe0ff07ffffe0ff07ffffe0ff07ffffe0ff07ffffe0ff07ffffe0ff07ffffe0ff07ffffe0ff07ffffc1ff07ffffc1ff07ffff81ff07ffff83ff07ffff03ff07fffe07ff07fff80fff07ffc01ff00000003ff00000007ff0000001fff000001ffff
+EI
+Q
+87 /x57
+60.5 0 2 -2 59 33 d1
+q
+57 0 0 35 2 -2 cm
+BI
+/W 57
+/H 35
+/IM true
+/BPC 1
+ID 0007fe000ff8007f0007fe000ff8007f0007fe000ff8007f0007fe000ff8007ff83fff80ffff0ffff83fff807fff0ffff83fff807fff0ffffc1fff007ffe1ffffc1fff083ffe1ffffc1fff183ffe1ffffe0ffe183ffc3ffffe0ffe1c1ffc3ffffe0ffe1c1ffc3fffff07fc3c1ff87fffff07fc3e0ff87fffff07fc3e0ff87fffff83f87e0ff0ffffff83f87f07f0ffffff83f87f07f0ffffffc1f0ff07e1ffffffc1f0ff83e1ffffffc1f0ff83e1ffffffe0f1ffc3c3ffffffe0e1ffc1c3ffffffe0e1ffc1c3fffffff0e3ffe1c7fffffff043ffe187fffffff043ffe087fffffff847fff08ffffffff807fff00ffffffff807fff00ffffffffc0ffff81ffffffffc0ffff81ffffffffc0ffff81ffffffffe1ffffc3fffff
+EI
+Q
+97 /x61
+29.9 0 3 -1 29 22 d1
+q
+26 0 0 23 3 -1 cm
+BI
+/W 26
+/H 23
+/IM true
+/BPC 1
+ID f801ffffe0007fffc0001fffc0000fffc1fc0fffe3ff07ffffff87ffffff87ffffff87ffff8007fff80007ffe00007ffc01f87ff81ff87ff07ff87ff07ff87ff07ff87ff03ff07ff81fc07ff8000003fc000403fe001c03ff00ff03f
+EI
+Q
+101 /x65
+27.2 0 3 -1 24 22 d1
+q
+21 0 0 23 3 -1 cm
+BI
+/W 21
+/H 23
+/IM true
+/BPC 1
+ID ff01fff8007ff0003fe0001fc0fc0f81fe0f83ff0703ff8700000700000700000700000707ffff07ffff03ffff83ff8781ff8780ff07c03e0fe0001ff0003ffc007fff01ff
+EI
+Q
+103 /x67
+30.4 0 3 -12 28 23 d1
+q
+25 0 0 35 3 -12 cm
+BI
+/W 25
+/H 35
+/IM true
+/BPC 1
+ID ffffc1fffe0780fff800007fe000007fe000387fc1f838ffc3fc3fff87fe1fff87fe1fff87fe1fff87fe1fff87fe1fffc3fc3fffc1f83fffe0007fffc0007fffc001ffff8607ffff87ffffffc7ffffffc0003fffc00007ffc00003ff800001ff87ff81ff0fffe0ff0ffff0ff0ffff0ff0ffff0ff07ffe0ff81ff81ffc00003ffe00007fff0000ffffe007fff
+EI
+Q
+120 /x78
+32.5 0 2 -1 31 22 d1
+q
+29 0 0 23 2 -1 cm
+BI
+/W 29
+/H 23
+/IM true
+/BPC 1
+ID 800f000f800f000f800f000f800f000ffe1fc3fffe0f87ffff070fffff861fffffc01fffffe03ffffff07ffffff07fffffe03fffffc01fffff821fffff870fffff0f87fffe1fc3fffc3fe1ff000f8007000f8007000f8007000f8007
+EI
+Q
+39 /x27
+17.5 0 6 18 13 34 d1
+q
+7 0 0 16 6 18 cm
+BI
+/W 7
+/H 16
+/IM true
+/BPC 1
+ID 8604080000103870e0810b1468c0a36f
+EI
+Q
+44 /x2C
+17.5 0 6 -11 13 5 d1
+q
+7 0 0 16 6 -11 cm
+BI
+/W 7
+/H 16
+/IM true
+/BPC 1
+ID 8604080000103870e0810b1468c0a36f
+EI
+Q
+61 /x3D
+46.6 0 4 3 43 20 d1
+q
+39 0 0 17 4 3 cm
+BI
+/W 39
+/H 17
+/IM true
+/BPC 1
+ID 000000000100000000010000000001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff000000000100000000010000000001
+EI
+Q
+91 /x5B
+17.5 0 6 -13 16 36 d1
+q
+10 0 0 49 6 -13 cm
+BI
+/W 10
+/H 49
+/IM true
+/BPC 1
+ID 003f003f003f1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff1fff003f003f003f
+EI
+Q
+45 /x2D
+20.8 0 2 9 17 13 d1
+q
+15 0 0 4 2 9 cm
+BI
+/W 15
+/H 4
+/IM true
+/BPC 1
+ID 0001000100010001
+EI
+Q
+Differences [ 39 /x27 44 /x2C /x2D 61 /x3D 68 /x44 87 /x57 91 /x5B 97 /x61 101 /x65 103 /x67 120 /x78 ]
+FontBBox [2 -13 59 36]
+Widths [17.5 0 0 0 0 17.5 20.8 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 46.6 0 0 0 0 0 0 45.5 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 60.5 0 0 0 17.5 0 0 0 0 0 29.9 0 0 0 27.2 0 30.4 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 32.5]
+FontMatrix 0.020075
+FirstChar 39 LastChar 120
