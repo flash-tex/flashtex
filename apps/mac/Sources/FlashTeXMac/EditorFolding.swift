@@ -39,8 +39,12 @@ enum EditorFolding {
             NSRange(location: header.location, length: max(0, NSMaxRange(hidden) - header.location))
         }
 
+        /// `hidden` ends with a line break: a caret at its end is on the next
+        /// line, not in this region.
+        var endsAtLineStart = false
+
         func contains(_ caret: Int) -> Bool {
-            range.location <= caret && caret <= NSMaxRange(range)
+            range.location <= caret && (caret < NSMaxRange(range) || (caret == NSMaxRange(range) && !endsAtLineStart))
         }
     }
 
@@ -69,7 +73,8 @@ enum EditorFolding {
         guard hiddenStart < end else { return nil }
         let header = NSRange(location: lineStart, length: nl - lineStart)
         let hidden = NSRange(location: hiddenStart, length: end - hiddenStart)
-        return Region(kind: kind, header: header, hidden: hidden)
+        let last = text.character(at: end - 1)
+        return Region(kind: kind, header: header, hidden: hidden, endsAtLineStart: last == 0x0A || last == 0x0D)
     }
 
     /// `p`, or past the newline that ends its line when only blanks follow
