@@ -318,6 +318,9 @@ pub struct Report {
     /// READ-TRACK (`crate::dormant`): those pages were kept past a line the
     /// old run had read but did not use before `rerun_from`.
     pub dormant: bool,
+    /// After the convergence `\end{document}` went on from the old run's
+    /// checkpoint inside it, not from its last page's (`end_kept`).
+    pub end_kept: bool,
     /// Pages this compile typeset.
     pub rerun_pages: usize,
     pub pages: usize,
@@ -416,7 +419,7 @@ pub struct Report {
 impl Report {
     pub fn json(&self) -> String {
         format!(
-            "{{\"mode\":\"{}\",\"cold_reason\":{},\"status\":{},\"paused\":{},\"restart_pages\":{},\"cursor\":{},\"restart_mid_page\":{},\"restart_preamble\":{},\"restart_midline\":{},\"revalidated\":{},\"revalidated_at_read\":{},\"arm_revalidated\":{},\"preamble_patched\":{},\"restart_gap\":{},\"converged_at\":{},\"rerun_from\":{},\"dormant\":{},\"rerun_pages\":{},\"pages\":{},\"find_s\":{:.6},\"key_s\":{:.6},\"changes_s\":{:.6},\"restore_s\":{:.6},\"page_s\":{:.6},\"total_s\":{:.6},\"tests\":{},\"test_s\":{:.6},\"log_bytes\":{},\"checkpoints\":{},\"diffs\":{:?},\"page_times\":[{}],\"edited\":{},\"passes\":{},\"pass_modes\":{:?},\"pass_s\":[{}],\"oscillation\":{},\"ck_stats\":{},\"l5\":{:?},\"rs_events\":{},\"preempted\":{},\"deferred\":{},\"dead_cells\":{},\"s1_pages\":{},\"s1_error\":{},\"s1_fill_converged\":{}}}",
+            "{{\"mode\":\"{}\",\"cold_reason\":{},\"status\":{},\"paused\":{},\"restart_pages\":{},\"cursor\":{},\"restart_mid_page\":{},\"restart_preamble\":{},\"restart_midline\":{},\"revalidated\":{},\"revalidated_at_read\":{},\"arm_revalidated\":{},\"preamble_patched\":{},\"restart_gap\":{},\"converged_at\":{},\"rerun_from\":{},\"dormant\":{},\"rerun_pages\":{},\"pages\":{},\"find_s\":{:.6},\"key_s\":{:.6},\"changes_s\":{:.6},\"restore_s\":{:.6},\"page_s\":{:.6},\"total_s\":{:.6},\"tests\":{},\"test_s\":{:.6},\"log_bytes\":{},\"checkpoints\":{},\"diffs\":{:?},\"page_times\":[{}],\"edited\":{},\"passes\":{},\"pass_modes\":{:?},\"pass_s\":[{}],\"oscillation\":{},\"ck_stats\":{},\"l5\":{:?},\"rs_events\":{},\"preempted\":{},\"deferred\":{},\"dead_cells\":{},\"s1_pages\":{},\"s1_error\":{},\"s1_fill_converged\":{},\"end_kept\":{}}}",
             self.mode,
             self.cold_reason
                 .as_ref()
@@ -496,6 +499,7 @@ impl Report {
             self.s1_fill_converged
                 .map(|p| p.to_string())
                 .unwrap_or_else(|| "null".into()),
+            self.end_kept,
         )
     }
 }
@@ -3399,6 +3403,71 @@ fn check_mem(g: &mut Globals, page: usize) {
             }
         }
     }
+}
+
+/// The old run's checkpoint inside `\end{document}` (its newest, after
+/// `last`, its last page's) that the end may go on from after the
+/// convergence jump, when the end up to there read what the old run's did.
+///
+/// `\end{document}` re-runs after every jump (`end_point`): it re-reads the
+/// `.aux` the pages wrote, which the convergence test does not compare
+/// (`old_reads_end`). On *Infinite Descent* x2 that re-run was 1.5 G of a
+/// late keystroke's 2.4 G instructions. After the jump every output file
+/// holds the new run's bytes and then the old run's (`redo_to_remapped`),
+/// so the `.aux` the end reads back is the old run's exactly when its hash
+/// is the one the old run's read saw (`FileRead::seen`); every other file
+/// the end read is the same when its signature is. Then the state at `last`
+/// (the old run's, by the convergence) and the end's inputs are the old
+/// run's, and so is its state at each of its checkpoints: the old run's
+/// file positions in them are put right as in any old checkpoint after the
+/// convergence point (`Session::reloc`), the extra characters and `history`
+/// were put in from the convergence point on. Only the end's rest re-runs.
+/// Not with a line shift (its checkpoints may hold moved line numbers),
+/// READ-TRACK's dormant line, a changed lookup answer, an external effect
+/// in the end, or a read the journal cannot vouch for.
+fn end_kept(
+    g: &mut Globals,
+    jn: &system::ReadLog,
+    obs: &Obs,
+    last: CheckpointId,
+) -> Option<CheckpointId> {
+    if !obs.shifts.is_empty() || obs.dormant.is_some() || obs.changed_lookup_last.is_some() {
+        return None;
+    }
+    let chain = g.checkpoints();
+    let at = chain.iter().position(|&i| i == last)?;
+    let l = *chain.get(at + 1..)?.last()?;
+    let (a, b) = (g.record_of(last).ok()?, g.record_of(l).ok()?);
+    if a.effects_len != b.effects_len || b.reads.0 < a.reads.0 || b.reads.1 < a.reads.1 {
+        return None;
+    }
+    let norm = |p: &str| p.strip_prefix("./").unwrap_or(p).to_string();
+    let live = system::outputs_since(0);
+    let written = |p: &str| {
+        let p = norm(p);
+        obs.old_outputs.contains(&p) || live.iter().any(|o| norm(o) == p)
+    };
+    let mut now: HashMap<String, Option<[u64; 2]>> = HashMap::new();
+    for f in jn.files.get(a.reads.0..b.reads.0)? {
+        if f.closed_at.is_some() {
+            continue;
+        }
+        if f.path.is_empty() || obs.changed.iter().any(|c| norm(c) == norm(&f.path)) {
+            return None;
+        }
+        if written(&f.path) {
+            let seen = f.seen?;
+            let h = *now
+                .entry(system::out_key(&f.path))
+                .or_insert_with(|| system::content_hash(&f.path));
+            if h != Some(seen) {
+                return None;
+            }
+        } else if crate::fswatch::sig(&f.path) != Some(f.stat) {
+            return None;
+        }
+    }
+    Some(l)
 }
 
 /// Whether a differing word only records where bytes went in the PDF file
@@ -8236,11 +8305,20 @@ impl Session {
             // checkpoint (later ones may be past its re-read of the .aux),
             // or from the last page checkpoint before the old run's first
             // later barrier, which the run then re-does (`Obs::rerun_point`).
-            let last = match obs.rerun_from {
+            let mut last = match obs.rerun_from {
                 Some(m) => m,
                 None => self.end_point().ok_or("no checkpoint")?,
             };
             let g = self.g.as_mut().unwrap();
+            if obs.rerun_from.is_none() {
+                if let Some(l) = end_kept(g, &jn, &obs, last) {
+                    if self.opts.debug {
+                        eprintln!("[incr] the end goes on from the old run's {l}, not {last}");
+                    }
+                    last = l;
+                    rep.end_kept = true;
+                }
+            }
             let last_pages = *self.ck_pages.get(&last).unwrap_or(&self.pages.len());
             if obs.rerun_from.is_some() {
                 rep.rerun_from = Some(last_pages);
@@ -8811,6 +8889,14 @@ fn thin(
     let (aux_done, aux_point) = (g.layer().aux_done, g.layer().aux_point);
     // the last page's checkpoint: where `\end{document}` re-runs from
     let last_page = pages.iter().max_by_key(|(_, &j)| j).map(|(&c, _)| c);
+    // ... and the newest checkpoint after it, inside `\end{document}`,
+    // where it may go on from (`end_kept`)
+    let end_ck = g.checkpoints().last().copied().filter(|id| {
+        !pages.contains_key(id)
+            && last_page.is_some_and(|lp| {
+                ck_pages.get(id).copied().unwrap_or(0) >= pages.get(&lp).copied().unwrap_or(0)
+            })
+    });
     // The checkpoints between the preamble's lines (`Point::PreambleLine`):
     // a preamble edit restarts at one (`Session::preamble_restart`) wherever
     // the cursor is, and they have no pages before them, so the distance
@@ -8840,6 +8926,7 @@ fn thin(
             || Some(id) == aux_done
             || Some(id) == aux_point
             || Some(id) == last_page
+            || Some(id) == end_ck
             || preamble.contains(&id)
     };
     let near = |id: CheckpointId| {
@@ -8883,6 +8970,7 @@ fn thin(
                 || Some(id) == aux_done
                 || Some(id) == aux_point
                 || Some(id) == last_page
+                || Some(id) == end_ck
                 || preamble.contains(&id)
             {
                 return true;
