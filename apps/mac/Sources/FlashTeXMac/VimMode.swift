@@ -335,6 +335,19 @@ final class VimMode {
         }
     }
 
+    /// An ⌥ chord that types a character (⌥P `π`, ⌥⇧R `‰`) and is no menu
+    /// shortcut: `Key(event:)` declines it, and the text view typed it into
+    /// the file in NORMAL mode (#2724). Outside insert mode and the `:`
+    /// line Vim never inserts text, so it is dropped. ⌥-arrows and ⌥⌫ type
+    /// nothing and stay the editor's.
+    func dropsOptionCharacter(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .option, .control])
+        guard mods == .option, mode != .insert, commandLine == nil,
+              let scalar = event.characters?.unicodeScalars.first else { return false }
+        let v = scalar.value
+        return v >= 0x20 && v != 0x7F && !(0xF700...0xF8FF).contains(v) // not a control or function key
+    }
+
     fileprivate func publish() {
         Status.shared.indicator = mode.indicator + pendingIndicator
         if let commandLine {

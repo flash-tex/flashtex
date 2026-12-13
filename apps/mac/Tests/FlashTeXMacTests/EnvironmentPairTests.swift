@@ -223,7 +223,7 @@ final class EnvironmentPairTests: XCTestCase {
         XCTAssertEqual(AccessibilityCommand.selectEnvironment.entry.shortcuts, ["⌘⇧A"])
         XCTAssertEqual(AccessibilityCommand.wrapInEnvironment.entry.shortcuts, ["⌘⇧W"])
         XCTAssertEqual(AccessibilityCommand.changeEnvironment.entry.shortcuts, ["⌃⌘E"])
-        XCTAssertEqual(AccessibilityCommand.renameSymbol.entry.shortcuts, ["⌥⇧R"])
+        XCTAssertEqual(AccessibilityCommand.renameSymbol.entry.shortcuts, ["⇧⌘R"])
         XCTAssertEqual(CommandPaletteModel.rows(matching: "wrap").first?.id, .wrapInEnvironment)
         XCTAssertEqual(CommandPaletteModel.rows(matching: "change environment").first?.id, .changeEnvironment)
         XCTAssertEqual(CommandPaletteModel.rows(matching: "rename symbol").first?.id, .renameSymbol)

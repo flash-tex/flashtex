@@ -314,7 +314,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Inside a matrix, tabular, cases or align environment, toggles TeXpand's grid editor over it; elsewhere opens the abbreviation prompt at the caret (type enum3 or fig>img+cap and press Return). With a selection the prompt wraps it; a bare * makes one item per selected line. Needs TeXpand on in Settings › Abbreviations.",
                          menuItem: "Expand Abbreviation or Edit Structure…")
         case .renameSymbol:
-            return Entry(command: self, title: "Rename symbol", shortcuts: ["⌥⇧R"], menu: "Navigate",
+            return Entry(command: self, title: "Rename symbol", shortcuts: ["⇧⌘R"], menu: "Navigate",
                          description: "Renames the \\label key (every \\ref/\\eqref/\\pageref/\\autoref/\\cref use) or the user command (every \\foo, word-boundary aware, comments and verbatim skipped) under the caret across the open documents: Plan shows the per-file counts, Apply is one undoable edit per document.",
                          menuItem: "Rename Symbol…")
         case .nextDiagnostic:

@@ -412,8 +412,10 @@ struct NavigationCommands: Commands {
                 .keyboardShortcut("a", modifiers: [.command, .shift])
             Button("Wrap Selection in Environment…") { model.editorNavigation.wrapShown = true }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
+            // ⌘⇧R: a chord without ⌘ is no key equivalent, so ⌥⇧R typed
+            // `‰` into the file instead (#2724).
             Button("Rename Symbol…") { model.presentRenameSymbol() }
-                .keyboardShortcut("r", modifiers: [.option, .shift])
+                .keyboardShortcut("r", modifiers: [.command, .shift])
             Divider()
             Button("Next Diagnostic") { model.goToDiagnostic(forward: true) }
                 .keyboardShortcut("]", modifiers: [.command, .shift])
