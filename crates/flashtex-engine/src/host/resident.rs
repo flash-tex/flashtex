@@ -2603,13 +2603,22 @@ fn remember_texts(doc: &mut Doc) {
                 .collect()
         })
         .unwrap_or_default();
+    // (and what the tools it ran wrote, where it knows: makeindex's `.ind`
+    // and `.ilg`, `system::ToolMemo::writes`, absolute)
+    let mut outputs = outputs;
+    for e in crate::system::external_effects() {
+        if let Some(m) = &e.memo {
+            outputs.extend(m.writes.iter().map(|(w, _)| std::path::PathBuf::from(w)));
+        }
+    }
     for (_, p) in displaylist::files() {
-        // A file the engine writes (an `.aux` or `.toc` in the project's
-        // directory, the output directory there) is no user's text: the run
-        // reads it as an earlier pass or compile left it, and makes its
-        // spans from that. Kept, its rewrite by the compile itself moved
-        // the spans the run had just made from the new text (`move_spans`,
-        // lane fuzz-2: a `.toc` line on the contents page off by six).
+        // A file the engine or its tools write (an `.aux`, `.toc` or `.ind`
+        // in the project's directory, the output directory there) is no
+        // user's text: the run reads it as an earlier pass, compile or tool
+        // left it, and makes its spans from that. Kept, its rewrite by the
+        // compile itself moved the spans the run had just made from the new
+        // text (`move_spans`, lane fuzz-2: a `.toc` line on the contents
+        // page off by six, an `.ind` line off by four).
         if outputs.iter().any(|o| o.as_path() == Path::new(&p)) {
             if doc.texts.remove(&p).is_some() {
                 displaylist::forget_span_text(&p);
