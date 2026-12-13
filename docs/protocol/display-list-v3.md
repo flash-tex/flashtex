@@ -195,7 +195,8 @@ u32     index        PAGE: 0-based index of the page in the document: the
                      `total_pages`), which is the ship-out index of a
                      full run
                      FORM: the form's id (pdfTeX's `/Fm<n>` number)
-u32     flags        bit 0 INCOMPLETE, bit 1 NO_GEOMETRY (§4.7)
+u32     flags        bit 0 INCOMPLETE, bit 1 NO_GEOMETRY (§4.7),
+                     bit 2 GROUP (FORM: a transparency group, §4.9)
 i32     width        PAGE: TeX's page width (sp);  FORM: box width (sp)
 i32     height       PAGE: TeX's page height (sp); FORM: height + depth (sp)
 i32[10] counts       \count0 .. \count9 at ship-out (FORM: zeros)
@@ -495,6 +496,21 @@ alphas where its `FORM` item is drawn, as the PDF's form XObject does
 (pgf draws its shadings as forms under `opacity`): the host tells the
 alphas before the `FORM` item, and a form that sets an alpha tells it,
 even 1. (A SOFT_MASK's FORM starts at 1, §4.10.)
+
+A FORM whose header has GROUP is a transparency group: its `\pdfxform
+attr` gives it `/Group` with `/S /Transparency` (pgf's `transparency
+group`). PDF composites such a form's content, which starts from alphas 1,
+and paints the result with the fill alpha, and under the soft mask, where
+it is drawn (PDF 32000-1 §11.6.6); painting its items with that alpha one by
+one differs wherever they overlap. A client that accepts `alpha` paints a
+GROUP form so: Core Graphics' transparency layer at the fill alpha, begun
+before the box clip, and the FORM inside it from alphas 1.
+
+An IMAGE that is an included PDF page is a form XObject too: with a group
+(§5.2's `group`) it is painted as a GROUP form is; without one, PDF paints
+each of its objects with `ca` or `CA`, which a client drawing the page
+whole cannot do, so such an image under an alpha other than 1 is
+UNSUPPORTED, and so is a FORM that draws one with an alpha it inherits.
 
 Of an ExtGState entry, v3 carries `ca` and `CA`, a luminosity `SMask`
 (§4.10), and the defaults of `Type`, `BM` (`/Normal`, `/Compatible`) and

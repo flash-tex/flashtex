@@ -54,6 +54,11 @@ pub mod state {
     /// What a stroke paints with besides its colour.
     pub const PEN: u16 = WIDTH | CAP | JOIN | MITER | DASH;
     pub const ALL: u16 = (1 << 15) - 1;
+    /// Not a part of the state: a form paints, with an alpha it inherits,
+    /// what cannot take that alpha item by item as a FORM does (§4.9): an
+    /// included PDF page without a group. Drawn under an alpha other than
+    /// 1, it is UNSUPPORTED ([`Output::reads`]).
+    pub const WHOLE_ALPHA: u16 = 1 << 15;
 }
 
 /// What an ExtGState sets that the display list carries (`gs`, spec
@@ -1266,6 +1271,9 @@ impl<'a, E: Env> Interp<'a, E> {
                             if self.gs.fill_alpha != 1.0 || self.gs.stroke_alpha != 1.0 {
                                 self.unsupported("an included PDF page without a group under an alpha");
                             }
+                            if self.gs.inherited & (state::FILL_ALPHA | state::STROKE_ALPHA) != 0 {
+                                self.reads |= state::WHOLE_ALPHA;
+                            }
                         } else {
                             self.read(state::FILL_ALPHA);
                         }
@@ -1414,13 +1422,29 @@ impl<'a, E: Env> Interp<'a, E> {
     /// inherited parts is known later ([`Output::deferred`]).
     fn draws_form(&mut self, n: u32, free: u16) -> bool {
         let differs = self.differs() & !self.gs.inherited & !free;
+        let alphas = state::FILL_ALPHA | state::STROKE_ALPHA;
+        // (what it reads of `WHOLE_ALPHA`: the alphas it inherits)
+        let whole = if self.gs.inherited & alphas != 0 {
+            state::WHOLE_ALPHA
+        } else {
+            0
+        };
         match self.env.form_reads(n) {
             Some(reads) => {
                 self.read(reads & !free);
+                if reads & state::WHOLE_ALPHA != 0 {
+                    self.reads |= whole;
+                    let set = !self.gs.inherited;
+                    if (set & state::FILL_ALPHA != 0 && self.gs.fill_alpha != 1.0)
+                        || (set & state::STROKE_ALPHA != 0 && self.gs.stroke_alpha != 1.0)
+                    {
+                        return false;
+                    }
+                }
                 reads & differs == 0
             }
             None => {
-                let inherited = self.gs.inherited & !free;
+                let inherited = (self.gs.inherited & !free) | whole;
                 if inherited != 0 && !self.deferred.contains(&(n, inherited)) {
                     self.deferred.push((n, inherited));
                 }
@@ -2099,12 +2123,13 @@ mod tests {
         // A form not known yet (pdfTeX writes a nested form after the one
         // that draws it) may read anything it inherits: what it reads of
         // that is known later (`Output::deferred`). (Not the alphas: a FORM
-        // inherits them, as the PDF's form does.)
+        // inherits them, as the PDF's form does; but whether it paints what
+        // cannot take them item by item, `WHOLE_ALPHA`.)
         for (s, inherited) in [
-            ("/Fm2 Do", state::ALL & !alpha),
+            ("/Fm2 Do", state::ALL & !alpha | state::WHOLE_ALPHA),
             (
                 "0 g 0 G /Fm2 Do",
-                state::ALL & !(state::FILL | state::STROKE | alpha),
+                state::ALL & !(state::FILL | state::STROKE | alpha) | state::WHOLE_ALPHA,
             ),
         ] {
             let out = interpret(
@@ -2464,6 +2489,9 @@ mod tests {
                     _ => None,
                 }
             }
+            fn form_reads(&mut self, form: u32) -> Option<u16> {
+                (form == 5).then_some(state::WHOLE_ALPHA | state::FILL_ALPHA | state::STROKE_ALPHA)
+            }
         }
         let run = |kind: StreamKind, s: &str| {
             interpret(
@@ -2494,6 +2522,22 @@ mod tests {
             run(StreamKind::Form, "/Im1 Do").reads & both,
             state::FILL_ALPHA
         );
+        // A FORM takes the alphas where it is drawn item by item (§4.9): a
+        // form that draws such a page with an alpha it inherits says so
+        // (`WHOLE_ALPHA`), and is UNSUPPORTED under an alpha, as the page.
+        let whole = |out: &Output| out.reads & state::WHOLE_ALPHA != 0;
+        assert!(whole(&run(StreamKind::Form, "/Im2 Do")));
+        assert!(!whole(&run(StreamKind::Form, "/Im1 Do")));
+        assert!(!whole(&run(StreamKind::Form, "/a gs /b gs /Im2 Do")));
+        for (s, incomplete) in [
+            ("/Fm5 Do", false),
+            ("/a gs /Fm5 Do", true),
+            ("/b gs /Fm5 Do", true),
+        ] {
+            let out = run(StreamKind::Page, s);
+            assert_eq!(!out.page.unsupported.is_empty(), incomplete, "{s}");
+        }
+        assert!(whole(&run(StreamKind::Form, "/Fm5 Do")));
     }
 
     #[test]

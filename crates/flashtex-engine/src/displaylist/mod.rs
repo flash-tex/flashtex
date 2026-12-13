@@ -121,6 +121,8 @@ struct Capture {
     markers: Vec<Marker>,
     last_loc: Loc,
     draft: bool,
+    /// A form that is a transparency group (`dl_xform_attr`).
+    group: bool,
 }
 
 /// A font resource, by key.
@@ -242,6 +244,9 @@ struct State {
     waiting: Vec<Job>,
     /// The object `dl_obj` is writing (pdfTeX marks it written after).
     writing: Option<u32>,
+    /// The `/Fm` number of the form whose stream begins next, when its
+    /// `\pdfxform attr` makes it a transparency group (`dl_xform_attr`).
+    group_form: Option<u32>,
 }
 
 /// What `dl_emit` builds a display list from, kept for a stream that
@@ -297,6 +302,7 @@ impl State {
             objs: HashMap::new(),
             waiting: Vec::new(),
             writing: None,
+            group_form: None,
         }
     }
 
@@ -1370,6 +1376,7 @@ fn forget_engine_state() {
         st.font_kinds.clear();
         st.capture = None;
         st.writing = None;
+        st.group_form = None;
         // (what waits for a form waits in the run restored over; what read
         // an ExtGState from an object is kept: `State::waiting`)
         let memo = &st.memo;
@@ -1682,7 +1689,9 @@ impl Globals {
         let draft = self.fixed_pdf_draftmode != 0;
         let start = self.pdf_ptr;
         with(|st| {
+            let group = st.group_form.take() == Some(id) && !shipping_page;
             st.capture = Some(Capture {
+                group,
                 form: !shipping_page,
                 id,
                 bytes: Vec::with_capacity(1 << 16),
@@ -1750,6 +1759,10 @@ impl Globals {
         // What the page carries besides its content (independent of it):
         // the counts and the links (`dl_links` reads pdfTeX's lists).
         let mut frame = Page::new(kind, cap.id);
+        // (in the digest, with the frame)
+        if cap.group {
+            frame.flags |= flags::GROUP;
+        }
         frame.width = wsp;
         frame.height = hsp;
         frame.pdf_box = [0.0, 0.0, bw.to_f64(), bh.to_f64()];
@@ -1982,6 +1995,7 @@ impl Globals {
         let mut queries: Vec<(Query, Answer)> = env.queries.into_iter().collect();
         queries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let page = &mut out.page;
+        page.flags |= frame.flags & flags::GROUP;
         page.width = job.wsp;
         page.height = job.hsp;
         page.pdf_box = frame.pdf_box;
@@ -2042,6 +2056,25 @@ impl Globals {
                 spans,
             },
         }
+    }
+
+    /// From the form stream's header (changes/displaylist.ch), which prints
+    /// the `\pdfxform attr`, token list `p`, then frees it: whether it
+    /// makes the form a transparency group (`/Group << /S /Transparency
+    /// ... >>`, pgf's `transparency group`), which the FORM's flags say
+    /// (spec §4.9: the client composites it, then paints it with the alpha
+    /// where it is drawn, as PDF and Core Graphics do).
+    pub fn dl_xform_attr(&mut self, p: i32) {
+        if !enabled() || p <= 0 {
+            return;
+        }
+        let k = self.pdf_cur_form;
+        if k <= 0 || k as usize >= self.obj_tab.len() {
+            return;
+        }
+        let id = self.obj_tab[k as usize].int0 as u32;
+        let group = pdfdict::transparency_group(&self.dl_tokens(p));
+        with(|st| st.group_form = group.then_some(id));
     }
 
     /// From `pdf_write_obj` (changes/displaylist.ch): pdfTeX writes raw

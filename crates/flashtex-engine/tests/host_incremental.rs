@@ -3247,6 +3247,52 @@ fn a_pdf_image_box_is_sent_in_bp() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// pgf's `transparency group` is a form whose `\pdfxform attr` gives it
+/// `/Group << /S /Transparency ... >>`: PDF composites it, then paints it
+/// with the opacity where it is drawn, so its FORM says it is a group
+/// (spec §4.9's GROUP flag; the client paints it so) and the page that
+/// draws it under the opacity is complete; a form without the attr is no
+/// group (review of #2636).
+#[test]
+fn a_pgf_transparency_group_is_a_group_form() {
+    use flashtex_display_list::page::flags;
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-tgroup");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    std::fs::write(
+        proj.join(main),
+        "\\documentclass{article}\n\\usepackage{tikz}\n\\begin{document}\n\
+         \\begin{tikzpicture}\\begin{scope}[transparency group, opacity=0.5]\n\
+         \\fill[red] (0,0) rectangle (2,2); \\fill[blue] (1,1) rectangle (3,3);\n\
+         \\end{scope}\\end{tikzpicture}\n\
+         \\setbox0\\hbox{x}\\immediate\\pdfxform0 \\pdfrefxform\\pdflastxform\n\
+         \\end{document}\n",
+    )
+    .unwrap();
+    let host = start_host("tgroup");
+    let mut c = Client::connect_accepting(&host.1, &[flashtex_display_list::accept::ALPHA]).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let p = &view.pages[&0];
+    assert!(p.unsupported.is_empty(), "{:?}", p.unsupported);
+    let groups: Vec<bool> = view
+        .forms
+        .values()
+        .map(|f| f.flags & flags::GROUP != 0)
+        .collect();
+    assert!(groups.contains(&true) && groups.contains(&false), "{groups:?}");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// An ExtGState in an object (`\pdfobj`) written at the end of the
 /// document, after the pages whose `gs` names it, as pgf writes its own:
 /// an edit that resumes the compile past page 1 keeps page 1 (it is not

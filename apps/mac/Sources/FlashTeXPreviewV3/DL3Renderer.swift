@@ -910,12 +910,22 @@ public enum DL3Renderer {
                 ctx.saveGState()
                 ctx.concatenate(affine(page.matrix(m)))
                 let b = form.page.box
+                // A transparency group (§4.9): its content starts from alphas 1
+                // and is composited, and the result painted with the fill alpha
+                // (and under the soft mask) where it is drawn, as Core Graphics
+                // paints a group XObject: a transparency layer, begun before the
+                // box clip as for an included PDF's group (§5.2).
+                let group = form.page.group
+                if group { ctx.setAlpha(min(max(gs.fillAlpha, 0), 1)); ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
                 ctx.clip(to: CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1]))
                 // A form starts from the graphics state where it is drawn (PDF `Do`),
                 // but its items set their own colours; mirror the current ones.
-                ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
+                let alphas: (fill: CGFloat, stroke: CGFloat) = group ? (1, 1) : (gs.fillAlpha, gs.strokeAlpha)
+                ctx.setFillColor(alpha(gs.fill.copy(alpha: 1) ?? gs.fill, alphas.fill))
+                ctx.setStrokeColor(alpha(gs.stroke.copy(alpha: 1) ?? gs.stroke, alphas.stroke)); inText = false
                 drawStream(form, forms: forms, in: ctx, depth: depth + 1, appearance: appearance, pageSize: pageSize,
-                           alphas: (gs.fillAlpha, gs.strokeAlpha))
+                           alphas: alphas)
+                if group { ctx.endTransparencyLayer() }
                 ctx.restoreGState()
                 lastFont = nil
                 ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
