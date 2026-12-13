@@ -3247,6 +3247,70 @@ fn a_pdf_image_box_is_sent_in_bp() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// An ExtGState in an object (`\pdfobj`) written at the end of the
+/// document, after the pages whose `gs` names it, as pgf writes its own:
+/// an edit that resumes the compile past page 1 keeps page 1 (it is not
+/// shipped again), and when the object is written with other bytes page 1
+/// must follow them, as a scratch compile of the edited document draws it
+/// (review of #2634: every restore dropped the streams waiting for the
+/// object, and a stream that had read it was never built again).
+#[test]
+fn a_kept_page_follows_its_ext_gstate_object_written_again() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-gsobj");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let doc = |alpha: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\pdfobj reserveobjnum \\edef\\gsobj{{\\the\\pdflastobj}}\n\
+             \\edef\\x{{\\noexpand\\pdfpageresources{{/ExtGState \\gsobj\\space 0 R}}}}\\x\n\
+             \\AtEndDocument{{\\immediate\\pdfobj useobjnum \\gsobj{{<< /a << /ca \\myalpha >> >>}}}}\n\
+             \\begin{{document}}\n\
+             \\pdfliteral{{/a gs 1 0 0 rg 0 0 50 50 re f}}Page one.\n\
+             \\newpage\n\
+             Page two.\n\
+             \\newpage\n\
+             \\gdef\\myalpha{{{alpha}}}Page three.\n\
+             \\end{{document}}\n"
+        )
+    };
+    let fill_alpha = |p: &Page| -> Vec<f64> {
+        p.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::FillAlpha(a) => Some(*a),
+                _ => None,
+            })
+            .collect()
+    };
+    std::fs::write(proj.join(main), doc("0.2")).unwrap();
+    let host = start_host("gsobj");
+    let mut c = Client::connect_accepting(&host.1, &[flashtex_display_list::accept::ALPHA]).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    assert_eq!(fill_alpha(&view.pages[&0]), vec![0.2], "{:?}", view.pages[&0].unsupported);
+    std::fs::write(proj.join(main), doc("0.9")).unwrap();
+    let o = compile(&mut c, &mut view, &req(2, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    assert_eq!(o.done.str_field("mode"), Some("incremental"), "{}", o.done);
+    // (page 2 kept too: the run resumed past page 1; page 1 arrives again
+    // only as the object is written)
+    assert!(!o.order.contains(&1), "page 2 was shipped again: {:?}", o.order);
+    let p = &view.pages[&0];
+    assert!(p.unsupported.is_empty(), "{:?}", p.unsupported);
+    assert_eq!(fill_alpha(p), vec![0.9], "page 1 kept the object's old bytes");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Protocol §5.2's `group`: graphicx gives every included PDF a
 /// transparency group through `\pdfximage attr{/Group ...}`, which the
 /// preview paints as a layer; a bare `\pdfximage` has none. pdfTeX frees
