@@ -1450,7 +1450,11 @@ fn fuzz_bias_step(
                 .collect();
             let t = pick(rng, &terms)?;
             if rng.chance(50) {
-                Some(step(t, 0, format!("{}", (b'a' + rng.below(26) as u8) as char)))
+                Some(step(
+                    t,
+                    0,
+                    format!("{}", (b'a' + rng.below(26) as u8) as char),
+                ))
             } else {
                 let at = pick(rng, &word_starts)?;
                 Some(step(at, 0, "\\index{fuzz term}".into()))
@@ -1735,9 +1739,19 @@ fn fuzz_compare(
     // as a scratch run after the first would, not `pre`)
     let r = fuzz_compare_from(host, sock, view, base, main, tools, StartFrom::Auto);
     if r.is_err() && base.join("pre").is_dir() {
-        for from in [StartFrom::Pre, StartFrom::End] {
-            if let Ok(()) = fuzz_compare_from(host, sock, view, base, main, tools, from) {
-                return Ok(());
+        for from in [StartFrom::Pre, StartFrom::End, StartFrom::Mid] {
+            match fuzz_compare_from(host, sock, view, base, main, tools, from) {
+                Ok(()) => return Ok(()),
+                Err(e) if std::env::var_os("FLASHTEX_FUZZ_TRACE").is_some() => {
+                    let e = &e[..e.len().min(300)];
+                    let name = match from {
+                        StartFrom::Pre => "pre",
+                        StartFrom::Mid => "mid",
+                        _ => "the end",
+                    };
+                    eprintln!("edit fuzz:   from {name}: {e}");
+                }
+                Err(_) => {}
             }
         }
     }
@@ -1753,6 +1767,8 @@ enum StartFrom {
     Pre,
     /// As the compile left it.
     End,
+    /// `mid`, as a stopped compile before it left it.
+    Mid,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1795,9 +1811,12 @@ fn fuzz_compare_from(
         const LINE: &[u8] = b"==> Fatal error occurred, no output PDF file produced!";
         l.windows(LINE.len()).any(|w| w == LINE)
     });
-    if ((fatal && from == StartFrom::Auto) || from == StartFrom::Pre) && base.join("pre").is_dir() {
+    let snap = if from == StartFrom::Mid { "mid" } else { "pre" };
+    if ((fatal && from == StartFrom::Auto) || from == StartFrom::Pre || from == StartFrom::Mid)
+        && base.join(snap).is_dir()
+    {
         let _ = std::fs::remove_dir_all(&o2);
-        copy_dir(&base.join("pre"), &o2);
+        copy_dir(&base.join(snap), &o2);
         // (FLASHTEX_FUZZ_INPLACE: the sources as they are now, and none
         // that is gone since)
         if o2 == p2 {
@@ -2021,6 +2040,7 @@ fn fuzz_replay(
             // (kept for the compile after one in flight: `fuzz_compare`)
             if !in_flight {
                 let _ = std::fs::remove_dir_all(base.join("pre"));
+                let _ = std::fs::remove_dir_all(base.join("mid"));
             }
             let mut r = request(id);
             match s {
@@ -2141,6 +2161,13 @@ fn fuzz_replay(
                 c.compile(&r).unwrap();
                 // the first's messages to its DONE (stopped or not), then this one's
                 let first = receive(&mut c, &mut view, started.take());
+                // (the output directory as the stopped first left it, for a
+                // second that stops on a fatal error: it reads the `.aux`
+                // and `.nav` the first cut short, as a scratch run after an
+                // interrupted one would; taken as the second starts, so
+                // only near that)
+                let _ = std::fs::remove_dir_all(base.join("mid"));
+                copy_dir(&out, &base.join("mid"));
                 let st = first.done.str_field("status").unwrap_or("?").to_string();
                 let o = receive(&mut c, &mut view, None);
                 let mode = format!("{}+after-{st}", o.done.str_field("mode").unwrap_or("?"));
