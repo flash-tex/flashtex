@@ -359,3 +359,122 @@ fn host_negotiates_shading() {
     assert_eq!((carried.len(), refused), (0, 2));
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// FILL_ALPHA/STROKE_ALPHA (spec §4.9): pgf writes its ExtGState
+/// dictionary at the end of the document, after the pages whose `gs` names
+/// it, so the host sends those pages again once pdfTeX has written it; a
+/// client that accepts `alpha` gets the alphas, one that does not gets the
+/// page INCOMPLETE (`gs`).
+#[test]
+fn host_sends_alpha_once_pgf_writes_its_ext_gstate() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let engine = Path::new(env!("CARGO_BIN_EXE_flashtex-initex"));
+    let host_bin = Path::new(env!("CARGO_BIN_EXE_flashtex-host"));
+    let pool = Path::new(env!("CARGO_MANIFEST_DIR")).join("pdftex.pool");
+    let base = common::fresh_dir("flashtex-dl-alpha");
+    let _ = std::fs::remove_dir_all(&base);
+    let (fmt, proj) = (base.join("fmt"), base.join("proj"));
+    std::fs::create_dir_all(&fmt).unwrap();
+    std::fs::create_dir_all(&proj).unwrap();
+    let st = Command::new(engine)
+        .args([
+            "-ini",
+            "-jobname=pdflatex",
+            "-progname=pdflatex",
+            "-etex",
+            "-translate-file=cp227.tcx",
+            "pdflatex.ini",
+        ])
+        .current_dir(&fmt)
+        .env("FLASHTEX_POOL", &pool)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st.success(), "building pdflatex.fmt failed");
+    std::fs::write(
+        proj.join("main.tex"),
+        "\\documentclass{article}\n\\usepackage{tikz}\n\\begin{document}\n\
+         \\tikz \\fill[red, opacity=0.5] (0,0) rectangle (1,1);\n\\newpage\n\
+         \\tikz \\draw[blue, draw opacity=0.25] (0,0) -- (1,1);\n\\end{document}\n",
+    )
+    .unwrap();
+    let sock = PathBuf::from(format!("/tmp/ftalpha-{}.sock", std::process::id()));
+    let mut child = Command::new(host_bin)
+        .args([
+            "--socket",
+            sock.to_str().unwrap(),
+            "--engine",
+            engine.to_str().unwrap(),
+        ])
+        .env("FLASHTEX_POOL", &pool)
+        .env("FLASHTEX_FORMATS", &fmt)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    loop {
+        let mut line = String::new();
+        assert!(out.read_line(&mut line).unwrap() > 0, "the host exited");
+        if line.contains("listening") {
+            break;
+        }
+    }
+    let _host = Host(child, sock.clone());
+    // Each page as it arrived last, and how many times pages arrived.
+    let run = |accept: &[&str], id: i64| {
+        let mut c = Client::connect_accepting(&sock, accept).unwrap();
+        let caps = c.hello.get("capabilities").unwrap().to_string();
+        assert!(caps.contains("\"alpha\""), "{caps}");
+        let mut req = CompileRequest::new(id, proj.to_str().unwrap(), "main.tex");
+        req.output_dir = Some(base.join(format!("out{id}")).to_str().unwrap().into());
+        c.compile(&req).unwrap();
+        let mut pages = std::collections::BTreeMap::new();
+        let mut arrived = 0;
+        loop {
+            match c.next_event().unwrap().expect("host closed the connection") {
+                Event::Page(p) => {
+                    arrived += 1;
+                    pages.insert(p.index, p);
+                }
+                Event::Done(_) => break,
+                _ => {}
+            }
+        }
+        c.bye().unwrap();
+        (pages, arrived)
+    };
+    let (pages, arrived) = run(&[flashtex_display_list::accept::ALPHA], 1);
+    assert_eq!(pages.len(), 2);
+    assert!(arrived > 2, "the pages were not sent again ({arrived})");
+    assert_eq!(
+        pages[&0].flags & flags::INCOMPLETE,
+        0,
+        "{:?}",
+        pages[&0].unsupported
+    );
+    assert!(pages[&0].items.contains(&Item::FillAlpha(0.5)));
+    assert_eq!(
+        pages[&1].flags & flags::INCOMPLETE,
+        0,
+        "{:?}",
+        pages[&1].unsupported
+    );
+    assert!(pages[&1].items.contains(&Item::StrokeAlpha(0.25)));
+    let (pages, _) = run(&[], 2);
+    for p in pages.values() {
+        assert_ne!(p.flags & flags::INCOMPLETE, 0);
+        assert_eq!(p.unsupported, vec!["gs".to_string()]);
+        assert!(!p
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::FillAlpha(_) | Item::StrokeAlpha(_))));
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -47,9 +47,22 @@ pub mod state {
     pub const TZ: u16 = 1 << 10;
     pub const TL: u16 = 1 << 11;
     pub const TS: u16 = 1 << 12;
+    /// The constant alpha `ca` and `CA` (an ExtGState's, `gs`): whatever
+    /// paints with the fill or stroke colour paints with it too.
+    pub const FILL_ALPHA: u16 = 1 << 13;
+    pub const STROKE_ALPHA: u16 = 1 << 14;
     /// What a stroke paints with besides its colour.
     pub const PEN: u16 = WIDTH | CAP | JOIN | MITER | DASH;
-    pub const ALL: u16 = (1 << 13) - 1;
+    pub const ALL: u16 = (1 << 15) - 1;
+}
+
+/// What an ExtGState sets that the display list carries (`gs`, spec
+/// §11.3): the constant alphas; a key it leaves out leaves the state as it
+/// is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExtG {
+    pub fill_alpha: Option<f64>,
+    pub stroke_alpha: Option<f64>,
 }
 
 /// What the interpreter needs from the engine.
@@ -92,6 +105,12 @@ pub trait Env {
     /// and its display list is known; else `None`.
     fn form_reads(&mut self, _form: u32) -> Option<u16> {
         None
+    }
+    /// What ExtGState `/<name>` of this stream's resources sets, or why the
+    /// display list cannot carry it (the reason the page gives: `gs` when
+    /// the engine does not know the dictionary).
+    fn ext_gstate(&mut self, _name: &[u8]) -> Result<ExtG, String> {
+        Err("gs".into())
     }
 }
 
@@ -151,6 +170,11 @@ struct GState {
     told_fill: Col,
     told_stroke: Col,
     told_tr: u8,
+    /// `ca` and `CA`, and what the client has been told of them.
+    fill_alpha: f64,
+    stroke_alpha: f64,
+    told_fill_alpha: f64,
+    told_stroke_alpha: f64,
     /// In a form: the parts of the state ([`state`]) it has not set, which
     /// the PDF takes from where the form is drawn. None on a page.
     inherited: u16,
@@ -180,6 +204,10 @@ impl GState {
             told_fill: Col::black(),
             told_stroke: Col::black(),
             told_tr: 0,
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+            told_fill_alpha: 1.0,
+            told_stroke_alpha: 1.0,
             inherited: 0,
         }
     }
@@ -772,7 +800,15 @@ impl<'a, E: Env> Interp<'a, E> {
         col
     }
 
+    fn tell_fill_alpha(&mut self) {
+        if self.gs.fill_alpha != self.gs.told_fill_alpha {
+            self.page.items.push(Item::FillAlpha(self.gs.fill_alpha));
+            self.gs.told_fill_alpha = self.gs.fill_alpha;
+        }
+    }
+
     fn tell_fill(&mut self) {
+        self.tell_fill_alpha();
         if self.gs.fill != self.gs.told_fill {
             if self.gs.fill.n == 0 {
                 self.unsupported("fill colour space");
@@ -784,6 +820,12 @@ impl<'a, E: Env> Interp<'a, E> {
     }
 
     fn tell_stroke(&mut self) {
+        if self.gs.stroke_alpha != self.gs.told_stroke_alpha {
+            self.page
+                .items
+                .push(Item::StrokeAlpha(self.gs.stroke_alpha));
+            self.gs.told_stroke_alpha = self.gs.stroke_alpha;
+        }
         if self.gs.stroke != self.gs.told_stroke {
             if self.gs.stroke.n == 0 {
                 self.unsupported("stroke colour space");
@@ -871,7 +913,25 @@ impl<'a, E: Env> Interp<'a, E> {
                 }
             }
             b"ri" | b"i" => {}
-            b"gs" => self.unsupported("gs"),
+            b"gs" => {
+                let g = match ops.last() {
+                    Some(Obj::Name(nm)) => self.env.ext_gstate(nm),
+                    _ => Err("gs".into()),
+                };
+                match g {
+                    Ok(g) => {
+                        if let Some(a) = g.fill_alpha {
+                            self.gs.fill_alpha = a;
+                            self.gs.inherited &= !state::FILL_ALPHA;
+                        }
+                        if let Some(a) = g.stroke_alpha {
+                            self.gs.stroke_alpha = a;
+                            self.gs.inherited &= !state::STROKE_ALPHA;
+                        }
+                    }
+                    Err(why) => self.unsupported(&why),
+                }
+            }
             // path construction
             b"m" | b"l" => {
                 if let Some([x, y]) = Self::nums::<2>(ops) {
@@ -1137,6 +1197,9 @@ impl<'a, E: Env> Interp<'a, E> {
                     };
                     let m = self.gs.ctm;
                     if let Some(n) = num(b"Im") {
+                        // (an image is painted with the fill alpha)
+                        self.read(state::FILL_ALPHA);
+                        self.tell_fill_alpha();
                         let mi = self.matrix(&m);
                         if !self.images.contains(&n) {
                             self.images.push(n);
@@ -1181,6 +1244,8 @@ impl<'a, E: Env> Interp<'a, E> {
                 };
                 match dict {
                     Some(dict) => {
+                        self.read(state::FILL_ALPHA);
+                        self.tell_fill_alpha();
                         let m = self.gs.ctm;
                         let matrix = self.matrix(&m);
                         self.page.items.push(Item::Shading { matrix, dict });
@@ -1241,6 +1306,8 @@ impl<'a, E: Env> Interp<'a, E> {
             (g.tz != Fx::from_int(100), state::TZ),
             (!g.tl.is_zero(), state::TL),
             (!g.ts.is_zero(), state::TS),
+            (g.fill_alpha != 1.0, state::FILL_ALPHA),
+            (g.stroke_alpha != 1.0, state::STROKE_ALPHA),
         ] {
             if differs {
                 d |= bit;
@@ -1251,7 +1318,13 @@ impl<'a, E: Env> Interp<'a, E> {
 
     /// The stream paints with `parts` of the state: in a form, those it has
     /// not set come from where it is drawn ([`Output::reads`]).
-    fn read(&mut self, parts: u16) {
+    fn read(&mut self, mut parts: u16) {
+        if parts & state::FILL != 0 {
+            parts |= state::FILL_ALPHA;
+        }
+        if parts & state::STROKE != 0 {
+            parts |= state::STROKE_ALPHA;
+        }
         self.reads |= parts & self.gs.inherited;
     }
 
@@ -1861,7 +1934,10 @@ mod tests {
     #[test]
     fn a_form_reads_what_it_paints_with_before_setting_it() {
         // A PDF form takes from where it is drawn the parts of the state it
-        // has not set; `reads` says which of them it paints with.
+        // has not set; `reads` says which of them it paints with (here
+        // without the alphas, which go with the colours:
+        // `an_ext_gstate_sets_the_alphas_it_names`).
+        let alpha = state::FILL_ALPHA | state::STROKE_ALPHA;
         let reads = |s: &str, env: &mut FormsEnv| {
             interpret(
                 env,
@@ -1873,6 +1949,7 @@ mod tests {
                 &[],
             )
             .reads
+                & !alpha
         };
         let mut none = FormsEnv(HashMap::new());
         let pen = state::PEN;
@@ -1904,10 +1981,10 @@ mod tests {
             ("/Sh sh", 0),
             ("/Im3 Do", 0),
             // A form not known yet may read anything it inherits.
-            ("/Fm2 Do", state::ALL),
+            ("/Fm2 Do", state::ALL & !alpha),
             (
                 "0 g 0 G /Fm2 Do",
-                state::ALL & !(state::FILL | state::STROKE),
+                state::ALL & !(state::FILL | state::STROKE | alpha),
             ),
         ] {
             assert_eq!(reads(s, &mut none), want, "{s}");
@@ -2023,6 +2100,86 @@ mod tests {
             .items
             .iter()
             .any(|i| matches!(i, Item::FillColor(_))));
+    }
+
+    #[test]
+    fn an_ext_gstate_sets_the_alphas_it_names() {
+        // `gs`: the ExtGState's `ca`/`CA` (`Env::ext_gstate`) reach the
+        // client as FILL_ALPHA/STROKE_ALPHA before what paints with them,
+        // scoped by q/Q; one the engine cannot give is its reason.
+        struct GsEnv;
+        impl Env for GsEnv {
+            fn width(&mut self, _font: u32, _code: u8) -> Option<i64> {
+                Some(5000)
+            }
+            fn resname_prefix(&self) -> &[u8] {
+                b""
+            }
+            fn ext_gstate(&mut self, name: &[u8]) -> Result<ExtG, String> {
+                match name {
+                    b"a" => Ok(ExtG {
+                        fill_alpha: Some(0.5),
+                        stroke_alpha: None,
+                    }),
+                    b"b" => Ok(ExtG {
+                        fill_alpha: None,
+                        stroke_alpha: Some(0.25),
+                    }),
+                    _ => Err("gs /SMask".into()),
+                }
+            }
+        }
+        let out = interpret(
+            &mut GsEnv,
+            StreamKind::Page,
+            0,
+            b"q /a gs /b gs 0 0 5 5 re f 0 0 m 5 5 l S Q 0 0 5 5 re f /m gs",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        let alpha: Vec<&Item> = out
+            .page
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i,
+                    Item::FillAlpha(_) | Item::StrokeAlpha(_) | Item::Save | Item::Restore
+                )
+            })
+            .collect();
+        assert_eq!(
+            alpha,
+            vec![
+                &Item::Save,
+                &Item::FillAlpha(0.5),
+                &Item::StrokeAlpha(0.25),
+                &Item::Restore
+            ]
+        );
+        assert_eq!(out.page.unsupported, vec!["gs /SMask".to_string()]);
+        // A form reads the alpha of where it is drawn when it paints.
+        let form = interpret(
+            &mut GsEnv,
+            StreamKind::Form,
+            1,
+            b"1 0 0 rg 0 0 5 5 re f",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        assert_eq!(form.reads & state::FILL_ALPHA, state::FILL_ALPHA);
+        let set = interpret(
+            &mut GsEnv,
+            StreamKind::Form,
+            1,
+            b"/a gs 0 0 5 5 re f",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        assert_eq!(set.reads & state::FILL_ALPHA, 0);
     }
 
     #[test]

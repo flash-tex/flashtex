@@ -75,6 +75,9 @@ pub mod accept {
     pub const FONT_FILES: &str = "font-files";
     /// SHADING items (spec §4.8); also the LaTeX host's capability.
     pub const SHADING: &str = "shading";
+    /// FILL_ALPHA and STROKE_ALPHA alone (§11.3), for a reader that takes
+    /// no other part of `color-spaces`.
+    pub const ALPHA: &str = "alpha";
 }
 
 /// 3.3 host capability: the host answers RESOLVE and LOCATE (spec §11.6).

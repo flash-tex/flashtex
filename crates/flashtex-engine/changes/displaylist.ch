@@ -40,6 +40,10 @@
 % * |dl_node(p)| as |pdf_hlist_out| and |pdf_vlist_out| output node |p|: the
 %   writer notes where the page stream is at that moment, so that what is
 %   drawn from there on is attributed to |p|.
+% * |dl_obj(n,s)| as |pdf_write_obj| writes the raw object |n| (\.{\\pdfobj})
+%   from the string |s|: the writer keeps the bytes of the objects a page's
+%   resources name by reference, such as the \.{/ExtGState} dictionary pgf
+%   writes at the end of the document, after the pages that use it.
 %
 % GPL-2.0-or-later, like the rest of crates/flashtex-engine.
 
@@ -138,6 +142,13 @@ begin case type(p) of
 begin dl_node(p); case type(p) of
 @z
 
+@x pdftex.web l.19455 - pdf_write_obj: the display list keeps a raw object
+    s := tokens_to_string(obj_obj_data(n));
+@y
+    s := tokens_to_string(obj_obj_data(n));
+    dl_obj(n, s);
+@z
+
 @x pdftex.web l.26183 - hyphenate: rebuilt nodes keep the word's position
   hyphenate;
 @y
@@ -160,6 +171,7 @@ procedure dl_hyph_end; external;
 procedure dl_token_begin; external;
 procedure dl_list_token_begin; external;
 procedure dl_token_end; external;
+procedure dl_obj(@!n:integer; @!s:str_number); external;
 
 @ The side table: the source position of the node at each |mem| location,
 which only the display-list writer reads and writes. It is an array of the
