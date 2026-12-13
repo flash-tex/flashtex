@@ -1529,9 +1529,32 @@ extension ShellModel {
         }
     }
 
+    /// What reloading member `path` changes: its sizes and line counts.
+    static func memberReloadSummary(path: String, buffer: String, disk: String, dirty: Bool) -> String {
+        func lines(_ s: String) -> Int { s.isEmpty ? 0 : s.split(separator: "\n", omittingEmptySubsequences: false).count }
+        var out = "Reload \(path): \(buffer.utf8.count) → \(disk.utf8.count) bytes, \(lines(buffer)) → \(lines(disk)) lines. Other tabs stay open."
+        if dirty { out += " Its unsaved edits are kept as a snapshot (File › Restore Unsaved Snapshot…)." }
+        if buffer == disk { out = "\(path) already matches the file on disk." }
+        return out
+    }
+
     /// Reviewed reload behind a modal: shows the change summary, then imports
     /// only on "Reload". Never automatic.
     func reloadFromDiskInteractive() {
+        // A member tab reloads that file, in place (#2754: the sheet offered
+        // main.tex, with the member's size, and the reload closed every tab).
+        if activePath != project.entryPath {
+            let path = activePath
+            guard let disk = project.diskText(of: path) else { captureNote = "Cannot reload \(path): it is not readable on disk as UTF-8."; return }
+            let alert = NSAlert()
+            alert.messageText = "Reload \((path as NSString).lastPathComponent) from disk?"
+            alert.informativeText = Self.memberReloadSummary(path: path, buffer: activeText, disk: disk, dirty: project.isDirty(path))
+            alert.addButton(withTitle: "Reload")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            captureNote = project.reloadDocumentFromDisk(path).map { "Reload of \(path) refused: \($0)" } ?? "Reloaded \(path) from disk"
+            return
+        }
         guard let review = prepareReload() else { return }
         let alert = NSAlert()
         alert.messageText = "Reload \(review.url.lastPathComponent) from disk?"
@@ -1659,6 +1682,11 @@ extension ShellModel {
             if files.conflict?.url == url { files.conflict = nil }
             captureNote = "\(url.lastPathComponent) was deleted on disk; Save will recreate it from the buffer."
         case .modified:
+            // No unsaved edits: the disk text is taken, as TeXShop, VS Code
+            // and Xcode do; nothing is lost (the buffer is the last save).
+            // Before, a clean buffer got the conflict too, autosave stopped
+            // behind it, and later typing never reached the disk (#2597).
+            if url == documentURL, reloadCleanEntry(url) { return }
             files.conflict = DocumentConflict(url: url, kind: .modifiedExternally, ours: baselineSha256, theirs: sha256,
                                               size: bytes, mtimeUnixMs: mtimeUnixMs, viaHelper: viaHelper)
             captureNote = files.conflict?.summary
@@ -1667,6 +1695,61 @@ extension ShellModel {
             if url == documentURL, project.isDirty(project.entryPath) {
                 preserveDirtyText(entryText, at: url, reason: "file changed on disk while the buffer was unsaved")
             }
+        }
+    }
+
+    /// The entry changed on disk while it has no unsaved edits: its buffer
+    /// takes the disk text in place (other tabs, carets and the project stay
+    /// as they are), so it is clean again and autosave goes on. False, and
+    /// nothing changed, when the entry is dirty or the file cannot be read
+    /// (the conflict is raised instead).
+    func reloadCleanEntry(_ url: URL) -> Bool {
+        let entry = project.entryPath
+        // Never under a reply still outstanding: a read now would restart the
+        // busy helper and drop that late receipt (the conflict path waits).
+        guard !files.backgroundSavesInFlight, !files.helperBusy, !project.isDirty(entry), savedText != nil else { return false }
+        guard case .text(let disk) = files.read(url) else { return false }
+        let back = activePath
+        if back != entry, case .refused = project.switchDocument(to: entry) { return false }
+        savedText = disk // first: the text that arrives is clean
+        if files.conflict?.url == url { files.conflict = nil }
+        files.noteDiskState(.unchanged)
+        updateActiveText(disk)
+        if back != entry { _ = project.switchDocument(to: back) }
+        captureNote = "Reloaded \(url.lastPathComponent): it changed on disk and had no unsaved edits."
+        FlashTeXLog.write("files: " + captureNote!)
+        return true
+    }
+
+    /// The active document's unresolved on-disk conflict: the editor's
+    /// banner (`DiskConflictBanner`) while it lasts, since autosave of that
+    /// document is paused until it is resolved (#2597).
+    var activeDiskConflict: DocumentConflict? {
+        activePath == project.entryPath ? files.conflict : project.saveConflict(for: activePath)
+    }
+
+    /// The banner's Keep Mine: this buffer is written over the disk file.
+    func keepMineOnDisk() {
+        if activePath == project.entryPath { overwriteOnDisk(); return }
+        switch project.overwriteDocumentOnDisk(activePath) {
+        case .saved(let p, _): captureNote = "Overwrote \(p) on disk"
+        case .conflict(let c): captureNote = c.summary
+        case .failed(let why): captureNote = "Overwrite of \(activePath) failed: \(why)"
+        }
+    }
+
+    /// The banner's Reload: the disk text replaces this buffer; the unsaved
+    /// edits stay recoverable (Edit > Restore Discarded Buffer, or File >
+    /// Restore Unsaved Snapshot… for a member).
+    func reloadTheirsFromDisk() {
+        guard activePath == project.entryPath else {
+            let path = activePath
+            captureNote = project.reloadDocumentFromDisk(path).map { "Reload of \(path) refused: \($0)" } ?? "Reloaded \(path) from disk"
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self, let review = prepareReload() else { return }
+            await confirmReload(review, dirty: review.bufferDirty ? .discard : .none)
         }
     }
 
@@ -1714,10 +1797,10 @@ extension ShellModel {
     /// it a member's conflict could never be resolved: every save and the
     /// quit flow's Save were refused until Don't Save.
     func resolveDocumentConflictPanel(_ path: String) {
-        guard let conflict = project.saveConflict(for: path) else { return }
+        guard let review = memberConflictReview(path) else { return }
         let alert = NSAlert()
         alert.messageText = "\(path) changed on disk"
-        alert.informativeText = conflict.summary + "\n\nOverwrite replaces the file with your text. Reload replaces your text with the file's; your unsaved edits are kept (File > Restore Unsaved Snapshot…)."
+        alert.informativeText = review
         alert.addButton(withTitle: "Overwrite")
         alert.addButton(withTitle: "Reload")
         alert.addButton(withTitle: "Keep Editing")
@@ -1732,6 +1815,30 @@ extension ShellModel {
             captureNote = project.reloadDocumentFromDisk(path).map { "Reload of \(path) refused: \($0)" } ?? "Reloaded \(path) from disk"
         default: break
         }
+    }
+
+    /// The text of a member's conflict panel (Compare…, File › Resolve
+    /// On-Disk Conflict…): the conflict, then what a reload would change, as
+    /// the entry's panel shows (#2786: it showed the conflict alone).
+    func memberConflictReview(_ path: String) -> String? {
+        guard let conflict = project.saveConflict(for: path) else { return nil }
+        let buffer = documents.first(where: { $0.path == path })?.text ?? ""
+        let review: String
+        if let disk = project.diskText(of: path) {
+            let change = Self.lineChanges(from: buffer, to: disk)
+            review = Self.memberReloadSummary(path: path, buffer: buffer, disk: disk, dirty: project.isDirty(path))
+                + (buffer == disk ? "" : " Lines only on disk: \(change.added); only in your buffer: \(change.removed).")
+        } else {
+            review = "\(path) is not readable on disk as UTF-8, so there is nothing to reload."
+        }
+        return conflict.summary + "\n\n" + review
+            + "\n\nOverwrite replaces the file with your text. Reload replaces your text with the file's; your unsaved edits are kept (File › Restore Unsaved Snapshot…)."
+    }
+
+    /// File › Resolve On-Disk Conflict…: the entry's conflict, or the active
+    /// member tab's own (#2786: the item looked at the entry only).
+    var canResolveDiskConflict: Bool {
+        files.conflict != nil || project.saveConflict(for: activePath) != nil
     }
 
     private func write(to url: URL, text: String? = nil, expected: ProjectFilesV1.Expected, force: Bool) -> Bool {

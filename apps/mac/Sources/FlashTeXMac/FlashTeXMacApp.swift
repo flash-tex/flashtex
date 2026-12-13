@@ -365,7 +365,7 @@ struct ProjectCommands: Commands {
             Button("Save") { model.saveTexInteractive() }
                 .keyboardShortcut("s")
             Button("Resolve On-Disk Conflict…") { model.resolveConflictPanel() }
-                .disabled(model.files.conflict == nil)
+                .disabled(!model.canResolveDiskConflict) // the entry's conflict or the active member's
             Button("Reload From Disk…") { model.reloadFromDiskInteractive() }
                 .disabled(model.documentURL == nil)
             Button("Restore Unsaved Snapshot…") { model.restoreDirtySnapshotsInteractive() } // DirtySnapshots.swift
