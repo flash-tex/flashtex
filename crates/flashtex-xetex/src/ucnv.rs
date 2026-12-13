@@ -32,7 +32,6 @@
 //! IMAP-mailbox-name, SCSU, BOCU-1, ISO-2022, HZ, LMBCS, ISCII and
 //! x11-compound-text: [`open`] reports such a name as [`Opened::Unported`].
 
-use std::sync::OnceLock;
 
 /// `UCNV_MAX_CONVERTER_NAME_LENGTH`.
 const MAX_CONVERTER_NAME_LENGTH: usize = 60;
@@ -201,12 +200,16 @@ struct AliasTable {
     normalized_string_table: usize,
 }
 
-static CNVALIAS: &[u8] = include_bytes!("../../../third_party/icu/cnv/cnvalias.icu");
+/// Compiled-in, read-only data, so `const` rather than `static`: the crate
+/// keeps no process-wide state (tests/no_process_state.rs).
+const CNVALIAS: &[u8] = include_bytes!("../../../third_party/icu/cnv/cnvalias.icu");
 
 impl AliasTable {
-    fn get() -> &'static AliasTable {
-        static T: OnceLock<AliasTable> = OnceLock::new();
-        T.get_or_init(|| AliasTable::load(CNVALIAS))
+    /// The table, opened per use: `load` reads a few header words and
+    /// borrows the data in place, so there is nothing worth caching in
+    /// process-wide state.
+    fn get() -> AliasTable {
+        AliasTable::load(CNVALIAS)
     }
 
     fn load(item: &'static [u8]) -> AliasTable {
@@ -636,14 +639,12 @@ struct SbcsTable {
     swap_lfnl: Result<bool, i32>,
 }
 
-fn sbcs_table(i: u16) -> &'static SbcsTable {
-    static TABLES: OnceLock<Vec<OnceLock<SbcsTable>>> = OnceLock::new();
-    let tables = TABLES.get_or_init(|| {
-        (0..crate::ucnv_sbcs::SBCS.len())
-            .map(|_| OnceLock::new())
-            .collect()
-    });
-    tables[i as usize].get_or_init(|| SbcsTable::load(crate::ucnv_sbcs::SBCS[i as usize].1))
+/// Converter `i`'s table, built per use (an open, or a line converted):
+/// `load` reads the 256 words of state 0 and two `fromUnicode` entries,
+/// about as much work as the line's own buffer, so it is not cached in
+/// process-wide state (tests/no_process_state.rs).
+fn sbcs_table(i: u16) -> SbcsTable {
+    SbcsTable::load(crate::ucnv_sbcs::SBCS[i as usize].1)
 }
 
 impl SbcsTable {
@@ -766,7 +767,7 @@ pub fn to_unicode(cnv: Converter, src: &[u8], out: &mut Vec<u32>) {
         Kind::Utf32Be => utf32_to_u(src, true, &mut p),
         Kind::Utf32Le => utf32_to_u(src, false, &mut p),
         Kind::Utf32 => utf32_bom_to_u(src, &mut p),
-        Kind::Sbcs(i) => sbcs_to_u(sbcs_table(i), cnv.options, src, &mut p),
+        Kind::Sbcs(i) => sbcs_to_u(&sbcs_table(i), cnv.options, src, &mut p),
     }
     // The pivot into UTF-32 (`T_UConverter_fromUnicode_UTF32_LE`): a
     // surrogate pair is one character, an unpaired surrogate (only CESU-8

@@ -2,6 +2,8 @@
 //! unmodified (third_party/icu/cnv), by name, sorted as `str` sorts:
 //! `crate::ucnv` loads one when `ucnv_open` names it. The test
 //! `sbcs_list_is_the_vendored_files` checks this list against the directory.
+//! Compiled-in, read-only data, so a `const`: the crate keeps no
+//! process-wide state (tests/no_process_state.rs).
 
 macro_rules! cnv {
     ($n:literal) => {
@@ -12,7 +14,7 @@ macro_rules! cnv {
     };
 }
 
-pub(crate) static SBCS: &[(&str, &[u8])] = &[
+pub(crate) const SBCS: &[(&str, &[u8])] = &[
     cnv!("ebcdic-xml-us"),
     cnv!("ibm-1006_P100-1995"),
     cnv!("ibm-1025_P100-1995"),
