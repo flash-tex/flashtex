@@ -355,7 +355,7 @@ def oracle_reference(doc, texbin, cache, log):
             break
         cur = harness.sha256_file(produced)
         txt = harness.read_text(logpath)
-        meta["exit"], meta["errors"] = code, ptiers.pcapture.error_count(txt)
+        meta["exit"], meta["errors"] = code, ptiers.pcapture.error_count(txt, code)
         if cur == previous and "Rerun to get" not in txt:
             meta["ok"] = True
             break
@@ -952,7 +952,11 @@ def same_errors(cand, ref_meta):
     compiled, so 0 and 0); with --no-halt-on-error the oracle's are recorded,
     and a document with recoverable errors passes only with the same number."""
     ref_meta = ref_meta or {}
-    return cand.get("exit") == ref_meta.get("exit", 0) and cand.get("errors") == ref_meta.get("errors", 0)
+    ref_exit = ref_meta.get("exit", 0)
+    # an exit of 0 has no errors (capture.error_count), whatever a reference
+    # cached before that rule counted in its wrapped log
+    ref_errors = 0 if ref_exit == 0 else ref_meta.get("errors", 0)
+    return cand.get("exit") == ref_exit and cand.get("errors") == ref_errors
 
 
 def score_run(doc, cfg, res, ref, out_dir, t0):
