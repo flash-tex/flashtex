@@ -4985,8 +4985,9 @@ fn a_stored_s1_holds_the_chunks_another_save_of_its_s0_has_that_this_run_never_w
 
 /// The 16 KB pages of a stored S₀ or S₁ file, and the 1 KB chunks it holds
 /// (`host::S0Image`'s layout: the header's length, the header, whose last
-/// fields are the chunks and the pages, then the pages from the next 16 KB):
-/// the chunks, the pages, and where the chunks' list starts and the pages'
+/// fields are the chunks, the pages and the hash of the chunks'
+/// content, `host::data_hash`, then the pages from the next 16 KB): the
+/// chunks, the pages, and where the chunks' list starts and the pages'
 /// list starts in the header.
 fn stored_layout(f: &[u8]) -> (Vec<u32>, Vec<u32>, usize, usize) {
     const PAGE: usize = 16384;
@@ -5000,7 +5001,8 @@ fn stored_layout(f: &[u8]) -> (Vec<u32>, Vec<u32>, usize, usize) {
     let hlen = u64_at(f, 0) as usize;
     let head = &f[8..8 + hlen];
     let np = (f.len() - (8 + hlen).next_multiple_of(PAGE)) / PAGE;
-    let pages_at = hlen - 8 - 4 * np;
+    // (after the pages: the content hash, two u64)
+    let pages_at = hlen - 16 - 8 - 4 * np;
     assert_eq!(
         u64_at(head, pages_at),
         np as u64,
@@ -5027,7 +5029,8 @@ fn stored_chunks(f: &[u8]) -> (Vec<u32>, Vec<u32>) {
 }
 
 /// A stored S₀ file with every chunk of its pages that it leaves out (all
-/// zero) put in, filled with bytes; and those chunks.
+/// zero) put in, filled with bytes; and those chunks. The rest of its
+/// header is the file's, the content hash included.
 fn with_absent_chunks_filled(f: &[u8]) -> (Vec<u8>, Vec<u32>) {
     const PAGE: usize = 16384;
     const CHUNK: usize = 1024;
