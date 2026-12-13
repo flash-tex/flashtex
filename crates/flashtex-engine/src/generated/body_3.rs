@@ -22,7 +22,7 @@ impl Globals {
         let mut scan_rule_spec: halfword = 0;
         let mut q: halfword = 0; // §489
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         q = self.new_rule();
         if (self.cur_cmd == vrule) {
             __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_int(default_rule);
@@ -33,21 +33,21 @@ impl Globals {
             }
         }
         'l_reswitch_b: loop {
-            if self.scan_keyword(846i32) {
+            if self.scan_keyword(847i32) {
                 {
                     self.scan_dimen(false, false, false);
                     { let __v354 = self.cur_val; __av_mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].set_int(__v354); }
                     continue 'l_reswitch_b;
                 }
             }
-            if self.scan_keyword(847i32) {
+            if self.scan_keyword(848i32) {
                 {
                     self.scan_dimen(false, false, false);
                     { let __v355 = self.cur_val; __av_mem[crate::ix::U(((q).wrapping_add(3i32)) as usize)].set_int(__v355); }
                     continue 'l_reswitch_b;
                 }
             }
-            if self.scan_keyword(848i32) {
+            if self.scan_keyword(849i32) {
                 {
                     self.scan_dimen(false, false, false);
                     { let __v356 = self.cur_val; __av_mem[crate::ix::U(((q).wrapping_add(2i32)) as usize)].set_int(__v356); }
@@ -73,7 +73,7 @@ impl Globals {
         let mut q: halfword = 0; // §1683
         let mut unbalance: halfword = 0; // §1683
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_found_f: {
             s = self.scanner_status;
             w = self.warning_index;
@@ -142,9 +142,9 @@ impl Globals {
         let mut nl: i32 = 0; // §1753
         let mut sz: i32 = 0; // §1753
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         self.scan_general_text();
         old_setting = self.selector;
         self.selector = new_string;
@@ -240,14 +240,14 @@ impl Globals {
                     }
                 }
                 self.cur_input.name_field = 19i32;
-                self.print(2045i32);
+                self.print(2060i32);
                 self.open_parens = (self.open_parens).wrapping_add(1i32);
                 crate::system::break_out(&mut self.term_out);
             }
         } else {
             {
                 self.cur_input.name_field = 18i32;
-                // §1893
+                // §1894
                 self.cur_input.synctex_tag_field = 0i32;
             }
         }
@@ -270,7 +270,7 @@ impl Globals {
         let mut t: halfword = 0; // §490
         let mut k: pool_pointer = 0; // §490
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         {
             if ((self.pool_ptr).wrapping_add(1i32) > pool_size) {
                 self.overflow(259i32, (pool_size).wrapping_sub(self.init_pool_ptr));
@@ -331,7 +331,7 @@ impl Globals {
         let mut c: small_number = 0; // §491
         let mut ls_mine: bool = false; // §491
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             ls_mine = self.ls_the_take();
             // §1688
@@ -453,7 +453,7 @@ impl Globals {
     // §493
     pub fn ins_the_toks(&mut self) {
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         { let __v374 = self.the_toks(); __av_mem[crate::ix::U((garbage) as usize)].set_hh_rh(__v374); }
         self.begin_token_list(__av_mem[crate::ix::U((temp_head) as usize)].hh().rh(), inserted);
     }
@@ -481,9 +481,9 @@ impl Globals {
         let mut t: str_number = 0; // §496
         let mut u: str_number = 0; // §496
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             c = self.cur_chr;
             u = 0i32;
@@ -540,7 +540,7 @@ impl Globals {
                     {
                         self.scan_font_ident();
                         if (self.cur_val == null_font) {
-                            self.pdf_error(603i32, 883i32);
+                            self.pdf_error(604i32, 884i32);
                         }
                         if (c != pdf_font_size_code) {
                             {
@@ -556,7 +556,7 @@ impl Globals {
                     {
                         self.scan_int();
                         if (self.cur_val <= 0i32) {
-                            self.pdf_error(884i32, 885i32);
+                            self.pdf_error(885i32, 886i32);
                         }
                     }
                 }
@@ -581,7 +581,7 @@ impl Globals {
                             }
                         }
                         if ((p == null) || (__av_mem[crate::ix::U((p) as usize)].hh().b0() != hlist_node)) {
-                            self.pdf_error(886i32, 887i32);
+                            self.pdf_error(887i32, 888i32);
                         }
                     }
                 }
@@ -776,7 +776,7 @@ impl Globals {
                         if (self.str_start[crate::ix::U((self.str_ptr) as usize)] < self.pool_ptr) {
                             u = self.make_string();
                         }
-                        booltemp = self.scan_keyword(888i32);
+                        booltemp = self.scan_keyword(889i32);
                         self.scan_pdf_ext_toks();
                         s = self.tokens_to_string(self.def_ref);
                         self.delete_token_ref(self.def_ref);
@@ -806,7 +806,7 @@ impl Globals {
                             u = self.make_string();
                         }
                         self.cur_val = 0i32;
-                        if self.scan_keyword(889i32) {
+                        if self.scan_keyword(890i32) {
                             {
                                 self.scan_int();
                                 if (self.cur_val < 0i32) {
@@ -820,12 +820,12 @@ impl Globals {
                                             } else {
                                                 self.print_nl(264i32);
                                             }
-                                            self.print(890i32);
+                                            self.print(891i32);
                                         }
                                         {
                                             self.help_ptr = 2i32;
-                                            self.help_line[crate::ix::U((1i32) as usize)] = 891i32;
-                                            self.help_line[crate::ix::U((0i32) as usize)] = 800i32;
+                                            self.help_line[crate::ix::U((1i32) as usize)] = 892i32;
+                                            self.help_line[crate::ix::U((0i32) as usize)] = 801i32;
                                         }
                                         self.int_error(self.cur_val);
                                         self.cur_val = 0i32;
@@ -835,7 +835,7 @@ impl Globals {
                         }
                         i = self.cur_val;
                         self.cur_val = 0i32;
-                        if self.scan_keyword(892i32) {
+                        if self.scan_keyword(893i32) {
                             {
                                 self.scan_int();
                                 if (self.cur_val < 0i32) {
@@ -849,12 +849,12 @@ impl Globals {
                                             } else {
                                                 self.print_nl(264i32);
                                             }
-                                            self.print(893i32);
+                                            self.print(894i32);
                                         }
                                         {
                                             self.help_ptr = 2i32;
-                                            self.help_line[crate::ix::U((1i32) as usize)] = 894i32;
-                                            self.help_line[crate::ix::U((0i32) as usize)] = 800i32;
+                                            self.help_line[crate::ix::U((1i32) as usize)] = 895i32;
+                                            self.help_line[crate::ix::U((0i32) as usize)] = 801i32;
                                         }
                                         self.int_error(self.cur_val);
                                         self.cur_val = 0i32;
@@ -891,9 +891,9 @@ impl Globals {
                         if (self.str_start[crate::ix::U((self.str_ptr) as usize)] < self.pool_ptr) {
                             u = self.make_string();
                         }
-                        booltemp = self.scan_keyword(895i32);
+                        booltemp = self.scan_keyword(896i32);
                         i = (1i32).wrapping_neg();
-                        if self.scan_keyword(896i32) {
+                        if self.scan_keyword(897i32) {
                             {
                                 self.scan_int();
                                 i = self.cur_val;
@@ -937,12 +937,12 @@ impl Globals {
                                     } else {
                                         self.print_nl(264i32);
                                     }
-                                    self.print(897i32);
+                                    self.print(898i32);
                                 }
                                 {
                                     self.help_ptr = 2i32;
-                                    self.help_line[crate::ix::U((1i32) as usize)] = 898i32;
-                                    self.help_line[crate::ix::U((0i32) as usize)] = 800i32;
+                                    self.help_line[crate::ix::U((1i32) as usize)] = 899i32;
+                                    self.help_line[crate::ix::U((0i32) as usize)] = 801i32;
                                 }
                                 self.int_error(self.cur_val);
                                 self.cur_val = 0i32;
@@ -977,11 +977,11 @@ impl Globals {
                 }
                 pdf_colorstack_init_code => {
                     {
-                        booltemp = self.scan_keyword(899i32);
-                        if self.scan_keyword(900i32) {
+                        booltemp = self.scan_keyword(900i32);
+                        if self.scan_keyword(901i32) {
                             self.cur_val = direct_always;
                         } else {
-                            if self.scan_keyword(899i32) {
+                            if self.scan_keyword(900i32) {
                                 self.cur_val = direct_page;
                             } else {
                                 self.cur_val = set_origin;
@@ -1013,12 +1013,12 @@ impl Globals {
                                     } else {
                                         self.print_nl(264i32);
                                     }
-                                    self.print(901i32);
+                                    self.print(902i32);
                                 }
                                 {
                                     self.help_ptr = 2i32;
-                                    self.help_line[crate::ix::U((1i32) as usize)] = 902i32;
-                                    self.help_line[crate::ix::U((0i32) as usize)] = 903i32;
+                                    self.help_line[crate::ix::U((1i32) as usize)] = 903i32;
+                                    self.help_line[crate::ix::U((0i32) as usize)] = 904i32;
                                 }
                                 self.error();
                                 self.cur_val = 0i32;
@@ -1053,7 +1053,7 @@ impl Globals {
                         self.scan_int();
                         j = self.cur_val;
                         if ((j < 1i32) || (j > 4i32)) {
-                            self.pdf_error(881i32, 904i32);
+                            self.pdf_error(882i32, 905i32);
                         }
                     }
                 }
@@ -1086,7 +1086,7 @@ impl Globals {
                         self.print(self.font_name[crate::ix::U((self.cur_val) as usize)]);
                         if (self.font_size[crate::ix::U((self.cur_val) as usize)] != self.font_dsize[crate::ix::U((self.cur_val) as usize)]) {
                             {
-                                self.print(905i32);
+                                self.print(906i32);
                                 self.print_scaled(self.font_size[crate::ix::U((self.cur_val) as usize)]);
                                 self.print(312i32);
                             }
@@ -1251,9 +1251,9 @@ impl Globals {
         let mut tt: halfword = 0; // §499
         let mut c: i32 = 0; // §499
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_found_f: {
             if macro_def {
                 self.scanner_status = defining;
@@ -1318,12 +1318,12 @@ impl Globals {
                                                             } else {
                                                                 self.print_nl(264i32);
                                                             }
-                                                            self.print(908i32);
+                                                            self.print(909i32);
                                                         }
                                                         {
                                                             self.help_ptr = 2i32;
-                                                            self.help_line[crate::ix::U((1i32) as usize)] = 909i32;
-                                                            self.help_line[crate::ix::U((0i32) as usize)] = 910i32;
+                                                            self.help_line[crate::ix::U((1i32) as usize)] = 910i32;
+                                                            self.help_line[crate::ix::U((0i32) as usize)] = 911i32;
                                                         }
                                                         self.error();
                                                         continue 'l_continue_b;
@@ -1342,12 +1342,12 @@ impl Globals {
                                                                     } else {
                                                                         self.print_nl(264i32);
                                                                     }
-                                                                    self.print(911i32);
+                                                                    self.print(912i32);
                                                                 }
                                                                 {
                                                                     self.help_ptr = 2i32;
-                                                                    self.help_line[crate::ix::U((1i32) as usize)] = 912i32;
-                                                                    self.help_line[crate::ix::U((0i32) as usize)] = 913i32;
+                                                                    self.help_line[crate::ix::U((1i32) as usize)] = 913i32;
+                                                                    self.help_line[crate::ix::U((0i32) as usize)] = 914i32;
                                                                 }
                                                                 self.back_error();
                                                             }
@@ -1391,13 +1391,13 @@ impl Globals {
                                     } else {
                                         self.print_nl(264i32);
                                     }
-                                    self.print(754i32);
+                                    self.print(755i32);
                                 }
                                 self.align_state = (self.align_state).wrapping_add(1i32);
                                 {
                                     self.help_ptr = 2i32;
-                                    self.help_line[crate::ix::U((1i32) as usize)] = 906i32;
-                                    self.help_line[crate::ix::U((0i32) as usize)] = 907i32;
+                                    self.help_line[crate::ix::U((1i32) as usize)] = 907i32;
+                                    self.help_line[crate::ix::U((0i32) as usize)] = 908i32;
                                 }
                                 self.error();
                                 break 'l_found_f;
@@ -1590,14 +1590,14 @@ impl Globals {
                                                     } else {
                                                         self.print_nl(264i32);
                                                     }
-                                                    self.print(914i32);
+                                                    self.print(915i32);
                                                 }
                                                 self.sprint_cs(self.warning_index);
                                                 {
                                                     self.help_ptr = 3i32;
-                                                    self.help_line[crate::ix::U((2i32) as usize)] = 915i32;
-                                                    self.help_line[crate::ix::U((1i32) as usize)] = 916i32;
-                                                    self.help_line[crate::ix::U((0i32) as usize)] = 917i32;
+                                                    self.help_line[crate::ix::U((2i32) as usize)] = 916i32;
+                                                    self.help_line[crate::ix::U((1i32) as usize)] = 917i32;
+                                                    self.help_line[crate::ix::U((0i32) as usize)] = 918i32;
                                                 }
                                                 self.back_error();
                                                 self.cur_tok = s;
@@ -1649,9 +1649,9 @@ impl Globals {
         let mut s: i32 = 0; // §508
         let mut m: small_number = 0; // §508
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         self.scanner_status = defining;
         self.warning_index = r;
         self.def_ref = self.get_avail();
@@ -1699,7 +1699,7 @@ impl Globals {
                     } else {
                         {
                             self.cur_input.limit_field = 0i32;
-                            self.fatal_error(918i32);
+                            self.fatal_error(919i32);
                         }
                     }
                 } else {
@@ -1733,12 +1733,12 @@ impl Globals {
                                                 } else {
                                                     self.print_nl(264i32);
                                                 }
-                                                self.print(919i32);
+                                                self.print(920i32);
                                             }
-                                            self.print_esc(622i32);
+                                            self.print_esc(623i32);
                                             {
                                                 self.help_ptr = 1i32;
-                                                self.help_line[crate::ix::U((0i32) as usize)] = 920i32;
+                                                self.help_line[crate::ix::U((0i32) as usize)] = 921i32;
                                             }
                                             self.align_state = 1000000i32;
                                             self.cur_input.limit_field = 0i32;
@@ -1835,9 +1835,9 @@ impl Globals {
         let mut q: halfword = 0; // §520
         let mut c: i32 = 0; // §520
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_done_f: {
             save_scanner_status = self.scanner_status;
             self.scanner_status = skipping;
@@ -1925,7 +1925,7 @@ impl Globals {
     pub fn change_if_limit(&mut self, mut l: small_number, mut p: halfword) {
         let mut q: halfword = 0; // §523
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             if (p == self.cond_ptr) {
                 self.if_limit = l;
@@ -1935,7 +1935,7 @@ impl Globals {
                     while true {
                         {
                             if (q == null) {
-                                self.confusion(921i32);
+                                self.confusion(922i32);
                             }
                             if (__av_mem[crate::ix::U((q) as usize)].hh().rh() == p) {
                                 {
@@ -1968,9 +1968,9 @@ impl Globals {
         let mut this_if: small_number = 0; // §524
         let mut is_unless: bool = false; // §524
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             'l_common_ending_f: {
                 if (__av_eqtb[crate::ix::U(((29381i32) - 1) as usize)].int() > 0i32) {
@@ -2079,12 +2079,12 @@ impl Globals {
                                         } else {
                                             self.print_nl(264i32);
                                         }
-                                        self.print(947i32);
+                                        self.print(948i32);
                                     }
                                     self.print_cmd_chr(if_test, this_if);
                                     {
                                         self.help_ptr = 1i32;
-                                        self.help_line[crate::ix::U((0i32) as usize)] = 948i32;
+                                        self.help_line[crate::ix::U((0i32) as usize)] = 949i32;
                                     }
                                     self.back_error();
                                     r = 61i32;
@@ -2274,14 +2274,14 @@ impl Globals {
                                         } else {
                                             self.print_nl(264i32);
                                         }
-                                        self.print(722i32);
+                                        self.print(723i32);
                                     }
                                     self.print_esc(590i32);
-                                    self.print(723i32);
+                                    self.print(724i32);
                                     {
                                         self.help_ptr = 2i32;
-                                        self.help_line[crate::ix::U((1i32) as usize)] = 724i32;
-                                        self.help_line[crate::ix::U((0i32) as usize)] = 725i32;
+                                        self.help_line[crate::ix::U((1i32) as usize)] = 725i32;
+                                        self.help_line[crate::ix::U((0i32) as usize)] = 726i32;
                                     }
                                     self.back_error();
                                 }
@@ -2366,12 +2366,12 @@ impl Globals {
                                         } else {
                                             self.print_nl(264i32);
                                         }
-                                        self.print(947i32);
+                                        self.print(948i32);
                                     }
                                     self.print_cmd_chr(if_test, this_if);
                                     {
                                         self.help_ptr = 1i32;
-                                        self.help_line[crate::ix::U((0i32) as usize)] = 948i32;
+                                        self.help_line[crate::ix::U((0i32) as usize)] = 949i32;
                                     }
                                     self.back_error();
                                     r = 61i32;
@@ -2419,7 +2419,7 @@ impl Globals {
                             if (__av_eqtb[crate::ix::U(((29313i32) - 1) as usize)].int() > 1i32) {
                                 {
                                     self.begin_diagnostic();
-                                    self.print(949i32);
+                                    self.print(950i32);
                                     self.print_int(((n) as i64));
                                     self.print_char(125i32);
                                     self.end_diagnostic(false);
@@ -2490,9 +2490,9 @@ impl Globals {
                     {
                         self.begin_diagnostic();
                         if b {
-                            self.print(945i32);
-                        } else {
                             self.print(946i32);
+                        } else {
+                            self.print(947i32);
                         }
                         self.end_diagnostic(false);
                     }
@@ -2522,12 +2522,12 @@ impl Globals {
                                     } else {
                                         self.print_nl(264i32);
                                     }
-                                    self.print(943i32);
+                                    self.print(944i32);
                                 }
-                                self.print_esc(941i32);
+                                self.print_esc(942i32);
                                 {
                                     self.help_ptr = 1i32;
-                                    self.help_line[crate::ix::U((0i32) as usize)] = 944i32;
+                                    self.help_line[crate::ix::U((0i32) as usize)] = 945i32;
                                 }
                                 self.error();
                             }
@@ -3120,19 +3120,7 @@ impl Globals {
         let mut saved_cur_area: str_number = 0; // §556
         if (self.interaction == scroll_mode) {
         }
-        if (s == 951i32) {
-            {
-                self.dg_mark();
-                if (self.interaction == error_stop_mode) {
-                }
-                if self.file_line_error_style_p {
-                    self.print_file_line();
-                } else {
-                    self.print_nl(264i32);
-                }
-                self.print(952i32);
-            }
-        } else {
+        if (s == 952i32) {
             {
                 self.dg_mark();
                 if (self.interaction == error_stop_mode) {
@@ -3144,34 +3132,46 @@ impl Globals {
                 }
                 self.print(953i32);
             }
+        } else {
+            {
+                self.dg_mark();
+                if (self.interaction == error_stop_mode) {
+                }
+                if self.file_line_error_style_p {
+                    self.print_file_line();
+                } else {
+                    self.print_nl(264i32);
+                }
+                self.print(954i32);
+            }
         }
         self.print_file_name(self.cur_name, self.cur_area, self.cur_ext);
-        self.print(954i32);
-        if ((e == 955i32) || (e == 345i32)) {
+        self.print(955i32);
+        if ((e == 956i32) || (e == 345i32)) {
             self.show_context();
         }
         self.print_ln();
         self.print_prompt_file_name_help_msg();
         if (e != 345i32) {
             {
-                self.print(956i32);
+                self.print(957i32);
                 self.print(e);
                 self.print(39i32);
             }
         }
         self.print(41i32);
         self.print_ln();
-        self.print_nl(957i32);
+        self.print_nl(958i32);
         self.print(s);
         if (self.interaction < scroll_mode) {
-            self.fatal_error(958i32);
+            self.fatal_error(959i32);
         }
         saved_cur_name = self.cur_name;
         saved_cur_ext = self.cur_ext;
         saved_cur_area = self.cur_area;
         crate::system::break_in(&mut self.term_in, true);
         {
-            self.print(659i32);
+            self.print(660i32);
             self.term_input();
         }
         // §557
@@ -3220,19 +3220,19 @@ impl Globals {
         let mut l: i32 = 0; // §560
         let mut months: [u8; 36] = [0u8; 36]; // §560
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         old_setting = self.selector;
         if (self.job_name == 0i32) {
-            self.job_name = self.get_job_name(961i32);
+            self.job_name = self.get_job_name(962i32);
         }
-        self.pack_job_name(962i32);
-        self.recorder_change_filename();
         self.pack_job_name(963i32);
+        self.recorder_change_filename();
+        self.pack_job_name(964i32);
         while (!{ let mut __f0 = ::core::mem::take(&mut self.log_file); let __r = self.a_open_out(&mut __f0); self.log_file = __f0; __r }) {
             // §561
             {
                 self.selector = term_only;
-                self.prompt_file_name(965i32, 963i32);
+                self.prompt_file_name(966i32, 964i32);
             }
         }
         // §560
@@ -3248,7 +3248,7 @@ impl Globals {
             }
             self.wlog_version_string();
             self.slow_print(self.format_ident);
-            self.print(966i32);
+            self.print(967i32);
             self.print_int(((self.sys_day) as i64));
             self.print_char(32i32);
             crate::system::copy_str(&mut months, "JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC");
@@ -3338,7 +3338,7 @@ impl Globals {
         }
         // §560
         { let __ix435 = self.input_ptr; let __v436 = self.cur_input; self.input_stack[crate::ix::U((__ix435) as usize)] = __v436; }
-        self.print_nl(964i32);
+        self.print_nl(965i32);
         l = self.input_stack[crate::ix::U((0i32) as usize)].limit_field;
         if (self.buffer[crate::ix::U((l) as usize)] == __av_eqtb[crate::ix::U(((29325i32) - 1) as usize)].int()) {
             l = (l).wrapping_sub(1i32);
@@ -3364,7 +3364,7 @@ impl Globals {
         let mut temp_str: str_number = 0; // §563
         let mut v: halfword = 0; // §563
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         'l_done_f: {
             self.scan_file_name();
             self.pack_file_name(self.cur_name, self.cur_area, self.cur_ext);
@@ -3376,7 +3376,7 @@ impl Globals {
                         break 'l_done_f;
                     }
                     self.end_file_reading();
-                    self.prompt_file_name(951i32, 345i32);
+                    self.prompt_file_name(952i32, 345i32);
                 }
             }
         }
@@ -3429,7 +3429,7 @@ impl Globals {
                 } else {
                     self.print_char(126i32);
                 }
-                self.slow_print(967i32);
+                self.slow_print(968i32);
                 self.slow_print(self.cur_name);
                 self.slow_print(self.cur_ext);
                 self.print_ln();
@@ -3437,7 +3437,7 @@ impl Globals {
             }
         }
         self.cur_input.state_field = new_line;
-        // §1896
+        // §1897
         {
             self.synctex_tag_counter = (self.synctex_tag_counter).wrapping_add(1i32);
             self.cur_input.synctex_tag_field = self.synctex_tag_counter;
@@ -3508,7 +3508,7 @@ impl Globals {
         let mut alpha: i32 = 0; // §586
         let mut beta: i32 = 0; // §586
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         'l_done_f: {
             'l_L11_f: {
                 g = null_font;
@@ -3665,32 +3665,32 @@ impl Globals {
                             } else {
                                 self.print_nl(264i32);
                             }
-                            self.print(969i32);
+                            self.print(970i32);
                         }
                         self.sprint_cs(u);
                         self.print_char(61i32);
                         self.print_file_name(nom, aire, 345i32);
                         if (s >= 0i32) {
                             {
-                                self.print(905i32);
+                                self.print(906i32);
                                 self.print_scaled(s);
                                 self.print(312i32);
                             }
                         } else {
                             if (s != (1000i32).wrapping_neg()) {
                                 {
-                                    self.print(970i32);
+                                    self.print(971i32);
                                     self.print_int((((s).wrapping_neg()) as i64));
                                 }
                             }
                         }
-                        self.print(979i32);
+                        self.print(980i32);
                         {
                             self.help_ptr = 4i32;
-                            self.help_line[crate::ix::U((3i32) as usize)] = 980i32;
-                            self.help_line[crate::ix::U((2i32) as usize)] = 981i32;
-                            self.help_line[crate::ix::U((1i32) as usize)] = 982i32;
-                            self.help_line[crate::ix::U((0i32) as usize)] = 983i32;
+                            self.help_line[crate::ix::U((3i32) as usize)] = 981i32;
+                            self.help_line[crate::ix::U((2i32) as usize)] = 982i32;
+                            self.help_line[crate::ix::U((1i32) as usize)] = 983i32;
+                            self.help_line[crate::ix::U((0i32) as usize)] = 984i32;
                         }
                         self.error();
                         break 'l_done_f;
@@ -3772,29 +3772,29 @@ impl Globals {
                                             } else {
                                                 self.print_nl(264i32);
                                             }
-                                            self.print(969i32);
+                                            self.print(970i32);
                                         }
                                         self.sprint_cs(u);
                                         self.print_char(61i32);
                                         self.print_file_name(nom, aire, 345i32);
                                         if (s >= 0i32) {
                                             {
-                                                self.print(905i32);
+                                                self.print(906i32);
                                                 self.print_scaled(s);
                                                 self.print(312i32);
                                             }
                                         } else {
                                             if (s != (1000i32).wrapping_neg()) {
                                                 {
-                                                    self.print(970i32);
+                                                    self.print(971i32);
                                                     self.print_int((((s).wrapping_neg()) as i64));
                                                 }
                                             }
                                         }
-                                        self.print(984i32);
+                                        self.print(985i32);
                                         {
                                             self.help_ptr = 1i32;
-                                            self.help_line[crate::ix::U((0i32) as usize)] = 985i32;
+                                            self.help_line[crate::ix::U((0i32) as usize)] = 986i32;
                                         }
                                         self.error();
                                         z = sw;
@@ -3879,7 +3879,7 @@ impl Globals {
                     {
                         alpha = 16i32;
                         if (z >= 134217728i32) {
-                            self.pdf_error(603i32, 986i32);
+                            self.pdf_error(604i32, 987i32);
                         }
                         while (z >= 8388608i32) {
                             {
@@ -4226,47 +4226,52 @@ impl Globals {
                 } else {
                     self.print_nl(264i32);
                 }
-                self.print(969i32);
+                self.print(970i32);
             }
             self.sprint_cs(u);
             self.print_char(61i32);
             self.print_file_name(nom, aire, 345i32);
             if (s >= 0i32) {
                 {
-                    self.print(905i32);
+                    self.print(906i32);
                     self.print_scaled(s);
                     self.print(312i32);
                 }
             } else {
                 if (s != (1000i32).wrapping_neg()) {
                     {
-                        self.print(970i32);
+                        self.print(971i32);
                         self.print_int((((s).wrapping_neg()) as i64));
                     }
                 }
             }
             if file_opened {
-                self.print(971i32);
+                self.print(972i32);
             } else {
                 if name_too_long {
-                    self.print(972i32);
-                } else {
                     self.print(973i32);
+                } else {
+                    self.print(974i32);
                 }
             }
             {
                 self.help_ptr = 5i32;
-                self.help_line[crate::ix::U((4i32) as usize)] = 974i32;
-                self.help_line[crate::ix::U((3i32) as usize)] = 975i32;
-                self.help_line[crate::ix::U((2i32) as usize)] = 976i32;
-                self.help_line[crate::ix::U((1i32) as usize)] = 977i32;
-                self.help_line[crate::ix::U((0i32) as usize)] = 978i32;
+                self.help_line[crate::ix::U((4i32) as usize)] = 975i32;
+                self.help_line[crate::ix::U((3i32) as usize)] = 976i32;
+                self.help_line[crate::ix::U((2i32) as usize)] = 977i32;
+                self.help_line[crate::ix::U((1i32) as usize)] = 978i32;
+                self.help_line[crate::ix::U((0i32) as usize)] = 979i32;
             }
             self.error();
         }
         // §586
         if file_opened {
             { let mut __f0 = ::core::mem::take(&mut self.tfm_file); let __r = self.b_close(&mut __f0); self.tfm_file = __f0; __r };
+        }
+        if self.bm_on {
+            if (g != null_font) {
+                self.flashtex_bm_font_new(g, (self.char_base[crate::ix::U((g) as usize)]).wrapping_add(self.font_bc[crate::ix::U((g) as usize)]));
+            }
         }
         read_font_info = g;
         read_font_info
@@ -4299,7 +4304,7 @@ impl Globals {
         let mut beta: i32 = 0; // §597
         alpha = 16i32;
         if (z >= 134217728i32) {
-            self.pdf_error(603i32, 986i32);
+            self.pdf_error(604i32, 987i32);
         }
         while (z >= 8388608i32) {
             {
@@ -4338,7 +4343,7 @@ impl Globals {
             if (a == 255i32) {
                 store_scaled_f = (sw).wrapping_sub(alpha);
             } else {
-                self.pdf_error(987i32, 988i32);
+                self.pdf_error(988i32, 989i32);
             }
         }
         store_scaled_f
@@ -4352,7 +4357,7 @@ impl Globals {
     pub fn char_warning(&mut self, mut f: internal_font_number, mut c: eight_bits) {
         let mut old_setting: i32 = 0; // §608
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         if (__av_eqtb[crate::ix::U(((29312i32) - 1) as usize)].int() > 0i32) {
             {
                 old_setting = __av_eqtb[crate::ix::U(((29306i32) - 1) as usize)].int();
@@ -4369,12 +4374,12 @@ impl Globals {
                         } else {
                             self.print_nl(264i32);
                         }
-                        self.print(997i32);
+                        self.print(998i32);
                     }
                 } else {
                     {
                         self.begin_diagnostic();
-                        self.print_nl(997i32);
+                        self.print_nl(998i32);
                     }
                 }
                 self.print(c);
@@ -4385,7 +4390,7 @@ impl Globals {
                         self.print(41i32);
                     }
                 }
-                self.print(998i32);
+                self.print(999i32);
                 self.slow_print(self.font_name[crate::ix::U((f) as usize)]);
                 if (__av_eqtb[crate::ix::U(((29312i32) - 1) as usize)].int() < 3i32) {
                     self.print_char(33i32);
@@ -4411,7 +4416,7 @@ impl Globals {
         let mut new_character: halfword = 0;
         let mut p: halfword = 0; // §609
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             if (self.font_bc[crate::ix::U((f) as usize)] <= c) {
                 if (self.font_ec[crate::ix::U((f) as usize)] >= c) {
@@ -4462,7 +4467,7 @@ impl Globals {
         if (self.dvi_ptr > (2147483647i32).wrapping_sub(self.dvi_offset)) {
             {
                 self.cur_s = (2i32).wrapping_neg();
-                self.fatal_error(999i32);
+                self.fatal_error(1000i32);
             }
         }
         if (self.dvi_limit == dvi_buf_size) {
@@ -4684,7 +4689,7 @@ impl Globals {
         let mut q: halfword = 0; // §634
         let mut k: i32 = 0; // §634
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             'l_found_f: {
                 'l_start_of_TEX_f: {
@@ -4921,7 +4926,7 @@ impl Globals {
     pub fn prune_movements(&mut self, mut l: i32) {
         let mut p: halfword = 0; // §642
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
             'l_done_f: {
                 while (self.down_ptr != null) {
@@ -4961,7 +4966,7 @@ impl Globals {
         let mut r: halfword = 0; // §1615
         let mut old_mode: i32 = 0; // §1615
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         if (self.cur_h != self.dvi_h) {
             {
                 self.movement((self.cur_h).wrapping_sub(self.dvi_h), right1);
@@ -5008,12 +5013,12 @@ impl Globals {
                             } else {
                                 self.print_nl(264i32);
                             }
-                            self.print(711i32);
+                            self.print(712i32);
                         }
                         {
                             self.help_ptr = 2i32;
-                            self.help_line[crate::ix::U((1i32) as usize)] = 1927i32;
-                            self.help_line[crate::ix::U((0i32) as usize)] = 1438i32;
+                            self.help_line[crate::ix::U((1i32) as usize)] = 1942i32;
+                            self.help_line[crate::ix::U((0i32) as usize)] = 1439i32;
                         }
                         self.error();
                         loop {
@@ -5099,9 +5104,9 @@ impl Globals {
         let mut clobbered: bool = false; // §1617
         let mut runsystem_ret: i32 = 0; // §1617
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         // §1618
         q = self.get_avail();
         __av_mem[crate::ix::U((q) as usize)].set_hh_lh(637i32);
@@ -5131,12 +5136,12 @@ impl Globals {
                     } else {
                         self.print_nl(264i32);
                     }
-                    self.print(711i32);
+                    self.print(712i32);
                 }
                 {
                     self.help_ptr = 2i32;
-                    self.help_line[crate::ix::U((1i32) as usize)] = 1927i32;
-                    self.help_line[crate::ix::U((0i32) as usize)] = 1438i32;
+                    self.help_line[crate::ix::U((1i32) as usize)] = 1942i32;
+                    self.help_line[crate::ix::U((0i32) as usize)] = 1439i32;
                 }
                 self.error();
                 loop {
@@ -5179,7 +5184,7 @@ impl Globals {
                 if (!self.log_opened) {
                     self.selector = term_only;
                 }
-                self.print_nl(1919i32);
+                self.print_nl(1934i32);
                 {
                     let __for_end_4 = ((self.pool_ptr).wrapping_sub(self.str_start[crate::ix::U((self.str_ptr) as usize)])).wrapping_sub(1i32);
                     d = 0i32;
@@ -5190,7 +5195,7 @@ impl Globals {
                         d = d.wrapping_add(1);
                     }
                 }
-                self.print(1920i32);
+                self.print(1935i32);
                 if self.shellenabledp {
                     {
                         {
@@ -5217,21 +5222,21 @@ impl Globals {
                             }
                         }
                         if clobbered {
-                            self.print(1921i32);
+                            self.print(1936i32);
                         } else {
                             {
                                 runsystem_ret = self.runsystem(self.str_start[crate::ix::U((self.str_ptr) as usize)], ((self.pool_ptr).wrapping_sub(self.str_start[crate::ix::U((self.str_ptr) as usize)])).wrapping_sub(1i32));
                                 if (runsystem_ret == (1i32).wrapping_neg()) {
-                                    self.print(1922i32);
+                                    self.print(1937i32);
                                 } else {
                                     if (runsystem_ret == 0i32) {
-                                        self.print(1923i32);
+                                        self.print(1938i32);
                                     } else {
                                         if (runsystem_ret == 1i32) {
-                                            self.print(1924i32);
+                                            self.print(1939i32);
                                         } else {
                                             if (runsystem_ret == 2i32) {
-                                                self.print(1925i32);
+                                                self.print(1940i32);
                                             }
                                         }
                                     }
@@ -5241,7 +5246,7 @@ impl Globals {
                     }
                 } else {
                     {
-                        self.print(1926i32);
+                        self.print(1941i32);
                     }
                 }
                 self.print_char(46i32);
@@ -5261,9 +5266,9 @@ impl Globals {
         let mut j: small_number = 0; // §1620
         let mut old_setting: i32 = 0; // §1620
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         match __av_mem[crate::ix::U((p) as usize)].hh().b1() {
             open_node | write_node | close_node => {
                 // §1622
@@ -5288,11 +5293,11 @@ impl Globals {
                                             self.cur_area = __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh().lh();
                                             self.cur_ext = __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].hh().rh();
                                             if (self.cur_ext == 345i32) {
-                                                self.cur_ext = 955i32;
+                                                self.cur_ext = 956i32;
                                             }
                                             self.pack_file_name(self.cur_name, self.cur_area, self.cur_ext);
                                             while ((!self.kpse_out_name_ok()) || (!{ let mut __f0 = ::core::mem::take(&mut self.write_file[crate::ix::U((j) as usize)]); let __r = self.a_open_out(&mut __f0); self.write_file[crate::ix::U((j) as usize)] = __f0; __r })) {
-                                                self.prompt_file_name(1929i32, 955i32);
+                                                self.prompt_file_name(1944i32, 956i32);
                                             }
                                             { let __v495 = true; self.write_open[crate::ix::U((j) as usize)] = __v495; }
                                             if (self.log_opened && self.texmf_yesno_log_openout()) {
@@ -5303,11 +5308,11 @@ impl Globals {
                                                     } else {
                                                         self.selector = term_and_log;
                                                     }
-                                                    self.print_nl(1930i32);
+                                                    self.print_nl(1945i32);
                                                     self.print_int(((j) as i64));
-                                                    self.print(1931i32);
+                                                    self.print(1946i32);
                                                     self.print_file_name(self.cur_name, self.cur_area, self.cur_ext);
-                                                    self.print(954i32);
+                                                    self.print(955i32);
                                                     self.print_nl(345i32);
                                                     self.print_ln();
                                                     self.selector = old_setting;
@@ -5338,9 +5343,9 @@ impl Globals {
                 // §1620
                 {
                     if ((pdftex_first_extension_code <= __av_mem[crate::ix::U((p) as usize)].hh().b1()) && (__av_mem[crate::ix::U((p) as usize)].hh().b1() <= pdftex_last_extension_code)) {
-                        self.pdf_error(1860i32, 1928i32);
+                        self.pdf_error(1875i32, 1943i32);
                     } else {
-                        self.confusion(1860i32);
+                        self.confusion(1875i32);
                     }
                 }
             }
@@ -5352,7 +5357,7 @@ impl Globals {
         let mut new_edge: halfword = 0;
         let mut p: halfword = 0; // §1719
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         p = self.get_node(edge_node_size);
         __av_mem[crate::ix::U((p) as usize)].set_hh_b0(edge_node);
         __av_mem[crate::ix::U((p) as usize)].set_hh_b1(s);
@@ -5382,7 +5387,7 @@ impl Globals {
         let mut m: halfword = 0; // §1723
         let mut n: halfword = 0; // §1723
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_done_f: {
             g_order = __av_mem[crate::ix::U(((this_box).wrapping_add(5i32)) as usize)].hh().b1();
             g_sign = __av_mem[crate::ix::U(((this_box).wrapping_add(5i32)) as usize)].hh().b0();
@@ -5571,7 +5576,7 @@ impl Globals {
                                             }
                                             edge_node => {
                                                 // §1725
-                                                self.confusion(2041i32);
+                                                self.confusion(2056i32);
                                             }
                                             _ => {
                                                 break 'l_L15_f;
@@ -5634,7 +5639,7 @@ impl Globals {
         let mut cur_glue: f64 = 0.0; // §647
         let mut cur_g: scaled = 0; // §647
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         cur_g = 0i32;
         cur_glue = 0.0f64;
         this_box = self.temp_ptr;
@@ -6220,7 +6225,7 @@ impl Globals {
         let mut cur_glue: f64 = 0.0; // §657
         let mut cur_g: scaled = 0; // §657
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         cur_g = 0i32;
         cur_glue = 0.0f64;
         this_box = self.temp_ptr;
@@ -6249,7 +6254,7 @@ impl Globals {
             {
                 'l_L15_f: {
                     if (p >= self.hi_mem_min) {
-                        self.confusion(1001i32);
+                        self.confusion(1002i32);
                     } else {
                         // §659
                         {
@@ -6508,15 +6513,15 @@ impl Globals {
         let mut s: pool_pointer = 0; // §666
         let mut old_setting: i32 = 0; // §666
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_done_f: {
             if (__av_eqtb[crate::ix::U(((29311i32) - 1) as usize)].int() > 0i32) {
                 {
                     self.print_nl(345i32);
                     self.print_ln();
-                    self.print(1002i32);
+                    self.print(1003i32);
                 }
             }
             if (self.term_offset > (self.max_print_line).wrapping_sub(9i32)) {
@@ -6565,18 +6570,18 @@ impl Globals {
                         } else {
                             self.print_nl(264i32);
                         }
-                        self.print(1006i32);
+                        self.print(1007i32);
                     }
                     {
                         self.help_ptr = 2i32;
-                        self.help_line[crate::ix::U((1i32) as usize)] = 1007i32;
-                        self.help_line[crate::ix::U((0i32) as usize)] = 1008i32;
+                        self.help_line[crate::ix::U((1i32) as usize)] = 1008i32;
+                        self.help_line[crate::ix::U((0i32) as usize)] = 1009i32;
                     }
                     self.error();
                     if (__av_eqtb[crate::ix::U(((29311i32) - 1) as usize)].int() <= 0i32) {
                         {
                             self.begin_diagnostic();
-                            self.print_nl(1009i32);
+                            self.print_nl(1010i32);
                             self.show_box(p);
                             self.end_diagnostic(true);
                         }
@@ -6614,9 +6619,9 @@ impl Globals {
                     if (self.job_name == 0i32) {
                         self.open_log_file();
                     }
-                    self.pack_job_name(959i32);
+                    self.pack_job_name(960i32);
                     while (!{ let mut __f0 = ::core::mem::take(&mut self.dvi_file); let __r = self.b_open_out(&mut __f0); self.dvi_file = __f0; __r }) {
-                        self.prompt_file_name(960i32, 959i32);
+                        self.prompt_file_name(961i32, 960i32);
                     }
                     self.output_file_name = { let mut __f0 = ::core::mem::take(&mut self.dvi_file); let __r = self.b_make_name_string(&mut __f0); self.dvi_file = __f0; __r };
                 }
@@ -6669,7 +6674,7 @@ impl Globals {
                         {
                             old_setting = self.selector;
                             self.selector = new_string;
-                            self.print(1000i32);
+                            self.print(1001i32);
                             self.print_int(((__av_eqtb[crate::ix::U(((29300i32) - 1) as usize)].int()) as i64));
                             self.print_char(46i32);
                             self.print_two(__av_eqtb[crate::ix::U(((29299i32) - 1) as usize)].int());
@@ -6750,11 +6755,11 @@ impl Globals {
                         // §1713
                         {
                             self.print_ln();
-                            self.print_nl(2038i32);
+                            self.print_nl(2053i32);
                             self.print_int((((self.LR_problems / 10000i32)) as i64));
-                            self.print(2039i32);
+                            self.print(2054i32);
                             self.print_int((((self.LR_problems % 10000i32)) as i64));
-                            self.print(2040i32);
+                            self.print(2055i32);
                             self.LR_problems = 0i32;
                         }
                         // §1730
@@ -6763,7 +6768,7 @@ impl Globals {
                     }
                 }
                 if ((self.LR_ptr != null) || (self.cur_dir != left_to_right)) {
-                    self.confusion(2042i32);
+                    self.confusion(2057i32);
                 }
             }
         }
@@ -6776,7 +6781,7 @@ impl Globals {
         // §667
         if (__av_eqtb[crate::ix::U(((29308i32) - 1) as usize)].int() > 1i32) {
             {
-                self.print_nl(1003i32);
+                self.print_nl(1004i32);
                 self.print_int(((self.var_used) as i64));
                 self.print_char(38i32);
                 self.print_int(((self.dyn_used) as i64));
@@ -6786,11 +6791,11 @@ impl Globals {
         self.flush_node_list(p);
         if (__av_eqtb[crate::ix::U(((29308i32) - 1) as usize)].int() > 1i32) {
             {
-                self.print(1004i32);
+                self.print(1005i32);
                 self.print_int(((self.var_used) as i64));
                 self.print_char(38i32);
                 self.print_int(((self.dyn_used) as i64));
-                self.print(1005i32);
+                self.print(1006i32);
                 self.print_int(((((self.hi_mem_min).wrapping_sub(self.lo_mem_max)).wrapping_sub(1i32)) as i64));
                 self.print_ln();
             }
@@ -6803,7 +6808,7 @@ impl Globals {
     pub fn get_pdf_compress_level(&mut self) -> i32 {
         let mut get_pdf_compress_level: i32 = 0;
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         get_pdf_compress_level = __av_eqtb[crate::ix::U(((29343i32) - 1) as usize)].int();
         get_pdf_compress_level
     }
@@ -6814,7 +6819,7 @@ impl Globals {
     pub fn get_pdf_suppress_warning_dup_map(&mut self) -> i32 {
         let mut get_pdf_suppress_warning_dup_map: i32 = 0;
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         get_pdf_suppress_warning_dup_map = __av_eqtb[crate::ix::U(((29371i32) - 1) as usize)].int();
         get_pdf_suppress_warning_dup_map
     }
@@ -6825,7 +6830,7 @@ impl Globals {
     pub fn get_pdf_suppress_warning_page_group(&mut self) -> i32 {
         let mut get_pdf_suppress_warning_page_group: i32 = 0;
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         get_pdf_suppress_warning_page_group = __av_eqtb[crate::ix::U(((29372i32) - 1) as usize)].int();
         get_pdf_suppress_warning_page_group
     }
@@ -6836,7 +6841,7 @@ impl Globals {
     pub fn get_pdf_suppress_ptex_info(&mut self) -> i32 {
         let mut get_pdf_suppress_ptex_info: i32 = 0;
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         get_pdf_suppress_ptex_info = __av_eqtb[crate::ix::U(((29374i32) - 1) as usize)].int();
         get_pdf_suppress_ptex_info
     }
@@ -6847,7 +6852,7 @@ impl Globals {
     pub fn get_pdf_omit_charset(&mut self) -> i32 {
         let mut get_pdf_omit_charset: i32 = 0;
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         get_pdf_omit_charset = __av_eqtb[crate::ix::U(((29375i32) - 1) as usize)].int();
         get_pdf_omit_charset
     }
@@ -6858,7 +6863,7 @@ impl Globals {
     pub fn get_ptex_use_underscore(&mut self) -> bool {
         let mut get_ptex_use_underscore: bool = false;
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         get_ptex_use_underscore = ((__av_eqtb[crate::ix::U(((29378i32) - 1) as usize)].int() > 0i32) || (__av_eqtb[crate::ix::U(((29351i32) - 1) as usize)].int() >= 2i32));
         get_ptex_use_underscore
     }
@@ -6905,7 +6910,7 @@ impl Globals {
     pub fn get_tex_int(&mut self, mut code: i32) -> i32 {
         let mut get_tex_int: i32 = 0;
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         get_tex_int = __av_eqtb[crate::ix::U((((int_base).wrapping_add(code)) - 1) as usize)].int();
         get_tex_int
     }
@@ -6916,7 +6921,7 @@ impl Globals {
     pub fn get_tex_dimen(&mut self, mut code: i32) -> scaled {
         let mut get_tex_dimen: scaled = 0;
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         get_tex_dimen = __av_eqtb[crate::ix::U((((dimen_base).wrapping_add(code)) - 1) as usize)].int();
         get_tex_dimen
     }
@@ -6993,7 +6998,7 @@ impl Globals {
         let mut n: i32 = 0; // §674
         let mut i: i32 = 0; // §674
         #[allow(unused_mut)]
-        let mut __av_mem = self.mem.view();
+        let mut __av_mem = self.mem.view::<5000000>();
         i = 0i32;
         self.font_in_short_display = null_font;
         if (p == null) {
@@ -7106,7 +7111,7 @@ impl Globals {
         let mut pdf_get_mem: i32 = 0;
         let mut a: i32 = 0; // §678
         if (s > (sup_pdf_mem_size).wrapping_sub(self.pdf_mem_ptr)) {
-            self.overflow(1016i32, self.pdf_mem_size);
+            self.overflow(1017i32, self.pdf_mem_size);
         }
         if ((self.pdf_mem_ptr).wrapping_add(s) > self.pdf_mem_size) {
             {
@@ -7154,7 +7159,7 @@ impl Globals {
     // §683
     pub fn check_pdfversion(&mut self) {
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         if (!self.pdf_version_written) {
             {
                 self.pdf_version_written = true;
@@ -7169,13 +7174,13 @@ impl Globals {
                             } else {
                                 self.print_nl(264i32);
                             }
-                            self.print(1018i32);
+                            self.print(1019i32);
                         }
                         self.print_ln();
                         {
                             self.help_ptr = 2i32;
-                            self.help_line[crate::ix::U((1i32) as usize)] = 1019i32;
-                            self.help_line[crate::ix::U((0i32) as usize)] = 1020i32;
+                            self.help_line[crate::ix::U((1i32) as usize)] = 1020i32;
+                            self.help_line[crate::ix::U((0i32) as usize)] = 1021i32;
                         }
                         self.int_error(__av_eqtb[crate::ix::U(((29351i32) - 1) as usize)].int());
                         __av_eqtb[crate::ix::U(((29351i32) - 1) as usize)].set_int(1i32);
@@ -7192,13 +7197,13 @@ impl Globals {
                             } else {
                                 self.print_nl(264i32);
                             }
-                            self.print(1021i32);
+                            self.print(1022i32);
                         }
                         self.print_ln();
                         {
                             self.help_ptr = 2i32;
-                            self.help_line[crate::ix::U((1i32) as usize)] = 1022i32;
-                            self.help_line[crate::ix::U((0i32) as usize)] = 1023i32;
+                            self.help_line[crate::ix::U((1i32) as usize)] = 1023i32;
+                            self.help_line[crate::ix::U((0i32) as usize)] = 1024i32;
                         }
                         self.int_error(__av_eqtb[crate::ix::U(((29352i32) - 1) as usize)].int());
                         __av_eqtb[crate::ix::U(((29352i32) - 1) as usize)].set_int(4i32);
@@ -7219,7 +7224,7 @@ impl Globals {
                     {
                         if (self.fixed_pdf_objcompresslevel > 0i32) {
                             {
-                                self.pdf_warning(1024i32, 1025i32, true, true);
+                                self.pdf_warning(1025i32, 1026i32, true, true);
                                 self.fixed_pdf_objcompresslevel = 0i32;
                             }
                         }
@@ -7228,7 +7233,7 @@ impl Globals {
                 }
                 self.ensure_pdf_open();
                 self.fix_pdfoutput();
-                self.pdf_print(1026i32);
+                self.pdf_print(1027i32);
                 self.pdf_print_int(((self.fixed_pdf_major_version) as i64));
                 self.pdf_print(46i32);
                 {
@@ -7239,7 +7244,7 @@ impl Globals {
                                 self.pdf_os_get_os_buf(1i32);
                             } else {
                                 if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                    self.overflow(1017i32, pdf_op_buf_size);
+                                    self.overflow(1018i32, pdf_op_buf_size);
                                 } else {
                                     if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                         self.pdf_flush();
@@ -7260,7 +7265,7 @@ impl Globals {
                             self.pdf_os_get_os_buf(1i32);
                         } else {
                             if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                self.overflow(1017i32, pdf_op_buf_size);
+                                self.overflow(1018i32, pdf_op_buf_size);
                             } else {
                                 if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                     self.pdf_flush();
@@ -7279,7 +7284,7 @@ impl Globals {
                             self.pdf_os_get_os_buf(1i32);
                         } else {
                             if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                self.overflow(1017i32, pdf_op_buf_size);
+                                self.overflow(1018i32, pdf_op_buf_size);
                             } else {
                                 if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                     self.pdf_flush();
@@ -7298,7 +7303,7 @@ impl Globals {
                             self.pdf_os_get_os_buf(1i32);
                         } else {
                             if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                self.overflow(1017i32, pdf_op_buf_size);
+                                self.overflow(1018i32, pdf_op_buf_size);
                             } else {
                                 if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                     self.pdf_flush();
@@ -7317,7 +7322,7 @@ impl Globals {
                             self.pdf_os_get_os_buf(1i32);
                         } else {
                             if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                self.overflow(1017i32, pdf_op_buf_size);
+                                self.overflow(1018i32, pdf_op_buf_size);
                             } else {
                                 if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                     self.pdf_flush();
@@ -7336,7 +7341,7 @@ impl Globals {
                             self.pdf_os_get_os_buf(1i32);
                         } else {
                             if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                self.overflow(1017i32, pdf_op_buf_size);
+                                self.overflow(1018i32, pdf_op_buf_size);
                             } else {
                                 if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                     self.pdf_flush();
@@ -7353,7 +7358,7 @@ impl Globals {
         } else {
             {
                 if ((self.fixed_pdf_minor_version != __av_eqtb[crate::ix::U(((29352i32) - 1) as usize)].int()) || (self.fixed_pdf_major_version != __av_eqtb[crate::ix::U(((29351i32) - 1) as usize)].int())) {
-                    self.pdf_error(1027i32, 1028i32);
+                    self.pdf_error(1028i32, 1029i32);
                 }
             }
         }
@@ -7368,10 +7373,10 @@ impl Globals {
         if (self.job_name == 0i32) {
             self.open_log_file();
         }
-        self.pack_job_name(1029i32);
+        self.pack_job_name(1030i32);
         if (self.fixed_pdf_draftmode == 0i32) {
             while (!{ let mut __f0 = ::core::mem::take(&mut self.pdf_file); let __r = self.b_open_out(&mut __f0); self.pdf_file = __f0; __r }) {
-                self.prompt_file_name(960i32, 1029i32);
+                self.prompt_file_name(961i32, 1030i32);
             }
         }
         self.output_file_name = { let mut __f0 = ::core::mem::take(&mut self.pdf_file); let __r = self.b_make_name_string(&mut __f0); self.pdf_file = __f0; __r };
@@ -7416,7 +7421,7 @@ impl Globals {
                 }
                 self.pdf_ptr = 0i32;
                 if (saved_pdf_gone > self.pdf_gone) {
-                    self.pdf_error(1030i32, 1031i32);
+                    self.pdf_error(1031i32, 1032i32);
                 }
             }
         }
@@ -7429,16 +7434,16 @@ impl Globals {
     // §685
     pub fn pdf_begin_stream(&mut self) {
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         {
-            self.pdf_print(1032i32);
+            self.pdf_print(1033i32);
             {
                 {
                     if (self.pdf_os_mode && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                         self.pdf_os_get_os_buf(1i32);
                     } else {
                         if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                            self.overflow(1017i32, pdf_op_buf_size);
+                            self.overflow(1018i32, pdf_op_buf_size);
                         } else {
                             if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                 self.pdf_flush();
@@ -7459,28 +7464,6 @@ impl Globals {
         if (__av_eqtb[crate::ix::U(((29343i32) - 1) as usize)].int() > 0i32) {
             {
                 {
-                    self.pdf_print(1033i32);
-                    {
-                        {
-                            if (self.pdf_os_mode && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
-                                self.pdf_os_get_os_buf(1i32);
-                            } else {
-                                if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                    self.overflow(1017i32, pdf_op_buf_size);
-                                } else {
-                                    if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
-                                        self.pdf_flush();
-                                    }
-                                }
-                            }
-                        }
-                        {
-                            self.pdf_buf_set(self.pdf_ptr, pdf_new_line_char);
-                            self.pdf_ptr = (self.pdf_ptr).wrapping_add(1i32);
-                        }
-                    }
-                }
-                {
                     self.pdf_print(1034i32);
                     {
                         {
@@ -7488,7 +7471,7 @@ impl Globals {
                                 self.pdf_os_get_os_buf(1i32);
                             } else {
                                 if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                    self.overflow(1017i32, pdf_op_buf_size);
+                                    self.overflow(1018i32, pdf_op_buf_size);
                                 } else {
                                     if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                         self.pdf_flush();
@@ -7510,7 +7493,29 @@ impl Globals {
                                 self.pdf_os_get_os_buf(1i32);
                             } else {
                                 if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                    self.overflow(1017i32, pdf_op_buf_size);
+                                    self.overflow(1018i32, pdf_op_buf_size);
+                                } else {
+                                    if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
+                                        self.pdf_flush();
+                                    }
+                                }
+                            }
+                        }
+                        {
+                            self.pdf_buf_set(self.pdf_ptr, pdf_new_line_char);
+                            self.pdf_ptr = (self.pdf_ptr).wrapping_add(1i32);
+                        }
+                    }
+                }
+                {
+                    self.pdf_print(1036i32);
+                    {
+                        {
+                            if (self.pdf_os_mode && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
+                                self.pdf_os_get_os_buf(1i32);
+                            } else {
+                                if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
+                                    self.overflow(1018i32, pdf_op_buf_size);
                                 } else {
                                     if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                         self.pdf_flush();
@@ -7530,14 +7535,14 @@ impl Globals {
         } else {
             {
                 {
-                    self.pdf_print(1034i32);
+                    self.pdf_print(1035i32);
                     {
                         {
                             if (self.pdf_os_mode && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                 self.pdf_os_get_os_buf(1i32);
                             } else {
                                 if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                    self.overflow(1017i32, pdf_op_buf_size);
+                                    self.overflow(1018i32, pdf_op_buf_size);
                                 } else {
                                     if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                         self.pdf_flush();
@@ -7552,14 +7557,14 @@ impl Globals {
                     }
                 }
                 {
-                    self.pdf_print(1035i32);
+                    self.pdf_print(1036i32);
                     {
                         {
                             if (self.pdf_os_mode && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                 self.pdf_os_get_os_buf(1i32);
                             } else {
                                 if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                    self.overflow(1017i32, pdf_op_buf_size);
+                                    self.overflow(1018i32, pdf_op_buf_size);
                                 } else {
                                     if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                         self.pdf_flush();
@@ -7600,7 +7605,7 @@ impl Globals {
                     self.pdf_os_get_os_buf(1i32);
                 } else {
                     if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                        self.overflow(1017i32, pdf_op_buf_size);
+                        self.overflow(1018i32, pdf_op_buf_size);
                     } else {
                         if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                             self.pdf_flush();
@@ -7614,14 +7619,14 @@ impl Globals {
             }
         }
         {
-            self.pdf_print(1036i32);
+            self.pdf_print(1037i32);
             {
                 {
                     if (self.pdf_os_mode && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                         self.pdf_os_get_os_buf(1i32);
                     } else {
                         if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                            self.overflow(1017i32, pdf_op_buf_size);
+                            self.overflow(1018i32, pdf_op_buf_size);
                         } else {
                             if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                 self.pdf_flush();
@@ -7710,7 +7715,7 @@ impl Globals {
                             self.pdf_os_get_os_buf(1i32);
                         } else {
                             if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                self.overflow(1017i32, pdf_op_buf_size);
+                                self.overflow(1018i32, pdf_op_buf_size);
                             } else {
                                 if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                     self.pdf_flush();
@@ -7736,7 +7741,7 @@ impl Globals {
                             self.pdf_os_get_os_buf(1i32);
                         } else {
                             if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                self.overflow(1017i32, pdf_op_buf_size);
+                                self.overflow(1018i32, pdf_op_buf_size);
                             } else {
                                 if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                     self.pdf_flush();
@@ -7758,7 +7763,7 @@ impl Globals {
                                     self.pdf_os_get_os_buf(1i32);
                                 } else {
                                     if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                        self.overflow(1017i32, pdf_op_buf_size);
+                                        self.overflow(1018i32, pdf_op_buf_size);
                                     } else {
                                         if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                             self.pdf_flush();
@@ -7820,7 +7825,7 @@ impl Globals {
     // §690
     pub fn pdf_print_mag_bp(&mut self, mut s: scaled) {
         #[allow(unused_mut)]
-        let mut __av_eqtb = self.eqtb.view();
+        let mut __av_eqtb = self.eqtb.view::<630192>();
         self.prepare_mag();
         if (__av_eqtb[crate::ix::U(((29294i32) - 1) as usize)].int() != 1000i32) {
             s = self.round_xn_over_d(s, __av_eqtb[crate::ix::U(((29294i32) - 1) as usize)].int(), 1000i32);
@@ -7834,7 +7839,7 @@ impl Globals {
     pub fn pdf_set_origin(&mut self, mut h: scaled, mut v: scaled) {
         if ((((((h).wrapping_sub(self.pdf_origin_h)) as i64).abs()) >= ((self.min_bp_val) as i64)) || (((((v).wrapping_sub(self.pdf_origin_v)) as i64).abs()) >= ((self.min_bp_val) as i64))) {
             {
-                self.pdf_print(1045i32);
+                self.pdf_print(1046i32);
                 self.pdf_print_bp((h).wrapping_sub(self.pdf_origin_h));
                 self.pdf_origin_h = (self.pdf_origin_h).wrapping_add(self.scaled_out);
                 {
@@ -7843,7 +7848,7 @@ impl Globals {
                             self.pdf_os_get_os_buf(1i32);
                         } else {
                             if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                self.overflow(1017i32, pdf_op_buf_size);
+                                self.overflow(1018i32, pdf_op_buf_size);
                             } else {
                                 if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                     self.pdf_flush();
@@ -7859,14 +7864,14 @@ impl Globals {
                 self.pdf_print_bp((self.pdf_origin_v).wrapping_sub(v));
                 self.pdf_origin_v = (self.pdf_origin_v).wrapping_sub(self.scaled_out);
                 {
-                    self.pdf_print(1046i32);
+                    self.pdf_print(1047i32);
                     {
                         {
                             if (self.pdf_os_mode && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                 self.pdf_os_get_os_buf(1i32);
                             } else {
                                 if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                    self.overflow(1017i32, pdf_op_buf_size);
+                                    self.overflow(1018i32, pdf_op_buf_size);
                                 } else {
                                     if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                         self.pdf_flush();
@@ -7893,7 +7898,7 @@ impl Globals {
     pub fn pdf_set_origin_temp(&mut self, mut h: scaled, mut v: scaled) {
         if ((((((h).wrapping_sub(self.pdf_origin_h)) as i64).abs()) >= ((self.min_bp_val) as i64)) || (((((v).wrapping_sub(self.pdf_origin_v)) as i64).abs()) >= ((self.min_bp_val) as i64))) {
             {
-                self.pdf_print(1045i32);
+                self.pdf_print(1046i32);
                 self.pdf_print_bp((h).wrapping_sub(self.pdf_origin_h));
                 {
                     {
@@ -7901,7 +7906,7 @@ impl Globals {
                             self.pdf_os_get_os_buf(1i32);
                         } else {
                             if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                self.overflow(1017i32, pdf_op_buf_size);
+                                self.overflow(1018i32, pdf_op_buf_size);
                             } else {
                                 if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                     self.pdf_flush();
@@ -7916,14 +7921,14 @@ impl Globals {
                 }
                 self.pdf_print_bp((self.pdf_origin_v).wrapping_sub(v));
                 {
-                    self.pdf_print(1046i32);
+                    self.pdf_print(1047i32);
                     {
                         {
                             if (self.pdf_os_mode && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                 self.pdf_os_get_os_buf(1i32);
                             } else {
                                 if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                    self.overflow(1017i32, pdf_op_buf_size);
+                                    self.overflow(1018i32, pdf_op_buf_size);
                                 } else {
                                     if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                         self.pdf_flush();
@@ -7947,7 +7952,7 @@ impl Globals {
     pub fn pdf_end_string(&mut self) {
         if self.pdf_doing_string {
             {
-                self.pdf_print(1047i32);
+                self.pdf_print(1048i32);
                 self.pdf_doing_string = false;
             }
         }
@@ -7960,14 +7965,14 @@ impl Globals {
         if self.pdf_doing_string {
             {
                 {
-                    self.pdf_print(1047i32);
+                    self.pdf_print(1048i32);
                     {
                         {
                             if (self.pdf_os_mode && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                 self.pdf_os_get_os_buf(1i32);
                             } else {
                                 if ((!self.pdf_os_mode) && (1i32 > self.pdf_buf_size)) {
-                                    self.overflow(1017i32, pdf_op_buf_size);
+                                    self.overflow(1018i32, pdf_op_buf_size);
                                 } else {
                                     if ((!self.pdf_os_mode) && ((1i32).wrapping_add(self.pdf_ptr) > self.pdf_buf_size)) {
                                         self.pdf_flush();
