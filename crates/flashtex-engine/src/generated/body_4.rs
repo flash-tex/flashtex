@@ -1891,6 +1891,9 @@ impl Globals {
                 i = i.wrapping_add(1);
             }
         }
+        if self.bm_on {
+            self.flashtex_bm_font_new(k, self.width_base[crate::ix::U((k) as usize)]);
+        }
         auto_expand_font = k;
         auto_expand_font
     }
@@ -2378,6 +2381,9 @@ impl Globals {
                 self.c = self.c.wrapping_add(1);
             }
         }
+        if self.bm_on {
+            self.flashtex_bm_font_new(k, (self.char_base[crate::ix::U((k) as usize)]).wrapping_add(self.font_bc[crate::ix::U((k) as usize)]));
+        }
         letter_space_font = k;
         letter_space_font
     }
@@ -2527,6 +2533,9 @@ impl Globals {
             }
         }
         self.fmem_ptr = (self.fmem_ptr).wrapping_add(lf);
+        if self.bm_on {
+            self.flashtex_bm_font_new(k, (self.char_base[crate::ix::U((k) as usize)]).wrapping_add(self.font_bc[crate::ix::U((k) as usize)]));
+        }
         copy_font_info = k;
         copy_font_info
     }
