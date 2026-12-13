@@ -323,10 +323,22 @@ struct SidebarTree: NSViewRepresentable {
         /// Keyboard selection (arrows, type-select) activates too; a folder
         /// only takes the selection (Right/Left arrows expand/collapse it).
         func outlineViewSelectionDidChange(_ notification: Notification) {
+            // A mouse click activates through `rowClicked` (the action, on
+            // mouse-up); activating here too ran every click twice. For a
+            // "missing, create" row the second run reported "cannot create
+            // ch7.tex: it is already open" (#2714).
+            if Self.isMouseEvent(NSApp.currentEvent?.type) { return }
             guard !suppressSelectionCallback, let outline,
                   outline.selectedRow >= 0,
                   let node = outline.item(atRow: outline.selectedRow) as? Node, !node.isFolder else { return }
             if node.row.id != parent.selectedID { parent.onSelect(node.row.id) }
+        }
+
+        static func isMouseEvent(_ type: NSEvent.EventType?) -> Bool {
+            switch type {
+            case .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp: true
+            default: false
+            }
         }
 
         func syncSelection(to id: String?) {

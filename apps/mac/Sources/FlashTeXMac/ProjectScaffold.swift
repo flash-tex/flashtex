@@ -686,7 +686,14 @@ extension ProjectDocuments {
         guard let path = MissingIncludeFix.path(for: argument) else {
             return noteCreate(.refused("cannot create a file for \\input{\(argument)}: not a rooted path"))
         }
-        return await createDocument(path, text: "", role: .included(from: from))
+        let outcome = await createDocument(path, text: "", role: .included(from: from))
+        guard case .created(let created) = outcome else { return outcome }
+        // You create the file to write it (#2714): it becomes the active
+        // tab, and a compile clears the "No file ch7.tex" problem, which
+        // otherwise stayed until the first keystroke in the new file.
+        switchDocument(to: created)
+        if model.engineV3Enabled { model.engineV3.compileNow(model: model, reason: "files") }
+        return outcome
     }
 
     // MARK: rename / delete
