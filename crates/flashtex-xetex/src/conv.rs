@@ -553,7 +553,9 @@ impl Globals {
                 dorm: p.dorm,
                 regs: p.regs - op.regs + new_regs,
                 warns: [0, 1].map(|k| {
-                    p.warns[k].wrapping_sub(op.warns[k]).wrapping_add(new_warns[k])
+                    p.warns[k]
+                        .wrapping_sub(op.warns[k])
+                        .wrapping_add(new_warns[k])
                 }),
             });
         }
@@ -567,8 +569,8 @@ impl Globals {
         if let Some((w, _)) = &c.reg_jump {
             dormant_words.extend_from_slice(w);
         }
-        if self.host.regs.ev.len() != new_regs || !c.regs.whole(op.regs, l.regs) {
-            return Err("the register logs are not as the records say".into());
+        if self.host.regs.ev.len() != new_regs {
+            return Err("the register log is not as the records say".into());
         }
         let carried_warns = carried.last().map(|p| p.warns);
         let l_rec = carried
@@ -675,11 +677,16 @@ impl Globals {
         jn.outputs
             .extend_from_slice(&jo.outputs[op_reads.2..l_reads.2]);
         flashtex_engine::system::record_reads_into(Some(jn));
-        // the register log likewise (`crate::regtrack`)
-        self.host
-            .regs
-            .ev
-            .extend_from_slice(&c.regs.ev[op_regs..l_regs]);
+        // the register log likewise (`crate::regtrack`; where either log
+        // stopped, this run's stops here)
+        if self.host.regs.full_at.is_none() && c.regs.whole(op_regs, l_regs) {
+            self.host
+                .regs
+                .ev
+                .extend_from_slice(&c.regs.ev[op_regs..l_regs]);
+        } else {
+            self.host.regs.full_at.get_or_insert(new_regs);
+        }
         self.host.regs.at_checkpoint();
         // (and the raises of `history`, counted as the carried checkpoints
         // count them)
@@ -936,7 +943,10 @@ impl Globals {
             if let Some(k) = at {
                 let w = left.remove(k);
                 let shift = 8 * (h.off - w.index) as u32;
-                let (old, new) = ((w.old >> shift) as u32 as i32, (w.new >> shift) as u32 as i32);
+                let (old, new) = (
+                    (w.old >> shift) as u32 as i32,
+                    (w.new >> shift) as u32 as i32,
+                );
                 *raise = Some(Raise {
                     off: w.off,
                     shift,
@@ -1146,7 +1156,10 @@ fn reg_reach(c: &Old, i: usize, regs: &[WordDiff]) -> Result<usize, String> {
     let t = c.target(i);
     let (a, b) = (c.pages[i].regs, c.pages[t].regs);
     if !c.regs.whole(a, b) {
-        return Err(format!("{} registers differ, and the old run's register log is not whole", regs.len()));
+        return Err(format!(
+            "{} registers differ, and the old run's register log is not whole",
+            regs.len()
+        ));
     }
     let bounds: Vec<usize> = c.pages[i + 1..=t].iter().map(|p| p.regs - a).collect();
     let ev = &c.regs.ev[a..b];

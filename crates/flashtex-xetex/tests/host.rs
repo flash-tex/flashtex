@@ -3058,7 +3058,10 @@ fn registers_the_old_run_does_not_read_do_not_stop_convergence() {
             "\\documentclass{{article}}\n\\dimendef\\keptdim=200 \\countdef\\keptcount=200\n\
              \\begin{{document}}\n{body}\\end{{document}}\n"
         );
-        let edited = doc.replace("\\keptdim=3pt \\keptcount=7 ", "\\keptdim=4pt \\keptcount=8 ");
+        let edited = doc.replace(
+            "\\keptdim=3pt \\keptcount=7 ",
+            "\\keptdim=4pt \\keptcount=8 ",
+        );
         let sub = dir.join(case);
         let (proj, out) = project(&sub, &doc);
         let err = sub.join("host.err");

@@ -236,6 +236,23 @@ pdfTeX's own, each needing a XeTeX counterpart written against `xetex.web`:
    `changes/checkpoint.ch` fills such a node with `iso::DEAD_NODE_WORD`
    after its last use, and the test reads that word as garbage; the node
    stays allocated, so xetex's allocation and memory statistics are kept.
+   *State that differs and is never read again (lane xe-incr):* two kinds of
+   difference made an edit typeset to the end in real xelatex documents.
+   `history` changes with a document's first warning (an Overfull box
+   typed), or with its only warning taken out. It only rises during a run,
+   and nothing reads it before the end. `conv::Raise` gives the old run's
+   later states the larger of the new run's level and every level the old
+   run raised it to since; `changes/history.ch` counts those raises at each
+   page checkpoint. The second kind is `\count` and `\dimen` registers
+   0..255 that an edit sets at the outer level and later text only sets
+   inside groups, such as xeCJK's last punctuation kern and bound.
+   `changes/regtrack.ch` logs every read, word definition and group-end
+   restore of those registers. `regtrack::follow` takes the differing value
+   through the old run's log: a save moves it to the save stack, the
+   group's end puts it back, and a read stops it. The jump puts the new
+   values in. Still open: skip registers (glue pointers, `\skip52` in
+   ctex, which a CJK character typed at a paragraph's start changes) and
+   the log's column (`term_offset`, `file_offset`) after a warning's lines.
 6. **L4 viewport first and L5 passes**, as Classic has them.
    *Kept pages (lane UNICODE; protocol 3.1 `incremental`):* the host
    (`host::compile::Held`, per connection) remembers a digest of every page

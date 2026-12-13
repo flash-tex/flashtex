@@ -25,7 +25,9 @@
 //!
 //! `FLASHTEX_REGTRACK=off` turns the rule off (nothing is logged).
 
-use crate::generated::consts::{count_base, int_base, level_one, scaled_base, tracing_assigns_code};
+use crate::generated::consts::{
+    count_base, int_base, level_one, scaled_base, tracing_assigns_code,
+};
 use crate::generated::Globals;
 
 /// One access to a register.
@@ -117,8 +119,7 @@ impl Log {
 
 /// Whether the rule is on (`FLASHTEX_REGTRACK=off` turns it off).
 pub fn enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("FLASHTEX_REGTRACK").as_deref() != Ok("off"))
+    std::env::var("FLASHTEX_REGTRACK").as_deref() != Ok("off")
 }
 
 /// The register at `eqtb` location `p`, if it is one of 0..255.
@@ -216,7 +217,12 @@ impl Globals {
             kind |= RESTORED;
         }
         let slot = self.save_ptr as u32;
-        self.host.regs.push(Ev { reg, kind, slot, w: 0 });
+        self.host.regs.push(Ev {
+            reg,
+            kind,
+            slot,
+            w: 0,
+        });
     }
 }
 
@@ -323,7 +329,10 @@ mod tests {
         ];
         assert_eq!(follow(&es, &[3, 5], 7, 1), (2, Stop::End));
         // (another register's events do not count)
-        let other = [Ev { reg: 8, ..ev(READ, 0, 0) }];
+        let other = [Ev {
+            reg: 8,
+            ..ev(READ, 0, 0)
+        }];
         assert_eq!(follow(&other, &[1], 7, 1), (1, Stop::End));
     }
 
@@ -335,19 +344,37 @@ mod tests {
             follow(&[ev(DEFINE | LEVEL_EQ, 3, 2)], &[1], 7, 1),
             (0, Stop::Killed)
         );
-        assert_eq!(follow(&[ev(DEFINE | GLOBAL, 3, 2)], &[1], 7, 1), (0, Stop::Killed));
+        assert_eq!(
+            follow(&[ev(DEFINE | GLOBAL, 3, 2)], &[1], 7, 1),
+            (0, Stop::Killed)
+        );
         assert_eq!(follow(&[ev(local, 3, 2)], &[1], 7, 1), (0, Stop::Saved));
         // the old run's value, or the new one, is the definition's: one run
         // saves, the other not
-        assert_eq!(follow(&[ev(local | EQ_OLD, 3, 2)], &[1], 7, 1), (0, Stop::Equal));
+        assert_eq!(
+            follow(&[ev(local | EQ_OLD, 3, 2)], &[1], 7, 1),
+            (0, Stop::Equal)
+        );
         assert_eq!(follow(&[ev(local, 3, 1)], &[1], 7, 1), (0, Stop::Equal));
         // a global definition in the group: the group's end keeps it
-        let es = [ev(local, 3, 2), ev(DEFINE | GLOBAL, 5, 4), ev(RESTORE, 3, 0)];
+        let es = [
+            ev(local, 3, 2),
+            ev(DEFINE | GLOBAL, 5, 4),
+            ev(RESTORE, 3, 0),
+        ];
         assert_eq!(follow(&es, &[3], 7, 1), (0, Stop::Killed));
         // a restore of an enclosing group's entry overwrites the register
-        assert_eq!(follow(&[ev(RESTORE | RESTORED, 2, 0)], &[1], 7, 1), (0, Stop::Killed));
+        assert_eq!(
+            follow(&[ev(RESTORE | RESTORED, 2, 0)], &[1], 7, 1),
+            (0, Stop::Killed)
+        );
         // a read of the group's own value is no read of the old one
-        let es = [ev(local, 3, 2), ev(READ, 0, 0), ev(RESTORE | RESTORED, 3, 0), ev(READ, 0, 0)];
+        let es = [
+            ev(local, 3, 2),
+            ev(READ, 0, 0),
+            ev(RESTORE | RESTORED, 3, 0),
+            ev(READ, 0, 0),
+        ];
         assert_eq!(follow(&es, &[3, 4], 7, 1), (1, Stop::Read));
     }
 
