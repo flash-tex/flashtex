@@ -121,6 +121,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for model in windows.models { Task { @MainActor in await model.refreshDiskStatus() } }
     }
 
+    /// Files opened from outside before the first window appeared (a
+    /// launch by a double-click in Finder): `launch` opens them into it.
+    private(set) var pendingOpen: [URL] = []
+
+    /// The files waiting for the first window, handed over once.
+    func takePendingOpen() -> [URL] { defer { pendingOpen = [] }; return pendingOpen }
+
+    /// Takes the open-documents Apple event (Finder, Open With, the Dock,
+    /// `open -a`) before NSApplication does: answered by SwiftUI, it opened
+    /// an empty window of its own and never the file (#2578).
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleOpenDocuments(_:withReplyEvent:)),
+                                                     forEventClass: AEEventClass(kCoreEventClass), andEventID: AEEventID(kAEOpenDocuments))
+    }
+
+    @objc func handleOpenDocuments(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
+        openFromOutside(ExternalOpen.fileURLs(in: event))
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) { openFromOutside(urls.filter(\.isFileURL)) }
+
+    /// Opens files from outside the app (ExternalOpen.swift); held until the
+    /// first window is up when the app is still launching.
+    func openFromOutside(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        guard launched else { pendingOpen += urls; return }
+        MainActor.assumeIsolated { _ = windows.openExternal(urls) }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         liveActivity = ProcessInfo.processInfo.beginActivity(
@@ -234,7 +263,12 @@ struct FlashTeXMacApp: App {
         // The windows the last run had open (ProjectWindows.restore), unless
         // this launch was told what to open.
         if windows.showWindow == nil { windows.showWindow = { [openWindow] in openWindow(value: $0) } }
-        if ProjectWindows.restoresWindows() { windows.restore(windows.savedRestorable(), first: model) }
+        // Files the app was launched to open (a double-click in Finder):
+        // the first fills this window; then nothing else is reopened, as
+        // for FLASHTEX_OPEN, so the file you opened is the window in front.
+        let external = appDelegate.takePendingOpen()
+        if !external.isEmpty { windows.openExternal(external) }
+        else if ProjectWindows.restoresWindows() { windows.restore(windows.savedRestorable(), first: model) }
         // A paired iPad reconnects at launch without opening any window (mac-capture-fluid).
         if CaptureInboxFeature.autoAdvertise(pairs: nearby.pairs.count) { nearby.startAdvertising() }
         // Automation: open a secondary window at launch for evidence captures.

@@ -714,7 +714,12 @@ def xdv_glyphs(path):
                 if flags & bit:
                     i += 4
             fonts[k] = {"widths": {}, "size": size, "native": True}
-        elif op == 253:
+        elif op in (253, 254):
+            if op == 254:
+                # text and glyphs (\XeTeXgenerateactualtext): the text's
+                # UTF-16 code units first, then a glyphs record
+                k = u(2)  # not `i += 2 * u(2)`: i is read before u moves it
+                i += 2 * k
             wd = s(4)
             n = u(2)
             pos = [(s(4), s(4)) for _ in range(n)]

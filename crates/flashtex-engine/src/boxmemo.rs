@@ -516,6 +516,17 @@ struct Entry {
     voids: Vec<i32>,
     /// `line` when the recording read `\inputlineno` (LaTeX's `\begin`).
     line: Option<i32>,
+    /// `font_ptr` at the recording: an offer needs at least as many fonts.
+    /// The first font made at a number leaves the fonts' version alone
+    /// (`flashtex_bm_font_new`), so a state before it and one after it
+    /// share a version, and a call can find a font without reading `eqtb`:
+    /// pdfTeX's expansion finds `cmr10+10` through its parent's
+    /// `pdf_font_elink` (`get_expand_font`). After an edit's restore took
+    /// that font away, the normal path makes it again and the replay did
+    /// not, so the next font made took its number (x-review on #2272). With
+    /// as many fonts or more, every font up to this number is the one the
+    /// recording saw: another font made at one of them is a version change.
+    font_ptr: i32,
     /// Foreign box registers read for their dimensions or kind, and those
     /// moved into the output (the holes, in order): by `box_key`.
     kb: Vec<(i32, Vec<i32>)>,
@@ -741,6 +752,19 @@ fn with_config<R>(f: impl FnOnce(&Config) -> R) -> R {
 
 pub fn mode() -> Mode {
     with_config(|c| c.mode)
+}
+
+/// BOX-MEMO off on this thread from now on, whatever the environment says
+/// (`crate::incr`: a compile that read a destination's unset words after a
+/// replay is redone from scratch without it, and the session keeps it off,
+/// so that the next compile does not redo itself again; lane REVIEW).
+pub fn disable() {
+    with_config(|_| ());
+    CONFIG.with(|c| {
+        if let Some(c) = c.borrow_mut().as_mut() {
+            c.mode = Mode::Off;
+        }
+    });
 }
 
 /// Macros BOX-MEMO records anywhere, not only in an edit's window (§6), and
@@ -2714,6 +2738,10 @@ impl Globals {
             return;
         }
         let m = mode();
+        // (switched off on this thread since the engine started: `disable`)
+        if m == Mode::Off {
+            return;
+        }
         ST.with(|s| s.borrow_mut().stats.offers += 1);
         // preconditions (K6). `error_count` (BOX-MEMO.md §17, errors): a
         // call that ends a paragraph (a `\parbox`, a `\vbox` of text) sets
@@ -2775,6 +2803,7 @@ impl Globals {
                     || e.ctx != ctx
                     || e.k4 != k4_now
                     || !e.line.is_none_or(|l| l == self.line)
+                    || self.font_ptr < e.font_ptr
                 {
                     continue;
                 }
@@ -3076,6 +3105,7 @@ impl Globals {
                     trailer: None,
                     voids: rec.voids,
                     line: rec.line_read.then_some(self.line),
+                    font_ptr: rec.start.fonts.0,
                     fast: vec![],
                     new_cs: vec![],
                     last_link: None,
@@ -4300,6 +4330,7 @@ impl Globals {
                 trailer,
                 voids: rec.voids,
                 line: rec.line_read.then_some(line),
+                font_ptr: rec.start.fonts.0,
                 fast: compress_groups(&rec.ops),
                 new_cs: rec
                     .ops
@@ -4664,6 +4695,11 @@ impl Globals {
             ))
         });
         let (ops, last_badness, rs_locs) = taken?;
+        // (the call's scratch nodes are neither made nor freed: the
+        // variable-size memory may then hold, where the normal path left
+        // them, other words; a destination's unset words show them,
+        // `pdftex::garbage`, lane REVIEW)
+        crate::pdftex::set_garbage(true);
         // the body, used up: as `get_next` pops it
         self.end_token_list();
         // the L5 read-set (DESIGN.md §5.5), as D9's `intr_report_reads`
