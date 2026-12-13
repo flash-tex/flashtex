@@ -129,6 +129,10 @@ pub struct Built {
     /// Its `PAGE`/`FORM` body (`out::encode`), once made: a resident run
     /// restarted after this page sends it again (`Output::resume`).
     pub frame: std::sync::OnceLock<Vec<u8>>,
+    /// The digest of `frame` (`out::digest`), once made: what an
+    /// incremental client is known to hold is compared with it
+    /// (`out::FrameDigests`).
+    pub digest: std::sync::OnceLock<u64>,
     /// A page: how many forms had been made when it shipped.
     pub forms_at: usize,
     /// A resident run's page: what it was built from, so that a later run
@@ -240,6 +244,10 @@ pub struct Doc {
     pub version: (u32, u32),
     /// dvipdfmx's colour stack: (fill, stroke). It lasts across pages.
     pub colors: Vec<(Col, Col)>,
+    /// The stack's bottom entry (pdfcolor.c's `color_stack.fill[0]`): set
+    /// by `color SPEC` and by `pdf:scolor` with nothing pushed; `None` is
+    /// black.
+    pub color_base: Option<(Col, Col)>,
     pub tracking: Option<Tracking>,
     /// `dvipdfmx:catch_phantom`'s mode.
     pub phantom: Phantom,
@@ -250,6 +258,10 @@ pub struct Doc {
     /// `dvipdfmx:config C` with 0x0010 on the first page (dvipdfmx.c reads
     /// the first page's config specials before it opens the document).
     pub check_gotos: bool,
+    /// dvipdfmx's annotation grow amount (`dvipdfmx:config g` on the first
+    /// page, bp): a tracked link's rectangle is this much larger on each
+    /// side (`pdf_doc_break_annot`).
+    pub annot_grow: (f64, f64),
     /// The destinations renamed so far: old name to new.
     pub gotos: HashMap<Vec<u8>, Vec<u8>>,
     /// Specials not understood, by their first word, with their count.
@@ -304,6 +316,33 @@ impl Doc {
             check_gotos: true,
             ..Doc::default()
         }
+    }
+
+    /// pdfcolor.c's pdf_color_push: at most `DEV_COLOR_STACK_MAX` (128)
+    /// entries with the bottom one; a push beyond is ignored (`false`).
+    pub fn color_push(&mut self, c: (Col, Col)) -> bool {
+        if self.colors.len() >= 127 {
+            self.diag("Color stack overflow. Just ignore.".into());
+            return false;
+        }
+        self.colors.push(c);
+        true
+    }
+
+    /// pdfcolor.c's pdf_color_pop: the bottom entry is not popped.
+    pub fn color_pop(&mut self) {
+        if self.colors.pop().is_none() {
+            self.diag("Color stack underflow. Just ignore.".into());
+        }
+    }
+
+    /// The colour stack's top: (fill, stroke), `None` for the black it
+    /// starts with.
+    pub fn color_current(&self) -> Option<(Col, Col)> {
+        self.colors
+            .last()
+            .cloned()
+            .or_else(|| self.color_base.clone())
     }
 
     /// pdfdoc.c's `pdf_doc_add_goto` for a link annotation's or an outline

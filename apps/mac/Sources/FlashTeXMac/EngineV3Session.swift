@@ -145,13 +145,16 @@ final class EngineV3Session {
     func fastAnchored(_ path: String) -> Bool { fastAnchors[path] != nil }
     @ObservationIgnored var copyRoots: (copy: URL, roots: [String])?
     @ObservationIgnored var caretMarkScheduled = false
-    @ObservationIgnored var caretMarkSettling = false
-    /// The editor revision the mark was last worked out for: a newer one means typing.
-    @ObservationIgnored var caretMarkedRevision = 0
     /// Pages installed (each one's glyph index is rebuilt on its next
-    /// lookup), and how many there had been when the mark was last worked out.
+    /// lookup, unless the reader thread built it: `EngineV3Raster.glyphIndex`).
     @ObservationIgnored var pageInstalls = 0
-    @ObservationIgnored var caretMarkedInstalls = 0
+    /// The last compile that STARTED (not an export): from then its pages
+    /// arrive and the source map speaks its lines, so the caret mark maps
+    /// the caret into the text it read, before its DONE (`caretInFlightBasis`).
+    @ObservationIgnored var caretBasisID = 0
+    /// The caret's line and byte column in that compile's text, for one
+    /// caret place (`EngineV3CaretPlace.place(_:in:)`, a scan: no line table per keystroke).
+    @ObservationIgnored var caretBasisPlace: (id: Int, path: String, at: Int, line: Int, col: Int)?
     /// The tools of the last compile that allowed them have settled.
     var toolsSettled: Bool { lastSettledID >= lastToolsAutoID }
     @ObservationIgnored private var lastSentID = 0
@@ -1469,6 +1472,15 @@ final class EngineV3Session {
     /// slow path (`textChanged`) right after.
     @ObservationIgnored private var fastSentID: [String: Int] = [:]
 
+    /// The compile whose pages are arriving (STARTED, no DONE yet) and the
+    /// text it read for `path`: the caret mark's basis until its DONE, when
+    /// that text becomes `compiledDocuments` and its window `caretWindow`
+    /// (the same basis, so the mark does not move at the DONE).
+    func caretInFlightBasis(path: String) -> (id: Int, text: String)? {
+        guard caretBasisID > lastDoneID, let text = compiledTexts[caretBasisID]?[path], caretWindows[caretBasisID] != nil else { return nil }
+        return (caretBasisID, text)
+    }
+
     /// The texts compile `id` read (open documents not sent are as they are now).
     func textsCompiled(by id: Int, model: ShellModel) -> [String: String] {
         var texts = Dictionary(model.documents.map { ($0.path, $0.text) }, uniquingKeysWith: { a, _ in a })
@@ -2034,6 +2046,7 @@ final class EngineV3Session {
         switch out {
         case .started(let j):
             typesettingID = j["id"]?.int.map(Int.init)
+            if let id = typesettingID { caretBasisID = id } // the caret mark's basis (EngineV3CaretMark.swift)
             // A newer client compile (not a tools follow-up) ends the tool cycle it superseded.
             if let id = typesettingID, j["cause"]?.string != "tools" {
                 newestClientStartedID = max(newestClientStartedID, id)
@@ -2086,7 +2099,12 @@ final class EngineV3Session {
             // The preview follows the edit (CaretFollow.swift): the recompiled
             // page is here, re-aim at the caret (debounced, never re-arms).
             if changed, compileID == lastSentID { model?.caretFollow.note(.recompile) }
+            // The reader thread indexed a page it left for main to install with the caret mark.
+            if let ix = image?.glyphIndex { glyphIndexes.seed(index, ix) }
             let onScreen = view?.pageArrived(index, changed: changed, compileID: compileID, image: image) ?? false
+            // Another page may now show the caret's line (installed by the
+            // reader thread, or still rastering): marked again on the next turn.
+            if changed { scheduleCaretMark() }
             if changed, !onScreen { latency.offscreen(compile: compileID) }
             if logDone { log("PAGE \(index) compile \(compileID) changed \(changed) onScreen \(onScreen) image \(image.map { "\(type(of: $0.image)) \($0.pixelsPerPoint)" } ?? "nil") view \(view != nil)") }
         case .sources(let src):
@@ -2206,7 +2224,7 @@ final class EngineV3Session {
             if compileID >= lastSentID, compiling { compiling = false; compileRunningLong = false }
             if let t = typesettingID, compileID >= t { typesettingID = nil }
             for k in unanswered.keys where k <= compileID { unanswered[k] = nil }
-            if status != "cancelled" { lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark(afterCompile: true) }
+            if status != "cancelled" { lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark() }
             restartsWithoutDone = 0 // this host finishes compiles
             maybeSendExport()
         case .progress:
@@ -2993,6 +3011,15 @@ final class EngineV3RasterPlan: @unchecked Sendable {
     private var pixelsPerPoint: Double = 0
     private var smooth = false
     private var appearanceValue: DL3Appearance = .light
+    private var caretPagesValue: Set<Int> = []
+
+    /// The pages whose new bitmap the reader thread leaves to main, which
+    /// installs it in the same transaction as the caret mark worked out
+    /// from it (EngineV3CaretMark.swift): the mark's page and the next one.
+    /// Empty when the caret's line is not highlighted.
+    func setCaretPages(_ pages: Set<Int>) { lock.lock(); caretPagesValue = pages; lock.unlock() }
+
+    func defersInstall(_ i: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return caretPagesValue.contains(i) }
 
     func set(targets: [Int: EngineV3LayerTarget], pixelsPerPoint: Double, appearance: DL3Appearance) {
         lock.lock(); self.targets = targets; self.pixelsPerPoint = pixelsPerPoint; appearanceValue = appearance; lock.unlock()
@@ -3029,6 +3056,9 @@ struct EngineV3Raster: @unchecked Sendable {
     /// The font-smoothing setting it was drawn with; `pageArrived` redraws
     /// a raster whose setting no longer matches the session's.
     var smoothFonts: Bool = false
+    /// A caret page's glyph index, built here for main (which installs the
+    /// bitmap with the caret mark worked out from it).
+    var glyphIndex: DL3SourceIndex? = nil
 }
 
 /// Reader-thread state: resource bindings of the connection, the forms, and
@@ -3101,16 +3131,20 @@ final class EngineV3Reader: @unchecked Sendable {
             timing.preparedNs = DispatchTime.now().uptimeNanoseconds
             var image: EngineV3Raster?
             if let (target, ppp, smooth) = plan.target(for: Int(p.index)), !prepared.needsPDFFallback(forms: forms) {
+                // The caret's page: main installs it, with the caret mark in the same commit.
+                let deferred = plan.defersInstall(Int(p.index))
                 let ticket = EngineV3LayerTarget.ticket()
                 timing.raster0Ns = DispatchTime.now().uptimeNanoseconds
                 let look = plan.appearance
                 if let img = DL3Renderer.rasterizeToSurface(prepared, forms: forms, scale: ppp, appearance: look, smoothFonts: smooth) {
                     timing.raster1Ns = DispatchTime.now().uptimeNanoseconds
-                    // On screen now, from this thread: the main thread only records it.
-                    let committed = target.install(img, ticket: ticket)
+                    // On screen now, from this thread: the main thread only records
+                    // it. Except the caret's page, whose glyph index is built
+                    // here instead (`pageArrived` installs it with the mark).
+                    let committed = deferred ? nil : target.install(img, ticket: ticket)
                     image = EngineV3Raster(image: img, ticket: ticket, installNs: timing.raster1Ns, committedNs: committed,
                                            pixelsPerPoint: ppp, hash: EngineV3PagesView.contentKey(p.hash, look, smoothFonts: smooth),
-                                           smoothFonts: smooth)
+                                           smoothFonts: smooth, glyphIndex: deferred ? DL3SourceIndex(prepared) : nil)
                 } else {
                     timing.raster1Ns = DispatchTime.now().uptimeNanoseconds
                 }

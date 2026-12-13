@@ -79,6 +79,19 @@ final class EngineV3LinksTests: XCTestCase {
         XCTAssertEqual(byPage.page, 1)
         XCTAssertEqual(byPage.rect.minY, 0)
         XCTAssertEqual(EngineV3Links.action(for: link(1, "nope"), pages: pages), .unknownDestination("nope"))
+        // pdfTeX writes a destination no page defines as `[first page /Fit]`
+        // ("replaced by a fixed one"): with every page held, the first page's top.
+        guard case .reveal(let fixed) = EngineV3Links.action(for: link(1, "nope"), pages: pages, pageCount: 2) else {
+            return XCTFail("fixed destination")
+        }
+        XCTAssertEqual(fixed.page, 0)
+        XCTAssertEqual(fixed.rect.origin, .zero)
+        guard case .reveal(let fixedNum) = EngineV3Links.action(for: link(2, "99"), pages: pages, pageCount: 2) else {
+            return XCTFail("fixed destination (num)")
+        }
+        XCTAssertEqual(fixedNum.page, 0)
+        // A page not held yet may define it: still unknown.
+        XCTAssertEqual(EngineV3Links.action(for: link(1, "nope"), pages: pages, pageCount: 3), .unknownDestination("nope"))
         XCTAssertEqual(EngineV3Links.action(for: link(1, "x", file: "other.pdf"), pages: pages), .unsupported("link to another file (other.pdf)"))
         if case .unsupported = EngineV3Links.action(for: link(5, "<</S/Launch>>"), pages: pages) {} else { XCTFail("raw action") }
     }
