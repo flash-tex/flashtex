@@ -33,6 +33,7 @@
 pub mod crash;
 pub mod diag;
 pub mod external;
+pub mod macho;
 mod resident;
 pub mod s0cache;
 pub mod s0write;
