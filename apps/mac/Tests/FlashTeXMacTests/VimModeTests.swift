@@ -128,7 +128,7 @@ final class VimModeTests: XCTestCase {
         XCTAssertFalse(text.utf16.contains { UTF16.isLeadSurrogate($0) || UTF16.isTrailSurrogate($0) }, "no lone surrogate")
         load(emojiLine)
         type("$h")
-        XCTAssertEqual(tv.selectedRange().location, 6, "on the blank after the emoji")
+        XCTAssertEqual(tv.selectedRange().location, 5, "on the blank after the emoji")
         type("X")
         XCTAssertEqual(text, "Dd  W", "X deletes the emoji before the caret")
         load(emojiLine, caret: 3)
