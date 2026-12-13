@@ -2603,7 +2603,9 @@ final class EngineV3Session {
 
     nonisolated static func policyItem(_ j: DL3JSON) -> EngineV3ErrorPolicy.Item {
         let error = j["severity"]?.string == "error"
-        return .init(error: error, fatal: error && EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? ""), line: j["line"]?.int.map(Int.init))
+        // `fatal`: a row that is an error whatever TeX's policy (a flashtex.toml syntax error, #2820).
+        let fatal = j["fatal"]?.bool == true || EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? "")
+        return .init(error: error, fatal: error && fatal, line: j["line"]?.int.map(Int.init))
     }
 
     /// `recount` after an error arrived mid-run. A recount walks every

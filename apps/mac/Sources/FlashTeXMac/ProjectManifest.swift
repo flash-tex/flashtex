@@ -107,9 +107,32 @@ final class ProjectManifest {
     /// TOML fell back to the defaults (Classic) with the compile saying "ok".
     @ObservationIgnored private(set) var problemDiagnostics: [DL3JSON] = []
 
-    /// One Problems row about the manifest (`EngineV3Session.problems` reads it).
-    static func problemRow(_ message: String, error: Bool) -> DL3JSON {
-        .object(["severity": .string(error ? "error" : "warning"), "message": .string(message), "file": .string(fileName)])
+    /// One Problems row about the manifest (`EngineV3Session.problems` reads
+    /// it): at `line` of `file` (the manifest's project-relative path) when
+    /// known. An error row is `fatal`: TeX's error policy would otherwise
+    /// show it as an error pdfLaTeX recovered from, which it is not.
+    static func problemRow(_ message: String, error: Bool, file: String = fileName, line: Int? = nil) -> DL3JSON {
+        var row: [String: DL3JSON] = ["severity": .string(error ? "error" : "warning"), "message": .string(message), "file": .string(file)]
+        if let line, line > 0 { row["line"] = .int(Int64(line)) }
+        if error { row["fatal"] = .bool(true) }
+        return .object(row)
+    }
+
+    /// Where the helper's syntax error says the parser stopped: "… is not
+    /// valid TOML at line 3, column 7: …" (`crates/project-manifest`).
+    nonisolated static func syntaxErrorLine(_ why: String) -> Int? {
+        guard let r = why.range(of: #"not valid TOML at line (\d+)"#, options: .regularExpression) else { return nil }
+        return Int(why[r].split(separator: " ").last ?? "")
+    }
+
+    /// The manifest's path as the Problems rows name it: relative to the
+    /// project root when it is inside it (so a row maps to its open tab),
+    /// else its file name.
+    private static func rowFile(_ path: String?, root: URL) -> String {
+        guard let path else { return fileName }
+        let prefix = root.standardizedFileURL.path + "/"
+        let p = URL(fileURLWithPath: path).standardizedFileURL.path
+        return p.hasPrefix(prefix) ? String(p.dropFirst(prefix.count)) : fileName
     }
     /// Completed refreshes (tests).
     private(set) var refreshes = 0
@@ -168,9 +191,10 @@ final class ProjectManifest {
                     + (m.diagnostics.isEmpty ? "" : "; " + m.diagnostics.map(\.message).joined(separator: "; "))
                 : "no flashtex.toml (defaults); \(inputs) package input\(inputs == 1 ? "" : "s") next to the entry"
             FlashTeXLog.write("manifest: " + status)
+            let file = Self.rowFile(m.path, root: root)
             problemDiagnostics = m.exists
-                ? m.warnings.map { Self.problemRow("\($0.key): \($0.message)", error: false) }
-                    + m.diagnostics.map { Self.problemRow($0.message, error: false) }
+                ? m.warnings.map { Self.problemRow("\($0.key): \($0.message)", error: false, file: file, line: $0.line) }
+                    + m.diagnostics.map { Self.problemRow($0.message, error: false, file: file) }
                 : []
             // Watch the governing file (or where one would appear) so an
             // edit re-reads it; the watcher is a no-op on a missing file.
@@ -178,16 +202,32 @@ final class ProjectManifest {
                 let url = m.path.map { URL(fileURLWithPath: $0) } ?? root.appendingPathComponent(Self.fileName)
                 if watcher.url != url || !watcher.isWatching { _ = watcher.watch(url) }
             }
+        case .failure(let f) where f.why.contains("not valid TOML"):
+            // Not valid TOML (#2820): the settings last read for this root
+            // stay (the mode, the fonts, the inputs), not the defaults behind
+            // the user's back; an error row at the line says so. Without an
+            // earlier valid read the defaults are all there is.
+            let kept = snapshotRoot == root && snapshot != nil
+            if !kept { snapshot = nil }
+            snapshotRoot = root
+            status = f.why
+            FlashTeXLog.write("manifest: " + f.why)
+            var why = f.why
+            if let r = why.range(of: "manifest_syntax: ") { why.removeSubrange(why.startIndex ..< r.upperBound) }
+            let file = Self.rowFile(snapshot?.path, root: root)
+            problemDiagnostics = [Self.problemRow(why + (kept ? " — the settings last read from it are used until it is fixed"
+                                                         : " — the defaults are used until it is fixed"),
+                                                  error: true, file: file, line: Self.syntaxErrorLine(why))]
+            // Fixing the file re-reads it, though no valid read armed the watcher.
+            if ProcessInfo.processInfo.environment["FLASHTEX_NO_FILE_WATCH"] != "1", !watcher.isWatching {
+                _ = watcher.watch(root.appendingPathComponent(Self.fileName))
+            }
         case .failure(let f):
             snapshot = nil
             snapshotRoot = root
             status = f.why
             FlashTeXLog.write("manifest: " + f.why)
-            // Not valid TOML: the defaults are used, which the window must say.
-            // (A warning row: the rows go through TeX's error policy, where a
-            // non-fatal "error" reads as one pdfLaTeX recovered from.)
-            problemDiagnostics = f.why.contains("TOML")
-                ? [Self.problemRow(f.why + " — the defaults are used until it is fixed", error: false)] : []
+            problemDiagnostics = []
         }
         // EngineChoice.swift: the new engine's texinputs follow, and a changed
         // `[fonts]` (the Fonts sheet, an outside edit of the file) with them.
