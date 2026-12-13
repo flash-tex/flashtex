@@ -114,6 +114,9 @@ pub enum Tool {
     Nomencl,
     /// TeX Live's `makeglossaries` on the glossaries package's files.
     Makeglossaries,
+    /// pythontex's `X.pytxcode`: never run (it executes the document's
+    /// code, which restricted shell escape refuses too), only reported.
+    Pythontex,
 }
 
 impl Tool {
@@ -123,6 +126,7 @@ impl Tool {
             Tool::Biber => "biber",
             Tool::Makeindex | Tool::Nomencl => "makeindex",
             Tool::Makeglossaries => "makeglossaries",
+            Tool::Pythontex => "pythontex",
         }
     }
 
@@ -135,6 +139,7 @@ impl Tool {
             Tool::Makeindex => ("ind", "ilg"),
             Tool::Nomencl => ("nls", "nlg"),
             Tool::Makeglossaries => ("gls", "glg"),
+            Tool::Pythontex => ("pytxmcr", "plg"),
         }
     }
 }
@@ -174,6 +179,7 @@ impl Programs {
             Tool::Biber => self.biber.as_ref(),
             Tool::Makeindex | Tool::Nomencl => self.makeindex.as_ref(),
             Tool::Makeglossaries => self.makeglossaries.as_ref(),
+            Tool::Pythontex => None,
         }
     }
 
@@ -232,6 +238,7 @@ impl Programs {
                         "makeglossaries is TeX Live's program (install TeX Live to \
                          make glossaries with it)"
                     }
+                    Tool::Pythontex => PYTHONTEX_REFUSED,
                 };
                 format!(
                     "{} is not available: no TeX Live is installed, and {why}",
@@ -303,6 +310,7 @@ impl RuleKey {
             Tool::Makeindex => "idx",
             Tool::Nomencl => "nlo",
             Tool::Makeglossaries => "glo",
+            Tool::Pythontex => "pytxcode",
         };
         format!("{}.{ext}", self.base)
     }
@@ -659,6 +667,19 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
             rules.push(r);
         }
     }
+    // pythontex: said, never run
+    for w in &written {
+        let Some(base) = w.strip_suffix(".pytxcode") else {
+            continue;
+        };
+        if let Some(d) = read(&out.join(w)) {
+            let key = RuleKey {
+                tool: Tool::Pythontex,
+                base: base.to_string(),
+            };
+            rules.push(Rule::single(key, d.clone(), vec![(w.clone(), d)]));
+        }
+    }
     Snapshot {
         root: root.to_path_buf(),
         out,
@@ -960,6 +981,15 @@ impl Job {
                     ("reason", js(why)),
                 ]);
             };
+            if r.key.tool == Tool::Pythontex {
+                skip(PYTHONTEX_REFUSED.to_string());
+                self.memory
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .last
+                    .insert(r.key.clone(), (state, None));
+                continue;
+            }
             if self.policy == Policy::Off {
                 skip(format!(
                     "{} would run ({reason}), but external tools are off for this project",
@@ -1071,6 +1101,7 @@ impl Job {
             Tool::Makeindex | Tool::Nomencl => {
                 cmd.args(makeindex_args(r.key.tool, base));
             }
+            Tool::Pythontex => {} // never run (`PYTHONTEX_REFUSED`)
             Tool::Makeglossaries => {
                 // as latexmk's glossaries_latexmkrc runs it, in the
                 // directory of the .aux; a style in the project is found
@@ -1147,7 +1178,9 @@ impl Job {
         let diags = match r.key.tool {
             Tool::Bibtex => bibtex_messages(&log_text),
             Tool::Biber => biber_messages(&log_text),
-            Tool::Makeindex | Tool::Nomencl | Tool::Makeglossaries => makeindex_messages(&log_text),
+            Tool::Makeindex | Tool::Nomencl | Tool::Makeglossaries | Tool::Pythontex => {
+                makeindex_messages(&log_text)
+            }
         };
         let (mut warnings, mut errors) = (0, 0);
         for d in &diags {
@@ -1385,6 +1418,11 @@ impl Job {
         }
     }
 }
+
+/// Why pythontex is not run (a `TOOL` `skip`).
+const PYTHONTEX_REFUSED: &str = "FlashTeX does not run pythontex: it executes the \
+     document's Python code, which pdflatex's restricted shell escape refuses as well, \
+     so the pythontex output stays missing (??)";
 
 /// makeindex's arguments for a rule on `base`: `-o X.ind X.idx` as latexmk
 /// runs it, or nomencl's `X.nlo -s nomencl.ist -o X.nls -t X.nlg`

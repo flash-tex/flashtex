@@ -812,3 +812,38 @@ fn makeglossaries_makes_every_glossary() {
     assert!(cy.events("run").is_empty(), "{cy:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// pythontex runs the document's Python code: the host never runs it, and
+/// says so once (`TOOL` `skip`), with external tools on or off.
+#[test]
+fn pythontex_is_refused_and_said_once() {
+    if tex_bin().is_none() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let host = start_host("pytx", &[]);
+    let d = scratch("pytx");
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\usepackage{pythontex}
+\begin{document}
+Two and two make \py{2+2}.
+\end{document}
+",
+    )
+    .unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let skips = cy.events("skip");
+    assert_eq!(skips.len(), 1, "{cy:?}");
+    assert_eq!(skips[0].str_field("tool"), Some("pythontex"));
+    assert_eq!(skips[0].str_field("file"), Some("main.pytxcode"));
+    assert!(skips[0]
+        .str_field("reason")
+        .is_some_and(|r| r.contains("does not run pythontex")));
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert!(cy.events("skip").is_empty(), "{cy:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
