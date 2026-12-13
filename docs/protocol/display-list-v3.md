@@ -1472,7 +1472,11 @@ SAVE/RESTORE to `saveGState`/`restoreGState` and CLIP to `addPath` + `clip`.
   `fixtures/preview-probes`): a form drawn in a graphics state other than
   a new page's (a PDF form inherits the colour, text render mode and pen it
   is drawn in, a `FORM` starts from §4.3's state; pdfTeX writes no colour
-  at a form's start); stroked text (modes 1, 2) whose pen is not a new
+  at a form's start), when the form reads what differs there; an included
+  PDF page drawn so (pdfTeX writes it as a form: the `IMAGE` is drawn from
+  §4.3's state too), when the page's content paints with what differs
+  before it sets it (read from the file; pdfTeX's own pages begin `0 g
+  0 G`); stroked text (modes 1, 2) whose pen is not a new
   graphics state's or whose CTM scales or turns it, for a client without
   `line-state` (§11.4); and a glyph a `\pdfliteral` shows in a code TeX has
   not typeset in that font (it is not in the PDF's font subset, and past
