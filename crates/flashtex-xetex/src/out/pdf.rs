@@ -187,9 +187,9 @@ fn background_stream(paint: &Paint, [x0, y0, x1, y1]: [f64; 4]) -> Vec<u8> {
             c.extend_from_slice(b" sc");
         }
     }
-    let _ = write!(
+    let _ = writeln!(
         Bytes(&mut c),
-        " q n {} {} {} {} re f Q Q\n",
+        " q n {} {} {} {} re f Q Q",
         n(x0, 3),
         n(y0, 3),
         n(x1 - x0, 3),
