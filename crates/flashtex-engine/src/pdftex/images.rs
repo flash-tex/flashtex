@@ -83,6 +83,11 @@ pub struct ImageEntry {
     /// Not pdfTeX's: `write_image` has written the image (an S₀ that holds
     /// such an image is not reopened, see [`State`]'s codec).
     pub written: bool,
+    /// Not pdfTeX's: the `\pdfximage attr` has `/Group` (graphicx gives
+    /// every included PDF a transparency group so). pdfTeX frees the attr
+    /// once the XObject is written; the display list describes the image
+    /// on later pages and after restores too (`crate::displaylist`).
+    pub attr_group: bool,
 }
 
 /// Cloned at every checkpoint (`crate::checkpoint`): the entries are
@@ -527,7 +532,13 @@ impl Globals {
             }
             let plain = |e: &ImageEntry| {
                 (
-                    (e.name.clone(), e.file.clone(), e.hash, e.written),
+                    (
+                        e.name.clone(),
+                        e.file.clone(),
+                        e.hash,
+                        e.written,
+                        e.attr_group,
+                    ),
                     [
                         e.image_type,
                         e.color_type,
@@ -586,10 +597,12 @@ impl Globals {
                 "cannot read image `{name}': libpng and xpdf are not linked into this build"
             ));
         }
+        let attr_group = self.ximage_attr_has_group();
         self.with_images(|g, st| {
             let img = Self::new_image_entry(st);
             let mut e = std::mem::take(&mut st.images[img as usize]);
             e.colorspace_ref = colorspace;
+            e.attr_group = attr_group;
             let dest = (page_name != 0).then(|| g.c_string(page_name));
             let found = g.find_input_file(s).map(|p| p.into_bytes());
             super::output::set_cur_file_name(found.as_deref());
@@ -658,6 +671,42 @@ impl Globals {
             super::output::set_cur_file_name(None);
             img
         })
+    }
+
+    /// Whether the `\pdfximage attr` of the image being read has `/Group`:
+    /// scan_image sets `obj_ximage_attr(obj_ptr)` (pdf_mem[obj_data_ptr +
+    /// 3]) before it calls `read_image`. Read from the token list as it is
+    /// (character tokens' codes; a control sequence breaks the text).
+    fn ximage_attr_has_group(&self) -> bool {
+        const CS_TOKEN_FLAG: i32 = 4095;
+        let Some(o) = usize::try_from(self.obj_ptr)
+            .ok()
+            .and_then(|k| self.obj_tab.get(k))
+        else {
+            return false;
+        };
+        let Some(&attr) = usize::try_from(o.int4 + 3)
+            .ok()
+            .and_then(|i| self.pdf_mem.get(i))
+        else {
+            return false;
+        };
+        let mut text = Vec::new();
+        let mut q = if attr > 0 {
+            self.mem[attr as usize].hh().rh()
+        } else {
+            0
+        };
+        while q > 0 && text.len() < 1 << 16 {
+            let t = self.mem[q as usize].hh().lh();
+            text.push(if t < CS_TOKEN_FLAG {
+                (t % 256) as u8
+            } else {
+                0
+            });
+            q = self.mem[q as usize].hh().rh();
+        }
+        text.windows(6).any(|w| w == b"/Group")
     }
 
     /// `writeimage`: the image's XObject, after the dictionary pdftex.web
@@ -979,6 +1028,7 @@ impl crate::persist::Codec for State {
             e.file.enc(w);
             e.hash.enc(w);
             e.written.enc(w);
+            e.attr_group.enc(w);
             [
                 e.image_type,
                 e.color_type,
@@ -1042,6 +1092,7 @@ impl crate::persist::Codec for State {
                 file: Codec::dec(r)?,
                 hash: Codec::dec(r)?,
                 written: Codec::dec(r)?,
+                attr_group: Codec::dec(r)?,
                 ..ImageEntry::default()
             };
             let [t, c, wd, ht, rot, xr, yr, np, cs, gr] = <[i32; 10]>::dec(r)?;

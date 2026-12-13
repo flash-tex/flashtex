@@ -2987,6 +2987,14 @@ impl Globals {
                 ],
                 _ => vec![],
             };
+            // The Form XObject pdfTeX writes for the page is a transparency
+            // group (protocol §5.2's `group`): `\pdfximage attr` gives it a
+            // `/Group` (graphicx does for every PDF), or the page has one,
+            // which pdfTeX copies (`group_ref`, -1 until it is written).
+            let mut extra = extra;
+            if matches!(e.data, ImageData::Pdf(_)) && (e.attr_group || e.group_ref != 0) {
+                extra.push(("group".to_string(), Json::Bool(true)));
+            }
             let mut kv = vec![
                 ("type".to_string(), js(typ)),
                 (

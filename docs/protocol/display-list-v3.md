@@ -608,6 +608,8 @@ JSON, before the first `PAGE` that draws it:
 | `width`, `height` | pixels (PDF: the box, in bp) |
 | `rotate`, `x_res`, `y_res` | as pdfTeX read them |
 | `page`, `page_box`, `orig_x`, `orig_y` | PDF only: the page included, the box (`media`, `crop`, `bleed`, `trim`, `art`) and its origin |
+| `group` | optional, PDF only: `true` when the form is a transparency group (below) |
+| `group` | optional, PDF only: `true` when the `\pdfximage attr` gives the Form XObject a `/Group` (below) |
 | `color_space` | optional, PNG and JPEG: the colour space the host's PDF gives the samples when it is not their Device space (below) |
 
 `color_space` (optional; absent: DeviceGray, DeviceRGB or DeviceCMYK by the
@@ -636,6 +638,18 @@ page with `/Rotate` 90, 180 or 270 also has pdfTeX's form `/Matrix` (the page
 turned clockwise about its box, the turned box keeping its lower-left
 corner). So: apply the matrix, then the form matrix if rotated, clip to the
 box, and draw the page's content stream as it is. All four values are bp.
+`group` is `true` when the form has a `/Group`: the `\pdfximage attr` gives
+it one (graphicx gives every included PDF `/Group <</S /Transparency /K
+false /I false>>`) or the page has one, which pdfTeX copies. Core Graphics
+paints such a form as a transparency layer, begun before the box clip;
+drawn without one, an included page's shadings and antialiased edges came
+out up to 4 levels off (beamer's lecture example's logo, on every page).
+The form is a transparency group when `group` is `true` (graphicx gives
+every included PDF `/Group <</S /Transparency /K false /I false>>` through
+`\pdfximage attr`) or when the page itself has a `/Group` (pdfTeX copies
+it): Core Graphics paints such a form as a transparency layer, which begins
+before the box clip; drawn without one, an included page's shadings and
+antialiased edges are up to 4 levels off (beamer's lecture example's logo).
 *Note (2026-10-03, lane INFDESC-APP):* `flashtex-host` currently sends
 `width`, `height`, `orig_x` and `orig_y` of a PDF image in scaled points
 (pdfTeX's `bp2int`), not bp; the Mac client reads a box no PDF page can have
