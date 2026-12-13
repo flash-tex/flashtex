@@ -3993,6 +3993,9 @@ final class CompletingTextView: NSTextView {
     var vimEnabledOverride: Bool? { didSet { applyVimPreference(isVimEnabled) } }
     var isVimEnabled: Bool { vimEnabledOverride ?? EditorPreferences.shared.vimKeybindings }
     private var vimActive = false
+    /// Whether vim keybindings are on (SourceEditorView's pending edits leave
+    /// a caret, not a selection, for vim: #2718).
+    var isVimActive: Bool { vimActive }
     /// The edit in progress whose redraw below the edited paragraph is
     /// deferred (EditorEditTail.swift).
     var editTail: EditTailState?
