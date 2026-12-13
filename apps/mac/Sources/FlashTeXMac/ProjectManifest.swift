@@ -1,6 +1,7 @@
 import AppKit
 import ObjectiveC
 import Observation
+import FlashTeXDisplayListV3
 import FlashTeXProtocol
 
 /// The optional project manifest, `flashtex.toml` (docs/user/project-manifest.md),
@@ -101,6 +102,15 @@ final class ProjectManifest {
     /// The root `snapshot` was read for.
     private(set) var snapshotRoot: URL?
     private(set) var status = "no manifest read yet"
+    /// The manifest's warnings and a syntax error, as Problems rows (#2820):
+    /// the log had them, the window never did, and a file that is not valid
+    /// TOML fell back to the defaults (Classic) with the compile saying "ok".
+    @ObservationIgnored private(set) var problemDiagnostics: [DL3JSON] = []
+
+    /// One Problems row about the manifest (`EngineV3Session.problems` reads it).
+    static func problemRow(_ message: String, error: Bool) -> DL3JSON {
+        .object(["severity": .string(error ? "error" : "warning"), "message": .string(message), "file": .string(fileName)])
+    }
     /// Completed refreshes (tests).
     private(set) var refreshes = 0
 
@@ -158,6 +168,10 @@ final class ProjectManifest {
                     + (m.diagnostics.isEmpty ? "" : "; " + m.diagnostics.map(\.message).joined(separator: "; "))
                 : "no flashtex.toml (defaults); \(inputs) package input\(inputs == 1 ? "" : "s") next to the entry"
             FlashTeXLog.write("manifest: " + status)
+            problemDiagnostics = m.exists
+                ? m.warnings.map { Self.problemRow("\($0.key): \($0.message)", error: false) }
+                    + m.diagnostics.map { Self.problemRow($0.message, error: false) }
+                : []
             // Watch the governing file (or where one would appear) so an
             // edit re-reads it; the watcher is a no-op on a missing file.
             if ProcessInfo.processInfo.environment["FLASHTEX_NO_FILE_WATCH"] != "1" {
@@ -169,6 +183,9 @@ final class ProjectManifest {
             snapshotRoot = root
             status = f.why
             FlashTeXLog.write("manifest: " + f.why)
+            // Not valid TOML: the defaults are used, which the window must say.
+            problemDiagnostics = f.why.contains("TOML")
+                ? [Self.problemRow(f.why + " — the defaults are used until it is fixed", error: true)] : []
         }
         // EngineChoice.swift: the new engine's texinputs follow, and a changed
         // `[fonts]` (the Fonts sheet, an outside edit of the file) with them.
