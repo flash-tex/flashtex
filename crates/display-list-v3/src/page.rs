@@ -71,6 +71,8 @@ pub mod op {
     pub const LINE_STATE: u8 = 0x13;
     /// Sent only to a client that accepts `shading` (spec §4.8).
     pub const SHADING: u8 = 0x14;
+    /// Sent only to a client that accepts `soft-mask` (spec §4.10).
+    pub const SOFT_MASK: u8 = 0x15;
 }
 
 /// Unknown column (the node was not made while reading a file line).
@@ -175,6 +177,13 @@ pub enum Item {
     Shading {
         matrix: u32,
         dict: Vec<u8>,
+    },
+    /// From here on, what is painted is masked by the luminosity of FORM
+    /// `form` drawn under `matrix` on black (an ExtGState's `/SMask` with
+    /// `/S /Luminosity`, spec §4.10); graphics state.
+    SoftMask {
+        form: u32,
+        matrix: u32,
     },
 }
 
@@ -636,6 +645,11 @@ impl Page {
                     o.put_u32(dict.len() as u32);
                     o.extend_from_slice(dict);
                 }
+                Item::SoftMask { form, matrix } => {
+                    o.put_u8(op::SOFT_MASK);
+                    o.put_u32(*form);
+                    o.put_u32(*matrix);
+                }
             }
         }
         o
@@ -928,7 +942,10 @@ impl Page {
                 Item::Path(n) | Item::Clip(n) if *n as usize >= p.paths.len() => {
                     return Err(format!("item names path {n} of {}", p.paths.len()))
                 }
-                Item::Matrix(n) | Item::Image { matrix: n, .. } | Item::Form { matrix: n, .. }
+                Item::Matrix(n)
+                | Item::Image { matrix: n, .. }
+                | Item::Form { matrix: n, .. }
+                | Item::SoftMask { matrix: n, .. }
                     if *n as usize > p.matrices.len() =>
                 {
                     return Err(format!("item names matrix {n} of {}", p.matrices.len()))
@@ -1002,7 +1019,7 @@ pub fn item_ops(body: &[u8]) -> Result<u64, String> {
                 op::GLYPH => 14,
                 op::RULE => 17,
                 op::PATH | op::CLIP | op::MATRIX | op::SPAN | op::UNSUPPORTED => 4,
-                op::IMAGE | op::FORM => 8,
+                op::IMAGE | op::FORM | op::SOFT_MASK => 8,
                 op::SAVE | op::RESTORE => 0,
                 op::TEXT_RENDER => 1,
                 op::FILL_ALPHA | op::STROKE_ALPHA => 8,
@@ -1043,50 +1060,59 @@ pub const SH_UNSUPPORTED: &str = "sh";
 /// stays: it names the full stream, of which this is a function. `None`
 /// when the body has no SHADING (or does not decode: sent as it is).
 pub fn without_shadings(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
-    if item_ops(body).ok()? & (1u64 << op::SHADING) == 0 {
-        return None;
-    }
-    let mut p = Page::decode(kind, body).ok()?;
-    let k = match p.unsupported.iter().position(|u| u == SH_UNSUPPORTED) {
-        Some(k) => k,
-        None => {
-            p.unsupported.push(SH_UNSUPPORTED.to_string());
-            p.unsupported.len() - 1
-        }
-    } as u32;
-    for it in p.items.iter_mut() {
-        if matches!(it, Item::Shading { .. }) {
-            *it = Item::Unsupported(k);
-        }
-    }
-    p.flags |= flags::INCOMPLETE;
-    Some(p.encode())
+    without(kind, body, 1u64 << op::SHADING, SH_UNSUPPORTED, |i| {
+        matches!(i, Item::Shading { .. })
+    })
 }
 
 /// The reason a stream gives for a `gs` it does not send (spec §4.7).
 pub const GS_UNSUPPORTED: &str = "gs";
 
-/// `body` (a PAGE or FORM) for a reader that accepts neither `alpha` nor
-/// `color-spaces` (spec §11.3): each FILL_ALPHA and STROKE_ALPHA item
-/// becomes an UNSUPPORTED one, `gs`, and the stream is INCOMPLETE, as for a
-/// writer that does not read `gs`. The content hash stays: it names the
-/// full stream, of which this is a function. `None` when the body has no
-/// such item (or does not decode: sent as it is).
+/// `body` for a reader that accepts neither `alpha` nor `color-spaces`
+/// (spec §11.3, §4.9): each FILL_ALPHA and STROKE_ALPHA item becomes an
+/// UNSUPPORTED one, `gs`, and the stream is INCOMPLETE, as
+/// [`without_shadings`] does.
 pub fn without_alpha(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
-    let ops = item_ops(body).ok()?;
-    if ops & (1u64 << op::FILL_ALPHA | 1u64 << op::STROKE_ALPHA) == 0 {
+    let ops = 1u64 << op::FILL_ALPHA | 1u64 << op::STROKE_ALPHA;
+    without(kind, body, ops, GS_UNSUPPORTED, |i| {
+        matches!(i, Item::FillAlpha(_) | Item::StrokeAlpha(_))
+    })
+}
+
+/// The reason a stream gives for a soft mask it does not send (§4.10).
+pub const SMASK_UNSUPPORTED: &str = "gs /SMask";
+
+/// `body` for a reader that does not accept `soft-mask` (spec §4.10): each
+/// SOFT_MASK item becomes an UNSUPPORTED one, `gs /SMask`, as
+/// [`without_shadings`] does.
+pub fn without_soft_masks(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
+    without(kind, body, 1u64 << op::SOFT_MASK, SMASK_UNSUPPORTED, |i| {
+        matches!(i, Item::SoftMask { .. })
+    })
+}
+
+/// `body` with each item `hit` takes (of opcodes `ops`) UNSUPPORTED
+/// `reason`, INCOMPLETE, the content hash kept; `None` when it has none.
+fn without(
+    kind: StreamKind,
+    body: &[u8],
+    ops: u64,
+    reason: &str,
+    hit: fn(&Item) -> bool,
+) -> Option<Vec<u8>> {
+    if item_ops(body).ok()? & ops == 0 {
         return None;
     }
     let mut p = Page::decode(kind, body).ok()?;
-    let k = match p.unsupported.iter().position(|u| u == GS_UNSUPPORTED) {
+    let k = match p.unsupported.iter().position(|u| u == reason) {
         Some(k) => k,
         None => {
-            p.unsupported.push(GS_UNSUPPORTED.to_string());
+            p.unsupported.push(reason.to_string());
             p.unsupported.len() - 1
         }
     } as u32;
     for it in p.items.iter_mut() {
-        if matches!(it, Item::FillAlpha(_) | Item::StrokeAlpha(_)) {
+        if hit(it) {
             *it = Item::Unsupported(k);
         }
     }
@@ -1280,6 +1306,10 @@ fn dec_items(d: &mut Cursor) -> Result<Vec<Item>, String> {
                     dict: d.take(n)?.to_vec(),
                 }
             }
+            op::SOFT_MASK => Item::SoftMask {
+                form: d.u32()?,
+                matrix: d.u32()?,
+            },
             _ => return Err(format!("unknown item opcode {o:#04x} at byte {}", d.i - 1)),
         });
     }
@@ -1315,6 +1345,7 @@ mod tests {
                     Item::StrokeAlpha(_) => op::STROKE_ALPHA,
                     Item::LineState(_) => op::LINE_STATE,
                     Item::Shading { .. } => op::SHADING,
+                    Item::SoftMask { .. } => op::SOFT_MASK,
                 }
         })
     }
@@ -1389,6 +1420,31 @@ mod tests {
         p.items
             .retain(|i| !matches!(i, Item::FillAlpha(_) | Item::StrokeAlpha(_)));
         assert_eq!(without_alpha(StreamKind::Page, &p.encode()), None);
+    }
+
+    #[test]
+    fn soft_masks_and_a_reader_without_them() {
+        let mut p = Page::new(StreamKind::Page, 0);
+        p.matrices.push([2.0, 0.0, 0.0, 2.0, 1.0, 1.0]);
+        p.items = vec![
+            Item::Save,
+            Item::SoftMask { form: 4, matrix: 1 },
+            Item::Restore,
+        ];
+        let body = p.encode();
+        assert_eq!(Page::decode(StreamKind::Page, &body).unwrap(), p);
+        assert_eq!(item_ops(&body), Ok(ops_of(&p.items)));
+        let q = Page::decode(
+            StreamKind::Page,
+            &without_soft_masks(StreamKind::Page, &body).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(q.flags, flags::INCOMPLETE);
+        assert_eq!(q.unsupported, vec!["gs /SMask".to_string()]);
+        assert_eq!(q.items[1], Item::Unsupported(0));
+        // A matrix it does not have is a corrupt page.
+        p.items[1] = Item::SoftMask { form: 4, matrix: 2 };
+        assert!(Page::decode(StreamKind::Page, &p.encode()).is_err());
     }
 
     #[test]

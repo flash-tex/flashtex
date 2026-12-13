@@ -144,6 +144,8 @@ length 0, is a corrupt stream: the reader stops (§7).
 - **`alpha`** (2026-12-12, lane ph-deck): FILL_ALPHA and STROKE_ALPHA from
   the LaTeX host (§4.9), for a client that accepts them alone, without the
   rest of `color-spaces`; no minor number either.
+- **`soft-mask`** (2026-12-12, lane ph-deck): the SOFT_MASK item (§4.10),
+  for a client that accepts it; no minor number.
 - **`progress-v1`** (2026-10-03): the `PROGRESS` heartbeat (§6.8),
   capability-gated like `diag-v1`, so it needs no minor number: a client
   that does not accept it sees nothing new.
@@ -299,6 +301,7 @@ executes them in order; the state they set is sticky:
 | `0x12` | STROKE_ALPHA | `f64 a` | 3.3 (`color-spaces` or `alpha`): constant stroke alpha, the PDF's `CA` |
 | `0x13` | LINE_STATE | `f64 width, u8 cap, u8 join, f64 miter, u16 k, f64[k] dash, f64 phase` | 3.3 (`accept` `line-state`): the line state stroked glyphs use (text render modes 1 and 2; §11.4) |
 | `0x14` | SHADING | `u32 matrix, u32 len, u8[len] dict` | (`accept` `shading`) paint the clip with a PDF shading, as `sh` does (§4.8) |
+| `0x15` | SOFT_MASK | `u32 form, u32 matrix` | (`accept` `soft-mask`) mask what is painted after it by a FORM's luminosity (§4.10) |
 
 The state at the start of every page and form: fill and stroke colour
 DeviceGray 0 (black), text render mode 0, glyph matrix unset, span 0, the
@@ -490,10 +493,11 @@ SAVE/RESTORE scope them, and a stream starts at 1. A FORM drawn where an
 alpha is not 1 is UNSUPPORTED when the form paints with it (§4.3's
 inherited state).
 
-Of an ExtGState entry, v3 carries `ca` and `CA`, and the defaults of `Type`,
-`SMask` (`/None`), `BM` (`/Normal`, `/Compatible`) and `AIS` (`false`). An
-entry with any other key or value (a soft mask, a blend mode, a line width,
-...) is UNSUPPORTED `gs /<key>`; an entry the host cannot read is `gs`.
+Of an ExtGState entry, v3 carries `ca` and `CA`, a luminosity `SMask`
+(§4.10), and the defaults of `Type`, `BM` (`/Normal`, `/Compatible`) and
+`AIS` (`false`). An entry with any other key or value (a blend mode, a line
+width, an alpha soft mask, ...) is UNSUPPORTED `gs /<key>`; an entry the
+host cannot read is `gs`.
 
 pgf writes its ExtGState dictionary as one `\pdfobj` at the end of the
 document (`/ExtGState n 0 R` in every page's resources), after the pages
@@ -511,6 +515,42 @@ in its `HELLO` `accept`; one that lists neither never receives the opcodes:
 each is an UNSUPPORTED item for `gs` and the stream is INCOMPLETE; the
 header's `hash` is the full stream's. A display-list file carries them
 unless `FLASHTEX_DISPLAY_LIST_ACCEPT` is set and lists neither.
+
+### 4.10 Soft masks: `SOFT_MASK` (`soft-mask`)
+
+pgf's fadings (TikZ `path fading`, `scope fading`) and beamer's shadowed
+blocks set a soft mask: an ExtGState entry `/SMask << /S /Luminosity /G n 0
+R >>` whose group, object `n`, is a form XObject (`\pdfxform`) that draws a
+grey shading. What is painted after that `gs` is masked by the luminosity
+of the group, drawn in the CTM of the `gs` on black (PDF 11.6.5.2).
+
+| Op | Name | Payload | Meaning |
+|---|---|---|---|
+| `0x15` | SOFT_MASK | `u32 form`, `u32 matrix` | from here on, what is painted is masked by the luminosity of FORM `form` drawn under `matrix` |
+
+SOFT_MASK is graphics state: RESTORE ends it. `form` is the group's FORM
+id (its `/Fm` number, as for `FORM` items), sent before `DONE` like any
+FORM a stream draws (§5); `matrix` the CTM at the `gs`. The FORM starts
+from a new page's state, as at `FORM`: a group that paints with what
+differs there (alpha apart: a group starts at alpha 1) is UNSUPPORTED
+`gs /SMask`. So are a mask set while another is in effect, `/SMask /None`
+under a mask (a client's mask is a clip it cannot widen), a group pdfTeX
+has not written, and an `/S /Alpha` mask or one with `/BC` or `/TR`
+(`gs /SMask /<key>`). The ExtGState is pgf's end-of-document `\pdfobj`
+(§4.9): pages are sent again with their masks when it is written.
+
+**Drawing.** The client draws the FORM into a device-pixel DeviceGray
+bitmap that starts black, under the device transform, `matrix`, and a clip
+to the FORM's box drawn without antialiasing; the bitmap is then a clip
+mask of the page in device space. That is how Core Graphics renders the
+PDF's soft mask (measured on pgf's fadings at 1, 2, 3.25, 4 and 4.25 px/pt).
+A page with a SOFT_MASK is not tiled by translation.
+
+**Negotiation.** The host lists `soft-mask` in its `capabilities`; a client
+that draws SOFT_MASK lists it in its `HELLO` `accept`. One that does not
+gets each as an UNSUPPORTED item for `gs /SMask`, the stream INCOMPLETE,
+the header's `hash` the full stream's. A display-list file carries them
+unless `FLASHTEX_DISPLAY_LIST_ACCEPT` is set without `soft-mask`.
 
 ## 5. Resources
 
@@ -804,7 +844,7 @@ The host answers with its own `HELLO`, or with `ERROR` `{"code":
 A client may add `"accept": [...]` to its `HELLO`: the optional message
 families it wants, of those the host lists in `capabilities` (`diag-v1`,
 §6.7; `progress-v1`, §6.8; `span-shift-v1`, §5.3.1; `shading`, §4.8;
-`alpha`, §4.9; 3.3's
+`alpha`, §4.9; `soft-mask`, §4.10; 3.3's
 features, §11.7). The host ignores names
 it does not know.
 
