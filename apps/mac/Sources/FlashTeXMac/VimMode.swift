@@ -172,8 +172,13 @@ final class VimMode {
 
     /// Re-derives `Status.shared` from the views that still have Vim on;
     /// with none left the status line goes away entirely.
-    static func refreshSharedStatus() {
-        if let mode = liveModes.allObjects.first(where: { $0.isOn }) {
+    /// The key window's editor speaks for it (#2817): the status line is one
+    /// app-wide value, and showed whichever window changed it last.
+    static func refreshSharedStatus(keyWindow: NSWindow? = NSApp?.keyWindow) {
+        let on = liveModes.allObjects.filter { $0.isOn }
+        let inKey = keyWindow.map { w in on.filter { $0.textView?.window === w } } ?? []
+        let pick = inKey.first(where: { $0.textView.map { $0.window?.firstResponder === $0 } ?? false }) ?? inKey.first ?? on.first
+        if let mode = pick {
             mode.publish()
         } else {
             Status.shared.indicator = nil
@@ -242,9 +247,22 @@ final class VimMode {
     /// jumplist adjusted from it.
     private var storageObserver: NSObjectProtocol?
 
+    /// Re-derives the status line from the window that became key (#2817):
+    /// installed with the first editor.
+    private static let keyWindowObserver: NSObjectProtocol = NotificationCenter.default.addObserver(
+        forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+    ) { note in
+        let window = note.object as? NSWindow
+        MainActor.assumeIsolated {
+            guard liveModes.allObjects.contains(where: { $0.isOn && $0.textView?.window === window }) else { return }
+            refreshSharedStatus(keyWindow: window)
+        }
+    }
+
     init(textView: NSTextView) {
         self.textView = textView
         Self.liveModes.add(self)
+        _ = Self.keyWindowObserver
         observeStorage()
     }
 
