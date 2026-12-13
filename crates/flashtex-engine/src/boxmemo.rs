@@ -3162,7 +3162,7 @@ impl Globals {
                 // local write pushed the call's value to `pre`, and the full
                 // read after the outer `\\endgroup` keyed nothing)
                 self.bm_with_rec(|r| {
-                    if !r.k3.iter().any(|x| *x == (p, Meaning::Token)) {
+                    if !r.k3.contains(&(p, Meaning::Token)) {
                         r.k3.push((p, Meaning::Token));
                     }
                 });
