@@ -58,8 +58,8 @@ class (the classes of the arXiv scoreboard, tools/parity/reports/):
   c  a harness issue in tools/parity (fetch failure, harness exception,
      an unfinished shard)
   d  pdflatex fails too: excluded from the denominator
-  e  excluded by the convergence rule: pdflatex compiles it but its log asks
-     for a rerun on every pass
+  e  excluded by the convergence rule: pdflatex compiles it but no pass is
+     a fixed point (tiers.Settle)
 """
 
 import argparse
@@ -86,7 +86,7 @@ CLASSES = {"a": "package or font the engine could not find (§4.4)",
            "b": "engine difference",
            "c": "harness issue (tools/parity)",
            "d": "pdflatex fails too (excluded)",
-           "e": "excluded by the convergence rule: pdflatex compiles it but keeps asking for a rerun"}
+           "e": "excluded by the convergence rule: pdflatex compiles it but never reaches a fixed point"}
 MISSING_FILE = re.compile(r"File `([^']+)' not found|Font \\?(\S+)=?\S* not loadable|"
                           r"I can't find file `([^']+)'")
 BASELINE_SCHEMA = "flashtex-nightly-baseline/2"
