@@ -908,8 +908,51 @@ public enum DL3Renderer {
             case .textRender(let m):
                 gs.textRender = m
                 ctx.setTextDrawingMode(mode(m))
+            case .shading(let m, let dict):
+                // §4.8: the PDF's `sh`, drawn by Core Graphics' own PDF
+                // shading code from a one-page PDF of `/Sh sh`.
+                guard let sh = shadingPage(dict) else { continue }
+                ctx.saveGState()
+                ctx.concatenate(affine(page.matrix(m)))
+                _ = drawPDFPage(sh.page, in: ctx)
+                ctx.restoreGState()
+                lastFont = nil
+                ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
             }
         }
+    }
+
+    /// The one-page PDFs SHADING items are drawn from, by dictionary.
+    private static let shadingPages = NSCache<NSData, DL3ShadingPage>()
+
+    /// A one-page PDF whose content is `/Sh sh` and whose resources hold
+    /// `dict` as `/Sh` (§4.8), opened with `openPDF` (so `drawPDFPage` draws
+    /// it from this thread's own document). Its MediaBox is the largest PDF
+    /// readers take: the shading paints the clip the page is drawn into.
+    static func shadingPage(_ dict: [UInt8]) -> DL3ShadingPage? {
+        let key = Data(dict) as NSData
+        if let p = shadingPages.object(forKey: key) { return p }
+        var out = Data("%PDF-1.4\n".utf8)
+        var offsets: [Int] = []
+        func object(_ body: Data) {
+            offsets.append(out.count)
+            out += Data("\(offsets.count) 0 obj\n".utf8) + body + Data("\nendobj\n".utf8)
+        }
+        let content = Data("/Sh sh".utf8)
+        object(Data("<< /Type /Catalog /Pages 2 0 R >>".utf8))
+        object(Data("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".utf8))
+        object(Data("<< /Type /Page /Parent 2 0 R /MediaBox [-32000 -32000 32000 32000] /Resources << /Shading << /Sh ".utf8)
+               + Data(dict) + Data(" >> >> /Contents 4 0 R >>".utf8))
+        object(Data("<< /Length \(content.count) >>\nstream\n".utf8) + content + Data("\nendstream".utf8))
+        let xref = out.count
+        var tail = "xref\n0 \(offsets.count + 1)\n0000000000 65535 f \n"
+        for o in offsets { tail += String(format: "%010d 00000 n \n", o) }
+        tail += "trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        out += Data(tail.utf8)
+        guard let doc = openPDF(data: out), let p = Self.page(of: doc, at: 1) else { return nil }
+        let held = DL3ShadingPage(doc, p)
+        shadingPages.setObject(held, forKey: key)
+        return held
     }
 
     /// Draws a PDF page (a fallback page, an included PDF image) from this
@@ -982,6 +1025,24 @@ public enum DL3Renderer {
     public static func openPDF(_ url: URL) -> CGPDFDocument? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return openPDF(data: data)
+    }
+
+    /// Whether `data` ends as a whole PDF from the engine does: `%%EOF`, then
+    /// only ends of line (never the spaces a blanked end is made of). The
+    /// host writes the compile's PDF in place: a cold run truncates it and
+    /// writes it from the start, and a resident run blanks the old run's last
+    /// 1,024 bytes (`BLANK_END` in the engine's system.rs) before it writes
+    /// over the old bytes. `%%EOF` is the last thing a run writes, so bytes
+    /// read while the next compile was writing do not end in it. Opened
+    /// anyway, CGPDF repairs such a file from its objects and can draw a
+    /// page that mixes two runs' objects (REVIEW-B on #1971): not a missing
+    /// page, a wrong one.
+    public static func endsWhole(_ data: Data) -> Bool {
+        let eof = Array("%%EOF".utf8)
+        var end = data.endIndex
+        while end > data.startIndex, data[end - 1] == 0x0A || data[end - 1] == 0x0D { end -= 1 }
+        guard end - data.startIndex >= eof.count else { return false }
+        return data[(end - eof.count) ..< end].elementsEqual(eof)
     }
 
     public static func openPDF(data: Data) -> CGPDFDocument? {
@@ -1296,4 +1357,11 @@ final class PDFThreadDocuments {
         _ = out
         return doc
     }
+}
+
+/// A SHADING's one-page PDF, held by `DL3Renderer.shadingPages` (with its
+/// document: a CGPDFPage does not keep it).
+final class DL3ShadingPage {
+    let doc: CGPDFDocument, page: CGPDFPage
+    init(_ doc: CGPDFDocument, _ page: CGPDFPage) { self.doc = doc; self.page = page }
 }
