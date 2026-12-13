@@ -137,7 +137,6 @@ fn images_are_put_as_xdvipdfmx_puts_them_under_a_transformation() {
     assert_eq!(page_content("image", IMAGE_INPUT), IMAGE_EXPECTED);
 }
 
-/// The first page's content stream of `input` run by `flashtex-xetex -ini`.
 #[test]
 fn a_literal_at_the_contents_point_writes_no_cm() {
     assert_eq!(page_content("lit", LITERAL_INPUT), LITERAL_EXPECTED);
@@ -153,7 +152,56 @@ fn rules_under_a_transformation_are_dvipdfmxs_rules() {
     assert_eq!(page_content("rule", RULE_INPUT), RULE_EXPECTED);
 }
 
+/// A form placed (`pdf:uxobj`) before it is made (`pdf:bxobj`, here on a
+/// later page, as pgf's shadings in xetex are made) is reserved as
+/// `pdf_ximage_reserve` reserves it: its `Fm` number is taken when it is
+/// placed, it is placed unscaled (`pdf_ximage_scale_image`'s "maybe
+/// reserved" case, so `width 20bp` does nothing), and it is drawn. The
+/// writer used to say "no XObject" and draw nothing.
+const RESERVED_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{A\special{pdf:uxobj @f}A\special{pdf:uxobj @g width 20bp}A}
+\shipout\hbox{\special{pdf:bxobj @h width 4bp height 4bp}\special{pdf:code 0 0 m 1 1 l S}\special{pdf:exobj}%
+\special{pdf:bxobj @f width 10bp height 10bp}\special{pdf:code 0 0 m 5 5 l S}\special{pdf:exobj}%
+A\special{pdf:uxobj @f}\special{pdf:uxobj @h}A\special{pdf:uxobj @g}}
+\shipout\hbox{\special{pdf:bxobj @g width 8bp height 6bp}\special{pdf:code 0 0 m 2 2 l S}\special{pdf:exobj}A\special{pdf:uxobj @g}}
+\end
+"#;
+
+const RESERVED_EXPECTED: [&str; 3] = [
+    concat!(
+        " q 1 0 0 1 72 769.89 cm 0 G 0 g BT /F1 9.9626 Tf 0 -10.122 Td[<001b>]TJ ET",
+        " q 1 0 0 1 5.23 -10.122 cm /Fm0 Do Q",
+        " BT /F1 9.9626 Tf 5.23 -10.122 Td[<001b>]TJ ET",
+        " q 1 0 0 1 10.461 -10.122 cm /Fm1 Do Q",
+        " BT /F1 9.9626 Tf 10.461 -10.122 Td[<001b>]TJ ET Q\n",
+    ),
+    concat!(
+        " q 1 0 0 1 72 769.89 cm 0 G 0 g 0 G 0 g 0 G 0 g",
+        " BT /F1 9.9626 Tf 0 -10.122 Td[<001b>]TJ ET",
+        " q 1 0 0 1 5.23 -10.122 cm /Fm0 Do Q q 1 0 0 1 5.23 -10.122 cm /Fm2 Do Q",
+        " BT /F1 9.9626 Tf 5.23 -10.122 Td[<001b>]TJ ET",
+        " q 1 0 0 1 10.461 -10.122 cm /Fm1 Do Q Q\n",
+    ),
+    concat!(
+        " q 1 0 0 1 72 769.89 cm 0 G 0 g 0 G 0 g",
+        " BT /F1 9.9626 Tf 0 -10.122 Td[<001b>]TJ ET",
+        " q 1 0 0 1 5.23 -10.122 cm /Fm1 Do Q Q\n",
+    ),
+];
+
+#[test]
+fn a_form_placed_before_it_is_made_is_reserved() {
+    assert_eq!(page_contents("reserved", RESERVED_INPUT), RESERVED_EXPECTED);
+}
+
+/// The first page's content stream of `input` run by `flashtex-xetex -ini`.
 fn page_content(tag: &str, input: &str) -> String {
+    page_contents(tag, input).swap_remove(0)
+}
+
+/// Every page's content stream of `input` run by `flashtex-xetex -ini`.
+fn page_contents(tag: &str, input: &str) -> Vec<String> {
     let dir = std::env::temp_dir().join(format!("flashtex-xetex-dpx-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -175,7 +223,10 @@ fn page_content(tag: &str, input: &str) -> String {
     });
     let pdf = PdfFile::parse(&bytes).unwrap();
     let pages = pdf.pages().unwrap();
-    let content = String::from_utf8(pdf.page_content(pages[0]).unwrap()).unwrap();
+    let content = pages
+        .iter()
+        .map(|&p| String::from_utf8(pdf.page_content(p).unwrap()).unwrap())
+        .collect();
     let _ = std::fs::remove_dir_all(&dir);
     content
 }
