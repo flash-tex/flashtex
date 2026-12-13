@@ -370,14 +370,14 @@ def main():
         pre_end = body.replace(b'\\begin{document}', b'\\newcommand\\addedwhileclosed{x}\n\\begin{document}', 1)
         open(main_tex, 'wb').write(pre_end)
         verify(work, env(cache), 'preamble_end', out, bad)
-        # (the line after `\documentclass`: read before any S0)
+        # (the line after `\documentclass`: read before any S0. Another
+        # definition than preamble_end's: where `\begin{document}` follows
+        # `\documentclass` (d06-beamer-nav, d12-dvipdfmx-gotos-colors) the
+        # same one made the same text, whose S0 preamble_end's compile had
+        # just saved, and starting from it was right)
         dc = body.find(b'\\documentclass')
         nl = body.find(b'\n', dc) + 1 if dc >= 0 else 0
-        # (another command than preamble_end's: in a preamble that is
-        # only `\documentclass` both go on the same line, and the same
-        # text would rightly start from the S0 preamble_end's compile saved;
-        # d06 and d12, run 49077864345)
-        pre = body[:nl] + b'\\newcommand\\addedafterclass{x}\n' + body[nl:]
+        pre = body[:nl] + b'\\newcommand\\addedafterclass{y}\n' + body[nl:]
         open(main_tex, 'wb').write(pre)
         r = verify(work, env(cache), 'preamble', out, bad)
         if (r['starts'] or [None])[0] == 's0':
