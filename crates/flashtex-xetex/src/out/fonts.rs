@@ -323,6 +323,10 @@ pub enum ResKind {
         /// The map's `.enc` file's glyph names (xdvipdfmx names the glyph
         /// procedures with them).
         encoding: Option<Arc<Vec<Vec<u8>>>>,
+        /// The `.enc` file as the map names it and its `/Name`, as for
+        /// [`ResKind::Type1`]'s `enc`: `pdf_close_fonts` gives the Type 3
+        /// font that file's shared `/Encoding` and ToUnicode.
+        enc: Option<Arc<(Vec<u8>, Vec<u8>)>>,
     },
     /// A TrueType program for a TFM font (xdvipdfmx's simple `TrueType`
     /// font, [`super::ttsimple`]).
@@ -587,7 +591,8 @@ impl Fonts {
                 "no font map entry"
             };
             if why == "no font map entry" {
-                return self.load_pk(t, &tfm, &tfm, None, format!("TFM font {tfm}: {why}"));
+                let why = format!("TFM font {tfm}: {why}");
+                return self.load_pk(t, &tfm, &tfm, None, why);
             }
             return self.missing(&tfm, format!("TFM font {tfm}: {why}"));
         };
@@ -606,12 +611,7 @@ impl Fonts {
             return self.load_truetype(t, &tfm, &e, &ff);
         }
         let Some(path) = flashtex_engine::system::find_file(&ff, Format::Type1) else {
-            let names = e.enc_file.as_ref().and_then(|file| {
-                let enc = String::from_utf8_lossy(file).into_owned();
-                let data = flashtex_engine::system::find_file(&enc, Format::Enc)
-                    .and_then(|p| std::fs::read(p).ok())?;
-                parse_enc(&data)
-            });
+            let names = map_encoding(&e).ok().flatten();
             let why = format!("TFM font {tfm}: cannot find {ff}");
             return self.load_pk(t, &tfm, &ff, names, why);
         };
@@ -744,7 +744,7 @@ impl Fonts {
             .and_then(|path| Some((self.read_program(&path)?, path)))
             .filter(|((program, _), _)| super::ttsimple::is_truetype(program, 0));
         let Some(((program, sha), path)) = found else {
-            let names = map_encoding(e).ok().flatten().map(|(n, _)| n);
+            let names = map_encoding(e).ok().flatten();
             let why = format!("TFM font {tfm}: cannot find {ff} as a TrueType font");
             return self.load_pk(t, tfm, ff, names, why);
         };
@@ -901,9 +901,13 @@ impl Fonts {
         t: &TfmDef,
         tfm: &str,
         ident: &str,
-        encoding: Option<Vec<Vec<u8>>>,
+        encoding: Option<(Vec<Vec<u8>>, Arc<(Vec<u8>, Vec<u8>)>)>,
         problem: String,
     ) -> Loaded {
+        let (encoding, enc) = match encoding {
+            Some((names, enc)) => (Some(names), Some(enc)),
+            None => (None, None),
+        };
         // dvi.c's `font_scale`: the size in big points (XeTeX's num/den)
         let dvi2pts = 25_400_000.0 / 473_628_672.0 * (72.0 / 254_000.0);
         let point_size = t.size as f64 * dvi2pts;
@@ -985,6 +989,7 @@ impl Fonts {
                 pk,
                 point_size,
                 encoding: encoding.map(Arc::new),
+                enc,
             },
         );
         Loaded {
