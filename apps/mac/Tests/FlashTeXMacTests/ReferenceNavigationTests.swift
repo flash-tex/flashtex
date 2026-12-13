@@ -56,4 +56,35 @@ final class ReferenceNavigationTests: XCTestCase {
         m.goToDefinition()
         XCTAssertEqual(m.navigationNote, "No entry nosuch in the project's bibliography files.")
     }
+
+    /// #2741: Go to Definition (and ⌘⇧D) on `\\cref` / `\\ref` whose label
+    /// is in a chapter that is not open: the chapter opens as a tab and the
+    /// label is selected (it said "No \\label{…} in this document").
+    func testAReferenceToALabelInAnUnopenedChapterOpensIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ref-unopened-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = [
+            "main.tex": "\\documentclass{report}\n\\begin{document}\nSee \\cref{fig:a,sec:4-2}.\n\\include{ch4}\n\\end{document}\n",
+            "ch4.tex": "\\chapter{Four}\nText.\n\\section{Four two}\\label{sec:4-2}\n",
+        ]
+        for (name, text) in files { try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        let m = ShellModel()
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        XCTAssertEqual(m.documents.map(\.path), ["main.tex"], "ch4.tex is not open")
+        m.caretUTF16 = (m.activeText as NSString).range(of: "sec:4-2").location + 2
+        m.goToDefinition()
+        for _ in 0 ..< 200 where m.activePath != "ch4.tex" { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(m.activePath, "ch4.tex")
+        XCTAssertEqual(m.selection?.path, "ch4.tex")
+        XCTAssertEqual(m.selection?.nsRange.location, (m.activeText as NSString).range(of: "\\label{sec:4-2}").location)
+        XCTAssertTrue(m.navigationNote?.hasPrefix("Definition of sec:4-2") == true, m.navigationNote ?? "nil")
+
+        // A key no file holds still says so.
+        m.activePath = "main.tex"
+        m.caretUTF16 = (m.activeText as NSString).range(of: "fig:a").location + 1
+        m.goToMatching()
+        XCTAssertEqual(m.activePath, "main.tex")
+        XCTAssertTrue(m.navigationNote?.contains("fig:a") == true, m.navigationNote ?? "nil")
+    }
 }
