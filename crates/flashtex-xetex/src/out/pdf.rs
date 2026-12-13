@@ -1065,8 +1065,16 @@ impl<'a> Writer<'a> {
                 Some(s) => {
                     let mut d = String::from(" ");
                     d.push_str(&body);
-                    if i == 0 && icc_space.is_some() {
-                        let s = jpeg_without_icc(s);
+                    if i == 0 && img.kind == Kind::Jpeg {
+                        // jpegimage.c: the segments it keeps, and an XMP
+                        // packet as the image's /Metadata (uncompressed:
+                        // pdfobj.c never filters a /Metadata stream)
+                        let (s, xmp) = jpeg_dvipdfmx(s);
+                        if let Some(xmp) = xmp {
+                            let o = self.alloc();
+                            self.stream(o, b" /Type /Metadata /Subtype /XML", &xmp, false);
+                            let _ = write!(d, " /Metadata {o} 0 R");
+                        }
                         self.stream(nums[i], d.as_bytes(), &s, false);
                     } else {
                         self.stream(nums[i], d.as_bytes(), s, false);
@@ -3152,25 +3160,93 @@ fn n_dot(v: f64) -> String {
     }
 }
 
-/// A JPEG's bytes without its `APP2` `ICC_PROFILE` segments.
-fn jpeg_without_icc(data: &[u8]) -> Vec<u8> {
-    let mut out = data[..2.min(data.len())].to_vec();
-    let mut i = 2;
-    while i + 4 <= data.len() && data[i] == 0xFF {
-        let m = data[i + 1];
-        if m == 0xDA {
-            break;
+/// A JPEG file as xdvipdfmx embeds it (jpegimage.c's `JPEG_scan_file`
+/// and `JPEG_copy_stream`): up to the first SOFn, an `APP0` other than
+/// JFIF, an `APP1` XMP packet or one shorter than its signature, every
+/// `APP2` (an ICC profile is the colour space), an `APP14` other than
+/// Adobe's and every other `APPn` are left out; the rest, from the SOFn
+/// on, is copied as it is. The XMP packets, joined, are the second value.
+fn jpeg_dvipdfmx(data: &[u8]) -> (Vec<u8>, Option<Vec<u8>>) {
+    const MAX_COUNT: usize = 1024;
+    let mut out = Vec::with_capacity(data.len());
+    let mut xmp: Option<Vec<u8>> = None;
+    let mut i = 0;
+    let mut count = 0;
+    // JPEG_get_marker: 0xFF, then the first byte not 0 or 0xFF
+    let marker = |i: &mut usize| -> Option<u8> {
+        if data.get(*i) != Some(&0xFF) {
+            return None;
         }
-        let len = u16::from_be_bytes([data[i + 2], data[i + 3]]) as usize;
-        let end = (i + 2 + len).min(data.len());
-        let icc = m == 0xE2 && data.get(i + 4..i + 16) == Some(&b"ICC_PROFILE\0"[..]);
-        if !icc {
-            out.extend_from_slice(&data[i..end]);
+        *i += 1;
+        loop {
+            let c = *data.get(*i)?;
+            *i += 1;
+            if c != 0 && c != 0xFF {
+                return Some(c);
+            }
+        }
+    };
+    loop {
+        let at = i;
+        let Some(m) = marker(&mut i) else {
+            // not a marker: copied as it is (`JPEG_copy_stream`'s tail)
+            out.extend_from_slice(&data[at.min(data.len())..]);
+            break;
+        };
+        if m == 0xD8 || (0xD0..=0xD7).contains(&m) {
+            out.extend_from_slice(&[0xFF, m]);
+            count += 1;
+            continue;
+        }
+        let Some(len) = data
+            .get(i..i + 2)
+            .map(|b| u16::from_be_bytes([b[0], b[1]]) as usize)
+        else {
+            out.extend_from_slice(&[0xFF, m]);
+            out.extend_from_slice(&data[i.min(data.len())..]);
+            break;
+        };
+        let body = i + 2;
+        let end = (i + len).min(data.len()).max(body.min(data.len()));
+        let seg = &data[body.min(data.len())..end];
+        let sof = matches!(m, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF);
+        let length = len.saturating_sub(2);
+        let skip = !sof
+            && count < MAX_COUNT
+            && match m {
+                0xE0 => !(length > 5 && seg.starts_with(b"JFIF\0")),
+                0xE1 => {
+                    if length <= 5 {
+                        true
+                    } else if seg.starts_with(b"Exif\0") {
+                        false
+                    } else if seg.starts_with(b"http:") && length - 5 > 24 {
+                        if seg[5..].starts_with(b"//ns.adobe.com/xap/1.0/\0") {
+                            xmp.get_or_insert_with(Vec::new)
+                                .extend_from_slice(&seg[29..]);
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                0xE2 => true,
+                0xEE => !(length > 5 && seg.starts_with(b"Adobe")),
+                0xE3..=0xED | 0xEF => true,
+                _ => false,
+            };
+        if !skip {
+            out.extend_from_slice(&[0xFF, m]);
+            out.extend_from_slice(&data[i.min(data.len())..end]);
         }
         i = end;
+        count += 1;
+        if sof {
+            out.extend_from_slice(&data[i..]);
+            break;
+        }
     }
-    out.extend_from_slice(&data[i.min(data.len())..]);
-    out
+    (out, xmp)
 }
 
 /// The ICC profile of a JPEG file (its `APP2` `ICC_PROFILE` segments, in
@@ -3313,6 +3389,7 @@ mod tests {
             images: vec![],
             forms: vec![],
             frame: std::sync::OnceLock::new(),
+            digest: std::sync::OnceLock::new(),
             forms_at: 0,
             replay: None,
         }));
@@ -3976,6 +4053,50 @@ mod tests {
         assert_eq!(pdf.pages().unwrap().len(), 1);
     }
 
+    /// A soft mask is set under the CTM in effect at its `gs` (PDF 32000
+    /// 11.6.5.2). pgf's shadows (beamer's `shadow=true` blocks) write
+    /// `1 0 0 1 x y cm /pgfsmaskN gs 1 0 0 1 -x -y cm`, which xdvipdfmx
+    /// copies into the stream; this writer keeps the CTM in its own state,
+    /// so the `gs` was written at the stream's CTM and the mask sat at the
+    /// page's origin: the shadow was not drawn.
+    #[test]
+    fn a_soft_mask_is_set_under_the_ctm_of_its_gs() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let mut doc = Doc::new();
+        let mut body = special("pdf:obj @pgfextgs <<>>");
+        body.extend(special("pdf:put @resources << /ExtGState @pgfextgs >>"));
+        body.extend(special(
+            "pdf:bxobj @pgfsmask5 width 20pt height 10pt depth 0pt",
+        ));
+        body.extend(special("pdf:code 0 0 5 5 re f"));
+        body.extend(special(
+            "pdf:exobj <</Group <</S/Transparency /CS/DeviceGray>> >>",
+        ));
+        body.extend(special(
+            "pdf:put @pgfextgs << /pgfsmask5 << /SMask << /S /Luminosity /G @pgfsmask5>> >> >>",
+        ));
+        body.extend(special(
+            "pdf:code q 1 0 0 1 10 20 cm /pgfsmask5 gs 1 0 0 1 -10 -20 cm 0 0 5 5 re f Q",
+        ));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let text = String::from_utf8_lossy(&bytes);
+        let at = text.find("/pgfsmask5 gs").expect("the gs");
+        let line = &text[text[..at].rfind('\n').unwrap() + 1..];
+        let line = &line[..line.find('\n').unwrap()];
+        assert_eq!(
+            line, "1 0 0 1 82 740 cm /pgfsmask5 gs 1 0 0 1 -82 -740 cm",
+            "{text}"
+        );
+    }
+
     /// hyperref's form fields are `pdf:ann @textN …` with the AcroForm's
     /// `/Fields` naming them (`pdf:put @afields @textN`): the widget is one
     /// object, in the page's `/Annots` and in `/Fields`, with what `pdf:put
@@ -4473,5 +4594,67 @@ mod tests {
         assert_eq!(keys, ["0"]);
         assert_eq!(links, ["1"]);
         assert_eq!(outline, ["1"]);
+    }
+
+    /// xdvipdfmx keeps a JPEG's JFIF, Exif, Adobe and non-APPn segments
+    /// and everything from the SOFn on; it leaves out the other APPn
+    /// segments before it (an XMP packet becomes the /Metadata). TL's
+    /// cqubeamer `CQU_Campus_D.jpg` (APP13 Photoshop, APP1 XMP) is 416732
+    /// bytes in xdvipdfmx's PDF, 446929 as a file.
+    #[test]
+    fn a_jpeg_is_embedded_with_the_segments_dvipdfmx_keeps() {
+        let seg = |m: u8, body: &[u8]| {
+            let mut v = vec![0xFF, m];
+            v.extend(((body.len() + 2) as u16).to_be_bytes());
+            v.extend(body);
+            v
+        };
+        let jfif = seg(0xE0, b"JFIF\0\x01\x01\0\0\x48\0\x48\0\0");
+        let exif = seg(0xE1, b"Exif\0\0MM");
+        let mut x = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
+        x.extend(b"<x:xmpmeta/>");
+        let xmp = seg(0xE1, &x);
+        let ps = seg(0xED, b"Photoshop 3.0\0");
+        let icc = seg(0xE2, b"ICC_PROFILE\0\x01\x01abc");
+        let adobe = seg(0xEE, b"Adobe\0\x64\0\0\0\0\x01");
+        let ducky = seg(0xEC, b"Ducky\0");
+        let dqt = seg(0xDB, &[0; 65]);
+        let com = seg(0xFE, b"a comment");
+        let sof = seg(0xC0, &[8, 0, 1, 0, 1, 1, 1, 0x11, 0]);
+        let late = seg(0xED, b"after the SOF");
+        let tail = [0xFF, 0xDA, 0, 2, 1, 2, 3, 0xFF, 0xD9];
+        let parts: [&[u8]; 13] = [
+            &[0xFF, 0xD8],
+            &jfif,
+            &exif,
+            &ps,
+            &xmp,
+            &icc,
+            &adobe,
+            &ducky,
+            &dqt,
+            &com,
+            &sof,
+            &late,
+            &tail,
+        ];
+        let file = parts.concat();
+        let kept: [&[u8]; 9] = [
+            &[0xFF, 0xD8],
+            &jfif,
+            &exif,
+            &adobe,
+            &dqt,
+            &com,
+            &sof,
+            &late,
+            &tail,
+        ];
+        let (s, m) = jpeg_dvipdfmx(&file);
+        assert_eq!(s, kept.concat());
+        assert_eq!(m.as_deref(), Some(&b"<x:xmpmeta/>"[..]));
+        // nothing to leave out: the file as it is
+        let plain = [&[0xFF, 0xD8][..], &jfif, &dqt, &sof, &tail].concat();
+        assert_eq!(jpeg_dvipdfmx(&plain), (plain.clone(), None));
     }
 }

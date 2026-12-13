@@ -586,6 +586,11 @@ final class DocumentFilesTests: XCTestCase {
         let model = ShellModel()
         model.files.policy = fake([])
         model.files.helperTimeout = 0.4 // the restart limit is max(2 x 0.4, 1) = 1 s
+        // The retry stays armed for the test to run by hand, as in the test above. Left at
+        // 0.25 s it fired on its own (`swift test` runs the live timers) 1 s into the new
+        // deferral, which is the restart a helper that never answers is owed, so the
+        // 4 s late receipt was dropped every run.
+        model.autosaveRetryDelay = 600
         XCTAssertEqual(model.openTex(at: url), .opened)
         model.documentWatcher.stop()
         model.files.policy = fake(["--mode", "late", "--delay", "4"])
