@@ -1412,7 +1412,7 @@ impl Obs {
                             Some(a) => crate::objrows::translate(g, a, &o.cstate.avl),
                             None => Ok(vec![]),
                         };
-                        ok.and_then(|()| words).map(|words| {
+                        ok.and(words).map(|words| {
                             if self.debug {
                                 eprintln!(
                                     "[incr] page {}: renumbered objects: rows {rows:?}, {} avl \

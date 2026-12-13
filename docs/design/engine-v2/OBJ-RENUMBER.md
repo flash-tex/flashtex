@@ -77,7 +77,9 @@ future never touches, and put the new run's rows in.**
 
 At a convergence test at checkpoint *k*, after every existing rule has explained what it can,
 let the remaining differences be:
-- **R**: a set of `obj_tab` rows, words other than `obj_aux`;
+- **R**: a set of `obj_tab` rows whose first or second word differs (`obj_info`/`obj_link`,
+  `obj_offset`), or whose object-stream index (`obj_os_idx`) differs. The third word of a row
+  in R (`obj_os_idx`, `obj_aux`) is put in with it;
 - **K**: a set of `avl` keys (type and number or name) whose objects differ;
 - **D**: a set of `dest_names` entries.
 
@@ -93,8 +95,8 @@ If nothing else differs, the test passes, provided all of these hold:
 
    Forms, images, raw objects, outlines, threads and fonts hold pointers into `mem` or
    `pdf_mem`, or numbers in the C part. A row of one of those types in R fails the test.
-   `obj_aux` (`int4`) words stay with the structural walk: a difference there that the walk
-   cannot explain fails as today.
+   A row's third word is set aside only with its row: an `obj_aux` difference in a row outside
+   R stays with the structural walk, which fails as today if it cannot explain it.
 3. **Same lists outside R.** For every object type, the type's list (`head_tab[t]`, then
    `obj_link`) is the same sequence of row numbers in both states once the rows in R are left
    out. `crate::iso`'s list walk is extended to skip R.
@@ -143,14 +145,16 @@ path to the TeX side is covered:
 ## 4. The journals
 
 - **`obj_tab` accesses.**
-  - The array becomes a watched array. web2rust emits `crate::arena::Watched<obj_entry>` for
+  - The array becomes a watched array. web2rust emits `crate::objrows::Watched<obj_entry>` for
     `obj_tab`: a newtype over `Arr` whose `Index`/`IndexMut` note the row when it is below a
     threshold. The threshold is the row count at the last checkpoint, so new objects cost one
     compare.
   - The rows noted since the last checkpoint go into the checkpoint's record (sorted, without
     repeats), as `crate::lineshift` does with its line journal (`Rec::here`).
   - Engine-side reads that are not the engine running (the convergence test, `Reloc`, `iso`)
-    go through the unwatched slice (`Deref`), so they note nothing.
+    go through `raw()`/`raw_mut()`, so they note nothing.
+  - A BOX-MEMO call that touched an old row is not replayed (`lineshift::journal_mark` counts
+    the row notes), so a replay never skips a note.
   - BOX-MEMO's replay reads (`bm_obj_is`, `bm_obj_dims`) go through `Index` and are noted: a
     replay is the engine running.
 - **`avl` keys.** `avl_find_obj` and `avl_put_obj` note a 64-bit hash of (type, key). A
@@ -160,7 +164,11 @@ path to the TeX side is covered:
   the journals. A record without them (an older S₁) counts as "touched everything", so the
   rule does not apply.
 
-## 5. Expected effect on #2834 (belief, to be measured)
+## 5. Effect on #2834
+
+**Measured** (see §8 for the run). The belief below was written before the build.
+
+### Belief before the build
 
 - Today every test from page 403 on fails on the C part (`avl`). With the rule, the test at
   page 403 passes R, K and D.
@@ -175,7 +183,9 @@ path to the TeX side is covered:
 - Pages 373–402 stay blocked by the line-number barrier (#2834 item 2); that is a separate
   problem.
 
-## 6. Soundness cases (each must fail without its guard)
+## 6. Soundness cases
+
+Planned (each must fail without its guard):
 
 1. **Basic.** An annotation moves across a page break, and the page objects permute. The later
    pages converge, and the output equals a fresh compile.
@@ -186,6 +196,19 @@ path to the TeX side is covered:
 4. **Forward destination.** A link names a destination defined after the convergence point.
    Its `\pdfdest` must be a barrier.
 5. **Typed row.** A form (`\pdfxform`) is in the permuted window. The test must refuse.
+
+Built (`tests/incremental.rs`, `renumbered_objects_converge`). Two destinations move from the
+end of page 2 to the top of page 3 and back, so they swap numbers with page 3's objects; every
+edit is compared with a scratch compile:
+
+| Variant | What it checks | Without its guard |
+|---|---|---|
+| `Nothing` | the later pages converge (at page 5) | with `FLASHTEX_OBJ_RENUMBER=off`: no convergence |
+| `Link` | page 20's `goto num 7` looks the destination up (case 2/4) and is re-typeset live | without the `avl` journal: the PDF differs from scratch |
+| `Annot` | page 20's `\pdfannot useobjnum 15` reads a permuted row (case 3) and is re-typeset live; in the other numbering pdfTeX stops there with "invalid object number" | without the row journal: the PDF differs from scratch (the old run's success is kept) |
+| `Observe` | page 4 keeps `\pdfpageref 3` in a macro: the TeX side holds a changed number | (the test fails on the macro; no page converges) |
+
+Case 5 (a typed row in the window) is refused by `objrows::check`; it has no test yet.
 
 ## 7. Out of scope
 

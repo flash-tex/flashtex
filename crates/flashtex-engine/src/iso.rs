@@ -416,9 +416,8 @@ fn plain_data(name: &str) -> bool {
         )
 }
 
-/// Run `f` with input level `j`'s `limit`, and the stale `limit`s of the
-/// token lists above it other than macros', left out of the comparison
-/// (READ-TRACK, `crate::dormant`: the test of a dormant line).
+/// Run `f` with the `obj_tab` rows `rows` (sorted) left out of the object
+/// lists' walk (OBJ-RENUMBER, `crate::objrows`: rows the jump puts in).
 pub(crate) fn with_skipped_rows<R>(rows: &[i32], f: impl FnOnce() -> R) -> R {
     SKIP_ROWS.with(|c| *c.borrow_mut() = rows.to_vec());
     let r = f();
@@ -430,6 +429,9 @@ fn skipped_row(k: i32) -> bool {
     SKIP_ROWS.with(|c| c.borrow().binary_search(&k).is_ok())
 }
 
+/// Run `f` with input level `j`'s `limit`, and the stale `limit`s of the
+/// token lists above it other than macros', left out of the comparison
+/// (READ-TRACK, `crate::dormant`: the test of a dormant line).
 pub(crate) fn with_dormant<R>(j: i32, f: impl FnOnce() -> R) -> R {
     DORMANT.with(|c| c.set(j));
     let r = f();
