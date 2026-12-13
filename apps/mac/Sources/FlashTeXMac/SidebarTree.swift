@@ -177,6 +177,15 @@ struct SidebarTree: NSViewRepresentable {
 
         func reload(_ newRows: [Row]) {
             guard let outline else { return }
+            // `reloadData` collapses every folder (the nodes are new
+            // objects) and the clip view clamps to the top of the shrunken
+            // tree; re-expanding does not scroll back. Opening a file
+            // changes its row (open, active), so each open from a long tree
+            // jumped the sidebar to the top (#2684): the scroll position is
+            // put back once the folders are open again.
+            let clip = outline.enclosingScrollView?.contentView
+            let keptOrigin = clip?.bounds.origin
+            defer { if let clip, let keptOrigin { restoreScroll(clip, to: keptOrigin) } }
             let keptFolder = (outline.selectedRow >= 0 ? outline.item(atRow: outline.selectedRow) as? Node : nil)
                 .flatMap { $0.isFolder ? $0.row.id : nil }
             let wasHierarchical = hierarchical
@@ -199,6 +208,14 @@ struct SidebarTree: NSViewRepresentable {
                     suppressSelectionCallback = false
                 }
             }
+        }
+
+        private func restoreScroll(_ clip: NSClipView, to origin: NSPoint) {
+            guard let outline, clip.bounds.origin != origin else { return }
+            let content = outline.numberOfRows > 0 ? outline.rect(ofRow: outline.numberOfRows - 1).maxY : 0
+            let y = min(origin.y, max(0, content - clip.bounds.height))
+            clip.scroll(to: NSPoint(x: origin.x, y: y))
+            outline.enclosingScrollView?.reflectScrolledClipView(clip)
         }
 
         /// Re-expands `node` (and, under it, the folders that were expanded
