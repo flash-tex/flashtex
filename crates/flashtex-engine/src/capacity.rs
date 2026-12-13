@@ -154,7 +154,7 @@ impl Globals {
         self.cap_need_in(p, false)
     }
 
-    /// [`Globals::cap_need`] of a BOX-MEMO span (BOX-MEMO.md §17), which
+    /// [`Globals::cap_need`] of a BOX-MEMO span (BOX-MEMO.md §18), which
     /// reads its file's next lines into the buffer at its file level's
     /// `start` and so moves `first`: its lines are in its key, and the
     /// buffer's high mark it reaches (`max_buf_stack`, which §374's names
