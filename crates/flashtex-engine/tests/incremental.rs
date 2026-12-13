@@ -346,6 +346,73 @@ fn a_failed_run_then_a_revert() {
     compile_and_check(&e, &mut h, &dir, &[], "settle again");
 }
 
+/// Edit fuzz (lane fuzz-2): a preamble line saved just as a compile
+/// began, after the compile had checked S₀'s key and before it looked for
+/// changes (`FLASHTEX_TEST_SAVE_AFTER_KEY` lands the save there). The
+/// check passed on the old text and `changes` took the new one in, so the
+/// compile restarted at or after S₀ and read the main file at the old
+/// offsets, and the next compile's key check found the change too late.
+/// A file open at S₀ that changed where S₀ had read it now runs the pass
+/// cold.
+#[test]
+fn a_preamble_saved_after_the_key_check_is_not_read_at_the_old_offsets() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("save-after-key");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let body: String = (0..40).map(|i| para(i, "word")).collect();
+    let base =
+        format!("\\documentclass{{article}}\n\\begin{{document}}\n{body}\\end{{document}}\n");
+    let doc = dir.join("doc.tex");
+    let hook = doc.to_str().unwrap().to_string();
+    let mut h = Host::start_env(&e, &dir, &[("FLASHTEX_TEST_SAVE_AFTER_KEY", &hook)]);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    let reference = dir.with_extension("ref");
+    copy_dir(&dir, &reference);
+    // (the body edit saved first, the compile's own change; the preamble
+    // line with it lands after the key check)
+    let saved = base
+        .replacen(
+            "\\begin{document}",
+            "\\setlength{\\parindent}{3em}\n\\begin{document}",
+            1,
+        )
+        .replacen("Paragraph 30 ", "Paragraph thirty ", 1);
+    let typed = base.replacen("Paragraph 30 ", "Paragraph thirty ", 1);
+    std::fs::write(&doc, &typed).unwrap();
+    std::fs::write(dir.join("doc.tex.next"), &saved).unwrap();
+    std::fs::write(reference.join("doc.tex"), &saved).unwrap();
+    let r = h.cmd("compile");
+    assert!(
+        !dir.join("doc.tex.next").exists(),
+        "the hook did not run: {r}"
+    );
+    // (a later pass of the same compile, whose key check finds the
+    // preamble edit, ran cold and hid it in the output here; stopped
+    // after a page and continued, a beamer document kept it, as the fuzz
+    // found)
+    assert!(
+        field(&r, "mode") == "\"cold\"" || field(&r, "restart_preamble") == "true",
+        "the preamble edit was taken in at or after S0: {r}"
+    );
+    check_against(
+        &e,
+        &dir,
+        &reference,
+        &r,
+        "a preamble saved after the key check",
+    );
+    compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "back");
+}
+
 fn para(i: usize, word: &str) -> String {
     format!(
         "Paragraph {i} with the word {word}, and enough text to fill a few lines \

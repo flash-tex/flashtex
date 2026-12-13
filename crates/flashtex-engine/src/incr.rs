@@ -5475,6 +5475,13 @@ impl Session {
         // preamble's checkpoints before running cold)
         let mut pre: Option<(CheckpointId, Vec<Edit>, Vec<String>)> = None;
         let s0_check = s0.key.check_refresh(clock, &first_line);
+        // (tests: a save that lands just after the check,
+        // `FLASHTEX_TEST_SAVE_AFTER_KEY`: its `.next` file renamed over it)
+        if let Some(p) = std::env::var_os("FLASHTEX_TEST_SAVE_AFTER_KEY") {
+            let mut next = p.clone();
+            next.push(".next");
+            let _ = std::fs::rename(next, p);
+        }
         if let Err(why) = s0_check.and_then(|()| self.written_before_s0_changed_outside()) {
             // (S₁ opened from disk: no checkpoint before S₀, and no history
             // before S₁ to converge with)
@@ -5507,6 +5514,17 @@ impl Session {
             Err(why) => return self.cold(t0, stop_at, Some(why)),
         };
         let changes_s = t0.elapsed().as_secs_f64() - key_s;
+        // S₀'s key was checked before `changes` looked again: a file open
+        // at S₀ saved in between (an editor's save racing the compile) has
+        // an edit S₀ consumed, which no restart at or after S₀ undoes, and
+        // `changes` took the new text in, so the next key check finds it
+        // too late (edit fuzz, lane fuzz-2: a `\usepackage` saved as a
+        // beamer document's compile began, read at the old offsets)
+        if pre_r.is_none() {
+            if let Some(why) = self.s0_consumed_an_edit(&edits) {
+                return self.cold(t0, stop_at, Some(why));
+            }
+        }
         // pages an abandoned run shipped are to be shipped again (from a
         // retained restart point of this engine at or after S₀, which has a
         // page count)
@@ -6418,6 +6436,39 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// An edit of a file still open at S₀ (only its prefix is keyed,
+    /// `key_cover`) that S₀ had read past: the key passed on the text as
+    /// it was before the edit. `Some`: why the pass runs cold.
+    fn s0_consumed_an_edit(&mut self, edits: &[Edit]) -> Option<String> {
+        let (_, open) = &self.key_cover;
+        let edits: Vec<&Edit> = edits.iter().filter(|e| open.contains(&e.path)).collect();
+        if edits.is_empty() {
+            return None;
+        }
+        let s0 = self.s0.as_ref()?.id;
+        let j = self.journal.as_ref()?;
+        let rec = self.g.as_mut()?.record_of(s0).ok()?;
+        for e in edits {
+            let now = j
+                .files
+                .iter()
+                .find(|f| f.path == e.path && f.content.is_some())
+                .and_then(|f| f.content.as_deref())
+                .map(|v| v.as_slice());
+            for f in &rec.files {
+                if let Stream::In { path, offset } = &f.stream {
+                    if *path == e.path && read_through(*offset, e, now) > e.prefix {
+                        return Some(format!(
+                            "{} changed at {} after S0's key was checked (S0 read it to {offset})",
+                            e.path, e.prefix
+                        ));
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// PREAMBLE-FAST: S₀'s key failed. If the run, its clock and its
