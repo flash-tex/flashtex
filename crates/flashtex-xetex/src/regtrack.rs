@@ -1,5 +1,6 @@
 //! The register log (lane xe-incr): every access to the count, dimen, skip
-//! and muskip registers 0..255, for the convergence test (`crate::conv`).
+//! and muskip registers, and to macros' meanings, for the convergence test
+//! (`crate::conv`).
 //!
 //! An edit can leave a register with another value at a page checkpoint
 //! where the two runs are otherwise the same: xeCJK keeps the last kern and
@@ -27,8 +28,19 @@
 //! (xeCJK's `\l__xeCJK_last_skip`, `\skip52`), logged alike
 //! ([`Globals::flashtex_reg_define_ptr`] for `eq_define`). A pointer cannot
 //! be put into every kept state with one word: the jump leaves the old
-//! run's value there and gives each checkpoint it takes over a [`GlueFix`],
-//! which a restore puts in ([`Globals::put_glue_fixes`]).
+//! run's value there and gives each checkpoint it takes over a [`Fix`],
+//! which a restore puts in ([`Globals::put_fixes`]). Macros' token lists
+//! (xeCJK's and expl3's scratch macros) are followed alike: their reads are
+//! where the program uses the tokens ([`Globals::flashtex_cs_read`]), and a
+//! group's end is logged ([`Globals::flashtex_reg_group_end`]), where a
+//! definition e-TeX did not save in the old run, because the location had
+//! that value, gives the new run's saved value back ([`Loc::NewSlot`]).
+//!
+//! e-TeX's sparse count and dimen registers (above 255, xeCJK's last
+//! penalty) are elements in `mem`, known by their address ([`sa_key`]),
+//! with their own hooks ([`Globals::flashtex_sa_read`],
+//! [`Globals::flashtex_sa_define`], [`Globals::flashtex_sa_restore`]): a
+//! saved value is restored at its group's level.
 //!
 //! `FLASHTEX_REGTRACK=off` turns the rule off (nothing is logged).
 
@@ -312,7 +324,7 @@ impl Globals {
         if g == 1 {
             kind |= GLOBAL;
         }
-        if hh.b1() == self.cur_level || self.cur_level as i32 == level_one {
+        if hh.b1() == self.cur_level || self.cur_level == level_one {
             kind |= LEVEL_EQ;
         }
         if self.eTeX_mode == 1 {
@@ -345,7 +357,7 @@ impl Globals {
             key: 0,
             kind,
             slot,
-            w: self.cur_level as i32,
+            w: self.cur_level,
         });
     }
 
@@ -355,7 +367,7 @@ impl Globals {
         if q <= lo_mem_stat_max || q as usize >= self.mem.len() {
             return None;
         }
-        let i = self.mem[crate::ix::U(q as usize)].hh().b0() as i32;
+        let i = self.mem[crate::ix::U(q as usize)].hh().b0();
         (i < dimen_val_limit).then(|| sa_key(q))
     }
 
@@ -413,7 +425,7 @@ impl Globals {
             return;
         };
         let mut kind = RESTORE;
-        if self.mem[crate::ix::U(q as usize)].hh().b1() as i32 != level_one {
+        if self.mem[crate::ix::U(q as usize)].hh().b1() != level_one {
             kind |= RESTORED;
         }
         let slot = self.sa_level as u32;

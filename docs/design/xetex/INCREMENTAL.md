@@ -261,17 +261,29 @@ pdfTeX's own, each needing a XeTeX counterpart written against `xetex.web`:
    `lo_mem_max`, which no state reads) and follows the register as above.
    The jump cannot put a pointer into every kept state (each would need its
    own allocation), so each page checkpoint it takes over keeps the old
-   run's value with the new one as its fix (`PageCk::fix`,
-   `regtrack::GlueFix`): a restore of the checkpoint (the jump's own, a
-   later restart) puts the value in with `get_node`, and a later test
-   follows a fixed register whatever the words say. Measured on the ctex
-   and xecjk documents this alone saves no page: after a CJK keystroke the
-   runs also differ in a token list on the save stack (expl3's
-   `\l__exp_tmp_tl`, saved at level 1) and in a sparse `\int` (xeCJK's
-   last penalty, an e-TeX register above 255). Those need the same
-   following for control-sequence meanings and sparse registers, whose
-   reads (every token's meaning lookup) the log does not record yet. Also
-   still open: the log's column (`term_offset`, `file_offset`) after a
+   run's value with the new one as its fix (`PageCk::fix`, `regtrack::Fix`):
+   a restore of the checkpoint (the jump's own, a later restart) puts the
+   value in with `get_node` or `get_avail`, and a later test follows a fixed
+   value whatever the words say. Macros get the same treatment: after a CJK
+   keystroke xeCJK's and expl3's scratch token lists (`\l__exp_tmp_tl`,
+   saved on the save stack at level 1, `\l__xeCJK_tmp_tl` and others)
+   differ. The log records a macro's meaning where the program uses its
+   tokens (`macro_call`, `\meaning`, `\ifx`, `\let`, the `\protected`
+   tests), not where it only looks at its type, and the convergence test
+   keeps a macro only where both runs give it the same type and level. A
+   token list that other locations share is matched to the old state's list
+   with the same tokens. The log also records each group's end: e-TeX does
+   not save a definition to the value a location already has, so where the
+   old run made that no-op definition and the new run would save its own
+   value, the value comes back at the group's end (`regtrack::Loc::NewSlot`).
+   e-TeX's sparse `\count` and `\dimen` registers above 255 (xeCJK's last
+   penalty, an `\int`) are words in `mem`; the log knows each by its
+   element's address, and the test sets one aside like a register 0..255
+   where the element sits at the same address in both runs. Measured with
+   8 CJK keystrokes at a quarter, half and three quarters of the ctex and
+   xecjk documents, each verified against a fresh compile: before, 3.1 to
+   17.2 pages typeset per key (54 to 162 ms); now 2.1 to 3.0 pages (60 to
+   76 ms). Still open: the log's column (`term_offset`, `file_offset`) after a
    warning's lines.
 6. **L4 viewport first and L5 passes**, as Classic has them.
    *Kept pages (lane UNICODE; protocol 3.1 `incremental`):* the host

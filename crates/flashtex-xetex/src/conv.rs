@@ -1274,7 +1274,7 @@ pub struct PtrJump {
     pub to: usize,
 }
 
-/// A pointer value that differs ([`ptr_fixes`]): its location, where it is
+/// A pointer value that differs (`ptr_fixes`): its location, where it is
 /// at the comparison point, the new value for `regtrack::trace` and the
 /// fixes.
 #[derive(Clone, Debug)]

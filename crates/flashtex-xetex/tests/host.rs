@@ -3294,6 +3294,7 @@ fn a_skip_register_the_old_run_does_not_read_does_not_stop_convergence() {
 ///   in later groups, which e-TeX does not save where it has that value (the
 ///   old run) and saves where it has the other (the new run);
 /// * `sparse`: `\count300`, set again only inside later groups.
+///
 /// Where the old run never reads the value again the run jumps to its last
 /// pages (and, with `\the` or the macro on the last page, stops before
 /// it); an edit after the convergence point restarts from a checkpoint the
