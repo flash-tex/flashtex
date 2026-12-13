@@ -1722,6 +1722,8 @@ fn fuzz_replay(
         for (k, s) in steps.iter().enumerate() {
             id += 1;
             let mut r = request(id);
+            // (a wire edit's text, which the host writes on disk)
+            let mut expect: Option<(PathBuf, String)> = None;
             match s {
                 FuzzStep::Splice {
                     file,
@@ -1743,6 +1745,9 @@ fn fuzz_replay(
                     // (on disk where the file is not there: a shrunk
                     // sequence may have lost the step that made it)
                     if *wire && proj.join(file).is_file() {
+                        let mut t = text.clone();
+                        t.replace_range(at..end, insert);
+                        expect = Some((proj.join(file), t));
                         r.edits = vec![Edit {
                             path: file.clone(),
                             offset: at as u64,
@@ -1800,6 +1805,16 @@ fn fuzz_replay(
             };
             if interleave && !in_flight && wire_at(k) && next_ok && k % 5 != 4 {
                 c.compile(&r).unwrap();
+                // (the host has the edit on disk before the next step reads
+                // the file, as an editor's next keystroke follows its last)
+                if let Some((p, t)) = &expect {
+                    let t0 = Instant::now();
+                    while std::fs::read_to_string(p).ok().as_deref() != Some(t.as_str())
+                        && t0.elapsed() < Duration::from_secs(5)
+                    {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
                 // (0-2 of its pages, or its DONE, before the next is sent)
                 let n = k % 3;
                 let done = (n > 0)
