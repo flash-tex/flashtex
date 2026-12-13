@@ -4899,7 +4899,7 @@ mod tests {
             copies.push(arr.to_vec());
             scribble(&mut arr, 7 + k, 2000);
         }
-        let keep = |id: CheckpointId| id % 3 == 0;
+        let keep = |id: CheckpointId| id.is_multiple_of(3);
         let mut merges = 0;
         assert!(!a.retain_until(&keep, &mut || {
             merges += 1;
