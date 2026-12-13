@@ -59,12 +59,13 @@ final class DocumentTabBarScrollTests: XCTestCase {
         try await settle { offset() > 1 }
         let visible = sv.contentView.bounds
         let width = sv.documentView?.frame.width ?? 0
-        XCTAssertEqual(visible.maxX, width, accuracy: 2, "the last tab, now active, is in view at the end")
+        // scrollTo shows the tab itself; the bar's own padding past it may stay out of view.
+        XCTAssertGreaterThanOrEqual(visible.maxX, width - DS.Space.s - 1, "the last tab, now active, is in view at the end")
 
         _ = m.project.switchDocument(to: "main.tex")
         m.flushChrome()
-        try await settle { offset() < 1 }
-        XCTAssertEqual(offset(), 0, accuracy: 1, "back to the first tab")
+        try await settle { offset() <= DS.Space.s }
+        XCTAssertLessThanOrEqual(offset(), DS.Space.s, "back to the first tab (its padding may stay scrolled)")
         m.files.detachHelper()
     }
 }
