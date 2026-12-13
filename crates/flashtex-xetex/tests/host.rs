@@ -12,6 +12,25 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// A scratch directory for one test, `$TMPDIR/flashtex-host-NAME-PID`,
+/// removed first if a crashed run left it. The tests of this file run in
+/// parallel in one process, so two that took the same NAME would delete
+/// each other's files and sockets, and a host started by one would answer
+/// the other (`--once`: the second client finds it closed before `HELLO`).
+/// A name is therefore taken once per process; a second taker panics.
+fn scratch(name: &str) -> PathBuf {
+    static TAKEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut taken = TAKEN.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(
+        !taken.iter().any(|t| t == name),
+        "two tests use the scratch directory {name:?}"
+    );
+    taken.push(name.to_string());
+    let dir = std::env::temp_dir().join(format!("flashtex-host-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
 fn texlive() -> bool {
     flashtex_engine::resolver::discover_texlive().is_some()
 }
@@ -84,8 +103,7 @@ fn the_unicode_host_compiles_a_document() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-unicode-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("unicode");
     let proj = dir.join("proj");
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::write(proj.join("main.tex"), DOC).unwrap();
@@ -222,11 +240,7 @@ fn cancels_are_never_lost() {
 }
 
 fn cancels_are_never_lost_in(inproc: &str) {
-    let dir = std::env::temp_dir().join(format!(
-        "flashtex-host-cancel-{}-{inproc}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch(&format!("cancel-{inproc}"));
     let (proj, out) = project(&dir, LOOP);
     let h = start_with(
         &dir,
@@ -325,8 +339,7 @@ fn a_host_whose_engine_thread_dies_exits() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-dies-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("dies");
     // (the first compile is two runs, the second pass for its `.aux`; the
     // third run is the second compile's)
     {
@@ -387,8 +400,7 @@ fn a_save_panic_still_answers_an_accepted_compile() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-savepanic-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("savepanic");
     let (proj, out) = project(&dir, DOC);
     let cache = dir.join("s0");
     let err_path = dir.join("host.err");
@@ -455,8 +467,7 @@ fn a_failed_compile_keeps_the_pages_shown() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-keep-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("keep");
     let three =
         "\\documentclass{article}\n\\begin{document}\na\\newpage b\\newpage c\n\\end{document}\n";
     let (proj, out) = project(&dir, three);
@@ -525,8 +536,7 @@ fn a_late_cancel_does_not_cancel_a_later_compile() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-latecancel-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("latecancel");
     let (proj, out) = project(
         &dir,
         "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n",
@@ -559,9 +569,7 @@ fn no_engine_outlives_the_host() {
         return;
     }
     for (n, sig) in [(1, libc::SIGTERM), (2, libc::SIGKILL)] {
-        let dir =
-            std::env::temp_dir().join(format!("flashtex-host-orphan-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = scratch(&format!("orphan-{n}"));
         let (proj, out) = project(&dir, LOOP);
         let h = start_with(
             &dir,
@@ -606,8 +614,7 @@ fn the_manifest_fonts_apply_and_the_document_wins() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-fonts-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("fonts");
     let proj = dir.join("proj");
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::write(proj.join(".git"), "").unwrap();
@@ -721,8 +728,7 @@ fn spares_stand_for_runs_only_while_what_they_read_is_unchanged() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-spares-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("spares");
     // the PDF and the log after each of three compiles, and what the host said
     let run = |spares: &str| -> (Vec<(Vec<u8>, String)>, String) {
         // the same paths both times: the log names them
@@ -798,8 +804,7 @@ fn low_memory_keeps_no_spare() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-lowmem-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("lowmem");
     let (proj, out) = project(&dir, DOC);
     let err = dir.join("host.err");
     let h = start_with(
@@ -866,8 +871,7 @@ fn a_font_at_a_long_path_is_drawn() {
         eprintln!("skipped: no TeX Live or no Georgia.ttf");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-longpath-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("longpath");
     let mut fonts = dir.join("proj");
     while fonts.as_os_str().len() < 270 {
         fonts = fonts.join("a-rather-long-directory-name");
@@ -910,8 +914,7 @@ fn bibtex_and_makeindex_are_built_in() {
         return;
     }
     let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/notex-tools");
-    let dir = std::env::temp_dir().join(format!("flashtex-host-tools-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("tools");
     let proj = dir.join("proj");
     std::fs::create_dir_all(&proj).unwrap();
     for f in ["main.tex", "refs.bib"] {
@@ -982,8 +985,7 @@ fn compiles_in_the_host_process_write_what_runs_of_their_own_write() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-inproc-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("inproc");
     let texts = [
         DOC.to_string(),
         DOC.replace("See section", "Look at section"),
@@ -1083,8 +1085,7 @@ fn s0_is_not_taken_where_document_is_patched() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-patch-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("patch");
     let doc = "\\documentclass{article}\n\\makeatletter\n\\expandafter\\def\\expandafter\\document\\expandafter{\\document\\relax}\n\\makeatother\n\\newcommand\\later{late}\n\\begin{document}\nA body, \\later.\n\\end{document}\n";
     let texts = [
         doc.to_string(),
@@ -1150,8 +1151,7 @@ fn a_reopened_document_goes_on_from_its_persisted_s0() {
         flashtex_engine::system::find_file(n, flashtex_engine::resolver::Format::OpenType)
             .expect("Latin Modern (TeX Live)")
     };
-    let dir = std::env::temp_dir().join(format!("flashtex-host-reopen-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("reopen");
     let doc = "\\documentclass{article}\n\\usepackage{fontspec}\n\\font\\mine=\"[myfont.otf]\" at 11pt\n\\begin{document}\n\\section{One}\\label{one}\n{\\mine Our own font, ffi.} See section~\\ref{one}.\n\\end{document}\n";
     let (proj, out) = project(&dir, doc);
     // (the bytes, not `fs::copy`, which keeps the source's mode: TeX Live's
@@ -1327,8 +1327,7 @@ fn a_persisted_s0_is_not_opened_under_another_environment() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-s0env-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("s0env");
     let doc = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\n\\section{One}\\label{one}\nSome words, ffi. See section~\\ref{one}.\n\\typeout{A line longer than seventy-nine characters, so that the log wraps it where max_print_line says.}\n\\end{document}\n";
     let (proj, out) = project(&dir, doc);
     let cache = dir.join("cache");
@@ -1411,8 +1410,7 @@ fn an_s0_saved_after_a_keystroke_is_the_one_saved_at_once() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-s0later-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("s0later");
     let doc = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\n\\section{One}\\label{one}\nSome words, ffi. See section~\\ref{one}.\n\n\\end{document}\n";
     let (proj, out) = project(&dir, doc);
     // the S₀ file in `cache` after one host's compiles of `texts` (each in
@@ -1585,8 +1583,7 @@ fn an_edit_late_in_a_long_document_restarts_near_it() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-pages-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("pages");
     let para = "Words and more words that fill the page, again and again, until the \
                 paragraph is long enough to break into several lines of text. ";
     let mut body = String::new();
@@ -1683,8 +1680,7 @@ fn a_page_restart_puts_back_the_line_break_iterator() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-brk-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("brk");
     let para = "Words and more words that fill the page, again and again, until the \
                 paragraph is long enough to break into several lines of text. ";
     let mut body = String::new();
@@ -1770,8 +1766,7 @@ fn destination_renaming_survives_a_page_checkpoint() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-gotos-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("gotos");
     let para = "Words and more words that fill the page, again and again, until the \
                 paragraph is long enough to break into several lines of text. ";
     let link = |d: &str, text: &str| {
@@ -1884,8 +1879,7 @@ fn an_export_leaves_the_next_keystroke_incremental() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-export-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("export");
     let para = "Words and more words that fill the page, again and again, until the \
                 paragraph is long enough to break into several lines of text. ";
     let mut body = String::new();
@@ -1982,8 +1976,7 @@ fn a_cancelled_compile_leaves_the_next_one_incremental() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-cancelled-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("cancelled");
     let para = "Words and more words that fill the page, again and again, until the \
                 paragraph is long enough to break into several lines of text. ";
     let mut body = String::new();
@@ -2074,8 +2067,7 @@ fn an_edit_saved_while_a_cancelled_compile_runs_is_seen() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-saved-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("saved");
     let para = "Words and more words that fill the page, again and again, until the \
                 paragraph is long enough to break into several lines of text. ";
     let mut body = String::new();
@@ -2168,8 +2160,7 @@ fn the_convergence_measurement_finds_a_point_that_holds() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-conv-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("conv");
     let para = "Words and more words that fill the page, again and again, until the \
                 paragraph is long enough to break into several lines of text. ";
     let mut body = String::new();
@@ -2227,8 +2218,7 @@ fn a_converged_run_writes_what_a_run_of_its_own_writes() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-jump-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("jump");
     let para = "Words and more words that fill the page, again and again, until the \
                 paragraph is long enough to break into several lines of text. ";
     let mut body = String::new();
@@ -2325,8 +2315,7 @@ fn a_restart_from_s0_reopens_the_line_break_iterator_it_had() {
         eprintln!("skipped: no TeX Live or no ipaexm.ttf (TeX Live's ipaex)");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-brk-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("brk-s0");
     let para = "Words and more words that fill the page, again and again, until the \
                 paragraph is long enough to break into several lines of text. ";
     let ja = "あぁいぃうぅえぇおぉかっきゃくゅけょこゎ「漢字」ー々ゝゞヽヾ…‥。、！？・ァアィイ";
@@ -2412,8 +2401,7 @@ fn a_unicode_math_document_converges_past_its_dead_script_glyphs() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-umath-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("umath");
     let para = "Words and more words that fill the page, with $x_i^2+\\sum_{k=1}^n a_k$ \
                 and $\\hat{y}_j$ in them, again and again, until the paragraph is long \
                 enough to break into several lines of text. ";
@@ -2533,11 +2521,7 @@ fn a_dormant_line_is_kept_until_it_is_read() {
         ("read", "Zword \\more\n", "", tail.as_str()),
         ("hyper", "", "\\usepackage{hyperref}\n", parts.as_str()),
     ] {
-        let dir = std::env::temp_dir().join(format!(
-            "flashtex-host-dormant-{name}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = scratch(&format!("dormant-{name}"));
         let doc = format!(
             "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n{pre}\
              \\newcommand\\tail[1][]{{#1{tail}}}\n\\newcommand\\more{{{more}}}\n\
@@ -2643,9 +2627,7 @@ fn bundle_fonts_are_found_by_name_resident_or_not() {
     // short: the bundle's paths stay well under XDV's 255 bytes
     let cache = PathBuf::from(format!("/tmp/ftxbfi-{}", std::process::id()));
     for inproc in ["1", "0"] {
-        let dir =
-            std::env::temp_dir().join(format!("flashtex-bfi-{}-{inproc}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = scratch(&format!("bfi-{inproc}"));
         let (proj, out) = project(&dir, doc);
         let allow = format!("{digest}@{url}");
         let envs = [
@@ -2700,8 +2682,7 @@ fn bundle_fonts_are_found_by_name_resident_or_not() {
 fn the_font_lists_name_the_families_a_lookup_finds() {
     let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/mac/Fonts");
     // the catalog's name cache, never the user's
-    let cache =
-        std::env::temp_dir().join(format!("flashtex-host-font-list-{}", std::process::id()));
+    let cache = scratch("font-list");
     let list = |flag: &str| -> Vec<String> {
         let out = Command::new(env!("CARGO_BIN_EXE_flashtex-host-unicode"))
             .arg(flag)
@@ -2766,8 +2747,7 @@ fn files_outside_the_document_are_watched_and_their_changes_seen() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-fswatch-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("fswatch");
     // the file outside the document
     let ext = dir.join("ext").join("ext.tex");
     std::fs::create_dir_all(ext.parent().unwrap()).unwrap();
@@ -2871,8 +2851,7 @@ fn a_font_installed_after_a_lookup_in_the_body_is_found() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-installed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("installed");
     let para = "Words and more words that fill the page, again and again, until the \
                 paragraph is long enough to break into several lines of text. ";
     let mut body = String::from("{\\fontspec{TeX Gyre Prob3x}A lookup by name.}\n\n");
@@ -2990,8 +2969,7 @@ fn an_include_in_a_subdirectory_writes_its_aux_under_the_output_directory() {
         eprintln!("skipped: no TeX Live");
         return;
     }
-    let dir = std::env::temp_dir().join(format!("flashtex-host-subdir-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = scratch("subdir");
     let main = "\\documentclass{article}\n\\begin{document}\nSee \\ref{one}.\n\
                 \\include{chapters/one}\n\\end{document}\n";
     let mut auxes = vec![];
