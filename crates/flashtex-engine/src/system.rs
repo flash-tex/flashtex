@@ -2646,20 +2646,19 @@ pub fn readable(p: &str) -> bool {
 
 /// A hash of the file at `p` as the in-process makeindex reads it
 /// (`flashtex_makeindex::read_input`): `Ok(None)` where it does not open,
-/// `Err` for what it refuses (not a regular file, too large).
-pub fn tool_read_hash(p: &str) -> Result<Option<[u64; 2]>, ()> {
+/// `Err` for what it refuses (not a regular file, too large), and why.
+pub fn tool_read_hash(p: &str) -> Result<Option<[u64; 2]>, String> {
     #[cfg(feature = "makeindex")]
     {
         match flashtex_makeindex::read_input(Path::new(p)) {
             None => Ok(None),
             Some(Ok(d)) => Ok(Some(crate::persist::hash128(&d))),
-            Some(Err(_)) => Err(()),
+            Some(Err(why)) => Err(why),
         }
     }
     #[cfg(not(feature = "makeindex"))]
     {
-        let _ = p;
-        Err(())
+        Err(format!("{p}: no in-process makeindex"))
     }
 }
 
