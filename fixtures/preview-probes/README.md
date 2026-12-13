@@ -38,6 +38,7 @@ positions 10/10 exact, P-T2 10/10.
 | `pv-matrix` | `\rotatebox`, mirroring, non-uniform `\scalebox`/`\resizebox`, raw and nested `\pdfsetmatrix` with skew, ink beyond every page edge, far-off ink brought back by a 0.001 matrix | drawn |
 | `pv-form-reads` | forms that set what they paint with drawn under a 3 bp red pen and a red fill (`\color`); forms that stroke with the inherited pen or fill with the inherited colour | page 1 drawn; page 2 INCOMPLETE (a form read a state a new page's does not have) |
 | `pv-images` | palette PNGs (8 and 4 bit, with gAMA 1.0, with tRNS), 1-bit and 8-bit grey, grey+alpha, RGB 8 (copied, and with gAMA), RGB 16, RGBA 16 (SMask at 8 bpc), RGBA 8; RGB, grey and CMYK JPEGs; `interpolate=true`; one `\pdfximage` drawn scaled, mirrored, squashed, rotated | drawn |
+| `pv-jpeg-transform` | 400×300 RGB, grey and CMYK JPEGs at four widths, rotated 30°, 90° and −17.5°, mirrored and slanted (`\pdfsetmatrix`) | drawn (each JPEG through Core Graphics' PDF image path, so the reduced size its DCT decode picks is the PDF's) |
 | `pv-pdf-inclusion` | included PDF pages with `/Rotate` 0/90/180/270, a CropBox off the MediaBox origin (crop and media), `/UserUnit 2`, and a page without colour operators drawn in black, red, blue and under a 4 bp pen | drawn |
 | `pv-shading` | pgf shadings (`\pgfuseshading`: axial, stitched, radial; RGB, grey, CMYK) upright, rotated, scaled and mirrored; TikZ `\shade` with `left/right color`, `ball color`, `shading angle`, `inner/outer color` | drawn as SHADING items (§4.8) where the forms are drawn in a state they do not read |
 | `pv-annots` | `\pdfstartlink` without and with `/Border`, hyperref's default link boxes, a `/Square` annotation with an `/AP` stream | drawn (annotations are not content; a Core Graphics reference draws none) |
@@ -52,4 +53,14 @@ macOS from `pv-images/rgb8.png` and are kept as made:
 sips -s format jpeg -s formatOptions 90 rgb8.png --out rgb.jpg
 sips -s format jpeg --matchTo "/System/Library/ColorSync/Profiles/Generic CMYK Profile.icc" rgb8.png --out cmyk.jpg
 sips -s format jpeg --matchTo "/System/Library/ColorSync/Profiles/Generic Gray Profile.icc" rgb8.png --out gray.jpg
+```
+
+`pv-jpeg-transform`'s JPEGs were made the same way on 2026-12-12 from
+`make_inputs.py --jpeg-source lines.png` (macOS 26 sips; the RGB one comes
+out byte-identical when made again):
+
+```sh
+sips -s format jpeg -s formatOptions 80 lines.png --out rgb.jpg
+sips -s format jpeg -s formatOptions 80 --matchTo "/System/Library/ColorSync/Profiles/Generic Gray Profile.icc" lines.png --out gray.jpg
+sips -s format jpeg -s formatOptions 80 --matchTo "/System/Library/ColorSync/Profiles/Generic CMYK Profile.icc" lines.png --out cmyk.jpg
 ```
