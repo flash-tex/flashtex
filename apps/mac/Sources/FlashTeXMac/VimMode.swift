@@ -647,7 +647,7 @@ final class VimMode {
         case .yank:
             namedRegisters["0"] = r
         case .delete:
-            if linewise || s.contains("\n") {
+            if linewise || s.utf16.contains(0x0A) {
                 for n in stride(from: 9, through: 2, by: -1) {
                     if let prev = namedRegisters[Character(String(n - 1))] { namedRegisters[Character(String(n))] = prev }
                 }
@@ -661,7 +661,7 @@ final class VimMode {
     private func appendToRegister(_ reg: Character, text: String, linewise: Bool) {
         let combined: Register
         if let existing = namedRegisters[reg] {
-            let sep = existing.linewise && !existing.text.hasSuffix("\n") ? "\n" : ""
+            let sep = existing.linewise && !Self.endsWithLineBreak(existing.text) ? "\n" : ""
             combined = Register(text: existing.text + sep + text, linewise: existing.linewise || linewise)
         } else {
             combined = Register(text: text, linewise: linewise)
@@ -674,7 +674,7 @@ final class VimMode {
         guard let reg = selectedRegister else { return register }
         if reg == "+" || reg == "*" {
             guard let s = NSPasteboard.general.string(forType: .string) else { return nil }
-            return Register(text: s, linewise: s.hasSuffix("\n"))
+            return Register(text: s, linewise: Self.endsWithLineBreak(s))
         }
         // `"A` and `"a` are the same slot — uppercase only selects
         // append-on-write, not a separate register to read from.
@@ -1309,18 +1309,26 @@ final class VimMode {
         }
     }
 
+    /// Whether `s` ends with `\n` or `\r\n` (`hasSuffix("\n")` is false for
+    /// `\r\n`: Swift compares whole Characters).
+    static func endsWithLineBreak(_ s: String) -> Bool { s.utf16.last == 0x0A }
+
     private func paste(after: Bool, count: Int) {
         defer { selectedRegister = nil } // `"ap` names a register for this paste only
         guard let reg = registerForPaste(), !reg.text.isEmpty else { return }
         let body = String(repeating: reg.text, count: count)
         if reg.linewise {
+            // The line's own break (#2751: a register holding `…\r\n` does not
+            // `hasSuffix("\n")`, since `\r\n` is one Character, so every
+            // linewise put of a CRLF line added a blank bare-LF line).
+            let eol = lineBreak(near: caret)
             var s = body
-            if !s.hasSuffix("\n") { s += "\n" }
+            if !Self.endsWithLineBreak(s) { s += eol }
             if after {
                 let end = lineEnd(caret)
                 if end == length { // last line: the pasted block goes on a new line below it
-                    let trimmed = String(s.dropLast())
-                    replace(NSRange(location: end, length: 0), with: "\n" + trimmed, actionName: "Paste")
+                    let trimmed = String(s.dropLast()) // the last Character: `\n` or `\r\n`
+                    replace(NSRange(location: end, length: 0), with: eol + trimmed, actionName: "Paste")
                     setCaret(firstNonBlank(fromLineStart: end + 1))
                 } else {
                     replace(NSRange(location: end + 1, length: 0), with: s, actionName: "Paste")

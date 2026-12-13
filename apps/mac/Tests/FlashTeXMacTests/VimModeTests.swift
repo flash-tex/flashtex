@@ -148,6 +148,26 @@ final class VimModeTests: XCTestCase {
         XCTAssertEqual(text, "a\nc\nb\n")
     }
 
+    /// #2751: a linewise register holding a CRLF line put back with no extra
+    /// line (`"…\r\n".hasSuffix("\n")` is false, so `p` added a bare `\n`).
+    func testLinewisePutOfACRLFLineAddsNoBlankLine() {
+        let doc = "\\begin{document}\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n"
+        let line2 = ("\\begin{document}\r\n" as NSString).length
+        load(doc, caret: line2)
+        type("ddp")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line two.\r\nCRLF line one.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("yyp")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one.\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("yyP")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one.\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n")
+        // The last line, with no break of its own: the new line takes the file's.
+        load("a\r\nb", caret: 3)
+        type("yyp")
+        XCTAssertEqual(text, "a\r\nb\r\nb")
+    }
+
     func testBasicMotionsWithCounts() {
         load("hello world\nsecond line\nthird")
         type("3l"); XCTAssertEqual(caret, 3)
