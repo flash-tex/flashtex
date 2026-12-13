@@ -159,6 +159,48 @@ final class PdfTeXXObjectParityTests: XCTestCase {
     }
 
     /// The repository's fixtures/preview-probes/pv-images.
+    /// An included page that fills with an axial shading pattern.
+    static let patternResources = "<< /Pattern << /P1 << /PatternType 2 /Matrix [1 0 0 1 0 0] /Shading << /ShadingType 2 "
+        + "/ColorSpace /DeviceRGB /Coords [10 0 70 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] "
+        + "/C0 [0.9 0.2 0.1] /C1 [0.1 0.3 0.8] /N 1 >> >> >> >> >>"
+    static let patternContent = "/Pattern cs /P1 scn 0 0 80 80 re f"
+
+    /// Core Graphics maps the patterns of a form's resources from the
+    /// page's default space, while `drawPDFPage` under the IMAGE's matrix
+    /// maps them from the matrix's space: the same included page is drawn
+    /// otherwise (arXiv 2201.06128v1 p12, cairo's gradients), so such a page
+    /// is not drawn from the display list (`paintsWithPatterns`).
+    func testAnIncludedPageThatPaintsWithAPatternFallsBackToThePDF() throws {
+        var included = "%PDF-1.4\n", offsets: [Int] = []
+        let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 80] /Contents 4 0 R /Resources \(Self.patternResources) >>",
+                    "<< /Length \(Self.patternContent.utf8.count) >>\nstream\n\(Self.patternContent)\nendstream"]
+        for (i, o) in objs.enumerated() { offsets.append(included.utf8.count); included += "\(i + 1) 0 obj\n\(o)\nendobj\n" }
+        let xref = included.utf8.count
+        included += "xref\n0 \(objs.count + 1)\n0000000000 65535 f \n" + offsets.map { String(format: "%010d 00000 n \n", $0) }.joined()
+        included += "trailer\n<< /Size \(objs.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        let url = try Self.write(Data(included.utf8), "pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let info: DL3JSON = .object(["id": .int(1), "key": .string(url.lastPathComponent), "type": .string("pdf"), "file": .string(url.path),
+                                     "page": .int(1), "page_box": .string("crop"), "rotate": .int(0), "width": .double(80),
+                                     "height": .double(80), "orig_x": .double(0), "orig_y": .double(0), "group": .bool(true)])
+        guard case .failure(let e) = DL3RenderImage.load(info) else {
+            return XCTFail("an included page with a pattern is drawn from the display list")
+        }
+        XCTAssertTrue(e.message.contains("patterns"), e.message)
+        // Why: drawn as `load` would have drawn it, it is not the PDF's.
+        let form = "/Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 80 80] /Matrix [1 0 0 1 0 0] "
+            + "/Group << /S /Transparency /K false /I false >> /Resources \(Self.patternResources)"
+        let reference = Self.pdf(content: Self.ops(Self.pagePlacements), xobject: (form, Data(Self.patternContent.utf8)))
+        let doc = try XCTUnwrap(DL3Renderer.openPDF(url))
+        let page = try XCTUnwrap(DL3Renderer.page(of: doc, at: 1))
+        let drawn = DL3RenderImage(key: "p", payload: .pdf(page, box: CGRect(x: 0, y: 0, width: 80, height: 80), matrix: .identity),
+                                   document: doc, cost: 0, group: true)
+        let apart = Self.diffs(Self.prepared(drawn, Self.pagePlacements), reference)
+        XCTAssertEqual(apart.count, 3)
+        XCTAssertTrue(apart.allSatisfy { $0.pixels > 0 }, "\(apart)")
+    }
+
     static func probe(_ name: String) -> URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("fixtures/preview-probes/pv-images/\(name)")

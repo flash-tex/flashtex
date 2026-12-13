@@ -317,6 +317,16 @@ public final class DL3RenderImage: @unchecked Sendable {
             guard let doc = DL3Renderer.openPDF(url), let page = DL3Renderer.page(of: doc, at: Int(info["page"]?.int ?? 1)) else {
                 return .failure(DL3Error("\(file): cannot open page \(info["page"]?.int ?? 1)"))
             }
+            // pdfTeX writes the page as a Form XObject, and Core Graphics
+            // maps the patterns of a form's resources from the page's
+            // default space, not the form's: drawn with `drawPDFPage` under
+            // the IMAGE's matrix they land elsewhere (arXiv 2201.06128v1
+            // p12: cairo's gradients on the A320 figure, 4,192 px at 1x;
+            // with each /Matrix taken back through the placement, the same
+            // pixels). No drawing of the page here can do that, so the PDF.
+            if paintsWithPatterns(page) {
+                return .failure(DL3Error("\(file): page \(info["page"]?.int ?? 1) paints with patterns, which Core Graphics places otherwise in a form"))
+            }
             let box = pdfBox(info, page: page)
             let rotate = Int(info["rotate"]?.int ?? Int64(page.rotationAngle))
             let size = (try? FileManager.default.attributesOfItem(atPath: file)[.size] as? Int) ?? 0
@@ -325,6 +335,41 @@ public final class DL3RenderImage: @unchecked Sendable {
         default:
             return .failure(DL3Error("\(file): image type \(type) is not drawn"))
         }
+    }
+
+    /// Whether the page's resources, or those of a form XObject it draws,
+    /// hold a /Pattern (a page's /Resources may come from its /Parent).
+    static func paintsWithPatterns(_ page: CGPDFPage) -> Bool {
+        guard var node = page.dictionary else { return false }
+        for _ in 0 ..< 32 {
+            var res: CGPDFDictionaryRef?
+            if CGPDFDictionaryGetDictionary(node, "Resources", &res), let res { return resourcesHavePatterns(res, depth: 0) }
+            var parent: CGPDFDictionaryRef?
+            guard CGPDFDictionaryGetDictionary(node, "Parent", &parent), let parent else { return false }
+            node = parent
+        }
+        return false
+    }
+
+    static func resourcesHavePatterns(_ res: CGPDFDictionaryRef, depth: Int) -> Bool {
+        var patterns: CGPDFDictionaryRef?
+        if CGPDFDictionaryGetDictionary(res, "Pattern", &patterns), let patterns, CGPDFDictionaryGetCount(patterns) > 0 { return true }
+        var xobjects: CGPDFDictionaryRef?
+        guard CGPDFDictionaryGetDictionary(res, "XObject", &xobjects), let xobjects else { return false }
+        guard depth < 16 else { return true } // (deeper than any real figure: say yes)
+        var found = false
+        CGPDFDictionaryApplyBlock(xobjects, { _, object, _ in
+            var stream: CGPDFStreamRef?
+            guard CGPDFObjectGetValue(object, .stream, &stream), let stream, let dict = CGPDFStreamGetDictionary(stream) else { return true }
+            var inner: CGPDFDictionaryRef?
+            if CGPDFDictionaryGetDictionary(dict, "Resources", &inner), let inner, inner != res,
+               resourcesHavePatterns(inner, depth: depth + 1) {
+                found = true
+                return false
+            }
+            return true
+        }, nil)
+        return found
     }
 
     /// pdfTeX's form /Matrix for a page with /Rotate (pdftoepdf.c
