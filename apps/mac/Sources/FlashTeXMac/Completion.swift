@@ -3260,21 +3260,17 @@ final class CompletingTextView: NSTextView {
     }
 
     override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
-        changeCheckDepth += 1
         let ok = super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
-        changeCheckDepth -= 1
-        if ok, changeCheckDepth == 0, let strings = replacementStrings, strings.count == affectedRanges.count {
-            noteUndoReplay(zip(affectedRanges.map(\.rangeValue), strings.map { ($0 as NSString).length })
-                .sorted { $0.0.location > $1.0.location }) // one text's ranges: mapped last-first
+        if ok, affectedRanges.count > 1, let strings = replacementStrings, strings.count == affectedRanges.count,
+           allowsUndo, let manager = undoManager, !manager.isUndoing, !manager.isRedoing {
+            let edits = zip(affectedRanges.map(\.rangeValue), strings.map { ($0 as NSString).length }).sorted { $0.0.location < $1.0.location }
+            registerReplayMarker(MultiPlaceStep(ranges: edits.map(\.0), lengths: edits.map(\.1)), on: manager)
         }
         return ok
     }
 
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
-        changeCheckDepth += 1
         let ok = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
-        changeCheckDepth -= 1
-        if ok, changeCheckDepth == 0, let replacementString { noteUndoReplay([(affectedCharRange, (replacementString as NSString).length)]) }
         if ok { shiftSnippetStops(edit: affectedCharRange, replacementLength: (replacementString as NSString?)?.length ?? 0) }
         if ok { texpandEditor?.willChange(affectedCharRange, replacement: replacementString) } // the exact edit TeXpand sees (TeXpandEditor.swift)
         if ok { editTailWillChange(affectedCharRange, replacement: replacementString) } // EditorEditTail.swift
@@ -3283,45 +3279,77 @@ final class CompletingTextView: NSTextView {
 
     // MARK: undo of a change made in several places (#2681)
 
-    /// An undo or redo replaying edits: the caret before it, and each edit
-    /// (range in the text of its time, replacement length) in order.
-    private var undoReplay: (caret: Int, edits: [(NSRange, Int)])?
-    /// Nesting of the two `shouldChangeText` overrides (AppKit may route
-    /// one through the other): only the outermost records an edit.
-    private var changeCheckDepth = 0
-    /// The undo manager whose end-of-undo notifications are observed.
-    private var undoEndObserved: (manager: UndoManager, tokens: [NSObjectProtocol])?
+    /// A change made in several places at once (Replace All): its ranges in
+    /// the text before it, ascending, and each replacement's length.
+    struct MultiPlaceStep {
+        var ranges: [NSRange]
+        var lengths: [Int]
 
-    private func noteUndoReplay(_ edits: [(NSRange, Int)]) {
-        guard let manager = undoManager, manager.isUndoing || manager.isRedoing else { undoReplay = nil; return }
-        if undoReplay == nil { undoReplay = (selectedRange().location, []) }
-        undoReplay?.edits += edits
-        guard undoEndObserved?.manager !== manager else { return }
-        undoEndObserved?.tokens.forEach { NotificationCenter.default.removeObserver($0) }
-        let tokens = [NSNotification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange].map { name in
-            NotificationCenter.default.addObserver(forName: name, object: manager, queue: nil) { [weak self] _ in
-                MainActor.assumeIsolated { self?.undoReplayEnded() }
+        /// Where `caret` in the text after the step is in the text before it
+        /// (an undo); a caret inside a replacement goes to its start.
+        func caretBefore(_ caret: Int) -> Int {
+            var delta = 0
+            for (range, length) in zip(ranges, lengths) {
+                let start = range.location + delta
+                if start + length <= caret { delta += length - range.length } else if start < caret { return range.location } else { break }
             }
+            return caret - delta
         }
-        undoEndObserved = (manager, tokens)
+
+        /// Where `caret` in the text before the step is in the text after it
+        /// (a redo); a caret inside a replaced range goes to its replacement's end.
+        func caretAfter(_ caret: Int) -> Int {
+            var delta = 0
+            for (range, length) in zip(ranges, lengths) {
+                if NSMaxRange(range) <= caret { delta += length - range.length } else if range.location < caret { return range.location + delta + length } else { break }
+            }
+            return caret + delta
+        }
     }
 
-    /// Undoing Replace All (or any step that changed several places) made
-    /// AppKit select from the first place to the last: the whole file for
-    /// matches spread through it, a jump to its top, VISUAL in vim mode,
-    /// and a next key that replaced all of it. A caret stays where it was
-    /// instead, moved by the edits before it. One edit keeps AppKit's
-    /// selection of the restored text.
-    private func undoReplayEnded() {
-        guard let replay = undoReplay else { return }
-        undoReplay = nil
-        guard replay.edits.count > 1 else { return }
-        var caret = replay.caret
-        for (range, length) in replay.edits {
-            if NSMaxRange(range) <= caret { caret += length - range.length }
-            else if range.location < caret { caret = range.location + length }
+    /// The step an undo or redo in progress replays, and the caret before it.
+    private var replayStep: MultiPlaceStep?
+    private var replayCaret: Int?
+    /// The undo manager whose undo/redo notifications are observed.
+    private var replayObserved: (manager: UndoManager, tokens: [NSObjectProtocol])?
+
+    /// Rides in the step's undo group: replayed with it, it names the step
+    /// (and registers itself again for the opposite direction).
+    private func registerReplayMarker(_ step: MultiPlaceStep, on manager: UndoManager) {
+        observeReplays(on: manager)
+        manager.registerUndo(withTarget: self) { tv in
+            tv.replayStep = step
+            tv.registerReplayMarker(step, on: manager)
         }
-        let at = NSRange(location: min(max(0, caret), (string as NSString).length), length: 0)
+    }
+
+    private func observeReplays(on manager: UndoManager) {
+        guard replayObserved?.manager !== manager else { return }
+        replayObserved?.tokens.forEach { NotificationCenter.default.removeObserver($0) }
+        let center = NotificationCenter.default
+        let starts = [NSNotification.Name.NSUndoManagerWillUndoChange, .NSUndoManagerWillRedoChange].map { name in
+            center.addObserver(forName: name, object: manager, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.replayCaret = self?.selectedRange().location; self?.replayStep = nil }
+            }
+        }
+        let ends = [(NSNotification.Name.NSUndoManagerDidUndoChange, true), (.NSUndoManagerDidRedoChange, false)].map { name, undo in
+            center.addObserver(forName: name, object: manager, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.replayEnded(undo: undo) }
+            }
+        }
+        replayObserved = (manager, starts + ends)
+    }
+
+    /// Undoing Replace All made AppKit select from the first match to the
+    /// last (the whole file for matches spread through it): the editor
+    /// jumped to its top, vim went to VISUAL, and the next key replaced all
+    /// of it; a redo left the caret after the last match. The caret stays
+    /// where the user had it instead, moved by the replacements before it.
+    private func replayEnded(undo: Bool) {
+        defer { replayStep = nil; replayCaret = nil }
+        guard let step = replayStep, let caret = replayCaret else { return }
+        let moved = undo ? step.caretBefore(caret) : step.caretAfter(caret)
+        let at = NSRange(location: min(max(0, moved), (string as NSString).length), length: 0)
         setSelectedRange(at)
         scrollRangeToVisible(at)
     }
@@ -3627,7 +3655,7 @@ final class CompletingTextView: NSTextView {
 
     deinit {
         if let storageObserver { NotificationCenter.default.removeObserver(storageObserver) }
-        undoEndObserved?.tokens.forEach { NotificationCenter.default.removeObserver($0) }
+        replayObserved?.tokens.forEach { NotificationCenter.default.removeObserver($0) }
         automaticTimer?.invalidate()
     }
 
