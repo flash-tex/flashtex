@@ -118,6 +118,44 @@ final class DocumentWatcherTests: XCTestCase {
         XCTAssertNil(model.documentWatcher.url)
     }
 
+    /// #2772: renaming the open file outside the app (`mv`, a Finder rename)
+    /// read as a delete, and the next save recreated the old name beside the
+    /// renamed file: two diverging copies. The window follows the rename and
+    /// saves under the new name; moving it back is followed too.
+    func testARenameOutsideTheAppIsFollowedNotRecreated() async throws {
+        try requireQuietMachine()
+        let dir = try tempDir()
+        let url = dir.appendingPathComponent("main.tex")
+        try "v1\n".write(to: url, atomically: true, encoding: .utf8)
+        let model = ShellModel()
+        model.files.policy = .disabled(reason: "test: direct")
+        model.documentWatcher.debounce = 0.05
+        XCTAssertEqual(model.openTex(at: url), .opened)
+        XCTAssertTrue(model.documentWatcher.isWatching, model.documentWatcher.status)
+
+        let renamed = dir.appendingPathComponent("renamed.tex")
+        try FileManager.default.moveItem(at: url, to: renamed)
+        let followed = await settles { model.documentURL?.lastPathComponent == "renamed.tex" }
+        XCTAssertTrue(followed, "documentURL \(model.documentURL?.path ?? "nil"); \(model.captureNote ?? "-"); \(model.documentWatcher.status)")
+        XCTAssertEqual(model.captureNote, "main.tex was renamed to renamed.tex outside FlashTeX; it is saved under the new name.")
+        XCTAssertEqual(model.documentWatcher.url?.lastPathComponent, "renamed.tex")
+        XCTAssertTrue(model.documentWatcher.isWatching)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertNil(model.files.conflict)
+
+        model.updateActiveText("v2 edited\n")
+        XCTAssertTrue(model.saveTex())
+        XCTAssertEqual(try String(contentsOf: renamed, encoding: .utf8), "v2 edited\n", "saved under the new name")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "the old name is not recreated")
+
+        // Moved back: followed again.
+        try await Task.sleep(nanoseconds: 200_000_000)
+        try FileManager.default.moveItem(at: renamed, to: url)
+        let back = await settles { model.documentURL?.lastPathComponent == "main.tex" }
+        XCTAssertTrue(back, "documentURL \(model.documentURL?.path ?? "nil")")
+        model.documentWatcher.stop()
+    }
+
     func testWatcherIsOptionalAndHarmlessWithoutAFile() throws {
         let watcher = DocumentWatcher()
         XCTAssertFalse(watcher.watch(URL(fileURLWithPath: "/nonexistent/flashtex-\(UUID().uuidString).tex")))
