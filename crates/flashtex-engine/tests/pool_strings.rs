@@ -2,7 +2,7 @@
 //!
 //! TeX Live tangles pdfTeX with encTeX and ML\TeX, whose code adds 18 strings
 //! (409 characters) to the pool even though only `-enc` and `-mltex` reach it
-//! (changes/pool.ch). The pool's size shows in what a run prints: the string
+//! (changes/enctex*.ch, tex-mltex.ch, pdftex-mltex.ch). The pool's size shows in what a run prints: the string
 //! count and pool length after `\dump` (`str_ptr` and `pool_ptr`, "N strings of
 //! total length M"), and a production run's capacities counted from what the
 //! format holds ("N strings out of M", "N string characters out of M"; the same
