@@ -574,8 +574,9 @@ struct ProjectWindowAccessor: NSViewRepresentable {
             // ⌘W closes the active tab first (#2719). Only for this window's
             // own key events: in a sheet or panel ⌘W still closes that.
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] e in
-                guard let self, let window, e.window === window, Self.isCloseKey(e) else { return e }
-                return MainActor.assumeIsolated { self.windows?.closeActiveTab(self.id) == true } ? nil : e
+                guard let self, let window, e.window === window, Self.isCloseKey(e),
+                      self.windows?.closeActiveTab(self.id) == true else { return e }
+                return nil
             }
             windows?.attach(window, to: id)
             let id = id
