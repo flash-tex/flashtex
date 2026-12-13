@@ -5069,10 +5069,24 @@ fn command_scene() -> Scene {
         .as_deref()
         .and_then(|d| std::fs::metadata(d).ok())
         .map(|m| crate::os::file_id(&m));
-    let mut left = SCENE_MAX;
-    let mut full = walk(".", None, od_id, &mut m, &mut left);
+    // The files the run has made or changed: the engine's outputs and every
+    // file a command changed. In a subfolder listed before and unchanged
+    // since (`LISTINGS`) only these are stamped again.
+    let mut tracked: std::collections::HashSet<String> =
+        STAMPS.with(|s| s.borrow().keys().cloned().collect());
+    for e in EXTERNAL_EFFECTS.lock().unwrap().iter() {
+        tracked.extend(e.changed.iter().map(|c| c.path.clone()));
+    }
+    let mut w = Walk {
+        skip: od_id,
+        tracked,
+        m: &mut m,
+        left: SCENE_MAX,
+    };
+    let mut full = w.dir(".", None, None);
     if let Some(od) = &od {
-        full &= walk(od, Some(od), None, &mut m, &mut left);
+        w.skip = None;
+        full &= w.dir(od, Some(od), None);
     }
     let engine: Vec<String> = STAMPS.with(|s| {
         s.borrow()
@@ -5089,49 +5103,109 @@ fn command_scene() -> Scene {
     (m, full)
 }
 
-/// `command_scene`'s walk of `dir` (named `prefix/...`; `None`: the working
-/// directory, named relatively), skipping the directory whose file id is
-/// `skip`. False: more than `left` entries.
-fn walk(
-    dir: &str,
-    prefix: Option<&str>,
+/// A subfolder as `command_scene` last listed it: its own stamp then, and
+/// each entry's name, whether it is a folder, and its stamp (a file's).
+type Listing = (Stamp, std::sync::Arc<Vec<(String, bool, Option<Stamp>)>>);
+
+thread_local! {
+    /// The subfolders' listings, by path. A folder whose stamp is the same
+    /// has the same entries (adding, removing or renaming one changes it);
+    /// what its files hold may have changed, so the run's own files
+    /// (`command_scene`'s `tracked`) are stamped again. Not the others: a
+    /// file in a subfolder the run never wrote, that a command rewrites in
+    /// place, is not seen (the project's figures need not be stamped at
+    /// every command; lane W18-RESTORE).
+    static LISTINGS: std::cell::RefCell<std::collections::HashMap<String, Listing>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// `command_scene`'s walk.
+struct Walk<'a> {
+    /// The folder not to enter (the output directory, listed on its own).
     skip: Option<u64>,
-    m: &mut std::collections::HashMap<String, Stamp>,
-    left: &mut usize,
-) -> bool {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return true;
-    };
-    for e in rd.flatten() {
-        if *left == 0 {
-            return false;
-        }
-        *left -= 1;
-        let name = e.file_name().to_string_lossy().into_owned();
-        let path = match prefix {
+    tracked: std::collections::HashSet<String>,
+    m: &'a mut std::collections::HashMap<String, Stamp>,
+    /// Entries still to list (`SCENE_MAX`).
+    left: usize,
+}
+
+impl Walk<'_> {
+    /// List `dir` (its entries named `prefix/...`; `None`: the working
+    /// directory, named relatively) and its subfolders. `here`: `dir`'s
+    /// stamp, taken before it is read (`None`: a top folder, read every
+    /// time). False: more than `left` entries.
+    fn dir(&mut self, dir: &str, prefix: Option<&str>, here: Option<Stamp>) -> bool {
+        let join = |name: &str| match prefix {
             Some(p) => format!("{p}/{name}"),
-            None => name.clone(),
+            None => name.to_string(),
         };
-        if e.file_type().is_ok_and(|t| t.is_dir()) {
-            if matches!(name.as_str(), ".git" | ".hg" | ".svn") {
-                continue;
+        let kept = here.and_then(|st| {
+            LISTINGS.with(|l| {
+                l.borrow()
+                    .get(dir)
+                    .filter(|c| c.0 == st)
+                    .map(|c| c.1.clone())
+            })
+        });
+        let fresh = kept.is_none();
+        let entries = match kept {
+            Some(v) => v,
+            None => {
+                let Ok(rd) = std::fs::read_dir(dir) else {
+                    return true;
+                };
+                let mut v = vec![];
+                for e in rd.flatten() {
+                    if v.len() >= self.left {
+                        return false;
+                    }
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+                    let st = if is_dir {
+                        None
+                    } else {
+                        disk_stamp(&join(&name))
+                    };
+                    v.push((name, is_dir, st));
+                }
+                let v = std::sync::Arc::new(v);
+                if let Some(st) = here {
+                    LISTINGS.with(|l| l.borrow_mut().insert(dir.to_string(), (st, v.clone())));
+                }
+                v
             }
-            let id = std::fs::metadata(&path)
-                .ok()
-                .map(|m| crate::os::file_id(&m));
-            if skip.is_some() && id == skip {
-                continue;
-            }
-            if !walk(&path, Some(&path), skip, m, left) {
+        };
+        for (name, is_dir, st) in entries.iter() {
+            if self.left == 0 {
                 return false;
             }
-            continue;
+            self.left -= 1;
+            let path = join(name);
+            if *is_dir {
+                if matches!(name.as_str(), ".git" | ".hg" | ".svn") {
+                    continue;
+                }
+                let md = std::fs::metadata(&path).ok();
+                if self.skip.is_some() && md.as_ref().map(crate::os::file_id) == self.skip {
+                    continue;
+                }
+                if !self.dir(&path, Some(&path), md.as_ref().map(stamp_of)) {
+                    return false;
+                }
+                continue;
+            }
+            let k = out_key(&path);
+            let st = if !fresh && self.tracked.contains(&k) {
+                disk_stamp(&path)
+            } else {
+                *st
+            };
+            if let Some(st) = st {
+                self.m.insert(k, st);
+            }
         }
-        if let Some(st) = disk_stamp(&path) {
-            m.insert(out_key(&path), st);
-        }
+        true
     }
-    true
 }
 
 /// After a `\write18` command: the files of `before` (`command_scene`,
