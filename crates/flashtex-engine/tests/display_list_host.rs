@@ -12,7 +12,7 @@
 mod common;
 
 use flashtex_display_list::client::{Client, CompileRequest, Event};
-use flashtex_display_list::page::{Item, LinkKind};
+use flashtex_display_list::page::{flags, Item, LinkKind};
 use flashtex_engine::resolver::find_texlive_bin;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
@@ -250,5 +250,112 @@ fn host_compiles_a_fixture_and_streams_every_page() {
         done.to_string()
     );
     c.bye().unwrap();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// SHADING through the socket (spec §4.8): the host lists `shading`; a
+/// client that accepts it gets pgf's `/Sh sh` forms as SHADING items, one
+/// that does not gets each as UNSUPPORTED `sh` in an INCOMPLETE form, as
+/// before the item existed.
+#[test]
+fn host_negotiates_shading() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let engine = Path::new(env!("CARGO_BIN_EXE_flashtex-initex"));
+    let host_bin = Path::new(env!("CARGO_BIN_EXE_flashtex-host"));
+    let pool = Path::new(env!("CARGO_MANIFEST_DIR")).join("pdftex.pool");
+    let base = common::fresh_dir("flashtex-dl-shading");
+    let _ = std::fs::remove_dir_all(&base);
+    let (fmt, proj) = (base.join("fmt"), base.join("proj"));
+    std::fs::create_dir_all(&fmt).unwrap();
+    std::fs::create_dir_all(&proj).unwrap();
+    let st = Command::new(engine)
+        .args([
+            "-ini",
+            "-jobname=pdflatex",
+            "-progname=pdflatex",
+            "-etex",
+            "-translate-file=cp227.tcx",
+            "pdflatex.ini",
+        ])
+        .current_dir(&fmt)
+        .env("FLASHTEX_POOL", &pool)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st.success(), "building pdflatex.fmt failed");
+    std::fs::write(
+        proj.join("main.tex"),
+        "\\documentclass{article}\n\\usepackage{pgf}\n\
+         \\pgfdeclarehorizontalshading{h}{1cm}{rgb(0cm)=(1,0,0); rgb(2cm)=(0,0,1)}\n\
+         \\pgfdeclareradialshading{b}{\\pgfpointorigin}{rgb(0cm)=(1,1,1); rgb(1cm)=(0,0,0.5)}\n\
+         \\begin{document}\n\\pgfuseshading{h} \\pgfuseshading{b}\n\\end{document}\n",
+    )
+    .unwrap();
+    // (short: a socket path must fit in SUN_LEN)
+    let sock = PathBuf::from(format!("/tmp/ftshade-{}.sock", std::process::id()));
+    let mut child = Command::new(host_bin)
+        .args([
+            "--socket",
+            sock.to_str().unwrap(),
+            "--engine",
+            engine.to_str().unwrap(),
+        ])
+        .env("FLASHTEX_POOL", &pool)
+        .env("FLASHTEX_FORMATS", &fmt)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    loop {
+        let mut line = String::new();
+        assert!(out.read_line(&mut line).unwrap() > 0, "the host exited");
+        if line.contains("listening") {
+            break;
+        }
+    }
+    let _host = Host(child, sock.clone());
+    // (forms with SHADING items, forms with UNSUPPORTED `sh`) of one compile
+    let run = |accept: &[&str], id: i64| {
+        let mut c = Client::connect_accepting(&sock, accept).unwrap();
+        let caps = c.hello.get("capabilities").unwrap().to_string();
+        assert!(caps.contains("\"shading\""), "{caps}");
+        let mut req = CompileRequest::new(id, proj.to_str().unwrap(), "main.tex");
+        req.output_dir = Some(base.join(format!("out{id}")).to_str().unwrap().into());
+        c.compile(&req).unwrap();
+        let (mut carried, mut refused) = (vec![], 0);
+        loop {
+            match c.next_event().unwrap().expect("host closed the connection") {
+                Event::Form(f) => {
+                    for it in &f.items {
+                        match it {
+                            Item::Shading { dict, .. } => carried.push(dict.clone()),
+                            Item::Unsupported(k) if f.unsupported[*k as usize] == "sh" => {
+                                assert_ne!(f.flags & flags::INCOMPLETE, 0);
+                                refused += 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Event::Done(_) => break,
+                _ => {}
+            }
+        }
+        c.bye().unwrap();
+        (carried, refused)
+    };
+    let (carried, refused) = run(&[flashtex_display_list::accept::SHADING], 1);
+    assert_eq!((carried.len(), refused), (2, 0));
+    assert!(carried[0].starts_with(b"<< /ShadingType 2 /ColorSpace /DeviceRGB"));
+    assert!(carried[1].starts_with(b"<< /ShadingType 3 /ColorSpace /DeviceRGB"));
+    let (carried, refused) = run(&[], 2);
+    assert_eq!((carried.len(), refused), (0, 2));
     let _ = std::fs::remove_dir_all(&base);
 }
