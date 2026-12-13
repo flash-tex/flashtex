@@ -188,6 +188,9 @@ pub(crate) struct Conn {
     /// The client accepted `span-shift-v1`: moved lines reach it as
     /// `SPAN_SHIFT`s, not as every moved span re-declared (spec §5.3.1).
     pub span_shift: bool,
+    /// The client accepted `shading`: it gets SHADING items; without it, a
+    /// stream with one comes INCOMPLETE (spec §4.8).
+    pub shading: bool,
 }
 
 impl Conn {
@@ -799,6 +802,8 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     flashtex_display_list::PROFILE_CAPABILITY,
     // SPAN_SHIFT for a client that accepts it (spec §5.3.1).
     flashtex_display_list::SPAN_SHIFT_CAPABILITY,
+    // SHADING items for a client that accepts them (spec §4.8).
+    flashtex_display_list::accept::SHADING,
 ];
 
 fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
@@ -813,6 +818,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
     let diag;
     let progress;
     let span_shift;
+    let shading;
     let profile;
     let minor = match read_frame(&mut r) {
         Ok(Some((k, body))) if k == kind::C_HELLO => {
@@ -842,6 +848,10 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
             span_shift = j.get("accept").and_then(Json::as_array).is_some_and(|a| {
                 a.iter()
                     .any(|x| x.as_str() == Some(flashtex_display_list::SPAN_SHIFT_CAPABILITY))
+            });
+            shading = j.get("accept").and_then(Json::as_array).is_some_and(|a| {
+                a.iter()
+                    .any(|x| x.as_str() == Some(flashtex_display_list::accept::SHADING))
             });
             // A mode the host does not know is ignored, as unknown names are
             // (the host's own then stays, and its HELLO says which).
@@ -892,6 +902,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
         diag,
         progress,
         span_shift,
+        shading,
     });
     if let Some(p) = profile {
         let _ = tx.send(Req::Profile {
@@ -924,7 +935,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
                     run.cancel();
                 }
                 if req.get("export").and_then(Json::as_bool) == Some(true) {
-                    match start_export(cfg, &out, &req, id, conn.diag) {
+                    match start_export(cfg, &out, &req, id, conn.diag, conn.shading) {
                         Ok(run) => export = Some(run),
                         Err(e) => error(&out, req.int_field("id"), "request", &e),
                     }
@@ -1476,6 +1487,7 @@ fn start_export(
     req: &Json,
     conn: u64,
     diag: bool,
+    shading: bool,
 ) -> Result<Running, String> {
     let id = req.int_field("id").ok_or("COMPILE needs an integer id")?;
     let job = Job::parse(req, conn)?;
@@ -1490,6 +1502,14 @@ fn start_export(
         .current_dir(&root)
         .env("FLASHTEX_DISPLAY_LIST_HAVE_FONTS", have_fonts.join(","))
         .env("FLASHTEX_DISPLAY_LIST_FONT_FORMATS", font_formats.join(","))
+        .env(
+            "FLASHTEX_DISPLAY_LIST_ACCEPT",
+            if shading {
+                flashtex_display_list::accept::SHADING
+            } else {
+                ""
+            },
+        )
         // (as the resident engine: `system::make_output_subdir`, #1654)
         .env(crate::system::OUTPUT_SUBDIRS_ENV, "1")
         .stdin(Stdio::null())

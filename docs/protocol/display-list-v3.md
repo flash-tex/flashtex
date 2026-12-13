@@ -139,6 +139,8 @@ length 0, is a corrupt stream: the reader stops (§7).
   needs them and compiles again with what they made. `TOOL` goes only to a
   client that says `[3, 2]`; a follow-up compile (`"cause": "tools"`) only
   happens for a `COMPILE` that allowed tools, which a 3.1 client never sends.
+- **`shading`** (2026-12-12, lane ph-deck): the SHADING item (§4.8),
+  sent only to a client that accepts it, so it needs no minor number.
 - **`progress-v1`** (2026-10-03): the `PROGRESS` heartbeat (§6.8),
   capability-gated like `diag-v1`, so it needs no minor number: a client
   that does not accept it sees nothing new.
@@ -293,6 +295,7 @@ executes them in order; the state they set is sticky:
 | `0x11` | FILL_ALPHA | `f64 a` | 3.3 (`color-spaces`): constant fill alpha, the PDF's `ca` (§11.3) |
 | `0x12` | STROKE_ALPHA | `f64 a` | 3.3 (`color-spaces`): constant stroke alpha, the PDF's `CA` |
 | `0x13` | LINE_STATE | `f64 width, u8 cap, u8 join, f64 miter, u16 k, f64[k] dash, f64 phase` | 3.3 (`accept` `line-state`): the line state stroked glyphs use (text render modes 1 and 2; §11.4) |
+| `0x14` | SHADING | `u32 matrix, u32 len, u8[len] dict` | (`accept` `shading`) paint the clip with a PDF shading, as `sh` does (§4.8) |
 
 The state at the start of every page and form: fill and stroke colour
 DeviceGray 0 (black), text render mode 0, glyph matrix unset, span 0, the
@@ -426,13 +429,50 @@ keys it with the forms' hashes too.
 
 - **INCOMPLETE**: the stream used something v3 cannot express; the
   `UNSUPPORTED` section says what (`gs` — transparency or other extended
-  graphics state, `sh` — shading, `inline image`, a pattern or separation
+  graphics state, `sh` — a shading SHADING does not carry or a client did
+  not accept (§4.8), `inline image`, a pattern or separation
   colour space, `Tr 4–7` — text clipping, an XObject that is not pdfTeX's
   `/Im` or `/Fm`, an unknown operator), and an `UNSUPPORTED` item marks
   where. The other items are still exact. A client that needs the page
   pixel-identical renders the PDF page instead (`DONE.pdf`).
 - **NO_GEOMETRY**: the page was shipped in `\pdfdraftmode` (no content
   stream exists): the header is valid, there are no items.
+
+### 4.8 Shadings: `SHADING` (`shading`)
+
+pgf (TikZ's `shade`, beamer's shaded titles, blocks and balls) draws a
+shading as a form whose stream is `/Sh sh`, the shading written in the
+form's `\pdfxform resources`. A SHADING item is that `sh`:
+
+```
+u32 matrix         the CTM at `sh` (MATRICES): it maps the shading's space
+                   to stream space
+u32 len; u8[len]   the shading dictionary, `<< … >>`, byte for byte as the
+                   PDF has it in the stream's resources
+```
+
+The client paints the current clip with the shading, as PDF 32000-1
+§8.7.4.2 `sh` does: the reference client draws a one-page PDF whose content
+is `/Sh sh` and whose resources hold the dictionary, under the matrix, so
+Core Graphics evaluates the shading as it does in the PDF.
+
+The LaTeX host sends a SHADING for a `sh` whose shading the stream's
+resources (a form's `\pdfxform resources`, a page's `\pdfpageresources`)
+hold as a dictionary, not by reference, of ShadingType 2 (axial) or 3
+(radial), in DeviceGray, DeviceRGB or DeviceCMYK, whose `/Function` is a
+Type 2 (exponential) function or a Type 3 (stitching) one of Type 2
+functions, all of them written in place, with no keys but `ShadingType`,
+`ColorSpace`, `Coords`, `Domain`, `Function`, `Extend` (no `Background`,
+`BBox` or `AntiAlias`). Any other `sh` is UNSUPPORTED `sh`.
+
+**Negotiation.** The host lists `shading` in its `capabilities`; a client
+that draws SHADING lists it in its `HELLO` `accept`, like the other
+capability-gated features (`exact-geometry`, `progress-v1`), so it takes no
+minor number. A client that does not list it never receives the opcode: in
+the streams it is sent each SHADING is an UNSUPPORTED item for `sh` and the
+stream is INCOMPLETE, as before; the header's `hash` is the full stream's
+(a function of it). A display-list file (`FLASHTEX_DISPLAY_LIST`) carries
+SHADING unless `FLASHTEX_DISPLAY_LIST_ACCEPT` is set and does not list it.
 
 ## 5. Resources
 
@@ -718,7 +758,8 @@ The host answers with its own `HELLO`, or with `ERROR` `{"code":
 
 A client may add `"accept": [...]` to its `HELLO`: the optional message
 families it wants, of those the host lists in `capabilities` (`diag-v1`,
-§6.7; `progress-v1`, §6.8; `span-shift-v1`, §5.3.1; 3.3's features, §11.7). The host ignores names
+§6.7; `progress-v1`, §6.8; `span-shift-v1`, §5.3.1; `shading`, §4.8; 3.3's
+features, §11.7). The host ignores names
 it does not know.
 
 `texmf.texlive` is null when no TeX Live was found (the resolver is then
