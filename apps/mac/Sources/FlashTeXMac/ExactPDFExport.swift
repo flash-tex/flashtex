@@ -31,9 +31,15 @@ extension ShellModel {
         let job = (engineV3.mainFile as NSString).lastPathComponent.replacingOccurrences(of: ".tex", with: "")
         panel.nameFieldStringValue = "\(job.isEmpty ? "document" : job).pdf"
         panel.message = "Export the PDF pdflatex would write for this document"
+        if let dir = exportDirectory { panel.directoryURL = dir }
         guard panel.runModal() == .OK, let out = panel.url else { return }
         exportPDFEngineV3(to: .recordingCurrentDisk(out))
     }
+
+    /// Where an export's save panel opens (#2829): the entry document's
+    /// folder. Unset, AppKit opened the last folder any panel used -- often
+    /// another project's, where `main.pdf` then went (or replaced its PDF).
+    var exportDirectory: URL? { documentURL?.deletingLastPathComponent() }
 
     /// The engine-v3 export to a chosen destination (no panel; tests).
     func exportPDFEngineV3(to destination: ExportSession.Destination, completion: (@MainActor (ExportSession.Report) -> Void)? = nil) {
