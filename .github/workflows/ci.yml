@@ -10,7 +10,9 @@
 # PC's three runners. Owner, 2026-10-05: "30-60 mins per merge is absolutely
 # unacceptable ... can't we merge more stuff in and test later as needed?"
 #
-#   pr (pull_request, and push to any branch but main)       for reviewers
+#   pr (pull_request)                                          for reviewers
+#     LIGHT since 2026-12-12 (#2020, trimmed): plan, quick, checks and CI
+#     required only; the list below is what a `full-ci` pull request runs.
 #     build, the crates the branch touches (fmt/clippy/tests), the licence
 #     boundary, the bundled inventory and the generated-table gates; trip,
 #     etrip, pdfTeX's regression tests (Linux); the engine's parity
@@ -60,12 +62,14 @@ name: CI
 
 on:
   push:
-    # Every in-repo branch, not just main: an agent gets the fast set from a
-    # push, without needing a pull request, and self-hosted runners only ever
-    # see in-repo code (§9.3). Not the merge queue's own gh-readonly-queue/*
-    # branches: their merge_group run already tests that exact tree, and the
-    # extra push run only queued a second copy of the macOS jobs.
-    branches-ignore: ['gh-readonly-queue/**']
+    # main only (lane CI-FLOW, 2026-12-12, from #2020). Until then every
+    # in-repo branch push ran CI too; a branch with an open pull request then
+    # stood down as a duplicate, but each such run still queued its plan and
+    # `CI required` on GitHub-hosted runners, ~40% of the hosted queue on
+    # 2026-12-12. A branch with a pull request is tested by `pull_request`; a
+    # branch without one that needs CI runs it by hand:
+    #   gh workflow run ci.yml --ref <branch> [-f gate_only=true]
+    branches: [main]
   pull_request:
   merge_group:
   workflow_dispatch:
@@ -161,6 +165,12 @@ jobs:
       # 'true' when the Xcode jobs (Mac app, iPad) run: after the merge, and
       # on a pull request or branch push that touches apps/.
       apple: ${{ steps.p.outputs.apple }}
+      # 'true' on a pull request without the `full-ci` label: the light tier
+      # (plan, quick, checks, CI required; see `light=` in the script).
+      light: ${{ steps.p.outputs.light }}
+      # 'false' on a light pull request: the workspace build runs in the
+      # merge queue and after the merge.
+      build_ws: ${{ steps.p.outputs.build_ws }}
       # 'true' when the engine-v3 host tests run (mac-v3-host): after the
       # merge and on manual runs; on a pull request or branch push only when
       # it touches the app's engine-v3 code or tests, the display-list-v3
@@ -212,8 +222,8 @@ jobs:
           REF: ${{ github.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           THIS_REPO: ${{ github.repository }}
-          OWNER: ${{ github.repository_owner }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
           SHA: ${{ github.sha }}
           MG_BASE: ${{ github.event.merge_group.base_sha }}
           MG_HEAD: ${{ github.event.merge_group.head_sha }}
@@ -261,25 +271,10 @@ jobs:
             [ "$linux_switch" = "1" ] && selfhosted_linux=true
           fi
 
-          # Deduplication. An in-repo branch with an open pull request gets two
-          # events for the same commit (`push` and `pull_request`). The
-          # pull_request run is the one that carries the required checks, so the
-          # push run stands down. A branch with no pull request still gets the
-          # full pr set from its push.
+          # Always true now: `push` fires only for main (see `on:`), so a branch
+          # no longer gets a push run beside its pull_request run to stand down.
+          # Kept as an output so every job's `if:` stays as it is.
           run=true
-          if [ "$EVENT" = "push" ] && [ "$REF" != "refs/heads/main" ]; then
-            branch="${REF#refs/heads/}"
-            # The `head` filter is OWNER:branch, not owner/repo:branch. With the
-            # repository name in there it silently matches nothing, and the
-            # deduplication never fires -- every in-repo pull request would run
-            # the whole fast set twice. Verified against a branch that has an
-            # open pull request (1) and one that does not (0).
-            open=$(gh api "repos/$THIS_REPO/pulls?state=open&head=$OWNER:$branch&per_page=1" \
-                     --jq 'length' 2>/dev/null || echo 0)
-            if [ "${open:-0}" != "0" ]; then
-              run=false
-            fi
-          fi
 
           # The files this run changes, fetched at most once, and only when a
           # path filter below needs them. UNKNOWN (the API failed or hit its
@@ -298,10 +293,15 @@ jobs:
                   files=UNKNOWN
                 fi ;;
               merge_group)
-                # The merge group's own diff: base_sha (main) to head_sha
-                # (main plus every pull request up to and including this one).
+                # Main to head_sha: every pull request up to and including
+                # this one. Not base_sha: for every group but the first it is
+                # the group ahead's head, so a group's diff held its last pull
+                # request alone. Where only the queue's last group runs (lane
+                # QUEUE-KEEPER cancels the rest on the one PC runner), engine
+                # parity then skipped engine changes ahead of it (run
+                # 49057642580: #2064 merged on #2526's diff, 2026-12-13).
                 # The compare API lists at most 300 files; at the cap, UNKNOWN.
-                files=$(gh api "repos/$THIS_REPO/compare/$MG_BASE...$MG_HEAD" \
+                files=$(gh api "repos/$THIS_REPO/compare/main...$MG_HEAD" \
                           --jq 'if (.files | length) >= 300 then "UNKNOWN" else .files[].filename end') \
                   || files=UNKNOWN ;;
               *)
@@ -317,6 +317,23 @@ jobs:
             changed_files
             [ "$files" = UNKNOWN ] || grep -qE "$1" <<<"$files"
           }
+
+          # A LIGHT pull-request tier (lane GATES #2020, trimmed by lane CI-FLOW
+          # 2026-12-12). A pull request runs plan, quick (fmt, clippy and the
+          # tests of the crates it touches), checks (licence boundary,
+          # inventory, generated tables, trip, etrip, pdfTeX regression) and
+          # CI required. The workspace build and engine parity run in the merge
+          # queue (unchanged: CI required guards main there); the app legs (Mac
+          # app, iPad, engine-v3 host tests, real-doc gate) and the macOS parity
+          # fixtures run after the merge (main-red). A pull request labelled
+          # `full-ci` runs the old full set (the label is read from the event
+          # when a run starts: push again after adding it).
+          full_ci=false
+          case " $PR_LABELS " in *" full-ci "*) full_ci=true ;; esac
+          light=false
+          if [ "$tier" = "pr" ] && [ "$full_ci" != "true" ]; then
+            light=true
+          fi
 
           # The new engine's parity gates (DESIGN §8 T1, §1.1 P-T1/P-T2): on
           # every push to main and manual run; in the merge queue, on a pull
@@ -474,6 +491,14 @@ jobs:
               fi ;;
           esac
 
+          # The light pull-request tier (above): none of the heavy jobs.
+          build_ws=true
+          if [ "$light" = "true" ]; then
+            engine=false; engine_nixos=false; engine_hosted=false
+            apple=false; v3_app=false; parity_fixtures=false; realdoc=false
+            build_ws=false
+          fi
+
           # Where the Rust workspace/standalone jobs and trip/etrip/pdftex-
           # regression run: the gate and pull requests run trip and co. on
           # Linux and the Rust jobs not at all (quick covers the touched
@@ -509,6 +534,8 @@ jobs:
             echo "engine_hosted=$engine_hosted"
             echo "parity_fixtures=$parity_fixtures"
             echo "apple=$apple"
+            echo "light=$light"
+            echo "build_ws=$build_ws"
             echo "v3_app=$v3_app"
             echo "realdoc=$realdoc"
             echo "rust_os=$rust_os"
@@ -568,7 +595,7 @@ jobs:
   build:
     name: build (workspace, all targets)
     needs: [plan]
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.gate_route != 'pc'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.build_ws != 'false' && needs.plan.outputs.gate_route != 'pc'
     # GitHub-hosted on every event since 2026-10-05: on the PC it queued
     # behind the gate's engine-parity shards (30 minutes, measured).
     runs-on: ubuntu-latest
@@ -1850,6 +1877,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Every job that ran, passed
+        # always() (REVIEW-C on #2020): in a cancelled run a step's default
+        # success() is false, and a job whose only step was skipped concludes
+        # success -- a skipped required check counts as passed.
+        if: always()
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
