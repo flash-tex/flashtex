@@ -414,6 +414,54 @@ final class ProjectDocumentsTests: XCTestCase {
     /// the file) and the next save writes it back. The reload decoded with
     /// `String(data:encoding:)`, which drops the mark, so the save silently
     /// rewrote the file without it.
+    /// #2754: an open member with no unsaved edits reloads in place when
+    /// its file changes on disk (a `git checkout`, another editor), as the
+    /// entry does; one with unsaved edits keeps them. Reload From Disk on a
+    /// member tab describes that file, not main.tex.
+    func testACleanMemberReloadsAnOutsideChangeAndADirtyOneKeepsItsEdits() async throws {
+        let project = try TempProject()
+        defer { project.remove() }
+        let model = ShellModel()
+        XCTAssertEqual(model.openTex(at: project.main), .opened)
+        let p = model.project
+        _ = await p.openDiscoveredIncludes()
+        XCTAssertTrue(p.memberWatchedPaths.contains("chapter.tex"))
+        XCTAssertFalse(p.memberWatchedPaths.contains("main.tex"), "the entry has its own watcher")
+        let chapterURL = project.root.appendingPathComponent("project/chapter.tex")
+        XCTAssertEqual(model.activePath, "main.tex")
+
+        // Clean, in a background tab: the watcher reloads it.
+        try "Chapter one, checked out from another branch.\n".write(to: chapterURL, atomically: true, encoding: .utf8)
+        for _ in 0 ..< 300 where model.documents.first(where: { $0.path == "chapter.tex" })?.text != "Chapter one, checked out from another branch.\n" {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(model.documents.first(where: { $0.path == "chapter.tex" })?.text, "Chapter one, checked out from another branch.\n")
+        XCTAssertFalse(p.isDirty("chapter.tex"), "the disk text is the baseline")
+        XCTAssertEqual(model.activePath, "main.tex", "no tab switch")
+        XCTAssertTrue(p.memberWatchedPaths.contains("chapter.tex"), "an atomic save replaced the file: still watched")
+
+        // Dirty: nothing replaced.
+        p.switchDocument(to: "chapter.tex")
+        model.updateActiveText("My unsaved chapter.\n")
+        try "Another outside change.\n".write(to: chapterURL, atomically: true, encoding: .utf8)
+        XCTAssertFalse(p.memberChangedOnDisk("chapter.tex"))
+        XCTAssertEqual(model.activeText, "My unsaved chapter.\n")
+
+        // The Reload From Disk sheet on this tab: chapter.tex's numbers.
+        let summary = ShellModel.memberReloadSummary(path: "chapter.tex", buffer: model.activeText, disk: p.diskText(of: "chapter.tex") ?? "", dirty: p.isDirty("chapter.tex"))
+        XCTAssertEqual(summary, "Reload chapter.tex: 20 → 24 bytes, 2 → 2 lines. Other tabs stay open. Its unsaved edits are kept as a snapshot (File › Restore Unsaved Snapshot…).")
+
+        // Clean and active: the editor shows the disk text.
+        XCTAssertNil(p.reloadDocumentFromDisk("chapter.tex"))
+        try "Third outside change.\n".write(to: chapterURL, atomically: true, encoding: .utf8)
+        XCTAssertTrue(p.memberChangedOnDisk("chapter.tex"))
+        XCTAssertEqual(model.activeText, "Third outside change.\n")
+        XCTAssertFalse(p.memberChangedOnDisk("chapter.tex"), "nothing new on disk")
+
+        _ = await p.detachDocument("chapter.tex")
+        XCTAssertFalse(p.memberWatchedPaths.contains("chapter.tex"), "a closed tab is not watched as a member")
+    }
+
     func testAMemberReloadedFromABOMFileKeepsTheMarkOnSave() async throws {
         let project = try TempProject()
         defer { project.remove() }

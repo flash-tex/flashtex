@@ -1436,9 +1436,32 @@ extension ShellModel {
         }
     }
 
+    /// What reloading member `path` changes: its sizes and line counts.
+    static func memberReloadSummary(path: String, buffer: String, disk: String, dirty: Bool) -> String {
+        func lines(_ s: String) -> Int { s.isEmpty ? 0 : s.split(separator: "\n", omittingEmptySubsequences: false).count }
+        var out = "Reload \(path): \(buffer.utf8.count) → \(disk.utf8.count) bytes, \(lines(buffer)) → \(lines(disk)) lines. Other tabs stay open."
+        if dirty { out += " Its unsaved edits are kept as a snapshot (File › Restore Unsaved Snapshot…)." }
+        if buffer == disk { out = "\(path) already matches the file on disk." }
+        return out
+    }
+
     /// Reviewed reload behind a modal: shows the change summary, then imports
     /// only on "Reload". Never automatic.
     func reloadFromDiskInteractive() {
+        // A member tab reloads that file, in place (#2754: the sheet offered
+        // main.tex, with the member's size, and the reload closed every tab).
+        if activePath != project.entryPath {
+            let path = activePath
+            guard let disk = project.diskText(of: path) else { captureNote = "Cannot reload \(path): it is not readable on disk as UTF-8."; return }
+            let alert = NSAlert()
+            alert.messageText = "Reload \((path as NSString).lastPathComponent) from disk?"
+            alert.informativeText = Self.memberReloadSummary(path: path, buffer: activeText, disk: disk, dirty: project.isDirty(path))
+            alert.addButton(withTitle: "Reload")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            captureNote = project.reloadDocumentFromDisk(path).map { "Reload of \(path) refused: \($0)" } ?? "Reloaded \(path) from disk"
+            return
+        }
         guard let review = prepareReload() else { return }
         let alert = NSAlert()
         alert.messageText = "Reload \(review.url.lastPathComponent) from disk?"
