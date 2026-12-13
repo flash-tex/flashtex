@@ -919,9 +919,11 @@ struct SourceEditorView: NSViewRepresentable {
             let sel = tv.selectedRange()
             guard sel.length == 0 else { return false }
             let text = tv.textStorage?.string as NSString? ?? ""
+            // The shadow when it is in step (no copy made for this key).
+            let native = shadow?.length16 == text.length ? storageText(of: tv) : nil
             let insertion = EditorIntelligence.newline(in: text, caret: sel.location, indentUnit: EditorPreferences.shared.indentString,
                                                        closeEnvironments: parent.autoClosePairs.contains("{"),
-                                                       rules: EditorPreferences.shared.environmentRules)
+                                                       rules: EditorPreferences.shared.environmentRules, native: native)
             guard insertion.text != "\n" else { return false } // plain Return: AppKit's own path
             tv.insertText(insertion.text, replacementRange: sel)
             tv.setSelectedRange(NSRange(location: sel.location + insertion.caretOffset, length: 0))
