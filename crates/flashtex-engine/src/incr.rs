@@ -4742,6 +4742,19 @@ impl Session {
         let live = system::reads_so_far()?;
         // (what it is writing itself, the `.aux`, is not a change)
         let own = own_outputs(&live);
+        // A file the run opened in a newer version than its pass started
+        // from (saved on disk while the compile ran): the host moved the
+        // display list's spans at the compile's start to the version then
+        // (`host::resident`'s `move_spans`), and moves them again now for
+        // the change since, which the run's own spans from the newer text
+        // were already made in (and share with the old run's pages by
+        // line). Neither continued nor settled: the complete run it was
+        // replacing comes back, its spans all of the older version, and
+        // this compile restarts it for the change (lane edit-fuzz `it73`,
+        // a click-to-source line one too far on input-tree).
+        if read_newer(&live, self.journal.as_ref(), &own) {
+            return None;
+        }
         let created = created_outputs(&live);
         let saved = self.journal.replace(live);
         let saved_fixed = std::mem::replace(&mut self.fixed_inputs, own);
@@ -8467,6 +8480,31 @@ pub(crate) fn read_through(offset: u64, e: &Edit, now: Option<&[u8]>) -> u64 {
     } else {
         offset
     }
+}
+
+/// Whether the run of `live` opened one of the user's files (whose content
+/// the journal keeps) in a version other than `pass` (the journal its pass
+/// started from, `Session::changes` having put in each file as it was
+/// then) has for it. The run's own outputs (`own`) and a file it wrote
+/// before it read it are its own versions.
+fn read_newer(live: &ReadLog, pass: Option<&ReadLog>, own: &[String]) -> bool {
+    let Some(pass) = pass else {
+        return false;
+    };
+    live.files.iter().any(|f| {
+        let Some(c) = f.content.as_ref() else {
+            return false;
+        };
+        if f.written_before || own.contains(&f.path) {
+            return false;
+        }
+        pass.files
+            .iter()
+            .rev()
+            .find(|o| o.path == f.path && o.content.is_some())
+            .and_then(|o| o.content.as_ref())
+            .is_some_and(|o| !std::sync::Arc::ptr_eq(o, c) && o.as_slice() != c.as_slice())
+    })
 }
 
 /// Whether the run had consumed nothing changed at the checkpoint whose
