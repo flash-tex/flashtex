@@ -8911,6 +8911,9 @@ impl Globals {
         let mut __av_eqtb = self.eqtb.view::<630192>();
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
+        if self.bm_rec_on {
+            self.flashtex_bm_new_graf(2i32);
+        }
         self.cur_list.pg_field = 0i32;
         if ((self.cur_list.mode_field == vmode) || (self.cur_list.head_field != self.cur_list.tail_field)) {
             {

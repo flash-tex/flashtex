@@ -83,11 +83,12 @@ fn check(tag: &str, src: &str) -> String {
 /// [`check`] with more files beside `t.tex`, offering `spans`; the files
 /// are written afresh before each run (a run may rewrite one).
 fn check_files(tag: &str, files: &[(&str, &str)], spans: &str) -> String {
-    check_in(&scratch(tag), tag, files, spans)
+    check_in(&scratch(tag), tag, files, spans).0
 }
 
-/// [`check_files`] in the directory `d`, which may hold other files.
-fn check_in(d: &Path, tag: &str, files: &[(&str, &str)], spans: &str) -> String {
+/// [`check_files`] in the directory `d`, which may hold other files;
+/// returns the "on" statistics and the log.
+fn check_in(d: &Path, tag: &str, files: &[(&str, &str)], spans: &str) -> (String, String) {
     let write = || {
         for (n, src) in files {
             std::fs::write(d.join(n), src).unwrap();
@@ -142,11 +143,16 @@ fn check_in(d: &Path, tag: &str, files: &[(&str, &str)], spans: &str) -> String 
         verify.stats,
         on.stats
     );
-    on.stats
+    (on.stats, off.log)
 }
 
 /// [`check`] with `files` (name, bytes) next to `t.tex`.
 fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
+    check_log(tag, src, files).0
+}
+
+/// [`check_with`], returning the "on" statistics and the log.
+fn check_log(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> (String, String) {
     let d = scratch(tag);
     for (n, b) in files {
         std::fs::write(d.join(n), b).unwrap();
@@ -1246,6 +1252,38 @@ fn spans_begin_paragraphs() {
 }
 
 #[test]
+fn a_span_that_ends_the_paragraph_it_began_never_replays() {
+    // (#2223's prev_graf fix, for spans) the picture begins and ends an
+    // empty paragraph at its own level (`\\noindent\\par` in a `\\vbox`):
+    // `new_graf` sets that list's `\\prevgraf` to 0, which no key holds, and
+    // the paragraph is not open at the span's end, where a replay would
+    // begin it again. Recorded where `\\prevgraf` was 0 and offered where it
+    // is 1, a replay would leave 1 where pdfTeX gives 0. Such a span is
+    // refused at its end; one whose paragraph stays open replays
+    // (`spans_begin_paragraphs`)
+    let s = check_files(
+        "span-prevgraf",
+        &[
+            ("p.tex", SPAN_PIC),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\def\\pic{\\noindent\\par\\setbox0\\hbox\\bgroup}\n\
+                     \\def\\two{\\n=0 \\input p \\relax\\message{[\\the\\prevgraf]}}\n\
+                     \\setbox3\\vbox{\\two}\\setbox3\\vbox{\\two}\n\
+                     \\setbox3\\vbox{\\prevgraf=1 \\two}\\setbox3\\vbox{\\prevgraf=1 \\two}\n\
+                     \\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
 fn spans_where_the_page_breaks() {
     // pictures that begin paragraphs on the main vertical list, pages of
     // five lines: where the page builder's run at a paragraph's start
@@ -2039,4 +2077,22 @@ fn a_control_sequence_skipped_by_a_false_conditional_is_in_the_key() {
     // (review of #2153) calls 2 and 3 replay, and call 4 misses: without
     // this the test passes with nothing replayed
     assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
+#[test]
+fn a_call_that_starts_a_paragraph_where_prevgraf_was_zero_never_replays() {
+    // (x-review on #2223) the end check compares `prev_graf`, but a call
+    // recorded where it was 0 already (`new_graf` set it to 0 again) was
+    // saved, and replayed where `\prevgraf=1`: on printed [1] where TeX Live
+    // 2026 `pdftex -ini -etex` prints [0]. A call that starts a paragraph at
+    // its own level is refused
+    let (s, log) = check_log(
+        "prevgraf-zero",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure#1{\\begingroup\\noindent\\par\\endgroup}\n\
+         \\setbox2\\vbox{\\measure{}}\\setbox2\\vbox{\\prevgraf=1 \\measure{}\\message{[\\the\\prevgraf]}}\\end\n",
+        &[],
+    );
+    assert!(log.contains("[0]"), "{log}");
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
 }

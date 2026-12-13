@@ -882,6 +882,9 @@ struct Rec {
     /// the environment's control sequence, the store's key).
     call: i32,
     span: Option<SpanRec>,
+    /// A span set its own level's `prev_graf` to 0 (`new_graf`): kept only
+    /// if the paragraph is still open at its end ([`Globals::bm_new_graf_start`]).
+    pg_zeroed: bool,
     /// Where the call started in the buffer, the pool and the string
     /// table, whose markers measure it (`crate::capacity`).
     cap: crate::capacity::Probe,
@@ -3129,6 +3132,30 @@ impl Globals {
         self.bm_with_rec(|r| r.packed = true);
     }
 
+    /// A recording starts a paragraph (`new_graf`'s `prev_graf:=0`,
+    /// `flashtex_bm_new_graf(2)`, changes/boxmemo.ch). At the call's own nest
+    /// level that sets the enclosing vertical list's `prev_graf` to 0
+    /// (tex.web §1091) outside `eq_define`, and no key holds what it was:
+    /// the end check (`Frame::prev_graf`) sees no change when it was 0
+    /// already, and a replay where it was not leaves it (x-review on #2223:
+    /// `\\prevgraf=1` then the call, on `[1]` where pdfTeX gives `[0]`).
+    /// Such a call is refused. A span is refused at its end instead
+    /// (`Rec::pg_zeroed`), unless the paragraph is still open there: its
+    /// replay begins that paragraph as `new_graf` did, `prev_graf:=0`
+    /// included (§18.3).
+    fn bm_new_graf_start(&mut self) {
+        let Some((outer, span)) = self.bm_with_rec(|r| (r.start.nest_ptr, r.span.is_some())) else {
+            return;
+        };
+        if self.nest_ptr <= outer {
+            if span {
+                self.bm_with_rec(|r| r.pg_zeroed = true);
+            } else {
+                self.bm_abort("OuterList");
+            }
+        }
+    }
+
     /// A recording ended a paragraph (`end_graf` set `error_count` to 0;
     /// changes/boxmemo.ch): its entry is replayed only while the count is 0.
     #[cold]
@@ -3648,6 +3675,7 @@ impl Globals {
             cs,
             call,
             span,
+            pg_zeroed: false,
             cap: self.cap_probe(),
             obj_refs: vec![],
             new_objs: vec![],
@@ -5028,7 +5056,8 @@ impl Globals {
             Some("State")
         } else if (end.nest_ptr != start.nest_ptr
             || end.mode != start.mode
-            || end.prev_graf != start.prev_graf)
+            || end.prev_graf != start.prev_graf
+            || self.bm_with_rec(|r| r.pg_zeroed).unwrap_or(false))
             && !graf
         {
             Some("OuterList")
@@ -6059,12 +6088,16 @@ impl Globals {
         found.ok_or(Some(most))
     }
 
-    /// `new_graf` began a paragraph, before (`k` 0) and after (1) the page
-    /// builder's run on the main vertical list, during a recording: a
-    /// span's paragraph on its own level is noted (§18.3).
+    /// `new_graf` began a paragraph, during a recording: at its start
+    /// (`k` 2, [`Self::bm_new_graf_start`]), and before (`k` 0) and after (1)
+    /// the page builder's run on the main vertical list, where a span's
+    /// paragraph on its own level is noted (§18.3).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_new_graf(&mut self, k: i32) {
+        if k == 2 {
+            return self.bm_new_graf_start();
+        }
         let Some(Some((n0, tail0))) = self.bm_with_rec(|r| {
             r.span.as_ref().map(|s| {
                 (

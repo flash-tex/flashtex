@@ -434,6 +434,13 @@ copy_code: begin scan_register_num; fetch_box(q);
   if bm_rec_on then flashtex_bm_copied(cur_val,cur_box);
 @z
 
+@x pdftex.web l.29927 - a recording that starts a paragraph at its own level sets that list's |prev_graf| (|flashtex_bm_new_graf(2)|)
+begin prev_graf:=0;
+@y
+begin if bm_rec_on then flashtex_bm_new_graf(2);
+prev_graf:=0;
+@z
+
 @x pdftex.web l.29936 - a span's recording notes the paragraph it begins, before and after the page builder runs
 if every_par<>null then begin_token_list(every_par,every_par_text);
 if nest_ptr=1 then build_page; {put |par_skip| glue on current page}
