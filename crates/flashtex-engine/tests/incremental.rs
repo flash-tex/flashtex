@@ -2334,6 +2334,60 @@ fn an_undefined_name_converges() {
     }
 }
 
+/// #2835: a font's identifier keeps the name of the control sequence that
+/// loaded it (pdftex.web §1257's `font_id_text`). A one-character name's
+/// is the character's number, below 256, while a longer name spelled
+/// `^^A` has a string with the same text: `\string` gives one character in
+/// the first case and three in the second (§59), so the two are different
+/// strings even though their text is the same. The name that loaded the
+/// font is undefined after its group; the edit switches between the two.
+/// Every compile equals scratch runs.
+#[test]
+fn a_one_character_name_is_not_its_spelling() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("one-char-name");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |one: bool| -> String {
+        // (`\\fontkept` a name before the edit: a name made after it would
+        // take another position in the hash)
+        let mut s =
+            String::from("\\documentclass{article}\n\\let\\fontkept\\relax\n\\begin{document}\n");
+        s.push_str(&para(0, "eta"));
+        let name = if one {
+            // the character 1
+            "\\lccode`X=1 \\lowercase{\\def\\n{X}}"
+        } else {
+            // three characters, `^^A`
+            "\\edef\\n{\\string^\\string^A}"
+        };
+        s.push_str(&format!(
+            "{{{name}\\expandafter\\font\\csname\\n\\endcsname=cmr10 scaled 1100 \\expandafter\\global\\expandafter\\let\\expandafter\\fontkept\\csname\\n\\endcsname}}%\n"
+        ));
+        for k in 0..60 {
+            s.push_str(&para(k, "eta"));
+        }
+        s.push_str(
+            "{\\fontkept\\edef\\y{\\expandafter\\string\\the\\font}[\\y]}\n\\end{document}\n",
+        );
+        s
+    };
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(true))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    for (one, what) in [(false, "the spelling"), (true, "the character")] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(one))], what);
+        assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
+    }
+}
+
 /// P4-FINISH: with a `\pdfsetmatrix` in effect, `\pdfdest` reads the
 /// dimensions it left unset (pdftex.web's `set_rect_dimens`): the
 /// convergence test compares them while the old run has such a read ahead.

@@ -3017,6 +3017,7 @@ fn iso_covers(g: &Globals, w: &crate::statediff::WordDiff, strs: bool) -> bool {
                 w.scalar,
                 Some("pool_ptr" | "str_ptr" | "hash_high" | "hash_used" | "cs_count")
             )
+            || crate::iso::str_word(w.scalar, w.region)
             || named_obj_info(g, w))
     {
         return true;

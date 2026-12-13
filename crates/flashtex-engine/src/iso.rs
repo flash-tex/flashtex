@@ -818,6 +818,13 @@ impl<S: Space> St<'_, S> {
     fn is_char(&self, p: i32) -> bool {
         p >= self.hi_mem_min
     }
+    /// The string being built: `str_pool[str_start[str_ptr]..pool_ptr]`.
+    fn building(&self) -> Vec<i32> {
+        let a = self.i32_at(self.l.str_start, self.sc("str_ptr") as usize);
+        (a..self.sc("pool_ptr").max(a))
+            .map(|k| self.i32_at(self.l.str_pool, k as usize))
+            .collect()
+    }
     /// The text of string `s` (`None`: no such string).
     fn str_text(&self, s: i32) -> Option<Vec<u8>> {
         if s < 0 || s >= self.sc("str_ptr") {
@@ -973,6 +980,15 @@ pub struct StrDiff {
     pub slots: Vec<i32>,
 }
 
+/// Under the strings rule: whether a differing word is a string number
+/// `strings_after` compares by its text (`STR_SCALARS`, `STR_ARRAYS`).
+pub(crate) fn str_word(scalar: Option<&str>, region: &str) -> bool {
+    match scalar {
+        Some(n) => STR_SCALARS.contains(&n),
+        None => STR_ARRAYS.contains(&region),
+    }
+}
+
 /// The `str_number` globals of pdftex.web, tex.ch and changes/ that the
 /// walk does not otherwise read (`hyph_word` it does), and that may name a
 /// string made after an edit: under the strings rule each is compared by
@@ -1116,15 +1132,28 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
         let Some(from) = self.strs.as_ref().map(|s| s.from) else {
             return self.eq(what, a, b);
         };
+        if !self.same_text(a, b, from) {
+            fail!(self, "{what} differs (string {a} vs {b})");
+        }
+    }
+
+    /// Whether O's string `a` and N's string `b` are the same string: the
+    /// same number before `from`; a single character (below 256) only as
+    /// itself, since `print` prints one as the character and a longer
+    /// string with the same text (`^^A`, pdftex.web §48) as that text
+    /// (§59); else the same text. A number past both pools is a string
+    /// flushed in both, which nothing reads again.
+    fn same_text(&self, a: i32, b: i32, from: i32) -> bool {
         if a == b && a < from {
-            return;
+            return true;
+        }
+        if a < 256 || b < 256 {
+            return a == b;
         }
         match (self.o.str_text(a), self.n.str_text(b)) {
-            (Some(x), Some(y)) if x == y => {}
-            // (a number past both pools: a string flushed in both, which
-            // nothing reads again)
-            (None, None) if a == b => {}
-            _ => fail!(self, "{what} differs (string {a} vs {b})"),
+            (Some(x), Some(y)) => x == y,
+            (None, None) => a == b,
+            _ => false,
         }
     }
 
@@ -1165,6 +1194,11 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
                 .min(self.n.str_at(q as i32));
         }
         let from = from.max(0);
+        // the string being built: empty between commands, and only
+        // `\csname` and file names expand while they build one
+        if self.o.building() != self.n.building() {
+            fail!(self, "the string being built differs");
+        }
         self.strs = Some(Strs {
             from,
             dead: Default::default(),
@@ -1195,21 +1229,26 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             if to == tn && to < from {
                 continue;
             }
-            let no = (to != 0).then(|| self.o.str_text(to));
-            let nn = (tn != 0).then(|| self.n.str_text(tn));
-            if no == Some(None) || nn == Some(None) {
+            if (to != 0 && self.o.str_text(to).is_none())
+                || (tn != 0 && self.n.str_text(tn).is_none())
+            {
                 fail!(
                     self,
                     "control sequence {p}: its name is no string ({to}, {tn})"
                 );
             }
-            if no == nn {
+            if (to == 0) == (tn == 0) && (to == 0 || self.same_text(to, tn, from)) {
                 continue;
             }
             if self.o.eqtb(p) != undef_o || self.n.eqtb(p) != undef_n {
+                let name = |t: Option<Vec<u8>>| {
+                    String::from_utf8_lossy(&t.unwrap_or_default()).into_owned()
+                };
                 fail!(
                     self,
-                    "control sequence {p}: its name differs and it has a meaning"
+                    "control sequence {p}: its name differs ({:?} vs {:?}) and it has a meaning",
+                    name(self.o.str_text(to)),
+                    name(self.n.str_text(tn))
                 );
             }
             dead.insert(p);
