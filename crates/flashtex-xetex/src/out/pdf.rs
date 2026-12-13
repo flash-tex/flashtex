@@ -679,7 +679,8 @@ impl<'a> Writer<'a> {
                 *in_text = false;
             }
         };
-        for it in &p.items {
+        let mut items = p.items.iter().peekable();
+        while let Some(it) = items.next() {
             match it {
                 Item::Glyph {
                     font, code, x, y, ..
@@ -836,8 +837,36 @@ impl<'a> Writer<'a> {
                     let Some(path) = p.paths.get(*k as usize) else {
                         continue;
                     };
-                    c.extend_from_slice(b"q ");
                     let m = p.matrix(path.matrix);
+                    // `W S`: a path that also clips (the clip's path the
+                    // same, next) is one path, as the literal that drew it
+                    // has it, where its matrix only moves it (so its
+                    // stroke is the same in stream space)
+                    let clip = match items.peek() {
+                        Some(Item::Clip(kc)) => p.paths.get(*kc as usize).filter(|cp| {
+                            cp.segs == path.segs
+                                && cp.matrix == path.matrix
+                                && m[..4] == [1.0, 0.0, 0.0, 1.0]
+                        }),
+                        _ => None,
+                    };
+                    if let Some(cp) = clip {
+                        items.next();
+                        if let Some(s) = &path.stroke {
+                            write_stroke(&mut c, s);
+                            c.push(b' ');
+                        }
+                        write_segs(&mut c, &path.segs, Some(&m));
+                        c.extend_from_slice(if cp.paint & paint::CLIP_EVEN_ODD != 0 {
+                            b"W* "
+                        } else {
+                            b"W "
+                        });
+                        c.extend_from_slice(paint_op(path.paint).as_bytes());
+                        c.push(b'\n');
+                        continue;
+                    }
+                    c.extend_from_slice(b"q ");
                     if m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
                         write_matrix(&mut c, &m);
                         c.extend_from_slice(b" cm ");
@@ -847,18 +876,7 @@ impl<'a> Writer<'a> {
                         c.push(b' ');
                     }
                     write_segs(&mut c, &path.segs, None);
-                    let fill = path.paint & paint::FILL != 0;
-                    let eo = path.paint & paint::FILL_EVEN_ODD != 0;
-                    let stroke = path.paint & paint::STROKE != 0;
-                    let op = match (fill, eo, stroke) {
-                        (_, true, true) => "B*",
-                        (true, _, true) => "B",
-                        (_, true, false) => "f*",
-                        (true, _, false) => "f",
-                        (false, false, true) => "S",
-                        _ => "n",
-                    };
-                    c.extend_from_slice(op.as_bytes());
+                    c.extend_from_slice(paint_op(path.paint).as_bytes());
                     c.extend_from_slice(b" Q\n");
                 }
                 Item::Clip(k) => {
@@ -2459,6 +2477,21 @@ fn push_nums(c: &mut Vec<u8>, v: &[f64], d: usize) {
 }
 
 /// `w w c J j j m M [dash] phase d` (six decimals), no separator after.
+/// The painting operator of a path's `paint` bits.
+fn paint_op(bits: u8) -> &'static str {
+    let fill = bits & paint::FILL != 0;
+    let eo = bits & paint::FILL_EVEN_ODD != 0;
+    let stroke = bits & paint::STROKE != 0;
+    match (fill, eo, stroke) {
+        (_, true, true) => "B*",
+        (true, _, true) => "B",
+        (_, true, false) => "f*",
+        (true, _, false) => "f",
+        (false, false, true) => "S",
+        _ => "n",
+    }
+}
+
 fn write_stroke(c: &mut Vec<u8>, s: &Stroke) {
     push_num(c, s.width, 6);
     c.extend_from_slice(b" w ");
