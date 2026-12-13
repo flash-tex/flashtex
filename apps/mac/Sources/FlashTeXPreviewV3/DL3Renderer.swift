@@ -238,6 +238,9 @@ public final class DL3RenderImage: @unchecked Sendable {
     public enum Payload { case raster(CGImage), pdf(CGPDFPage, box: CGRect, matrix: CGAffineTransform) }
     public let key: String
     public let payload: Payload
+    /// A `.pdf` payload's form is a transparency group (spec §5.2 `group`):
+    /// Core Graphics paints it as a transparency layer. Set by `load`.
+    private(set) var group = false
     /// What holding it costs (decoded samples, or the PDF file's size), for
     /// `DL3ResourceCache`'s bound.
     let cost: Int
@@ -245,11 +248,8 @@ public final class DL3RenderImage: @unchecked Sendable {
     /// not retain its document: once the document is released the page draws
     /// nothing (every included PDF page was blank in the preview).
     let document: CGPDFDocument?
-    /// A `.pdf` payload's form is a transparency group (spec §5.2 `group`):
-    /// Core Graphics paints it as a transparency layer.
-    let group: Bool
-    init(key: String, payload: Payload, document: CGPDFDocument? = nil, cost: Int = 0, group: Bool = false) {
-        self.key = key; self.payload = payload; self.document = document; self.cost = cost; self.group = group
+    init(key: String, payload: Payload, document: CGPDFDocument? = nil, cost: Int = 0) {
+        self.key = key; self.payload = payload; self.document = document; self.cost = cost
     }
 
     static func load(_ info: DL3JSON) -> Result<DL3RenderImage, DL3Error> {
@@ -283,8 +283,10 @@ public final class DL3RenderImage: @unchecked Sendable {
             let box = pdfBox(info, page: page)
             let rotate = Int(info["rotate"]?.int ?? Int64(page.rotationAngle))
             let size = (try? FileManager.default.attributesOfItem(atPath: file)[.size] as? Int) ?? 0
-            return .success(DL3RenderImage(key: key, payload: .pdf(page, box: box, matrix: formMatrix(box: box, rotate: rotate)),
-                                           document: doc, cost: size, group: info["group"]?.bool == true))
+            let image = DL3RenderImage(key: key, payload: .pdf(page, box: box, matrix: formMatrix(box: box, rotate: rotate)),
+                                       document: doc, cost: size)
+            image.group = info["group"]?.bool == true
+            return .success(image)
         default:
             return .failure(DL3Error("\(file): image type \(type) is not drawn"))
         }
