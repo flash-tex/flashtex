@@ -130,6 +130,10 @@ pub struct Supplement {
     pub xtx: HashMap<usize, XtxRun>,
     /// In item order: where dvipdfmx writes the colour stack's top.
     pub color_writes: Vec<ColorWrite>,
+    /// By `IMAGE` item, in order: dvipdfmx's matrix for the image
+    /// (`pdf_dev_put_image`) where it is drawn at the page's own CTM and
+    /// not clipped.
+    pub images: Vec<Option<[f64; 6]>>,
 }
 
 /// `pdf_dev_reset_color` before the item `at`: the colour stack's top
@@ -296,6 +300,12 @@ pub enum Phantom {
 pub struct Doc {
     pub fonts: Fonts,
     pub images: Images,
+    /// dvipdfmx's XObject names (`Im%d` for a raster image, `Fm%d` for a
+    /// PDF page or a `pdf:bxobj` form), numbered in the order its image
+    /// cache gets them: by image id, and by form id.
+    pub image_names: HashMap<u32, String>,
+    pub form_names: HashMap<u32, String>,
+    pub ximages: u32,
     pub named: HashMap<Vec<u8>, Named>,
     /// Named objects closed by `pdf:close`.
     pub closed: Vec<Vec<u8>>,

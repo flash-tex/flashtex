@@ -712,11 +712,11 @@ impl<'a> Writer<'a> {
         let mut xo = Vec::new();
         for &i in &res.images {
             let o = self.image_obj(i);
-            let _ = write!(Bytes(&mut xo), "/Im{i} {o} 0 R");
+            let _ = write!(Bytes(&mut xo), "/{} {o} 0 R", self.image_name(i));
         }
         for &f in &res.forms {
             let o = self.form_obj(f);
-            let _ = write!(Bytes(&mut xo), "/Fm{f} {o} 0 R");
+            let _ = write!(Bytes(&mut xo), "/{} {o} 0 R", self.form_name(f));
         }
         let mut gs = Vec::new();
         for (k, v) in &res.gs {
@@ -768,6 +768,24 @@ impl<'a> Writer<'a> {
         }
         out.extend_from_slice(b" /ProcSet [/PDF /Text /ImageC /ImageB /ImageI]>>");
         Ok(out)
+    }
+
+    /// An image's XObject name, as dvipdfmx names it.
+    fn image_name(&self, id: u32) -> String {
+        self.doc
+            .image_names
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("Im{id}"))
+    }
+
+    /// A `pdf:bxobj` form's XObject name, as dvipdfmx names it.
+    fn form_name(&self, id: u32) -> String {
+        self.doc
+            .form_names
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("Fm{id}"))
     }
 
     /// A page's or form's content stream, from its display list.
@@ -868,6 +886,7 @@ impl<'a> Writer<'a> {
             };
         }
         let mut rule_no = 0;
+        let mut image_no = 0;
         // the depth of a coloured font's run's `q`, in one
         let mut xtx_depth: Option<usize> = None;
         // `pdf_dev_reset_color`'s, on pages
@@ -1286,20 +1305,43 @@ impl<'a> Writer<'a> {
                     c.push(b'\n');
                 }
                 Item::Image { id, matrix: mk } => {
-                    leave(&mut c, &mut dev, &mut in_text, &mut group, true);
-                    // (an image mask paints with the fill colour)
-                    sync!(true, false);
-                    nl!();
+                    let dm = sup.images.get(image_no).copied().flatten();
+                    image_no += 1;
                     res.images.insert(*id);
                     if doc.images.get(*id).is_some_and(|i| i.kind == Kind::Png) {
                         // a PNG with alpha needs the page's transparency group
                         res.group |= png_has_alpha(doc, *id);
                     }
+                    let name = self.image_name(*id);
+                    // (an image mask paints with the fill colour)
+                    sync!(true, false);
+                    if let (Some(m), Some(_)) = (dm, sup.origin) {
+                        // `pdf_dev_put_image`: ` q`, its `cm` (`pdf_dev_concat`
+                        // leaves out the identity), ` /Name Do`, ` Q`
+                        if in_text {
+                            c.extend_from_slice(b"ET\n");
+                            in_text = false;
+                        }
+                        leave(&mut c, &mut dev, &mut in_text, &mut group, false);
+                        c.extend_from_slice(b" q");
+                        if m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
+                            c.push(b' ');
+                            for (i, v) in m.iter().enumerate() {
+                                if i > 0 {
+                                    c.push(b' ');
+                                }
+                                p_dtoa(*v, if i < 4 { 5 } else { 3 }, &mut c);
+                            }
+                            c.extend_from_slice(b" cm");
+                        }
+                        let _ = write!(Bytes(&mut c), " /{name} Do Q");
+                        continue;
+                    }
+                    leave(&mut c, &mut dev, &mut in_text, &mut group, true);
+                    nl!();
                     c.extend_from_slice(b"q ");
                     write_matrix(&mut c, &off(p.matrix(*mk)));
-                    c.extend_from_slice(b" cm /Im");
-                    push_uint(&mut c, *id as u64);
-                    c.extend_from_slice(b" Do Q\n");
+                    let _ = writeln!(Bytes(&mut c), " cm /{name} Do Q");
                 }
                 Item::Form { id, matrix: mk } => {
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
@@ -1308,9 +1350,7 @@ impl<'a> Writer<'a> {
                     res.forms.insert(*id);
                     c.extend_from_slice(b"q ");
                     write_matrix(&mut c, &off(p.matrix(*mk)));
-                    c.extend_from_slice(b" cm /Fm");
-                    push_uint(&mut c, *id as u64);
-                    c.extend_from_slice(b" Do Q\n");
+                    let _ = writeln!(Bytes(&mut c), " cm /{} Do Q", self.form_name(*id));
                 }
                 Item::Unsupported(k) => {
                     let Some(Some(raw)) = sup.raw.get(*k as usize) else {
@@ -5079,6 +5119,47 @@ mod tests {
             content,
             " q 1 0 0 1 72 720 cm 0 G 0 g 1 0 0 RG 1 0 0 rg \
              BT /F1 9.9626 Tf 0 0 Td[<0024>]TJ ET 0 G 0 g 0 G 0 g 0 G 0 g Q\n"
+        );
+    }
+
+    /// An image drawn at the page's own CTM: `pdf_dev_put_image`'s ` q`,
+    /// its matrix as `pdf_dev_concat` writes it, and the image cache's
+    /// name (`Im0` for the first raster image).
+    #[test]
+    fn an_image_is_put_as_dvipdfmx_puts_it() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        const PNG: [u8; 71] = [
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x00, 0x00, 0x00,
+            0x00, 0x57, 0xdd, 0x52, 0xf8, 0x00, 0x00, 0x00, 0x0e, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9c, 0x63, 0x68, 0x68, 0x60, 0x68, 0x68, 0x00, 0x00, 0x06, 0x06, 0x02, 0x01, 0x2c,
+            0xc1, 0x50, 0xd7, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60,
+            0x82,
+        ];
+        let dir =
+            std::env::temp_dir().join(format!("flashtex-xetex-put-image-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("a.png");
+        std::fs::write(&png, PNG).unwrap();
+        let mut doc = Doc::new();
+        doc.pictures.insert(png.to_str().unwrap().to_string());
+        let body = special(&format!("pdf:image width 20bp ({})", png.display()));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        std::fs::remove_dir_all(&dir).unwrap();
+        let pdf = PdfFile::parse(&bytes).unwrap();
+        let page = pdf.pages().unwrap()[0];
+        let content = String::from_utf8(pdf.page_content(page).unwrap()).unwrap();
+        assert_eq!(
+            content,
+            " q 1 0 0 1 72 720 cm 0 G 0 g q 20 0 0 20 0 0 cm /Im0 Do Q Q\n"
         );
     }
 }

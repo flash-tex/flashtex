@@ -1158,6 +1158,19 @@ impl<M: Metrics> Builder<'_, M> {
                 return;
             }
         };
+        if !self.doc.image_names.contains_key(&id) {
+            // the image cache's next number (`pdf_ximage_load_image`)
+            let pdf = self
+                .doc
+                .images
+                .get(id)
+                .is_some_and(|i| i.kind == super::images::Kind::Pdf);
+            let n = self.doc.ximages;
+            self.doc.ximages += 1;
+            self.doc
+                .image_names
+                .insert(id, format!("{}{n}", if pdf { "Fm" } else { "Im" }));
+        }
         if let Some(n) = name {
             self.doc.named.insert(n, Named::Image(id));
         }
@@ -1198,6 +1211,7 @@ impl<M: Metrics> Builder<'_, M> {
         let (x, y) = self.user_point();
         let (x, y) = self.rel(x, y);
         let ctm = self.cur_ref().gs.ctm;
+        let dev_ref = self.dev_ref();
         let to_stream = place.then(&Mat::translate(x, y)).then(&ctm);
         let clip = ti.clip;
         let s = self.cur();
@@ -1214,11 +1228,23 @@ impl<M: Metrics> Builder<'_, M> {
             s.push(Item::Clip(n));
         }
         let m = draw.then(&Mat::translate(x, y)).then(&ctm);
+        // dvipdfmx's own matrix: `ti->matrix` moved to the reference point
+        // (less `pdf:bcontent`'s origin), after `pdf_ximage_scale_image`'s
+        let dev = dev_ref
+            .filter(|_| !clip && (raster || img.rotate == 0))
+            .map(|(rx, ry)| {
+                let mut mm = ti.matrix;
+                mm[4] += rx;
+                mm[5] += ry;
+                concat(&mut mm, &m1);
+                mm
+            });
         if img.kind == super::images::Kind::Bmp {
             s.unsupported(format!("BMP image {}", img.path), None);
         } else {
             let n = s.matrix(m.to_f64());
             s.use_image(id);
+            s.sup.images.push(dev);
             s.push(Item::Image { id, matrix: n });
         }
         if clip {
@@ -1616,6 +1642,17 @@ fn utf8_to_utf16be(s: &[u8]) -> Option<Vec<u8>> {
 
 fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
+}
+
+/// `pdf_concatmatrix(M, N)`: M becomes N then M.
+fn concat(m: &mut [f64; 6], n: &[f64; 6]) {
+    let [a, b, c, d, _, _] = *m;
+    m[0] = n[0] * a + n[1] * c;
+    m[1] = n[0] * b + n[1] * d;
+    m[2] = n[2] * a + n[3] * c;
+    m[3] = n[2] * b + n[3] * d;
+    m[4] += n[4] * a + n[5] * c;
+    m[5] += n[4] * b + n[5] * d;
 }
 
 #[cfg(test)]

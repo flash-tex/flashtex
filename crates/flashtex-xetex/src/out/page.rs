@@ -152,6 +152,8 @@ pub struct Stream {
     /// Forms: the name, and the user-space point the form's origin is at.
     pub form_name: Option<Vec<u8>>,
     pub form_origin: (Fx, Fx),
+    /// A form's number in dvipdfmx's image cache.
+    pub form_ximage: u32,
 }
 
 impl Stream {
@@ -174,6 +176,7 @@ impl Stream {
             pending_clip: None,
             form_name: None,
             form_origin: (Fx::ZERO, Fx::ZERO),
+            form_ximage: 0,
         }
     }
 
@@ -448,6 +451,22 @@ impl<'a, M: Metrics> Builder<'a, M> {
         }
         let page = b.streams.pop().expect("the page");
         Ok(page.finish())
+    }
+
+    /// A special's reference point as dvipdfmx's `spc_put_image` takes it
+    /// (bp, less `pdf:bcontent`'s origin), on a page at `\mag` 1000 drawn at
+    /// the page's own CTM (no transformation of the specials in effect).
+    pub fn dev_ref(&self) -> Option<(f64, f64)> {
+        let s = self.cur_ref();
+        if self.streams.len() != 1 || self.mag != 1000 || s.gs.ctm != self.page_ctm {
+            return None;
+        }
+        let d = super::pdfdev::dvi2pts();
+        let (cx, cy) = s
+            .coords
+            .last()
+            .map_or((0.0, 0.0), |&(x, y)| (x.to_f64(), y.to_f64()));
+        Some((self.r.h as f64 * d - cx, -(self.r.v as f64) * d - cy))
     }
 
     /// For a glyph at DVI position (h, v): dvipdfmx's position (less
@@ -1401,6 +1420,9 @@ impl<'a, M: Metrics> Builder<'a, M> {
         f.dl.height = clamp_i32((bbox[3] - bbox[1]).to_sp());
         f.form_name = Some(name);
         f.form_origin = (ux, uy);
+        // `pdf_doc_begin_grabbing`'s `pdf_ximage_defineresource`
+        f.form_ximage = self.doc.ximages;
+        self.doc.ximages += 1;
         if let Some((fc, sc)) = self.doc.colors.last().cloned() {
             f.gs.fill = dpx_rounded(fc);
             f.gs.stroke = dpx_rounded(sc);
@@ -1419,9 +1441,11 @@ impl<'a, M: Metrics> Builder<'a, M> {
             f.sup.form_dict.merge(&d);
         }
         let name = f.form_name.clone().unwrap_or_default();
+        let form_ximage = f.form_ximage;
         let mut built = f.finish();
         let id = self.doc.forms.len() as u32 + 1;
         built.dl.index = id;
+        self.doc.form_names.insert(id, format!("Fm{}", form_ximage));
         self.doc.forms.push(std::sync::Arc::new(built));
         self.doc.named.insert(name, super::doc::Named::Form(id));
     }
