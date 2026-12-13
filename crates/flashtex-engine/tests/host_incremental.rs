@@ -6076,15 +6076,16 @@ fn a_continued_run_after_a_stop_equals_a_scratch_compile() {
     }
 }
 
-/// A file saved while a compile runs, before that compile opened it: the
-/// run reads the new text and makes spans from it, which the next
-/// compile's `move_spans` (from the text at the last compile's start)
-/// must not move again. The edit fuzz (lane edit-fuzz, `it73`) found it on
-/// input-tree: step 19 typed in `chapters/one.tex`, step 20 saved a line
-/// inserted above while step 19's compile ran; continued, page 2's span of
-/// the new line said line 4 against a scratch compile's 3.
+/// A file saved just as a compile starts, after the host moved the spans
+/// to the file as it saw it (`move_spans`) and before the engine compared
+/// the files: the run reads the newer text, and the spans must follow it
+/// (`displaylist::catch_up`), or the next compile's `move_spans` moves the
+/// run's own spans a second time. The edit fuzz (lane edit-fuzz, `it73`)
+/// found it on input-tree: step 19 typed in `chapters/one.tex`, step 20
+/// saved a line inserted above it as step 19's compile began; page 2's span
+/// of the new line said line 4 against a scratch compile's 3.
 #[test]
-fn spans_a_stopped_run_made_from_a_newer_file_move_once() {
+fn spans_follow_a_file_saved_as_a_compile_starts() {
     if find_texlive_bin().is_none() {
         common::no_texlive();
         return;
