@@ -354,6 +354,14 @@ enum Meaning {
     /// A `\countdef` (and kin) of an e-TeX sparse register: the command,
     /// the register's type and number.
     Sparse(i32, i32, i32),
+    /// The name a frozen font identifier (`font_id_base+f`) prints, by its
+    /// characters (`None`: a text `print_cs` calls NONEXISTENT). `\font\b`
+    /// of a font already loaded as `\a` renames the identifier in place
+    /// (`common_ending`: `font_id_text(f):=t`), with no `eq_define` and no
+    /// change to the fonts, so neither the meaning nor the fonts' version
+    /// shows it; a call that prints the identifier (`\string\the\font`)
+    /// reads the name.
+    Text(Option<Vec<i32>>),
     /// A control sequence read only as a token: the control sequence being
     /// defined (`get_r_token`), a parameter text or a body that is not
     /// expanded (`scan_toks`), a macro's argument (`macro_call`, scanner
@@ -2019,6 +2027,20 @@ impl Globals {
         n
     }
 
+    /// The characters of the text at hash location `p`, as `print_cs` prints
+    /// them, or `None` where it prints NONEXISTENT.
+    fn bm_text(&self, p: i32) -> Option<Vec<i32>> {
+        let t = self.hash[(p - k::hash_base) as usize].rh();
+        if t < 0 || t >= self.str_ptr {
+            return None;
+        }
+        let (a, b) = (
+            self.str_start[t as usize] as usize,
+            self.str_start[t as usize + 1] as usize,
+        );
+        Some(self.str_pool[a..b].to_vec())
+    }
+
     /// K3: the meaning of control sequence `p`, or `None` if it cannot be
     /// kept by value (a sparse register's `\countdef`).
     fn bm_meaning(&self, p: i32) -> Option<Meaning> {
@@ -2046,6 +2068,9 @@ impl Globals {
     /// Whether the meaning of `p` is `m` ([`bm_meaning`](Self::bm_meaning)
     /// compared in place, without copying a macro's tokens).
     fn bm_meaning_is(&self, p: i32, m: &Meaning) -> bool {
+        if let Meaning::Text(n) = m {
+            return self.bm_text(p) == *n;
+        }
         if let Meaning::Token = m {
             return !token_matters(self.bm_eq(p).hh().b0());
         }
@@ -3311,6 +3336,24 @@ impl Globals {
         if p != UNDEFINED_CS {
             self.bm_note_cs(p, false);
         }
+    }
+
+    /// A recording printed the frozen font identifier `p` (`print_cs`,
+    /// `sprint_cs`; changes/boxmemo.ch): its name, which `\font` of a font
+    /// already loaded changes without an assignment, is part of the key.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_font_id_read(&mut self, p: i32) {
+        let text = self.bm_text(p);
+        self.bm_with_rec(|r| {
+            if !r
+                .k3
+                .iter()
+                .any(|(q, m)| *q == p && matches!(m, Meaning::Text(_)))
+            {
+                r.k3.push((p, Meaning::Text(text)));
+            }
+        });
     }
 
     /// `id_lookup` looked `buffer[j..j+l)` up and returns `p`.

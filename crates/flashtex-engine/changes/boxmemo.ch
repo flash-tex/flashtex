@@ -71,6 +71,34 @@ if intr_on then flashtex_intr_new_cs(p);
 if bm_on then flashtex_bm_new_cs(p);
 @z
 
+@x pdftex.web l.6701 - a recording that prints a frozen font identifier reads its name
+else  begin
+  if (p>=prim_eqtb_base)and(p<frozen_null_font) then
+    print_esc(prim_text(p-prim_eqtb_base)-1) else print_esc(text(p));
+  print_char(" ");
+@y
+else  begin
+  if bm_rec_on then if (p>=frozen_null_font)and(p<undefined_control_sequence) then
+    flashtex_bm_font_id_read(p);
+  if (p>=prim_eqtb_base)and(p<frozen_null_font) then
+    print_esc(prim_text(p-prim_eqtb_base)-1) else print_esc(text(p));
+  print_char(" ");
+@z
+
+@x pdftex.web l.6718 - ... and so does one that shows it without the checks
+else if (p>=prim_eqtb_base)and(p<frozen_null_font) then
+    print_esc(prim_text(p-prim_eqtb_base)-1)
+else print_esc(text(p));
+@y
+else if (p>=prim_eqtb_base)and(p<frozen_null_font) then
+    print_esc(prim_text(p-prim_eqtb_base)-1)
+else begin
+  if bm_rec_on then if (p>=frozen_null_font)and(p<undefined_control_sequence) then
+    flashtex_bm_font_id_read(p);
+  print_esc(text(p));
+  end;
+@z
+
 @x pdftex.web l.7122 (after changes/intrinsics.ch) - a recorded run opens a group
 begin if intr_rec_on then flashtex_intr_group(c);
 @y
@@ -582,6 +610,7 @@ procedure flashtex_bm_popped; external;
 procedure flashtex_bm_expand; external;
 procedure flashtex_bm_read(@!p:pointer); external;
 procedure flashtex_bm_id(@!j:integer;@!l:integer;@!p:pointer); external;
+procedure flashtex_bm_font_id_read(@!p:pointer); external;
 procedure flashtex_bm_internal; external;
 procedure flashtex_bm_pop_cond; external;
 procedure flashtex_bm_switch; external;

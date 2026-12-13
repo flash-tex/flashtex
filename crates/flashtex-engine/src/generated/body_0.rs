@@ -1632,6 +1632,11 @@ impl Globals {
                     self.print_esc(592i32);
                 } else {
                     {
+                        if self.bm_rec_on {
+                            if ((p >= frozen_null_font) && (p < undefined_control_sequence)) {
+                                self.flashtex_bm_font_id_read(p);
+                            }
+                        }
                         if ((p >= prim_eqtb_base) && (p < frozen_null_font)) {
                             self.print_esc((self.prim[crate::ix::U(((p).wrapping_sub(15526i32)) as usize)].rh()).wrapping_sub(1i32));
                         } else {
@@ -1666,7 +1671,14 @@ impl Globals {
             if ((p >= prim_eqtb_base) && (p < frozen_null_font)) {
                 self.print_esc((self.prim[crate::ix::U(((p).wrapping_sub(15526i32)) as usize)].rh()).wrapping_sub(1i32));
             } else {
-                self.print_esc(self.hash[crate::ix::U(((p) - 514) as usize)].rh());
+                {
+                    if self.bm_rec_on {
+                        if ((p >= frozen_null_font) && (p < undefined_control_sequence)) {
+                            self.flashtex_bm_font_id_read(p);
+                        }
+                    }
+                    self.print_esc(self.hash[crate::ix::U(((p) - 514) as usize)].rh());
+                }
             }
         }
     }
