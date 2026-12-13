@@ -5689,6 +5689,30 @@ fn note_barrier(kind: &str) {
 /// next to where it looked). Its dependencies are watched from then on.
 pub fn lookup_again_deps(l: &Lookup) -> (Option<String>, Vec<(String, StatSig)>) {
     let found = lookup_again(l);
+    // A file in the output directory is found there before kpathsea is
+    // asked (`lookup_again`): the answer stays while the directory holding
+    // it lists the same entries and the file stays readable. (kpathsea,
+    // asked to explain an answer none of its directories holds, says the
+    // dependencies are not known, and every check after made all the
+    // lookups again: lane speed-3, a first compile's `.aux`, `.toc`, `.out`
+    // and `.nav`.)
+    if let (Some(f), Some(dir)) = (&found, output_dir_answer(l)) {
+        if *f == dir.1 {
+            // (no proof: `lookupproof::note` keeps none for it)
+            crate::lookupproof::note(
+                &l.name,
+                l.format,
+                l.must_exist,
+                Some(f),
+                &Err("found in the output directory"),
+                None,
+            );
+            let mut log = ReadLog::default();
+            note_dep(&mut log, &dir.0);
+            note_dep(&mut log, &format!("{DEP_READABLE}{f}"));
+            return (found, log.dirs);
+        }
+    }
     let deps = with_resolver(|r| {
         r.lookup_dirs(
             &l.name,
@@ -5709,6 +5733,22 @@ pub fn lookup_again_deps(l: &Lookup) -> (Option<String>, Vec<(String, StatSig)>)
     let mut log = ReadLog::default();
     note_lookup_dirs(&mut log, &l.name, deps, found.as_deref());
     (found, log.dirs)
+}
+
+/// Where `lookup_again` looks for `l` in `-output-directory` before the
+/// resolver: the directory holding the candidate, and the candidate.
+fn output_dir_answer(l: &Lookup) -> Option<(String, String)> {
+    let dir = output_directory()?;
+    if l.name.starts_with('/') {
+        return None;
+    }
+    let p = format!("{dir}/{}", l.name);
+    let parent = Path::new(&p)
+        .parent()
+        .map(|d| d.to_string_lossy().into_owned())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| ".".into());
+    Some((parent, p))
 }
 
 /// Look `name` up again, exactly as the run did: `open_input` tries a

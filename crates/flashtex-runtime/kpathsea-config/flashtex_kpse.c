@@ -548,7 +548,14 @@ char **flashtex_kpse_search_dirs(void *k, int format, const char *found)
    an entry, and finds the file once it is there, with no directory of the
    search changing), or has an alias for one of them: then the memo does not
    keep the lookup (resolver.rs, `Memo`). Every entry counts, whatever tree
-   it is in (the conservative answer). */
+   it is in (the conservative answer), except a directory: ls-R lists a
+   package's directory under the package's name (tex/latex/xkeyval/ as
+   `xkeyval`), which kpathsea passes over for `\input xkeyval` and which
+   becomes a file only when the tree's own directories are replaced, as no
+   TeX Live tool does (a tree an ls-R lists is taken as unchanged for the
+   session, as kpathsea takes it: lookupproof.rs). Lane speed-3: beamer's
+   `xkeyval` and `ccicons` made every check of a session's lookups make them
+   all again. */
 int flashtex_kpse_db_hazard(void *k, int format, const char *name)
 {
   kpathsea kpse = (kpathsea) k;
@@ -573,7 +580,7 @@ int flashtex_kpse_db_hazard(void *k, int format, const char *name)
       const_string *d;
       for (d = dirs; d && *d && !hazard; d++) {
         string file = concat(*d, n);
-        if (!kpathsea_readable_file(kpse, file))
+        if (!kpathsea_readable_file(kpse, file) && !kpathsea_dir_p(kpse, file))
           hazard = 1;
         free(file);
       }
