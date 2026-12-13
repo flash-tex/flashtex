@@ -437,10 +437,12 @@ impl Globals {
     }
 
     /// `find_input_file` (texmfmp.c): the file named by string `s`, quotes
-    /// removed, found as a TeX input.
+    /// removed, found as a TeX input. `makecfilename` works on the C string
+    /// `makecstring` makes, so the name ends at a NUL (`\pdffilesize{b^^@zz}`
+    /// is `b.tex`'s size).
     pub(crate) fn find_input_file(&mut self, s: i32) -> Option<String> {
         let name: Vec<u8> = self
-            .str_bytes(s)
+            .c_string(s)
             .into_iter()
             .filter(|&c| c != b'"')
             .collect();
@@ -1046,6 +1048,18 @@ impl Globals {
         used
     }
 
+    /// `matrixused` where `do_dest` asks it (changes/checkpoint.ch): when a
+    /// matrix is in effect, `set_rect_dimens` reads the destination's
+    /// width, height and depth, which `\pdfdest` sets for `fitr` only
+    /// (`super::note_unset_read`).
+    pub fn flashtex_dest_matrixused(&mut self) -> bool {
+        let used = self.matrixused();
+        if used {
+            super::note_unset_read();
+        }
+        used
+    }
+
     /// `matrixtransformrect` (utils.c).
     pub fn matrixtransformrect(&mut self, llx: i32, lly: i32, urx: i32, ury: i32) {
         with_state(|st| {
@@ -1107,13 +1121,21 @@ impl Globals {
     /// `pdftex_fail` (utils.c): the same layout as pdftex.web's `pdf_error`,
     /// then the run ends.
     pub fn pdftex_fail(&mut self, msg: &str) -> ! {
+        self.pdftex_fail_bytes(msg.as_bytes())
+    }
+
+    /// [`Globals::pdftex_fail`] of a message that need not be UTF-8 (font
+    /// lines, glyph and file names are bytes).
+    pub fn pdftex_fail_bytes(&mut self, msg: &[u8]) -> ! {
         if super::images::probing() {
-            super::images::probe_fail(msg.to_string());
+            super::images::probe_fail(String::from_utf8_lossy(msg).into_owned());
         }
-        // safe_print: `print` of each character code
+        // safe_print: `print(*c)` of each `const char`, which is signed on
+        // macOS and x86-64 Linux, so a byte from 0x80 up is a negative
+        // character code and tex.web's `print` writes "???" for it
         fn safe_print(g: &mut Globals, s: &[u8]) {
             for &c in s {
-                g.print(c as i32);
+                g.print(c as std::ffi::c_char as i32);
             }
         }
         self.print_ln();
@@ -1126,7 +1148,7 @@ impl Globals {
             safe_print(self, b")");
         }
         safe_print(self, b": ");
-        safe_print(self, super::output::printf_cut(msg.as_bytes()));
+        safe_print(self, super::output::printf_cut(msg));
         self.print_ln();
         self.remove_pdffile();
         safe_print(
