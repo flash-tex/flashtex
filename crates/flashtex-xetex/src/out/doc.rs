@@ -120,6 +120,9 @@ pub struct Supplement {
     pub glyphs: Vec<DevGlyph>,
     /// Pages at `\mag` 1000: dvipdfmx's origin (`1 0 0 1 x y cm`), bp.
     pub origin: Option<(f64, f64)>,
+    /// Pages: the colour stack's top at the page's start (fill, stroke),
+    /// which dvipdfmx sets after its origin (`pdf_dev_bop`).
+    pub bop_colors: Option<(Vec<f64>, Vec<f64>)>,
 }
 
 /// A glyph as `pdf_dev_set_string` takes it: its position in dvipdfmx's

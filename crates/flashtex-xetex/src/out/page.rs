@@ -419,6 +419,13 @@ impl<'a, M: Metrics> Builder<'a, M> {
         b.page_ctm = page.gs.ctm;
         if b.mag == 1000 {
             page.sup.origin = Some((72.0, (h - Fx(ORIGIN)).to_f64()));
+            let (f, s) = b
+                .doc
+                .colors
+                .last()
+                .cloned()
+                .unwrap_or((Col::black(), Col::black()));
+            page.sup.bop_colors = Some((f.0, s.0));
         }
         page.dl.pdf_box = [0.0, 0.0, bw.to_f64(), bh.to_f64()];
         page.dl.width = clamp_i32(w.to_sp());
