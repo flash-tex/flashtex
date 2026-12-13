@@ -620,6 +620,72 @@ fn a_shell_commands_scratch_file_is_not_a_changed_input() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// An output file the run wrote and closed, which one of its own shell
+/// commands then removed (minted 3 writes `_<hash>.data.minted`, and
+/// `latexminted` deletes it), is gone as the run left it: an edit still
+/// restores a checkpoint and stops after one pass when nothing else
+/// changed (issue #2790). Before, the restore took the file as changed by
+/// another program: every edit of a minted document compiled from scratch.
+/// A shell command's scratch file in the output directory (where
+/// `latexminted` writes with `-output-directory`) is the commands' scratch
+/// as one in the working directory is: before, every pass found it changed
+/// and the compile ran the five passes `MAX_PASSES` allows.
+#[test]
+fn an_output_a_shell_command_removed_keeps_edits_incremental() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let host = start_host("removed", &[]);
+    let d = scratch("removed");
+    let doc = "\\documentclass{article}\n\\begin{document}\n\
+               Page one.\n\
+               \\immediate\\openout9=tool-data.txt\n\
+               \\immediate\\write9{data for the tool}\n\
+               \\immediate\\closeout9\n\
+               \\immediate\\write18{printf 'made by a tool' > out/tool-scratch.tex}\n\
+               \\InputIfFileExists{tool-scratch.tex}{}{}\n\
+               \\immediate\\write18{rm -f out/tool-data.txt out/tool-scratch.tex}\n\
+               \\newpage Page two.\n\\newpage Page three.\n\\end{document}\n";
+    std::fs::write(d.join("main.tex"), doc).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut r = req(1, &d, "auto");
+    r.shell_escape = "on".into();
+    let cy = cycle(&mut c, &r);
+    let last = |cy: &Cycle| cy.dones.last().unwrap().clone();
+    assert!(
+        last(&cy).int_field("passes").unwrap() <= 2,
+        "{:?}",
+        cy.dones
+    );
+    assert!(!d.join("out/tool-data.txt").exists());
+    let mut text = doc.to_string();
+    for (id, at, insert) in [(2, "Page three.", "More "), (3, "Page one.", "Less ")] {
+        let mut r = req(id, &d, "auto");
+        r.shell_escape = "on".into();
+        let e = Edit {
+            path: "main.tex".into(),
+            offset: text.find(at).unwrap() as u64,
+            delete: 0,
+            insert: insert.into(),
+        };
+        apply(&mut text, &e);
+        r.edits = vec![e];
+        let done = last(&cycle(&mut c, &r));
+        let modes: Vec<&str> = done
+            .get("pass_modes")
+            .and_then(Json::as_array)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(Json::as_str)
+            .collect();
+        assert_eq!(modes, ["incremental"], "edit {insert:?}: {done}");
+        assert!(!d.join("out/tool-data.txt").exists());
+        assert!(!d.join("out/tool-scratch.tex").exists());
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// The stress document: two tables of contents (LaTeX opens the `.toc`
 /// twice, issue #1294), sections with labels, references and citations
 /// over a dozen pages, and a bibliography bibtex makes.
