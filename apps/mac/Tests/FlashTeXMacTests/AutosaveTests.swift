@@ -33,6 +33,18 @@ final class AutosaveTests: XCTestCase {
 
     private func disk(_ url: URL) throws -> String { try String(contentsOf: url, encoding: .utf8) }
 
+    /// `swift test` sets neither XCTest variable Xcode sets; the suppression
+    /// these tests rely on must hold there too, or a deferred pass retries on
+    /// a live timer mid-test (DocumentFilesTests'
+    /// testADeferralThatEndedLeavesNoStartBehind failed that way in CI).
+    func testRealTimeIsSuppressedUnderSwiftTestToo() throws {
+        guard ProcessInfo.processInfo.environment["FLASHTEX_AUTOSAVE_MS"] == nil else {
+            throw XCTSkip("FLASHTEX_AUTOSAVE_MS asks for the live timer")
+        }
+        XCTAssertTrue(ShellModel.runningUnderXCTest)
+        XCTAssertTrue(ShellModel().autosaveSuppressed)
+    }
+
     func testDefaultOnWritesToDiskAfterFlush() throws {
         EditorPreferences.shared.autosave = true
         let dir = try tempDir("on")

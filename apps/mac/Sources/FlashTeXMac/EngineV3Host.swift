@@ -30,9 +30,8 @@ enum EngineV3 {
         }
     }
 
-    /// XCTest is loaded: `swift test` sets neither of the variables
-    /// `ShellModel.runningUnderXCTest` looks for, so ask for its class too.
-    static let underTest = ShellModel.runningUnderXCTest || NSClassFromString("XCTestCase") != nil
+    /// XCTest is loaded (`ShellModel.runningUnderXCTest` covers `swift test` too).
+    static let underTest = ShellModel.runningUnderXCTest
 
     /// Where the flag and the host path are kept: the app's defaults, or,
     /// under XCTest, a suite of this test process only, so a test never
