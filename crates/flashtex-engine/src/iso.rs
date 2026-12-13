@@ -1878,7 +1878,17 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             let (x, y) = w(self, 0);
             self.later("saved cur_align", lh(x), lh(y));
             let (x1, y1) = w(self, 1);
-            self.ptr(K::List, lh(x1), lh(y1)); // the saved preamble
+            if ALIGN_BY_WORDS.with(|c| c.get()) {
+                // an enclosing alignment's preamble, saved while a nested
+                // one runs: tabskip glue and alignrecords, whose `info` is no
+                // node type, as the live one at `align_head` (`roots`), and
+                // compared by its words the same way (lane AUDIT-MATH: a
+                // call in a `\\vbox{\\halign}` in a cell, "unknown node type
+                // 76")
+                self.later("saved preamble", lh(x1), lh(y1));
+            } else {
+                self.ptr(K::List, lh(x1), lh(y1)); // the saved preamble
+            }
             self.later("saved cur_span", rh(x1), rh(y1));
             let (x2, y2) = w(self, 2);
             self.later("saved cur_loop", int(x2), int(y2));
@@ -2067,6 +2077,19 @@ const DEAD_SCALARS: &[&str] = &[
     "def_ref",
     "cur_box",
     "cur_mlist",
+    // `mlist_to_hlist`'s style, size, mu and penalties (tex.web §719,
+    // §726): every caller sets `cur_mlist`, `cur_style` and
+    // `mlist_penalties` right before it (`after_math` §1194, §1196,
+    // §1199; `clean_box` §720; a nucleus's sub-mlist §754, with the running
+    // conversion's own style), which sets `cur_size` and `cur_mu` from
+    // `cur_style` (§703) before anything reads them; all of it within
+    // the one command that ends the formula. Lane AUDIT-MATH: a replayed
+    // call left the last formula's style before it (the full verifier's
+    // `cur_style: 0x0 -> 0x6`)
+    "cur_style",
+    "cur_size",
+    "cur_mu",
+    "mlist_penalties",
     "just_box",
     "passive",
     "printed_node",
@@ -2123,6 +2146,25 @@ const DEAD_SCALARS: &[&str] = &[
     "init_lig",
     "init_lft",
     "hyphen_passed",
+    // the language of the paragraph being broken (#2312). tex.web §816
+    // (pdftex.web l.24229) sets the `init_` three from `prev_graf` as each
+    // `line_break` starts, and §891 (l.26144) reads them only there, in
+    // the same call, copying them to `cur_lang`, `l_hyf` and `r_hyf`
+    // before the hyphenation pass; its language whatsits (§1362, §1363,
+    // l.36007, l.36018) change them only after that. Every other reader
+    // sets `cur_lang` first: `new_hyph_exceptions` (§934, l.26912),
+    // `new_patterns` (§960, l.27382), `new_graf` (§1091, l.29930) and
+    // `resume_after_display` (§1200, l.31412). e-TeX's `hyph_index` is
+    // set by `set_hyph_index` after each (l.26145, l.26914, l.26917,
+    // l.36019) and read only by `set_lc_code` in the same command. A
+    // replayed paragraph leaves them as the previous one left them.
+    "init_cur_lang",
+    "init_l_hyf",
+    "init_r_hyf",
+    "cur_lang",
+    "l_hyf",
+    "r_hyf",
+    "hyph_index",
     "pdf_stream_length",
     // pdfTeX's per-page lists: reset as `pdf_ship_out` begins ("Reset
     // resource lists"), flushed as it ends, not reset then
@@ -2567,7 +2609,15 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                 // for an `\eqno`, and misread the save stack below
                 // (`\label` in `equation`: full-100, sweep budget-d's
                 // verify mode).
-                MATH_GROUP | DISC_GROUP | MATH_CHOICE_GROUP | INSERT_GROUP => 1,
+                MATH_GROUP | DISC_GROUP | MATH_CHOICE_GROUP => 1,
+                // pdfTeX's `begin_insert_or_adjust` saves two words, the
+                // insertion number and `\vadjust pre`'s flag (pdftex.web
+                // `save_ptr := save_ptr + 2`, and `- 2` at the group's end;
+                // `show_save_groups` still reads TeX's one). With one, the
+                // flag was read as the enclosing group's restore entry
+                // (lane AUDIT-MATH: "save entry 5 of type 123" for a call
+                // replayed in a footnote)
+                INSERT_GROUP => 2,
                 VCENTER_GROUP => 2,
                 MATH_SHIFT_GROUP => {
                     let inner_mm =
