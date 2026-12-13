@@ -39,7 +39,7 @@ import Observation
 @MainActor
 final class VimMode {
     enum Mode: Equatable {
-        case normal, insert, visual, visualLine
+        case normal, insert, visual, visualLine, replace
 
         var indicator: String {
             switch self {
@@ -47,6 +47,7 @@ final class VimMode {
             case .insert: "-- INSERT --"
             case .visual: "-- VISUAL --"
             case .visualLine: "-- VISUAL LINE --"
+            case .replace: "-- REPLACE --"
             }
         }
     }
@@ -115,6 +116,10 @@ final class VimMode {
         case jumpMark(exact: Bool)
         case textObject(inner: Bool)
         case register
+        /// After `q`: the register a macro is recorded into (#2789).
+        case macroRecord
+        /// After `@`: the register whose macro is played.
+        case macroPlay
         case z
         case capitalZ
     }
@@ -202,6 +207,18 @@ final class VimMode {
     private var register: Register?
     private var namedRegisters: [Character: Register] = [:]
     private var selectedRegister: Character?
+    /// The register a macro is being recorded into (`qa` … `q`), and the
+    /// keys so far (#2789: `q` was dropped and `a` then appended).
+    private var macroRegister: Character?
+    private var macroKeys: [Key] = []
+    /// Recorded macros by register, and the last one played (`@@`).
+    private var macros: [Character: [Key]] = [:]
+    private var lastMacro: Character?
+    private var macroDepth = 0
+    /// Replace mode (`R`): where it began, and the characters it replaced,
+    /// in order, so Backspace puts them back.
+    private var replaceStart: Int?
+    private var replacedChars: [String?] = []
     private var marks: [Character: Int] = [:]
     /// `C-o`/`C-i`: positions before a "big" jump (`G`, `gg`, `%`, a mark
     /// jump, or a search), oldest first. `jumpIndex == jumps.count` means
@@ -252,7 +269,7 @@ final class VimMode {
         if let storageObserver { NotificationCenter.default.removeObserver(storageObserver) }
     }
 
-    var wantsBlockCaret: Bool { mode != .insert }
+    var wantsBlockCaret: Bool { mode != .insert && mode != .replace }
     var isCommandLineActive: Bool { commandLine != nil }
 
     /// The text of the unnamed register (what `p` would paste).
@@ -271,8 +288,13 @@ final class VimMode {
         if commandLine != nil { handleCommandLineKey(key); publish(); return true }
         let handled: Bool
         let dispatchedAsNormalCommand = mode == .normal
+        // A macro being recorded takes every key but the `q` that ends it.
+        let stopsRecording = macroRegister != nil && mode == .normal && pending == .none && pendingOperator == nil
+            && key.char == "q" && !key.control
+        if macroRegister != nil, !stopsRecording, macroDepth == 0 { macroKeys.append(key) }
         switch mode {
         case .insert: handled = handleInsertKey(key)
+        case .replace: handled = handleReplaceKey(key)
         case .normal: handled = handleNormalKey(key)
         case .visual, .visualLine: handled = handleVisualKey(key)
         }
@@ -336,7 +358,7 @@ final class VimMode {
     }
 
     fileprivate func publish() {
-        Status.shared.indicator = mode.indicator + pendingIndicator
+        Status.shared.indicator = mode.indicator + pendingIndicator + (macroRegister.map { " recording @\($0)" } ?? "")
         if let commandLine {
             Status.shared.commandLine = String(commandLine.prefix) + commandLine.text
         } else {
@@ -397,6 +419,24 @@ final class VimMode {
         var i = min(max(p, 0), length)
         while i < length, text.character(at: i) != 0x0A { i += 1 }
         return i
+    }
+
+    /// End of the line's text: its `\n`, or the `\r` of a `\r\n` (or
+    /// `length` on the last line). A CRLF file's line ends before the CR:
+    /// `A`, `$`, `J` and `o` went between the CR and the LF, leaving bare CRs
+    /// and mixed line endings in the saved file (#2751). `lineEnd` stays the
+    /// `\n` for whole-line ranges, which take the CR with them.
+    private func contentEnd(_ p: Int) -> Int {
+        let e = lineEnd(p)
+        return e < length && e > lineStart(p) && text.character(at: e - 1) == 0x0D ? e - 1 : e
+    }
+
+    /// The line break new lines get: the line's own, or on the last line the
+    /// one before it; `\n` when there is none.
+    private func lineBreak(near p: Int) -> String {
+        if contentEnd(p) < lineEnd(p) { return "\r\n" }
+        let s = lineStart(p)
+        return s >= 2 && text.character(at: s - 2) == 0x0D ? "\r\n" : "\n"
     }
 
     private func firstNonBlank(fromLineStart s: Int) -> Int {
@@ -492,8 +532,35 @@ final class VimMode {
     /// Normal mode never rests past the last character of a non-empty line.
     private func clampNormalCaret() {
         let c = caret
-        if c > 0, c == lineEnd(c), c > lineStart(c) { setCaret(c - 1) }
+        if c > 0, c >= contentEnd(c), c > lineStart(c) { setCaret(max(lineStart(c), charBefore(contentEnd(c)))) }
         else if c > length { setCaret(length) }
+        else if charStart(c) != c { setCaret(charStart(c)) } // never inside an emoji or on a combining mark
+    }
+
+    // MARK: characters (#2773)
+
+    // A character is what the user sees as one: a grapheme cluster (an emoji
+    // is two UTF-16 units, `é` may be `e` plus U+0301). Stepping by UTF-16
+    // unit made `x` on an emoji leave a lone surrogate in the buffer, and `x`
+    // on a decomposed `é` strand its accent on the previous letter.
+
+    /// The end of the character at `p`.
+    private func charAfter(_ p: Int) -> Int { p < length ? NSMaxRange(text.rangeOfComposedCharacterSequence(at: p)) : p }
+    /// The start of the character before `p`.
+    private func charBefore(_ p: Int) -> Int { p > 0 ? text.rangeOfComposedCharacterSequence(at: min(p, length) - 1).location : 0 }
+    /// The start of the character holding `p`.
+    private func charStart(_ p: Int) -> Int { p > 0 && p < length ? text.rangeOfComposedCharacterSequence(at: p).location : p }
+    /// `n` characters after `p`, not past `limit`.
+    private func advance(_ p: Int, by n: Int, limit: Int) -> Int {
+        var q = p
+        for _ in 0..<max(0, n) where q < limit { q = min(limit, charAfter(q)) }
+        return q
+    }
+    /// `n` characters before `p`, not before `limit`.
+    private func retreat(_ p: Int, by n: Int, limit: Int) -> Int {
+        var q = p
+        for _ in 0..<max(0, n) where q > limit { q = max(limit, charBefore(q)) }
+        return q
     }
 
     // MARK: edits (all through the reviewed edit path)
@@ -758,6 +825,92 @@ final class VimMode {
         preferredColumn = nil
     }
 
+    // MARK: replace mode (`R`, #2789)
+
+    private func enterReplace() {
+        textView?.breakUndoCoalescing()
+        replaceStart = caret
+        replacedChars = []
+        mode = .replace
+    }
+
+    /// Typed characters overwrite the one under the caret (a whole
+    /// character: never half an emoji) and are inserted at a line's end;
+    /// Backspace puts back what was overwritten; Return inserts a line break.
+    private func handleReplaceKey(_ key: Key) -> Bool {
+        guard let tv = textView else { return false }
+        record(key)
+        if key.escape {
+            (tv as? CompletingTextView)?.dismissCompletionForVim()
+            tv.breakUndoCoalescing()
+            replaceStart = nil
+            replacedChars = []
+            mode = .normal
+            lastInsertedText = "" // `.` replays the keys themselves
+            if recordingChange { finishRecording() }
+            let c = caret
+            if c > lineStart(c) { setCaret(charBefore(c)) }
+            preferredColumn = nil
+            return true
+        }
+        if key.backspace {
+            let c = caret
+            guard let start = replaceStart, c > start else {
+                if c > lineStart(c) { setCaret(charBefore(c)) } // before where R began: only moves
+                return true
+            }
+            let prev = charBefore(c)
+            let original = replacedChars.popLast() ?? nil
+            tv.insertText(original ?? "", replacementRange: NSRange(location: prev, length: c - prev))
+            setCaret(prev)
+            return true
+        }
+        if key.return {
+            let c = caret
+            let eol = lineBreak(near: c)
+            tv.insertText(eol, replacementRange: NSRange(location: c, length: 0))
+            replacedChars.append(nil)
+            setCaret(c + (eol as NSString).length)
+            return true
+        }
+        guard let ch = key.char, !key.control else { return true } // ⌃-chords do nothing here
+        let c = caret
+        let typed = String(ch)
+        if c < contentEnd(c) {
+            let r = NSRange(location: c, length: charAfter(c) - c)
+            replacedChars.append(text.substring(with: r))
+            tv.insertText(typed, replacementRange: r)
+        } else {
+            replacedChars.append(nil)
+            tv.insertText(typed, replacementRange: NSRange(location: c, length: 0))
+        }
+        setCaret(c + (typed as NSString).length)
+        return true
+    }
+
+    // MARK: macros (`q`, `@`, #2789)
+
+    /// Plays register `reg`'s macro `count` times: each key as typed, the
+    /// ones Vim leaves to the editor (insert-mode text, Return, Backspace)
+    /// typed into it.
+    private func playMacro(_ reg: Character?, count: Int) {
+        guard let reg, let keys = macros[reg], !keys.isEmpty else {
+            message = reg.map { "E748: No previously used register" + ($0 == "@" ? "" : " (\($0) is empty)") } ?? "E748: No previously used register"
+            return
+        }
+        guard macroDepth < 20, let tv = textView else { message = "E169: Command too recursive"; return }
+        lastMacro = reg
+        macroDepth += 1
+        defer { macroDepth -= 1 }
+        for _ in 0 ..< max(1, min(count, 10_000)) {
+            for key in keys where !handle(key) {
+                if key.return { tv.insertNewline(nil) }
+                else if key.backspace { tv.deleteBackward(nil) }
+                else if let ch = key.char, !key.control { tv.insertText(String(ch), replacementRange: tv.selectedRange()) }
+            }
+        }
+    }
+
     // MARK: `.` repeat
 
     private func beginRecording(_ key: Key) {
@@ -843,12 +996,12 @@ final class VimMode {
 
         switch ch {
         case "i": beginRecording(key); enterInsert()
-        case "a": beginRecording(key); enterInsert(at: caret < lineEnd(caret) ? caret + 1 : caret)
+        case "a": beginRecording(key); enterInsert(at: caret < contentEnd(caret) ? caret + 1 : caret)
         case "I": beginRecording(key); enterInsert(at: firstNonBlank(fromLineStart: lineStart(caret)))
-        case "A": beginRecording(key); enterInsert(at: lineEnd(caret))
+        case "A": beginRecording(key); enterInsert(at: contentEnd(caret))
         case "o": beginRecording(key); openLine(below: true)
         case "O": beginRecording(key); openLine(below: false)
-        case "v": mode = .visual; visualAnchor = caret; textView?.setSelectedRange(NSRange(location: caret, length: min(1, length - caret)))
+        case "v": mode = .visual; visualAnchor = caret; textView?.setSelectedRange(NSRange(location: caret, length: charAfter(caret) - caret)) // the whole character (#2773)
         case "V": mode = .visualLine; visualAnchor = caret; updateVisualSelection()
         case "d", "c", "y", ">", "<":
             beginRecording(key)
@@ -882,6 +1035,16 @@ final class VimMode {
         case "N": searchAgain(reverse: true, count: n ?? 1)
         case "*": searchWordUnderCaret(count: n ?? 1, forward: true)
         case "#": searchWordUnderCaret(count: n ?? 1, forward: false)
+        case "q":
+            if let reg = macroRegister { // ends the recording
+                macros[reg] = macroKeys
+                macroRegister = nil
+                macroKeys = []
+            } else {
+                pending = .macroRecord
+            }
+        case "@": pending = .macroPlay; count = n
+        case "R": beginRecording(key); enterReplace()
         default:
             // Normal mode owns the keyboard: a key with no mapping (`q`, `_`,
             // `[`, …) is consumed doing nothing, exactly like Vim. Returning
@@ -1010,10 +1173,13 @@ final class VimMode {
                 return true
             }
             let c = n ?? 1
-            guard caret + c <= lineEnd(caret) else { resetPending(); return true }
+            let start = caret, limit = contentEnd(start)
+            var end = start, chars = 0
+            while chars < c, end < limit { end = min(limit, charAfter(end)); chars += 1 }
+            guard chars == c else { resetPending(); return true }
             record(key)
-            replace(NSRange(location: caret, length: c), with: String(repeating: ch, count: c), actionName: "Replace Character")
-            setCaret(caret - 1)
+            replace(NSRange(location: start, length: end - start), with: String(repeating: ch, count: c), actionName: "Replace Character")
+            setCaret(start + (String(ch) as NSString).length * (c - 1))
             finishRecording()
         case .mark:
             if ch.isLetter { marks[ch] = caret }
@@ -1027,6 +1193,13 @@ final class VimMode {
             finishOperator(op, range: range, linewise: ch == "p") // ip/ap are linewise, like Vim's
         case .register:
             selectedRegister = ch
+        case .macroRecord:
+            guard ch.isLetter || ch.isNumber, ch.isASCII else { message = "E354: Invalid register name: '\(ch)'"; return true }
+            let reg = Character(ch.lowercased())
+            macroRegister = reg
+            macroKeys = ch.isUppercase ? (macros[reg] ?? []) : [] // `qA` appends to `a`
+        case .macroPlay:
+            playMacro(ch == "@" ? lastMacro : (ch == ":" ? nil : Character(ch.lowercased())), count: n ?? 1)
         case .z:
             guard let tv = textView else { return true }
             switch ch {
@@ -1128,7 +1301,7 @@ final class VimMode {
             case .indent, .outdent, .lowercase, .uppercase, .toggleCase, .format: break
             }
         } else if target.inclusive, hi < length {
-            hi += 1
+            hi = max(hi + 1, charAfter(hi)) // the whole last character
         }
         finishOperator(op, range: NSRange(location: lo, length: hi - lo), linewise: target.linewise)
     }
@@ -1244,11 +1417,11 @@ final class VimMode {
         let c = caret
         let range: NSRange
         if forward {
-            let end = min(lineEnd(c), c + count)
+            let end = advance(c, by: count, limit: contentEnd(c))
             guard end > c else { if thenInsert { enterInsert() }; return }
             range = NSRange(location: c, length: end - c)
         } else {
-            let start = max(lineStart(c), c - count)
+            let start = retreat(c, by: count, limit: lineStart(c))
             guard start < c else { return }
             range = NSRange(location: start, length: c - start)
         }
@@ -1264,7 +1437,7 @@ final class VimMode {
         for i in 0..<count { if i > 0, end < length { end += 1 }; end = lineEnd(end) }
         let indent = firstNonBlank(fromLineStart: start)
         store(NSRange(location: start, length: min(length, end + 1) - start), linewise: true)
-        replace(NSRange(location: indent, length: end - indent), with: "", actionName: "Change Line")
+        replace(NSRange(location: indent, length: max(indent, contentEnd(end)) - indent), with: "", actionName: "Change Line")
         pendingOperator = nil
         enterInsert(at: indent)
     }
@@ -1279,13 +1452,14 @@ final class VimMode {
     private func openLine(below: Bool) {
         let c = caret
         let indent = text.substring(with: NSRange(location: lineStart(c), length: firstNonBlank(fromLineStart: lineStart(c)) - lineStart(c)))
+        let eol = lineBreak(near: c)
         if below {
-            let end = lineEnd(c)
-            replace(NSRange(location: end, length: 0), with: "\n" + indent, actionName: "Open Line")
-            enterInsert(at: end + 1 + (indent as NSString).length)
+            let end = contentEnd(c)
+            replace(NSRange(location: end, length: 0), with: eol + indent, actionName: "Open Line")
+            enterInsert(at: end + (eol as NSString).length + (indent as NSString).length)
         } else {
             let start = lineStart(c)
-            replace(NSRange(location: start, length: 0), with: indent + "\n", actionName: "Open Line")
+            replace(NSRange(location: start, length: 0), with: indent + eol, actionName: "Open Line")
             enterInsert(at: start + (indent as NSString).length)
         }
     }
@@ -1313,7 +1487,7 @@ final class VimMode {
                 setCaret(firstNonBlank(fromLineStart: start))
             }
         } else {
-            let at = after && caret < lineEnd(caret) ? caret + 1 : caret
+            let at = after && caret < contentEnd(caret) ? caret + 1 : caret
             replace(NSRange(location: at, length: 0), with: body, actionName: "Paste")
             setCaret(at + (body as NSString).length - 1)
         }
@@ -1327,9 +1501,9 @@ final class VimMode {
         var joinAt = start
         var lastJoin: Int?
         for _ in 1..<count {
-            let end = lineEnd(joinAt)
-            guard end < length else { break }
-            var next = end + 1
+            guard lineEnd(joinAt) < length else { break }
+            let end = contentEnd(joinAt) // the line break joined is `\n` or `\r\n`
+            var next = lineEnd(joinAt) + 1
             var replacement = ""
             if spaces {
                 while next < length, let c = char(at: next), c == 0x20 || c == 0x09 { next += 1 }
@@ -1350,7 +1524,7 @@ final class VimMode {
 
     private func toggleCase(count: Int) {
         let c = caret
-        let end = min(lineEnd(c), c + count)
+        let end = advance(c, by: count, limit: contentEnd(c))
         guard end > c else { return }
         let range = NSRange(location: c, length: end - c)
         let toggled = String(text.substring(with: range).map { ch -> Character in
@@ -1474,7 +1648,7 @@ final class VimMode {
         if mode == .visualLine {
             setSelection(lineRange(NSRange(location: lo, length: hi - lo + 1), includeTrailingNewline: true))
         } else {
-            setSelection(NSRange(location: lo, length: min(length, hi + 1) - lo))
+            setSelection(NSRange(location: lo, length: min(length, max(hi + 1, charAfter(hi))) - lo))
         }
     }
 
@@ -1613,7 +1787,7 @@ final class VimMode {
     /// (decimal only, an optional leading `-`), incremented by `delta`;
     /// the caret lands on its last digit. A no-op if the line has none.
     private func incrementNumber(by delta: Int) {
-        let ls = lineStart(caret), le = lineEnd(caret)
+        let ls = lineStart(caret), le = contentEnd(caret)
         guard le > ls else { return }
         let lineNS = text.substring(with: NSRange(location: ls, length: le - ls)) as NSString
         let col = caret - ls
@@ -1671,10 +1845,10 @@ final class VimMode {
     func resolve(_ m: Motion) -> Target? {
         let c = mode == .visual || mode == .visualLine ? visualHead : caret
         switch m {
-        case .left(let n): return Target(position: max(lineStart(c), c - n))
+        case .left(let n): return Target(position: retreat(c, by: n, limit: lineStart(c)))
         case .right(let n):
-            let limit = mode == .insert ? lineEnd(c) : max(lineStart(c), lineEnd(c) - 1)
-            return Target(position: min(limit, c + n))
+            let limit = mode == .insert ? contentEnd(c) : max(lineStart(c), charBefore(contentEnd(c)))
+            return Target(position: advance(c, by: n, limit: limit))
         case .down(let n), .up(let n):
             let column = preferredColumn ?? (c - lineStart(c))
             preferredColumn = column
@@ -1682,7 +1856,7 @@ final class VimMode {
             if case .down = m { down = true }
             let (s, moved) = lineStart(movingLines: down ? n : -n, from: c)
             if moved == 0 { return nil }
-            let e = lineEnd(s)
+            let e = contentEnd(s)
             let last = mode == .insert ? e : max(s, e - 1)
             var position = min(last, s + column)
             if let tv = textView as? CompletingTextView {
@@ -1735,11 +1909,12 @@ final class VimMode {
         case .lineEnd(let n):
             var e = lineEnd(c)
             for _ in 1..<max(1, n) where e < length { e = lineEnd(e + 1) }
-            return Target(position: mode == .insert ? e : max(lineStart(e), e - 1), inclusive: true)
+            e = contentEnd(e)
+            return Target(position: mode == .insert ? e : max(lineStart(e), charBefore(e)), inclusive: true)
         case .toLineEnd(let n):
             var e = lineEnd(c)
             for _ in 1..<max(1, n) where e < length { e = lineEnd(e + 1) }
-            return Target(position: e)
+            return Target(position: contentEnd(e))
         case .lineUpToFirstNonBlank(let n), .lineDownToFirstNonBlank(let n):
             var down = false
             if case .lineDownToFirstNonBlank = m { down = true }
@@ -1752,12 +1927,12 @@ final class VimMode {
         case .lastNonBlank(let n):
             var e = lineEnd(c)
             for _ in 1..<max(1, n) where e < length { e = lineEnd(e + 1) }
-            var i = max(lineStart(e), e - 1)
+            var i = max(lineStart(e), charBefore(contentEnd(e)))
             while i > lineStart(i), let d = char(at: i), d == 0x20 || d == 0x09 { i -= 1 }
             return Target(position: i, inclusive: true)
         case .column(let n):
             let s = lineStart(c)
-            let limit = mode == .insert ? lineEnd(c) : max(s, lineEnd(c) - 1)
+            let limit = mode == .insert ? contentEnd(c) : max(s, contentEnd(c) - 1)
             return Target(position: min(s + max(1, n) - 1, limit))
         case .line(let number):
             let s = lineStart(ofLine: min(max(0, number), lineCount - 1))
@@ -2278,6 +2453,12 @@ final class VimMode {
     }
 
     private func searchWordUnderCaret(count: Int, forward: Bool) {
+        // Off a word (the `\` of `\section`): the next keyword on the line, as Vim (#2789).
+        var p = caret
+        let end = contentEnd(caret)
+        while p < end, let c = char(at: p), !isWordChar(c) { p += 1 }
+        guard p < end else { message = "E348: No string under cursor"; return }
+        if p != caret { setCaret(p) }
         guard let r = textObject("w", inner: true), r.length > 0, let c = char(at: r.location), isWordChar(c) else { return }
         let word = text.substring(with: r)
         lastSearch = (word, forward)

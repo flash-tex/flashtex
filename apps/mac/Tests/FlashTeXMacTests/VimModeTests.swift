@@ -112,6 +112,131 @@ final class VimModeTests: XCTestCase {
 
     // MARK: motions and counts
 
+    /// #2751: on a CRLF file a line ends before its `\r\n`. `A`, `$a`, `J`
+    /// and `o` went between the CR and the LF, leaving bare CRs and mixed
+    /// line endings in the saved file.
+    /// #2773: a character is a grapheme cluster. `x` on an emoji (two UTF-16
+    /// units) left a lone surrogate (autosave then wrote the file cut off at
+    /// it); `x` on a decomposed é stranded its accent on the previous letter.
+    func testCharacterCommandsTakeWholeEmojiAndAccentedLetters() {
+        let emojiLine = "Dd \u{1F600} W"
+        load(emojiLine)
+        type("$hh")
+        XCTAssertEqual(tv.selectedRange().location, 3, "h steps over the emoji as one character")
+        type("x")
+        XCTAssertEqual(text, "Dd  W", "x deletes the whole emoji")
+        XCTAssertFalse(text.utf16.contains { UTF16.isLeadSurrogate($0) || UTF16.isTrailSurrogate($0) }, "no lone surrogate")
+        load(emojiLine)
+        type("$h")
+        XCTAssertEqual(tv.selectedRange().location, 5, "on the blank after the emoji")
+        type("X")
+        XCTAssertEqual(text, "Dd  W", "X deletes the emoji before the caret")
+        load(emojiLine, caret: 3)
+        type("l")
+        XCTAssertEqual(tv.selectedRange().location, 5, "l steps over the emoji")
+        load("Dd W \u{1F600}")
+        type("$")
+        XCTAssertEqual(tv.selectedRange().location, 5, "$ rests on the start of a final emoji")
+        type("d0")
+        XCTAssertEqual(text, "\u{1F600}")
+        load("Dd W \u{1F600}")
+        type("d$")
+        XCTAssertEqual(text, "", "d$ takes the final emoji whole")
+        load("ab\u{1F600}cd", caret: 2)
+        type("rZ")
+        XCTAssertEqual(text, "abZcd", "r replaces the emoji with one character")
+        load("ab\u{1F600}\u{1F601}cd", caret: 2)
+        type("2x")
+        XCTAssertEqual(text, "abcd")
+        load("ab\u{1F600}cd", caret: 2)
+        type("vx")
+        XCTAssertEqual(text, "abcd", "a visual selection on the emoji covers it whole")
+        load("ab\u{1F600}cd", caret: 2)
+        type("sQ<Esc>")
+        XCTAssertEqual(text, "abQcd")
+        let cafe = "Aa cafe\u{301} X"
+        load(cafe)
+        type("$hh")
+        XCTAssertEqual(tv.selectedRange().location, 6, "on the e of e + U+0301")
+        type("x")
+        XCTAssertEqual(text, "Aa caf X", "x deletes the letter with its accent")
+        load(cafe, caret: 6)
+        type("~")
+        XCTAssertEqual(text, "Aa cafE\u{301} X")
+    }
+
+    func testCRLFLinesEndBeforeTheCarriageReturn() {
+        let doc = "\\begin{document}\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n"
+        let line2 = ("\\begin{document}\r\n" as NSString).length
+        load(doc, caret: line2)
+        type("A X<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one. X\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("$a Y<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one. Y\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("$")
+        XCTAssertEqual(tv.selectedRange().location, line2 + ("CRLF line one" as NSString).length, "$ rests on the last character, not the CR")
+        load(doc, caret: line2)
+        type("J")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one. CRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("oNEW<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one.\r\nNEW\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("ONEW<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nNEW\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("D")
+        XCTAssertEqual(text, "\\begin{document}\r\n\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("ccNEW<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nNEW\r\nCRLF line two.\r\n\\end{document}\r\n")
+        // LF files are unchanged.
+        load("a\nb\n")
+        type("oc<Esc>")
+        XCTAssertEqual(text, "a\nc\nb\n")
+    }
+
+    /// #2789: `q`/`@` record and play macros, `R` is replace mode, and `*`
+    /// off a word searches the next keyword on the line. Before, `q` and `R`
+    /// were dropped and the keys after them ran as commands (`qaA!<Esc>q`
+    /// typed `A!` after the caret).
+    func testMacrosReplaceModeAndStarOffAWord() {
+        load("\\section{One}\n\\section{Two}\n\\section{Three}\n")
+        type("qaA!<Esc>jq")
+        XCTAssertEqual(text, "\\section{One}!\n\\section{Two}\n\\section{Three}\n")
+        XCTAssertEqual(mode, .normal)
+        type("@a")
+        XCTAssertEqual(text, "\\section{One}!\n\\section{Two}!\n\\section{Three}\n")
+        type("@@")
+        XCTAssertEqual(text, "\\section{One}!\n\\section{Two}!\n\\section{Three}!\n")
+        type("u")
+        XCTAssertEqual(text, "\\section{One}!\n\\section{Two}!\n\\section{Three}\n", "undo takes back one play")
+
+        // R: overwrite, insert past the line's end, Backspace restores.
+        load("new line\n\\end{itemize}\n")
+        type("RXY<Esc>")
+        XCTAssertEqual(text, "XYw line\n\\end{itemize}\n")
+        XCTAssertEqual(caret, 1)
+        XCTAssertEqual(mode, .normal)
+        type("j0RZZ<Esc>")
+        XCTAssertEqual(text, "XYw line\nZZnd{itemize}\n")
+        load("ab\n")
+        type("Rxyz<BS><BS><Esc>")
+        XCTAssertEqual(text, "xb\n", "Backspace puts back what R overwrote, and removes what it appended")
+        load("abcd\n")
+        type("RXY<Esc>l.")
+        XCTAssertEqual(text, "XYXY\n", ". repeats the replacement")
+
+        // * on the `\` of `\section`: the next keyword on the line, `section`.
+        load("\\section{One}\n\\section{Two}\n")
+        type("*")
+        XCTAssertEqual(caret, ("\\section{One}\n\\" as NSString).length)
+        type("x")
+        XCTAssertEqual(text, "\\section{One}\n\\ection{Two}\n")
+    }
+
     func testBasicMotionsWithCounts() {
         load("hello world\nsecond line\nthird")
         type("3l"); XCTAssertEqual(caret, 3)
