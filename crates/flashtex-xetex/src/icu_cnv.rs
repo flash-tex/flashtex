@@ -554,12 +554,7 @@ mod tests {
             (b"ISO-2022-JP-2,locale=ko", Some(&ISO_2022_JP_2)),
             (b"JIS", Some(&ISO_2022_JP_1)),
         ] {
-            assert_eq!(
-                iso(name),
-                want,
-                "{}",
-                String::from_utf8_lossy(name)
-            );
+            assert_eq!(iso(name), want, "{}", String::from_utf8_lossy(name));
         }
         assert_eq!(open(b"korean"), Some(Cnv::Mbcs(&icu_mbcs::WINDOWS_949)));
         assert_eq!(
