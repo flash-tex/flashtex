@@ -411,8 +411,13 @@ enum DS {
         static let titleBarHeight: CGFloat = 28
         /// Leading clearance past the traffic lights for the first control.
         static let trafficLightClearance: CGFloat = 78
-        /// The window itself: usable from ~900pt wide (design-principles §4).
-        static let windowMinWidth: CGFloat = 900
+        /// The window itself (design-principles §4): small enough for two
+        /// windows side by side on a 1280 pt screen (half of a 14-inch
+        /// MacBook Pro's 1512 pt is 756), large enough for the narrow layout
+        /// with the sidebar open (rail + sidebar + editor minimums, 558 pt).
+        /// It was 900: two half-tiled windows overlapped and ran off the
+        /// screen (#2683).
+        static let windowMinWidth: CGFloat = 640
         static let windowMinHeight: CGFloat = 600
         static let editorMinWidth: CGFloat = 340
         static let previewMinWidth: CGFloat = 380
