@@ -15,6 +15,11 @@ final class ShellModel {
         var path: String
         var nsRange: NSRange
         var token = 0 // bump so the same range re-applies
+        /// A command whose purpose is the selection (Select Environment).
+        /// Every other one is a jump (a diagnostic, an outline row, reverse
+        /// sync, a restored tab): with vim on it leaves a caret at its start
+        /// in NORMAL mode, not a VISUAL selection that `u` would lowercase (#2718).
+        var selects = false
     }
 
     var documents: [RuntimeV1.Document] = [] {
