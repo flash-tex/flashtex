@@ -306,7 +306,7 @@ final class PackageEditingTests: XCTestCase {
         XCTAssertEqual(m.project.implicitClosureDocuments().map(\.path), [])
         // A standard command: explained, nothing opened.
         m.goToDefinition(ofCommand: "section")
-        XCTAssertEqual(m.navigationNote, "\\section has no \\newcommand/\\def/\\DeclareMathOperator definition in the open documents or the project's packages (a standard command).")
+        XCTAssertEqual(m.navigationNote, "\\section has no \\newcommand/\\def/\\DeclareMathOperator definition in the project's files or packages (a standard command).")
     }
 
     // MARK: the engine's `metadata.packages`

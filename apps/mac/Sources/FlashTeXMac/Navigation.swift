@@ -26,12 +26,46 @@ enum Navigation {
         let argRange: ByteRange
     }
 
-    static let referenceCommands: Set<String> = ["ref", "eqref", "pageref", "autoref"]
+    /// `\ref`-style commands, cleveref's and varioref's among them (#2756:
+    /// `\cref{thm:4-1}` was "not a \ref-style command"). Their argument may
+    /// be a comma-separated list of keys (`\cref{a,b}`).
+    static let referenceCommands: Set<String> = [
+        "ref", "eqref", "pageref", "autoref", "cref", "Cref", "cpageref", "Cpageref", "crefrange", "Crefrange",
+        "labelcref", "nameref", "vref", "Vref", "vpageref", "fref", "Fref",
+    ]
+
+    /// The keys of a reference's argument (`a, b` → `a`, `b`).
+    static func keys(_ arg: String) -> [String] {
+        arg.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// The key of `use`'s argument list the caret byte is on (the first
+    /// one when the caret is on the command name).
+    static func key(of use: CommandUse, atByte caretByte: Int) -> String {
+        guard caretByte > use.argRange.start, caretByte <= use.argRange.end else { return keys(use.arg).first ?? use.arg }
+        var start = use.argRange.start
+        for part in use.arg.split(separator: ",", omittingEmptySubsequences: false) {
+            let end = start + part.utf8.count
+            if caretByte <= end { return part.trimmingCharacters(in: .whitespaces) }
+            start = end + 1
+        }
+        return keys(use.arg).last ?? use.arg
+    }
     private static let interestingCommands: Set<String> = referenceCommands.union(["begin", "end", "label"])
 
     /// Every `\begin{…}`, `\end{…}`, `\label{…}`, and reference command with a
     /// complete braced argument, in document order. Commands inside a `%`
     /// comment (to the end of the line) are skipped; `\%` and `\\` are escapes.
+    /// The label key the reference command under the caret names (`\cref{a,b}`:
+    /// the key under the caret); nil when the caret is not in one.
+    static func referenceKey(in text: String, caretByte: Int) -> String? {
+        let uses = commandUses(in: text)
+        guard let use = uses.first(where: { $0.range.start == caretByte })
+            ?? uses.first(where: { $0.range.start <= caretByte && caretByte <= $0.range.end }),
+            referenceCommands.contains(use.name) else { return nil }
+        return key(of: use, atByte: caretByte)
+    }
+
     static func commandUses(in text: String) -> [CommandUse] {
         var out: [CommandUse] = []
         Completion.withBytes(text) { b in
@@ -134,7 +168,7 @@ enum Navigation {
             for offset in 0..<documents.count {
                 let doc = documents[(active + offset) % documents.count]
                 let docUses = offset == 0 ? uses : commandUses(in: doc.text)
-                for r in docUses where referenceCommands.contains(r.name) && r.arg == use.arg {
+                for r in docUses where referenceCommands.contains(r.name) && keys(r.arg).contains(use.arg) {
                     refs.append((doc.path, r))
                 }
             }
@@ -146,15 +180,16 @@ enum Navigation {
             return .found(path: next.path, next.use.range,
                           note: "Reference \(index) of \(refs.count) to label \(use.arg) at byte \(next.use.range.start)\(place).")
         default:
+            let key = key(of: use, atByte: caretByte)
             for offset in 0..<documents.count {
                 let doc = documents[(active + offset) % documents.count]
                 let docUses = offset == 0 ? uses : commandUses(in: doc.text)
-                if let label = docUses.first(where: { $0.name == "label" && $0.arg == use.arg }) {
+                if let label = docUses.first(where: { $0.name == "label" && $0.arg == key }) {
                     let place = doc.path == activePath ? "" : " in \(doc.path)"
-                    return .found(path: doc.path, label.range, note: "Definition of \(use.arg): \\label at byte \(label.range.start)\(place).")
+                    return .found(path: doc.path, label.range, note: "Definition of \(key): \\label at byte \(label.range.start)\(place).")
                 }
             }
-            return .notFound("No \\label{\(use.arg)} in this document\(elsewhere).")
+            return .notFound("No \\label{\(key)} in this document\(elsewhere).")
         }
     }
 
@@ -311,6 +346,9 @@ extension ShellModel {
     func goToMatchingInBuffer(caretByte: Int) {
         switch Navigation.matchingRange(in: documents, activePath: activePath, caretByte: caretByte) {
         case .notFound(let why):
+            // A reference whose label is in a file of the include tree that
+            // is not open (#2741: `\cref{sec:x}` to an unopened chapter).
+            if let key = Navigation.referenceKey(in: activeText, caretByte: caretByte), revealUnopenedLabel(key) { return }
             navigationNote = why
         case .found(let path, let range, let note):
             guard let text = documents.first(where: { $0.path == path })?.text,
@@ -324,6 +362,27 @@ extension ShellModel {
             caretLengthUTF16 = ns.length
             navigationNote = note
         }
+    }
+
+    /// Opens the include tree's unopened file that holds `\label{key}` and
+    /// selects the label in the text as opened. false: no such file.
+    func revealUnopenedLabel(_ key: String) -> Bool {
+        func label(in text: String) -> Navigation.CommandUse? {
+            Navigation.commandUses(in: text).first { $0.name == "label" && $0.arg == key }
+        }
+        guard let doc = unopenedTreeDocuments().first(where: { label(in: $0.text) != nil }) else { return false }
+        navigationNote = "Opening \(doc.path) for \\label{\(key)}…"
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let opened = await self.openAndSwitch(doc.path, role: .included(from: self.project.entryPath)) { self.navigationNote = $0 }
+            guard opened, self.activePath == doc.path, let use = label(in: self.activeText),
+                  case .selected(let ns, _) = Navigation.editorRange(start: use.range.start, end: use.range.end, in: self.activeText, path: doc.path) else { return }
+            self.selection = .init(path: doc.path, nsRange: ns, token: (self.selection?.token ?? 0) + 1)
+            self.caretUTF16 = ns.location
+            self.caretLengthUTF16 = ns.length
+            self.navigationNote = "Definition of \(key): \\label at byte \(use.range.start) in \(doc.path)."
+        }
+        return true
     }
 
     /// ⌘⇧] / ⌘⇧[: step through the underlined diagnostics (`editorMarkReport`,
