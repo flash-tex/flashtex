@@ -409,14 +409,48 @@ struct SourceEditorView: NSViewRepresentable {
         /// Count of passes that painted something (tests and evidence).
         private(set) var paints = 0
 
+        /// What one mark paints, as the layout manager holds it: its range (moved with the edits
+        /// made since), the attributes' kind (gap, warning, error) and tooltip.
+        struct Shown: Hashable {
+            var range: NSRange
+            let kind: Int
+            let toolTip: String
+        }
+        /// The marks painted inside `painted`, in paint order, moved with edits (`noteEdit`).
+        private var shown: [Shown] = []
+        /// Ranges whose attributes an edit left uncertain (inserted text, marks the edit touched).
+        private var unsure: [NSRange] = []
+        /// Passes that repainted only what changed (tests and evidence).
+        private(set) var partialPaints = 0
+
         /// New marks (or a text reset, which drops all temporary attributes).
+        ///
+        /// Only the characters whose marks changed are repainted (#2144): clearing and repainting
+        /// the whole window invalidated the display of everything visible, and every compile's
+        /// rebased marks did that, so the editor redrew its whole surface after each key.
         func update(_ new: [EditorDiagnostics.Mark], in tv: NSTextView, reset: Bool) {
             guard reset || new != marks else { return }
             guard let lm = tv.layoutManager else { return }
+            let length = tv.textStorage?.length ?? 0
+            let whole = NSRange(location: 0, length: length)
+            if !reset, let dirty = changed(new, length: length) {
+                var touched = false
+                for d in dirty {
+                    for range in painted {
+                        let w = NSIntersectionRange(NSIntersectionRange(d, range), whole)
+                        guard w.length > 0 else { continue }
+                        if Self.paint(new, window: w, length: length, layoutManager: lm) { touched = true }
+                    }
+                }
+                if touched { paints += 1; partialPaints += 1 }
+                marks = new
+                unsure = []
+                extend(to: Self.window(for: tv), in: tv, layoutManager: lm)
+                return
+            }
             if !reset {
                 // Clear only what was painted; the layout manager kept these
                 // ranges aligned with edits made since.
-                let whole = NSRange(location: 0, length: tv.textStorage?.length ?? 0)
                 for range in painted {
                     let stale = NSIntersectionRange(range, whole)
                     guard stale.length > 0 else { continue }
@@ -425,7 +459,52 @@ struct SourceEditorView: NSViewRepresentable {
             }
             painted = []
             marks = new
+            unsure = []
             extend(to: Self.window(for: tv), in: tv, layoutManager: lm)
+        }
+
+        /// The ranges to repaint for `new`: where a painted mark went away or a new one appears,
+        /// plus what edits left uncertain. Nil when only a whole repaint is right (nothing painted,
+        /// a mark painted twice, or the unchanged marks painted in another order).
+        private func changed(_ new: [EditorDiagnostics.Mark], length: Int) -> [NSRange]? {
+            guard !painted.isEmpty else { return nil }
+            let next = Self.shown(new, in: painted, length: length)
+            let before = Set(shown), after = Set(next)
+            guard before.count == shown.count, after.count == next.count else { return nil }
+            guard shown.filter(after.contains) == next.filter(before.contains) else { return nil }
+            var dirty = unsure
+            for m in shown where !after.contains(m) { dirty.append(m.range) }
+            for m in next where !before.contains(m) { dirty.append(m.range) }
+            dirty = Self.merged(dirty)
+            // Each paint scans every mark: many scattered changes paint their hull once.
+            if dirty.count > 16, let first = dirty.first, let last = dirty.last {
+                dirty = [NSUnionRange(first, last)]
+            }
+            return dirty
+        }
+
+        /// What `marks` paint inside `painted`, in paint order (`paint`).
+        static func shown(_ marks: [EditorDiagnostics.Mark], in painted: [NSRange], length: Int) -> [Shown] {
+            var out: [Shown] = []
+            for m in marks {
+                let r = m.nsRange
+                guard r.location >= 0, r.length > 0, NSMaxRange(r) <= length,
+                      painted.contains(where: { NSIntersectionRange(r, $0).length > 0 }) else { continue }
+                let kind = m.isGap ? 0 : m.severity == .warning ? 1 : m.severity == .error ? 2 : -1
+                if kind >= 0 { out.append(Shown(range: r, kind: kind, toolTip: m.toolTip)) }
+            }
+            return out
+        }
+
+        /// `range` after replacing `edit` with `replacementLength` units: moved when wholly after
+        /// it, kept when wholly before, else grown to cover the edit's new text.
+        static func moved(_ range: NSRange, by edit: NSRange, replacementLength: Int) -> NSRange {
+            let delta = replacementLength - edit.length
+            if NSMaxRange(range) < edit.location { return range }
+            if range.location > NSMaxRange(edit) { return NSRange(location: range.location + delta, length: range.length) }
+            let start = min(range.location, edit.location)
+            let end = max(NSMaxRange(range) + delta, edit.location + replacementLength, start)
+            return NSRange(location: start, length: end - start)
         }
 
         /// The view scrolled: paint marks over any part of the new window not yet painted.
@@ -446,6 +525,21 @@ struct SourceEditorView: NSViewRepresentable {
                 painted[i].length += growth
             }
             painted = Self.merged(painted)
+            // Marks wholly before or after the edit moved with their characters; the rest, and
+            // the new text (it may have taken a neighbour's attributes), are repainted next update.
+            unsure = unsure.map { Self.moved($0, by: range, replacementLength: replacementLength) }
+            unsure.append(NSRange(location: range.location, length: replacementLength))
+            var kept: [Shown] = []
+            kept.reserveCapacity(shown.count)
+            for var m in shown {
+                let r = Self.moved(m.range, by: range, replacementLength: replacementLength)
+                if r.length == m.range.length, NSMaxRange(m.range) < range.location || m.range.location > NSMaxRange(range) {
+                    m.range = r; kept.append(m)
+                } else {
+                    unsure.append(r)
+                }
+            }
+            shown = kept
         }
 
         /// Parts of `window` not covered by `painted`.
@@ -474,6 +568,7 @@ struct SourceEditorView: NSViewRepresentable {
                 paints += 1
             }
             painted = Self.merged(painted + [window])
+            shown = Self.shown(marks, in: painted, length: length)
         }
 
         /// Sorted union of `ranges` (overlapping or adjacent ranges merged).
@@ -505,8 +600,10 @@ struct SourceEditorView: NSViewRepresentable {
         /// Clears this painter's keys over `window` and paints every mark that
         /// intersects it (clipped to the text). Errors are applied after
         /// warnings so an error wins where they overlap.
-        static func paint(_ marks: [EditorDiagnostics.Mark], window: NSRange, length: Int, layoutManager lm: NSLayoutManager) {
-            guard window.length > 0 else { return }
+        /// Returns whether any mark was painted (not only cleared).
+        @discardableResult
+        static func paint(_ marks: [EditorDiagnostics.Mark], window: NSRange, length: Int, layoutManager lm: NSLayoutManager) -> Bool {
+            guard window.length > 0 else { return false }
             for key in keys { lm.removeTemporaryAttribute(key, forCharacterRange: window) }
             let warningAttrs = attributes(for: .warning), errorAttrs = attributes(for: .error)
             // Gaps (FlashTeX does not implement this) go first so a real
@@ -520,7 +617,7 @@ struct SourceEditorView: NSViewRepresentable {
                 let r = m.nsRange
                 return r.location >= 0 && r.length > 0 && NSMaxRange(r) <= length && NSIntersectionRange(r, window).length > 0
             }
-            guard !inWindow.isEmpty else { return }
+            guard !inWindow.isEmpty else { return false }
             for severity in [RuntimeV1.Severity?.none, .warning, .error] {
                 let base = severity == .error ? errorAttrs : severity == .warning ? warningAttrs : gapAttrs
                 for mark in inWindow where (severity == nil) == mark.isGap && (severity == nil || mark.severity == severity) {
@@ -530,6 +627,7 @@ struct SourceEditorView: NSViewRepresentable {
                     lm.addTemporaryAttributes(attrs, forCharacterRange: clipped)
                 }
             }
+            return true
         }
 
         private static func attributes(for severity: RuntimeV1.Severity) -> [NSAttributedString.Key: Any] {
