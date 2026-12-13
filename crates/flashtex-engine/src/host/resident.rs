@@ -2925,6 +2925,10 @@ mod tests {
     /// The next edit applies to the file as it is, not to the stale copy;
     /// and once the tick has passed, the copy is signed again without the
     /// bytes being compared at every edit.
+    // Unix only, like the other tests of `apply_changes`: elsewhere it
+    // refuses every buffer and edit (it writes only through a pinned root
+    // directory, which needs openat; see the test below).
+    #[cfg(unix)]
     #[test]
     #[cfg(unix)]
     fn an_edit_applies_to_another_program_s_write_within_the_tick() {
@@ -2974,6 +2978,35 @@ mod tests {
         written.insert(path.clone(), (s, std::sync::Arc::new(stale)));
         super::apply_changes(&dir, &edit(16, ">"), &mut written).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"<ONE! TWO THREE\n>");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Off Unix there are no rooted file operations, so `apply_changes`
+    /// fails closed: an edit or a buffer is an error and the file is left
+    /// alone; a request with neither is fine.
+    #[cfg(not(unix))]
+    #[test]
+    fn without_rooted_file_operations_edits_are_refused() {
+        use flashtex_display_list::json::{obj, s as js, Json};
+        let dir = std::env::temp_dir().join(format!("ftx-apply-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.tex");
+        std::fs::write(&path, "one two three\n").unwrap();
+        let edit = obj([(
+            "edits",
+            Json::Arr(vec![obj([
+                ("path", js("m.tex")),
+                ("offset", Json::Int(3)),
+                ("delete", Json::Int(0)),
+                ("insert", js("!")),
+            ])]),
+        )]);
+        let mut written = super::Written::new();
+        assert!(super::apply_changes(&dir, &edit, &mut written).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"one two three\n");
+        let none = obj([("edits", Json::Arr(vec![]))]);
+        assert!(super::apply_changes(&dir, &none, &mut written).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
