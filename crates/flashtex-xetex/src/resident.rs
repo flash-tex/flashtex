@@ -1378,6 +1378,7 @@ impl Engine {
                                     reads: c.reads,
                                     dorm: c.dorm,
                                     regs: c.regs,
+                                    warns: c.warns,
                                 })
                                 .collect();
                             let tables = g.host.dl.tables();
@@ -1437,6 +1438,7 @@ impl Engine {
                                         dormant: None,
                                         regs: self.regs.clone(),
                                         reg_jump: None,
+                                        raise: None,
                                     });
                                     g.term_out = AlphaFile::captured_terminal();
                                     g.restore_record(rec, base)
@@ -1574,6 +1576,10 @@ impl Engine {
             _ => crate::regtrack::Log::default(),
         };
         g.host.regs.on = want_pages && start.in_body() && crate::regtrack::enabled();
+        g.host.warns = match start {
+            Start::Page(i) => self.pages[i].warns,
+            _ => [0, 0],
+        };
         // the source map, when the display list is made (a restored state
         // made it alike: `start_for`)
         let mem_len = g.mem.len();
@@ -1629,6 +1635,9 @@ impl Engine {
             None
         };
         let mut g_regs = std::mem::take(&mut g.host.regs);
+        if crate::conv::on() {
+            eprintln!("[conv] end: history {}", g.history);
+        }
         let mut rep = Report {
             start,
             s0_note,

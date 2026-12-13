@@ -2787,6 +2787,7 @@ impl Globals {
         if ((self.eqtb[crate::ix::U(((7892293i32) - 1) as usize)].int() <= 0i32) && (self.selector == term_and_log)) {
             {
                 self.selector = (self.selector).wrapping_sub(1i32);
+                self.flashtex_warned(warning_issued);
                 if (self.history == spotless) {
                     self.history = warning_issued;
                 }

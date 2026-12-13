@@ -51,6 +51,8 @@ pub struct OldPage {
     pub dorm: flashtex_engine::dormant::Dorm,
     /// The register log's length then (`PageCk::regs`).
     pub regs: usize,
+    /// `PageCk::warns`.
+    pub warns: [u64; 2],
 }
 
 /// An edit of a user's file: bytes `prefix..old_end` of the old text
@@ -131,6 +133,58 @@ pub struct Old {
     /// (`crate::regtrack`): their new words, and where the jump goes on
     /// from (an index into `pages`).
     pub reg_jump: Option<(Vec<(usize, u64)>, usize)>,
+    /// The claim's test passed but for `history`, higher in the new run
+    /// ([`Raise`]).
+    pub raise: Option<Raise>,
+}
+
+/// `history` (xetex.web §76) only rises during a run (`begin_diagnostic`
+/// and `error` raise it to a level, and nothing reads it before the run's
+/// end but `confusion` and the fatal stops, which end the run). Where it is
+/// all that differs at the comparison point, each of the old run's later
+/// states is the new run's with its `history` at the larger of the new
+/// run's and the levels the old run raised it to since: the new run's
+/// where that is higher than the old run's (the old run's later raises are
+/// in both), else counted (`changes/history.ch`, `PageCk::warns`). The
+/// jump puts it there (`Arena::map_from`).
+#[derive(Clone, Copy, Debug)]
+pub struct Raise {
+    /// The word holding `history`, and the bit where it starts.
+    pub off: usize,
+    pub shift: u32,
+    /// The new run's level.
+    pub level: i32,
+    /// Lower than the old run's.
+    pub lower: bool,
+}
+
+impl Raise {
+    /// Word `v` with its `history` `f` of what it is.
+    fn with(&self, v: u64, f: impl Fn(i32) -> i32) -> u64 {
+        let h = f((v >> self.shift) as u32 as i32);
+        v & !(0xffff_ffffu64 << self.shift) | (h as u32 as u64) << self.shift
+    }
+
+    /// The level the old run raised `history` to between two page
+    /// checkpoints (`PageCk::warns` there).
+    pub fn raised(a: [u64; 2], b: [u64; 2]) -> i32 {
+        if b[1] != a[1] {
+            2
+        } else if b[0] != a[0] {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+impl Globals {
+    /// `history` is raised to at least `l` here (`changes/history.ch`).
+    #[inline(never)]
+    pub fn flashtex_warned(&mut self, l: i32) {
+        let k = usize::from(l >= 2);
+        self.host.warns[k] = self.host.warns[k].wrapping_add(1);
+    }
 }
 
 impl Old {
@@ -229,7 +283,8 @@ impl Globals {
                 let t = Instant::now();
                 let mut dormant = None;
                 let mut reg_jump = None;
-                let r = self.conv_check(&c, i, &mut dormant, &mut reg_jump);
+                let mut raise = None;
+                let r = self.conv_check(&c, i, &mut dormant, &mut reg_jump, &mut raise);
                 let ms = t.elapsed().as_secs_f64() * 1e3;
                 if on() {
                     eprintln!("[conv] page {pages}: {r:?} ({ms:.2} ms)");
@@ -239,6 +294,9 @@ impl Globals {
                             d.words.len(),
                             c.pages[d.to].pages
                         );
+                    }
+                    if let Some(h) = &raise {
+                        eprintln!("[conv]   history: {} from here on", h.level);
                     }
                     if let Some((w, to)) = &reg_jump {
                         eprintln!(
@@ -254,6 +312,7 @@ impl Globals {
                     c.claim = Some((pages, i));
                     c.dormant = dormant;
                     c.reg_jump = reg_jump;
+                    c.raise = raise;
                     if jumps() {
                         let t = Instant::now();
                         match self.conv_jump(&mut c, i) {
@@ -380,6 +439,7 @@ impl Globals {
         let new_ck = r.pages.last().ok_or("no page checkpoint")?;
         let (new_rec, new_reads, new_opens) = (new_ck.rec.clone(), new_ck.reads, new_ck.opens);
         let new_regs = new_ck.regs;
+        let new_warns = new_ck.warns;
         let out = self.host.out.as_ref().ok_or("no output")?;
         if out.doc.pages.len() != k || new_ck.pages != k {
             return Err("the document's pages are not the run's".into());
@@ -492,6 +552,9 @@ impl Globals {
                 opens: shift(p.opens, opens_delta),
                 dorm: p.dorm,
                 regs: p.regs - op.regs + new_regs,
+                warns: [0, 1].map(|k| {
+                    p.warns[k].wrapping_sub(op.warns[k]).wrapping_add(new_warns[k])
+                }),
             });
         }
         let op_dorm = op.dorm;
@@ -507,6 +570,7 @@ impl Globals {
         if self.host.regs.ev.len() != new_regs || !c.regs.whole(op.regs, l.regs) {
             return Err("the register logs are not as the records say".into());
         }
+        let carried_warns = carried.last().map(|p| p.warns);
         let l_rec = carried
             .last()
             .map(|p| p.rec.clone())
@@ -545,6 +609,10 @@ impl Globals {
         let (op_id, l_id) = (op.id, l.id);
         let (op_reads, l_reads) = (op.reads, l.reads);
         let (op_regs, l_regs) = (op.regs, l.regs);
+        let raise = c.raise;
+        let op_warns = op.warns;
+        let raises: Vec<(CheckpointId, [u64; 2])> =
+            c.pages[i + 1..=j].iter().map(|p| (p.id, p.warns)).collect();
         let branch = c.branch.take().expect("checked");
 
         // ---- from here on the state changes: a failure ends the run ----
@@ -562,6 +630,28 @@ impl Globals {
         // (and the unread registers' new values, `crate::regtrack`)
         if let Err(e) = self.arena.set_from(op_id, &dormant_words) {
             fail("the dormant line", e);
+        }
+        // (and `history`: [`Raise`])
+        if let Some(r) = raise {
+            let mut put = |id, f: &dyn Fn(i32) -> i32| {
+                if let Err(e) = self.arena.map_from(id, r.off, &|v| r.with(v, f)) {
+                    fail("history", e);
+                }
+            };
+            if r.lower {
+                // the new run's level, then the old run's raises since
+                put(op_id, &|_| r.level);
+                let mut at = r.level;
+                for (id, warns) in &raises {
+                    let l = Raise::raised(op_warns, *warns);
+                    if l > at {
+                        at = l;
+                        put(*id, &|h| h.max(l));
+                    }
+                }
+            } else {
+                put(op_id, &|h| h.max(r.level));
+            }
         }
         for (p, v) in contents {
             if let Err(e) = std::fs::write(&p, v) {
@@ -590,6 +680,12 @@ impl Globals {
             .regs
             .ev
             .extend_from_slice(&c.regs.ev[op_regs..l_regs]);
+        self.host.regs.at_checkpoint();
+        // (and the raises of `history`, counted as the carried checkpoints
+        // count them)
+        if let Some(last) = carried_warns {
+            self.host.warns = last;
+        }
         // the old run's pages, taken over or built again into this run's
         // document
         let t_state = t_jump.elapsed();
@@ -654,6 +750,7 @@ impl Globals {
         i: usize,
         dormant: &mut Option<crate::dormant::Jump>,
         reg_jump: &mut Option<(Vec<(usize, u64)>, usize)>,
+        raise: &mut Option<Raise>,
     ) -> Result<usize, String> {
         let op = &c.pages[i];
         let new = &self
@@ -822,16 +919,32 @@ impl Globals {
         };
         // (registers 0..255 whose value the old run does not read from
         // here on, set aside: `crate::regtrack`)
-        let (regs, left): (Vec<WordDiff>, Vec<WordDiff>) = left.into_iter().partition(|w| {
+        let (regs, mut left): (Vec<WordDiff>, Vec<WordDiff>) = left.into_iter().partition(|w| {
             crate::regtrack::enabled()
                 && w.region == "eqtb"
                 && crate::regtrack::reg_of(w.index as i32 + 1).is_some()
         });
-        let reg_to = if regs.is_empty() {
-            None
-        } else {
-            Some(reg_reach(c, i, &regs)?)
-        };
+        // (`history`: [`Raise`])
+        if let Some(h) = layout.iter().find(|s| s.name == "history") {
+            let at = left.iter().position(|w| {
+                w.scalar.is_some()
+                    && h.size == 4
+                    && h.off >= w.index
+                    && h.off + 4 <= w.index + 8
+                    && flashtex_engine::dormant::bytes_within(w.old ^ w.new, w.index, &[(h.off, 4)])
+            });
+            if let Some(k) = at {
+                let w = left.remove(k);
+                let shift = 8 * (h.off - w.index) as u32;
+                let (old, new) = ((w.old >> shift) as u32 as i32, (w.new >> shift) as u32 as i32);
+                *raise = Some(Raise {
+                    off: w.off,
+                    shift,
+                    level: new,
+                    lower: new < old,
+                });
+            }
+        }
         // (past a dormant line no state is equal, so an `eqtb` entry whose
         // type or level differs -- the structural comparison compares both
         // exactly -- ends the test before the walk)
@@ -994,8 +1107,10 @@ impl Globals {
         };
         // the registers: the old run's pages are the new run's up to its
         // last page checkpoint before it reads one (`crate::regtrack`)
-        match (r, reg_to) {
-            (Ok(n), Some(to)) => {
+        // (followed only where nothing else differs: the log is long)
+        match r {
+            Ok(n) if !regs.is_empty() => {
+                let to = reg_reach(c, i, &regs)?;
                 let t = c
                     .target(i)
                     .min(to)
@@ -1016,7 +1131,7 @@ impl Globals {
                 *reg_jump = Some((regs.iter().map(|w| (w.off, w.new)).collect(), to));
                 Ok(n)
             }
-            (r, _) => r,
+            r => r,
         }
     }
 }

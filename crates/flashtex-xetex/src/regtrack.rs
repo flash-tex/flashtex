@@ -67,6 +67,9 @@ pub struct Log {
     pub ev: Vec<Ev>,
     /// Where the log stopped, if it did.
     pub full_at: Option<usize>,
+    /// Each register's last event since the last page checkpoint was a
+    /// read (another read adds nothing to [`follow`]).
+    read_last: Vec<bool>,
 }
 
 impl Log {
@@ -74,6 +77,14 @@ impl Log {
         if self.full_at.is_some() {
             return;
         }
+        if self.read_last.is_empty() {
+            self.read_last = vec![false; 512];
+        }
+        let r = &mut self.read_last[e.reg as usize];
+        if e.kind == READ && *r {
+            return;
+        }
+        *r = e.kind == READ;
         if self.ev.len() >= CAP {
             self.full_at = Some(self.ev.len());
             return;
@@ -88,7 +99,14 @@ impl Log {
             on: true,
             ev: self.ev[..n].to_vec(),
             full_at: self.full_at.filter(|&f| f <= n),
+            read_last: vec![],
         }
+    }
+
+    /// A page checkpoint: [`follow`] may start here, so the next read of
+    /// each register is logged.
+    pub fn at_checkpoint(&mut self) {
+        self.read_last.fill(false);
     }
 
     /// Whether the events `a..b` are all kept.

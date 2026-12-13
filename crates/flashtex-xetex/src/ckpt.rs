@@ -71,6 +71,8 @@ pub struct PageCk {
     pub dorm: flashtex_engine::dormant::Dorm,
     /// The register log's length then (`crate::regtrack`).
     pub regs: usize,
+    /// `Host::warns` then.
+    pub warns: [u64; 2],
 }
 
 /// The run's state outside the word space that a checkpoint keeps besides
@@ -403,6 +405,7 @@ impl Globals {
         self.dorm_arm();
         let dorm = self.dorm_record();
         let regs = self.host.regs.ev.len();
+        self.host.regs.at_checkpoint();
         let id = self.checkpoint();
         if let Some(r) = self.host.resident.as_mut() {
             let opens = r.opens.len();
@@ -415,6 +418,7 @@ impl Globals {
                 opens,
                 dorm,
                 regs,
+                warns: self.host.warns,
             });
         }
         self.conv_test(pages);

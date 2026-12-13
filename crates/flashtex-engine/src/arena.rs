@@ -2863,6 +2863,19 @@ impl Arena {
         self.rewrite_from(from, &offs, &|i, _| words[i].1, "set_from")
     }
 
+    /// Put `f` of each copy of the 8-byte word at `off` in its place, in
+    /// the state at checkpoint `from`, at every later checkpoint of the live
+    /// chain and in the live state, as `or_from` adds bits (a level that
+    /// only rises, raised from `from` on). Returns how many copies changed.
+    pub fn map_from(
+        &mut self,
+        from: CheckpointId,
+        off: usize,
+        f: &dyn Fn(u64) -> u64,
+    ) -> Result<usize, String> {
+        self.rewrite_from(from, &[off], &|_, v| f(v), "map_from")
+    }
+
     /// `or_from` and `set_from`: every copy of word `offs[i]` from `from`
     /// on, and the live word, becomes `f(i, itself)`.
     fn rewrite_from(
