@@ -17,13 +17,29 @@ struct DocumentTabBar: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 0) {
-                    ForEach(model.chrome.listing) { doc in // throttled, change-only copy (ShellChrome.swift): `project.listing` reads `documents` per keystroke
-                        DocumentTab(doc: doc, active: doc.path == model.activePath, kind: model.documentKinds.kind(of: doc.path))
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        ForEach(model.chrome.listing) { doc in // throttled, change-only copy (ShellChrome.swift): `project.listing` reads `documents` per keystroke
+                            DocumentTab(doc: doc, active: doc.path == model.activePath, kind: model.documentKinds.kind(of: doc.path))
+                                .id(doc.path)
+                        }
                     }
+                    .padding(.horizontal, DS.Space.s)
                 }
-                .padding(.horizontal, DS.Space.s)
+                // The active tab is always in view: switching from the
+                // palette, the sidebar or Go to Definition to a tab scrolled
+                // out of the bar left no tab highlighted (#2783).
+                .onChange(of: model.activePath) { _, path in proxy.scrollTo(path) }
+                .onChange(of: model.chrome.listing.count) { _, _ in proxy.scrollTo(model.activePath) }
+                .onAppear { proxy.scrollTo(model.activePath) }
+                // Overflow shows: tabs cut at an edge fade out there, inside
+                // the bar's own padding, so a bar that fits looks the same.
+                .mask(HStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: DS.Space.s)
+                    Rectangle()
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: DS.Space.s)
+                })
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Open documents")
