@@ -210,6 +210,7 @@ struct EditorPane: View {
                 userDefinition: { model.definitionSummary(forCommand: $0) }, // hover peek of \newcommand bodies (EditorNavigation.swift)
                 hoverContext: { model.editorHoverContext() }, // what \ref/\cite/\includegraphics resolve to (EditorHoverResolution.swift)
                 bibliographySources: { model.bibliographySources() }, // `\cite{` keys straight from the project's .bib files (BibScanner.swift)
+                labelSources: { model.labelSources() }, // `\ref{`/`\cref{` labels from the project's other files (ProjectLabels.swift)
                 projectDocumentClass: { model.project.entryDocumentClass }, // `\frametitle` in a beamer deck's included slide file (Completion.swift)
                 texpandProject: { model.texpandProject }, // TeXpand's root file, packages and texpand.toml (ShellModel+TeXpand.swift)
                 language: model.editorLanguage, // BibTeX colouring for a declared bibliography (SyntaxHighlighter.swift)

@@ -428,6 +428,14 @@ enum Completion {
         return .word(text: word, start: start, end: caretByte, context: context)
     }
 
+    /// Commands whose argument is a label: LaTeX's, amsmath's, hyperref's,
+    /// cleveref's (`\cref`, `\Cref`, ...), varioref's and nameref's. The
+    /// cleveref ones were missing, so `\cref{` offered nothing (#2693).
+    static let referenceCommands = ["ref", "eqref", "pageref", "autoref", "Autoref", "nameref", "Nameref",
+                                    "cref", "Cref", "cpageref", "Cpageref", "labelcref", "labelcpageref",
+                                    "crefrange", "Crefrange", "cpagerefrange", "Cpagerefrange", "namecref", "nameCref",
+                                    "lcnamecref", "vref", "Vref", "vpageref", "fullref"]
+
     /// What the word starting at `start` completes, judged by the argument
     /// opener immediately before it.
     private static func context(in b: UnsafeBufferPointer<UInt8>, before start: Int) -> Token.Context {
@@ -445,10 +453,7 @@ enum Completion {
         if endsWith(b, upTo: end, suffix: "\\begin") { return .beginEnvironment }
         if endsWith(b, upTo: end, suffix: "\\end") { return .endEnvironment }
         if endsWith(b, upTo: end, suffix: "\\label") { return .label }
-        if endsWith(b, upTo: end, suffix: "\\ref") || endsWith(b, upTo: end, suffix: "\\eqref")
-            || endsWith(b, upTo: end, suffix: "\\pageref") || endsWith(b, upTo: end, suffix: "\\autoref") {
-            return .reference
-        }
+        if referenceCommands.contains(where: { endsWith(b, upTo: end, suffix: "\\" + $0) }) { return .reference }
         if citationCommands.contains(where: { endsWith(b, upTo: end, suffix: "\\" + $0) }) { return .citation }
         if packageCommands.contains(where: { endsWith(b, upTo: end, suffix: "\\" + $0) }) { return .package }
         if classCommands.contains(where: { endsWith(b, upTo: end, suffix: "\\" + $0) }) { return .documentClass }
@@ -752,7 +757,8 @@ enum Completion {
                             supported: [String] = defaultSupported, projectFiles: [String] = [],
                             graphicsFiles: [String] = [], recentEnvironments: [String] = [],
                             declaredElsewhere: [String] = [], mathMode: Bool? = nil,
-                            bibliographyEntries: [BibScanner.Entry] = [], projectClass: String? = nil,
+                            bibliographyEntries: [BibScanner.Entry] = [], projectLabels: [ProjectLabels.Label] = [],
+                            projectClass: String? = nil,
                             indentUnit: String = "", environmentRules: EnvironmentEditingRules = .conventional,
                             fontFamilies: [String] = [],
                             packageMode: Bool = false, atLetter: Bool = false, projectPackageFiles: [String] = [],
@@ -775,7 +781,7 @@ enum Completion {
                                              indentUnit: indentUnit, rules: environmentRules,
                                              packageEnvironments: packageDeclarations.filter { $0.declaration.kind == .environment })
             case .reference:
-                out = referenceSuggestions(prefix: prefix, text: text, metadata: metadata)
+                out = referenceSuggestions(prefix: prefix, text: text, metadata: metadata, projectLabels: projectLabels)
             case .citation:
                 out = citationSuggestions(prefix: prefix, text: text, metadata: metadata, bibliographyEntries: bibliographyEntries)
             case .label:
@@ -1233,7 +1239,8 @@ enum Completion {
         }
     }
 
-    private static func referenceSuggestions(prefix: String, text: String, metadata: Metadata?) -> [Suggestion] {
+    private static func referenceSuggestions(prefix: String, text: String, metadata: Metadata?,
+                                             projectLabels: [ProjectLabels.Label] = []) -> [Suggestion] {
         var seen = Set<String>()
         var out: [Suggestion] = []
         for label in labels(in: text) where matchRank(label, prefix: prefix) != nil && seen.insert(label).inserted {
@@ -1242,6 +1249,10 @@ enum Completion {
                 detail += " — undefined when revision \(metadata.revision) compiled"
             }
             out.append(Suggestion(label: label, insertText: label + "}", kind: .reference, detail: detail))
+        }
+        // The project's other files, read directly (ProjectLabels.swift).
+        for item in projectLabels where matchRank(item.name, prefix: prefix) != nil && seen.insert(item.name).inserted {
+            out.append(Suggestion(label: item.name, insertText: item.name + "}", kind: .reference, detail: "\\label in \(item.path)"))
         }
         // Labels the project index knows from other documents of the project.
         if let metadata {
@@ -2274,6 +2285,9 @@ final class CompletionScheduler {
         /// by the job, and only when the caret is in a `\cite{` argument.
         /// Nil (a bare text view) reads nothing.
         var bibliography: BibScanner.Sources? = nil
+        /// The project's other files' `\label`s (`ProjectLabels.Sources`):
+        /// read by the job, and only when the caret is in a reference argument.
+        var labels: ProjectLabels.Sources? = nil
         /// Whether the caret is in math mode (`Completion.isMathMode`), decided
         /// on the main thread where the editor's syntax model is in sync; nil
         /// when no model answered (a bare text view), which filters nothing.
@@ -2391,12 +2405,15 @@ final class CompletionScheduler {
             var declaredElsewhere: [String] = []
             var packageDeclarations: [Completion.PackageDeclaration] = []
             var bibliographyEntries: [BibScanner.Entry] = []
+            var projectLabels: [ProjectLabels.Label] = []
             if !job.isCancelled {
                 switch Completion.token(in: request.text, caretUTF16: request.caretUTF16, atLetter: request.atLetter) {
                 case .word(_, _, _, .graphics)?:
                     if let root = request.graphicsRoot { graphics = Completion.graphicsFiles(under: root) }
                 case .word(_, _, _, .font)?:
                     fontFamilies = InstalledFonts.families(tool: request.fontLister)
+                case .word(_, _, _, .reference)?:
+                    if let sources = request.labels { projectLabels = ProjectLabels.labels(for: sources, cancelled: { job.isCancelled }) }
                 case .word(_, _, _, .citation)?:
                     if let sources = request.bibliography { bibliographyEntries = BibScanner.entries(for: sources, cancelled: { job.isCancelled }) }
                 case .command?:
@@ -2414,6 +2431,7 @@ final class CompletionScheduler {
                                                                      recentEnvironments: request.recentEnvironments,
                                                                      declaredElsewhere: declaredElsewhere, mathMode: request.mathMode,
                                                                      bibliographyEntries: bibliographyEntries,
+                                                                     projectLabels: projectLabels,
                                                                      projectClass: request.projectClass,
                                                                      indentUnit: request.indentUnit,
                                                                      environmentRules: request.environmentRules,
@@ -3071,6 +3089,8 @@ final class CompletingTextView: NSTextView {
     /// asked on the main thread when the list is requested and read by the
     /// job off-main. A bare text view has none.
     var bibliographySources: () -> BibScanner.Sources? = { nil }
+    /// The project's other files, for `\ref{`/`\cref{` labels (`ShellModel.labelSources`).
+    var labelSources: () -> ProjectLabels.Sources? = { nil }
     /// The `\documentclass` of the project's root document
     /// (`ProjectDocuments.entryDocumentClass`), asked on the main thread when
     /// the list is requested: what gates beamer's and letter's commands in an
@@ -3644,6 +3664,7 @@ final class CompletingTextView: NSTextView {
         // The engine's definitions when the last result carried them, whatever
         // its revision: names and shapes do not move with document edits.
         request.packageRecords = compileResult?.metadata?.packages
+        request.labels = labelSources() // paths and buffer references; the job reads files only in a reference argument
         scheduler.schedule(request) { [weak self] outcome in
             self?.present(outcome, metadataRevision: metadata?.revision)
         }
