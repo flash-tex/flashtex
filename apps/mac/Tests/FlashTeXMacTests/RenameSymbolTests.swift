@@ -177,7 +177,7 @@ final class RenameSymbolTests: XCTestCase {
         let def = (m.activeText as NSString).range(of: "\\newcommand{\\hint}")
         XCTAssertEqual(m.selection?.path, "book/theorems.tex")
         XCTAssertEqual(m.selection?.nsRange.location, def.location)
-        XCTAssertTrue(m.navigationNote?.contains("in book/theorems.tex") == true, m.navigationNote ?? "")
+        XCTAssertEqual(m.navigationNote, "Definition: \\newcommand{\\hint}{#2} at line 2.")
 
         m.activePath = "book/q.tex"
         m.caretUTF16 = (m.activeText as NSString).range(of: "{cq}").location + 2
