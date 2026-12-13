@@ -1187,8 +1187,7 @@ public enum DL3Renderer {
     }
 
     /// A PDF page (the fallback for pages the display list cannot express).
-    /// Dark: the light rendering with lightness inverted and hue kept
-    /// (invert, then rotate hue by half a turn) — images included, as the
+    /// Dark: the light rendering through `darkPDF`, images included, as the
     /// PDF's pixels cannot be told apart from its ink.
     public static func rasterizeToSurface(pdfPage: CGPDFPage, scale: Double, appearance: DL3Appearance = .light,
                                           smoothFonts: Bool = false) -> IOSurface? {
@@ -1198,9 +1197,7 @@ public enum DL3Renderer {
             DL3Renderer.drawPDFPage(pdfPage, in: ctx)
         }
         guard appearance == .dark, let s else { return s }
-        let ci = CIImage(ioSurface: s)
-            .applyingFilter("CIColorInvert")
-            .applyingFilter("CIHueAdjust", parameters: [kCIInputAngleKey: Double.pi])
+        let ci = darkPDF(CIImage(ioSurface: s))
         let out = surface(widthPt: box.width, heightPt: box.height, scale: scale) { _ in }
         if let out {
             Self.ciContext.render(ci, to: out, bounds: CGRect(x: 0, y: 0, width: s.width, height: s.height),
@@ -1210,6 +1207,38 @@ public enum DL3Renderer {
     }
 
     static let ciContext = CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!])
+
+    /// A PDF page's pixels in the dark appearance: every colour through
+    /// `DL3Appearance.darken`, the mapping display-list pages draw their
+    /// colours with, as a colour cube. White becomes the dark ground (0.125)
+    /// and black ink light. It was an inversion with the hue turned back
+    /// (#2709): white went to pure black and colours came out lighter than
+    /// on display-list pages, so a beamer frame drawn from its PDF (a block)
+    /// flashed black with a pale title bar between dark-grey frames.
+    static func darkPDF(_ image: CIImage) -> CIImage {
+        image.applyingFilter("CIColorCubeWithColorSpace", parameters: [
+            "inputCubeDimension": darkCube.dimension,
+            "inputCubeData": darkCube.data,
+            "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB)!,
+        ])
+    }
+
+    /// `darkPDF`'s cube: `DL3Appearance.darken` sampled on a 32³ grid (red
+    /// fastest), opaque.
+    static let darkCube: (dimension: Int, data: Data) = {
+        let n = 32
+        var values = [Float]()
+        values.reserveCapacity(n * n * n * 4)
+        for b in 0..<n {
+            for g in 0..<n {
+                for r in 0..<n {
+                    let d = DL3Appearance.darken(r: Double(r) / Double(n - 1), g: Double(g) / Double(n - 1), b: Double(b) / Double(n - 1))
+                    values += [Float(d.0), Float(d.1), Float(d.2), 1]
+                }
+            }
+        }
+        return (n, values.withUnsafeBufferPointer { Data(buffer: $0) })
+    }()
 
     static func surface(widthPt: Double, heightPt: Double, scale: Double, background: CGColor = CGColor(gray: 1, alpha: 1),
                         smoothFonts: Bool = false, _ body: (CGContext) -> Void) -> IOSurface? {
