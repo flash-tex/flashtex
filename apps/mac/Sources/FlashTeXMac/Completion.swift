@@ -3028,6 +3028,21 @@ extension Completion.Kind {
 /// list. Rust metadata (`compileResult`, `accept(projectIndex:)`) is used only
 /// when bound to `editorRevision`, which the owner sets on every update.
 final class CompletingTextView: NSTextView {
+    /// A window that opens with the editor takes keys in it (#2713): with
+    /// nothing else focused (the window itself is the first responder) the
+    /// editor becomes it, so typing after opening a file from Finder goes
+    /// into the file instead of nowhere. A field or view the user (or the
+    /// window) already focused keeps the focus.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window, window.firstResponder === window || window.firstResponder == nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window, window.firstResponder === window || window.firstResponder == nil,
+                  self.isEditable || self.isSelectable else { return }
+            window.makeFirstResponder(self)
+        }
+    }
+
     /// Live Share: the session's typing undo step ends where AppKit's does
     /// (a capture insertion, an auto-closed pair's own step).
     override func breakUndoCoalescing() {
