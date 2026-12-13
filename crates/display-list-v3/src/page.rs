@@ -1120,6 +1120,18 @@ pub fn without_alpha(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
 /// The reason a stream gives for a soft mask it does not send (§4.10).
 pub const SMASK_UNSUPPORTED: &str = "gs /SMask";
 
+/// The reason a stream gives for stroked glyphs whose pen it does not send.
+pub const PEN_UNSUPPORTED: &str = "stroked text with a line state (LINE_STATE)";
+
+/// `body` for a reader that does not accept `line-state` (spec §11.4):
+/// each LINE_STATE item becomes an UNSUPPORTED one, as for a writer
+/// without LINE_STATE.
+pub fn without_line_state(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
+    without(kind, body, 1u64 << op::LINE_STATE, PEN_UNSUPPORTED, |i| {
+        matches!(i, Item::LineState(_))
+    })
+}
+
 /// The reason a stream gives for a fill in a pattern it does not send.
 pub const PATTERN_UNSUPPORTED: &str = "fill colour space";
 
@@ -1536,6 +1548,33 @@ mod tests {
         assert_eq!(q.items[0], Item::Unsupported(0));
         assert_eq!(q.items[2], Item::Unsupported(0));
         assert!(without_patterns(StreamKind::Page, &q.encode()).is_none());
+    }
+
+    /// A reader without `line-state` gets LINE_STATE as an UNSUPPORTED
+    /// item in an INCOMPLETE stream (spec §11.4).
+    #[test]
+    fn line_states_and_a_reader_without_them() {
+        let mut p = Page::new(StreamKind::Page, 0);
+        let pen = Stroke {
+            width: 4.08,
+            cap: 1,
+            join: 1,
+            miter: 10.0,
+            dash: vec![],
+            phase: 0.0,
+        };
+        p.items = vec![Item::TextRender(1), Item::LineState(pen)];
+        let body = p.encode();
+        assert_eq!(Page::decode(StreamKind::Page, &body).unwrap(), p);
+        let q = Page::decode(
+            StreamKind::Page,
+            &without_line_state(StreamKind::Page, &body).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(q.flags, flags::INCOMPLETE);
+        assert_eq!(q.unsupported, vec![PEN_UNSUPPORTED.to_string()]);
+        assert_eq!(q.items[1], Item::Unsupported(0));
+        assert!(without_line_state(StreamKind::Page, &q.encode()).is_none());
     }
 
     #[test]

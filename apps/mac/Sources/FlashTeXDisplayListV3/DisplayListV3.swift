@@ -39,6 +39,9 @@ public enum DL3 {
     /// The `HELLO` `accept` entry for FILL_PATTERN (§4.11): a fill in a
     /// tiling pattern (pgf's `pattern=`).
     public static let patternCapability = "pattern"
+    /// The `HELLO` `accept` entry for LINE_STATE (§11.4): the pen stroked
+    /// glyphs are drawn with (pdfrender's outlined text, bookcover's titles).
+    public static let lineStateCapability = "line-state"
     /// The host capability (`HELLO.capabilities`) for `TRIM`: the client
     /// sends TRIM only to a host that lists it.
     public static let trimCapability = "trim-v1"
@@ -189,10 +192,17 @@ public enum DL3Item: Equatable, Sendable {
     /// count; empty for a coloured pattern), in the stream's default space
     /// (§4.11, `accept` `pattern`); graphics state, as the fill colour.
     case fillPattern(dict: [UInt8], content: [UInt8], color: [Double])
+    /// From here on, glyphs drawn in text render mode 1 or 2 are stroked
+    /// with this pen, in stream space (§11.4, `accept` `line-state`);
+    /// graphics state. Until one, a new graphics state's pen.
+    case lineState(DL3Stroke)
 }
 
 public struct DL3Stroke: Equatable, Sendable {
     public var width: Double, cap: UInt8, join: UInt8, miter: Double, dash: [Double], phase: Double
+    public init(width: Double, cap: UInt8, join: UInt8, miter: Double, dash: [Double], phase: Double) {
+        self.width = width; self.cap = cap; self.join = join; self.miter = miter; self.dash = dash; self.phase = phase
+    }
 }
 
 public enum DL3Seg: Equatable, Sendable {
@@ -373,6 +383,16 @@ public struct DL3Page: Equatable, Sendable {
         return p
     }
 
+    /// A path's stroke, or a LINE_STATE (§4.4, §11.4): width, cap, join,
+    /// miter limit, the dashes, the phase.
+    static func decodeStroke(_ d: inout DL3Reader) throws -> DL3Stroke {
+        let width = try d.f64(), cap = try d.u8(), join = try d.u8(), miter = try d.f64()
+        let nd = Int(try d.u16())
+        var dash: [Double] = []
+        for _ in 0 ..< nd { dash.append(try d.f64()) }
+        return DL3Stroke(width: width, cap: cap, join: join, miter: miter, dash: dash, phase: try d.f64())
+    }
+
     static func decodePaths(_ d: inout DL3Reader) throws -> [DL3Path] {
         let n = try d.count(9)
         var out: [DL3Path] = []
@@ -381,13 +401,7 @@ public struct DL3Page: Equatable, Sendable {
             let paint = try d.u8()
             let matrix = try d.u32()
             var stroke: DL3Stroke?
-            if paint & DL3Path.Paint.stroke != 0 {
-                let width = try d.f64(), cap = try d.u8(), join = try d.u8(), miter = try d.f64()
-                let nd = Int(try d.u16())
-                var dash: [Double] = []
-                for _ in 0 ..< nd { dash.append(try d.f64()) }
-                stroke = DL3Stroke(width: width, cap: cap, join: join, miter: miter, dash: dash, phase: try d.f64())
-            }
+            if paint & DL3Path.Paint.stroke != 0 { stroke = try decodeStroke(&d) }
             let ns = try d.count(1)
             var segs: [DL3Seg] = []
             segs.reserveCapacity(ns)
@@ -439,6 +453,7 @@ public struct DL3Page: Equatable, Sendable {
                 let m = try d.u32()
                 let n = Int(try d.u32())
                 out.append(.shading(matrix: m, dict: Array(try d.take(n))))
+            case 0x13: out.append(.lineState(try decodeStroke(&d)))
             case 0x16:
                 let dict = Array(try d.take(Int(try d.u32())))
                 let content = Array(try d.take(Int(try d.u32())))

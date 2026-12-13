@@ -100,6 +100,10 @@ public enum DL3Canonical {
             case .fillAlpha(let a): o += "ca \(b(a))\n"
             case .strokeAlpha(let a): o += "CA \(b(a))\n"
             case .softMask(let f, let m): o += "smask \(f) \(m)\n"
+            case .lineState(let s):
+                o += "ls \(b(s.width)) \(s.cap) \(s.join) \(b(s.miter)) \(s.dash.count)"
+                for x in s.dash { o += " " + b(x) }
+                o += " \(b(s.phase))\n"
             case .fillPattern(let d, let c, let v):
                 o += "pat \(String(decoding: d, as: UTF8.self)) \(String(decoding: c, as: UTF8.self))"
                 for x in v { o += " " + b(x) }
