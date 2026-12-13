@@ -116,6 +116,8 @@ struct SourceEditorView: NSViewRepresentable {
     /// (`BibScanner.entries(for:)`; `ShellModel.bibliographySources`). Read
     /// once per list request, not per keystroke; nil offers only the helper's keys.
     var bibliographySources: () -> BibScanner.Sources? = { nil }
+    /// The project's other files for `\ref{`/`\cref{` labels (ProjectLabels.swift; `ShellModel.labelSources`).
+    var labelSources: () -> ProjectLabels.Sources? = { nil }
     /// The `\documentclass` of the project's root document
     /// (`ProjectDocuments.entryDocumentClass`): what completion gates
     /// beamer's and letter's commands on in an included file that declares
@@ -233,6 +235,7 @@ struct SourceEditorView: NSViewRepresentable {
             hoverContext().otherDocuments.filter { !ProjectManifest.isPackagePath($0.path) }.map(\.text)
         }
         (tv as? CompletingTextView)?.bibliographySources = bibliographySources // `\cite{` from the project's .bib files (BibScanner.swift)
+        (tv as? CompletingTextView)?.labelSources = labelSources // `\ref{` labels from the project's other files (ProjectLabels.swift)
         (tv as? CompletingTextView)?.projectDocumentClass = projectDocumentClass // class-scoped commands in an included file (Completion.swift)
         (tv as? CompletingTextView)?.texpandProject = texpandProject // root file, packages, texpand.toml (TeXpandEditor.swift)
         if let m = projectIndexMetadata { _ = (tv as? CompletingTextView)?.accept(projectIndex: m) }
