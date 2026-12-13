@@ -490,6 +490,15 @@ final class VimMode {
     }
 
     /// Normal mode never rests past the last character of a non-empty line.
+    /// After `u` / `⌃R`: NSTextView selects the text an undo restored, and
+    /// NORMAL mode kept that selection, so the next `i` + key replaced it
+    /// (#2775: `dw u iQ` deleted the word). The caret goes to the start of
+    /// the change, as in vim.
+    private func collapseAfterUndo() {
+        if let sel = textView?.selectedRange(), sel.length > 0 { setCaret(sel.location) }
+        clampNormalCaret()
+    }
+
     private func clampNormalCaret() {
         let c = caret
         if c > 0, c == lineEnd(c), c > lineStart(c) { setCaret(c - 1) }
@@ -825,7 +834,7 @@ final class VimMode {
             case "u": moveLines(by: -(pageLines() / 2) * (n ?? 1)); return true
             case "f": moveLines(by: pageLines() * (n ?? 1)); return true
             case "b": moveLines(by: -pageLines() * (n ?? 1)); return true
-            case "r": textView?.undoManager?.redo(); clampNormalCaret(); return true
+            case "r": textView?.undoManager?.redo(); collapseAfterUndo(); return true
             case "o": jumpBack(); return true
             case "i": jumpForward(); return true
             case "a": beginRecording(key); incrementNumber(by: n ?? 1); finishRecording(); return true
@@ -864,7 +873,7 @@ final class VimMode {
         case "p": beginRecording(key); paste(after: true, count: n ?? 1); finishRecording()
         case "P": beginRecording(key); paste(after: false, count: n ?? 1); finishRecording()
         case "J": beginRecording(key); joinLines(count: max(2, n ?? 2)); finishRecording()
-        case "u": textView?.undoManager?.undo(); clampNormalCaret()
+        case "u": textView?.undoManager?.undo(); collapseAfterUndo()
         case ".": repeatLastChange()
         case "~": beginRecording(key); toggleCase(count: n ?? 1); finishRecording()
         case "r": beginRecording(key); pending = .replaceChar; count = n

@@ -48,6 +48,25 @@ final class VimModeTests: XCTestCase {
     }
 
     /// Types `keys` one character at a time; `<Esc>`, `<CR>`, `<BS>` and `<C-x>` are escapes.
+    /// #2775: after `u` (and `⌃R`) NORMAL mode kept the restored text
+    /// selected, so `i` + key replaced it: `dw u iQ` deleted the word.
+    func testUndoLeavesACaretSoInsertDeletesNothing() {
+        let line = "\\section{One}\\label{secone} See \\ref{secone}."
+        load(line, caret: 1)
+        type("dw")
+        XCTAssertEqual(text, "\\{One}\\label{secone} See \\ref{secone}.")
+        type("u")
+        XCTAssertEqual(text, line)
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 1, length: 0), "a caret at the start of the change, nothing selected")
+        type("iQ<Esc>")
+        XCTAssertEqual(text, "\\Qsection{One}\\label{secone} See \\ref{secone}.", "i inserts; section is kept")
+        load("\\section", caret: 6)
+        type("xu")
+        XCTAssertEqual(tv.selectedRange().length, 0)
+        type("iZ<Esc>")
+        XCTAssertEqual(text, "\\sectiZon")
+    }
+
     private func type(_ keys: String) {
         var rest = Substring(keys)
         while let ch = rest.first {
