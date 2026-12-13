@@ -41,8 +41,8 @@
 
 pub mod fixed;
 pub mod interp;
-pub mod reads;
 mod pdfdict;
+pub mod reads;
 
 use crate::generated::Globals;
 use crate::resolver::Format;
