@@ -663,18 +663,47 @@ public enum DL3Renderer {
     static let rgb = CGColorSpaceCreateDeviceRGB()
     static let cmyk = CGColorSpaceCreateDeviceCMYK()
 
+    /// A device colour as RGB (CMYK naively, as the dark appearance maps it).
+    static func rgbComponents(_ c: [Double]) -> (Double, Double, Double) {
+        switch c.count {
+        case 1: return (c[0], c[0], c[0])
+        case 3: return (c[0], c[1], c[2])
+        default: // CMYK → RGB (naive), then as RGB
+            let k = c.count > 3 ? c[3] : 0
+            return ((1 - c[0]) * (1 - k), (1 - c[1]) * (1 - k), (1 - c[2]) * (1 - k))
+        }
+    }
+
+    static func lightness(_ c: [Double]) -> Double {
+        let (r, g, b) = rgbComponents(c)
+        return (max(r, g, b) + min(r, g, b)) / 2
+    }
+
+    /// Dark appearance: text at least this light is kept as it is, not
+    /// inverted -- light text sits on a dark fill (metropolis' frame titles,
+    /// #2806), which `surfaceKept` leaves dark.
+    static let lightTextKept = 0.72
+
+    /// Dark appearance: the colour a large area of fill colour `c` keeps
+    /// (nil: it is inverted like ink). A dark, non-black surface -- a theme's
+    /// title bar or a standout slide (metropolis' #23373B) -- is already a
+    /// dark-mode surface; inverted it became pale under its light text, which
+    /// stays light (#2806). Black (ink, rules) still becomes light.
+    static func surfaceKept(_ c: [Double]) -> CGColor? {
+        let l = lightness(c)
+        guard l > 0.06, l < 0.45 else { return nil }
+        let (r, g, b) = rgbComponents(c)
+        return CGColor(srgbRed: r, green: g, blue: b, alpha: 1)
+    }
+
+    /// Both sides of a filled area at least this long (bp): a surface, not a rule or a glyph-sized mark.
+    static let surfaceMinSide = 8.0
+
     static func color(_ c: [Double], _ appearance: DL3Appearance = .light, text: Bool = false) -> CGColor {
         if appearance == .dark {
-            let (r, g, b): (Double, Double, Double) = {
-                switch c.count {
-                case 1: return (c[0], c[0], c[0])
-                case 3: return (c[0], c[1], c[2])
-                default: // CMYK → RGB (naive), then as RGB
-                    let k = c[3]
-                    return ((1 - c[0]) * (1 - k), (1 - c[1]) * (1 - k), (1 - c[2]) * (1 - k))
-                }
-            }()
-            let d = DL3Appearance.darken(r: r, g: g, b: b, minLightness: text ? 0.72 : 0)
+            let (r, g, b) = rgbComponents(c)
+            if text, lightness(c) >= lightTextKept { return CGColor(srgbRed: r, green: g, blue: b, alpha: 1) }
+            let d = DL3Appearance.darken(r: r, g: g, b: b, minLightness: text ? lightTextKept : 0)
             return CGColor(srgbRed: d.0, green: d.1, blue: d.2, alpha: 1)
         }
         let comps = c.map { CGFloat($0) } + [1]
@@ -688,6 +717,8 @@ public enum DL3Renderer {
         var fill: CGColor; var stroke: CGColor; var textRender: UInt8
         /// Dark appearance: the fill colour for text, kept readable on the ground.
         var textFill: CGColor?
+        /// Dark appearance: what a large filled area keeps (`surfaceKept`).
+        var surface: CGColor? = nil
     }
 
     /// Draws `prepared` into `ctx`, whose user space is the page's PDF user
@@ -782,14 +813,18 @@ public enum DL3Renderer {
                         // The page's edges: `re`'s corners through the CTM's translation.
                         let s = tile.scale
                         func edge(_ t: Double, _ v: Double) -> Double { Double(Float(s * v + s * t)) / s }
+                        let keep = gs.surface.flatMap { abs(g[4]) >= surfaceMinSide && abs(g[5]) >= surfaceMinSide ? $0 : nil }
+                        if let keep { ctx.setFillColor(keep) }
                         tileRule(left: edge(g[0], g[2]), right: edge(g[0], g[2] + g[4]),
                                  top: edge(g[1], g[3] + g[5]), bottom: edge(g[1], g[3]), tile: tile, in: ctx)
+                        if keep != nil { ctx.setFillColor(gs.fill) }
                         continue
                     }
                     ctx.saveGState()
                     ctx.concatenate(CGAffineTransform(a: 1, b: 0, c: 0, d: 1, tx: g[0], ty: g[1]))
                     ctx.beginPath()
                     if kind == .fill {
+                        if let keep = gs.surface, abs(g[4]) >= surfaceMinSide, abs(g[5]) >= surfaceMinSide { ctx.setFillColor(keep) }
                         ctx.addRect(CGRect(x: g[2], y: g[3], width: g[4], height: g[5]))
                         ctx.fillPath()
                     } else {
@@ -804,14 +839,20 @@ public enum DL3Renderer {
                 // In Double: `x + w` overflows Int32 for a rule at the edge of the range.
                 let right = snap((Double(x) + Double(w)) / K), bottom = snap(H - (Double(y) + Double(h)) / K)
                 if let tile, kind == .fill { // (a tile by translation has only filled rules)
+                    let keep = gs.surface.flatMap { right - left >= surfaceMinSide && top - bottom >= surfaceMinSide ? $0 : nil }
+                    if let keep { ctx.setFillColor(keep) }
                     tileRule(left: left, right: right, top: top, bottom: bottom, tile: tile, in: ctx)
+                    if keep != nil { ctx.setFillColor(gs.fill) }
                     continue
                 }
                 switch kind {
                 case .fill:
+                    let keep = gs.surface.flatMap { right - left >= surfaceMinSide && top - bottom >= surfaceMinSide ? $0 : nil }
+                    if let keep { ctx.setFillColor(keep) }
                     ctx.beginPath()
                     ctx.addRect(CGRect(x: left, y: bottom, width: right - left, height: top - bottom))
                     ctx.fillPath()
+                    if keep != nil { ctx.setFillColor(gs.fill) }
                 case .strokeH:
                     let mid = (top + bottom) / 2
                     ctx.saveGState()
@@ -829,7 +870,7 @@ public enum DL3Renderer {
                 }
             case .path(let n):
                 if inText { ctx.setFillColor(gs.fill); inText = false }
-                paint(page.paths[Int(n)], page: page, in: ctx)
+                paint(page.paths[Int(n)], page: page, in: ctx, surface: gs.surface)
             case .clip(let n):
                 let p = page.paths[Int(n)]
                 var t = affine(page.matrix(p.matrix))
@@ -897,7 +938,7 @@ public enum DL3Renderer {
                 ctx.setTextDrawingMode(mode(gs.textRender))
             case .fillColor(let c):
                 gs.fill = color(c, appearance); ctx.setFillColor(gs.fill); inText = false
-                if appearance == .dark { gs.textFill = color(c, appearance, text: true) }
+                if appearance == .dark { gs.textFill = color(c, appearance, text: true); gs.surface = surfaceKept(c) }
             case .strokeColor(let c):
                 gs.stroke = color(c, appearance); ctx.setStrokeColor(gs.stroke)
             case .matrix(let n):
@@ -1094,15 +1135,22 @@ public enum DL3Renderer {
         return p
     }
 
-    static func paint(_ p: DL3Path, page: DL3Page, in ctx: CGContext) {
+    static func paint(_ p: DL3Path, page: DL3Page, in ctx: CGContext, surface: CGColor? = nil) {
         let fill = p.paint & (DL3Path.Paint.fill | DL3Path.Paint.fillEvenOdd) != 0
         let evenOdd = p.paint & DL3Path.Paint.fillEvenOdd != 0
         let stroke = p.paint & DL3Path.Paint.stroke != 0
         guard fill || stroke else { return }
         ctx.saveGState()
-        ctx.concatenate(affine(page.matrix(p.matrix)))
+        let m = affine(page.matrix(p.matrix))
+        ctx.concatenate(m)
         ctx.beginPath()
-        ctx.addPath(cgPath(p.segs))
+        let path = cgPath(p.segs)
+        ctx.addPath(path)
+        // Dark appearance: a large dark surface keeps its colour (`surfaceKept`, #2806).
+        if fill, let surface {
+            let box = path.boundingBoxOfPath.applying(m)
+            if box.width >= surfaceMinSide, box.height >= surfaceMinSide { ctx.setFillColor(surface) }
+        }
         if let s = p.stroke {
             ctx.setLineWidth(s.width)
             ctx.setLineCap(s.cap == 1 ? .round : s.cap == 2 ? .square : .butt)
