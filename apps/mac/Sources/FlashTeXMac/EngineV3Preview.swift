@@ -289,9 +289,11 @@ final class EngineV3PageView: NSView {
         l.addSublayer(tiles.container)
         // Tiles are framed for the page layer's flip on screen, as the label is.
         tiles.pageShownFlipped = { [weak self] in self?.layerShownFlipped ?? true }
-        // "page N" at the bottom right, over the page (the v2 pane's label, gap C17).
-        label.fontSize = 11
-        label.font = NSFont.systemFont(ofSize: 11)
+        // "page N" at the bottom right, under the page in the gap before the
+        // next one (the v2 pane's label, gap C17): over the page it covered
+        // the document's own corner, a beamer frame number (#2678).
+        label.fontSize = Self.labelFontSize
+        label.font = NSFont.systemFont(ofSize: Self.labelFontSize)
         label.alignmentMode = .right
         label.zPosition = 5
         l.addSublayer(label)
@@ -309,10 +311,16 @@ final class EngineV3PageView: NSView {
         placeLabel()
     }
 
-    /// The label's place in this (flipped) view: the bottom right, inset 4 pt (DS.Space.xs).
+    /// The label's size: it fits in the gap between pages (`EngineV3PagesView.gap`, 12 pt).
+    static let labelFontSize: CGFloat = 9
+    static let labelHeight: CGFloat = 11
+
+    /// The label's place in this (flipped) view: right-aligned under the
+    /// page's bottom edge, inset 4 pt (DS.Space.xs) from its right; never
+    /// over the page, whose corner holds the document's own footer (#2678).
     var labelFrameInView: CGRect {
-        let h: CGFloat = 14, pad: CGFloat = 4
-        return CGRect(x: pad, y: bounds.height - h - pad, width: max(0, bounds.width - 2 * pad), height: h)
+        let pad: CGFloat = 4
+        return CGRect(x: pad, y: bounds.height + 0.5, width: max(0, bounds.width - 2 * pad), height: Self.labelHeight)
     }
 
     /// The label's place depends on the superview it is shown in: placed
@@ -451,7 +459,10 @@ final class EngineV3PagesView: NSView {
     /// drains the worker thread's pool.
     private static let rasterQueue = DispatchQueue(label: "flashtex.engine-v3.raster", qos: .userInteractive, attributes: .concurrent,
                                                    autoreleaseFrequency: .workItem)
-    private let margin: CGFloat = 16, gap: CGFloat = 12
+    private let margin: CGFloat = 16
+    /// Between pages; holds each page's "page N" label (EngineV3PageView.labelFrameInView).
+    static let gap: CGFloat = 12
+    private var gap: CGFloat { Self.gap }
     override var isFlipped: Bool { true }
 
     init(session: EngineV3Session) {
