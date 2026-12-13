@@ -93,6 +93,13 @@ pub trait Env {
     fn form_reads(&mut self, _form: u32) -> Option<u16> {
         None
     }
+    /// What image `/Im<image>` reads of the state it is drawn in: an
+    /// included PDF page (a Form XObject) what its content paints with
+    /// before it sets it ([`super::reads`]), a raster image nothing. By
+    /// default nothing.
+    fn image_reads(&mut self, _image: u32) -> u16 {
+        0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1137,6 +1144,14 @@ impl<'a, E: Env> Interp<'a, E> {
                     };
                     let m = self.gs.ctm;
                     if let Some(n) = num(b"Im") {
+                        // An included PDF page is a form: as for `/Fm`,
+                        // the IMAGE is drawn from a new page's state.
+                        let differs = self.differs() & !self.gs.inherited;
+                        let reads = self.env.image_reads(n);
+                        if reads & differs != 0 {
+                            self.unsupported("a PDF page drawn in a state other than a new page's");
+                        }
+                        self.read(reads);
                         let mi = self.matrix(&m);
                         if !self.images.contains(&n) {
                             self.images.push(n);
@@ -1856,6 +1871,60 @@ mod tests {
         fn form_reads(&mut self, form: u32) -> Option<u16> {
             self.0.get(&form).copied()
         }
+    }
+
+    /// An environment whose image `/Im1` is an included PDF page that
+    /// fills with the colour it inherits.
+    struct PdfPageEnv;
+    impl Env for PdfPageEnv {
+        fn width(&mut self, font: u32, code: u8) -> Option<i64> {
+            TestEnv.width(font, code)
+        }
+        fn resname_prefix(&self) -> &[u8] {
+            b""
+        }
+        fn image_reads(&mut self, image: u32) -> u16 {
+            if image == 1 {
+                state::FILL
+            } else {
+                0
+            }
+        }
+    }
+
+    #[test]
+    fn a_pdf_page_drawn_in_a_colour_it_reads_is_not_the_pdfs() {
+        // An included PDF page is a Form XObject: it takes the state where it
+        // is drawn, while the IMAGE item is drawn from a new page's.
+        let run = |kind: StreamKind, s: &str| {
+            interpret(
+                &mut PdfPageEnv,
+                kind,
+                0,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+        };
+        let flagged = vec!["a PDF page drawn in a state other than a new page's".to_string()];
+        assert!(run(StreamKind::Page, "/Im1 Do").page.unsupported.is_empty());
+        assert_eq!(
+            run(StreamKind::Page, "1 0 0 rg /Im1 Do").page.unsupported,
+            flagged
+        );
+        // what it does not read may differ; a raster image reads nothing
+        assert!(run(StreamKind::Page, "2 w 0 0 1 RG /Im1 Do")
+            .page
+            .unsupported
+            .is_empty());
+        assert!(run(StreamKind::Page, "1 0 0 rg /Im2 Do")
+            .page
+            .unsupported
+            .is_empty());
+        // in a form, what the page reads the form reads
+        assert_eq!(run(StreamKind::Form, "/Im1 Do").reads, state::FILL);
+        assert_eq!(run(StreamKind::Form, "0 g /Im1 Do").reads, 0);
     }
 
     #[test]
