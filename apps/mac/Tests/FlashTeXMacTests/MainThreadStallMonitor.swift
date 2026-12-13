@@ -66,7 +66,7 @@ enum MainThreadStall {
 /// Times main's run-loop turns and its responsiveness to a 2 ms ping (see `MainThreadStall`).
 final class MainThreadStallMonitor: @unchecked Sendable {
     /// One turn: when it began (ns, `MainThreadStall.nowNs`) and how long main was busy (ms).
-    struct Turn { var startNs: UInt64; var ms: Double }
+    struct Turn { var startNs: UInt64; var ms: Double; var cpuMs = 0.0 }
 
     struct Report {
         var turns = 0
@@ -75,10 +75,13 @@ final class MainThreadStallMonitor: @unchecked Sendable {
         var longestTurnMs = 0.0
         var pingMs: [Double] = []
         var startNs: UInt64 = 0
+        /// Main's CPU time over the whole phase and the sum of its turns (ms).
+        var mainCpuMs = 0.0
+        var busyMs = 0.0
         func over(_ ms: Double) -> [Turn] { stalls.filter { $0.ms > ms } }
         var summary: [String: Any] {
-            ["turns": turns, "longest_turn_ms": longestTurnMs,
-             "stalls_over_frame": stalls.map { ["at_ms": Double($0.startNs &- startNs) / 1e6, "ms": $0.ms] },
+            ["turns": turns, "longest_turn_ms": longestTurnMs, "main_cpu_ms": mainCpuMs, "busy_ms": busyMs,
+             "stalls_over_frame": stalls.map { ["at_ms": Double($0.startNs &- startNs) / 1e6, "ms": $0.ms, "cpu_ms": $0.cpuMs] },
              "ping_ms": MainThreadStall.stats(pingMs)]
         }
     }
@@ -92,20 +95,44 @@ final class MainThreadStallMonitor: @unchecked Sendable {
     private var stopped = false
     private var observer: CFRunLoopObserver?
     private var startNs: UInt64 = 0
+    private var busy = true
+    /// Main's own CPU time at the turn's start (CLOCK_THREAD_CPUTIME_ID, read on main): a turn
+    /// much longer than its CPU time waited (for a core, a lock, I/O) rather than worked.
+    private var turnCpuStart: UInt64 = 0
+    private var phaseCpuStart: UInt64 = 0
+    private var busyTotal = 0.0
+    private static func threadCpuNs() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+    /// `FLASHTEX_REALDOC_SAMPLE_MS`: main's stack in turns longer than that (`MainThreadHangSampler`).
+    private(set) var sampler: MainThreadHangSampler?
 
     /// Starts timing: call on main.
     @MainActor func start() {
         startNs = MainThreadStall.nowNs()
         turnStart = startNs
+        turnCpuStart = Self.threadCpuNs()
+        phaseCpuStart = turnCpuStart
+        if let ms = ProcessInfo.processInfo.environment["FLASHTEX_REALDOC_SAMPLE_MS"].flatMap(Double.init) {
+            let s = MainThreadHangSampler(thresholdMs: ms) { [weak self] in
+                guard let self else { return (false, 0) }
+                self.lock.lock(); defer { self.lock.unlock() }
+                return (self.busy, self.turnStart)
+            }
+            sampler = s
+            s.start()
+        }
         let obs = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue,
                                                      true, 0) { [weak self] _, activity in
             guard let self else { return }
             let now = MainThreadStall.nowNs()
+            let cpu = Self.threadCpuNs()
             self.lock.lock(); defer { self.lock.unlock() }
             if activity == .afterWaiting {
                 self.turnStart = now
+                self.turnCpuStart = cpu
+                self.busy = true
             } else {
-                self.endTurn(now)
+                self.endTurn(now, cpu: cpu)
+                self.busy = false
             }
         }
         observer = obs
@@ -127,15 +154,19 @@ final class MainThreadStallMonitor: @unchecked Sendable {
     private var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
 
     /// (lock held)
-    private func endTurn(_ now: UInt64) {
+    private func endTurn(_ now: UInt64, cpu: UInt64) {
         let ms = Double(now &- turnStart) / 1e6
+        let cpuMs = Double(cpu &- turnCpuStart) / 1e6
         turnCount += 1
+        busyTotal += ms
         longest = max(longest, ms)
+        sampler?.turnEnded(startNs: turnStart, ms: ms)
         if ms > MainThreadStall.frameMs {
-            long.append(Turn(startNs: turnStart, ms: ms))
+            long.append(Turn(startNs: turnStart, ms: ms, cpuMs: cpuMs))
             if long.count > 200 { long.sort { $0.ms > $1.ms }; long.removeLast(long.count - 50) }
         }
         turnStart = now
+        turnCpuStart = cpu
     }
 
     /// Stops timing (on main); the turn in progress counts up to now.
@@ -144,9 +175,9 @@ final class MainThreadStallMonitor: @unchecked Sendable {
         observer = nil
         lock.lock(); defer { lock.unlock() }
         stopped = true
-        endTurn(MainThreadStall.nowNs())
+        endTurn(MainThreadStall.nowNs(), cpu: Self.threadCpuNs())
         return Report(turns: turnCount, stalls: Array(long.sorted { $0.ms > $1.ms }.prefix(50)), longestTurnMs: longest,
-                      pingMs: pings, startNs: startNs)
+                      pingMs: pings, startNs: startNs, mainCpuMs: Double(Self.threadCpuNs() &- phaseCpuStart) / 1e6, busyMs: busyTotal)
     }
 }
 

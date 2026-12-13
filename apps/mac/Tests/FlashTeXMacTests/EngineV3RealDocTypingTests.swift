@@ -143,7 +143,17 @@ final class EngineV3RealDocTypingTests: XCTestCase {
     /// main, still monitored) before the monitor stops.
     private func typePhase(_ name: String, _ count: Int, into tv: NSTextView, session: EngineV3Session,
                            settle: (() async throws -> Void)? = nil) async throws -> Phase {
+        let measure = ProcessInfo.processInfo.environment["FLASHTEX_REALDOC_MEASURE"] == "1"
+        if measure { AutoLayoutMeasureCounter.install(); AutoLayoutMeasureCounter.byClass = [:] }
+        defer { if measure { AutoLayoutMeasureCounter.report("RealDocTyping \(name)") } }
+        let displays = ProcessInfo.processInfo.environment["FLASHTEX_REALDOC_DISPLAYS"] == "1"
+        if displays { LayerDisplayCounter.install(); LayerDisplayCounter.byClass = [:] }
+        defer { if displays { LayerDisplayCounter.report("RealDocTyping \(name)") } }
+        let bodies = ProcessInfo.processInfo.environment["FLASHTEX_REALDOC_BODIES"] == "1"
+        if bodies { ViewBodyProbe.start() }
+        defer { if bodies { ViewBodyProbe.stop(); print("RealDocTyping \(name) bodies: \(ViewBodyProbe.counts.sorted { $0.key < $1.key })") } }
         let monitor = MainThreadStallMonitor()
+        print("RealDocTyping \(name): main's QoS class \(qos_class_self().rawValue), host pid \(session.hostPID.map { String($0) } ?? "-")")
         monitor.start()
         let keys = await ClockTypist().type(count, into: tv, timeout: Double(count) * 0.05 + 120) { [weak session] ns in
             session?.nextKeystrokeNs = ns
@@ -151,6 +161,10 @@ final class EngineV3RealDocTypingTests: XCTestCase {
         try await Task.sleep(nanoseconds: 200_000_000)
         try? await settle?()
         let phase = Phase(name: name, keys: keys, report: monitor.stop(), wanted: count)
+        if let ms = ProcessInfo.processInfo.environment["FLASHTEX_REALDOC_SAMPLE_MS"].flatMap(Double.init) {
+            let report = ProcessInfo.processInfo.environment["FLASHTEX_REALDOC_SAMPLE_REPORT_MS"].flatMap(Double.init) ?? ms
+            monitor.sampler?.report(prefix: "RealDocTyping \(name) sample", reportMs: report)
+        }
         if let d = try? JSONSerialization.data(withJSONObject: phase.summary, options: [.sortedKeys]) {
             print("RealDocTyping \(name): " + String(decoding: d, as: UTF8.self))
         }
