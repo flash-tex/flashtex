@@ -1121,11 +1121,13 @@ impl<'a> Writer<'a> {
                 pk,
                 point_size,
                 encoding,
+                enc,
             } => self.pk_font(
                 num,
                 pk,
                 *point_size,
                 encoding.as_deref().map(|e| &e[..]),
+                enc.as_deref(),
                 &used,
             ),
             ResKind::Missing => {
@@ -1378,13 +1380,16 @@ impl<'a> Writer<'a> {
     }
 
     /// pkfont.c's `pdf_font_load_pkfont`: the Type 3 font of a PK file's
-    /// glyphs used, each glyph procedure a compressed stream.
+    /// glyphs used, each glyph procedure a compressed stream. With an
+    /// `.enc` file (`enc`), `pdf_close_fonts` then adds that file's shared
+    /// `/Encoding` and ToUnicode, as to every simple font but TrueType.
     fn pk_font(
         &mut self,
         num: u32,
         pk: &[u8],
         point_size: f64,
         encoding: Option<&[Vec<u8>]>,
+        enc: Option<&(Vec<u8>, Vec<u8>)>,
         used: &BTreeSet<u16>,
     ) -> Result<(), String> {
         let t = super::pkfont::load(pk, used, point_size, encoding)?;
@@ -1396,7 +1401,7 @@ impl<'a> Writer<'a> {
         }
         let cp = self.alloc();
         self.object(cp, format!("<<{procs}>>").as_bytes());
-        let enc = match &t.differences {
+        let own = match &t.differences {
             Some(d) => {
                 let e = self.alloc();
                 self.object(
@@ -1414,10 +1419,20 @@ impl<'a> Writer<'a> {
         }
         w.push_str(" ]");
         self.object(wa, w.as_bytes());
+        let shared = match (enc, encoding) {
+            (Some((ident, enc_name)), Some(names)) => {
+                let (entry, tu) = self.shared_encoding(ident, enc_name, names);
+                let tu = tu
+                    .map(|t| format!(" /ToUnicode {t} 0 R"))
+                    .unwrap_or_default();
+                format!("{entry}{tu}")
+            }
+            _ => String::new(),
+        };
         let [x0, y0, x1, y1] = t.bbox;
         let s = n(t.scale, 8);
         let d = format!(
-            "<</Type /Font /Subtype /Type3 /CharProcs {cp} 0 R /Resources <</ProcSet [/PDF /ImageB]>>{enc} /FontBBox [{} {} {} {}] /Widths {wa} 0 R /FontMatrix [{s} 0 0 {s} 0 0] /FirstChar {} /LastChar {}>>",
+            "<</Type /Font /Subtype /Type3 /CharProcs {cp} 0 R /Resources <</ProcSet [/PDF /ImageB]>>{own} /FontBBox [{} {} {} {}] /Widths {wa} 0 R /FontMatrix [{s} 0 0 {s} 0 0] /FirstChar {} /LastChar {}{shared}>>",
             n(x0, 8),
             n(y0, 8),
             n(x1, 8),
@@ -1508,18 +1523,27 @@ impl<'a> Writer<'a> {
             return e.clone();
         }
         let mut union = BTreeSet::new();
+        let mut type3 = false;
         for (id, u) in &self.used {
-            // (`pdf_encoding_add_usedchars`: every simple font using it)
+            // (`pdf_encoding_add_usedchars`: every simple font using it,
+            // Type 3 too)
+            let kind = self.doc.fonts.resource(*id).map(|r| &r.kind);
             if let Some(
-                ResKind::Type1 { enc: Some(e), .. } | ResKind::TrueType { enc: Some(e), .. },
-            ) = self.doc.fonts.resource(*id).map(|r| &r.kind)
+                ResKind::Type1 { enc: Some(e), .. }
+                | ResKind::TrueType { enc: Some(e), .. }
+                | ResKind::Pk { enc: Some(e), .. },
+            ) = kind
             {
                 if e.0 == ident {
                     union.extend(u.iter().copied());
+                    type3 |= matches!(kind, Some(ResKind::Pk { .. }));
                 }
             }
         }
-        let (base, diffs) = encoding_differences(encoding, &union);
+        // `pdf_encoding_complete`'s `with_base`: no base encoding for one a
+        // Type 3 font uses (`FLAG_USED_BY_TYPE3`) before PDF 1.4
+        let with_base = !type3 || self.doc.version >= (1, 4);
+        let (base, diffs) = encoding_differences(encoding, &union, with_base);
         let entry = if !diffs.is_empty() {
             let e = self.alloc();
             let d = format!(
@@ -2638,7 +2662,11 @@ fn push_hex_tj(c: &mut Vec<u8>, code: u32, width: usize) {
 /// `.notdef` counting as alike), then `make_encoding_differences`
 /// (`pdfencoding.c`): the used codes whose glyph differs from the base's,
 /// a run's first code before its names; `.notdef` is no glyph.
-fn encoding_differences(encoding: &[Vec<u8>], used: &BTreeSet<u16>) -> (bool, String) {
+fn encoding_differences(
+    encoding: &[Vec<u8>],
+    used: &BTreeSet<u16>,
+    with_base: bool,
+) -> (bool, String) {
     let glyph = |c: usize| {
         encoding
             .get(c)
@@ -2647,7 +2675,7 @@ fn encoding_differences(encoding: &[Vec<u8>], used: &BTreeSet<u16>) -> (bool, St
     let same = (0..256)
         .filter(|&c| glyph(c).is_none_or(|n| n.as_slice() == WIN_ANSI[c].as_bytes()))
         .count();
-    let base = same >= 64;
+    let base = with_base && same >= 64;
     let mut diffs = String::new();
     let mut skipping = true;
     for (c, win) in WIN_ANSI.iter().enumerate() {
@@ -3390,7 +3418,7 @@ mod tests {
             .chain(128..140)
             .collect();
         assert_eq!(
-            encoding_differences(&ec, &used),
+            encoding_differences(&ec, &used, true),
             (
                 true,
                 " 128 /Abreve /Aogonek /Cacute /Ccaron /Dcaron /Ecaron /Eogonek /Gbreve /Lacute /Lcaron /Lslash /Nacute".to_string()
@@ -3399,7 +3427,7 @@ mod tests {
         // fewer than 64 codes like WinAnsi: no base, every used glyph
         let other: Vec<Vec<u8>> = (0..256).map(|c| format!("g{c}").into_bytes()).collect();
         assert_eq!(
-            encoding_differences(&other, &[3u16, 4, 9].into_iter().collect()),
+            encoding_differences(&other, &[3u16, 4, 9].into_iter().collect(), true),
             (false, " 3 /g3 /g4 9 /g9".to_string())
         );
     }
