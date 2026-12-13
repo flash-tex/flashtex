@@ -402,7 +402,7 @@ impl Globals {
                         "! Failed to create normalizer: error code = {}",
                         status as i32
                     );
-                    std::process::exit(1);
+                    crate::system::exit_process(self, 1);
                 }
             },
         };
@@ -651,10 +651,13 @@ impl Globals {
     }
 
     /// `find_input_file` (texmfmp.c, XeTeX's): string `s` as UTF-8, looked
-    /// for in `-output-directory`, then as a TeX input.
+    /// for in `-output-directory`, then as a TeX input. `gettexstring` makes
+    /// a C string, so the name ends at a NUL (`\filesize{b^^@zz}` is
+    /// `b.tex`'s size).
     fn find_input_file(&mut self, s: i32) -> Option<String> {
         let name = crate::system::tex_string_utf8(self, s);
-        let name = String::from_utf8_lossy(&name).into_owned();
+        let name = name.split(|&b| b == 0).next().unwrap_or_default();
+        let name = String::from_utf8_lossy(name).into_owned();
         flashtex_engine::system::find_input(&name)
     }
 
@@ -663,6 +666,7 @@ impl Globals {
         let Some(path) = self.find_input_file(s) else {
             return;
         };
+        flashtex_engine::system::recorder_record_input(&path);
         let Ok(meta) = std::fs::metadata(&path) else {
             return;
         };
@@ -688,6 +692,7 @@ impl Globals {
         let Some(path) = self.find_input_file(s) else {
             return;
         };
+        flashtex_engine::system::recorder_record_input(&path);
         let Ok(meta) = std::fs::metadata(&path) else {
             return;
         };
@@ -717,6 +722,8 @@ impl Globals {
         let Ok(data) = std::fs::read(&path) else {
             return;
         };
+        // (texmfmp.c: once the file is open)
+        flashtex_engine::system::recorder_record_input(&path);
         // the read journal: all of the file, read at once
         flashtex_engine::system::note_whole_read(&path);
         if offset < 0 {
@@ -740,6 +747,8 @@ impl Globals {
             let Ok(data) = std::fs::read(&path) else {
                 return;
             };
+            // (texmfmp.c: once the file is open)
+            flashtex_engine::system::recorder_record_input(&path);
             flashtex_engine::system::note_whole_read(&path);
             flashtex_engine::pdftex::md5::digest(&data)
         } else {
