@@ -359,9 +359,10 @@ impl<M: Metrics> Builder<'_, M> {
             };
             self.doc.colors.push((c.clone(), c.clone()));
             self.set_colors(Some(c.clone()), Some(c));
+            self.note_color_write(true);
         } else if p.keyword(b"pop") {
             self.doc.colors.pop();
-            self.reset_color();
+            self.reset_color(true);
         } else {
             let Some(c) = read_color(&mut p) else {
                 self.doc.diag(format!("bad colour in `color{}'", lossy(r)));
@@ -371,6 +372,7 @@ impl<M: Metrics> Builder<'_, M> {
             self.doc.colors.clear();
             self.doc.colors.push((c.clone(), c.clone()));
             self.set_colors(Some(c.clone()), Some(c));
+            self.note_color_write(true);
         }
     }
 
@@ -446,7 +448,7 @@ impl<M: Metrics> Builder<'_, M> {
             b"gsave" => self.cur().save(),
             b"grestore" => {
                 self.cur().restore();
-                self.reset_color();
+                self.reset_color(false);
             }
             b"scale" => {
                 let (Some(sx), Some(sy)) = (p.number(), p.number()) else {
@@ -557,7 +559,7 @@ impl<M: Metrics> Builder<'_, M> {
                 }
                 self.literal(p.rest());
                 self.cur().restore();
-                self.reset_color();
+                self.reset_color(false);
             }
             b"bcontent" => {
                 let (x, y) = self.user_point();
@@ -573,7 +575,7 @@ impl<M: Metrics> Builder<'_, M> {
                 let s = self.cur();
                 s.coords.pop();
                 s.restore();
-                self.reset_color();
+                self.reset_color(false);
             }
             b"btrans" | b"begintransform" | b"begintrans" | b"bt" => {
                 let m = read_transform(&mut p);
@@ -582,7 +584,7 @@ impl<M: Metrics> Builder<'_, M> {
             }
             b"etrans" | b"endtransform" | b"endtrans" | b"et" => {
                 self.cur().restore();
-                self.reset_color();
+                self.reset_color(false);
             }
             b"bcolor" | b"begincolor" | b"bc" | b"begingray" | b"bgray" | b"bg" => {
                 let Some((f, s)) = self.pdf_colors(&mut p) else {
@@ -591,6 +593,7 @@ impl<M: Metrics> Builder<'_, M> {
                 };
                 self.doc.colors.push((f.clone(), s.clone()));
                 self.set_colors(Some(f), Some(s));
+                self.note_color_write(true);
             }
             b"scolor" | b"setcolor" | b"sc" => {
                 let Some((f, s)) = self.pdf_colors(&mut p) else {
@@ -602,10 +605,11 @@ impl<M: Metrics> Builder<'_, M> {
                     None => self.doc.colors.push((f.clone(), s.clone())),
                 }
                 self.set_colors(Some(f), Some(s));
+                self.note_color_write(true);
             }
             b"ecolor" | b"endcolor" | b"ec" | b"endgray" | b"egray" | b"eg" => {
                 self.doc.colors.pop();
-                self.reset_color();
+                self.reset_color(true);
             }
             b"bgcolor" | b"bgc" | b"bbc" | b"bbg" => {
                 if let Some(c) = read_pdf_color(&mut p) {

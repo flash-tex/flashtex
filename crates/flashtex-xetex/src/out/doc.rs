@@ -128,6 +128,19 @@ pub struct Supplement {
     /// By the index of a `SAVE` or `RESTORE` item: the start or end of a
     /// coloured font's run, as dvipdfmx's `do_glyphs` writes it.
     pub xtx: HashMap<usize, XtxRun>,
+    /// In item order: where dvipdfmx writes the colour stack's top.
+    pub color_writes: Vec<ColorWrite>,
+}
+
+/// `pdf_dev_reset_color` before the item `at`: the colour stack's top
+/// (rounded as dvipdfmx writes it), written if `force`d or if dvipdfmx's
+/// graphics state has another colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColorWrite {
+    pub at: usize,
+    pub force: bool,
+    pub fill: Vec<f64>,
+    pub stroke: Vec<f64>,
 }
 
 /// A coloured native font's run of glyphs (`do_glyphs`).

@@ -102,6 +102,9 @@ struct TextGs {
     dl_stroke: Vec<f64>,
     pdf_fill: Vec<f64>,
     pdf_stroke: Vec<f64>,
+    /// The colours dvipdfmx's graphics state has: those it last wrote.
+    dpx_fill: Vec<f64>,
+    dpx_stroke: Vec<f64>,
 }
 
 impl Default for TextGs {
@@ -115,6 +118,8 @@ impl Default for TextGs {
             dl_stroke: vec![0.0],
             pdf_fill: vec![0.0],
             pdf_stroke: vec![0.0],
+            dpx_fill: vec![0.0],
+            dpx_stroke: vec![0.0],
         }
     }
 }
@@ -865,7 +870,42 @@ impl<'a> Writer<'a> {
         let mut rule_no = 0;
         // the depth of a coloured font's run's `q`, in one
         let mut xtx_depth: Option<usize> = None;
+        // `pdf_dev_reset_color`'s, on pages
+        let mut writes = sup
+            .color_writes
+            .iter()
+            .filter(|_| sup.origin.is_some())
+            .peekable();
+        macro_rules! color_writes {
+            ($upto:expr) => {
+                while let Some(w) = writes.next_if(|w| w.at <= $upto) {
+                    for (stroke, v) in [(true, &w.stroke), (false, &w.fill)] {
+                        let have = if stroke {
+                            &mut st.dpx_stroke
+                        } else {
+                            &mut st.dpx_fill
+                        };
+                        if w.force || have != v {
+                            leave(&mut c, &mut dev, &mut in_text, &mut group, false);
+                            dpx_color(&mut c, v, stroke);
+                            let have = if stroke {
+                                &mut st.dpx_stroke
+                            } else {
+                                &mut st.dpx_fill
+                            };
+                            *have = v.clone();
+                            if stroke {
+                                st.pdf_stroke = v.clone();
+                            } else {
+                                st.pdf_fill = v.clone();
+                            }
+                        }
+                    }
+                }
+            };
+        }
         for (idx, it) in p.items.iter().enumerate() {
+            color_writes!(idx);
             match it {
                 Item::Glyph {
                     font, code, x, y, ..
@@ -1065,6 +1105,8 @@ impl<'a> Writer<'a> {
                     dpx_color(&mut c, rgb, false);
                     st.pdf_fill = rgb.clone();
                     st.pdf_stroke = rgb.clone();
+                    st.dpx_fill = rgb.clone();
+                    st.dpx_stroke = rgb.clone();
                     st_stack.push(st.clone());
                     depth += 1;
                     let name = format!("Xtx_Gs_{font:08x}");
@@ -1093,6 +1135,8 @@ impl<'a> Writer<'a> {
                             dpx_color(&mut c, fill, false);
                             st.pdf_fill = fill.clone();
                             st.pdf_stroke = stroke.clone();
+                            st.dpx_fill = fill.clone();
+                            st.dpx_stroke = stroke.clone();
                         }
                         _ => c.extend_from_slice(b"q\n"),
                     }
@@ -1115,6 +1159,8 @@ impl<'a> Writer<'a> {
                             dpx_color(&mut c, fill, false);
                             st.pdf_fill = fill.clone();
                             st.pdf_stroke = stroke.clone();
+                            st.dpx_fill = fill.clone();
+                            st.dpx_stroke = stroke.clone();
                             xtx_depth = None;
                         }
                         None => c.extend_from_slice(b"Q\n"),
@@ -1295,6 +1341,7 @@ impl<'a> Writer<'a> {
                 _ => {}
             }
         }
+        color_writes!(usize::MAX);
         leave(&mut c, &mut dev, &mut in_text, &mut group, false);
         if sup.origin.is_some() {
             // `pdf_dev_eop`: the page's `q` (and any left open) closed
@@ -4986,6 +5033,52 @@ mod tests {
             content,
             " q 1 0 0 1 72 720 cm 0 G 0 g 0.6 0 0 RG 0.6 0 0 rg q /Xtx_Gs_00000000 gs  \
              BT /F1 9.9626 Tf 0 0 Td[<0024>]TJ ET Q 0 G 0 g Q\n"
+        );
+    }
+
+    /// A colour stack's push and pop are written where they are, even when
+    /// the colour is the one in effect (`pdf_color_push`/`pop` force them).
+    #[test]
+    fn colour_pushes_and_pops_are_written_where_dvipdfmx_writes_them() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../apps/mac/Fonts/lmmono10-regular.otf"
+        );
+        let mut body = vec![252];
+        body.extend(0u32.to_be_bytes());
+        body.extend((10i32 << 16).to_be_bytes());
+        body.extend(0u16.to_be_bytes());
+        body.push(path.len() as u8);
+        body.extend(path.as_bytes());
+        body.extend(0u32.to_be_bytes());
+        body.push(171);
+        body.extend(special("color push rgb 1 0 0"));
+        body.push(253);
+        body.extend(0i32.to_be_bytes());
+        body.extend(1u16.to_be_bytes());
+        body.extend([0u8; 8]);
+        body.extend(36u16.to_be_bytes());
+        body.extend(special("color pop"));
+        body.extend(special("color push gray 0"));
+        body.extend(special("color pop"));
+        let mut doc = Doc::new();
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let pdf = PdfFile::parse(&bytes).unwrap();
+        let page = pdf.pages().unwrap()[0];
+        let content = String::from_utf8(pdf.page_content(page).unwrap()).unwrap();
+        assert_eq!(
+            content,
+            " q 1 0 0 1 72 720 cm 0 G 0 g 1 0 0 RG 1 0 0 rg \
+             BT /F1 9.9626 Tf 0 0 Td[<0024>]TJ ET 0 G 0 g 0 G 0 g 0 G 0 g Q\n"
         );
     }
 }

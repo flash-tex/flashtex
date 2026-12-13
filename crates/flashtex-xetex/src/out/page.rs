@@ -20,7 +20,9 @@
 //! it. Positions are exact decimals ([`Fx`], 10⁻¹² bp), rounded once to
 //! scaled points for the display list (spec §4.2).
 
-use super::doc::{Annot, Built, Col, DevGlyph, DevRule, Doc, Phantom, Raw, Supplement, XtxRun};
+use super::doc::{
+    Annot, Built, Col, ColorWrite, DevGlyph, DevRule, Doc, Phantom, Raw, Supplement, XtxRun,
+};
 use super::fonts::{
     FontDef, NativeDef, TfmDef, XDV_FLAG_COLORED, XDV_FLAG_EMBOLDEN, XDV_FLAG_EXTEND,
     XDV_FLAG_SLANT, XDV_FLAG_VERTICAL,
@@ -1354,9 +1356,9 @@ impl<'a, M: Metrics> Builder<'a, M> {
         }
     }
 
-    /// After dvipdfmx's own `Q`: the colour stack's top is set again
-    /// (`pdf_dev_reset_color`).
-    pub fn reset_color(&mut self) {
+    /// The colour stack's top is set again (`pdf_dev_reset_color`): after
+    /// dvipdfmx's own `Q`, or `force`d by a colour stack's push or pop.
+    pub fn reset_color(&mut self, force: bool) {
         let (f, s) = self
             .doc
             .colors
@@ -1364,6 +1366,26 @@ impl<'a, M: Metrics> Builder<'a, M> {
             .cloned()
             .unwrap_or((Col::black(), Col::black()));
         self.set_colors(Some(f), Some(s));
+        self.note_color_write(force);
+    }
+
+    /// Where dvipdfmx writes the colour stack's top (`pdf_dev_reset_color`):
+    /// always if `force`d, else if its graphics state has another colour.
+    pub fn note_color_write(&mut self, force: bool) {
+        let (f, s) = self
+            .doc
+            .colors
+            .last()
+            .cloned()
+            .unwrap_or((Col::black(), Col::black()));
+        let st = self.cur();
+        let at = st.dl.items.len();
+        st.sup.color_writes.push(ColorWrite {
+            at,
+            force,
+            fill: dpx_rounded(f).0,
+            stroke: dpx_rounded(s).0,
+        });
     }
 
     // ---- forms (pdf:bxobj ... pdf:exobj) ------------------------------------
