@@ -80,6 +80,11 @@ fn check(tag: &str, src: &str) -> String {
 
 /// [`check`] with `files` (name, bytes) next to `t.tex`.
 fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
+    check_log(tag, src, files).0
+}
+
+/// [`check_with`], returning the "on" statistics and the log.
+fn check_log(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> (String, String) {
     let d = scratch(tag);
     for (n, b) in files {
         std::fs::write(d.join(n), b).unwrap();
@@ -124,7 +129,7 @@ fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
         verify.stats,
         on.stats
     );
-    on.stats
+    (on.stats, off.log)
 }
 
 /// `\measure{W}` measures what a frame adds around a rule of width W, in a
@@ -1006,6 +1011,23 @@ fn calls_in_math_groups_compare_their_save_stack() {
 }
 
 #[test]
+fn a_call_that_starts_an_empty_paragraph_never_replays() {
+    // (lane AUDIT-WRITES) `\\noindent\\par` at the call's own vertical level,
+    // on an empty list (here a `\\vbox` whose one line `\\lastbox` took
+    // back), appends nothing, but `new_graf` sets that list's `prev_graf` to
+    // 0 (tex.web §1091) outside `eq_define`, and `\\prevgraf` reads it. On
+    // main a replay left the line count: off `[0] [0] [0]`, on `[0] [1] [1]`
+    let s = check(
+        "prevgraf",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure#1{\\begingroup\\noindent\\par\\endgroup}\n\
+         \\def\\one{\\setbox2\\vbox{x\\par\\setbox3\\lastbox\\measure{}\\message{[\\the\\prevgraf]}}}\n\
+         \\one\\one\\one\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
 fn a_call_that_ends_a_paragraph_is_not_replayed_after_an_error() {
     // (beamer-polish, sound-a in verify mode: `\@oddhead` after an edit
     // that made errors) a call that ends a paragraph -- here in a `\vbox`,
@@ -1173,4 +1195,22 @@ fn a_control_sequence_skipped_by_a_false_conditional_is_in_the_key() {
     // (review of #2153) calls 2 and 3 replay, and call 4 misses: without
     // this the test passes with nothing replayed
     assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
+#[test]
+fn a_call_that_starts_a_paragraph_where_prevgraf_was_zero_never_replays() {
+    // (x-review on #2223) the end check compares `prev_graf`, but a call
+    // recorded where it was 0 already (`new_graf` set it to 0 again) was
+    // saved, and replayed where `\prevgraf=1`: on printed [1] where TeX Live
+    // 2026 `pdftex -ini -etex` prints [0]. A call that starts a paragraph at
+    // its own level is refused
+    let (s, log) = check_log(
+        "prevgraf-zero",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure#1{\\begingroup\\noindent\\par\\endgroup}\n\
+         \\setbox2\\vbox{\\measure{}}\\setbox2\\vbox{\\prevgraf=1 \\measure{}\\message{[\\the\\prevgraf]}}\\end\n",
+        &[],
+    );
+    assert!(log.contains("[0]"), "{log}");
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
 }

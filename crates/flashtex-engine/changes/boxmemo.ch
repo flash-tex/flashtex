@@ -370,6 +370,13 @@ box_code: begin scan_register_num; fetch_box(cur_box);
   if bm_rec_on then flashtex_bm_box_use(cur_val,3);
 @z
 
+@x pdftex.web l.29927 - a recording that starts a paragraph at its own level sets that list's |prev_graf|
+begin prev_graf:=0;
+@y
+begin if bm_rec_on then flashtex_bm_new_graf;
+prev_graf:=0;
+@z
+
 @x pdftex.web l.29995 - a recording notes that it ended a paragraph (|end_graf| sets |error_count| to 0)
   error_count:=0;
 @y
@@ -589,6 +596,7 @@ procedure flashtex_bm_font_set(@!n:integer;@!a:integer;@!b:integer;@!v:integer);
 procedure flashtex_bm_font_new(@!f:integer;@!w:integer); external;
 procedure flashtex_bm_hyph_changed; external;
 procedure flashtex_bm_packed; external;
+procedure flashtex_bm_new_graf; external;
 procedure flashtex_bm_end_graf; external;
 procedure flashtex_bm_obj_ref(@!t:integer;@!n:integer); external;
 procedure flashtex_bm_new_obj(@!n:integer); external;
