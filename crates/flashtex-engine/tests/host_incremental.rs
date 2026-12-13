@@ -1536,6 +1536,155 @@ fn a_newer_compile_preempts_the_running_one() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Typing during a document's first compile (lane recover, 2026-12-12): the
+/// app opened Infinite Descent x2 and typed on page 887 while its cold
+/// compile ran, and the book settled at 31 to 1,130 pages, "recovered",
+/// with undefined references. Each keystroke's edit is ahead of the cold
+/// run, so the compile continues the stopped run (`Session::finish`); the
+/// run kept the news of the compile that stopped it (`Obs::newer_seen`,
+/// asked after a held stop) and stopped again at its first checkpoint with
+/// nothing newer waiting, and that compile's `DONE` was the paused run's
+/// pages so far, `error` (exit code -2), as the last result. Here the keys
+/// come in a burst, each once the compile before it has started: none may
+/// end `error`, and the last one's pages equal a from-scratch compile.
+#[test]
+fn typing_during_the_first_compile_settles_as_a_scratch_compile() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-coldtype");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, late) = ("main.tex", "late.tex");
+    // The article's last paragraphs in a file of their own, `\input` at the
+    // end: a key there is ahead of the cold run (the book's chapter files).
+    let text = article(200);
+    let body = text.strip_suffix("\\end{document}\n").unwrap();
+    let cut = body[..body.len() * 9 / 10].rfind("\n\n").unwrap() + 2;
+    std::fs::write(
+        proj.join(main),
+        format!("{}\\input{{late}}\n\\end{{document}}\n", &body[..cut]),
+    )
+    .unwrap();
+    std::fs::write(proj.join(late), &body[cut..]).unwrap();
+    let host = start_host("ct");
+    let scratch = start_host("cu");
+    // The last prose line: ahead of the cold run while the keys come.
+    let text = std::fs::read_to_string(proj.join(late)).unwrap();
+    let lines: Vec<&str> = text.split('\n').collect();
+    let line = (0..lines.len())
+        .rev()
+        .find(|&i| {
+            let t = lines[i];
+            t.split(' ').count() > 6 && !t.trim_start().starts_with('%') && !t.starts_with('\\')
+        })
+        .expect("a prose line");
+    let (w, _) = middle_word(lines[line]).expect("a word");
+    let offset = (lines[..line].iter().map(|l| l.len() + 1).sum::<usize>() + w) as u64;
+    // An even number of keys: a letter typed, then deleted.
+    const KEYS: i64 = 40;
+    let key = |k: i64| {
+        let mut r = req(k + 2, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: late.into(),
+            offset,
+            delete: if k % 2 == 0 { 0 } else { 1 },
+            insert: if k % 2 == 0 {
+                "q".into()
+            } else {
+                String::new()
+            },
+        }];
+        r
+    };
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    c.compile(&req(1, &proj, &out, main)).unwrap();
+    let last = KEYS + 1;
+    // The first key once the cold run has a few pages; each later one as
+    // soon as the compile before it has started (it stops at its first
+    // checkpoint: a held one, `REQ_PREEMPT`, once retention's pace falls
+    // there), and the last one runs to the end.
+    let (mut sent, mut cold_pages, mut dones) = (0i64, 0usize, vec![]);
+    let mut last_done = None;
+    while last_done.is_none() {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => {
+                let id = j.int_field("id").unwrap_or(0);
+                if sent > 0 && sent < KEYS && id == sent + 1 {
+                    c.compile(&key(sent)).unwrap();
+                    sent += 1;
+                }
+                if j.get("keep").and_then(Json::as_bool) != Some(true) {
+                    view = View::default();
+                }
+            }
+            Event::Font(f) => {
+                view.fonts.insert(f.id, f.key);
+            }
+            Event::Sources(s) => {
+                for (i, p) in s.files {
+                    view.files.insert(i, p);
+                }
+                for (i, f, l) in s.spans {
+                    view.spans.insert(i, (f, l));
+                }
+            }
+            Event::Page(p) => {
+                view.page_fonts.insert(p.index, view.fonts.clone());
+                view.pages.insert(p.index, p);
+                cold_pages += 1;
+                if sent == 0 && cold_pages == 5 {
+                    c.compile(&key(0)).unwrap();
+                    sent = 1;
+                }
+            }
+            Event::Done(d) => {
+                if d.int_field("id") == Some(last) {
+                    last_done = Some(d.clone());
+                }
+                dones.push(d);
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+    let cancelled = dones
+        .iter()
+        .filter(|d| d.str_field("status") == Some("cancelled"))
+        .count();
+    for d in &dones {
+        assert_ne!(
+            d.str_field("status"),
+            Some("error"),
+            "a compile with nothing newer waiting ended stopped: {d}"
+        );
+    }
+    let done = last_done.unwrap();
+    assert_eq!(done.str_field("status"), Some("ok"), "{done}");
+    assert!(cancelled > 0, "no compile was preempted: {dones:?}");
+    let count = done.int_field("pages").unwrap_or(0) as usize;
+    view.count = count;
+    view.pages.retain(|&i, _| (i as usize) < count);
+    let (p2, o2) = snapshot(&base, &proj, &out, "c");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        main,
+        "typed during the first compile",
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// LIVE-30MS, TYPING-50MS: typing faster than the edited page arrives must
 /// not starve the preview. No incremental compile is stopped by newer work
 /// before its changed page: each sends it even when superseded (then stops,

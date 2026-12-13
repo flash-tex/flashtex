@@ -7730,8 +7730,16 @@ impl Session {
             o.preempt = self.preempt.clone();
             o.cancel = self.cancel.clone();
             o.painted = self.painted.clone();
-            // (a stop the stopped run took the news for is not this one's)
+            // (a stop the stopped run took the news for is not this one's,
+            // nor news it saw at its last checkpoint: a held stop's
+            // `on_checkpoint` may ask `newer_waiting` to thin after
+            // `preempt_now` consumed the news, and the answer was about
+            // this compile, then waiting. Kept, it stopped this run at its
+            // first checkpoint with nothing newer waiting, and the `DONE`
+            // held the paused run's pages so far: typing during the cold
+            // open of a book left it at 31-1,130 pages, "recovered")
             o.held_stop = false;
+            o.newer_seen = false;
             match &again {
                 Ok((_, changed, _)) => {
                     o.changed_lookup_last = o.changed_lookup_last.max(self.changed_lookup_last);
