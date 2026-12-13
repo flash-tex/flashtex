@@ -97,6 +97,8 @@ impl<M: Metrics> Builder<'_, M> {
                         }
                         let end = toks.get(j).map_or(s.len(), |t| t.1);
                         let what = if op == b"BT" {
+                            // in the rendering mode set before it
+                            self.cur().sync_glyph_paint(None);
                             "text shown by PDF operators"
                         } else {
                             "an inline image"
@@ -309,7 +311,12 @@ impl<M: Metrics> Builder<'_, M> {
             b"sh" => self.raw("a shading (sh)", text, true),
             b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP" | b"ri" | b"i" | b"d0" | b"d1" | b"BX"
             | b"EX" => {}
-            b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Tf" | b"Tr" | b"Ts" => {
+            b"Tr" => {
+                if let Some(v) = n(0) {
+                    self.cur().gs.tr = v as u8;
+                }
+            }
+            b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Tf" | b"Ts" => {
                 // text state outside a text object: kept for later text
                 self.raw("text state set by PDF operators", text, false);
             }

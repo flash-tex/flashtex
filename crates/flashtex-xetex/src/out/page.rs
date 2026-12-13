@@ -69,6 +69,10 @@ pub struct GState {
     pub miter: f64,
     pub dash: Vec<f64>,
     pub phase: f64,
+    /// The text rendering mode PDF operators set outside a text object
+    /// (`1 Tr`): dvipdfmx writes them as they are and its glyphs follow
+    /// it, stroked when it says so.
+    pub tr: u8,
     /// A fill or stroke colour the display list cannot express (a pattern,
     /// a separation) is in effect.
     pub odd_fill: bool,
@@ -99,6 +103,7 @@ impl GState {
             miter: 10.0,
             dash: Vec::new(),
             phase: 0.0,
+            tr: 0,
             odd_fill: false,
             odd_stroke: false,
             told_fill: Col::black(),
@@ -286,6 +291,34 @@ impl Stream {
             self.push(Item::TextRender(mode));
             self.gs.told_tr = mode;
         }
+    }
+
+    /// Tell the reader how glyphs are painted: xdvipdfmx's `2 Tr` with
+    /// the width of `bold` (an `embolden` font), else the mode PDF
+    /// operators set; a mode that strokes (1, 2, 5, 6) brings the stroke
+    /// colour and the line state, in stream space (spec §11.4).
+    pub fn sync_glyph_paint(&mut self, bold: Option<&Stroke>) {
+        let mode = if bold.is_some() { 2 } else { self.gs.tr };
+        if matches!(mode, 1 | 2 | 5 | 6) {
+            self.sync_stroke();
+            let st = match bold {
+                Some(st) => st.clone(),
+                None => {
+                    let [a, b, _, _, _, _] = self.gs.ctm.to_f64();
+                    let k = (a * a + b * b).sqrt();
+                    let mut st = self.gs.stroke_params();
+                    st.width *= k;
+                    st.dash.iter_mut().for_each(|d| *d *= k);
+                    st.phase *= k;
+                    st
+                }
+            };
+            if self.gs.told_line.as_ref() != Some(&st) {
+                self.push(Item::LineState(st.clone()));
+                self.gs.told_line = Some(st);
+            }
+        }
+        self.sync_text_render(mode);
     }
 
     /// The source map: what follows is at `span` (spec §4.3 `SPAN`).
@@ -761,7 +794,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             let here = self.here;
             let s = self.cur();
             s.sync_fill(None, None);
-            s.sync_text_render(0);
+            s.sync_glyph_paint(None);
             s.sync_glyph_matrix(m);
             s.use_font(l.res);
             s.sync_span(here.0);
@@ -844,17 +877,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 Some((c, a)) => s.sync_fill(Some(c), Some(*a)),
                 None => s.sync_fill(None, None),
             }
-            match &bold {
-                Some(st) => {
-                    s.sync_stroke();
-                    if s.gs.told_line.as_ref() != Some(st) {
-                        s.push(Item::LineState(st.clone()));
-                        s.gs.told_line = Some(st.clone());
-                    }
-                    s.sync_text_render(2);
-                }
-                None => s.sync_text_render(0),
-            }
+            s.sync_glyph_paint(bold.as_ref());
             s.sync_glyph_matrix(m);
             s.use_font(l.res);
             s.sync_span(here.0);
