@@ -265,17 +265,35 @@ mod tests {
 
     /// A PNG's signature, its `IHDR` (`w` × 1, grey) and an empty `IDAT`:
     /// enough for its size; the same length for every `w`.
+    /// A `w` x 1 grey PNG's signature, `IHDR`, an empty `IDAT` and `IEND`,
+    /// each chunk with its CRC: the size is read with libpng (#2505),
+    /// whose `png_read_info` refuses a wrong one.
     fn png(w: u32) -> Vec<u8> {
         let mut d = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-        d.extend_from_slice(&13u32.to_be_bytes());
-        d.extend_from_slice(b"IHDR");
-        d.extend_from_slice(&w.to_be_bytes());
-        d.extend_from_slice(&1u32.to_be_bytes());
-        d.extend_from_slice(&[8, 0, 0, 0, 0]);
-        d.extend_from_slice(&[0; 4]);
-        d.extend_from_slice(&0u32.to_be_bytes());
-        d.extend_from_slice(b"IDAT");
-        d.extend_from_slice(&[0; 4]);
+        let mut chunk = |kind: &[u8; 4], body: &[u8]| {
+            d.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            d.extend_from_slice(kind);
+            d.extend_from_slice(body);
+            // CRC-32 of the type and the data (PNG's, as zlib's crc32)
+            let mut c = 0xFFFF_FFFFu32;
+            for &b in kind.iter().chain(body) {
+                c ^= b as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 {
+                        0xEDB8_8320 ^ (c >> 1)
+                    } else {
+                        c >> 1
+                    };
+                }
+            }
+            d.extend_from_slice(&(!c).to_be_bytes());
+        };
+        let mut ihdr = w.to_be_bytes().to_vec();
+        ihdr.extend_from_slice(&1u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 0, 0, 0, 0]);
+        chunk(b"IHDR", &ihdr);
+        chunk(b"IDAT", &[]);
+        chunk(b"IEND", &[]);
         d
     }
 
