@@ -21,3 +21,7 @@
 FLASHTEX_FORMAT_CACHE_DIR = { value = "target/flashtex-dev-cache/formats", relative = true }
 FLASHTEX_BUNDLE_CACHE_DIR = { value = "target/flashtex-dev-cache/bundles", relative = true }
 FLASHTEX_PACKAGE_CACHE = { value = "target/flashtex-dev-cache/packages", relative = true }
+# flashtex-xetex's font-name cache and kept catalog (fontmgr::catalog's
+# NameCache::default_path): a test that looks a font up by name (a TFM that is
+# not found, #2516's mktextfm test) wrote them under HOME.
+FLASHTEX_CACHE_DIR = { value = "target/flashtex-dev-cache", relative = true }

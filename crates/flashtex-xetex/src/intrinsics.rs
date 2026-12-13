@@ -481,6 +481,17 @@ struct Rec {
     mem: MemUse,
 }
 
+/// A check whose real path stopped being recordable for a reason whose
+/// effect the check sees (`intrinsics_verify::is_hidden_effect` false): it
+/// runs on unrecorded to the end of the body and is compared there.
+struct Unrec {
+    id: u64,
+    p: crate::intrinsics_verify::Pending,
+    base: i32,
+    level: i32,
+    why: &'static str,
+}
+
 /// The run's counts, for `FLASHTEX_INTRINSICS_STATS`.
 #[derive(Default)]
 pub(crate) struct Stats {
@@ -516,6 +527,10 @@ pub struct Report {
     debug: bool,
     store: Store,
     rec: Option<Rec>,
+    /// A check's real path running on after its recording stopped
+    /// (`intr_rec_abort`); `intr_rec_on` stays set, so that `big_switch`
+    /// ends it, and every recording hook finds no `rec`.
+    unrec: Option<Unrec>,
     pub(crate) stats: Stats,
     /// This run records no more (abandoned too often, or for a reason
     /// that will not change).
@@ -613,6 +628,12 @@ impl Globals {
     }
 
     fn intr_abandon(&mut self, why: &'static str) {
+        if let Some(u) = self.host.intrinsics.unrec.take() {
+            self.intr_rec_on = false;
+            self.intr_churn_stop();
+            bump(&mut self.host.intrinsics.stats.unverified, why);
+            self.drop_checkpoint(u.p.ck());
+        }
         let Some(rec) = self.host.intrinsics.rec.take() else {
             return;
         };
@@ -996,12 +1017,51 @@ impl Globals {
     }
 
     /// Abandon the recording: the call stays an ordinary call. A check's
-    /// real path that is not pure is a call the guard should not have
-    /// admitted: a difference.
+    /// real path that is not pure keeps main's three-way verdict (#2203,
+    /// REVIEW-C2 on #2205): a reason whose effect the check does not see
+    /// (`intrinsics_verify::is_hidden_effect`) is a difference at once; any
+    /// other only means the recorder does not keep the path, which runs on
+    /// unrecorded (`Report::unrec`) and is compared at the end of the body:
+    /// a difference there is one, equal states are `unverified.<reason>`.
     fn intr_rec_abort(&mut self, why: &'static str) {
         let Some(rec) = self.host.intrinsics.rec.take() else {
+            // (a hidden effect later in a check's unrecorded real path)
+            if crate::intrinsics_verify::is_hidden_effect(why) {
+                if let Some(u) = self.host.intrinsics.unrec.take() {
+                    self.intr_rec_on = false;
+                    self.intr_churn_stop();
+                    self.drop_checkpoint(u.p.ck());
+                    self.intr_check_failed(u.id, vec![format!("impure.{why}")], vec![]);
+                }
+            }
             return;
         };
+        if let Some((id, p)) = rec.verify {
+            if !crate::intrinsics_verify::is_hidden_effect(why) {
+                if self.host.intrinsics.debug {
+                    eprintln!(
+                        "intrinsics: check of \\{}: real path not recorded from here: {why}",
+                        self.intr_cs_name(rec.cs)
+                    );
+                }
+                // (`intr_rec_on` stays: `big_switch` ends the check; the
+                // churn of the real path goes on being collected)
+                self.host.intrinsics.unrec = Some(Unrec {
+                    id,
+                    p,
+                    base: rec.base,
+                    level: rec.level,
+                    why,
+                });
+                return;
+            }
+            self.intr_rec_on = false;
+            self.intr_churn = self.host.intrinsics.churn_on != 0;
+            self.intr_churn_stop();
+            self.drop_checkpoint(p.ck());
+            self.intr_check_failed(id, vec![format!("impure.{why}")], vec![]);
+            return;
+        }
         self.intr_rec_on = false;
         self.intr_churn = self.host.intrinsics.churn_on != 0;
         if self.host.intrinsics.debug {
@@ -1016,12 +1076,6 @@ impl Globals {
                     String::new()
                 }
             );
-        }
-        if let Some((id, p)) = rec.verify {
-            self.intr_churn_stop();
-            self.drop_checkpoint(p.ck());
-            self.intr_check_failed(id, vec![format!("impure.{why}")], vec![]);
-            return;
         }
         let r = &mut self.host.intrinsics;
         bump(&mut r.stats.abandoned, why);
@@ -1269,13 +1323,21 @@ impl Globals {
     /// and kin write a box node) and 7 (`\immediate` output) abandon it.
     pub fn flashtex_intr_op(&mut self, k: i32, p: i32, t: i32, e: i32) {
         if self.host.intrinsics.rec.is_none() {
+            // (a check's unrecorded real path: only the hidden effects)
+            if self.host.intrinsics.unrec.is_some() {
+                match k & 7 {
+                    1..=4 => {}
+                    6 => self.intr_rec_abort("BoxDimen"),
+                    _ => self.intr_rec_abort("FileOutput"),
+                }
+            }
             return;
         }
         let global = k & 8 != 0;
         let op = match k & 7 {
             1 => {
                 self.intr_rec_write(p);
-                if !self.intr_rec_on {
+                if self.host.intrinsics.rec.is_none() {
                     return;
                 }
                 if t == glue_ref || t == shape_ref || t == box_ref {
@@ -1298,7 +1360,7 @@ impl Globals {
                     // its source's meaning is a dependency
                     if c > 0 && self.intr_seen(c, |s| matches!(s, Some(Seen::LetSrc))) {
                         self.intr_rec_read(c);
-                        if !self.intr_rec_on {
+                        if self.host.intrinsics.rec.is_none() {
                             return;
                         }
                     }
@@ -1317,7 +1379,7 @@ impl Globals {
                     Val::Cs(c)
                 };
                 self.intr_rec_copied(p, t, e, &v);
-                if !self.intr_rec_on {
+                if self.host.intrinsics.rec.is_none() {
                     return;
                 }
                 Op::Def(p, t, v, global)
@@ -1327,7 +1389,7 @@ impl Globals {
                     return self.intr_rec_abort("Tracing");
                 }
                 self.intr_rec_write(p);
-                if !self.intr_rec_on {
+                if self.host.intrinsics.rec.is_none() {
                     return;
                 }
                 Op::Word(p, t, global)
@@ -1540,7 +1602,13 @@ impl Globals {
     /// `main_control` at `reswitch`, and `prefixed_command` once the
     /// prefixes are read: the commands a recording may run.
     pub fn flashtex_intr_command(&mut self) {
-        let Some(level) = self.host.intrinsics.rec.as_ref().map(|r| r.level) else {
+        let r = &self.host.intrinsics;
+        let Some(level) = r
+            .rec
+            .as_ref()
+            .map(|r| r.level)
+            .or(r.unrec.as_ref().map(|u| u.level))
+        else {
             return;
         };
         let (c, chr) = (self.cur_cmd, self.cur_chr);
@@ -1575,7 +1643,7 @@ impl Globals {
     /// `big_switch`: end the recording once the body is used up.
     pub fn flashtex_intr_switch(&mut self) {
         let Some(base) = self.host.intrinsics.rec.as_ref().map(|r| r.base) else {
-            return;
+            return self.intr_unrecorded_switch();
         };
         if !self.intr_used_up(base) {
             return;
@@ -1594,22 +1662,44 @@ impl Globals {
                 .map(|(a, _)| a.0)
         };
         match (why, rec.verify.take()) {
-            (Some(w), Some((id, p))) => {
-                self.intr_churn_stop();
-                self.drop_checkpoint(p.ck());
-                self.intr_check_failed(id, vec![format!("impure.{w}")], vec![]);
-            }
+            // (the verdict knows whether this real path is replayable: one
+            // that is not did what a replay would not, outside the compared
+            // state, or only went past what the recorder keeps)
+            (_, Some((id, p))) => self.intr_check_end(id, p, why),
             (Some(w), None) => {
                 // (put back for the abort's accounting)
                 self.host.intrinsics.rec = Some(rec);
                 self.intr_rec_abort(w);
             }
-            (None, Some((id, p))) => {
-                if let Err((classes, details)) = self.intr_verify_end(p) {
-                    self.intr_check_failed(id, classes, details);
-                }
-            }
             (None, None) => self.intr_commit(rec),
+        }
+    }
+
+    /// `big_switch` while a check's real path runs on unrecorded
+    /// (`Report::unrec`): end the check once the body is used up.
+    fn intr_unrecorded_switch(&mut self) {
+        let Some(base) = self.host.intrinsics.unrec.as_ref().map(|u| u.base) else {
+            return;
+        };
+        if !self.intr_used_up(base) {
+            return;
+        }
+        let u = self.host.intrinsics.unrec.take().expect("checked");
+        self.intr_rec_on = false;
+        self.intr_churn = self.host.intrinsics.churn_on != 0;
+        self.intr_check_end(u.id, u.p, Some(u.why));
+    }
+
+    /// The real path of the check of variant `id` is done: the verdict
+    /// (`intr_verify_end`); a difference drops the variant.
+    fn intr_check_end(
+        &mut self,
+        id: u64,
+        p: crate::intrinsics_verify::Pending,
+        why: Option<&'static str>,
+    ) {
+        if let Err((classes, details)) = self.intr_verify_end(p, why) {
+            self.intr_check_failed(id, classes, details);
         }
     }
 
@@ -1998,7 +2088,7 @@ mod tests {
         let mut g = Globals::new();
         g.set_intrinsics(Mode::Verify);
         let p = g.intr_verify_begin(&[], vec![]);
-        assert!(g.intr_verify_end(p).is_ok());
+        assert!(g.intr_verify_end(p, None).is_ok());
         assert_eq!(g.host.intrinsics.stats.checked, 1);
         assert_eq!(g.host.intrinsics.stats.identical, 1);
         assert!(g.host.intrinsics.stats.unverified.is_empty());
@@ -2006,7 +2096,7 @@ mod tests {
         let n = g.arena.checkpoint_ids().len();
         let p = g.intr_verify_begin(&[], vec![]);
         let inner = g.checkpoint();
-        assert!(g.intr_verify_end(p).is_ok());
+        assert!(g.intr_verify_end(p, None).is_ok());
         assert_eq!(g.host.intrinsics.stats.checked, 1);
         assert_eq!(
             g.host.intrinsics.stats.unverified.get("checkpoint"),
@@ -2015,6 +2105,28 @@ mod tests {
         // C is gone, the inner checkpoint stays
         assert_eq!(g.arena.checkpoint_ids(), &[inner][..]);
         assert_eq!(n, 0);
+    }
+
+    /// The three-way verdict (#2203, REVIEW-C2 on #2205): with equal
+    /// states, a real path the recorder only did not keep (`Capacity`) is
+    /// unverified, neither checked nor differing; one with an effect the
+    /// check does not see (`FileOutput`) is a difference.
+    #[test]
+    fn a_recorder_limit_is_unverified_and_a_hidden_effect_differs() {
+        let mut g = Globals::new();
+        g.set_intrinsics(Mode::Verify);
+        let p = g.intr_verify_begin(&[], vec![]);
+        assert!(g.intr_verify_end(p, Some("Capacity")).is_ok());
+        let s = &g.host.intrinsics.stats;
+        assert_eq!((s.checked, s.identical, s.differing), (0, 0, 0));
+        assert_eq!(s.unverified.get("Capacity"), Some(&1));
+
+        let p = g.intr_verify_begin(&[], vec![]);
+        let (classes, _) = g
+            .intr_verify_end(p, Some("FileOutput"))
+            .expect_err("a hidden effect is a difference");
+        assert_eq!(classes, vec!["impure.FileOutput".to_string()]);
+        assert!(g.arena.checkpoint_ids().is_empty());
     }
 
     /// `nest` from `nest_ptr` on is dead (the top of the stack is
@@ -2030,11 +2142,11 @@ mod tests {
         g.nest_ptr = 1;
         let p = g.intr_verify_begin(&[], vec![]);
         g.nest[1].pg_field += 5;
-        assert!(g.intr_verify_end(p).is_ok());
+        assert!(g.intr_verify_end(p, None).is_ok());
         assert_eq!(g.host.intrinsics.stats.identical, 1);
         let p = g.intr_verify_begin(&[], vec![]);
         g.nest[0].pg_field += 5;
-        let (classes, details) = g.intr_verify_end(p).expect_err("nest[0] is live");
+        let (classes, details) = g.intr_verify_end(p, None).expect_err("nest[0] is live");
         assert_eq!(classes, ["nest"], "{details:?}");
     }
 }
