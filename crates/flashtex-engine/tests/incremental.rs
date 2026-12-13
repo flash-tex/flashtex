@@ -380,7 +380,11 @@ fn a_recoverable_error_mid_document_converges() {
     let step = |h: &mut Host, errs: &[(usize, &str)], what: &str, status: &str| {
         let r = compile_and_check(&e, h, &dir, &[("doc.tex", &doc(errs))], what);
         assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
-        assert_ne!(field(&r, "converged_at"), "null", "{what}: no convergence: {r}");
+        assert_ne!(
+            field(&r, "converged_at"),
+            "null",
+            "{what}: no convergence: {r}"
+        );
         assert_eq!(field(&r, "status"), status, "{what}: {r}");
     };
     let foo = (30, "\\foo ");

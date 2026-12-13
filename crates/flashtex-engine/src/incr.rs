@@ -8074,7 +8074,10 @@ impl Session {
                 if new < HISTORY_ERROR {
                     let base = g.record_of(old)?.errors;
                     let chain = g.checkpoints();
-                    let at = chain.iter().position(|&i| i == old).ok_or("no convergence point")?;
+                    let at = chain
+                        .iter()
+                        .position(|&i| i == old)
+                        .ok_or("no convergence point")?;
                     let first = chain[at + 1..]
                         .iter()
                         .copied()
