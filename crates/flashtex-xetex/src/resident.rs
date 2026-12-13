@@ -1438,6 +1438,10 @@ impl Engine {
                                         tests: vec![],
                                         dormant: None,
                                         regs: self.regs.clone(),
+                                        regs_from: match start {
+                                            Start::Page(i) => self.pages[i].regs,
+                                            _ => 0,
+                                        },
                                         reg_jump: None,
                                         raise: None,
                                         glue_jump: None,
@@ -1464,7 +1468,7 @@ impl Engine {
                             g.put_fixes(&fix);
                             if crate::conv::on() {
                                 eprintln!(
-                                    "[conv] restored page {} with {} skip register fixes",
+                                    "[conv] restored page {} with {} pointer value fixes",
                                     self.pages[i].pages,
                                     fix.len()
                                 );

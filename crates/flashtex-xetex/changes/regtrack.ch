@@ -32,6 +32,21 @@
 % definitions and restores). That is every use of |eqtb| at a register's
 % location in xetex.web outside \.{INITEX}'s dump.
 %
+% A macro's meaning (|eqtb|'s regions 1 and 2, and the control sequences
+% above |eqtb_size|; lane xe-incr-2) is read where the program uses its token
+% list: |macro_call|, |print_meaning|, \.{\\ifx}, \.{\\let} and
+% \.{\\futurelet}, the \.{\\protected} tests and |show_eqtb|. Its type
+% alone is no read: the convergence test keeps a macro only where both runs
+% give it the same type and level. A group's end is logged
+% (|flashtex_reg_group_end|): there a definition the old run made to the
+% value it had, which e-TeX does not save, comes back in the new run.
+%
+% e-TeX's sparse count and dimen registers (above 255; lane xe-incr-2) are
+% elements in |mem|: their reads are the register command's value, a
+% \.{\\countdef} or \.{\\dimendef} token's, \.{\\advance} and its
+% kin, |show_sa|, and |delete_sa_ref|'s test for a value of zero; their
+% definitions |sa_w_def| and |gsa_w_def|, their restores |sa_restore|'s.
+%
 % GPL-2.0-or-later, like the rest of crates/flashtex-xetex.
 
 @x xetex.web l.5444 - |show_eqtb| reads a control sequence's meaning
@@ -235,7 +250,7 @@ flashtex_reg_read(skip_base+n);
 found: if p<glue_val then@+if e then w:=sa_int(l)@+else w:=eqtb[l].int
 @y
 found: if (q<>register)and(not e) then flashtex_reg_read(l);
-if e then flashtex_sa_read(l);
+if (q<>register)and e then flashtex_sa_read(l);
 if p<glue_val then@+if e then w:=sa_int(l)@+else w:=eqtb[l].int
 @z
 

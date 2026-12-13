@@ -882,6 +882,50 @@ mod tests {
     }
 
     #[test]
+    fn a_sparse_register_is_followed_by_its_group_s_level() {
+        let key = sa_key(1570);
+        let at = |kind, slot, w| Ev { key, kind, slot, w };
+        let end = |level| Ev {
+            key: 0,
+            kind: GROUP_END,
+            slot: 99,
+            w: level,
+        };
+        // saved at level 3 (`sa_level`), restored at that group's end: an
+        // inner group's end (to level 3) leaves it saved
+        let es = [
+            at(DEFINE | ETEX, 3, 1),
+            at(READ, 0, 0),
+            end(3),
+            at(RESTORE | RESTORED, 3, 0),
+            end(2),
+            at(READ, 0, 0),
+        ];
+        assert_eq!(trace(&es, &[6], key, None, Loc::Eqtb), (vec![], Stop::Read));
+        assert_eq!(
+            trace(&es, &[5], key, None, Loc::Eqtb),
+            (vec![Loc::Eqtb], Stop::End)
+        );
+        // the old run's value again at level 3: the new run's save comes
+        // back at the end of level 3's group, not of a group inside it
+        let es = [
+            at(DEFINE | ETEX | EQ_OLD, 3, 2),
+            end(3),
+            at(READ, 0, 0),
+            end(2),
+        ];
+        assert_eq!(
+            trace(&es, &[4], key, None, Loc::Eqtb),
+            (vec![Loc::Eqtb], Stop::End)
+        );
+        assert_eq!(
+            trace(&es, &[2, 4], key, None, Loc::Eqtb),
+            (vec![], Stop::Equal)
+        );
+        assert!(name_of(key).contains("1570"));
+    }
+
+    #[test]
     fn locations_have_keys() {
         for p in [
             count_base,

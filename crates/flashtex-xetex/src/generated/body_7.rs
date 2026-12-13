@@ -2122,7 +2122,7 @@ impl Globals {
             if ((q != register) && (!e)) {
                 self.flashtex_reg_read(l);
             }
-            if e {
+            if ((q != register) && e) {
                 self.flashtex_sa_read(l);
             }
             if (p < glue_val) {

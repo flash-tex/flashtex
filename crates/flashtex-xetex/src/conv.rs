@@ -131,6 +131,8 @@ pub struct Old {
     pub dormant: Option<crate::dormant::Jump>,
     /// The old run's register log (`crate::regtrack`).
     pub regs: Arc<crate::regtrack::Log>,
+    /// Its length at the restore target (where the live run's begins).
+    pub regs_from: usize,
     /// The claim's test passed but for registers the old run does not read
     /// (`crate::regtrack`): their new words, and where the jump goes on
     /// from (an index into `pages`).
@@ -992,7 +994,7 @@ impl Globals {
             return Err("pointer values held fixed, and the register log is off".into());
         }
         let (mut overlay, glue) = if regtrack {
-            ptr_fixes(g, &d, &layout, op, &mut left)?
+            ptr_fixes(g, &d, &layout, c, op, &mut left)?
         } else {
             (crate::iso::Overlay::default(), vec![])
         };
@@ -1312,6 +1314,7 @@ fn ptr_fixes(
     g: &Globals,
     d: &ChunkDiff,
     layout: &[ScalarSlot],
+    c: &Old,
     op: &OldPage,
     left: &mut Vec<WordDiff>,
 ) -> Result<(crate::iso::Overlay, Vec<PtrItem>), String> {
@@ -1329,15 +1332,9 @@ fn ptr_fixes(
         return Ok((ov, out));
     };
     // the save stack's saved meanings (read only where one differs)
-    let mut saved: Option<Vec<(i32, i32)>> = None;
-    let mut saved_at = |s: i32| -> Result<Option<i32>, String> {
-        if saved.is_none() {
-            saved = Some(crate::iso::saved_words(g, layout)?);
-        }
-        Ok(saved
-            .as_ref()
-            .and_then(|v| v.iter().find(|x| x.0 == s))
-            .map(|x| x.1))
+    let saved = crate::iso::saved_words(g, layout)?;
+    let saved_at = |s: i32| -> Result<Option<i32>, String> {
+        Ok(saved.iter().find(|x| x.0 == s).map(|x| x.1))
     };
     // (key, where, forced)
     let mut locs: Vec<(u32, At)> = vec![];
@@ -1364,9 +1361,6 @@ fn ptr_fixes(
         if !locs.iter().any(|l| l.1 == f.at) {
             locs.push((f.key, f.at));
         }
-    }
-    if locs.is_empty() {
-        return Ok((ov, out));
     }
     let old_word = |off: usize| d.old_word(&g.arena, off);
     let live_word =
@@ -1417,6 +1411,44 @@ fn ptr_fixes(
         }
         _ => false,
     };
+    // (and a macro whose list is at the same place in both states, its
+    // tokens not: one defined or restored since the restore target in either
+    // run, from the logs, or saved on the save stack)
+    let macro_word = |w: u64| (call..=long_outer_call).contains(&((w >> 48) as u16 as i32));
+    let differs_in_place = |off: usize| {
+        let (xo, xn) = (old_word(off), live_word(off));
+        xo == xn
+            && macro_word(xo)
+            && match (toks(&old_word, rh_of(xo)), toks(&live_word, rh_of(xn))) {
+                (Some(a), Some(b)) => a.0 != b.0,
+                _ => false,
+            }
+    };
+    let mut cands: HashSet<u32> = HashSet::new();
+    let (a, b) = (c.regs_from, op.regs);
+    let logs = [
+        c.regs.ev.get(a..b.min(c.regs.ev.len())),
+        g.host.regs.ev.get(a..),
+    ];
+    for e in logs.into_iter().flatten().flatten() {
+        if e.kind & (crate::regtrack::DEFINE | crate::regtrack::RESTORE) != 0 && is_cs(e.key) {
+            cands.insert(e.key);
+        }
+    }
+    for k in cands {
+        let at = At::Eqtb(k as i32);
+        if !locs.iter().any(|l| l.1 == at) && differs_in_place(eqtb_off + (k as usize - 1) * 8) {
+            locs.push((k, at));
+        }
+    }
+    for &(s, p) in &saved {
+        let at = At::Save(s);
+        if let Some(k) = key_of(p).filter(|&k| is_cs(k)) {
+            if !locs.iter().any(|l| l.1 == at) && differs_in_place(save_off + s as usize * 8) {
+                locs.push((k, at));
+            }
+        }
+    }
     let (Some(lo), Some(hi)) = (old_scalar("lo_mem_max"), old_scalar("hi_mem_min")) else {
         return Err("pointer values: no memory bounds".into());
     };
