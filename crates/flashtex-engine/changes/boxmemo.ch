@@ -42,7 +42,12 @@
 %
 % * |bm_font_version|, |bm_hyph_version|: a fresh number whenever a loaded
 %   font's parameters or the hyphenation exceptions change, so that a key
-%   naming a version names one state of those arrays.
+%   naming a version names one state of those arrays. A font made
+%   (|read_font_info|, pdfTeX's expanded, letter-spaced and copied fonts)
+%   at a number where another font was made before, in another timeline of
+%   the incremental engine, is a change too (|flashtex_bm_font_new|, which
+%   is given the font and the first word of |font_info| made for it: the
+%   words from there to |fmem_ptr| are the font's own).
 %
 % GPL-2.0-or-later, like the rest of crates/flashtex-engine.
 
@@ -152,8 +157,18 @@ else begin if intr_rec_on then flashtex_intr_next;
   end_token_list; goto restart; {resume previous level}
 @y
   end_token_list;
+  if intr_rec_on then flashtex_intr_popped; {an intrinsic's read past its call}
   if bm_rec_on then flashtex_bm_popped;
   goto restart; {resume previous level}
+@z
+
+@x pdftex.web l.8782 (after changes/intrinsics.ch) - ... and a parameter's |out_param|: a caller's list would land at the recording's own level (#2198)
+begin if intr_rec_on then flashtex_intr_next;
+begin_token_list(param_stack[param_start+cur_chr-1],parameter);
+@y
+begin if intr_rec_on then flashtex_intr_next;
+if bm_rec_on then flashtex_bm_next;
+begin_token_list(param_stack[param_start+cur_chr-1],parameter);
 @z
 
 @x pdftex.web l.8961 (after changes/intrinsics.ch) - every expansion a recording makes is checked
@@ -288,6 +303,37 @@ if bm_rec_on then flashtex_bm_box_use(cur_val,2);
 if this_if=if_void_code then b:=(p=null)
 @z
 
+@x pdftex.web l.13113 - a font made is named in the fonts' version when its number named another font before
+done: if file_opened then b_close(tfm_file);
+read_font_info:=g;
+@y
+done: if file_opened then b_close(tfm_file);
+if bm_on then if g<>null_font then
+  flashtex_bm_font_new(g,char_base[g]+font_bc[g]);
+read_font_info:=g;
+@z
+
+@x pdftex.web l.17462 - ... and so is an expanded font made from another (its widths, italic corrections and kerns are its own, the rest its parent's)
+    auto_expand_font := k;
+@y
+    if bm_on then flashtex_bm_font_new(k,width_base[k]);
+    auto_expand_font := k;
+@z
+
+@x pdftex.web l.17816 - ... a letter-spaced one
+    letter_space_font := k;
+@y
+    if bm_on then flashtex_bm_font_new(k,char_base[k]+font_bc[k]);
+    letter_space_font := k;
+@z
+
+@x pdftex.web l.17917 - ... and a copy
+    copy_font_info := k;
+@y
+    if bm_on then flashtex_bm_font_new(k,char_base[k]+font_bc[k]);
+    copy_font_info := k;
+@z
+
 @x pdftex.web l.20923 - a recording notes that it packed a box (it then set |last_badness|)
 begin last_badness:=0; r:=get_node(box_node_size); type(r):=hlist_node;
 @y
@@ -325,6 +371,15 @@ get_x_token; intr_at_switch:=false; bm_at_switch:=false;@/
 reswitch: @<Give diagnostic information, if requested@>;
 if intr_rec_on then flashtex_intr_command;
 if bm_rec_on then flashtex_bm_command;
+@z
+
+@x pdftex.web l.29733 - every box context a recording makes is checked (\.{\\lastbox}, \.{\\vsplit})
+@!n:halfword; {a box number}
+begin case cur_chr of
+@y
+@!n:halfword; {a box number}
+begin if bm_rec_on then flashtex_bm_begin_box;
+case cur_chr of
 @z
 
 @x pdftex.web l.29735 - a box a recording moves out of its register
@@ -544,6 +599,7 @@ procedure flashtex_bm_internal; external;
 procedure flashtex_bm_pop_cond; external;
 procedure flashtex_bm_switch; external;
 procedure flashtex_bm_command; external;
+procedure flashtex_bm_begin_box; external;
 procedure flashtex_bm_box(@!n:integer); external;
 procedure flashtex_bm_box_use(@!n:integer;@!k:integer); external;
 procedure flashtex_bm_reg_read(@!t:integer;@!n:integer); external;
@@ -552,6 +608,7 @@ procedure flashtex_bm_reg_loc(@!l:pointer;@!e:boolean); external;
 procedure flashtex_bm_abort(@!r:integer); external;
 procedure flashtex_bm_font_changed; external;
 procedure flashtex_bm_font_set(@!n:integer;@!a:integer;@!b:integer;@!v:integer); external;
+procedure flashtex_bm_font_new(@!f:integer;@!w:integer); external;
 procedure flashtex_bm_hyph_changed; external;
 procedure flashtex_bm_packed; external;
 procedure flashtex_bm_end_graf; external;

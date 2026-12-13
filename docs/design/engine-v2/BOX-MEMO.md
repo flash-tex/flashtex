@@ -163,7 +163,7 @@ offer, with no hashes, so it cannot collide (D8's lesson).
 | K2 | every `eqtb` entry from `glue_base` to `eqtb_size` (glue, local, int and dimen regions) **except the box registers** | **conservatively**: all of them, at the call. Pointer values are taken by content: glue specs by their four fields, token lists by their tokens, `\parshape` by its words. Typesetting reads parameters directly (`hpack` reads `\hbadness`, `append_to_vlist` reads `\baselineskip`, ...); the conservative snapshot covers every such implicit read without a hook per site |
 | K3 | the meaning of every control sequence the recording read before writing it | precisely: `get_next`'s delivered `cur_cs`, `\csname`/`\ifcsname` look-ups (the D9 read points, with BOX-MEMO's own hooks). By content: macros by their tokens, the rest by `(eq_type, equiv)`. A control sequence read only as a token (the one being defined, an argument, a body not expanded, a skipped text) is kept by its kind only, and one assigned before anything read it is not kept: §17 |
 | K4 | e-TeX's sparse registers (`\count`, `\dimen`, `\skip`, `\muskip` and `\toks` above 255) | conservatively: every entry of the sparse trees, by (type, number, value), values by content as in K2 |
-| K5 | the fonts and the hyphenation exceptions | two **version words** in the word space, `bm_font_version` and `bm_hyph_version`. Each gets a fresh, never-reused number at every `\fontdimen`, `\hyphenchar`, `\skewchar`, pdfTeX font-code (`\efcode`, `\lpcode`, `\rpcode`, ...), `\pdfcopyfont`/`\letterspacefont` and `\hyphenation`. A restore takes them back with the arrays they describe, and since a number is never reused, a version names exactly one state |
+| K5 | the fonts and the hyphenation exceptions | two **version words** in the word space, `bm_font_version` and `bm_hyph_version`. Each gets a fresh, never-reused number at every `\fontdimen`, `\hyphenchar`, `\skewchar`, pdfTeX font-code (`\efcode`, `\lpcode`, `\rpcode`, ...), `\pdfcopyfont`/`\letterspacefont` and `\hyphenation`. A restore takes them back with the arrays they describe, and since a number is never reused, a version names exactly one state. A font made (`read_font_info`, pdfTeX's expanded, letter-spaced and copied fonts) at a number where this thread made another font before (another timeline: an edit's restore took that one away) is a change too, named by the number and by what the font is; the first font at each number is not (and stays the first), so a cold run's font loads cost no hits (lane AUDIT-SPANS, #2219; test `a_call_measuring_a_font_loaded_at_another_fonts_number`). **What a font is** is an exact key, compared in full and interned as the versions are, never a hash (`bm_font_key`, lane F-FONTKEY): its name and area by their characters; every entry the font arrays hold for it as its maker left it (sizes, check sum, the `\hyphenchar` and `\skewchar` a load takes from the defaults, boundary characters, the bases as places in `font_info`, pdfTeX's type and expansion entries, a virtual font's local fonts); and every word of `font_info` made for it, which for a font read or copied is all of it, the ligature and kerning program, the kerns and the extensible recipes included (neither a name nor a check sum pins those: test `a_call_kerning_in_a_copy_of_a_font_that_differs_only_in_its_kerns`), and for an expanded font its widths, italic corrections and kerns (the rest is its parent's, named by its place) |
 | K7 | names `\ifcsname` looked up and did not find; box registers read while void | each is still absent or undefined, and still void |
 | K6 | the context | `\globaldefs = 0`, no pending `\afterassignment`, `error_count = 0` for a call that ends a paragraph and for any recording (§17), the mode, and `interaction`. Tracing parameters are in K2, and a recording that printed anything is abandoned (§4.1) |
 
@@ -209,6 +209,11 @@ later.
   `\insertpenalties`, `\interactionmode`. At the end, the page and contribution lists, `page_so_far`,
   `last_glue`/`last_penalty`/`last_kern`, `output_active` and `insert_penalties` must be as at the
   start.
+- **The paragraph it is in ending.** `\par`, or a display's `$$`, in the paragraph the call was made
+  in (lane AUDIT-GROUPS, #2268). `pop_nest` frees the paragraph's head, and the next paragraph's
+  `push_nest` takes the same node back from `get_avail`. The end check would then find the same list,
+  while the lines and `\parskip` went to the enclosing one. In a paragraph a call may append
+  nothing, so this costs no replay.
 - **Marks.** `\topmark` and its kind (D9's `Why::Mark`). A `\vsplit` that changes the split marks or
   e-TeX's `disc_ptr` (checked at the end).
 - **`last_item` reads outside an allowlist.** The allowlist: `\eTeXversion`, `\pdftexversion`, the
@@ -344,6 +349,12 @@ operations are all local (§11.2, MACRO-REPLAY revision 5's §11.5).
     from an old run that was not recording, so it does not converge there. That is conservative.
   - The version words are fresh numbers. The convergence test treats them as dead (`incr.rs`
     `dead_word`): the arrays they name are compared themselves.
+  - A version is a number of the process that took it (each process counts from 1). A stored S₀ or
+    S₁ holds its writer's, so a process that opens one names the state it read afresh
+    (`boxmemo::opened`, from `host::read_s0` and `host::s1::File::load_into`). Without that the
+    stored number was one this process gave another state, at the first font change after an open
+    at the latest, and a call recorded before the change replayed after it (lane F-FONTKEY; test
+    `a_stored_s0s_font_version_is_not_one_of_the_opening_process`).
 - **Checkpoints inside a recording are fine.** A segment or timed checkpoint in the middle of a
   recording is an ordinary checkpoint. A later restore to it finds `bm_rec_on` true and the Rust
   recorder gone, and `after_restore` clears the flag.
@@ -387,6 +398,14 @@ before it reads. Each item is cited:
   (§913–§918) each set it before reading it. Between two commands it is a dangling pointer to cells
   either path may have reused. The convergence test already treats `temp_head` and `backup_head`
   the same way.
+- `mlist_to_hlist`'s `cur_style`, `cur_size`, `cur_mu` and `mlist_penalties` (lane AUDIT-MATH),
+  held dead with `cur_mlist` (`iso.rs` `DEAD_SCALARS`):
+  - every caller sets `cur_style` and `mlist_penalties` right before the call: `after_math`
+    (§1194, §1196, §1199), `clean_box` (§720), and a nucleus's sub-mlist (§754);
+  - the conversion sets `cur_size` and `cur_mu` from `cur_style` (§703) before it reads them;
+  - all of this happens within the one command that ends the formula.
+
+  A replayed call that typesets a formula leaves them as the last formula *before* the call ended.
 
 Each of these was found by the verifier as a false positive on *Infinite Descent*. Once covered, 0
 differences remained.

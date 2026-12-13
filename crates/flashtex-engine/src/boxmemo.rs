@@ -171,6 +171,9 @@ pub struct Stats {
     /// many differed.
     pub full_verified: u64,
     pub full_differences: u64,
+    /// The word space's checkpoints at the end of the run: the full
+    /// verification leaves none of its own (#2141).
+    pub checkpoints_at_end: u64,
     /// Control sequences a replay entered again (`Op::NewCs`, §12.3).
     pub entered: u64,
     /// K3's macro bodies compared token by token, the comparisons §12.4's
@@ -750,6 +753,19 @@ pub fn mode() -> Mode {
     with_config(|c| c.mode)
 }
 
+/// BOX-MEMO off on this thread from now on, whatever the environment says
+/// (`crate::incr`: a compile that read a destination's unset words after a
+/// replay is redone from scratch without it, and the session keeps it off,
+/// so that the next compile does not redo itself again; lane REVIEW).
+pub fn disable() {
+    with_config(|_| ());
+    CONFIG.with(|c| {
+        if let Some(c) = c.borrow_mut().as_mut() {
+            c.mode = Mode::Off;
+        }
+    });
+}
+
 /// Macros BOX-MEMO records anywhere, not only in an edit's window (§6), and
 /// takes from the intrinsics wherever it is on (`owns`): hyperref's
 /// `\pdfstringdefPreHook` (§12.2). Its calls hit on every later page, a
@@ -904,6 +920,28 @@ fn next_version(parent: i32, change: [i32; 4]) -> i32 {
     *t.get_or_insert_with(HashMap::new)
         .entry((parent, change))
         .or_insert_with(fresh_version)
+}
+
+/// The number that names font key `key` (`Globals::bm_font_key`): the same
+/// number for the same words and another for any other key, the keys
+/// compared in full (an interned table, as `next_version`'s is; BOX-MEMO.md
+/// §3: no hash stands for a key, so two fonts cannot share a number).
+fn font_key_number(key: Vec<u64>) -> i32 {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static TABLE: Mutex<Option<HashMap<Box<[u64]>, i32>>> = Mutex::new(None);
+    let mut t = TABLE.lock().unwrap_or_else(|e| e.into_inner());
+    let t = t.get_or_insert_with(HashMap::new);
+    let n = t.len() as i32;
+    *t.entry(key.into_boxed_slice()).or_insert(n)
+}
+
+thread_local! {
+    /// The font first made at each font number on this thread, by its key's
+    /// number (`font_key_number`; `Globals::flashtex_bm_font_new`). An entry
+    /// is never replaced: a version that no font made at `f` has changed
+    /// then says that `f`, if it is there, is this font.
+    static FONT_FIRST: RefCell<HashMap<i32, i32>> = RefCell::new(HashMap::new());
 }
 
 thread_local! {
@@ -1373,6 +1411,21 @@ fn pop_used_up(g: &mut Globals) {
     {
         g.end_token_list();
     }
+}
+
+/// A stored image was put into `g`: the host's S₀ or S₁, read from a file
+/// that any process may have written (`host::read_s0`,
+/// `host::s1::File::load_into`). The image holds its writer's version
+/// words, and a version is a number of the process that took it
+/// (`fresh_version` counts from 1 in each): here it would be equal to a
+/// version this process gives another state, the first font change after
+/// an open at the latest (it gave `next_version` its first number, which
+/// was the stored one's), and a call recorded before the change replayed
+/// after it. So the state just read is named afresh, before its checkpoint
+/// is taken: nothing this process recorded describes it (lane F-FONTKEY).
+pub fn opened(g: &mut Globals) {
+    g.bm_font_version = fresh_version();
+    g.bm_hyph_version = fresh_version();
 }
 
 pub fn after_restore(g: &mut Globals) {
@@ -2737,6 +2790,137 @@ impl Globals {
         self.bm_font_version = next_version(self.bm_font_version, [n, a, b, v]);
     }
 
+    /// Font `f` was made (`read_font_info`, pdfTeX's `auto_expand_font`,
+    /// `letter_space_font`, `copy_font_info`; lane AUDIT-SPANS), and `w` is
+    /// the first word of `font_info` made for it. A font number names a font
+    /// only in its timeline: an edit's restore takes the fonts made after
+    /// its checkpoint away, and the run after it may make another font at
+    /// the same number, while the version, which names only the changes
+    /// made to fonts (`\hyphenchar` on each, as NFSS sets it), stays what
+    /// it was. So a font is named by what it is (`bm_font_key`, compared in
+    /// full), and the first font made at each number on this thread leaves
+    /// the version alone (a cold run's calls keep their hits across its
+    /// font loads), while another one at that number is a change, named by
+    /// the number and the key: two states with one version made the same
+    /// fonts at the same numbers.
+    ///
+    /// The first font stays the first (lane F-FONTKEY): were the entry
+    /// replaced by the latest font, a timeline that made that one again
+    /// would leave the version alone too, and one version would name two
+    /// fonts at `f`.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_font_new(&mut self, f: i32, w: i32) {
+        if f == k::null_font {
+            // (`letter_space_font` when its `read_font_info` found no file:
+            // it then writes on the null font, which no key describes)
+            self.bm_font_version = fresh_version();
+            return;
+        }
+        let id = font_key_number(self.bm_font_key(f, w));
+        let other = FONT_FIRST.with(|t| *t.borrow_mut().entry(f).or_insert(id) != id);
+        if other {
+            self.bm_font_version = next_version(self.bm_font_version, [-3, f, id, 0]);
+        }
+    }
+
+    /// What font `f` is, as the place that made it left it, by value and in
+    /// full (lane F-FONTKEY; it was a 64-bit hash of some of this, which
+    /// two fonts could share, and which left the ligature and kerning
+    /// program, the kerns and the extensible recipes out):
+    /// - its name and area, by their characters;
+    /// - every entry the font arrays hold for it: sizes, check sum,
+    ///   `\hyphenchar` and `\skewchar` (a load takes them from the
+    ///   defaults), the boundary characters, the nine bases and
+    ///   `bchar_label` as they are (places in `font_info`: an expanded font
+    ///   shares its parent's characters, heights, depths, programs and
+    ///   parameters, and the places say whose they are), pdfTeX's font type
+    ///   and expansion entries, and its local fonts when it is a virtual
+    ///   font (a letter-spaced font's is the font it spaces);
+    /// - every word of `font_info` made for it, `w` to `fmem_ptr`: for a
+    ///   font read or copied all of it (character words, widths, heights,
+    ///   depths, italic corrections, the ligature and kerning program, the
+    ///   kerns, the extensible recipes and the parameters), for an expanded
+    ///   font its widths, italic corrections and kerns.
+    ///
+    /// Left out: `font_glue` (a call that shares a font's glue keys its
+    /// fields, `Entry::font_glues`) and what only a shipout reads or sets
+    /// (`font_used`, the PDF resource entries, a virtual font's packets).
+    fn bm_font_key(&self, f: i32, w: i32) -> Vec<u64> {
+        let fu = f as usize;
+        let n = |x: i32| x as u32 as u64;
+        let end = self.fmem_ptr.max(w);
+        let mut k: Vec<u64> = Vec::with_capacity(64 + (end - w) as usize);
+        for s in [self.font_name[fu], self.font_area[fu]] {
+            if s >= 0 && s < self.str_ptr {
+                let (a, b) = (self.str_start[s as usize], self.str_start[s as usize + 1]);
+                k.push(n(b - a));
+                k.extend((a..b).map(|i| n(self.str_pool[i as usize])));
+            } else {
+                // (no length is this large)
+                k.push(u64::MAX);
+                k.push(n(s));
+            }
+        }
+        k.extend(
+            [
+                self.font_size[fu],
+                self.font_dsize[fu],
+                self.font_check[fu].0 as i32,
+                self.font_params[fu],
+                self.font_bc[fu],
+                self.font_ec[fu],
+                self.hyphen_char[fu],
+                self.skew_char[fu],
+                self.font_bchar[fu],
+                self.font_false_bchar[fu],
+                self.bchar_label[fu],
+                self.char_base[fu],
+                self.width_base[fu],
+                self.height_base[fu],
+                self.depth_base[fu],
+                self.italic_base[fu],
+                self.lig_kern_base[fu],
+                self.kern_base[fu],
+                self.exten_base[fu],
+                self.param_base[fu],
+                self.pdf_font_type[fu],
+                self.pdf_font_blink[fu],
+                self.pdf_font_elink[fu],
+                self.pdf_font_stretch[fu],
+                self.pdf_font_shrink[fu],
+                self.pdf_font_step[fu],
+                self.pdf_font_expand_ratio[fu],
+                self.pdf_font_auto_expand[fu] as i32,
+                self.pdf_font_lp_base[fu],
+                self.pdf_font_rp_base[fu],
+                self.pdf_font_ef_base[fu],
+                self.pdf_font_kn_bs_base[fu],
+                self.pdf_font_st_bs_base[fu],
+                self.pdf_font_sh_bs_base[fu],
+                self.pdf_font_kn_bc_base[fu],
+                self.pdf_font_kn_ac_base[fu],
+                self.vf_default_font[fu],
+                self.vf_local_font_num[fu],
+            ]
+            .map(n),
+        );
+        let (d, m) = (self.vf_default_font[fu], self.vf_local_font_num[fu]);
+        for i in d..d.saturating_add(m) {
+            for a in [&self.vf_e_fnts, &self.vf_i_fnts] {
+                k.push(if i >= 0 && (i as usize) < a.len() {
+                    n(a[i as usize])
+                } else {
+                    u64::MAX
+                });
+            }
+        }
+        k.push(n(w));
+        k.push(n(end - w));
+        k.extend((w..end).map(|i| self.font_info[i as usize].0));
+        k
+    }
+
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_font_changed(&mut self) {
@@ -2768,6 +2952,10 @@ impl Globals {
             return;
         }
         let m = mode();
+        // (switched off on this thread since the engine started: `disable`)
+        if m == Mode::Off {
+            return;
+        }
         ST.with(|s| s.borrow_mut().stats.offers += 1);
         // preconditions (K6). `error_count` (BOX-MEMO.md §17, errors): a
         // call that ends a paragraph (a `\parbox`, a `\vbox` of text) sets
@@ -3062,7 +3250,7 @@ impl Globals {
         let Some(rec) = rec else { return };
         if rec.verify.is_some() {
             if let Some(fv) = FULL.with(|f| f.borrow_mut().take()) {
-                self.retain_checkpoints(&|id| id != fv.ck);
+                self.drop_checkpoint(fv.ck);
             }
         }
         if dbg {
@@ -3282,19 +3470,26 @@ impl Globals {
     /// about a third of an edited page's instructions there (lane
     /// EDITED-PAGE). A read past the call anywhere else -- a primitive's
     /// look-ahead, a macro's parameters, an expansion's scan -- still
-    /// abandons it (`flashtex_bm_next`).
+    /// abandons it, here: `get_next` goes on to read the token after the
+    /// call. `flashtex_bm_next`'s level test alone missed one that came
+    /// from a parameter of the macro the call is in (`\\let#1= ` as the
+    /// body's end, called as `\\measure\\x#1`, expl3's `\\cs_set_eq:NN`): its
+    /// `out_param` pushes the argument's list at the body's old level, and
+    /// the recording took the value `\\let` read there as its own (lane
+    /// AUDIT-MATH).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_popped(&mut self) {
         let Some(base) = self.bm_with_rec(|r| r.base) else {
             return;
         };
-        if self.input_ptr < base
-            && self.bm_at_switch
-            && self.expand_depth_count == 0
-            && self.scanner_status == k::normal
-        {
-            self.bm_finish(None);
+        if self.input_ptr < base {
+            if self.bm_at_switch && self.expand_depth_count == 0 && self.scanner_status == k::normal
+            {
+                self.bm_finish(None);
+            } else {
+                self.bm_abort("Level");
+            }
         }
     }
 
@@ -3980,18 +4175,45 @@ impl Globals {
         .contains(&c)
         {
             false
+        } else if (c == k::par_end || c == k::math_shift)
+            && self.nest_ptr == outer
+            && self.cur_list.mode_field == k::hmode
+        {
+            // the paragraph the call was made in ends (`end_graf`, or a
+            // display's `line_break`, tex.web §1096, §1145): `pop_nest`
+            // frees its head, which the next paragraph's `push_nest` takes
+            // back from `get_avail`, so the end check would find the same
+            // list where its lines and `\\parskip` went to the enclosing
+            // one (#2268). (In a paragraph the call may append nothing, so
+            // this costs no replay.)
+            false
         } else if c == k::leader_ship {
             chr != k::a_leaders - 1
         } else if c == k::remove_item || c == k::set_aux {
             self.nest_ptr > outer
-        } else if c == k::make_box {
-            if chr == k::vsplit_code {
-                false
-            } else if chr == k::last_box_code {
-                self.nest_ptr > outer
-            } else {
-                true
-            }
+        } else {
+            // (`\\lastbox` and `\\vsplit`: `flashtex_bm_begin_box`, which
+            // `\\setbox`, `\\raise` and the other box contexts reach too)
+            true
+        };
+        if !ok {
+            self.bm_abort("Command");
+        }
+    }
+
+    /// `begin_box`, during a recording, for every box context: a command
+    /// (`\\lastbox`), `\\setbox`, `\\raise` and kin, `\\leaders`. `\\vsplit`
+    /// is refused; `\\lastbox` may take a box only off a list the call made
+    /// (tex.web §1080: the box leaves the list, and `\\setbox` may free it
+    /// at the end of a group).
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_begin_box(&mut self) {
+        let outer = self.bm_with_rec(|r| r.start.nest_ptr).unwrap_or(i32::MAX);
+        let ok = if self.cur_chr == k::vsplit_code {
+            false
+        } else if self.cur_chr == k::last_box_code {
+            self.nest_ptr > outer
         } else {
             true
         };
@@ -4644,7 +4866,7 @@ impl Globals {
         })();
         self.best_page_break = bpb;
         let ck = fv.ck;
-        self.retain_checkpoints(&|id| id != ck);
+        self.drop_checkpoint(ck);
         let fail = with_config(|c| c.verify_fail);
         ST.with(|s| {
             let mut s = s.borrow_mut();
@@ -4777,6 +4999,11 @@ impl Globals {
             ))
         });
         let (ops, last_badness, rs_locs) = taken?;
+        // (the call's scratch nodes are neither made nor freed: the
+        // variable-size memory may then hold, where the normal path left
+        // them, other words; a destination's unset words show them,
+        // `pdftex::garbage`, lane REVIEW)
+        crate::pdftex::set_garbage(true);
         // the body, used up: as `get_next` pops it
         self.end_token_list();
         // the L5 read-set (DESIGN.md §5.5), as D9's `intr_report_reads`
@@ -4897,6 +5124,8 @@ impl Globals {
 
     /// The end of the run: the statistics.
     pub fn flashtex_bm_finish(&mut self) {
+        let n = self.arena.checkpoint_ids().len() as u64;
+        ST.with(|s| s.borrow_mut().stats.checkpoints_at_end = n);
         write_stats(true);
     }
 }
