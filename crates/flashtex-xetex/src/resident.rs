@@ -441,6 +441,9 @@ pub struct Engine {
     /// The last run's read journal (its prefix up to where the run
     /// started is the earlier runs'), with the user's files' contents.
     journal: Option<ReadLog>,
+    /// The last run's register log (`crate::regtrack`), as `journal`: the
+    /// page checkpoints' `regs` count into it.
+    regs: Arc<crate::regtrack::Log>,
     /// The output files the runs opened, in order (as `journal`).
     opens: Vec<String>,
     /// The user's input files as the last run read them.
@@ -595,6 +598,7 @@ impl Engine {
             s0: None,
             pages: vec![],
             journal: None,
+            regs: Arc::default(),
             opens: vec![],
             texts: HashMap::new(),
             terminal: vec![],
@@ -635,6 +639,7 @@ impl Engine {
         self.opened = None;
         self.s0_saved = None;
         self.journal = None;
+        self.regs = Arc::default();
         self.opens.clear();
         self.g = None;
         self.named_dirs = None;
@@ -1365,6 +1370,7 @@ impl Engine {
                                     out: c.out.clone(),
                                     reads: c.reads,
                                     dorm: c.dorm,
+                                    regs: c.regs,
                                 })
                                 .collect();
                             let tables = g.host.dl.tables();
@@ -1422,6 +1428,8 @@ impl Engine {
                                         claim: None,
                                         tests: vec![],
                                         dormant: None,
+                                        regs: self.regs.clone(),
+                                        reg_jump: None,
                                     });
                                     g.term_out = AlphaFile::captured_terminal();
                                     g.restore_record(rec, base)
@@ -1552,6 +1560,13 @@ impl Engine {
         g.host.seed_pending = start == Start::Fresh;
         g.host.resident = Some(resident);
         g.host.out = out;
+        // the register log up to where the run starts (`crate::regtrack`):
+        // logging from S₀ on (`ckpt`'s `take_s0`), or from here
+        g.host.regs = match start {
+            Start::Page(i) => self.regs.prefix(self.pages[i].regs),
+            _ => crate::regtrack::Log::default(),
+        };
+        g.host.regs.on = want_pages && start.in_body() && crate::regtrack::enabled();
         // the source map, when the display list is made (a restored state
         // made it alike: `start_for`)
         let mem_len = g.mem.len();
@@ -1606,6 +1621,7 @@ impl Engine {
         } else {
             None
         };
+        let mut g_regs = std::mem::take(&mut g.host.regs);
         let mut rep = Report {
             start,
             s0_note,
@@ -1777,6 +1793,7 @@ impl Engine {
             self.pages.extend(new_pages);
             if !(rep.cancelled && start.in_body()) {
                 self.journal = journal;
+                self.regs = Arc::new(std::mem::take(&mut g_regs));
             }
             // the user's files this run read for the first time
             if let Some(j) = &self.journal {
@@ -1791,6 +1808,7 @@ impl Engine {
         } else {
             self.pages.clear();
             self.journal = None;
+            self.regs = Arc::default();
         }
         self.retain(retention);
         if start == Start::Fresh {

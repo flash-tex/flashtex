@@ -967,14 +967,20 @@ impl Globals {
                     assign_int => {
                         // §447
                         {
-                            self.cur_val = self.eqtb[crate::ix::U(((m) - 1) as usize)].int();
-                            self.cur_val_level = int_val;
+                            self.flashtex_reg_read(m);
+                            {
+                                self.cur_val = self.eqtb[crate::ix::U(((m) - 1) as usize)].int();
+                                self.cur_val_level = int_val;
+                            }
                         }
                     }
                     assign_dimen => {
                         {
-                            self.cur_val = self.eqtb[crate::ix::U(((m) - 1) as usize)].int();
-                            self.cur_val_level = dimen_val;
+                            self.flashtex_reg_read(m);
+                            {
+                                self.cur_val = self.eqtb[crate::ix::U(((m) - 1) as usize)].int();
+                                self.cur_val_level = dimen_val;
+                            }
                         }
                     }
                     assign_glue => {
@@ -1242,10 +1248,16 @@ impl Globals {
                                     } else {
                                         match self.cur_val_level {
                                             int_val => {
-                                                self.cur_val = self.eqtb[crate::ix::U((((count_base).wrapping_add(self.cur_val)) - 1) as usize)].int();
+                                                {
+                                                    self.flashtex_reg_read((count_base).wrapping_add(self.cur_val));
+                                                    self.cur_val = self.eqtb[crate::ix::U((((count_base).wrapping_add(self.cur_val)) - 1) as usize)].int();
+                                                }
                                             }
                                             dimen_val => {
-                                                self.cur_val = self.eqtb[crate::ix::U((((scaled_base).wrapping_add(self.cur_val)) - 1) as usize)].int();
+                                                {
+                                                    self.flashtex_reg_read((scaled_base).wrapping_add(self.cur_val));
+                                                    self.cur_val = self.eqtb[crate::ix::U((((scaled_base).wrapping_add(self.cur_val)) - 1) as usize)].int();
+                                                }
                                             }
                                             glue_val => {
                                                 self.cur_val = self.eqtb[crate::ix::U((((skip_base).wrapping_add(self.cur_val)) - 1) as usize)].hh().rh();

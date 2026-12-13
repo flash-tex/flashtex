@@ -4479,6 +4479,14 @@ impl Globals {
                     self.print_char(32i32);
                 }
             }
+            {
+                let __for_end_3 = 9i32;
+                k = 0i32;
+                while k <= __for_end_3 {
+                    self.flashtex_reg_read((count_base).wrapping_add(k));
+                    k = k.wrapping_add(1);
+                }
+            }
             self.print_char(91i32);
             j = 9i32;
             while ((self.eqtb[crate::ix::U((((count_base).wrapping_add(j)) - 1) as usize)].int() == 0i32) && (j > 0i32)) {

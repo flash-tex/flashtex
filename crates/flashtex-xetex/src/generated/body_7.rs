@@ -2119,6 +2119,9 @@ impl Globals {
                     }
                 }
             }
+            if ((q != register) && (!e)) {
+                self.flashtex_reg_read(l);
+            }
             if (p < glue_val) {
                 if e {
                     w = self.mem[crate::ix::U(((l).wrapping_add(2i32)) as usize)].int();

@@ -2402,6 +2402,7 @@ impl Globals {
                                                     self.print_ln();
                                                     self.print_esc(65618i32);
                                                     t = self.mem[crate::ix::U((r) as usize)].hh().b1();
+                                                    self.flashtex_reg_read((count_base).wrapping_add(t));
                                                     self.print_int(t);
                                                     self.print(66413i32);
                                                     if (self.eqtb[crate::ix::U((((count_base).wrapping_add(t)) - 1) as usize)].int() == 1000i32) {
