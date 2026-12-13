@@ -245,8 +245,11 @@ public final class DL3RenderImage: @unchecked Sendable {
     /// not retain its document: once the document is released the page draws
     /// nothing (every included PDF page was blank in the preview).
     let document: CGPDFDocument?
-    init(key: String, payload: Payload, document: CGPDFDocument? = nil, cost: Int = 0) {
-        self.key = key; self.payload = payload; self.document = document; self.cost = cost
+    /// A `.pdf` payload's form is a transparency group (spec §5.2 `group`):
+    /// Core Graphics paints it as a transparency layer.
+    let group: Bool
+    init(key: String, payload: Payload, document: CGPDFDocument? = nil, cost: Int = 0, group: Bool = false) {
+        self.key = key; self.payload = payload; self.document = document; self.cost = cost; self.group = group
     }
 
     static func load(_ info: DL3JSON) -> Result<DL3RenderImage, DL3Error> {
@@ -281,7 +284,7 @@ public final class DL3RenderImage: @unchecked Sendable {
             let rotate = Int(info["rotate"]?.int ?? Int64(page.rotationAngle))
             let size = (try? FileManager.default.attributesOfItem(atPath: file)[.size] as? Int) ?? 0
             return .success(DL3RenderImage(key: key, payload: .pdf(page, box: box, matrix: formMatrix(box: box, rotate: rotate)),
-                                           document: doc, cost: size))
+                                           document: doc, cost: size, group: info["group"]?.bool == true))
         default:
             return .failure(DL3Error("\(file): image type \(type) is not drawn"))
         }
@@ -867,9 +870,14 @@ public enum DL3Renderer {
                     // the scaled −origin. So: the form matrix, the clip to
                     // the box, then the page's content stream as it is
                     // (`drawPDFPage` neither rotates nor clips).
+                    // A form with a /Group: a transparency layer, begun
+                    // before the box clip (measured: begun after it, the
+                    // box's antialiased edge comes out 1 level off).
                     ctx.concatenate(matrix)
+                    if img.group { ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
                     ctx.clip(to: box)
                     DL3Renderer.drawPDFPage(pdfPage, in: ctx)
+                    if img.group { ctx.endTransparencyLayer() }
                 }
                 ctx.restoreGState()
                 lastFont = nil

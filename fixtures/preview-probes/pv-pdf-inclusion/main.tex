@@ -1,7 +1,9 @@
 % Preview probe: PDF pages included as Form XObjects (pdftoepdf): /Rotate,
 % a CropBox off the MediaBox's origin, /UserUnit, and a page without colour
 % operators drawn in a colour (a form inherits the graphics state it is
-% drawn in). One case per page. Input from ../make_inputs.py.
+% drawn in). One case per page. Input from ../make_inputs.py. graphicx
+% gives every included page a transparency group (`\pdfximage attr`), which
+% Core Graphics paints as a layer; the last page has a page without one.
 \documentclass{article}
 \usepackage{graphicx}
 \usepackage{xcolor}
@@ -24,4 +26,11 @@
 {\color{red}\includegraphics[page=7]{pages.pdf}}\quad
 {\color{blue}\includegraphics[page=7,width=1.5cm]{pages.pdf}}\quad
 \pdfliteral{4 w}\includegraphics[page=7]{pages.pdf}\pdfliteral{1 w}
+\newpage
+
+\noindent \verb|\pdfximage| of page 1: without attr (no /Group, as
+graphicx gives), then with \verb|attr{/Group ...}|\par\medskip
+\pdfximage width 4cm {pages.pdf}\pdfrefximage\pdflastximage\quad
+\pdfximage width 4cm attr{/Group<</S/Transparency/K false/I false>>}
+  {pages.pdf}\pdfrefximage\pdflastximage
 \end{document}

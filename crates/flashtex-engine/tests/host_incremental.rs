@@ -3098,6 +3098,73 @@ fn a_pdf_image_box_is_sent_in_bp() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Protocol §5.2's `group`: graphicx gives every included PDF a
+/// transparency group through `\pdfximage attr{/Group ...}`, which the
+/// preview paints as a layer; a bare `\pdfximage` has none. pdfTeX frees
+/// the attr once the XObject is written (with the first page that draws
+/// it), so a page typeset later, here after an edit resumes the compile
+/// past that page, must still send the group (a key without it would also
+/// be a new key for the same image).
+#[test]
+fn a_pdf_image_is_a_transparency_group_when_its_attr_gives_one() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-pdfgroup");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/images/pdf-hand.pdf"),
+        proj.join("hand.pdf"),
+    )
+    .unwrap();
+    let main = "main.tex";
+    let doc = |text: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{graphicx}}\n\\begin{{document}}\n\
+             \\includegraphics{{hand}}\n\\newpage\n\
+             \\pdfximage{{hand.pdf}}\\pdfrefximage\\pdflastximage\n\\newpage\n\
+             \\includegraphics{{hand}} {text}\n\\end{{document}}\n"
+        )
+    };
+    std::fs::write(proj.join(main), doc("One.")).unwrap();
+    let host = start_host("pdfgroup");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{:?}", o.done);
+    std::fs::write(proj.join(main), doc("Two.")).unwrap();
+    let o = compile(&mut c, &mut view, &req(2, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{:?}", o.done);
+    // graphicx's image is `/Im1`, the bare one `/Im2`
+    let groups = |id: i64| -> Vec<Option<bool>> {
+        view.images
+            .iter()
+            .filter(|m| matches!(m.get("id"), Some(Json::Int(i)) if *i == id))
+            .map(|m| match m.get("group") {
+                Some(Json::Bool(b)) => Some(*b),
+                _ => None,
+            })
+            .collect()
+    };
+    let (g1, g2) = (groups(1), groups(2));
+    assert!(
+        !g1.is_empty() && g1.iter().all(|g| *g == Some(true)),
+        "/Im1: {g1:?} in {:?}",
+        view.images
+    );
+    assert!(
+        !g2.is_empty() && g2.iter().all(|g| g.is_none()),
+        "/Im2: {g2:?} in {:?}",
+        view.images
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// An image rewritten in place with other bytes of the same size and its
 /// old modification time put back (`cp -p`, an archive unpacked over it):
 /// its path, size, mtime and inode are the same, and only the status-change
