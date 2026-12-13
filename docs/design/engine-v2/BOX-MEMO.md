@@ -30,13 +30,13 @@ A guard holds on main only once its PR merges. "No PR" means none was open then.
 | Class | Issues | Root cause | Guard (fix PR) | Test |
 |---|---|---|---|---|
 | **A read on an exit with no hook.** `get_next` pushes a list or inserts a template, then goes to `restart`, so neither hook sees the token. | [#2183](https://github.com/flash-tex/flashtex/issues/2183), [#2198](https://github.com/flash-tex/flashtex/issues/2198), [#2199](https://github.com/flash-tex/flashtex/issues/2199) | §364 (`&`/`\cr`/`\span` at `align_state=0`), §381 (a caller's `#n`), §362 (`\everyeof`). A list pushed at the recording's own level passes the `input_ptr < base` (`Level`) test, so a look-ahead takes in the caller's tokens as the call's. | Both hooks, `flashtex_intr_next` and `flashtex_bm_next`, run at each of these pushes, before the list is pushed, as at the exit (`changes/intrinsics.ch`, `changes/boxmemo.ch`; [#2187](https://github.com/flash-tex/flashtex/pull/2187), [#2209](https://github.com/flash-tex/flashtex/pull/2209), [#2217](https://github.com/flash-tex/flashtex/pull/2217)) | `tests/boxmemo.rs` `a_control_sequence_ending_an_alignment_entry_is_keyed`, `a_callers_parameter_read_past_the_call_is_not_the_calls`, `everyeof_read_past_the_call_is_not_the_calls`; `tests/intrinsics.rs` `a_callers_parameter_read_past_the_run_is_not_the_runs`, `everyeof_read_past_the_run_is_not_the_runs` |
-| **A read inside a primitive, not at a hook.** | [#2226](https://github.com/flash-tex/flashtex/issues/2226), [#2267](https://github.com/flash-tex/flashtex/issues/2267) | `print_cs` (§262) reads a control symbol's `\catcode`; `\edef` runs `\detokenize` itself (§478), past `expand`'s hook. `\/` reads the italic correction of the tail from before the call. | `print_cs` reports `flashtex_intr_read(cat_code_base+...)` ([#2236](https://github.com/flash-tex/flashtex/pull/2236)). `flashtex_bm_command` refuses `\/` while the tail is the one from before the call ([#2283](https://github.com/flash-tex/flashtex/pull/2283)) | `tests/intrinsics.rs` `a_printed_control_symbol_reads_its_characters_category`; `tests/boxmemo.rs` `an_italic_correction_of_the_tail_before_the_call_never_replays` |
+| **A read inside a primitive, not at a hook.** | [#2226](https://github.com/flash-tex/flashtex/issues/2226), [#2267](https://github.com/flash-tex/flashtex/issues/2267) | `print_cs` (§262) reads a control symbol's `\catcode`; `\edef` runs `\detokenize` itself (§478), past `expand`'s hook. `\/` reads the italic correction of the tail from before the call. | `print_cs` reports `flashtex_intr_read(cat_code_base+...)` ([#2236](https://github.com/flash-tex/flashtex/pull/2236)). `flashtex_bm_command` refuses `\/` while the tail is the one from before the call, and a space under `\pdfadjustinterwordglue` there (`adjust_interword_glue` reads the tail's character); a call that leaves pdfTeX's `save_tail` at a node of its own is abandoned ([#2283](https://github.com/flash-tex/flashtex/pull/2283)) | `tests/intrinsics.rs` `a_printed_control_symbol_reads_its_characters_category`; `tests/boxmemo.rs` `an_italic_correction_of_the_tail_before_the_call_never_replays`, `a_space_adjusted_by_the_tail_before_the_call_never_replays` |
 | **A write outside `eq_define`.** A recorder that logs only `eq_define`/`eq_word_define` misses words written directly. | [#2184](https://github.com/flash-tex/flashtex/issues/2184), [#2213](https://github.com/flash-tex/flashtex/issues/2213); XeTeX [#2259](https://github.com/flash-tex/flashtex/issues/2259), [#2262](https://github.com/flash-tex/flashtex/issues/2262) | `new_font`'s `common_ending` writes `eqtb[font_id_base+f]` and `font_id_text(f)`, as do `\letterspacefont` and `\pdfcopyfont`. `find_font_dimen` (§580) grows the last font on a `\fontdimen` *read*. | The recording is abandoned (`Command`) at `def_font`, `letterspace_font`, `pdf_copy_font` ([#2188](https://github.com/flash-tex/flashtex/pull/2188)). The growth makes the fonts' next version, named by `(-2, f, n)` (§11.5; [#2215](https://github.com/flash-tex/flashtex/pull/2215)). XeTeX: no PR | `tests/boxmemo.rs` `a_font_identifier_made_by_a_call_never_replays`; `tests/host_incremental.rs` `a_font_grown_by_a_parameter_read_has_another_version` |
 | **A write to the enclosing list's fields.** The end check compared mode, nest level and tail only. | [#2222](https://github.com/flash-tex/flashtex/issues/2222), [#2261](https://github.com/flash-tex/flashtex/issues/2261), [#2266](https://github.com/flash-tex/flashtex/issues/2266), [#2268](https://github.com/flash-tex/flashtex/issues/2268) | `new_graf` (§1091) sets `prev_graf:=0`, even for an empty paragraph. `\over` on an empty math list, `\limits` and scripts change the tail noad in place; a missing letter sets the space factor. `\par\noindent` reuses the paragraph's head, so the tail check passes. | `bm_finish` compares `prev_graf` ([#2223](https://github.com/flash-tex/flashtex/pull/2223); XeTeX `intr_marks`, [#2292](https://github.com/flash-tex/flashtex/pull/2292)). The end frame holds `aux`, `eTeX_aux` and the tail noad's words; a changed scalar `aux` is kept and set on replay ([#2282](https://github.com/flash-tex/flashtex/pull/2282)). `\par` and a math shift at the call's own level in horizontal mode are refused ([#2284](https://github.com/flash-tex/flashtex/pull/2284)) | `tests/boxmemo.rs` `a_call_that_starts_an_empty_paragraph_never_replays`, `changes_a_call_makes_to_its_list_in_place`, `a_call_that_ends_its_paragraph_never_replays`; xetex `tests/intrinsics_verify.rs` `a_call_that_starts_an_empty_paragraph_is_not_replayable` |
 | **Error count and history.** An error was seen only through what it leaves behind. | [#2234](https://github.com/flash-tex/flashtex/issues/2234), [#2294](https://github.com/flash-tex/flashtex/issues/2294) | An error answered at the terminal before the log opens, with `history` already `error_message_issued`, changes no output counter and no `history`. `end_graf` (§1096) sets `error_count:=0`, so the `(error_count, history)` end check holds after an error. | `error` (§82) abandons a D9 recording with `Why::Error` (`flashtex_intr_abort(5)`, [#2239](https://github.com/flash-tex/flashtex/pull/2239)). #2294: no PR | `tests/intrinsics.rs` `an_error_answered_at_the_terminal_is_not_pure` |
 | **Key truncation.** A value too long to keep collapsed to a marker or was cut at a bound. | [#2194](https://github.com/flash-tex/flashtex/issues/2194), [#2258](https://github.com/flash-tex/flashtex/issues/2258) | Lists over `MAX_LIST` (65,536 tokens) and K2 shapes over 65,536 words were all kept as `-2`, so any two compared equal (K1, KR, K2). The XeTeX walks stopped at 1,000,000 tokens. | Over-long values are a `Long` miss or abandon the recording; never a key ([#2195](https://github.com/flash-tex/flashtex/pull/2195)). XeTeX walks go to the list's end, bounded by `mem.len()` only to stop a cycle ([#2278](https://github.com/flash-tex/flashtex/pull/2278)) | `tests/boxmemo.rs` `long_token_lists_are_never_keys`, `long_shapes_are_never_keys`; xetex `tests/intrinsics_verify.rs` `a_value_longer_than_a_million_tokens_is_compared_to_its_end` |
 | **Identity by number or address.** A number or address names a thing only within one timeline or while it is held. | [#2219](https://github.com/flash-tex/flashtex/issues/2219), [#2227](https://github.com/flash-tex/flashtex/issues/2227) | A restore removes fonts made after its checkpoint, and the re-run may make another font at the same number; `bm_font_version` moved only when a loaded font changed. A sparse register's node freed by `delete_sa_ref` is reused for another register at the same address. | Every font creation calls `flashtex_bm_font_new(f)`, which changes the fonts' version ([#2272](https://github.com/flash-tex/flashtex/pull/2272)). A sparse-register watch record that stops holding is `WANT_NEVER` ([#2237](https://github.com/flash-tex/flashtex/pull/2237)) | `tests/incremental.rs` `a_call_measuring_a_font_loaded_at_another_fonts_number`; `tests/intrinsics.rs` `a_sparse_register_let_go_of_is_not_taken_back` |
-| **Stack-limit skips.** A replay does not run the normal path's overflow tests. | [#2265](https://github.com/flash-tex/flashtex/issues/2265) | Near a capacity limit (grouping levels, input stack) pdfTeX stops with `TeX capacity exceeded`; the replay went on. | The entry keeps how far the call takes the group level, `save_ptr`, `input_ptr`, `param_ptr` and `nest_ptr`; an offer replays only where every overflow test would hold ([#2281](https://github.com/flash-tex/flashtex/pull/2281)) | `tests/boxmemo.rs` `a_replay_keeps_the_normal_paths_capacity_errors` |
+| **Capacity-limit skips.** A replay does not run the normal path's overflow tests. | [#2265](https://github.com/flash-tex/flashtex/issues/2265), [#2308](https://github.com/flash-tex/flashtex/issues/2308) | Near a capacity limit (grouping levels, input stack; the buffer, the pool, the string table; D9's stacks too) pdfTeX stops with `TeX capacity exceeded`; the replay went on. | The entry keeps how far the call takes the group level, `save_ptr`, `input_ptr`, `param_ptr` and `nest_ptr`; an offer replays only where every overflow test would hold ([#2281](https://github.com/flash-tex/flashtex/pull/2281)). A recording puts markers in the dead memory above `first`, `pool_ptr` and `str_ptr`; the first one left bounds what the call wrote, and an offer needs that much room (`src/capacity.rs`); D9 keeps the stacks' bounds too ([#2318](https://github.com/flash-tex/flashtex/pull/2318)) | `tests/boxmemo.rs` `a_replay_keeps_the_normal_paths_capacity_errors`, `a_replay_keeps_the_buffers_and_the_pools_overflows`; `tests/intrinsics.rs` `a_replay_keeps_the_normal_paths_capacity_errors` |
 | **Span key gaps** (§17, default off). The span key held less than the replay writes back. | [#2185](https://github.com/flash-tex/flashtex/issues/2185), [#2201](https://github.com/flash-tex/flashtex/issues/2201), [#2202](https://github.com/flash-tex/flashtex/issues/2202) | `force_eof` (`\endinput`) was not in the key. A one-line span wrote the recorded line, including text before `\begin`, back to the buffer. A recording that reached its file's end under `\everyeof` did not record the end or set `eof_seen` on replay. | `force_eof` keyed ([#1997](https://github.com/flash-tex/flashtex/pull/1997) at `d9fc04dd6`). `SpanEnd::buf` kept only when the span read a line ([#2206](https://github.com/flash-tex/flashtex/pull/2206)). A changed `eof_seen` abandons the span, `SpanEof` ([#2207](https://github.com/flash-tex/flashtex/pull/2207)) | `tests/boxmemo.rs` `spans_after_an_endinput_on_their_line_are_not_replayed`, `spans_on_one_line_keep_the_text_before_them`, `spans_that_reach_the_files_end_are_not_replayed` |
 | **Verifier false negative** (a wrong replay passes). | [#2203](https://github.com/flash-tex/flashtex/issues/2203), [#2225](https://github.com/flash-tex/flashtex/issues/2225), [#2258](https://github.com/flash-tex/flashtex/issues/2258) | XeTeX's `flashtex_intr_switch` ran the check before looking at the call's own `rec.bad`. When both paths left an `eqtb` list at the same node (both `get_avail` from the same checkpointed free list), only its reference count was compared. | A check whose real path is not replayable is a `not_replayable` difference ([#2205](https://github.com/flash-tex/flashtex/pull/2205)). A list at the same node is compared by its tokens and count; the test-only fault `FLASHTEX_INTRINSICS_FAULT=token` proves the verifier catches a wrong replay ([#2235](https://github.com/flash-tex/flashtex/pull/2235)). #2258: see key truncation | xetex `tests/intrinsics_verify.rs` `a_check_whose_real_path_is_not_replayable_is_no_pass`; `tests/intrinsics.rs` `verify_compares_a_list_at_the_same_node_by_its_tokens` |
 | **Verifier false positive** (a correct replay fails). | [#2210](https://github.com/flash-tex/flashtex/issues/2210), [#2264](https://github.com/flash-tex/flashtex/issues/2264) | A body whose last tokens only expand is used up inside `big_switch`'s `get_x_token`, which ran the next command before the check's state N was taken (§15 is the pdfTeX side). `post_line_break`, `box_end` and displays leave `link(adjust_head)` dangling; `iso.rs` walked it. | XeTeX compares at the body's end ([#2212](https://github.com/flash-tex/flashtex/pull/2212)). The adjust heads' links are dead while both `adjust_tail` and `pre_adjust_tail` are null, as `temp_head`'s are (`scratch_heads_dead`, [#2289](https://github.com/flash-tex/flashtex/pull/2289)) | xetex `tests/intrinsics_verify.rs` `a_body_ending_in_an_expansion_is_compared_at_its_end`; `tests/boxmemo.rs` `material_left_at_the_adjust_heads_is_dead` |
@@ -163,9 +163,9 @@ offer, with no hashes, so it cannot collide (D8's lesson).
 | K2 | every `eqtb` entry from `glue_base` to `eqtb_size` (glue, local, int and dimen regions) **except the box registers** | **conservatively**: all of them, at the call. Pointer values are taken by content: glue specs by their four fields, token lists by their tokens, `\parshape` by its words. Typesetting reads parameters directly (`hpack` reads `\hbadness`, `append_to_vlist` reads `\baselineskip`, ...); the conservative snapshot covers every such implicit read without a hook per site |
 | K3 | the meaning of every control sequence the recording read before writing it | precisely: `get_next`'s delivered `cur_cs`, `\csname`/`\ifcsname` look-ups (the D9 read points, with BOX-MEMO's own hooks). By content: macros by their tokens, the rest by `(eq_type, equiv)`. A control sequence read only as a token (the one being defined, an argument, a body not expanded, a skipped text) is kept by its kind only, and one assigned before anything read it is not kept: §17 |
 | K4 | e-TeX's sparse registers (`\count`, `\dimen`, `\skip`, `\muskip` and `\toks` above 255) | conservatively: every entry of the sparse trees, by (type, number, value), values by content as in K2 |
-| K5 | the fonts and the hyphenation exceptions | two **version words** in the word space, `bm_font_version` and `bm_hyph_version`. Each gets a fresh, never-reused number at every `\fontdimen`, `\hyphenchar`, `\skewchar`, pdfTeX font-code (`\efcode`, `\lpcode`, `\rpcode`, ...), `\pdfcopyfont`/`\letterspacefont` and `\hyphenation`. A restore takes them back with the arrays they describe, and since a number is never reused, a version names exactly one state. A font made (`read_font_info`, pdfTeX's expanded, letter-spaced and copied fonts) at a number where this thread made another font before (another timeline: an edit's restore took that one away) is a change too, named by the number and by what the font is; the first font at each number is not (and stays the first), so a cold run's font loads cost no hits (lane AUDIT-SPANS, #2219; test `a_call_measuring_a_font_loaded_at_another_fonts_number`). **What a font is** is an exact key, compared in full and interned as the versions are, never a hash (`bm_font_key`, lane F-FONTKEY): its name and area by their characters; every entry the font arrays hold for it as its maker left it (sizes, check sum, the `\hyphenchar` and `\skewchar` a load takes from the defaults, boundary characters, the bases as places in `font_info`, pdfTeX's type and expansion entries, a virtual font's local fonts); and every word of `font_info` made for it, which for a font read or copied is all of it, the ligature and kerning program, the kerns and the extensible recipes included (neither a name nor a check sum pins those: test `a_call_kerning_in_a_copy_of_a_font_that_differs_only_in_its_kerns`), and for an expanded font its widths, italic corrections and kerns (the rest is its parent's, named by its place) |
+| K5 | the fonts and the hyphenation exceptions | two **version words** in the word space, `bm_font_version` and `bm_hyph_version`. Each gets a fresh, never-reused number at every `\fontdimen` assignment, every `\fontdimen` read that adds parameters to the last font loaded (tex.web §580: `\dimen0=\fontdimen30\f` grows `\f` as an assignment would; lane AUDIT-WRITES), `\hyphenchar`, `\skewchar`, pdfTeX font-code (`\efcode`, `\lpcode`, `\rpcode`, ...), `\pdfcopyfont`/`\letterspacefont` and `\hyphenation`. A restore takes them back with the arrays they describe, and since a number is never reused, a version names exactly one state. A font made (`read_font_info`, pdfTeX's expanded, letter-spaced and copied fonts) at a number where this thread made another font before (another timeline: an edit's restore took that one away) is a change too, named by the number and by what the font is; the first font at each number is not (and stays the first), so a cold run's font loads cost no hits (lane AUDIT-SPANS, #2219; test `a_call_measuring_a_font_loaded_at_another_fonts_number`). **What a font is** is an exact key, compared in full and interned as the versions are, never a hash (`bm_font_key`, lane F-FONTKEY): its name and area by their characters; every entry the font arrays hold for it as its maker left it (sizes, check sum, the `\hyphenchar` and `\skewchar` a load takes from the defaults, boundary characters, the bases as places in `font_info`, pdfTeX's type and expansion entries, a virtual font's local fonts); and every word of `font_info` made for it, which for a font read or copied is all of it, the ligature and kerning program, the kerns and the extensible recipes included (neither a name nor a check sum pins those: test `a_call_kerning_in_a_copy_of_a_font_that_differs_only_in_its_kerns`), and for an expanded font its widths, italic corrections and kerns (the rest is its parent's, named by its place) |
 | K7 | names `\ifcsname` looked up and did not find; box registers read while void | each is still absent or undefined, and still void |
-| K6 | the context | `\globaldefs = 0`, no pending `\afterassignment`, `error_count = 0` for a call that ends a paragraph and for any recording (§17), the mode, and `interaction`. Tracing parameters are in K2, and a recording that printed anything is abandoned (§4.1) |
+| K6 | the context | `\globaldefs = 0`, no pending `\afterassignment`, `error_count = 0` for a call that ends a paragraph and for any recording (§17), the mode, `interaction`, and pdfTeX's number of color stacks (`colorstackused`: `\pdfcolorstack <n>` checks `n` against it, and a restore can take a stack away). Tracing parameters are in K2, and a recording that printed anything is abandoned (§4.1) |
 
 **Box registers** are not in the key. A box register the recording reads must be one of two kinds:
 - one it wrote first;
@@ -188,6 +188,21 @@ reads state only through:
 
 What it builds in `mem` is reachable only from those. Anything else it could read is refused in §4.1.
 
+**Room in the buffer, the pool and the string table** (lane AUDIT-OVERFLOW, #2308). A replay does
+not run the call, so it puts no `\csname` name in the buffer above `first`, and nothing in the pool
+or the string table for a moment (`\the`, `\meaning`, `\pdfstrcmp`). The key holds no position in
+them. A call recorded with room to spare would therefore replay where its normal path stops with
+`TeX capacity exceeded`.
+
+The call writes each of these arrays from its pointer up, with no gap. At its start, a recording
+puts a marker (a value TeX never stores there) 0, 1, 2, 4, ... places above each pointer, in dead
+memory. The first marker still there at the end bounds how far up the call went (`src/capacity.rs`).
+An offer replays only where each overflow test would pass with that bound on top of the pointers as
+they are now, with 64 characters to spare in the pool (a `str_room` may ask for more than is then
+written) and three strings in the string table (`end_name` asks for three whatever it makes). A
+recording that wrote an array's last place, or came within that slack of the pool's or the string
+table's top, is abandoned. D9 does the same, and also keeps #2265's bounds on the stacks.
+
 ## 4. Recording
 
 A recording is the normal expansion, observed. It starts at the hook when no valid entry's key holds,
@@ -205,12 +220,33 @@ later.
   `\unkern`, `\unpenalty` or `\lastbox` there, `\lastskip`, `\lastpenalty`, `\lastkern` or
   `\lastnodetype` read there, `\prevdepth`, `\spacefactor` or `\prevgraf` read or set at or below
   it, or a mode change of that level.
+- **The tail before the call.** `\/` reads the tail of its list (tex.web §1113). As the first thing a
+  draw call appends, it reads a node from before the call, which no key holds (lane AUDIT-GROUPS,
+  #2267). After the call's own nodes it reads only those. A space under `\pdfadjustinterwordglue`
+  is the same: `adjust_interword_glue` widens the glue by the `\knbscode`, `\stbscode` and
+  `\shbscode` of the character at the tail (REVIEW-D on #2283), so it too is refused before the
+  call's first node.
+- **`save_tail`** (pdfTeX's auto kerns, `\pdfappendkern` and `\pdfprependkern`). For a space after
+  an auto kern, `adjust_interword_glue` finds the character before the kern through the global
+  `save_tail`. The main loop sets it to null at each word's first character and to the node before
+  each auto kern. Whether it is null at the call is part of the key (`Context::save_tail_null`).
+  A call that leaves it at a node of its own is abandoned (`SaveTail`): a replay would make that
+  node somewhere else. A call that leaves it null where it was not is replayed with that
+  (`Entry::clear_save_tail`).
 - **The page builder.** `\pagegoal` and the other `\page...` dimensions, `\deadcycles`,
   `\insertpenalties`, `\interactionmode`. At the end, the page and contribution lists, `page_so_far`,
   `last_glue`/`last_penalty`/`last_kern`, `output_active` and `insert_penalties` must be as at the
   start.
+- **The paragraph it is in ending.** `\par`, or a display's `$$`, in the paragraph the call was made
+  in (lane AUDIT-GROUPS, #2268). `pop_nest` frees the paragraph's head, and the next paragraph's
+  `push_nest` takes the same node back from `get_avail`. The end check would then find the same list,
+  while the lines and `\parskip` went to the enclosing one. In a paragraph a call may append
+  nothing, so this costs no replay.
 - **Marks.** `\topmark` and its kind (D9's `Why::Mark`). A `\vsplit` that changes the split marks or
   e-TeX's `disc_ptr` (checked at the end).
+- **Saved discards.** e-TeX's `\pagediscards` and `\splitdiscards`, at any level. They read
+  `disc_ptr`, which no key holds: a call recorded while it was empty would otherwise be replayed
+  once a `\vsplit` or a page break has kept items there.
 - **`last_item` reads outside an allowlist.** The allowlist: `\eTeXversion`, `\pdftexversion`, the
   `\...expr` scanners, `\fontchar..`, `\gluestretch` and its kind, `\pdfstrcmp`,
   `\pdfshellescape`. Refused, among others: `\badness`, `\inputlineno`, `\lastxpos`, the
@@ -226,7 +262,10 @@ later.
   refused.
 - **Assignments that change K5's arrays** (`\fontdimen`, `\hyphenchar`, `\skewchar`, the pdfTeX font
   codes, `\hyphenation`). A new font, string or control sequence (`font_ptr`, `fmem_ptr`, `str_ptr`,
-  `pool_ptr`, `hash_used` changed).
+  `pool_ptr`, `hash_used` changed). `\font`, `\letterspacefont` and `\pdfcopyfont` even when they
+  name a font already loaded: they make the identifier just defined the font's own
+  (`eqtb[font_id_base+f]`, `font_id_text(f)`, which `\the\font` and box displays show) outside
+  `eq_define` (#2184).
 - **A local assignment at the call's own group level.** The save stack below the call must be
   untouched; inside its groups anything goes.
 - **A value too long to key.** A token list longer than 65,536 tokens, or a shape longer than
@@ -266,8 +305,22 @@ A recording ends at `big_switch` once every input level from the body's on is us
 - `cur_level`, `save_ptr` and the save stack below it;
 - `cond_ptr`/`if_limit`/`cur_if`/`if_line`;
 - `align_state`, `nest_ptr`, the mode, `tail`, `scanner_status` and `after_token`;
+- the list's `prev_graf`, which `new_graf` sets to 0 even for an empty paragraph that appends
+  nothing (`\noindent\par`, tex.web §1091; lane AUDIT-WRITES, #2222);
 - the string, hash and font counters;
 - the output counters and the page-builder state of §4.1.
+
+**The list in place** (lane AUDIT-GROUPS, #2266). Some commands change the call's list without
+appending to it:
+- `\over` on an empty math list sets `incompleat_noad` (tex.web §1181);
+- `\limits` sets the tail op noad's subtype (§1159);
+- `^` and `_` fill the tail noad's scripts (§1176, §1186);
+- a letter the font lacks sets `space_factor` (§1034).
+
+The end check therefore also compares the list's `eTeX_aux` and, in math mode, its `aux` and the
+words of its tail noad. Any of these that changed abandons the recording (`OuterList`). Any other
+`aux` is a scalar, `\spacefactor` or `\prevdepth`: the entry keeps it, and every replay sets it, not
+only a draw call's.
 
 ### 4.3 The effects: an operation log, as D9 keeps one
 
@@ -312,6 +365,26 @@ reports any other scalar that differs.
 The log of a `\fb@sizeofframe` around a TikZ frame holds a few thousand operations. Its replay
 costs a few M instructions, against 37–40 M for the call. A replay skips the groups whose
 operations are all local (§11.2, MACRO-REPLAY revision 5's §11.5).
+
+**Room on TeX's stacks** (lane AUDIT-GROUPS, #2265). A replay pushes no input level, macro
+parameter or semantic level, and makes fewer groups than the call, while the key holds no stack
+position. A call recorded with room to spare would therefore replay where its normal path stops with
+`TeX capacity exceeded`, at 255 grouping levels or 10000 input levels, for example.
+
+An entry keeps how far above the call's start its normal path takes each stack, as the overflow
+tests check them:
+- the deepest `cur_level` at which it opens a group;
+- `save_ptr`, `input_ptr`, `param_ptr` and `nest_ptr`, bounded by the statistics' high-water marks
+  at the call's end (`max_save_stack` & co.): exact when the call raised the mark, more than enough
+  when it did not. `save_ptr` gets two words more for each local assignment, at the call's own
+  level or in one of its groups. Such an assignment saves nothing where the location's level is
+  the current one or the same pointer is assigned again (e-TeX's "reassigning"), one word for a
+  location at `level_zero` (a control sequence never defined) and two for any other (tex.web
+  §276–§277). The key holds no location's level and no pointer.
+
+An offer replays only where every limit would hold. Otherwise it is a miss (`Room` in the
+statistics), and the normal path runs, and overflows as pdfTeX does. Where it does not overflow
+(the bound was more than enough), the call is recorded again with the room it takes from there.
 
 ## 6. Storage, checkpoints and restores
 
@@ -1161,3 +1234,315 @@ revision; the higher hit rate of K3 by first access made a sweep reach it. Tests
   changes meaning, it hits;
 - a body's token, read in place, that turns into a `#`, which is a miss (`bm-inplace`);
 - a call that ends a paragraph, offered after 99 scrolled errors, which is not replayed.
+
+## 18. Revision 9: spans, a picture read from its file (lane PICTURE-MEMO, 2026-11-01)
+
+DESIGN.md §12 P6's picture memoisation for TikZ and pgfplots. **Off by default**: an environment is
+offered only when `FLASHTEX_BOXMEMO_SPANS` names it (`tikzpicture,tikzcd`); sweeps.yml takes it as
+`boxmemo_spans`. A measure call (§2) is one macro whose arguments are its whole input; a picture is
+not: `\begin{tikzpicture}` reads its body line by line from the file until `\end{tikzpicture}`.
+
+### 18.1 The unit, its key, and what it reads and writes
+
+A **span** is offered where LaTeX's `\begin` (`bm_span_cs`, marked at format load or when entered)
+is called with an argument naming an offered environment, the level below it being a file's line
+(not a token list, the terminal, `\read` or a pseudo file) after the preamble. Its recording may
+read that file level F. It ends when `\begin`'s body is used up and `cur_level` is back at the
+call's: after `\end{tikzpicture}`'s `\endgroup`. The store's key is the environment's control
+sequence; K1 adds the call's line number, `loc`/`limit` from the line's start, the state, the file's
+index, `in_open` and the rest of the buffer's line. Each line `input_ln` reads into F is recorded
+raw with its offset (a hook after `input_ln` in `next_line`). A variant whose key holds is taken only
+if F's file is the same path and its next lines (`peek_lines`, a read then a seek back) are exactly
+the recorded ones; else the span is read normally (the `spans_fall_back_when_the_file_changed` test
+rewrites the file between inputs).
+
+What a picture reads, and how each is held:
+- macros, registers, parameters, fonts and their parameters, `\pgf*` state (all ordinary macros and
+  registers: the picture serial `\pgf@picture@serial@count`, `\tikz@fig@count`, pgfmath's
+  `\pgfmath@rnd@z`): K2, K3, KR as for every call (§3, §10.1, §12);
+- its own lines: the key above; any other file (`\input`, `\openin`, pgfplots' `table`, an image) is
+  refused (a file level above F at its first token; `\openin`/`\read` are `Command`, `\pdfximage`
+  and `\pdffilesize` are not admitted);
+- randomness: `\pdfuniformdeviate`, `\pdfnormaldeviate` and `\pdfsetrandomseed` are refused
+  (`Expandable`, `Command`); pgfmath's own generator is a register and part of the key;
+- page position: a span whose output holds a `\pdfsavepos` node is not recorded (`WhatsitKind`:
+  `boxfrag` keeps no such node), so a `remember picture` picture is never memoised (test
+  `spans_with_a_savepos_are_not_replayed`); `\pdflastxpos`/`\pdflastypos` are refused (`LastItem`);
+  remember-picture's positions read elsewhere come from macros the `.aux` defined, meanings in K3;
+- the page and output: `Page`, `OuterList` and output are refused as before (§4);
+- the group: `\currentgrouplevel` and `\currentgrouptype` put the call's `cur_level` and `cur_group`
+  into the key (`Entry::group`; inside its own groups the call makes both).
+
+What it writes: the op log (§5, §12.5), the nodes it appends (draw-call fragments, §10.3, now with
+math noads), F's position (below), the line-shift journal and source positions (§18.4).
+
+A span is not offered after an `\endinput` on its file's current line (`force_eof`: a figure's
+`\ifdefined\figsoff\endinput\fi\begin{tikzpicture}`), whose normal path reads none of the
+picture's other lines, and one inside which `\endinput` runs is abandoned (`ForceEof`). #2185,
+found by REVIEW-A; test `spans_after_an_endinput_on_their_line_are_not_replayed`.
+
+### 18.2 Fast-forwarding the file
+
+A replay leaves F where the recording left it: the buffer's line from F's `start`, `loc`, `limit`,
+`state`, `first`, `last`, `line` (`SpanEnd`), F's file advanced past the recorded lines
+(`skip_lines`, each counting towards the next timed checkpoint as `input_ln` would). `max_buf_stack`
+is the recording's high mark if it raised it; if not, the variant is taken only where
+`max_buf_stack` is at least what it was at the recording's call (a restored checkpoint can leave it
+lower), so a replay leaves the high mark the normal path would.
+
+### 18.3 Paragraphs begun by a picture
+
+`\begin{tikzpicture}` in vertical mode begins a paragraph (`\leavevmode`), which is open at the
+span's end. LaTeX's `\everypar` (ltpara) calls `new_graf` twice. Inside a box, the recording keeps
+the outer list's nodes the paragraph added (its `\parskip` glue: static, from eqtb, a sparse
+register, or its own spec with its reference count) and the paragraph's `space_factor`/`prev_graf`;
+a replay appends them, pushes the nest as `new_graf` did and replays the inner nodes. On the main
+vertical list a hook at `new_graf` notes the page builder's run there; the replay runs `build_page`
+at the same point. The recording is kept only if that run fired nothing and put no insertion on the
+page, and the parameters it reads (`\vsize`, `\maxdepth`, `\tracingpages`, `\topskip`) are the same
+at each run and at the end. A variant is taken there only when the run is sure to fire nothing
+(`bm_page_quiet`: no forcing penalty or insertion among the contributions, no output active, and the
+page's total plus every contribution's height, depth and natural width, each at least 0, at most the
+page's goal); otherwise the output routine would run before the picture, and the picture is read
+normally. `spans_begin_paragraphs` tests a box and the page with a `\parskip` that changes;
+`spans_where_the_page_breaks` fails without the check (logs differ with BOX-MEMO on; verification
+mode reports "normal path not pure").
+
+### 18.4 Source positions and the line-shift journal
+
+Nodes carry display-list source positions (SyncTeX tags and lines): the recording keeps each one
+relative to F's first line (`SidePos::At`), the replay puts them back for the lines where the span
+now is. tikz-cd reads `\inputlineno` (`\tikzcd@lineno`), which the line-shift journal records: the
+entries a span made are kept as lines relative to its first and pushed again by the replay
+(`journal_push`); a span whose entries are not all F's lines is not recorded.
+
+The host's timed checkpoints (`FLASHTEX_TIMED_S`, 20 ms apart) are held back while a span records
+(`boxmemo::span_recording`; a request already made waits for the first command after the span, and a replay's fast-forward over the span's lines asks for none, as the normal path's reads did not). A checkpoint's record takes
+the journal's entries, and a span with a checkpoint inside could no longer tell its own: it was
+abandoned (`LineShift`), and, verified, a span whose recording had seen no checkpoint disagreed with
+the guard that let its replay through. On the PC, tikzcd-shaded-notes in verification mode with
+letters typed after "that is constant": one such difference in each of three runs (at b14affac4 and
+after the merge with main), none with the hold. Test: `spans_hold_timed_checkpoints_back`
+(tests/incremental.rs), which fails without it.
+
+### 18.5 Memory
+
+pgfplots pictures log tens of thousands of operations. A span's entry keeps only the replay's
+compressed operations (§12.5, with global assignments to sparse registers compressed too); the full
+log is kept only in verification mode. A span's entry is at most `MAX_BYTES/4` (8 MB, else `Large`),
+so one plot cannot evict the store. Control sequences a span enters are hoisted to the front of its
+replay (`new_cs_first`).
+
+§12.5's `net` kept a group whole when a `\global\let\p\q` read a `\q` the group had assigned, which
+pgfplots does throughout its outermost group: so every plot replayed its whole log. In a span's log
+`net` now follows what each control sequence the group assigned holds (`cur`): such a `\let` takes
+that value, as the normal path's `\let` takes the meaning `\q` has then. A list one `\let` shares
+with another holder stays shared: the list made by the log's operation N is `Val::Shared(N, ..)`,
+made at the first replayed operation naming N and shared (`add_token_ref`) at the others, so the
+reference counts are the normal path's (the full-state verifier compares them; without the sharing it
+found `token list reference count differs (1 vs 0)` on the test documents). A `\let` from a value
+the log does not hold (an inner group's local one, a `\let` whose source changed since) still keeps
+the group. On 2501.08950v2 the plots' replays went from 9.7 k–105 k operations (1.1–8.9 MB, one too
+large to keep) to 3.6 k–44 k (0.4–5.8 MB, all kept).
+
+### 18.6 `\copy` of a box it did not make
+
+TikZ copies boxes made outside the picture (node contents kept in `\pgfnodeparttextbox` and the
+like). A `\copy` of a foreign register keys the register's contents (`kc`, its nodes walked as for
+fragments) instead of refusing (`BoxContent`; contents a fragment cannot hold are refused with the
+fragment's reason).
+
+The copy itself is not kept as nodes: it is `Node::Copy`, made again at the replay by
+`copy_node_list` of the register's box as it is then, so its nodes carry that box's SyncTeX tags as
+on the normal path, and then given the words the call left on the copied box node (`box_end`'s
+shift for `\raise`/`\lower`, a dimension assigned). Any other node of a span's output whose SyncTeX
+tag is not the span's file's is refused (`SyncTag`): it came from a box made elsewhere and taken
+apart. A dimension of a foreign box assigned in a span (amsmath's `\resetMathstrut@`,
+`\ht\Mathstrutbox@\ht\z@`) is the operation `BoxDim`, with the box keyed as it was before; a
+`BoxDim` after a copy of the same register is refused.
+
+A box register the call assigned is its own only while it holds the box the call put there
+(`r.boxes` holds (register, box) pairs): after the group that assigned it ends it holds the caller's
+box again, which is read and keyed as a foreign one. (Before, it stayed "the call's own", so a later
+`\wd` or `\copy` of it was not keyed: a wrong replay, found by daniel-parent's review of #1997, in
+registered macros too.) Lane FANCYHDR fixed the same hole on main (§16: `box_stack`, the registers a
+group's `unsave` puts back); merged, both hold: an `unsave` sets a restored register's pairs to those
+of where its group began, so a register made void by the call and given back its caller's void is
+foreign again too. A box left at the call's own level (§16's `Val::Box`) is taken by value only if
+the span copied no foreign box (its copies are holes).
+A span is not ended where its last level is popped (§15's `flashtex_bm_popped`): it reads its file
+level, below the recording's base, and ends at its environment's end.
+
+The full-state verifier now also compares the math
+scratch scalars `cur_style`, `cur_size`, `cur_mu`, `mlist_penalties` and `head_info` (a push_nest
+leaves garbage in `head_info` that a later `\vadjust` reads).
+
+### 18.7 How a replay is proven equal
+
+Verification mode (`FLASHTEX_BOXMEMO=verify`) runs every admitted span both ways: the command line
+compares the whole engine state (`incr::same_state`, the scalars above, F's level and file offset)
+from a checkpoint; the host compares the op logs, the fragment, `SpanEnd` (`same`: equal but for the
+high mark, where each must leave the same one), the paragraph, the journal and the positions. Gates:
+`tests/boxmemo.rs` (`spans_*`, off/on/verify logs and PDFs equal, `full_differences` 0); the
+`FLASHTEX_BOXMEMO_SPANS` sweeps (sweeps.yml `boxmemo=on|verify|off`, `boxmemo_spans`).
+
+### 18.8 Measured (this Mac, mac-m5pro-kabir, shared with other lanes' builds; CPU to the edited page)
+
+picbench (iserve keystrokes, a type and a revert per key, three keys; every compile's PDF compared with
+a scratch compile: 0 differences in every row), this branch at 73b09e755 with spans on against
+origin/main at f53095ff2 (BOX-MEMO on in both):
+
+- arXiv 2501.08950v2 (pgfplots, 27 pages), at "as we al": off 1.28 s, then 0.68–0.71 s a key; spans
+  2.51 s for the first (recording), then 0.44–0.48 s a key.
+- fixtures/real-world/tikzcd-shaded-notes, four edit points (ms, after the first two keys): 18–20 → 4–5;
+  57–64 → 23–29; 57–62 → 21–24; 37–44 → 6–7. The first one or two keys at a point are slower (they
+  record): up to 78 ms against 38.
+- arXiv 2501.07239v1 (40 pictures, in figures far from the edit; at 205f8b049): 52–57 ms either way.
+- arXiv 2501.07413v3 (65 pictures in tabulars; at 205f8b049): no span kept (the box-dimension refusal of §18.6),
+  86–108 ms off, 99–115 ms on: the recording attempts cost about 10 %, within this machine's noise.
+- The command line, verification mode, 2501.08950v2: 5 535 calls verified on the whole state (the registered macros: no picture repeats in one run), 0
+  differences; the INITEX tests and four test documents (pictures inline, in display math, `center`,
+  `minipage`, `figure`, tikz-cd): 0 full differences, PDFs identical to the base engine's.
+
+### 18.9 Open
+
+A span whose F, a macro body, ends with `\end{..}` (F is popped before the span ends: `SpanFile`;
+llncs' ORCID icons); `\scantokens` inside a picture (TikZ's rescanning in `\scalebox` arguments);
+a global box left non-void (pgfplots, register 103 on 2501.08950v2); the plots' one group still kept
+whole; on by default only after the span sweeps show no difference.
+
+### 18.10 A picture in a macro's argument or body
+
+F may be a token list: a macro's argument (`\scalebox{0.8}{\begin{tikzpicture}..}`, a parameter
+level), its body, or a backed-up or inserted list. The key is the line, the list's type and name and
+`in_open`; a variant is taken only if the list's next tokens are the ones the recording read
+(`SpanEntry::toks`). A replay moves `loc` past them. A token list read is refused when it holds a
+macro parameter (`out_param`: the macro's argument, which the key does not hold). Reading a token
+list moves nothing in the buffer or the file; the buffer's high mark is kept as for a file (§18.2),
+counted from 0.
+
+### 18.12 The whole-state verifier in the host (measurement only)
+
+`FLASHTEX_BOXMEMO_FULL_VERIFY_HOST=1`, with `FLASHTEX_BOXMEMO=verify`, runs §7's whole-state verifier
+(`bm_verify_full`) in the host too. **Measurement only: off by default, never set by the app.** Its
+admission checkpoint is left among the host's restart points, which is why the host does not run it
+(a restart point with no page count, a restore that replaced an edit's pending branch: the verify
+sweep, beamer-fragile). A run with it may therefore restart wrongly, so it is only a gate when every
+compile is also compared byte for byte with scratch runs (`incr_bench.py --verify`, the references with
+BOX-MEMO off), which shows such damage as a failure.
+
+Why: a span is never replayed in one command-line run, since pgf's picture serial is in every picture's
+key (§9): the command-line verifier, the only whole-state one, sees none. In the host an edit's re-run
+meets the same keys again.
+
+It found one more difference, fixed: a replay's fast-forward over the span's lines
+(`bm_span_forward`) asked for a timed checkpoint where the normal path's reads, held back (§18.4), had
+not (`ckpt_request` 0 against 5). The fast-forward holds them back too, and a request made before a
+span stays made until the first command after it, on both paths.
+
+Measured on the NixOS PC at a111dee51, spans on, `FLASHTEX_BOXMEMO=verify`,
+`FLASHTEX_BOXMEMO_VERIFY_FAIL=1`, this switch on, every compile's PDF (and, with incr_bench, its log,
+`.aux`, `.out` and `.toc`) compared byte for byte with scratch command-line runs with BOX-MEMO off:
+
+| Document, edits | compiles | equal to scratch | spans replayed and verified on the whole state | differences |
+|---|---|---|---|---|
+| tikzcd-shaded-notes, incr_bench seeds 1 and 2 (10 edits each, within 300 bytes of the first, each reverted) | 40 | 40 | 58 | 0 |
+| arXiv 2501.08950v2, incr_bench seed 1 (stopped after 3 compiles: its edits, on page 6, replayed no picture) | 3 | 3 | 0 | 0 |
+| arXiv 2501.08950v2, a letter typed and deleted after "as we al" and "positive dampening factors", 3 times each | 14 | 14 | 4 | 0 |
+
+All calls verified on the whole state in the last row: 12 433 (`full_verified`), 0 differences.
+
+## 19. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
+
+An adversarial pass over the state a recorded call can read found four reads that §3's key did not
+hold. Each has a test that failed before the fix: BOX-MEMO on gave another log or page than off.
+
+**Landed form (2026-12-12, lane t-bma).** Only item 2, the job name, is this review's code. The
+others were fixed on main by other PRs before this one landed, and their code here was dropped:
+item 1 by #2272 (an exact font key, `bm_font_key`; K5 above), item 3 by #2188 (a call that runs
+`\font` is abandoned) and #2518 (a font identifier's name moves the fonts' version), item 4 by
+#2311 (a call that takes e-TeX's saved discards is never recorded). Both host tests are kept:
+`a_replay_in_another_document_names_its_fonts_by_what_they_are` checks #2272's key across documents.
+
+1. **Which font a number holds.** K5's version named the changes to the fonts' parameters, not the
+   fonts. A font is known by its number (`cur_font`, a font identifier's `set_font`, a char node),
+   and after a restore that loads fonts in another order, or in another document that the host
+   serves from the same format, the same number is another font under the same version. (The host
+   keeps one store for every document on its engine thread, and `format_version` gives every load
+   of a format the same first version.) Now the fonts made since the version was last named
+   (`font_ptr` past its count) join it before each offer (`bm_sync_fonts`). Each is named by what
+   it is (`bm_font_identity`):
+   - its names, sizes and TFM checksum, and its pdfTeX kind and expansion;
+   - its arrays' places and its block of `font_info`;
+   - an expanded font by its base and ratio.
+
+   The change is interned like §11.5's (`next_font_version`), so the same loads from the same
+   version reach the same version. Most of LaTeX's font loads already changed the version, through
+   the `\hyphenchar` or `\skewchar` that `\DeclareFontFamily` sets (belief: not measured, so the
+   hit rate after the change is not measured either). Test: `tests/host_incremental.rs`
+   `a_replay_in_another_document_names_its_fonts_by_what_they_are`.
+2. **The job name.** `\jobname` was allowed as a run's constant, unkeyed. In the host the store is
+   shared by documents of other names. Now it is keyed when a recording expands it (`Entry::job`).
+   Test: `a_replay_in_another_document_keys_the_job_name`.
+3. **A font identifier's name.** `\string` of `\the\font` prints `font_id_text(f)`. `\font` of a
+   font already loaded loads nothing and renames it there, writing `font_id_text` and
+   `eqtb[font_id_base+f]` itself, not through `eq_define`.
+   - Read: a font identifier a recording reads is keyed by its name (`Entry::font_texts`). The
+     tokens throughput.ch's loops read in place reach this hook once a recording reads them through
+     `get_next` (#2064).
+   - Written: a recording that runs `\font`, `\letterspacefont` or `\pdfcopyfont` is abandoned. Each
+     either loads a font (`Fonts`, as before) or renames one.
+
+   Tests: `tests/boxmemo.rs` `a_font_identifiers_name_is_part_of_the_key`,
+   `a_call_that_renames_a_font_is_never_replayed`.
+4. **e-TeX's discarded items.** `\pagediscards` and `\splitdiscards` move `disc_ptr[c]` into the
+   current list and forget it. §4.2's end check saw them change, but a call recorded while there
+   were none read their absence unkeyed. After a `\vsplit` saved a glue, it replayed an empty box
+   and left the glue saved. Now whether there are any is keyed (`Entry::discs`), and taking some
+   refuses the call. Test: `discarded_items_a_call_takes_are_part_of_the_key`.
+
+**Checked and held.** Each item below is held, or refused, by the code named:
+- `eqtb`'s regions 3 to 6: K2, and KR for the registers.
+- The meanings read: K3 and `Meaning::Name`. Box registers: K7, `kb` and the holes; the group hole
+  is #1927's and #2014's fix. Sparse registers: KR.
+- `\fontdimen`, `\hyphenchar` and the font codes: K5. Hyphenation exceptions: their version.
+- The free lists, `rover` and the `cur_*` scratch: §7's scratch list, or written before they are read.
+- The input stack: `Level` and `File`. `\endlinechar` and `\everyeof` act only on file levels.
+- `interaction` (K6), the error counts and `\deadcycles` (§4.2's frame); `\interactionmode` refused.
+- The marks: `\topmark` and its kind refused, and `cur_mark` and the sparse marks in the frame.
+- The page builder, `insert_penalties` and `output_active`: the frame and §4.1.
+- `\lastskip` and kin: of the call's own lists only.
+- The protrusion and expansion scalars: #1927's scratch.
+- Refused: `\pdflastxpos` and kin, `\pdfrandomseed`, the random and time primitives, `\badness`.
+  `\inputlineno` is keyed by `line`.
+- `\openin`, `\read` and `\ifeof`, `\input`, `\scantokens` and `\endinput`, `\immediate`, every
+  PDF object but a link, `\message`, and an `\openout` whatsit in a fragment (`WhatsitKind`).
+- The string pool and the hash: §4.2's counters and `NewCs`.
+
+**A name a recording prints (#2102).** A control sequence's name (`text(p)`) was held only for the
+names a `\csname` looks up (§11.6). A call that prints a token of its body or its arguments
+(`\string`, `\meaning`, `\detokenize`) reads the name at that token's location, and after a restore
+that enters names in another order a location in the hash's overflow (`hash_used`'s descent) can
+hold another name with the same meaning: `\qqXa` and `\qqaO` hash alike (1629 with `hash_prime`
+8501). Now `print_cs` and `sprint_cs` report the names a recording prints
+(`flashtex_bm_print_cs`), and their characters join the key, compared in place (`Entry::names`).
+The format's names, the frozen primitives' and the call's own new names are left out; a font
+identifier's name is always kept. Test: `tests/host_incremental.rs`
+`a_replay_keys_the_names_it_prints`.
+
+**One store, many documents.** The host keeps one store for every document it serves (35 % of the
+T7 set's hits, 788 of 2,263, took another document's entry; measured on the NixOS PC 2026-11-01,
+`xdoc_hits`). Items 1 and 2 broke only there. The sweep `sound-xdoc` (`tools/incr-bench/xdoc.py`)
+checks this case. One host serves thirteen documents in turn, twice round: a T7 subset, the beamer
+decks, the framed, TikZ and siunitx fixtures, and a synthetic pair. Each visit is an open and two
+edits with their reverts, and every compile's files are compared byte for byte with from-scratch
+runs with BOX-MEMO off. In verify mode a hit is a checked call, and `xdoc_hits` counts those made
+against another document's entry.
+
+The real documents alone do not reach item 1. A host whose font key was the font's number passed
+them, 110 compiles of 110. The pair (`xdoc:fonts-ab`, `xdoc:fonts-ba`) loads cmss12 and cmbx12 in
+the two orders, so one font number is another face in each. Its page head measures text in the
+second font and draws a rule that wide. Against that keyed-by-number host the gate fails: in verify
+mode the host ends at the first check of the other document's entry, and with BOX-MEMO on 10 of 20
+compiles give another PDF than scratch. With item 1's fix (2026-11-01; on main, #2272's key) it
+passes, 20 of 20.
