@@ -80,6 +80,11 @@ fn check(tag: &str, src: &str) -> String {
 
 /// [`check`] with `files` (name, bytes) next to `t.tex`.
 fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
+    check_log(tag, src, files).0
+}
+
+/// [`check_with`], returning the "on" statistics and the log.
+fn check_log(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> (String, String) {
     let d = scratch(tag);
     for (n, b) in files {
         std::fs::write(d.join(n), b).unwrap();
@@ -131,7 +136,7 @@ fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
         verify.stats,
         on.stats
     );
-    on.stats
+    (on.stats, off.log)
 }
 
 /// `\measure{W}` measures what a frame adds around a rule of width W, in a
@@ -1323,4 +1328,27 @@ fn a_control_sequence_skipped_by_a_false_conditional_is_in_the_key() {
     // (review of #2153) calls 2 and 3 replay, and call 4 misses: without
     // this the test passes with nothing replayed
     assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
+#[test]
+fn a_meaning_from_before_the_call_read_after_its_groups_is_in_the_key() {
+    // (x-review on #2064) `\x` is assigned in the call's groups, read as a
+    // token while it holds what it held before the call, then assigned
+    // again; after the outer `\endgroup` the call tests what `\x` held
+    // before it. That meaning was never keyed: the second call, with `\x`
+    // another macro, replayed `[R]` where TeX Live 2026 `pdftex -ini -etex`
+    // prints `[R] [M]`
+    let (s, log) = check_log(
+        "pre-token-read",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure#1{\\begingroup\\def\\x{A}\\begingroup\\let\\x\\relax\\def\\tmp{\\x}\\endgroup\
+         \\def\\x{B}\\endgroup\\ifx\\x\\relax\\gdef\\out{R}\\else\\gdef\\out{M}\\fi\
+         \\begingroup\\setbox0\\hbox{\\vrule width #1}\\global\\dimen1=\\wd0 \\endgroup}\n\
+         \\let\\x\\relax \\measure{1pt}\\message{[\\out]}\\def\\x{Z}\\measure{1pt}\\message{[\\out]}\n\
+         \\let\\x\\relax \\measure{1pt}\\message{[\\out]}\\end\n",
+        &[],
+    );
+    assert!(log.contains("[R] [M] [R]"), "{log}");
+    // the third call, `\x` from before the call `\relax` again, is the first's
+    assert_eq!(stat(&s, "hits"), 1, "{s}");
 }
