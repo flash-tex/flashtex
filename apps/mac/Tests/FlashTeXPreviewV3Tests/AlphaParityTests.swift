@@ -12,17 +12,19 @@ import XCTest
 final class AlphaParityTests: XCTestCase {
     static let size = CGSize(width: 200, height: 120)
 
-    /// A one-page PDF of `content`, with pgf's ExtGState entries and the
-    /// shading `/Sh` of `ShadingParityTests` as the form `/Fm1`.
-    static func pdf(_ content: String) -> CGPDFPage {
+    /// A one-page PDF of `content`, with pgf's ExtGState entries, the
+    /// shading `/Sh` of `ShadingParityTests`, and the form `/Fm1` of
+    /// `form` (box 100 × 60, the same resources).
+    static func pdf(_ content: String, form: String = "") -> CGPDFPage {
         func stream(_ dict: String, _ s: String) -> String { "<< \(dict) /Length \(s.utf8.count) >>\nstream\n\(s)\nendstream" }
         let gs = "<< /a << /ca 0.5 >> /b << /CA 0.3 >> /c << /ca 0.25 /CA 0.75 >> /one << /ca 1 /CA 1.0 >> >>"
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 \(size.width) \(size.height)] /Contents 4 0 R /Resources << /ExtGState 5 0 R /Shading << /Sh \(ShadingParityTests.axial) >> >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 \(size.width) \(size.height)] /Contents 4 0 R /Resources << /ExtGState 5 0 R /Shading << /Sh \(ShadingParityTests.axial) >> /XObject << /Fm1 6 0 R >> >> >>",
             stream("", content),
             gs,
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 100 60] /Resources << /ExtGState 5 0 R /Shading << /Sh \(ShadingParityTests.axial) >> >>", form),
         ]
         var out = "%PDF-1.4\n"
         var offsets: [Int] = []
@@ -40,8 +42,9 @@ final class AlphaParityTests: XCTestCase {
 
     static let scales = [1.0, 2.0, 2.860804497912274, 4.25]
 
-    func assertSame(_ content: String, _ items: [DL3Item], paths: [DL3Path] = [], matrices: [DL3Matrix] = [], _ what: String) throws {
-        let pdf = Self.pdf(content)
+    func assertSame(_ content: String, form: String = "", _ items: [DL3Item], paths: [DL3Path] = [], matrices: [DL3Matrix] = [],
+                    forms: [UInt32: DL3PreparedPage] = [:], _ what: String) throws {
+        let pdf = Self.pdf(content, form: form)
         var page = DL3Page(kind: .page, index: 0)
         page.box = [0, 0, Self.size.width, Self.size.height]
         page.items = items
@@ -49,7 +52,7 @@ final class AlphaParityTests: XCTestCase {
         page.matrices = matrices
         let mine = DL3PreparedPage(page: page, fonts: [:], images: [:])
         for s in Self.scales {
-            let a = try XCTUnwrap(DL3Renderer.rasterize(mine, scale: s))
+            let a = try XCTUnwrap(DL3Renderer.rasterize(mine, forms: forms, scale: s))
             let b = try XCTUnwrap(DL3Renderer.rasterize(pdfPage: pdf, scale: s))
             let d = DL3Parity.diff(DL3Parity.rgba(a), DL3Parity.rgba(b))
             XCTAssertEqual(d.pixels, 0, "\(what) at \(s) px/pt: \(d.pixels) px differ (max delta \(d.maxDelta))")
@@ -85,6 +88,26 @@ final class AlphaParityTests: XCTestCase {
                 DL3Path(paint: DL3Path.Paint.clip, matrix: 1, stroke: nil, segs: Self.rect(0, 0, 100.00128, 60)),
             ],
             matrices: [DL3Matrix(a: 1, b: 0, c: 0, d: 1, e: 30.25, f: 20.5)], "shading")
+    }
+
+    /// A FORM inherits the alphas where it is drawn (§4.9), as the PDF's
+    /// form XObject does; one it sets, even 1, is its own.
+    func testAFormDrawnUnderAlphaInheritsIt() throws {
+        var f = DL3Page(kind: .form, index: 1)
+        f.box = [0, 0, 100, 60]
+        f.paths = [DL3Path(paint: DL3Path.Paint.fill, matrix: 0, stroke: nil, segs: Self.rect(50, 0, 50, 30)),
+                   DL3Path(paint: DL3Path.Paint.stroke, matrix: 0, stroke: DL3Stroke(width: 4, cap: 0, join: 0, miter: 10, dash: [], phase: 0),
+                           segs: [.move(0, 0), .line(100, 60)]),
+                   DL3Path(paint: DL3Path.Paint.fill, matrix: 0, stroke: nil, segs: Self.rect(0, 0, 30, 20))]
+        f.items = [.shading(matrix: 0, dict: Array(ShadingParityTests.axial.utf8)), .fillColor([0, 0, 1]), .path(0),
+                   .strokeColor([0, 1, 0]), .path(1), .fillAlpha(1), .path(2)]
+        let forms: [UInt32: DL3PreparedPage] = [1: DL3PreparedPage(page: f, fonts: [:], images: [:])]
+        try assertSame(
+            "1 0 0 rg 0 0 200 120 re f /c gs q 1 0 0 1 30.25 20.5 cm /Fm1 Do Q",
+            form: "/Sh sh 0 0 1 rg 50 0 50 30 re f 0 1 0 RG 4 w 0 0 m 100 60 l S /one gs 0 0 30 20 re f",
+            [.fillColor([1, 0, 0]), .path(0), .fillAlpha(0.25), .strokeAlpha(0.75), .form(id: 1, matrix: 1)],
+            paths: [DL3Path(paint: DL3Path.Paint.fill, matrix: 0, stroke: nil, segs: Self.rect(0, 0, 200, 120))],
+            matrices: [DL3Matrix(a: 1, b: 0, c: 0, d: 1, e: 30.25, f: 20.5)], forms: forms, "form")
     }
 
     func testAlphaItemsDecode() throws {

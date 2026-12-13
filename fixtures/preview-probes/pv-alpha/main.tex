@@ -6,8 +6,8 @@
 %  p1  fill, draw and text opacity on filled and stroked paths, rules and
 %      glyphs, nested in scopes; opacity back to 1
 %  p2  transparent text and paths over a filled box
-%  p3  INCOMPLETE: a shading under `opacity` (a form drawn with an alpha it
-%      paints with); a soft mask (TikZ `path fading`, SOFT_MASK, §4.10)
+%  p3  a shading under `opacity` (pgf draws it as a form, which inherits
+%      the alpha, §4.9); a soft mask (TikZ `path fading`, SOFT_MASK, §4.10)
 \documentclass{article}
 \usepackage[margin=1in]{geometry}
 \usepackage{tikz}

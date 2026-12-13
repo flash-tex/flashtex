@@ -398,6 +398,18 @@ pub fn interpret<E: Env>(
             } else {
                 0
             },
+            // A FORM's alphas are those where it is drawn (spec §4.9): one
+            // it sets is told whatever it is.
+            told_fill_alpha: if kind == StreamKind::Form {
+                f64::NAN
+            } else {
+                1.0
+            },
+            told_stroke_alpha: if kind == StreamKind::Form {
+                f64::NAN
+            } else {
+                1.0
+            },
             ..GState::new(ctm)
         },
         stack: Vec::new(),
@@ -822,7 +834,10 @@ impl<'a, E: Env> Interp<'a, E> {
     }
 
     fn tell_fill_alpha(&mut self) {
-        if self.gs.fill_alpha != self.gs.told_fill_alpha {
+        // (an alpha a form inherits, the reader's FORM inherits too)
+        if self.gs.inherited & state::FILL_ALPHA == 0
+            && self.gs.fill_alpha != self.gs.told_fill_alpha
+        {
             self.page.items.push(Item::FillAlpha(self.gs.fill_alpha));
             self.gs.told_fill_alpha = self.gs.fill_alpha;
         }
@@ -840,13 +855,19 @@ impl<'a, E: Env> Interp<'a, E> {
         }
     }
 
-    fn tell_stroke(&mut self) {
-        if self.gs.stroke_alpha != self.gs.told_stroke_alpha {
+    fn tell_stroke_alpha(&mut self) {
+        if self.gs.inherited & state::STROKE_ALPHA == 0
+            && self.gs.stroke_alpha != self.gs.told_stroke_alpha
+        {
             self.page
                 .items
                 .push(Item::StrokeAlpha(self.gs.stroke_alpha));
             self.gs.told_stroke_alpha = self.gs.stroke_alpha;
         }
+    }
+
+    fn tell_stroke(&mut self) {
+        self.tell_stroke_alpha();
         if self.gs.stroke != self.gs.told_stroke {
             if self.gs.stroke.n == 0 {
                 self.unsupported("stroke colour space");
@@ -1241,9 +1262,13 @@ impl<'a, E: Env> Interp<'a, E> {
                         // from a new page's. That differs only where the
                         // form reads what differs here (`state`); a form
                         // not known yet may read anything.
-                        if !self.draws_form(n, 0) {
+                        // (a FORM inherits the alphas, as the PDF's form does)
+                        if !self.draws_form(n, state::FILL_ALPHA | state::STROKE_ALPHA) {
                             self.unsupported("a form drawn in a state other than a new page's");
                         }
+                        // (which the FORM inherits, so the reader is told them)
+                        self.tell_fill_alpha();
+                        self.tell_stroke_alpha();
                         let mi = self.matrix(&m);
                         if !self.forms.contains(&n) {
                             self.forms.push(n);
@@ -2054,12 +2079,13 @@ mod tests {
         }
         // A form not known yet (pdfTeX writes a nested form after the one
         // that draws it) may read anything it inherits: what it reads of
-        // that is known later (`Output::deferred`).
+        // that is known later (`Output::deferred`). (Not the alphas: a FORM
+        // inherits them, as the PDF's form does.)
         for (s, inherited) in [
-            ("/Fm2 Do", state::ALL),
+            ("/Fm2 Do", state::ALL & !alpha),
             (
                 "0 g 0 G /Fm2 Do",
-                state::ALL & !(state::FILL | state::STROKE),
+                state::ALL & !(state::FILL | state::STROKE | alpha),
             ),
         ] {
             let out = interpret(
@@ -2210,8 +2236,15 @@ mod tests {
                         stroke_alpha: Some(0.25),
                         ..ExtG::default()
                     }),
+                    b"one" => Ok(ExtG {
+                        fill_alpha: Some(1.0),
+                        ..ExtG::default()
+                    }),
                     _ => Err("gs /SMask".into()),
                 }
+            }
+            fn form_reads(&mut self, _form: u32) -> Option<u16> {
+                Some(state::FILL | state::FILL_ALPHA)
             }
         }
         let out = interpret(
@@ -2265,6 +2298,45 @@ mod tests {
             &[],
         );
         assert_eq!(set.reads & state::FILL_ALPHA, 0);
+        // A FORM inherits the alphas where it is drawn (spec §4.9): one that
+        // paints with them tells none, one that sets one tells it, even 1.
+        let fills = |s: &[u8]| -> Vec<Item> {
+            interpret(
+                &mut GsEnv,
+                StreamKind::Form,
+                1,
+                s,
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+            .page
+            .items
+            .into_iter()
+            .filter(|i| matches!(i, Item::FillAlpha(_) | Item::StrokeAlpha(_)))
+            .collect()
+        };
+        assert_eq!(fills(b"0 0 5 5 re f 0 0 m 5 5 l S"), vec![]);
+        assert_eq!(fills(b"/a gs 0 0 5 5 re f"), vec![Item::FillAlpha(0.5)]);
+        assert_eq!(fills(b"/one gs 0 0 5 5 re f"), vec![Item::FillAlpha(1.0)]);
+        assert_eq!(fills(b"q /a gs Q 0 0 5 5 re f"), vec![]);
+        // ... so a form drawn under an alpha is drawn as the PDF draws it.
+        let page = interpret(
+            &mut GsEnv,
+            StreamKind::Page,
+            0,
+            b"/a gs /Fm2 Do",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        assert!(
+            page.page.unsupported.is_empty(),
+            "{:?}",
+            page.page.unsupported
+        );
+        // (the reader is told the alpha the FORM inherits)
+        assert!(page.page.items.contains(&Item::FillAlpha(0.5)));
     }
 
     #[test]

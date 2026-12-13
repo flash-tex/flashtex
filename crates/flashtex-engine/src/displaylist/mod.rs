@@ -232,8 +232,9 @@ struct State {
     /// earlier one. Names: they outlive restores (each use says which).
     objs: HashMap<u32, Arc<Vec<u8>>>,
     /// The streams emitted with an ExtGState of an object pdfTeX had not
-    /// written yet (`GsAnswer::settled`), to be built again when it is
-    /// (`dl_obj`). Engine state: dropped at every restore.
+    /// written yet (`GsAnswer::settled`), or drawing a form it had not
+    /// written yet, to be built again when it is (`dl_obj`,
+    /// `dl_forms_written`). Engine state: dropped at every restore.
     waiting: Vec<Job>,
     /// The object `dl_obj` is writing (pdfTeX marks it written after).
     writing: Option<u32>,
@@ -1336,13 +1337,14 @@ fn font_ident(fm: Option<&crate::pdftex::mapfile::FmEntry>) -> Vec<u8> {
 }
 
 /// Keep `job` (`State::waiting`) when its display list `m` has an
-/// ExtGState of an object pdfTeX has not written yet; it replaces what
-/// waited for the same stream.
-fn dl_wait(job: Job, m: &Memo) {
-    let waits = m
-        .queries
-        .iter()
-        .any(|(_, a)| matches!(a, Answer::ExtGState(g) if !g.settled()));
+/// ExtGState of an object pdfTeX has not written yet, or `unwritten`, it
+/// draws a form pdfTeX has not written yet; it replaces what waited for
+/// the same stream.
+fn dl_wait(job: Job, m: &Memo, unwritten: bool) {
+    let waits = unwritten
+        || m.queries
+            .iter()
+            .any(|(_, a)| matches!(a, Answer::ExtGState(g) if !g.settled()));
     with(|st| {
         st.waiting.retain(|j| (j.form, j.id) != (job.form, job.id));
         if waits {
@@ -1788,18 +1790,122 @@ impl Globals {
             self.scaled_out = saved_scaled_out;
             if holds {
                 EMIT_NS.with(|c| c.set(c.get() + t_emit.elapsed().as_nanos() as u64));
-                dl_wait(job, &m);
+                let unwritten = self.dl_draws_unwritten(&m);
+                dl_wait(job, &m, unwritten);
                 with_sink(|s| s.emit(m.emitted));
+                if cap.form {
+                    self.dl_forms_written();
+                }
                 return;
             }
         }
         let m = self.dl_build(&job, HashMap::new(), HashMap::new());
         self.scaled_out = saved_scaled_out;
         let e = m.emitted.clone();
-        dl_wait(job, &m);
+        let unwritten = self.dl_draws_unwritten(&m);
+        dl_wait(job, &m, unwritten);
         with(|st| st.memo.insert((e.form, e.index), m));
         EMIT_NS.with(|c| c.set(c.get() + t_emit.elapsed().as_nanos() as u64));
         with_sink(|s| s.emit(e));
+        if cap.form {
+            self.dl_forms_written();
+        }
+    }
+
+    /// Whether display list `m` asked what a form reads that pdfTeX has not
+    /// written yet (it may have answered as an earlier compile built it).
+    fn dl_draws_unwritten(&self, m: &Memo) -> bool {
+        m.queries
+            .iter()
+            .any(|(q, _)| matches!(*q, Query::FormReads(n) if !self.dl_form_written(n)))
+    }
+
+    /// Whether pdfTeX has written form `/Fm<form>` (`is_obj_written`): its
+    /// list of form objects (`head_tab`, `obj_link`), `obj_info` the form's
+    /// `/Fm` number (as `dl_keep_forms_at` reads it).
+    fn dl_form_written(&self, form: u32) -> bool {
+        let head = (crate::generated::consts::obj_type_xform - 1) as usize;
+        let mut k = self.head_tab[head];
+        let mut left = self.obj_ptr.max(0) as usize + 1;
+        while k > 0 && left > 0 && (k as usize) < self.obj_tab.len() {
+            let o = &self.obj_tab[k as usize];
+            if o.int0 as u32 == form {
+                return o.int2 > -1;
+            }
+            k = o.int1;
+            left -= 1;
+        }
+        false
+    }
+
+    /// pdfTeX wrote a form (it writes the forms a page draws after the
+    /// page, a nested form after the form that draws it): the streams that
+    /// waited for forms, all of them written now, are built again, and
+    /// emitted again where that changed them (spec §6.4).
+    fn dl_forms_written(&mut self) {
+        let waiting: Vec<(bool, u32)> =
+            with(|st| st.waiting.iter().map(|j| (j.form, j.id)).collect()).unwrap_or_default();
+        let mut ready = Vec::new();
+        for key in waiting {
+            let Some(m) = with(|st| st.memo.get(&key).cloned()).flatten() else {
+                continue;
+            };
+            let forms = m
+                .queries
+                .iter()
+                .any(|(q, _)| matches!(q, Query::FormReads(_)));
+            if forms && !self.dl_draws_unwritten(&m) {
+                ready.push(key);
+            }
+        }
+        if ready.is_empty() {
+            return;
+        }
+        let jobs = with(|st| {
+            let (now, later): (Vec<Job>, Vec<Job>) = std::mem::take(&mut st.waiting)
+                .into_iter()
+                .partition(|j| ready.contains(&(j.form, j.id)));
+            st.waiting = later;
+            now
+        })
+        .unwrap_or_default();
+        for job in jobs {
+            self.dl_rebuild(job, false);
+        }
+    }
+
+    /// Builds `job` again (it waited: `State::waiting`), from the engine's
+    /// answers as they were, but for what forms read, asked again, and with
+    /// `objs`, the ExtGStates of objects, read again from the objects
+    /// (`dl_obj`); emits it again if that changed it.
+    fn dl_rebuild(&mut self, job: Job, objs: bool) {
+        let Some(old) = with(|st| st.memo.get(&(job.form, job.id)).cloned()).flatten() else {
+            return;
+        };
+        let mut seed = HashMap::new();
+        let mut replay = HashMap::new();
+        for (q, a) in old.queries.iter() {
+            match (q, a) {
+                (Query::ExtGState(name), Answer::ExtGState(g)) if objs && g.obj.is_some() => {
+                    replay.insert(name.clone(), g.obj.unwrap());
+                }
+                (Query::FormReads(_), _) => {}
+                _ => {
+                    seed.insert(q.clone(), a.clone());
+                }
+            }
+        }
+        let saved_scaled_out = self.scaled_out;
+        let m = self.dl_build(&job, seed, replay);
+        self.scaled_out = saved_scaled_out;
+        let e = m.emitted.clone();
+        let same = e.hash == old.emitted.hash && e.body == old.emitted.body;
+        let unwritten = self.dl_draws_unwritten(&m);
+        dl_wait(job, &m, unwritten);
+        with(|st| st.memo.insert((e.form, e.index), m));
+        if !same {
+            with_sink(|s| s.emit(e));
+        }
     }
 
     /// The display list of `job`, with the engine's answers to the
@@ -1944,33 +2050,7 @@ impl Globals {
         })
         .unwrap_or_default();
         for job in jobs {
-            let Some(old) = with(|st| st.memo.get(&(job.form, job.id)).cloned()).flatten() else {
-                continue;
-            };
-            // The engine's answers then, but for the ExtGStates of objects,
-            // which are read again.
-            let mut seed = HashMap::new();
-            let mut replay = HashMap::new();
-            for (q, a) in old.queries.iter() {
-                match (q, a) {
-                    (Query::ExtGState(name), Answer::ExtGState(g)) if g.obj.is_some() => {
-                        replay.insert(name.clone(), g.obj.unwrap());
-                    }
-                    _ => {
-                        seed.insert(q.clone(), a.clone());
-                    }
-                }
-            }
-            let saved_scaled_out = self.scaled_out;
-            let m = self.dl_build(&job, seed, replay);
-            self.scaled_out = saved_scaled_out;
-            let e = m.emitted.clone();
-            let same = e.hash == old.emitted.hash && e.body == old.emitted.body;
-            dl_wait(job, &m);
-            with(|st| st.memo.insert((e.form, e.index), m));
-            if !same {
-                with_sink(|s| s.emit(e));
-            }
+            self.dl_rebuild(job, true);
         }
         with(|st| st.writing = None);
     }
@@ -2410,9 +2490,9 @@ impl interp::Env for WidthEnv<'_> {
         }
         Err("gs /SMask (a group that is not a form)".into())
     }
-    /// What form `/Fm<form>` reads (`interp::Output::reads`): known when
-    /// pdfTeX has written the form (`is_obj_written`; a form written after
-    /// the page that draws it is not), from the display list emitted for it.
+    /// What form `/Fm<form>` reads (`interp::Output::reads`), from the
+    /// display lists emitted for it and the forms it draws
+    /// (`written_form_reads`); unknown when none was.
     fn form_reads(&mut self, form: u32) -> Option<u16> {
         self.form_reads_at(form, 0)
     }
@@ -2434,26 +2514,12 @@ impl WidthEnv<'_> {
         Some(all)
     }
 
+    /// What form `form` reads itself, and what it drew before it was known:
+    /// from the display list emitted for it, in this run once pdfTeX has
+    /// written it; before that, as an earlier compile built it, if one did
+    /// (the stream that asks waits for the form and is built again when it
+    /// is written: `dl_wait`, `dl_forms_written`).
     fn written_form_reads(&mut self, form: u32) -> Option<(u16, Deferred)> {
-        let g = &*self.g;
-        // pdfTeX's list of form objects (`head_tab`, `obj_link`); `obj_info`
-        // is the form's `/Fm` number (as `dl_keep_forms_at` reads it)
-        let head = (crate::generated::consts::obj_type_xform - 1) as usize;
-        let mut k = g.head_tab[head];
-        let mut left = g.obj_ptr.max(0) as usize + 1;
-        let mut written = false;
-        while k > 0 && left > 0 && (k as usize) < g.obj_tab.len() {
-            let o = &g.obj_tab[k as usize];
-            if o.int0 as u32 == form {
-                written = o.int2 > -1;
-                break;
-            }
-            k = o.int1;
-            left -= 1;
-        }
-        if !written {
-            return None;
-        }
         with(|st| {
             st.memo
                 .get(&(true, form))

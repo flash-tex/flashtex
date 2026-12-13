@@ -722,14 +722,18 @@ public enum DL3Renderer {
     /// items outside it are skipped and glyph origins and rule edges are
     /// handed over as the whole page rounds them. `cull`: see `draw`.
     /// `pageSize`: the page's (bp) when this is a form it draws; nil, this
-    /// stream's box.
+    /// stream's box. `alphas`: the fill and stroke alpha it starts with (a
+    /// FORM's are those where it is drawn, spec §4.9).
     static func drawStream(_ prepared: DL3PreparedPage, forms: [UInt32: DL3PreparedPage], in ctx: CGContext, depth: Int,
-                           appearance: DL3Appearance = .light, tile: Tile? = nil, cull: [CGRect] = [], pageSize: CGSize? = nil) {
+                           appearance: DL3Appearance = .light, tile: Tile? = nil, cull: [CGRect] = [], pageSize: CGSize? = nil,
+                           alphas: (fill: CGFloat, stroke: CGFloat) = (1, 1)) {
         let page = prepared.page
         let pageSize = pageSize ?? CGSize(width: page.box[2] - page.box[0], height: page.box[3] - page.box[1])
         let H = page.box[3]
         let black = color([0], appearance)
-        var gs = GState(fill: black, stroke: black, textRender: 0, textFill: appearance == .dark ? color([0], appearance, text: true) : nil)
+        var gs = GState(fill: alpha(black, alphas.fill), stroke: alpha(black, alphas.stroke), textRender: 0,
+                        textFill: appearance == .dark ? alpha(color([0], appearance, text: true), alphas.fill) : nil,
+                        fillAlpha: alphas.fill, strokeAlpha: alphas.stroke)
         var inText = false // dark: the text fill is set on the context
         var stack: [GState] = []
         var glyphMatrix = CGAffineTransform.identity
@@ -900,7 +904,8 @@ public enum DL3Renderer {
                 // A form starts from the graphics state where it is drawn (PDF `Do`),
                 // but its items set their own colours; mirror the current ones.
                 ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
-                drawStream(form, forms: forms, in: ctx, depth: depth + 1, appearance: appearance, pageSize: pageSize)
+                drawStream(form, forms: forms, in: ctx, depth: depth + 1, appearance: appearance, pageSize: pageSize,
+                           alphas: (gs.fillAlpha, gs.strokeAlpha))
                 ctx.restoreGState()
                 lastFont = nil
                 ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false

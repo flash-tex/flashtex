@@ -305,7 +305,8 @@ executes them in order; the state they set is sticky:
 
 The state at the start of every page and form: fill and stroke colour
 DeviceGray 0 (black), text render mode 0, glyph matrix unset, span 0, the
-clip the whole box; 3.3: fill and stroke alpha 1, the line state of a new
+clip the whole box; 3.3: fill and stroke alpha 1 (a FORM drawn by a
+`FORM` item: the alphas where it is drawn, §4.9), the line state of a new
 PDF graphics state (width 1, butt caps, miter joins, miter limit 10, no
 dash). SAVE/RESTORE scope the colours, the text render mode and the clip,
 as PDF's `q`/`Q` do, and in 3.3 the alphas and the line state; the glyph
@@ -489,9 +490,11 @@ stream's resources name. The LaTeX host reads that entry and sends what it
 sets as §11.3's FILL_ALPHA (`ca`) and STROKE_ALPHA (`CA`), before the first
 item that paints with it: a glyph, rule or path with the fill or stroke
 colour, an IMAGE or a SHADING with the fill alpha. They are graphics state:
-SAVE/RESTORE scope them, and a stream starts at 1. A FORM drawn where an
-alpha is not 1 is UNSUPPORTED when the form paints with it (§4.3's
-inherited state).
+SAVE/RESTORE scope them, and a page starts at 1. A FORM starts with the
+alphas where its `FORM` item is drawn, as the PDF's form XObject does
+(pgf draws its shadings as forms under `opacity`): the host tells the
+alphas before the `FORM` item, and a form that sets an alpha tells it,
+even 1. (A SOFT_MASK's FORM starts at 1, §4.10.)
 
 Of an ExtGState entry, v3 carries `ca` and `CA`, a luminosity `SMask`
 (§4.10), and the defaults of `Type`, `BM` (`/Normal`, `/Compatible`) and
@@ -1585,14 +1588,20 @@ SAVE/RESTORE to `saveGState`/`restoreGState` and CLIP to `addPath` + `clip`.
 
 ## 10. Limits of version 3.3
 
-- Extended graphics state (`gs`: transparency), shadings, patterns,
-  separation colour spaces, inline images and text clipping are flagged
-  INCOMPLETE, not expressed (2 of the 82 parity fixtures use `gs`).
+- Extended graphics state (`gs`) other than constant alpha (§4.9) and
+  luminosity soft masks (§4.10), function shadings, patterns, separation
+  colour spaces, inline images and text clipping are flagged INCOMPLETE,
+  not expressed.
 - The LaTeX host also flags INCOMPLETE (lane RENDER-AUDIT,
   `fixtures/preview-probes`): a form drawn in a graphics state other than
   a new page's (a PDF form inherits the colour, text render mode and pen it
   is drawn in, a `FORM` starts from §4.3's state; pdfTeX writes no colour
-  at a form's start); stroked text (modes 1, 2) whose pen is not a new
+  at a form's start), when the form reads what differs there. What a form
+  reads is known once pdfTeX writes it, which for a non-immediate
+  `\pdfxform` is after the first page that draws it: that page is sent
+  as the host can tell then (as an earlier compile built the form, else
+  INCOMPLETE) and sent again when the form is written, if that changes it
+  (§6.4). It also flags stroked text (modes 1, 2) whose pen is not a new
   graphics state's or whose CTM scales or turns it, for a client without
   `line-state` (§11.4); and a glyph a `\pdfliteral` shows in a code TeX has
   not typeset in that font (it is not in the PDF's font subset, and past
