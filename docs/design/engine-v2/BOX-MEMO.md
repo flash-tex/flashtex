@@ -402,6 +402,12 @@ statistics), and the normal path runs, and overflows as pdfTeX does. Where it do
     from an old run that was not recording, so it does not converge there. That is conservative.
   - The version words are fresh numbers. The convergence test treats them as dead (`incr.rs`
     `dead_word`): the arrays they name are compared themselves.
+  - A version is a number of the process that took it (each process counts from 1). A stored S₀ or
+    S₁ holds its writer's, so a process that opens one names the state it read afresh
+    (`boxmemo::opened`, from `host::read_s0` and `host::s1::File::load_into`). Without that the
+    stored number was one this process gave another state, at the first font change after an open
+    at the latest, and a call recorded before the change replayed after it (lane F-FONTKEY; test
+    `a_stored_s0s_font_version_is_not_one_of_the_opening_process`).
 - **Checkpoints inside a recording are fine.** A segment or timed checkpoint in the middle of a
   recording is an ordinary checkpoint. A later restore to it finds `bm_rec_on` true and the Rust
   recorder gone, and `after_restore` clears the flag.
@@ -445,6 +451,14 @@ before it reads. Each item is cited:
   (§913–§918) each set it before reading it. Between two commands it is a dangling pointer to cells
   either path may have reused. The convergence test already treats `temp_head` and `backup_head`
   the same way.
+- `mlist_to_hlist`'s `cur_style`, `cur_size`, `cur_mu` and `mlist_penalties` (lane AUDIT-MATH),
+  held dead with `cur_mlist` (`iso.rs` `DEAD_SCALARS`):
+  - every caller sets `cur_style` and `mlist_penalties` right before the call: `after_math`
+    (§1194, §1196, §1199), `clean_box` (§720), and a nucleus's sub-mlist (§754);
+  - the conversion sets `cur_size` and `cur_mu` from `cur_style` (§703) before it reads them;
+  - all of this happens within the one command that ends the formula.
+
+  A replayed call that typesets a formula leaves them as the last formula *before* the call ended.
 
 Each of these was found by the verifier as a false positive on *Infinite Descent*. Once covered, 0
 differences remained.
