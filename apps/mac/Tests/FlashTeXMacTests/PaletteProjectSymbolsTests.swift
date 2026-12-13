@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import XCTest
 @testable import FlashTeXMac
 
@@ -10,6 +10,7 @@ import XCTest
 @MainActor
 final class PaletteProjectSymbolsTests: XCTestCase {
     func testSectionsAndLabelsComeFromEveryProjectFile() async throws {
+        _ = NSApplication.shared // opening a tab reaches NSApp (nil in a filtered run)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("palette-symbols-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
