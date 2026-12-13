@@ -664,6 +664,16 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
     }
     for base in glossary_bases {
         if let Some(r) = glossaries_rule(&out, &base) {
+            // A glossary whose files are nomencl's or makeindex's names
+            // (glossaries.sty's `numbers` glossary is X.nlo -> X.nls, its
+            // `index` X.idx -> X.ind) is makeglossaries' to make: makeindex
+            // with nomencl.ist (or the default style) accepts none of its
+            // `\glossaryentry` lines and writes an empty file, and the two
+            // rules would overwrite each other's output every round.
+            rules.retain(|x| {
+                !(matches!(x.key.tool, Tool::Nomencl | Tool::Makeindex)
+                    && x.made.iter().any(|m| r.made.contains(m)))
+            });
             rules.push(r);
         }
     }

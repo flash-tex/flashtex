@@ -813,6 +813,45 @@ fn makeglossaries_makes_every_glossary() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// glossaries' `numbers` glossary is `main.nlo` -> `main.nls`, nomencl's
+/// names: makeglossaries makes it, and no makeindex with nomencl.ist runs
+/// on it (it would write an empty `main.nls`, and the two rules would take
+/// turns until the round limit, #2640's review).
+#[test]
+fn a_glossaries_numbers_glossary_is_not_nomencls() {
+    if !tex_bin().is_some_and(|b| b.join("makeglossaries").is_file()) {
+        eprintln!("skipped: no TeX Live with makeglossaries");
+        return;
+    }
+    let host = start_host("glsnum", &[]);
+    let d = scratch("glsnum");
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\usepackage[numbers]{glossaries}
+\makeglossaries
+\newglossaryentry{tex}{name=TeX,description={typesetting}}
+\newglossaryentry{one}{type=numbers,name=1,description={unity}}
+\begin{document}
+\gls{tex} and \gls{one}.
+\printglossaries
+\end{document}
+",
+    )
+    .unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let runs = cy.events("run");
+    assert_eq!(runs.len(), 1, "{cy:?}");
+    assert_eq!(runs[0].str_field("tool"), Some("makeglossaries"));
+    let nls = String::from_utf8(std::fs::read(d.join("out/main.nls")).unwrap()).unwrap();
+    assert!(nls.contains("\\glossentry{one}"), "{nls}");
+    // an unchanged compile runs nothing
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// pythontex runs the document's Python code: the host never runs it, and
 /// says so once (`TOOL` `skip`), with external tools on or off.
 #[test]
