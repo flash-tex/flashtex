@@ -1,0 +1,28 @@
+% Preview probe: JPEGs drawn under a transform that is not upright
+% (rotated, mirrored, skewed). Core Graphics decodes a DCTDecode stream at a
+% reduced size (the DCT's own scaling) chosen from the whole device
+% transform; the preview draws pdfTeX's XObject through the same PDF path.
+% One case per page. The JPEGs: ../README.md.
+\documentclass{article}
+\usepackage{graphicx}
+\pagestyle{empty}
+\newcommand\probe[3]{\noindent #1\par\medskip
+  #2{\includegraphics[width=4cm]{#3}}\quad
+  #2{\includegraphics[width=2cm]{#3}}\quad
+  #2{\includegraphics[width=1.1cm]{#3}}\quad
+  #2{\includegraphics[width=0.35cm]{#3}}\quad
+  text after\par\newpage}
+\newcommand\rotthirty[1]{\rotatebox{30}{#1}}
+\newcommand\rotninety[1]{\rotatebox{90}{#1}}
+\newcommand\rotodd[1]{\rotatebox{-17.5}{#1}}
+\newcommand\mirror[1]{\scalebox{-1}[1]{#1}}
+\newcommand\slant[1]{\pdfsave\pdfsetmatrix{1 0 0.4 1}#1\pdfrestore}
+\begin{document}
+\probe{JPEG, RGB, rotated 30 degrees.}{\rotthirty}{rgb.jpg}
+\probe{JPEG, grey, rotated 30 degrees.}{\rotthirty}{gray.jpg}
+\probe{JPEG, CMYK, rotated 30 degrees.}{\rotthirty}{cmyk.jpg}
+\probe{JPEG, RGB, rotated 90 degrees.}{\rotninety}{rgb.jpg}
+\probe{JPEG, RGB, rotated -17.5 degrees.}{\rotodd}{rgb.jpg}
+\probe{JPEG, RGB, mirrored.}{\mirror}{rgb.jpg}
+\probe{JPEG, RGB, skewed.}{\slant}{rgb.jpg}
+\end{document}
