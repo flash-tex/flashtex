@@ -155,10 +155,10 @@ jobs:
           tl="$(dirname "$(dirname "${{ steps.tl.outputs.bin }}")")"
           # xetex finds fonts by name through fontconfig; the port through its
           # own index (FLASHTEX_FONT_DIRS, then the system's directories).
-          # Both see TeX Live's OpenType and TrueType trees and /usr/share/fonts,
-          # with one file per name (a system copy of a file TeX Live ships is
-          # rejected: fontconfig lists duplicates in hash order, fontconfig.py).
-          # one file per font name in both engines (tools/unicode-m3/fontconfig.py)
+          # Both see the same files: TeX Live's OpenType and TrueType trees and
+          # the system's fonts. None is hidden; where two share a name both
+          # take the first in fontconfig's FcFontList order
+          # (tools/unicode-m3/fontconfig.py, #2545).
           python3 tools/unicode-m3/fontconfig.py --texlive "$tl" --out "$RUNNER_TEMP" >> "$GITHUB_ENV"
           export FONTCONFIG_FILE="$RUNNER_TEMP/fonts.conf"
           FONTCONFIG_FILE="$RUNNER_TEMP/fonts.conf" fc-cache -f >/dev/null 2>&1 || true
