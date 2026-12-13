@@ -275,7 +275,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Go to Definition")
         case .goToSymbol:
             return Entry(command: self, title: "Go to symbol", shortcuts: ["⌘⇧T"], menu: "Navigate",
-                         description: "Opens the symbol picker: fuzzy search over every heading, environment and label of the open documents; ↑/↓ choose, Return goes there, Esc closes.",
+                         description: "Opens the symbol picker: fuzzy search over every heading, environment and label of the project (the open documents and the files they include); ↑/↓ choose, Return goes there, Esc closes.",
                          menuItem: "Go to Symbol…")
         case .goToLine:
             return Entry(command: self, title: "Go to line", shortcuts: ["⌘L"], menu: "Navigate",
