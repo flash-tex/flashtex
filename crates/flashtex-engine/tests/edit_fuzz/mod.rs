@@ -295,6 +295,48 @@ pub fn resolve(view: &View, i: u32, root: &Path, out: &Path) -> Resolved {
     }
     fonts.sort();
     fonts.dedup();
+    // An image's key holds its file's identity (inode, device, ctime:
+    // 97d5c47273), which differs between the host's directory and the
+    // scratch copy, so the page's own hash does too: hash the page again
+    // with each image keyed by its IMAGE message without the key, its file
+    // by its place, and the file's bytes.
+    if page.items.iter().any(|it| matches!(it, Item::Image { .. })) {
+        let image_key = |id: u32| -> [u8; 32] {
+            let mut h = flashtex_display_list::sha256::Sha256::new();
+            let msg = view
+                .images
+                .iter()
+                .rev()
+                .find(|j| j.int_field("id") == Some(id as i64));
+            if let Some(Json::Obj(kv)) = msg {
+                for (k, v) in kv.iter().filter(|(k, _)| k != "key") {
+                    h.update(k.as_bytes());
+                    match (k.as_str(), v.as_str()) {
+                        ("file", Some(f)) => {
+                            let place = prefixes
+                                .iter()
+                                .find_map(|(pre, tag)| {
+                                    f.strip_prefix(pre.as_str()).map(|r| format!("{tag}{r}"))
+                                })
+                                .unwrap_or_else(|| f.to_string());
+                            h.update(place.as_bytes());
+                            h.update(&std::fs::read(f).unwrap_or_default());
+                        }
+                        _ => h.update(v.to_string().as_bytes()),
+                    }
+                }
+            }
+            h.finish()
+        };
+        let font_key = |f: u16| -> [u8; 32] {
+            bound
+                .get(&f)
+                .or_else(|| view.fonts.get(&f))
+                .copied()
+                .unwrap_or([0; 32])
+        };
+        page.hash = page.content_hash(&font_key, &image_key);
+    }
     Resolved {
         hash: page.hash,
         page,
@@ -307,8 +349,20 @@ pub fn resolve(view: &View, i: u32, root: &Path, out: &Path) -> Resolved {
 /// What differs between two resolved pages (the first difference).
 pub fn describe_difference(a: &Resolved, b: &Resolved) -> String {
     if a.hash != b.hash {
+        // (the first item that differs, when one does)
+        let at = a.page.items.iter().zip(&b.page.items).position(|(x, y)| x != y);
+        let item = match at {
+            Some(k) => format!(
+                ": item {k} {:?} vs {:?}",
+                a.page.items[k], b.page.items[k]
+            ),
+            None if a.page.items.len() != b.page.items.len() => {
+                format!(": {} items vs {}", a.page.items.len(), b.page.items.len())
+            }
+            None => String::new(),
+        };
         return format!(
-            "content hash {:02x?}.. vs {:02x?}..",
+            "content hash {:02x?}.. vs {:02x?}..{item}",
             &a.hash[..4],
             &b.hash[..4]
         );
