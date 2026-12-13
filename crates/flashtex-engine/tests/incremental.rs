@@ -398,6 +398,54 @@ fn an_input_file_missing_for_a_moment_stops_after_one_run() {
     assert!(r.contains("\"mode\":\"unchanged\""), "{r}");
 }
 
+/// #2815 again: after a compile that stopped on a fatal error, an edit
+/// before the first page restarts from a checkpoint taken before the PDF was
+/// opened. The stopped run set its PDF aside (`system::remove_output`), and
+/// the restore keeps the old run's bytes of each file opened after the
+/// checkpoint (`restore`'s tails), the PDF among them. Only the files open at
+/// the checkpoint came back (`changed_outside`), so the compile went cold:
+/// "main.pdf is gone" (edit fuzz, lane fuzz-2: on a tikz document every
+/// compile was cold while an `\input` file was missing).
+#[test]
+fn an_edit_before_the_pdf_opens_after_a_fatal_compile_is_incremental() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("fatal-before-pdf");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let body: String = (0..60).map(|i| para(i, "a")).collect();
+    let doc = format!(
+        "\\documentclass{{article}}\n\\begin{{document}}\n{body}\\input{{b}}\n\\end{{document}}\n"
+    );
+    let b = (0..4).map(|i| para(i, "b")).collect::<String>();
+    let files = [("doc.tex", doc.as_str()), ("b.tex", b.as_str())];
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &files, "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    std::fs::rename(dir.join("b.tex"), dir.join("b.away")).unwrap();
+    let r = compile_and_check(&e, &mut h, &dir, &[], "the file gone");
+    assert_eq!(field(&r, "fatal"), "true", "{r}");
+    let edited = doc.replacen("Paragraph 0 ", "Paragraph zero ", 1);
+    assert_ne!(edited, doc);
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &edited)],
+        "an edit on page 1",
+    );
+    assert_eq!(field(&r, "fatal"), "true", "{r}");
+    assert_ne!(field(&r, "mode"), "\"cold\"", "an edit on page 1: {r}");
+    std::fs::rename(dir.join("b.away"), dir.join("b.tex")).unwrap();
+    compile_and_check(&e, &mut h, &dir, &[], "the file back");
+}
+
 fn para(i: usize, word: &str) -> String {
     format!(
         "Paragraph {i} with the word {word}, and enough text to fill a few lines \
