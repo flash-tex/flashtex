@@ -415,7 +415,7 @@ def latexmk(texbin, d, main, timeout=900):
             "pdf": pdf if os.path.isfile(pdf) else None, "tail": out[-1500:] if rc else ""}
 
 
-def made_files(d, base_exts=(".bbl", ".ind")):
+def made_files(d, base_exts=(".bbl", ".ind", ".gls", ".acr", ".nls")):
     out = {}
     for dp, _, fs in os.walk(d):
         for f in fs:

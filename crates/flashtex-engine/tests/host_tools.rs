@@ -420,6 +420,94 @@ fn makeindex_runs_and_the_index_is_typeset() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// nomencl, as latexmk's `nomenclature_latexmkrc` makes it: makeindex on
+/// `main.nlo` with `nomencl.ist`, then a compile that prints the list.
+#[test]
+fn nomencl_runs_makeindex_with_its_style() {
+    if tex_bin().is_none() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let host = start_host("nomencl", &[]);
+    let d = scratch("nomencl");
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\usepackage{nomencl}
+\makenomenclature
+\begin{document}
+Speed $v$\nomenclature{$v$}{speed} and time $t$\nomenclature{$t$}{time}.
+\printnomenclature
+\end{document}
+",
+    )
+    .unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let runs = cy.events("run");
+    assert_eq!(runs.len(), 1, "{cy:?}");
+    assert_eq!(runs[0].str_field("tool"), Some("makeindex"));
+    assert_eq!(runs[0].str_field("file"), Some("main.nlo"));
+    let nls = String::from_utf8(std::fs::read(d.join("out/main.nls")).unwrap()).unwrap();
+    assert!(nls.contains("\\begin{thenomenclature}"), "{nls}");
+    assert!(nls.contains("\\item [{$t$}]\\begingroup time"), "{nls}");
+    assert!(d.join("out/main.nlg").is_file());
+    assert_eq!(cy.dones.last().unwrap().str_field("cause"), Some("tools"));
+    // an unchanged compile runs nothing
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The glossaries package, as latexmk's `glossaries_latexmkrc` makes it:
+/// TeX Live's makeglossaries makes every glossary (here the main one and
+/// the acronyms) in one run, then a compile prints them.
+#[test]
+fn makeglossaries_makes_every_glossary() {
+    if !tex_bin().is_some_and(|b| b.join("makeglossaries").is_file()) {
+        eprintln!("skipped: no TeX Live with makeglossaries");
+        return;
+    }
+    let host = start_host("gls", &[]);
+    let d = scratch("gls");
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\usepackage[acronym]{glossaries}
+\makeglossaries
+\newglossaryentry{tex}{name=TeX,description={a typesetting program}}
+\newacronym{pdf}{PDF}{Portable Document Format}
+\begin{document}
+\Gls{tex} writes a \gls{pdf}.
+\printglossaries
+\end{document}
+",
+    )
+    .unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let runs = cy.events("run");
+    assert_eq!(runs.len(), 1, "{cy:?}");
+    assert_eq!(runs[0].str_field("tool"), Some("makeglossaries"));
+    let dones = cy.events("done");
+    assert_eq!(dones[0].str_field("status"), Some("ok"), "{cy:?}");
+    assert_eq!(
+        dones[0].get("changed").and_then(Json::as_bool),
+        Some(true),
+        "{cy:?}"
+    );
+    let gls = String::from_utf8(std::fs::read(d.join("out/main.gls")).unwrap()).unwrap();
+    assert!(gls.contains("\\glossentry{tex}"), "{gls}");
+    let acr = String::from_utf8(std::fs::read(d.join("out/main.acr")).unwrap()).unwrap();
+    assert!(acr.contains("\\glossentry{pdf}"), "{acr}");
+    assert!(d.join("out/main.glg").is_file() && d.join("out/main.alg").is_file());
+    assert_eq!(cy.dones.last().unwrap().str_field("cause"), Some("tools"));
+    // an unchanged compile runs nothing
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// A document's first compile runs a second pass for its `.aux` (DESIGN.md
 /// §5.5), which typesets the pages again with the references resolved:
 /// the client must end up holding those pages, not the first pass's (the

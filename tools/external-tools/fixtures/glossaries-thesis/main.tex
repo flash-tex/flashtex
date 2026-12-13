@@ -1,0 +1,22 @@
+\documentclass[12pt,oneside]{report}
+\usepackage[T1]{fontenc}
+\usepackage[numbers]{natbib}
+\usepackage{makeidx}
+\usepackage{hyperref}
+\usepackage[acronym,toc]{glossaries}
+\makeglossaries
+\makeindex
+\input{glossary}
+\title{On the Structure of Programs}
+\author{E. Student}
+\begin{document}
+\maketitle
+\tableofcontents
+\printglossary[type=\acronymtype]
+\printglossary
+\include{chapters/intro}
+\include{chapters/method}
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\printindex
+\end{document}
