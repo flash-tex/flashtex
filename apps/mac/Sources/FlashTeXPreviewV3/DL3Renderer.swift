@@ -254,25 +254,22 @@ public final class DL3RenderImage: @unchecked Sendable {
         let key = info["key"]?.string ?? file
         let url = URL(fileURLWithPath: file)
         switch type {
+        case "jpeg", "jpg" where info["color_space"] == nil:
+            // pdfTeX copies the file as the XObject's DCTDecode stream, and
+            // Core Graphics decodes that through its PDF path: drawn smaller
+            // than its pixels it decodes at a reduced size, which no CGImage
+            // drawn here reproduces (arXiv photos at 1/10 size: every pixel
+            // up to 186 levels off at .default, 103 at the best of the other
+            // qualities, from ImageIO's samples or the JPEG provider's). The
+            // same XObject in a PDF of its own, drawn as an included page is,
+            // gives the PDF's pixels at every size.
+            if let island = jpegIsland(url) {
+                return .success(DL3RenderImage(key: key, payload: .pdf(island.page, box: island.box, matrix: .identity),
+                                               document: island.document, cost: island.cost))
+            }
+            return raster(url: url, type: type, key: key, file: file, info: info)
         case "png", "jpeg", "jpg":
-            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-                  let img = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: true] as CFDictionary) else {
-                return .failure(DL3Error("\(file): cannot decode"))
-            }
-            var samples = info["color_space"].flatMap { pdfColored(img, $0) } ?? deviceSamples(img)
-            // A JPEG in the PDF is a DCTDecode stream, which Core Graphics
-            // reads through its JPEG data provider; drawn small, that one
-            // decodes at a reduced size (the DCT's own scaling) where
-            // ImageIO's samples are point-sampled (a frame drawn at 1 px/pt
-            // came out black in the preview, grey in the PDF). So the same
-            // provider here, in the space chosen above.
-            if type != "png", let provider = CGDataProvider(url: url as CFURL), let space = samples.colorSpace,
-               let jpeg = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: false, intent: samples.renderingIntent),
-               jpeg.width == samples.width, jpeg.height == samples.height,
-               jpeg.colorSpace?.numberOfComponents == space.numberOfComponents, let recolored = jpeg.copy(colorSpace: space) {
-                samples = recolored
-            }
-            return .success(DL3RenderImage(key: key, payload: .raster(samples), cost: img.bytesPerRow * img.height))
+            return raster(url: url, type: type, key: key, file: file, info: info)
         case "pdf":
             guard let doc = DL3Renderer.openPDF(url), let page = DL3Renderer.page(of: doc, at: Int(info["page"]?.int ?? 1)) else {
                 return .failure(DL3Error("\(file): cannot open page \(info["page"]?.int ?? 1)"))
@@ -285,6 +282,89 @@ public final class DL3RenderImage: @unchecked Sendable {
         default:
             return .failure(DL3Error("\(file): image type \(type) is not drawn"))
         }
+    }
+
+    /// A PNG or JPEG drawn from its decoded samples.
+    static func raster(url: URL, type: String, key: String, file: String, info: DL3JSON) -> Result<DL3RenderImage, DL3Error> {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let img = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: true] as CFDictionary) else {
+            return .failure(DL3Error("\(file): cannot decode"))
+        }
+        var samples = info["color_space"].flatMap { pdfColored(img, $0) } ?? deviceSamples(img)
+        // A JPEG in the PDF is a DCTDecode stream, which Core Graphics
+        // reads through its JPEG data provider; drawn small, that one
+        // decodes at a reduced size (the DCT's own scaling) where
+        // ImageIO's samples are point-sampled (a frame drawn at 1 px/pt
+        // came out black in the preview, grey in the PDF). So the same
+        // provider here, in the space chosen above.
+        if type != "png", let provider = CGDataProvider(url: url as CFURL), let space = samples.colorSpace,
+           let jpeg = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: false, intent: samples.renderingIntent),
+           jpeg.width == samples.width, jpeg.height == samples.height,
+           jpeg.colorSpace?.numberOfComponents == space.numberOfComponents, let recolored = jpeg.copy(colorSpace: space) {
+            samples = recolored
+        }
+        return .success(DL3RenderImage(key: key, payload: .raster(samples), cost: img.bytesPerRow * img.height))
+    }
+
+    /// A JPEG as pdfTeX writes it (writejpg.c `write_jpg`): an Image XObject
+    /// of the file's bytes, `/DeviceGray`, `/DeviceRGB` or `/DeviceCMYK` with
+    /// `/Decode [1 0 1 0 1 0 1 0]` by its frame's components, drawn in the
+    /// unit square, in a one-page PDF whose box lies around that square.
+    static func jpegIsland(_ url: URL) -> (document: CGPDFDocument, page: CGPDFPage, box: CGRect, cost: Int)? {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), let f = jpegFrame(data) else { return nil }
+        let space: String
+        switch f.components {
+        case 1: space = "/DeviceGray"
+        case 3: space = "/DeviceRGB"
+        case 4: space = "/DeviceCMYK /Decode [1 0 1 0 1 0 1 0]"
+        default: return nil
+        }
+        var pdf = Data(), offsets: [Int] = []
+        func put(_ s: String) { pdf.append(contentsOf: Array(s.utf8)) }
+        let content = "/Im0 Do"
+        put("%PDF-1.5\n")
+        offsets.append(pdf.count); put("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n")
+        offsets.append(pdf.count); put("2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n")
+        offsets.append(pdf.count)
+        put("3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [-1 -1 2 2] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >> endobj\n")
+        offsets.append(pdf.count); put("4 0 obj << /Length \(content.utf8.count) >> stream\n\(content)\nendstream endobj\n")
+        offsets.append(pdf.count)
+        put("5 0 obj << /Type /XObject /Subtype /Image /Width \(f.width) /Height \(f.height) /BitsPerComponent \(f.bits) ")
+        put("/ColorSpace \(space) /Filter /DCTDecode /Length \(data.count) >> stream\n")
+        pdf.append(data)
+        put("\nendstream endobj\n")
+        let xref = pdf.count
+        put("xref\n0 6\n0000000000 65535 f \n")
+        for o in offsets { put(String(format: "%010d 00000 n \n", o)) }
+        put("trailer << /Size 6 /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n")
+        guard let doc = DL3Renderer.openPDF(data: pdf), let page = DL3Renderer.page(of: doc, at: 1) else { return nil }
+        return (doc, page, CGRect(x: -1, y: -1, width: 3, height: 3), f.width * f.height * f.components)
+    }
+
+    /// A JPEG's frame as pdfTeX reads it (writejpg.c `read_jpg_info`): the
+    /// first SOF marker's precision, size and components.
+    static func jpegFrame(_ d: Data) -> (bits: Int, width: Int, height: Int, components: Int)? {
+        let b = [UInt8](d.prefix(1 << 20))
+        guard b.count > 4, b[0] == 0xFF, b[1] == 0xD8 else { return nil }
+        var i = 2
+        while i + 1 < b.count {
+            guard b[i] == 0xFF else { return nil }
+            let m = b[i + 1]
+            if m == 0xFF { i += 1; continue }
+            switch m {
+            case 0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF:
+                guard i + 9 < b.count else { return nil }
+                let h = Int(b[i + 5]) << 8 | Int(b[i + 6]), w = Int(b[i + 7]) << 8 | Int(b[i + 8])
+                guard w > 0, h > 0 else { return nil }
+                return (Int(b[i + 4]), w, h, Int(b[i + 9]))
+            case 0xD8, 0xD9, 0x01, 0xD0 ... 0xD7:
+                i += 2
+            default:
+                guard i + 3 < b.count else { return nil }
+                i += 2 + (Int(b[i + 2]) << 8 | Int(b[i + 3]))
+            }
+        }
+        return nil
     }
 
     /// pdfTeX's form /Matrix for a page with /Rotate (pdftoepdf.c
