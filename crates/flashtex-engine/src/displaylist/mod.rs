@@ -257,6 +257,10 @@ struct Job {
     wsp: i32,
     hsp: i32,
     digest: [u64; 4],
+    /// It waits for a form pdfTeX has not written (`dl_wait`): only such a
+    /// job is built again when pdfTeX writes a form (`dl_forms_written`);
+    /// one that waits for an ExtGState alone waits for its object.
+    forms: bool,
 }
 
 impl State {
@@ -1340,7 +1344,8 @@ fn font_ident(fm: Option<&crate::pdftex::mapfile::FmEntry>) -> Vec<u8> {
 /// ExtGState of an object pdfTeX has not written yet, or `unwritten`, it
 /// draws a form pdfTeX has not written yet; it replaces what waited for
 /// the same stream.
-fn dl_wait(job: Job, m: &Memo, unwritten: bool) {
+fn dl_wait(mut job: Job, m: &Memo, unwritten: bool) {
+    job.forms = unwritten;
     let waits = unwritten
         || m.queries
             .iter()
@@ -1778,6 +1783,7 @@ impl Globals {
             wsp,
             hsp,
             digest,
+            forms: false,
         };
         // (FLASHTEX_NO_DL_MEMO=1 builds every display list, for A/B)
         static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1843,8 +1849,17 @@ impl Globals {
     /// waited for forms, all of them written now, are built again, and
     /// emitted again where that changed them (spec §6.4).
     fn dl_forms_written(&mut self) {
-        let waiting: Vec<(bool, u32)> =
-            with(|st| st.waiting.iter().map(|j| (j.form, j.id)).collect()).unwrap_or_default();
+        // (only what waits for a form: a page waiting for pgf's
+        // end-of-document ExtGState was built again at every form pdfTeX
+        // wrote after it, +20% compile time for a deck with opacity)
+        let waiting: Vec<(bool, u32)> = with(|st| {
+            st.waiting
+                .iter()
+                .filter(|j| j.forms)
+                .map(|j| (j.form, j.id))
+                .collect()
+        })
+        .unwrap_or_default();
         let mut ready = Vec::new();
         for key in waiting {
             let Some(m) = with(|st| st.memo.get(&key).cloned()).flatten() else {
