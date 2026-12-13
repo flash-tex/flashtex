@@ -556,6 +556,22 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(tv.string, "\\input{chapters/part}\n", "undo reverts the rewrite")
     }
 
+    /// #2726: Rename Symbol's edit spans its first to its last occurrence;
+    /// selecting all it wrote left thousands of characters selected. With
+    /// `caretAfter` the editor leaves a collapsed caret there instead.
+    func testAPendingEditWithACaretLeavesNoSelection() async throws {
+        let model = ShellModel()
+        model.replaceProject(entryText: "\\ref{a} and \\ref{a}\n")
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        let edit = ShellModel.PendingEdit(path: "main.tex", nsRange: NSRange(location: 5, length: 13), text: "bb} and \\ref{bb", token: 1, caretAfter: 6)
+        model.pendingEdit = edit
+        try await waitUntil("edit applied in the view") { tv.string.contains("{bb}") }
+        XCTAssertEqual(tv.string, "\\ref{bb} and \\ref{bb}\n")
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 6, length: 0))
+    }
+
     /// An edit whose range no longer fits is refused explicitly (never
     /// reported as applied: a capture reported applied but not inserted was
     /// lost for good, as `appliedCaptureIDs` refused its retry as a duplicate).
