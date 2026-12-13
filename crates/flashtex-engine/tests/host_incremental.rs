@@ -6060,6 +6060,101 @@ fn random_edit_sequences_equal_scratch_compiles() {
     );
 }
 
+/// A replayed call's color stack must exist where it is replayed (BOX-MEMO).
+/// `\pdfcolorstack <n>` checks `n` against the stacks `\pdfcolorstackinit`
+/// made, which no key held: a draw call recorded while stack 1 existed was
+/// replayed by the compile after an edit that took the stack away, which
+/// pdfTeX answers with "Unknown color stack number 1" and stack 0; the
+/// replay rebuilt the whatsit for stack 1, which the shipout then used.
+#[test]
+fn a_replayed_call_needs_its_color_stack() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-colstack");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let init = "\\pdfcolorstackinit page direct{0 g}";
+    let text = format!(
+        "\\documentclass{{article}}\n\
+         \\edef\\stk{{{init}}}\n\
+         \\def\\mk{{\\pdfcolorstack 1 push{{1 0 0 rg}}\\vrule width 2pt height 2pt\\pdfcolorstack 1 pop}}\n\
+         \\begin{{document}}\n\
+         Words before the calls. \\mbox{{\\mk}} and \\mbox{{\\mk}} then.\n\
+         \\end{{document}}\n"
+    );
+    std::fs::write(proj.join(main), &text).unwrap();
+    let env = [("FLASHTEX_BOXMEMO", "on"), ("FLASHTEX_BOXMEMO_NAMES", "mk")];
+    let host = start_host_env("cs", &env);
+    let scratch = start_host_env("css", &env);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let hits = |o: &Outcome| -> i64 {
+        o.done
+            .get("stages")
+            .and_then(|s| s.get("boxmemo"))
+            .and_then(|a| a.as_array())
+            .and_then(|a| a.get(1).and_then(|n| n.as_i64()))
+            .unwrap_or(0)
+    };
+    // edits on the calls' page: recorded in the first edit's window, then
+    // replayed
+    let at = text.find("before").unwrap() as u64;
+    let mut replayed = 0;
+    for k in 0..4 {
+        id += 1;
+        let mut r = req(id, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset: at,
+            delete: if k % 2 == 0 { 0 } else { 1 },
+            insert: if k % 2 == 0 {
+                "x".into()
+            } else {
+                String::new()
+            },
+        }];
+        let o = compile(&mut c, &mut view, &r);
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+        replayed += hits(&o);
+    }
+    assert!(replayed > 0, "the calls were never replayed");
+    // the stack goes: `\stk` keeps its meaning (`1`), so only the stack
+    // count tells the states apart
+    id += 1;
+    let mut r = req(id, &proj, &out, main);
+    r.edits = vec![Edit {
+        path: main.into(),
+        offset: text.find(init).unwrap() as u64,
+        delete: init.len() as u64,
+        insert: "1".into(),
+    }];
+    let o = compile(&mut c, &mut view, &r);
+    assert!(o.done.str_field("status").is_some(), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "cs");
+    compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, "stack gone");
+    let log = std::fs::read_to_string(out.join("main.log")).unwrap_or_default();
+    assert!(
+        log.contains("Unknown color stack number 1"),
+        "the normal path's error is missing: {log}"
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A `COMPILE`'s buffers and edits are written only inside the project
 /// (`host::resident::apply_changes`, walked from the root's descriptor, a
 /// link only where its target stays below the root: `server::open_confined`):
@@ -6269,5 +6364,84 @@ fn hyphenation_exceptions_added_mid_document_restore_with_their_checkpoint() {
     }
     let _ = c.bye();
     drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// (lane AUDIT-WRITES) A `\fontdimen` *read* past the parameters of the
+/// last font loaded adds them, as an assignment would (tex.web §578-§580),
+/// but the fonts' version (K5) moved only at assignments. Here
+/// `\ifdim\fontdimen30\fa...` grows `\fa` before `\pgf@parsefunc{25}` is
+/// recorded, which reads parameter 25 (it exists there). The edit deletes
+/// that read; its restore takes `\fa` and the version back, the call's key
+/// holds, and the replay left `\fa` with 7 parameters where the normal path
+/// adds 25. Once another font is loaded, `\fontdimen25\fa=5pt` is an error
+/// and the page shows `[0.0pt]` where a scratch compile shows `[5.0pt]`.
+#[test]
+fn a_font_grown_by_a_parameter_read_has_another_version() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let grow = "\\ifdim\\fontdimen30\\fa>\\maxdimen\\fi";
+    let text = format!(
+        "\\documentclass{{article}}\n\\begin{{document}}\n\
+         \\font\\fa=cmr12 at 13.37pt \\makeatletter\n\
+         \\def\\pgf@parsefunc#1{{\\begingroup\\global\\dimen1=\\fontdimen#1\\fa\\endgroup}}\n\
+         \\pgf@parsefunc{{1}}{grow}\\pgf@parsefunc{{25}}\n\
+         \\font\\fz=cmbx12 at 7.77pt \\fontdimen25\\fa=5pt \\makeatother\n\
+         [\\the\\fontdimen25\\fa] [\\the\\dimen1]\n\
+         \\end{{document}}\n"
+    );
+    let base = common::fresh_dir("flashtex-host-fontgrow");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    std::fs::write(proj.join(main), &text).unwrap();
+    // `\pgf@parsefunc` is recorded anywhere, the cold compile included
+    let env = [
+        ("FLASHTEX_BOXMEMO", "on"),
+        ("FLASHTEX_BOXMEMO_NAMES", "pgf@parsefunc"),
+    ];
+    let host = start_host_env("fg", &env);
+    let scratch = start_host_env("fgs", &[("FLASHTEX_BOXMEMO", "off")]);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    // offers, hits, recordings, control sequences entered
+    let hits = |o: &Outcome| -> i64 {
+        o.done
+            .get("stages")
+            .and_then(|s| s.get("boxmemo"))
+            .and_then(|a| a.as_array())
+            .and_then(|a| a.get(1).and_then(|n| n.as_i64()))
+            .unwrap_or(0)
+    };
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let before = hits(&o);
+    let mut r = req(2, &proj, &out, main);
+    r.edits = vec![Edit {
+        path: main.into(),
+        offset: text.find(grow).unwrap() as u64,
+        delete: grow.len() as u64,
+        insert: String::new(),
+    }];
+    let o = compile(&mut c, &mut view, &r);
+    let (p2, o2) = snapshot(&base, &proj, &out, "fg");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        main,
+        &format!("after the edit: {}", o.done),
+    );
+    // `\pgf@parsefunc{1}`, recorded before the read, still replays
+    assert!(hits(&o) > before, "no replay after the edit: {}", o.done);
+    let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }

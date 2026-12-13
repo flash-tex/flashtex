@@ -141,6 +141,15 @@ else begin if intr_rec_on then flashtex_intr_next;
   end;
 @z
 
+@x pdftex.web l.8527 (after changes/intrinsics.ch) - ... and one that ends an alignment entry (#2183)
+if cur_cmd<=car_ret then if cur_cmd>=tab_mark then if align_state=0 then
+  begin if intr_rec_on then flashtex_intr_next;
+@y
+if cur_cmd<=car_ret then if cur_cmd>=tab_mark then if align_state=0 then
+  begin if intr_rec_on then flashtex_intr_next;
+  if bm_rec_on then flashtex_bm_next;
+@z
+
 @x pdftex.web l.8764 - a recording ends where |big_switch|'s |get_x_token| leaves its last level
   end_token_list; goto restart; {resume previous level}
 @y
@@ -148,6 +157,33 @@ else begin if intr_rec_on then flashtex_intr_next;
   if intr_rec_on then flashtex_intr_popped; {an intrinsic's read past its call}
   if bm_rec_on then flashtex_bm_popped;
   goto restart; {resume previous level}
+@z
+
+@x pdftex.web l.8782 (after changes/intrinsics.ch) - ... and a parameter's |out_param|: a caller's list would land at the recording's own level (#2198)
+begin if intr_rec_on then flashtex_intr_next;
+begin_token_list(param_stack[param_start+cur_chr-1],parameter);
+@y
+begin if intr_rec_on then flashtex_intr_next;
+if bm_rec_on then flashtex_bm_next;
+begin_token_list(param_stack[param_start+cur_chr-1],parameter);
+@z
+
+@x pdftex.web l.8836 (after changes/intrinsics.ch) - ... and the end of a file: its \.{\\everyeof} would land at the recording's own level (#2199)
+      if intr_rec_on then flashtex_intr_next;
+      begin_token_list(every_eof,every_eof_text); goto restart;
+@y
+      if intr_rec_on then flashtex_intr_next;
+      if bm_rec_on then flashtex_bm_next;
+      begin_token_list(every_eof,every_eof_text); goto restart;
+@z
+
+@x pdftex.web l.8845 (after changes/intrinsics.ch)
+    if intr_rec_on then flashtex_intr_next;
+    begin_token_list(every_eof,every_eof_text); goto restart;
+@y
+    if intr_rec_on then flashtex_intr_next;
+    if bm_rec_on then flashtex_bm_next;
+    begin_token_list(every_eof,every_eof_text); goto restart;
 @z
 
 @x pdftex.web l.8961 (after changes/intrinsics.ch) - every expansion a recording makes is checked
@@ -290,6 +326,15 @@ done: if file_opened then b_close(tfm_file);
 if bm_on then if g<>null_font then
   flashtex_bm_font_new(g,char_base[g]+font_bc[g]);
 read_font_info:=g;
+@z
+
+@x pdftex.web l.13529 - a parameter read that adds parameters to the last font makes the fonts' next version
+font_info[fmem_ptr].sc:=0; incr(fmem_ptr); incr(font_params[f]);
+until n=font_params[f];
+@y
+font_info[fmem_ptr].sc:=0; incr(fmem_ptr); incr(font_params[f]);
+until n=font_params[f];
+if bm_on then flashtex_bm_font_set(-2, f, n, 0);
 @z
 
 @x pdftex.web l.17462 - ... and so is an expanded font made from another (its widths, italic corrections and kerns are its own, the rest its parent's)
