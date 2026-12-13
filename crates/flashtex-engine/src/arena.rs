@@ -1487,6 +1487,12 @@ impl Core {
         if self.lazy.as_ref().is_some_and(|l| l.target == id) {
             return self.restore_lazy();
         }
+        if let Some(b) = self.restore_before_lazy(id) {
+            return b;
+        }
+        if let Some(b) = self.restore_after_lazy(id) {
+            return b;
+        }
         self.materialize();
         let k = self
             .index_of(id)
@@ -1652,6 +1658,243 @@ impl Core {
             logs: old_logs,
             redo,
         })
+    }
+
+    /// `restore_branch` to `id`, a checkpoint before a lazy reattach's
+    /// target (`Lazy`), without making the reattach whole: `None` when there
+    /// is no lazy reattach or `id` is not before its target. The live space
+    /// is the target's state, so the state at `id` is the logs from `id` to
+    /// the target rewound (a few, against the hundreds to the document's end
+    /// that `materialize` and a plain restore copy in and rewind again), and
+    /// the branch's redo is the lazy redo (the old run's latest value of
+    /// each chunk the logs from the target on hold) and, for the chunks only
+    /// the logs before the target hold, their live values: the old run's
+    /// latest too, since nothing after the target wrote them. Typing
+    /// (lane SPEED, 2026-12-12): a key that came while the last compile
+    /// still ran abandons it lazily at that compile's last restore, `P2` of
+    /// a READ-REVALIDATE; this compile restores to `P0` first, before it
+    /// (on Infinite Descent x2's late page 3 logs before it, 300 after).
+    /// The target's state is a prepared restore there for free, kept for
+    /// the compile's second restore (`also`), as `materialize` would have
+    /// left it in `prepared` (where the restore to `P0` dropped it).
+    fn restore_before_lazy(&mut self, id: CheckpointId) -> Option<Result<Branch, String>> {
+        let target = self.lazy.as_ref()?.target;
+        let k = self.index_of(id)?;
+        let kt = self.index_of(target)?;
+        if k >= kt {
+            return None;
+        }
+        let Lazy { target, redo } = self.lazy.take()?;
+        let t0 = std::time::Instant::now();
+        self.drop_part();
+        self.set_prepared(None);
+        // (the second restore's: no redo made ahead, as `prepare_also`'s)
+        let also = (self.prepare_on_reattach && self.also.as_ref().is_none_or(|a| a.id != target))
+            .then(|| {
+                let mut cs: Vec<u32> = redo.iter().map(|&(c, _)| c).collect();
+                cs.sort_unstable();
+                let mut buf = Vec::with_capacity(cs.len() * CHUNK_WORDS);
+                for &c in &cs {
+                    // SAFETY: a live chunk of CHUNK_WORDS words.
+                    let src = unsafe {
+                        std::slice::from_raw_parts(self.chunk_ptr(c as usize), CHUNK_WORDS)
+                    };
+                    buf.extend_from_slice(src);
+                }
+                Prepared {
+                    id: target,
+                    ids: self.ids.clone(),
+                    history_gen: self.history_gen,
+                    cs,
+                    buf,
+                    pre: Vec::new(),
+                }
+            });
+        let old_logs = self.logs.split_off(k);
+        let old_ids = self.ids.split_off(k);
+        let before = self.rewind(&old_logs[..kt - k], true);
+        let n_before = before.len();
+        let mut mark = std::mem::take(&mut self.mark);
+        mark.fill(0);
+        for &(c, _) in &redo {
+            set_bit(&mut mark, c as usize);
+        }
+        let mut all = redo;
+        for (c, p) in before {
+            if bit(&mark, c as usize) {
+                self.slab.give(p);
+            } else {
+                all.push((c, p));
+            }
+        }
+        self.mark = mark;
+        all.sort_unstable_by_key(|&(c, _)| c);
+        self.ids.push(old_ids[0]);
+        self.logs.push(Log::default());
+        self.clear_saved();
+        if also.is_some() {
+            self.set_also(also);
+        }
+        if std::env::var_os("FLASHTEX_INCR_DEBUG").is_some() {
+            eprintln!(
+                "[arena] restore to {id} before the lazy reattach's target {target}: {} logs rewound \
+                 ({n_before} chunks), redo {} chunks, {:.2} ms",
+                kt - k,
+                all.len(),
+                t0.elapsed().as_secs_f64() * 1e3
+            );
+        }
+        Some(Ok(Branch {
+            ids: old_ids,
+            logs: old_logs,
+            redo: all,
+        }))
+    }
+
+    /// Whether `p` is a valid prepared restore to `id` (`Prepared`).
+    fn holds(&self, p: &Prepared, id: CheckpointId) -> bool {
+        p.id == id && p.history_gen == self.history_gen && p.ids == self.ids
+    }
+
+    /// Whether `restore_branch(id)` keeps a lazy reattach lazy until it
+    /// restores: to its target (`restore_lazy`), to a checkpoint before it
+    /// (`restore_before_lazy`) or to one after it that a valid preparation
+    /// covers (`restore_after_lazy`, which may still find it cannot and
+    /// make the reattach whole itself).
+    fn restores_lazily(&self, id: CheckpointId) -> bool {
+        let Some(l) = &self.lazy else {
+            return false;
+        };
+        if l.target == id {
+            return true;
+        }
+        let (Some(k), Some(kt)) = (self.index_of(id), self.index_of(l.target)) else {
+            return false;
+        };
+        k < kt
+            || self.also.as_ref().is_some_and(|p| self.holds(p, id))
+            || self.prepared.as_ref().is_some_and(|p| self.holds(p, id))
+    }
+
+    /// `restore_branch` to `id`, a checkpoint after a lazy reattach's target
+    /// (`Lazy`), from a prepared restore to `id` (`also`, else `prepared`),
+    /// without making the reattach whole: `None` when there is no lazy
+    /// reattach, `id` is not after its target, or no valid preparation for
+    /// `id` holds what it needs. The live space is the target's state and the
+    /// lazy redo the old run's latest value of each chunk the logs from the
+    /// target on hold, which include the logs from `id` on: the state at `id`
+    /// is the preparation's chunks (with the open log's pre-images of chunks
+    /// it took since, as `rewind_prepared`), the lazy redo's other chunks (no
+    /// log from `id` on holds them: nothing wrote them after `id`) and the
+    /// live space's elsewhere; the branch's redo is the lazy redo's part for
+    /// the logs from `id` on. Typing (lane SPEED, 2026-12-12): a
+    /// READ-REVALIDATE compile's second restore, to `P2`, comes after the
+    /// comparison held and the old run was reattached lazily at `P0`; making
+    /// that whole copied in the old run's latest state (9,400 chunks on
+    /// Infinite Descent x2's late page), prepared a restore to `P0` from it
+    /// and made the restore's redo again, all to be copied over at once.
+    fn restore_after_lazy(&mut self, id: CheckpointId) -> Option<Result<Branch, String>> {
+        let target = self.lazy.as_ref()?.target;
+        let k = self.index_of(id)?;
+        let kt = self.index_of(target)?;
+        if k <= kt {
+            return None;
+        }
+        let from_also = self.also.as_ref().is_some_and(|p| self.holds(p, id));
+        if !from_also && !self.prepared.as_ref().is_some_and(|p| self.holds(p, id)) {
+            return None;
+        }
+        let t0 = std::time::Instant::now();
+        let p = if from_also {
+            self.also.as_ref()?
+        } else {
+            self.prepared.as_ref()?
+        };
+        // the open log's chunks the preparation lacks (taken since)
+        let open = self.logs.last()?;
+        let extra: Vec<(u32, ChunkPtr)> = open
+            .entries
+            .iter()
+            .filter(|&&(c, _)| p.cs.binary_search(&c).is_err())
+            .copied()
+            .collect();
+        let mut lr: Vec<(u32, ChunkPtr)> = std::mem::take(&mut self.lazy.as_mut()?.redo);
+        lr.sort_unstable_by_key(|&(c, _)| c);
+        let at = |c: u32| lr.binary_search_by_key(&c, |&(x, _)| x).ok();
+        // (every chunk of the logs from `id` on has its latest value in the
+        // lazy redo; one that does not is left to the plain restore)
+        if p.cs
+            .iter()
+            .chain(extra.iter().map(|(c, _)| c))
+            .any(|&c| at(c).is_none())
+        {
+            self.lazy.as_mut()?.redo = lr;
+            return None;
+        }
+        let mut p = if from_also {
+            self.also.take()?
+        } else {
+            self.prepared.take()?
+        };
+        self.lazy = None;
+        self.drop_part();
+        if from_also {
+            self.set_prepared(None);
+        }
+        // (its redo made ahead is the live chunks' at the preparation: the
+        // lazy redo is the branch's)
+        self.give_pre(std::mem::take(&mut p.pre));
+        let at = |c: u32| at(c).expect("every chunk was looked up above");
+        let mut in_branch = vec![false; lr.len()];
+        let mut redo: Vec<(u32, ChunkPtr)> = Vec::with_capacity(p.cs.len() + extra.len());
+        let mut copies: Vec<(u32, ChunkPtr)> = Vec::with_capacity(lr.len() + extra.len());
+        for (i, &c) in p.cs.iter().enumerate() {
+            let j = at(c);
+            in_branch[j] = true;
+            redo.push(lr[j]);
+            copies.push((c, p.buf[i * CHUNK_WORDS..].as_ptr() as *mut u64));
+        }
+        for &(c, q) in &extra {
+            let j = at(c);
+            in_branch[j] = true;
+            redo.push(lr[j]);
+            copies.push((c, q));
+        }
+        let mut free = vec![];
+        for (j, &(c, q)) in lr.iter().enumerate() {
+            if !in_branch[j] {
+                copies.push((c, q));
+                free.push(q);
+            }
+        }
+        self.copy_in(&copies);
+        for q in free {
+            self.slab.give(q);
+        }
+        let n_copies = copies.len();
+        drop(copies);
+        if p.buf.capacity() * 8 <= SPARE_MAX && p.buf.capacity() > self.spare.capacity() {
+            self.spare = p.buf;
+        }
+        let old_logs = self.logs.split_off(k);
+        let old_ids = self.ids.split_off(k);
+        self.ids.push(old_ids[0]);
+        self.logs.push(Log::default());
+        self.clear_saved();
+        if std::env::var_os("FLASHTEX_INCR_DEBUG").is_some() {
+            eprintln!(
+                "[arena] restore to {id} after the lazy reattach's target {target}: prepared ({}), \
+                 {n_copies} chunks in, redo {} chunks, {:.2} ms",
+                if from_also { "also" } else { "first" },
+                redo.len(),
+                t0.elapsed().as_secs_f64() * 1e3
+            );
+        }
+        Some(Ok(Branch {
+            ids: old_ids,
+            logs: old_logs,
+            redo,
+        }))
     }
 
     /// The convergence jump (DESIGN.md §5.3): the live state equals the old
@@ -2357,6 +2600,13 @@ impl Arena {
     /// Whether a lazy reattach waits, and its target.
     pub fn lazy_target(&self) -> Option<CheckpointId> {
         self.core().lazy.as_ref().map(|l| l.target)
+    }
+
+    /// Whether a lazy reattach waits and `restore_branch(id)` takes it as
+    /// it is (`Core::restores_lazily`): the target or a checkpoint before
+    /// it, or one after it that a prepared restore covers.
+    pub fn restores_lazily(&self, id: CheckpointId) -> bool {
+        self.core().restores_lazily(id)
     }
 
     /// Make a lazy reattach whole, if one waits.
@@ -4785,6 +5035,108 @@ mod tests {
                 arr[..] == copies[i][..],
                 "restore {i} after lazy reattaches"
             );
+        }
+    }
+
+    /// A restore to a checkpoint before a lazy reattach's target
+    /// (`restore_before_lazy`, typing's READ-REVALIDATE `P0` after a compile
+    /// abandoned at `P2`) leaves what the plain restore leaves: that state,
+    /// its checkpoints, a branch whose redo reattaches and converges to the
+    /// old run's end; and the target's state kept as the second prepared
+    /// restore, which the restore there after the reattach uses.
+    #[test]
+    fn a_restore_before_a_lazy_target_is_a_restore() {
+        let (mut a, mut arr) = space(200_000);
+        scribble(&mut arr, 1, 5000);
+        let mut ids = vec![];
+        let mut copies = vec![];
+        for k in 0..12 {
+            ids.push(a.checkpoint());
+            copies.push(arr.to_vec());
+            scribble(&mut arr, 100 + k, 3000);
+            a.write_through(0, &[k as u8 + 1; 64]);
+        }
+        let end = arr.to_vec();
+        let new_run = |a: &mut Arena, arr: &mut Arr<u64>, s: u64| {
+            scribble(arr, 900 + s, 4000);
+            a.checkpoint();
+            scribble(arr, 950 + s, 4000);
+            a.checkpoint();
+            scribble(arr, 990 + s, 100);
+        };
+        for (p0, p2, whole) in [
+            (0usize, 1usize, false),
+            (4, 7, false),
+            (8, 11, true),
+            (0, 11, false),
+            (4, 7, true),
+        ] {
+            // the compile that came first: restored to P2, abandoned lazily
+            let br = a.restore_branch(ids[p2]).unwrap();
+            new_run(&mut a, &mut arr, p2 as u64);
+            a.reattach_lazy(br).unwrap();
+            assert_eq!(a.lazy_target(), Some(ids[p2]));
+            // this one: P0, without making the reattach whole
+            let br = a.restore_branch(ids[p0]).unwrap();
+            assert_eq!(a.lazy_target(), None);
+            assert!(arr[..] == copies[p0][..], "restored to {p0} before {p2}");
+            assert_eq!(a.checkpoint_ids(), &ids[..=p0]);
+            assert!(a
+                .core()
+                .also
+                .as_ref()
+                .is_some_and(|p| p.id == ids[p2] && p.pre.is_empty()));
+            new_run(&mut a, &mut arr, 20 + p0 as u64);
+            // the comparison held: back to the old run, and on to P2, from
+            // the lazy reattach (`restore_after_lazy`) or made whole first
+            a.reattach_lazy(br).unwrap();
+            assert_eq!(a.checkpoint_ids(), &ids[..]);
+            if whole {
+                a.materialize();
+                assert!(
+                    arr[..] == end[..],
+                    "the branch reattaches to the end from {p0}"
+                );
+                let also = a.core().also.as_ref().unwrap();
+                a.core().verify_prepared_use(also, p2).unwrap();
+            }
+            let br = a.restore_branch(ids[p2]).unwrap();
+            assert_eq!(a.lazy_target(), None);
+            assert_eq!(a.checkpoint_ids(), &ids[..=p2]);
+            assert!(a.core().also.is_none(), "the second restore took it");
+            assert!(arr[..] == copies[p2][..], "the second restore, to {p2}");
+            new_run(&mut a, &mut arr, 40 + p2 as u64);
+            a.reattach(br).unwrap();
+            assert!(arr[..] == end[..]);
+            // the second restore's branch converges to the old run's end
+            let br = a.restore_branch(ids[p2]).unwrap();
+            new_run(&mut a, &mut arr, 50 + p2 as u64);
+            a.reattach_lazy(br).unwrap();
+            let br = a.restore_branch(ids[p0]).unwrap();
+            new_run(&mut a, &mut arr, 55 + p0 as u64);
+            a.reattach_lazy(br).unwrap();
+            let br = a.restore_branch(ids[p2]).unwrap();
+            assert!(
+                arr[..] == copies[p2][..],
+                "the second restore, to {p2}, again"
+            );
+            a.converge(br, ids[p2]).unwrap();
+            assert!(arr[..] == end[..], "converged at {p2} to the end");
+            assert_eq!(a.checkpoint_ids(), &ids[..]);
+            // a branch made so converges to the old run's end
+            let br = a.restore_branch(ids[p2]).unwrap();
+            new_run(&mut a, &mut arr, 60 + p2 as u64);
+            a.reattach_lazy(br).unwrap();
+            let br = a.restore_branch(ids[p0]).unwrap();
+            assert!(arr[..] == copies[p0][..]);
+            a.converge(br, ids[p0]).unwrap();
+            assert!(arr[..] == end[..], "converged at {p0} to the end");
+            assert_eq!(a.checkpoint_ids(), &ids[..]);
+            assert_eq!(a.read(0, 64), vec![12u8; 64], "the old run's scalars");
+        }
+        for (i, &id) in ids.iter().enumerate().rev() {
+            a.restore_discard(id).unwrap();
+            assert!(arr[..] == copies[i][..], "restore {i} afterwards");
         }
     }
 
