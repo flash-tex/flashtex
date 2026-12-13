@@ -356,6 +356,30 @@ fn links_recorded_after_an_object_stream_began() {
 }
 
 #[test]
+fn calls_in_inserts_and_vadjusts_compare_their_save_stack() {
+    // (lane AUDIT-MATH) pdfTeX's `\\insert` and `\\vadjust` save two words
+    // below their group's boundary (the number and `\\vadjust pre`'s flag);
+    // the full verifier read one and took the flag for a restore entry of
+    // the group around them. Whether that misread failed depended on what
+    // the save stack held there before: the box group of an `\\hbox` with a
+    // character in it, as plain.tex's `\\p@renwd` leaves it, makes it fail
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "insert-group",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\font\\f=cmr10 \\setbox0=\\hbox{\\f B}\n\
+         \\def\\measure{\\dimen0=1pt\\relax}\n\
+         \\setbox1\\vbox{\\insert100{\\measure x}\\insert100{\\measure x}\\insert100{\\measure x}}\n\
+         \\setbox1\\vbox{\\noindent\\f x\\vadjust{\\measure x}\\vadjust pre{\\measure x}\\par}\\end\n",
+        &[("cmr10.tfm", tfm)],
+    );
+    assert!(stat(&s, "hits") >= 3, "{s}");
+}
+
+#[test]
 fn form_references_are_part_of_the_key() {
     // \pdfrefxform of an existing form (a pgf shading's): the node copies
     // the form's dimensions, so the form joins the key; another form is
@@ -668,6 +692,25 @@ fn boxes_set_at_the_calls_level_replay() {
          \\one{1pt}\\one{1pt}\\one{1pt}\\one{2pt}\\one{2pt}\\one{1pt}\\end\n",
     );
     assert!(stat(&s, "hits") >= 3, "{s}");
+}
+
+#[test]
+fn a_call_whose_command_reads_a_parameter_after_it_never_replays() {
+    // (lane AUDIT-MATH) a body ending in `\\let#1= ` (expl3's
+    // `\\cs_set_eq:NN`) leaves `\\let` to read its source after the call:
+    // here a parameter of the macro the call is in, whose `out_param`
+    // pushes the argument's list at the level the body had. Before, the
+    // recording did not see the read past it and kept `a`; the next call
+    // replayed `\\let\\x=a` and left `b` to be typeset
+    let s = check(
+        "read-past-param",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure#1{\\let#1= }\\def\\caller#1{\\measure\\x#1}\n\
+         \\def\\show{\\message{[\\meaning\\x]}\\let\\x\\relax}\\let\\x\\relax\n\
+         \\caller a\\show\\caller b\\show\\caller c\\show\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert_eq!(stat(&s, "Level"), 1, "{s}");
 }
 
 #[test]
@@ -1045,6 +1088,25 @@ fn hyphenation_exceptions_are_part_of_the_key() {
         &[("cmr10.tfm", tfm)],
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn calls_in_a_nested_alignment_compare_the_outer_preamble_by_words() {
+    // (lane AUDIT-MATH) an alignment in a cell of another (amsmath's
+    // `pmatrix` in `align`) saves the outer preamble on the alignment
+    // stack; its alignrecords' `info` is no node type, and the full
+    // verifier walked it as a node list ("unknown node type 76") for
+    // every call replayed in the inner alignment
+    let s = check(
+        "nested-align",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\&=4 \\scrollmode\n\
+         \\def\\measure{\\dimen0=1pt\\relax}\n\
+         \\setbox1\\vbox{\\halign{#&#\\cr a&\\vbox{\\halign{#\\cr\\relax\\measure x\\cr\\relax\\measure y\\cr\
+         \\relax\\measure z\\cr}}\\cr}}\n\
+         \\setbox1\\vbox{\\halign{#\\cr\\vbox{\\halign{#&#\\cr\\relax\\measure x&\\relax\\measure y\\cr\
+         \\relax\\measure z&w\\cr}}\\cr}}\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 4, "{s}");
 }
 
 /// e-TeX's penalty arrays are K2 values kept by content, not by pointer

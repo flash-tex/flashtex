@@ -1298,6 +1298,21 @@ fn pop_used_up(g: &mut Globals) {
     }
 }
 
+/// A stored image was put into `g`: the host's S₀ or S₁, read from a file
+/// that any process may have written (`host::read_s0`,
+/// `host::s1::File::load_into`). The image holds its writer's version
+/// words, and a version is a number of the process that took it
+/// (`fresh_version` counts from 1 in each): here it would be equal to a
+/// version this process gives another state, the first font change after
+/// an open at the latest (it gave `next_version` its first number, which
+/// was the stored one's), and a call recorded before the change replayed
+/// after it. So the state just read is named afresh, before its checkpoint
+/// is taken: nothing this process recorded describes it (lane F-FONTKEY).
+pub fn opened(g: &mut Globals) {
+    g.bm_font_version = fresh_version();
+    g.bm_hyph_version = fresh_version();
+}
+
 pub fn after_restore(g: &mut Globals) {
     // (the word space is another state: §12.4's entries say nothing of it)
     seen_clear();
@@ -3206,19 +3221,26 @@ impl Globals {
     /// about a third of an edited page's instructions there (lane
     /// EDITED-PAGE). A read past the call anywhere else -- a primitive's
     /// look-ahead, a macro's parameters, an expansion's scan -- still
-    /// abandons it (`flashtex_bm_next`).
+    /// abandons it, here: `get_next` goes on to read the token after the
+    /// call. `flashtex_bm_next`'s level test alone missed one that came
+    /// from a parameter of the macro the call is in (`\\let#1= ` as the
+    /// body's end, called as `\\measure\\x#1`, expl3's `\\cs_set_eq:NN`): its
+    /// `out_param` pushes the argument's list at the body's old level, and
+    /// the recording took the value `\\let` read there as its own (lane
+    /// AUDIT-MATH).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_popped(&mut self) {
         let Some(base) = self.bm_with_rec(|r| r.base) else {
             return;
         };
-        if self.input_ptr < base
-            && self.bm_at_switch
-            && self.expand_depth_count == 0
-            && self.scanner_status == k::normal
-        {
-            self.bm_finish(None);
+        if self.input_ptr < base {
+            if self.bm_at_switch && self.expand_depth_count == 0 && self.scanner_status == k::normal
+            {
+                self.bm_finish(None);
+            } else {
+                self.bm_abort("Level");
+            }
         }
     }
 

@@ -1878,7 +1878,17 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             let (x, y) = w(self, 0);
             self.later("saved cur_align", lh(x), lh(y));
             let (x1, y1) = w(self, 1);
-            self.ptr(K::List, lh(x1), lh(y1)); // the saved preamble
+            if ALIGN_BY_WORDS.with(|c| c.get()) {
+                // an enclosing alignment's preamble, saved while a nested
+                // one runs: tabskip glue and alignrecords, whose `info` is no
+                // node type, as the live one at `align_head` (`roots`), and
+                // compared by its words the same way (lane AUDIT-MATH: a
+                // call in a `\\vbox{\\halign}` in a cell, "unknown node type
+                // 76")
+                self.later("saved preamble", lh(x1), lh(y1));
+            } else {
+                self.ptr(K::List, lh(x1), lh(y1)); // the saved preamble
+            }
             self.later("saved cur_span", rh(x1), rh(y1));
             let (x2, y2) = w(self, 2);
             self.later("saved cur_loop", int(x2), int(y2));
@@ -2599,7 +2609,15 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                 // for an `\eqno`, and misread the save stack below
                 // (`\label` in `equation`: full-100, sweep budget-d's
                 // verify mode).
-                MATH_GROUP | DISC_GROUP | MATH_CHOICE_GROUP | INSERT_GROUP => 1,
+                MATH_GROUP | DISC_GROUP | MATH_CHOICE_GROUP => 1,
+                // pdfTeX's `begin_insert_or_adjust` saves two words, the
+                // insertion number and `\vadjust pre`'s flag (pdftex.web
+                // `save_ptr := save_ptr + 2`, and `- 2` at the group's end;
+                // `show_save_groups` still reads TeX's one). With one, the
+                // flag was read as the enclosing group's restore entry
+                // (lane AUDIT-MATH: "save entry 5 of type 123" for a call
+                // replayed in a footnote)
+                INSERT_GROUP => 2,
                 VCENTER_GROUP => 2,
                 MATH_SHIFT_GROUP => {
                     let inner_mm =
