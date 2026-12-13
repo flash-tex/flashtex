@@ -21,7 +21,7 @@
 //! - `{"id","operation":"manifest","entry"?}` → payload `{"path"?,"exists",
 //!   "manifest_dir"?,"manifest":{"project":{"entry","texinputs","output","mode"},
 //!   "fonts":{"text","math","mono","sans"},"packages":{"source","fetch","pin",
-//!   "path"},"library"?},"warnings":[{"key","message"}],"texinputs":[{"index",
+//!   "path"},"library"?},"warnings":[{"key","message","line"?}],"texinputs":[{"index",
 //!   "raw","location":"inside"|"outside"|"invalid","dir"?,"path"?,"reason"?}],
 //!   "files":[{"path","kind":"package"|"class"|"tex"|"bibliography","texinput"?,
 //!   "origin"?,"text","sha256","bytes"}],"diagnostics":[{"key","message"}],
@@ -335,6 +335,9 @@ fn manifest(root: &ProjectRoot, req: &Json) -> Result<Json, Failure> {
         .map(|w| {
             let mut o = Json::object();
             o.insert("key", w.key.as_str()).insert("message", w.message.as_str());
+            if let Some(line) = w.line {
+                o.insert("line", line as u64);
+            }
             o
         })
         .collect();

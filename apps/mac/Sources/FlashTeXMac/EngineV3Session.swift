@@ -94,6 +94,8 @@ final class EngineV3Session {
     /// cycle: kept apart from the TeX run's, which a follow-up compile's
     /// STARTED resets, and shown with them.
     @ObservationIgnored private var toolDiagnostics: [DL3JSON] = []
+    /// The manifest rows the Problems panel was last given (`manifestChanged`).
+    @ObservationIgnored private var shownManifestRows: [DL3JSON] = []
     @ObservationIgnored private var toolCycleID = -1
     /// Makes the Problems rows (TeX's of the last DONE, then the tools'), off
     /// the main thread for a long document (EngineV3Problems.swift).
@@ -1264,6 +1266,11 @@ final class EngineV3Session {
     /// compile follows that, `packagesChanged`).
     func manifestChanged(model: ShellModel) {
         guard model.engineV3Enabled, let project, project.source == model.project.projectRoot else { return }
+        // The manifest's rows follow its edits (#2820), not only the next DONE.
+        if model.manifest.problemDiagnostics != shownManifestRows {
+            shownManifestRows = model.manifest.problemDiagnostics
+            publishProblems(model: model)
+        }
         // `[project] mode` changed (the mode item, an outside edit): the host
         // restarts in the mode, and its first compile follows.
         if relaunchIfModeChanged(model: model) { return }
@@ -1900,7 +1907,7 @@ final class EngineV3Session {
                                  announce: Bool = false, scanPackages: Bool = false) {
         problemsOwed = false
         let job = EngineV3ProblemsPipeline.Job(
-            tex: tex, clearTeX: problemsClearTeX, tools: toolDiagnostics,
+            tex: tex, clearTeX: problemsClearTeX, tools: model.manifest.problemDiagnostics + toolDiagnostics, // flashtex.toml's own (#2820)
             documents: tex?.documents ?? model.documentTexts, roots: tex?.roots ?? Self.copyRoots(project?.root),
             texts: tex?.texts ?? model.compiledDocuments, documentOrder: model.chrome.listing.map(\.path),
             announce: announce, scanPackages: scanPackages)
@@ -2596,7 +2603,9 @@ final class EngineV3Session {
 
     nonisolated static func policyItem(_ j: DL3JSON) -> EngineV3ErrorPolicy.Item {
         let error = j["severity"]?.string == "error"
-        return .init(error: error, fatal: error && EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? ""), line: j["line"]?.int.map(Int.init))
+        // `fatal`: a row that is an error whatever TeX's policy (a flashtex.toml syntax error, #2820).
+        let fatal = j["fatal"]?.bool == true || EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? "")
+        return .init(error: error, fatal: error && fatal, line: j["line"]?.int.map(Int.init))
     }
 
     /// `recount` after an error arrived mid-run. A recount walks every
