@@ -373,7 +373,11 @@ def main():
         # (the line after `\documentclass`: read before any S0)
         dc = body.find(b'\\documentclass')
         nl = body.find(b'\n', dc) + 1 if dc >= 0 else 0
-        pre = body[:nl] + b'\\newcommand\\addedwhileclosed{x}\n' + body[nl:]
+        # (another command than preamble_end's: in a preamble that is
+        # only `\documentclass` both go on the same line, and the same
+        # text would rightly start from the S0 preamble_end's compile saved;
+        # d06 and d12, run 49077864345)
+        pre = body[:nl] + b'\\newcommand\\addedafterclass{x}\n' + body[nl:]
         open(main_tex, 'wb').write(pre)
         r = verify(work, env(cache), 'preamble', out, bad)
         if (r['starts'] or [None])[0] == 's0':
