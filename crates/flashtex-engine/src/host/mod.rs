@@ -1257,7 +1257,7 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
     // draw (`displaylist::KeptForm`).
     let forms = crate::displaylist::kept_forms_at(id);
     let tail: Encode = Box::new(move |head: &mut Vec<u8>| {
-        sites.sites().enc(head);
+        sites.enc(head);
         opens.enc(head);
         sizes.0.enc(head);
         sizes.1.enc(head);
@@ -1482,7 +1482,7 @@ pub fn read_s0(
         let outputs = Vec::<(String, Vec<u8>)>::dec(&mut r)?;
         let terminal = Vec::<u8>::dec(&mut r)?;
         let notes = Vec::<crate::diag::Note>::dec(&mut r)?;
-        let sites = Vec::<(i32, crate::diag::Site)>::dec(&mut r)?;
+        let sites = crate::diag::SitesSnapshot::dec(&mut r)?;
         let opens = Vec::<String>::dec(&mut r)?;
         if opens.len() != rec.opens {
             return Err("S0 file: its output opens do not match its record".into());
@@ -1592,8 +1592,9 @@ pub fn read_s0(
 // page-aligned, `S0_PAGE`; v6: the key's stat signatures hold the change
 // time, `StatSig::ctime_ns`; v7: the records hold READ-TRACK's counts,
 // `crate::dormant::Dorm`; v8: the forms the preamble wrote,
-// `displaylist::KeptForm`)
-const MAGIC: &[u8] = b"flashtex S0 v9";
+// `displaylist::KeptForm`; v10: the definition sites as their table, file
+// names once, `diag::SitesSnapshot`)
+const MAGIC: &[u8] = b"flashtex S0 v10";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).
