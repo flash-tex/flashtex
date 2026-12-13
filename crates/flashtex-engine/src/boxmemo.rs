@@ -75,7 +75,7 @@ const MAX_LIST: usize = 1 << 16;
 const MAX_VARIANTS: usize = 1024;
 /// Bytes of recordings kept in all, roughly.
 const MAX_BYTES: usize = 32 << 20;
-/// The most one span's entry may take of it (§17.5).
+/// The most one span's entry may take of it (§18.5).
 const MAX_SPAN_BYTES: usize = MAX_BYTES / 4;
 /// Recordings abandoned in a row before a macro is no longer recorded.
 const ABORT_BUDGET: u32 = 64;
@@ -94,13 +94,13 @@ pub enum Mode {
 struct Config {
     mode: Mode,
     names: Vec<Vec<u8>>,
-    /// The environments offered as spans (§17): `FLASHTEX_BOXMEMO_SPANS`,
+    /// The environments offered as spans (§18): `FLASHTEX_BOXMEMO_SPANS`,
     /// none by default.
     spans: Vec<Vec<u8>>,
     stats_out: Option<String>,
     debug: bool,
     verify_fail: bool,
-    /// `FLASHTEX_BOXMEMO_FULL_VERIFY_HOST`: measurement only (§17.12), the
+    /// `FLASHTEX_BOXMEMO_FULL_VERIFY_HOST`: measurement only (§18.12), the
     /// whole-state verifier in the host too.
     full_in_host: bool,
     /// Test only (FLASHTEX_BOXMEMO_FAULT=swap-let or swap-glue): the replay
@@ -202,6 +202,11 @@ pub struct Stats {
     pub meanings_walked: u64,
     pub meanings_seen: u64,
     pub seen_cleared: u64,
+    /// Control sequences recordings assigned before reading their meaning
+    /// (not in K3), and those read only as tokens (K3 keeps
+    /// [`Meaning::Token`]), BOX-MEMO.md §17.
+    pub k3_written_first: u64,
+    pub k3_tokens: u64,
     pub abandoned: BTreeMap<String, u64>,
     pub misses: BTreeMap<String, u64>,
     pub verify_details: Vec<String>,
@@ -228,7 +233,7 @@ enum Val {
     FreshGlue([i32; 5]),
     /// A token list made for the assignment (`\def`, `\edef`, `\toks`).
     FreshList(Vec<i32>),
-    /// A span's compressed log (§17.5): the token list the log's operation
+    /// A span's compressed log (§18.5): the token list the log's operation
     /// `.0` made, which a `\let` may have shared; a replay makes it at the
     /// first operation with this `.0` and shares it at the others, so the
     /// lists are shared as on the normal path (their reference counts).
@@ -286,7 +291,7 @@ enum Op {
     /// A span's `\ht`/`\wd`/`\dp` assignment to box register `n`, which it
     /// did not make (amsmath's `\resetMathstrut@`): word `c` of the box
     /// node becomes `v`, as `alter_box_dimen` does; no group takes it back
-    /// (§17.6).
+    /// (§18.6).
     BoxDim {
         n: i32,
         c: i32,
@@ -302,7 +307,7 @@ thread_local! {
     static TOKENS: RefCell<HashSet<std::rc::Rc<[i32]>>> = RefCell::new(HashSet::new());
     /// The pool's size in bytes, roughly (part of `MAX_BYTES`).
     static TOKEN_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Is the recording's span's F a token list (§17.10)?
+    /// Is the recording's span's F a token list (§18.10)?
     static SPAN_TOKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// During a replay, the lists its `Val::Shared` operations made, by
     /// the recorded operation that made each.
@@ -421,6 +426,26 @@ enum Meaning {
     /// A `\countdef` (and kin) of an e-TeX sparse register: the command,
     /// the register's type and number.
     Sparse(i32, i32, i32),
+    /// A control sequence read only as a token: the control sequence being
+    /// defined (`get_r_token`), a parameter text or a body that is not
+    /// expanded (`scan_toks`), a macro's argument (`macro_call`, scanner
+    /// status `matching`), a conditional's skipped text (`pass_text`,
+    /// `skipping`). There its meaning matters only in being one of
+    /// [`token_matters`]'s or not (BOX-MEMO.md §17).
+    Token,
+}
+
+/// Whether a control sequence read only as a token ([`Meaning::Token`])
+/// acts on what it is read by, by its command `t`: `get_next` checks an
+/// `\outer` one (`check_outer_validity`) and inserts an alignment template
+/// at a `&` or `\cr` (tex.web §336, §342); `scan_toks` takes a `#` as a
+/// parameter (§476, §479); `pass_text` counts the `\if`s and `\fi`s it
+/// skips (§494).
+fn token_matters(t: i32) -> bool {
+    (k::tab_mark..=k::mac_param).contains(&t)
+        || t == k::if_test
+        || t == k::fi_or_else
+        || t >= k::outer_call
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -584,7 +609,7 @@ struct Entry {
     /// The job name when the recording expanded `\jobname`: one run's
     /// constant, but a host serves several documents on one thread, which
     /// share the store and, from the same format, the fonts' first version
-    /// (lane REVIEW-BOXMEMO, BOX-MEMO.md §18).
+    /// (lane REVIEW-BOXMEMO, BOX-MEMO.md §19).
     job: Option<Vec<i32>>,
     /// `cur_level` and `cur_group` at the call when the recording read
     /// `\currentgrouplevel` or `\currentgrouptype`.
@@ -592,7 +617,7 @@ struct Entry {
     /// Foreign box registers read for their dimensions or kind, and those
     /// moved into the output (the holes, in order): by `box_key`.
     kb: Vec<(i32, Vec<i32>)>,
-    /// Foreign box registers a span copied, by contents (§17.6).
+    /// Foreign box registers a span copied, by contents (§18.6).
     kc: Vec<(i32, crate::boxfrag::Frag, Positions)>,
     holes: Vec<(i32, Vec<i32>)>,
     /// A draw call's output: the nodes it appended to the current list,
@@ -633,12 +658,16 @@ struct Entry {
     /// packs none leaves it as it was, which a replay must then do too (it
     /// is the state's, not the call's).
     last_badness: Option<i32>,
-    /// A span's file and what it left (§17).
+    /// A span's file and what it left (§18).
     span: Option<Box<SpanEntry>>,
     /// How far above the call's start its normal path takes each of TeX's
     /// stacks (`Room`): an offer replays only where the normal path would
     /// not overflow one (#2265).
     room: Room,
+    /// The call ended a paragraph (`end_graf`), which sets `error_count` to
+    /// 0 (tex.web §1096) where a replay leaves it: replayed only while the
+    /// count is 0 (BOX-MEMO.md §17, errors).
+    ends_graf: bool,
     last_used: u64,
     hits: u64,
     bytes: usize,
@@ -716,7 +745,7 @@ struct ObjRef {
     dims: [i32; 3],
 }
 
-/// What a span (§17) read of its file: the lines `input_ln` read, each raw
+/// What a span (§18) read of its file: the lines `input_ln` read, each raw
 /// with the stream's offset after it, counted from the offset at the call.
 /// Part of the key: the file must hold the same lines there now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -726,7 +755,7 @@ struct SpanFile {
     lines: Vec<(Vec<u8>, u64)>,
 }
 
-/// Where a span left its file level (§17), counted from its `start`: the
+/// Where a span left its file level (§18), counted from its `start`: the
 /// line in the buffer (`buffer[start..=limit]`), `loc`, `limit`, the state;
 /// `first` and, when the span read a line, `last` and the buffer's high
 /// mark; `line`.
@@ -773,7 +802,7 @@ impl SpanEnd {
     }
 }
 
-/// A span begun in vertical mode inside a box (§17.3): it started a
+/// A span begun in vertical mode inside a box (§18.3): it started a
 /// paragraph (`new_graf`), which is still open at its end. The nodes it
 /// appended to the box's list before (the paragraph skip), the paragraph's
 /// level (`mode_line`, `prev_graf`, `aux`) and its list. (On the main
@@ -789,12 +818,12 @@ struct Graf {
     outer_h: i64,
 }
 
-/// The source positions of a span's output nodes (§17.4), in the order
+/// The source positions of a span's output nodes (§18.4), in the order
 /// [`Globals::bm_node_walk`] visits them: the outer fragment's (or the draw
 /// fragment's), then the paragraph's list head and its fragment's.
 type Positions = Vec<crate::displaylist::SidePos>;
 
-/// What a span keeps besides a call's entry (§17).
+/// What a span keeps besides a call's entry (§18).
 #[derive(Clone, Debug)]
 struct SpanEntry {
     file: SpanFile,
@@ -802,14 +831,14 @@ struct SpanEntry {
     graf: Option<Graf>,
     pos: Positions,
     /// The foreign box registers whose `\copy` its output holds
-    /// (`Node::Copy`, in order, §17.6).
+    /// (`Node::Copy`, in order, §18.6).
     copies: Vec<i32>,
-    /// A token list's F (§17.10): the tokens the span read from it.
+    /// A token list's F (§18.10): the tokens the span read from it.
     toks: Option<Vec<i32>>,
 }
 
 /// A paragraph skip a span's `new_graf` appended to the main vertical
-/// list (§17.3), as it was then: the node, its glue specification and that
+/// list (§18.3), as it was then: the node, its glue specification and that
 /// specification's words, and its source position. The page builder took
 /// it at once (and may have thrown it away), so it is kept from here.
 #[derive(Clone)]
@@ -822,7 +851,7 @@ struct GlueRec {
 }
 
 /// What a span's recording noted of the paragraphs `new_graf` began on the
-/// main vertical list (§17.3). LaTeX begins every paragraph twice (ltpara:
+/// main vertical list (§18.3). LaTeX begins every paragraph twice (ltpara:
 /// `\everypar` ends the paragraph `new_graf` began, empty, and begins it
 /// again with `\noindent`), and each time the page builder runs: the
 /// paragraph skips, in order, the outer list's tail after the page builder's
@@ -839,7 +868,7 @@ struct SpanRec {
     f: i32,
     index: i32,
     file: SpanFile,
-    /// A token list's F (§17.10): its list (`start`) and `loc` at the call.
+    /// A token list's F (§18.10): its list (`start`) and `loc` at the call.
     toks: Option<(i32, i32)>,
     /// The stream's offset at the call, and `max_buf_stack`.
     at: u64,
@@ -877,8 +906,8 @@ struct Rec {
     absent: Vec<Vec<i32>>,
     voids: Vec<i32>,
     kr: Vec<(RegId, Vec<i32>)>,
-    /// Registers and control sequences the call assigned globally: read
-    /// after that, they hold what the call put there.
+    /// Registers the call assigned globally: read after that, they hold
+    /// what the call put there.
     gwritten: HashSet<RegId>,
     line_read: bool,
     /// The call expanded `\jobname` (`Entry::job`).
@@ -906,10 +935,10 @@ struct Rec {
     /// the value is scanned (`flashtex_bm_box_dimen`).
     alter: Option<i32>,
     kb: Vec<(i32, Vec<i32>)>,
-    /// Foreign box registers a span copied (`\copy`), by contents (§17.6).
+    /// Foreign box registers a span copied (`\copy`), by contents (§18.6).
     kc: Vec<(i32, crate::boxfrag::Frag, Positions)>,
     /// (register, copy) of each `\copy` of a foreign register a span made,
-    /// and the register of the one being made (§17.6).
+    /// and the register of the one being made (§18.6).
     copies: Vec<(i32, i32)>,
     copying: Option<i32>,
     /// (register, box node, key) of each box moved out of a foreign register
@@ -924,6 +953,8 @@ struct Rec {
     /// start ([`Room`]).
     peak_level: i32,
     param0: i32,
+    /// The call ended a paragraph (`flashtex_bm_end_graf`).
+    ends_graf: bool,
     /// Verifying the entry of this index (of `store[cs]`).
     verify: Option<usize>,
 }
@@ -945,17 +976,36 @@ struct State {
 }
 
 /// The recording's hot state, outside `ST`'s `RefCell` borrow: the body's
-/// input level, and which control sequences it has looked at (`seen[p] ==
-/// stamp`), so that `get_next`'s hook costs a load and a compare.
+/// input level, and what it has done with each control sequence (`seen[p]
+/// - stamp`, one of [`SEEN_READ`], [`SEEN_TOKEN`], [`SEEN_WRITTEN`]; any
+/// other value: nothing yet), so that `get_next`'s hook costs a load and a
+/// compare. `stamp` moves on by 4 at each recording.
 #[derive(Default)]
 struct Fast {
     base: i32,
     /// A span's file level (`base - 1`), else -1: the one level below the
-    /// body the recording may read (§17).
+    /// body the recording may read (§18).
     span_f: i32,
     stamp: u32,
     seen: Vec<u32>,
+    /// The control sequences the recording assigned before it read their
+    /// meaning ([`SEEN_WRITTEN`]), with what each held then, `(p, eq_type,
+    /// equiv)`. A read that finds it there again (an `\endgroup` brought it
+    /// back) is a first read (BOX-MEMO.md §17). A call assigns a few: a
+    /// list searched from its end costs less than a hash.
+    pre: Vec<(i32, i32, i32)>,
+    /// How many control sequences the recording assigned before it read
+    /// them (`Stats::k3_written_first`).
+    written_first: u32,
 }
+
+/// `p`'s meaning is in K3 in full (or it is the macro itself).
+const SEEN_READ: u32 = 0;
+/// `p` was read only as a token: K3 has [`Meaning::Token`].
+const SEEN_TOKEN: u32 = 1;
+/// `p` was assigned before anything read its meaning: what it held is in
+/// `Fast::pre`, and not in the key.
+const SEEN_WRITTEN: u32 = 2;
 
 /// A key by location (`bm_key_by_loc`): each location and its values.
 type KeyByLoc = Vec<(i32, Vec<i32>)>;
@@ -1306,19 +1356,19 @@ struct Scratch {
     // `mlist_penalties`: every caller of `mlist_to_hlist` (`clean_box`, its
     // own sub-list case, `after_math`'s three) sets it just before the
     // call, which reads it on entry and nowhere else (pdftex.web; found by
-    // a span's full verification, BOX-MEMO.md §17)
+    // a span's full verification, BOX-MEMO.md §18)
     mlist_penalties: bool,
     // `cur_style`, `cur_size`, `cur_mu`: likewise every caller of
     // `mlist_to_hlist` sets `cur_style` before the call, which sets the
     // other two from it; only it and its helpers read them (pdftex.web,
-    // `clean_box` to `make_scripts`; a span in display math, §17)
+    // `clean_box` to `make_scripts`; a span in display math, §18)
     cur_style: i32,
     cur_size: i32,
     cur_mu: i32,
     // The current list's head's `info`: `push_nest`'s `get_avail` leaves
     // what the cell held, and nothing reads it (pdftex.web reads a list's
     // head only by `link` and as `tail=head`; `\lastpenalty` & co. test it
-    // with `is_char_node`). A span that began a paragraph (§17) got its
+    // with `is_char_node`). A span that began a paragraph (§18) got its
     // head from another cell than its replay.
     head_info: i32,
 }
@@ -1458,7 +1508,7 @@ fn by_value(v: &Val) -> bool {
 }
 
 /// A span's log with its entered control sequences first, in their order
-/// (§17.5), so that [`compress_groups`] can take the groups holding them by
+/// (§18.5), so that [`compress_groups`] can take the groups holding them by
 /// their effect. `id_lookup` making a name changes the hash and the string
 /// pool and nothing a later assignment or group reads: no `unsave` takes a
 /// name away, no assignment reads the hash (a `\let`'s meaning is read from
@@ -1523,7 +1573,7 @@ fn sa_loc(t: i32, n: i32) -> i32 {
     -(t * 65536 + n) - 1
 }
 
-/// [`compress_groups`]; with `sparse`, a span's (§17.5), a group that
+/// [`compress_groups`]; with `sparse`, a span's (§18.5), a group that
 /// assigns e-TeX's sparse registers globally by value is taken by its
 /// effect too: e-TeX's `sa_save`/`sa_restore` keep a location of level one
 /// at the group's end and put back the others, as `eq_save` and `unsave`
@@ -1579,7 +1629,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
             }
             last.push(Some(o.clone()));
         };
-        // (a span's, §17.5: `cur` holds what each control sequence the
+        // (a span's, §18.5: `cur` holds what each control sequence the
         // group assigned holds now, as a value; a `\let` from one of them
         // takes that value, as the normal path's `\let` takes the meaning
         // it has then. Two locations that shared a token list then hold
@@ -1794,7 +1844,7 @@ fn pop_used_up(g: &mut Globals) {
     }
 }
 
-/// Whether a span is being recorded (§17.4). The host holds a timed
+/// Whether a span is being recorded (§18.4). The host holds a timed
 /// checkpoint back until it ends: a checkpoint's record takes the
 /// line-shift journal's entries, after which the span cannot tell its own
 /// (`journal_since`) and is abandoned (`LineShift`), and, verified, its
@@ -1803,7 +1853,7 @@ fn pop_used_up(g: &mut Globals) {
 /// A replay's fast-forward over the span's lines counts them as the normal
 /// path's reads did, with the checkpoint held back as there
 /// (`SPAN_FORWARD`): else the replay alone asks for one, a difference of
-/// the whole-state verifier's (`ckpt_request`, §17.12).
+/// the whole-state verifier's (`ckpt_request`, §18.12).
 pub fn span_recording(g: &Globals) -> bool {
     (g.bm_rec_on && FAST.with(|f| f.borrow().span_f >= 0)) || SPAN_FORWARD.with(|c| c.get())
 }
@@ -2530,6 +2580,9 @@ impl Globals {
     /// Whether the meaning of `p` is `m` ([`bm_meaning`](Self::bm_meaning)
     /// compared in place, without copying a macro's tokens).
     fn bm_meaning_is(&self, p: i32, m: &Meaning) -> bool {
+        if let Meaning::Token = m {
+            return !token_matters(self.bm_eq(p).hh().b0());
+        }
         if let Meaning::Name(n) = m {
             // A location of the hash's chains holds the name `id_lookup`
             // finds there: it enters a name only where it found none, in
@@ -2786,7 +2839,7 @@ impl Globals {
             if self.bm_name_is(p, &names) {
                 self.bm_cand[p as usize] = true;
             }
-            // (§17: LaTeX's `\begin` offers the environments named)
+            // (§18: LaTeX's `\begin` offers the environments named)
             if spans && self.bm_name_is(p, &[b"begin".to_vec()]) {
                 self.bm_cand[p as usize] = true;
                 self.bm_span_cs = p;
@@ -3068,6 +3121,14 @@ impl Globals {
         self.bm_with_rec(|r| r.packed = true);
     }
 
+    /// A recording ended a paragraph (`end_graf` set `error_count` to 0;
+    /// changes/boxmemo.ch): its entry is replayed only while the count is 0.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_end_graf(&mut self) {
+        self.bm_with_rec(|r| r.ends_graf = true);
+    }
+
     /// A recording made object `n` (a `\pdfstartlink`'s `pdf_new_objnum`;
     /// changes/boxmemo.ch): a replay makes its own.
     #[cold]
@@ -3246,7 +3307,7 @@ impl Globals {
         if call == self.ckpt_arm_cs || self.ckpt_arm_level == self.input_ptr {
             return;
         }
-        // A span (§17): `\begin` of an environment named, read from a
+        // A span (§18): `\begin` of an environment named, read from a
         // file; its entries are kept under the environment's control
         // sequence.
         let mut cs = call;
@@ -3274,11 +3335,20 @@ impl Globals {
         }
         let m = mode();
         ST.with(|s| s.borrow_mut().stats.offers += 1);
-        // preconditions (K6)
+        // preconditions (K6). `error_count` (BOX-MEMO.md §17, errors): a
+        // call that ends a paragraph (a `\parbox`, a `\vbox` of text) sets
+        // it to 0 (`end_graf`, tex.web §1096), which a replay does not.
+        // Replayed after a scrolled error, the count stayed where the normal
+        // path makes it 0, and the hundredth error came early. Such an
+        // entry (`ends_graf`, which the recording learns from `end_graf`
+        // itself) is replayed only at 0, where the reset changes nothing;
+        // any other is replayed at any count. No call is recorded while the
+        // count is not 0 (below).
         let globaldefs = self.bm_eq(INT_BASE + k::global_defs_code).int();
         if globaldefs != 0 || self.after_token != 0 {
             return self.bm_miss("Preconditions");
         }
+        let errors = self.error_count != 0;
         let mut k1 = self.bm_k1(call, n);
         // the body or an argument longer than `MAX_LIST` is `-2` (no token,
         // length or other marker is), which every other such list would
@@ -3319,7 +3389,7 @@ impl Globals {
             let mut best: Option<(u64, usize)> = None;
             let mut partial = None;
             // (a span's variants whose key holds but for the file, which is
-            // read after: §17)
+            // read after: §18)
             let mut fits: Vec<(u64, usize)> = vec![];
             let mut no_room = false;
             let mut k2_seen: Vec<(*const i32, bool)> = vec![];
@@ -3328,6 +3398,7 @@ impl Globals {
                     continue;
                 }
                 if e.hash != hash
+                    || (errors && e.ends_graf)
                     || e.k1 != k1
                     || e.ctx != ctx
                     || e.k4 != k4_now
@@ -3422,7 +3493,7 @@ impl Globals {
                 // the edit's pending branch. The host verifies each
                 // admitted call's operation log and output (`bm_verified`).
                 // `FLASHTEX_BOXMEMO_FULL_VERIFY_HOST` (measurement only,
-                // §17.12) runs it in the host anyway, restart points at risk.
+                // §18.12) runs it in the host anyway, restart points at risk.
                 if WINDOW.with(|w| w.get()).is_none() || with_config(|c| c.full_in_host) {
                     if let Ok(ck) = self.checkpoint() {
                         FULL.with(|f| *f.borrow_mut() = Some(FullVerify { ck, warn }));
@@ -3436,6 +3507,12 @@ impl Globals {
                 self.back_input();
             }
             return;
+        }
+        // (a recording at a nonzero count would be abandoned if the call
+        // ended a paragraph, and keyed as doomed without the count: the
+        // same call at 0 would then never be recorded)
+        if errors {
+            return self.bm_miss("Errors");
         }
         if let Some(i) = partial {
             why = "Meanings";
@@ -3599,6 +3676,7 @@ impl Globals {
             packed: false,
             peak_level: -1,
             param0: self.param_ptr,
+            ends_graf: false,
             verify,
         };
         // the macro's own meaning is part of K1; mark it seen
@@ -3608,13 +3686,15 @@ impl Globals {
             let mut f = f.borrow_mut();
             f.base = base;
             f.span_f = span_f;
-            f.stamp = f.stamp.wrapping_add(1);
+            f.stamp = f.stamp.wrapping_add(4);
             if f.stamp == 0 || f.seen.len() < size {
                 f.seen = vec![0; size];
-                f.stamp = 1;
+                f.stamp = 4;
             }
             let st = f.stamp;
-            f.seen[call as usize] = st;
+            f.seen[call as usize] = st + SEEN_READ;
+            f.pre.clear();
+            f.written_first = 0;
         });
         ST.with(|s| {
             let mut s = s.borrow_mut();
@@ -3748,6 +3828,7 @@ impl Globals {
                         level: -1,
                         ..Room::default()
                     },
+                    ends_graf: rec.ends_graf,
                     last_used: now,
                     hits: 0,
                     bytes,
@@ -3772,30 +3853,101 @@ impl Globals {
         ST.with(|s| s.borrow_mut().rec.as_mut().map(f))
     }
 
-    /// First access to control sequence `p` (read, or write before it).
-    fn bm_note_cs(&mut self, p: i32) {
+    fn bm_set_seen(p: i32, state: u32) {
+        FAST.with(|f| {
+            let mut f = f.borrow_mut();
+            let st = f.stamp;
+            f.seen[p as usize] = st + state;
+        });
+    }
+
+    /// The recording reads control sequence `p`'s meaning: in full, or only
+    /// as a token (`token`, [`Meaning::Token`]). Its meaning is an input,
+    /// part of K3, at the first such read before any assignment to `p`,
+    /// and at the first after an `\endgroup` brought back what `p` held
+    /// before the call (BOX-MEMO.md §17).
+    fn bm_note_cs(&mut self, p: i32, token: bool) {
         if !Self::bm_is_cs(p) {
             return;
         }
-        let seen = FAST.with(|f| {
-            let mut f = f.borrow_mut();
-            let st = f.stamp;
-            let e = &mut f.seen[p as usize];
-            let was = *e == st;
-            *e = st;
-            was
+        let d = FAST.with(|f| {
+            let f = f.borrow();
+            f.seen[p as usize].wrapping_sub(f.stamp)
         });
-        if seen {
+        self.bm_note_cs_seen(p, token, d);
+    }
+
+    /// [`bm_note_cs`](Self::bm_note_cs) once `seen[p] - stamp` is `d`.
+    fn bm_note_cs_seen(&mut self, p: i32, token: bool, d: u32) {
+        if d == SEEN_READ || (d == SEEN_TOKEN && token) {
+            return;
+        }
+        let w = self.bm_eq(p).hh();
+        let (t, e) = (w.b0(), w.rh());
+        if d == SEEN_WRITTEN {
+            // the call's own value, unless it is the one from before
+            let back = FAST.with(|f| {
+                f.borrow()
+                    .pre
+                    .iter()
+                    .rev()
+                    .find(|x| x.0 == p)
+                    .is_some_and(|x| x.1 == t && x.2 == e)
+            });
+            if !back {
+                return;
+            }
+        }
+        if token && !token_matters(t) {
+            Self::bm_set_seen(p, SEEN_TOKEN);
+            self.bm_with_rec(|r| r.k3.push((p, Meaning::Token)));
             return;
         }
         match self.bm_meaning(p) {
             Some(m) => {
+                Self::bm_set_seen(p, SEEN_READ);
                 self.bm_with_rec(|r| {
                     r.k3.push((p, m));
                 });
             }
             None => self.bm_abort("SparseMeaning"),
         }
+    }
+
+    /// The recording assigns control sequence `p` (`flashtex_bm_def`, before
+    /// the change). If nothing read its meaning yet, what it holds is not an
+    /// input: the replay's `eq_define` & co. treat whatever is there as the
+    /// normal path did (BOX-MEMO.md §17).
+    ///
+    /// `fin`: the assignment is global or at the call's own level. Then
+    /// what `p` held before the call never comes back inside it (no group
+    /// of the call saved it: `unsave` at the call's own groups restores the
+    /// call's values, and keeps a global one), so no later read keys it.
+    /// Without this, a later local `\def` whose token list landed where the
+    /// overwritten one was freed (the free list hands back the node it was
+    /// just given) looked like that value come back and keyed the call's
+    /// own meaning: `\@ifnextchar`'s `\reserved@b` in beamer's
+    /// `\usebeamercolor`, a miss at every offer.
+    fn bm_note_cs_write(&mut self, p: i32, fin: bool) {
+        let w = self.bm_eq(p).hh();
+        FAST.with(|f| {
+            let mut f = f.borrow_mut();
+            let st = f.stamp;
+            let d = f.seen[p as usize].wrapping_sub(st);
+            if d == SEEN_READ {
+                return;
+            }
+            if d != SEEN_WRITTEN {
+                f.written_first += 1;
+            }
+            if fin {
+                f.seen[p as usize] = st + SEEN_WRITTEN;
+                f.pre.retain(|x| x.0 != p);
+            } else if d != SEEN_WRITTEN {
+                f.seen[p as usize] = st + SEEN_WRITTEN;
+                f.pre.push((p, w.b0(), w.rh()));
+            }
+        });
     }
 
     /// `get_next` popped a used-up token list, during a recording. When it
@@ -3820,7 +3972,7 @@ impl Globals {
     #[inline(never)]
     pub fn flashtex_bm_popped(&mut self) {
         // (a span reads its file level below `base` and ends at its
-        // environment's end, §17)
+        // environment's end, §18)
         let Some(base) = self
             .bm_with_rec(|r| r.span.is_none().then_some(r.base))
             .flatten()
@@ -3840,12 +3992,20 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_next(&mut self) {
-        let (base, span_f) = FAST.with(|f| {
+        let p = self.cur_cs;
+        // the body's level, the span's file level, and (one borrow) what the
+        // recording did with `p`
+        let (base, span_f, d) = FAST.with(|f| {
             let f = f.borrow();
-            (f.base, f.span_f)
+            let d = if Self::bm_is_cs(p) {
+                f.seen[p as usize].wrapping_sub(f.stamp)
+            } else {
+                SEEN_READ
+            };
+            (f.base, f.span_f, d)
         });
         if self.input_ptr < base {
-            // a span reads its file level (§17): its lines are the key's
+            // a span reads its file level (§18): its lines are the key's
             if self.input_ptr != span_f
                 || (self.cur_input.state_field == TOKEN_LIST) != SPAN_TOKS.with(|t| t.get())
             {
@@ -3854,11 +4014,21 @@ impl Globals {
         } else if self.cur_input.state_field != TOKEN_LIST {
             return self.bm_abort("File");
         }
-        if self.cur_cs != 0 {
+        if p != 0 {
             if self.cur_cmd == k::top_bot_mark {
                 return self.bm_abort("Mark");
             }
-            self.bm_note_cs(self.cur_cs);
+            if d == SEEN_READ {
+                return;
+            }
+            // `get_next`'s callers that look only at the token: those that
+            // set `intr_weak` (changes/intrinsics.ch: `get_r_token`, and
+            // `scan_toks` reading a parameter text or a body it does not
+            // expand), `macro_call` matching an argument, `pass_text`
+            let token = self.intr_weak
+                || self.scanner_status == k::matching
+                || self.scanner_status == k::skipping;
+            self.bm_note_cs_seen(p, token, d);
         }
     }
 
@@ -3868,7 +4038,7 @@ impl Globals {
     pub fn flashtex_bm_read(&mut self, p: i32) {
         // a name not found is noted by `flashtex_bm_id`
         if p != UNDEFINED_CS {
-            self.bm_note_cs(p);
+            self.bm_note_cs(p, false);
         }
     }
 
@@ -3891,7 +4061,7 @@ impl Globals {
                     r.k3.push((p, Meaning::Name(name)));
                 }
             });
-            return self.bm_note_cs(p);
+            return self.bm_note_cs(p, false);
         }
         let name: Vec<i32> = (j..j + l).map(|i| self.buffer[i as usize]).collect();
         self.bm_with_rec(|r| {
@@ -4170,23 +4340,20 @@ impl Globals {
         }
         // The old value of what an assignment overwrites is not an input:
         // the replay's own `eq_define` & co. treat whatever is there as the
-        // normal path did. A global assignment makes later reads the call's
-        // own; a local one is undone when its group ends, and a later read
-        // then sees the old value, so that value is keyed now.
-        if global || outer {
+        // normal path did. A control sequence's is kept aside, and a later
+        // read that finds it again (brought back by an `\endgroup`) keys it
+        // then (`bm_note_cs`, BOX-MEMO.md §17). For a register: a global
+        // assignment makes later reads the call's own; a local one is
+        // undone when its group ends, and a later read then sees the old
+        // value, so that value is keyed now.
+        if Self::bm_is_cs(p) {
+            self.bm_note_cs_write(p, global || outer);
+        } else if global || outer {
             if Self::bm_is_register(p) {
                 self.bm_with_rec(|r| r.gwritten.insert(RegId::Eqtb(p)));
-            } else if Self::bm_is_cs(p) {
-                FAST.with(|f| {
-                    let mut f = f.borrow_mut();
-                    let st = f.stamp;
-                    f.seen[p as usize] = st;
-                });
             }
         } else if Self::bm_is_register(p) {
             self.bm_note_reg(RegId::Eqtb(p));
-        } else {
-            self.bm_note_cs(p);
         }
         if !self.bm_rec_on {
             return;
@@ -4287,7 +4454,7 @@ impl Globals {
     }
 
     /// `copy_node_list` made `c`, a `\copy` of box register `n`, during a
-    /// recording: of a foreign one a span copies, kept (§17.6).
+    /// recording: of a foreign one a span copies, kept (§18.6).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_copied(&mut self, n: i32, c: i32) {
@@ -4300,7 +4467,7 @@ impl Globals {
 
     /// `alter_box_dimen` scanned the value `v` for word `c` of a box node,
     /// during a recording: of a foreign register's box (`r.alter`), an
-    /// operation (§17.6).
+    /// operation (§18.6).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_box_dimen(&mut self, c: i32, v: i32) {
@@ -4327,7 +4494,7 @@ impl Globals {
         if k == 5 {
             // `\ht n=..` & co. on a box the call did not make: a span keys
             // the box as it is now and replays the assignment
-            // (`Op::BoxDim`, §17.6)
+            // (`Op::BoxDim`, §18.6)
             if !self.bm_with_rec(|r| r.span.is_some()).unwrap_or(false) {
                 return self.bm_abort("BoxContent");
             }
@@ -4350,7 +4517,7 @@ impl Globals {
         if k == 4 {
             // `\copy` of a box the call did not make: a span keys the box
             // by its contents (amsmath's `\Mathstrut@` copies
-            // `\Mathstrutbox@` into every pgfplots label, §17.6)
+            // `\Mathstrutbox@` into every pgfplots label, §18.6)
             if !self.bm_with_rec(|r| r.span.is_some()).unwrap_or(false) {
                 return self.bm_abort("BoxContent");
             }
@@ -4392,7 +4559,7 @@ impl Globals {
     }
 
     /// Box `p` (a register's) by value, with its nodes' source positions:
-    /// what a `\copy` of it reads (§17.6).
+    /// what a `\copy` of it reads (§18.6).
     fn bm_box_contents(&self, p: i32) -> Result<(crate::boxfrag::Frag, Positions), &'static str> {
         let f = self.frag_take(p, self.bm_link(p), &[], &[])?;
         let pos = if crate::displaylist::enabled() {
@@ -4732,7 +4899,7 @@ impl Globals {
     }
 
     /// `big_switch`, during a recording: finish it when the body is done --
-    /// a span's when its group is closed again too (§17: until then the
+    /// a span's when its group is closed again too (§18: until then the
     /// call reads on from its file).
     #[cold]
     #[inline(never)]
@@ -4750,7 +4917,7 @@ impl Globals {
     }
 
     /// `input_ln` read a line of the current file level (tex.web §362),
-    /// during a recording: a span's file level's line is kept (§17).
+    /// during a recording: a span's file level's line is kept (§18).
     /// (A file level above it is refused at its first token.)
     #[cold]
     #[inline(never)]
@@ -4781,8 +4948,8 @@ impl Globals {
     fn bm_finish(&mut self, trailer: Option<i32>) {
         let end = self.bm_frame();
         let (start, scanner) = self.bm_with_rec(|r| (r.start.clone(), r.scanner)).unwrap();
-        // A span (§17): its file level must still be there; begun in
-        // vertical mode inside a box, it may leave a paragraph begun (§17.3)
+        // A span (§18): its file level must still be there; begun in
+        // vertical mode inside a box, it may leave a paragraph begun (§18.3)
         let (span_f, start_aux, start_etex, span_toks) = self
             .bm_with_rec(|r| {
                 (
@@ -4861,7 +5028,7 @@ impl Globals {
         {
             // only in restricted horizontal mode may a call append: no
             // paragraph, no page builder (a span also in a paragraph or in
-            // math, and one that begins a paragraph, §17.3)
+            // math, and one that begins a paragraph, §18.3)
             Some("OuterList")
         } else if span_f.is_some()
             && start.mode.abs() == k::mmode
@@ -4940,7 +5107,7 @@ impl Globals {
                     .is_none())
         {
             // (a span's `\inputlineno` reads of its own lines are made
-            // again by its replay, §17.4)
+            // again by its replay, §18.4)
             Some("LineShift")
         } else {
             None
@@ -4984,20 +5151,20 @@ impl Globals {
                 });
             }
         }
-        // (a span's foreign copies are holes too, §17.6)
+        // (a span's foreign copies are holes too, §18.6)
         if let Err(w) = self.bm_outer_boxes(
             &mut rec.ops,
             rec.holes.is_empty() && rec.new_objs.is_empty() && rec.copies.is_empty(),
         ) {
             return self.bm_abort_taken(rec, w);
         }
-        // a span's paragraph (§17.3): the paragraph skip appended to the
+        // a span's paragraph (§18.3): the paragraph skip appended to the
         // box's list, and the paragraph's own list, with the holes
         let mut span_graf = None;
         let mut pos: Positions = vec![];
         let dl = crate::displaylist::enabled();
         // (a span's `\copy`s of foreign boxes, and the SyncTeX tag of its
-        // file level, which every other node it made carries, §17.6)
+        // file level, which every other node it made carries, §18.6)
         let copied: Vec<i32> = rec.copies.iter().map(|c| c.1).collect();
         let span_tag = rec.span.as_ref().map(|s| {
             if self.input_ptr == s.f {
@@ -5267,7 +5434,7 @@ impl Globals {
         } else {
             compress_groups(&rec.ops)
         };
-        // A span keeps its whole log only to be verified (§17.5): a
+        // A span keeps its whole log only to be verified (§18.5): a
         // pgfplots axis makes some 10^5 to 10^6 operations.
         let keep_ops = span.is_none() || mode() == Mode::Verify;
         let ops_cost = if keep_ops { ops_bytes(&rec.ops) } else { 0 };
@@ -5406,6 +5573,7 @@ impl Globals {
                 last_badness,
                 span,
                 room,
+                ends_graf: rec.ends_graf,
                 last_used: now,
                 hits: 0,
                 bytes,
@@ -5460,8 +5628,15 @@ impl Globals {
                     locs.len()
                 );
             }
+            let tokens = entry
+                .k3
+                .iter()
+                .filter(|(_, m)| matches!(m, Meaning::Token))
+                .count() as u64;
             insert_entry(&mut s, rec.cs, entry);
             s.stats.committed += 1;
+            s.stats.k3_tokens += tokens;
+            s.stats.k3_written_first += FAST.with(|f| f.borrow().written_first) as u64;
         });
         write_stats(false);
     }
@@ -5515,7 +5690,7 @@ impl Globals {
                 diffs.push("the last \\ignorespaces differs".to_string());
             }
             // a span's file, where it left the file level, its paragraph
-            // and its nodes' source positions (§17)
+            // and its nodes' source positions (§18)
             match (&e.span, span) {
                 (None, None) => {}
                 (Some(a), Some(b)) => {
@@ -5708,7 +5883,7 @@ impl Globals {
         fail_now();
     }
 
-    // -- spans (§17) ---------------------------------------------------------
+    // -- spans (§18) ---------------------------------------------------------
 
     /// `\begin` was called with `n` arguments: is it a span? `Ok`: the
     /// environment's control sequence (the store's key) and the part of the
@@ -5751,14 +5926,14 @@ impl Globals {
         // (`force_eof`, a figure's `\ifdefined\figsoff\endinput\fi`): the
         // normal path reads no line of it after this one, which a span's
         // key does not hold (its lines are the file's), and a replay would
-        // move the file past lines it never reads. Refused (§17.1).
+        // move the file past lines it never reads. Refused (§18.1).
         if self.force_eof {
             return Err(Some("ForceEof"));
         }
         let fl = self.input_stack[(self.input_ptr - 1) as usize];
         if fl.state_field == TOKEN_LIST {
             // (or a token list: a macro's argument, `\scalebox{..}{\begin..}`,
-            // or body, read token by token, §17.10)
+            // or body, read token by token, §18.10)
             if ![k::parameter, k::backed_up, k::inserted, k::macro_].contains(&fl.index_field)
                 || fl.loc_field == 0
             {
@@ -5818,7 +5993,7 @@ impl Globals {
         });
         let fl = self.input_stack[(self.input_ptr - 1) as usize];
         if fl.state_field == TOKEN_LIST {
-            // (§17.10: the list's next tokens are the recorded ones)
+            // (§18.10: the list's next tokens are the recorded ones)
             let high = self.max_buf_stack;
             let found = ST.with(|s| {
                 let s = s.borrow();
@@ -5863,7 +6038,7 @@ impl Globals {
                     && next[..*len] == sp.file.lines[..]
                     && (sp.end.max_buf.is_some() || sp.end.max_buf0 <= high)
                     // (a paragraph begun on the main vertical list: the
-                    // page builder's run there must fire nothing, §17.3)
+                    // page builder's run there must fire nothing, §18.3)
                     && sp
                         .graf
                         .as_ref()
@@ -5876,7 +6051,7 @@ impl Globals {
 
     /// `new_graf` began a paragraph, before (`k` 0) and after (1) the page
     /// builder's run on the main vertical list, during a recording: a
-    /// span's paragraph on its own level is noted (§17.3).
+    /// span's paragraph on its own level is noted (§18.3).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_new_graf(&mut self, k: i32) {
@@ -5961,7 +6136,7 @@ impl Globals {
     }
 
     /// The paragraph skips a span appended to the main vertical list
-    /// (§17.3), as a fragment: each specification as the replay must share
+    /// (§18.3), as a fragment: each specification as the replay must share
     /// it, decided now (the call's end, where the replay rebuilds them): the
     /// static ones, one an `eqtb` glue location, a sparse register or a
     /// font holds now with the same words, else the fragment's own -- when
@@ -6071,7 +6246,7 @@ impl Globals {
 
     /// Will the page builder, run on the main vertical list's
     /// contributions and then skips of natural width `extra` (each at
-    /// least 0), fire nothing and take no insertion (§17.3)? A span begun
+    /// least 0), fire nothing and take no insertion (§18.3)? A span begun
     /// there replays its run only then: its recording's paragraph was
     /// typeset with no output routine between. Sufficient, not necessary:
     /// no penalty that forces a break, no insertion, and the page's total
@@ -6127,7 +6302,7 @@ impl Globals {
         h <= goal
     }
 
-    /// A token list's F (§17.10): the tokens the span read from it, from
+    /// A token list's F (§18.10): the tokens the span read from it, from
     /// `loc` at the call to `loc` now; refused if one is a macro
     /// parameter (`out_param`: the macro's argument, which the key does not
     /// hold).
@@ -6156,7 +6331,7 @@ impl Globals {
         Ok(Some(v))
     }
 
-    /// Where a span's recording leaves its file level (§17).
+    /// Where a span's recording leaves its file level (§18).
     fn bm_span_end(&self, s: &SpanRec) -> SpanEnd {
         let l = if self.input_ptr == s.f {
             self.cur_input
@@ -6205,7 +6380,7 @@ impl Globals {
     /// The line-shift journal's entries since `mark`, each a read of the
     /// span's file level's line (its SyncTeX tag, the file), as its line's
     /// distance from the span's first line; `None` when one is not, or a
-    /// checkpoint took some (§17.4).
+    /// checkpoint took some (§18.4).
     fn bm_span_journal(&self, f: i32, line0: i32, mark: u64) -> Option<Vec<i32>> {
         let l = if self.input_ptr == f {
             self.cur_input
@@ -6307,7 +6482,7 @@ impl Globals {
         }
     }
 
-    /// A token list's F (§17.10): a span's replay leaves it as the normal
+    /// A token list's F (§18.10): a span's replay leaves it as the normal
     /// path did, `n` tokens further on (the body is popped).
     fn bm_span_forward_toks(&mut self, n: usize, end: &SpanEnd) {
         assert!(
@@ -6582,7 +6757,7 @@ impl Globals {
                 e.last_link,
             ))
         });
-        // a span (§17): its paragraph, its nodes' positions, where it left
+        // a span (§18): its paragraph, its nodes' positions, where it left
         // its file level
         let span = ST.with(|s| {
             let s = s.borrow();
@@ -6599,7 +6774,7 @@ impl Globals {
         let dl = crate::displaylist::enabled();
         // (a span's copies of foreign boxes, made as `\copy` made them, of
         // the boxes as they are now: after its `BoxDim`s, before a box is
-        // moved, §17.6)
+        // moved, §18.6)
         let copies: Vec<i32> = span
             .as_ref()
             .map(|sp| {
@@ -6656,7 +6831,7 @@ impl Globals {
             }
         }
         if let (Some((holes, None, _, _, _)), Some((_, _, Some(g), pos, _, _))) = (&draw, &span) {
-            // §17.3: the paragraph skip on the box's list, then the
+            // §18.3: the paragraph skip on the box's list, then the
             // paragraph `new_graf` began, its list with the holes
             let mut nodes = vec![];
             for (n, _) in holes {
@@ -6668,7 +6843,7 @@ impl Globals {
             // (`new_graf`: `prev_graf:=0` on the outer level, its skip,
             // `push_nest`, the paragraph's level; and on the main vertical
             // list the page builder, which reads only what the key and the
-            // recording's checks hold, §17.3)
+            // recording's checks hold, §18.3)
             self.cur_list.pg_field = 0;
             let (first, last) = self.frag_make(&g.outer, &[], &objs);
             if first != 0 {
@@ -6869,7 +7044,7 @@ mod tests {
 
     #[test]
     fn a_spans_let_takes_the_value_its_group_assigned() {
-        // §17.5: `\def\q{..}` (local) then `\global\let\p\q`: in a span's
+        // §18.5: `\def\q{..}` (local) then `\global\let\p\q`: in a span's
         // log the `\let` takes the list; elsewhere the group is kept
         let list = |p: i32, kind: i32, l: Vec<i32>| Op::Def {
             p,

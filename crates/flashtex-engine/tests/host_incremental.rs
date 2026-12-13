@@ -2221,6 +2221,104 @@ fn a_package_outside_the_document_that_changes_is_seen() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The display list keeps a mapped font's key across restores and compiles
+/// (`displaylist::compile_scope`), each compile vouching for the font file
+/// it was made from. A font program outside the document (named by a map
+/// line) that changes -- rewritten in place to the same length with its
+/// time put back, then replaced by a new file -- gives the edited page the
+/// key a scratch compile gives it.
+#[test]
+fn a_font_program_that_changes_gives_its_pages_their_new_key() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let Some(cmr10) = Command::new("kpsewhich")
+        .arg("cmr10.pfb")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|p| !p.is_empty())
+    else {
+        common::no_texlive();
+        return;
+    };
+    let base = common::fresh_dir("flashtex-host-fontfile");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (proj, out, ext) = (base.join("proj"), base.join("out"), base.join("ext"));
+    for d in [&proj, &out, &ext] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let main = "main.tex";
+    let pfb = ext.join("fontx.pfb");
+    std::fs::copy(&cmr10, &pfb).unwrap();
+    let doc = |word: &str| {
+        format!(
+            "\\pdfmapline{{=cmr10 CMR10 <{}}}\n\\documentclass{{article}}\n\\begin{{document}}\nHello {word}.\n\\end{{document}}\n",
+            pfb.display()
+        )
+    };
+    std::fs::write(proj.join(main), doc("AAAA")).unwrap();
+    let host = start_host("ff");
+    let scratch = start_host("ffs");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    let settle = |c: &mut Client, view: &mut View, id: &mut i64| {
+        for _ in 0..4 {
+            *id += 1;
+            let o = compile(c, view, &req(*id, &proj, &out, main));
+            if o.done.str_field("mode") == Some("unchanged") {
+                return;
+            }
+        }
+    };
+    settle(&mut c, &mut view, &mut id);
+    // (a same-length change of the program's clear-text comments)
+    let changed = |from: &str, to: &str| {
+        let mut b = std::fs::read(&cmr10).unwrap();
+        let at = b
+            .windows(from.len())
+            .position(|w| w == from.as_bytes())
+            .unwrap();
+        b[at..at + to.len()].copy_from_slice(to.as_bytes());
+        b
+    };
+    let steps: [(&str, &str, &dyn Fn()); 2] = [
+        ("the font file rewritten in place", "BBBB", &|| {
+            let mtime = std::fs::metadata(&pfb).unwrap().modified().unwrap();
+            use std::io::Write;
+            let mut h = std::fs::File::options().write(true).open(&pfb).unwrap();
+            h.write_all(&changed("%%Title: CMR10", "%%Title: CMRX0"))
+                .unwrap();
+            h.set_modified(mtime).unwrap();
+        }),
+        ("the font file replaced", "CCCC", &|| {
+            std::fs::rename(&pfb, ext.join("old.pfb")).unwrap();
+            std::fs::write(&pfb, changed("%%Title: CMR10", "%%Title: CMRY0")).unwrap();
+        }),
+    ];
+    for (k, (what, word, change)) in steps.iter().enumerate() {
+        let before = view.page_fonts.get(&0).cloned();
+        change();
+        std::fs::write(proj.join(main), doc(word)).unwrap();
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        assert_ne!(o.done.str_field("mode"), Some("unchanged"), "{what}");
+        assert_ne!(
+            view.page_fonts.get(&0),
+            before.as_ref(),
+            "{what}: the page kept its font keys"
+        );
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("f{k}"));
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, what);
+        settle(&mut c, &mut view, &mut id);
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane FIND-PHASE: the document's own files, read relative to its
 /// directory (`\input{chap/sec/body}`), are watched like TeX Live's
 /// (`fswatch`), so that a keystroke does not `stat` and open each of them
@@ -3115,6 +3213,103 @@ fn a_pdf_image_box_is_sent_in_bp() {
     }
     assert_eq!(m.str_field("page_box"), Some("crop"), "{m:?}");
     let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// An image rewritten in place with other bytes of the same size and its
+/// old modification time put back (`cp -p`, an archive unpacked over it):
+/// its path, size, mtime and inode are the same, and only the status-change
+/// time says it changed. The next compile's `IMAGE` key is a new one (the
+/// preview keys its image cache by it, protocol §5.2), and it is the key a
+/// fresh host sends for the file (#2445's review, the #2296 ruling).
+#[test]
+fn an_image_rewritten_with_its_size_and_mtime_gets_a_new_key() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-imgkey");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let hand =
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/images/pdf-hand.pdf"))
+            .unwrap();
+    // (the same file with a byte of its binary comment line changed: the
+    // same size and page, other bytes)
+    let mut hand2 = hand.clone();
+    assert_eq!(&hand2[9..11], b"%\xe2");
+    hand2[10] = 0xe3;
+    let fig = proj.join("hand.pdf");
+    let t = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let write = |bytes: &[u8]| {
+        std::fs::write(&fig, bytes).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&fig)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+    };
+    write(&hand);
+    let main = "main.tex";
+    std::fs::write(
+        proj.join(main),
+        "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\
+         \\includegraphics{hand}\n\nText.\n\\end{document}\n",
+    )
+    .unwrap();
+    let key = |images: &[Json]| -> Option<String> {
+        images
+            .iter()
+            .rev()
+            .find(|m| m.str_field("file").is_some_and(|f| f.ends_with("hand.pdf")))
+            .and_then(|m| m.str_field("key").map(str::to_string))
+    };
+    let host = start_host("imgkey");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{:?}", o.done);
+    let k1 = key(&view.images).expect("an IMAGE for hand.pdf");
+    let before = std::fs::metadata(&fig).unwrap();
+    // (past the file system's timestamp granularity: Linux takes the
+    // status-change time from a coarse clock)
+    std::thread::sleep(Duration::from_millis(50));
+    write(&hand2);
+    let after = std::fs::metadata(&fig).unwrap();
+    {
+        use std::os::unix::fs::MetadataExt;
+        // the case: nothing but the status-change time differs
+        assert_eq!(
+            (
+                before.len(),
+                before.mtime(),
+                before.mtime_nsec(),
+                before.ino()
+            ),
+            (after.len(), after.mtime(), after.mtime_nsec(), after.ino())
+        );
+        assert_ne!(
+            (before.ctime(), before.ctime_nsec()),
+            (after.ctime(), after.ctime_nsec())
+        );
+    }
+    let n = view.images.len();
+    let o = compile(&mut c, &mut view, &req(2, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{:?}", o.done);
+    let k2 = key(&view.images[n..]).expect("an IMAGE for the rewritten hand.pdf");
+    assert_ne!(k1, k2, "the rewritten image's key");
+    let _ = c.bye();
+    // a fresh host on the same file sends the same key
+    let host2 = start_host("imgkey2");
+    let mut c2 = Client::connect(&host2.1).unwrap();
+    let mut view2 = View::default();
+    let o = compile(&mut c2, &mut view2, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{:?}", o.done);
+    assert_eq!(key(&view2.images), Some(k2), "a fresh host's key");
+    let _ = c2.bye();
     let _ = std::fs::remove_dir_all(&base);
 }
 
