@@ -112,6 +112,42 @@ final class VimModeTests: XCTestCase {
 
     // MARK: motions and counts
 
+    /// #2751: on a CRLF file a line ends before its `\r\n`. `A`, `$a`, `J`
+    /// and `o` went between the CR and the LF, leaving bare CRs and mixed
+    /// line endings in the saved file.
+    func testCRLFLinesEndBeforeTheCarriageReturn() {
+        let doc = "\\begin{document}\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n"
+        let line2 = ("\\begin{document}\r\n" as NSString).length
+        load(doc, caret: line2)
+        type("A X<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one. X\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("$a Y<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one. Y\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("$")
+        XCTAssertEqual(tv.selectedRange().location, line2 + ("CRLF line one" as NSString).length, "$ rests on the last character, not the CR")
+        load(doc, caret: line2)
+        type("J")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one. CRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("oNEW<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one.\r\nNEW\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("ONEW<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nNEW\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("D")
+        XCTAssertEqual(text, "\\begin{document}\r\n\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("ccNEW<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nNEW\r\nCRLF line two.\r\n\\end{document}\r\n")
+        // LF files are unchanged.
+        load("a\nb\n")
+        type("oc<Esc>")
+        XCTAssertEqual(text, "a\nc\nb\n")
+    }
+
     func testBasicMotionsWithCounts() {
         load("hello world\nsecond line\nthird")
         type("3l"); XCTAssertEqual(caret, 3)
