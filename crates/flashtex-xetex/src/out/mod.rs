@@ -509,6 +509,19 @@ pub fn finish(g: &mut Globals) -> i32 {
         reports.push(format!("! FlashTeX output: {e}"));
         rc = 1;
     }
+    if let Some(m) = out.doc.fatal.clone() {
+        // where TeX Live's xdvipdfmx stops (`fonts::Locate`): its message
+        // on the standard error as error.c's `ERROR` writes it, no PDF
+        // (the file xetex opened is left, empty), and xetex's
+        // "Error 256 (driver return code)", the wait status of exit(1)
+        if out.pdf.take().is_some() {
+            reports.push(String::new());
+            reports.push(format!("xdvipdfmx:fatal: {m}"));
+            reports.push(String::new());
+            reports.push("No output PDF file written.".into());
+            rc = 256;
+        }
+    }
     if let Some(mut file) = out.pdf.take() {
         let opts = pdf::Options {
             producer: format!("FlashTeX (Unicode mode, {})", crate::system::BANNER),

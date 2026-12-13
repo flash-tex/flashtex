@@ -127,39 +127,25 @@ class CorpusAssemble(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(tmp, "f")))
 
 
-class FontconfigFiles(unittest.TestCase):
-
-    def test_only_font_extensions_sorted(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            for n in ("b.TTF", "a.otf", "c.txt", "d.OTC"):
-                _w(os.path.join(tmp, n), "")
-            got = [os.path.basename(f) for f in fontconfig.files_under(tmp)]
-            self.assertEqual(got, ["a.otf", "b.TTF", "d.OTC"])
-
-
 class FontconfigConfig(unittest.TestCase):
-
-    def _tree(self, tmp, tl_names, sys_names):
-        tl, sd = os.path.join(tmp, "tl"), os.path.join(tmp, "sys")
-        os.makedirs(tl)
-        os.makedirs(sd)
-        for d, names in ((tl, tl_names), (sd, sys_names)):
-            for n in names:
-                _w(os.path.join(d, n), "")
-        return tl, sd
 
     def test_paths_are_xml_escaped(self):
         with tempfile.TemporaryDirectory() as tmp:
-            text, _ = fontconfig.config([os.path.join(tmp, "a&b")], os.path.join(tmp, "c&d"), [tmp])
+            text = fontconfig.config([os.path.join(tmp, "a&b")], os.path.join(tmp, "c&d"))
             self.assertIn("a&amp;b", text)
             self.assertIn("c&amp;d", text)
+
+    def test_no_file_is_hidden_from_xelatex(self):
+        # #2525/#2545: the port lists fonts in fontconfig's order, so a
+        # system copy of a TeX Live file is visible to both engines
+        text = fontconfig.config(["/tl/opentype"], "/c")
+        self.assertNotIn("rejectfont", text)
 
 
 class FontconfigSystemDirs(unittest.TestCase):
     """#2525: on NixOS the fonts fontconfig lists are in /nix/store, outside
     the Debian directories the port scans: they must be among the system
-    directories (so TeX Live's duplicates there are rejected) and be handed
-    to the port in FLASHTEX_FONT_DIRS."""
+    directories and be handed to the port in FLASHTEX_FONT_DIRS."""
 
     def test_fontconfig_dirs_outside_the_ports_count(self):
         nix = "/nix/store/x-gyre-fonts/share/fonts/opentype"
@@ -173,19 +159,10 @@ class FontconfigSystemDirs(unittest.TestCase):
         self.assertEqual(got, fontconfig.port_dirs() + [nix])
         self.assertEqual(fontconfig.outside(got, fontconfig.port_dirs()), [nix])
 
-    def test_a_duplicate_in_a_fontconfig_dir_is_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tl, nix = os.path.join(tmp, "tl"), os.path.join(tmp, "nix")
-            for d in (tl, nix):
-                os.makedirs(d)
-                _w(os.path.join(d, "texgyretermes-regular.otf"), "")
-            _, rejected = fontconfig.config([tl], "/c", [nix])
-            self.assertEqual(rejected, [os.path.join(nix, "texgyretermes-regular.otf")])
-
     def test_texlives_own_dirs_listed_by_fontconfig_are_kept(self):
         # REVIEW-5 on #2526: a system fontconfig that already includes TeX
         # Live's font tree lists TeX Live's directories; they must not become
-        # "system" directories whose files are rejected as duplicates.
+        # "system" directories handed to the port a second time.
         with tempfile.TemporaryDirectory() as tmp:
             tl = os.path.join(tmp, "texmf-dist", "fonts", "opentype")
             tl_sub = os.path.join(tl, "public", "tex-gyre")
@@ -203,11 +180,6 @@ class FontconfigSystemDirs(unittest.TestCase):
             finally:
                 fontconfig.fontconfig_dirs = saved
             self.assertEqual(got, fontconfig.port_dirs() + [nix])
-            _, rejected = fontconfig.config([tl], "/c", got)
-            self.assertEqual(rejected, [os.path.join(nix, "texgyretermes-regular.otf")])
-            # config() keeps TeX Live's files even if handed TeX Live's tree.
-            _, rejected = fontconfig.config([tl], "/c", [tmp])
-            self.assertEqual(rejected, [os.path.join(nix, "texgyretermes-regular.otf")])
 
 
 class SummarizeLoad(unittest.TestCase):

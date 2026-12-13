@@ -27,8 +27,11 @@
 use super::{CatalogFace, FontCatalog, NameCollection, PatternNames};
 use std::path::{Path, PathBuf};
 
-/// The file's first line; another version is ignored.
-const VERSION: &str = "flashtex-xetex font catalog 1";
+/// The file's first line; another version is ignored (2: a Linux catalog
+/// is kept in `FcFontList`'s order, #2545;
+/// 3: named instances, variable patterns (`<index>v`) and `.woff` files;
+/// 4: Core Text's names and named instances of variable fonts.)
+const VERSION: &str = "flashtex-xetex font catalog 4";
 
 /// How close to the scan's start a recorded time may be.
 const RACY_NS: i128 = 2_000_000_000;
@@ -150,6 +153,7 @@ pub(super) fn system(name_cache: &Path, dirs: &[PathBuf]) -> FontCatalog {
         .iter()
         .map(|f| &f.path)
         .chain(index.errors().iter().map(|(p, _)| p))
+        .chain(index.woff_files().iter())
     {
         if files.last() != Some(p) {
             files.push(p.clone());
@@ -184,10 +188,15 @@ pub(super) fn load(path: &Path, dirs: &[PathBuf]) -> Option<FontCatalog> {
                 }
             }
             ["face", p, i, pf, pa, ps, fa, st, fu, psn] => {
+                let (i, variable) = match i.strip_suffix('v') {
+                    Some(i) => (i, true),
+                    None => (*i, false),
+                };
                 let pattern = PatternNames {
                     full_names: unesc_list(pf)?,
                     families: unesc_list(pa)?,
                     styles: unesc_list(ps)?,
+                    variable,
                 };
                 let names = NameCollection {
                     family_names: unesc_list(fa)?,
@@ -272,7 +281,11 @@ pub(super) fn save(
             "face",
             &[
                 &p,
-                &face.index.to_string(),
+                &format!(
+                    "{}{}",
+                    face.index,
+                    if face.pattern.variable { "v" } else { "" }
+                ),
                 &list(&face.pattern.full_names),
                 &list(&face.pattern.families),
                 &list(&face.pattern.styles),

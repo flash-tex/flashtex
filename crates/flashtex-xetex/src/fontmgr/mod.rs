@@ -51,15 +51,15 @@
 //!
 //! Measured against TeX Live 2026's `xetex` on macOS 26 (mac-m1max-a,
 //! 2026-10-04, `fontnames.txt`): the same face for every lookup but two,
-//! both Core Text behaviour the platform-free model does not have:
+//! both Core Text behaviour the platform-free model did not have then:
 //!
 //! * **Variable fonts' named instances.** Core Text lists each `fvar`
 //!   named instance as a face of its own (`STIX Two Text Bold`, PostScript
-//!   name `STIXTwoText_Bold`, in `STIXTwoText.ttf`); the catalog has one
-//!   face per file and face index, so such a name is not found. Core Text
-//!   also names a variable font's faces after their instances, so the
-//!   `name_of_file` differs (`STIX Two Text Regular` against the `name`
-//!   table's `STIX Two Text`).
+//!   name `STIXTwoText_Bold`, in `STIXTwoText.ttf`) and names a variable
+//!   font's faces after their instances (`STIX Two Text Regular` against
+//!   the `name` table's `STIX Two Text`). Modelled since 2026-12-13 (the
+//!   catalog's `core_text_faces`, used wherever fontconfig's listing is
+//!   not).
 //! * **Two installed families of one name.** XeTeX's macOS search adds a
 //!   family's members as `NSFontManager` lists them, one face per style;
 //!   when two installed families share a family name, the faces it leaves
@@ -82,10 +82,18 @@
 //! font file that is a symbolic link, listed under its target
 //! ([`FontCatalog::from_files`]).
 //!
-//! The engine's `find_native_font` (`xetex_ext.rs`) does not call this
-//! yet; the native-fonts work wires it in.
+//! On Linux the catalog is what TeX Live's fontconfig build is handed
+//! (#2545; [`fclist`]): faces in `FcFontList`'s order, so the first of
+//! two files sharing a name is fontconfig's; a variable font's named
+//! instances (face index `instance << 16 | face`) and the variable font
+//! itself as faces of their own, as `FcFreeTypeQueryAll` lists them; and
+//! `.woff` files. Measured on the NixOS PC (2026-12-12, fontconfig
+//! 2.18.3, TeX Live 2026's fonts and the system's): the same file and
+//! face index as `xetex` for all 14376 names of the sweep. On macOS the
+//! catalog stays one face per file and face index in scan order.
 
 pub mod catalog;
+pub mod fclist;
 pub mod mgr;
 pub mod sfnt;
 

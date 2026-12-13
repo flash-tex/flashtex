@@ -223,10 +223,28 @@ pub enum FontDef {
     Tfm(TfmDef),
 }
 
+/// What TeX Live's xdvipdfmx makes of a font when a page first selects
+/// it (dvi.c `do_fnt`): XeTeX runs the PDF output through xdvipdfmx, and
+/// where that stops, xetex writes no PDF (#2545: a `.woff` file or a
+/// variable font's named instance, both of which fontconfig lists).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Locate {
+    /// Located: one more of pdfdev.c's device fonts.
+    Ok,
+    /// xdvipdfmx stops there with this message (`ERROR`).
+    Fatal(String),
+    /// Located as font id -1 (`pdf_dev_locate_font` found no resource for
+    /// it): xdvipdfmx stops at the first string drawn with it
+    /// (`pdf_dev_set_string`'s "Invalid font: -1 (n)").
+    Invalid,
+}
+
 /// What the page builder needs of a defined font.
 #[derive(Clone, Debug)]
 pub struct Loaded {
     pub def: FontDef,
+    /// What xdvipdfmx makes of it ([`Locate`]).
+    pub locate: Locate,
     /// The display-list resource id.
     pub res: u16,
     /// Why its glyphs cannot be drawn, if they cannot.
@@ -338,7 +356,15 @@ impl Fonts {
             FontDef::Native(n) => self.load_native(n),
             FontDef::Tfm(t) => self.load_tfm(t),
         };
-        let loaded = Loaded { def, ..loaded };
+        let locate = match &def {
+            FontDef::Native(n) => self.native_locate(n),
+            FontDef::Tfm(_) => Locate::Ok,
+        };
+        let loaded = Loaded {
+            def,
+            locate,
+            ..loaded
+        };
         self.defined.insert(k, loaded);
     }
 
@@ -388,6 +414,7 @@ impl Fonts {
         ]);
         let res = self.add(key, info, Arc::new(Vec::new()), ResKind::Missing);
         Loaded {
+            locate: Locate::Ok,
             def: FontDef::Tfm(TfmDef {
                 checksum: 0,
                 size: 0,
@@ -417,6 +444,39 @@ impl Fonts {
         };
         self.programs.insert(path.to_string(), (data.clone(), sha));
         Some((data, sha))
+    }
+
+    /// What xdvipdfmx makes of native font `n` ([`Locate`]), as TeX Live
+    /// 2026's dvi.c `dvi_locate_native_font` and cid.c's
+    /// `CIDFont_cache_find` decide it: a file that is neither an OpenType
+    /// (`OTTO`), TrueType (`0x00010000`, `true`), collection (`ttcf`) nor
+    /// Type 1 (`.pfb`) file is not found (dpxfile.c's `qcheck_filetype`:
+    /// a `.woff`); a collection's face index past its last face stops
+    /// `ttc_read_offset`; any other file's face index above 0 (a named
+    /// instance, `instance << 16`) opens no resource
+    /// (cidtype2.c's "Invalid TTC index (not TTC font)").
+    fn native_locate(&mut self, n: &NativeDef) -> Locate {
+        let name = String::from_utf8_lossy(&n.path).into_owned();
+        let not_found = || Locate::Fatal(format!("Cannot proceed without the font: {name}"));
+        let Some((p, _)) = self.read_program(&name) else {
+            return not_found();
+        };
+        match p.get(..4) {
+            Some(b"ttcf") => {
+                let faces = p
+                    .get(8..12)
+                    .map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+                if n.index >= faces {
+                    Locate::Fatal("Invalid TTC index number".into())
+                } else {
+                    Locate::Ok
+                }
+            }
+            Some(b"OTTO" | b"true" | [0, 1, 0, 0]) if n.index > 0 => Locate::Invalid,
+            Some(b"OTTO" | b"true" | [0, 1, 0, 0]) => Locate::Ok,
+            Some([0x80, 1, ..]) => Locate::Ok,
+            _ => not_found(),
+        }
     }
 
     /// Face `index` of the program whose SHA-256 is `sha`, parsed once (by
@@ -485,6 +545,7 @@ impl Fonts {
             },
         );
         Loaded {
+            locate: Locate::Ok,
             def: FontDef::Native(n.clone()),
             res,
             problem: None,
@@ -642,6 +703,7 @@ impl Fonts {
             },
         );
         Loaded {
+            locate: Locate::Ok,
             def: FontDef::Tfm(t.clone()),
             res,
             problem: None,
