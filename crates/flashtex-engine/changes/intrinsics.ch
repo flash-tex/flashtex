@@ -163,6 +163,13 @@ exit: if intr_rec_on then flashtex_intr_next;
 end;
 @z
 
+@x pdftex.web l.8782 - ... and so is a parameter's |out_param|, before its list is read (#2198)
+begin begin_token_list(param_stack[param_start+cur_chr-1],parameter);
+@y
+begin if intr_rec_on then flashtex_intr_next;
+begin_token_list(param_stack[param_start+cur_chr-1],parameter);
+@z
+
 @x pdftex.web l.8961 - an expansion that is not |big_switch|'s own ends |intr_at_switch|
 reswitch:
 if cur_cmd<call then @<Expand a nonmacro@>
@@ -437,6 +444,7 @@ procedure flashtex_intr_unsave; external;
 procedure flashtex_intr_def(@!p:pointer;@!t:quarterword;@!e:integer;@!k:integer); external;
 procedure flashtex_intr_touch(@!p:pointer); external;
 procedure flashtex_intr_next; external;
+procedure flashtex_intr_popped; external;
 procedure flashtex_intr_expand; external;
 procedure flashtex_intr_read(@!p:pointer); external;
 procedure flashtex_intr_fed; external;

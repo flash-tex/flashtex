@@ -23,77 +23,108 @@
 //! one byte of a converter with a `<subchar1>` (EUC-KR, cp949, Shift_JIS,
 //! EUC-JP), U+FFFD otherwise; a sequence cut by the end of the line is one
 //! replacement.
+//!
+//! The tables are decoded at compile time (`const fn`s below): the crate
+//! keeps no process-wide state (tests/no_process_state.rs), and a
+//! converter has nothing to build when it is first used.
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
-
-/// A multi-byte converter.
+/// A multi-byte converter: compile-time data only, so a `const`.
 pub struct Mbcs {
-    /// Its `<icu:state>` lines.
-    states: &'static [&'static str],
+    /// Its name, for `Debug` and `PartialEq`.
+    name: &'static str,
+    /// Its `<icu:state>` lines, parsed.
+    states: &'static [[Entry; 256]],
     /// It has a `<subchar1>`: one bad byte is U+001A.
     subchar1: bool,
     /// GB 18030's four-byte sequences in ICU's ranges are computed.
     gb18030: bool,
     /// The code points of its complete sequences (`gen.py`'s format).
     data: &'static [u8],
-    table: OnceLock<Table>,
+    /// Each block of `data`: its prefix as a [`prefix_key`] and its offset,
+    /// sorted by key (`gen.py` writes the blocks in that order).
+    index: &'static [(u32, u32)],
 }
 
 impl std::fmt::Debug for Mbcs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Mbcs({:?})", self.states[0])
+        write!(f, "Mbcs({})", self.name)
     }
 }
 
 impl PartialEq for Mbcs {
     fn eq(&self, o: &Mbcs) -> bool {
-        std::ptr::eq(self, o)
+        self.name == o.name
     }
 }
 
 impl Eq for Mbcs {}
 
-pub static GBK: Mbcs = Mbcs::new(
-    &["0-80, 81-fe:1, ff", "40-7e, 80-fe"],
+/// A converter's `const`: its state lines parsed and its data indexed at
+/// compile time.
+macro_rules! mbcs {
+    ($name:literal, $states:expr, $subchar1:expr, $gb18030:expr, $file:literal) => {{
+        const DATA: &[u8] = include_bytes!($file);
+        const BLOCKS: usize = u16::from_le_bytes([DATA[0], DATA[1]]) as usize;
+        const STATES: &[[Entry; 256]] = &parse_states($states);
+        const INDEX: &[(u32, u32)] = &index::<BLOCKS>(DATA);
+        Mbcs {
+            name: $name,
+            states: STATES,
+            subchar1: $subchar1,
+            gb18030: $gb18030,
+            data: DATA,
+            index: INDEX,
+        }
+    }};
+}
+
+pub const GBK: Mbcs = mbcs!(
+    "GBK",
+    ["0-80, 81-fe:1, ff", "40-7e, 80-fe"],
     false,
     false,
-    include_bytes!("icu_mbcs/gbk.bin"),
+    "icu_mbcs/gbk.bin"
 );
 /// `windows-949-2000` (an extension table on `ibm-1363`).
-pub static WINDOWS_949: Mbcs = Mbcs::new(
-    &["0-80, 81-fe:1, ff", "40-7e, 80-fe"],
+pub const WINDOWS_949: Mbcs = mbcs!(
+    "WINDOWS_949",
+    ["0-80, 81-fe:1, ff", "40-7e, 80-fe"],
     false,
     false,
-    include_bytes!("icu_mbcs/win949.bin"),
+    "icu_mbcs/win949.bin"
 );
 /// `ibm-949_P110-1999` (cp949).
-pub static CP949: Mbcs = Mbcs::new(
-    &["0-84, 8f-fe:1", "40-7e, 80-fe"],
+pub const CP949: Mbcs = mbcs!(
+    "CP949",
+    ["0-84, 8f-fe:1", "40-7e, 80-fe"],
     true,
     false,
-    include_bytes!("icu_mbcs/cp949.bin"),
+    "icu_mbcs/cp949.bin"
 );
-pub static BIG5: Mbcs = Mbcs::new(
-    &["0-80, 81-fe:1, ff", "40-7e, 80-fe"],
+pub const BIG5: Mbcs = mbcs!(
+    "BIG5",
+    ["0-80, 81-fe:1, ff", "40-7e, 80-fe"],
     false,
     false,
-    include_bytes!("icu_mbcs/big5.bin"),
+    "icu_mbcs/big5.bin"
 );
-pub static EUC_KR: Mbcs = Mbcs::new(
-    &["0-9f, a1-fe:1", "a1-fe"],
+pub const EUC_KR: Mbcs = mbcs!(
+    "EUC_KR",
+    ["0-9f, a1-fe:1", "a1-fe"],
     true,
     false,
-    include_bytes!("icu_mbcs/euckr.bin"),
+    "icu_mbcs/euckr.bin"
 );
-pub static SHIFT_JIS: Mbcs = Mbcs::new(
-    &["0-80, 81-9f:1, a0-df, e0-fc:1, fd-ff", "40-7e, 80-fc"],
+pub const SHIFT_JIS: Mbcs = mbcs!(
+    "SHIFT_JIS",
+    ["0-80, 81-9f:1, a0-df, e0-fc:1, fd-ff", "40-7e, 80-fc"],
     true,
     false,
-    include_bytes!("icu_mbcs/sjis.bin"),
+    "icu_mbcs/sjis.bin"
 );
-pub static EUC_JP: Mbcs = Mbcs::new(
-    &[
+pub const EUC_JP: Mbcs = mbcs!(
+    "EUC_JP",
+    [
         "0-8d, 8e:2, 8f:3, 90-9f, a1-fe:1",
         "a1-fe",
         "a1-e4",
@@ -102,10 +133,11 @@ pub static EUC_JP: Mbcs = Mbcs::new(
     ],
     true,
     false,
-    include_bytes!("icu_mbcs/eucjp.bin"),
+    "icu_mbcs/eucjp.bin"
 );
-pub static GB18030: Mbcs = Mbcs::new(
-    &[
+pub const GB18030: Mbcs = mbcs!(
+    "GB18030",
+    [
         "0-80, 81:6, 82:7, 83:8, 84:9, 85-fe:3",
         "81-fe:2",
         "30-39",
@@ -120,7 +152,7 @@ pub static GB18030: Mbcs = Mbcs::new(
     ],
     false,
     true,
-    include_bytes!("icu_mbcs/gb18030.bin"),
+    "icu_mbcs/gb18030.bin"
 );
 
 /// A state table entry.
@@ -135,10 +167,115 @@ enum Entry {
     To(u8),
 }
 
-struct Table {
-    states: Vec<[Entry; 256]>,
-    /// Prefix to (first final byte, code points from it).
-    blocks: HashMap<Vec<u8>, (u8, &'static [u8])>,
+/// A block's prefix (at most three bytes) as a number: its length, then
+/// its bytes, so that keys sort as `gen.py` sorts prefixes.
+const fn prefix_key(p: &[u8]) -> Option<u32> {
+    if p.len() > 3 {
+        return None;
+    }
+    let mut key = (p.len() as u32) << 24;
+    let mut i = 0;
+    while i < p.len() {
+        key |= (p[i] as u32) << (8 * (p.len() - 1 - i));
+        i += 1;
+    }
+    Some(key)
+}
+
+/// The `N` blocks of `gen.py` data `d`: (prefix key, offset), checked to be
+/// sorted and to cover `d`.
+const fn index<const N: usize>(d: &[u8]) -> [(u32, u32); N] {
+    let mut ix = [(0u32, 0u32); N];
+    let mut k = 2;
+    let mut j = 0;
+    while j < N {
+        let plen = d[k] as usize;
+        let (prefix, _) = d.split_at(k + 1 + plen);
+        let (_, prefix) = prefix.split_at(k + 1);
+        let Some(key) = prefix_key(prefix) else {
+            panic!("a prefix of at most three bytes");
+        };
+        assert!(j == 0 || ix[j - 1].0 < key, "blocks sorted by prefix");
+        ix[j] = (key, k as u32);
+        let (lo, hi) = (d[k + 1 + plen] as usize, d[k + 2 + plen] as usize);
+        k += 3 + plen + 2 * (hi - lo + 1);
+        j += 1;
+    }
+    assert!(k == d.len(), "the blocks cover the data");
+    ix
+}
+
+const fn hex(b: u8) -> Option<usize> {
+    match b {
+        b'0'..=b'9' => Some((b - b'0') as usize),
+        b'a'..=b'f' => Some((b - b'a' + 10) as usize),
+        _ => None,
+    }
+}
+
+/// A hex number at `s[i..]`, and the index after it.
+const fn hex_at(s: &[u8], mut i: usize) -> (usize, usize) {
+    let mut n = 0;
+    let start = i;
+    while i < s.len() {
+        match hex(s[i]) {
+            Some(d) => n = 16 * n + d,
+            None => break,
+        }
+        i += 1;
+    }
+    assert!(i > start, "a hex number");
+    (n, i)
+}
+
+/// An `<icu:state>` line: `lo-hi` final, `lo-hi:n` to state `n`,
+/// `lo-hi.u` unassigned, items separated by commas; later items win,
+/// bytes not named are illegal.
+const fn parse_state(line: &str) -> [Entry; 256] {
+    let s = line.as_bytes();
+    let mut row = [Entry::Illegal; 256];
+    let mut i = 0;
+    while i < s.len() {
+        while i < s.len() && s[i] == b' ' {
+            i += 1;
+        }
+        let (lo, j) = hex_at(s, i);
+        i = j;
+        let mut hi = lo;
+        if i < s.len() && s[i] == b'-' {
+            (hi, i) = hex_at(s, i + 1);
+        }
+        let mut e = Entry::Valid;
+        if i < s.len() && s[i] == b':' {
+            let (n, j) = hex_at(s, i + 1);
+            i = j;
+            e = Entry::To(n as u8);
+        } else if i + 1 < s.len() && s[i] == b'.' && s[i + 1] == b'u' {
+            i += 2;
+            e = Entry::Unassigned;
+        }
+        while i < s.len() && s[i] == b' ' {
+            i += 1;
+        }
+        assert!(i == s.len() || s[i] == b',', "items separated by commas");
+        i += 1;
+        let mut b = lo;
+        while b <= hi {
+            row[b] = e;
+            b += 1;
+        }
+    }
+    row
+}
+
+const fn parse_states<const N: usize>(lines: [&str; N]) -> [[Entry; 256]; N] {
+    let mut t = [[Entry::Illegal; 256]; N];
+    let mut i = 0;
+    while i < N {
+        t[i] = parse_state(lines[i]);
+        i += 1;
+    }
+    t
 }
 
 /// ucnvmbcs.cpp's `LINEAR_18030`.
@@ -170,39 +307,17 @@ const GB18030_RANGES: [(u32, u32, u32, u32); 14] = [
 ];
 
 impl Mbcs {
-    const fn new(
-        states: &'static [&'static str],
-        subchar1: bool,
-        gb18030: bool,
-        data: &'static [u8],
-    ) -> Mbcs {
-        Mbcs {
-            states,
-            subchar1,
-            gb18030,
-            data,
-            table: OnceLock::new(),
-        }
-    }
-
-    fn table(&self) -> &Table {
-        self.table.get_or_init(|| {
-            let states = self.states.iter().map(|l| parse_state(l)).collect();
-            let d = self.data;
-            let mut blocks = HashMap::new();
-            let n = u16::from_le_bytes([d[0], d[1]]) as usize;
-            let mut k = 2;
-            for _ in 0..n {
-                let plen = d[k] as usize;
-                let prefix = d[k + 1..k + 1 + plen].to_vec();
-                let (lo, hi) = (d[k + 1 + plen], d[k + 2 + plen]);
-                k += 3 + plen;
-                let len = 2 * (hi as usize - lo as usize + 1);
-                blocks.insert(prefix, (lo, &d[k..k + len]));
-                k += len;
-            }
-            Table { states, blocks }
-        })
+    /// The block of `prefix`: its first final byte and the code points
+    /// from it.
+    fn block(&self, prefix: &[u8]) -> Option<(u8, &'static [u8])> {
+        let key = prefix_key(prefix)?;
+        let j = self.index.binary_search_by_key(&key, |e| e.0).ok()?;
+        let k = self.index[j].1 as usize;
+        let d: &'static [u8] = self.data;
+        let plen = d[k] as usize;
+        let (lo, hi) = (d[k + 1 + plen], d[k + 2 + plen]);
+        let start = k + 3 + plen;
+        Some((lo, &d[start..start + 2 * (hi as usize - lo as usize + 1)]))
     }
 
     /// The replacement for an illegal or unassigned sequence of `len` bytes
@@ -217,10 +332,10 @@ impl Mbcs {
 
     /// The code point of the complete sequence `seq` ending in a
     /// [`Entry::Valid`] or [`Entry::Unassigned`] byte.
-    fn value(&self, t: &Table, seq: &[u8], e: Entry) -> i32 {
+    fn value(&self, seq: &[u8], e: Entry) -> i32 {
         if e == Entry::Valid {
             let (last, prefix) = seq.split_last().expect("a sequence");
-            if let Some(&(lo, cps)) = t.blocks.get(prefix) {
+            if let Some((lo, cps)) = self.block(prefix) {
                 let i = 2 * (*last as usize).wrapping_sub(lo as usize);
                 if let Some(c) = cps.get(i..i + 2) {
                     return u16::from_le_bytes([c[0], c[1]]) as i32;
@@ -239,9 +354,9 @@ impl Mbcs {
     }
 
     /// ucnvmbcs.cpp's `isSingleOrLead` in state 0.
-    fn single_or_lead(t: &Table, b: u8) -> bool {
-        match t.states[0][b as usize] {
-            Entry::To(s) => valid_trail(t, s),
+    fn single_or_lead(&self, b: u8) -> bool {
+        match self.states[0][b as usize] {
+            Entry::To(s) => self.valid_trail(s),
             Entry::Illegal => false,
             _ => true,
         }
@@ -252,7 +367,6 @@ impl Mbcs {
     /// end of the line, an illegal sequence's bytes to be read again) are
     /// put in `back`, to be read next, in order.
     pub fn read(&self, getc: &mut dyn FnMut() -> i32, back: &mut Vec<u8>) -> i32 {
-        let t = self.table();
         let b0 = getc();
         if b0 < 0 {
             return -1;
@@ -260,7 +374,7 @@ impl Mbcs {
         let mut seq = vec![b0 as u8];
         let mut state = 0usize;
         loop {
-            let e = t.states[state][*seq.last().unwrap() as usize];
+            let e = self.states[state][*seq.last().unwrap() as usize];
             match e {
                 Entry::To(s) => {
                     state = s as usize;
@@ -274,12 +388,12 @@ impl Mbcs {
                     }
                     seq.push(b as u8);
                 }
-                Entry::Valid | Entry::Unassigned => return self.value(t, &seq, e),
+                Entry::Valid | Entry::Unassigned => return self.value(&seq, e),
                 Entry::Illegal => {
                     // ticket 5691: stop before the first later byte that
                     // could start a character
                     let i = (1..seq.len())
-                        .find(|&i| Self::single_or_lead(t, seq[i]))
+                        .find(|&i| self.single_or_lead(seq[i]))
                         .unwrap_or(seq.len());
                     back.extend_from_slice(&seq[i..]);
                     return self.sub(i);
@@ -289,35 +403,17 @@ impl Mbcs {
     }
 }
 
-/// ucnvmbcs.cpp's `hasValidTrailBytes`: some sequence from `state` is not
-/// illegal.
-fn valid_trail(t: &Table, state: u8) -> bool {
-    let row = &t.states[state as usize];
-    row.iter()
-        .any(|e| matches!(e, Entry::Valid | Entry::Unassigned))
-        || row
-            .iter()
-            .any(|e| matches!(e, Entry::To(s) if valid_trail(t, *s)))
-}
-
-/// An `<icu:state>` line: `lo-hi` final, `lo-hi:n` to state `n`,
-/// `lo-hi.u` unassigned; later items win, bytes not named are illegal.
-fn parse_state(line: &str) -> [Entry; 256] {
-    let mut row = [Entry::Illegal; 256];
-    for item in line.split(',').map(str::trim) {
-        let (range, e) = if let Some((r, n)) = item.split_once(':') {
-            (r, Entry::To(u8::from_str_radix(n, 16).expect("a state")))
-        } else if let Some(r) = item.strip_suffix(".u") {
-            (r, Entry::Unassigned)
-        } else {
-            (item, Entry::Valid)
-        };
-        let (lo, hi) = range.split_once('-').unwrap_or((range, range));
-        let lo = usize::from_str_radix(lo, 16).expect("a byte");
-        let hi = usize::from_str_radix(hi, 16).expect("a byte");
-        row[lo..=hi].fill(e);
+impl Mbcs {
+    /// ucnvmbcs.cpp's `hasValidTrailBytes`: some sequence from `state` is
+    /// not illegal.
+    fn valid_trail(&self, state: u8) -> bool {
+        let row = &self.states[state as usize];
+        row.iter()
+            .any(|e| matches!(e, Entry::Valid | Entry::Unassigned))
+            || row
+                .iter()
+                .any(|e| matches!(e, Entry::To(s) if self.valid_trail(*s)))
     }
-    row
 }
 
 /// A line's bytes as the converter reads them (for tests).
