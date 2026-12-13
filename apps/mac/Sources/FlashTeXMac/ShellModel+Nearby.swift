@@ -215,9 +215,22 @@ extension ShellModel: CaptureSink, DestinationProvider {
     /// Opening the Captures panel: advertise (a paired iPad connects without
     /// the Nearby window) and attach the discovered bridge when none is
     /// attached, so the first capture converts instead of waiting in the inbox.
+    ///
+    /// Only a panel that is shown does this (#2151): SwiftUI builds an
+    /// inspector's content, and runs its `onAppear`, while the inspector is
+    /// still collapsed, so every window that opened used to advertise and
+    /// launch a bridge of its own. And the app has one capture bridge, not
+    /// one per window: while another window's session claims the store, a
+    /// second bridge would only exit with `store_in_use` and relaunch three
+    /// times, so this window attaches none (Edit > Attach Capture Bridge
+    /// still can).
     func prepareCaptureInbox(nearby: NearbyState) {
+        guard captureInboxVisible else { return }
         if !nearby.isAdvertising { nearby.startAdvertising() }
-        if !bridgeAttached, CaptureInboxFeature.autoAttachBridge { attachDiscoveredBridge() }
+        if !bridgeAttached, !bridgeAttachPending, CaptureInboxFeature.autoAttachBridge,
+           !BridgeSession.storeClaimed(BridgeClient.defaultStoreDirectory()) {
+            attachDiscoveredBridge()
+        }
     }
 
     nonisolated func captureStatus(_ envelope: RuntimeV1.Envelope<NearbyV1.CaptureStatusRequest>, reply: @escaping (Data) -> Void) {
