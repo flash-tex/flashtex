@@ -72,6 +72,33 @@ enum EditorFolding {
         return Region(kind: kind, header: header, hidden: hidden)
     }
 
+    /// `p`, or past the newline that ends its line when only blanks follow
+    /// `p` there: a folded environment then hides its `\end` line's break
+    /// too, as a section's fold does, instead of leaving an empty row under
+    /// the header (#2766).
+    static func throughLineEnd(_ p: Int, in text: NSString) -> Int {
+        var i = p
+        while i < text.length {
+            let c = text.character(at: i)
+            if c == 0x0A { return i + 1 }
+            if c == 0x0D { return i + 1 < text.length && text.character(at: i + 1) == 0x0A ? i + 2 : i + 1 }
+            if c != 0x20 && c != 0x09 { return p }
+            i += 1
+        }
+        return p
+    }
+
+    /// The regions no other region contains (Fold All).
+    static func outermost(_ regions: [Region]) -> [Region] {
+        let sorted = regions.sorted { $0.range.location < $1.range.location || ($0.range.location == $1.range.location && $0.range.length > $1.range.length) }
+        var out: [Region] = []
+        for r in sorted {
+            if let last = out.last, r.range.location >= last.range.location, NSMaxRange(r.range) <= NSMaxRange(last.range) { continue }
+            out.append(r)
+        }
+        return out
+    }
+
     /// Every foldable region of `text`. Pass already-computed `pairs` / `outline`
     /// to avoid a second whole-buffer scan (the editor's outline and pair
     /// highlight already have those); nil means compute them here.
@@ -85,7 +112,7 @@ enum EditorFolding {
         for p in pairs {
             guard let endRange = p.end else { continue } // unbalanced \begin is not foldable
             let start = lineStart(p.begin.location, in: text)
-            let end = NSMaxRange(endRange)
+            let end = throughLineEnd(NSMaxRange(endRange), in: text)
             if let r = region(kind: .environment(p.name), lineStart: start, end: end, in: text) {
                 out.append(r)
             }
@@ -198,6 +225,17 @@ final class EditorFoldStore {
 
     func isHidden(_ index: Int) -> Bool { EditorFolding.contains(index, inSortedRanges: mergedHidden) }
 
+    /// The end of the merged hidden range holding `index`, or nil.
+    func hiddenEnd(containing index: Int) -> Int? {
+        var lo = 0, hi = mergedHidden.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if mergedHidden[mid].location <= index { lo = mid + 1 } else { hi = mid }
+        }
+        guard lo > 0, index < NSMaxRange(mergedHidden[lo - 1]) else { return nil }
+        return NSMaxRange(mergedHidden[lo - 1])
+    }
+
     func reset() {
         guard !folds.isEmpty || cachedGeneration != -1 else { return }
         folds = []
@@ -245,8 +283,11 @@ final class EditorFoldStore {
         return true
     }
 
+    /// Folds the outermost regions: a fold inside another's hidden text
+    /// had its header, gutter number and marker drawn over the outer fold's
+    /// row (#2766). Unfolding one shows its inner regions open.
     func foldAll(in text: NSString) {
-        let regions = regions(in: text)
+        let regions = EditorFolding.outermost(regions(in: text))
         folds = regions.map { Fold(kind: $0.kind, header: $0.header, hidden: $0.hidden) }
         rebuild()
         onChange?()
