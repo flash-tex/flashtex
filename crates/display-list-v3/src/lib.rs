@@ -77,6 +77,8 @@ pub mod accept {
     /// (§4.3); without it, a stream that draws a form in another colour or
     /// text render mode than a new page's comes INCOMPLETE.
     pub const FORM_STATE: &str = "form-state";
+    /// SHADING items (spec §4.8); also the LaTeX host's capability.
+    pub const SHADING: &str = "shading";
 }
 
 /// 3.3 host capability: the host answers RESOLVE and LOCATE (spec §11.6).

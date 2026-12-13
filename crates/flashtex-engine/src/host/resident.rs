@@ -1047,6 +1047,7 @@ impl Engine {
         ));
         ps.peer.form_state = conn.form_state;
         ps.peer.span_shift = conn.span_shift;
+        ps.peer.shading = conn.shading;
         // (a save of this S₀ still being written by this process: wait for it)
         // (`FLASHTEX_S1=off`: a reopen never uses a stored S₁, which is
         // still saved)
@@ -1306,7 +1307,16 @@ impl Engine {
         live.pay_forms(&mut t);
         let (status, exit_code, count, mode, mut extra) = match &result {
             Ok(rep) => {
-                let count = rep.pages;
+                // A run that ended without its PDF (pdfTeX's fatal "no
+                // output PDF file produced", `pdftex_fail`: a full disk's
+                // `fwrite() failed`, #2218) keeps the pages the client
+                // shows, as a compile that `failed` does, or more if it
+                // sent more: `pages: 0` would blank the preview.
+                let count = if rep.status != 0 && no_output_pdf(&doc.session.terminal()) {
+                    live.pages.len().max(old_count)
+                } else {
+                    rep.pages
+                };
                 live.pages.truncate(count);
                 live.catch_up(&mut t, count as u32);
                 let mut extra = vec![
@@ -2122,6 +2132,14 @@ fn settle(doc: &mut Doc, conn: &Conn, id: i64, limit: bool) {
     server::send_json(&conn.out, kind::TOOL, &Json::Obj(kv));
 }
 
+/// Whether the run's terminal ends in pdfTeX's fatal error that removes
+/// the PDF (`pdftex_fail`, utils.c): " ==> Fatal error occurred, no
+/// output PDF file produced!".
+fn no_output_pdf(term: &[u8]) -> bool {
+    const LINE: &[u8] = b" ==> Fatal error occurred, no output PDF file produced!";
+    term.windows(LINE.len()).any(|w| w == LINE)
+}
+
 /// Once the engine has been idle for keep-warm + the profile's
 /// `trim_after_ms` (Balanced: 2 s, so the trim runs 4 s after the last
 /// compile, and a request that arrives meanwhile starts the wait again;
@@ -2887,6 +2905,7 @@ mod tests {
     /// and once the tick has passed, the copy is signed again without the
     /// bytes being compared at every edit.
     #[test]
+    #[cfg(unix)]
     fn an_edit_applies_to_another_program_s_write_within_the_tick() {
         use flashtex_display_list::json::{obj, s as js, Json};
         let dir = std::env::temp_dir().join(format!("ftx-apply-racy-{}", std::process::id()));
