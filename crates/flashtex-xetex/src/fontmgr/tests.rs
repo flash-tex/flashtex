@@ -834,7 +834,11 @@ fn a_linked_font_file_is_its_target() {
     let sub = fonts.0.join("sub");
     std::fs::create_dir_all(&sub).unwrap();
     std::os::unix::fs::symlink(&target, sub.join("Alias.otf")).unwrap();
-    let catalog = FontCatalog::from_files(vec![(sub.join("Alias.otf"), 0), (target.clone(), 0)]);
+    let files = vec![(sub.join("Alias.otf"), 0), (target.clone(), 0)];
+    // fontconfig's listing (Linux) keeps each path as it found it
+    assert_eq!(FontCatalog::from_files_as(files.clone(), true).len(), 2);
+    // Core Text's (macOS) lists a linked file under its target
+    let catalog = FontCatalog::from_files_as(files, false);
     assert_eq!(catalog.len(), 1);
     assert_eq!(
         catalog.faces()[0].path,
