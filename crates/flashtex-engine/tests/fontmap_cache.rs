@@ -93,6 +93,41 @@ fn a_cached_parse_writes_what_a_parse_writes() {
         "a run from the cache differs from a parse"
     );
 
+    // 1b. A cache file damaged (a byte of its body changed) or cut short
+    // is refused (its checksum, its length), parsed again and replaced.
+    let file = std::fs::read_dir(cache.join("fontmaps"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "bin"))
+        .unwrap();
+    let good = std::fs::read(&file).unwrap();
+    for damage in ["byte", "short"] {
+        let mut b = good.clone();
+        match damage {
+            "byte" => {
+                let i = b.len() - 9;
+                b[i] ^= 0x5a;
+            }
+            _ => b.truncate(b.len() - 1),
+        }
+        std::fs::write(&file, &b).unwrap();
+        let say = run(&job, &["&plain doc"], Some(&cache));
+        assert!(
+            say.contains("[fontmap] damaged") && say.contains("[fontmap] stored"),
+            "a {damage} damaged cache file was not refused and replaced: {say}"
+        );
+        assert!(
+            outputs(&job) == parsed,
+            "a run after a {damage} damaged cache differs"
+        );
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            good,
+            "not rewritten ({damage})"
+        );
+    }
+
     // 2. The map file changed: parsed again, and what the new file says.
     std::fs::write(
         job.join("test.map"),
@@ -128,8 +163,13 @@ fn a_cached_parse_writes_what_a_parse_writes() {
             "a parse that warned was stored: {say}"
         );
         let (_, log) = outputs(&job);
+        // pdfTeX's warning names the program as invoked (`pdfTeX warning:
+        // <argv[0]> (file test.map): ...`), here the test binary's whole
+        // path, and TeX breaks log lines at max_print_line characters, not
+        // at spaces: with a long target directory the phrase is cut in two.
+        // Looked for in the log's text with its line breaks taken out.
         assert!(
-            log.contains("duplicates ignored"),
+            log.replace('\n', "").contains("duplicates ignored"),
             "no duplicate warning in the log:\n{log}"
         );
     }

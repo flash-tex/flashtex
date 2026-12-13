@@ -9,6 +9,7 @@ import gzip
 import io
 import json
 import os
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -432,8 +433,13 @@ class Corpus(unittest.TestCase):
             if isinstance(a, Exception):
                 raise a
             return a
+
+        def rng(url, start, timeout=120):  # a server that ignores the range: the whole body
+            return 0, get(url, timeout)
         with tempfile.TemporaryDirectory() as d, mock.patch.object(corpus, "http_get", get), \
-                mock.patch.object(corpus.time, "sleep", lambda s: None):
+                mock.patch.object(corpus, "http_range", rng), \
+                mock.patch.object(corpus.time, "sleep", lambda s: None), \
+                mock.patch.dict(os.environ, {"FLASHTEX_PARITY_BLOBS": ""}):
             man = os.path.join(d, "m.json")
             with open(man, "w") as f:
                 json.dump({"tier": "nightly-5k", "entries": [
@@ -458,7 +464,8 @@ class Corpus(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn(f"fetch failed after {corpus.FETCH_TRIES} tries", err.getvalue())
                 self.assertEqual(answers, [])
-                # a cached file that is not the pinned bytes is fetched again
+                # a cached file that is not the pinned bytes (and no copy in the blob store) is fetched again
+                shutil.rmtree(os.path.join(cache, "blobs"))
                 with open(os.path.join(cache, "eprints", "1603.06059v3"), "wb") as f:
                     f.write(b"pin")
                 answers[:] = [good]
@@ -678,6 +685,21 @@ class Corpus(unittest.TestCase):
             self.assertEqual(corpus.unpack(buf.getvalue(), dest), "tar.gz")
             self.assertGreater(os.stat(os.path.join(dest, "huge.tex")).st_mtime, before)  # the unpack's time
             self.assertEqual(os.stat(os.path.join(dest, "fine.tex")).st_mtime, 1500000000)
+
+    def test_unpack_survives_a_name_the_file_system_cannot_hold(self):
+        # arXiv 2011.03348v1 ships ref/ files with Shift-JIS names; macOS APFS refuses a name
+        # that is not UTF-8 (EILSEQ), so unpack skips that member there and keeps the rest
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.GNU_FORMAT,
+                          encoding="utf-8", errors="surrogateescape") as tf:
+            for name in (b"ref/\x91\xe5\x8d\xe3w".decode("utf-8", "surrogateescape"), "main.tex"):
+                info = tarfile.TarInfo(name)
+                info.size = 1
+                tf.addfile(info, io.BytesIO(b"x"))
+        with tempfile.TemporaryDirectory() as d:
+            dest = os.path.join(d, "src")
+            self.assertEqual(corpus.unpack(buf.getvalue(), dest), "tar.gz")
+            self.assertTrue(os.path.isfile(os.path.join(dest, "main.tex")))
 
     def test_archive_tier_tree_is_its_root_directory(self):
         # a forge's commit archive (the books tier): the tree is the archive's top directory,
@@ -1393,6 +1415,78 @@ class PTWithOracle(unittest.TestCase):
             self.assertEqual(r["ok"], ok, (name, r))
             if name == "bytes":
                 self.assertFalse(r["accounting"]["equal"])
+
+    def test_no_halt_on_error_measures_a_recoverable_error(self):
+        """--no-halt-on-error: a document with a recoverable error compiles (exit 1,
+        its own PDF, the error in the trace); one whose fatal error writes no PDF
+        is still not compiled, even beside a shipped PDF of the same name."""
+        src = os.path.join(self.d, "err")
+        os.makedirs(src)
+        with open(os.path.join(src, "main.tex"), "w") as f:
+            f.write(DOC % r"Before \undefinedmacro after.")
+        fatal = os.path.join(self.d, "fatal")
+        os.makedirs(fatal)
+        with open(os.path.join(fatal, "main.tex"), "w") as f:
+            f.write(DOC % r"\input{no-such-file-anywhere}")
+        with open(os.path.join(fatal, "main.pdf"), "wb") as f:
+            f.write(b"%PDF-1.5 shipped\n")
+        halting_key = tiers.oracle_key({"entry": "main.tex"}, "v", True, "t")
+        m, _, _ = tiers.run_tex({"dir": src, "entry": "main.tex"}, PDFTEX, os.path.join(self.d, "err-halt"))
+        self.assertFalse(m["ok"])
+        try:
+            parity.set_shell_escape("default", worker=False, halt_on_error=False)
+            self.assertNotIn("-halt-on-error", capture.interaction_args())
+            self.assertNotEqual(tiers.oracle_key({"entry": "main.tex"}, "v", True, "t"), halting_key)
+            m, cap, pdf = tiers.run_tex({"dir": src, "entry": "main.tex"}, PDFTEX, os.path.join(self.d, "err-run"))
+            self.assertTrue(m["ok"])
+            self.assertTrue(pdf and os.path.isfile(pdf))
+            self.assertIn("! Undefined control sequence.", cap.log)
+            m, _, _ = tiers.run_tex({"dir": fatal, "entry": "main.tex"}, PDFTEX, os.path.join(self.d, "fatal-run"))
+            self.assertFalse(m["ok"])
+        finally:
+            parity.set_shell_escape("default", worker=False)
+        self.assertTrue(capture.HALT_ON_ERROR)
+        self.assertEqual(tiers.oracle_key({"entry": "main.tex"}, "v", True, "t"), halting_key)
+
+    def test_no_halt_on_error_a_different_error_count_fails(self):
+        """--no-halt-on-error (daniel-parent's review of #1998): a candidate that
+        ends with another number of errors than pdfTeX fails L0 and P-T2, even
+        with the same PDF; with the same number it passes both."""
+        docs = {}
+        for name, body in (("one", r"A \undefinedmacro B."), ("two", r"A \undefinedmacro\undefinedmacro B.")):
+            src = os.path.join(self.d, "count-" + name)
+            os.makedirs(src)
+            with open(os.path.join(src, "main.tex"), "w") as f:
+                f.write(DOC % body)
+            docs[name] = {"id": name, "tier": "t", "dir": src, "entry": "main.tex"}
+        try:
+            parity.set_shell_escape("default", worker=False, halt_on_error=False)
+            ref, ref_cap, ref_pdf = tiers.run_tex(docs["one"], PDFTEX, os.path.join(self.d, "count-ref"),
+                                                  trace=False)
+            self.assertEqual((ref["ok"], ref["exit"], ref["errors"]), (True, 1, 1))
+            cands = {n: parity.run_tex_candidate(d, PDFTEX, os.path.join(self.d, "count-cand-" + n), trace=False)
+                     for n, d in docs.items()}
+        finally:
+            parity.set_shell_escape("default", worker=False)
+        self.assertEqual({n: (c["exit"], c["errors"]) for n, c in cands.items()}, {"one": (1, 1), "two": (1, 2)})
+        with open(ref_pdf, "rb") as a, open(cands["two"]["pdf"], "rb") as b:
+            self.assertEqual(a.read(), b.read())  # the same PDF: only the error count tells them apart
+        self.assertTrue(parity.same_errors(cands["one"], ref))
+        self.assertFalse(parity.same_errors(cands["two"], ref))  # L0
+        self.assertFalse(parity.same_errors(cands["two"], {}))  # a halting reference compiled: 0 errors
+        real = tiers.oracle
+        tiers.oracle = lambda *a, **k: (dict(ref), None, ref_pdf)
+        try:
+            cfg = {"pt": "pt2", "oracle_pdftex": PDFTEX, "cache": self.d, "engine_kind": "tex",
+                   "qpdf": shutil.which("qpdf")}
+            pt = {n: parity.score_pt(docs[n], cfg, c, os.path.join(self.d, "count-pt-" + n))
+                  for n, c in cands.items()}
+        finally:
+            tiers.oracle = real
+        if cfg["qpdf"]:
+            self.assertIs(pt["two"]["P-T2"], False)
+            self.assertIn("error count 2 (exit 1), pdfTeX's 1 (exit 1)", pt["two"]["pt2"]["why"])
+            self.assertIs(pt["one"]["P-T2"], True)
 
     def test_shell_escape_is_the_engines_default_mode(self):
         """Owner decision #1209: no shell-escape flag, so pdfTeX runs in TeX
@@ -2786,6 +2880,81 @@ while True:
             live.wait()
 
 
+@unittest.skipUnless(shutil.which("qpdf") and os.name == "posix", "needs qpdf and a POSIX shell")
+class QpdfConfined(unittest.TestCase):
+    """P-T2 where qpdf may not open what Python can. Ubuntu 26.04's AppArmor profile of
+    /usr/bin/qpdf allows, under $HOME, only `[^.]**.pdf`: nothing under a hidden directory,
+    which is where the oracle cache is by default (~/.cache/flashtex-parity). On the hosted
+    board every document's P-T2 failed on "oracle PDF: qpdf exit 2: open ...: Permission
+    denied" (p5-scoreboard 43723688890). The `qpdf` first on PATH here refuses what that
+    profile refuses, in its words, and otherwise runs the real one."""
+
+    PDF = (b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages "
+           b"/Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] "
+           b">>\nendobj\ntrailer\n<< /Root 1 0 R /Size 4 >>\n%%EOF\n")
+
+    def setUp(self):
+        self.d = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d, True)
+        real = shutil.which("qpdf")
+        bin_ = os.path.join(self.d, "bin")
+        os.makedirs(bin_)
+        with open(os.path.join(bin_, "qpdf"), "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n"
+                    "# as /etc/apparmor.d/qpdf: no file under a hidden directory, and only *.pdf\n"
+                    "for a in \"$@\"; do\n"
+                    "  case \"$a\" in\n"
+                    "    -*) ;;\n"
+                    "    */.*|*[!f]) echo \"qpdf: open $a: Permission denied\" >&2; exit 2 ;;\n"
+                    "  esac\n"
+                    "done\n"
+                    "exec '%s' \"$@\"\n" % real)
+        os.chmod(os.path.join(bin_, "qpdf"), 0o755)
+        old = os.environ["PATH"]
+        os.environ["PATH"] = bin_ + os.pathsep + old
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        # the oracle's PDF, in a cache under a hidden directory; the work directory is not hidden
+        self.cached = os.path.join(self.d, ".cache", "flashtex-parity", "pt-oracle", "ab", "ab" + "0" * 62, "reference.pdf")
+        os.makedirs(os.path.dirname(self.cached))
+        with open(self.cached, "wb") as f:
+            f.write(self.PDF)
+        self.work = os.path.join(self.d, "work")
+        os.makedirs(self.work)
+
+    def test_the_stand_in_refuses_the_cache_as_the_profile_does(self):
+        p = subprocess.run(["qpdf", "--qdf", self.cached, os.path.join(self.work, "o.pdf")], capture_output=True)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn(b"Permission denied", p.stderr)
+        plain = os.path.join(self.work, "plain.pdf")
+        shutil.copyfile(self.cached, plain)
+        p = subprocess.run(["qpdf", "--qdf", plain, os.path.join(self.work, "o.pdf")], capture_output=True)
+        self.assertIn(p.returncode, (0, 3), p.stderr)
+
+    def test_pt2_reads_an_oracle_pdf_from_a_hidden_cache(self):
+        cand = os.path.join(self.work, "candidate.pdf")
+        shutil.copyfile(self.cached, cand)
+        rec = tiers.compare_pt2(self.cached, cand, os.path.join(self.work, "pt2"))
+        self.assertTrue(rec["ok"], rec)
+        self.assertEqual(rec["pages"], [1, 1])
+        # nothing of it is left: not beside the output, and the cache entry is as it was
+        self.assertEqual(os.listdir(os.path.join(self.work, "pt2")), [])
+        self.assertEqual(os.listdir(os.path.dirname(self.cached)), ["reference.pdf"])
+
+    def test_the_type3_question_is_answered_for_a_pdf_in_a_hidden_cache(self):
+        # "it can't be told" (True) is what a refused open gave: every v1 entry was made again
+        self.assertFalse(tiers.embeds_type3(self.cached))
+        self.assertEqual(os.listdir(os.path.dirname(self.cached)), ["reference.pdf"])
+
+    def test_the_link_is_removed_when_qpdf_fails(self):
+        bad = os.path.join(os.path.dirname(self.cached), "bad.pdf")
+        with open(bad, "wb") as f:
+            f.write(b"not a PDF\n")
+        out = os.path.join(self.work, "bad.qdf.pdf")
+        with self.assertRaises(tiers.pdftext.PdfError):
+            tiers.normalise_pdf(bad, out)
+        self.assertEqual([n for n in os.listdir(self.work) if n.endswith(".in.pdf")], [])
+
+
 @unittest.skipUnless(shutil.which("qpdf"), "needs qpdf")
 class PT2SizeCap(unittest.TestCase):
     """P5-BOARD-T4: a PDF whose qdf copy is over the cap is a harness error (unmeasured),
@@ -2887,6 +3056,61 @@ class PT2SizeCap(unittest.TestCase):
         cleared = bytes([0xAA, 0b10000000] * 600)
         self.assertEqual(g.stream_digest(nums[0], obj, raw), tiers.sha(cleared))
         self.assertEqual(g.stream_digest(nums[0], obj, raw), tiers.sha(g.stream(nums[0])))
+
+
+@unittest.skipUnless(shutil.which("qpdf"), "needs qpdf")
+class PT2OracleUnreadableIsUnmeasured(unittest.TestCase):
+    """An oracle PDF that qpdf cannot read is P-T2 not measured (a harness error: the tier reads
+    partial), not the engine failing P-T2. On the hosted board of 2026-11-13 to 11-15 qpdf was
+    refused every oracle PDF and 4110 documents "failed" (p5-scoreboard 43723688890)."""
+
+    PDF = (b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages "
+           b"/Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] "
+           b">>\nendobj\ntrailer\n<< /Root 1 0 R /Size 4 >>\n%%EOF\n")
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.good, self.bad = os.path.join(self.d, "good.pdf"), os.path.join(self.d, "bad.pdf")
+        with open(self.good, "wb") as f:
+            f.write(self.PDF)
+        with open(self.bad, "wb") as f:
+            f.write(b"not a PDF\n")
+        self.work = os.path.join(self.d, "pt2")
+
+    def test_an_unreadable_oracle_pdf_is_not_measured(self):
+        with self.assertRaises(tiers.PT2OracleUnreadable) as c:
+            tiers.compare_pt2(self.bad, self.good, self.work)
+        self.assertIn("P-T2 not measured", str(c.exception))
+        self.assertIn("qpdf exit", str(c.exception))
+        self.assertFalse(issubclass(tiers.PT2OracleUnreadable, tiers.pdftext.PdfError))
+        with self.assertRaises(tiers.PT2OracleUnreadable):  # no such file: qpdf's error, or the link's
+            tiers.compare_pt2(os.path.join(self.d, "none.pdf"), self.good, self.work)
+
+    def test_an_unreadable_candidate_pdf_still_fails(self):
+        rec = tiers.compare_pt2(self.good, self.bad, self.work)
+        self.assertIs(rec["ok"], False)
+        self.assertTrue(rec["why"].startswith("candidate PDF: qpdf exit"), rec)
+        self.assertTrue(tiers.compare_pt2(self.good, self.good, self.work)["ok"])
+
+    def test_the_document_is_recorded_as_a_harness_error(self):
+        # what parity.score_safe makes of the exception: excluded under the key the board
+        # counts as unmeasured (scoreboard.UNMEASURED_KEYS), with no level and no P-T verdict
+        import scoreboard
+        doc = {"id": "x", "tier": "fixtures"}
+
+        def score(_doc, _cfg):
+            return tiers.compare_pt2(self.bad, self.good, self.work)
+        old = parity.score
+        parity.score = score
+        try:
+            rec = parity.score_safe(doc, {})
+        finally:
+            parity.score = old
+        self.assertIsNone(rec["level"])
+        self.assertEqual(rec["excluded"].split(":", 1)[0], "harness error")
+        self.assertIn("harness error", scoreboard.UNMEASURED_KEYS)
+        self.assertIn("P-T2 not measured", rec["excluded"])
 
 
 class RowPadding(unittest.TestCase):

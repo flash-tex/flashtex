@@ -44,6 +44,9 @@ struct CaptureView: View {
 
     @State private var photo: PhotosPickerItem?
     @State private var picked: UIImage?
+    /// The picked image's file bytes (Photos, the bundled sample), which keep
+    /// its EXIF orientation; nil for a camera shot (re-encoded when sent).
+    @State private var pickedBytes: Data?
     @State private var pickedSource: CaptureRecord.Source = .photo
     @State private var instructions = PadModel.defaultInstructions[0]
     @State private var problem: String?
@@ -84,12 +87,12 @@ struct CaptureView: View {
             guard let item else { return }
             Task {
                 if let data = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: data) {
-                    picked = img; pickedSource = .photo
+                    picked = img; pickedBytes = data; pickedSource = .photo
                 }
             }
         }
         .fullScreenCover(isPresented: $cameraShown) {
-            CameraPicker { img in picked = img; pickedSource = .photo; cameraShown = false } onCancel: { cameraShown = false }
+            CameraPicker { img in picked = img; pickedBytes = nil; pickedSource = .photo; cameraShown = false } onCancel: { cameraShown = false }
                 .ignoresSafeArea()
         }
         .sheet(isPresented: Binding(get: { capturesOpen && !sidePanel }, set: { if !$0 { capturesOpen = false } })) {
@@ -193,6 +196,8 @@ struct CaptureView: View {
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(model.link.isConnected ? .primary : .secondary)
                     .lineLimit(1).truncationMode(.tail)
+                    .accessibilityLabel("Connection status")
+                    .accessibilityValue(model.link.isConnected ? "Connected to \(model.pairedMac?.macName ?? "Mac")" : "Not connected: \(model.linkStatus)")
                     .accessibilityIdentifier("capture.connection")
                 Group {
                     if let d = model.destination {
@@ -207,6 +212,8 @@ struct CaptureView: View {
             .frame(maxWidth: 300, alignment: .leading)
             if !model.link.isConnected, model.pairedMac != nil, !model.reconnecting {
                 Button("Reconnect") { Task { await model.autoReconnect() } }.buttonStyle(.bordered).controlSize(.small)
+                    .accessibilityLabel("Reconnect to \(model.pairedMac?.macName ?? "Mac")")
+                    .accessibilityValue("Available")
                     .accessibilityIdentifier("capture.reconnect")
             }
             if model.reconnecting { ProgressView().controlSize(.small) }
@@ -269,13 +276,16 @@ struct CaptureView: View {
     @ViewBuilder private func imageSourceButtons(inline: Bool) -> some View {
         if Self.cameraAvailable {
             Button { cameraShown = true } label: { sourceLabel("Camera", "camera", inline) }
+                .accessibilityLabel("Take photo with camera")
                 .accessibilityIdentifier("capture.camera")
         }
         PhotosPicker(selection: $photo, matching: .images) {
             sourceLabel(Self.cameraAvailable ? "Photo…" : "Photo… (no camera here)", "photo", inline)
         }
+        .accessibilityLabel("Choose photo from library")
         .accessibilityIdentifier("capture.photo")
         Button { loadSample() } label: { sourceLabel("Sample image", "photo.on.rectangle", inline) }
+            .accessibilityLabel("Load sample image")
             .accessibilityIdentifier("capture.sample")
     }
 
@@ -328,6 +338,8 @@ struct CaptureView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(sending)
+                .accessibilityLabel("Send capture")
+                .accessibilityValue(sending ? "Sending" : model.link.isConnected ? "Ready to send" : "Disabled, not connected")
                 .accessibilityIdentifier("capture.send")
             }
             if let p = problem {
@@ -401,16 +413,16 @@ struct CaptureView: View {
     func loadSample() {
         guard let url = Bundle.main.url(forResource: "sample-capture", withExtension: "png"), let data = try? Data(contentsOf: url),
               let img = UIImage(data: data) else { problem = "sample-capture.png missing from bundle"; return }
-        picked = img; pickedSource = .sample
+        picked = img; pickedBytes = data; pickedSource = .sample
     }
 
     /// Renders the canvas (or the picked image) to PNG; the model validates,
     /// drafts and sends in one step (`PadModel.sendNow`).
     func send() async {
         problem = nil
-        guard let (png, source, size) = renderCapture() else { return }
         sending = true
         defer { sending = false }
+        guard let (png, source, size) = await renderCapture() else { return }
         switch await model.sendNow(png: png, source: source, instructions: instructions, pixelSize: (width: size.0, height: size.1)) {
         case .success:
             canvas.toolsVisible = false // hide the PencilKit tool picker so the status list is readable
@@ -421,10 +433,22 @@ struct CaptureView: View {
         }
     }
 
-    func renderCapture() -> (Data, CaptureRecord.Source, (Int, Int))? {
+    /// A picked photo is converted off the main actor (`CaptureImage`):
+    /// upright, longest side ≤ 4096 px, within the Mac's 8 MiB. Encoding it
+    /// as it was (`pngData()`) made a 12 MP camera shot a 14–40 MB PNG that
+    /// validation refused, and dropped its orientation.
+    func renderCapture() async -> (Data, CaptureRecord.Source, (Int, Int))? {
         if let img = picked {
-            guard let d = img.pngData() else { problem = "could not encode the image as PNG"; return nil }
-            return (d, pickedSource, (Int(img.size.width * img.scale), Int(img.size.height * img.scale)))
+            let source = pickedSource, bytes = pickedBytes
+            let prepared = await Task.detached(priority: .userInitiated) { () -> Result<CaptureImage.Prepared, CaptureImage.Failure> in
+                // A camera shot has no file yet: JPEG keeps its orientation as EXIF.
+                guard let data = bytes ?? img.jpegData(compressionQuality: 0.95) else { return .failure(.unreadable) }
+                return CaptureImage.sendablePNG(from: data)
+            }.value
+            switch prepared {
+            case .success(let p): return (p.png, source, (p.width, p.height))
+            case .failure(let why): problem = "\(why)"; return nil
+            }
         }
         switch canvas.renderPNG() {
         case .success(let r): return (r.png, .pencil, r.pixels)
@@ -507,6 +531,38 @@ struct CameraPicker: UIViewControllerRepresentable {
     }
 }
 
+/// A capture's thumbnail: decoded once, off the main actor, then drawn
+/// from `CaptureThumbnails` on every re-render (the list re-renders on each
+/// outcome poll; decoding the full PNG in the row's body cost a full-size
+/// decode per row per poll on the main thread).
+struct CaptureThumbnail: View {
+    let id: String
+    let png: Data
+    let thumbnails: CaptureThumbnails
+    @State private var image: CGImage?
+
+    init(id: String, png: Data, thumbnails: CaptureThumbnails) {
+        self.id = id; self.png = png; self.thumbnails = thumbnails
+        _image = State(initialValue: thumbnails.cached(id))
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(decorative: image, scale: 1).resizable().scaledToFit()
+            } else {
+                Color.white
+            }
+        }
+        .frame(width: 72, height: 54).background(Color.white).border(.gray.opacity(0.3))
+        .task(id: id) {
+            guard image == nil else { return }
+            let id = id, png = png, thumbnails = thumbnails
+            image = await Task.detached(priority: .utility) { thumbnails.thumbnail(id: id, png: png) }.value
+        }
+    }
+}
+
 struct CapturesList: View {
     @EnvironmentObject var model: PadModel
 
@@ -516,9 +572,7 @@ struct CapturesList: View {
                 if model.captures.isEmpty { Text("none yet").foregroundStyle(.secondary) }
                 ForEach(model.captures) { c in
                     HStack(alignment: .top) {
-                        if let img = UIImage(data: c.png) {
-                            Image(uiImage: img).resizable().scaledToFit().frame(width: 72, height: 54).background(Color.white).border(.gray.opacity(0.3))
-                        }
+                        CaptureThumbnail(id: c.id, png: c.png, thumbnails: model.thumbnails)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(c.id).font(.caption.monospaced())
                             Text("\(c.source.rawValue) · \(c.png.count) bytes · “\(c.instructions)”").font(.caption).foregroundStyle(.secondary)

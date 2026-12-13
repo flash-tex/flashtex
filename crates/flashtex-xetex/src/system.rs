@@ -873,6 +873,70 @@ pub fn set_no_pdf(g: &mut Globals, on: bool) {
 /// XeTeX's `BANNER` (xetexextra.h), the same text as xetex.web's banner.
 pub const BANNER: &str = "This is XeTeX, Version 3.141592653-2.6-0.999998";
 
+/// `-help`: texmfmp-help.h's XETEXHELP as TeX Live 2026's `xetex --help`
+/// prints it, as the pdfTeX engine's `HELP` is pdfTeX's: without the options
+/// this engine refuses, which its last line names instead of the address
+/// for bug reports.
+pub const HELP: &str = r#"Usage: xetex [OPTION]... [TEXNAME[.tex]] [COMMANDS]
+   or: xetex [OPTION]... \FIRST-LINE
+   or: xetex [OPTION]... &FMT ARGS
+  Run XeTeX on TEXNAME, usually creating TEXNAME.pdf.
+  Any remaining COMMANDS are processed as XeTeX input, after TEXNAME is read.
+  If the first line of TEXNAME is %&FMT, and FMT is an existing .fmt file,
+  use it.  Else use `NAME.fmt', where NAME is the program invocation name,
+  most commonly `xetex'.
+
+  Alternatively, if the first non-option argument begins with a backslash,
+  interpret all non-option arguments as a line of XeTeX input.
+
+  Alternatively, if the first non-option argument begins with a &, the
+  next word is taken as the FMT to read, overriding all else.  Any
+  remaining arguments are processed as above.
+
+  If no arguments or options are specified, prompt for input.
+
+-cnf-line=STRING        parse STRING as a configuration file line
+-etex                   enable e-TeX extensions
+[-no]-file-line-error   disable/enable file:line:error style messages
+-fmt=FMTNAME            use FMTNAME instead of program name or a %& line
+-halt-on-error          stop processing at the first error
+-ini                    be xeinitex, for dumping formats; this is implicitly
+                          true if the program name is `xeinitex'
+-interaction=STRING     set interaction mode (STRING=batchmode/nonstopmode/
+                          scrollmode/errorstopmode)
+-jobname=STRING         set the job name to STRING
+-output-comment=STRING  use STRING for XDV file comment instead of date
+-output-directory=DIR   use existing DIR as the directory to write files in
+-output-driver=CMD      use CMD as the XDV-to-PDF driver instead of xdvipdfmx
+-no-pdf                 generate XDV (extended DVI) output rather than PDF
+[-no]-parse-first-line  disable/enable parsing of first line of input file
+-papersize=STRING       set PDF media size to STRING
+-progname=STRING        set program (and fmt) name to STRING
+-recorder               enable filename recorder
+[-no]-shell-escape      disable/enable \write18{SHELL COMMAND}
+-shell-restricted       enable restricted \write18
+-translate-file=TCXNAME (ignored)
+-8bit                   make all characters printable, don't use ^^X sequences
+-help                   display this help and exit
+-version                output version information and exit
+
+Not implemented by this engine yet: -kpathsea-debug, -mktex, -no-mktex,
+-mltex, -src-specials, -synctex.
+"#;
+
+/// XeTeX's command line for the pdfTeX engine's parser
+/// (`flashtex_engine::cli::parse_as`): texmfmp.c's `long_options[]` for
+/// XeTeX lack pdfTeX's `-draftmode`, `-enc`, `-ipc`, `-ipc-start` and
+/// `-output-format` (getopt calls them unrecognized) and have `-no-pdf`,
+/// `-output-driver` and `-papersize` (xetexextra.c; `crate::driver` reads
+/// them); `-help` and `-version` are XeTeX's.
+pub const CLI: flashtex_engine::cli::Program = flashtex_engine::cli::Program {
+    without: &["draftmode", "enc", "ipc", "ipc-start", "output-format"],
+    with: &[("no-pdf", 0), ("output-driver", 1), ("papersize", 1)],
+    help: HELP,
+    version: version_text,
+};
+
 /// `-version`.
 pub fn version_text() -> String {
     "XeTeX 3.141592653-2.6-0.999998 (FlashTeX XeTeX port, phase S0)\n\
@@ -1005,9 +1069,18 @@ fn utf16_to_name(units: &[i32]) -> Vec<u8> {
 
 /// The run's file lookup: `kpse_find_file(name, format, must_exist)` the way
 /// web2c's `open_input` asks it, through the pdfTeX engine's resolver.
+///
+/// A font metric file that must exist is asked for with `must_exist`, as
+/// `open_input` asks: kpathsea then runs `mktextfm` for a name it does not
+/// find (an EC or Sauter font at a size without a TFM file is made on the
+/// spot), and writes `mktextfm NAME` to `missfont.log` when that fails.
+/// A format file keeps the plain lookup: for a missing one kpathsea would
+/// run `mktexfmt`, which is not taken up here.
 fn lookup(name: &str, format: Format, must_exist: bool) -> Option<String> {
     if format == Format::Tex && must_exist {
         flashtex_engine::system::find_input(name)
+    } else if format == Format::Tfm && must_exist {
+        flashtex_engine::system::find_file_must_exist(name, format)
     } else {
         flashtex_engine::system::find_file(name, format)
     }
@@ -1020,9 +1093,15 @@ impl Globals {
         self.name_of_file[..n].to_vec()
     }
 
-    /// The same as a `String` (a name that is not UTF-8 is read lossily).
+    /// The same as a `String` (a name that is not UTF-8 is read lossily),
+    /// as web2c's C side sees it (`nameoffile + 1`, a C string): it ends at
+    /// a NUL (`^^@`) in the name, so `\input b^^@zz` reads `b.tex` and
+    /// `\openout1=w^^@x.tex` writes `w`, as XeTeX does. `make_utf16_name`
+    /// and the strings TeX keeps use the whole name (`raw_name_bytes`).
     pub(crate) fn raw_file_name(&self) -> String {
-        String::from_utf8_lossy(&self.raw_name_bytes()).into_owned()
+        let bytes = self.raw_name_bytes();
+        let c = bytes.split(|&b| b == 0).next().unwrap_or_default();
+        String::from_utf8_lossy(c).into_owned()
     }
 
     /// Replace `name_of_file` by `name` (UTF-8), as web2c does after opening
@@ -1094,7 +1173,8 @@ impl Globals {
         let name = self.raw_file_name();
         let absolute = name.starts_with('/');
         let mut fname = name.clone();
-        if let Some(dir) = run().output_directory {
+        let out_dir = run().output_directory;
+        if let Some(dir) = &out_dir {
             if !absolute {
                 fname = format!("{dir}/{name}");
             }
@@ -1105,6 +1185,15 @@ impl Globals {
             r.guard_out(&fname);
         }
         let mut f = File::create(&fname).ok();
+        if f.is_none() && !absolute {
+            // (the host's runs: `chapters/one.aux` under the output
+            // directory, `flashtex_engine::system::make_output_subdir`)
+            if let Some(dir) = &out_dir {
+                if flashtex_engine::system::make_output_subdir(dir, &name) {
+                    f = File::create(&fname).ok();
+                }
+            }
+        }
         if f.is_none() && !absolute {
             if let Some(out) = texmf_var("TEXMFOUTPUT").filter(|v| !v.is_empty()) {
                 fname = format!("{out}/{name}");
@@ -1404,6 +1493,33 @@ impl Globals {
             eprintln!("Please increase buf_size in texmf.cnf.");
             exit_process(self, 1);
         }
+        // `\XeTeXinputnormalization` 1 (NFC) or 2 (NFD): C reads the line
+        // into `utf32Buf` and `apply_normalization` writes the normalized
+        // characters at `first` and sets `last`; any other value reads the
+        // line as it is (TeX Live 2026's xetex leaves the line alone for 3
+        // and -1). TECkit failing, a result longer than the room left in
+        // `buffer` included, is C's `buffer_overflow`.
+        let norm = self.get_input_normalization_state();
+        if norm == 1 || norm == 2 {
+            let text: Vec<u32> = self.buffer[self.first as usize..self.last as usize]
+                .iter()
+                .map(|&c| c as u32)
+                .collect();
+            let room = (buf_size - self.first).max(0) as usize;
+            match self.normalize_utf32(&text, norm == 2, room) {
+                Some(out) => {
+                    for (k, c) in out.iter().enumerate() {
+                        self.buffer[self.first as usize + k] = *c as i32;
+                    }
+                    self.last = self.first + out.len() as i32;
+                }
+                None => {
+                    eprintln!("! Unable to read an entire line---bufsize={buf_size}.");
+                    eprintln!("Please increase buf_size in texmf.cnf.");
+                    exit_process(self, 1);
+                }
+            }
+        }
         if i == b'\r' as i32 {
             f.skip_next_lf = true;
         }
@@ -1515,12 +1631,11 @@ impl Globals {
                 return false;
             }
             self.host.full_name_of_file = Some(s.clone());
-            let Ok(mut child) = std::process::Command::new("/bin/sh")
-                .arg("-c")
-                .arg(cmd)
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-            else {
+            // texmfmp.c's `runpopen`, as the pdfTeX engine runs it: in
+            // restricted mode (`-shell-restricted`, or texmf.cnf's
+            // `shell_escape = p`) only a command in `shell_escape_commands`
+            // runs; any other is refused, as `\write18` refuses it.
+            let Some(mut child) = flashtex_engine::system::run_popen_in(cmd) else {
                 return false;
             };
             let Some(out) = child.stdout.take() else {
@@ -1528,6 +1643,14 @@ impl Globals {
             };
             f.input = Some(TextIn::Pipe(BufReader::new(out)));
             f.child = Some(child);
+            // texmfmp.c's `u_open_in_or_pipe` sniffs no byte order mark
+            // on a pipe (it cannot rewind one): `AUTO` is UTF-8 there, and
+            // the command's first bytes are the first line's.
+            f.err = 0;
+            f.at_eof = false;
+            let mode = if in_mode == AUTO { UTF8 } else { in_mode };
+            self.set_input_file_encoding(f, mode, encoding_data);
+            return true;
         } else {
             let must_exist = self.host.tex_input_type;
             let Some(name) = self.input_path(Format::Tex, must_exist) else {
@@ -1831,6 +1954,15 @@ impl Globals {
         if s.is_empty() {
             return self.empty_string();
         }
+        // texmfmp.h's `checkpoolpointer(poolptr, len)`, with the C string's
+        // length in bytes: no TeX error, the message on stderr and
+        // `exit(1)` (TeX Live 2026's xetex: `string pool overflow [6250000
+        // bytes]`, nothing in a log, exit status 1).
+        let pool_size = crate::generated::consts::pool_size;
+        if self.pool_ptr as usize + s.len() >= pool_size as usize {
+            eprint!("\nstring pool overflow [{pool_size} bytes]\n");
+            exit_process(self, 1);
+        }
         for c in decode_utf8_lenient(s) {
             if c > 0xffff {
                 let r = c - 0x10000;
@@ -1937,10 +2069,24 @@ impl Globals {
         let n = self.raw_file_name();
         name_ok(&n, "openin_any", 'a')
     }
-    /// kpathsea's `kpse_out_name_ok` (texmf.cnf's `openout_any`).
+    /// kpathsea's `kpse_out_name_ok` (texmf.cnf's `openout_any`), asked of
+    /// the run's kpathsea instance, as the pdfTeX engine asks it; a refusal
+    /// is kpathsea's message on stderr after `argv[0]` as given:
+    /// `/path/xetex: Not writing to ../x.tex (openout_any = p; no extended
+    /// check).` (tex-file.c, #2453).
     pub fn kpse_out_name_ok(&mut self) -> bool {
         let n = self.raw_file_name();
-        name_ok(&n, "openout_any", 'p')
+        if flashtex_engine::system::out_name_ok_silent(&n) {
+            return true;
+        }
+        let choice = texmf_var("openout_any").unwrap_or_else(|| "p".into());
+        eprint!(
+            "\n{}: Not writing to {} (openout_any = {}; no extended check).\n",
+            invocation_name(),
+            n,
+            choice
+        );
+        false
     }
     /// `-output-comment` (texmfmp.c truncates it to 255 bytes), or -1.
     pub fn output_comment_length(&mut self) -> i32 {
@@ -1963,9 +2109,18 @@ impl Globals {
         let cmd = utf16_to_name(&units);
         flashtex_engine::system::runsystem(&cmd)
     }
-    /// texmfmp.c's `calledit`: the editor is not run in phase S0; the
-    /// program ends as TeX Live's does after the editor.
-    pub fn call_edit(&mut self, _s: i32, _l: i32, _n: i32) {
+    /// texmfmp.c's `calledit` (tex.ch [51.1333]), after `E` at an error
+    /// prompt: the editor command of `TEXEDIT` run as the pdfTeX engine runs
+    /// it (`flashtex_engine::system::run_editor`), then the program ends
+    /// with status 1. Its `%s` is `Xchr(filename[i])` for each UTF-16 unit
+    /// of the name, and xetex.h's `Xchr(x)` is `x` stored in a `char`: the
+    /// unit's low byte (`é日.tex` gives the bytes E9 E5 `.tex`, as TeX
+    /// Live's XeTeX does). The input files are only read; the process ends.
+    pub fn call_edit(&mut self, s: i32, l: i32, n: i32) {
+        let name: Vec<u8> = (s..s + l)
+            .map(|k| self.str_pool[k as usize] as u8)
+            .collect();
+        flashtex_engine::system::run_editor(&name, n);
         exit_process(self, 1)
     }
 }

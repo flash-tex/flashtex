@@ -13,8 +13,12 @@
 #   tests     cargo test --release -p flashtex-engine with
 #             FLASHTEX_REQUIRE_TEXLIVE=1, so a test that would skip for want
 #             of TeX Live fails instead
+#   replay    BOX-MEMO and D9 replay: tools/fuzz-replay's fixed seeds run off,
+#             on and verify under each system and must agree, and its D9
+#             fault injection must be seen (under 30 s; not in the default
+#             set: CI's lockstep shard runs it). Needs `build` first
 #
-# and two nightly steps (nightly.yml), not in the default set:
+# and three nightly steps (nightly.yml), not in the default set:
 #
 #   t2        T2: the LaTeX team's suites (tools/latex-suites, fetched at
 #             their pinned SHAs) through TeX Live's pdftex and through the
@@ -25,6 +29,13 @@
 #             must equal a from-scratch compile after every edit; each
 #             fixtures/multipass document, with the bibtex/makeindex runs
 #             its PASSES file gives, must equal its from-scratch sequence
+#   fuzz      T6: tools/fuzz/nightly.py, every fuzzer (lockstep-seeded and
+#             document-level differential runs against TeX Live's pdftex,
+#             and the file-parser fuzzers in tools/fuzz/parsers, as listed in
+#             nightly.py's FUZZERS) inside a wall-clock budget of
+#             $FLASHTEX_FUZZ_MINUTES (default 60) minutes; fails on a finding
+#             not in tools/fuzz/known-findings.json or a harness failure.
+#             Needs `build` first
 #
 # Usage: scripts/engine-parity.sh [--jobs N] [--shard K/N] [--work DIR] [STEP...]
 # Default steps: build lockstep parity tests. A step after `build` reuses the
@@ -57,7 +68,7 @@ while [[ $# -gt 0 ]]; do
     --work) WORK="${2:?--work needs a directory}"; shift 2 ;;
     --shard) SHARD="${2:?--shard needs K/N}"; shift 2 ;;
     -h|--help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
-    build|lockstep|parity|tests|t2|soundness) STEPS+=("$1"); shift ;;
+    build|lockstep|parity|tests|replay|t2|soundness|fuzz) STEPS+=("$1"); shift ;;
     *) echo "engine-parity.sh: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -105,7 +116,15 @@ declare -a T_NAMES=() T_SECS=()
 timed() {
   local name="$1"; shift
   local t0=$SECONDS rc=0
-  ( "$@" ) || rc=$?
+  # `set -e` inside, and NOT as the left side of `||`: there bash ignores
+  # errexit in the whole subshell, so a step's status was its LAST command's
+  # and a failure before it (a `cargo build` that failed, then a stale
+  # cached binary copied) passed the step; the engine tests' shards passed
+  # with FAILED tests in their logs from 2026-10-05 to #2085 (lane GATES).
+  set +e
+  ( set -e; "$@" )
+  rc=$?
+  set -e
   local dt=$(( SECONDS - t0 ))
   echo "TIME $name ${dt}s rc=$rc"
   T_NAMES+=("$name$([[ $rc -eq 0 ]] || echo ' (FAILED)')"); T_SECS+=("$dt")
@@ -191,11 +210,19 @@ step_tests() {
     done
     echo "test targets of slice $SHARD: ${sel[*]}"
   fi
-  FLASHTEX_REQUIRE_TEXLIVE=1 cargo test --release --locked -p flashtex-engine --no-fail-fast ${sel[@]+"${sel[@]}"}
+  # The status is kept and returned, so the doc tests still run after a
+  # failing test target (errexit in `timed` would stop the step there).
+  # Until #2085 and #2088 the step returned the `if` below's status (0 when
+  # it does not run its body, else the doc tests'): every failing engine
+  # test passed its shard, rc=0 with a test FAILED in the log, from
+  # 30158e6ab (2026-10-05) to #2489.
+  local rc=0
+  FLASHTEX_REQUIRE_TEXLIVE=1 cargo test --release --locked -p flashtex-engine --no-fail-fast ${sel[@]+"${sel[@]}"} || rc=$?
   # A target selection leaves out the doc tests: slice 0 runs them.
   if (( SHARD_N > 1 && SHARD_K == 0 )); then
-    FLASHTEX_REQUIRE_TEXLIVE=1 cargo test --release --locked -p flashtex-engine --doc
+    FLASHTEX_REQUIRE_TEXLIVE=1 cargo test --release --locked -p flashtex-engine --doc || rc=$?
   fi
+  return "$rc"
 }
 
 step_t2() {
@@ -226,9 +253,34 @@ step_t2() {
   python3 tools/latex-suites/compare_failures.py "$WORK/t2-reference.txt" "$WORK/t2-engine.txt"
 }
 
+step_replay() {
+  [[ -x "$INITEX" ]] || die "no engine in $WORK: run the build step first"
+  FUZZ_REPLAY_ENGINE="$INITEX" python3 -m unittest discover -s tools/fuzz-replay -p 'test_*.py' -v
+}
+
 step_soundness() {
   FLASHTEX_REQUIRE_TEXLIVE=1 cargo test --release --locked -p flashtex-engine --test host_incremental \
     -- --ignored --exact every_fixture_edits_equal_scratch_compiles --nocapture
+}
+
+step_fuzz() {
+  need_engine
+  # nightly.py's own exit codes: 0 nothing new (known and both-engine findings
+  # only), 1 a new finding, 2 a harness failure (a fuzzer over its share of
+  # the budget, or an engine left running). --seed defaults to days since
+  # 1970 (UTC), so each night differs and summary.json names the seed that
+  # replays it.
+  local rc=0
+  FLASHTEX_FORMATS="$FMT" FLASHTEX_POOL="$POOL" \
+    python3 tools/fuzz/nightly.py --candidate "$ENG/pdftex" --oracle "$PDFTEX" \
+      --out "$WORK/fuzz" --budget-minutes "${FLASHTEX_FUZZ_MINUTES:-60}" || rc=$?
+  # summary.md has no final newline; end the line so the next one starts fresh.
+  if [[ -f "$WORK/fuzz/summary.md" ]]; then cat "$WORK/fuzz/summary.md"; echo; fi
+  case $rc in
+    0) ;;
+    1) die "T6: new fuzz finding(s); the inputs are under $WORK/fuzz (summary.md lists them)" ;;
+    *) die "T6: the fuzz harness failed (nightly.py exit $rc)" ;;
+  esac
 }
 
 # The timings table, also when a step fails: a red run still says how far it got.
@@ -241,6 +293,7 @@ summary() {
     echo "|---|---:|"
     for i in "${!T_NAMES[@]}"; do echo "| ${T_NAMES[$i]} | ${T_SECS[$i]} |"; done
     if [[ -f "$WORK/parity/report.md" ]]; then echo; sed -n '1,40p' "$WORK/parity/report.md"; fi
+    if [[ -f "$WORK/fuzz/summary.md" ]]; then echo; sed -n '1,60p' "$WORK/fuzz/summary.md"; fi
   } >>"$GITHUB_STEP_SUMMARY"
 }
 trap summary EXIT

@@ -18,6 +18,16 @@ pub struct Globals {
     pub xchr: [u8; 256],
     // §20
     pub xprn: crate::arena::Arr<bool>,
+    // §20
+    pub mubyte_write: crate::arena::Arr<str_number>,
+    // §20
+    pub no_convert: bool,
+    // §20
+    pub active_noconvert: bool,
+    // §20
+    pub special_printing: bool,
+    // §20
+    pub message_printing: bool,
     // §26
     pub name_of_file: [u8; 1024],
     // §26
@@ -1178,118 +1188,124 @@ pub struct Globals {
     pub mltex_p: bool,
     // §1886
     pub mltex_enabled_p: bool,
-    // §1894
+    // §1895
     pub synctex_tag_counter: i32,
-    // §1900
+    // §1901
     pub error_line: i32,
-    // §1900
+    // §1901
     pub half_error_line: i32,
-    // §1900
+    // §1901
     pub max_print_line: i32,
-    // §1900
+    // §1901
     pub file_line_error_style_p: bool,
-    // §1900
+    // §1901
     pub halt_on_error_p: bool,
-    // §1900
+    // §1901
     pub halting_on_error_p: bool,
-    // §1900
+    // §1901
     pub parse_first_line_p: bool,
-    // §1900
+    // §1901
     pub dump_line: bool,
-    // §1900
+    // §1901
     pub eight_bit_p: bool,
-    // §1900
+    // §1901
     pub translate_filename_p: bool,
-    // §1900
+    // §1901
     pub kpse_make_tex_discard_errors: bool,
-    // §1908
+    // §1909
     pub ckpt_request: i32,
-    // §1908
+    // §1909
     pub ckpt_arm_cs: halfword,
-    // §1908
+    // §1909
     pub ckpt_arm_level: i32,
-    // §1908
+    // §1909
     pub dorm_level: i32,
-    // §1908
+    // §1909
     pub pop_watch: i32,
-    // §1908
+    // §1909
     pub dorm_fired: i32,
-    // §1908
+    // §1909
     pub ckpt_resuming: bool,
-    // §1908
+    // §1909
     pub ckpt_on_shipout: i32,
-    // §1908
+    // §1909
     pub ckpt_on_segment: i32,
-    // §1908
+    // §1909
     pub ckpt_on_arm: i32,
-    // §1910
+    // §1911
     pub rs_on: bool,
-    // §1910
+    // §1911
     pub rs_seen: crate::arena::Arr<bool>,
-    // §1913
-    pub dl_side: crate::arena::Arr<memory_word>,
     // §1914
+    pub dl_side: crate::arena::Arr<memory_word>,
+    // §1915
     pub macro_prof_on: bool,
-    // §1915
+    // §1916
     pub intr_on: bool,
-    // §1915
+    // §1916
     pub intr_at_switch: bool,
-    // §1915
+    // §1916
     pub intr_rec_on: bool,
-    // §1915
+    // §1916
     pub intr_all: bool,
-    // §1915
+    // §1916
     pub intr_weak: bool,
-    // §1915
+    // §1916
     pub intr_state: crate::arena::Arr<i32>,
-    // §1915
+    // §1916
     pub intr_cand: crate::arena::Arr<i32>,
-    // §1915
+    // §1916
     pub intr_watch: crate::arena::Arr<i32>,
-    // §1915
+    // §1916
     pub intr_seen: crate::arena::Arr<i32>,
-    // §1915
+    // §1916
     pub intr_pre: crate::arena::Arr<memory_word>,
-    // §1915
+    // §1916
     pub intr_data: crate::arena::Arr<i32>,
-    // §1920
+    // §1921
     pub ls_nest_tag: crate::arena::Arr<i32>,
-    // §1920
+    // §1921
     pub ls_grp_tag: crate::arena::Arr<i32>,
-    // §1920
+    // §1921
     pub ls_cond_tag: crate::arena::Arr<i32>,
-    // §1920
+    // §1921
     pub ls_cond_depth: i32,
-    // §1920
+    // §1921
     pub ls_taints: i32,
-    // §1920
+    // §1921
     pub ls_taint_bits: i32,
-    // §1920
+    // §1921
     pub ls_the_def: bool,
-    // §1920
+    // §1921
     pub ls_def_reads: bool,
-    // §1920
+    // §1921
     pub ls_tag_file: crate::arena::Arr<str_number>,
-    // §1924
+    // §1925
     pub bm_on: bool,
-    // §1924
+    // §1925
     pub bm_rec_on: bool,
-    // §1924
+    // §1925
     pub bm_at_switch: bool,
-    // §1924
+    // §1925
     pub bm_cand: crate::arena::Arr<bool>,
-    // §1924
+    // §1925
     pub bm_font_version: i32,
-    // §1924
+    // §1925
     pub bm_hyph_version: i32,
     /// The word space every `Arr` above lives in (crates/flashtex-engine/src/arena.rs).
     pub arena: crate::arena::Arena,
+    /// The engine's state outside the word space (`--host-state`).
+    pub host: crate::csindex::Host,
 }
 
 /// Bytes of the scalar globals' region at the start of the word space.
 pub const SCALAR_BYTES: usize = 0
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<[u8; 256]>()
+    + crate::arena::slot::<bool>()
+    + crate::arena::slot::<bool>()
+    + crate::arena::slot::<bool>()
+    + crate::arena::slot::<bool>()
     + crate::arena::slot::<[u8; 1024]>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
@@ -1807,6 +1823,7 @@ impl Globals {
         let mut __plan = crate::arena::Plan::new(SCALAR_BYTES);
         let __r_xord = __plan.reserve::<ASCII_code>("xord", 256);
         let __r_xprn = __plan.reserve::<bool>("xprn", 256);
+        let __r_mubyte_write = __plan.reserve::<str_number>("mubyte_write", 256);
         let __r_buffer = __plan.reserve::<ASCII_code>("buffer", 200001);
         let __r_str_pool = __plan.reserve::<packed_ASCII_code>("str_pool", 6250001);
         let __r_str_start = __plan.reserve::<pool_pointer>("str_start", 500001);
@@ -1987,6 +2004,11 @@ impl Globals {
             xord: __arena.arr(__r_xord, 256),
             xchr: [0u8; 256],
             xprn: __arena.arr(__r_xprn, 256),
+            mubyte_write: __arena.arr(__r_mubyte_write, 256),
+            no_convert: false,
+            active_noconvert: false,
+            special_printing: false,
+            message_printing: false,
             name_of_file: [0u8; 1024],
             name_length: 0,
             buffer: __arena.arr(__r_buffer, 200001),
@@ -2620,6 +2642,7 @@ impl Globals {
             bm_font_version: 0,
             bm_hyph_version: 0,
             arena: __arena,
+            host: Default::default(),
         })
     }
 
@@ -2628,6 +2651,10 @@ impl Globals {
     pub fn visit_scalars<V: crate::arena::Visit>(&mut self, v: &mut V) {
         v.pod(&mut self.bad);
         v.pod(&mut self.xchr);
+        v.pod(&mut self.no_convert);
+        v.pod(&mut self.active_noconvert);
+        v.pod(&mut self.special_printing);
+        v.pod(&mut self.message_printing);
         v.pod(&mut self.name_of_file);
         v.pod(&mut self.name_length);
         v.pod(&mut self.first);

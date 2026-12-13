@@ -42,7 +42,7 @@ use crate::system::{self, FileRead, ReadLog, StatSig, Stream};
 use std::collections::HashMap;
 
 /// v1: the first.
-pub const MAGIC: &[u8] = b"flashtex S1 v1";
+pub const MAGIC: &[u8] = b"flashtex S1 v2";
 
 /// A read of the journal between S₀ and S₁: `system::FileRead` without its
 /// content (path, hash, signature, (closed_at, written_before, stamp, size)).
@@ -188,6 +188,7 @@ impl S0Chunks {
             Vec::<String>::dec(&mut r)?;
             u64::dec(&mut r)?;
             u64::dec(&mut r)?;
+            Vec::<crate::displaylist::KeptForm>::dec(&mut r)?;
             let present = Vec::<u32>::dec(&mut r)?;
             let pages = Vec::<u32>::dec(&mut r)?;
             let data_off = (8 + hlen).next_multiple_of(S0_PAGE);
@@ -603,6 +604,7 @@ impl File {
             return Err("S1 file: its counts do not match its record".into());
         }
         h.key.check(clock, first_line)?;
+        h.key.check_config()?;
         h.key.check_arm()?;
         for (p, len, bytes, hash) in &h.outputs {
             if bytes.is_none() && hash_prefix(p, *len).ok() != Some(*hash) {
@@ -653,6 +655,8 @@ impl File {
             g.arena.write_through(off as usize, &v.to_le_bytes());
         }
         g.fill_scalars();
+        // (its version words are its writer's: `boxmemo::opened`)
+        crate::boxmemo::opened(g);
         crate::displaylist::restored();
         for (p, len, d, _) in &h.outputs {
             match d {

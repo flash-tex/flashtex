@@ -134,12 +134,18 @@ struct E<'a> {
     /// `--inline NAME=always|never` (main.rs): routine name -> attribute.
     inline: HashMap<String, String>,
     /// `--array-view` (main.rs): the fixed-length arena arrays a routine
-    /// indexes through a local view (`crate::arena::ArrView`), and whether
-    /// the routine being emitted does.
-    views: HashSet<String>,
+    /// indexes through a local view (`crate::arena::ArrView`), each with its
+    /// length (a Rust expression of type `usize`: the view's const
+    /// parameter), and whether the routine being emitted does.
+    views: HashMap<String, String>,
     view_on: bool,
     /// The views the routine being emitted uses.
     used_views: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// `--total-division` (main.rs): `div` and `mod` by a divisor that may
+    /// be 0 or -1 never panic (`int_div`).
+    total_division: bool,
+    /// `--exact-abs` (main.rs): see `exact_abs`.
+    exact_abs_on: bool,
 }
 
 /// How a global is stored.
@@ -597,7 +603,7 @@ impl<'a> E<'a> {
     fn view_of(&self, b: &Expr) -> Option<String> {
         match b {
             Expr::Var(g)
-                if self.view_on && self.views.contains(g) && self.lookup_local(g).is_none() =>
+                if self.view_on && self.views.contains_key(g) && self.lookup_local(g).is_none() =>
             {
                 self.used_views.borrow_mut().insert(g.clone());
                 Some(format!("__av_{}", rid(g)))
@@ -748,8 +754,7 @@ impl<'a> E<'a> {
                 "=" => format!("({x} == {y})"),
                 "<>" => format!("({x} != {y})"),
                 "<" | ">" | "<=" | ">=" => format!("({x} {o} {y})"),
-                "div" => format!("({x} / {y})"),
-                "mod" => format!("({x} % {y})"),
+                "div" | "mod" => self.int_div(o, x, b, y),
                 "+" => format!("({x}).wrapping_add({y})"),
                 "-" => format!("({x}).wrapping_sub({y})"),
                 "*" => format!("({x}).wrapping_mul({y})"),
@@ -768,14 +773,24 @@ impl<'a> E<'a> {
                 self.ex(x)
             }
         };
+        // `--exact-abs`: an integer `abs` compared, or divided, as its exact
+        // value (see `exact_abs`).
+        let wide = |x: &Expr| match self.exact_abs(x) {
+            Some(s) => s,
+            None => format!("(({}) as i64)", self.ex(x)),
+        };
+        let exact = !real && (self.exact_abs(a).is_some() || self.exact_abs(b).is_some());
         match o {
             "=" => format!("({} == {})", ca(a), ca(b)),
             "<>" => format!("({} != {})", ca(a), ca(b)),
+            "<" | ">" | "<=" | ">=" if exact => format!("({} {o} {})", wide(a), wide(b)),
             "<" | ">" | "<=" | ">=" => format!("({} {o} {})", ca(a), ca(b)),
             "and" => format!("({} && {})", self.cond(a), self.cond(b)),
             "or" => format!("({} || {})", self.cond(a), self.cond(b)),
-            "div" => format!("({} / {})", self.ex(a), self.ex(b)),
-            "mod" => format!("({} % {})", self.ex(a), self.ex(b)),
+            "div" | "mod" if self.exact_abs(a).is_some() => {
+                format!("({} as i32)", self.int_div(o, wide(a), b, wide(b)))
+            }
+            "div" | "mod" => self.int_div(o, self.ex(a), b, self.ex(b)),
             // Pascal's `/` is real division whatever the operands are.
             "/" => {
                 let f = |x: &Expr| {
@@ -1900,6 +1915,8 @@ pub fn emit(
     inline: &[(String, String)],
     array_views: &[String],
     translate: &[String],
+    total_division: bool,
+    exact_abs: bool,
 ) -> Result<(), String> {
     for (n, _) in inline {
         if !p.routines.iter().any(|r| r.name == *n) {
@@ -1973,9 +1990,11 @@ pub fn emit(
         arena_globals: HashMap::new(),
         index_type: index_type.map(str::to_string),
         inline: inline.iter().cloned().collect(),
-        views: HashSet::new(),
+        views: HashMap::new(),
         view_on: false,
         used_views: std::cell::RefCell::new(std::collections::BTreeSet::new()),
+        total_division,
+        exact_abs_on: exact_abs,
     };
 
     // Array type aliases become `[T; N]`, so that an array of them can live
@@ -2001,7 +2020,7 @@ pub fn emit(
                 if len != cap || allocs.contains_key(&g.name) {
                     return Err(format!("--array-view {}: not a fixed-length array", g.name));
                 }
-                e.views.insert(g.name.clone());
+                e.views.insert(g.name.clone(), len.clone());
             }
         }
         kinds.push(k);
@@ -2012,7 +2031,7 @@ pub fn emit(
         }
     }
     for n in array_views {
-        if !e.views.contains(n) {
+        if !e.views.contains_key(n) {
             return Err(format!("--array-view {n}: not an array global"));
         }
     }
@@ -2040,6 +2059,9 @@ pub fn emit(
     // ---- types.rs --------------------------------------------------------
     let mut s = header("Types from WEB's `@<Types in the outer block@>`.");
     let _ = writeln!(s, "use super::consts::*;\n");
+    if total_division {
+        s.push_str(TOTAL_DIVISION);
+    }
     for (n, ty, sec) in &p.types {
         let _ = writeln!(s, "// §{sec}");
         match ty {
@@ -2358,6 +2380,71 @@ impl<'a> E<'a> {
         })
     }
 
+    /// The value of an integer expression made of literals, macro constants
+    /// and outer-block constants, if it is one.
+    fn const_val(&self, e: &Expr) -> Option<i64> {
+        match e {
+            Expr::Int(v) | Expr::Named(_, v) => Some(*v),
+            Expr::Var(n) if !self.globals.contains_key(n) && !self.is_local(n) => {
+                match self.p.consts.iter().find(|(c, _, _)| c == n) {
+                    Some((_, v, _)) => self.const_val(v),
+                    None => None,
+                }
+            }
+            Expr::Un("-", a) => self.const_val(a).map(|v| -v),
+            Expr::Un("+", a) => self.const_val(a),
+            Expr::Bin(o, a, b) => {
+                let (x, y) = (self.const_val(a)?, self.const_val(b)?);
+                match *o {
+                    "+" => x.checked_add(y),
+                    "-" => x.checked_sub(y),
+                    "*" => x.checked_mul(y),
+                    "div" if y != 0 => Some(x / y),
+                    "mod" if y != 0 => Some(x % y),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// `x div y` or `x mod y` (`o`), from the emitted operands. Rust's `/`
+    /// and `%` panic when `y` is 0, or when `x` is the most negative value
+    /// and `y` is -1; C leaves both undefined. With `--total-division`, a
+    /// divisor that is not a constant other than 0 and -1 goes through the
+    /// generated `TotalDivision` methods instead, which compute what TeX
+    /// Live's C build computes on AArch64 (types.rs).
+    fn int_div(&self, o: &str, x: String, b: &Expr, y: String) -> String {
+        let op = if o == "div" { "/" } else { "%" };
+        let safe = matches!(self.const_val(b), Some(v) if v != 0 && v != -1);
+        if !self.total_division || safe {
+            return format!("({x} {op} {y})");
+        }
+        let m = if o == "div" { "total_div" } else { "total_mod" };
+        format!("({x}).{m}({y})")
+    }
+
+    /// With `--exact-abs`, `abs(x)` of a 32-bit integer `x` as an `i64`
+    /// expression of its exact value. web2c's C `abs` negates a negative
+    /// `x`, which is undefined for the most negative value; clang, which
+    /// builds TeX Live's macOS binaries, assumes it does not happen, so a
+    /// comparison or a division of the result behaves as if it were exact
+    /// (`\dimen0=\count0 sp` with `\count0` at -2^31 is "Dimension too
+    /// large", where `wrapping_abs` would let it through).
+    fn exact_abs(&self, e: &Expr) -> Option<String> {
+        match e {
+            Expr::Call(f, args) if self.exact_abs_on && f == "abs" && args.len() == 1 => {
+                match resolve(&self.ty_of(&args[0]), self.p) {
+                    Ty::Int | Ty::Sub(..) => {
+                        Some(format!("((({}) as i64).abs())", self.ex(&args[0])))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Whether `e` is made of literals and outer-block constants only.
     fn is_const(&self, e: &Expr) -> bool {
         match e {
@@ -2480,9 +2567,19 @@ fn emit_routine(s: &mut String, r: &Routine, e: &mut E) {
     e.seq(&r.body, &mut body, 2);
     e.view_on = false;
     for g in std::mem::take(&mut *e.used_views.borrow_mut()) {
+        // The length is the view's const parameter, so that a subscript's
+        // check compares with a constant (and folds away for a constant
+        // subscript); `Arr::view` checks it against the array's length. A
+        // length that is not a literal is a const block.
+        let n = &e.views[&g];
+        let n = if n.bytes().all(|b| b.is_ascii_digit()) {
+            n.clone()
+        } else {
+            format!("{{ {n} }}")
+        };
         let _ = writeln!(
             s,
-            "        #[allow(unused_mut)]\n        let mut __av_{0} = self.{0}.view();",
+            "        #[allow(unused_mut)]\n        let mut __av_{0} = self.{0}.view::<{n}>();",
             rid(&g)
         );
     }
@@ -2657,6 +2754,39 @@ fn narrow_store(bits: u32, off: u32, width: u32) -> Option<String> {
         n = bits / 8
     ))
 }
+
+/// What `--total-division` adds to types.rs (see `E::int_div`).
+const TOTAL_DIVISION: &str = "\
+/// `--total-division`: integer `div` and `mod` (web2c's C `/` and `%`) by a
+/// divisor that is not a constant, as TeX Live's C build computes them on
+/// AArch64, the platform of its macOS binaries, where `sdiv` and `msub`
+/// never trap: `x div 0` is 0, `x mod 0` is `x`, and the most negative value
+/// divided by -1 is itself, remainder 0. C leaves these undefined (on x86-64
+/// TeX Live's program dies of SIGFPE); Rust's `/` and `%` would panic.
+pub trait TotalDivision: Copy {
+    fn total_div(self, y: Self) -> Self;
+    fn total_mod(self, y: Self) -> Self;
+}
+impl TotalDivision for i32 {
+    #[inline(always)]
+    fn total_div(self, y: i32) -> i32 { if y == 0 { 0 } else { self.wrapping_div(y) } }
+    #[inline(always)]
+    fn total_mod(self, y: i32) -> i32 { if y == 0 { self } else { self.wrapping_rem(y) } }
+}
+impl TotalDivision for i64 {
+    #[inline(always)]
+    fn total_div(self, y: i64) -> i64 { if y == 0 { 0 } else { self.wrapping_div(y) } }
+    #[inline(always)]
+    fn total_mod(self, y: i64) -> i64 { if y == 0 { self } else { self.wrapping_rem(y) } }
+}
+impl TotalDivision for u8 {
+    #[inline(always)]
+    fn total_div(self, y: u8) -> u8 { if y == 0 { 0 } else { self / y } }
+    #[inline(always)]
+    fn total_mod(self, y: u8) -> u8 { if y == 0 { self } else { self % y } }
+}
+
+";
 
 fn header(what: &str) -> String {
     format!(

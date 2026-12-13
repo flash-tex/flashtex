@@ -71,7 +71,10 @@ final class DocumentFilesState {
     /// Backend of the most recent file operation (nil before any).
     private(set) var backend: Backend?
     private(set) var status = "no file operation yet"
-    var conflict: DocumentConflict?
+    var conflict: DocumentConflict? { didSet { conflictEpoch &+= 1 } }
+    /// Moves at every write of `conflict` (a save's outcome, a probe's, a
+    /// resolution): a background probe sent before it moved is stale (REVIEW-E #2285).
+    @ObservationIgnored private(set) var conflictEpoch = 0
     /// Durable unsaved-text snapshots found for the open project that still
     /// differ from disk (DirtySnapshots.swift); the UI offers Restore/Discard.
     var offeredSnapshots: [DirtySnapshot] = []
@@ -88,6 +91,10 @@ final class DocumentFilesState {
     /// `helperBusy` true is no longer outstanding. The shell uses it to re-run
     /// a file-watcher check it had to drop while the save was in flight (#831).
     @ObservationIgnored var onSaveSettledLate: (@MainActor () -> Void)?
+    /// Runs on the main actor once the last background save in flight
+    /// (`saveInBackground`) was applied: the shell re-arms an autosave the
+    /// timer asked for meanwhile (`ShellModel.rearmDeferredAutosave`).
+    @ObservationIgnored var onBackgroundSavesDrained: (@MainActor () -> Void)?
 
     @ObservationIgnored fileprivate var client: ProjectFilesClient?
     @ObservationIgnored private let replyQueue = DispatchQueue(label: "flashtex.project-files.replies")
@@ -139,6 +146,7 @@ final class DocumentFilesState {
 
     /// Stops the helper process (if any); the next operation respawns it.
     func detachHelper() {
+        settleBackgroundSaves()
         client?.terminate()
         client = nil
     }
@@ -163,7 +171,12 @@ final class DocumentFilesState {
         url.standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath()
     }
 
+    /// Every operation, a background save's too, first settles the
+    /// background saves in flight (`settleBackgroundSaves`): a helper with an
+    /// unanswered request is restarted, which would lose their replies. The
+    /// autosave sends its saves one after another, so its own never wait here.
     private func acquire(for url: URL) -> Acquired {
+        settleBackgroundSaves()
         if case .disabled(let reason) = policy {
             backend = .direct(reason: reason)
             return .direct(reason)
@@ -470,51 +483,302 @@ final class DocumentFilesState {
                 client.send({ ProjectFilesV1.SaveRequest(id: $0, path: name, text: text, expected: expected.wire, force: force) },
                             as: ProjectFilesV1.SaveOutcome.self, completion: done)
             }, late: { [weak self] result in
-                guard let self else { return }
-                lateReplies.append("save \(name): \(Self.describe(result))")
-                switch result {
-                case .success(.saved(let receipt)) where receipt.sha256 == sent:
-                    note("late save receipt for \(name): the text sent \(Int(helperTimeout)) s ago is on disk (verified hash)")
-                    lateReceipt(sent)
-                case .success(.saved(let receipt)):
-                    note("late save receipt for \(name) reports hash \(receipt.sha256.prefix(12)), not the text sent; buffer kept unsaved")
-                case .success(.conflict(let c)):
-                    if recordsState { conflict = Self.conflict(url: url, c, viaHelper: true) }
-                    note("late reply for \(name): conflict; buffer kept unsaved")
-                case .failure(let f):
-                    note("late reply for \(name): \(f.text); buffer kept unsaved")
-                }
-                onSaveSettledLate?()
+                self?.lateSaveReply(result, url: url, sent: sent, recordsState: recordsState, lateReceipt: lateReceipt)
             })
-            switch outcome {
-            case .reply(.saved(let receipt)):
-                guard receipt.sha256 == sent else {
-                    note("helper receipt hash for \(name) does not match the text sent; treated as not saved")
-                    return .failed("save receipt hash mismatch for \(name)")
-                }
-                if recordsState {
-                    conflict = nil
-                    lastDiskState = .unchanged
-                }
-                note("saved \(name) via rooted helper (\(receipt.bytes) bytes, sha256 \(receipt.sha256.prefix(12)))")
-                return .saved(sha256: receipt.sha256)
-            case .reply(.conflict(let c)):
-                let conflict = Self.conflict(url: url, c, viaHelper: true)
-                if recordsState {
-                    self.conflict = conflict
-                    lastDiskState = c.kind == .deletedExternally ? .deleted : .modified
-                }
-                note(conflict.summary)
-                return .conflict(conflict)
-            case .failed(let f):
-                note("helper save of \(name) failed: \(f.text); buffer kept unsaved")
-                return .failed(f.text)
-            case .timedOut(let t):
-                note("helper did not confirm the save of \(name) within \(String(format: "%.1f", t)) s; buffer kept unsaved (a late receipt will be reconciled)")
-                return .failed("no save receipt from the project-files helper within \(String(format: "%.1f", t)) s")
-            }
+            return saveResult(outcome, url: url, sent: sent, recordsState: recordsState)
         }
     }
+
+    /// A save's reply that came after its wait expired (`save`, `saveInBackground`).
+    private func lateSaveReply(_ result: Result<ProjectFilesV1.SaveOutcome, LineProcessFailure>, url: URL, sent: String,
+                               recordsState: Bool, lateReceipt: @MainActor (String) -> Void) {
+        let name = url.lastPathComponent
+        lateReplies.append("save \(name): \(Self.describe(result))")
+        switch result {
+        case .success(.saved(let receipt)) where receipt.sha256 == sent:
+            note("late save receipt for \(name): the text sent \(Int(helperTimeout)) s ago is on disk (verified hash)")
+            lateReceipt(sent)
+        case .success(.saved(let receipt)):
+            note("late save receipt for \(name) reports hash \(receipt.sha256.prefix(12)), not the text sent; buffer kept unsaved")
+        case .success(.conflict(let c)):
+            if recordsState { conflict = Self.conflict(url: url, c, viaHelper: true) }
+            note("late reply for \(name): conflict; buffer kept unsaved")
+        case .failure(let f):
+            note("late reply for \(name): \(f.text); buffer kept unsaved")
+        }
+        onSaveSettledLate?()
+    }
+
+    /// What a save's reply (or its absence) means, recorded as `save` records it.
+    private func saveResult(_ outcome: Outcome<ProjectFilesV1.SaveOutcome>, url: URL, sent: String, recordsState: Bool) -> SaveResult {
+        let name = url.lastPathComponent
+        switch outcome {
+        case .reply(.saved(let receipt)):
+            guard receipt.sha256 == sent else {
+                note("helper receipt hash for \(name) does not match the text sent; treated as not saved")
+                return .failed("save receipt hash mismatch for \(name)")
+            }
+            if recordsState {
+                conflict = nil
+                lastDiskState = .unchanged
+            }
+            note("saved \(name) via rooted helper (\(receipt.bytes) bytes, sha256 \(receipt.sha256.prefix(12)))")
+            return .saved(sha256: receipt.sha256)
+        case .reply(.conflict(let c)):
+            let conflict = Self.conflict(url: url, c, viaHelper: true)
+            if recordsState {
+                self.conflict = conflict
+                lastDiskState = c.kind == .deletedExternally ? .deleted : .modified
+            }
+            note(conflict.summary)
+            return .conflict(conflict)
+        case .failed(let f):
+            note("helper save of \(name) failed: \(f.text); buffer kept unsaved")
+            return .failed(f.text)
+        case .timedOut(let t):
+            note("helper did not confirm the save of \(name) within \(String(format: "%.1f", t)) s; buffer kept unsaved (a late receipt will be reconciled)")
+            return .failed("no save receipt from the project-files helper within \(String(format: "%.1f", t)) s")
+        }
+    }
+
+    // MARK: requests off the main thread (autosave, status probes)
+
+    /// What `settleBackgroundSaves` settles, whatever its reply type.
+    private protocol BackgroundJob: AnyObject {
+        var url: URL { get }
+        var isSave: Bool { get }
+        /// The outcome's application once it is due (and the job marked
+        /// settled), or nil: settled already, or not due yet.
+        @MainActor func take(waiting: Bool) -> (@MainActor () -> Void)?
+    }
+
+    /// A request made, sent and awaited off the main thread (`saveInBackground`,
+    /// `diskStatusInBackground`); its outcome is applied on main exactly once (`settle`).
+    private final class BackgroundRequest<Reply>: BackgroundJob, @unchecked Sendable {
+        let url: URL
+        let isSave: Bool
+        let timeout: TimeInterval
+        let deadline: DispatchTime
+        /// Signalled when `reply` is set (never for a reply after `gaveUp`).
+        let replied = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        /// Under `lock`: the sent text's hash (set before the request goes
+        /// out), the reply, and whether its wait expired (a reply after that
+        /// goes to the late path, as a main-thread request's does).
+        var sent: String?
+        var reply: Result<Reply, LineProcessFailure>?
+        var gaveUp = false
+        /// Main thread only.
+        var settled = false
+        let finish: @MainActor (Outcome<Reply>, _ sent: String) -> Void
+
+        init(url: URL, isSave: Bool, timeout: TimeInterval, finish: @escaping @MainActor (Outcome<Reply>, String) -> Void) {
+            self.url = url
+            self.isSave = isSave
+            self.timeout = timeout
+            self.deadline = .now() + timeout
+            self.finish = finish
+        }
+
+        /// The reply, from the reply queue: false when it came after the
+        /// wait expired (it goes to the late path).
+        func record(_ result: Result<Reply, LineProcessFailure>) -> Bool {
+            let inTime: Bool = lock.withLock {
+                if gaveUp { return false }
+                reply = result
+                return true
+            }
+            if inTime { replied.signal() }
+            return inTime
+        }
+
+        /// Its reply; or, once its deadline passed (or, `waiting`, when the
+        /// reply did not come by then), a timeout whose reply then goes to
+        /// the late path. Not due yet: nil.
+        @MainActor func take(waiting: Bool) -> (@MainActor () -> Void)? {
+            guard !settled else { return nil }
+            if waiting { _ = replied.wait(timeout: deadline) }
+            let state: (reply: Result<Reply, LineProcessFailure>?, sent: String)? = lock.withLock {
+                if let r = reply { return (r, sent ?? "") }
+                guard waiting || DispatchTime.now() >= deadline else { return nil }
+                gaveUp = true
+                return (nil, sent ?? "")
+            }
+            guard let state else { return nil }
+            settled = true
+            let outcome: Outcome<Reply>
+            switch state.reply {
+            case .success(let v)?: outcome = .reply(v)
+            case .failure(let f)?: outcome = .failed(f)
+            case nil: outcome = .timedOut(timeout)
+            }
+            let finish = finish
+            return { finish(outcome, state.sent) }
+        }
+    }
+
+    /// Requests sent off the main thread whose outcome is not applied yet.
+    @ObservationIgnored private var backgroundJobs: [BackgroundJob] = []
+    /// Saves `saveInBackground` sent through the helper (tests, evidence).
+    @ObservationIgnored private(set) var backgroundSavesSent = 0
+    /// Status probes `diskStatusInBackground` sent through the helper (tests, evidence).
+    @ObservationIgnored private(set) var backgroundStatusesSent = 0
+    /// Hashing, encoding and sending a background request: never the main thread.
+    nonisolated static let backgroundSaveQueue = DispatchQueue(label: "flashtex.project-files.background-save", qos: .userInitiated)
+
+    /// A background save of `url` is in flight.
+    func backgroundSaveInFlight(for url: URL) -> Bool { backgroundJobs.contains { $0.isSave && $0.url == url } }
+    var backgroundSavesInFlight: Bool { backgroundJobs.contains { $0.isSave } }
+    /// Any background request (a save, a status probe) is in flight.
+    var backgroundRequestsInFlight: Bool { !backgroundJobs.isEmpty }
+
+    /// Sends `job`'s request from the background queue: `prepare` (there)
+    /// makes the sent text's hash and the request; the reply settles it on
+    /// main (`settle`), a reply after its deadline goes to `late`.
+    private func sendInBackground<Req: Encodable, Reply: Decodable>(
+        _ job: BackgroundRequest<Reply>, client: ProjectFilesClient,
+        prepare: @escaping @Sendable () -> (sent: String, make: (String) -> Req),
+        late: @escaping @MainActor (Result<Reply, LineProcessFailure>, String) -> Void
+    ) {
+        backgroundJobs.append(job)
+        let settleOnMain: @MainActor () -> Void = { [weak self] in
+            // The window's file state gone: its outcome is still answered, once.
+            guard let self else { job.take(waiting: false)?(); return }
+            settle(job, waiting: false)
+        }
+        Self.backgroundSaveQueue.async {
+            let (sent, make) = prepare()
+            job.lock.withLock { job.sent = sent }
+            client.send(make, as: Reply.self) { result in
+                guard job.record(result) else {
+                    DispatchQueue.main.async { MainActor.assumeIsolated { late(result, sent) } }
+                    return
+                }
+                // A run-loop block, not the main queue: AppKit drains that late under typing.
+                RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { settleOnMain() } }
+                CFRunLoopWakeUp(CFRunLoopGetMain())
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: job.deadline) { MainActor.assumeIsolated { settleOnMain() } }
+    }
+
+    /// `save` (never forced) for the timed autosave, without holding the
+    /// main thread (lane APP-LAG-AUDIT): the text's hash, the expectation
+    /// (`expectation`: say, the baseline text's hash), the JSON encoding and
+    /// the wait for the helper's compare-and-replace (two fsyncs) all happen
+    /// off it. At 3 MB that was tens of milliseconds of main thread at every
+    /// typing pause, and up to `helperTimeout` with a slow helper.
+    /// `completion` gets the result on main, recorded as `save` records it.
+    /// Without the helper (the direct fallback) the save is made here, as `save`.
+    ///
+    /// Every main-thread file operation first settles the saves in flight
+    /// (`settleBackgroundSaves`), so it never restarts the helper under an
+    /// unanswered save, nor checks a baseline the save is about to move.
+    ///
+    /// `applies` is asked on main when the outcome lands: false (the window
+    /// moved on meanwhile) records no conflict or disk state for it.
+    func saveInBackground(_ url: URL, text: String, expectation: @escaping @Sendable () -> ProjectFilesV1.Expected,
+                          recordsState: Bool = true, applies: @escaping @MainActor () -> Bool = { true },
+                          lateReceipt: @escaping @MainActor (String) -> Void = { _ in },
+                          completion: @escaping @MainActor (SaveResult) -> Void) {
+        guard case .client(let client) = acquire(for: url) else {
+            completion(save(url, text: text, expected: expectation(), force: false, recordsState: recordsState, lateReceipt: lateReceipt))
+            return
+        }
+        let name = url.lastPathComponent
+        let job = BackgroundRequest<ProjectFilesV1.SaveOutcome>(url: url, isSave: true, timeout: helperTimeout) { [weak self] outcome, sent in
+            // Always answered, so no caller awaiting it (a member's ⌘S) hangs.
+            guard let self else { return completion(.failed("the window closed before the save of \(name) was answered")) }
+            completion(saveResult(outcome, url: url, sent: sent, recordsState: recordsState && applies()))
+            onSaveSettledLate?() // a watcher check parked while this save was in flight runs now
+        }
+        backgroundSavesSent += 1
+        sendInBackground(job, client: client, prepare: {
+            let expected = expectation()
+            return (SourceDigest.sha256Hex(text),
+                    { ProjectFilesV1.SaveRequest(id: $0, path: name, text: text, expected: expected.wire, force: false) })
+        }, late: { [weak self] result, sent in
+            guard let self else { return }
+            lateSaveReply(result, url: url, sent: sent, recordsState: recordsState && applies(), lateReceipt: lateReceipt)
+        })
+    }
+
+    /// `diskStatus` for the app's activation and the file watcher, without
+    /// holding the main thread (lane APP-LAG-AUDIT): the baseline's hash,
+    /// and the wait for the helper (which reads and hashes the whole file),
+    /// happen off it. At 3 MB that was ~10–15 ms of main thread per window
+    /// at every switch back to the app, up to `helperTimeout` with a slow
+    /// helper. `baseline`: the text the editor expects on disk (nil: no
+    /// file). Without the helper the probe is made here, as `diskStatus`.
+    func diskStatusInBackground(_ url: URL, baseline: String?,
+                                completion: @escaping @MainActor (Result<ProjectFilesV1.Status, StatusFailure>) -> Void) {
+        guard case .client(let client) = acquire(for: url) else {
+            completion(diskStatus(url, expectedSha256: baseline.map { SourceDigest.sha256Hex($0) }))
+            return
+        }
+        let name = url.lastPathComponent
+        let job = BackgroundRequest<ProjectFilesV1.Status>(url: url, isSave: false, timeout: helperTimeout) { [weak self] outcome, _ in
+            // Always answered, so the awaiting probe never hangs.
+            guard let self else { return completion(.failure(.init("the window closed before the status of \(name) was answered"))) }
+            let result: Result<ProjectFilesV1.Status, StatusFailure>
+            switch outcome {
+            case .reply(let s): result = .success(s)
+            case .failed(let f): result = .failure(.init(f.text))
+            case .timedOut(let t): result = .failure(.init("no status reply from the project-files helper within \(String(format: "%.1f", t)) s"))
+            }
+            completion(result) // the shell records `lastDiskState` when it applies it (`recordDiskState`)
+            onSaveSettledLate?() // a watcher check parked while this probe was in flight runs now
+        }
+        backgroundStatusesSent += 1
+        sendInBackground(job, client: client, prepare: {
+            let expected = baseline.map { SourceDigest.sha256Hex($0) }
+            return ("", { ProjectFilesV1.StatusRequest(id: $0, path: name, expectedSha256: expected) })
+        }, late: { [weak self] result, _ in
+            self?.lateReplies.append("status \(name): \(Self.describe(result))")
+            self?.note("late status reply for \(name) ignored")
+        })
+    }
+
+    /// Applies `job`'s outcome once it is due (`BackgroundJob.take`).
+    private func settle(_ job: BackgroundJob, waiting: Bool) {
+        guard let finish = job.take(waiting: waiting) else { return }
+        backgroundJobs.removeAll { $0 === job }
+        finish()
+        if job.isSave, !backgroundSavesInFlight { onBackgroundSavesDrained?() }
+        if backgroundJobs.isEmpty, !settledWaiters.isEmpty {
+            let waiters = settledWaiters
+            settledWaiters = []
+            for w in waiters { w.resume() }
+        }
+    }
+
+    /// Settles every background request now, waiting (each at most until
+    /// its own deadline) for replies still to come. Main-thread file
+    /// operations, and the baselines they compare with, call it first. It
+    /// waits only for an operation made inside a request's own window (a ⌘S
+    /// just as the autosave fired), which then waits what it used to wait
+    /// behind the main-thread request; that outcome is applied first.
+    ///
+    /// Only the requests in flight on entry: a save an applied outcome starts
+    /// (the autosave's next document) is not waited for, and the autosave
+    /// starts its next one from a later run-loop turn anyway
+    /// (`ShellModel.autosaveInBackground`), after the operation that settled.
+    func settleBackgroundSaves() {
+        for job in backgroundJobs { settle(job, waiting: true) }
+    }
+
+    /// Returns once no background request is in flight, without holding the
+    /// main thread meanwhile (`ShellModel.refreshDiskStatus` waits so).
+    func backgroundRequestsSettled() async {
+        guard backgroundRequestsInFlight else { return }
+        await withCheckedContinuation { settledWaiters.append($0) }
+    }
+
+    /// Main thread only: who awaits `backgroundRequestsSettled`.
+    @ObservationIgnored private var settledWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// A background probe's state, recorded once the shell applied it.
+    func recordDiskState(_ state: ProjectFilesV1.DiskState) { lastDiskState = state }
 
     /// Asks whether `url` still matches `expectedSha256` (nil: the editor expects no file).
     func diskStatus(_ url: URL, expectedSha256: String?) -> Result<ProjectFilesV1.Status, StatusFailure> {
@@ -547,13 +811,16 @@ final class DocumentFilesState {
     // MARK: direct (no helper) path
 
     private func readDirect(_ url: URL) -> ReadResult {
+        let data: Data
         do {
-            return .text(try String(contentsOf: url, encoding: .utf8))
+            data = try Data(contentsOf: url)
         } catch let e as NSError where e.domain == NSCocoaErrorDomain && e.code == NSFileReadNoSuchFileError {
             return .missing
         } catch {
             return .failed(error.localizedDescription)
         }
+        guard let text = String(exactUTF8: data) else { return .failed("\(url.lastPathComponent) is not UTF-8 text") }
+        return .text(text)
     }
 
     private func statusDirect(_ url: URL, expectedSha256: String?) -> ProjectFilesV1.Status {
@@ -685,6 +952,7 @@ extension ShellModel {
     var files: DocumentFilesState {
         if let existing = objc_getAssociatedObject(self, &Self.filesKey) as? DocumentFilesState { return existing }
         let state = DocumentFilesState()
+        state.onBackgroundSavesDrained = { [weak self] in self?.rearmDeferredAutosave() }
         objc_setAssociatedObject(self, &Self.filesKey, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         return state
     }
@@ -695,6 +963,10 @@ extension ShellModel {
         panel.canChooseDirectories = true // a project folder: its flashtex.toml names the entry (ProjectManifest.swift)
         panel.message = "Open a LaTeX source file as the entry document, or a project folder (its flashtex.toml names the entry)"
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        // In the app: the document's own window if it is open, else this
+        // window if it holds nothing yet, else a new window; this project
+        // is never replaced, so there is nothing to save first (ProjectWindows.swift).
+        if let windows { windows.open(url, from: self); return }
         guard hasUnsavedDocuments else { openTex(at: url); return }
         let alert = NSAlert()
         alert.messageText = "Save changes to \(unsavedDocumentsDescription) before opening \(url.lastPathComponent)?"
@@ -711,6 +983,17 @@ extension ShellModel {
         }
     }
 
+    /// Opens `url` for the user (File › Open, New Project): through the
+    /// window list when the model has one (`ProjectWindows.open`: never
+    /// twice, a new window unless this one holds nothing), else in place
+    /// with `dirty`. The outcome and the model now showing the file.
+    func openForUser(_ url: URL, dirty: DirtyDisposition = .none) -> (outcome: OpenOutcome, model: ShellModel) {
+        guard let windows else { return (openTex(at: url, dirty: dirty), self) }
+        let (result, model) = windows.open(url, from: self)
+        if case .failed(let outcome) = result { return (outcome, self) }
+        return (.opened, model ?? self)
+    }
+
     /// What a caller authorized for the unsaved buffer before opening another file.
     enum DirtyDisposition: Equatable { case none, saveFirst, discard }
 
@@ -722,7 +1005,14 @@ extension ShellModel {
 
     /// Every document with unsaved edits (entry and members, active or not):
     /// what replacing the project would drop (#786).
-    var hasUnsavedDocuments: Bool { isDirty || project.anyDirty }
+    ///
+    /// A background autosave in flight is settled first (it waits for its
+    /// reply, as the main-thread save did), so a Save/Discard question, a
+    /// refused Open or Reload, never counts edits that save is writing.
+    var hasUnsavedDocuments: Bool {
+        files.settleBackgroundSaves()
+        return isDirty || project.anyDirty
+    }
 
     /// Names the dirty documents for a Save/Discard prompt.
     var unsavedDocumentsDescription: String {
@@ -937,7 +1227,9 @@ extension ShellModel {
         // (ProjectDocuments); the entry with its saved text.
         if activePath != project.entryPath { return project.isDirty(activePath) }
         if let savedText { return !savedText.sameBytes(as: activeText) }
-        return documentURL == nil && editorRevision > 1 && !activeText.isEmpty
+        // A file URL with no saved text: a restored buffer whose file is
+        // gone (or unreadable) — no file holds it, so it is unsaved.
+        return (documentURL != nil || editorRevision > 1) && !activeText.isEmpty
     }
 
     /// Hash of the text the editor last saw on disk for the open document.
@@ -947,8 +1239,41 @@ extension ShellModel {
     /// document (or no file, if it was never on disk), anything for Save As
     /// (the panel already confirmed a replacement).
     private func expectedOnDisk(for url: URL) -> ProjectFilesV1.Expected {
+        files.settleBackgroundSaves() // an autosave in flight may be about to move the baseline
         guard url == documentURL else { return .any }
         return baselineSha256.map { .hash($0) } ?? .newFile
+    }
+
+    /// The timed autosave of the entry document: `saveEntryTex`, made off
+    /// the main thread (`DocumentFilesState.saveInBackground`), the baseline
+    /// hashed there too; the outcome is applied on main, as `write` applies
+    /// it, when it comes. Nothing when the window opened another document
+    /// meanwhile. Returns whether a save was started; `completion` runs
+    /// after its outcome was applied.
+    @discardableResult
+    func saveEntryTexInBackground(completion: @escaping @MainActor () -> Void = {}) -> Bool {
+        guard let url = documentURL, let entry = documents.first(where: { $0.path == project.entryPath }),
+              !files.backgroundSaveInFlight(for: url) else { return false }
+        let text = entry.text, baseline = savedText, generation = projectGeneration
+        files.saveInBackground(url, text: text, expectation: { baseline.map { .hash(SourceDigest.sha256Hex($0)) } ?? .newFile },
+                               applies: { [weak self] in self?.projectGeneration == generation && self?.documentURL == url },
+                               lateReceipt: entryLateReceipt(url: url, text: text)) { [weak self] result in
+            defer { completion() }
+            guard let self else { return }
+            guard projectGeneration == generation, documentURL == url else {
+                FlashTeXLog.write("files: an autosave of \(url.lastPathComponent) answered after the window moved on; not applied")
+                return
+            }
+            if case .conflict(let c) = result, c.kind == .deletedExternally {
+                // As `write`: recreated, only while still absent (rare: here, on main).
+                files.conflict = nil
+                let again = files.save(url, text: text, expected: .newFile, force: false, lateReceipt: entryLateReceipt(url: url, text: text))
+                _ = applyEntrySave(again, url: url, text: text, recreated: true)
+                return
+            }
+            _ = applyEntrySave(result, url: url, text: text, recreated: false)
+        }
+        return true
     }
 
     /// Saves the entry document (whichever tab is active). On a conflict returns false, sets
@@ -970,7 +1295,9 @@ extension ShellModel {
             guard let self else { return }
             switch project.saveDocumentNow(path) {
             case .saved(let p, _): captureNote = "Saved \(p)"
-            case .conflict(let c): captureNote = c.summary
+            case .conflict(let c):
+                captureNote = c.summary
+                if !Self.runningUnderXCTest { resolveDocumentConflictPanel(path) } // ⌘S asks, as for the entry
             case .failed(let why): captureNote = "Save of \(path) failed: \(why)"
             }
         }.value
@@ -1223,6 +1550,7 @@ extension ShellModel {
     /// not (before any save is attempted).
     @discardableResult
     func checkDiskStatus() -> ProjectFilesV1.DiskState? {
+        files.settleBackgroundSaves() // the baseline compared with is the one after an autosave in flight
         guard let url = documentURL else { return nil }
         switch files.diskStatus(url, expectedSha256: baselineSha256) {
         case .failure(let failure):
@@ -1235,10 +1563,56 @@ extension ShellModel {
     }
 
     /// `checkDiskStatus()` for the watcher and app activation, which call it
-    /// from a task.
+    /// from a task: the probe is hashed, sent and awaited off the main thread
+    /// (`DocumentFilesState.diskStatusInBackground`, lane APP-LAG-AUDIT).
+    /// A probe answered after the window moved on (another document, or a
+    /// save that moved the baseline) is not applied.
+    ///
+    /// Never blocks the main thread (REVIEW-E #2285): with a request in
+    /// flight (an autosave, an earlier probe) it waits for it off main, and a
+    /// burst (FSEvents of `git checkout`, an external tool's writes) is
+    /// coalesced: a probe sent after this was asked answers it, so the burst
+    /// costs at most one more probe. A probe overtaken by a newer conflict
+    /// or disk state (`conflictEpoch`) is dropped.
     @discardableResult
     func refreshDiskStatus() async -> ProjectFilesV1.DiskState? {
-        checkDiskStatus()
+        let asked = diskProbesStarted
+        while files.backgroundRequestsInFlight {
+            await files.backgroundRequestsSettled()
+            if let last = lastDiskProbe, last.number > asked { return last.state }
+        }
+        guard let url = documentURL else { return nil }
+        diskProbesStarted += 1
+        let number = diskProbesStarted
+        let state = await probeDiskStatus(url)
+        lastDiskProbe = (number, state)
+        return state
+    }
+
+    /// One background probe of `url` (`refreshDiskStatus`), applied unless stale.
+    private func probeDiskStatus(_ url: URL) async -> ProjectFilesV1.DiskState? {
+        let baseline = savedText, generation = projectGeneration, epoch = files.conflictEpoch
+        let result = await withCheckedContinuation { (c: CheckedContinuation<Result<ProjectFilesV1.Status, DocumentFilesState.StatusFailure>, Never>) in
+            files.diskStatusInBackground(url, baseline: baseline) { c.resume(returning: $0) }
+        }
+        let current = switch (savedText, baseline) {
+        case (nil, nil): true
+        case (let a?, let b?): a.sameBytes(as: b)
+        default: false
+        }
+        guard documentURL == url, projectGeneration == generation, current, files.conflictEpoch == epoch else {
+            FlashTeXLog.write("files: a status probe of \(url.lastPathComponent) answered after the window moved on; not applied")
+            return nil
+        }
+        switch result {
+        case .failure(let failure):
+            noteProbeFailure(url, failure.reason)
+            return nil
+        case .success(let s):
+            files.recordDiskState(s.state)
+            applyDiskState(s.state, url: url, sha256: s.sha256, bytes: s.bytes, mtimeUnixMs: s.mtimeUnixMs, viaHelper: files.usesHelper)
+            return s.state
+        }
     }
 
     /// Shows a save confirmation and remembers it (see `lastSaveConfirmation`).
@@ -1300,6 +1674,11 @@ extension ShellModel {
     /// The reload is reviewed: the alert shows what the disk snapshot would
     /// change and the import is pinned to exactly that snapshot.
     func resolveConflictPanel() {
+        // A member with its own save conflict (active tab) resolves per document.
+        if activePath != project.entryPath, project.saveConflict(for: activePath) != nil {
+            resolveDocumentConflictPanel(activePath)
+            return
+        }
         guard let conflict = files.conflict else { return }
         // Overwrite and Reload act on the active buffer (`activeText`): with
         // another tab active (a queued save that answered after a switch, the
@@ -1328,20 +1707,39 @@ extension ShellModel {
         }
     }
 
+    /// Modal resolution of a member's save conflict
+    /// (`ProjectDocuments.saveConflict(for:)`): Overwrite writes its buffer
+    /// over the disk file, Reload takes the disk text (the unsaved edits kept
+    /// as a snapshot first), Keep Editing leaves both as they are. Without
+    /// it a member's conflict could never be resolved: every save and the
+    /// quit flow's Save were refused until Don't Save.
+    func resolveDocumentConflictPanel(_ path: String) {
+        guard let conflict = project.saveConflict(for: path) else { return }
+        let alert = NSAlert()
+        alert.messageText = "\(path) changed on disk"
+        alert.informativeText = conflict.summary + "\n\nOverwrite replaces the file with your text. Reload replaces your text with the file's; your unsaved edits are kept (File > Restore Unsaved Snapshot…)."
+        alert.addButton(withTitle: "Overwrite")
+        alert.addButton(withTitle: "Reload")
+        alert.addButton(withTitle: "Keep Editing")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            switch project.overwriteDocumentOnDisk(path) {
+            case .saved(let p, _): captureNote = "Overwrote \(p) on disk"
+            case .conflict(let c): captureNote = c.summary
+            case .failed(let why): captureNote = "Overwrite of \(path) failed: \(why)"
+            }
+        case .alertSecondButtonReturn:
+            captureNote = project.reloadDocumentFromDisk(path).map { "Reload of \(path) refused: \($0)" } ?? "Reloaded \(path) from disk"
+        default: break
+        }
+    }
+
     private func write(to url: URL, text: String? = nil, expected: ProjectFilesV1.Expected, force: Bool) -> Bool {
         // `url` is the entry's file (Save, Save As, Overwrite): write the entry
         // buffer, never `activeText` — with a member tab active that would put
         // the member's text into main.tex (open/fixture "save first" flows).
         let text = text ?? entryText
-        let lateReceipt: @MainActor (String) -> Void = { [weak self] sha in
-            // The helper confirmed, after our wait expired, that exactly `text`
-            // is on disk at `url`: that text is the new baseline. Edits made
-            // meanwhile keep the buffer dirty; a different open file is untouched.
-            guard let self, self.documentURL == url, SourceDigest.sha256Hex(text) == sha else { return }
-            self.savedText = text
-            self.noteSaveConfirmation("Late confirmation: \(url.lastPathComponent) was saved" + (self.isDirty ? " (buffer edited since; still unsaved)." : "."), for: url)
-            self.bridgeSourceSaved(url: url, text: text)
-        }
+        let lateReceipt = entryLateReceipt(url: url, text: text)
         var result = files.save(url, text: text, expected: expected, force: force, lateReceipt: lateReceipt)
         var recreated = false
         if case .conflict(let c) = result, c.kind == .deletedExternally, !force {
@@ -1351,6 +1749,24 @@ extension ShellModel {
             recreated = true
             result = files.save(url, text: text, expected: .newFile, force: false, lateReceipt: lateReceipt)
         }
+        return applyEntrySave(result, url: url, text: text, recreated: recreated)
+    }
+
+    /// A save of the entry's `text` to `url` confirmed after its wait expired.
+    private func entryLateReceipt(url: URL, text: String) -> @MainActor (String) -> Void {
+        { [weak self] sha in
+            // The helper confirmed, after our wait expired, that exactly `text`
+            // is on disk at `url`: that text is the new baseline. Edits made
+            // meanwhile keep the buffer dirty; a different open file is untouched.
+            guard let self, self.documentURL == url, SourceDigest.sha256Hex(text) == sha else { return }
+            self.savedText = text
+            self.noteSaveConfirmation("Late confirmation: \(url.lastPathComponent) was saved" + (self.isDirty ? " (buffer edited since; still unsaved)." : "."), for: url)
+            self.bridgeSourceSaved(url: url, text: text)
+        }
+    }
+
+    /// What a save of the entry's `text` to `url` did (`write`, the background autosave).
+    private func applyEntrySave(_ result: DocumentFilesState.SaveResult, url: URL, text: String, recreated: Bool) -> Bool {
         switch result {
         case .saved:
             let before = documentURL
@@ -1367,11 +1783,26 @@ extension ShellModel {
             return true
         case .conflict(let conflict):
             captureNote = conflict.summary
-            if url == documentURL { preserveDirtyText(text, at: url, reason: "save refused: file changed on disk") }
+            // The buffer now (a background save's `text` may be older: typed on while it was out).
+            if url == documentURL { preserveDirtyText(entryText, at: url, reason: "save refused: file changed on disk") }
             return false
         case .failed(let reason):
             captureNote = "Save failed: \(reason)"
             return false
         }
+    }
+}
+
+extension String {
+    /// `data` as UTF-8, byte for byte, or nil when it is not valid UTF-8.
+    /// Foundation's `String(data:encoding: .utf8)` / `contentsOf:` drop a
+    /// leading byte-order mark, so the text no longer hashed to the file
+    /// (the helper keeps it): a BOM file read as "modified on disk" from the
+    /// moment it opened and every save was refused. The mark stays in the
+    /// buffer (U+FEFF, as the helper reads it) and is written back.
+    init?(exactUTF8 data: Data) {
+        let s = String(decoding: data, as: UTF8.self)
+        guard s.utf8.count == data.count, s.utf8.elementsEqual(data) else { return nil } // invalid bytes became U+FFFD
+        self = s
     }
 }

@@ -173,6 +173,9 @@ struct SourceEditorView: NSViewRepresentable {
         }
         context.coordinator.syntax.enabled = syntaxHighlighting
         context.coordinator.syntax.language = language // before attach: the first lex is already in the right language
+        context.coordinator.syntax.onCharacterEdit = { [weak coordinator = context.coordinator] range, length in
+            coordinator?.environmentPairsEdited(range, replacementLength: length)
+        }
         context.coordinator.syntax.attach(tv) // follows the storage from here on; paints the visible window
         context.coordinator.attach(scroll)
         context.coordinator.spelling.attach(tv) // LaTeX-aware spell checking (LaTeXSpellCheck.swift)
@@ -679,6 +682,11 @@ struct SourceEditorView: NSViewRepresentable {
         /// The `\begin{…}` / `\end{…}` names the current user edit is renaming,
         /// captured before the edit (EditorChangeEnvironment.swift).
         var linkedSession: EditorChangeEnvironment.LinkedSession?
+        /// Whole-buffer pair scans for linked rename (tests: one per rename, not per keystroke).
+        var linkedPairScans = 0
+        /// The session after the last rename keystroke rewrote the partner,
+        /// for the next keystroke; dropped by any other edit.
+        var carriedLinkedSession: EditorChangeEnvironment.LinkedSession?
         /// True while the coordinator inserts a closer or deletes a pair itself.
         private var pairing = false
         /// Marked text was seen since the last committed text change: that
@@ -691,6 +699,7 @@ struct SourceEditorView: NSViewRepresentable {
         private(set) var announcements: [String] = []
         private weak var scrollView: NSScrollView?
         private var boundsObserver: NSObjectProtocol?
+        private var frameObserver: NSObjectProtocol?
 
         init(_ parent: SourceEditorView) {
             self.parent = parent
@@ -706,6 +715,7 @@ struct SourceEditorView: NSViewRepresentable {
         deinit {
             foldGutterWork?.cancel()
             if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
+            if let frameObserver { NotificationCenter.default.removeObserver(frameObserver) }
             if let storageObserver { NotificationCenter.default.removeObserver(storageObserver) }
             if let magnifyMonitor { NSEvent.removeMonitor(magnifyMonitor) }
             deferredTimer?.invalidate()
@@ -737,6 +747,18 @@ struct SourceEditorView: NSViewRepresentable {
                     self.hover.dismiss()
                     self.gutter?.needsDisplay = true
                 }
+            }
+            // A clip view that grows without scrolling (a collapsed editor
+            // column shown, a window widened) posts no bounds change (AppKit
+            // posts none for a bounds change caused by a frame change), and
+            // the newly visible text needs its colours: `syntax.scrolled()`
+            // paints whatever of the visible window is missing (nothing when
+            // nothing is) and defers itself when called mid-edit.
+            scroll.contentView.postsFrameChangedNotifications = true
+            frameObserver = NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification, object: scroll.contentView, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.syntax.scrolled() }
             }
         }
 
@@ -920,7 +942,15 @@ struct SourceEditorView: NSViewRepresentable {
         /// Gutter disclosure triangles. `rescan` walks foldable regions (not
         /// per keystroke: text changes debounce this; fold commands pass true).
         func refreshFoldGutter(rescan: Bool = false) {
-            guard let tv = textView as? CompletingTextView, let gutter else { return }
+            guard let tv = textView as? CompletingTextView else { return }
+            guard let gutter else {
+                // No gutter to draw, but folds still wait on this rescan
+                // to be revalidated (`revalidateFolds`).
+                if rescan, !tv.folds.isEmpty, !tv.folds.cacheIsWarm, (tv.textStorage?.length ?? 0) > Self.foldScanOffMainUTF16 {
+                    scanFoldRegionsOffMain(tv)
+                }
+                return
+            }
             let table = syntax.highlighter
             let length = tv.textStorage?.length ?? 0
             guard table.length == length, length > 0 else {
@@ -931,29 +961,18 @@ struct SourceEditorView: NSViewRepresentable {
                 if rescan, length > 0, table.length != length { scheduleFoldGutterRefresh() }
                 return
             }
+            // A fold command can warm the cache after an edit that deferred
+            // its revalidation (`revalidateFolds`): against the cache, cheap.
+            if rescan, tv.folds.cacheIsWarm, !tv.folds.isEmpty, length > Self.foldScanOffMainUTF16 {
+                tv.folds.revalidate(in: tv.textStorage?.mutableString ?? NSMutableString())
+            }
             func lineOf(_ loc: Int) -> Int { table.line(at: min(max(0, loc), length - 1)) }
             gutter.foldedLines = Set(tv.folds.foldedLineStarts.map(lineOf))
             if tv.folds.cacheIsWarm {
                 // Cached: no scan (and no copy of the text).
                 gutter.foldableLines = Set(tv.folds.foldableLineStarts(in: tv.textStorage?.mutableString ?? NSMutableString()).map(lineOf))
             } else if rescan, length > Self.foldScanOffMainUTF16 {
-                // A long document's whole-buffer scan (every environment pair
-                // and the outline) runs off the main thread: it ran here when
-                // typing paused, holding the next key (APP-EDITOR-INSTANT).
-                // Installed only if no edit came meanwhile.
-                let generation = tv.folds.currentGeneration
-                let text = tv.string // an immutable copy for the other thread
-                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                    let regions = EditorFolding.regions(in: text as NSString)
-                    DispatchQueue.main.async {
-                        MainActor.assumeIsolated {
-                            guard let self, let tv = self.textView as? CompletingTextView,
-                                  tv.folds.currentGeneration == generation else { return }
-                            tv.folds.replaceCache(regions: regions)
-                            self.refreshFoldGutter(rescan: false)
-                        }
-                    }
-                }
+                scanFoldRegionsOffMain(tv)
             } else if rescan {
                 gutter.foldableLines = Set(tv.folds.foldableLineStarts(in: tv.string as NSString).map(lineOf))
             }
@@ -961,6 +980,42 @@ struct SourceEditorView: NSViewRepresentable {
 
         /// Above this many UTF-16 units the fold rescan runs off the main thread.
         static let foldScanOffMainUTF16 = 100_000
+
+        /// A long document's whole-buffer region scan (every environment pair
+        /// and the outline) runs off the main thread: it ran here when typing
+        /// paused, holding the next key (APP-EDITOR-INSTANT). Installed only
+        /// if no edit came meanwhile; then the folds are revalidated against
+        /// it (a cache hit) and the gutter redrawn.
+        func scanFoldRegionsOffMain(_ tv: CompletingTextView) {
+            let generation = tv.folds.currentGeneration
+            let text = tv.string // an immutable copy for the other thread
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let regions = EditorFolding.regions(in: text as NSString)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, let tv = self.textView as? CompletingTextView,
+                              tv.folds.currentGeneration == generation else { return }
+                        tv.folds.replaceCache(regions: regions)
+                        tv.folds.revalidate(in: tv.textStorage?.mutableString ?? NSMutableString())
+                        self.refreshFoldGutter(rescan: false)
+                    }
+                }
+            }
+        }
+
+        /// After a user edit, drop folds whose body no longer parses as a
+        /// region. Edits that touch a fold already unfolded it
+        /// (`shiftFolds`); what is left is a fold an edit elsewhere broke
+        /// (an unclosed `verbatim` above it, say). On a short buffer that is
+        /// checked now; on a long one the region scan is the whole-buffer lex
+        /// that held every keystroke while a fold existed, so it waits for
+        /// the debounced off-main rescan (`scheduleFoldGutterRefresh`, from
+        /// `textDidChange`), which revalidates when it lands.
+        func revalidateFolds(_ tv: NSTextView) {
+            guard let tv = tv as? CompletingTextView, !tv.folds.isEmpty, let storage = tv.textStorage else { return }
+            if storage.length > Self.foldScanOffMainUTF16 { return }
+            tv.folds.revalidate(in: storage.string as NSString) // not the mutableString proxy: the region scan reads it per character
+        }
 
         /// Debounced whole-buffer fold-triangle rescan. Also called from
         /// `updateNSView` on a text reset: that path posts no `textDidChange`.
@@ -1172,10 +1227,12 @@ struct SourceEditorView: NSViewRepresentable {
                     }
                 } else {
                     linkedSession = nil
+                    carriedLinkedSession = nil
                 }
                 noteTypingStep() // the selection change AppKit posts before textDidChange is a typing step: no highlight refresh, no announcement
             } else if !pairing {
                 linkedSession = nil // a programmatic change: the captured spans no longer describe the buffer
+                carriedLinkedSession = nil
             }
             return true
         }
@@ -1266,7 +1323,7 @@ struct SourceEditorView: NSViewRepresentable {
             let s = PerfSignposts.interval("bufferCopy") { storageText(of: tv) }
             lastKnownText = s
             parent.text = s
-            (tv as? CompletingTextView)?.folds.revalidate(in: s as NSString)
+            revalidateFolds(tv)
             PerfSignposts.interval("braceHighlight") { refreshBraceHighlight(tv) }
             if let edit, edit.range.length == 0, edit.replacement.count == 1, let ch = edit.replacement.first, BraceMatcher.isCloser(ch) {
                 announceMatch(in: tv)
@@ -1359,7 +1416,10 @@ struct SourceEditorView: NSViewRepresentable {
 
         func textWasReset() {
             braceHighlight = nil // the reset dropped every temporary attribute
+            pairCache = nil
+            pairScanEdits = nil
             linkedSession = nil
+            carriedLinkedSession = nil
             pendingClosers = []
             syntax.reset()
             hover.dismiss()
@@ -1401,15 +1461,116 @@ struct SourceEditorView: NSViewRepresentable {
 
         /// The environment pair whose `\begin`/`\end` the caret is on, or nil
         /// (also when the caret's line has no `\begin{`/`\end{`, without a scan).
+        ///
+        /// Pairing is a whole-buffer question (a per-name stack from the
+        /// top), so the pairs are scanned once per buffer change and cached
+        /// (`pairCache`); caret moves are lookups. Edits since the scan are
+        /// logged and the cached pairs mapped across them, so the highlight
+        /// stays put while typing; a pair an edit touched is not shown. Above
+        /// `pairScanOffMainUTF16` the rescan runs off the main thread (it was
+        /// a 70 ms lex per caret move and per keystroke at 3 MB) and the
+        /// highlight refreshes when it lands.
         func environmentPair(at caret: Int, in tv: NSTextView) -> EditorNavigation.EnvironmentPair? {
             let table = syntax.highlighter
             guard let storage = tv.textStorage, table.length == storage.length, caret <= table.length else { return nil }
             let line = table.lineRange(table.line(at: caret))
-            let lineText = (storage.string as NSString).substring(with: line)
+            let lineText = storage.mutableString.substring(with: line) // not `storage.string`: a copy of the whole buffer
             guard lineText.contains("\\begin{") || lineText.contains("\\end{") || lineText.contains("\\begin {") || lineText.contains("\\end {") else { return nil }
-            // The storage itself (UTF-16, copied out in one `getCharacters`): the
-            // native String copy would be transcoded back to UTF-16 for the scan.
-            return EditorNavigation.environmentPair(at: caret, in: storage.string as NSString)
+            if pairCache?.edits.isEmpty != true {
+                if storage.length <= Self.pairScanOffMainUTF16 {
+                    // The storage's string (UTF-16, copied out in one `getCharacters`).
+                    // Not `mutableString`: the scan's per-argument substrings through
+                    // that proxy cost twice as much (125 vs 66 ms at 3 MB, debug).
+                    environmentPairScansOnMain += 1
+                    pairCache = EnvironmentPairCache(pairs: EditorNavigation.environmentPairs(in: storage.string as NSString))
+                } else {
+                    scanEnvironmentPairsOffMain(tv)
+                }
+            }
+            return pairCache?.pair(at: caret)
+        }
+
+        /// Environment pairs as of a scan, and the character edits since then
+        /// (pre-edit range, replacement length; oldest first).
+        struct EnvironmentPairCache {
+            var pairs: [EditorNavigation.EnvironmentPair]
+            var edits: [(range: NSRange, length: Int)] = []
+            /// More edits than this between scans: drop the cache instead.
+            static let maxEdits = 64
+
+            /// The pair whose `\begin` or `\end` holds `caret` (now), mapped
+            /// across the edits; nil when an edit touched either span.
+            func pair(at caret: Int) -> EditorNavigation.EnvironmentPair? {
+                var p = caret
+                for e in edits.reversed() { // back to the scan's offsets
+                    if p < e.range.location { continue }
+                    if p >= e.range.location + e.length { p += e.range.length - e.length; continue }
+                    return nil // inside text typed since the scan
+                }
+                guard let old = pairs.first(where: { pair in
+                    NSLocationInRange(p, pair.begin) || p == NSMaxRange(pair.begin)
+                        || (pair.end.map { NSLocationInRange(p, $0) || p == NSMaxRange($0) } ?? false)
+                }) else { return nil }
+                guard let begin = forward(old.begin) else { return nil }
+                guard let end = old.end else { return EditorNavigation.EnvironmentPair(name: old.name, begin: begin, end: nil) }
+                guard let newEnd = forward(end) else { return nil }
+                return EditorNavigation.EnvironmentPair(name: old.name, begin: begin, end: newEnd)
+            }
+
+            /// `r` (scan offsets) after the edits, or nil when one overlapped it.
+            private func forward(_ r: NSRange) -> NSRange? {
+                var r = r
+                for e in edits {
+                    if NSMaxRange(r) <= e.range.location { continue }
+                    if r.location >= NSMaxRange(e.range) { r.location += e.length - e.range.length; continue }
+                    return nil
+                }
+                return r
+            }
+        }
+
+        private(set) var pairCache: EnvironmentPairCache?
+        /// Edits since the running off-main scan's snapshot; nil when none runs
+        /// (or too many came to map across).
+        private var pairScanEdits: [(range: NSRange, length: Int)]?
+        private var pairScanRunning = false
+        /// Whole-buffer pair scans on the main thread (tests: none above the threshold).
+        private(set) var environmentPairScansOnMain = 0
+        /// Above this many UTF-16 units the pair scan runs off the main thread.
+        static let pairScanOffMainUTF16 = 100_000
+
+        /// Every character edit (`SyntaxPainter.onCharacterEdit`, inside
+        /// `processEditing`): log it for the cache and a running scan.
+        func environmentPairsEdited(_ range: NSRange, replacementLength: Int) {
+            if pairCache != nil {
+                if pairCache!.edits.count >= EnvironmentPairCache.maxEdits { pairCache = nil } else { pairCache!.edits.append((range, replacementLength)) }
+            }
+            if pairScanEdits != nil {
+                if pairScanEdits!.count >= EnvironmentPairCache.maxEdits { pairScanEdits = nil } else { pairScanEdits!.append((range, replacementLength)) }
+            }
+        }
+
+        /// One scan at a time; when it lands the cache takes it (with the
+        /// edits that came meanwhile, so the next lookup asks for another)
+        /// and the highlight is recomputed.
+        private func scanEnvironmentPairsOffMain(_ tv: NSTextView) {
+            guard !pairScanRunning else { return }
+            pairScanRunning = true
+            pairScanEdits = []
+            let text = tv.string // an immutable copy for the other thread
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let pairs = EditorNavigation.environmentPairs(in: text as NSString)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.pairScanRunning = false
+                        guard let edits = self.pairScanEdits else { return }
+                        self.pairScanEdits = nil
+                        self.pairCache = EnvironmentPairCache(pairs: pairs, edits: edits)
+                        if let tv = self.textView { self.refreshBraceHighlight(tv) }
+                    }
+                }
+            }
         }
 
         /// ", matches line L column C" for the delimiter partner farthest from the caret.

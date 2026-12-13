@@ -516,8 +516,10 @@ impl Globals {
             String::new()
         };
         let named = self.host.font_mgr.is_some();
+        // (the directories the catalog was made from: a change since is a
+        // change to what its lookups found)
         let font_dirs = match (named, self.host.resident.as_mut()) {
-            (true, Some(r)) => Some(r.font_dirs()),
+            (true, Some(r)) => Some(r.catalog_dirs.unwrap_or_else(|| r.font_dirs())),
             _ => None,
         };
         let opens = self.host.resident.as_ref().map_or(0, |r| r.opens.len());
@@ -748,7 +750,12 @@ pub fn make_key(t: &Taken, clock: (i64, i32), first_line: &[u8]) -> Result<Key, 
         .filter(|k| seen.insert(k.clone()))
         .collect();
     let fx = flashtex_engine::system::external_effects();
+    // (the configuration besides the first line: the environment kpathsea
+    // and the engine read, kpathsea's configuration files, #2058)
+    let (config, config_files) = flashtex_engine::host::config_now();
     Ok(Key {
+        config,
+        config_files,
         build: flashtex_engine::host::engine_build(),
         clock,
         source_date_epoch: std::env::var("SOURCE_DATE_EPOCH").ok(),

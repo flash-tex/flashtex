@@ -462,7 +462,8 @@ final class ProjectDocuments {
             // `ShellModel.isDirty` compares the saved text with the *active*
             // buffer; compare it with the entry buffer whichever document is active.
             if let saved = model.savedText { return !saved.sameBytes(as: doc.text) }
-            return model.documentURL == nil && model.editorRevision > 1 && !doc.text.isEmpty
+            // A file URL with no saved text: no file holds it (`ShellModel.isDirty`).
+            return (model.documentURL != nil || model.editorRevision > 1) && !doc.text.isEmpty
         }
         guard let baseline = baselines[path] else { return false }
         return !baseline.sameBytes(as: doc.text)
@@ -544,7 +545,7 @@ final class ProjectDocuments {
               let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
               (attrs[.size] as? Int ?? 0) <= ProjectIncludes.maxDocumentBytes,
               let data = try? Data(contentsOf: url) else { return nil }
-        return String(data: data, encoding: .utf8)
+        return String(exactUTF8: data)
     }
 
     /// The transitive `\input`/`\include` closure of the entry document
@@ -662,7 +663,7 @@ final class ProjectDocuments {
             guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
                   (attrs[.size] as? Int ?? 0) <= ProjectIncludes.maxDocumentBytes,
                   let data = try? Data(contentsOf: url),
-                  let text = String(data: data, encoding: .utf8) else { continue }
+                  let text = String(exactUTF8: data) else { continue }
             out.append(ImplicitDocument(path: path, text: text))
         }
         rearmImplicitWatchers(urls)
@@ -874,7 +875,7 @@ final class ProjectDocuments {
         if let size = attrs[.size] as? Int, size > ProjectIncludes.maxDocumentBytes {
             return note(.refused("cannot open \(path): \(size) bytes exceeds the \(ProjectIncludes.maxDocumentBytes)-byte document limit"))
         }
-        guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else {
+        guard let data = try? Data(contentsOf: url), let text = String(exactUTF8: data) else {
             return note(.refused("cannot open \(path): not readable as UTF-8"))
         }
         insert(path: path, text: text, role: role, origin: .disk, diskSHA256: SourceDigest.sha256Hex(text))
@@ -1003,6 +1004,7 @@ final class ProjectDocuments {
     @discardableResult
     func saveDocumentNow(_ path: String) -> SaveOutcome {
         prune()
+        model.files.settleBackgroundSaves() // an autosave in flight may be about to move the baseline
         guard path != entryPath else { return .failed("\(path) is the entry document; use Save (ShellModel.saveTex)") }
         if let why = readOnlyNote(for: path) { return .failed(why) }
         guard let doc = model.documents.first(where: { $0.path == path }) else { return .failed("\(path) is not open") }
@@ -1011,7 +1013,36 @@ final class ProjectDocuments {
         let text = doc.text
         let expectedDisk = diskBaselines[path] ?? nil
         let expected: ProjectFilesV1.Expected = expectedDisk.map { .hash($0) } ?? .newFile
-        switch model.files.save(url, text: text, expected: expected, force: false, recordsState: false) {
+        return applySave(model.files.save(url, text: text, expected: expected, force: false, recordsState: false), path: path, url: url, text: text)
+    }
+
+    /// The timed autosave of a member: `saveDocumentNow`, made off the main
+    /// thread (`DocumentFilesState.saveInBackground`); the outcome is
+    /// applied on main when it comes, unless the member was closed or
+    /// renamed, or another project opened, meanwhile. Returns whether a save
+    /// was started; `completion` runs after its outcome was applied.
+    @discardableResult
+    func saveDocumentInBackground(_ path: String, completion: @escaping @MainActor () -> Void = {}) -> Bool {
+        prune()
+        guard path != entryPath, readOnlyNote(for: path) == nil, let doc = model.documents.first(where: { $0.path == path }),
+              let root = projectRoot else { return false }
+        let url = root.appendingPathComponent(path)
+        guard !model.files.backgroundSaveInFlight(for: url) else { return false }
+        let text = doc.text
+        let expectedDisk = diskBaselines[path] ?? nil
+        let expected: ProjectFilesV1.Expected = expectedDisk.map { .hash($0) } ?? .newFile
+        let generation = model.projectGeneration
+        model.files.saveInBackground(url, text: text, expectation: { expected }, recordsState: false) { [weak self] result in
+            defer { completion() }
+            guard let self, model.projectGeneration == generation, projectRoot == root, isOpen(path) else { return }
+            _ = applySave(result, path: path, url: url, text: text)
+        }
+        return true
+    }
+
+    /// What a save of member `path`'s `text` to `url` did (`saveDocumentNow`, the background autosave).
+    private func applySave(_ result: DocumentFilesState.SaveResult, path: String, url: URL, text: String) -> SaveOutcome {
+        switch result {
         case .saved(let sha):
             baselines[path] = text
             diskBaselines[path] = sha
@@ -1020,11 +1051,74 @@ final class ProjectDocuments {
             return noteSave(.saved(path: path, sha256: sha))
         case .conflict(let c):
             saveConflicts[path] = c
-            model.preserveDirtyText(text, at: url, reason: "save refused: file changed on disk")
+            // The buffer now (a background save's `text` may be older: typed on while it was out).
+            let current = model.documents.first(where: { $0.path == path })?.text ?? text
+            model.preserveDirtyText(current, at: url, reason: "save refused: file changed on disk")
             return noteSave(.conflict(c))
         case .failed(let why):
             return noteSave(.failed(why))
         }
+    }
+
+    /// Resolves `path`'s on-disk conflict by writing its buffer over whatever
+    /// the file holds now (the entry's `overwriteOnDisk`, per member). Only
+    /// after an explicit user decision; never called automatically.
+    @discardableResult
+    func overwriteDocumentOnDisk(_ path: String) -> SaveOutcome {
+        prune()
+        guard path != entryPath else { return .failed("\(path) is the entry document; use Overwrite (ShellModel.overwriteOnDisk)") }
+        if let why = readOnlyNote(for: path) { return .failed(why) }
+        guard let doc = model.documents.first(where: { $0.path == path }) else { return .failed("\(path) is not open") }
+        guard let root = projectRoot else { return .failed("no project root") }
+        let url = root.appendingPathComponent(path)
+        switch model.files.save(url, text: doc.text, expected: .any, force: true, recordsState: false) {
+        case .saved(let sha):
+            baselines[path] = doc.text
+            diskBaselines[path] = sha
+            saveConflicts[path] = nil
+            model.snapshotSaved(url: url, text: doc.text)
+            return noteSave(.saved(path: path, sha256: sha))
+        case .conflict(let c):
+            saveConflicts[path] = c
+            return noteSave(.conflict(c))
+        case .failed(let why):
+            return noteSave(.failed(why))
+        }
+    }
+
+    /// Resolves `path`'s on-disk conflict the other way: the buffer becomes
+    /// the file's text and baseline. Unsaved edits are kept durably first
+    /// (File > Restore Unsaved Snapshot…); when they cannot be kept nothing
+    /// is replaced. Switches to `path` (the editor shows the reloaded text).
+    /// Returns nil on success, else why nothing was reloaded.
+    func reloadDocumentFromDisk(_ path: String) -> String? {
+        prune()
+        guard path != entryPath else { return "\(path) is the entry document; use Reload (ShellModel.reloadFromDisk)" }
+        if let why = readOnlyNote(for: path) { return why }
+        guard let doc = model.documents.first(where: { $0.path == path }) else { return "\(path) is not open" }
+        guard let root = projectRoot else { return "no project root" }
+        let url: URL
+        switch Self.rootedFile(path, under: root) {
+        case .file(let u): url = u
+        case .refused(let why): return "cannot reload \(path): \(why)"
+        }
+        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int, size > ProjectIncludes.maxDocumentBytes {
+            return "cannot reload \(path): \(size) bytes exceeds the \(ProjectIncludes.maxDocumentBytes)-byte document limit"
+        }
+        guard let data = try? Data(contentsOf: url) else { return "cannot reload \(path): it is not on disk" }
+        guard let disk = String(exactUTF8: data) else { return "cannot reload \(path): not readable as UTF-8" }
+        if isDirty(path), case .failed(let why) = model.preserveDiscardedText(doc.text, at: url, reason: "discarded by a reload of \(path) from disk") {
+            return "not reloaded: the unsaved edits to \(path) could not be kept (\(why))"
+        }
+        if model.activePath != path, case .refused(let why) = switchDocument(to: path) { return "cannot reload \(path): \(why)" }
+        // The baseline first: the buffer that arrives is then clean.
+        baselines[path] = disk
+        diskBaselines[path] = SourceDigest.sha256Hex(data)
+        saveConflicts[path] = nil
+        model.updateActiveText(disk)
+        status = "reloaded \(path) from disk (\(data.count) bytes)"
+        FlashTeXLog.write("project: " + status)
+        return nil
     }
 
     private func noteSave(_ outcome: SaveOutcome) -> SaveOutcome {

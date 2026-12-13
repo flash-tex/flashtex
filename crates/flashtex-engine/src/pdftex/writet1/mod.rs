@@ -71,19 +71,30 @@ impl Host for Globals {
 }
 
 /// The persistent statics of writet1.c.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Persist {
     /// cs_mark's `static integer lastargOtherSubr3 = 3`.
     last_arg_other_subr3: i32,
+    /// The charstring operand stack, `cc_stack[0..stack_ptr]`: writet1.c's
+    /// `static integer cc_stack[CC_STACK_SIZE], *stack_ptr = cc_stack;`
+    /// (pdfTeX 1.40.29, TeX Live 2026 `texk/web2c/pdftexdir/writet1.c`).
+    /// Only `cc_clear` empties it: a clearing operator, `seac`, and the
+    /// `cs_error` exit of `cs_mark`; `cs_init` and `writet1` leave it be. So
+    /// what one font's last walk leaves on it is under the next font's
+    /// first walk (`.notdef`), whose `hsbw` then sees more arguments than it
+    /// takes (`pdftex_fail`, #2408).
+    cc_stack: Vec<i32>,
 }
 crate::codec_struct!(Persist {
-    last_arg_other_subr3
+    last_arg_other_subr3,
+    cc_stack
 });
 
 impl Default for Persist {
     fn default() -> Self {
         Persist {
             last_arg_other_subr3: 3,
+            cc_stack: Vec::new(),
         }
     }
 }
@@ -101,8 +112,10 @@ impl Globals {
     /// run if it cannot be read.
     pub fn load_enc_file(&mut self, enc_name: &[u8]) -> GlyphNames {
         self.set_cur_file_name_str(Some(enc_name));
-        let name = String::from_utf8_lossy(enc_name).into_owned();
-        let Some((path, data)) = crate::system::find_file(&name, Format::Enc)
+        // enc_open: openclose.c's open_input, so `-output-directory` first
+        // and `nameoffile` without kpathsea's `./` (the log's `{x.enc}`)
+        let Some((path, data)) = self
+            .open_input_named(enc_name, Format::Enc)
             .and_then(|p| std::fs::read(&p).ok().map(|d| (p, d)))
         else {
             self.pdftex_fail("cannot open encoding file for reading");
@@ -127,6 +140,7 @@ impl Globals {
             self.set_cur_file_name_str(Some(&ff_name));
             self.pdftex_fail("cannot open Type 1 font file for reading");
         };
+        crate::system::recorder_record_input(&path);
         set_cur_file_name(Some(path.as_bytes()));
         // t1_init_params
         let (open, close): (&[u8], &[u8]) = if fm.is_subsetted() {

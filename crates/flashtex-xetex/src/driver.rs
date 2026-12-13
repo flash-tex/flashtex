@@ -44,7 +44,7 @@ pub fn command(argv: &[String]) -> Command {
         }
         keep.push(a.clone());
     }
-    let mut o = flashtex_engine::cli::parse(&keep);
+    let mut o = flashtex_engine::cli::parse_as(&keep, &system::CLI);
     // Invoked under its own name (which kpathsea's rule reads as `pdftex`),
     // the program is xetex: kpathsea's program name selects the search
     // paths. As `xelatex` it is xelatex.
@@ -86,6 +86,7 @@ pub fn run(argv: Vec<String>) -> ! {
     }
     flashtex_engine::system::configure(c.options);
     let mut g = crate::Globals::new();
+    g.set_intrinsics_verify(crate::intrinsics::enabled());
     #[cfg(unix)]
     {
         g.host.spare_go = child_env.go;
@@ -105,5 +106,6 @@ pub fn run(argv: Vec<String>) -> ! {
         system::set_first_line(&mut g, system::command_line(&c.args));
     }
     g.tex_body();
+    g.write_intrinsics_report();
     system::final_end(&mut g)
 }

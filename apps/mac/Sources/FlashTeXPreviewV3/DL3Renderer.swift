@@ -379,14 +379,29 @@ func pdfColored(_ img: CGImage, _ cs: DL3JSON) -> CGImage? {
 
 /// The decoded samples in the PDF's device colour space, as pdfTeX embeds
 /// PNG/JPEG data (`/DeviceGray`, `/DeviceRGB`, `/DeviceCMYK`; no gamma, no
-/// profile), not interpolated (no `/Interpolate`).
+/// profile), not interpolated (no `/Interpolate`). A palette image keeps
+/// its palette over the device space: pdfTeX writes `/Indexed /DeviceRGB`
+/// with the PLTE bytes, while ImageIO bases the palette on sRGB, or on
+/// linear sRGB for a PNG with gAMA 1.0, which pdfTeX ignores.
 func deviceSamples(_ img: CGImage) -> CGImage {
+    func device(_ model: CGColorSpaceModel?) -> CGColorSpace? {
+        switch model {
+        case .monochrome?: CGColorSpaceCreateDeviceGray()
+        case .rgb?: CGColorSpaceCreateDeviceRGB()
+        case .cmyk?: CGColorSpaceCreateDeviceCMYK()
+        default: nil
+        }
+    }
     let space: CGColorSpace
-    switch img.colorSpace?.model {
-    case .monochrome?: space = CGColorSpaceCreateDeviceGray()
-    case .rgb?: space = CGColorSpaceCreateDeviceRGB()
-    case .cmyk?: space = CGColorSpaceCreateDeviceCMYK()
-    default: return img
+    if img.colorSpace?.model == .indexed {
+        guard let src = img.colorSpace, let base = device(src.baseColorSpace?.model), let table = src.colorTable,
+              table.count >= base.numberOfComponents, table.count % base.numberOfComponents == 0,
+              let ix = CGColorSpace(indexedBaseSpace: base, last: table.count / base.numberOfComponents - 1, colorTable: table)
+        else { return img }
+        space = ix
+    } else {
+        guard let d = device(img.colorSpace?.model) else { return img }
+        space = d
     }
     guard let provider = img.dataProvider,
           let out = CGImage(width: img.width, height: img.height, bitsPerComponent: img.bitsPerComponent, bitsPerPixel: img.bitsPerPixel,
@@ -786,7 +801,8 @@ public enum DL3Renderer {
                     continue
                 }
                 let left = snap(Double(x) / K), top = snap(H - Double(y) / K)
-                let right = snap(Double(x + w) / K), bottom = snap(H - Double(y + h) / K)
+                // In Double: `x + w` overflows Int32 for a rule at the edge of the range.
+                let right = snap((Double(x) + Double(w)) / K), bottom = snap(H - (Double(y) + Double(h)) / K)
                 if let tile, kind == .fill { // (a tile by translation has only filled rules)
                     tileRule(left: left, right: right, top: top, bottom: bottom, tile: tile, in: ctx)
                     continue
@@ -892,8 +908,51 @@ public enum DL3Renderer {
             case .textRender(let m):
                 gs.textRender = m
                 ctx.setTextDrawingMode(mode(m))
+            case .shading(let m, let dict):
+                // §4.8: the PDF's `sh`, drawn by Core Graphics' own PDF
+                // shading code from a one-page PDF of `/Sh sh`.
+                guard let sh = shadingPage(dict) else { continue }
+                ctx.saveGState()
+                ctx.concatenate(affine(page.matrix(m)))
+                _ = drawPDFPage(sh.page, in: ctx)
+                ctx.restoreGState()
+                lastFont = nil
+                ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
             }
         }
+    }
+
+    /// The one-page PDFs SHADING items are drawn from, by dictionary.
+    private static let shadingPages = NSCache<NSData, DL3ShadingPage>()
+
+    /// A one-page PDF whose content is `/Sh sh` and whose resources hold
+    /// `dict` as `/Sh` (§4.8), opened with `openPDF` (so `drawPDFPage` draws
+    /// it from this thread's own document). Its MediaBox is the largest PDF
+    /// readers take: the shading paints the clip the page is drawn into.
+    static func shadingPage(_ dict: [UInt8]) -> DL3ShadingPage? {
+        let key = Data(dict) as NSData
+        if let p = shadingPages.object(forKey: key) { return p }
+        var out = Data("%PDF-1.4\n".utf8)
+        var offsets: [Int] = []
+        func object(_ body: Data) {
+            offsets.append(out.count)
+            out += Data("\(offsets.count) 0 obj\n".utf8) + body + Data("\nendobj\n".utf8)
+        }
+        let content = Data("/Sh sh".utf8)
+        object(Data("<< /Type /Catalog /Pages 2 0 R >>".utf8))
+        object(Data("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".utf8))
+        object(Data("<< /Type /Page /Parent 2 0 R /MediaBox [-32000 -32000 32000 32000] /Resources << /Shading << /Sh ".utf8)
+               + Data(dict) + Data(" >> >> /Contents 4 0 R >>".utf8))
+        object(Data("<< /Length \(content.count) >>\nstream\n".utf8) + content + Data("\nendstream".utf8))
+        let xref = out.count
+        var tail = "xref\n0 \(offsets.count + 1)\n0000000000 65535 f \n"
+        for o in offsets { tail += String(format: "%010d 00000 n \n", o) }
+        tail += "trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        out += Data(tail.utf8)
+        guard let doc = openPDF(data: out), let p = Self.page(of: doc, at: 1) else { return nil }
+        let held = DL3ShadingPage(doc, p)
+        shadingPages.setObject(held, forKey: key)
+        return held
     }
 
     /// Draws a PDF page (a fallback page, an included PDF image) from this
@@ -966,6 +1025,24 @@ public enum DL3Renderer {
     public static func openPDF(_ url: URL) -> CGPDFDocument? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return openPDF(data: data)
+    }
+
+    /// Whether `data` ends as a whole PDF from the engine does: `%%EOF`, then
+    /// only ends of line (never the spaces a blanked end is made of). The
+    /// host writes the compile's PDF in place: a cold run truncates it and
+    /// writes it from the start, and a resident run blanks the old run's last
+    /// 1,024 bytes (`BLANK_END` in the engine's system.rs) before it writes
+    /// over the old bytes. `%%EOF` is the last thing a run writes, so bytes
+    /// read while the next compile was writing do not end in it. Opened
+    /// anyway, CGPDF repairs such a file from its objects and can draw a
+    /// page that mixes two runs' objects (REVIEW-B on #1971): not a missing
+    /// page, a wrong one.
+    public static func endsWhole(_ data: Data) -> Bool {
+        let eof = Array("%%EOF".utf8)
+        var end = data.endIndex
+        while end > data.startIndex, data[end - 1] == 0x0A || data[end - 1] == 0x0D { end -= 1 }
+        guard end - data.startIndex >= eof.count else { return false }
+        return data[(end - eof.count) ..< end].elementsEqual(eof)
     }
 
     public static func openPDF(data: Data) -> CGPDFDocument? {
@@ -1060,8 +1137,9 @@ public enum DL3Renderer {
     /// column and row included), as `rasterizeToSurface` lays it.
     public static func bitmapContext(widthPt: Double, heightPt: Double, scale: Double, layout: Layout = .rgba,
                                      smoothFonts: Bool = false, background: CGColor = CGColor(gray: 1, alpha: 1)) -> CGContext? {
-        let w = Int((widthPt * scale).rounded(.up)), h = Int((heightPt * scale).rounded(.up))
-        guard w > 0, h > 0,
+        // Checked in Double first: a non-finite or absurd box (a corrupt
+        // page) sizes nothing instead of trapping in `Int(_:)`.
+        guard let (w, h, _) = DL3PageRaster.checkedSize(widthPt: widthPt, heightPt: heightPt, scale: scale),
               let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: layout.bitmapInfo) else { return nil }
@@ -1135,8 +1213,7 @@ public enum DL3Renderer {
 
     static func surface(widthPt: Double, heightPt: Double, scale: Double, background: CGColor = CGColor(gray: 1, alpha: 1),
                         smoothFonts: Bool = false, _ body: (CGContext) -> Void) -> IOSurface? {
-        let w = Int((widthPt * scale).rounded(.up)), h = Int((heightPt * scale).rounded(.up))
-        guard w > 0, h > 0,
+        guard let (w, h, _) = DL3PageRaster.checkedSize(widthPt: widthPt, heightPt: heightPt, scale: scale), // as `bitmapContext`
               let s = IOSurface(properties: [.width: w, .height: h, .bytesPerElement: 4,
                                              .pixelFormat: 0x4247_5241 /* 'BGRA' */]) else { return nil }
         s.lock(options: [], seed: nil)
@@ -1280,4 +1357,11 @@ final class PDFThreadDocuments {
         _ = out
         return doc
     }
+}
+
+/// A SHADING's one-page PDF, held by `DL3Renderer.shadingPages` (with its
+/// document: a CGPDFPage does not keep it).
+final class DL3ShadingPage {
+    let doc: CGPDFDocument, page: CGPDFPage
+    init(_ doc: CGPDFDocument, _ page: CGPDFPage) { self.doc = doc; self.page = page }
 }

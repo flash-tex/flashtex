@@ -48,7 +48,10 @@ final class EngineV3Session {
         case failed(String)
     }
 
-    private(set) var phase: Phase = .idle
+    private(set) var phase: Phase = .idle {
+        // A host that failed to start sends no DONE: what waited for one goes on (`afterNextDone`).
+        didSet { if case .failed = phase, let after = afterNextDone { afterNextDone = nil; DispatchQueue.main.async(execute: after) } }
+    }
     /// What the host prepared: which TeX Live, the format's status.
     private(set) var environmentNote = ""
     /// A bundle fetch in progress (no TeX Live), for the status bar:
@@ -70,7 +73,12 @@ final class EngineV3Session {
     /// Pages on screen left from an earlier compile (the status bar's "N stale").
     private(set) var staleCount = 0
     /// A COMPILE is out and its DONE has not come back.
-    private(set) var compiling = false
+    private(set) var compiling = false {
+        didSet { if compiling != oldValue { compilingChanged?(compiling) } }
+    }
+    /// Told when `compiling` changes (ProjectWindows: the windows behind
+    /// run in the background only while the front one compiles).
+    @ObservationIgnored var compilingChanged: ((Bool) -> Void)?
     /// Edits typed while auto-compile is off, not yet sent (⌘B sends them).
     private(set) var editsWaiting = false
     /// An Export PDF… or Print… is producing its PDF (`export`).
@@ -209,11 +217,24 @@ final class EngineV3Session {
     @ObservationIgnored private var pageSizes: [Int: CGSize] = [:]
     @ObservationIgnored private(set) var stale: Set<Int> = []
     @ObservationIgnored private(set) var forms: [UInt32: DL3PreparedPage] = [:]
+    /// The forms of a page kept from before a `STARTED` with `keep: false`
+    /// (another job, a restarted host): form ids restart with the resource
+    /// ids, and a FORM may follow its page (spec §5), so a page cannot
+    /// resolve its forms when it arrives as it does its fonts and images. A
+    /// kept page draws the forms of its own run until its run's page arrives.
+    @ObservationIgnored private var heldForms: [Int: [UInt32: DL3PreparedPage]] = [:]
+    /// The forms page `i` draws with.
+    func forms(forPage i: Int) -> [UInt32: DL3PreparedPage] { heldForms[i] ?? forms }
+    /// Whether page `i` draws forms kept from an older run (a new FORM does not change it).
+    func holdsForms(page i: Int) -> Bool { heldForms[i] != nil }
     /// Pages whose PDF rendering replaces the display list (INCOMPLETE, or a
     /// resource that did not resolve), rendered from `DONE.pdf`.
     @ObservationIgnored private(set) var pdfFallback: [Int: CGPDFPage] = [:]
     /// The document `pdfFallback`'s pages come from (`DL3Renderer.openPDF`: its bytes, for per-thread copies).
     @ObservationIgnored private var pdfFallbackDocument: CGPDFDocument?
+    /// Bumped by each fallback load and page drop: a PDF read off main for
+    /// an earlier one is dropped (`loadFallbacks`).
+    @ObservationIgnored private var fallbackLoad = 0
     /// Pages drawn from the compile's PDF (tests, evidence).
     var pdfFallbackCount: Int { pdfFallback.count }
     /// The main thread's time in the last DONE, and in its PDF fallback
@@ -228,7 +249,7 @@ final class EngineV3Session {
     @ObservationIgnored private(set) var lastEventNs: UInt64 = 0
     /// Pages drawn from the compile's PDF because the host flagged them
     /// INCOMPLETE or they draw an INCOMPLETE form (0-based).
-    var incompletePages: [Int] { pages.filter { $0.value.needsPDFFallback(forms: forms) }.map(\.key).sorted() }
+    var incompletePages: [Int] { pages.filter { $0.value.needsPDFFallback(forms: forms(forPage: $0.key)) }.map(\.key).sorted() }
     /// The project's last rendered pages from disk, shown until the compile
     /// replaces them (EngineV3Snapshot.swift).
     @ObservationIgnored var snapshot: (EngineV3Snapshot, URL)?
@@ -247,6 +268,60 @@ final class EngineV3Session {
     static let snapshotQueue = DispatchQueue(label: "flashtex.engine-v3.snapshot", qos: .utility, autoreleaseFrequency: .workItem)
     /// SOURCES of the connection: span id → (file, line) (EngineV3SourceMap.swift).
     @ObservationIgnored var sourceMap = DL3SourceMap()
+
+    /// A change to `sourceMap`, as the host's frames make them.
+    enum SourceMapChange { case apply(DL3Sources), shift(DL3SpanShifts), reset }
+    /// The changes since a compaction's snapshot, while it runs (nil: none runs).
+    @ObservationIgnored private var sourceMapJournal: [SourceMapChange]?
+    /// Shifts pending, or spans declared since the base, past which the map is compacted.
+    static let sourceMapCompactShifts = 16, sourceMapCompactOverlay = 4096
+    static let sourceMapQueue = DispatchQueue(label: "flashtex.engine-v3.source-map", qos: .utility)
+
+    /// Applies a change to `sourceMap` (each O(the frame), never O(spans)) and,
+    /// when shifts or newly declared spans have piled up, folds them into the
+    /// map on `sourceMapQueue` (`DL3SourceMap.compacted`): the result is
+    /// installed on main with the changes made meanwhile applied again, and
+    /// the old map is released off main. A reset meanwhile drops the result.
+    func changeSourceMap(_ c: SourceMapChange) {
+        switch c {
+        case .apply(let s): sourceMap.apply(s)
+        case .shift(let s): sourceMap.shift(s)
+        case .reset: sourceMap.reset()
+        }
+        if sourceMapJournal != nil { sourceMapJournal!.append(c); return }
+        compactSourceMapIfDue()
+    }
+
+    private func compactSourceMapIfDue() {
+        guard sourceMapJournal == nil,
+              sourceMap.shifts.count >= Self.sourceMapCompactShifts || sourceMap.overlayCount >= Self.sourceMapCompactOverlay else { return }
+        sourceMapJournal = []
+        let snapshot = sourceMap, ref = EngineV3WeakRef(self)
+        Self.sourceMapQueue.async {
+            let compacted = snapshot.compacted()
+            EngineV3Session.onMain {
+                guard let self = ref.value, let journal = self.sourceMapJournal else { return }
+                self.sourceMapJournal = nil
+                defer { self.compactSourceMapIfDue() } // (what piled up meanwhile)
+                if journal.contains(where: { if case .reset = $0 { true } else { false } }) { return }
+                var m = compacted
+                for c in journal {
+                    switch c {
+                    case .apply(let s): m.apply(s)
+                    case .shift(let s): m.shift(s)
+                    case .reset: break
+                    }
+                }
+                let old = self.sourceMap
+                self.sourceMap = m
+                self.sourceMapCompactions &+= 1
+                Self.sourceMapQueue.async { withExtendedLifetime(old) {} } // its tables are freed there
+            }
+        }
+    }
+
+    /// Compactions installed (tests).
+    @ObservationIgnored private(set) var sourceMapCompactions = 0
     /// Per-page glyph indexes for forward/reverse search, built on first
     /// use, bounded (EngineV3GlyphIndexes.swift).
     @ObservationIgnored var glyphIndexes = EngineV3GlyphIndexes()
@@ -320,7 +395,17 @@ final class EngineV3Session {
     /// Set by a scripted bench just before it edits the text view.
     @ObservationIgnored var nextKeystrokeNs: UInt64?
     @ObservationIgnored private var restarts: [Date] = []
+    /// The window `restarts` are counted in (tests shrink it).
+    nonisolated(unsafe) static var restartWindowSeconds: TimeInterval = 60
+    /// Restarts since the last DONE: a host that dies on every compile but
+    /// slowly (a malformed font that crashes it after a long compile) never
+    /// fits three restarts in the minute, and must stop all the same.
+    @ObservationIgnored private var restartsWithoutDone = 0
     @ObservationIgnored private var stopping = false
+    /// Bumped by every host launch and by `stop()`: an event or a HELLO
+    /// exchange started for an earlier host (replaced, or stopped) carries
+    /// an older number and is dropped (`hostEvent`, `connect`).
+    @ObservationIgnored private var hostGeneration = 0
     /// `FLASHTEX_V3_FAST_EDITS=0` turns the text-storage fast path off (A/B).
     @ObservationIgnored let fastEdits = ProcessInfo.processInfo.environment["FLASHTEX_V3_FAST_EDITS"] != "0"
     @ObservationIgnored let logDone = ProcessInfo.processInfo.environment["FLASHTEX_V3_LOG_DONE"] == "1"
@@ -329,7 +414,7 @@ final class EngineV3Session {
     /// This session's number in the process (its project copy's name).
     @ObservationIgnored let serial: Int = EngineV3Session.takeSerial()
     nonisolated(unsafe) private static var nextSerial = 0
-    private static let serialLock = NSLock()
+    nonisolated private static let serialLock = NSLock()
     nonisolated static func takeSerial() -> Int { serialLock.lock(); defer { serialLock.unlock() }; nextSerial += 1; return nextSerial }
     /// The project copy the host compiles (tests).
     var projectCopy: URL? { project?.root }
@@ -385,9 +470,40 @@ final class EngineV3Session {
 
     // MARK: lifecycle
 
+    /// This window is not the frontmost project window: its host runs at
+    /// background priority (`EngineV3HostProcess.background`; ProjectWindows.swift).
+    var inBackground = false {
+        didSet { if inBackground != oldValue { host?.background = inBackground } }
+    }
+
+    /// Restoring several windows: this one's host waits until the front
+    /// window's first compile is done (`releaseStart`); its stored pages
+    /// are on screen meanwhile.
+    @ObservationIgnored private(set) var startHeld = false
+    @ObservationIgnored private var heldStart = false
+
+    func holdStart() { startHeld = true }
+
+    /// Ends `holdStart`: starts what `start` was asked for meanwhile.
+    func releaseStart() {
+        guard startHeld else { return }
+        startHeld = false
+        if heldStart, let model { heldStart = false; start(model: model) }
+    }
+
+    /// Called once, on the main thread, after the next DONE, or when the
+    /// host fails (`phase` `.failed`, no DONE comes) (ProjectWindows' restore order).
+    @ObservationIgnored var afterNextDone: (() -> Void)?
+
     /// Starts the host (once) and compiles the model's documents.
     func start(model: ShellModel) {
         self.model = model
+        if startHeld {
+            // Held (restore order): the stored pages now, the host later.
+            heldStart = true
+            if pages.isEmpty, snapshot == nil { showSnapshot(model: model) }
+            return
+        }
         stopping = false
         EngineV3MemoryPressure.shared.register(self)
         PerformanceAdvisor.shared.start() // suggests Low Memory under memory pressure (PerformanceMode.swift)
@@ -395,7 +511,8 @@ final class EngineV3Session {
 
         if keyMonitor == nil {
             keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-                self?.lastKeyNs = MonotonicClock.ns(fromUptimeSeconds: e.timestamp)
+                // Only this window's keys: another project window's typing is not this session's latency.
+                if let self, e.window == nil || e.window === self.view?.window { self.lastKeyNs = MonotonicClock.ns(fromUptimeSeconds: e.timestamp) }
                 return e
             }
         }
@@ -403,10 +520,11 @@ final class EngineV3Session {
             // ⌘-click in the editor: forward search to the preview (after the
             // click has moved the caret).
             clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in
-                if e.modifierFlags.contains(.command), let tv = e.window?.firstResponder as? NSTextView,
+                // (this window's editor only: every project window has a session)
+                if e.modifierFlags.contains(.command), let self, let w = e.window, w === self.view?.window, let tv = w.firstResponder as? NSTextView,
                    tv.accessibilityLabel() == "LaTeX source", let v = e.window?.contentView?.hitTest(e.locationInWindow),
                    v === tv || v.isDescendant(of: tv) {
-                    DispatchQueue.main.async { self?.model?.revealCaretInPreview() }
+                    DispatchQueue.main.async { [weak self] in self?.model?.revealCaretInPreview() }
                 }
                 return e
             }
@@ -519,8 +637,15 @@ final class EngineV3Session {
             if !bundleConsentShown { bundleConsentShown = true }
             return
         }
-        EngineV3HostProcess.killStaleHosts(log: log)
-        EngineV3Mirror.removeAbandoned(log: log)
+        // Off main (a dead instance's copies can be many files): neither
+        // races the host launched below (its pid file names this live app;
+        // `killStaleHosts`) nor this session's copy (claims are serialized and
+        // a claimed copy is this instance's: `EngineV3Mirror.claim`).
+        let say = Self.logOnMain(self)
+        Self.cleanupQueue.async {
+            EngineV3HostProcess.killStaleHosts(log: say)
+            EngineV3Mirror.removeAbandoned(log: say)
+        }
         phase = .starting(since: Date())
         bundleProgressNote = nil
         environmentNote = EngineChoice.texLiveInstalled() || EngineV3Bundle.configured() == nil
@@ -528,13 +653,16 @@ final class EngineV3Session {
             : "Preparing the \(mode.mode.formatName) format from the TeX files (the first use downloads them and builds it)…"
         log("starting \(exe.path) (\(mode.mode.rawValue) mode: \(mode.source))")
         let ref = EngineV3WeakRef(self)
+        hostGeneration &+= 1
+        let generation = hostGeneration
         do {
             // A Live Share session (or a session copy) compiles in a host
             // launched confined; `compile` relaunches when that changes.
             let h = try EngineV3HostProcess(executable: exe, mode: mode.mode, format: mode.format, confineRoots: model.flatMap(Self.confineRoots)) { event in
-                EngineV3Session.onMain { ref.value?.hostEvent(event) }
+                EngineV3Session.onMain { ref.value?.hostEvent(event, generation: generation) }
             }
             host = h
+            h.background = inBackground // a background window's new host starts in the background
             hostStarts += 1
         } catch {
             phase = .failed("could not start \(exe.lastPathComponent): \(error.localizedDescription)")
@@ -591,6 +719,7 @@ final class EngineV3Session {
         connection = nil
         host?.terminate()
         host = nil
+        hostGeneration &+= 1 // a HELLO still in flight is not adopted
         phase = .idle
         EngineV3MemoryPressure.shared.unregister(self)
         sentTexts = [:]; hostBytes = [:]; fastPending = []; fastAnchors = [:]; fastCheck = [:]; compiledTexts = [:]; fastSentID = [:]; caretWindows = [:]; caretWindow = nil
@@ -605,6 +734,25 @@ final class EngineV3Session {
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
         clickMonitor = nil
     }
+
+    /// The window closed (ProjectWindows.closed): stops the session, then,
+    /// once the host has exited (on a utility queue, bounded), releases the
+    /// project copy (`EngineV3Mirror.release`), so reopening the project in
+    /// this run takes it over and compiles from its S₀, not from the format.
+    func end() {
+        let copy = project, host = self.host
+        stop()
+        project = nil
+        guard let copy else { return }
+        Self.releaseQueue.async {
+            let deadline = Date().addingTimeInterval(15)
+            while host?.isRunning == true, Date() < deadline { usleep(20_000) }
+            guard host?.isRunning != true else { return } // still writing it: kept, as an exited instance's would be at the next launch
+            copy.release()
+        }
+    }
+
+    nonisolated static let releaseQueue = DispatchQueue(label: "flashtex.engine-v3.release", qos: .utility)
 
     /// The host died or the connection broke: start another (bounded), keep
     /// the pages on screen as stale until the new host sends them.
@@ -713,8 +861,9 @@ final class EngineV3Session {
         host?.terminate()
         host = nil
         guard !stopping, phase != .idle else { return }
-        restarts = restarts.filter { $0.timeIntervalSinceNow > -60 } + [Date()]
-        guard restarts.count <= 3 else {
+        restarts = restarts.filter { $0.timeIntervalSinceNow > -Self.restartWindowSeconds } + [Date()]
+        restartsWithoutDone += 1
+        guard restarts.count <= 3, restartsWithoutDone <= 3 else {
             phase = .failed("The preview engine stopped repeatedly (\(why)). Compile (⌘B) to restart it.")
             return
         }
@@ -725,7 +874,13 @@ final class EngineV3Session {
         launchHost()
     }
 
-    private func hostEvent(_ e: EngineV3HostProcess.Event) {
+    private func hostEvent(_ e: EngineV3HostProcess.Event, generation: Int) {
+        // A replaced or stopped host's events: its log lines still show,
+        // nothing else applies (its `.listening` would connect to it).
+        guard generation == hostGeneration, host != nil else {
+            if case .line(let l) = e { log(l) }
+            return
+        }
         switch e {
         case .line(let l):
             log(l)
@@ -752,7 +907,7 @@ final class EngineV3Session {
                 model?.engineV3HostLacksTeXLive()
             }
         case .listening(let socket):
-            connect(socket: socket)
+            connect(socket: socket, generation: generation)
         case .exited(let pid, let status):
             log("host \(pid) exited with status \(status)")
             guard pid == host?.pid else { return } // an earlier host, already replaced
@@ -761,13 +916,17 @@ final class EngineV3Session {
         }
     }
 
-    private func connect(socket: String) {
+    /// HELLO off the main thread, adopted on main only while the host that
+    /// said it was listening is still this session's (`generation`): a
+    /// connection that finishes after `stop()` or a restart is closed, and
+    /// its failure restarts nothing (the restart already happened).
+    private func connect(socket: String, generation: Int) {
         let ref = EngineV3WeakRef(self)
         let plan = rasterPlan
         let profile = PerformanceMode.current.hostProfile // Settings > Performance (spec §6.9)
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let c = try DL3Connection(socketPath: socket, client: "FlashTeX (engine-v3 preview)", accept: [DL3Diag.capability] + (ProcessInfo.processInfo.environment["FLASHTEX_V3_NO_PROGRESS"] == "1" ? [] : [DL3.progressCapability]), profile: profile)
+                let c = try DL3Connection(socketPath: socket, client: "FlashTeX (engine-v3 preview)", accept: [DL3Diag.capability, DL3.spanShiftCapability, DL3.shadingCapability] + (ProcessInfo.processInfo.environment["FLASHTEX_V3_NO_PROGRESS"] == "1" ? [] : [DL3.progressCapability]), profile: profile)
                 let reader = EngineV3Reader(cache: .shared, plan: plan)
                 let delivery = EngineV3Delivery(ref)
                 c.start(onTimedEvent: { ev, timing in
@@ -777,7 +936,7 @@ final class EngineV3Session {
                     EngineV3Session.onMain { ref.value?.closed(err, connection: c) }
                 })
                 EngineV3Session.onMain {
-                    guard let self = ref.value else { c.bye(); return }
+                    guard let self = ref.value, generation == self.hostGeneration, self.host != nil else { c.bye(); return }
                     self.adopt(c)
                     if case .failed = self.phase {} else { self.phase = .ready }
                     self.log("connected: \(c.hello["server"]?.string ?? "?"), \(c.hello["engine"]?.string ?? "?")")
@@ -788,7 +947,10 @@ final class EngineV3Session {
                     }
                 }
             } catch {
-                EngineV3Session.onMain { ref.value?.restart("could not connect: \(error)") }
+                EngineV3Session.onMain {
+                    guard let self = ref.value, generation == self.hostGeneration else { return }
+                    self.restart("could not connect: \(error)")
+                }
             }
         }
     }
@@ -1051,6 +1213,7 @@ final class EngineV3Session {
             return
         case .idle, .failed:
             restarts = []
+            restartsWithoutDone = 0
             start(model: model)
         }
     }
@@ -1160,7 +1323,9 @@ final class EngineV3Session {
         }
         trustPrompt = prompt
         let rootPath = root.map { EngineV3Trust.canonical($0).path }, mainPath = main.map { EngineV3Trust.canonical($0).path }
-        let extra = prompt?.need.filter { $0.path != rootPath && $0.path != mainPath }.count ?? 0
+        let extra = prompt?.need.filter {
+            $0.path != rootPath && $0.path != mainPath && !$0.path.hasSuffix(EngineV3Trust.incompleteSuffix)
+        }.count ?? 0
         if trustOtherCount != extra { trustOtherCount = extra }
         if projectTrusted != trusted { projectTrusted = trusted }
     }
@@ -1178,6 +1343,17 @@ final class EngineV3Session {
     }
 
     static let walkQueue = DispatchQueue(label: "flashtex.engine-v3.walk", qos: .userInitiated)
+    /// Cleanup at a host launch (stale hosts, exited instances' project
+    /// copies): its own queue, so a long removal never delays a walk.
+    static let cleanupQueue = DispatchQueue(label: "flashtex.engine-v3.cleanup", qos: .utility)
+    /// Whole-file reads of a run's PDF (the export's, the fallback pages').
+    static let readQueue = DispatchQueue(label: "flashtex.engine-v3.read", qos: .userInitiated)
+
+    /// A log for work off main: each line reaches `session.log` on main.
+    static func logOnMain(_ session: EngineV3Session) -> @Sendable (String) -> Void {
+        let ref = EngineV3WeakRef(session)
+        return { line in EngineV3Session.onMain { ref.value?.log(line) } }
+    }
     @ObservationIgnored private var walkToken = 0
     @ObservationIgnored private var walkInFlight = false
 
@@ -1198,7 +1374,9 @@ final class EngineV3Session {
             let shared = root.map(EngineV3Trust.isShared) ?? false
             let walk = project.sync(except: editorPaths, quarantine: !shared)
             let t1 = MonotonicClock.nowNs()
-            let decision = root.map { EngineV3Trust.decide(root: $0, main: main, texts: texts, walkQuarantined: walk.quarantined) }
+            let decision = root.map {
+                EngineV3Trust.decide(root: $0, main: main, texts: texts, walkQuarantined: walk.quarantined, walkTruncated: walk.truncated)
+            }
             let t2 = MonotonicClock.nowNs()
             let ms = String(format: "%.1f (walk %.1f, trust %.1f)", Double(t2 &- t0) / 1e6, Double(t1 &- t0) / 1e6, Double(t2 &- t1) / 1e6)
             EngineV3Session.onMain {
@@ -1382,11 +1560,17 @@ final class EngineV3Session {
             // Another project (or file) in this window: a fresh copy, every
             // document sent again as a buffer, the old pages gone.
             var made = false
-            if project?.source != projectRoot || project == nil { project = EngineV3Mirror(source: projectRoot, session: serial); made = true }
+            if project?.source != projectRoot || project == nil { project = EngineV3Mirror(source: projectRoot, session: serial, settleLater: true); made = true }
             // Emptied on the walk queue, before this project's walk (same serial queue): not on main.
-            // A copy just taken over keeps its output (its .aux, checked by
-            // `takeOver`): the point of taking it over.
-            if let p = project { let keep = made && p.takenOver; Self.walkQueue.async { p.clear(keepingOutput: keep) } }
+            // A copy just taken over keeps its output (its .aux) when it is
+            // whole (checked there first, `settleTakeOver`): the point of taking it over.
+            if let p = project {
+                let keep = made && p.takenOver
+                Self.walkQueue.async {
+                    if made { p.settleTakeOver() }
+                    p.clear(keepingOutput: keep)
+                }
+            }
             generation = model.projectGeneration
             sentTexts = [:]; hostBytes = [:]; fastPending = []; fastAnchors = [:]; fastCheck = [:]; compiledTexts = [:]; fastSentID = [:]; caretWindows = [:]; caretWindow = nil; inputsAtSync = nil
             toolDiagnostics = []; problemsClearTeX = true; toolNote = nil; toolCycleID = -1
@@ -1598,15 +1782,28 @@ final class EngineV3Session {
         let pdf = j["pdf"]?.string
         if status == "cancelled" {
             finishExport(.failure(.cancelled))
-        } else if let pdf, let data = try? Data(contentsOf: URL(fileURLWithPath: pdf)), !data.isEmpty {
-            finishExport(.success(data))
-        } else {
-            finishExport(.failure(.failed("the engine wrote no PDF (status \(status))\(firstError.map { ": " + $0 } ?? "")")))
+            loadFallbacks(pdf: pdf)
+            sendHeld()
+            return
         }
-        // The export wrote the preview's PDF path (same output directory and
-        // job name): pages drawn from the PDF take theirs from the new file.
-        loadFallbacks(pdf: pdf)
-        sendHeld()
+        // The whole PDF is read off main. Until it is, the stage stays
+        // `.running`: compiles are held, as the next run rewrites this file.
+        let ref = EngineV3WeakRef(self)
+        Self.readQueue.async {
+            let data = pdf.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }
+            EngineV3Session.onMain {
+                guard let self = ref.value, case .running(let now) = self.exportStage, now == id else { return }
+                if let data, !data.isEmpty {
+                    self.finishExport(.success(data))
+                } else {
+                    self.finishExport(.failure(.failed("the engine wrote no PDF (status \(status))\(self.firstError.map { ": " + $0 } ?? "")")))
+                }
+                // The export wrote the preview's PDF path (same output directory and
+                // job name): pages drawn from the PDF take theirs from the new file.
+                self.loadFallbacks(pdf: pdf, data: data)
+                self.sendHeld()
+            }
+        }
     }
 
     /// Sends what was held while the export ran (its run is over).
@@ -1848,17 +2045,24 @@ final class EngineV3Session {
             compileFatal = false
             diagnostics = []; diags = []
             if j["keep"]?.bool == false {
-                sourceMap.reset() // span ids restart with the resource ids
+                changeSourceMap(.reset) // span ids restart with the resource ids
                 // Ids restart; the pages on screen stay (each resolved its own
                 // resources when it arrived), stale until they are sent again,
                 // and so do the stored pages of an instant reopen.
                 markStale(Set(pages.keys))
+                // Form ids restart too: each kept page keeps the forms it was
+                // made with, even none (a run superseded between a page and
+                // its FORM: the page draws no form, never a later run's).
+                for (i, p) in pages where !p.formIDs.isEmpty && heldForms[i] == nil { heldForms[i] = forms }
+                forms = [:]
             }
         case .page(let p, let compileID, let timing, let image):
             let index = Int(p.page.index)
+            guard index < Self.maxPages else { log("PAGE \(index) ignored: beyond \(Self.maxPages) pages"); return }
             let changed = pages[index]?.page.hash != p.page.hash
             let sizeChanged = pages[index].map { $0.widthPt != p.widthPt || $0.heightPt != p.heightPt } ?? true
             pages[index] = p
+            heldForms[index] = nil
             if p.needsPDFFallback || !p.formIDs.isEmpty { fallbackCandidates.insert(index) } else { fallbackCandidates.remove(index) }
             pageSizes[index] = CGSize(width: p.widthPt, height: p.heightPt)
             glyphIndexes.invalidate(index)
@@ -1886,7 +2090,9 @@ final class EngineV3Session {
             if changed, !onScreen { latency.offscreen(compile: compileID) }
             if logDone { log("PAGE \(index) compile \(compileID) changed \(changed) onScreen \(onScreen) image \(image.map { "\(type(of: $0.image)) \($0.pixelsPerPoint)" } ?? "nil") view \(view != nil)") }
         case .sources(let src):
-            sourceMap.apply(src)
+            changeSourceMap(.apply(src))
+        case .spanShift(let s):
+            changeSourceMap(.shift(s)) // O(its shifts): no span is touched (DL3SourceMap)
         case .form(let f):
             forms[f.page.index] = f
             view?.formArrived(f.page.index)
@@ -1896,25 +2102,25 @@ final class EngineV3Session {
             if let n = j["count"]?.int { setCount(Int(n), complete: false) }
             var newStale = Set<Int>()
             for r in j["stale"]?.array ?? [] {
-                if let a = r.array, a.count == 2, let lo = a[0].int, let hi = a[1].int, lo <= hi { newStale.formUnion(Int(lo) ... Int(hi)) }
+                if let range = Self.pageRange(r) { newStale.formUnion(range) }
             }
             for r in j["current"]?.array ?? [] {
-                if let a = r.array, a.count == 2, let lo = a[0].int, let hi = a[1].int, lo <= hi { stale.subtract(Int(lo) ... Int(hi)) }
+                if let range = Self.pageRange(r) { stale = stale.filter { !range.contains($0) } } // O(stale), not O(range)
             }
             // The host's "current" is about the pages it sent, never a stored one.
             markStale(stale.union(newStale))
         case .diag(let d):
             diags.append(d)
             if EngineV3ErrorPolicy.isFatal(d) { compileFatal = true }
-            // (an error can change how the ones before it read: recount; O(errors²) at worst)
-            if d.severity == "error" { recount() } else if d.severity == "warning" { warningCount += 1 }
+            // (an error can change how the ones before it read: recount, bounded: `recountSoon`)
+            if d.severity == "error" { recountSoon() } else if d.severity == "warning" { warningCount += 1 }
         case .diagnostic(let j) where j["source"]?.string != nil:
             toolDiagnostics.append(j) // bibtex/biber/makeindex (3.2), published at the tool's done
         case .diagnostic(let j):
             diagnostics.append(j)
             if j["severity"]?.string == "error" {
                 if EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? "") { compileFatal = true }
-                recount()
+                recountSoon()
             } else { warningCount += 1 }
         case .exportDone(let j):
             exportDone(j)
@@ -1925,6 +2131,7 @@ final class EngineV3Session {
             let status = j["status"]?.string ?? "?"
             if logDone { log("DONE \(j)") }
             doneCount &+= 1
+            if let after = afterNextDone { afterNextDone = nil; DispatchQueue.main.async(execute: after) }
             lastDone = j
             if status == "failed", let project, !project.exists, let model {
                 compile(model: model, reason: "recover") // the copy vanished under the host
@@ -1934,7 +2141,7 @@ final class EngineV3Session {
                 Self.walkQueue.async { p.markComplete() }
             }
             if status != "cancelled" {
-                let made = j["pages"]?.int.map(Int.init)
+                let made = j["pages"]?.int.map { Int(min(max($0, 0), Int64(Self.maxPages))) } // (bounded: `setCount`)
                 MainThreadProbe.time("v3.done.recount") { recount() }
                 if compileFatal, let n = made, n < pageCount {
                     // TeX stopped (EngineV3ErrorPolicy): the pages it made
@@ -2000,6 +2207,7 @@ final class EngineV3Session {
             if let t = typesettingID, compileID >= t { typesettingID = nil }
             for k in unanswered.keys where k <= compileID { unanswered[k] = nil }
             if status != "cancelled" { lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark(afterCompile: true) }
+            restartsWithoutDone = 0 // this host finishes compiles
             maybeSendExport()
         case .progress:
             progressFrames += 1 // the stall bound's heartbeat (`lastHostActivityNs`, above)
@@ -2140,7 +2348,8 @@ final class EngineV3Session {
         let visible = visiblePage
         var chosen: [Int: DL3PreparedPage] = [:]
         for i in Array(0 ..< min(3, pageCount)) + Array(max(0, visible - 2) ... min(pageCount - 1, visible + 5)) where chosen.count < EngineV3Snapshot.maxPages {
-            chosen[i] = pages[i]
+            // (a page holding an older run's forms is not saved: the save draws with the live table)
+            if heldForms[i] == nil { chosen[i] = pages[i] }
         }
         let sizes = (0 ..< pageCount).map { pageSizes[$0]! }
         // The texts' SHA-256 on the snapshot queue, not here: a 4 MB document
@@ -2390,10 +2599,55 @@ final class EngineV3Session {
         return .init(error: error, fatal: error && EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? ""), line: j["line"]?.int.map(Int.init))
     }
 
+    /// `recount` after an error arrived mid-run. A recount walks every
+    /// diagnostic so far, so one per error was O(errors × diagnostics) on
+    /// main over a run (a book's thousands of recovered errors: pdfTeX's
+    /// 100-error stop is per paragraph). A short list (`recountAtOnce`) is
+    /// recounted at once; a longer one at most so often that recounting
+    /// takes about a ninth of main's time (`recountSpacing` times its last
+    /// duration apart), the rest coalesced into one later recount. DONE
+    /// always recounts, so its counts are exact.
+    private func recountSoon() {
+        let n = diags.isEmpty ? diagnostics.count : diags.count
+        let now = MonotonicClock.nowNs()
+        if n <= Self.recountAtOnce || now &- lastRecountEndNs >= lastRecountNs &* Self.recountSpacing {
+            recount()
+            return
+        }
+        recountOwed = true
+        guard !recountScheduled else { return }
+        recountScheduled = true
+        let wait = lastRecountNs &* Self.recountSpacing &- (now &- lastRecountEndNs)
+        DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(min(wait, 500_000_000)))) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.recountScheduled = false
+                if self.recountOwed { self.recount() }
+            }
+        }
+    }
+
+    static let recountAtOnce = 256
+    static let recountSpacing: UInt64 = 8
+    @ObservationIgnored private var recountOwed = false
+    @ObservationIgnored private var recountScheduled = false
+    @ObservationIgnored private var lastRecountNs: UInt64 = 0
+    @ObservationIgnored private var lastRecountEndNs: UInt64 = 0
+    /// Diagnostics the counts have walked (tests: the cost of a run's DIAGs).
+    @ObservationIgnored private(set) var recountVisits = 0
+
     /// The pane's counts and first error from the compile's diagnostics so
     /// far, under `errorMode`: an error TeX recovered from counts as a
     /// warning under best effort, and is not the pane's first error.
     private func recount() {
+        let startNs = MonotonicClock.nowNs()
+        defer {
+            let end = MonotonicClock.nowNs()
+            lastRecountNs = end &- startNs
+            lastRecountEndNs = end
+            recountOwed = false
+        }
+        recountVisits &+= diags.isEmpty ? diagnostics.count : diags.count
         var e = 0, w = 0
         var first: String?
         if !diags.isEmpty {
@@ -2443,7 +2697,8 @@ final class EngineV3Session {
     /// No pages (a stop, another project): none of them, nor their glyph
     /// indexes, may answer a lookup.
     private func dropPages() {
-        pages = [:]; pageSizes = [:]; stale = []; forms = [:]; pdfFallback = [:]; pageCount = 0; fallbackCandidates = []
+        pages = [:]; pageSizes = [:]; stale = []; forms = [:]; heldForms = [:]; pdfFallback = [:]; pageCount = 0; fallbackCandidates = []
+        fallbackLoad &+= 1 // a PDF still being read is not this document's
         glyphIndexes.removeAll()
     }
 
@@ -2469,25 +2724,68 @@ final class EngineV3Session {
 
     /// Pages on screen: a complete count is the document's (pages past it
     /// go); an incomplete one (a compile in progress) never hides pages.
+    /// More pages than any document has: a page index or count from the
+    /// host beyond it is a corrupt message, not a page (every `0 ..< pageCount`
+    /// walk on main would otherwise run for billions of steps).
+    nonisolated static let maxPages = 100_000
+
+    /// A PAGES `[lo, hi]` range clamped to `0 ..< maxPages`; nil when empty
+    /// or malformed.
+    nonisolated static func pageRange(_ r: DL3JSON) -> ClosedRange<Int>? {
+        guard let a = r.array, a.count == 2, let lo = a[0].int, let hi = a[1].int else { return nil }
+        let l = max(lo, 0), h = min(hi, Int64(maxPages - 1))
+        return l <= h ? Int(l) ... Int(h) : nil
+    }
+
     private func setCount(_ n: Int, complete: Bool) {
+        let n = min(max(n, 0), Self.maxPages) // a negative count would trap every `0 ..< pageCount`
         guard n != pageCount || complete else { return }
         guard complete || n > pageCount else { return }
         if complete, n < pageCount {
-            for i in n ..< pageCount { pages[i] = nil; pageSizes[i] = nil; stale.remove(i); pdfFallback[i] = nil; fallbackCandidates.remove(i) }
+            for i in n ..< pageCount { pages[i] = nil; pageSizes[i] = nil; heldForms[i] = nil; stale.remove(i); pdfFallback[i] = nil; fallbackCandidates.remove(i) }
             glyphIndexes.removePages(from: n)
         }
         if n != pageCount { pageCount = n; layoutRevision &+= 1 }
     }
 
     /// Pages the display list cannot draw exactly render from the compile's PDF.
-    private func loadFallbacks(pdf: String?) {
-        let start = DispatchTime.now().uptimeNanoseconds
-        defer { lastFallbackLoadMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6 }
-        let need = fallbackCandidates.filter { pages[$0]?.needsPDFFallback(forms: forms) == true }.sorted()
-        guard !need.isEmpty, let pdf, let doc = DL3Renderer.openPDF(URL(fileURLWithPath: pdf)) else { return }
-        pdfFallbackDocument = doc // (a CGPDFPage does not keep its document)
-        for i in need { if let p = DL3Renderer.page(of: doc, at: i + 1) { pdfFallback[i] = p } } // (with its bytes: drawPDFPage)
-        view?.fallbacksChanged(need)
+    /// The PDF (whole: `DL3PDFBytes`) is read and opened off main, `data`
+    /// when the caller has read it already; its pages are taken on main if
+    /// no later load or page drop came first (`fallbackLoad`), and only for
+    /// the pages that are still the ones the load was for (a newer run's
+    /// page may arrive while the PDF is read: it never gets the older run's
+    /// PDF page, REVIEW-E on #1971). The next
+    /// compile may already be rewriting the file in place: bytes that do not
+    /// end whole (`DL3Renderer.endsWhole`) are not opened, so a torn read
+    /// gives no fallback page rather than a page mixing two runs.
+    private func loadFallbacks(pdf: String?, data: Data? = nil) {
+        fallbackLoad &+= 1
+        // Each page with its identity (its hash) as the load found it.
+        let need: [(index: Int, hash: [UInt8])] = fallbackCandidates.sorted().compactMap { i in
+            guard let p = pages[i], p.needsPDFFallback(forms: forms(forPage: i)) else { return nil }
+            return (i, p.page.hash)
+        }
+        guard !need.isEmpty, let pdf else { return }
+        let token = fallbackLoad
+        let ref = EngineV3WeakRef(self)
+        Self.readQueue.async {
+            let open = { (d: Data) in DL3Renderer.endsWhole(d) ? DL3Renderer.openPDF(data: d) : nil }
+            let doc = data.flatMap(open) ?? (try? Data(contentsOf: URL(fileURLWithPath: pdf))).flatMap(open)
+            EngineV3Session.onMain {
+                guard let self = ref.value, token == self.fallbackLoad, let doc else { return }
+                let start = DispatchTime.now().uptimeNanoseconds
+                defer { self.lastFallbackLoadMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6 }
+                let still = need.compactMap { n -> Int? in
+                    guard self.fallbackCandidates.contains(n.index), let p = self.pages[n.index], p.page.hash == n.hash,
+                          p.needsPDFFallback(forms: self.forms(forPage: n.index)) else { return nil }
+                    return n.index
+                }
+                guard !still.isEmpty else { return }
+                self.pdfFallbackDocument = doc // (a CGPDFPage does not keep its document)
+                for i in still { if let p = DL3Renderer.page(of: doc, at: i + 1) { self.pdfFallback[i] = p } } // (with its bytes: drawPDFPage)
+                self.view?.fallbacksChanged(still)
+            }
+        }
     }
 
     nonisolated static func onMain(_ block: @escaping @MainActor () -> Void) {
@@ -2746,6 +3044,8 @@ final class EngineV3Reader: @unchecked Sendable {
         case diagnostic(DL3JSON)
         case diag(DL3Diag)
         case sources(DL3Sources)
+        /// `span-shift-v1` (§5.3.1): the spans of a file's later lines moved.
+        case spanShift(DL3SpanShifts)
         case done(DL3JSON, compileID: Int)
         case exportDone(DL3JSON)
         case tool(DL3JSON)
@@ -2756,7 +3056,10 @@ final class EngineV3Reader: @unchecked Sendable {
         case error(DL3JSON)
     }
     private var bindings = DL3Bindings()
-    private var forms: [UInt32: DL3PreparedPage] = [:]
+    /// The forms a page rasterised here draws with: the connection's, until
+    /// a `STARTED` with `keep: false` restarts the ids (as the bindings).
+    /// Reader thread only: readable for tests, never from main.
+    private(set) var forms: [UInt32: DL3PreparedPage] = [:]
     private let cache: DL3ResourceCache
     private let plan: EngineV3RasterPlan
     private var compileID = 0
@@ -2784,7 +3087,11 @@ final class EngineV3Reader: @unchecked Sendable {
             return nil
         case .started(let j):
             compileID = Int(j["id"]?.int ?? 0)
-            if j["keep"]?.bool == false { bindings.reset() }
+            // Form ids restart with the resource ids: a new run's page that
+            // arrives before its FORM must not be rasterised with the old
+            // run's form under the reused id (the session holds the old forms
+            // for the pages kept on screen; nothing here draws those).
+            if j["keep"]?.bool == false { bindings.reset(); forms = [:] }
             return .started(j)
         case .font(let f): bindings.bind(font: f, cache: cache); return nil
         case .image(let j): bindings.bind(image: j, cache: cache); return nil
@@ -2820,6 +3127,7 @@ final class EngineV3Reader: @unchecked Sendable {
         case .done(let j): return .done(j, compileID: Int(j["id"]?.int ?? Int64(compileID)))
         case .error(let j): return .error(j)
         case .sources(let s): return .sources(s)
+        case .spanShift(let s): return .spanShift(s)
         case .progress(let j): return .progress(j)
         case .hello, .other: return nil
         }
@@ -2935,6 +3243,8 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
     let output: URL
     /// The copy is the project's last one, taken over (`takeOver`).
     let takenOver: Bool
+    /// Taken over with `settleLater`: `settleTakeOver` is still to run.
+    private let unsettled: Bool
 
     /// The copy of `source` owned by THIS app instance, with an `owner` file
     /// ("pid start-sec start-usec"). Another running instance (the same
@@ -2951,11 +3261,19 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
     /// is keyed by: reopening a document compiles once from S₀, not from
     /// the format once per `.aux` pass from nothing (for a book, three
     /// passes that each re-typeset every page).
-    init(source: URL?, session: Int = 0) {
+    ///
+    /// `settleLater`: only the claim happens here (a rename and a few small
+    /// reads: the session makes its copy on the main thread); whether the
+    /// taken copy's output is whole (a walk of its output folder) and its
+    /// emptying when not are left to `settleTakeOver`, which the caller runs
+    /// once, before anything reads the copy (the session: first on the walk
+    /// queue, ahead of the project's walk and so of its first compile).
+    init(source: URL?, session: Int = 0, settleLater: Bool = false) {
         self.source = source
         let key = Self.key(source)
-        let taken = source == nil ? nil : Self.takeOver(key: key, source: source)
+        let taken = source == nil ? nil : Self.takeOver(key: key, source: source, settle: !settleLater)
         takenOver = taken != nil
+        unsettled = settleLater && taken != nil
         base = taken
             ?? EngineV3.cacheDirectory.appendingPathComponent("projects/\(key)-\(getpid())-\(session)", isDirectory: true)
         root = base.appendingPathComponent("src", isDirectory: true)
@@ -3046,15 +3364,18 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
 
     /// The copies of exited instances, by project key (the newest first):
     /// directories `<key>-...` whose owner file names an instance that has
-    /// exited (not this one).
-    static func exitedCopies() -> [String: [(url: URL, owner: String, modified: Date)]] {
+    /// exited (not this one), or that a running instance released
+    /// (`release`: its window closed and its host exited), this one too.
+    /// `key`: only that project's (the others' owner files and stamps are not read).
+    static func exitedCopies(key: String? = nil) -> [String: [(url: URL, owner: String, modified: Date)]] {
         let dir = EngineV3.cacheDirectory.appendingPathComponent("projects", isDirectory: true)
         let fm = FileManager.default
         var r: [String: [(url: URL, owner: String, modified: Date)]] = [:]
         for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] {
+            if let key, !name.hasPrefix(key + "-") { continue }
             let base = dir.appendingPathComponent(name)
             guard let owner = try? String(contentsOf: base.appendingPathComponent("owner"), encoding: .utf8),
-                  owner != EngineV3.instanceOwner, !EngineV3.ownerAlive(owner) else { continue }
+                  owner != EngineV3.instanceOwner, owner.hasSuffix(releasedSuffix) || !EngineV3.ownerAlive(owner) else { continue }
             // (not a symbolic link: nothing here is followed out of the cache)
             if (try? fm.attributesOfItem(atPath: base.path))?[.type] as? FileAttributeType == .typeSymbolicLink { continue }
             // the last compile's stamp, else when the owner last wrote its file
@@ -3071,7 +3392,13 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
     /// renamed away (one rename succeeds, whoever else tries), checked to
     /// still name the exited `owner`, and written anew. `false`: another
     /// instance claimed it first (or something else changed it).
+    ///
+    /// In this process, claims are made one at a time (`claimLock`): the
+    /// cleanup (`removeAbandoned`, off the main thread) and a session taking
+    /// a copy over (on main) never both rename one owner file, so a copy is
+    /// either taken over or removed, and a copy taken over is never removed.
     static func claim(_ base: URL, from owner: String) -> Bool {
+        claimLock.lock(); defer { claimLock.unlock() }
         let fm = FileManager.default
         let file = base.appendingPathComponent("owner")
         let held = base.appendingPathComponent("owner.claim-\(getpid())-\(UUID().uuidString)")
@@ -3088,17 +3415,50 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
     /// The newest copy of the project `key` whose instance has exited,
     /// claimed for this instance (`claim`), if there is one. Its output is
     /// kept only if it is whole for this project folder (`outputIsWhole`).
-    static func takeOver(key: String, source: URL?) -> URL? {
-        for c in exitedCopies()[key] ?? [] where claim(c.url, from: c.owner) {
-            if !outputIsWhole(c.url, source: source) {
-                let fm = FileManager.default
-                let out = c.url.appendingPathComponent("out", isDirectory: true)
-                for name in (try? fm.contentsOfDirectory(atPath: out.path)) ?? [] { try? fm.removeItem(at: out.appendingPathComponent(name)) }
-            }
-            try? FileManager.default.removeItem(at: c.url.appendingPathComponent(stampName))
+    /// `settle` false: that check is left to `settleTakeOver`.
+    static func takeOver(key: String, source: URL?, settle: Bool = true) -> URL? {
+        for c in exitedCopies(key: key)[key] ?? [] where claim(c.url, from: c.owner) {
+            if settle { settleTakenOver(c.url, source: source) }
             return c.url
         }
         return nil
+    }
+
+    static let claimLock = NSLock()
+
+    /// A copy just taken over: its output stays only if it is whole (else
+    /// it is emptied), and its stamp goes (the next compile stamps it).
+    static func settleTakenOver(_ base: URL, source: URL?) {
+        if !outputIsWhole(base, source: source) {
+            let fm = FileManager.default
+            let out = base.appendingPathComponent("out", isDirectory: true)
+            for name in (try? fm.contentsOfDirectory(atPath: out.path)) ?? [] { try? fm.removeItem(at: out.appendingPathComponent(name)) }
+        }
+        try? FileManager.default.removeItem(at: base.appendingPathComponent(stampName))
+    }
+
+    /// What `init(settleLater: true)` left of the take-over; once, before
+    /// anything reads the copy. Nothing for a copy not taken over so.
+    func settleTakeOver() {
+        guard unsettled else { return }
+        Self.settleTakenOver(base, source: source)
+    }
+
+    /// What `release` appends to the owner: the instance is done with the copy.
+    static let releasedSuffix = " released"
+
+    /// This instance is done with the copy: its window closed and its host
+    /// has exited, so nothing writes it any more. The owner file says so,
+    /// and the next session of the project, in this instance or another,
+    /// takes it over (`takeOver`) as it takes over an exited instance's:
+    /// its `.aux` and its paths, and with them the host's persisted S₀, so
+    /// reopening the project compiles warm. Only a copy this instance owns.
+    func release() {
+        let file = base.appendingPathComponent("owner")
+        guard (try? String(contentsOf: file, encoding: .utf8)) == EngineV3.instanceOwner else { return }
+        let tmp = base.appendingPathComponent("owner.release-\(getpid())")
+        guard (try? Data((EngineV3.instanceOwner + Self.releasedSuffix).utf8).write(to: tmp)) != nil else { return }
+        if rename(tmp.path, file.path) != 0 { try? FileManager.default.removeItem(at: tmp) }
     }
 
     /// Whether the copy is still there (something outside may remove it).
@@ -3116,8 +3476,9 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
     /// until it is `keptCopyDays` old. Copies without an owner file (made
     /// by an older build that may still be running) and copies of running
     /// instances are left alone. Each copy is claimed before it is removed
-    /// (`claim`), so a copy another instance takes over at the same moment
-    /// stays.
+    /// (`claim`), so a copy another instance (or a session of this one)
+    /// takes over at the same moment stays. It may remove many files: the
+    /// session runs it on `EngineV3Session.cleanupQueue`, never on main.
     static func removeAbandoned(log: (String) -> Void) {
         let old = Date().addingTimeInterval(-Double(keptCopyDays) * 86_400)
         var kept: [(url: URL, owner: String, modified: Date)] = []
@@ -3173,7 +3534,8 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
     /// into the copy. Bounded: 20,000 entries, hidden directories skipped.
     /// Returns what it saw: the input files (EngineV3Snapshot.inputs(root:),
     /// nil when it could not list them all) and the quarantined files (trust).
-    struct Walk { var inputs: [String: String]?; var quarantined: [URL] }
+    /// `truncated`: the walk stopped before seeing every entry (`sync`).
+    struct Walk { var inputs: [String: String]?; var quarantined: [URL]; var truncated = false }
 
     /// `fingerprints`/`quarantine`: whether to collect the input files and
     /// the quarantined files (each costs a syscall per file).
@@ -3291,17 +3653,39 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
         return out
     }
 
-    func sync(except editorPaths: Set<String>, fingerprints: Bool = true, quarantine: Bool = true) -> Walk {
+    /// `bound`: most entries linked and fingerprinted (tests use a small
+    /// one). Past it, when `quarantine` is set, the walk goes on looking
+    /// only for quarantined files, up to `quarantineBound` entries (ten
+    /// times `bound` by default): trust must see a file downloaded or
+    /// unpacked there later, even into a project it already trusted (#2060).
+    /// `truncated` only when that look stopped short too.
+    func sync(except editorPaths: Set<String>, fingerprints: Bool = true, quarantine: Bool = true,
+              bound: Int = EngineV3Snapshot.maxEntries, quarantineBound: Int? = nil) -> Walk {
         guard let source else { return Walk(inputs: nil, quarantined: []) }
         let fm = FileManager.default
         guard let e = fm.enumerator(at: source, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return Walk(inputs: nil, quarantined: []) }
         var n = 0
         var inputs: [String: String]? = fingerprints ? [:] : nil
         var quarantined: [URL] = []
+        var truncated = false
+        var linking = true
+        let lookBound = quarantineBound ?? bound * 10
         let prefix = source.standardizedFileURL.path + "/"
         for case let url as URL in e {
             n += 1
-            if n > EngineV3Snapshot.maxEntries { inputs = nil; break }
+            if linking, n > bound {
+                inputs = nil
+                linking = false
+                if !quarantine { truncated = true; break }
+            }
+            if !linking {
+                // A getxattr per file, nothing written: the copy stays bounded.
+                if n > lookBound { truncated = true; break }
+                if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory != true, EngineV3Trust.isQuarantined(url) {
+                    quarantined.append(url)
+                }
+                continue
+            }
             let path = url.standardizedFileURL.path
             guard path.hasPrefix(prefix) else { continue }
             let rel = String(path.dropFirst(prefix.count))
@@ -3326,7 +3710,7 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
                 try? fm.createSymbolicLink(at: dst, withDestinationURL: url)
             }
         }
-        return Walk(inputs: inputs, quarantined: quarantined)
+        return Walk(inputs: inputs, quarantined: quarantined, truncated: truncated)
     }
 }
 

@@ -41,15 +41,17 @@
 
 pub mod fixed;
 pub mod interp;
+mod pdfdict;
 
 use crate::generated::Globals;
 use crate::resolver::Format;
+use crate::system::StatSig;
 use fixed::{Fx, Mat};
 use flashtex_display_list::frame::write_frame;
 use flashtex_display_list::json::{s as js, Json};
 use flashtex_display_list::kind;
 use flashtex_display_list::page::{flags, Dest, Link, LinkKind, Page, StreamKind, NO_COLUMN};
-use flashtex_display_list::resource::{Font, Sources};
+use flashtex_display_list::resource::{Font, Sources, SpanShifts};
 use flashtex_display_list::sha256::{hex, sha256, Sha256};
 use interp::Marker;
 use std::cell::RefCell;
@@ -90,6 +92,7 @@ pub fn enabled() -> bool {
 // `tests::eqtb_locations_match_the_translation` checks that `pdf_ship_out`
 // and `pdf_print_mag_bp` still read them.
 const COUNT_BASE: usize = crate::generated::consts::count_base as usize;
+const PDF_PAGE_RESOURCES_LOC: usize = crate::generated::consts::pdf_page_resources_loc as usize;
 const MAG_LOC: usize =
     (crate::generated::consts::int_base + crate::generated::consts::mag_code) as usize;
 
@@ -153,10 +156,23 @@ enum FontKind {
 
 /// A font file's program, as last read.
 struct Program {
-    len: u64,
-    mtime: Option<std::time::SystemTime>,
+    /// The file's signature, taken before it was read.
+    sig: StatSig,
     data: Arc<Vec<u8>>,
     sha: [u8; 32],
+}
+
+/// A mapped font's key as `dl_font_key` made it, kept across restores and
+/// compiles (`State::font_memo`): the key follows from the font's map
+/// entry, its kind, and the font file the entry names as the lookup found
+/// it and the file then held.
+struct FontMemo {
+    key: [u8; 32],
+    /// The font file's lookup (name, format), what it found, and that
+    /// file's signature taken before its program was read.
+    file: Option<(String, Format, Option<String>, Option<StatSig>)>,
+    /// The compile the key holds in (`State::compile`).
+    compile: u64,
 }
 
 struct State {
@@ -171,6 +187,13 @@ struct State {
     /// Spans of lines an edit replaced (`move_lines`): kept, never reused.
     /// A bit per span id.
     retired: Vec<u64>,
+    /// Every `move_lines` as a shift `(file, old_end, new_end - old_end)`:
+    /// the spans of the file from `old_end` on moved by that many lines.
+    /// `span_shifts[0]` is shift number `span_shift_base`; a reader that
+    /// accepts `span-shift-v1` is sent those after the last it was sent
+    /// (`Peer::moved`), not every moved span.
+    span_shifts: Vec<(u32, u32, i64)>,
+    span_shift_base: u64,
     // Resources by key: descriptions that do not depend on engine state.
     fonts: HashMap<[u8; 32], FontRes>,
     images: HashMap<[u8; 32], Json>,
@@ -185,6 +208,13 @@ struct State {
     /// Type 3 (PK) fonts' advances: numerators and their denominator.
     advances: HashMap<u32, Advances>,
     font_kinds: HashMap<u32, FontKind>,
+    /// Mapped fonts' keys by their map entry (`font_ident`): they outlive
+    /// restores, and hold in a compile only where `compile_scope` vouched
+    /// for what they were made from, or the compile made them.
+    font_memo: HashMap<Vec<u8>, FontMemo>,
+    /// The compile now (`compile_scope`): every compile, its end, and every
+    /// new job counts one.
+    compile: u64,
     capture: Option<Capture>,
     cwd: Option<std::path::PathBuf>,
     /// The last page or form emitted at each index, with what it was made
@@ -193,6 +223,10 @@ struct State {
     /// is the same display list, which is then not built again. Names, like
     /// the spans: it outlives restores (each entry checks itself).
     memo: HashMap<(bool, u32), Memo>,
+    /// The forms a persisted S₀ brought (`keep_forms`), to be emitted before
+    /// this process's first page or form (`Globals::dl_send_kept_forms`):
+    /// its run starts after the preamble that wrote them.
+    kept_pending: Vec<KeptForm>,
 }
 
 impl State {
@@ -204,6 +238,8 @@ impl State {
             spans: Vec::new(),
             span_ids: SpanIndex::default(),
             retired: Vec::new(),
+            span_shifts: Vec::new(),
+            span_shift_base: 0,
             fonts: HashMap::new(),
             images: HashMap::new(),
             programs: HashMap::new(),
@@ -214,9 +250,12 @@ impl State {
             widths: HashMap::new(),
             advances: HashMap::new(),
             font_kinds: HashMap::new(),
+            font_memo: HashMap::new(),
+            compile: 0,
             capture: None,
             cwd: std::env::current_dir().ok(),
             memo: HashMap::new(),
+            kept_pending: Vec::new(),
         }
     }
 
@@ -512,6 +551,7 @@ pub trait Sink {
 /// one relative file names are taken from.
 pub fn init_with_sink(sink: Box<dyn Sink>) {
     DL.with(|d| *d.borrow_mut() = Some(Box::new(State::new())));
+    FORMS_AT.with(|a| a.borrow_mut().clear());
     SINK.with(|s| *s.borrow_mut() = Some(sink));
     forget_engine_state();
     ENABLED.store(true, Ordering::Relaxed);
@@ -558,6 +598,12 @@ pub fn init_from_env() {
         font_formats: std::env::var("FLASHTEX_DISPLAY_LIST_FONT_FORMATS")
             .ok()
             .map(|s| parse_font_formats(&s)),
+        // A file's reader is our own: it takes SHADING, unless
+        // FLASHTEX_DISPLAY_LIST_ACCEPT is set and does not list it (the
+        // socket host's export for a client that does not take it).
+        shading: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
+            parse_font_formats(&s).contains(flashtex_display_list::accept::SHADING)
+        }),
         ..Peer::default()
     };
     init_with_sink(Box::new(StreamSink { w: Some(w), peer }));
@@ -649,6 +695,9 @@ impl Sink for StreamSink {
 /// what the reader lacks before it: a `FONT` for an id it has not seen (or
 /// that stood for another font), an `IMAGE` likewise, a `SOURCES` for new
 /// files and spans (or spans that moved).
+/// The shifts `State::span_shifts` keeps for readers behind.
+const SPAN_SHIFT_LOG: usize = 4096;
+
 #[derive(Default)]
 pub struct Peer {
     /// Font keys whose programs the reader holds (`have_fonts`).
@@ -661,6 +710,15 @@ pub struct Peer {
     images: HashMap<u32, [u8; 32]>,
     spans: HashMap<u32, (u32, u32)>,
     files: HashSet<u32>,
+    /// The reader accepts `span-shift-v1` (spec §5.3.1): [`Peer::moved`]
+    /// sends it the shifts since the last, and re-declares only the spans
+    /// they do not place.
+    pub span_shift: bool,
+    /// The reader accepts `shading` (spec §4.8); without it, a stream with
+    /// SHADING items is sent with them UNSUPPORTED, INCOMPLETE.
+    pub shading: bool,
+    /// The number of `State::span_shifts` this reader's spans account for.
+    shift_seq: u64,
 }
 
 impl Peer {
@@ -670,6 +728,7 @@ impl Peer {
         self.images.clear();
         self.spans.clear();
         self.files.clear();
+        self.shift_seq = with(|st| st.span_shift_base + st.span_shifts.len() as u64).unwrap_or(0);
     }
 
     /// Send `e`, preceded by the resources and sources the reader lacks.
@@ -711,10 +770,19 @@ impl Peer {
                 return false;
             }
         }
-        send(
-            if e.form { kind::FORM } else { kind::PAGE },
-            &e.body.bytes(),
-        )
+        let (k, sk) = if e.form {
+            (kind::FORM, StreamKind::Form)
+        } else {
+            (kind::PAGE, StreamKind::Page)
+        };
+        let body = e.body.bytes();
+        match (!self.shading)
+            .then(|| flashtex_display_list::page::without_shadings(sk, &body))
+            .flatten()
+        {
+            Some(stripped) => send(k, &stripped),
+            None => send(k, &body),
+        }
     }
 
     /// A `SOURCES` body for the spans (and their files) the reader does not
@@ -739,6 +807,66 @@ impl Peer {
             }
         });
         (!src.files.is_empty() || !src.spans.is_empty()).then(|| src.to_json_string().into_bytes())
+    }
+
+    /// The frames that tell the reader where the spans it knows went since
+    /// the last time ([`move_lines`]): for a reader that accepts
+    /// `span-shift-v1`, a `SPAN_SHIFT` with the shifts since then and a
+    /// `SOURCES` re-declaring only the spans the shifts do not place (a
+    /// span that moved some other way, or was sent where it already was);
+    /// else [`Peer::moved_spans`]. Applying them gives the reader exactly
+    /// the spans a `SOURCES` of every moved span would.
+    pub fn moved(&mut self) -> Vec<(u8, Vec<u8>)> {
+        if !self.span_shift {
+            return self
+                .moved_spans()
+                .map(|b| vec![(kind::SOURCES, b)])
+                .unwrap_or_default();
+        }
+        let mut out = Vec::new();
+        with(|st| {
+            let end = st.span_shift_base + st.span_shifts.len() as u64;
+            // The reader's shifts, on files it holds spans of; none when
+            // it is too far behind (then every moved span is re-declared).
+            let shifts = SpanShifts {
+                shifts: if self.shift_seq >= st.span_shift_base {
+                    st.span_shifts[(self.shift_seq - st.span_shift_base) as usize..]
+                        .iter()
+                        .copied()
+                        .filter(|(f, _, _)| self.files.contains(f))
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+            };
+            self.shift_seq = end;
+            let mut src = Sources::default();
+            for (s, at) in self.spans.iter_mut() {
+                let Some(&now) = st.spans.get(*s as usize - 1) else {
+                    *at = shifts.apply(*at); // (as the reader will have it)
+                    continue;
+                };
+                if shifts.apply(*at) != now {
+                    src.spans.push((*s, now.0, now.1));
+                }
+                *at = now;
+            }
+            src.spans.sort_unstable_by_key(|x| x.0);
+            for &(_, file, _) in &src.spans {
+                if self.files.insert(file) {
+                    if let Some(p) = st.file_paths.get(file as usize - 1) {
+                        src.files.push((file, p.clone()));
+                    }
+                }
+            }
+            if !shifts.shifts.is_empty() {
+                out.push((kind::SPAN_SHIFT, shifts.to_json().to_string().into_bytes()));
+            }
+            if !src.files.is_empty() || !src.spans.is_empty() {
+                out.push((kind::SOURCES, src.to_json_string().into_bytes()));
+            }
+        });
+        out
     }
 
     /// A `SOURCES` body re-declaring the spans the reader knows that have
@@ -833,6 +961,202 @@ pub fn span_for(name: &[u8], line: u32) -> Option<u32> {
 /// Where span `s` is now: (file id, line).
 pub fn span_location(s: u32) -> Option<(u32, u32)> {
     with(|st| st.spans.get((s as usize).checked_sub(1)?).copied()).flatten()
+}
+
+// ---------------------------------------------------------------------------
+// forms written before S₀
+
+/// A form the engine wrote before S₀ or the `.aux` point, as a persisted S₀
+/// carries it (`host::prepare_s0`): the display list it was emitted as, and
+/// the spans its items name by place (a process numbers its spans afresh).
+///
+/// pdfTeX writes a form once, after the first page that uses it, or at once
+/// (`\immediate\pdfxform`: pgf's shadings and fadings, which a beamer theme
+/// or `\usetikzlibrary{fadings}` makes in the preamble). A process that opens
+/// a persisted S₀ starts after the preamble and never writes those, while
+/// its pages draw them: it sends them from the file instead
+/// ([`keep_forms`]), or its client draws those pages without them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptForm {
+    /// The form's id (pdfTeX's `/Fm` n).
+    pub index: u32,
+    pub body: Vec<u8>,
+    pub hash: [u8; 32],
+    pub fonts: Vec<(u32, [u8; 32])>,
+    pub images: Vec<(u32, [u8; 32])>,
+    pub forms: Vec<u32>,
+    /// The spans the body names: the id it has there, the file's name as
+    /// TeX names it, the line.
+    pub places: Vec<(u32, Vec<u8>, u32)>,
+}
+
+crate::codec_struct!(KeptForm {
+    index,
+    body,
+    hash,
+    fonts,
+    images,
+    forms,
+    places
+});
+
+thread_local! {
+    /// The forms written by S₀ and by the `.aux` point (`dl_keep_forms_at`),
+    /// by checkpoint, as `crate::diag` keeps the definition sites.
+    static FORMS_AT: RefCell<Vec<(u64, Arc<Vec<KeptForm>>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The checkpoints [`FORMS_AT`] keeps (S₀, the `.aux` point, and a few
+/// earlier ones a restart in the preamble replaced).
+const FORMS_KEPT: usize = 8;
+
+fn keep_at(id: u64, forms: Arc<Vec<KeptForm>>) {
+    FORMS_AT.with(|a| {
+        let mut a = a.borrow_mut();
+        a.retain(|(i, _)| *i != id);
+        if a.len() >= FORMS_KEPT {
+            a.remove(0);
+        }
+        a.push((id, forms));
+    });
+}
+
+/// The forms written by checkpoint `id` (S₀ or the `.aux` point), as
+/// [`Globals::dl_keep_forms_at`] kept them; none when it did not.
+pub fn kept_forms_at(id: u64) -> Vec<KeptForm> {
+    FORMS_AT
+        .with(|a| {
+            a.borrow()
+                .iter()
+                .find(|(i, _)| *i == id)
+                .map(|(_, f)| f.as_ref().clone())
+        })
+        .unwrap_or_default()
+}
+
+/// A persisted S₀ was opened as checkpoint `id`, with the forms its
+/// preamble wrote: they are S₀'s (for a later save of it), and they are
+/// emitted before the first page or form this process ships
+/// (`Globals::dl_send_kept_forms`), unless the engine writes them itself.
+pub fn keep_forms(id: u64, forms: Vec<KeptForm>) {
+    with(|st| st.kept_pending = forms.clone());
+    keep_at(id, Arc::new(forms));
+}
+
+impl Globals {
+    /// At S₀ and the `.aux` point (checkpoint `id`): keep the forms the
+    /// engine has written by now (pdfTeX's `is_obj_written`), each as the
+    /// display list last emitted it, for a persisted S₀ ([`KeptForm`]).
+    pub fn dl_keep_forms_at(&mut self, id: u64) {
+        if !enabled() {
+            return;
+        }
+        // pdfTeX's list of form objects, newest first (`head_tab`,
+        // `obj_link`); `obj_info` is the form's `/Fm` number
+        let mut written = vec![];
+        let head = (crate::generated::consts::obj_type_xform - 1) as usize;
+        let mut k = self.head_tab[head];
+        let mut left = self.obj_ptr.max(0) as usize + 1;
+        while k > 0 && left > 0 && (k as usize) < self.obj_tab.len() {
+            let o = &self.obj_tab[k as usize];
+            if o.int2 > -1 {
+                written.push(o.int0 as u32);
+            }
+            k = o.int1;
+            left -= 1;
+        }
+        written.reverse();
+        let forms = with(|st| {
+            written
+                .iter()
+                .filter_map(|&n| {
+                    let e = &st.memo.get(&(true, n))?.emitted;
+                    let places = e
+                        .spans
+                        .iter()
+                        .filter_map(|&s| {
+                            let &(f, line) = st.spans.get((s as usize).checked_sub(1)?)?;
+                            let name = st.files.get((f as usize).checked_sub(1)?)?;
+                            Some((s, name.clone(), line))
+                        })
+                        .collect();
+                    Some(KeptForm {
+                        index: n,
+                        body: e.body.as_ref().clone(),
+                        hash: e.hash,
+                        fonts: e.fonts.clone(),
+                        images: e.images.clone(),
+                        forms: e.forms.clone(),
+                        places,
+                    })
+                })
+                .collect::<Vec<KeptForm>>()
+        })
+        .unwrap_or_default();
+        keep_at(id, Arc::new(forms));
+    }
+
+    /// Emit the forms a persisted S₀ brought ([`keep_forms`]), once, before
+    /// the first page or form this process ships: each one the engine has
+    /// not emitted itself (a run from the format that followed a refused
+    /// open writes them again), whose fonts and images are the ones it
+    /// named. Its spans are this process's for the same places.
+    fn dl_send_kept_forms(&mut self) {
+        let Some(kept) = with(|st| std::mem::take(&mut st.kept_pending)) else {
+            return;
+        };
+        for kf in kept {
+            if with(|st| st.memo.contains_key(&(true, kf.index))).unwrap_or(true) {
+                continue;
+            }
+            let same = kf.fonts.iter().all(|&(f, k)| self.dl_font_key(f) == k)
+                && kf
+                    .images
+                    .iter()
+                    .all(|&(n, k)| self.dl_image_key(n) == Some(k));
+            if !same {
+                continue;
+            }
+            let map: HashMap<u32, u32> = kf
+                .places
+                .iter()
+                .map(|(s, name, line)| (*s, span_for(name, *line).unwrap_or(0)))
+                .collect();
+            let body = if map.iter().all(|(a, b)| a == b) {
+                kf.body
+            } else {
+                let Ok(mut p) = Page::decode(StreamKind::Form, &kf.body) else {
+                    continue;
+                };
+                for it in p.items.iter_mut() {
+                    if let flashtex_display_list::page::Item::Span(s) = it {
+                        let old = *s;
+                        *s = map.get(&old).copied().unwrap_or(0);
+                    }
+                }
+                p.encode()
+            };
+            let mut spans: Vec<u32> = vec![];
+            for (s, _, _) in &kf.places {
+                if let Some(&n) = map.get(s).filter(|&&n| n != 0) {
+                    if !spans.contains(&n) {
+                        spans.push(n);
+                    }
+                }
+            }
+            let e = Emitted {
+                form: true,
+                index: kf.index,
+                body: Arc::new(body),
+                hash: kf.hash,
+                fonts: kf.fonts,
+                images: kf.images,
+                forms: kf.forms,
+                spans,
+            };
+            with_sink(|s| s.emit(e));
+        }
+    }
 }
 
 /// Whether side-table entries `a` and `b` (of an old run's node and the
@@ -934,6 +1258,15 @@ impl State {
     /// spans that are not retired take their new lines in span order.
     fn move_spans_of(&mut self, f: u32, from: u32, old_end: u32, new_end: u32) {
         let delta = new_end as i64 - old_end as i64;
+        if delta != 0 {
+            self.span_shifts.push((f, old_end, delta));
+            if self.span_shifts.len() > SPAN_SHIFT_LOG {
+                // (a reader this far behind is sent every moved span instead)
+                let drop = self.span_shifts.len() - SPAN_SHIFT_LOG / 2;
+                self.span_shifts.drain(..drop);
+                self.span_shift_base += drop as u64;
+            }
+        }
         self.span_ids.clear_from(f, from);
         for i in 0..self.spans.len() {
             let (file, line) = self.spans[i];
@@ -981,6 +1314,112 @@ pub fn engine_reset() {
         return;
     }
     forget_engine_state();
+    // (a new job: what the font keys were made from is vouched for again)
+    with(|st| st.compile += 1);
+}
+
+/// The most mapped fonts' keys kept across restores (`State::font_memo`).
+const FONT_MEMO_MAX: usize = 4096;
+
+/// A compile (`incr::Session::compile`) until the guard is dropped. Made
+/// inside the check the compile starts with (`fswatch::check`): the mapped
+/// fonts' keys kept from before hold in this compile where what they were
+/// made from is as it was -- the font file's lookup finds the same file
+/// (by its proof, `lookupproof`, else made again, as the journal's check
+/// makes the run's lookups) and the file has the signature it had before
+/// its program was read (as the watches vouch for it). Anything else is
+/// made again. Restores within the compile keep them: the compile is taken
+/// as of its check, as the journal's check takes the engine's own reads.
+/// Work between compiles makes its keys again.
+pub fn compile_scope() -> CompileScope {
+    if !enabled() {
+        return CompileScope;
+    }
+    let Some(mut memo) = with(|st| {
+        st.compile += 1;
+        std::mem::take(&mut st.font_memo)
+    }) else {
+        return CompileScope;
+    };
+    if memo.len() > FONT_MEMO_MAX {
+        memo.clear();
+    }
+    let mut verify = crate::lookupproof::Verifier::new();
+    memo.retain(|_, m| {
+        let Some((name, format, found, sig)) = &m.file else {
+            return true;
+        };
+        let l = crate::system::Lookup {
+            name: name.clone(),
+            format: *format,
+            must_exist: None,
+            found: None,
+        };
+        if verify.lookup_again_deps(&l).0 != *found {
+            return false;
+        }
+        // (a racy or missing signature equals nothing)
+        found
+            .as_deref()
+            .is_none_or(|p| sig.is_some() && crate::fswatch::sig(p) == *sig)
+    });
+    with(|st| {
+        for m in memo.values_mut() {
+            m.compile = st.compile;
+        }
+        st.font_memo = memo;
+    });
+    CompileScope
+}
+
+/// [`compile_scope`]'s guard: the compile's end.
+pub struct CompileScope;
+
+impl Drop for CompileScope {
+    fn drop(&mut self) {
+        if enabled() {
+            with(|st| st.compile += 1);
+        }
+    }
+}
+
+/// The parts of a mapped font's map entry (`None`: no entry) that its key
+/// and its description are made from, as the key of `State::font_memo`.
+fn font_ident(fm: Option<&crate::pdftex::mapfile::FmEntry>) -> Vec<u8> {
+    let mut v = Vec::with_capacity(64);
+    let Some(fm) = fm else {
+        return v;
+    };
+    v.push(1);
+    let mut bytes = |b: Option<&[u8]>| match b {
+        None => v.push(0),
+        Some(b) => {
+            v.push(1);
+            v.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            v.extend_from_slice(b);
+        }
+    };
+    bytes(Some(&fm.tfm_name));
+    bytes(fm.ps_name.as_deref());
+    bytes(fm.encname.as_deref());
+    bytes(fm.ff_name.as_deref());
+    match &fm.subfont {
+        None => v.push(0),
+        Some(c) => {
+            v.push(1);
+            v.extend_from_slice(&(c.len() as u32).to_le_bytes());
+            for x in c {
+                v.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+    }
+    for x in [fm.fd_flags, fm.slant, fm.extend] {
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+    v.extend_from_slice(&fm.typ.to_le_bytes());
+    v.extend_from_slice(&fm.pid.to_le_bytes());
+    v.extend_from_slice(&fm.eid.to_le_bytes());
+    v
 }
 
 fn forget_engine_state() {
@@ -1322,6 +1761,8 @@ impl Globals {
         let _m = crate::memstat::scope(crate::memstat::tag::DL);
         let t_emit = std::time::Instant::now();
         let saved_scaled_out = self.scaled_out;
+        // (a persisted S₀'s forms, before this process's first stream)
+        self.dl_send_kept_forms();
         let kind = if cap.form {
             StreamKind::Form
         } else {
@@ -1409,6 +1850,7 @@ impl Globals {
             env: WidthEnv {
                 g: self,
                 prefix: prefix.clone(),
+                form: cap.form,
             },
             queries: HashMap::new(),
         };
@@ -1420,12 +1862,14 @@ impl Globals {
                 fonts: vec![],
                 images: vec![],
                 forms: vec![],
+                // (no stream: nothing is known of what it reads)
+                reads: interp::state::ALL,
             }
         } else {
             interp::interpret(&mut env, kind, cap.id, &cap.bytes, bh, ctm, &cap.markers)
         };
         let mut queries: Vec<(Query, Answer)> = env.queries.into_iter().collect();
-        queries.sort_unstable_by_key(|q| q.0);
+        queries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let page = &mut out.page;
         page.width = wsp;
         page.height = hsp;
@@ -1488,6 +1932,7 @@ impl Globals {
                     digest,
                     queries: Arc::new(queries),
                     image_keys: Arc::new(image_keys),
+                    reads: out.reads,
                     emitted: e.clone(),
                 },
             )
@@ -1504,8 +1949,9 @@ impl Globals {
         let mut env = WidthEnv {
             g: self,
             prefix: prefix.to_vec(),
+            form: m.emitted.form,
         };
-        let same = m.queries.iter().all(|(q, a)| q.ask(&mut env) == *a);
+        let same = m.queries.iter().all(|(q, a)| q.clone().ask(&mut env) == *a);
         same && m
             .emitted
             .fonts
@@ -1569,15 +2015,24 @@ struct Memo {
     queries: Arc<Vec<(Query, Answer)>>,
     /// The images the items name, with their keys as `dl_image_key` gave them.
     image_keys: Arc<Vec<(u32, Option<[u8; 32]>)>>,
+    /// Of a form: what it reads of the state where it is drawn
+    /// (`interp::Output::reads`).
+    reads: u16,
     emitted: Emitted,
 }
 
 /// A question the interpreter asks the engine (`interp::Env`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Query {
     Width(u32, u8),
     Advance(u32, u8),
     FontProblem(u32),
+    Typeset(u32, u8),
+    /// A shading of the stream's resources, by name: the resources are not
+    /// in the memo's digest (pgf's shadings are forms with the same `/Sh
+    /// sh` stream and different resources).
+    Shading(Vec<u8>),
+    FormReads(u32),
 }
 
 #[derive(Clone, PartialEq)]
@@ -1585,6 +2040,9 @@ enum Answer {
     Width(Option<i64>),
     Advance(Option<(i64, i64)>),
     FontProblem(Option<String>),
+    Typeset(bool),
+    Shading(Option<Vec<u8>>),
+    FormReads(Option<u16>),
 }
 
 impl Query {
@@ -1594,6 +2052,9 @@ impl Query {
             Query::Width(f, c) => Answer::Width(env.width(f, c)),
             Query::Advance(f, c) => Answer::Advance(env.advance(f, c)),
             Query::FontProblem(f) => Answer::FontProblem(env.font_problem(f)),
+            Query::Typeset(f, c) => Answer::Typeset(env.typeset(f, c)),
+            Query::Shading(name) => Answer::Shading(env.shading(&name)),
+            Query::FormReads(n) => Answer::FormReads(env.form_reads(n)),
         }
     }
 }
@@ -1632,14 +2093,43 @@ impl interp::Env for Recording<'_> {
         self.queries.insert(q, Answer::FontProblem(a.clone()));
         a
     }
+    fn typeset(&mut self, font: u32, code: u8) -> bool {
+        let q = Query::Typeset(font, code);
+        if let Some(Answer::Typeset(a)) = self.queries.get(&q) {
+            return *a;
+        }
+        let a = self.env.typeset(font, code);
+        self.queries.insert(q, Answer::Typeset(a));
+        a
+    }
     fn resname_prefix(&self) -> &[u8] {
         self.env.resname_prefix()
+    }
+    fn shading(&mut self, name: &[u8]) -> Option<Vec<u8>> {
+        let q = Query::Shading(name.to_vec());
+        if let Some(Answer::Shading(a)) = self.queries.get(&q) {
+            return a.clone();
+        }
+        let a = self.env.shading(name);
+        self.queries.insert(q, Answer::Shading(a.clone()));
+        a
+    }
+    fn form_reads(&mut self, form: u32) -> Option<u16> {
+        let q = Query::FormReads(form);
+        if let Some(Answer::FormReads(a)) = self.queries.get(&q) {
+            return *a;
+        }
+        let a = self.env.form_reads(form);
+        self.queries.insert(q, Answer::FormReads(a));
+        a
     }
 }
 
 struct WidthEnv<'a> {
     g: &'a mut Globals,
     prefix: Vec<u8>,
+    /// The stream is a form's (`pdf_cur_form`), not a page's.
+    form: bool,
 }
 
 impl interp::Env for WidthEnv<'_> {
@@ -1714,8 +2204,68 @@ impl interp::Env for WidthEnv<'_> {
         let key = self.g.dl_font_key(font);
         with(|st| st.fonts.get(&key).and_then(|f| f.problem.clone())).flatten()
     }
+    fn typeset(&mut self, font: u32, code: u8) -> bool {
+        // pdfTeX marks a character on the font that typeset it; a font
+        // sharing another's PDF object (`pdf_font_num` < 0) has its marks
+        // merged into that font's only when the fonts are written (§801).
+        let g = &mut *self.g;
+        let f = font as i32;
+        if f <= 0 || f > g.font_ptr {
+            return true;
+        }
+        if g.pdf_char_marked(f, code as i32) {
+            return true;
+        }
+        (1..=g.font_ptr)
+            .any(|k| g.pdf_font_num[k as usize] == -f && g.pdf_char_marked(k, code as i32))
+    }
     fn resname_prefix(&self) -> &[u8] {
         &self.prefix
+    }
+    /// From the stream's resources as pdfTeX will write them after it
+    /// (`@<Print additional resources@>`): the form's `\pdfxform resources`
+    /// (`obj_xform_resources`) or the page's `\pdfpageresources`.
+    fn shading(&mut self, name: &[u8]) -> Option<Vec<u8>> {
+        let g = &mut *self.g;
+        let toks = if self.form {
+            let k = g.pdf_cur_form;
+            if k <= 0 || k as usize >= g.obj_tab.len() {
+                return None;
+            }
+            let data = g.obj_tab[k as usize].int4;
+            *g.pdf_mem.get((data + 5) as usize)?
+        } else {
+            g.eqtb[PDF_PAGE_RESOURCES_LOC - 1].hh().rh()
+        };
+        if toks == 0 {
+            return None;
+        }
+        pdfdict::shading(&g.dl_tokens(toks), name)
+    }
+    /// What form `/Fm<form>` reads (`interp::Output::reads`): known when
+    /// pdfTeX has written the form (`is_obj_written`; a form written after
+    /// the page that draws it is not), from the display list emitted for it.
+    fn form_reads(&mut self, form: u32) -> Option<u16> {
+        let g = &*self.g;
+        // pdfTeX's list of form objects (`head_tab`, `obj_link`); `obj_info`
+        // is the form's `/Fm` number (as `dl_keep_forms_at` reads it)
+        let head = (crate::generated::consts::obj_type_xform - 1) as usize;
+        let mut k = g.head_tab[head];
+        let mut left = g.obj_ptr.max(0) as usize + 1;
+        let mut written = false;
+        while k > 0 && left > 0 && (k as usize) < g.obj_tab.len() {
+            let o = &g.obj_tab[k as usize];
+            if o.int0 as u32 == form {
+                written = o.int2 > -1;
+                break;
+            }
+            k = o.int1;
+            left -= 1;
+        }
+        if !written {
+            return None;
+        }
+        with(|st| st.memo.get(&(true, form)).map(|m| m.reads)).flatten()
     }
 }
 
@@ -1931,16 +2481,6 @@ impl Globals {
             return k;
         }
         let fi = f as i32;
-        let tex_name = if fi <= self.font_ptr {
-            self.str_bytes(self.font_name[fi as usize])
-        } else {
-            Vec::new()
-        };
-        let tex_size = if fi <= self.font_ptr {
-            self.font_size[fi as usize]
-        } else {
-            0
-        };
         let ptr = if fi <= self.font_ptr {
             self.pdf_font_map[fi as usize]
         } else {
@@ -1966,6 +2506,33 @@ impl Globals {
         } else {
             FontKind::Mapped
         };
+        // (a mapped font's key, as its map entry, the lookup of its file and
+        // the file make it: `compile_scope`)
+        let ident = (kind == FontKind::Mapped).then(|| font_ident(fm.as_ref()));
+        if let Some(id) = &ident {
+            let kept = with(|st| {
+                st.font_memo
+                    .get(id)
+                    .filter(|m| m.compile == st.compile && st.fonts.contains_key(&m.key))
+                    .map(|m| m.key)
+            })
+            .flatten();
+            if let Some(key) = kept {
+                with(|st| st.font_keys.insert(f, key));
+                return key;
+            }
+        }
+        let mut file_dep = None;
+        let tex_name = if fi <= self.font_ptr {
+            self.str_bytes(self.font_name[fi as usize])
+        } else {
+            Vec::new()
+        };
+        let tex_size = if fi <= self.font_ptr {
+            self.font_size[fi as usize]
+        } else {
+            0
+        };
         if let Some(fm) = fm.as_ref().filter(|_| kind == FontKind::Mapped) {
             slant = fm.slant;
             extend = fm.extend;
@@ -1982,14 +2549,18 @@ impl Globals {
             if let (Some((ff_format, name)), true) = (file_format, fm.is_included()) {
                 if let Some(ff) = &fm.ff_name {
                     let ff = String::from_utf8_lossy(ff).into_owned();
-                    if let Some(path) = find_quietly(&ff, ff_format) {
-                        if let Some((data, sha)) = read_program(&path) {
+                    let found = find_quietly(&ff, ff_format);
+                    let mut sig = None;
+                    if let Some(path) = &found {
+                        if let Some((data, sha, s)) = read_program(path) {
                             program = data;
                             program_sha = sha;
                             format = name;
-                            file = Some(path);
+                            file = Some(path.clone());
+                            sig = Some(s);
                         }
                     }
+                    file_dep = Some((ff, ff_format, found, sig));
                 }
             }
             if fm.is_truetype() && format == "none" {
@@ -2129,7 +2700,20 @@ impl Globals {
                 )
             });
         }
-        with(|st| st.font_keys.insert(f, key));
+        with(|st| {
+            st.font_keys.insert(f, key);
+            if let Some(id) = ident {
+                let compile = st.compile;
+                st.font_memo.insert(
+                    id,
+                    FontMemo {
+                        key,
+                        file: file_dep,
+                        compile,
+                    },
+                );
+            }
+        });
         key
     }
 
@@ -2180,7 +2764,7 @@ impl Globals {
             })
             .and_then(|g| {
                 let path = g.path.to_string_lossy().into_owned();
-                let (data, _) = read_program(&path)?;
+                let (data, _, _) = read_program(&path)?;
                 crate::pdftex::writet3::type3_bitmap_program(data.as_ref().clone())
                     .map(|p| (path, p))
             });
@@ -2212,22 +2796,28 @@ impl Globals {
         let img = img?;
         let info = self.dl_image_info(img);
         let file = info.str_field("file").map(str::to_string);
-        let (size, mtime) = file
+        // The file's identity (protocol §5.2): its size, modification and
+        // status-change times, inode and device. A file rewritten in place
+        // with bytes of the same size and its old modification time put
+        // back (`cp -p`) has a new status-change time, which no user call
+        // can set (#2445's review, the #2296 ruling).
+        let stat = file
             .as_deref()
             .and_then(|f| std::fs::metadata(f).ok())
-            .map(|m| {
-                let t = m
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-                (m.len(), t.map(|d| d.as_nanos()).unwrap_or(0))
-            })
-            .unwrap_or((0, 0));
+            .map(|m| crate::os::file_stat(&m));
         let mut h = Sha256::new();
         h.update(b"display-list-v3 image\0");
         h.update(info.to_string().as_bytes());
-        h.update(&size.to_le_bytes());
-        h.update(&mtime.to_le_bytes());
+        match stat {
+            Some(s) => {
+                h.update(&s.size.to_le_bytes());
+                h.update(&s.mtime_ns.to_le_bytes());
+                h.update(&s.ctime_ns.to_le_bytes());
+                h.update(&s.ino.to_le_bytes());
+                h.update(&s.dev.to_le_bytes());
+            }
+            None => h.update(&[0]),
+        }
         let key = h.finish();
         with(|st| {
             st.images.entry(key).or_insert(info);
@@ -2314,19 +2904,20 @@ fn find_quietly(name: &str, format: Format) -> Option<String> {
     })
 }
 
-/// A font program and its SHA-256, read once per change of the file.
-fn read_program(path: &str) -> Option<(Arc<Vec<u8>>, [u8; 32])> {
-    let m = std::fs::metadata(path).ok()?;
-    let (len, mtime) = (m.len(), m.modified().ok());
+/// A font program, its SHA-256 and the file's signature taken before it
+/// was read: read once per change of the file (a racy signature equals
+/// nothing: the file is read again).
+fn read_program(path: &str) -> Option<(Arc<Vec<u8>>, [u8; 32], StatSig)> {
+    let sig = StatSig::of(path)?;
     if let Some(hit) = with(|st| {
         st.programs
             .get(path)
-            .filter(|p| p.len == len && p.mtime == mtime)
+            .filter(|p| p.sig == sig)
             .map(|p| (p.data.clone(), p.sha))
     })
     .flatten()
     {
-        return Some(hit);
+        return Some((hit.0, hit.1, sig));
     }
     let data = Arc::new(std::fs::read(path).ok()?);
     let sha = sha256(&data);
@@ -2334,14 +2925,13 @@ fn read_program(path: &str) -> Option<(Arc<Vec<u8>>, [u8; 32])> {
         st.programs.insert(
             path.to_string(),
             Program {
-                len,
-                mtime,
+                sig,
                 data: data.clone(),
                 sha,
             },
         )
     });
-    Some((data, sha))
+    Some((data, sha, sig))
 }
 
 /// The `/FontMatrix` pdfTeX writes into the embedded font when the map
@@ -2804,6 +3394,126 @@ mod tests {
         assert_eq!(src.spans, vec![(c, 1, 17)]);
         assert!(src.files.is_empty(), "the reader has the file already");
         assert!(peer.moved_spans().is_none());
+        DL.with(|d| *d.borrow_mut() = None);
+    }
+
+    /// `span-shift-v1` (spec §5.3.1): a reader sent `SPAN_SHIFT`s ends with
+    /// exactly the spans one sent every moved span in `SOURCES` holds, over
+    /// random edits (insertions, deletions, several per compile, two files)
+    /// and new spans between them; and a line inserted near the top of a
+    /// long file is one shift, not every later span.
+    #[test]
+    fn a_span_shift_reader_holds_what_a_full_resend_gives() {
+        type Map = HashMap<u32, (u32, u32)>;
+        fn take(map: &mut Map, frames: &[(u8, Vec<u8>)]) {
+            for (k, body) in frames {
+                let j = Json::parse(std::str::from_utf8(body).unwrap()).unwrap();
+                match *k {
+                    kind::SOURCES => {
+                        for (s, f, l) in Sources::from_json(&j).unwrap().spans {
+                            map.insert(s, (f, l));
+                        }
+                    }
+                    kind::SPAN_SHIFT => {
+                        let sh = SpanShifts::from_json(&j).unwrap();
+                        for at in map.values_mut() {
+                            *at = sh.apply(*at);
+                        }
+                    }
+                    other => panic!("unexpected kind {other:#x}"),
+                }
+            }
+        }
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as u32
+        };
+        DL.with(|d| *d.borrow_mut() = Some(Box::new(State::new())));
+        let paths = ["/p/main.tex", "/p/ch1.tex"];
+        let ids: Vec<u32> =
+            with(|st| paths.iter().map(|p| st.file_id(p.as_bytes())).collect()).unwrap();
+        let (mut full, mut shifted) = (
+            Peer::default(),
+            Peer {
+                span_shift: true,
+                ..Peer::default()
+            },
+        );
+        full.reset();
+        shifted.reset();
+        let (mut a, mut b): (Map, Map) = (HashMap::new(), HashMap::new());
+        let (mut shift_frames, mut full_spans) = (0, 0);
+        for _ in 0..300 {
+            // a compile's pages: new spans, sent where they are
+            let spans: Vec<u32> = with(|st| {
+                (0..8)
+                    .map(|_| st.span_id(ids[rnd(2) as usize], 1 + rnd(80)))
+                    .collect()
+            })
+            .unwrap();
+            for (peer, map) in [(&mut full, &mut a), (&mut shifted, &mut b)] {
+                if let Some(src) = peer.sources_for(&spans) {
+                    take(map, &[(kind::SOURCES, src)]);
+                }
+            }
+            // edits, then the next compile says where the spans went
+            for _ in 0..1 + rnd(3) {
+                let from = 1 + rnd(80);
+                let old_end = from + rnd(4);
+                let new_end = from + rnd(6);
+                move_lines(paths[rnd(2) as usize], from, old_end, new_end);
+            }
+            let (fa, fb) = (full.moved(), shifted.moved());
+            assert!(fa.iter().all(|(k, _)| *k == kind::SOURCES));
+            shift_frames += fb.iter().filter(|(k, _)| *k == kind::SPAN_SHIFT).count();
+            full_spans += fa.len();
+            take(&mut a, &fa);
+            take(&mut b, &fb);
+            assert_eq!(a, b, "the shifted reader's spans are the full re-send's");
+            for (s, at) in &a {
+                assert_eq!(
+                    span_location(*s),
+                    Some(*at),
+                    "and they are where the host has them"
+                );
+            }
+        }
+        assert!(shift_frames > 0 && full_spans > 0);
+        // A long file, a line inserted near its top: one shift, no span re-declared.
+        let long: Vec<u32> =
+            with(|st| (1..=20_000).map(|l| st.span_id(ids[0], 1000 + l)).collect()).unwrap();
+        for (peer, map) in [(&mut full, &mut a), (&mut shifted, &mut b)] {
+            if let Some(src) = peer.sources_for(&long) {
+                take(map, &[(kind::SOURCES, src)]);
+            }
+            let _ = peer.moved();
+        }
+        move_lines(paths[0], 1001, 1001, 1002);
+        let (fa, fb) = (full.moved(), shifted.moved());
+        let declared = |frames: &[(u8, Vec<u8>)]| -> usize {
+            frames
+                .iter()
+                .filter(|(k, _)| *k == kind::SOURCES)
+                .map(|(_, b)| {
+                    Sources::from_json(&Json::parse(std::str::from_utf8(b).unwrap()).unwrap())
+                        .unwrap()
+                        .spans
+                        .len()
+                })
+                .sum()
+        };
+        assert!(
+            declared(&fa) >= 20_000,
+            "the full re-send declares every later span"
+        );
+        assert_eq!(declared(&fb), 0, "the shift places them all");
+        assert_eq!(fb.iter().filter(|(k, _)| *k == kind::SPAN_SHIFT).count(), 1);
+        take(&mut a, &fa);
+        take(&mut b, &fb);
+        assert_eq!(a, b);
         DL.with(|d| *d.borrow_mut() = None);
     }
 

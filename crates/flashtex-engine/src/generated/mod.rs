@@ -3,6 +3,7 @@
 // with the change file crates/flashtex-engine/changes/web2c.ch
 // with the change file crates/flashtex-engine/changes/goto.ch
 // with the change file crates/flashtex-engine/changes/precedence.ch
+// with the change file crates/flashtex-engine/changes/intmin.ch
 // with the change file crates/flashtex-engine/changes/ext.ch
 // with the change file crates/flashtex-engine/changes/filenames.ch
 // with the change file crates/flashtex-engine/changes/virtex.ch
@@ -13,6 +14,7 @@
 // with the change file third_party/pdftex/web2c/locnull-optimize.ch
 // with the change file third_party/pdftex/web2c/showstream.ch
 // with the change file crates/flashtex-engine/changes/enctex.ch
+// with the change file crates/flashtex-engine/changes/pool.ch
 // with the change file third_party/pdftex/web2c/unbalanced-braces.ch
 // with the change file crates/flashtex-engine/changes/synctex.ch
 // with the change file third_party/pdftex/web2c/char-warning-pdftex.ch

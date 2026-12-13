@@ -2,7 +2,9 @@
 //! the dimension scanners of `image/pngimage.c`, `image/jpegimage.c` and
 //! `image/bmpimage.c` (GPL-2.0-or-later, from dvipdfmx), TeX Live 2026:
 //! `\XeTeXpicfile` and `\XeTeXpdffile` need only a picture's size, never
-//! its pixels (docs/design/xetex/PLAN.md, S2).
+//! its pixels (docs/design/xetex/PLAN.md, S2). A PNG file's header is read
+//! by libpng itself, as `png_scan_file` reads it ([`png_file_size`],
+//! flash-tex/flashtex#2501).
 //!
 //! The size of a PNG, JPEG or BMP file is read here from its header, as the
 //! C does (libpng's `png_read_info` stops at the first `IDAT`, so only the
@@ -62,56 +64,23 @@ pub fn is_png(data: &[u8]) -> bool {
     data.len() >= 4 && data[..4] == [0x89, b'P', b'N', b'G']
 }
 
-/// `png_scan_file`: the size from `IHDR` and the resolution from a `pHYs`
-/// chunk in pixels per metre before the first `IDAT` (72 dpi otherwise).
-/// None where libpng would fail to read the header.
-pub fn png_size(data: &[u8]) -> Option<PixelSize> {
-    let be32 = |p: usize| -> Option<u32> {
-        Some(u32::from_be_bytes(data.get(p..p + 4)?.try_into().ok()?))
-    };
-    if data.len() < 8 || data[..8] != [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
-        return None;
-    }
-    let mut pos = 8;
-    let mut size: Option<(u32, u32)> = None;
-    let mut phys: Option<(u32, u32, u8)> = None;
-    loop {
-        let len = be32(pos)? as usize;
-        let kind = data.get(pos + 4..pos + 8)?;
-        let body = pos + 8;
-        match kind {
-            b"IHDR" => {
-                if size.is_some() || len != 13 {
-                    return None;
-                }
-                let (w, h) = (be32(body)?, be32(body + 4)?);
-                if w == 0 || h == 0 || w > 0x7fff_ffff || h > 0x7fff_ffff {
-                    return None;
-                }
-                size = Some((w, h));
-            }
-            // libpng ignores a second pHYs or one of the wrong length (a
-            // benign error), and reads none after IDAT.
-            b"pHYs" if size.is_some() && phys.is_none() && len == 9 => {
-                phys = Some((be32(body)?, be32(body + 4)?, *data.get(body + 8)?));
-            }
-            b"IDAT" => break,
-            b"IEND" => return None,
-            // libpng reads IHDR first.
-            _ => {
-                size?;
-            }
-        }
-        pos = body.checked_add(len)?.checked_add(4)?;
-    }
-    let (w, h) = size?;
-    // png_get_x_pixels_per_meter: the pHYs values only in metres.
-    let (xppm, yppm) = match phys {
-        Some((x, y, 1)) => (x, y),
-        _ => (0, 0),
-    };
-    let mut xdpi = xppm as f64 * 0.0254;
-    let mut ydpi = yppm as f64 * 0.0254;
+/// `png_scan_file` (xetexdir/image/pngimage.c): the size and the resolution
+/// libpng's `png_read_info` gives (`png_get_image_width`,
+/// `png_get_x_pixels_per_meter`: a `pHYs` chunk in metres that libpng took,
+/// else 72 dpi), read with the same libpng (TeX Live's, through the pdfTeX
+/// engine's `png_header`). What libpng makes of a chunk is libpng's own
+/// behaviour: it drops a `pHYs` whose CRC is wrong, a second one, one of the
+/// wrong length and one after `IDAT`.
+///
+/// None where `png_read_info` raises a libpng error (a wrong CRC or an
+/// invalid value in `IHDR`, a truncated file, an unknown critical chunk):
+/// XeTeX gives libpng no error function, so there libpng prints its message
+/// and aborts the program (SIGABRT). The port prints libpng's message too
+/// and reports that the picture cannot be loaded.
+pub fn png_file_size(path: &str) -> Option<PixelSize> {
+    let h = flashtex_engine::pdftex::writepng::png_header(path.as_bytes()).ok()?;
+    let mut xdpi = h.x_pixels_per_meter as f64 * 0.0254;
+    let mut ydpi = h.y_pixels_per_meter as f64 * 0.0254;
     if xdpi == 0.0 {
         xdpi = 72.0;
     }
@@ -119,8 +88,8 @@ pub fn png_size(data: &[u8]) -> Option<PixelSize> {
         ydpi = 72.0;
     }
     Some(PixelSize {
-        width: w as f64,
-        height: h as f64,
+        width: h.width as f64,
+        height: h.height as f64,
         xdpi,
         ydpi,
     })
@@ -639,6 +608,166 @@ pub fn pdf_page(path: &str, page_num: i32, pdf_box: i32) -> Option<PdfPage> {
     })
 }
 
+/// A page of a PDF file as xdvipdfmx includes it (`pdf_include_page`):
+/// the form XObject's `/BBox` and `/Matrix`, and the box
+/// `pdf_ximage_scale_image` fits (`I->attr.bbox`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DpxPage {
+    pub page: i32,
+    /// `set_bounding_box`: the box as the file writes it (not normalised),
+    /// cut to the `MediaBox` element by element.
+    pub bbox: [f64; 4],
+    /// `set_transform_matrix`: the page's `/Rotate`.
+    pub matrix: [f64; 6],
+    /// `pdf_ximage_set_form`: the bounds of `bbox`'s corners through
+    /// `matrix`.
+    pub attr_bbox: [f64; 4],
+}
+
+/// `pdf_ximage_set_form`'s `I->attr.bbox`: the bounds of four corners of
+/// `bbox` through `m`. The C sets `p1.y` where it means `p2.y`
+/// (pdfximage.c, `p2.x = info->bbox.urx; p1.y = info->bbox.lly;`), so
+/// `p2.y` is never set. TeX Live 2026's macOS arm64 xdvipdfmx (the
+/// ruling build, DESIGN.md §13) reads it as 0: measured with an
+/// unrotated page whose CropBox is [10 10 80 50] placed `height 40pt`,
+/// which xdvipdfmx scales by 39.85/50, not 39.85/40.
+pub fn dpx_form_bounds(bbox: [f64; 4], m: [f64; 6]) -> [f64; 4] {
+    let t = |x: f64, y: f64| (x * m[0] + y * m[2] + m[4], x * m[1] + y * m[3] + m[5]);
+    let p = [
+        t(bbox[0], bbox[1]),
+        t(bbox[2], 0.0),
+        t(bbox[2], bbox[3]),
+        t(bbox[0], bbox[3]),
+    ];
+    // min4/max4
+    let min4 = |a: f64, b: f64, c: f64, d: f64| a.min(b).min(c).min(d);
+    let max4 = |a: f64, b: f64, c: f64, d: f64| a.max(b).max(c).max(d);
+    [
+        min4(p[0].0, p[1].0, p[2].0, p[3].0),
+        min4(p[0].1, p[1].1, p[2].1, p[3].1),
+        max4(p[0].0, p[1].0, p[2].0, p[3].0),
+        max4(p[0].1, p[1].1, p[2].1, p[3].1),
+    ]
+}
+
+/// The entry `name` of the page or of its nearest ancestor that has one
+/// (`get_page_properties`, called on every node from the root down).
+fn inherited(page: &xpdf::Obj, name: &[u8]) -> Option<xpdf::Obj> {
+    let o = page.dict_lookup(name);
+    if !o.is_null() {
+        return Some(o);
+    }
+    let mut dict = page.dict_lookup(b"Parent");
+    for _ in 0..1024 {
+        if !dict.is_dict() {
+            return None;
+        }
+        let o = dict.dict_lookup(name);
+        if !o.is_null() {
+            return Some(o);
+        }
+        dict = dict.dict_lookup(b"Parent");
+    }
+    None
+}
+
+/// Page `page_num` of the PDF file at `path` as xdvipdfmx includes it
+/// (dvipdfm-x 20260317 `pdf_doc_get_page`): page 0 is the first page and a
+/// page that does not exist is an error (None); box `pdf_box` (0: none
+/// given, else XeTeX's `pdfbox_*` codes) chosen by `set_bounding_box` in
+/// XDV mode; the matrix of `set_transform_matrix`.
+pub fn dvipdfmx_page(path: &str, page_num: i32, pdf_box: i32) -> Option<DpxPage> {
+    let doc = open_pdf(path)?;
+    let n = if page_num == 0 { 1 } else { page_num };
+    if n <= 0 || n > doc.num_pages() {
+        return None;
+    }
+    let (num, gen) = doc.page_ref(n)?;
+    let page = doc.fetch(num, gen);
+    if !page.is_dict() {
+        return None;
+    }
+    let get = |name: &[u8]| -> Result<Option<[f64; 4]>, ()> {
+        match inherited(&page, name) {
+            None => Ok(None),
+            Some(o) => {
+                if !o.is_array() || o.array_len() != 4 {
+                    return Err(());
+                }
+                let mut r = [0.0; 4];
+                for (i, v) in r.iter_mut().enumerate() {
+                    let e = o.array_get(i as i32);
+                    if !e.is_num() {
+                        return Err(());
+                    }
+                    *v = e.get_num();
+                }
+                Ok(Some(r))
+            }
+        }
+    };
+    let media = get(b"MediaBox").ok()??;
+    let crop = get(b"CropBox").ok()?;
+    let art = get(b"ArtBox").ok()?;
+    let trim = get(b"TrimBox").ok()?;
+    let bleed = get(b"BleedBox").ok()?;
+    let mut b = if pdf_box == 0 {
+        crop.or(art).or(trim).or(bleed).unwrap_or(media)
+    } else {
+        let crop = crop.unwrap_or(media);
+        match pdf_box {
+            PDFBOX_MEDIA => media,
+            PDFBOX_ART => art.unwrap_or(crop),
+            PDFBOX_TRIM => trim.unwrap_or(crop),
+            PDFBOX_BLEED => bleed.unwrap_or(crop),
+            _ => crop,
+        }
+    };
+    // "New scheme only for XDV files": the box cut to the MediaBox.
+    if b[0] < media[0] {
+        b[0] = media[0];
+    }
+    if b[1] < media[1] {
+        b[1] = media[1];
+    }
+    if b[2] > media[2] {
+        b[2] = media[2];
+    }
+    if b[3] > media[3] {
+        b[3] = media[3];
+    }
+    let mut m = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    if let Some(r) = inherited(&page, b"Rotate") {
+        if !r.is_num() {
+            return None;
+        }
+        let deg = r.get_num();
+        if deg - (deg as i32) as f64 != 0.0 {
+            return None;
+        }
+        if deg != 0.0 {
+            let rot = deg as i32;
+            if rot % 90 == 0 {
+                let rot = rot % 360;
+                let rot = if rot < 0 { rot + 360 } else { rot };
+                let [llx, lly, urx, ury] = b;
+                m = match rot {
+                    90 => [0.0, -1.0, 1.0, 0.0, llx - lly, lly + urx],
+                    180 => [-1.0, 0.0, 0.0, -1.0, llx + urx, lly + ury],
+                    270 => [0.0, 1.0, -1.0, 0.0, llx + ury, lly - llx],
+                    _ => m,
+                };
+            }
+        }
+    }
+    Some(DpxPage {
+        page: n,
+        bbox: b,
+        matrix: m,
+        attr_bbox: dpx_form_bounds(b, m),
+    })
+}
+
 /// `pdf_count_pages`.
 pub fn pdf_pages(path: &str) -> i32 {
     open_pdf(path).map_or(0, |d| d.num_pages())
@@ -664,12 +793,21 @@ pub fn pic_bounds(path: &str, pdf_box_type: i32, page: i32) -> Option<[f64; 4]> 
             }
         }
     } else if is_png(&data) {
-        png_size(&data)
+        png_file_size(path)
     } else {
         None
     }?;
     let (wd, ht) = size.bounds();
     Some([0.0, 0.0, wd, ht])
+}
+
+/// Is the file at `path` a BMP (and no JPEG, which `find_pic_file` tries
+/// first) whose info header is of a size bmpimage.c does not know?
+fn has_unknown_bmp_header(path: &str) -> bool {
+    let Ok(data) = std::fs::read(path) else {
+        return false;
+    };
+    !is_jpeg(&data) && is_bmp(&data) && bmp_size(&data) == Bmp::UnknownHeader
 }
 
 impl Globals {
@@ -689,6 +827,15 @@ impl Globals {
         let Some(found) = flashtex_engine::system::find_file(&name, Format::Pict) else {
             return -1;
         };
+        // bmpimage.c's `ERROR("Unknown BMP header type.")` ends XeTeX with
+        // C's `exit(1)`, which first flushes the log and every other open
+        // output file. `pic_bounds` has no engine state to flush, so the
+        // exit is made here: `exit_process` flushes as C does, and a
+        // resident engine's run returns to its host instead of ending it.
+        if pdf_box_type == 0 && has_unknown_bmp_header(&found) {
+            eprintln!("Unknown BMP header type.");
+            crate::system::exit_process(self, 1);
+        }
         let Some([x, y, wd, ht]) = pic_bounds(&found, pdf_box_type, page) else {
             return -1;
         };
@@ -755,55 +902,95 @@ impl Globals {
 mod tests {
     use super::*;
 
-    fn png(chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
-        let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-        for (kind, body) in chunks {
-            v.extend_from_slice(&(body.len() as u32).to_be_bytes());
-            v.extend_from_slice(*kind);
-            v.extend_from_slice(body);
-            v.extend_from_slice(&[0; 4]);
-        }
-        v
+    /// A picture of the lockstep p-cases (tools/xetex-lockstep/pictures,
+    /// written by make_cases.py), where TeX Live's XeTeX is the oracle for
+    /// the box each gives.
+    fn picture(name: &str) -> String {
+        let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/xetex-lockstep/pictures")
+            .join(name);
+        assert!(p.is_file(), "{} is missing", p.display());
+        p.to_string_lossy().into_owned()
     }
 
-    fn ihdr(w: u32, h: u32) -> Vec<u8> {
-        let mut b = w.to_be_bytes().to_vec();
-        b.extend_from_slice(&h.to_be_bytes());
-        b.extend_from_slice(&[8, 2, 0, 0, 0]);
-        b
-    }
-
-    fn phys(x: u32, y: u32, unit: u8) -> Vec<u8> {
-        let mut b = x.to_be_bytes().to_vec();
-        b.extend_from_slice(&y.to_be_bytes());
-        b.push(unit);
-        b
-    }
-
+    /// The header as libpng reads it (cases p001, p005 and p008): no
+    /// `pHYs`, one in metres, one in no unit, one after `IDAT`.
     #[test]
     fn png_resolution() {
-        let plain = png(&[(b"IHDR", ihdr(10, 20)), (b"IDAT", vec![])]);
-        assert_eq!(png_size(&plain).unwrap().xdpi, 72.0);
-        let metres = png(&[
-            (b"IHDR", ihdr(10, 20)),
-            (b"pHYs", phys(11811, 5906, 1)),
-            (b"IDAT", vec![]),
-        ]);
-        let s = png_size(&metres).unwrap();
-        assert_eq!((s.width, s.height), (10.0, 20.0));
-        assert_eq!(s.xdpi, 11811.0 * 0.0254);
-        let unknown_unit = png(&[
-            (b"IHDR", ihdr(10, 20)),
-            (b"pHYs", phys(11811, 5906, 0)),
-            (b"IDAT", vec![]),
-        ]);
-        assert_eq!(png_size(&unknown_unit).unwrap().ydpi, 72.0);
-        let after_idat = png(&[
-            (b"IHDR", ihdr(10, 20)),
-            (b"IDAT", vec![]),
-            (b"pHYs", phys(11811, 5906, 1)),
-        ]);
-        assert_eq!(png_size(&after_idat).unwrap().xdpi, 72.0);
+        let plain = png_file_size(&picture("p-plain.png")).unwrap();
+        assert_eq!((plain.width, plain.height), (40.0, 30.0));
+        assert_eq!((plain.xdpi, plain.ydpi), (72.0, 72.0));
+        let metres = png_file_size(&picture("p-mixed.png")).unwrap();
+        assert_eq!((metres.width, metres.height), (50.0, 70.0));
+        assert_eq!(
+            (metres.xdpi, metres.ydpi),
+            (2835.0 * 0.0254, 5670.0 * 0.0254)
+        );
+        let no_unit = png_file_size(&picture("p-aspect.png")).unwrap();
+        assert_eq!((no_unit.xdpi, no_unit.ydpi), (72.0, 72.0));
+        let after_idat = png_file_size(&picture("p-late-phys.png")).unwrap();
+        assert_eq!(after_idat.xdpi, 72.0);
+        assert_eq!(png_file_size(&picture("p-notimage.png")), None);
+    }
+
+    /// flash-tex/flashtex#2501: what libpng makes of a `pHYs` chunk is
+    /// libpng's own behaviour. One whose CRC is wrong is dropped (XeTeX
+    /// 0.999998 sizes p-phys-badcrc.png, 60 x 30 pixels, at 72 dpi:
+    /// 60.225pt x 30.1125pt, case p008), and of two the first counts.
+    #[test]
+    fn png_phys_chunks_are_read_by_libpng() {
+        let bad_crc = png_file_size(&picture("p-phys-badcrc.png")).unwrap();
+        assert_eq!((bad_crc.width, bad_crc.height), (60.0, 30.0));
+        assert_eq!((bad_crc.xdpi, bad_crc.ydpi), (72.0, 72.0));
+        let twice = png_file_size(&picture("p-phys-twice.png")).unwrap();
+        assert_eq!((twice.xdpi, twice.ydpi), (2835.0 * 0.0254, 5670.0 * 0.0254));
+    }
+
+    /// A file on which `png_read_info` raises a libpng error is no picture
+    /// here (None; XeTeX itself aborts there, #2501): `IHDR` with a wrong
+    /// CRC, and an invalid bit depth under a right one.
+    #[test]
+    fn a_png_libpng_rejects_is_no_picture() {
+        let chunk = |kind: &[u8; 4], body: &[u8], crc: Option<u32>| {
+            let mut v = (body.len() as u32).to_be_bytes().to_vec();
+            v.extend_from_slice(kind);
+            v.extend_from_slice(body);
+            let sum = crc.unwrap_or_else(|| {
+                // CRC-32 of the type and the data (PNG's, as zlib's crc32)
+                let mut c = 0xFFFF_FFFFu32;
+                for &b in kind.iter().chain(body) {
+                    c ^= b as u32;
+                    for _ in 0..8 {
+                        c = if c & 1 != 0 {
+                            0xEDB8_8320 ^ (c >> 1)
+                        } else {
+                            c >> 1
+                        };
+                    }
+                }
+                !c
+            });
+            v.extend_from_slice(&sum.to_be_bytes());
+            v
+        };
+        let file = |name: &str, ihdr: Vec<u8>| {
+            let dir = std::env::temp_dir().join(format!("flashtex-pic-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut data = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            data.extend(ihdr);
+            data.extend(chunk(b"IEND", &[], None));
+            let p = dir.join(name);
+            std::fs::write(&p, data).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let header = |depth: u8| [0, 0, 0, 20, 0, 0, 0, 10, depth, 2, 0, 0, 0];
+        let bad_crc = file(
+            "ihdr-crc.png",
+            chunk(b"IHDR", &header(8), Some(0x1234_5678)),
+        );
+        assert_eq!(png_file_size(&bad_crc), None);
+        let depth3 = file("depth3.png", chunk(b"IHDR", &header(3), None));
+        assert_eq!(png_file_size(&depth3), None);
     }
 
     #[test]

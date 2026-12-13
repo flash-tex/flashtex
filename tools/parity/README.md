@@ -65,6 +65,21 @@ Its P-T2 is measured.
   if its own conversion would fail (no shell escape, no Ghostscript). Each document's
   P-T record gives `seeded_conversions`, and the report and summary line
   count the seeded documents.
+- **`-halt-on-error` for both, unless `--no-halt-on-error`.** By default
+  pdflatex stops at a document's first `! ` error, so the document is
+  excluded by the oracle. That happens to about a quarter of arXiv
+  e-prints, though arXiv and every editor run them on in nonstopmode.
+  With `--no-halt-on-error` both engines run on past every error. A pass
+  that exits 1 counts as compiled only with a PDF it wrote itself: the
+  output PDF is removed before each pass (`capture.drop_stale_pdf`), because
+  a TeX Live doc directory ships its document's PDF beside it. P-T1 then
+  compares the error messages and the recovery like any other line. The
+  last pass's exit status and its log's error count (`! ` lines,
+  `capture.error_count`) are recorded for both. The candidate reaches L0 and
+  passes P-T2 only with the same values as the oracle's (`same_errors`): the
+  same PDF after another number of errors is not the same run. Every
+  cache key made this way says so (`capture.NO_HALT_V`). A halting run's
+  keys and verdicts are unchanged.
 - **The random seed is pinned** (DESIGN §4.5). pdfTeX seeds
   `\pdfuniformdeviate` from the clock, so l3kernel's `\int_rand` and pgf's
   random numbers differ from run to run. Every pass of every TeX engine the
@@ -310,6 +325,19 @@ alignment of `tools/parity/wordalign.py`, pairs), the first diverging page, and
   It is `on_demand`: it runs only when named (`--tier beamer`), with
   `--pt1-timeout 3600` (the 118-page deck's traced pass is the longest).
   The ten `fixtures/real-world/beamer-*` decks stay in the fixtures tier.
+
+- **hunt-arxiv** and **hunt-texlive** (lane PARITY-HUNT, 2026-11-01): corpora
+  beyond T3 and T4, for finding where parity still breaks. Both are `on_demand`.
+  - `corpus/hunt-arxiv-2k.json` is drawn by `select-arxiv-grid` exactly as
+    nightly-5k is, with its own seed (`flashtex-parityhunt-1`) and 20 primary
+    categories nightly-5k doesn't have (math.DG, cs.SE, physics.optics,
+    nucl-th, econ.EM, …): 10 per (category, year) cell, 2016–2025.
+  - `corpus/hunt-texlive-2026.json` holds the templates, theses, slide decks,
+    posters, CVs, letters, exams and journal samples shipped in TeX Live 2026's
+    `doc/latex`, at most 2 per package. The rule is in the manifest's
+    `selection`. Like `templates` it needs a TeX Live with doc files (a Mac).
+  - `.github/workflows/parity-hunt.yml` runs any tier of any ref on the NixOS
+    PC by hand, in a cache of the lane's own, and is never a gate.
 
 Third-party sources are **never committed**. `corpus.py fetch` downloads them
 into `$FLASHTEX_PARITY_CACHE` (default `~/.cache/flashtex-parity`), verifies
@@ -650,6 +678,14 @@ the board's own oracle is another one (the PC's is `909745461c89`, LaTeX
 1 accepts this for frozen v1, whose rates are far below the new engine's. It
 never changes a verdict at v1's 0/440 P-T2, but the board states it.
 
+**An oracle PDF that cannot be read.** When qpdf (or the parser) fails on the
+oracle's own PDF, P-T2 was not measured: the document is a **harness error**
+(`PT2OracleUnreadable`), unmeasured, and its tier reads partial. It is not the
+engine failing P-T2. It used to be counted as that: on the hosted board of
+2026-11-13 to 11-15 qpdf was refused every oracle PDF, 4110 documents "failed",
+the arXiv and T4 rows read "below bar", and the three tiers without a bar read
+"equal" to v1's 0 %. A PDF of the candidate's that cannot be read still fails.
+
 **P-T2's size cap.** The comparison reads a qdf copy of each PDF, in which
 every stream is decoded. T4's 2511.15561v1, a 12.7 MB PDF with large images,
 expanded to 3.0 GB, and loading it OOM-killed an 8 GB scope. Over
@@ -657,6 +693,19 @@ expanded to 3.0 GB, and loading it OOM-killed an 8 GB scope. Over
 and the document is a **harness error**: unmeasured, never a pass or a fail.
 Its tier reads partial, so the gate stays red. This is a harness limit, to be
 lifted by a normaliser that leaves image data compressed.
+
+**qpdf may be confined.** Ubuntu 26.04 runs `/usr/bin/qpdf` under an enforced
+AppArmor profile (`/etc/apparmor.d/qpdf`): under `$HOME` it may open only
+`[^.]**.pdf` (also `.json`, `.qdf`, `.in`, `.out`), so nothing under a hidden
+directory, and `/tmp/**.pdf`. The oracle cache is `~/.cache/flashtex-parity` by
+default, and on the hosted board every P-T2 read "oracle PDF: qpdf exit 2:
+open ...: Permission denied" from the day `ubuntu-latest` became 26.04
+(2026-11-13; p5-scoreboard 43723688890: P-T2 0 of 4110, P-T1 100 %, L0-L3
+99.9 to 100 %). `tiers.py` now
+hands qpdf a hard link to its input, named `*.pdf`, beside the file it writes
+(`qpdf_readable`), so the cache may be anywhere. The work directory is where
+qpdf writes: on such a host it must not be under a hidden directory of `$HOME`
+(`$RUNNER_TEMP` and `/tmp` are fine).
 
 **Issues and the gate.** `--issues apply` opens or updates one issue per red
 tier, on complete runs only: a row behind v1, below a target (arXiv L1, T2's

@@ -34,6 +34,7 @@ pub mod crash;
 pub mod diag;
 pub mod external;
 mod resident;
+pub mod s0cache;
 pub mod s0write;
 pub mod s1;
 pub mod server;
@@ -91,6 +92,72 @@ pub struct Key {
     /// opened from a persisted S₀ has no checkpoint before it, so
     /// `check_arm` refuses the S₀ when one changed (review of #1739).
     pub arm: Vec<ArmRead>,
+    /// What the run was configured by besides its first line (#2058), as
+    /// [`config_now`] lists it: the switches, the resolver, and every
+    /// environment variable kpathsea or the engine read for its settings.
+    /// A process that opens S₀ from disk configures its own run; `check_config`
+    /// refuses S₀ where that differs. In a session the configuration is the
+    /// session's (a host's job with other switches is another session).
+    pub config: Vec<Setting>,
+    /// The files kpathsea's configuration came from (texmf.cnf, the `ls-R`
+    /// and alias databases, the fontmaps), signed when kpathsea read them
+    /// (`kpseinputs::inputs`): a process that opens S₀ reads them anew, and
+    /// a lookup the key's directories vouch for is not made again.
+    pub config_files: Vec<(String, StatSig)>,
+}
+
+/// One entry of [`Key::config`]: what (`run`, `resolver`, or `$NAME` for an
+/// environment variable) and its value (`None`: an unset variable).
+pub type Setting = (String, Option<String>);
+
+/// The environment variables the engine itself reads for what a run does
+/// (kpathsea's own are noted as it reads them, `kpseinputs::env_reads`):
+/// the time zone (`\time`, `\day`, the PDF dates), the programs found on
+/// `PATH` (TeX Live, `\write18`'s commands), and the engine's switches
+/// that choose files, formats or tools. (`SOURCE_DATE_EPOCH` and
+/// `FORCE_SOURCE_DATE` have fields of their own.)
+const ENGINE_ENV: &[&str] = &[
+    "TZ",
+    "PATH",
+    "HOME",
+    "TEXMF_OUTPUT_DIRECTORY",
+    "FLASHTEX_RESOLVER",
+    "FLASHTEX_BUNDLE",
+    "FLASHTEX_TEXLIVE_BIN",
+    "FLASHTEX_PROGNAME",
+    "FLASHTEX_POOL",
+    "FLASHTEX_FORMATS",
+    "FLASHTEX_FORMAT_CACHE",
+    "FLASHTEX_FORMAT_CACHE_DIR",
+    "FLASHTEX_CONFINE_READS",
+    "FLASHTEX_CONFINE_ROOTS",
+    "FLASHTEX_BIBTEX",
+    "FLASHTEX_MAKEINDEX",
+];
+
+/// The process's configuration now, as [`Key::config`] and
+/// [`Key::config_files`] hold it.
+pub fn config_now() -> (Vec<Setting>, Vec<(String, StatSig)>) {
+    let mut v: Vec<Setting> = vec![
+        ("run".into(), Some(system::configuration())),
+        ("resolver".into(), Some(system::resolver_description())),
+    ];
+    let mut names: std::collections::BTreeSet<String> =
+        crate::kpseinputs::env_reads().into_iter().collect();
+    names.extend(ENGINE_ENV.iter().map(|n| n.to_string()));
+    for n in names {
+        v.push((format!("${n}"), env_value(&n)));
+    }
+    (v, crate::kpseinputs::inputs())
+}
+
+/// Environment variable `name`'s value now, as the C library's `getenv`
+/// sees it (`None` for a name no variable can have).
+fn env_value(name: &str) -> Option<String> {
+    if name.is_empty() || name.contains(['=', '\0']) {
+        return None;
+    }
+    std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
 }
 
 crate::codec_struct!(Key {
@@ -106,7 +173,9 @@ crate::codec_struct!(Key {
     barriers,
     written,
     dirs,
-    arm
+    arm,
+    config,
+    config_files
 });
 
 fn format_index(f: Format) -> u8 {
@@ -129,10 +198,66 @@ pub fn pin_clock_from_env() -> Option<(i64, i32)> {
 pub fn engine_build() -> [u64; 2] {
     static BUILD: std::sync::OnceLock<[u64; 2]> = std::sync::OnceLock::new();
     *BUILD.get_or_init(|| {
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| crate::persist::hash128_file(p.to_str()?, None).ok())
-            .map_or([0, 0], |(h, _)| h)
+        build_or_unique(
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| crate::persist::hash128_file(p.to_str()?, None).ok())
+                .map(|(h, _)| h),
+        )
+    })
+}
+
+/// The executable's hash, or, where it could not be hashed, a value no
+/// other process has (#2058 F9): a build that cannot be verified opens no
+/// S₀ or S₁ another process stored, rather than passing for every other
+/// unverified build (`[0, 0]` before).
+fn build_or_unique(hash: Option<[u64; 2]>) -> [u64; 2] {
+    hash.unwrap_or_else(|| {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        [
+            u64::MAX,
+            crate::persist::hash128(format!("{} {t} {n}", std::process::id()).as_bytes())[0],
+        ]
+    })
+}
+
+/// What a reader of a text file has seen past its offset (`peek`).
+#[derive(Debug, PartialEq)]
+enum Peek {
+    Nothing,
+    /// The byte at the offset: the line it read ended at a CR, and
+    /// `read_tex_line` looked at the next byte for an LF.
+    Byte,
+    /// The end of the file: the reader is there, after a CR or a last byte
+    /// that is not an LF (or in an empty file), so its last line ended at
+    /// the end and text appended would have been part of it.
+    End,
+}
+
+/// `incr::read_through`'s rule for a reader of `path` at `offset`, on the
+/// file as it is.
+fn peek(path: &str, offset: u64) -> Result<Peek, String> {
+    use std::io::{Read, Seek};
+    let mut f = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let len = f.metadata().map_err(|e| format!("{path}: {e}"))?.len();
+    let before = match offset.checked_sub(1) {
+        Some(i) if i < len => {
+            let mut b = [0u8; 1];
+            f.seek(std::io::SeekFrom::Start(i))
+                .and_then(|_| f.read_exact(&mut b))
+                .map_err(|e| format!("{path}: {e}"))?;
+            Some(b[0])
+        }
+        _ => None,
+    };
+    Ok(match before {
+        _ if offset >= len && before != Some(b'\n') => Peek::End,
+        Some(b'\r') => Peek::Byte,
+        _ => Peek::Nothing,
     })
 }
 
@@ -212,6 +337,54 @@ impl Key {
             if !same {
                 return Err(format!("{path}, read at the document's start, changed"));
             }
+        }
+        Ok(())
+    }
+
+    /// For an S₀ opened from disk: the configuration this process's run has
+    /// (the switches `Session::new` configured, the resolver, the
+    /// environment, kpathsea's configuration files) is the one S₀'s run had
+    /// (`config`, #2058). Within a session it is the session's, and is not
+    /// checked.
+    pub fn check_config(&self) -> Result<(), String> {
+        for (what, then) in &self.config {
+            let now = match what.as_str() {
+                "run" => Some(system::configuration()),
+                "resolver" => Some(system::resolver_description()),
+                w => match w.strip_prefix('$') {
+                    Some(name) => env_value(name),
+                    None => return Err(format!("S0's key has an unknown setting {w:?}")),
+                },
+            };
+            if now != *then {
+                return Err(match what.strip_prefix('$') {
+                    Some(name) => format!("the environment variable {name} changed"),
+                    None => format!("the run's configuration changed ({what})"),
+                });
+            }
+        }
+        for (path, sig) in &self.config_files {
+            if StatSig::of(path).as_ref() != Some(sig) {
+                return Err(format!("{path}, of kpathsea's configuration, changed"));
+            }
+        }
+        Ok(())
+    }
+
+    /// For an S₀ opened from disk: the format a full run with this first
+    /// line loads now is one S₀'s run read (`files`, which `check` compares
+    /// by content). The word space S₀ holds starts from its run's format,
+    /// and the format cache stores a rebuilt format (TeX Live updated) under
+    /// a new name and keeps the old file a generation, so the old one,
+    /// unchanged, passed `check` while a full run loaded the new one. In a
+    /// session S₀ was made from the format this process loaded, which is
+    /// taken as unchanged for the process (`system::format_file_now`).
+    pub fn check_format(&self) -> Result<(), String> {
+        let asked = system::format_asked(&self.first_line);
+        let now = system::format_file_now(&asked)
+            .ok_or_else(|| format!("the format {asked} is not found now"))?;
+        if !self.files.iter().any(|(p, _, _)| *p == now) {
+            return Err(format!("the format is another now ({now})"));
         }
         Ok(())
     }
@@ -655,12 +828,35 @@ pub fn make_key_from(
     {
         let mut prefixes = vec![];
         let mut open_paths = vec![];
+        // (a stream that has looked at the end of its file: keyed whole)
+        let mut at_end: Vec<(String, [u64; 2], StatSig)> = vec![];
         for f in &rec.files {
             if let Stream::In { path, offset } = &f.stream {
+                // A reader at `offset` has seen one byte more where the line
+                // it read ended at a CR (`read_tex_line` peeked for an LF) or
+                // at the end of a file whose last byte is not an LF
+                // (`incr::read_through`): text appended there extends that
+                // line, or adds one, which the prefix alone does not show
+                // (lane REVIEW-INCR, `tests/incremental.rs`). Keyed by one
+                // byte more, or, at the end, by the whole file.
+                let len = match peek(path, *offset)? {
+                    Peek::Nothing => *offset,
+                    Peek::Byte => *offset + 1,
+                    Peek::End => {
+                        at_end.push((
+                            path.clone(),
+                            crate::persist::hash128_file(path, None)
+                                .map_err(|e| format!("{path}: {e}"))?
+                                .0,
+                            StatSig::of(path).unwrap_or_default(),
+                        ));
+                        *offset
+                    }
+                };
                 prefixes.push((
                     path.clone(),
-                    *offset,
-                    hash_prefix(path, *offset)?,
+                    len,
+                    hash_prefix(path, len)?,
                     StatSig::of(path).unwrap_or_default(),
                 ));
                 open_paths.push(path.clone());
@@ -691,7 +887,52 @@ pub fn make_key_from(
         // (S₁'s key, from S₀'s counts on: its whole reads are the body's,
         // keyed by content like any other)
         let arm = g.layer().arm_reads.filter(|_| from == (0, 0));
-        let files = reads.files[..nf.min(reads.files.len())]
+        // An earlier read of a file open here, closed again after its first
+        // `n` bytes (a first `\input` of it; `\openin`, `\read`, `\closein`:
+        // `system::note_close`), is keyed by what it saw, as the session's
+        // restart test takes it (`incr::consumed_nothing_changed`): the
+        // first `n + 1` bytes (a line ended at `n` may have looked at the
+        // next byte, `incr::read_through`), or the whole file where that is
+        // past its end. Left out (the filter below drops every other read
+        // of a file open here), a preamble that read its own source to the
+        // end kept what it found there after a change past S₀'s position in
+        // it (lane REVIEW-INCR, `tests/incremental.rs`).
+        let mut closed_prefixes: Vec<(String, u64, [u64; 2], StatSig)> = vec![];
+        let mut closed_whole: Vec<(String, [u64; 2], StatSig)> = vec![];
+        for f in reads.files[..nf.min(reads.files.len())].iter().skip(from.0) {
+            let Some(n) = f.closed_at.filter(|&n| n != u64::MAX) else {
+                continue;
+            };
+            if !open_paths.contains(&f.path) {
+                continue;
+            }
+            let want = n.saturating_add(1);
+            match &f.content {
+                Some(c) if want <= c.len() as u64 => {
+                    let k = (
+                        f.path.clone(),
+                        want,
+                        crate::persist::hash128(&c[..want as usize]),
+                        f.stat,
+                    );
+                    if !closed_prefixes.contains(&k) {
+                        closed_prefixes.push(k);
+                    }
+                }
+                c => {
+                    let hash = match (c, f.hash) {
+                        (Some(c), [0, 0]) => crate::persist::hash128(c),
+                        (_, h) => h,
+                    };
+                    let k = (f.path.clone(), hash, f.stat);
+                    if !closed_whole.contains(&k) {
+                        closed_whole.push(k);
+                    }
+                }
+            }
+        }
+        prefixes.extend(closed_prefixes);
+        let mut files: Vec<(String, [u64; 2], StatSig)> = reads.files[..nf.min(reads.files.len())]
             .iter()
             .enumerate()
             .skip(from.0)
@@ -713,6 +954,8 @@ pub fn make_key_from(
                 (f.path.clone(), hash, f.stat)
             })
             .collect();
+        files.extend(closed_whole);
+        files.extend(at_end);
         // (the journal lists a repeated lookup each time; the key once)
         let mut lookup_seen = std::collections::HashSet::new();
         let hi = nl.min(reads.lookups.len());
@@ -755,8 +998,11 @@ pub fn make_key_from(
                 (f.path.clone(), f.size, f.stamp, hash)
             })
             .collect();
+        let (config, config_files) = config_now();
         Ok(Key {
             arm,
+            config,
+            config_files,
             build: engine_build(),
             clock,
             source_date_epoch: std::env::var("SOURCE_DATE_EPOCH").ok(),
@@ -805,7 +1051,10 @@ impl Session {
         let mut s: Option<Session> = None;
         let (g, s0, rep) = read_s0(path, &mut |key| {
             let t = Session::new(o.clone(), Some(key.clock));
+            // (first: the cheapest, and it names what changed)
+            key.check_config()?;
             key.check(t.clock, &t.first_line)?;
+            key.check_format()?;
             key.check_arm()?;
             s = Some(t);
             Ok(())
@@ -1003,11 +1252,16 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
         .ok_or("the output opens are fewer than at S0")?
         .to_vec();
     let sizes = (g.arena.len_bytes() as u64, g.arena.scalar_bytes() as u64);
+    // The forms the preamble wrote (`\immediate\pdfxform`: pgf's
+    // shadings), which a process that opens S₀ never writes and its pages
+    // draw (`displaylist::KeptForm`).
+    let forms = crate::displaylist::kept_forms_at(id);
     let tail: Encode = Box::new(move |head: &mut Vec<u8>| {
         sites.sites().enc(head);
         opens.enc(head);
         sizes.0.enc(head);
         sizes.1.enc(head);
+        forms.enc(head);
     });
     Ok(S0Image {
         head,
@@ -1069,6 +1323,9 @@ impl S0Image {
         // process maps, `os::map_file_over`)
         // Created new, never opened as it is: no other writer can truncate
         // or write into it (a name already there gets another suffix).
+        // (and the ones of writers that died writing this path, which
+        // nothing else removes: `remove_dead_tmps`)
+        remove_dead_tmps(path);
         let (tmp, f) = {
             let mut k = 0u32;
             loop {
@@ -1121,7 +1378,9 @@ impl S0Image {
         }
         drop(data);
         let f = f.into_inner().map_err(|e| gone(format!("{tmp}: {e}")))?;
-        f.sync_all().ok();
+        // (a file whose sync failed may not be on disk as written: never
+        // renamed over the one that is)
+        f.sync_all().map_err(|e| gone(format!("{tmp}: {e}")))?;
         drop(f);
         if cancelled() {
             return Err(gone("superseded".into()));
@@ -1134,6 +1393,66 @@ impl S0Image {
         let on_disk = m.len();
         Ok((m.len(), on_disk))
     }
+}
+
+/// Remove the temporary files of `path`'s writers that died before
+/// renaming them (`S0Image::write`'s `PATH.PID.NANOS.K.tmp`): a host killed
+/// or cut off at exit with a save pending, a crash, a reboot. Each is a
+/// partial S₀ or S₁ (tens of megabytes) that nothing opens; left, they
+/// piled up in the cache. Only names of exactly that form, of a process
+/// that no longer runs (`kill(pid, 0)` finds none) other than this one: a
+/// live writer's file is never touched. Elsewhere than Unix nothing is
+/// removed.
+pub(crate) fn remove_dead_tmps(path: &str) {
+    #[cfg(unix)]
+    {
+        let p = std::path::Path::new(path);
+        let (Some(dir), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) else {
+            return;
+        };
+        let dir = if dir.as_os_str().is_empty() {
+            std::path::Path::new(".")
+        } else {
+            dir
+        };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let me = std::process::id();
+        for e in entries.flatten() {
+            let n = e.file_name();
+            let Some(rest) = n
+                .to_str()
+                .and_then(|n| n.strip_prefix(name))
+                .and_then(|r| r.strip_prefix('.'))
+                .and_then(|r| r.strip_suffix(".tmp"))
+            else {
+                continue;
+            };
+            let parts: Vec<&str> = rest.split('.').collect();
+            let [pid, nanos, k] = parts[..] else {
+                continue;
+            };
+            let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            if !(numeric(pid) && numeric(nanos) && numeric(k)) {
+                continue;
+            }
+            let Ok(pid) = pid.parse::<u32>() else {
+                continue;
+            };
+            if pid == me || pid == 0 || pid > i32::MAX as u32 {
+                continue;
+            }
+            // (ESRCH: no such process; EPERM says one runs)
+            let alive = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
+            if !alive {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// Open the S₀ file at `path` into a new engine. `prepare` runs once the
@@ -1170,6 +1489,7 @@ pub fn read_s0(
         }
         let arena_len = u64::dec(&mut r)? as usize;
         let scalar_bytes = u64::dec(&mut r)? as usize;
+        let forms = Vec::<crate::displaylist::KeptForm>::dec(&mut r)?;
         let present = Vec::<u32>::dec(&mut r)?;
         let pages = Vec::<u32>::dec(&mut r)?;
         let data_off = (8 + hlen).next_multiple_of(S0_PAGE);
@@ -1223,6 +1543,8 @@ pub fn read_s0(
             }
         }
         g.fill_scalars();
+        // (its version words are its writer's: `boxmemo::opened`)
+        crate::boxmemo::opened(&mut g);
         let load_s = t2.elapsed().as_secs_f64();
 
         let t3 = Instant::now();
@@ -1248,6 +1570,9 @@ pub fn read_s0(
         let id = g.checkpoint()?;
         // (the sites just put back are S₀'s, for a later save of it)
         crate::diag::keep_sites_at(id);
+        // (the forms its preamble wrote: sent before the first page this
+        // process ships, and S₀'s for a later save of it)
+        crate::displaylist::keep_forms(id, forms);
         let ext_s = t3.elapsed().as_secs_f64();
         let rep = OpenReport {
             config_s,
@@ -1266,8 +1591,9 @@ pub fn read_s0(
 // (v4: the key's reads at the document's start, `Key::arm`; v5: the pages,
 // page-aligned, `S0_PAGE`; v6: the key's stat signatures hold the change
 // time, `StatSig::ctime_ns`; v7: the records hold READ-TRACK's counts,
-// `crate::dormant::Dorm`)
-const MAGIC: &[u8] = b"flashtex S0 v7";
+// `crate::dormant::Dorm`; v8: the forms the preamble wrote,
+// `displaylist::KeptForm`)
+const MAGIC: &[u8] = b"flashtex S0 v9";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).
@@ -1364,6 +1690,8 @@ mod key_tests {
             written: vec![],
             dirs: vec![(dp.clone(), ds)],
             arm: vec![],
+            config: vec![],
+            config_files: vec![],
         };
         // the tick passes (the files' times put back a minute)
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
@@ -1388,6 +1716,68 @@ mod key_tests {
         key.check_refresh((0, 0), b"main").unwrap();
         std::fs::write(&f, "\\def\\x{2}").unwrap();
         assert!(key.check((0, 0), b"main").is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// #2058 F9: an executable that cannot be hashed gets a build of its
+    /// own, which no other process's (stored S₀ or S₁) has; before, every
+    /// such build was `[0, 0]` and passed for any other.
+    #[test]
+    fn an_unhashed_build_matches_no_other() {
+        let h = [7, 9];
+        assert_eq!(build_or_unique(Some(h)), h);
+        let (a, b) = (build_or_unique(None), build_or_unique(None));
+        assert_ne!(a, b);
+        assert_ne!(a, [0, 0]);
+    }
+
+    /// #2058: a stored key's configuration is compared with this process's:
+    /// an environment variable read for it, the run's switches, a file of
+    /// kpathsea's configuration.
+    #[test]
+    fn a_key_holds_only_under_its_own_configuration() {
+        let var = format!("FLASHTEX_KEY_CONFIG_TEST_{}", std::process::id());
+        let d = std::env::temp_dir().join(format!("flashtex-key-config-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("ls-R");
+        std::fs::write(&f, "% ls-R\n").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(
+            (crate::system::RACY_NS / 1_000_000) as u64 + 100,
+        ));
+        let fp = f.to_str().unwrap().to_string();
+        let key = |value: Option<&str>, run: String| Key {
+            build: engine_build(),
+            clock: (0, 0),
+            source_date_epoch: None,
+            force_source_date: None,
+            first_line: vec![],
+            job_name: String::new(),
+            files: vec![],
+            prefixes: vec![],
+            lookups: vec![],
+            barriers: vec![],
+            written: vec![],
+            dirs: vec![],
+            arm: vec![],
+            config: vec![
+                ("run".into(), Some(run)),
+                (format!("${var}"), value.map(str::to_string)),
+            ],
+            config_files: vec![(fp.clone(), StatSig::of(&fp).unwrap())],
+        };
+        let run = system::configuration();
+        key(None, run.clone()).check_config().unwrap();
+        assert!(key(Some("1"), run.clone()).check_config().is_err());
+        assert!(key(None, run.clone() + " -jobname").check_config().is_err());
+        let k = key(None, run);
+        std::fs::write(&f, "% ls-R\n./:\nzz.sty\n").unwrap();
+        assert!(k.check_config().is_err(), "the database changed");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

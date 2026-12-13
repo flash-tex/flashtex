@@ -25,7 +25,9 @@
 %   |new_save_level|, |unsave|), every command and expandable primitive it
 %   runs, and the points where a run stops being a pure function of what it
 %   read (sparse registers, dimensions, token-register copies, leaving its
-%   own input levels, conditionals or groups); src/intrinsics.rs abandons
+%   own input levels, conditionals or groups, any |error|: in
+%   |error_stop_mode| an error answered at the terminal before the log is
+%   open changes no count and writes no log); src/intrinsics.rs abandons
 %   the recording at any of those.
 %
 % * |intr_watch[p]|, for the guard: nonzero when some recorded run read
@@ -39,6 +41,15 @@
 %   value instead.
 %
 % GPL-2.0-or-later, like the rest of crates/flashtex-engine.
+
+@x pdftex.web l.2030 (after changes/web2c-run.ch) - a recorded run never errs
+if interaction=error_stop_mode then
+  @<Get user's advice and |return|@>;
+@y
+if intr_rec_on then flashtex_intr_abort(5);
+if interaction=error_stop_mode then
+  @<Get user's advice and |return|@>;
+@z
 
 @x pdftex.web l.6601 - a new control sequence may be a registered intrinsic
 text(p):=make_string; pool_ptr:=pool_ptr+d;
@@ -150,6 +161,13 @@ exit:end;
 @<If an alignment entry has just ended, take appropriate action@>;
 exit: if intr_rec_on then flashtex_intr_next;
 end;
+@z
+
+@x pdftex.web l.8782 - ... and so is a parameter's |out_param|, before its list is read (#2198)
+begin begin_token_list(param_stack[param_start+cur_chr-1],parameter);
+@y
+begin if intr_rec_on then flashtex_intr_next;
+begin_token_list(param_stack[param_start+cur_chr-1],parameter);
 @z
 
 @x pdftex.web l.8961 - an expansion that is not |big_switch|'s own ends |intr_at_switch|
@@ -426,6 +444,7 @@ procedure flashtex_intr_unsave; external;
 procedure flashtex_intr_def(@!p:pointer;@!t:quarterword;@!e:integer;@!k:integer); external;
 procedure flashtex_intr_touch(@!p:pointer); external;
 procedure flashtex_intr_next; external;
+procedure flashtex_intr_popped; external;
 procedure flashtex_intr_expand; external;
 procedure flashtex_intr_read(@!p:pointer); external;
 procedure flashtex_intr_fed; external;

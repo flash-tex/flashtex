@@ -344,6 +344,9 @@ struct NearbyReceiveLimits: Equatable {
     var keepaliveIdleSeconds = 15
     var keepaliveIntervalSeconds = 5
     var keepaliveCount = 4
+    /// Backoff after failed handshakes and the cap on simultaneous
+    /// handshakes from one address (`NearbyHandshakeLimiter`).
+    var handshake = NearbyHandshakeLimiter.Policy()
 
     static let base64Overhead = 4.0 / 3.0
     /// Longest base64 string that can encode `maxImageBytes`.
@@ -1288,7 +1291,7 @@ final class NearbySession {
         let memory = memory
         let pairing = pairing
         sink.submit(envelope) { [weak self] reply in
-            let finish: () -> Void = { [weak self] in
+            let finish: () -> Void = {
                 release()
                 if let header = try? RuntimeV1.header(of: reply), header.type == "capture_received",
                    let env = try? JSONDecoder().decode(RuntimeV1.Envelope<NearbyV1.CaptureReceived>.self, from: reply) {
