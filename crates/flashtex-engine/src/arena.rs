@@ -2025,16 +2025,24 @@ impl Core {
 
     /// Drop every checkpoint `keep` rejects, except the newest, merging each
     /// dropped log into its predecessor (the older value of a word wins).
-    fn retain(&mut self, keep: &dyn Fn(CheckpointId) -> bool) {
+    /// `retain`, which stops early, between two merges, where `stop` says
+    /// so (asked after each merge): every checkpoint not yet looked at
+    /// stays, as if `keep` had kept it. Whether it went through.
+    fn retain(
+        &mut self,
+        keep: &dyn Fn(CheckpointId) -> bool,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> bool {
         let _m = crate::memstat::scope(crate::memstat::tag::LOG);
         let n = self.ids.len();
         let ids = std::mem::take(&mut self.ids);
         let logs = std::mem::take(&mut self.logs);
         let mut out_ids = Vec::with_capacity(n);
         let mut out_logs: Vec<Log> = Vec::with_capacity(n);
+        let mut stopped = false;
         for (i, (id, log)) in ids.into_iter().zip(logs).enumerate() {
             let sealed = |l: &Log| l.entries.is_empty();
-            if i + 1 == n || keep(id) {
+            if stopped || i + 1 == n || keep(id) {
                 out_ids.push(id);
                 out_logs.push(log);
             } else if let Some(dst) = out_logs.last_mut() {
@@ -2048,6 +2056,7 @@ impl Core {
                 self.sealed_bytes += merged.sealed_bytes();
                 self.sealed_bytes -= dst.sealed_bytes() + log.sealed_bytes();
                 *dst = merged;
+                stopped = stop();
             } else {
                 // the oldest checkpoint goes: its log with it
                 self.free_log(log);
@@ -2055,6 +2064,7 @@ impl Core {
         }
         self.ids = out_ids;
         self.logs = out_logs;
+        !stopped
     }
 }
 
@@ -2838,7 +2848,18 @@ impl Arena {
     }
 
     pub fn retain(&mut self, keep: &dyn Fn(CheckpointId) -> bool) {
-        self.core_mut().retain(keep)
+        self.core_mut().retain(keep, &mut || false);
+    }
+
+    /// [`Arena::retain`], stopped between two merges where `stop` says so
+    /// (asked after each): the checkpoints not yet looked at all stay.
+    /// Whether it went through.
+    pub fn retain_until(
+        &mut self,
+        keep: &dyn Fn(CheckpointId) -> bool,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        self.core_mut().retain(keep, stop)
     }
 
     /// Drop the newest checkpoint, which `retain` keeps, as if it had never
@@ -4862,6 +4883,50 @@ mod tests {
                 assert!(arr[..] == copies[i][..], "kept {id}");
                 a.converge(br, id).unwrap();
             }
+        }
+    }
+
+    /// A retention stopped after a few merges keeps every checkpoint it had
+    /// not looked at yet, each of which (and each kept) restores exactly;
+    /// going on later finishes what one whole retention does.
+    #[test]
+    fn a_stopped_retain_keeps_the_rest_exact() {
+        let (mut a, mut arr) = space(100_000);
+        let mut ids = vec![];
+        let mut copies = vec![];
+        for k in 0..12 {
+            ids.push(a.checkpoint());
+            copies.push(arr.to_vec());
+            scribble(&mut arr, 7 + k, 2000);
+        }
+        let keep = |id: CheckpointId| id.is_multiple_of(3);
+        let mut merges = 0;
+        assert!(!a.retain_until(&keep, &mut || {
+            merges += 1;
+            merges == 2
+        }));
+        // the first two dropped ones merged, all after them still there
+        let dropped: Vec<_> = ids.iter().copied().filter(|&id| !keep(id)).collect();
+        let gone = &dropped[..2];
+        let have = a.checkpoint_ids().to_vec();
+        for &id in &ids {
+            assert_eq!(have.contains(&id), !gone.contains(&id), "{id}");
+        }
+        for (i, &id) in ids.iter().enumerate() {
+            if have.contains(&id) {
+                let br = a.restore_branch(id).unwrap();
+                assert!(arr[..] == copies[i][..], "kept {id}");
+                a.converge(br, id).unwrap();
+            }
+        }
+        assert!(a.retain_until(&keep, &mut || false));
+        let last = *ids.last().unwrap();
+        for &id in &ids {
+            assert_eq!(
+                a.checkpoint_ids().contains(&id),
+                keep(id) || id == last,
+                "{id}"
+            );
         }
     }
 
