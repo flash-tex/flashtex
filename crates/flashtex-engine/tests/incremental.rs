@@ -1804,6 +1804,53 @@ fn a_cold_run_stopped_past_s0_is_kept() {
     }
 }
 
+/// Issue #2186: a first compile (no `.aux`) stopped past S₀, and the next
+/// compile only once the working directory's signature is no longer racy
+/// (`StatSig::racy`: more than `RACY_NS` after the stopped run made its
+/// files; a slow machine, a debug build, or the user reading a page before
+/// typing). That compile's first pass takes the stopped run's lookup of the
+/// `.aux` as it was made (not there: `fixed_created`), and it creates no
+/// file, so the directory's signature is the same when the pass ends: the
+/// check before the next pass must make that lookup again all the same.
+/// It took the unchanged directory as proof that no lookup's answer had
+/// changed, the compile ended after one pass, and the PDF kept the first
+/// pass's undefined references (`a_cold_run_stopped_past_s0_is_kept`'s
+/// "opened and stopped" case on a slow machine, 123587 vs 132171 bytes).
+#[test]
+fn a_stopped_first_compiles_aux_is_looked_for_again_past_the_racy_window() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let base = refs_doc("", 8);
+    let dir = e.dir.join("cold-stop-open-settled");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("doc.tex"), &base).unwrap();
+    let reference = dir.with_extension("ref");
+    copy_dir(&dir, &reference);
+    let mut h = Host::start(&e, &dir);
+    let r = h.cmd("compile-interrupt 1 2");
+    assert!(r.contains("\"preempted\":true"), "not stopped: {r}");
+    assert!(
+        dir.join("doc.aux").exists(),
+        "the stopped run wrote no .aux"
+    );
+    // past the racy window: the directory's signature now proves that
+    // nothing was added to it or removed since
+    let window = u64::try_from(flashtex_engine::system::RACY_NS).unwrap();
+    std::thread::sleep(std::time::Duration::from_nanos(window + 200_000_000));
+    let edited = base.replacen("Paragraph 3 with", "Paragraph 3 now with", 1);
+    std::fs::write(dir.join("doc.tex"), &edited).unwrap();
+    std::fs::write(reference.join("doc.tex"), &edited).unwrap();
+    let r2 = h.cmd("compile");
+    assert!(
+        field(&r2, "passes").parse::<usize>().unwrap_or(0) > 1,
+        "the .aux the stopped run wrote was not read by a next pass: {r2}"
+    );
+    check_against(&e, &dir, &reference, &r2, "opened, stopped and settled");
+}
+
 /// Lane COLD-OPEN: a first compile (no `.aux`) takes its `.aux` point where
 /// `\document` begins, before it looks for the `.aux`, so the passes the new
 /// `.aux` asks for restart there, not from the format; the output is a
@@ -5951,6 +5998,82 @@ fn reopen_from_stored_s0(e: &Env, dir: &Path, doc: &str, s0: &Path, what: &str) 
     h
 }
 
+/// (lane F-FONTKEY) BOX-MEMO's font version in a stored S₀ is a number of
+/// the process that wrote it, and the process that opens it counts its own
+/// versions from 1: the version after the first font changes of the body
+/// was then the stored one's again, and a call recorded before those changes
+/// replayed after them. Here a registered `\measure` reads
+/// `\hyphenchar\font` at the start of the body and after each of 24 changes
+/// of it, with every other key equal (`\count1` is reset before each call
+/// and each follows a `]`). A host settles the document and stores S₀;
+/// another opens it and types before the calls: every number typeset must
+/// be the `\hyphenchar` of its place. Run with BOX-MEMO off, on and verify.
+#[test]
+fn a_stored_s0s_font_version_is_not_one_of_the_opening_process() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let calls: String = (1..=24)
+        .map(|k| {
+            format!(
+                "\\global\\count1=0 \\hyphenchar\\font={} \\measure{{Hello}}[\\the\\count1]\n",
+                100 + k
+            )
+        })
+        .collect();
+    let after = paras(0, 30, "beta");
+    let doc = |word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newcommand\\measure[1]{{\\begingroup\\setbox0\\hbox{{#1}}\\global\\count1=\\hyphenchar\\font \\endgroup}}\n\
+             \\begin{{document}}\nSome {word} text.\n\n\
+             []\\global\\count1=0 \\measure{{Hello}}[\\the\\count1]\n{calls}\\hyphenchar\\font=45 \\par\n\n\
+             {after}\\end{{document}}\n"
+        )
+    };
+    for mode in ["off", "on", "verify"] {
+        let dir = e.dir.join(format!("s0-font-version-{mode}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = [
+            ("FLASHTEX_BOXMEMO", mode),
+            ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+            ("FLASHTEX_BOXMEMO_VERIFY_FAIL", "1"),
+        ];
+        let s0 = dir.with_extension("s0");
+        let _ = std::fs::remove_file(&s0);
+        let first = doc("plain");
+        {
+            let mut h = Host::start_env(&e, &dir, &env);
+            for k in 0..4 {
+                let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+                if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+                    break;
+                }
+            }
+            let r = h.cmd(&format!("save {}", s0.display()));
+            assert!(r.contains("\"saved\""), "{mode}: {r}");
+        }
+        // a new process opens the stored S₀
+        let mut h = Host::start_env(&e, &dir, &env);
+        let reference = dir.with_extension("ref");
+        copy_dir(&dir, &reference);
+        let r = h.cmd(&format!("open {}", s0.display()));
+        assert!(
+            r.contains("\"mode\":\"open\""),
+            "{mode}: not opened from S0: {r}"
+        );
+        check_against(&e, &dir, &reference, &r, &format!("{mode}: the open"));
+        // edits before the calls: their windows record them, then replay
+        for word in ["plainx", "plain", "plainx", "plain"] {
+            let text = doc(word);
+            let what = format!("{mode} {word}");
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text)], &what);
+        }
+    }
+}
+
 /// Lane COLD-OPEN: a stored S₀ whose preamble read images (`\pdfximage` of
 /// two pages of one PDF, a PNG with alpha, a JPEG and a JBIG2 page) reopens
 /// in a new host, equal to scratch runs, and the body's edits then run from
@@ -7644,6 +7767,117 @@ fn an_output_changed_by_another_program_is_not_restored_over() {
     }
 }
 
+/// Lane REVIEW-INCR: a persisted S₀'s key (`host::make_key_from`, S₁'s
+/// too) keyed a file open at S₀ by the bytes its stream had consumed only,
+/// and left out every earlier read of that file closed again. A preamble
+/// that reads its own source to the end (`\openin`, `\read` to the end,
+/// `\closein`) and keeps the line count: after a line added to the body
+/// with no host running, a new host opened S₀ (the stream's prefix the
+/// same) and typeset the old count. Either the open is refused, or it
+/// equals scratch runs.
+#[test]
+fn a_stored_s0_keys_a_closed_read_of_a_file_open_there() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("s0-closed-read");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |extra: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newread\\src \\newcount\\nlines\n\
+             \\openin\\src=\\jobname.tex\n\
+             \\def\\nextline{{\\ifeof\\src\\else\\read\\src to\\x\
+             \\global\\advance\\nlines 1 \\expandafter\\nextline\\fi}}\n\
+             \\nextline\\closein\\src\n\
+             \\edef\\srclines{{\\the\\nlines}}\n\
+             \\begin{{document}}\n\
+             The source has \\srclines\\ lines.\n\n{}{extra}\\end{{document}}\n",
+            paras(0, 6, "alpha")
+        )
+    };
+    let s0 = dir.with_extension("s0");
+    drop(reopen_from_stored_s0(
+        &e,
+        &dir,
+        &doc(""),
+        &s0,
+        "s0-closed-read: the open",
+    ));
+    // a line added to the body, after S₀'s position, with no host running
+    std::fs::write(dir.join("doc.tex"), doc("One more line.\n\n")).unwrap();
+    open_changed_s0(&e, &dir, &s0, "doc.tex", "s0-closed-read: a line added");
+}
+
+/// A new host opens the stored S₀ `s0` after a change made with no host
+/// running: refused (naming `needle`), then a compile; or opened. Either
+/// way equal to scratch runs.
+fn open_changed_s0(e: &Env, dir: &Path, s0: &Path, needle: &str, what: &str) {
+    let mut h = Host::start(e, dir);
+    let reference = dir.with_extension("ref");
+    copy_dir(dir, &reference);
+    writeln!(h.stdin, "open {}", s0.display()).unwrap();
+    h.stdin.flush().unwrap();
+    let mut line = String::new();
+    h.stdout.read_line(&mut line).unwrap();
+    if line.contains("\"error\"") {
+        assert!(
+            line.contains(needle),
+            "{what}: S0 refused for another reason: {line}"
+        );
+        let what = format!("{what}: after the refused open");
+        compile_and_check(e, &mut h, dir, &[], &what);
+    } else {
+        check_against(e, dir, &reference, &line, &format!("{what}: the open"));
+    }
+}
+
+/// Lane REVIEW-INCR: the same key takes a stream open at S₀ by the bytes
+/// it consumed, but a reader at the end of a file whose last byte is not a
+/// newline, or just after a CR, has looked one byte further
+/// (`incr::read_through`): text appended there extends its last line, or
+/// adds one. `\begin{document}` on the last line of a file input with the
+/// primitive (no `\pdffilesize` of it keys it whole), the line without a
+/// final newline or ending in a CR: after text is appended with no host
+/// running, the open is refused, or equals scratch runs.
+#[test]
+fn a_stored_s0_keys_the_byte_its_last_line_looked_at() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    // (what is appended changes the last line: "Tail texts more" from
+    // scratch, "Tail text s more" from an S₀ that read it as a line of its
+    // own; one paragraph, or two)
+    let cases: [(&str, &str, &str); 2] = [
+        ("no final newline", "\\begin{document}Tail text", "s more"),
+        ("a final CR", "\\begin{document}Tail text\r", "\nmore text"),
+    ];
+    for (i, (what, part, more)) in cases.into_iter().enumerate() {
+        let dir = e.dir.join(format!("s0-eol-{i}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pre.tex"), part).unwrap();
+        let doc = format!(
+            "\\documentclass{{article}}\n\\input pre \n{}\\end{{document}}\n",
+            paras(0, 6, "alpha")
+        );
+        let s0 = dir.with_extension("s0");
+        let what = format!("s0-eol, {what}");
+        drop(reopen_from_stored_s0(
+            &e,
+            &dir,
+            &doc,
+            &s0,
+            &format!("{what}: the open"),
+        ));
+        std::fs::write(dir.join("pre.tex"), format!("{part}{more}")).unwrap();
+        open_changed_s0(&e, &dir, &s0, "pre.tex", &format!("{what}: appended"));
+    }
+}
+
 /// Lane REVIEW-INCR: `\pdfobj file` (pdftex.web's "Write out a PDF object":
 /// `tex_b_openin`, then every byte to the end) reads the whole file, as
 /// `\pdfmdfivesum file` does. A document that embeds its own source while
@@ -7801,4 +8035,241 @@ fn an_earlier_reading_closed_at_the_old_end_saw_the_appended_text() {
         &[("chap.tex", &format!("{chap}Paragraph appended.\n"))],
         "text appended to a file read twice",
     );
+}
+
+/// (lane AUDIT-SPANS, #2219) A font number names a font only in its
+/// timeline: an edit's restore takes the fonts loaded after the checkpoint
+/// away, and the re-run may load another font at the same number. BOX-MEMO
+/// keys a call's fonts by number (`cur_font` in K2) and their arrays by the
+/// font version, which named only the changes made to loaded fonts
+/// (`\hyphenchar` & co.), not which font was loaded: NFSS's
+/// `\hyphenchar\font=45` on cmsl10 and on cmss10 at the same number reached
+/// the same version. Here a registered `\measure` of a word in `\slshape`
+/// (cmsl10, first used there) is recorded and replayed in edits' windows;
+/// the family then becomes `\sffamily` (cmss10, loaded at cmsl10's number),
+/// every other key equal, and the width typeset after it must be cmss10's,
+/// not the slanted word's replayed. (The `\relax` before the call: BOX-MEMO
+/// offers only a call that `big_switch`'s `get_x_token` expands, not one
+/// after a letter, which the main loop's lookahead expands.)
+#[test]
+fn a_call_measuring_a_font_loaded_at_another_fonts_number() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("font-identity-measure");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let before: String = (0..12).map(|i| para(i, "alpha")).collect();
+    let after: String = (12..30).map(|i| para(i, "beta")).collect();
+    let doc = |shape: &str, word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newcommand\\measure[1]{{\\begingroup\\setbox0\\hbox{{#1}}\\global\\dimen1=\\wd0 \\endgroup}}\n\
+             \\begin{{document}}\n{before}Some {word} text.\n\n\
+             {{{shape} A\\relax\\measure{{Hello}}\\the\\dimen1\\par}}\n\n{after}\\end{{document}}\n"
+        )
+    };
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[
+            ("FLASHTEX_BOXMEMO", "on"),
+            ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+        ],
+    );
+    let slanted = doc("\\slshape", "plain");
+    for _ in 0..3 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &slanted)], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    // edits before the call: their windows record it, then replay it
+    for word in ["plainx", "plain", "plainx", "plain"] {
+        let text = doc("\\slshape", word);
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text)], word);
+    }
+    // the family changed: cmss10 at cmsl10's number
+    let sans = doc("\\sffamily", "plain");
+    compile_and_check(&e, &mut h, &dir, &[("doc.tex", &sans)], "sans");
+}
+
+/// (lane S-2272, AUDIT-VF's note 2 on #2272) A font's `\hyphenchar` and
+/// `\skewchar` come from `\defaulthyphenchar` and `\defaultskewchar` when it
+/// is loaded (`read_font_info`), so the same file at the same size loaded at
+/// the same number under another default is another font, though its name,
+/// sizes and metrics are equal. A registered `\measure` that reads both is
+/// recorded and replayed in edits' windows while the font is loaded under
+/// one default; the edit then changes the defaults at the load, and the
+/// numbers typeset after the call must be the new font's. Run with BOX-MEMO
+/// off, on and verify.
+#[test]
+fn a_call_reading_the_hyphenchar_a_font_took_from_the_default_at_its_load() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let before: String = (0..12).map(|i| para(i, "alpha")).collect();
+    let after: String = (12..30).map(|i| para(i, "beta")).collect();
+    let doc = |hc: &str, word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newcommand\\measure[1]{{\\begingroup\\setbox0\\hbox{{#1}}\\global\\count1=\\hyphenchar\\font \\global\\count2=\\skewchar\\font \\endgroup}}\n\
+             \\begin{{document}}\n{before}Some {word} text.\n\n\
+             {{\\defaulthyphenchar={hc} \\defaultskewchar={hc} \\global\\font\\x=cmr10 at 11.5pt}}\n\
+             {{\\x A\\relax\\measure{{Hello}}[\\the\\count1/\\the\\count2]\\par}}\n\n{after}\\end{{document}}\n"
+        )
+    };
+    for mode in ["off", "on", "verify"] {
+        let dir = e.dir.join(format!("font-default-hyphenchar-{mode}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                ("FLASHTEX_BOXMEMO", mode),
+                ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+                ("FLASHTEX_BOXMEMO_VERIFY_FAIL", "1"),
+            ],
+        );
+        let first = doc("45", "plain");
+        for _ in 0..3 {
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+            if r.contains("\"mode\":\"unchanged\"") {
+                break;
+            }
+        }
+        // edits before the call: their windows record it, then replay it
+        for word in ["plainx", "plain", "plainx", "plain"] {
+            let text = doc("45", word);
+            let what = format!("{mode} {word}");
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text)], &what);
+        }
+        // the defaults changed: cmr10 at 11.5pt at the same number, with
+        // another \hyphenchar and \skewchar
+        let other = doc("-1", "plain");
+        let what = format!("{mode} default -1");
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &other)], &what);
+    }
+}
+
+/// A TFM file with two characters, `A` and `V`, both 0.5 wide, and one
+/// kern of `kern` (a `fix_word`, in design-size units times 2^20) between
+/// `A` and `V`; check sum 0x12345678, design size 10pt, seven parameters.
+/// Two such files differ only in the kern's word.
+fn kern_tfm(kern: i32) -> Vec<u8> {
+    let (bc, ec) = (b'A' as u16, b'V' as u16);
+    let (lh, nw, nh, nd, ni, nl, nk, ne, np) =
+        (2u16, 2u16, 2u16, 1u16, 1u16, 1u16, 1u16, 0u16, 7u16);
+    let lf = 6 + lh + (ec - bc + 1) + nw + nh + nd + ni + nl + nk + ne + np;
+    let mut t: Vec<u8> = vec![];
+    for v in [lf, lh, bc, ec, nw, nh, nd, ni, nl, nk, ne, np] {
+        t.extend(v.to_be_bytes());
+    }
+    let word = |t: &mut Vec<u8>, v: i32| t.extend(v.to_be_bytes());
+    word(&mut t, 0x1234_5678); // the check sum
+    word(&mut t, 10 << 20); // the design size
+    for c in bc..=ec {
+        // width 1, height 1, depth 0, italic 0; `A` has a ligature/kern
+        // program at instruction 0
+        match c as u8 {
+            b'A' => t.extend([1, 1 << 4, 1, 0]),
+            b'V' => t.extend([1, 1 << 4, 0, 0]),
+            _ => t.extend([0, 0, 0, 0]),
+        }
+    }
+    for v in [0, 1 << 19] {
+        word(&mut t, v); // widths
+    }
+    for v in [0, 7 << 17] {
+        word(&mut t, v); // heights
+    }
+    word(&mut t, 0); // depths
+    word(&mut t, 0); // italic corrections
+    t.extend([128, b'V', 128, 0]); // stop; before `V`: kern 0
+    word(&mut t, kern);
+    for v in [0, 1 << 18, 1 << 17, 1 << 16, 7 << 16, 1 << 20, 1 << 16] {
+        word(&mut t, v); // slant, space, stretch, shrink, x-height, quad, extra space
+    }
+    assert_eq!(t.len(), 4 * lf as usize);
+    t
+}
+
+/// (lane F-FONTKEY, REVIEW-D's and AUDIT-VF's notes on #2272) What a font
+/// is includes its ligature and kerning program and its kerns, and neither
+/// its name nor its check sum pins them: a check sum is a word of the file,
+/// and two files in two directories may share name, sizes, check sum and
+/// every character's metrics. A `\pdfcopyfont` copy has the name of the
+/// font copied and pdfTeX's fixed area, so a copy of `d1/fk` and a copy of
+/// `d2/fk` made at the same number differed in nothing the font's hash
+/// took, though `AV` is kerned by -1pt in one and by -3pt in the other. A
+/// registered `\measure` of `AV` in the copy is recorded and replayed in
+/// edits' windows; the copy then becomes one of the other font, every other
+/// key equal, and the width typeset after it must be the new one. Run with
+/// BOX-MEMO off, on and verify.
+#[test]
+fn a_call_kerning_in_a_copy_of_a_font_that_differs_only_in_its_kerns() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let before: String = (0..12).map(|i| para(i, "alpha")).collect();
+    let after: String = (12..30).map(|i| para(i, "beta")).collect();
+    let doc = |which: &str, word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newcommand\\measure[1]{{\\begingroup\\setbox0\\hbox{{#1}}\\global\\dimen1=\\wd0 \\endgroup}}\n\
+             \\font\\fka=d1/fk at 10pt \\font\\fkb=d2/fk at 10pt\n\
+             \\begin{{document}}\n{before}Some {word} text.\n\n\
+             {{\\pdfcopyfont\\fkc=\\fk{which} \\fkc\\measure{{AV}}}}\\typeout{{AV=\\the\\dimen1}}\\the\\dimen1\\par\n\n\
+             {after}\\end{{document}}\n"
+        )
+    };
+    for mode in ["off", "on", "verify"] {
+        let dir = e.dir.join(format!("font-copy-kerns-{mode}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (d, kern) in [("d1", -(1 << 20) / 10), ("d2", -3 * (1 << 20) / 10)] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+            std::fs::write(dir.join(d).join("fk.tfm"), kern_tfm(kern)).unwrap();
+        }
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                ("FLASHTEX_BOXMEMO", mode),
+                ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+                ("FLASHTEX_BOXMEMO_VERIFY_FAIL", "1"),
+            ],
+        );
+        let first = doc("a", "plain");
+        for _ in 0..3 {
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+            if r.contains("\"mode\":\"unchanged\"") {
+                break;
+            }
+        }
+        // both files were found, and the width is logged
+        let width = |dir: &Path| -> String {
+            let log =
+                String::from_utf8_lossy(&std::fs::read(dir.join("doc.log")).unwrap()).into_owned();
+            assert!(!log.contains("\n! "), "{mode}: {log}");
+            let at = log.find("AV=").unwrap_or_else(|| panic!("{mode}: {log}"));
+            log[at..].lines().next().unwrap().to_string()
+        };
+        let one = width(&dir);
+        // edits before the call: their windows record it, then replay it
+        for word in ["plainx", "plain", "plainx", "plain"] {
+            let text = doc("a", word);
+            let what = format!("{mode} {word}");
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text)], &what);
+        }
+        // the copy is now one of the other font, made at the same number
+        let other = doc("b", "plain");
+        let what = format!("{mode} a copy of the other font");
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &other)], &what);
+        // (the two fonts do kern `AV` differently: the test tests something)
+        assert_ne!(one, width(&dir), "{mode}");
+    }
 }
