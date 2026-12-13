@@ -3988,13 +3988,18 @@ impl Session {
         let first_line = self.first_line.clone();
         let mut clock = self.clock;
         let (g, s0, orep) = host::read_s0(path, &mut |key| {
+            // (the signatures a check took once the output directory
+            // settled: `host::settled`)
+            host::settled::apply(&host::settled::path_for(std::path::Path::new(path)), key);
             // The session's clock is the one S₀ was taken with.
             clock = key.clock;
             crate::pdftex::utils::pin_clock(Some(key.clock));
             // (the switches, the resolver, the environment: #2058; first,
             // the cheapest, and it names what changed)
             key.check_config()?;
+            crate::system::file_trace(|| "S0 key: check".into());
             key.check(key.clock, &first_line)?;
+            crate::system::file_trace(|| "S0 key: checked".into());
             // (the format a full run loads now: `Key::check_format`)
             key.check_format()?;
             // (no checkpoint before S₀ here: a changed read at the
@@ -4373,6 +4378,22 @@ impl Session {
             );
         }
         Err(why)
+    }
+
+    /// S₀'s key checked again, the host idle (`Key::check_refresh`): the
+    /// key, when every signature it now holds is settled (not racy), for a
+    /// reopen (`host::settled`); `None` while one is racy (the output
+    /// directory changed within the racy window: ask again later). `Err`:
+    /// nothing to store (no S₀, a run stopped, or the key no longer holds,
+    /// which the next compile finds).
+    pub fn refresh_s0_key(&mut self) -> Result<Option<host::Key>, String> {
+        if self.paused.is_some() {
+            return Err("a run is stopped".into());
+        }
+        let (clock, first_line) = (self.clock, self.first_line.clone());
+        let s0 = self.s0.as_mut().ok_or("no S0")?;
+        s0.key.check_refresh(clock, &first_line)?;
+        Ok(host::settled::settled(&s0.key).then(|| s0.key.clone()))
     }
 
     /// Memory accounting (lane P4-MEMORY; DESIGN.md §5.2's budget): the
@@ -6112,6 +6133,14 @@ impl Session {
                 .lookup_dirs
                 .iter()
                 .all(|(d, s)| system::dep_sig(d).as_ref() == Some(s));
+        if !dirs_same && std::env::var_os("FLASHTEX_FSWATCH_DEBUG").is_some() {
+            for (d, s) in &self.lookup_dirs {
+                let n = system::dep_sig(d);
+                if n.as_ref() != Some(s) {
+                    eprintln!("[fswatch] journal dir {d:?} differs: {s:?} now {n:?}");
+                }
+            }
+        }
         // (a lookup the journal lists more than once is made again once)
         let mut again: HashMap<(&str, crate::resolver::Format, Option<bool>), Option<String>> =
             HashMap::new();
