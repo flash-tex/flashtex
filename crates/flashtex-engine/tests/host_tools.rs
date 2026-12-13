@@ -561,6 +561,65 @@ fn a_tool_out_of_time_is_reported_and_its_output_unused() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A shell-escape command's scratch file, made, read and removed within
+/// one run (minted 3: `latexminted config` writes `_<hash>.config.minted`,
+/// the run `\input`s it, `latexminted cleanconfig` deletes it), is not an
+/// input that changed: before, every compile of such a document ran the
+/// five passes `MAX_PASSES` allows, one per keystroke too. Like latexmk,
+/// which compares a source before the run with after it, the host now
+/// stops when nothing else changed. A file that was there before the
+/// commands and is gone after them still counts as changed.
+#[test]
+fn a_shell_commands_scratch_file_is_not_a_changed_input() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let host = start_host("scratch", &[]);
+    let d = scratch("scratch");
+    let doc = |keep: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n\
+             \\immediate\\write18{{printf 'made by a tool' > tool-scratch.tex}}\n\
+             \\input{{tool-scratch}}\n\
+             \\immediate\\write18{{rm -f tool-scratch.tex{keep}}}\n\
+             Text.\n\\end{{document}}\n"
+        )
+    };
+    std::fs::write(d.join("main.tex"), doc("")).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut r = req(1, &d, "auto");
+    r.shell_escape = "on".into();
+    let passes = |cy: &Cycle| cy.dones.last().unwrap().int_field("passes").unwrap();
+    let cy = cycle(&mut c, &r);
+    // the first pass writes the .aux, the second reads it back: done
+    assert!(passes(&cy) <= 2, "{:?}", cy.dones);
+    let mut r2 = req(2, &d, "auto");
+    r2.shell_escape = "on".into();
+    r2.edits = vec![Edit {
+        path: "main.tex".into(),
+        offset: doc("").find("Text.").unwrap() as u64,
+        delete: 0,
+        insert: "More ".into(),
+    }];
+    let cy = cycle(&mut c, &r2);
+    // (no checkpoint restores with the scratch file gone: a cold pass,
+    // and the `.aux` pass after it)
+    assert!(passes(&cy) <= 2, "{:?}", cy.dones);
+    // A file the project had before the commands ran, removed by them, is
+    // not the commands' scratch: the next pass reads it missing.
+    std::fs::write(d.join("kept.tex"), "kept").unwrap();
+    let doc2 = "\\documentclass{article}\n\\begin{document}\n\
+                \\immediate\\write18{true}\n\\InputIfFileExists{kept}{}{}\n\
+                \\immediate\\write18{rm -f kept.tex}\nText.\n\\end{document}\n";
+    std::fs::write(d.join("main.tex"), doc2).unwrap();
+    let mut r3 = req(3, &d, "auto");
+    r3.shell_escape = "on".into();
+    let cy = cycle(&mut c, &r3);
+    assert!(passes(&cy) >= 2, "{:?}", cy.dones);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// The stress document: two tables of contents (LaTeX opens the `.toc`
 /// twice, issue #1294), sections with labels, references and citations
 /// over a dozen pages, and a bibliography bibtex makes.

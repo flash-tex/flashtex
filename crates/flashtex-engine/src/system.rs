@@ -5051,9 +5051,43 @@ pub struct ReadLog {
     /// it still holds the entry; an entry it does not know is added again,
     /// which only makes the check stricter).
     dir_at: std::sync::Arc<std::collections::HashMap<String, usize>>,
+    /// The names in the working directory just before the run's first
+    /// external command (`\write18`, a pipe), `None` before one ran (or
+    /// when the directory could not be listed): what [`ReadLog::scratch`]
+    /// tells a command's scratch file by.
+    pub shell_before: Option<std::sync::Arc<std::collections::HashSet<String>>>,
 }
 
 impl ReadLog {
+    /// Whether `path`, which the run read, is a scratch file of the
+    /// external commands it ran (minted's `_<hash>.config.minted`, which
+    /// `latexminted config` writes, the run `\input`s and `latexminted
+    /// cleanconfig` deletes): a file directly in the working directory that
+    /// was not there before the run's first external command, that the run
+    /// never opened for output, and that is gone now. The run found nothing
+    /// there before its commands ran and leaves nothing there: as latexmk
+    /// sees it (a source's state before the run against after it), the file
+    /// did not change, and a run of the same tracked inputs makes and reads
+    /// it again the same way. What it held came from the commands, whose
+    /// inputs are the run's own files (tracked) and what no journal tracks
+    /// for any command (DESIGN.md §4.5: a command is an L3 barrier).
+    pub fn scratch(&self, path: &str) -> bool {
+        let Some(before) = self.shell_before.as_ref() else {
+            return false;
+        };
+        let name = path.strip_prefix("./").unwrap_or(path);
+        if name.is_empty() || name.contains('/') || name.contains(std::path::MAIN_SEPARATOR) {
+            return false;
+        }
+        !before.contains(name)
+            && std::fs::symlink_metadata(name).is_err()
+            && !self
+                .outputs
+                .iter()
+                .any(|o| o.strip_prefix("./").unwrap_or(o) == name)
+            && known_content(path).is_none()
+    }
+
     /// `dir`'s entries, lower-cased (case-folded: `lookupproof::fold`) and
     /// sorted, listed once (a directory listed under the same signature
     /// before, by this run or an earlier one, is not listed again:
@@ -5599,6 +5633,16 @@ fn note_barrier(kind: &str) {
     READS.with(|r| {
         if let Some(log) = r.borrow_mut().as_mut() {
             log.barriers.push(kind.to_string());
+            if log.shell_before.is_none() {
+                // (once a run, before its first command: `ReadLog::scratch`)
+                log.shell_before = std::fs::read_dir(".").ok().map(|d| {
+                    std::sync::Arc::new(
+                        d.filter_map(|e| e.ok())
+                            .map(|e| e.file_name().to_string_lossy().into_owned())
+                            .collect(),
+                    )
+                });
+            }
         }
     })
 }
