@@ -329,13 +329,16 @@ fn core_text_faces(
     let full = names.full_names.first()?.clone();
     let english = |id: u16| -> Option<String> {
         let pick = |want: &dyn Fn(&NameRecord) -> bool| {
-            records.iter().find(|r| r.name_id == id && want(r)).map(|r| {
-                if r.platform == 1 {
-                    sfnt::decode_mac_roman(&r.bytes)
-                } else {
-                    sfnt::decode_utf16be(&r.bytes)
-                }
-            })
+            records
+                .iter()
+                .find(|r| r.name_id == id && want(r))
+                .map(|r| {
+                    if r.platform == 1 {
+                        sfnt::decode_mac_roman(&r.bytes)
+                    } else {
+                        sfnt::decode_utf16be(&r.bytes)
+                    }
+                })
         };
         pick(&|r| r.platform == 3 && r.language == 0x409)
             .or_else(|| pick(&|r| r.platform == 1 && r.encoding == 0 && r.language == 0))
@@ -379,9 +382,7 @@ impl CatalogFace {
     /// (`readNames` then returns an empty collection, and the face is
     /// never added; it is left out of the catalog altogether).
     pub fn read(path: &Path, index: u32) -> Option<CatalogFace> {
-        CatalogFace::read_listed(path, index, false)
-            .into_iter()
-            .next()
+        CatalogFace::read_as(path, index, None).into_iter().next()
     }
 
     /// The patterns fontconfig lists for face `index` of the file at
@@ -394,7 +395,18 @@ impl CatalogFace {
     /// instance) and the pattern of the variable font itself (face index
     /// `index`, the default's names; listed when it varies weight, width
     /// or optical size), in that order.
+    ///
+    /// Without `instances` (Core Text's listing, macOS), a variable font's
+    /// faces are Core Text's ([`core_text_faces`]).
     pub fn read_listed(path: &Path, index: u32, instances: bool) -> Vec<CatalogFace> {
+        CatalogFace::read_as(path, index, Some(instances))
+    }
+
+    /// [`CatalogFace::read_listed`] with fontconfig's listing
+    /// (`Some(true)`), Core Text's (`Some(false)`), or the face alone with
+    /// the `name` table's names (`None`, [`CatalogFace::read`]).
+    fn read_as(path: &Path, index: u32, listing: Option<bool>) -> Vec<CatalogFace> {
+        let instances = listing == Some(true);
         let Ok(src) = FileBytes::open(path) else {
             return Vec::new();
         };
@@ -416,7 +428,7 @@ impl CatalogFace {
             design: Mutex::new(None),
             fetch: None,
         };
-        if !instances {
+        if listing == Some(false) {
             if let Some(faces) = core_text_faces(&src, &face, &records, &names) {
                 return faces
                     .into_iter()
@@ -586,6 +598,18 @@ pub fn os_extra_dirs() -> Vec<PathBuf> {
 /// Text (`core_text_faces`).
 pub const FC_LISTING: bool = cfg!(target_os = "linux");
 
+/// The listing TeX Live's XeTeX has on this platform, for
+/// [`CatalogFace::read_listed`]: fontconfig's on Linux (`Some(true)`), Core
+/// Text's on macOS (`Some(false)`), and elsewhere (TeX Live's Windows
+/// build uses fontconfig, not modelled there) each face alone (`None`).
+const PLATFORM_LISTING: Option<bool> = if cfg!(target_os = "linux") {
+    Some(true)
+} else if cfg!(target_os = "macos") {
+    Some(false)
+} else {
+    None
+};
+
 /// `font-discovery`'s scan of `dirs`, with its `.woff` files: fontconfig
 /// lists them (FreeType reads WOFF), and so does Core Text (measured,
 /// macOS 26, 2026-12-13: TeX Live 2026's `xetex` with TeX Live's
@@ -653,7 +677,7 @@ impl FontCatalog {
     /// font's named instances and variable pattern are faces too
     /// ([`CatalogFace::read_listed`]).
     pub fn from_files<I: IntoIterator<Item = (PathBuf, u32)>>(files: I) -> FontCatalog {
-        FontCatalog::from_files_as(files, FC_LISTING)
+        FontCatalog::from_files_listing(files, PLATFORM_LISTING)
     }
 
     /// [`FontCatalog::from_files`] with fontconfig's listing (`fc`) or
@@ -662,13 +686,21 @@ impl FontCatalog {
         files: I,
         fc: bool,
     ) -> FontCatalog {
+        FontCatalog::from_files_listing(files, Some(fc))
+    }
+
+    fn from_files_listing<I: IntoIterator<Item = (PathBuf, u32)>>(
+        files: I,
+        listing: Option<bool>,
+    ) -> FontCatalog {
+        let fc = listing == Some(true);
         let mut seen = std::collections::HashSet::new();
         let mut faces = Vec::new();
         for (path, index) in files {
             let Some(path) = listed_path(path, index, fc, &mut seen) else {
                 continue;
             };
-            faces.extend(CatalogFace::read_listed(&path, index, fc));
+            faces.extend(CatalogFace::read_as(&path, index, listing));
         }
         let c = FontCatalog { faces };
         if fc {
@@ -687,6 +719,7 @@ impl FontCatalog {
         cache: &mut NameCache,
     ) -> FontCatalog {
         let fc = FC_LISTING;
+        let listing = PLATFORM_LISTING;
         let mut seen = std::collections::HashSet::new();
         let mut faces = Vec::new();
         for (path, index) in files {
@@ -700,7 +733,7 @@ impl FontCatalog {
                 }
                 continue;
             }
-            let read = CatalogFace::read_listed(&path, index, fc);
+            let read = CatalogFace::read_as(&path, index, listing);
             if let Some(st) = stamp {
                 if !read.is_empty() {
                     cache.put(&path, index, st, &read);
@@ -769,7 +802,10 @@ impl FontCatalog {
     /// (directories in the order given, entries sorted, `.otf`, `.ttf` and
     /// `.ttc`, then `.woff`), on Linux in `FcFontList`'s order.
     pub fn scan(dirs: &[PathBuf]) -> FontCatalog {
-        FontCatalog::scan_as(dirs, FC_LISTING)
+        FontCatalog::from_files_listing(
+            listed_files(&scan_index(dirs, &mut |_| {})),
+            PLATFORM_LISTING,
+        )
     }
 
     /// [`FontCatalog::scan`] with fontconfig's listing (`fc`) or Core

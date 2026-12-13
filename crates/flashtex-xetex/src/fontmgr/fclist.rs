@@ -516,8 +516,14 @@ mod tests {
         let full = |s: &str| Some((0, Some(s.to_string())));
         assert_eq!(look("Junicode VF"), full("Junicode VF Regular Regular"));
         assert_eq!(look("Junicode VF/B"), full("Junicode VF Regular Regular"));
-        assert_eq!(look("Junicode VF Regular Bold"), full("Junicode VF Regular Bold"));
-        assert_eq!(look("JunicodeVFRoman-Cond"), full("Junicode VF Regular Cond"));
+        assert_eq!(
+            look("Junicode VF Regular Bold"),
+            full("Junicode VF Regular Bold")
+        );
+        assert_eq!(
+            look("JunicodeVFRoman-Cond"),
+            full("Junicode VF Regular Cond")
+        );
         assert_eq!(look("Junicode VF Regular"), None);
         // The default face's full name ends in the `name` table's
         // subfamily, not its instance's: `PennstanderVF.ttf` (id 4
@@ -531,12 +537,23 @@ mod tests {
             let faces = super::super::CatalogFace::read_listed(&penn, 0, false);
             let row = |k: usize| {
                 let n = &faces[k].names;
-                format!("{} {} {}", n.ps_name, n.style_names.join(","), n.full_names.join(","))
+                format!(
+                    "{} {} {}",
+                    n.ps_name,
+                    n.style_names.join(","),
+                    n.full_names.join(",")
+                )
             };
             assert_eq!(faces.len(), 18);
             assert_eq!(row(0), "Pennstander-Thin Thin Pennstander Thin Regular");
-            assert_eq!(row(3), "Pennstander-Regular Regular Pennstander Thin Regular");
-            assert_eq!(row(9), "Pennstander-ItalicThin ItalicThin Pennstander Thin ItalicThin");
+            assert_eq!(
+                row(3),
+                "Pennstander-Regular Regular Pennstander Thin Regular"
+            );
+            assert_eq!(
+                row(9),
+                "Pennstander-ItalicThin ItalicThin Pennstander Thin ItalicThin"
+            );
         }
     }
 
@@ -567,8 +584,14 @@ mod tests {
         };
         let at = |f: &str, n: &str| Some((f.to_string(), n.to_string()));
         assert_eq!(look("Gentium"), at("Gentium-Regular.woff", "Gentium"));
-        assert_eq!(look("Gentium-Regular"), at("Gentium-Regular.woff", "Gentium"));
-        assert_eq!(look("Gentium Bold"), at("Gentium-Bold.woff", "Gentium Bold"));
+        assert_eq!(
+            look("Gentium-Regular"),
+            at("Gentium-Regular.woff", "Gentium")
+        );
+        assert_eq!(
+            look("Gentium Bold"),
+            at("Gentium-Bold.woff", "Gentium Bold")
+        );
         assert_eq!(look("Gentium Regular"), None);
     }
 
