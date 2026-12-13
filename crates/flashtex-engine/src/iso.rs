@@ -3172,11 +3172,19 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
         let skip_limit = dormant >= 0 && k >= dormant;
         self.eq("input state", x.state_field, y.state_field);
         self.eq("input index", x.index_field, y.index_field);
-        if x.name_field > 255 && y.name_field > 255 {
-            // a file's name (pdftex.web §303: above 17)
+        if x.state_field != TOKEN_LIST && x.name_field > 19 && y.name_field > 19 {
+            // a file level's name: its file name's string (pdftex.web §303:
+            // 0 the terminal, up to 17 a `\read`, 18 and 19 `\scantokens`)
             self.same_str("input name", x.name_field, y.name_field);
         } else {
+            // (a token list's: the control sequence of the macro it runs)
             self.eq("input name", x.name_field, y.name_field);
+            if x.state_field == TOKEN_LIST && self.dead_cs(x.name_field) {
+                fail!(
+                    self,
+                    "an input level names a control sequence whose name differs"
+                );
+            }
         }
         self.eq(
             "input synctex tag",
