@@ -5269,6 +5269,11 @@ fn note_lookup_dirs(
     for a in &d.above {
         note_dep(log, a);
     }
+    // (a directory an ls-R lists under a name tried: the answer stays
+    // while it does not become a readable file)
+    for e in &d.db_dirs {
+        note_dep(log, &format!("{DEP_READABLE}{e}"));
+    }
     let found = found.map(Path::new);
     let found_dir = found.and_then(Path::parent);
     let found_base = found
@@ -5710,6 +5715,11 @@ pub fn lookup_again_deps(l: &Lookup) -> (Option<String>, Vec<(String, StatSig)>)
             let mut log = ReadLog::default();
             note_dep(&mut log, &dir.0);
             note_dep(&mut log, &format!("{DEP_READABLE}{f}"));
+            // (taken after the lookup: the file must still be there, else
+            // the signature stands for a state the lookup did not see)
+            if log.dirs.last().is_none_or(|(_, s)| s.len != 1) {
+                note_dep(&mut log, DEP_UNKNOWN);
+            }
             return (found, log.dirs);
         }
     }

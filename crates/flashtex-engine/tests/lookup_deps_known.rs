@@ -86,6 +86,13 @@ fn lookup_dependencies_are_known() {
     assert_eq!(r.find_ex("flashpkg", Format::Tex, false).0, None);
     let d = r.lookup_dirs("flashpkg", Format::Tex, Some(false), None);
     assert!(d.is_ok(), "a directory ls-R lists is no hazard: {d:?}");
+    // but it is watched for becoming a readable file, which no listing
+    // the lookup depends on would show
+    let db = d.unwrap().db_dirs;
+    assert!(
+        db.len() == 1 && db[0].ends_with("a/flashpkg"),
+        "the directory entry is a dependency: {db:?}"
+    );
     // a file the database lists that is not on disk still is one
     std::fs::write(
         tree.join("ls-R"),
