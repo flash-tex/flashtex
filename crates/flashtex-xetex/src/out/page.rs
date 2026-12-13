@@ -152,6 +152,8 @@ pub struct Stream {
     /// Forms: the name, and the user-space point the form's origin is at.
     pub form_name: Option<Vec<u8>>,
     pub form_origin: (Fx, Fx),
+    /// A form: the colour stack's top when it began (fill, stroke).
+    pub form_colors: (Vec<f64>, Vec<f64>),
     /// A form's number in dvipdfmx's image cache.
     pub form_ximage: u32,
 }
@@ -176,6 +178,7 @@ impl Stream {
             pending_clip: None,
             form_name: None,
             form_origin: (Fx::ZERO, Fx::ZERO),
+            form_colors: (Vec::new(), Vec::new()),
             form_ximage: 0,
         }
     }
@@ -1456,7 +1459,14 @@ impl<'a, M: Metrics> Builder<'a, M> {
             }
         };
         f.form_name = Some(name);
-        if let Some((fc, sc)) = self.doc.colors.last().cloned() {
+        let (fc, sc) = self
+            .doc
+            .colors
+            .last()
+            .cloned()
+            .unwrap_or((Col::black(), Col::black()));
+        f.form_colors = (dpx_rounded(fc.clone()).0, dpx_rounded(sc.clone()).0);
+        if !self.doc.colors.is_empty() {
             f.gs.fill = dpx_rounded(fc);
             f.gs.stroke = dpx_rounded(sc);
         }
@@ -1472,6 +1482,32 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let mut f = self.streams.pop().expect("a form");
         if let Some(d) = dict {
             f.sup.form_dict.merge(&d);
+        }
+        // Made only of specials' operators: written as dvipdfmx writes it
+        // (else as the display list reads it, without those bytes).
+        let n = f.dl.items.len();
+        let mut covered = 0;
+        for d in &f.sup.dpx {
+            if d.start > covered {
+                break;
+            }
+            covered = covered.max(d.end);
+        }
+        if self.mag == 1000
+            && covered >= n
+            && !f.sup.dpx.is_empty()
+            && f.sup.color_writes.is_empty()
+        {
+            let (fill, stroke) = f.form_colors.clone();
+            f.sup.dpx_form = Some(super::doc::DpxForm {
+                fill,
+                stroke,
+                origin: (f.form_origin.0.to_f64(), f.form_origin.1.to_f64()),
+            });
+        } else {
+            f.sup.dpx.clear();
+            f.sup.dpx_saves.clear();
+            f.sup.dpx_restores.clear();
         }
         let name = f.form_name.clone().unwrap_or_default();
         let form_ximage = f.form_ximage;

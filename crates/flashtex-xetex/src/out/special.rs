@@ -317,14 +317,16 @@ impl<M: Metrics> Builder<'_, M> {
     /// into the page as dvipdfmx writes it is kept with the items it made
     /// ([`super::doc::DpxOut`]).
     pub fn special(&mut self, s: &[u8]) {
-        let on_page = self.streams.len() == 1 && self.mag == 1000;
+        // (in a form too: kept if the form is made only of these)
+        let depth = self.streams.len();
+        let on_page = self.mag == 1000;
         let start = self.cur_ref().dl.items.len();
         let cw = self.cur_ref().sup.color_writes.len();
         self.dpx_buf = None;
         self.dpx_reset_fonts = false;
         self.special_inner(s);
         if let Some(bytes) = self.dpx_buf.take() {
-            if on_page && self.streams.len() == 1 {
+            if on_page && self.streams.len() == depth {
                 let reset_fonts = self.dpx_reset_fonts;
                 let st = self.cur();
                 let end = st.dl.items.len();
@@ -376,7 +378,7 @@ impl<M: Metrics> Builder<'_, M> {
     /// in the fitted space), ` /name Do` and ` Q`, which resets
     /// dvipdfmx's fonts.
     fn dpx_put(&mut self, ti: &Info, m1: &[f64; 6], r: Option<[f64; 4]>, name: &str) {
-        if self.streams.len() != 1 || self.mag != 1000 {
+        if self.mag != 1000 {
             return;
         }
         let (_, (rx, ry)) = self.dpx_point();
