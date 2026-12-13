@@ -34,7 +34,10 @@ pub fn scan_specials(b: &[u8]) -> Vec<Vec<u8>> {
         i += 1;
         let skip = match op {
             0..=127 | 138 | 140..=142 | 147 | 152 | 161 | 166 | 171..=234 => 0,
-            128..=131 | 133..=136 | 235..=238 => (op as usize & 3) + 1,
+            // set1..4, put1..4, fnt1..4: 1 to 4 bytes
+            128..=131 => op as usize - 127,
+            133..=136 => op as usize - 132,
+            235..=238 => op as usize - 234,
             132 | 137 => 8,
             139 => 44,
             143..=146 => op as usize - 142,
@@ -140,12 +143,17 @@ fn trim(s: &[u8]) -> &[u8] {
 }
 
 /// Components with 3 decimals, as dvipdfmx writes them (measured: xcolor's
-/// `rgb 0.7843 0.3921 0` is `.784 .392 0 rg`).
+/// `rgb 0.7843 0.3921 0` is `.784 .392 0 rg`): pdfcolor.c's `ROUND(v,
+/// 0.001)`, `floor(v / 0.001 + 0.5) * 0.001`, written with `%g`. Dividing
+/// is not multiplying by 1000: `0.8855 / 0.001` is 885.4999…, so `.885`
+/// (beamer's mirage theme), where `(0.8855 * 1000.0).round()` gave `.886`.
+/// The thousandths are divided by 1000 (not multiplied by 0.001) so the
+/// value is the decimal's nearest double, as `%g` prints it.
 fn rounded(c: Col) -> Col {
     Col(c
         .0
         .into_iter()
-        .map(|v| (v * 1000.0).round() / 1000.0)
+        .map(|v| (v / 0.001 + 0.5).floor() / 1000.0)
         .collect())
 }
 
@@ -357,19 +365,21 @@ impl<M: Metrics> Builder<'_, M> {
                     .diag(format!("bad colour in `color push{}'", lossy(r)));
                 return;
             };
-            self.doc.colors.push((c.clone(), c.clone()));
-            self.set_colors(Some(c.clone()), Some(c));
+            if self.doc.color_push((c.clone(), c.clone())) {
+                self.set_colors(Some(c.clone()), Some(c));
+            }
         } else if p.keyword(b"pop") {
-            self.doc.colors.pop();
+            self.doc.color_pop();
             self.reset_color();
         } else {
             let Some(c) = read_color(&mut p) else {
                 self.doc.diag(format!("bad colour in `color{}'", lossy(r)));
                 return;
             };
-            // `color SPEC`: the stack is that colour alone.
+            // `color SPEC` (pdf_color_clear_stack, pdf_color_set): the
+            // stack is emptied and its bottom entry is that colour.
             self.doc.colors.clear();
-            self.doc.colors.push((c.clone(), c.clone()));
+            self.doc.color_base = Some((c.clone(), c.clone()));
             self.set_colors(Some(c.clone()), Some(c));
         }
     }
@@ -382,9 +392,7 @@ impl<M: Metrics> Builder<'_, M> {
     fn pdf_colors(&mut self, p: &mut Parser) -> Option<(Col, Col)> {
         let (cf, cs) = self
             .doc
-            .colors
-            .last()
-            .cloned()
+            .color_current()
             .unwrap_or((Col::black(), Col::black()));
         let read = |p: &mut Parser, default: &Col| -> Option<Col> {
             if p.at_end() {
@@ -443,9 +451,9 @@ impl<M: Metrics> Builder<'_, M> {
             return;
         };
         match cmd.as_slice() {
-            b"gsave" => self.cur().save(),
+            b"gsave" => self.cur().dev_save(),
             b"grestore" => {
-                self.cur().restore();
+                self.cur().dev_restore();
                 self.reset_color();
             }
             b"scale" => {
@@ -564,7 +572,7 @@ impl<M: Metrics> Builder<'_, M> {
                 let (tx, ty) = self.coord_top();
                 let (dx, dy) = self.dev_rel(x, y);
                 let s = self.cur();
-                s.save();
+                s.dev_save();
                 s.coords.push((x, y));
                 s.gs.ctm = Mat::translate(x - tx, y - ty).then(&s.gs.ctm);
                 s.gs.dev_ctm = Mat::translate(dx, dy).then(&s.gs.dev_ctm);
@@ -572,16 +580,16 @@ impl<M: Metrics> Builder<'_, M> {
             b"econtent" => {
                 let s = self.cur();
                 s.coords.pop();
-                s.restore();
+                s.dev_restore();
                 self.reset_color();
             }
             b"btrans" | b"begintransform" | b"begintrans" | b"bt" => {
                 let m = read_transform(&mut p);
-                self.cur().save();
+                self.cur().dev_save();
                 self.concat_about_point(m);
             }
             b"etrans" | b"endtransform" | b"endtrans" | b"et" => {
-                self.cur().restore();
+                self.cur().dev_restore();
                 self.reset_color();
             }
             b"bcolor" | b"begincolor" | b"bc" | b"begingray" | b"bgray" | b"bg" => {
@@ -589,22 +597,25 @@ impl<M: Metrics> Builder<'_, M> {
                     self.doc.diag(format!("bad colour in `pdf:{}'", lossy(r)));
                     return;
                 };
-                self.doc.colors.push((f.clone(), s.clone()));
-                self.set_colors(Some(f), Some(s));
+                if self.doc.color_push((f.clone(), s.clone())) {
+                    self.set_colors(Some(f), Some(s));
+                }
             }
             b"scolor" | b"setcolor" | b"sc" => {
                 let Some((f, s)) = self.pdf_colors(&mut p) else {
                     self.doc.diag(format!("bad colour in `pdf:{}'", lossy(r)));
                     return;
                 };
+                // the top entry, which is the bottom one when nothing is
+                // pushed
                 match self.doc.colors.last_mut() {
                     Some(top) => *top = (f.clone(), s.clone()),
-                    None => self.doc.colors.push((f.clone(), s.clone())),
+                    None => self.doc.color_base = Some((f.clone(), s.clone())),
                 }
                 self.set_colors(Some(f), Some(s));
             }
             b"ecolor" | b"endcolor" | b"ec" | b"endgray" | b"egray" | b"eg" => {
-                self.doc.colors.pop();
+                self.doc.color_pop();
                 self.reset_color();
             }
             b"bgcolor" | b"bgc" | b"bbc" | b"bbg" => {
@@ -631,7 +642,7 @@ impl<M: Metrics> Builder<'_, M> {
                 match p.object() {
                     Some(o) => {
                         let o = self.fixup(o);
-                        self.doc.named.insert(name, Named::Obj(o));
+                        self.define(name, Named::Obj(o));
                     }
                     None => self
                         .doc
@@ -742,7 +753,7 @@ impl<M: Metrics> Builder<'_, M> {
             b"docview" => {
                 if let Some(Obj::Dict(d)) = p.object() {
                     let d = self.text_dict(d);
-                    self.doc.catalog.merge(&d);
+                    docview(&mut self.doc.catalog, d);
                 }
             }
             b"mapline" => {
@@ -862,14 +873,10 @@ impl<M: Metrics> Builder<'_, M> {
                         "pdf:put to @{}, which is not a dictionary or array",
                         lossy(&name)
                     )),
-                    None => {
-                        // dvipdfmx makes the object on a put to an unknown name
-                        let o = match objs.len() {
-                            1 => objs.pop().expect("one"),
-                            _ => Obj::Array(objs),
-                        };
-                        self.doc.named.insert(name, Named::Obj(o));
-                    }
+                    // spc_handler_pdfm_put: nothing is made
+                    None => self
+                        .doc
+                        .diag(format!("Specified object not exist: {}", lossy(&name))),
                 }
             }
         }
@@ -908,7 +915,19 @@ impl<M: Metrics> Builder<'_, M> {
         } else {
             s
         };
-        self.doc.named.insert(name, Named::Stream(dict, data));
+        self.define(name, Named::Stream(dict, data));
+    }
+
+    /// `pdf:obj`, `pdf:stream`, `pdf:fstream` (specials.c's
+    /// spc_push_object, pdfnames.c's pdf_names_add_object): a name already
+    /// defined keeps its first object ("Object @name already defined.").
+    fn define(&mut self, name: Vec<u8>, o: Named) {
+        if self.doc.named.contains_key(&name) {
+            self.doc
+                .diag(format!("Object @{} already defined.", lossy(&name)));
+            return;
+        }
+        self.doc.named.insert(name, o);
     }
 
     /// `pdf:ann [@name] dims|bbox <<dict>>`: an annotation at the current
@@ -1523,6 +1542,20 @@ pub fn read_transform(p: &mut Parser) -> Mat {
     Mat(read_dims(p).info().matrix.map(fx))
 }
 
+/// `pdf:docview <<...>>` into the catalog (spc_pdfm.c's
+/// spc_handler_pdfm_docview): a `/ViewerPreferences` dictionary merges
+/// into the one the catalog has ("Avoid overriding whole
+/// ViewerPreferences"), every other entry replaces.
+fn docview(catalog: &mut Dict, mut d: Dict) {
+    if let Some(Obj::Dict(old)) = catalog.get_mut(b"ViewerPreferences") {
+        if let Some(Obj::Dict(add)) = d.get(b"ViewerPreferences") {
+            old.merge(add);
+            d.remove(b"ViewerPreferences");
+        }
+    }
+    catalog.merge(&d);
+}
+
 /// The keys whose string values dvipdfmx takes for text strings
 /// (spc_pdfm.c's `default_taintkeys`).
 const TEXT_KEYS: [&[u8]; 11] = [
@@ -1618,6 +1651,22 @@ fn lossy(b: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    /// `put1` and `fnt1` have one byte of parameter, like `set1` (dvi.c's
+    /// dvi_scan_specials): a special after them is found. TL's tkz-tab
+    /// manual switches fonts with `fnt1` before hyperref's `dvipdfmx:config
+    /// C 0x0010` on page 1; the scan lost its place there, the flag was
+    /// missed, and every link's destination was renamed (`(0)`, `(1)`, ...)
+    /// where xdvipdfmx keeps hyperref's names.
+    #[test]
+    fn specials_after_put_and_fnt_are_scanned() {
+        let mut b = vec![235, 5, 239, 3, b'a', b'b', b'c', 133, 65, 239, 1, b'x'];
+        b.extend([236, 0, 5, 134, 0, 65, 239, 1, b'y', 128, 66, 239, 1, b'z']);
+        assert_eq!(
+            scan_specials(&b),
+            [b"abc".to_vec(), b"x".to_vec(), b"y".to_vec(), b"z".to_vec()]
+        );
+    }
+
     #[test]
     fn paper_specials() {
         let (w, h) = paper_of(b"pdf:pagesize width 614.295pt height 794.96999pt")
@@ -1661,6 +1710,22 @@ mod tests {
         assert_eq!(
             q("[0.12345 0.0005 0.9996]"),
             Some(Col(vec![0.123, 0.001, 1.0]))
+        );
+        // measured (beamer's mirage theme, xcolor's mix): `color push rgb
+        // 0.80518 0.84157 0.8855` is `0.805 0.842 0.885 rg`
+        let c3 = |s: &str| {
+            read_color(&mut Parser::new(s.as_bytes())).map(|c| {
+                let mut b = Vec::new();
+                for v in c.0 {
+                    super::super::num::push_num(&mut b, v, 5);
+                    b.push(b' ');
+                }
+                String::from_utf8(b).unwrap()
+            })
+        };
+        assert_eq!(
+            c3("rgb 0.80518 0.84157 0.8855").as_deref(),
+            Some("0.805 0.842 0.885 ")
         );
         assert_eq!(
             q("/DeviceCMYK [0 0 0 1]"),
@@ -1710,6 +1775,35 @@ mod tests {
         );
         let mut bad = Dict(vec![(b"T".to_vec(), Obj::Str(vec![0xff]))]);
         assert_eq!(text_strings(&mut bad), Err(b"T".to_vec()));
+    }
+
+    /// Measured (TeX Live 2026 xdvipdfmx): `pdf:docview <</ViewerPreferences
+    /// <</HideToolbar true /FitWindow true>> /PageMode /UseOutlines>>`, then
+    /// `pdf:docview <</ViewerPreferences <</HideMenubar true>> >>`, gives a
+    /// catalog with `/PageMode /UseOutlines` and all three preferences.
+    #[test]
+    fn docview_merges_viewer_preferences() {
+        let dict = |s: &str| match Parser::new(s.as_bytes()).object() {
+            Some(Obj::Dict(d)) => d,
+            o => panic!("{o:?}"),
+        };
+        let mut cat = Dict::default();
+        docview(
+            &mut cat,
+            dict("<</ViewerPreferences <</HideToolbar true /FitWindow true>> /PageMode /UseOutlines>>"),
+        );
+        docview(
+            &mut cat,
+            dict("<</ViewerPreferences <</HideMenubar true>> >>"),
+        );
+        assert_eq!(
+            cat.get(b"PageMode"),
+            Some(&Obj::Name(b"UseOutlines".to_vec()))
+        );
+        let vp = cat.get(b"ViewerPreferences").unwrap().as_dict().unwrap();
+        for k in [&b"HideToolbar"[..], b"FitWindow", b"HideMenubar"] {
+            assert_eq!(vp.get(k), Some(&Obj::Bool(true)), "{}", lossy(k));
+        }
     }
 
     #[test]
@@ -1839,5 +1933,42 @@ mod tests {
             crate::pic::dpx_form_bounds([10.0, 10.0, 80.0, 50.0], rot),
             [10.0, 10.0, 60.0, 80.0]
         );
+    }
+
+    /// dvipdfmx's own CTM follows its own gsave stack, not literal `q`/`Q`:
+    /// pgf's `pdf:bcontent`, `q -1 0 0 -1 0 0 cm q`, `pdf:econtent` (whose
+    /// `Q` ends the literal `q`) leaves it as it was, so `@xpos`/`@ypos`
+    /// after it are where they were before (TeX Live's PixelArtTikz manual:
+    /// xdvipdfmx's `DTLrow.1` is at `[28.22 409]`, ours was at `[-30.74
+    /// -273.49]`).
+    #[test]
+    fn xpos_follows_dvipdfmx_gsaves_not_literal_q() {
+        use super::super::doc::{Doc, Named};
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let mut doc = Doc::new();
+        let mut body = special("pdf:obj @before [@xpos @ypos]");
+        for s in [
+            "pdf:bcontent",
+            "pdf:code q -1 0 0 -1 0 0 cm q",
+            "pdf:econtent",
+            "pdf:bcontent",
+            "pdf:code -1 0 0 -1 0 0 cm",
+            "pdf:code q",
+            "pdf:econtent",
+            "pdf:btrans matrix 1 0 0 1 5 7",
+            "pdf:code q",
+            "pdf:etrans",
+            "pdf:obj @after [@xpos @ypos]",
+            "pdf:code Q Q Q",
+        ] {
+            body.extend(special(s));
+        }
+        Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        let get = |n: &[u8]| match doc.named.get(n) {
+            Some(Named::Obj(o)) => o.clone(),
+            o => panic!("{o:?}"),
+        };
+        assert_eq!(get(b"after"), get(b"before"));
     }
 }
