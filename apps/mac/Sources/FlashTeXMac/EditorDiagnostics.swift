@@ -276,15 +276,17 @@ enum EditorDiagnostics {
     /// a compile, so a keystroke can call it synchronously (see
     /// `EditorDiagnosticsTests.testRebaseOfLargeDocumentIsFast`).
     static func report(for result: RuntimeV1.CompileResult, resultID: String? = nil, path: String,
-                       compiledText: String?, currentText: String) -> Report {
+                       compiledText: String?, currentText: String, plan: PathPlan? = nil) -> Report {
+        let plan = plan ?? Self.plan(for: result, path: path)
         let region: SourceMapping.ChangedRegion? = {
             guard let compiledText, !compiledText.sameBytes(as: currentText) else { return nil }
             return SourceMapping.changedRegion(from: compiledText, to: currentText)
         }()
         var marks: [Mark] = []
         var stale: [Stale] = []
-        marks.reserveCapacity(result.diagnostics.count)
-        for (index, diagnostic) in result.diagnostics.enumerated() {
+        marks.reserveCapacity(plan.indices.count)
+        for index in plan.indices {
+            let diagnostic = result.diagnostics[index]
             guard let source = diagnostic.source, source.path == path else { continue }
             let identity = Identity(resultID: resultID, index: index, source: source)
             var start = source.startByte, end = source.endByte
@@ -303,9 +305,26 @@ enum EditorDiagnostics {
                               message: diagnostic.message, recovery: diagnostic.recovery, resultStatus: result.status,
                               hasFix: mechanicalEdit(for: diagnostic) != nil, code: diagnostic.code))
         }
-        marks += packageHints(for: result, resultID: resultID, path: path, region: region, currentText: currentText)
+        marks += packageHints(plan.hints, result: result, resultID: resultID, region: region, currentText: currentText)
         return Report(marks: marks, stale: stale, edit: region)
     }
+
+    /// What of `result` a report for `path` reads, whatever the editor's
+    /// text: the diagnostics sourced in `path` and the package hints
+    /// pointing into it. Made once per result and path (ShellModel's marks
+    /// memo): a long book's thousands of rows were walked again at every key.
+    struct PathPlan {
+        var indices: [Int] = []
+        var hints: [PackageHint] = []
+    }
+
+    static func plan(for result: RuntimeV1.CompileResult, path: String) -> PathPlan {
+        PathPlan(indices: result.diagnostics.indices.filter { result.diagnostics[$0].source?.path == path },
+                 hints: packageHintSites(for: result, path: path))
+    }
+
+    /// One package hint before it is placed in the current text (`packageHints`).
+    struct PackageHint { var index: Int; var source: RuntimeV1.SourceRange; var severity: RuntimeV1.Severity; var count: Int; var file: String }
 
     /// A problem inside a package or class file (`source.path` a `.sty`/
     /// `.cls`, the compiler's diagnostic at the package line) is also marked
@@ -320,7 +339,12 @@ enum EditorDiagnostics {
     /// exactly like a primary mark; never a fix.
     static func packageHints(for result: RuntimeV1.CompileResult, resultID: String?, path: String,
                              region: SourceMapping.ChangedRegion?, currentText: String) -> [Mark] {
-        struct Hint { var index: Int; var source: RuntimeV1.SourceRange; var severity: RuntimeV1.Severity; var count: Int; var file: String }
+        packageHints(packageHintSites(for: result, path: path), result: result, resultID: resultID, region: region, currentText: currentText)
+    }
+
+    /// The hints of `result` into `path`, in the order of their first diagnostic.
+    static func packageHintSites(for result: RuntimeV1.CompileResult, path: String) -> [PackageHint] {
+        typealias Hint = PackageHint
         var order: [String] = []
         var hints: [String: Hint] = [:]
         for (index, d) in result.diagnostics.enumerated() {
@@ -338,9 +362,13 @@ enum EditorDiagnostics {
                 }
             }
         }
+        return order.compactMap { hints[$0] }
+    }
+
+    static func packageHints(_ hints: [PackageHint], result: RuntimeV1.CompileResult, resultID: String?,
+                             region: SourceMapping.ChangedRegion?, currentText: String) -> [Mark] {
         var out: [Mark] = []
-        for key in order {
-            guard let hint = hints[key] else { continue }
+        for hint in hints {
             var start = hint.source.startByte, end = hint.source.endByte
             if let region {
                 guard case .rebased(let s, let e) = SourceMapping.rebase(start: start, end: end, across: region) else { continue }
