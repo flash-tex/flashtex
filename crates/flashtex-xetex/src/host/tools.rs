@@ -329,18 +329,21 @@ fn rules(job: &Job) -> Vec<Rule> {
     v
 }
 
-fn program(p: &Programs, tool: &str) -> Option<PathBuf> {
+fn program<'a>(p: &'a Programs, tool: &str) -> Option<&'a PathBuf> {
     match tool {
-        "biber" => p.biber.clone(),
-        "bibtex" => p.bibtex.clone(),
-        // TeX Live's, beside its other programs
-        "makeglossaries" => p
-            .bin
-            .as_ref()
-            .map(|b| b.join(flashtex_engine::os::exe_name("makeglossaries")))
-            .filter(|p| p.is_file()),
-        _ => p.makeindex.clone(),
+        "biber" => p.biber.as_ref(),
+        "bibtex" => p.bibtex.as_ref(),
+        "makeglossaries" => None, // `makeglossaries`
+        _ => p.makeindex.as_ref(),
     }
+}
+
+/// TeX Live's makeglossaries, beside its other programs.
+fn makeglossaries(p: &Programs) -> Option<PathBuf> {
+    p.bin
+        .as_ref()
+        .map(|b| b.join(flashtex_engine::os::exe_name("makeglossaries")))
+        .filter(|p| p.is_file())
 }
 
 /// Run a program with a timeout, in a process group a cancel kills
@@ -467,7 +470,15 @@ pub fn after_compile(
             } else {
                 None
             };
-        let Some(prog) = builtin.or_else(|| program(programs, r.tool)).or(fetched) else {
+        let mg = (r.tool == "makeglossaries")
+            .then(|| makeglossaries(programs))
+            .flatten();
+        let Some(prog) = builtin
+            .as_ref()
+            .or_else(|| program(programs, r.tool))
+            .or(fetched.as_ref())
+            .or(mg.as_ref())
+        else {
             skip(&missing_why, memory);
             continue;
         };
@@ -490,7 +501,7 @@ pub fn after_compile(
             ("INDEXSTYLE", format!("{root}:{dir}:")),
         ];
         let (code, ms) = run(
-            &prog,
+            prog,
             &r.argv,
             &job.output_dir,
             &env,
