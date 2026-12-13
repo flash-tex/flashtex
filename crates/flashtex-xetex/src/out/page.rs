@@ -384,7 +384,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         bytes: &[u8],
         marks: Vec<(u32, u32, u16)>,
     ) -> Result<Built, String> {
-        let (w, h) = page_size(doc, bytes);
+        let (w, h) = page_size(doc, bytes, page_no);
         if page_no == 1 {
             doc.check_gotos = config_flags(bytes) & 0x10 == 0;
         }
@@ -1382,21 +1382,47 @@ fn strtol0(w: &[u8]) -> Option<i64> {
     Some(if neg { -v } else { v })
 }
 
-/// The page's size: the last `pdf:pagesize`/`papersize` special of the
-/// page (dvipdfmx scans a page's specials for it before the page), else
-/// the size an earlier page set, else the default paper.
-fn page_size(doc: &mut Doc, bytes: &[u8]) -> (Fx, Fx) {
-    for s in super::special::scan_specials(bytes) {
-        if let Some(sz) = super::special::paper_of(&s) {
-            match sz {
-                Some(sz) => doc.paper = Some(sz),
-                None => doc.paper = None,
+/// The page's size, as dvipdfmx.c's `do_dvi_pages` and dvi.c's
+/// `scan_special` find it before the page: the paper's, changed by the
+/// page's `pdf:pagesize` specials (XeTeX's own `pdf:pagesize default`
+/// starts every page without `\pdfpagewidth`), where a `papersize`
+/// special also sets the paper for the pages after it. The first page is
+/// scanned once more before the document, with its `pdf:pagesize`
+/// setting the paper itself.
+fn page_size(doc: &mut Doc, bytes: &[u8], page_no: u32) -> (Fx, Fx) {
+    use super::special::{paper_of, PaperOp};
+    let ops: Vec<PaperOp> = super::special::scan_specials(bytes)
+        .iter()
+        .flat_map(|s| paper_of(s))
+        .collect();
+    let mut paper = doc
+        .paper
+        .or(doc.default_paper)
+        .unwrap_or((Fx(612 * ONE), Fx(792 * ONE)));
+    if page_no == 1 {
+        for op in &ops {
+            match *op {
+                PaperOp::Width(w) => paper.0 = w,
+                PaperOp::Height(h) => paper.1 = h,
+                PaperOp::Default => {}
+                PaperOp::Paper(w, h) => paper = (w, h),
             }
         }
     }
-    doc.paper
-        .or(doc.default_paper)
-        .unwrap_or((Fx(612 * ONE), Fx(792 * ONE)))
+    let mut size = paper;
+    for op in ops {
+        match op {
+            PaperOp::Width(w) => size.0 = w,
+            PaperOp::Height(h) => size.1 = h,
+            PaperOp::Default => size = paper,
+            PaperOp::Paper(w, h) => {
+                paper = (w, h);
+                size = paper;
+            }
+        }
+    }
+    doc.paper = Some(paper);
+    size
 }
 
 /// The corners of a box `w` wide from `x` and from `y0` up to `y1` (bp

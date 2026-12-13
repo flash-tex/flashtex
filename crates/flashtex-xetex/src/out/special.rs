@@ -90,45 +90,110 @@ pub fn scan_specials(b: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
-/// A paper-size special: `Some(Some((w, h)))` (bp), `Some(None)` for
-/// `pdf:pagesize default`, `None` if `s` is not one.
-pub fn paper_of(s: &[u8]) -> Option<Option<(Fx, Fx)>> {
+/// What a special does to the paper, as dvi.c's `scan_special` reads it
+/// before the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PaperOp {
+    /// `pdf:pagesize width W`: this page's width (bp).
+    Width(Fx),
+    /// `pdf:pagesize height H`.
+    Height(Fx),
+    /// `pdf:pagesize default`: this page's size is the paper's.
+    Default,
+    /// `papersize=W,H` (also `pdf:papersize`, `x:papersize`): the paper,
+    /// for this page and the pages after it.
+    Paper(Fx, Fx),
+}
+
+/// The paper operations of special `s`, in order (none if it is not a
+/// paper special). As `scan_special`: `pdf:pagesize` takes the keywords
+/// `width`, `height` and `default` (and the offsets, not kept), stopping
+/// at what is not a C identifier; `papersize` (in any namespace) takes
+/// two lengths, `=` and a comma optional, quoted or not.
+pub fn paper_of(s: &[u8]) -> Vec<PaperOp> {
     let t = trim(s);
-    if let Some(r) = t.strip_prefix(b"papersize=") {
-        let txt = String::from_utf8_lossy(r).into_owned();
-        let (w, h) = txt.split_once(',')?;
-        let mut pw = Parser::new(w.trim().as_bytes());
-        let mut ph = Parser::new(h.trim().as_bytes());
-        return Some(Some((fx(pw.dimension()?), fx(ph.dimension()?))));
-    }
-    let r = t.strip_prefix(b"pdf:")?;
-    let mut p = Parser::new(r);
-    if !(p.keyword(b"pagesize") || p.keyword(b"papersize")) {
-        return None;
-    }
-    if p.keyword(b"default") {
-        return Some(None);
-    }
-    let (mut w, mut h) = (None, None);
-    while !p.at_end() {
-        match p.word() {
-            Some(b"width") => w = p.dimension(),
-            Some(b"height") => h = p.dimension(),
-            Some(b"letter") => {
-                w = Some(612.0);
-                h = Some(792.0);
+    let ident = |p: &mut Parser| -> Option<Vec<u8>> {
+        p.skip_white();
+        let st = p.i;
+        while p.i < p.s.len() && (p.s[p.i].is_ascii_alphanumeric() || p.s[p.i] == b'_') {
+            if p.i == st && p.s[p.i].is_ascii_digit() {
+                break;
             }
-            Some(b"a4") => {
-                w = Some(595.27559);
-                h = Some(841.88976);
+            p.i += 1;
+        }
+        (p.i > st).then(|| p.s[st..p.i].to_vec())
+    };
+    let mut p = Parser::new(t);
+    let Some(mut q) = ident(&mut p) else {
+        return Vec::new();
+    };
+    let mut ns_pdf = false;
+    if matches!(q.as_slice(), b"pdf" | b"x" | b"dvipdfmx") {
+        p.skip_white();
+        if p.s.get(p.i) == Some(&b':') {
+            ns_pdf = q == b"pdf";
+            p.i += 1;
+            match ident(&mut p) {
+                Some(k) => q = k,
+                None => return Vec::new(),
             }
-            Some(_) => {
-                p.dimension();
-            }
-            None => break,
         }
     }
-    Some(Some((fx(w?), fx(h?))))
+    p.skip_white();
+    let mut ops = Vec::new();
+    if ns_pdf && q == b"pagesize" {
+        while let Some(k) = ident(&mut p) {
+            match k.as_slice() {
+                b"width" | b"height" | b"xoffset" | b"yoffset" => {
+                    let Some(v) = p.dimension() else { break };
+                    match k.as_slice() {
+                        b"width" => ops.push(PaperOp::Width(fx(v))),
+                        b"height" => ops.push(PaperOp::Height(fx(v))),
+                        _ => {}
+                    }
+                }
+                b"default" => ops.push(PaperOp::Default),
+                _ => {}
+            }
+        }
+    } else if q == b"papersize" {
+        if p.s.get(p.i) == Some(&b'=') {
+            p.i += 1;
+        }
+        p.skip_white();
+        let quote = match p.s.get(p.i) {
+            Some(&c @ (b'\'' | b'"')) => {
+                p.i += 1;
+                Some(c)
+            }
+            _ => None,
+        };
+        // the lengths, split at the comma (a dimension reads up to it)
+        let rest = p.rest();
+        let (a, b) = match rest.iter().position(|&c| c == b',') {
+            Some(k) => (&rest[..k], &rest[k + 1..]),
+            None => {
+                let mut r = Parser::new(rest);
+                let st = r.i;
+                if r.dimension().is_none() {
+                    return ops;
+                }
+                (&rest[st..r.i], &rest[r.i..])
+            }
+        };
+        let b = match quote {
+            Some(c) => match b.iter().position(|&x| x == c) {
+                Some(k) => &b[..k],
+                None => return ops,
+            },
+            None => b,
+        };
+        let (Some(w), Some(h)) = (Parser::new(a).dimension(), Parser::new(b).dimension()) else {
+            return ops;
+        };
+        ops.push(PaperOp::Paper(fx(w), fx(h)));
+    }
+    ops
 }
 
 fn trim(s: &[u8]) -> &[u8] {
@@ -1620,16 +1685,23 @@ mod tests {
 
     #[test]
     fn paper_specials() {
-        let (w, h) = paper_of(b"pdf:pagesize width 614.295pt height 794.96999pt")
-            .unwrap()
-            .unwrap();
+        let ops = paper_of(b"pdf:pagesize width 614.295pt height 794.96999pt");
+        let [PaperOp::Width(w), PaperOp::Height(h)] = ops[..] else {
+            panic!("{ops:?}");
+        };
         assert!((w.to_f64() - 612.0).abs() < 1e-3 && (h.to_f64() - 792.0).abs() < 1e-3);
-        assert_eq!(paper_of(b"pdf:pagesize default"), Some(None));
-        let (w, _) = paper_of(b"papersize=597.50787pt,845.04684pt")
-            .unwrap()
-            .unwrap();
+        assert_eq!(paper_of(b"pdf:pagesize default"), vec![PaperOp::Default]);
+        let ops = paper_of(b"papersize=597.50787pt,845.04684pt");
+        let [PaperOp::Paper(w, _)] = ops[..] else {
+            panic!("{ops:?}");
+        };
         assert!((w.to_f64() - 595.2756).abs() < 1e-3);
-        assert_eq!(paper_of(b"pdf:dest (x) [@thispage /Fit]"), None);
+        assert_eq!(paper_of(b"pdf:papersize 100bp 200bp").len(), 1);
+        assert_eq!(paper_of(b"x:papersize=\"100bp,200bp\"").len(), 1);
+        // not keywords scan_special knows
+        assert!(paper_of(b"pdf:pagesize letter").is_empty());
+        assert!(paper_of(b"pagesize width 100bp").is_empty());
+        assert!(paper_of(b"pdf:dest (x) [@thispage /Fit]").is_empty());
     }
 
     #[test]

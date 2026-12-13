@@ -259,8 +259,8 @@ pub struct Doc {
     pub diagnostics: Vec<String>,
     /// The paper size of a page without `pdf:pagesize` (bp).
     pub default_paper: Option<(Fx, Fx)>,
-    /// The size the last `pdf:pagesize`/`papersize` gave, kept for later
-    /// pages (dvipdfmx keeps it).
+    /// dvipdfmx's paper (`paper_width`, `paper_height`) once a page set
+    /// it: the default paper, or the last `papersize` special's.
     pub paper: Option<(Fx, Fx)>,
     pub pages: Vec<std::sync::Arc<Built>>,
     /// The XDV preamble's comment (` XeTeX output ...`): xdvipdfmx's
