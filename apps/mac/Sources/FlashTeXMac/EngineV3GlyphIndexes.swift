@@ -69,6 +69,14 @@ struct EngineV3GlyphIndexes {
         return ix
     }
 
+    /// Page `i`'s index, built elsewhere (the reader thread) for its current content.
+    mutating func seed(_ i: Int, _ ix: DL3SourceIndex) {
+        if indexes.updateValue(ix, forKey: i) == nil {
+            order.append(i)
+            while order.count > capacity { indexes[order.removeFirst()] = nil }
+        } else { touch(i) }
+    }
+
     /// Whether page `i` can show any of `wanted`: nil when its summary is
     /// not held (the caller passes the page to `summarize`).
     func mayShow(_ i: Int, _ wanted: Set<UInt32>) -> Bool? {

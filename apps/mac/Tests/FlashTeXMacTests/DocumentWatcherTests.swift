@@ -95,9 +95,12 @@ final class DocumentWatcherTests: XCTestCase {
         XCTAssertTrue(model.documentWatcher.isWatching, model.documentWatcher.status)
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertNil(model.files.conflict)
+        // The buffer has no unsaved edits now: the external change is taken (#2597).
         try "v6 external after recreate\n".write(to: url, atomically: true, encoding: .utf8)
-        let after = await settles { model.files.conflict?.kind == .modifiedExternally }
-        XCTAssertTrue(after)
+        let after = await settles { model.activeText == "v6 external after recreate\n" }
+        XCTAssertTrue(after, model.captureNote ?? "-")
+        XCTAssertNil(model.files.conflict)
+        XCTAssertFalse(model.isDirty)
 
         // Opening another file moves the watch; the old file is no longer reported.
         let other = dir.appendingPathComponent("other.tex")
