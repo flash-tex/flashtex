@@ -526,6 +526,35 @@ fn long_shapes_are_never_keys() {
     assert_eq!(stat(&s, "hits"), 1, "{s}");
 }
 
+#[test]
+fn call_level_runs_aftergroup_and_fis_before_a_trailing_ignorespaces() {
+    // BOX-MEMO.md §18: a call that defines one macro again and again at the
+    // level it is called at (the run is replayed as one assignment), `\let`s
+    // from it in between (which ends the run), saves an `\aftergroup` token
+    // at that level, and ends in `\ignorespaces` before its own `\fi`. With
+    // `\tracingrestores` on, the caller's group end shows every save-stack
+    // entry the call left, in order, and the saved token runs after it.
+    let call = "{\\measure{q} \\message{[in \\meaning\\tmp|\\meaning\\y|\\the\\count1]}}\n";
+    let s = check(
+        "calllevel",
+        &[
+            "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+             \\tracingrestores=1 \\tracingonline=0\n\
+             \\def\\tmp{old}\\def\\other{old}\\let\\y\\relax\n\
+             \\def\\measure#1{\\def\\tmp{a}\\def\\tmp{#1}\\def\\other{b}\\def\\tmp{#1#1}\\let\\y\\tmp\
+             \\def\\tmp{c}\\def\\tmp{#1c}\\count1=5 \\count1=6 \\aftergroup\\done\\ifnum1=1 \\ignorespaces\\fi}\n\
+             \\def\\done{\\message{[after \\meaning\\tmp|\\meaning\\y|\\meaning\\other|\\the\\count1]}}\n",
+            call,
+            call,
+            call,
+            call,
+            "\\end\n",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
 /// The calls below define `\reserved@a` before they read it, as LaTeX's
 /// `\@ifnextchar` and expl3's `\tl_set:Nn` do; between the calls the
 /// document gives it other meanings (BOX-MEMO.md §17).
@@ -1081,30 +1110,6 @@ fn calls_in_math_groups_compare_their_save_stack() {
 }
 
 #[test]
-fn a_call_that_ends_a_paragraph_is_not_replayed_after_an_error() {
-    // (beamer-polish, sound-a in verify mode: `\@oddhead` after an edit
-    // that made errors) a call that ends a paragraph -- here in a `\vbox`,
-    // beamer's head in its `\parbox`es -- sets `error_count` to 0
-    // (`end_graf`), which a replay does not. Recorded at 0, then offered
-    // after 99 scrolled errors: replayed, the count stayed at 99 and the
-    // next error was the hundredth ("That makes 100 errors"), where the
-    // normal path counts it as the first. No call is offered while the
-    // count is not 0 (BOX-MEMO.md §17, errors)
-    let s = check(
-        "error-count",
-        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
-         \\hsize=100pt \\parfillskip=0pt plus 1fil \\tolerance=10000 \\hbadness=10000 \\vbadness=10000\n\
-         \\hfuzz=16383pt \\vfuzz=16383pt\n\
-         \\def\\measure#1{\\begingroup\\setbox0\\vbox{\\noindent\\vrule width #1 height 2pt\\par}\
-         \\global\\dimen1=\\ht0 \\endgroup}\n\
-         \\def\\errs{\\ifnum\\count9<99 \\advance\\count9 by 1 \\undefinedx\\expandafter\\errs\\fi}\n\
-         \\measure{1pt}\\measure{1pt}\\errs\\measure{1pt}\\undefinedx\\message{[\\the\\count9|\\the\\dimen1]}\
-         \\measure{1pt}\\end\n",
-    );
-    assert!(stat(&s, "hits") >= 1, "{s}");
-}
-
-#[test]
 fn negative_globaldefs_and_a_pending_afterassignment_are_misses() {
     // K6 (BOX-MEMO.md §3): `\globaldefs<0` makes the call's `\global`
     // assignments local (tex.web §1214), like `\globaldefs>0` makes its
@@ -1206,6 +1211,30 @@ fn etex_penalty_arrays_are_compared_by_content() {
          {\\clubpenalties=1 400 \\measure{10pt}\\show\\measure{10pt}\\show}\\end\n",
     );
     assert!(stat(&s, "hits") >= 3, "{s}");
+}
+
+#[test]
+fn a_call_that_ends_a_paragraph_is_not_replayed_after_an_error() {
+    // (beamer-polish, sound-a in verify mode: `\@oddhead` after an edit
+    // that made errors) a call that ends a paragraph -- here in a `\vbox`,
+    // beamer's head in its `\parbox`es -- sets `error_count` to 0
+    // (`end_graf`), which a replay does not. Recorded at 0, then offered
+    // after 99 scrolled errors: replayed, the count stayed at 99 and the
+    // next error was the hundredth ("That makes 100 errors"), where the
+    // normal path counts it as the first. No call is offered while the
+    // count is not 0 (BOX-MEMO.md §17, errors)
+    let s = check(
+        "error-count",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\hsize=100pt \\parfillskip=0pt plus 1fil \\tolerance=10000 \\hbadness=10000 \\vbadness=10000\n\
+         \\hfuzz=16383pt \\vfuzz=16383pt\n\
+         \\def\\measure#1{\\begingroup\\setbox0\\vbox{\\noindent\\vrule width #1 height 2pt\\par}\
+         \\global\\dimen1=\\ht0 \\endgroup}\n\
+         \\def\\errs{\\ifnum\\count9<99 \\advance\\count9 by 1 \\undefinedx\\expandafter\\errs\\fi}\n\
+         \\measure{1pt}\\measure{1pt}\\errs\\measure{1pt}\\undefinedx\\message{[\\the\\count9|\\the\\dimen1]}\
+         \\measure{1pt}\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 1, "{s}");
 }
 
 #[test]
