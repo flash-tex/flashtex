@@ -101,7 +101,9 @@ fn pdf_mode_writes_the_pdf_from_the_display_list() {
     let ttf = flashtex_pdf::truetype::TrueTypeFont::parse(std::fs::read(&font).unwrap()).unwrap();
     let a = ttf.glyph_id('A').unwrap();
     assert!(content.contains("1 0 0 1 72 "), "{content}");
-    assert!(content.contains(&format!("<{a:04X}>Tj")), "{content}");
+    // in a `TJ` array as xdvipdfmx writes it, after the specials' end of
+    // the text object
+    assert!(content.contains(&format!("Td[<{a:04x}")), "{content}");
     assert!(content.contains("1 0 0 rg"), "{content}");
 
     // the link, the destination, the outline, the information

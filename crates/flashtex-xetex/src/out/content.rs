@@ -232,9 +232,9 @@ impl<M: Metrics> Builder<'_, M> {
                 if let Some(v) = v.filter(|v| v.len() == want) {
                     let c = Col(v);
                     if op[0].is_ascii_lowercase() {
-                        self.set_colors(Some(c), None);
+                        self.set_literal_colors(Some(c), None);
                     } else {
-                        self.set_colors(None, Some(c));
+                        self.set_literal_colors(None, Some(c));
                     }
                 }
             }
@@ -251,9 +251,9 @@ impl<M: Metrics> Builder<'_, M> {
                         _ => Col(vec![0.0, 0.0, 0.0, 1.0]),
                     };
                     if fill {
-                        self.set_colors(Some(c), None);
+                        self.set_literal_colors(Some(c), None);
                     } else {
-                        self.set_colors(None, Some(c));
+                        self.set_literal_colors(None, Some(c));
                     }
                 } else {
                     let s = self.cur();
@@ -277,9 +277,9 @@ impl<M: Metrics> Builder<'_, M> {
                     Some(v) if !odd && matches!(v.len(), 1 | 3 | 4) => {
                         let c = Col(v);
                         if fill {
-                            self.set_colors(Some(c), None);
+                            self.set_literal_colors(Some(c), None);
                         } else {
-                            self.set_colors(None, Some(c));
+                            self.set_literal_colors(None, Some(c));
                         }
                     }
                     _ => {
