@@ -1334,6 +1334,19 @@ impl<'a> Writer<'a> {
                         }
                     }
                 }
+                // a rule under a transformation: dvipdfmx's, in its user
+                // space
+                Item::Path(_) if dpx_page && sup.path_rules.contains_key(&idx) => {
+                    let r = sup.path_rules[&idx];
+                    if in_text {
+                        c.extend_from_slice(b"ET\n");
+                        in_text = false;
+                    }
+                    if group.is_some() {
+                        leave(&mut c, &mut dev, &mut in_text, &mut group, false);
+                    }
+                    dev.set_rule(&mut c, r.xpos, r.ypos, r.width, r.height);
+                }
                 Item::Path(k) => {
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
                     let Some(path) = p.paths.get(*k as usize) else {

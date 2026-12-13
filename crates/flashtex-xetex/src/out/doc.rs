@@ -142,6 +142,10 @@ pub struct Supplement {
     /// The indices of `SAVE` items that are dvipdfmx's own `q`
     /// (`pdf_dev_gsave`), whose `Q` is in [`Supplement::dpx_restores`].
     pub dpx_saves: std::collections::BTreeSet<usize>,
+    /// Pages at `\mag` 1000, by the index of a `PATH` item: a rule under a
+    /// transformation (which the display list draws as a path), as
+    /// `pdf_dev_set_rule` takes it.
+    pub path_rules: std::collections::BTreeMap<usize, DevRule>,
 }
 
 /// A special's page content as dvipdfmx writes it: `bytes` in place of
@@ -173,6 +177,10 @@ impl Supplement {
     /// an item at or after it moves with it.
     pub fn shift_items(&mut self, at: usize, k: usize) {
         let mv = |i: usize| if i >= at { i + k } else { i };
+        self.path_rules = std::mem::take(&mut self.path_rules)
+            .into_iter()
+            .map(|(i, r)| (mv(i), r))
+            .collect();
         self.xtx = std::mem::take(&mut self.xtx)
             .into_iter()
             .map(|(i, r)| (mv(i), r))

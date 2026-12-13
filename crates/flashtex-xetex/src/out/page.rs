@@ -1028,6 +1028,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let (wb, hb) = (self.dvi_to_bp(w), self.dvi_to_bp(a));
         let (xpos, ypos, dev_ctm) = self.dev_place(self.r.h, self.r.v);
         let ctm = self.cur_ref().gs.ctm;
+        let dvi_w = w;
         // A rule does not widen a link: dvipdfmx's `dvi_rule` draws it and
         // never calls `pdf_doc_expand_box` (measured, TeX Live 2026: a link
         // around a rule alone has no annotation).
@@ -1107,6 +1108,20 @@ impl<'a, M: Metrics> Builder<'a, M> {
             s.dl.paths.push(path);
             let n = s.dl.paths.len() as u32 - 1;
             s.push(Item::Path(n));
+            // (on a page, dvipdfmx's rule in its user space)
+            if dev_ctm.is_some() {
+                let i = s.dl.items.len() - 1;
+                s.sup.path_rules.insert(
+                    i,
+                    DevRule {
+                        xpos,
+                        ypos,
+                        width: dvi_w,
+                        height: a,
+                        ctm: dev_ctm,
+                    },
+                );
+            }
         }
     }
 
