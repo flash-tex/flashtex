@@ -1729,13 +1729,30 @@ fn fuzz_compare(
     // what it ends with depends on the `.aux` it started from: a scratch
     // compile from the output directory as the compile found it, `pre`, is
     // the one to match when the one from its end differs)
-    let r = fuzz_compare_from(host, sock, view, base, main, tools, false);
+    // (and a compile that stops on a fatal error after one in flight that
+    // read the same text -- the step's file saved while it ran -- and
+    // stopped there too: the second finds the `.aux` the first cut short,
+    // as a scratch run after the first would, not `pre`)
+    let r = fuzz_compare_from(host, sock, view, base, main, tools, StartFrom::Auto);
     if r.is_err() && base.join("pre").is_dir() {
-        if let Ok(()) = fuzz_compare_from(host, sock, view, base, main, tools, true) {
-            return Ok(());
+        for from in [StartFrom::Pre, StartFrom::End] {
+            if let Ok(()) = fuzz_compare_from(host, sock, view, base, main, tools, from) {
+                return Ok(());
+            }
         }
     }
     r
+}
+
+/// The output directory a scratch compile in [`fuzz_compare`] starts from.
+#[derive(Clone, Copy, PartialEq)]
+enum StartFrom {
+    /// `pre` after a fatal error, else as the compile left it.
+    Auto,
+    /// `pre`, the output directory as the compile found it.
+    Pre,
+    /// As the compile left it.
+    End,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1746,7 +1763,7 @@ fn fuzz_compare_from(
     base: &Path,
     main: &str,
     tools: bool,
-    from_pre: bool,
+    from: StartFrom,
 ) -> Result<(), String> {
     let (proj, out) = (base.join("a/proj"), base.join(outdir("a")));
     let (proj, out) = (proj.as_path(), out.as_path());
@@ -1778,7 +1795,7 @@ fn fuzz_compare_from(
         const LINE: &[u8] = b"==> Fatal error occurred, no output PDF file produced!";
         l.windows(LINE.len()).any(|w| w == LINE)
     });
-    if (fatal || from_pre) && base.join("pre").is_dir() {
+    if ((fatal && from == StartFrom::Auto) || from == StartFrom::Pre) && base.join("pre").is_dir() {
         let _ = std::fs::remove_dir_all(&o2);
         copy_dir(&base.join("pre"), &o2);
         // (FLASHTEX_FUZZ_INPLACE: the sources as they are now)
@@ -2088,8 +2105,15 @@ fn fuzz_replay(
                 // sends once it has made the edits: the next step's file
                 // saved before that raced with them, "edit outside the
                 // file")
+                // (a TOOL message the compile before sent after its DONE,
+                // `settled`, may come first: not this one's STARTED)
                 if n == 0 {
-                    started = Some(c.next_event().unwrap().expect("host closed the connection"));
+                    started = loop {
+                        match c.next_event().unwrap().expect("host closed the connection") {
+                            Event::Tool(_) => continue,
+                            ev => break Some(ev),
+                        }
+                    };
                 }
                 let done = (n > 0)
                     .then(|| receive_until(&mut c, &mut view, None, Some(n)))
