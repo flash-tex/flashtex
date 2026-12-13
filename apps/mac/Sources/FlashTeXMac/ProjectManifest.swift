@@ -184,8 +184,10 @@ final class ProjectManifest {
             status = f.why
             FlashTeXLog.write("manifest: " + f.why)
             // Not valid TOML: the defaults are used, which the window must say.
+            // (A warning row: the rows go through TeX's error policy, where a
+            // non-fatal "error" reads as one pdfLaTeX recovered from.)
             problemDiagnostics = f.why.contains("TOML")
-                ? [Self.problemRow(f.why + " — the defaults are used until it is fixed", error: true)] : []
+                ? [Self.problemRow(f.why + " — the defaults are used until it is fixed", error: false)] : []
         }
         // EngineChoice.swift: the new engine's texinputs follow, and a changed
         // `[fonts]` (the Fonts sheet, an outside edit of the file) with them.

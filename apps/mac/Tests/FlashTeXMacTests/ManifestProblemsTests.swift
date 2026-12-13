@@ -34,8 +34,8 @@ final class ManifestProblemsTests: XCTestCase {
         m.manifest.refresh()
         rows = EngineV3Session.problems(m.manifest.problemDiagnostics, documents: [:], roots: [])
         XCTAssertEqual(rows.count, 1)
-        XCTAssertEqual(rows.first?.severity, .error, "a manifest that is not valid TOML is an error, not a silent fallback")
         XCTAssertTrue(rows.first?.message.contains("not valid TOML") == true, rows.first?.message ?? "")
+        XCTAssertTrue(rows.first?.message.contains("the defaults are used") == true, "says what the fallback means")
 
         m.manifest.reader = { _, _ in .failure(.init("no helper")) }
         m.manifest.refresh()
