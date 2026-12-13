@@ -72,6 +72,9 @@ struct SourceEditorView: NSViewRepresentable {
     /// it after the last character either way (#2660).
     var documentIdentity: String = ""
     var onSelectionChange: (NSRange) -> Void = { _ in }
+    /// The user moved the caret or typed (a selection change no program
+    /// made): one-off status notes about an earlier navigation end (#2710).
+    var onUserCaretMove: () -> Void = {}
     var onEditApplied: (ShellModel.PendingEdit, String) -> Void = { _, _ in }
     /// A pending edit the view could not apply (the buffer moved on since it
     /// was prepared, or its range no longer fits); never reported as applied.
@@ -1456,6 +1459,7 @@ struct SourceEditorView: NSViewRepresentable {
             let range = tv.selectedRange()
             parent.onCaretChange(range.location)
             parent.onSelectionChange(range)
+            if programmaticChanges == 0 { parent.onUserCaretMove() }
             let previousLine = currentLine
             updateCurrentLine(tv)
             if conceal.isActive { revealConcealed(tv, range: range, lineChanged: previousLine != currentLine) }

@@ -193,6 +193,7 @@ struct EditorPane: View {
                 initialCaretUTF16: { model.untitledDocumentCaret }, // the untitled document opens with the caret where typing starts
                 documentIdentity: model.editorDocumentIdentity, // another file opens at its start; a reload keeps the caret (#2660)
                 onSelectionChange: { if model.caretLengthUTF16 != $0.length { model.caretLengthUTF16 = $0.length } }, // every keystroke reports length 0; an equal write still invalidates its readers
+                onUserCaretMove: { if model.navigationNote != nil { model.navigationNote = nil } }, // "Line 19, column 1." is not a live caret readout (#2710)
                 onEditApplied: { model.editApplied($0, newText: $1) },
                 onEditRefused: { model.editRefused($0, reason: $1) },
                 caretFix: model.caretFix, // the hint the editor draws, and the only thing Tab accepts
