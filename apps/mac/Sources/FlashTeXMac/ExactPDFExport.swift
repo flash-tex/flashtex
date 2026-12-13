@@ -33,13 +33,35 @@ extension ShellModel {
         panel.message = "Export the PDF pdflatex would write for this document"
         if let dir = exportDirectory { panel.directoryURL = dir }
         guard panel.runModal() == .OK, let out = panel.url else { return }
+        rememberExportDirectory(of: out)
         exportPDFEngineV3(to: .recordingCurrentDisk(out))
     }
 
-    /// Where an export's save panel opens (#2829): the entry document's
-    /// folder. Unset, AppKit opened the last folder any panel used -- often
-    /// another project's, where `main.pdf` then went (or replaced its PDF).
-    var exportDirectory: URL? { documentURL?.deletingLastPathComponent() }
+    /// Where an export's save panel opens (#2829): the folder this project
+    /// last exported to, while it exists, else the entry document's folder.
+    /// Unset, AppKit opened the last folder any panel used -- often another
+    /// project's, where `main.pdf` then went (or replaced its PDF).
+    var exportDirectory: URL? {
+        guard let doc = documentURL else { return nil }
+        if let last = (EngineV3.defaults.dictionary(forKey: Self.exportFoldersKey)?[doc.standardizedFileURL.path] as? String) {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: last, isDirectory: &isDir), isDir.boolValue { return URL(fileURLWithPath: last, isDirectory: true) }
+        }
+        return doc.deletingLastPathComponent()
+    }
+
+    /// Records the folder an export of this project went to (the save
+    /// panel's choice): its next export panel opens there. Keyed by the
+    /// entry document's path; an unsaved buffer records nothing.
+    func rememberExportDirectory(of out: URL) {
+        guard let doc = documentURL else { return }
+        var all = EngineV3.defaults.dictionary(forKey: Self.exportFoldersKey) ?? [:]
+        all[doc.standardizedFileURL.path] = out.deletingLastPathComponent().standardizedFileURL.path
+        EngineV3.defaults.set(all, forKey: Self.exportFoldersKey)
+    }
+
+    /// The defaults key of the per-project export folders.
+    static let exportFoldersKey = "FlashTeX.EngineV3.exportFolders"
 
     /// The engine-v3 export to a chosen destination (no panel; tests).
     func exportPDFEngineV3(to destination: ExportSession.Destination, completion: (@MainActor (ExportSession.Report) -> Void)? = nil) {
