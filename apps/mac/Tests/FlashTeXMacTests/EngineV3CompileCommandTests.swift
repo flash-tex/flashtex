@@ -140,7 +140,8 @@ final class EngineV3CompileCommandTests: XCTestCase {
         let copy = try XCTUnwrap(s.projectCopyRoot).appendingPathComponent("chap.tex")
         XCTAssertNil(try? FileManager.default.destinationOfSymbolicLink(atPath: copy.path), "an open file is the editor's text in the copy")
 
-        XCTAssertEqual(await model.project.detachDocument("chap.tex"), .detached(path: "chap.tex"))
+        let detached = await model.project.detachDocument("chap.tex")
+        XCTAssertEqual(detached, .detached(path: "chap.tex"))
         try await waitUntil("the relink") { (try? FileManager.default.destinationOfSymbolicLink(atPath: copy.path)) != nil }
         try await waitUntil("the compile after the close") { !s.compiling }
         try "A chapter.\n\\newpage\nNow on two pages.\n".write(to: dir.appendingPathComponent("chap.tex"), atomically: true, encoding: .utf8)
