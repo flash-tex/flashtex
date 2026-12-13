@@ -1968,8 +1968,14 @@ mod tests {
         };
         assert_eq!(form("/Im1 Do"), (1, state::PEN));
         assert_eq!(form("0 g 0 G 0 Tr /Im1 Do"), (0, state::PEN));
-        assert_eq!(form("0 g 0 G 0 Tr 1 w /Im1 Do"), (0, state::PEN & !state::WIDTH));
-        assert_eq!(form("0 g 0 G 0 Tr 4 w /Im1 Do"), (1, state::PEN & !state::WIDTH));
+        assert_eq!(
+            form("0 g 0 G 0 Tr 1 w /Im1 Do"),
+            (0, state::PEN & !state::WIDTH)
+        );
+        assert_eq!(
+            form("0 g 0 G 0 Tr 4 w /Im1 Do"),
+            (1, state::PEN & !state::WIDTH)
+        );
         assert_eq!(form("/Im2 Do"), (0, 0));
     }
 
