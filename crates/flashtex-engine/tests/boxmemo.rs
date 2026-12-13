@@ -1264,8 +1264,11 @@ fn a_font_identifiers_name_printed_by_a_call_is_in_the_key() {
     // third call (`\res` as before the second) must print `\bar`. Before
     // the name was keyed it replayed the second's `\foo` (TeX Live 2026
     // pdfTeX: `[\foo] [\foo] [\bar] [\bar] [\bar]`; x-review on #2188).
-    // The fifth, under the same name and `\res` as the fourth, is the
-    // fourth's
+    // `\xdef` reads `\res` only as the control sequence it defines
+    // (`get_r_token`), so the key holds only that it is no `\outer` macro
+    // and the like (`Meaning::Token`, BOX-MEMO.md §17), not its value: the
+    // second call is the first's, and the fourth and fifth are the
+    // third's. Only the third, under the new name, misses
     let Some(tfm) = cmr10() else {
         common::no_texlive();
         return;
@@ -1282,5 +1285,6 @@ fn a_font_identifiers_name_printed_by_a_call_is_in_the_key() {
         log.contains("[\\foo] [\\foo] [\\bar] [\\bar] [\\bar]"),
         "{log}"
     );
-    assert_eq!(stat(&s, "hits"), 1, "{s}");
+    assert_eq!(stat(&s, "hits"), 3, "{s}");
+    assert_eq!(stat(&s, "Meanings"), 1, "{s}");
 }
