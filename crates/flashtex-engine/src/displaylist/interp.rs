@@ -57,6 +57,11 @@ pub trait Env {
     }
     /// The resource-name prefix (`\pdfpkresolution`'s `pdf_resname_prefix`).
     fn resname_prefix(&self) -> &[u8];
+    /// The dictionary of shading `/<name>` of this stream's resources, as
+    /// the PDF has it, when v3 carries it (SHADING, spec §4.8); else `None`.
+    fn shading(&mut self, _name: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1091,7 +1096,20 @@ impl<'a, E: Env> Interp<'a, E> {
             }
             b"sh" => {
                 self.set_span(at);
-                self.unsupported("sh");
+                // The PDF paints the clip with the shading, in the space of
+                // the CTM; the client draws the dictionary itself (§4.8).
+                let dict = match ops.last() {
+                    Some(Obj::Name(nm)) => self.env.shading(nm),
+                    _ => None,
+                };
+                match dict {
+                    Some(dict) => {
+                        let m = self.gs.ctm;
+                        let matrix = self.matrix(&m);
+                        self.page.items.push(Item::Shading { matrix, dict });
+                    }
+                    None => self.unsupported("sh"),
+                }
             }
             b"d0" | b"d1" => {}
             b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP" | b"BX" | b"EX" => {}
@@ -1555,6 +1573,54 @@ mod tests {
         assert_eq!(out.page.matrices[0][0], 9.9626);
     }
 
+    /// Two fonts with different widths for the same code.
+    struct TwoFonts;
+    impl Env for TwoFonts {
+        fn width(&mut self, font: u32, code: u8) -> Option<i64> {
+            Some(match (font, code) {
+                (1, b'o') => 5000,
+                (2, b'o') => 3000,
+                _ => 2777,
+            })
+        }
+        fn resname_prefix(&self) -> &[u8] {
+            b""
+        }
+    }
+
+    /// `show` keeps each code's advance for the current font and size
+    /// (`AdvCache`, P6-HYPEROPT #1496): a switch of font, of size, and back,
+    /// between the strings of one text object, each takes the new advances.
+    #[test]
+    fn the_advance_cache_follows_font_and_size_switches() {
+        let s = b"BT /F1 10 Tf [(oo)]TJ /F2 10 Tf [(o)-100(o)]TJ /F1 20 Tf [(oo)]TJ /F1 10 Tf (o)Tj /F2 10 Tf (o)Tj ET";
+        let out = interpret(
+            &mut TwoFonts,
+            StreamKind::Page,
+            0,
+            s,
+            fx("792"),
+            Mat::IDENTITY,
+            &[],
+        );
+        let x: Vec<i32> = out
+            .page
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glyph { x, .. } => Some(*x),
+                _ => None,
+            })
+            .collect();
+        // F1 10: 0, 5 (0.5 em); F2 10: 10, 10 + 3 + 1 (the -100 kern) = 14;
+        // F1 20: 17, 27 (0.5 em of 20); F1 10: 37; F2 10: 42.
+        let want: Vec<i32> = ["0", "5", "10", "14", "17", "27", "37", "42"]
+            .iter()
+            .map(|v| fx(v).to_sp() as i32)
+            .collect();
+        assert_eq!(x, want);
+    }
+
     #[test]
     fn origins_are_the_viewers_binary64() {
         // proof-practice-21242 p11 (a glyph after Tm then Td): the viewer's
@@ -1667,6 +1733,56 @@ mod tests {
         }
         // Restored before the form: as a new page's again.
         assert!(at("q 1 0 0 rg Q").is_empty());
+    }
+
+    #[test]
+    fn a_shading_of_the_resources_is_drawn() {
+        // `sh` paints the clip with the shading in the CTM's space: a
+        // SHADING with the CTM and the dictionary the engine gives
+        // (`Env::shading`, spec §4.8); one it does not give is `sh`.
+        struct ShEnv;
+        impl Env for ShEnv {
+            fn width(&mut self, _font: u32, _code: u8) -> Option<i64> {
+                Some(5000)
+            }
+            fn resname_prefix(&self) -> &[u8] {
+                b""
+            }
+            fn shading(&mut self, name: &[u8]) -> Option<Vec<u8>> {
+                (name == b"Sh").then(|| b"<< /ShadingType 2 >>".to_vec())
+            }
+        }
+        let out = interpret(
+            &mut ShEnv,
+            StreamKind::Form,
+            1,
+            b"q 1 0 0 rg 2 0 0 2 3 4 cm /Sh sh Q /Other sh",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        let sh: Vec<&Item> = out
+            .page
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Shading { .. } | Item::Unsupported(_)))
+            .collect();
+        assert_eq!(sh.len(), 2);
+        let Item::Shading { matrix, dict } = sh[0] else {
+            panic!("{sh:?}")
+        };
+        assert_eq!(dict, b"<< /ShadingType 2 >>");
+        assert_eq!(
+            out.page.matrices[*matrix as usize - 1],
+            [2.0, 0.0, 0.0, 2.0, 3.0, 4.0]
+        );
+        assert_eq!(out.page.unsupported, vec!["sh".to_string()]);
+        // The colour set before it is not told: a shading has its own.
+        assert!(!out
+            .page
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::FillColor(_))));
     }
 
     #[test]
