@@ -3046,6 +3046,34 @@ extension Completion.Kind {
 /// list. Rust metadata (`compileResult`, `accept(projectIndex:)`) is used only
 /// when bound to `editorRevision`, which the owner sets on every update.
 final class CompletingTextView: NSTextView {
+    /// The key being typed (`keyDown`), nil between key presses.
+    private var keyBeingTyped: String?
+
+    /// macOS's "Add period with double-space" (#2706; System Settings ▸
+    /// Keyboard ▸ Text Input, on by default) is the text input system
+    /// replacing the space before a second typed space with ". ". NSTextView
+    /// has no switch for it (unlike smart quotes, dashes and text
+    /// replacement, which `SourceEditorView` turns off), and in TeX source it
+    /// puts periods into aligned columns, code listings and the two spaces
+    /// after a sentence. The spaces typed are kept.
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        let text = (string as? String) ?? (string as? NSAttributedString)?.string
+        if keyBeingTyped == " ", text == ". ", replacementRange.location != NSNotFound, replacementRange.length == 1,
+           NSMaxRange(replacementRange) <= (self.string as NSString).length,
+           (self.string as NSString).substring(with: replacementRange) == " " {
+            super.insertText("  ", replacementRange: replacementRange)
+            return
+        }
+        super.insertText(string, replacementRange: replacementRange)
+    }
+
+    /// Runs `body` as if inside the keyDown of `key` (tests).
+    func typingKeyForTesting(_ key: String, _ body: () -> Void) {
+        keyBeingTyped = key
+        defer { keyBeingTyped = nil }
+        body()
+    }
+
     /// Live Share: the session's typing undo step ends where AppKit's does
     /// (a capture insertion, an auto-closed pair's own step).
     override func breakUndoCoalescing() {
@@ -4069,6 +4097,8 @@ final class CompletingTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
+        keyBeingTyped = event.charactersIgnoringModifiers
+        defer { keyBeingTyped = nil }
         _ = texpand // TeXpand watches edits from the first keystroke (off: it only checks the switch)
         if hasMarkedText() { super.keyDown(with: event); return } // IME composition owns the keys (mac-editor-accessibility)
         if vimActive, let key = VimMode.Key(event: event), vim.handle(key) { return } // VimMode.swift: normal/visual keys, Esc in insert
