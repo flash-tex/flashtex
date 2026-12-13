@@ -571,6 +571,7 @@ JSON, before the first `PAGE` that draws it:
 | `rotate`, `x_res`, `y_res` | as pdfTeX read them |
 | `page`, `page_box`, `orig_x`, `orig_y` | PDF only: the page included, the box (`media`, `crop`, `bleed`, `trim`, `art`) and its origin |
 | `color_space` | optional, PNG and JPEG: the colour space the host's PDF gives the samples when it is not their Device space (below) |
+| `interpolate` | optional, PNG, JPEG and JBIG2: `true` when the host's PDF gives the image `/Interpolate true` (graphicx's `interpolate=true`) |
 
 `color_space` (optional; absent: DeviceGray, DeviceRGB or DeviceCMYK by the
 samples, as pdfTeX writes PNG and JPEG data, so older clients are unaffected)
@@ -586,6 +587,14 @@ the black point is zero). `intent`, when present, is the image's `/Intent`
 (a PNG's `sRGB` or `gAMA`/`cHRM` as `CalGray`/`CalRGB`, embedded profiles as
 `ICCBased`), and a client that drew those samples as Device colours showed
 every such image lighter or darker than the PDF.
+
+`interpolate` (optional; absent: false, so older clients are unaffected)
+says the PDF asks a viewer to smooth the image (PDF 8.9.5.3). Core Graphics
+does so where it draws the image smaller than its samples, and point-samples
+without it: a client drawing for parity with the PDF smooths exactly when the
+key is true (drawn small, TeX Live's images probe was 17,271 px apart at
+1 px/pt without it). The LaTeX host reads it from `\pdfximage`'s
+`attr {…}`, as pdfTeX writes it into the XObject.
 
 The IMAGE item's matrix is exactly the PDF's `cm` before `/Im Do`. For a
 PNG, JPEG or JBIG2 image (an Image XObject) it maps the unit square to stream

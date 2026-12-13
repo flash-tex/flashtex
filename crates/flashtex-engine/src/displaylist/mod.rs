@@ -2640,17 +2640,28 @@ impl Globals {
         // The page's ximage list names the object; obj_info is n.
         let mut k = self.pdf_ximage_list;
         let mut img = None;
+        let mut attr = Vec::new();
         while k != 0 {
             let obj = self.m_lh(k);
             if self.obj_tab[obj as usize].int0 as u32 == n {
                 let data_ptr = self.obj_tab[obj as usize].int4;
                 img = Some(self.pdf_mem[(data_ptr + 4) as usize]);
+                // `obj_ximage_attr`: the `attr {…}` of `\pdfximage`, not yet
+                // written (and so not yet deleted) while the page is built.
+                attr = self.dl_tokens(self.pdf_mem[(data_ptr + 3) as usize]);
                 break;
             }
             k = self.m_rh(k);
         }
         let img = img?;
-        let info = self.dl_image_info(img);
+        let mut info = self.dl_image_info(img);
+        // graphicx's `interpolate=true` (`attr{/Interpolate true}`): the
+        // XObject's `/Interpolate true` (protocol §5.2).
+        if interpolates(&attr) {
+            if let Json::Obj(kv) = &mut info {
+                kv.push(("interpolate".to_string(), Json::Bool(true)));
+            }
+        }
         let file = info.str_field("file").map(str::to_string);
         // The file's identity (protocol §5.2): its size, modification and
         // status-change times, inode and device. A file rewritten in place
@@ -3040,9 +3051,31 @@ fn c_int(t: &[u8]) -> Option<i64> {
     Some(if neg { -v } else { v })
 }
 
+/// Whether an image's `attr` sets `/Interpolate true`.
+fn interpolates(attr: &[u8]) -> bool {
+    let words: Vec<&[u8]> = attr
+        .split(|c| c.is_ascii_whitespace() || *c == b'/')
+        .filter(|w| !w.is_empty())
+        .collect();
+    words
+        .windows(2)
+        .any(|w| w[0] == b"Interpolate" && w[1] == b"true")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_attr_that_interpolates() {
+        assert!(super::interpolates(b"/Interpolate true"));
+        assert!(super::interpolates(b"/Decode[1 0]/Interpolate true"));
+        assert!(super::interpolates(
+            b"/Group<</S/Transparency/K false/I false>>/Interpolate  true"
+        ));
+        assert!(!super::interpolates(b"/Interpolate false"));
+        assert!(!super::interpolates(b""));
+    }
 
     /// `Globals::file_level` finds what walking the input stack finds, on
     /// random sequences of the pushes and pops TeX makes: token lists

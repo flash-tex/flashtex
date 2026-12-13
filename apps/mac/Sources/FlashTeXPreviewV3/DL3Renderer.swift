@@ -265,7 +265,7 @@ public final class DL3RenderImage: @unchecked Sendable {
             // qualities, from ImageIO's samples or the JPEG provider's). The
             // same XObject in a PDF of its own, drawn as an included page is,
             // gives the PDF's pixels at every size.
-            if let island = jpegIsland(url) {
+            if let island = jpegIsland(url, interpolate: info["interpolate"]?.bool == true) {
                 return .success(DL3RenderImage(key: key, payload: .pdf(island.page, box: island.box, matrix: .identity),
                                                document: island.document, cost: island.cost))
             }
@@ -293,6 +293,10 @@ public final class DL3RenderImage: @unchecked Sendable {
             return .failure(DL3Error("\(file): cannot decode"))
         }
         var samples = info["color_space"].flatMap { pdfColored(img, $0) } ?? deviceSamples(img)
+        // `/Interpolate true` (graphicx's `interpolate=true`): Core Graphics
+        // draws such an XObject smoothed where it shrinks it, as a context
+        // draws a CGImage made to interpolate at `.default` quality.
+        let interpolate = info["interpolate"]?.bool == true
         // A JPEG in the PDF is a DCTDecode stream, which Core Graphics
         // reads through its JPEG data provider; drawn small, that one
         // decodes at a reduced size (the DCT's own scaling) where
@@ -300,10 +304,16 @@ public final class DL3RenderImage: @unchecked Sendable {
         // came out black in the preview, grey in the PDF). So the same
         // provider here, in the space chosen above.
         if type != "png", let provider = CGDataProvider(url: url as CFURL), let space = samples.colorSpace,
-           let jpeg = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: false, intent: samples.renderingIntent),
+           let jpeg = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: interpolate, intent: samples.renderingIntent),
            jpeg.width == samples.width, jpeg.height == samples.height,
            jpeg.colorSpace?.numberOfComponents == space.numberOfComponents, let recolored = jpeg.copy(colorSpace: space) {
             samples = recolored
+        } else if interpolate, let provider = samples.dataProvider, let space = samples.colorSpace,
+                  let smooth = CGImage(width: samples.width, height: samples.height, bitsPerComponent: samples.bitsPerComponent,
+                                       bitsPerPixel: samples.bitsPerPixel, bytesPerRow: samples.bytesPerRow, space: space,
+                                       bitmapInfo: samples.bitmapInfo, provider: provider, decode: samples.decode,
+                                       shouldInterpolate: true, intent: samples.renderingIntent) {
+            samples = smooth
         }
         return .success(DL3RenderImage(key: key, payload: .raster(samples), cost: img.bytesPerRow * img.height))
     }
@@ -312,7 +322,7 @@ public final class DL3RenderImage: @unchecked Sendable {
     /// of the file's bytes, `/DeviceGray`, `/DeviceRGB` or `/DeviceCMYK` with
     /// `/Decode [1 0 1 0 1 0 1 0]` by its frame's components, drawn in the
     /// unit square, in a one-page PDF whose box lies around that square.
-    static func jpegIsland(_ url: URL) -> (document: CGPDFDocument, page: CGPDFPage, box: CGRect, cost: Int)? {
+    static func jpegIsland(_ url: URL, interpolate: Bool = false) -> (document: CGPDFDocument, page: CGPDFPage, box: CGRect, cost: Int)? {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), let f = jpegFrame(data) else { return nil }
         let space: String
         switch f.components {
@@ -332,7 +342,7 @@ public final class DL3RenderImage: @unchecked Sendable {
         offsets.append(pdf.count); put("4 0 obj << /Length \(content.utf8.count) >> stream\n\(content)\nendstream endobj\n")
         offsets.append(pdf.count)
         put("5 0 obj << /Type /XObject /Subtype /Image /Width \(f.width) /Height \(f.height) /BitsPerComponent \(f.bits) ")
-        put("/ColorSpace \(space) /Filter /DCTDecode /Length \(data.count) >> stream\n")
+        put("/ColorSpace \(space)\(interpolate ? " /Interpolate true" : "") /Filter /DCTDecode /Length \(data.count) >> stream\n")
         pdf.append(data)
         put("\nendstream endobj\n")
         let xref = pdf.count
