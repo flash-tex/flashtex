@@ -652,6 +652,7 @@ impl Globals {
         self.bm_at_switch = false;
         self.bm_font_version = 0i32;
         self.bm_hyph_version = 0i32;
+        self.bm_span_cs = 0i32;
         self.bm_on = self.flashtex_bm_enabled();
         // §8
         if self.ini_version() {
@@ -1612,6 +1613,9 @@ impl Globals {
                 } else {
                     {
                         self.print_esc((p).wrapping_sub(257i32));
+                        if self.intr_rec_on {
+                            self.flashtex_intr_read(((cat_code_base).wrapping_add(p)).wrapping_sub(257i32));
+                        }
                         if (__av_eqtb[crate::ix::U(((((cat_code_base).wrapping_add(p)).wrapping_sub(257i32)) - 1) as usize)].hh().rh() == letter) {
                             self.print_char(32i32);
                         }
