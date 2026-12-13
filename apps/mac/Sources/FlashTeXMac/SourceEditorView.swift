@@ -730,9 +730,14 @@ struct SourceEditorView: NSViewRepresentable {
                 guard let storage = note.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    // A whole-text reset or a programmatic edit ends by setting
-                    // `lastKnownText` from the storage, which restarts the shadow.
-                    guard self.programmaticChanges == 0, var s = self.shadow else { self.shadow = nil; return }
+                    // A whole-text reset or a large programmatic edit ends by
+                    // setting `lastKnownText` from the storage, which restarts
+                    // the shadow. A small one (a linked rename's partner name,
+                    // on every key) is followed like typing: dropping it cost a
+                    // whole-buffer transcode per key.
+                    let r = storage.editedRange
+                    let small = r.length <= 4096 && r.length - storage.changeInLength <= 4096
+                    guard self.programmaticChanges == 0 || small, var s = self.shadow else { self.shadow = nil; return }
                     self.shadow = s.apply(storage: storage.mutableString, edited: storage.editedRange, delta: storage.changeInLength) ? s : nil
                 }
             }

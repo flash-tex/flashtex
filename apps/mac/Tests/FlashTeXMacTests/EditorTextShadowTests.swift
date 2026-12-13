@@ -179,4 +179,41 @@ final class EditorTextShadowTests: XCTestCase {
         XCTAssertLessThanOrEqual(copiedKeys, 15, "most keystrokes reused a buffer in place")
         print("EditorTextShadow hosted: 30 keys at \(model.activeText.utf8.count) bytes: \(copiedKeys) copied the text, reused \(EditorTextShadow.Spares.reusedInPlace)")
     }
+
+    /// A linked rename rewrites the partner name on every key, inside the
+    /// coordinator's own (programmatic) change: the shadow follows it too,
+    /// so no rename keystroke transcodes the buffer.
+    func testALinkedRenameKeepsTheShadow() async throws {
+        SourceEditorView.Coordinator.verifyShadow = true
+        var s = "\\documentclass{article}\n\\begin{document}\n"
+        while s.utf8.count < 200_000 { s += "Naïve café patrons watched the tide turn.\n\n\\begin{theorem}\nTrue.\n\\end{theorem}\n" }
+        s += "\\end{document}\n"
+        let model = ShellModel()
+        model.replaceProject(entryText: s)
+        HostedWindowSupport.prepare()
+        let window = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled])
+        window.contentView = NSHostingView(rootView: ContentView().environment(model).environmentObject(NearbyState()))
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil); window.contentView = nil }
+        var found: NSTextView?
+        for _ in 0 ..< 300 {
+            found = TypingBenchDriver.findTextView(in: [window.contentView!])
+            if found != nil { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let tv = try XCTUnwrap(found)
+        let co = try XCTUnwrap(tv.delegate as? SourceEditorView.Coordinator)
+        let ns = tv.string as NSString
+        let begin = ns.range(of: "\\begin{theorem}", range: NSRange(location: ns.length / 2, length: ns.length / 2))
+        tv.setSelectedRange(NSRange(location: NSMaxRange(begin) - 1, length: 0))
+        let misses = co.shadowMisses
+        for ch in "lemma" {
+            tv.insertText(String(ch), replacementRange: tv.selectedRange())
+            XCTAssertTrue(model.activeText.sameBytes(as: tv.string))
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(tv.string.contains("\\begin{theoremlemma}\nTrue.\n\\end{theoremlemma}"), "the partner followed")
+        XCTAssertEqual(co.shadowDrifts, 0)
+        XCTAssertEqual(co.shadowMisses - misses, 0, "no rename keystroke transcoded the buffer")
+    }
 }
