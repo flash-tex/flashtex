@@ -1005,9 +1005,18 @@ fn utf16_to_name(units: &[i32]) -> Vec<u8> {
 
 /// The run's file lookup: `kpse_find_file(name, format, must_exist)` the way
 /// web2c's `open_input` asks it, through the pdfTeX engine's resolver.
+///
+/// A font metric file that must exist is asked for with `must_exist`, as
+/// `open_input` asks: kpathsea then runs `mktextfm` for a name it does not
+/// find (an EC or Sauter font at a size without a TFM file is made on the
+/// spot), and writes `mktextfm NAME` to `missfont.log` when that fails.
+/// A format file keeps the plain lookup: for a missing one kpathsea would
+/// run `mktexfmt`, which is not taken up here.
 fn lookup(name: &str, format: Format, must_exist: bool) -> Option<String> {
     if format == Format::Tex && must_exist {
         flashtex_engine::system::find_input(name)
+    } else if format == Format::Tfm && must_exist {
+        flashtex_engine::system::find_file_must_exist(name, format)
     } else {
         flashtex_engine::system::find_file(name, format)
     }
@@ -2007,9 +2016,18 @@ impl Globals {
         let cmd = utf16_to_name(&units);
         flashtex_engine::system::runsystem(&cmd)
     }
-    /// texmfmp.c's `calledit`: the editor is not run in phase S0; the
-    /// program ends as TeX Live's does after the editor.
-    pub fn call_edit(&mut self, _s: i32, _l: i32, _n: i32) {
+    /// texmfmp.c's `calledit` (tex.ch [51.1333]), after `E` at an error
+    /// prompt: the editor command of `TEXEDIT` run as the pdfTeX engine runs
+    /// it (`flashtex_engine::system::run_editor`), then the program ends
+    /// with status 1. Its `%s` is `Xchr(filename[i])` for each UTF-16 unit
+    /// of the name, and xetex.h's `Xchr(x)` is `x` stored in a `char`: the
+    /// unit's low byte (`é日.tex` gives the bytes E9 E5 `.tex`, as TeX
+    /// Live's XeTeX does). The input files are only read; the process ends.
+    pub fn call_edit(&mut self, s: i32, l: i32, n: i32) {
+        let name: Vec<u8> = (s..s + l)
+            .map(|k| self.str_pool[k as usize] as u8)
+            .collect();
+        flashtex_engine::system::run_editor(&name, n);
         exit_process(self, 1)
     }
 }
