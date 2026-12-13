@@ -652,6 +652,7 @@ impl Globals {
         self.bm_at_switch = false;
         self.bm_font_version = 0i32;
         self.bm_hyph_version = 0i32;
+        self.bm_span_cs = 0i32;
         self.bm_on = self.flashtex_bm_enabled();
         // §8
         if self.ini_version() {
@@ -1601,6 +1602,9 @@ impl Globals {
     pub fn print_cs(&mut self, mut p: i32) {
         #[allow(unused_mut)]
         let mut __av_eqtb = self.eqtb.view::<630192>();
+        if self.bm_rec_on {
+            self.flashtex_bm_print_cs(p);
+        }
         if (p < hash_base) {
             if (p >= single_base) {
                 if (p == null_cs) {
@@ -1612,6 +1616,9 @@ impl Globals {
                 } else {
                     {
                         self.print_esc((p).wrapping_sub(257i32));
+                        if self.intr_rec_on {
+                            self.flashtex_intr_read(((cat_code_base).wrapping_add(p)).wrapping_sub(257i32));
+                        }
                         if (__av_eqtb[crate::ix::U(((((cat_code_base).wrapping_add(p)).wrapping_sub(257i32)) - 1) as usize)].hh().rh() == letter) {
                             self.print_char(32i32);
                         }
@@ -1649,6 +1656,9 @@ impl Globals {
     /// @<Basic printing procedures
     // §285
     pub fn sprint_cs(&mut self, mut p: halfword) {
+        if self.bm_rec_on {
+            self.flashtex_bm_print_cs(p);
+        }
         if (p < hash_base) {
             if (p < single_base) {
                 self.print((p).wrapping_sub(1i32));
