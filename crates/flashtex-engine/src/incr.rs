@@ -527,6 +527,9 @@ struct Obs {
     /// How many files the old run had read at its last checkpoint: its
     /// reads after that are `\end{document}`'s, which always re-runs.
     old_reads_end: usize,
+    /// The last test found the old run's reads in `\end{document}` reading
+    /// what they would in the run converging there (`Obs::test`).
+    end_same: bool,
     t0: Instant,
     /// Pages shipped before the run's start.
     base: usize,
@@ -640,6 +643,10 @@ struct Obs {
     budget: usize,
     dense: usize,
     cursor: usize,
+    /// The run is `\end{document}` only (after a convergence jump): its
+    /// checkpoints are taken however far the cursor is, so that the next
+    /// compile's end may go on from the last of them (`end_kept`).
+    in_end: bool,
     s0: Option<CheckpointId>,
     keep_r: Option<CheckpointId>,
     /// `Options::branch_window`, and the pages before each checkpoint the
@@ -1193,6 +1200,42 @@ impl Obs {
                 })
                 .map(|(i, f)| (from + i, f.path.clone()));
         }
+        // The same tests for the old run's reads after its last page
+        // checkpoint, in `\end{document}`, which re-runs after the jump:
+        // where they all pass, its reads read what they would in a run
+        // that converges here, and the end may go on from the old run's
+        // checkpoint inside it (`end_kept`).
+        let end_same = {
+            let files_end = self.old_journal_files.len();
+            let all_end = self.old_journal_all.len();
+            let norm = |p: &str| p.strip_prefix("./").unwrap_or(p).to_string();
+            let live = system::outputs_since(0);
+            let written = |p: &str| {
+                let p = norm(p);
+                self.old_outputs.contains(&p) || live.iter().any(|o| norm(o) == p)
+            };
+            let mut same: HashMap<String, bool> = HashMap::new();
+            let mut now: HashMap<String, Option<[u64; 2]>> = HashMap::new();
+            let from_all = from.min(all_end);
+            let start = end.max(from_all);
+            let since = &self.old_journal_all[from_all..];
+            self.old_reads_end != 0
+                && !self.old_journal_files[until.max(from).min(files_end)..]
+                    .iter()
+                    .any(|p| self.changed.contains(p))
+                && self.rewritten_since_read(&o, new, until.max(from), files_end).is_none()
+                && self.old_journal_all[start..].iter().enumerate().all(|(i, f)| {
+                    let p = f.path.as_str();
+                    p.is_empty()
+                        || !written(p)
+                        || reopened_after(g, &o, f)
+                        || *same
+                            .entry(system::out_key(p))
+                            .or_insert_with(|| written_same(g, &o, new, p))
+                        || reread_same(&o, new, &since[..start - from_all + i], f, &mut now)
+                })
+        };
+        self.end_same = end_same;
         let mut rerun_from =
             if barrier_later || written_read.is_some() || line_barrier.is_some() || end_dirty {
                 match self.rerun_point(
@@ -3321,44 +3364,68 @@ fn end_kept(
     jn: &system::ReadLog,
     obs: &Obs,
     last: CheckpointId,
-) -> Option<CheckpointId> {
+    end: &EndFacts,
+) -> Result<CheckpointId, String> {
+    if end.unfinished {
+        return Err("the old run is an unfinished one, kept".into());
+    }
     if !obs.shifts.is_empty() || obs.dormant.is_some() || obs.changed_lookup_last.is_some() {
-        return None;
+        return Err("a line shift, a dormant line or a changed lookup".into());
+    }
+    if !obs.end_same {
+        return Err("the old run's end reads a file that differs".into());
     }
     let chain = g.checkpoints();
-    let at = chain.iter().position(|&i| i == last)?;
-    let l = *chain.get(at + 1..)?.last()?;
-    let (a, b) = (g.record_of(last).ok()?, g.record_of(l).ok()?);
-    if a.effects_len != b.effects_len || b.reads.0 < a.reads.0 || b.reads.1 < a.reads.1 {
-        return None;
+    let at = chain.iter().position(|&i| i == last).ok_or("the last page checkpoint is gone")?;
+    let l = *chain[at + 1..].last().ok_or("no checkpoint inside the end")?;
+    if end.page_cks.contains(&l) || end.ck_pages.get(&l).is_none_or(|&n| n < end.pages) {
+        return Err(format!("checkpoint {l} is not past the last page"));
     }
-    let norm = |p: &str| p.strip_prefix("./").unwrap_or(p).to_string();
-    let live = system::outputs_since(0);
+    let (a, b) = (g.record_of(last)?, g.record_of(l)?);
+    if a.effects_len != b.effects_len {
+        return Err("an external effect in the end".into());
+    }
+    if b.reads.0 < a.reads.0 || b.reads.1 < a.reads.1 {
+        return Err("the journal is shorter at the end's checkpoint".into());
+    }
     let written = |p: &str| {
-        let p = norm(p);
-        obs.old_outputs.contains(&p) || live.iter().any(|o| norm(o) == p)
+        let k = system::out_key(p);
+        obs.old_outputs.iter().chain(jn.outputs.iter()).any(|o| system::out_key(o) == k)
     };
-    let mut now: HashMap<String, Option<[u64; 2]>> = HashMap::new();
-    for f in jn.files.get(a.reads.0..b.reads.0)? {
-        if f.closed_at.is_some() {
-            continue;
-        }
-        if f.path.is_empty() || obs.changed.iter().any(|c| norm(c) == norm(&f.path)) {
-            return None;
-        }
-        if written(&f.path) {
-            let seen = f.seen?;
-            let h = *now
-                .entry(system::out_key(&f.path))
-                .or_insert_with(|| system::content_hash(&f.path));
-            if h != Some(seen) {
-                return None;
+    // (a file the runs write, open for input here: what the end reads on
+    // from it, the convergence test did not compare)
+    for f in &a.files {
+        if let Stream::In { path, .. } = &f.stream {
+            if written(path) {
+                return Err(format!("{path}, which the runs write, is open for input"));
             }
-        } else if crate::fswatch::sig(&f.path) != Some(f.stat) {
-            return None;
         }
     }
-    Some(l)
+    let reads = jn.files.get(a.reads.0..b.reads.0).ok_or("the journal lacks the end's reads")?;
+    if let Some(f) = reads.iter().find(|f| f.stamp.is_some()) {
+        return Err(format!("the end reads the date of {}", f.path));
+    }
+    // (a file looked for and not found that is there now: one the new run
+    // created before the convergence point)
+    let lookups = jn.lookups.get(a.reads.1..b.reads.1).ok_or("the journal lacks the end's lookups")?;
+    let mut verify = crate::lookupproof::Verifier::new();
+    for k in lookups {
+        if verify.lookup_again_deps(k).0 != k.found {
+            return Err(format!("the end looks up {}, found otherwise now", k.name));
+        }
+    }
+    Ok(l)
+}
+
+/// What `end_kept` needs of the session: the old run's page checkpoints and
+/// the pages before each checkpoint, its page count, and whether it is an
+/// unfinished run kept (`Session::settle_paused`), whose newest checkpoint
+/// may be on a page.
+struct EndFacts<'a> {
+    page_cks: std::collections::HashSet<CheckpointId>,
+    ck_pages: &'a HashMap<CheckpointId, usize>,
+    pages: usize,
+    unfinished: bool,
 }
 
 /// Whether a differing word only records where bytes went in the PDF file
@@ -3420,7 +3487,7 @@ impl Observer for Obs {
             // away, was most of the 10.8 % a cold open of Infinite Descent x2
             // spent on checkpoints (lane COLD-OPEN, 2026-10-24). Which
             // checkpoints exist changes nothing a run computes.
-            self.pages_so_far().abs_diff(self.cursor) <= self.dense
+            self.in_end || self.pages_so_far().abs_diff(self.cursor) <= self.dense
         };
         if !take {
             self.ticks += 1;
@@ -3437,6 +3504,7 @@ impl Observer for Obs {
     /// retention's pace, as a held segment does.
     fn take_held_timed(&mut self, _g: &mut Globals) -> bool {
         let take = (self.first_incremental && !self.edit_out)
+            || self.in_end
             || self.pages_so_far().abs_diff(self.cursor) <= self.dense;
         if !take {
             self.ticks += 1;
@@ -3822,6 +3890,10 @@ pub struct Session {
     pub opts: Options,
     /// A run stopped at its requested page (L4), with what it was doing.
     paused: Option<Paused>,
+    /// The checkpoints and pages are an unfinished run's, kept by
+    /// `settle_paused`, until a compile's end runs to the document's end
+    /// again (`end_kept`).
+    unfinished: bool,
     /// The page of the last edit (retention keeps checkpoints dense there).
     cursor: usize,
     /// PDF file position corrections of checkpoints inherited from an old
@@ -4023,6 +4095,7 @@ impl Session {
             journal: None,
             opts,
             paused: None,
+            unfinished: false,
             cursor: 0,
             reloc: HashMap::new(),
             seen_memo: SeenMemo::default(),
@@ -4806,6 +4879,7 @@ impl Session {
         if self.paused.take().is_none() {
             return Ok(());
         }
+        self.unfinished = true;
         let g = self.g.as_mut().ok_or("no engine")?;
         let obs: Box<Obs> = g
             .layer()
@@ -7037,6 +7111,7 @@ impl Session {
         Obs {
             old_outputs: vec![],
             old_reads_end: 0,
+            end_same: false,
             t0,
             base,
             new_pages: vec![],
@@ -7096,6 +7171,7 @@ impl Session {
             budget: self.opts.budget,
             dense: self.opts.dense,
             cursor: self.cursor,
+            in_end: false,
             s0: self.s0.as_ref().map(|s| s.id),
             keep_r: None,
             branch_window: self.opts.branch_window,
@@ -8263,12 +8339,25 @@ impl Session {
             };
             let g = self.g.as_mut().unwrap();
             if obs.rerun_from.is_none() {
-                if let Some(l) = end_kept(g, &jn, &obs, last) {
-                    if self.opts.debug {
-                        eprintln!("[incr] the end goes on from the old run's {l}, not {last}");
+                let facts = EndFacts {
+                    page_cks: self.pages.iter().filter_map(|p| p.ckpt).collect(),
+                    ck_pages: &self.ck_pages,
+                    pages: self.pages.len(),
+                    unfinished: self.unfinished,
+                };
+                match end_kept(g, &jn, &obs, last, &facts) {
+                    Ok(l) => {
+                        if self.opts.debug {
+                            eprintln!("[incr] the end goes on from the old run's {l}, not {last}");
+                        }
+                        last = l;
+                        rep.end_kept = true;
                     }
-                    last = l;
-                    rep.end_kept = true;
+                    Err(why) => {
+                        if self.opts.debug {
+                            eprintln!("[incr] the end re-runs from {last}: {why}");
+                        }
+                    }
                 }
             }
             let last_pages = *self.ck_pages.get(&last).unwrap_or(&self.pages.len());
@@ -8330,6 +8419,7 @@ impl Session {
             let frames: Vec<[u64; 2]> = self.pages.iter().map(|p| p.frame).collect();
             self.pages.truncate(last_pages);
             let mut o2 = self.observer(t0, last_pages, None);
+            o2.in_end = obs.rerun_from.is_none();
             if obs.dormant.is_some() {
                 o2.old_frames = frames;
                 o2.cpu0 = obs.cpu0;
@@ -8378,6 +8468,8 @@ impl Session {
                 });
                 return Ok(());
             }
+            // (the document is complete again, its newest checkpoints the end's)
+            self.unfinished = false;
             self.pages.extend(o2.new_pages.iter().cloned());
             for (id, n) in &o2.taken {
                 self.ck_pages.insert(*id, *n);
