@@ -104,6 +104,13 @@ fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
         "{tag}: {}",
         verify.stats
     );
+    // the comparisons leave no checkpoint behind (#2141)
+    assert_eq!(
+        stat(&verify.stats, "checkpoints_at_end"),
+        0,
+        "{tag}: {}",
+        verify.stats
+    );
     // every admitted call is also compared on the whole engine state
     assert_eq!(
         stat(&verify.stats, "full_verified"),
@@ -278,6 +285,36 @@ fn a_tail_that_reads_past_the_call_never_replays() {
          \\measure{2pt}2\\measure{2pt}2\\measure{2pt}2\\message{[\\the\\dimen1|\\the\\count1]}\\end\n",
     );
     assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
+fn material_left_at_the_adjust_heads_is_dead() {
+    // (#2264, lane FUZZ-REPLAY) a paragraph's line (tex.web §888), an
+    // `\\hbox` in vertical mode (§1076) and pdfTeX's `\\vadjust pre` move
+    // their `\\vadjust` material to `adjust_head` (`pre_adjust_head`) and
+    // leave its link pointing there; the box is freed later, at other
+    // places on the two paths. The full verifier walked those dead links
+    // and reported `box dimension differs` on a correct replay
+    for (tag, body) in [
+        ("adjust-par", "\\noindent\\vadjust{\\kern3pt}\\par"),
+        ("adjust-pre", "\\noindent\\vadjust pre{\\kern3pt}\\par"),
+        ("adjust-hbox", "\\hbox{\\vadjust{\\kern3pt}}"),
+    ] {
+        let s = check(
+            tag,
+            &[
+                "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+                 \\hsize=100pt \\tolerance=10000 \\parfillskip=0pt plus 1fil\n\
+                 \\def\\measure#1{\\setbox0\\vbox{",
+                body,
+                "}\\global\\dimen1=\\ht0 \\setbox0\\hbox{}}\n\
+                 \\measure{1}\\message{[\\the\\dimen1]}\\measure{1}\\message{[\\the\\dimen1]}\
+                 \\measure{1}\\message{[\\the\\dimen1]}\\end\n",
+            ]
+            .concat(),
+        );
+        assert!(stat(&s, "hits") >= 2, "{tag}: {s}");
+    }
 }
 
 #[test]
@@ -737,6 +774,24 @@ fn boxes_at_the_calls_level_not_its_own_never_replay() {
 }
 
 #[test]
+fn a_call_that_ends_its_paragraph_never_replays() {
+    // (lane AUDIT-GROUPS, #2268) `\\par\\noindent` in a call made in an
+    // empty paragraph: `end_graf` pops the paragraph and frees its head,
+    // which the next paragraph's `push_nest` takes back from `get_avail`,
+    // so the end check found the same list; the `\\parskip` glue went to
+    // the enclosing `\\vbox`. On main a replay dropped it
+    let s = check(
+        "repar",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0 \\parskip=3pt\n\
+         \\def\\measure{\\par\\noindent}\n\
+         \\def\\one{\\setbox1\\vbox{\\hrule\\noindent\\measure\\vrule width 1pt\\par}\\showbox1 }\n\
+         \\one\\one\\one\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
 fn a_box_made_in_a_group_is_not_the_calls_after_it() {
     // (lane FANCYHDR, a hole found on the way) a box register the call sets
     // inside a group gets back its old box when the group ends; read after
@@ -911,6 +966,26 @@ fn a_replayed_paragraph_in_another_language_matches_the_normal_path() {
         log.contains("[13.88889pt] [42.36104pt] [13.88889pt] [42.36104pt]"),
         "{log}"
     );
+}
+
+#[test]
+fn a_callers_parameter_read_past_the_call_is_not_the_calls() {
+    // (#2198) `\\count1=5` reads on past the body for more digits. The
+    // `#1` after `\\measure` in the caller pushes the caller's argument at
+    // the input level the body had, so its `7` and `\\relax` looked like the
+    // call's own. They are not in its key: once the argument is `8\\relax`
+    // the count is 58, not the recorded 57. Such a read is past the call
+    // and abandons the recording
+    let s = check(
+        "caller-param",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure{\\global\\count1=5}\\def\\caller#1{\\measure#1}\n\
+         \\def\\show{\\message{[\\the\\count1]}}\n\
+         \\caller{7\\relax}\\show\\caller{7\\relax}\\show\\caller{7\\relax}\\show\n\
+         \\caller{8\\relax}\\show\\caller{8\\relax}\\show\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert!(stat(&s, "Level") >= 1, "{s}");
 }
 
 #[test]

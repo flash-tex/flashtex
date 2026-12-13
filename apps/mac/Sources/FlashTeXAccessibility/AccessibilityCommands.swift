@@ -540,6 +540,7 @@ public enum PanelFocusOrder {
                 Control(name: "Relative line numbers", sourceMarker: "Toggle(\"Relative line numbers\""),
                 Control(name: "Vim keybindings", sourceMarker: "Toggle(\"Vim keybindings\""),
                 Control(name: "Preview follows the caret", sourceMarker: "Toggle(\"Preview follows the caret\""),
+                Control(name: "Highlight the caret's line in the preview", sourceMarker: "Toggle(\"Highlight the caret's line in the preview\""),
                 Control(name: "Autosave", sourceMarker: "Toggle(\"Autosave\""),
                 Control(name: "Check for updates automatically", sourceMarker: "Toggle(\"Check for updates automatically\""),
                 Control(name: "Restore Defaults", sourceMarker: "Button(\"Restore Defaults\""),
