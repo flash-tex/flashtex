@@ -20,7 +20,7 @@
 //! it. Positions are exact decimals ([`Fx`], 10⁻¹² bp), rounded once to
 //! scaled points for the display list (spec §4.2).
 
-use super::doc::{Annot, Built, Col, Doc, Phantom, Raw, Supplement};
+use super::doc::{Annot, Built, Col, DevGlyph, Doc, Phantom, Raw, Supplement};
 use super::fonts::{
     FontDef, NativeDef, TfmDef, XDV_FLAG_COLORED, XDV_FLAG_EMBOLDEN, XDV_FLAG_EXTEND,
     XDV_FLAG_SLANT, XDV_FLAG_VERTICAL,
@@ -357,6 +357,10 @@ pub struct Builder<'a, M: Metrics> {
     marks: Vec<(u32, u32, u16)>,
     mark_next: usize,
     here: (u32, u16),
+    /// The page's own CTM (dvipdfmx's origin), and whether a special came
+    /// since the last glyph (see [`DevGlyph`]).
+    page_ctm: Mat,
+    after_special: bool,
 }
 
 /// dvipdfmx's default page origin: one inch from the left and from the
@@ -402,6 +406,8 @@ impl<'a, M: Metrics> Builder<'a, M> {
             marks,
             mark_next: 0,
             here: (0, NO_COLUMN),
+            page_ctm: Mat::IDENTITY,
+            after_special: false,
         };
         // dvipdfmx's MediaBox is the size to 0.01 bp; its content starts
         // with `q 1 0 0 1 72 H-72 cm`, H the size itself (measured).
@@ -410,6 +416,10 @@ impl<'a, M: Metrics> Builder<'a, M> {
         page.save();
         page.gs.ctm = Mat::translate(Fx(ORIGIN), h - Fx(ORIGIN));
         page.gs.dev_ctm = page.gs.ctm;
+        b.page_ctm = page.gs.ctm;
+        if b.mag == 1000 {
+            page.sup.origin = Some((72.0, (h - Fx(ORIGIN)).to_f64()));
+        }
         page.dl.pdf_box = [0.0, 0.0, bw.to_f64(), bh.to_f64()];
         page.dl.width = clamp_i32(w.to_sp());
         page.dl.height = clamp_i32(h.to_sp());
@@ -429,6 +439,36 @@ impl<'a, M: Metrics> Builder<'a, M> {
         }
         let page = b.streams.pop().expect("the page");
         Ok(page.finish())
+    }
+
+    /// For a glyph at DVI position (h, v): dvipdfmx's position (less
+    /// `pdf:bcontent`'s origin) and its CTM relative to its origin, on a
+    /// page at `\mag` 1000.
+    fn dev_place(&self, h: i32, v: i32) -> (i32, i32, Option<[f64; 6]>) {
+        let s = self.cur_ref();
+        let d = super::pdfdev::dvi2pts();
+        let (cx, cy) = match s.coords.last() {
+            Some(&(x, y)) => (
+                (x.to_f64() / d).round() as i32,
+                (y.to_f64() / d).round() as i32,
+            ),
+            None => (0, 0),
+        };
+        let (xpos, ypos) = (h.wrapping_sub(cx), v.wrapping_neg().wrapping_sub(cy));
+        if self.streams.len() != 1 || self.mag != 1000 {
+            return (xpos, ypos, None);
+        }
+        let [a, b, c, dd, e, f] = s.gs.ctm.0;
+        let [_, _, _, _, pe, pf] = self.page_ctm.0;
+        let m = [
+            a.to_f64(),
+            b.to_f64(),
+            c.to_f64(),
+            dd.to_f64(),
+            (e - pe).to_f64(),
+            (f - pf).to_f64(),
+        ];
+        (xpos, ypos, Some(m))
     }
 
     pub fn cur(&mut self) -> &mut Stream {
@@ -572,12 +612,20 @@ impl<'a, M: Metrics> Builder<'a, M> {
                     self.r.z = rds(&mut i, (op - 166) as usize)?;
                     self.r.v = self.r.v.wrapping_add(self.r.z);
                 }
-                171..=234 => self.font = Some((op - 171) as i32),
-                235..=238 => self.font = Some(rd(&mut i, (op - 234) as usize)? as i32),
+                171..=238 => {
+                    let k = if op <= 234 {
+                        (op - 171) as i32
+                    } else {
+                        rd(&mut i, (op - 234) as usize)? as i32
+                    };
+                    self.font = Some(k);
+                    self.doc.fonts.select(k);
+                }
                 239..=242 => {
                     let k = rd(&mut i, (op - 238) as usize)? as usize;
                     let s = b.get(i..i + k).ok_or("XDV special truncated")?;
                     i += k;
+                    self.after_special = true;
                     self.special(s);
                 }
                 243..=246 => {
@@ -672,7 +720,11 @@ impl<'a, M: Metrics> Builder<'a, M> {
                     for _ in 0..n {
                         gids.push(rd(&mut i, 2)? as u16);
                     }
+                    // `pdf_dev_begin_actualtext` and its end leave the
+                    // text object
+                    self.after_special |= op == 254;
                     self.set_glyphs(&xy, &gids);
+                    self.after_special |= op == 254;
                     self.r.h = self.r.h.wrapping_add(w);
                 }
                 248 => return Ok(()), // post: past the last page
@@ -705,6 +757,12 @@ impl<'a, M: Metrics> Builder<'a, M> {
             return;
         };
         let (wd, ht, dp) = self.metrics.tfm_char(k, c).unwrap_or((0, 0, 0));
+        // dvi_set's width, which moves dvipdfmx's h: the TFM's fix_word
+        // scaled by `sqxfw`, which can differ from TeX's scaling by a unit
+        let dw = match l.fw.get(c as usize) {
+            Some(&fw) => super::fonts::sqxfw(t.size, fw),
+            None => wd,
+        };
         if let Some(p) = &l.problem {
             let p = p.clone();
             self.cur().unsupported(p, None);
@@ -737,10 +795,23 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 y: py,
                 col: here.1,
             });
+            let (xpos, ypos, ctm) = self.dev_place(self.r.h, self.r.v);
+            let g = DevGlyph {
+                xpos,
+                ypos,
+                width: dw,
+                size: t.size,
+                extend: 1.0,
+                slant: 0.0,
+                bold: 0.0,
+                ctm,
+                after_special: std::mem::take(&mut self.after_special),
+            };
+            self.cur().sup.glyphs.push(g);
         }
-        self.track(0, wd, ht, dp);
+        self.track(0, dw, ht, dp);
         if advance {
-            self.r.h = self.r.h.wrapping_add(wd);
+            self.r.h = self.r.h.wrapping_add(dw);
         }
     }
 
@@ -795,6 +866,13 @@ impl<'a, M: Metrics> Builder<'a, M> {
             (Col(vec![rgb(24), rgb(16), rgb(8)]), ch(0))
         });
         let upm = l.upm.max(1) as f64;
+        // A coloured font's run (do_glyphs): `pdf_color_push`, which leaves
+        // the text object, then `q` and the opacity's `gs`; after it `Q`
+        // and `pdf_color_pop`.
+        if color.is_some() {
+            self.after_special = true;
+            self.cur().save();
+        }
         for (&(dx, dy), &g) in xy.iter().zip(gids) {
             let (ux, uy) = (
                 self.dvi_to_bp(self.r.h.wrapping_add(dx)),
@@ -830,6 +908,25 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 y: py,
                 col: here.1,
             });
+            // dvi_locate_native_font's advance: 0 past the last glyph
+            let width = match l.advances.get(g as usize) {
+                Some(&a) => (n.size as f64 * (a as f64 / upm) * extend) as i32,
+                None => 0,
+            };
+            let (xpos, ypos, ctm) =
+                self.dev_place(self.r.h.wrapping_add(dx), self.r.v.wrapping_add(dy));
+            let dg = DevGlyph {
+                xpos,
+                ypos,
+                width,
+                size: n.size,
+                extend,
+                slant,
+                bold: embolden,
+                ctm,
+                after_special: std::mem::take(&mut self.after_special),
+            };
+            self.cur().sup.glyphs.push(dg);
             if self.doc.tracking.is_some() {
                 // dvipdfmx's box for a native glyph: its advance, and the
                 // font's ascent and descent (`hhea`).
@@ -844,6 +941,10 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 let r = self.dev_rect(ux, uy, rect_corners(0.0, -desc, adv, asc));
                 self.expand_annot(r);
             }
+        }
+        if color.is_some() {
+            self.cur().restore();
+            self.after_special = true;
         }
     }
 

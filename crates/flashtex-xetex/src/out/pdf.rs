@@ -34,6 +34,7 @@ use super::doc::{Doc, Named, Outline, Supplement};
 use super::fonts::{FaceData, FontRes, ResKind};
 use super::images::Kind;
 use super::num::{fmt_num, push_num, push_uint};
+use super::pdfdev::{p_dtoa, Dev, DevFont};
 use super::pdfobj::{write_name, Dict, Obj, Writer as ObjWriter};
 use flashtex_display_list::page::{paint, Item, Page, RuleKind, Seg, Stroke};
 use flashtex_display_list::sha256::{sha256, Sha256};
@@ -83,6 +84,16 @@ pub fn compress(data: &[u8]) -> Vec<u8> {
     }
     out.truncate(n);
     out
+}
+
+/// The text render mode and the stroked glyphs' line state: as the
+/// display list sets them and as the PDF has them.
+#[derive(Clone, Default)]
+struct TextGs {
+    want_tr: u8,
+    pdf_tr: u8,
+    want_line: Option<Stroke>,
+    pdf_line: Option<Stroke>,
 }
 
 /// A number with at most `d` fraction digits.
@@ -597,7 +608,7 @@ impl<'a> Writer<'a> {
         let mut font = Vec::new();
         for &f in &res.fonts {
             let o = self.font_obj(f);
-            let _ = write!(Bytes(&mut font), "/F{f} {o} 0 R");
+            let _ = write!(Bytes(&mut font), "/F{} {o} 0 R", self.doc.fonts.name(f));
         }
         let mut xo = Vec::new();
         for &i in &res.images {
@@ -661,38 +672,150 @@ impl<'a> Writer<'a> {
     }
 
     /// A page's or form's content stream, from its display list.
+    ///
+    /// A glyph dvipdfmx would place as a page position (see
+    /// [`super::doc::DevGlyph`]) goes through its text positioning
+    /// ([`Dev`]), so that runs of text are `Td` moves and `TJ` arrays as
+    /// xdvipdfmx writes them; any other glyph gets its own `Tm`.
     fn content(&mut self, p: &Page, sup: &Supplement, res: &mut Res) -> Vec<u8> {
         let doc = self.doc;
         let h = p.pdf_box[3];
-        let x_of = |sp: i32| sp as f64 / K;
-        let y_of = |sp: i32| h - sp as f64 / K;
+        // dvipdfmx's origin, set by the page's first `q`
+        let (ox, oy) = sup.origin.unwrap_or((0.0, 0.0));
+        let x_of = |sp: i32| sp as f64 / K - ox;
+        let y_of = |sp: i32| h - sp as f64 / K - oy;
+        let off = |m: [f64; 6]| [m[0], m[1], m[2], m[3], m[4] - ox, m[5] - oy];
         let mut c = Vec::new();
+        let mut dev = Dev::new();
+        let mut glyph_no = 0usize;
+        // a text object of glyphs placed one by one
         let mut in_text = false;
         let mut matrix = [1.0, 0.0, 0.0, 1.0];
-        // in a text object: the font and size set
+        // in such a text object: the font and size set
         let mut cur_font: Option<(u16, Vec<u8>)> = None;
         // the size this glyph's `Tf` gives (reused)
         let mut size = Vec::with_capacity(16);
-        let end_text = |c: &mut Vec<u8>, in_text: &mut bool| {
+        // The text render mode and stroked glyphs' line state: as the
+        // display list gives them (`want`), and as the PDF has them
+        // (`pdf`, `None`: not known); `q`/`Q` save and restore both.
+        let mut st = TextGs::default();
+        let mut st_stack: Vec<TextGs> = Vec::new();
+        // a `q M cm` around text placed under a transformation
+        let mut group: Option<[f64; 6]> = None;
+        fn leave(c: &mut Vec<u8>, dev: &mut Dev, in_text: &mut bool, group: &mut Option<[f64; 6]>) {
+            if dev.in_text() {
+                dev.graphics_mode(c);
+                c.push(b'\n');
+            }
             if *in_text {
                 c.extend_from_slice(b"ET\n");
                 *in_text = false;
             }
-        };
-        for it in &p.items {
+            if group.take().is_some() {
+                c.extend_from_slice(b"Q\n");
+            }
+        }
+        for (idx, it) in p.items.iter().enumerate() {
             match it {
                 Item::Glyph {
                     font, code, x, y, ..
                 } => {
+                    let dg = sup.glyphs.get(glyph_no).copied();
+                    glyph_no += 1;
+                    res.fonts.insert(*font);
+                    let fr = doc.fonts.resource(*font);
+                    let two_byte = matches!(fr.map(|r| &r.kind), Some(ResKind::Native { .. }));
+                    let code = if two_byte {
+                        self.cids
+                            .get(font)
+                            .and_then(|m| m.get(code))
+                            .copied()
+                            .unwrap_or(*code)
+                    } else {
+                        code & 0xFF
+                    };
+                    // the transformation, if any (an invertible one)
+                    let ctm = dg
+                        .and_then(|g| g.ctm)
+                        .filter(|m| m[0] * m[3] - m[1] * m[2] != 0.0);
+                    let want_group = ctm.filter(|m| *m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+                    let dev_font = dg
+                        .filter(|_| ctm.is_some() && sup.origin.is_some())
+                        .and_then(|g| {
+                            let (extend, slant) = match fr.map(|r| &r.kind) {
+                                Some(ResKind::Native { .. }) => (g.extend, g.slant),
+                                Some(ResKind::Type1 { slant, extend, .. }) => (
+                                    if *extend != 0 {
+                                        *extend as f64 / 1000.0
+                                    } else {
+                                        1.0
+                                    },
+                                    *slant as f64 / 1000.0,
+                                ),
+                                _ => (1.0, 0.0),
+                            };
+                            // dvipdfmx's own render mode for the font
+                            let tr = if g.bold > 0.0 { 2 } else { 0 };
+                            (st.want_tr == tr && g.size != 0 && extend != 0.0).then_some(DevFont {
+                                res: doc.fonts.name(*font),
+                                size: g.size,
+                                extend,
+                                slant,
+                                bold: g.bold,
+                                composite: two_byte,
+                            })
+                        });
+                    if let (Some(g), Some(f)) = (dg, dev_font) {
+                        if in_text {
+                            c.extend_from_slice(b"ET\n");
+                            in_text = false;
+                        }
+                        if g.after_special || group != want_group {
+                            leave(&mut c, &mut dev, &mut in_text, &mut group);
+                        }
+                        if let (None, Some(m)) = (group, want_group) {
+                            c.extend_from_slice(b"q ");
+                            write_matrix(&mut c, &m);
+                            c.extend_from_slice(b" cm\n");
+                            group = Some(m);
+                        }
+                        if st.pdf_tr != 0 && !dev.in_text() {
+                            c.extend_from_slice(b"0 Tr\n");
+                            st.pdf_tr = 0;
+                        }
+                        let bytes = [(code >> 8) as u8, code as u8];
+                        let s = if two_byte { &bytes[..] } else { &bytes[1..] };
+                        dev.set_string(&mut c, g.xpos, g.ypos, s, g.width, &f);
+                        if f.bold > 0.0 {
+                            // its `w`
+                            st.pdf_line = None;
+                        }
+                        continue;
+                    }
+                    if dev.in_text() || group.is_some() {
+                        let mut no = false;
+                        leave(&mut c, &mut dev, &mut no, &mut group);
+                    }
+                    if st.pdf_tr != st.want_tr {
+                        let _ = writeln!(Bytes(&mut c), "{} Tr", st.want_tr);
+                        st.pdf_tr = st.want_tr;
+                    }
+                    if matches!(st.want_tr, 1 | 2)
+                        && st.want_line.is_some()
+                        && st.pdf_line != st.want_line
+                    {
+                        if let Some(l) = &st.want_line {
+                            write_stroke(&mut c, l);
+                            c.push(b'\n');
+                        }
+                        st.pdf_line = st.want_line.clone();
+                    }
                     if !in_text {
                         c.extend_from_slice(b"BT\n");
                         in_text = true;
                         cur_font = None;
                     }
-                    res.fonts.insert(*font);
-                    let fr = doc.fonts.resource(*font);
-                    let (two_byte, adjust) = match fr.map(|r| &r.kind) {
-                        Some(ResKind::Native { .. }) => (true, None),
+                    let adjust = match fr.map(|r| &r.kind) {
                         Some(ResKind::Type1 { slant, extend, .. })
                             if *slant != 0 || *extend != 0 =>
                         {
@@ -701,9 +824,9 @@ impl<'a> Writer<'a> {
                             } else {
                                 1.0
                             };
-                            (false, Some((e, *slant as f64 / 1000.0)))
+                            Some((e, *slant as f64 / 1000.0))
                         }
-                        _ => (false, None),
+                        _ => None,
                     };
                     let [mut a, mut b, mut cc, mut d] = matrix;
                     if let Some((e, s)) = adjust {
@@ -725,7 +848,7 @@ impl<'a> Writer<'a> {
                     if !matches!(&cur_font, Some((f, s)) if f == font && *s == size) {
                         // `/F{font} {size} Tf`
                         c.extend_from_slice(b"/F");
-                        push_uint(&mut c, *font as u64);
+                        push_uint(&mut c, doc.fonts.name(*font) as u64);
                         c.push(b' ');
                         c.extend_from_slice(&size);
                         c.extend_from_slice(b" Tf\n");
@@ -745,28 +868,23 @@ impl<'a> Writer<'a> {
                     push_num(&mut c, y_of(*y), 5);
                     c.extend_from_slice(b" Tm");
                     // `<code>Tj`, four hex digits (Identity-H) or two
-                    if two_byte {
-                        let code = self
-                            .cids
-                            .get(font)
-                            .and_then(|m| m.get(code))
-                            .copied()
-                            .unwrap_or(*code);
-                        push_hex_tj(&mut c, code as u32, 4);
-                    } else {
-                        push_hex_tj(&mut c, (code & 0xFF) as u32, 2);
-                    }
+                    push_hex_tj(&mut c, code as u32, if two_byte { 4 } else { 2 });
                 }
                 Item::Matrix(k) => {
                     let m = p.matrix(*k);
                     matrix = [m[0], m[1], m[2], m[3]];
                 }
-                Item::FillColor(col) => color_op(&mut c, &col.0, false),
-                Item::StrokeColor(col) => color_op(&mut c, &col.0, true),
-                Item::TextRender(m) => {
-                    let _ = writeln!(Bytes(&mut c), "{m} Tr");
+                Item::FillColor(col) => {
+                    leave(&mut c, &mut dev, &mut in_text, &mut group);
+                    color_op(&mut c, &col.0, false)
                 }
+                Item::StrokeColor(col) => {
+                    leave(&mut c, &mut dev, &mut in_text, &mut group);
+                    color_op(&mut c, &col.0, true)
+                }
+                Item::TextRender(m) => st.want_tr = *m,
                 Item::FillAlpha(a) | Item::StrokeAlpha(a) => {
+                    leave(&mut c, &mut dev, &mut in_text, &mut group);
                     let fill = matches!(it, Item::FillAlpha(_));
                     let key = if fill { "ca" } else { "CA" };
                     let name = format!(
@@ -778,17 +896,28 @@ impl<'a> Writer<'a> {
                         .insert(name.clone(), format!("<</{key} {}>>", n(*a, 5)));
                     let _ = writeln!(Bytes(&mut c), "/{name} gs");
                 }
-                Item::LineState(st) => {
-                    write_stroke(&mut c, st);
-                    c.push(b'\n');
-                }
+                Item::LineState(l) => st.want_line = Some(l.clone()),
                 Item::Span(_) => {}
                 Item::Save => {
-                    end_text(&mut c, &mut in_text);
-                    c.extend_from_slice(b"q\n");
+                    leave(&mut c, &mut dev, &mut in_text, &mut group);
+                    st_stack.push(st.clone());
+                    match sup.origin {
+                        // dvipdfmx's `pdf_dev_bop`: `q` and its origin
+                        Some((x, y)) if idx == 0 => {
+                            c.extend_from_slice(b"q 1 0 0 1 ");
+                            p_dtoa(x, 3, &mut c);
+                            c.push(b' ');
+                            p_dtoa(y, 3, &mut c);
+                            c.extend_from_slice(b" cm\n");
+                        }
+                        _ => c.extend_from_slice(b"q\n"),
+                    }
                 }
                 Item::Restore => {
-                    end_text(&mut c, &mut in_text);
+                    leave(&mut c, &mut dev, &mut in_text, &mut group);
+                    if let Some(t) = st_stack.pop() {
+                        st = t;
+                    }
                     c.extend_from_slice(b"Q\n");
                 }
                 Item::Rule {
@@ -798,7 +927,7 @@ impl<'a> Writer<'a> {
                     w,
                     h: rh,
                 } => {
-                    end_text(&mut c, &mut in_text);
+                    leave(&mut c, &mut dev, &mut in_text, &mut group);
                     let (l, t) = (x_of(*x), y_of(*y));
                     let (wb, hb) = (*w as f64 / K, *rh as f64 / K);
                     let b = t - hb;
@@ -832,12 +961,12 @@ impl<'a> Writer<'a> {
                     }
                 }
                 Item::Path(k) => {
-                    end_text(&mut c, &mut in_text);
+                    leave(&mut c, &mut dev, &mut in_text, &mut group);
                     let Some(path) = p.paths.get(*k as usize) else {
                         continue;
                     };
                     c.extend_from_slice(b"q ");
-                    let m = p.matrix(path.matrix);
+                    let m = off(p.matrix(path.matrix));
                     if m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
                         write_matrix(&mut c, &m);
                         c.extend_from_slice(b" cm ");
@@ -862,11 +991,11 @@ impl<'a> Writer<'a> {
                     c.extend_from_slice(b" Q\n");
                 }
                 Item::Clip(k) => {
-                    end_text(&mut c, &mut in_text);
+                    leave(&mut c, &mut dev, &mut in_text, &mut group);
                     let Some(path) = p.paths.get(*k as usize) else {
                         continue;
                     };
-                    let m = p.matrix(path.matrix);
+                    let m = off(p.matrix(path.matrix));
                     // in stream space, so that the clip outlives no `cm`
                     write_segs(&mut c, &path.segs, Some(&m));
                     let op = if path.paint & paint::CLIP_EVEN_ODD != 0 {
@@ -878,23 +1007,23 @@ impl<'a> Writer<'a> {
                     c.push(b'\n');
                 }
                 Item::Image { id, matrix: mk } => {
-                    end_text(&mut c, &mut in_text);
+                    leave(&mut c, &mut dev, &mut in_text, &mut group);
                     res.images.insert(*id);
                     if doc.images.get(*id).is_some_and(|i| i.kind == Kind::Png) {
                         // a PNG with alpha needs the page's transparency group
                         res.group |= png_has_alpha(doc, *id);
                     }
                     c.extend_from_slice(b"q ");
-                    write_matrix(&mut c, &p.matrix(*mk));
+                    write_matrix(&mut c, &off(p.matrix(*mk)));
                     c.extend_from_slice(b" cm /Im");
                     push_uint(&mut c, *id as u64);
                     c.extend_from_slice(b" Do Q\n");
                 }
                 Item::Form { id, matrix: mk } => {
-                    end_text(&mut c, &mut in_text);
+                    leave(&mut c, &mut dev, &mut in_text, &mut group);
                     res.forms.insert(*id);
                     c.extend_from_slice(b"q ");
-                    write_matrix(&mut c, &p.matrix(*mk));
+                    write_matrix(&mut c, &off(p.matrix(*mk)));
                     c.extend_from_slice(b" cm /Fm");
                     push_uint(&mut c, *id as u64);
                     c.extend_from_slice(b" Do Q\n");
@@ -903,10 +1032,10 @@ impl<'a> Writer<'a> {
                     let Some(Some(raw)) = sup.raw.get(*k as usize) else {
                         continue;
                     };
-                    end_text(&mut c, &mut in_text);
+                    leave(&mut c, &mut dev, &mut in_text, &mut group);
                     if raw.paints {
                         c.extend_from_slice(b"q ");
-                        write_matrix(&mut c, &raw.ctm);
+                        write_matrix(&mut c, &off(raw.ctm));
                         c.extend_from_slice(b" cm\n");
                         c.extend_from_slice(&raw.ops);
                         c.extend_from_slice(b"\nQ\n");
@@ -918,7 +1047,7 @@ impl<'a> Writer<'a> {
                 _ => {}
             }
         }
-        end_text(&mut c, &mut in_text);
+        leave(&mut c, &mut dev, &mut in_text, &mut group);
         c
     }
 
@@ -4473,5 +4602,64 @@ mod tests {
         assert_eq!(keys, ["0"]);
         assert_eq!(links, ["1"]);
         assert_eq!(outline, ["1"]);
+    }
+
+    /// Glyph runs as xdvipdfmx (TeX Live 2026) writes them, pdfdev.c's
+    /// text positioning: `Td` from the reference point and one `TJ` array,
+    /// a glyph off its advance by 1 pt getting the kern -100 (1 pt in
+    /// thousandths of 10 pt), and a special ending the text object.
+    #[test]
+    fn glyph_runs_are_td_and_tj_as_xdvipdfmx_writes_them() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../apps/mac/Fonts/lmmono10-regular.otf"
+        );
+        let mut body = vec![252];
+        body.extend(0u32.to_be_bytes());
+        body.extend((10i32 << 16).to_be_bytes());
+        body.extend(0u16.to_be_bytes());
+        body.push(path.len() as u8);
+        body.extend(path.as_bytes());
+        body.extend(0u32.to_be_bytes());
+        body.push(171); // fnt_num_0
+                        // LM Mono's advance, 525 units, at 10 pt
+        let adv = 344_064i32;
+        let glyphs = |body: &mut Vec<u8>, at: &[(i32, u16)]| {
+            body.push(253);
+            body.extend(0i32.to_be_bytes());
+            body.extend((at.len() as u16).to_be_bytes());
+            for &(x, _) in at {
+                body.extend(x.to_be_bytes());
+                body.extend(0i32.to_be_bytes());
+            }
+            for &(_, g) in at {
+                body.extend(g.to_be_bytes());
+            }
+        };
+        glyphs(&mut body, &[(0, 36), (adv, 37), (2 * adv + 65_536, 38)]);
+        body.extend(special("pdf:dest (here) [@thispage /XYZ @xpos @ypos null]"));
+        glyphs(&mut body, &[(3 * adv + 65_536, 39)]);
+        let mut doc = Doc::new();
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let pdf = PdfFile::parse(&bytes).unwrap();
+        let page = pdf.pages().unwrap()[0];
+        let content = String::from_utf8(pdf.page_content(page).unwrap()).unwrap();
+        assert!(content.starts_with("q 1 0 0 1 72 720 cm\n"), "{content}");
+        assert!(
+            content.contains(
+                " BT /F1 9.9626 Tf 0 0 Td[<00240025>-100<0026>]TJ ET\n \
+                 BT /F1 9.9626 Tf 16.687 0 Td[<0027>]TJ ET\n"
+            ),
+            "{content}"
+        );
     }
 }

@@ -237,6 +237,9 @@ pub struct Loaded {
     pub ascent: i16,
     pub descent: i16,
     pub advances: Arc<Vec<u16>>,
+    /// TFM fonts: each character's width as the TFM gives it (a fix_word,
+    /// by code from 0; 0 for none), which dvipdfmx scales itself.
+    pub fw: Arc<Vec<i32>>,
 }
 
 impl Loaded {
@@ -325,6 +328,12 @@ pub struct Fonts {
     pub cache: Option<Arc<FontCache>>,
     /// Without one, the faces this run parsed ([`Fonts::face_data`]).
     faces: HashMap<[u8; 32], Arc<FaceData>>,
+    /// xdvipdfmx's resource names (`F{n}`) by resource, see
+    /// [`Fonts::select`].
+    names: HashMap<u16, u32>,
+    dpx_selected: std::collections::HashSet<i32>,
+    dpx_idents: std::collections::HashSet<Vec<u8>>,
+    dpx_count: u32,
 }
 
 impl Fonts {
@@ -340,6 +349,69 @@ impl Fonts {
         };
         let loaded = Loaded { def, ..loaded };
         self.defined.insert(k, loaded);
+    }
+
+    /// DVI font `k` is selected (`fnt`). xdvipdfmx loads a font when it is
+    /// first selected (dvi.c's `do_fnt`) and names it by its place in its
+    /// font cache (`pdf_font_resource_name`): a Type 0 font takes two
+    /// places, its CIDFont's and its own, a simple font one, and a simple
+    /// font another identifier finds already loaded (another TFM of the
+    /// same program and encoding) one place for its alias, keeping the
+    /// first's name.
+    pub fn select(&mut self, k: i32) {
+        if !self.dpx_selected.insert(k) {
+            return;
+        }
+        let Some(l) = self.defined.get(&k) else {
+            return;
+        };
+        if l.problem.is_some() {
+            return;
+        }
+        // `dvi_locate_native_font`'s font map key, or the TFM's name
+        let (ident, composite) = match &l.def {
+            FontDef::Native(n) => {
+                let mut id = n.path.clone();
+                let v = n.flags & XDV_FLAG_VERTICAL != 0;
+                id.extend_from_slice(
+                    format!(
+                        "/{}/{}/{}/{}/{}",
+                        n.index,
+                        if v { 'V' } else { 'H' },
+                        n.extend.unwrap_or(0x10000),
+                        n.slant.unwrap_or(0),
+                        n.embolden.unwrap_or(0)
+                    )
+                    .as_bytes(),
+                );
+                (id, true)
+            }
+            FontDef::Tfm(t) => (t.name.clone(), false),
+        };
+        let res = l.res;
+        if !self.dpx_idents.insert(ident) {
+            return;
+        }
+        if composite {
+            // A new CIDFont and its Type 0 font: a native font differing
+            // in `extend`, `slant` or `embolden` is a font of its own for
+            // xdvipdfmx (`pdf_font_cidfont_lookup_cache` does not find it),
+            // where this writer shares the resource and its name.
+            self.names.entry(res).or_insert(self.dpx_count + 1);
+            self.dpx_count += 2;
+        } else if self.names.contains_key(&res) {
+            // `create_font_alias`
+            self.dpx_count += 1;
+        } else {
+            self.names.insert(res, self.dpx_count);
+            self.dpx_count += 1;
+        }
+    }
+
+    /// The number in resource `id`'s name (`/F{n}`): xdvipdfmx's (its own
+    /// id for a resource no page selected).
+    pub fn name(&self, id: u16) -> u32 {
+        self.names.get(&id).copied().unwrap_or(id as u32)
     }
 
     pub fn get(&self, k: i32) -> Option<&Loaded> {
@@ -400,6 +472,7 @@ impl Fonts {
             ascent: 0,
             descent: 0,
             advances: Arc::new(Vec::new()),
+            fw: Arc::new(Vec::new()),
         }
     }
 
@@ -492,6 +565,7 @@ impl Fonts {
             ascent: font.ascender,
             descent: font.descender,
             advances,
+            fw: Arc::new(Vec::new()),
         }
     }
 
@@ -649,7 +723,76 @@ impl Fonts {
             ascent: 0,
             descent: 0,
             advances: Arc::new(Vec::new()),
+            fw: Arc::new(
+                flashtex_engine::system::find_file(&tfm, Format::Tfm)
+                    .and_then(|p| std::fs::read(p).ok())
+                    .map(|b| tfm_widths(&b))
+                    .unwrap_or_default(),
+            ),
         }
+    }
+}
+
+/// A TFM file's character widths (fix_words) by code from 0, 0 for a code
+/// without a character.
+pub fn tfm_widths(b: &[u8]) -> Vec<i32> {
+    let half = |i: usize| -> Option<usize> {
+        Some(u16::from_be_bytes([*b.get(2 * i)?, *b.get(2 * i + 1)?]) as usize)
+    };
+    let (Some(lh), Some(bc), Some(ec)) = (half(1), half(2), half(3)) else {
+        return Vec::new();
+    };
+    if ec < bc || ec > 0xFFFF {
+        return Vec::new();
+    }
+    let ci = 24 + 4 * lh;
+    let wt = ci + 4 * (ec - bc + 1);
+    let mut out = vec![0; ec + 1];
+    for (c, w) in out.iter_mut().enumerate().skip(bc) {
+        let Some(&wi) = b.get(ci + 4 * (c - bc)) else {
+            break;
+        };
+        let at = wt + 4 * wi as usize;
+        if wi != 0 {
+            if let Some(v) = b.get(at..at + 4) {
+                *w = i32::from_be_bytes([v[0], v[1], v[2], v[3]]);
+            }
+        }
+    }
+    out
+}
+
+/// dvipdfmx's `sqxfw`: scaled size `sq` times fix_word `fw` (DVI units),
+/// in 16-bit pieces, rounded at the last.
+pub fn sqxfw(sq: i32, fw: i32) -> i32 {
+    let mut sign = 1;
+    let (mut sq, mut fw) = (sq, fw);
+    if sq < 0 {
+        sign = -sign;
+        sq = sq.wrapping_neg();
+    }
+    if fw < 0 {
+        sign = -sign;
+        fw = fw.wrapping_neg();
+    }
+    let (a, b) = ((sq as u32) >> 16, (sq as u32) & 0xffff);
+    let (c, d) = ((fw as u32) >> 16, (fw as u32) & 0xffff);
+    let (ad, bd, bc, ac) = (
+        a.wrapping_mul(d),
+        b.wrapping_mul(d),
+        b.wrapping_mul(c),
+        a.wrapping_mul(c),
+    );
+    let (e, f, g) = (bd >> 16, ad >> 16, ad & 0xffff);
+    let (h, i) = (bc >> 16, bc & 0xffff);
+    let (j, k) = (ac >> 16, ac & 0xffff);
+    let mut result = (e.wrapping_add(g).wrapping_add(i).wrapping_add(1 << 3) >> 4) as i32;
+    result = result.wrapping_add((f.wrapping_add(h).wrapping_add(k) << 12) as i32);
+    result = result.wrapping_add((j << 28) as i32);
+    if sign > 0 {
+        result
+    } else {
+        result.wrapping_neg()
     }
 }
 

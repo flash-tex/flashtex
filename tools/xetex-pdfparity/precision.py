@@ -510,18 +510,26 @@ def deviation(pdf, xdv):
     return out
 
 
-def xdv_check(model, xdv, tol=0.001, radius=1.0, examples=5):
+def xdv_check(model, xdv, tol=0.001, radius=1.0, examples=5, ref=None):
     """A PDF's glyph origins against TeX's exact positions in the XDV of the
     same document: what proves a writer that places glyphs exactly. Glyphs
     are paired by glyph id (native fonts; TFM characters by position only)
     and nearest position within `radius` bp, not by order. Each XDV glyph's
     position has the transformations of the specials applied (Specials:
     TikZ's `pdf:bcontent` and `cm`, graphicx's `x:rotate`, `pdf:btrans`).
-    Glyphs drawn inside included PDFs are not in the XDV and are left out."""
+    Glyphs drawn inside included PDFs are not in the XDV and are left out.
+
+    With `ref`, the reference's model of the same document: a glyph off by
+    more than `tol` but within `tol` of where xdvipdfmx puts the same glyph
+    is not over but `as_reference`. xdvipdfmx's text positioning rounds each
+    `Td` to 0.001 bp and each kern in a `TJ` array to a thousandth of an em,
+    so a writer that writes its bytes inherits its error (up to about
+    0.01 bp); under a transformation its `cm`s, rounded to 0.001 bp, add
+    their own."""
     import compare as C
     pages, conv = xdv_glyphs(xdv)
     out = {"tol": tol, "paired": 0, "unpaired_pdf": 0, "unpaired_xdv": 0, "over": 0,
-           "max_bp": 0.0, "max_em": 0.0, "examples": []}
+           "as_reference": 0, "max_bp": 0.0, "max_em": 0.0, "examples": []}
     if len(pages) != len(model.pages):
         out["examples"].append("pages: XDV %d, PDF %d" % (len(pages), len(model.pages)))
         out["over"] += 1
@@ -530,18 +538,30 @@ def xdv_check(model, xdv, tol=0.001, radius=1.0, examples=5):
         # the origin is at the paper size's unrounded height where a special
         # set one, as dvipdfmx and FlashTeX's writer put it
         H = heights[k] if k < len(heights) and heights[k] is not None else pm.box["MediaBox"][3]
-        A = []
-        for g in pm.content.glyphs:
-            if g["where"] != "page":
-                continue
-            gid = g["glyph"]
-            A.append({"k": int(gid[4:]) if gid.startswith("gid:") else None, "x": g["x"], "y": g["y"],
-                      "size": math.sqrt(abs(g["m"][0] * g["m"][3] - g["m"][1] * g["m"][2])), "g": g})
+
+        def glyphs(pm):
+            A = []
+            for g in pm.content.glyphs:
+                if g["where"] != "page":
+                    continue
+                gid = g["glyph"]
+                A.append({"k": int(gid[4:]) if gid.startswith("gid:") else None, "x": g["x"], "y": g["y"],
+                          "size": math.sqrt(abs(g["m"][0] * g["m"][3] - g["m"][1] * g["m"][2])), "g": g})
+            return A
+        A = glyphs(pm)
         B = [{"k": c if native else None, "x": px + 72.0, "y": H - 72.0 + py}
              for h, v, c, native, size, px, py in xp]
-        pairs, ra, rb = C.match(A, B, lambda e: e["k"], lambda e: e["x"],
-                                lambda a, b: max(abs(a["x"] - b["x"]), abs(a["y"] - b["y"])),
-                                lambda e: radius)
+
+        def pair(A):
+            return C.match(A, B, lambda e: e["k"], lambda e: e["x"],
+                           lambda a, b: max(abs(a["x"] - b["x"]), abs(a["y"] - b["y"])),
+                           lambda e: radius)
+        pairs, ra, rb = pair(A)
+        # where the reference puts each XDV glyph
+        at_ref = {}
+        if ref is not None and k < len(ref.pages):
+            R = glyphs(ref.pages[k])
+            at_ref = {j: (R[i]["x"], R[i]["y"]) for i, j, _ in pair(R)[0]}
         out["paired"] += len(pairs)
         out["unpaired_pdf"] += len(ra)
         out["unpaired_xdv"] += len(rb)
@@ -550,7 +570,10 @@ def xdv_check(model, xdv, tol=0.001, radius=1.0, examples=5):
             out["max_bp"] = max(out["max_bp"], d)
             if a["size"]:
                 out["max_em"] = max(out["max_em"], d / a["size"])
-            if d > tol + 1e-9:
+            r = at_ref.get(j)
+            if d > tol + 1e-9 and r is not None and max(abs(a["x"] - r[0]), abs(a["y"] - r[1])) <= tol + 1e-9:
+                out["as_reference"] += 1
+            elif d > tol + 1e-9:
                 out["over"] += 1
                 if len(out["examples"]) < examples:
                     out["examples"].append("p%d %s %s at (%.6f, %.6f), TeX (%.6f, %.6f): off by (%.6f, %.6f) bp" % (

@@ -115,6 +115,34 @@ pub struct Supplement {
     pub page_dict: Dict,
     /// `pdf:exobj <<...>>` (forms only).
     pub form_dict: Dict,
+    /// By `GLYPH` item, in order: the glyph as dvipdfmx's text
+    /// positioning takes it (`super::pdfdev`).
+    pub glyphs: Vec<DevGlyph>,
+    /// Pages at `\mag` 1000: dvipdfmx's origin (`1 0 0 1 x y cm`), bp.
+    pub origin: Option<(f64, f64)>,
+}
+
+/// A glyph as `pdf_dev_set_string` takes it: its position in dvipdfmx's
+/// user space (DVI units) and its advance (DVI units), its font's size (DVI units)
+/// and a native font's `extend`, `slant` and `embolden` (a TFM font's
+/// come from the font map).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DevGlyph {
+    pub xpos: i32,
+    pub ypos: i32,
+    pub width: i32,
+    pub size: i32,
+    pub extend: f64,
+    pub slant: f64,
+    pub bold: f64,
+    /// On a page (not in a form, at `\mag` 1000): the CTM relative to
+    /// dvipdfmx's origin (the specials' and literal code's `cm`s), the
+    /// positions being less `pdf:bcontent`'s origin (dvi.c's
+    /// `compensation`).
+    pub ctm: Option<[f64; 6]>,
+    /// A special came since the glyph before (dvipdfmx ends the text
+    /// object for every special, `dvi_do_special`'s `graphics_mode`).
+    pub after_special: bool,
 }
 
 /// A page or form as built.
