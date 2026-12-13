@@ -80,6 +80,11 @@ fn check(tag: &str, src: &str) -> String {
 
 /// [`check`] with `files` (name, bytes) next to `t.tex`.
 fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
+    check_log(tag, src, files).0
+}
+
+/// [`check_with`], returning the "on" statistics and the log.
+fn check_log(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> (String, String) {
     let d = scratch(tag);
     for (n, b) in files {
         std::fs::write(d.join(n), b).unwrap();
@@ -124,7 +129,7 @@ fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
         verify.stats,
         on.stats
     );
-    on.stats
+    (on.stats, off.log)
 }
 
 /// `\measure{W}` measures what a frame adds around a rule of width W, in a
@@ -804,4 +809,34 @@ fn a_control_sequence_skipped_by_a_false_conditional_is_in_the_key() {
     // (review of #2153) calls 2 and 3 replay, and call 4 misses: without
     // this the test passes with nothing replayed
     assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
+#[test]
+fn a_font_identifiers_name_printed_by_a_call_is_in_the_key() {
+    // `\font\bar` of a font already loaded as `\foo` renames the frozen
+    // font identifier in place (`common_ending`: `font_id_text(f):=t`),
+    // with no assignment the call reads and no change to the fonts. A call
+    // that prints the identifier (`\string\the\font`) read its name: the
+    // third call (`\res` as before the second) must print `\bar`. Before
+    // the name was keyed it replayed the second's `\foo` (TeX Live 2026
+    // pdfTeX: `[\foo] [\foo] [\bar] [\bar] [\bar]`; x-review on #2188).
+    // The fifth, under the same name and `\res` as the fourth, is the
+    // fourth's
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let (s, log) = check_log(
+        "font-id-text",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure{\\begingroup\\setbox0\\hbox{}\\xdef\\res{\\expandafter\\string\\the\\font}\\endgroup}\n\
+         \\font\\foo=cmr10 at 11.5pt \\foo \\measure\\message{[\\res]}\\measure\\message{[\\res]}\n\
+         \\font\\bar=cmr10 at 11.5pt \\bar \\measure\\message{[\\res]}\\measure\\message{[\\res]}\\measure\\message{[\\res]}\\end\n",
+        &[("cmr10.tfm", tfm)],
+    );
+    assert!(
+        log.contains("[\\foo] [\\foo] [\\bar] [\\bar] [\\bar]"),
+        "{log}"
+    );
+    assert_eq!(stat(&s, "hits"), 1, "{s}");
 }
