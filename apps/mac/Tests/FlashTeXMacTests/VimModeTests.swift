@@ -198,6 +198,45 @@ final class VimModeTests: XCTestCase {
         XCTAssertEqual(text, "a\nc\nb\n")
     }
 
+    /// #2789: `q`/`@` record and play macros, `R` is replace mode, and `*`
+    /// off a word searches the next keyword on the line. Before, `q` and `R`
+    /// were dropped and the keys after them ran as commands (`qaA!<Esc>q`
+    /// typed `A!` after the caret).
+    func testMacrosReplaceModeAndStarOffAWord() {
+        load("\\section{One}\n\\section{Two}\n\\section{Three}\n")
+        type("qaA!<Esc>jq")
+        XCTAssertEqual(text, "\\section{One}!\n\\section{Two}\n\\section{Three}\n")
+        XCTAssertEqual(mode, .normal)
+        type("@a")
+        XCTAssertEqual(text, "\\section{One}!\n\\section{Two}!\n\\section{Three}\n")
+        type("@@")
+        XCTAssertEqual(text, "\\section{One}!\n\\section{Two}!\n\\section{Three}!\n")
+        type("u")
+        XCTAssertEqual(text, "\\section{One}!\n\\section{Two}!\n\\section{Three}\n", "undo takes back one play")
+
+        // R: overwrite, insert past the line's end, Backspace restores.
+        load("new line\n\\end{itemize}\n")
+        type("RXY<Esc>")
+        XCTAssertEqual(text, "XYw line\n\\end{itemize}\n")
+        XCTAssertEqual(caret, 1)
+        XCTAssertEqual(mode, .normal)
+        type("j0RZZ<Esc>")
+        XCTAssertEqual(text, "XYw line\nZZnd{itemize}\n")
+        load("ab\n")
+        type("Rxyz<BS><BS><Esc>")
+        XCTAssertEqual(text, "xb\n", "Backspace puts back what R overwrote, and removes what it appended")
+        load("abcd\n")
+        type("RXY<Esc>l.")
+        XCTAssertEqual(text, "XYXY\n", ". repeats the replacement")
+
+        // * on the `\` of `\section`: the next keyword on the line, `section`.
+        load("\\section{One}\n\\section{Two}\n")
+        type("*")
+        XCTAssertEqual(caret, ("\\section{One}\n\\" as NSString).length)
+        type("x")
+        XCTAssertEqual(text, "\\section{One}\n\\ection{Two}\n")
+    }
+
     func testBasicMotionsWithCounts() {
         load("hello world\nsecond line\nthird")
         type("3l"); XCTAssertEqual(caret, 3)
