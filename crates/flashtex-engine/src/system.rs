@@ -1906,7 +1906,9 @@ pub fn refresh_disk_dirs() {
 }
 
 /// The lookup memo's deferred span (`FileResolver::defer_memo`): on for a
-/// compile from the format, off (each new lookup remembered then) after it.
+/// compile from the format or a document's open from its persisted S₀ (in a
+/// process whose memo has none of its lookups yet), off (each new lookup
+/// remembered then) after it.
 pub fn defer_lookup_memo(on: bool) {
     // (a resolver made inside the span starts it: `with_resolver`)
     DEFER_MEMO.store(on, std::sync::atomic::Ordering::Relaxed);

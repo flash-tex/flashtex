@@ -202,8 +202,9 @@ pub trait FileResolver: Send {
     fn refresh_disk_dirs(&mut self) {}
     /// From `true` to `false`, a span in which the resolver's lookup memo
     /// makes no entry for a new lookup, only notes its key: a compile from
-    /// the format (`incr::Session::cold`), whose lookups are nearly all
-    /// new and whose repeats are cheap for kpathsea, and on whose path to
+    /// the format (`incr::Session::cold`) or an open from a persisted S₀
+    /// (`incr::Session::open_s1`, a new process's), whose lookups are nearly
+    /// all new and whose repeats are cheap for kpathsea, and on whose path to
     /// the first page the memo's proofs cost more than they save. At
     /// `false` each key noted is looked up again and remembered as a miss
     /// then would be (`Memo`, "Deferred"). By default nothing is memoized.
@@ -901,7 +902,7 @@ mod kpse {
     /// an element of the path is not `!!` but has an `ls-R`.
     ///
     /// **Deferred** ([`FileResolver::defer_memo`], a compile from the
-    /// format). Making an entry costs a listing of every directory searched
+    /// format, or an open from a persisted S₀ in a new process). Making an entry costs a listing of every directory searched
     /// and kpathsea's database checks, and checking one a drain of the file
     /// events and a signature per directory: on a cold open about 5% of the
     /// instructions to the first page, for lookups that are nearly all new

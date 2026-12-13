@@ -4177,7 +4177,12 @@ impl Session {
         g.layer().preamble_line_s = self.opts.preamble_line_s;
         g.layer().segment_hold = self.opts.segment_hold;
         g.layer().observer = Some(Box::new(obs));
-        let status = g.resume_to_end().inspect_err(|_| {
+        // (its new lookups remembered after it, off the first page's path,
+        // as after a run from the format: `resolver::Memo`, "Deferred")
+        system::defer_lookup_memo(true);
+        let status = g.resume_to_end();
+        system::defer_lookup_memo(false);
+        let status = status.inspect_err(|_| {
             system::record_reads_into(None);
         })?;
         let mut rep = Report {

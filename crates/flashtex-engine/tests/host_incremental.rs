@@ -3988,6 +3988,87 @@ fn a_persisted_s0_finds_a_package_installed_since() {
     }
 }
 
+/// An open from a persisted S₀ in a new host runs its body inside the
+/// lookup memo's deferred span (`resolver::Memo`, "Deferred"): its lookups'
+/// entries are made when the span ends, each proving the lookup made then.
+/// A file the body's `\IfFileExists` did not find, made in the project
+/// after that open, is found by the next compile, which equals a scratch
+/// compile; and so is the file removed again.
+#[test]
+fn a_reopen_from_a_persisted_s0_finds_a_file_made_after_it() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s0-open-memo");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    for d in [&proj, &out] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(
+        proj.join("main.tex"),
+        "\\documentclass{article}\n\\begin{document}\nFirst page.\n\\newpage\n\
+         \\IfFileExists{bodyprobe.tex}{\\input{bodyprobe}}{The probe is missing.}\n\
+         \\end{document}\n",
+    )
+    .unwrap();
+    let env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
+    let until_unchanged = |c: &mut Client, view: &mut View, id: &mut i64| {
+        let mut first = None;
+        for _ in 0..4 {
+            *id += 1;
+            let o = compile(c, view, &req(*id, &proj, &out, "main.tex"));
+            let unchanged = o.done.str_field("mode") == Some("unchanged");
+            first.get_or_insert(o);
+            if unchanged {
+                break;
+            }
+        }
+        first.unwrap()
+    };
+    {
+        let host = start_host_env("om-a", &env);
+        let mut c = Client::connect(&host.1).unwrap();
+        let (mut view, mut id) = (View::default(), 0);
+        until_unchanged(&mut c, &mut view, &mut id);
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !stored(&cache, "s0") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = c.bye();
+    }
+    assert!(stored(&cache, "s0"), "no S0 was stored");
+    let host = start_host_env("om-b", &env);
+    let scratch = start_host_env("om-s", &[]);
+    let mut c = Client::connect(&host.1).unwrap();
+    let (mut view, mut id) = (View::default(), 0);
+    let o = until_unchanged(&mut c, &mut view, &mut id);
+    assert_eq!(o.done.str_field("mode"), Some("open"), "{}", o.done);
+    for (k, step) in ["made", "removed"].iter().enumerate() {
+        let probe = proj.join("bodyprobe.tex");
+        if k == 0 {
+            std::fs::write(&probe, "The probe was made after the open.\n").unwrap();
+        } else {
+            std::fs::remove_file(&probe).unwrap();
+        }
+        until_unchanged(&mut c, &mut view, &mut id);
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("{k}"));
+        compare_with_scratch(
+            &scratch.1,
+            &view,
+            &proj,
+            &out,
+            &p2,
+            &o2,
+            "main.tex",
+            &format!("the body's probe file {step} after an open from S0"),
+        );
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Review of #1739: a host opened from a persisted S₀ (`--s0-cache`) has
 /// no checkpoint before S₀, so the whole reads between `\document`'s start
 /// and the anchor (`host::whole_after_arm`, left out of S₀'s key) are
