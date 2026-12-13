@@ -752,6 +752,9 @@ public enum DL3Renderer {
         ctx.setFillColor(black)
         ctx.setStrokeColor(black)
         ctx.setTextDrawingMode(.fill)
+        // Stroked glyphs' pen: a new graphics state's until a LINE_STATE
+        // (§11.4); a FORM starts from it too, whatever pen draws it.
+        setPen(DL3Stroke(width: 1, cap: 0, join: 0, miter: 10, dash: [], phase: 0), in: ctx)
         // The stream's default space (a page's, or a form's where it is
         // drawn): a pattern's space (§4.11).
         let base = ctx.ctm
@@ -948,6 +951,11 @@ public enum DL3Renderer {
             case .strokeAlpha(let a):
                 gs.strokeAlpha = a
                 gs.stroke = alpha(gs.stroke.copy(alpha: 1) ?? gs.stroke, a); ctx.setStrokeColor(gs.stroke)
+            case .lineState(let pen):
+                // Glyphs drawn in mode 1 or 2 are stroked with the context's
+                // pen, in user space: the stream's (graphics state, so
+                // RESTORE gives the one before back).
+                setPen(pen, in: ctx)
             case .fillPattern(let dict, let content, let c):
                 // An uncoloured pattern's colour as a fill colour would be
                 // drawn (the dark appearance maps it alike).
@@ -1277,6 +1285,15 @@ public enum DL3Renderer {
         return p
     }
 
+    /// Sets `pen` (a LINE_STATE, §11.4) as the context's line state.
+    static func setPen(_ s: DL3Stroke, in ctx: CGContext) {
+        ctx.setLineWidth(s.width)
+        ctx.setLineCap(s.cap == 1 ? .round : s.cap == 2 ? .square : .butt)
+        ctx.setLineJoin(s.join == 1 ? .round : s.join == 2 ? .bevel : .miter)
+        ctx.setMiterLimit(s.miter)
+        ctx.setLineDash(phase: s.phase, lengths: s.dash.map { CGFloat($0) })
+    }
+
     static func paint(_ p: DL3Path, page: DL3Page, in ctx: CGContext) {
         let fill = p.paint & (DL3Path.Paint.fill | DL3Path.Paint.fillEvenOdd) != 0
         let evenOdd = p.paint & DL3Path.Paint.fillEvenOdd != 0
@@ -1286,13 +1303,7 @@ public enum DL3Renderer {
         ctx.concatenate(affine(page.matrix(p.matrix)))
         ctx.beginPath()
         ctx.addPath(cgPath(p.segs))
-        if let s = p.stroke {
-            ctx.setLineWidth(s.width)
-            ctx.setLineCap(s.cap == 1 ? .round : s.cap == 2 ? .square : .butt)
-            ctx.setLineJoin(s.join == 1 ? .round : s.join == 2 ? .bevel : .miter)
-            ctx.setMiterLimit(s.miter)
-            ctx.setLineDash(phase: s.phase, lengths: s.dash.map { CGFloat($0) })
-        }
+        if let s = p.stroke { setPen(s, in: ctx) }
         if fill && stroke { ctx.drawPath(using: evenOdd ? .eoFillStroke : .fillStroke) }
         else if fill { ctx.fillPath(using: evenOdd ? .evenOdd : .winding) }
         else { ctx.strokePath() }
