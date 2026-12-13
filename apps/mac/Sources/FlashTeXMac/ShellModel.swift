@@ -722,6 +722,13 @@ final class ShellModel {
         return UntitledDocument.caretUTF16
     }
 
+    /// Which document the editor shows: the entry file and the active tab.
+    /// A reload from disk keeps it (the editor keeps its caret); opening
+    /// another file or switching tabs changes it (SourceEditorView, #2660).
+    var editorDocumentIdentity: String {
+        (documentURL?.standardizedFileURL.path ?? "") + "\u{0}" + activePath
+    }
+
     private func loadUntitledDocument() {
         documents = [.init(path: UntitledDocument.path, text: UntitledDocument.text)]
         activePath = UntitledDocument.path
