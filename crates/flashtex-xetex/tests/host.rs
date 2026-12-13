@@ -3181,6 +3181,15 @@ fn a_reopened_document_follows_edits_after_its_first_paragraph() {
         ("FLASHTEX_UNICODE_INPROCESS", "0"),
     ];
     let want = session(&scratch_env, &[&edited], "scratch");
+    // the control: the same two compiles in one host, without a persisted S₀
+    let _ = std::fs::remove_dir_all(&out);
+    let fresh_cache = dir.join("cache2").to_string_lossy().into_owned();
+    let control = session(
+        &[("FLASHTEX_PIN_CLOCK", "1760000000.5"), ("FLASHTEX_S0_CACHE", fresh_cache.as_str())],
+        &[doc, &edited],
+        "control",
+    );
+    assert!(control[1].1 != control[0].1 && control[1].1 == want[0].1, "control: one host follows the edit");
     assert!(reopened[1].1 != reopened[0].1, "the edit changed the PDF (it kept the text before the edit)");
     assert!(reopened[1].1 == want[0].1, "the edited PDF is a from-scratch compile's");
     let _ = std::fs::remove_dir_all(&dir);
