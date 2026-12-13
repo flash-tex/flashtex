@@ -163,6 +163,9 @@ pub struct Stats {
     /// many differed.
     pub full_verified: u64,
     pub full_differences: u64,
+    /// The word space's checkpoints at the end of the run: the full
+    /// verification leaves none of its own (#2141).
+    pub checkpoints_at_end: u64,
     /// Control sequences a replay entered again (`Op::NewCs`, §12.3).
     pub entered: u64,
     /// K3's macro bodies compared token by token, the comparisons §12.4's
@@ -170,6 +173,11 @@ pub struct Stats {
     pub meanings_walked: u64,
     pub meanings_seen: u64,
     pub seen_cleared: u64,
+    /// Control sequences recordings assigned before reading their meaning
+    /// (not in K3), and those read only as tokens (K3 keeps
+    /// [`Meaning::Token`]), BOX-MEMO.md §17.
+    pub k3_written_first: u64,
+    pub k3_tokens: u64,
     pub abandoned: BTreeMap<String, u64>,
     pub misses: BTreeMap<String, u64>,
     pub verify_details: Vec<String>,
@@ -346,6 +354,26 @@ enum Meaning {
     /// A `\countdef` (and kin) of an e-TeX sparse register: the command,
     /// the register's type and number.
     Sparse(i32, i32, i32),
+    /// A control sequence read only as a token: the control sequence being
+    /// defined (`get_r_token`), a parameter text or a body that is not
+    /// expanded (`scan_toks`), a macro's argument (`macro_call`, scanner
+    /// status `matching`), a conditional's skipped text (`pass_text`,
+    /// `skipping`). There its meaning matters only in being one of
+    /// [`token_matters`]'s or not (BOX-MEMO.md §17).
+    Token,
+}
+
+/// Whether a control sequence read only as a token ([`Meaning::Token`])
+/// acts on what it is read by, by its command `t`: `get_next` checks an
+/// `\outer` one (`check_outer_validity`) and inserts an alignment template
+/// at a `&` or `\cr` (tex.web §336, §342); `scan_toks` takes a `#` as a
+/// parameter (§476, §479); `pass_text` counts the `\if`s and `\fi`s it
+/// skips (§494).
+fn token_matters(t: i32) -> bool {
+    (k::tab_mark..=k::mac_param).contains(&t)
+        || t == k::if_test
+        || t == k::fi_or_else
+        || t >= k::outer_call
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -526,6 +554,10 @@ struct Entry {
     /// packs none leaves it as it was, which a replay must then do too (it
     /// is the state's, not the call's).
     last_badness: Option<i32>,
+    /// The call ended a paragraph (`end_graf`), which sets `error_count` to
+    /// 0 (tex.web §1096) where a replay leaves it: replayed only while the
+    /// count is 0 (BOX-MEMO.md §17, errors).
+    ends_graf: bool,
     last_used: u64,
     hits: u64,
     bytes: usize,
@@ -585,8 +617,8 @@ struct Rec {
     absent: Vec<Vec<i32>>,
     voids: Vec<i32>,
     kr: Vec<(RegId, Vec<i32>)>,
-    /// Registers and control sequences the call assigned globally: read
-    /// after that, they hold what the call put there.
+    /// Registers the call assigned globally: read after that, they hold
+    /// what the call put there.
     gwritten: HashSet<RegId>,
     line_read: bool,
     /// The box registers that hold a box the call put there (or made void
@@ -611,6 +643,8 @@ struct Rec {
     created: Vec<i32>,
     /// The call packed a box (`hpack`, `vpackage`), so it set `last_badness`.
     packed: bool,
+    /// The call ended a paragraph (`flashtex_bm_end_graf`).
+    ends_graf: bool,
     /// Verifying the entry of this index (of `store[cs]`).
     verify: Option<usize>,
 }
@@ -632,14 +666,33 @@ struct State {
 }
 
 /// The recording's hot state, outside `ST`'s `RefCell` borrow: the body's
-/// input level, and which control sequences it has looked at (`seen[p] ==
-/// stamp`), so that `get_next`'s hook costs a load and a compare.
+/// input level, and what it has done with each control sequence (`seen[p]
+/// - stamp`, one of [`SEEN_READ`], [`SEEN_TOKEN`], [`SEEN_WRITTEN`]; any
+/// other value: nothing yet), so that `get_next`'s hook costs a load and a
+/// compare. `stamp` moves on by 4 at each recording.
 #[derive(Default)]
 struct Fast {
     base: i32,
     stamp: u32,
     seen: Vec<u32>,
+    /// The control sequences the recording assigned before it read their
+    /// meaning ([`SEEN_WRITTEN`]), with what each held then, `(p, eq_type,
+    /// equiv)`. A read that finds it there again (an `\endgroup` brought it
+    /// back) is a first read (BOX-MEMO.md §17). A call assigns a few: a
+    /// list searched from its end costs less than a hash.
+    pre: Vec<(i32, i32, i32)>,
+    /// How many control sequences the recording assigned before it read
+    /// them (`Stats::k3_written_first`).
+    written_first: u32,
 }
+
+/// `p`'s meaning is in K3 in full (or it is the macro itself).
+const SEEN_READ: u32 = 0;
+/// `p` was read only as a token: K3 has [`Meaning::Token`].
+const SEEN_TOKEN: u32 = 1;
+/// `p` was assigned before anything read its meaning: what it held is in
+/// `Fast::pre`, and not in the key.
+const SEEN_WRITTEN: u32 = 2;
 
 /// A key by location (`bm_key_by_loc`): each location and its values.
 type KeyByLoc = Vec<(i32, Vec<i32>)>;
@@ -844,6 +897,28 @@ fn next_version(parent: i32, change: [i32; 4]) -> i32 {
     *t.get_or_insert_with(HashMap::new)
         .entry((parent, change))
         .or_insert_with(fresh_version)
+}
+
+/// The number that names font key `key` (`Globals::bm_font_key`): the same
+/// number for the same words and another for any other key, the keys
+/// compared in full (an interned table, as `next_version`'s is; BOX-MEMO.md
+/// §3: no hash stands for a key, so two fonts cannot share a number).
+fn font_key_number(key: Vec<u64>) -> i32 {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static TABLE: Mutex<Option<HashMap<Box<[u64]>, i32>>> = Mutex::new(None);
+    let mut t = TABLE.lock().unwrap_or_else(|e| e.into_inner());
+    let t = t.get_or_insert_with(HashMap::new);
+    let n = t.len() as i32;
+    *t.entry(key.into_boxed_slice()).or_insert(n)
+}
+
+thread_local! {
+    /// The font first made at each font number on this thread, by its key's
+    /// number (`font_key_number`; `Globals::flashtex_bm_font_new`). An entry
+    /// is never replaced: a version that no font made at `f` has changed
+    /// then says that `f`, if it is there, is this font.
+    static FONT_FIRST: RefCell<HashMap<i32, i32>> = RefCell::new(HashMap::new());
 }
 
 thread_local! {
@@ -1224,6 +1299,21 @@ fn pop_used_up(g: &mut Globals) {
     {
         g.end_token_list();
     }
+}
+
+/// A stored image was put into `g`: the host's S₀ or S₁, read from a file
+/// that any process may have written (`host::read_s0`,
+/// `host::s1::File::load_into`). The image holds its writer's version
+/// words, and a version is a number of the process that took it
+/// (`fresh_version` counts from 1 in each): here it would be equal to a
+/// version this process gives another state, the first font change after
+/// an open at the latest (it gave `next_version` its first number, which
+/// was the stored one's), and a call recorded before the change replayed
+/// after it. So the state just read is named afresh, before its checkpoint
+/// is taken: nothing this process recorded describes it (lane F-FONTKEY).
+pub fn opened(g: &mut Globals) {
+    g.bm_font_version = fresh_version();
+    g.bm_hyph_version = fresh_version();
 }
 
 pub fn after_restore(g: &mut Globals) {
@@ -1943,6 +2033,9 @@ impl Globals {
     /// Whether the meaning of `p` is `m` ([`bm_meaning`](Self::bm_meaning)
     /// compared in place, without copying a macro's tokens).
     fn bm_meaning_is(&self, p: i32, m: &Meaning) -> bool {
+        if let Meaning::Token = m {
+            return !token_matters(self.bm_eq(p).hh().b0());
+        }
         if let Meaning::Name(n) = m {
             // A location of the hash's chains holds the name `id_lookup`
             // finds there: it enters a name only where it found none, in
@@ -2434,6 +2527,14 @@ impl Globals {
         self.bm_with_rec(|r| r.packed = true);
     }
 
+    /// A recording ended a paragraph (`end_graf` set `error_count` to 0;
+    /// changes/boxmemo.ch): its entry is replayed only while the count is 0.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_end_graf(&mut self) {
+        self.bm_with_rec(|r| r.ends_graf = true);
+    }
+
     /// A recording made object `n` (a `\pdfstartlink`'s `pdf_new_objnum`;
     /// changes/boxmemo.ch): a replay makes its own.
     #[cold]
@@ -2449,6 +2550,137 @@ impl Globals {
     #[inline(never)]
     pub fn flashtex_bm_font_set(&mut self, n: i32, a: i32, b: i32, v: i32) {
         self.bm_font_version = next_version(self.bm_font_version, [n, a, b, v]);
+    }
+
+    /// Font `f` was made (`read_font_info`, pdfTeX's `auto_expand_font`,
+    /// `letter_space_font`, `copy_font_info`; lane AUDIT-SPANS), and `w` is
+    /// the first word of `font_info` made for it. A font number names a font
+    /// only in its timeline: an edit's restore takes the fonts made after
+    /// its checkpoint away, and the run after it may make another font at
+    /// the same number, while the version, which names only the changes
+    /// made to fonts (`\hyphenchar` on each, as NFSS sets it), stays what
+    /// it was. So a font is named by what it is (`bm_font_key`, compared in
+    /// full), and the first font made at each number on this thread leaves
+    /// the version alone (a cold run's calls keep their hits across its
+    /// font loads), while another one at that number is a change, named by
+    /// the number and the key: two states with one version made the same
+    /// fonts at the same numbers.
+    ///
+    /// The first font stays the first (lane F-FONTKEY): were the entry
+    /// replaced by the latest font, a timeline that made that one again
+    /// would leave the version alone too, and one version would name two
+    /// fonts at `f`.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_font_new(&mut self, f: i32, w: i32) {
+        if f == k::null_font {
+            // (`letter_space_font` when its `read_font_info` found no file:
+            // it then writes on the null font, which no key describes)
+            self.bm_font_version = fresh_version();
+            return;
+        }
+        let id = font_key_number(self.bm_font_key(f, w));
+        let other = FONT_FIRST.with(|t| *t.borrow_mut().entry(f).or_insert(id) != id);
+        if other {
+            self.bm_font_version = next_version(self.bm_font_version, [-3, f, id, 0]);
+        }
+    }
+
+    /// What font `f` is, as the place that made it left it, by value and in
+    /// full (lane F-FONTKEY; it was a 64-bit hash of some of this, which
+    /// two fonts could share, and which left the ligature and kerning
+    /// program, the kerns and the extensible recipes out):
+    /// - its name and area, by their characters;
+    /// - every entry the font arrays hold for it: sizes, check sum,
+    ///   `\hyphenchar` and `\skewchar` (a load takes them from the
+    ///   defaults), the boundary characters, the nine bases and
+    ///   `bchar_label` as they are (places in `font_info`: an expanded font
+    ///   shares its parent's characters, heights, depths, programs and
+    ///   parameters, and the places say whose they are), pdfTeX's font type
+    ///   and expansion entries, and its local fonts when it is a virtual
+    ///   font (a letter-spaced font's is the font it spaces);
+    /// - every word of `font_info` made for it, `w` to `fmem_ptr`: for a
+    ///   font read or copied all of it (character words, widths, heights,
+    ///   depths, italic corrections, the ligature and kerning program, the
+    ///   kerns, the extensible recipes and the parameters), for an expanded
+    ///   font its widths, italic corrections and kerns.
+    ///
+    /// Left out: `font_glue` (a call that shares a font's glue keys its
+    /// fields, `Entry::font_glues`) and what only a shipout reads or sets
+    /// (`font_used`, the PDF resource entries, a virtual font's packets).
+    fn bm_font_key(&self, f: i32, w: i32) -> Vec<u64> {
+        let fu = f as usize;
+        let n = |x: i32| x as u32 as u64;
+        let end = self.fmem_ptr.max(w);
+        let mut k: Vec<u64> = Vec::with_capacity(64 + (end - w) as usize);
+        for s in [self.font_name[fu], self.font_area[fu]] {
+            if s >= 0 && s < self.str_ptr {
+                let (a, b) = (self.str_start[s as usize], self.str_start[s as usize + 1]);
+                k.push(n(b - a));
+                k.extend((a..b).map(|i| n(self.str_pool[i as usize])));
+            } else {
+                // (no length is this large)
+                k.push(u64::MAX);
+                k.push(n(s));
+            }
+        }
+        k.extend(
+            [
+                self.font_size[fu],
+                self.font_dsize[fu],
+                self.font_check[fu].0 as i32,
+                self.font_params[fu],
+                self.font_bc[fu],
+                self.font_ec[fu],
+                self.hyphen_char[fu],
+                self.skew_char[fu],
+                self.font_bchar[fu],
+                self.font_false_bchar[fu],
+                self.bchar_label[fu],
+                self.char_base[fu],
+                self.width_base[fu],
+                self.height_base[fu],
+                self.depth_base[fu],
+                self.italic_base[fu],
+                self.lig_kern_base[fu],
+                self.kern_base[fu],
+                self.exten_base[fu],
+                self.param_base[fu],
+                self.pdf_font_type[fu],
+                self.pdf_font_blink[fu],
+                self.pdf_font_elink[fu],
+                self.pdf_font_stretch[fu],
+                self.pdf_font_shrink[fu],
+                self.pdf_font_step[fu],
+                self.pdf_font_expand_ratio[fu],
+                self.pdf_font_auto_expand[fu] as i32,
+                self.pdf_font_lp_base[fu],
+                self.pdf_font_rp_base[fu],
+                self.pdf_font_ef_base[fu],
+                self.pdf_font_kn_bs_base[fu],
+                self.pdf_font_st_bs_base[fu],
+                self.pdf_font_sh_bs_base[fu],
+                self.pdf_font_kn_bc_base[fu],
+                self.pdf_font_kn_ac_base[fu],
+                self.vf_default_font[fu],
+                self.vf_local_font_num[fu],
+            ]
+            .map(n),
+        );
+        let (d, m) = (self.vf_default_font[fu], self.vf_local_font_num[fu]);
+        for i in d..d.saturating_add(m) {
+            for a in [&self.vf_e_fnts, &self.vf_i_fnts] {
+                k.push(if i >= 0 && (i as usize) < a.len() {
+                    n(a[i as usize])
+                } else {
+                    u64::MAX
+                });
+            }
+        }
+        k.push(n(w));
+        k.push(n(end - w));
+        k.extend((w..end).map(|i| self.font_info[i as usize].0));
+        k
     }
 
     #[cold]
@@ -2483,11 +2715,20 @@ impl Globals {
         }
         let m = mode();
         ST.with(|s| s.borrow_mut().stats.offers += 1);
-        // preconditions (K6)
+        // preconditions (K6). `error_count` (BOX-MEMO.md §17, errors): a
+        // call that ends a paragraph (a `\parbox`, a `\vbox` of text) sets
+        // it to 0 (`end_graf`, tex.web §1096), which a replay does not.
+        // Replayed after a scrolled error, the count stayed where the normal
+        // path makes it 0, and the hundredth error came early. Such an
+        // entry (`ends_graf`, which the recording learns from `end_graf`
+        // itself) is replayed only at 0, where the reset changes nothing;
+        // any other is replayed at any count. No call is recorded while the
+        // count is not 0 (below).
         let globaldefs = self.bm_eq(INT_BASE + k::global_defs_code).int();
         if globaldefs != 0 || self.after_token != 0 {
             return self.bm_miss("Preconditions");
         }
+        let errors = self.error_count != 0;
         let k1 = self.bm_k1(cs, n);
         // the body or an argument longer than `MAX_LIST` is `-2` (no token,
         // length or other marker is), which every other such list would
@@ -2529,6 +2770,7 @@ impl Globals {
                     continue;
                 }
                 if e.hash != hash
+                    || (errors && e.ends_graf)
                     || e.k1 != k1
                     || e.ctx != ctx
                     || e.k4 != k4_now
@@ -2605,6 +2847,12 @@ impl Globals {
                 self.back_input();
             }
             return;
+        }
+        // (a recording at a nonzero count would be abandoned if the call
+        // ended a paragraph, and keyed as doomed without the count: the
+        // same call at 0 would then never be recorded)
+        if errors {
+            return self.bm_miss("Errors");
         }
         if let Some(i) = partial {
             why = "Meanings";
@@ -2719,6 +2967,7 @@ impl Globals {
             ops: vec![],
             created: vec![],
             packed: false,
+            ends_graf: false,
             verify,
         };
         // the macro's own meaning is part of K1; mark it seen
@@ -2727,13 +2976,15 @@ impl Globals {
         FAST.with(|f| {
             let mut f = f.borrow_mut();
             f.base = base;
-            f.stamp = f.stamp.wrapping_add(1);
+            f.stamp = f.stamp.wrapping_add(4);
             if f.stamp == 0 || f.seen.len() < size {
                 f.seen = vec![0; size];
-                f.stamp = 1;
+                f.stamp = 4;
             }
             let st = f.stamp;
-            f.seen[cs as usize] = st;
+            f.seen[cs as usize] = st + SEEN_READ;
+            f.pre.clear();
+            f.written_first = 0;
         });
         ST.with(|s| {
             let mut s = s.borrow_mut();
@@ -2753,7 +3004,7 @@ impl Globals {
         let Some(rec) = rec else { return };
         if rec.verify.is_some() {
             if let Some(fv) = FULL.with(|f| f.borrow_mut().take()) {
-                self.retain_checkpoints(&|id| id != fv.ck);
+                self.drop_checkpoint(fv.ck);
             }
         }
         if dbg {
@@ -2834,6 +3085,7 @@ impl Globals {
                     rs_locs: vec![],
                     ops: vec![],
                     last_badness: None,
+                    ends_graf: rec.ends_graf,
                     last_used: now,
                     hits: 0,
                     bytes,
@@ -2858,30 +3110,101 @@ impl Globals {
         ST.with(|s| s.borrow_mut().rec.as_mut().map(f))
     }
 
-    /// First access to control sequence `p` (read, or write before it).
-    fn bm_note_cs(&mut self, p: i32) {
+    fn bm_set_seen(p: i32, state: u32) {
+        FAST.with(|f| {
+            let mut f = f.borrow_mut();
+            let st = f.stamp;
+            f.seen[p as usize] = st + state;
+        });
+    }
+
+    /// The recording reads control sequence `p`'s meaning: in full, or only
+    /// as a token (`token`, [`Meaning::Token`]). Its meaning is an input,
+    /// part of K3, at the first such read before any assignment to `p`,
+    /// and at the first after an `\endgroup` brought back what `p` held
+    /// before the call (BOX-MEMO.md §17).
+    fn bm_note_cs(&mut self, p: i32, token: bool) {
         if !Self::bm_is_cs(p) {
             return;
         }
-        let seen = FAST.with(|f| {
-            let mut f = f.borrow_mut();
-            let st = f.stamp;
-            let e = &mut f.seen[p as usize];
-            let was = *e == st;
-            *e = st;
-            was
+        let d = FAST.with(|f| {
+            let f = f.borrow();
+            f.seen[p as usize].wrapping_sub(f.stamp)
         });
-        if seen {
+        self.bm_note_cs_seen(p, token, d);
+    }
+
+    /// [`bm_note_cs`](Self::bm_note_cs) once `seen[p] - stamp` is `d`.
+    fn bm_note_cs_seen(&mut self, p: i32, token: bool, d: u32) {
+        if d == SEEN_READ || (d == SEEN_TOKEN && token) {
+            return;
+        }
+        let w = self.bm_eq(p).hh();
+        let (t, e) = (w.b0(), w.rh());
+        if d == SEEN_WRITTEN {
+            // the call's own value, unless it is the one from before
+            let back = FAST.with(|f| {
+                f.borrow()
+                    .pre
+                    .iter()
+                    .rev()
+                    .find(|x| x.0 == p)
+                    .is_some_and(|x| x.1 == t && x.2 == e)
+            });
+            if !back {
+                return;
+            }
+        }
+        if token && !token_matters(t) {
+            Self::bm_set_seen(p, SEEN_TOKEN);
+            self.bm_with_rec(|r| r.k3.push((p, Meaning::Token)));
             return;
         }
         match self.bm_meaning(p) {
             Some(m) => {
+                Self::bm_set_seen(p, SEEN_READ);
                 self.bm_with_rec(|r| {
                     r.k3.push((p, m));
                 });
             }
             None => self.bm_abort("SparseMeaning"),
         }
+    }
+
+    /// The recording assigns control sequence `p` (`flashtex_bm_def`, before
+    /// the change). If nothing read its meaning yet, what it holds is not an
+    /// input: the replay's `eq_define` & co. treat whatever is there as the
+    /// normal path did (BOX-MEMO.md §17).
+    ///
+    /// `fin`: the assignment is global or at the call's own level. Then
+    /// what `p` held before the call never comes back inside it (no group
+    /// of the call saved it: `unsave` at the call's own groups restores the
+    /// call's values, and keeps a global one), so no later read keys it.
+    /// Without this, a later local `\def` whose token list landed where the
+    /// overwritten one was freed (the free list hands back the node it was
+    /// just given) looked like that value come back and keyed the call's
+    /// own meaning: `\@ifnextchar`'s `\reserved@b` in beamer's
+    /// `\usebeamercolor`, a miss at every offer.
+    fn bm_note_cs_write(&mut self, p: i32, fin: bool) {
+        let w = self.bm_eq(p).hh();
+        FAST.with(|f| {
+            let mut f = f.borrow_mut();
+            let st = f.stamp;
+            let d = f.seen[p as usize].wrapping_sub(st);
+            if d == SEEN_READ {
+                return;
+            }
+            if d != SEEN_WRITTEN {
+                f.written_first += 1;
+            }
+            if fin {
+                f.seen[p as usize] = st + SEEN_WRITTEN;
+                f.pre.retain(|x| x.0 != p);
+            } else if d != SEEN_WRITTEN {
+                f.seen[p as usize] = st + SEEN_WRITTEN;
+                f.pre.push((p, w.b0(), w.rh()));
+            }
+        });
     }
 
     /// `get_next` popped a used-up token list, during a recording. When it
@@ -2901,19 +3224,26 @@ impl Globals {
     /// about a third of an edited page's instructions there (lane
     /// EDITED-PAGE). A read past the call anywhere else -- a primitive's
     /// look-ahead, a macro's parameters, an expansion's scan -- still
-    /// abandons it (`flashtex_bm_next`).
+    /// abandons it, here: `get_next` goes on to read the token after the
+    /// call. `flashtex_bm_next`'s level test alone missed one that came
+    /// from a parameter of the macro the call is in (`\\let#1= ` as the
+    /// body's end, called as `\\measure\\x#1`, expl3's `\\cs_set_eq:NN`): its
+    /// `out_param` pushes the argument's list at the body's old level, and
+    /// the recording took the value `\\let` read there as its own (lane
+    /// AUDIT-MATH).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_popped(&mut self) {
         let Some(base) = self.bm_with_rec(|r| r.base) else {
             return;
         };
-        if self.input_ptr < base
-            && self.bm_at_switch
-            && self.expand_depth_count == 0
-            && self.scanner_status == k::normal
-        {
-            self.bm_finish(None);
+        if self.input_ptr < base {
+            if self.bm_at_switch && self.expand_depth_count == 0 && self.scanner_status == k::normal
+            {
+                self.bm_finish(None);
+            } else {
+                self.bm_abort("Level");
+            }
         }
     }
 
@@ -2921,18 +3251,38 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_next(&mut self) {
-        let base = FAST.with(|f| f.borrow().base);
+        let p = self.cur_cs;
+        // the body's level, and (one borrow) what the recording did with `p`
+        let (base, d) = FAST.with(|f| {
+            let f = f.borrow();
+            let d = if Self::bm_is_cs(p) {
+                f.seen[p as usize].wrapping_sub(f.stamp)
+            } else {
+                SEEN_READ
+            };
+            (f.base, d)
+        });
         if self.input_ptr < base {
             return self.bm_abort("Level");
         }
         if self.cur_input.state_field != TOKEN_LIST {
             return self.bm_abort("File");
         }
-        if self.cur_cs != 0 {
+        if p != 0 {
             if self.cur_cmd == k::top_bot_mark {
                 return self.bm_abort("Mark");
             }
-            self.bm_note_cs(self.cur_cs);
+            if d == SEEN_READ {
+                return;
+            }
+            // `get_next`'s callers that look only at the token: those that
+            // set `intr_weak` (changes/intrinsics.ch: `get_r_token`, and
+            // `scan_toks` reading a parameter text or a body it does not
+            // expand), `macro_call` matching an argument, `pass_text`
+            let token = self.intr_weak
+                || self.scanner_status == k::matching
+                || self.scanner_status == k::skipping;
+            self.bm_note_cs_seen(p, token, d);
         }
     }
 
@@ -2942,7 +3292,7 @@ impl Globals {
     pub fn flashtex_bm_read(&mut self, p: i32) {
         // a name not found is noted by `flashtex_bm_id`
         if p != UNDEFINED_CS {
-            self.bm_note_cs(p);
+            self.bm_note_cs(p, false);
         }
     }
 
@@ -2965,7 +3315,7 @@ impl Globals {
                     r.k3.push((p, Meaning::Name(name)));
                 }
             });
-            return self.bm_note_cs(p);
+            return self.bm_note_cs(p, false);
         }
         let name: Vec<i32> = (j..j + l).map(|i| self.buffer[i as usize]).collect();
         self.bm_with_rec(|r| {
@@ -3236,23 +3586,20 @@ impl Globals {
         }
         // The old value of what an assignment overwrites is not an input:
         // the replay's own `eq_define` & co. treat whatever is there as the
-        // normal path did. A global assignment makes later reads the call's
-        // own; a local one is undone when its group ends, and a later read
-        // then sees the old value, so that value is keyed now.
-        if global || outer {
+        // normal path did. A control sequence's is kept aside, and a later
+        // read that finds it again (brought back by an `\endgroup`) keys it
+        // then (`bm_note_cs`, BOX-MEMO.md §17). For a register: a global
+        // assignment makes later reads the call's own; a local one is
+        // undone when its group ends, and a later read then sees the old
+        // value, so that value is keyed now.
+        if Self::bm_is_cs(p) {
+            self.bm_note_cs_write(p, global || outer);
+        } else if global || outer {
             if Self::bm_is_register(p) {
                 self.bm_with_rec(|r| r.gwritten.insert(RegId::Eqtb(p)));
-            } else if Self::bm_is_cs(p) {
-                FAST.with(|f| {
-                    let mut f = f.borrow_mut();
-                    let st = f.stamp;
-                    f.seen[p as usize] = st;
-                });
             }
         } else if Self::bm_is_register(p) {
             self.bm_note_reg(RegId::Eqtb(p));
-        } else {
-            self.bm_note_cs(p);
         }
         if !self.bm_rec_on {
             return;
@@ -3555,18 +3902,45 @@ impl Globals {
         .contains(&c)
         {
             false
+        } else if (c == k::par_end || c == k::math_shift)
+            && self.nest_ptr == outer
+            && self.cur_list.mode_field == k::hmode
+        {
+            // the paragraph the call was made in ends (`end_graf`, or a
+            // display's `line_break`, tex.web §1096, §1145): `pop_nest`
+            // frees its head, which the next paragraph's `push_nest` takes
+            // back from `get_avail`, so the end check would find the same
+            // list where its lines and `\\parskip` went to the enclosing
+            // one (#2268). (In a paragraph the call may append nothing, so
+            // this costs no replay.)
+            false
         } else if c == k::leader_ship {
             chr != k::a_leaders - 1
         } else if c == k::remove_item || c == k::set_aux {
             self.nest_ptr > outer
-        } else if c == k::make_box {
-            if chr == k::vsplit_code {
-                false
-            } else if chr == k::last_box_code {
-                self.nest_ptr > outer
-            } else {
-                true
-            }
+        } else {
+            // (`\\lastbox` and `\\vsplit`: `flashtex_bm_begin_box`, which
+            // `\\setbox`, `\\raise` and the other box contexts reach too)
+            true
+        };
+        if !ok {
+            self.bm_abort("Command");
+        }
+    }
+
+    /// `begin_box`, during a recording, for every box context: a command
+    /// (`\\lastbox`), `\\setbox`, `\\raise` and kin, `\\leaders`. `\\vsplit`
+    /// is refused; `\\lastbox` may take a box only off a list the call made
+    /// (tex.web §1080: the box leaves the list, and `\\setbox` may free it
+    /// at the end of a group).
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_begin_box(&mut self) {
+        let outer = self.bm_with_rec(|r| r.start.nest_ptr).unwrap_or(i32::MAX);
+        let ok = if self.cur_chr == k::vsplit_code {
+            false
+        } else if self.cur_chr == k::last_box_code {
+            self.nest_ptr > outer
         } else {
             true
         };
@@ -3944,6 +4318,7 @@ impl Globals {
                 rs_locs,
                 ops: rec.ops,
                 last_badness,
+                ends_graf: rec.ends_graf,
                 last_used: now,
                 hits: 0,
                 bytes,
@@ -3975,8 +4350,15 @@ impl Globals {
                     bytes
                 );
             }
+            let tokens = entry
+                .k3
+                .iter()
+                .filter(|(_, m)| matches!(m, Meaning::Token))
+                .count() as u64;
             insert_entry(&mut s, rec.cs, entry);
             s.stats.committed += 1;
+            s.stats.k3_tokens += tokens;
+            s.stats.k3_written_first += FAST.with(|f| f.borrow().written_first) as u64;
         });
         write_stats(false);
     }
@@ -4149,7 +4531,7 @@ impl Globals {
         })();
         self.best_page_break = bpb;
         let ck = fv.ck;
-        self.retain_checkpoints(&|id| id != ck);
+        self.drop_checkpoint(ck);
         let fail = with_config(|c| c.verify_fail);
         ST.with(|s| {
             let mut s = s.borrow_mut();
@@ -4401,6 +4783,8 @@ impl Globals {
 
     /// The end of the run: the statistics.
     pub fn flashtex_bm_finish(&mut self) {
+        let n = self.arena.checkpoint_ids().len() as u64;
+        ST.with(|s| s.borrow_mut().stats.checkpoints_at_end = n);
         write_stats(true);
     }
 }
