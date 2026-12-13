@@ -141,6 +141,9 @@ length 0, is a corrupt stream: the reader stops (§7).
   happens for a `COMPILE` that allowed tools, which a 3.1 client never sends.
 - **`shading`** (2026-12-12, lane ph-deck): the SHADING item (§4.8),
   sent only to a client that accepts it, so it needs no minor number.
+- **`alpha`** (2026-12-12, lane ph-deck): FILL_ALPHA and STROKE_ALPHA from
+  the LaTeX host (§4.9), for a client that accepts them alone, without the
+  rest of `color-spaces`; no minor number either.
 - **`progress-v1`** (2026-10-03): the `PROGRESS` heartbeat (§6.8),
   capability-gated like `diag-v1`, so it needs no minor number: a client
   that does not accept it sees nothing new.
@@ -292,8 +295,8 @@ executes them in order; the state they set is sticky:
 | `0x0E` | UNSUPPORTED | `u32 n` | entry n of `UNSUPPORTED` was skipped here |
 | `0x0F` | FILL_COLOR_CS | `u32 cs, u8 n, f64[n]` | 3.3 (`accept` `color-spaces`): the fill colour in colour space `cs` of `COLORSPACES` (§11.3) |
 | `0x10` | STROKE_COLOR_CS | `u32 cs, u8 n, f64[n]` | 3.3: the same, for stroking |
-| `0x11` | FILL_ALPHA | `f64 a` | 3.3 (`color-spaces`): constant fill alpha, the PDF's `ca` (§11.3) |
-| `0x12` | STROKE_ALPHA | `f64 a` | 3.3 (`color-spaces`): constant stroke alpha, the PDF's `CA` |
+| `0x11` | FILL_ALPHA | `f64 a` | 3.3 (`color-spaces` or `alpha`): constant fill alpha, the PDF's `ca` (§11.3, §4.9) |
+| `0x12` | STROKE_ALPHA | `f64 a` | 3.3 (`color-spaces` or `alpha`): constant stroke alpha, the PDF's `CA` |
 | `0x13` | LINE_STATE | `f64 width, u8 cap, u8 join, f64 miter, u16 k, f64[k] dash, f64 phase` | 3.3 (`accept` `line-state`): the line state stroked glyphs use (text render modes 1 and 2; §11.4) |
 | `0x14` | SHADING | `u32 matrix, u32 len, u8[len] dict` | (`accept` `shading`) paint the clip with a PDF shading, as `sh` does (§4.8) |
 
@@ -428,8 +431,9 @@ keys it with the forms' hashes too.
 ### 4.7 Flags
 
 - **INCOMPLETE**: the stream used something v3 cannot express; the
-  `UNSUPPORTED` section says what (`gs` — transparency or other extended
-  graphics state, `sh` — a shading SHADING does not carry or a client did
+  `UNSUPPORTED` section says what (`gs` — an extended graphics state the
+  engine could not read, `gs /SMask` and the like — one with a key v3 does
+  not carry (§4.9), `sh` — a shading SHADING does not carry or a client did
   not accept (§4.8), `inline image`, a pattern or separation
   colour space, `Tr 4–7` — text clipping, an XObject that is not pdfTeX's
   `/Im` or `/Fm`, an unknown operator), and an `UNSUPPORTED` item marks
@@ -473,6 +477,40 @@ the streams it is sent each SHADING is an UNSUPPORTED item for `sh` and the
 stream is INCOMPLETE, as before; the header's `hash` is the full stream's
 (a function of it). A display-list file (`FLASHTEX_DISPLAY_LIST`) carries
 SHADING unless `FLASHTEX_DISPLAY_LIST_ACCEPT` is set and does not list it.
+
+### 4.9 Constant alpha from the LaTeX host (`alpha`)
+
+pgf (TikZ's `opacity`, beamer's transparent overlays) sets a constant alpha
+with `gs`: `/pgf@ca0.5 gs` selects an entry of the ExtGState dictionary the
+stream's resources name. The LaTeX host reads that entry and sends what it
+sets as §11.3's FILL_ALPHA (`ca`) and STROKE_ALPHA (`CA`), before the first
+item that paints with it: a glyph, rule or path with the fill or stroke
+colour, an IMAGE or a SHADING with the fill alpha. They are graphics state:
+SAVE/RESTORE scope them, and a stream starts at 1. A FORM drawn where an
+alpha is not 1 is UNSUPPORTED when the form paints with it (§4.3's
+inherited state).
+
+Of an ExtGState entry, v3 carries `ca` and `CA`, and the defaults of `Type`,
+`SMask` (`/None`), `BM` (`/Normal`, `/Compatible`) and `AIS` (`false`). An
+entry with any other key or value (a soft mask, a blend mode, a line width,
+...) is UNSUPPORTED `gs /<key>`; an entry the host cannot read is `gs`.
+
+pgf writes its ExtGState dictionary as one `\pdfobj` at the end of the
+document (`/ExtGState n 0 R` in every page's resources), after the pages
+that use it. The host keeps the bytes of each raw object pdfTeX writes; a
+page or form shipped before its ExtGState object was written in that run is
+sent as the host can read it then (from the object as an earlier compile
+wrote it, else UNSUPPORTED `gs`), and **sent again when pdfTeX writes the
+object**, if that changes it (§6.4: a page that arrives again replaces the
+earlier one), before `DONE`. A compile stopped before the end of the
+document leaves its pages as first sent.
+
+**Negotiation.** The host lists `alpha` in its `capabilities`. A client
+that draws FILL_ALPHA and STROKE_ALPHA lists `alpha` (or `color-spaces`)
+in its `HELLO` `accept`; one that lists neither never receives the opcodes:
+each is an UNSUPPORTED item for `gs` and the stream is INCOMPLETE; the
+header's `hash` is the full stream's. A display-list file carries them
+unless `FLASHTEX_DISPLAY_LIST_ACCEPT` is set and lists neither.
 
 ## 5. Resources
 
@@ -570,6 +608,7 @@ JSON, before the first `PAGE` that draws it:
 | `width`, `height` | pixels (PDF: the box, in bp) |
 | `rotate`, `x_res`, `y_res` | as pdfTeX read them |
 | `page`, `page_box`, `orig_x`, `orig_y` | PDF only: the page included, the box (`media`, `crop`, `bleed`, `trim`, `art`) and its origin |
+| `group` | optional, PDF only: `true` when the form is a transparency group (below) |
 | `color_space` | optional, PNG and JPEG: the colour space the host's PDF gives the samples when it is not their Device space (below) |
 
 `color_space` (optional; absent: DeviceGray, DeviceRGB or DeviceCMYK by the
@@ -598,6 +637,12 @@ page with `/Rotate` 90, 180 or 270 also has pdfTeX's form `/Matrix` (the page
 turned clockwise about its box, the turned box keeping its lower-left
 corner). So: apply the matrix, then the form matrix if rotated, clip to the
 box, and draw the page's content stream as it is. All four values are bp.
+`group` is `true` when the form has a `/Group`: the `\pdfximage attr` gives
+it one (graphicx gives every included PDF `/Group <</S /Transparency /K
+false /I false>>`) or the page has one, which pdfTeX copies. Core Graphics
+paints such a form as a transparency layer, begun before the box clip;
+drawn without one, an included page's shadings and antialiased edges came
+out up to 4 levels off (beamer's lecture example's logo, on every page).
 *Note (2026-10-03, lane INFDESC-APP):* `flashtex-host` currently sends
 `width`, `height`, `orig_x` and `orig_y` of a PDF image in scaled points
 (pdfTeX's `bp2int`), not bp; the Mac client reads a box no PDF page can have
@@ -758,7 +803,8 @@ The host answers with its own `HELLO`, or with `ERROR` `{"code":
 
 A client may add `"accept": [...]` to its `HELLO`: the optional message
 families it wants, of those the host lists in `capabilities` (`diag-v1`,
-§6.7; `progress-v1`, §6.8; `span-shift-v1`, §5.3.1; `shading`, §4.8; 3.3's
+§6.7; `progress-v1`, §6.8; `span-shift-v1`, §5.3.1; `shading`, §4.8;
+`alpha`, §4.9; 3.3's
 features, §11.7). The host ignores names
 it does not know.
 

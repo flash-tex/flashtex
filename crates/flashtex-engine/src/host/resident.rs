@@ -1047,6 +1047,7 @@ impl Engine {
         ));
         ps.peer.span_shift = conn.span_shift;
         ps.peer.shading = conn.shading;
+        ps.peer.alpha = conn.alpha;
         // (a save of this S₀ still being written by this process: wait for it)
         // (`FLASHTEX_S1=off`: a reopen never uses a stored S₁, which is
         // still saved)

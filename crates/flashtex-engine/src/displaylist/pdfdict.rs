@@ -1,6 +1,7 @@
 //! PDF objects in a resources dictionary as pdfTeX writes it
 //! (`\pdfxform resources {...}`, `\pdfpageresources`): what a stream's `sh`
-//! paints, for the display list's SHADING (spec §4.8).
+//! paints, for the display list's SHADING (spec §4.8), and what its `gs`
+//! selects, for FILL_ALPHA and STROKE_ALPHA (§11.3).
 //!
 //! The display list carries a shading dictionary as the PDF has it, and the
 //! client draws it with the PDF renderer's own shading code, so only what
@@ -17,7 +18,9 @@ enum V {
     Arr(Vec<V>),
     /// Entries, and the bytes of the whole `<< … >>`.
     Dict(Vec<(Vec<u8>, V)>, std::ops::Range<usize>),
-    /// Anything else (a string, an indirect reference, `null`, …).
+    /// An indirect reference `n g R`: the object number.
+    Ref(u32),
+    /// Anything else (a string, `null`, …).
     Other,
 }
 
@@ -136,7 +139,12 @@ impl P<'_> {
                     let g = self.word().to_vec();
                     self.skip();
                     if int(&g) && self.word() == b"R" {
-                        return Some(V::Other);
+                        return Some(
+                            std::str::from_utf8(&w)
+                                .ok()
+                                .and_then(|t| t.parse().ok())
+                                .map_or(V::Other, V::Ref),
+                        );
                     }
                     self.i = back;
                 }
@@ -283,6 +291,70 @@ pub fn shading(resources: &[u8], name: &[u8]) -> Option<Vec<u8>> {
     carried(sh).then(|| resources[range.clone()].to_vec())
 }
 
+/// Where a resources dictionary has its `/ExtGState` entries.
+#[derive(Debug, PartialEq)]
+pub enum ExtGStates {
+    /// Written there: the bytes of the `<< … >>` in the resources.
+    Direct(std::ops::Range<usize>),
+    /// In object `n` (`/ExtGState n 0 R`): pgf's, a `\pdfobj` it writes
+    /// at the end of the document.
+    Ref(u32),
+}
+
+/// Where `resources` (as [`shading`] reads them) has its ExtGState
+/// dictionary, if it has one.
+pub fn ext_gstates(resources: &[u8]) -> Option<ExtGStates> {
+    let mut p = P { s: resources, i: 0 };
+    let top = p.entries(0)?;
+    p.skip();
+    if p.i != resources.len() {
+        return None;
+    }
+    match get(&top, b"ExtGState")? {
+        V::Dict(_, range) => Some(ExtGStates::Direct(range.clone())),
+        V::Ref(n) => Some(ExtGStates::Ref(*n)),
+        _ => None,
+    }
+}
+
+/// The graphics state parameters `/<name>` of `dict` (an ExtGState
+/// dictionary's bytes, `<< … >>`) sets, or why the display list cannot
+/// carry them: of an ExtGState, v3 carries `ca` and `CA`, and the defaults
+/// of `Type`, `SMask` (`/None`), `BM` (`/Normal`, `/Compatible`) and `AIS`
+/// (`false`); any other key, or another value, is the reason (`gs /SMask`).
+pub fn ext_gstate(dict: &[u8], name: &[u8]) -> Result<super::interp::ExtG, String> {
+    let mut p = P { s: dict, i: 0 };
+    let all = match p.value(0) {
+        Some(V::Dict(d, _)) => d,
+        _ => return Err("gs".into()),
+    };
+    let Some(V::Dict(d, _)) = get(&all, name) else {
+        return Err("gs".into());
+    };
+    let mut g = super::interp::ExtG::default();
+    for (k, v) in d {
+        let ok = match (&k[..], v) {
+            (b"Type", V::Name(t)) => t == b"ExtGState",
+            (b"ca", V::Num(a)) => {
+                g.fill_alpha = Some(*a);
+                true
+            }
+            (b"CA", V::Num(a)) => {
+                g.stroke_alpha = Some(*a);
+                true
+            }
+            (b"SMask", V::Name(m)) => m == b"None",
+            (b"BM", V::Name(m)) => m == b"Normal" || m == b"Compatible",
+            (b"AIS", V::Bool(b)) => !b,
+            _ => false,
+        };
+        if !ok {
+            return Err(format!("gs /{}", String::from_utf8_lossy(k)));
+        }
+    }
+    Ok(g)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +372,46 @@ mod tests {
         assert_eq!(shading(AXIAL.as_bytes(), b"Other"), None);
         let radial = "/ColorSpace 7 0 R /Shading << /Sh << /ShadingType 3 /ColorSpace /DeviceCMYK /Domain [0 25] /Coords [25 25 0 25 25 25] /Function << /FunctionType 2 /Domain [0 25] /C0 [0 0 0 0] /C1 [1 0 1 0] /N 1 >> /Extend [true false] >> >> /ExtGState 9 0 R";
         assert!(shading(radial.as_bytes(), b"Sh").is_some());
+    }
+
+    #[test]
+    fn pgf_ext_gstates_are_found_and_read() {
+        use super::super::interp::ExtG;
+        let res = b"/ColorSpace 7 0 R /Pattern 8 0 R /ExtGState 9 0 R";
+        assert_eq!(ext_gstates(res), Some(ExtGStates::Ref(9)));
+        let res = b"/ExtGState << /a << /ca 0.5 >> >>";
+        assert_eq!(ext_gstates(res), Some(ExtGStates::Direct(11..33)));
+        assert_eq!(ext_gstates(b"/Shading << >>"), None);
+        // As pgfsys-pdftex.def writes object 9 at the end of the document.
+        let obj = b"<</pgf@CA0.03<</CA 0.03>>/pgf@ca0<</ca 0>>/pgf@ca1.0<</ca 1.0>>/pgfsmask11<</SMask<</S/Luminosity/G 11 0 R>>>>/b<</Type/ExtGState/ca 0.5/CA 0.25/BM/Normal/AIS false/SMask/None>>>>";
+        assert_eq!(
+            ext_gstate(obj, b"pgf@CA0.03"),
+            Ok(ExtG {
+                fill_alpha: None,
+                stroke_alpha: Some(0.03)
+            })
+        );
+        assert_eq!(
+            ext_gstate(obj, b"pgf@ca0"),
+            Ok(ExtG {
+                fill_alpha: Some(0.0),
+                stroke_alpha: None
+            })
+        );
+        assert_eq!(
+            ext_gstate(obj, b"b"),
+            Ok(ExtG {
+                fill_alpha: Some(0.5),
+                stroke_alpha: Some(0.25)
+            })
+        );
+        assert_eq!(ext_gstate(obj, b"pgfsmask11"), Err("gs /SMask".into()));
+        assert_eq!(ext_gstate(obj, b"missing"), Err("gs".into()));
+        assert_eq!(
+            ext_gstate(b"<</a<</BM/Multiply>>>>", b"a"),
+            Err("gs /BM".into())
+        );
+        assert_eq!(ext_gstate(b"<</a<</LW 2>>>>", b"a"), Err("gs /LW".into()));
     }
 
     #[test]

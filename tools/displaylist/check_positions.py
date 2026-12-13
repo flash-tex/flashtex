@@ -432,7 +432,10 @@ def display_list(dl3, dump):
     out = subprocess.run([dump, dl3], capture_output=True, check=False)
     if out.returncode != 0:
         raise RuntimeError("dl3-dump: " + out.stderr.decode("utf-8", "replace")[:300])
-    pages, forms, fonts = [], {}, {}
+    # A page or form that arrives again replaces the earlier one (spec
+    # §6.4): the engine sends again the streams whose ExtGState it read
+    # only once pdfTeX wrote it, at the end of the document.
+    pages, forms, fonts = {}, {}, {}
     for line in out.stdout.decode("utf-8").splitlines():
         j = json.loads(line)
         if j["kind"] == "font":
@@ -444,10 +447,10 @@ def display_list(dl3, dump):
         rec = {"glyphs": g, "rules": ru, "unsupported": j["unsupported"], "flags": j["flags"], "index": j["index"],
                "items": len(j["items"]), "hash": j["hash"]}
         if j["kind"] == "page":
-            pages.append(rec)
+            pages[j["index"]] = rec
         else:
             forms[j["index"]] = rec
-    return pages, forms, fonts
+    return [pages[k] for k in sorted(pages)], forms, fonts
 
 
 def compare(ref, dl, what):
