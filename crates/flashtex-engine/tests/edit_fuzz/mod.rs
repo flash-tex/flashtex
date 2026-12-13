@@ -1791,7 +1791,14 @@ fn fuzz_replay(
                     }
                 }
             }
-            if interleave && !in_flight && wire_at(k) && wire_at(k + 1) && k % 5 != 4 {
+            // (the next may be a change on disk, as a file saved while a
+            // compile runs: the stopped run's inputs, #2611)
+            let next_ok = match steps.get(k + 1) {
+                Some(FuzzStep::Splice { wire: true, .. }) => true,
+                Some(FuzzStep::Splice { .. } | FuzzStep::Files { .. }) => k % 2 == 0,
+                _ => false,
+            };
+            if interleave && !in_flight && wire_at(k) && next_ok && k % 5 != 4 {
                 c.compile(&r).unwrap();
                 // (0-2 of its pages, or its DONE, before the next is sent)
                 let n = k % 3;
