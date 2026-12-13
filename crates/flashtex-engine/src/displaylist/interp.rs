@@ -1306,10 +1306,14 @@ impl<'a, E: Env> Interp<'a, E> {
                 self.unsupported("optional content (BDC /OC)");
             }
             b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP" | b"BX" | b"EX" => {}
-            _ => {
-                let what = format!("operator {}", String::from_utf8_lossy(op));
-                self.unsupported(&what);
-            }
+            // Every operator PDF defines is above (`ID`/`EI` are read with
+            // `BI`). Anything else is not PDF: a viewer skips it with its
+            // operands, and so does Core Graphics (it logs an error and
+            // goes on with the next operator). pdfTeX writes such words
+            // when a dvipdfmx `\special{pdf:put @resources ...}` (pgf's
+            // colour spaces under the dvipdfmx driver) reaches it as a
+            // `pdf:` literal.
+            _ => {}
         }
     }
 
@@ -2553,6 +2557,35 @@ mod tests {
         assert_eq!(
             incomplete(s("xyz").as_bytes(), &mut Marked),
             vec!["a glyph TeX did not typeset in its font".to_string()]
+        );
+    }
+
+    #[test]
+    fn words_that_are_not_pdf_operators_are_skipped() {
+        // pgf's dvipdfmx driver under pdfTeX: `\special{pdf:put @resources
+        // << /ColorSpace @pgfcolorspaces >>}` reaches the page as a literal
+        // (arXiv 2207.11649, every page). Core Graphics skips the words and
+        // their operands and draws the rest (measured: `0 0 1 put` then
+        // `40 40 20 20 re f` fills the square in the colour before).
+        let junk = b"put @resources << /ColorSpace @pgfcolorspaces >> 0 0 1 rg 0 0 5 5 re f";
+        assert!(incomplete(junk, &mut TestEnv).is_empty());
+        let items = |s: &[u8]| {
+            interpret(
+                &mut TestEnv,
+                StreamKind::Page,
+                0,
+                s,
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+            .page
+            .items
+        };
+        assert_eq!(items(junk), items(b"0 0 1 rg 0 0 5 5 re f"));
+        assert_eq!(
+            items(b"1 0 0 rg 0 0 1 put 0 0 5 5 re f"),
+            items(b"1 0 0 rg 0 0 5 5 re f")
         );
     }
 
