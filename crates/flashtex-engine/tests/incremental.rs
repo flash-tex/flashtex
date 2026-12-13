@@ -782,6 +782,106 @@ fn a_write18_in_the_body_keeps_s0() {
     }
 }
 
+/// A `\write18` to makeindex (the engine's own, in-process) in the body
+/// is a barrier only when its run would differ: the old run's pages after
+/// it are kept when the `.idx` the run writes, the style file and every
+/// other input of the tool's run are as the old run's tool read them, and
+/// the files it wrote are on disk as it left them (`ToolMemo`,
+/// `Obs::later_effects_kept`). *Infinite Descent*'s indexes re-typeset
+/// their pages live on every keystroke before. An edit to an index entry,
+/// and a style file changed on disk, still run the tool again, and the old
+/// run's later pages do not converge on the `.ind` it rewrote (`theindex`
+/// ships a page with the file open: `Obs::rewritten_since_read`): each
+/// compile equals a scratch run's.
+#[test]
+fn a_makeindex_run_whose_inputs_repeat_is_no_barrier() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("makeindex-memo");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // the index in the middle, 40 paragraphs of pages after it
+    let doc = |word: &str, entry: &str| -> String {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\usepackage{makeidx}\n\\makeindex\n\\begin{document}\n",
+        );
+        for i in 0..40 {
+            s.push_str(&para(i, if i == 5 { word } else { "lorem" }));
+            s.push_str(&format!(
+                "Indexed\\index{{{}}}.\n\n",
+                if i == 6 {
+                    entry.to_string()
+                } else {
+                    format!("term{}", i % 7)
+                }
+            ));
+        }
+        s.push_str(
+            "\\makeatletter\\immediate\\closeout\\@indexfile\\makeatother\n\
+             \\immediate\\write18{makeindex -q -s doc.ist doc.idx}\n\\printindex\n\\onecolumn\n",
+        );
+        for i in 40..80 {
+            s.push_str(&para(i, "lorem"));
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    let ist = |h: &str| format!("headings_flag 1\nheading_prefix \"{h}\"\n");
+    std::fs::write(dir.join("doc.ist"), ist("")).unwrap();
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..3 {
+        compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc("lorem", "alpha"))],
+            "settle",
+        );
+    }
+    let log = std::fs::read_to_string(dir.join("doc.log")).unwrap_or_default();
+    assert!(
+        log.lines()
+            .any(|l| l.starts_with("runsystem(makeindex") && l.contains("executed")),
+        "the \\write18 did not run (restricted mode, makeindex): {log}"
+    );
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("lorme", "alpha"))],
+        "an edit on page 1",
+    );
+    assert_ne!(field(&r, "converged_at"), "null", "{r}");
+    assert_eq!(
+        field(&r, "rerun_from"),
+        "null",
+        "the makeindex run was a barrier: {r}"
+    );
+    // an entry the edit changes: the tool runs again (and the compile
+    // equals a scratch run: the old run's later pages read the old `.ind`)
+    compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("lorem", "beta"))],
+        "an index entry edited",
+    );
+    let ind = || std::fs::read_to_string(dir.join("doc.ind")).unwrap_or_default();
+    assert!(ind().contains("beta"), "{}", ind());
+    // the style file the tool reads, changed on disk: likewise
+    std::fs::write(dir.join("doc.ist"), ist("Letter ")).unwrap();
+    compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("lorme", "beta"))],
+        "the style file changed",
+    );
+    assert!(ind().contains("Letter "), "{}", ind());
+}
+
 /// `\pdfuniformdeviate`, `\pdfnormaldeviate`, `\pdfrandomseed` and
 /// `\pdfcreationdate` come from the pinned clock and the state the
 /// checkpoints hold: incremental compiles equal from-scratch runs.

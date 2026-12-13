@@ -395,7 +395,11 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
   with a warning, and off stays available. Rationale: parity with stock pdflatex (EPS
   via epstopdf, automatic indexes, and l3kernel's `\sys_if_shell` code paths) outweighs
   the small residual risk of the vetted list. Harness reference runs use pdfTeX's
-  default mode. Any executed command is an L3 barrier (§5.3).
+  default mode. Any executed command is an L3 barrier (§5.3), except a run of the
+  in-process makeindex whose every input (the `.idx`, the style file, each name it
+  checked) is shown the same and whose outputs are on disk as it left them: keeping the
+  pages after it is re-doing it, latexmk's rule (rerun a tool only when its inputs
+  changed); a miss runs it (`system::ToolMemo`, `incr`'s `later_effects_kept`).
 - File reads and writes are confined to the project and the TeX trees.
   *Open (review 2026-09-30, track 5 §5.2): TeX Live's default `openin_any=a` lets `\input`
   read any file the user can, so read confinement and pdflatex parity conflict; the design
