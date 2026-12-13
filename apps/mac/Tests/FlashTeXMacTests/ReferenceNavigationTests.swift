@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import FlashTeXProtocol
 @testable import FlashTeXMac
@@ -61,6 +62,7 @@ final class ReferenceNavigationTests: XCTestCase {
     /// is in a chapter that is not open: the chapter opens as a tab and the
     /// label is selected (it said "No \\label{…} in this document").
     func testAReferenceToALabelInAnUnopenedChapterOpensIt() async throws {
+        _ = NSApplication.shared // opening a tab reaches NSApp (nil in a filtered run)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ref-unopened-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
