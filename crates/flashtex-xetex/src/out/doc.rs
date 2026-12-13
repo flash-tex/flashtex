@@ -142,6 +142,31 @@ pub struct Supplement {
     /// The indices of `SAVE` items that are dvipdfmx's own `q`
     /// (`pdf_dev_gsave`), whose `Q` is in [`Supplement::dpx_restores`].
     pub dpx_saves: std::collections::BTreeSet<usize>,
+    /// Pages: the background dvipdfmx fills at the page's end
+    /// (`doc_fill_page_background`), in a content stream of its own
+    /// before the page's, and the index of the display list's reading of
+    /// it (`SAVE`, `FILL_COLOR`, `PATH`, `RESTORE`), if it has one.
+    pub background: Option<(Paint, Option<usize>)>,
+}
+
+/// A colour a background is filled with: device components, or a spot
+/// colour's name and tint (`spot NAME TINT`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Paint {
+    Device(Vec<f64>),
+    Spot(Vec<u8>, f64),
+}
+
+impl Paint {
+    /// `pdf_color_is_white`: gray or RGB all 1, CMYK all 0 (a spot colour
+    /// never is).
+    pub fn is_white(&self) -> bool {
+        match self {
+            Paint::Device(v) if v.len() == 4 => v.iter().all(|&x| x == 0.0),
+            Paint::Device(v) => v.iter().all(|&x| x == 1.0),
+            Paint::Spot(..) => false,
+        }
+    }
 }
 
 /// A special's page content as dvipdfmx writes it: `bytes` in place of
@@ -173,6 +198,9 @@ impl Supplement {
     /// an item at or after it moves with it.
     pub fn shift_items(&mut self, at: usize, k: usize) {
         let mv = |i: usize| if i >= at { i + k } else { i };
+        if let Some((_, Some(i))) = &mut self.background {
+            *i = mv(*i);
+        }
         self.xtx = std::mem::take(&mut self.xtx)
             .into_iter()
             .map(|(i, r)| (mv(i), r))
@@ -375,6 +403,10 @@ pub struct Doc {
     pub version: (u32, u32),
     /// dvipdfmx's colour stack: (fill, stroke). It lasts across pages.
     pub colors: Vec<(Col, Col)>,
+    /// The background colour (`background`, `pdf:bgcolor`,
+    /// `x:backgroundcolor`): it lasts across pages, and white is none
+    /// (`pdf_doc_set_bgcolor`).
+    pub bgcolor: Option<Paint>,
     pub tracking: Option<Tracking>,
     /// `dvipdfmx:catch_phantom`'s mode.
     pub phantom: Phantom,
