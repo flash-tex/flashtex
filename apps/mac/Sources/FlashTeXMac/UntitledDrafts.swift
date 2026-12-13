@@ -23,6 +23,13 @@ struct UntitledDraft: Codable, Equatable {
     var owner: String
     var text: String
     var savedAt: Date
+    /// Kept when its window closed with the text unsaved (#2812), not by a
+    /// running window's autosave pass: a leftover now, for the next
+    /// untitled document of this or a later launch.
+    var closedWindow: Bool? = nil
+
+    /// The owner of a closed window's draft: never a running instance.
+    static let closedOwner = "closed"
 }
 
 @MainActor
@@ -37,7 +44,9 @@ final class UntitledDraftStore {
             return URL(fileURLWithPath: env, isDirectory: true)
         }
         if NSClassFromString("XCTestCase") != nil {
-            return FileManager.default.temporaryDirectory.appendingPathComponent("flashtex-untitled-drafts-xctest-\(getpid())", isDirectory: true)
+            // (one per store: a closed window's draft is every later untitled
+            // document's to recover, which must not cross from one test to another)
+            return FileManager.default.temporaryDirectory.appendingPathComponent("flashtex-untitled-drafts-xctest-\(getpid())-\(UUID().uuidString)", isDirectory: true)
         }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -112,6 +121,22 @@ extension ShellModel {
         untitledDrafts.write(UntitledDraft(id: untitledDraftID, owner: EngineV3.instanceOwner, text: text, savedAt: Date()))
     }
 
+    /// The window is closing (#2812): an untitled buffer with unsaved text
+    /// keeps it as a closed window's draft, which the next untitled document
+    /// (File › New Window, or the next launch) takes as its text. Closing
+    /// the window asked nothing and kept nothing before: the text was lost.
+    /// True when a draft was kept.
+    @discardableResult
+    func keepUntitledDraftForClosedWindow() -> Bool {
+        guard documentURL == nil, project.isDirty(project.entryPath) else { return false }
+        let text = entryText
+        guard !text.isEmpty, !text.sameBytes(as: UntitledDocument.text) else { return false }
+        let ok = untitledDrafts.write(UntitledDraft(id: untitledDraftID, owner: UntitledDraft.closedOwner, text: text,
+                                                    savedAt: Date(), closedWindow: true))
+        if ok { FlashTeXLog.write("drafts: kept \(text.utf8.count) bytes of a closed untitled window") }
+        return ok
+    }
+
     /// The draft is no longer needed (the buffer has a file, or the user
     /// discarded it).
     func dropUntitledDraft() { untitledDrafts.remove(untitledDraftID) }
@@ -127,7 +152,9 @@ extension ShellModel {
         guard untitledDrafts.write(UntitledDraft(id: untitledDraftID, owner: EngineV3.instanceOwner, text: draft.text, savedAt: draft.savedAt)) else { return true }
         untitledDrafts.remove(draft.id)
         let when = DateFormatter.localizedString(from: draft.savedAt, dateStyle: .medium, timeStyle: .short)
-        captureNote = "Recovered \(draft.text.utf8.count) bytes of unsaved untitled text from \(when) (FlashTeX did not quit normally). Save it with ⌘S."
+        captureNote = draft.closedWindow == true
+            ? "Recovered \(draft.text.utf8.count) bytes of unsaved untitled text from a window closed at \(when). Save it with ⌘S."
+            : "Recovered \(draft.text.utf8.count) bytes of unsaved untitled text from \(when) (FlashTeX did not quit normally). Save it with ⌘S."
         FlashTeXLog.write("drafts: recovered untitled draft \(draft.id) (\(draft.text.utf8.count) bytes)")
         return true
     }

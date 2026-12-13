@@ -82,4 +82,37 @@ final class UntitledDraftsTests: XCTestCase {
         XCTAssertTrue(second.recoverUntitledDraft())
         XCTAssertEqual(second.activeText, "older text\n", "the next window takes the next one")
     }
+
+    /// #2812: closing an untitled window with unsaved text (⌘W, the close
+    /// button) kept nothing; now its text is a closed window's draft that
+    /// the next untitled document recovers, in this launch too.
+    func testClosingAnEditedUntitledWindowKeepsItsTextForTheNextOne() throws {
+        let windows = ProjectWindows()
+        let dir = self.dir!
+        windows.makeModel = { _ in
+            let m = ShellModel(startup: .untitledDocument, launchHooks: false)
+            m.untitledDrafts.directory = dir
+            return m
+        }
+        let id = windows.newWindow()
+        let model = windows.model(for: id)
+        model.updateActiveText(UntitledDocument.text + "Typed before closing.\n")
+        windows.closed(id)
+        XCTAssertFalse(windows.entries.contains { $0.id == id })
+
+        let next = ShellModel(startup: .untitledDocument, launchHooks: false)
+        next.untitledDrafts.directory = dir
+        XCTAssertTrue(next.recoverUntitledDraft(), "the next untitled document takes the closed window's text")
+        XCTAssertEqual(next.activeText, UntitledDocument.text + "Typed before closing.\n")
+        XCTAssertTrue(next.isDirty)
+        XCTAssertTrue(next.captureNote?.contains("window closed") == true, next.captureNote ?? "")
+
+        // An untouched untitled window keeps nothing.
+        let id2 = windows.newWindow()
+        _ = windows.model(for: id2)
+        windows.closed(id2)
+        let third = ShellModel(startup: .untitledDocument, launchHooks: false)
+        third.untitledDrafts.directory = dir
+        XCTAssertFalse(third.recoverUntitledDraft())
+    }
 }

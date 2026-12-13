@@ -206,7 +206,13 @@ final class ProjectWindows {
         // Its host ends now and its project copy is released for a later
         // reopen (EngineV3Session.end); while quitting the next launch takes
         // the copies over anyway, and the app's exit ends the hosts.
-        if !terminating { entries[i].model.engineV3.end() }
+        if !terminating {
+            // An untitled buffer's unsaved text is kept for the next untitled
+            // document (#2812); quitting asks about it instead.
+            entries[i].model.cancelPendingAutosave() // (its pass would keep the draft as a running window's)
+            entries[i].model.keepUntitledDraftForClosedWindow()
+            entries[i].model.engineV3.end()
+        }
         entries.remove(at: i)
         if frontmostID == id {
             frontmostID = byRecency.first?.id
