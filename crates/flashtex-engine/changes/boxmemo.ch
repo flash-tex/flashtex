@@ -141,6 +141,15 @@ else begin if intr_rec_on then flashtex_intr_next;
   end;
 @z
 
+@x pdftex.web l.8527 (after changes/intrinsics.ch) - ... and one that ends an alignment entry (#2183)
+if cur_cmd<=car_ret then if cur_cmd>=tab_mark then if align_state=0 then
+  begin if intr_rec_on then flashtex_intr_next;
+@y
+if cur_cmd<=car_ret then if cur_cmd>=tab_mark then if align_state=0 then
+  begin if intr_rec_on then flashtex_intr_next;
+  if bm_rec_on then flashtex_bm_next;
+@z
+
 @x pdftex.web l.8764 - a recording ends where |big_switch|'s |get_x_token| leaves its last level
   end_token_list; goto restart; {resume previous level}
 @y
@@ -157,6 +166,24 @@ begin_token_list(param_stack[param_start+cur_chr-1],parameter);
 begin if intr_rec_on then flashtex_intr_next;
 if bm_rec_on then flashtex_bm_next;
 begin_token_list(param_stack[param_start+cur_chr-1],parameter);
+@z
+
+@x pdftex.web l.8836 (after changes/intrinsics.ch) - ... and the end of a file: its \.{\\everyeof} would land at the recording's own level (#2199)
+      if intr_rec_on then flashtex_intr_next;
+      begin_token_list(every_eof,every_eof_text); goto restart;
+@y
+      if intr_rec_on then flashtex_intr_next;
+      if bm_rec_on then flashtex_bm_next;
+      begin_token_list(every_eof,every_eof_text); goto restart;
+@z
+
+@x pdftex.web l.8845 (after changes/intrinsics.ch)
+    if intr_rec_on then flashtex_intr_next;
+    begin_token_list(every_eof,every_eof_text); goto restart;
+@y
+    if intr_rec_on then flashtex_intr_next;
+    if bm_rec_on then flashtex_bm_next;
+    begin_token_list(every_eof,every_eof_text); goto restart;
 @z
 
 @x pdftex.web l.8961 (after changes/intrinsics.ch) - every expansion a recording makes is checked

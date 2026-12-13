@@ -2401,6 +2401,12 @@ impl Globals {
                                                             {
                                                                 self.cur_input.limit_field = (self.first).wrapping_sub(1i32);
                                                                 { let __ix246 = self.cur_input.index_field; let __v247 = true; self.eof_seen[crate::ix::U(((__ix246) - 1) as usize)] = __v247; }
+                                                                if self.intr_rec_on {
+                                                                    self.flashtex_intr_next();
+                                                                }
+                                                                if self.bm_rec_on {
+                                                                    self.flashtex_bm_next();
+                                                                }
                                                                 self.begin_token_list(__av_eqtb[crate::ix::U(((every_eof_loc) - 1) as usize)].hh().rh(), every_eof_text);
                                                                 break 'l_restart_f;
                                                             }
@@ -2418,6 +2424,12 @@ impl Globals {
                                                             {
                                                                 self.cur_input.limit_field = (self.first).wrapping_sub(1i32);
                                                                 { let __ix248 = self.cur_input.index_field; let __v249 = true; self.eof_seen[crate::ix::U(((__ix248) - 1) as usize)] = __v249; }
+                                                                if self.intr_rec_on {
+                                                                    self.flashtex_intr_next();
+                                                                }
+                                                                if self.bm_rec_on {
+                                                                    self.flashtex_bm_next();
+                                                                }
                                                                 self.begin_token_list(__av_eqtb[crate::ix::U(((every_eof_loc) - 1) as usize)].hh().rh(), every_eof_text);
                                                                 break 'l_restart_f;
                                                             }
@@ -2645,20 +2657,28 @@ impl Globals {
                 if (self.cur_cmd <= car_ret) {
                     if (self.cur_cmd >= tab_mark) {
                         if (self.align_state == 0i32) {
-                            // §965
                             {
-                                if ((self.scanner_status == aligning) || (self.cur_align == null)) {
-                                    self.fatal_error(689i32);
+                                if self.intr_rec_on {
+                                    self.flashtex_intr_next();
                                 }
-                                self.cur_cmd = __av_mem[crate::ix::U(((self.cur_align).wrapping_add(5i32)) as usize)].hh().lh();
-                                { let __ix254 = (self.cur_align).wrapping_add(5i32); let __v255 = self.cur_chr; __av_mem[crate::ix::U((__ix254) as usize)].set_hh_lh(__v255); }
-                                if (self.cur_cmd == omit) {
-                                    self.begin_token_list(omit_template, v_template);
-                                } else {
-                                    self.begin_token_list(__av_mem[crate::ix::U(((self.cur_align).wrapping_add(2i32)) as usize)].int(), v_template);
+                                if self.bm_rec_on {
+                                    self.flashtex_bm_next();
                                 }
-                                self.align_state = 1000000i32;
-                                { __goto_1 = 0; continue 'l_dispatch_1; }
+                                // §965
+                                {
+                                    if ((self.scanner_status == aligning) || (self.cur_align == null)) {
+                                        self.fatal_error(689i32);
+                                    }
+                                    self.cur_cmd = __av_mem[crate::ix::U(((self.cur_align).wrapping_add(5i32)) as usize)].hh().lh();
+                                    { let __ix254 = (self.cur_align).wrapping_add(5i32); let __v255 = self.cur_chr; __av_mem[crate::ix::U((__ix254) as usize)].set_hh_lh(__v255); }
+                                    if (self.cur_cmd == omit) {
+                                        self.begin_token_list(omit_template, v_template);
+                                    } else {
+                                        self.begin_token_list(__av_mem[crate::ix::U(((self.cur_align).wrapping_add(2i32)) as usize)].int(), v_template);
+                                    }
+                                    self.align_state = 1000000i32;
+                                    { __goto_1 = 0; continue 'l_dispatch_1; }
+                                }
                             }
                         }
                     }
