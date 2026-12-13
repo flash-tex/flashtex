@@ -4877,32 +4877,34 @@ impl Session {
         let Some(g) = self.g.as_mut() else {
             return false;
         };
-        let ok = g.arena.prepare_restore(r, stop);
-        if self.opts.debug {
-            eprintln!(
-                "[incr] prepared the restore to {r}: {ok}, {:.2} ms",
-                t.elapsed().as_secs_f64() * 1e3
-            );
-        }
         // A keystroke in the place the last compile revalidated restores
         // twice: to `r` for the comparison, then, the comparison holding and
         // the old run reattached, to `P2`. That restore rewound the old
         // run's future from the document's end (on Infinite Descent x2's
         // late page 400 logs, 1.2 M entries, 31 M of a key's instructions;
         // lane EDITED-PAGE). Worked out now, it copies the state in, as the
-        // first does.
-        match self.revalidated_to {
-            Some((p0, p2)) if ok && p0 == r => {
-                let t = Instant::now();
-                let also = g.arena.prepare_also(p2, stop);
-                if self.opts.debug {
-                    eprintln!(
-                        "[incr] prepared the second restore, to {p2}: {also}, {:.2} ms",
-                        t.elapsed().as_secs_f64() * 1e3
-                    );
-                }
+        // first does; with `P2` after `r`, in the same pass through the logs
+        // (`Arena::prepare_restores`: the logs after `P2` once, not twice).
+        let second = match self.revalidated_to {
+            Some((p0, p2)) if p0 == r => Some(p2),
+            _ => None,
+        };
+        let (ok, also) = match second {
+            Some(p2) => g.arena.prepare_restores(r, p2, stop),
+            None => {
+                let ok = g.arena.prepare_restore(r, stop);
+                g.arena.drop_also();
+                (ok, false)
             }
-            _ => g.arena.drop_also(),
+        };
+        if self.opts.debug {
+            eprintln!(
+                "[incr] prepared the restore to {r}: {ok}, {:.2} ms",
+                t.elapsed().as_secs_f64() * 1e3
+            );
+            if let Some(p2) = second {
+                eprintln!("[incr] prepared the second restore, to {p2}: {also}");
+            }
         }
         ok
     }
