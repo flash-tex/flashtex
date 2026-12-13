@@ -13,6 +13,10 @@
 #   tests     cargo test --release -p flashtex-engine with
 #             FLASHTEX_REQUIRE_TEXLIVE=1, so a test that would skip for want
 #             of TeX Live fails instead
+#   replay    BOX-MEMO and D9 replay: tools/fuzz-replay's fixed seeds run off,
+#             on and verify under each system and must agree, and its D9
+#             fault injection must be seen (under 30 s; not in the default
+#             set: CI's lockstep shard runs it). Needs `build` first
 #
 # and three nightly steps (nightly.yml), not in the default set:
 #
@@ -64,7 +68,7 @@ while [[ $# -gt 0 ]]; do
     --work) WORK="${2:?--work needs a directory}"; shift 2 ;;
     --shard) SHARD="${2:?--shard needs K/N}"; shift 2 ;;
     -h|--help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
-    build|lockstep|parity|tests|t2|soundness|fuzz) STEPS+=("$1"); shift ;;
+    build|lockstep|parity|tests|replay|t2|soundness|fuzz) STEPS+=("$1"); shift ;;
     *) echo "engine-parity.sh: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -112,7 +116,15 @@ declare -a T_NAMES=() T_SECS=()
 timed() {
   local name="$1"; shift
   local t0=$SECONDS rc=0
-  ( "$@" ) || rc=$?
+  # `set -e` inside, and NOT as the left side of `||`: there bash ignores
+  # errexit in the whole subshell, so a step's status was its LAST command's
+  # and a failure before it (a `cargo build` that failed, then a stale
+  # cached binary copied) passed the step; the engine tests' shards passed
+  # with FAILED tests in their logs from 2026-10-05 to #2085 (lane GATES).
+  set +e
+  ( set -e; "$@" )
+  rc=$?
+  set -e
   local dt=$(( SECONDS - t0 ))
   echo "TIME $name ${dt}s rc=$rc"
   T_NAMES+=("$name$([[ $rc -eq 0 ]] || echo ' (FAILED)')"); T_SECS+=("$dt")
@@ -198,12 +210,12 @@ step_tests() {
     done
     echo "test targets of slice $SHARD: ${sel[*]}"
   fi
-  # The status is kept and returned: `timed` runs a step as the left side of
-  # `||`, where `set -e` does not apply, so a step's status is its last
-  # command's. Returning the `if` below's status (0 when it does not run its
-  # body, or the doc tests') made every failing engine test pass the step:
-  # rc=0 with a test FAILED in the log, on every shard, since the step was
-  # sharded (30158e6ab, 2026-10-05).
+  # The status is kept and returned, so the doc tests still run after a
+  # failing test target (errexit in `timed` would stop the step there).
+  # Until #2085 and #2088 the step returned the `if` below's status (0 when
+  # it does not run its body, else the doc tests'): every failing engine
+  # test passed its shard, rc=0 with a test FAILED in the log, from
+  # 30158e6ab (2026-10-05) to #2489.
   local rc=0
   FLASHTEX_REQUIRE_TEXLIVE=1 cargo test --release --locked -p flashtex-engine --no-fail-fast ${sel[@]+"${sel[@]}"} || rc=$?
   # A target selection leaves out the doc tests: slice 0 runs them.
@@ -239,6 +251,11 @@ step_t2() {
   grep -E ': PASS [0-9]+ / FAIL' "$WORK/t2-reference.txt" | sed 's/^/reference: /' || true
   grep -E ': PASS [0-9]+ / FAIL' "$WORK/t2-engine.txt" | sed 's/^/engine:    /' || true
   python3 tools/latex-suites/compare_failures.py "$WORK/t2-reference.txt" "$WORK/t2-engine.txt"
+}
+
+step_replay() {
+  [[ -x "$INITEX" ]] || die "no engine in $WORK: run the build step first"
+  FUZZ_REPLAY_ENGINE="$INITEX" python3 -m unittest discover -s tools/fuzz-replay -p 'test_*.py' -v
 }
 
 step_soundness() {
