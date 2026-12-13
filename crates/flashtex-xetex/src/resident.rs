@@ -1295,6 +1295,13 @@ impl Engine {
             Start::Page(i) => (self.pages[i].pages, self.pages.last().map(|c| c.pages)),
             _ => (0, self.pages.last().map(|c| c.pages)),
         };
+        if crate::conv::on() {
+            eprintln!(
+                "[conv] start {}: page {from}, last run's checkpoints to page {}",
+                start.name(),
+                newest.unwrap_or(0)
+            );
+        }
         let measure = crate::conv::enabled()
             && start.in_body()
             && !c.no_pdf
