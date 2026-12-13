@@ -5860,6 +5860,32 @@ fn a_reopen_at_a_viewport_before_s1_runs_from_s0() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A run that ends in a pdfTeX fatal error (`pdftex_fail`: a CJK font at a
+/// size with no glyph file, mktexpk failing) closes none of its files. A
+/// run restored from a checkpoint writes its open outputs over the old
+/// run's bytes and cuts them at their close, so its log kept the old run's
+/// end after its own last line, unlike a scratch compile's (lane edit-fuzz:
+/// unicode-accents, seed 100, shrunk to 4 steps; the last two compiles fail
+/// so).
+#[test]
+fn a_fatal_pdftex_error_after_a_restore_leaves_no_old_end_in_the_log() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let steps = r#"
+{"file":"main.tex","at":1319,"delete":0,"insert":"jz","wire":true}
+{"file":"main.tex","at":1195,"delete":240,"insert":"","wire":false}
+{"file":"main.tex","at":926,"delete":0,"insert":"\\InputIfFileExists{fzopt}{}{\\textit{(no option file)}}\n","wire":false}
+{"file":"main.tex","at":1318,"delete":2,"insert":"","wire":true}
+"#;
+    let src = manifest.join("../../fixtures/real-world/unicode-accents");
+    if let Err(e) = edit_fuzz::replay(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+}
+
 /// The pdfTeX host under the edit fuzz (`edit_fuzz`): a scratch compile is
 /// a fresh host's, of a copy of the directory.
 struct PdftexFuzz;

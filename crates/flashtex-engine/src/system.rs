@@ -636,6 +636,21 @@ pub struct AlphaFile {
 }
 
 impl AlphaFile {
+    /// An output file open at the run's `exit` (`exit_process`), flushed:
+    /// cut to its logical end, as its close would (`cut_to_logical`). C's
+    /// file, truncated at its open, ends at the last byte written; a
+    /// resident run restored from a checkpoint writes over the old run's
+    /// bytes, which only the cut takes off.
+    pub fn cut_at_exit(&mut self) {
+        if self.output.is_some() {
+            if let Some(p) = &self.path {
+                if logical_len(p).is_some() {
+                    cut_to_logical(p);
+                }
+            }
+        }
+    }
+
     /// The file opened, as the run opened it (`crate::lineshift`).
     pub fn opened_path(&self) -> Option<&str> {
         self.path.as_deref()
@@ -3889,6 +3904,13 @@ pub fn exit_process(g: &mut Globals, code: i32) -> ! {
     g.log_file.flush();
     for f in g.write_file.iter_mut() {
         f.flush();
+    }
+    // (an exit closes no file: the log and the `\write` files a restored
+    // run wrote over an old run's end keep that end unless cut here --
+    // `pdftex_fail`'s log after its last line, lane edit-fuzz)
+    g.log_file.cut_at_exit();
+    for f in g.write_file.iter_mut() {
+        f.cut_at_exit();
     }
     g.dvi_file.flush();
     #[cfg(not(feature = "tex82"))]

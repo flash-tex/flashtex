@@ -1868,6 +1868,36 @@ fn fuzz_shrink(
     (cur, why)
 }
 
+/// Steps of a JSON line each: `{"file":..,"at":..,"delete":..,"insert":..,
+/// "wire":..}` (a splice) or `{"revert":N}`.
+fn parse_steps(text: &str) -> Vec<FuzzStep> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let j = Json::parse(l).unwrap();
+            match j.int_field("revert") {
+                Some(to) => FuzzStep::Revert { to: to as usize },
+                None => FuzzStep::Splice {
+                    file: j.str_field("file").unwrap().to_string(),
+                    at: j.int_field("at").unwrap() as usize,
+                    delete: j.int_field("delete").unwrap_or(0) as usize,
+                    insert: j.str_field("insert").unwrap_or("").to_string(),
+                    wire: j.get("wire").and_then(Json::as_bool).unwrap_or(false),
+                },
+            }
+        })
+        .collect()
+}
+
+/// A fuzz's shortest failing sequence as a regression test: `steps`
+/// ([`parse_steps`]) replayed on a copy of `src`, each step compared with a
+/// scratch compile. `Err`: the first step that differs, and how.
+pub fn replay(fh: &dyn FuzzHost, src: &Path, main: &str, steps: &str) -> Result<(), String> {
+    fuzz_replay(fh, src, main, &parse_steps(steps), "replay")
+        .map(|_| ())
+        .map_err(|(at, why)| format!("step {at}: {why}"))
+}
+
 /// The fuzz on `fh`: the documents of FLASHTEX_FUZZ_DOCS (or `defaults`),
 /// found in `roots` (directories of fixture directories with a
 /// `main.tex`), for each seed; panics with every seed's and document's
@@ -1922,24 +1952,7 @@ pub fn run(fh: &dyn FuzzHost, roots: &[PathBuf], defaults: &[&str]) {
     // on each document of FLASHTEX_FUZZ_DOCS instead of the seeds' --
     // `{"file":..,"at":..,"delete":..,"insert":..,"wire":..}` or `{"revert":N}`
     if let Some(f) = std::env::var_os("FLASHTEX_FUZZ_REPLAY") {
-        let text = std::fs::read_to_string(&f).unwrap();
-        let steps: Vec<FuzzStep> = text
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| {
-                let j = Json::parse(l).unwrap();
-                match j.int_field("revert") {
-                    Some(to) => FuzzStep::Revert { to: to as usize },
-                    None => FuzzStep::Splice {
-                        file: j.str_field("file").unwrap().to_string(),
-                        at: j.int_field("at").unwrap() as usize,
-                        delete: j.int_field("delete").unwrap_or(0) as usize,
-                        insert: j.str_field("insert").unwrap_or("").to_string(),
-                        wire: j.get("wire").and_then(Json::as_bool).unwrap_or(false),
-                    },
-                }
-            })
-            .collect();
+        let steps = parse_steps(&std::fs::read_to_string(&f).unwrap());
         let mut bad = vec![];
         for doc in &docs {
             if let Err((at, why)) = fuzz_replay(fh, &find(doc), "main.tex", &steps, "replay") {
