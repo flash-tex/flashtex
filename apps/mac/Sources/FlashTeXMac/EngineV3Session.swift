@@ -373,6 +373,8 @@ final class EngineV3Session {
     @ObservationIgnored private var fastAnchors: [String: EngineV3Edits.Anchors] = [:]
     @ObservationIgnored private var fastCheck: [String: (offset: Int, bytes: [UInt8])] = [:]
     @ObservationIgnored private var project: EngineV3Mirror?
+    /// The project copy the host compiles in (tests).
+    var projectCopyRoot: URL? { project?.root }
     /// The page the view shows (sent as `viewport`).
     @ObservationIgnored var visiblePage = 0
     /// A reopen's stored page to scroll to (`EngineV3Snapshot.visiblePage`),
@@ -1632,6 +1634,19 @@ final class EngineV3Session {
             return
         }
         heldForManifest = false
+        // Documents no longer open (a closed tab): their file in the copy
+        // links to the disk again (on the send queue, before this COMPILE and
+        // before any reopen's first-sight write), and their sent text is
+        // forgotten, so a reopen sends the editor's text whole (#2738).
+        let open = Set(docs.map(\.path))
+        let closed = sentTexts.keys.filter { !open.contains($0) }
+        if !closed.isEmpty {
+            for path in closed {
+                sentTexts[path] = nil; hostBytes[path] = nil; fastAnchors[path] = nil; fastCheck[path] = nil
+                fastPending.remove(path)
+            }
+            Self.sendQueue.async { for path in closed { project.relink(path) } }
+        }
         var req = request(model: model)
         for doc in docs {
             if fastPending.contains(doc.path) { continue } // the fast path holds it; the model's copy is behind
@@ -3541,6 +3556,24 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
     /// the quarantined files (each costs a syscall per file).
     /// Links one project-relative file into the copy (its folders created),
     /// as `sync` would; an existing entry or a path outside `source` is left alone.
+    /// A document that was open is closed (its tab's ×): its file in the
+    /// copy, the editor's text written at first sight, links to the
+    /// project's file again, so the engine reads the disk (#2738: the copy
+    /// kept the old text and outside edits, even ⌘B, never reached the
+    /// preview). Only a regular file is replaced; nothing when the project
+    /// has no such file (a new, unsaved one).
+    func relink(_ relativePath: String) {
+        guard let source else { return }
+        let fm = FileManager.default
+        let src = source.appendingPathComponent(relativePath).standardizedFileURL
+        guard src.path.hasPrefix(source.standardizedFileURL.path + "/"), fm.fileExists(atPath: src.path) else { return }
+        let dst = root.appendingPathComponent(relativePath)
+        if (try? fm.destinationOfSymbolicLink(atPath: dst.path)) != nil { return }
+        try? fm.removeItem(at: dst)
+        try? fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? fm.createSymbolicLink(at: dst, withDestinationURL: src)
+    }
+
     func link(_ relativePath: String) {
         guard let source else { return }
         let fm = FileManager.default
