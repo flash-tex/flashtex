@@ -1148,6 +1148,34 @@ pub fn without_patterns(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
     )
 }
 
+/// Whether a FILL_PATTERN's pattern is a shading pattern (spec §4.11): its
+/// dictionary, as the host writes it, starts `<< /PatternType 2`.
+pub fn is_shading_pattern(dict: &[u8]) -> bool {
+    dict.starts_with(b"<< /PatternType 2 ")
+}
+
+/// `body` for a reader that does not accept `shading-pattern` (spec
+/// §4.11): each FILL_PATTERN of a shading pattern becomes an UNSUPPORTED
+/// item, `fill colour space`, as for a writer without them; tiling ones
+/// stay.
+pub fn without_shading_patterns(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
+    let p = Page::decode(kind, body).ok()?;
+    let any = p
+        .items
+        .iter()
+        .any(|i| matches!(i, Item::FillPattern { dict, .. } if is_shading_pattern(dict)));
+    if !any {
+        return None;
+    }
+    without(
+        kind,
+        body,
+        1u64 << op::FILL_PATTERN,
+        PATTERN_UNSUPPORTED,
+        |i| matches!(i, Item::FillPattern { dict, .. } if is_shading_pattern(dict)),
+    )
+}
+
 /// `body` for a reader that does not accept `soft-mask` (spec §4.10): each
 /// SOFT_MASK item becomes an UNSUPPORTED one, `gs /SMask`, as
 /// [`without_shadings`] does.
@@ -1548,6 +1576,49 @@ mod tests {
         assert_eq!(q.items[0], Item::Unsupported(0));
         assert_eq!(q.items[2], Item::Unsupported(0));
         assert!(without_patterns(StreamKind::Page, &q.encode()).is_none());
+    }
+
+    /// A reader without `shading-pattern` gets a FILL_PATTERN of a shading
+    /// pattern as UNSUPPORTED; tiling ones stay (spec §4.11).
+    #[test]
+    fn shading_patterns_and_a_reader_without_them() {
+        let tiling =
+            b"<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 4 4] /XStep 4 /YStep 4 >>"
+                .to_vec();
+        let shading = b"<< /PatternType 2 /Matrix [1 0 0 1 0 22.27989] /Shading 6 0 R >>".to_vec();
+        assert!(is_shading_pattern(&shading) && !is_shading_pattern(&tiling));
+        let mut p = Page::new(StreamKind::Form, 0);
+        p.paths.push(Path {
+            paint: paint::FILL,
+            matrix: 0,
+            stroke: None,
+            segs: vec![Seg::Move(0.0, 0.0), Seg::Line(5.0, 0.0), Seg::Close],
+        });
+        p.items = vec![
+            Item::FillPattern {
+                dict: tiling,
+                content: b"0 0 2 2 re f".to_vec(),
+                color: vec![],
+            },
+            Item::Path(0),
+            Item::FillPattern {
+                dict: shading,
+                content: b"<< /ShadingType 4 /Length 1 >>\nstream\n\x00\nendstream".to_vec(),
+                color: vec![],
+            },
+            Item::Path(0),
+        ];
+        let body = p.encode();
+        let q = Page::decode(
+            StreamKind::Form,
+            &without_shading_patterns(StreamKind::Form, &body).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(q.flags, flags::INCOMPLETE);
+        assert_eq!(q.unsupported, vec!["fill colour space".to_string()]);
+        assert_eq!(q.items[0], p.items[0]);
+        assert_eq!(q.items[2], Item::Unsupported(0));
+        assert!(without_shading_patterns(StreamKind::Form, &q.encode()).is_none());
     }
 
     /// A reader without `line-state` gets LINE_STATE as an UNSUPPORTED
