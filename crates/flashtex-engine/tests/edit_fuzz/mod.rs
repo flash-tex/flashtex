@@ -1798,8 +1798,14 @@ fn fuzz_compare_from(
     if ((fatal && from == StartFrom::Auto) || from == StartFrom::Pre) && base.join("pre").is_dir() {
         let _ = std::fs::remove_dir_all(&o2);
         copy_dir(&base.join("pre"), &o2);
-        // (FLASHTEX_FUZZ_INPLACE: the sources as they are now)
+        // (FLASHTEX_FUZZ_INPLACE: the sources as they are now, and none
+        // that is gone since)
         if o2 == p2 {
+            for f in fuzz_sources(&p2, main) {
+                if !proj.join(&f).is_file() {
+                    let _ = std::fs::remove_file(p2.join(&f));
+                }
+            }
             for f in fuzz_sources(proj, main) {
                 let _ = std::fs::copy(proj.join(&f), p2.join(&f));
             }
