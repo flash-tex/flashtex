@@ -650,6 +650,46 @@ def edit_index(d, main, rng):
     return {"path": main, "offset": at, "delete": 0, "insert": f"\\index{{{word}}}"}, word
 
 
+def edit_gls(d, main, rng):
+    """`See \\gls{KEY}. ` after a sentence of a source that uses glossary
+    entries, KEY an entry (or acronym) the document defines."""
+    keys, users = [], []
+    for dp, _, fs in os.walk(d):
+        for f in sorted(fs):
+            if not f.endswith(".tex"):
+                continue
+            p = os.path.join(dp, f)
+            t = open(p, "rb").read()
+            keys += [k.decode() for k in re.findall(rb"\\new(?:glossaryentry|acronym)\{([^}]+)\}", t)]
+            if re.search(rb"\\[gG]ls(?:pl)?\{", t) and re.search(rb"[a-z]{3}\. ", t):
+                users.append(p)
+    if not keys or not users:
+        return None
+    p = rng.choice(sorted(users))
+    t = open(p, "rb").read()
+    b = max(0, t.find(b"\\begin{document}"))
+    ms = [m.end() for m in re.finditer(rb"[a-z]{3}\. ", t[b:])]
+    if not ms:
+        return None
+    key = rng.choice(sorted(set(keys)))
+    return {"path": os.path.relpath(p, d), "offset": b + rng.choice(ms), "delete": 0,
+            "insert": f"See \\gls{{{key}}}. "}, key
+
+
+def edit_nom(d, main, rng):
+    """A new `\\nomenclature` entry after a sentence of the main file."""
+    t = open(os.path.join(d, main), "rb").read()
+    if b"\\makenomenclature" not in t:
+        return None
+    b = t.find(b"\\begin{document}")
+    ms = [m.end() for m in re.finditer(rb"[a-z]{3}\. ", t[b:])]
+    if not ms:
+        return None
+    sym = rng.choice(["q", "k", "E", "T"]) + "_" + str(rng.randint(1, 99))
+    return {"path": main, "offset": b + rng.choice(ms), "delete": 0,
+            "insert": f"\\nomenclature{{${sym}$}}{{symbol {sym}}}"}, sym
+
+
 def apply_edit(d, e):
     p = os.path.join(d, e["path"])
     t = open(p, "rb").read()
@@ -657,7 +697,7 @@ def apply_edit(d, e):
     open(p, "wb").write(t)
 
 
-def files_of(d, exts=(".bbl", ".ind", ".aux")):
+def files_of(d, exts=(".bbl", ".ind", ".aux", ".gls", ".acr", ".nls")):
     return {k: v for k, v in made_files(d, exts).items()}
 
 
@@ -690,6 +730,10 @@ def sound_one_(a, name, src, main, kinds):
                     r = edit_cite(cd, main, rng, a.texbin)
                 elif kind == "bib":
                     r = edit_bib(cd, rng, src)
+                elif kind == "gls":
+                    r = edit_gls(cd, main, rng)
+                elif kind == "nom":
+                    r = edit_nom(cd, main, rng)
                 else:
                     r = edit_index(cd, main, rng)
                 if not r:
