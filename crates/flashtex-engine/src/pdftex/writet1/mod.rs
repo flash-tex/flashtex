@@ -46,9 +46,24 @@ use crate::generated::Globals;
 use crate::resolver::Format;
 use std::collections::BTreeSet;
 
-/// A font error: the message of pdfTeX's `pdftex_fail`, which ends the run.
+/// A font error: the message of pdfTeX's `pdftex_fail`, which ends the run,
+/// as bytes (it quotes font lines and glyph names, which need not be
+/// UTF-8, and `pdftex_fail` prints each byte as a C `char`).
 #[derive(Debug)]
-pub(super) struct Fail(pub String);
+pub(super) struct Fail(pub Vec<u8>);
+
+impl From<String> for Fail {
+    fn from(s: String) -> Fail {
+        Fail(s.into_bytes())
+    }
+}
+
+impl Fail {
+    /// The message `parts` make.
+    pub(super) fn of(parts: &[&[u8]]) -> Fail {
+        Fail(parts.concat())
+    }
+}
 
 type Result<T, E = Fail> = std::result::Result<T, E>;
 
@@ -75,6 +90,12 @@ impl Host for Globals {
 pub struct Persist {
     /// cs_mark's `static integer lastargOtherSubr3 = 3`.
     last_arg_other_subr3: i32,
+    /// writet1.c's `static integer t1_fontname_offset`: where the last
+    /// subset font's `/FontName` line put its subset tag, in the font
+    /// buffer. C never resets it, so a subset font whose clear part has no
+    /// `/FontName` before `/Encoding` gets its tag written at the offset
+    /// the previous subset font left (pdfTeX asserts only on 0).
+    fontname_offset: i32,
     /// The charstring operand stack, `cc_stack[0..stack_ptr]`: writet1.c's
     /// `static integer cc_stack[CC_STACK_SIZE], *stack_ptr = cc_stack;`
     /// (pdfTeX 1.40.29, TeX Live 2026 `texk/web2c/pdftexdir/writet1.c`).
@@ -87,6 +108,7 @@ pub struct Persist {
 }
 crate::codec_struct!(Persist {
     last_arg_other_subr3,
+    fontname_offset,
     cc_stack
 });
 
@@ -94,6 +116,7 @@ impl Default for Persist {
     fn default() -> Self {
         Persist {
             last_arg_other_subr3: 3,
+            fontname_offset: 0,
             cc_stack: Vec::new(),
         }
     }
@@ -123,7 +146,8 @@ impl Globals {
         self.tex_printf(b"{");
         set_cur_file_name(Some(path.as_bytes()));
         self.tex_printf(path.as_bytes());
-        let names = encoding::parse_enc_file(&data).unwrap_or_else(|e| self.pdftex_fail(&e.0));
+        let names =
+            encoding::parse_enc_file(&data).unwrap_or_else(|e| self.pdftex_fail_bytes(&e.0));
         self.tex_printf(b"}");
         set_cur_file_name(None);
         names
@@ -156,7 +180,7 @@ impl Globals {
             persist,
             fb_base: self.fb_offset(),
         };
-        let font = cache::embed(&font, job, self).unwrap_or_else(|e| self.pdftex_fail(&e.0));
+        let font = cache::embed(&font, job, self).unwrap_or_else(|e| self.pdftex_fail_bytes(&e.0));
         self.tex_printf(close);
         set_cur_file_name(None);
         super::with_state(|s| s.out.fb.extend_from_slice(&font.bytes));
