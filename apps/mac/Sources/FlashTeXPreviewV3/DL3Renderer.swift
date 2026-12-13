@@ -927,6 +927,9 @@ public enum DL3Renderer {
         var fill: CGColor; var stroke: CGColor; var textRender: UInt8
         /// Dark appearance: the fill colour for text, kept readable on the ground.
         var textFill: CGColor?
+        /// The stroke colour as the stream gives it (DeviceGray, RGB or CMYK
+        /// components), for a hairline drawn as the PDF draws it.
+        var strokeComponents: [Double] = [0]
     }
 
     /// Draws `prepared` into `ctx`, whose user space is the page's PDF user
@@ -1070,7 +1073,17 @@ public enum DL3Renderer {
                 }
             case .path(let n):
                 if inText { ctx.setFillColor(gs.fill); inText = false }
-                paint(page.paths[Int(n)], page: page, in: ctx)
+                let p = page.paths[Int(n)]
+                if let pen = p.stroke, pen.width == 0, p.paint & DL3Path.Paint.stroke != 0 {
+                    // A PDF's `0 w`: the thinnest line the device draws, which a
+                    // context's line width of 0 does not draw at all.
+                    var f = p
+                    f.paint &= ~DL3Path.Paint.stroke
+                    paint(f, page: page, in: ctx)
+                    hairline(p, page: page, components: gs.strokeComponents, appearance: appearance, in: ctx)
+                    continue
+                }
+                paint(p, page: page, in: ctx)
             case .clip(let n):
                 let p = page.paths[Int(n)]
                 var t = affine(page.matrix(p.matrix))
@@ -1163,7 +1176,7 @@ public enum DL3Renderer {
                 gs.fill = color(c, appearance); ctx.setFillColor(gs.fill); inText = false
                 if appearance == .dark { gs.textFill = color(c, appearance, text: true) }
             case .strokeColor(let c):
-                gs.stroke = color(c, appearance); ctx.setStrokeColor(gs.stroke)
+                gs.stroke = color(c, appearance); ctx.setStrokeColor(gs.stroke); gs.strokeComponents = c
             case .matrix(let n):
                 let m = page.matrix(n)
                 glyphMatrix = CGAffineTransform(a: m.a, b: m.b, c: m.c, d: m.d, tx: 0, ty: 0)
@@ -1193,6 +1206,75 @@ public enum DL3Renderer {
     /// `dict` as `/Sh` (§4.8), opened with `openPDF` (so `drawPDFPage` draws
     /// it from this thread's own document). Its MediaBox is the largest PDF
     /// readers take: the shading paints the clip the page is drawn into.
+    private static let hairlinePages = NSCache<NSData, DL3ShadingPage>()
+
+    /// Strokes `p`, whose pen has width 0 (a PDF's `0 w`, PDF 8.4.3.2: the
+    /// thinnest line the device can render), as Core Graphics strokes it in
+    /// the PDF: a one-page PDF of the stroke (`q <colour> <matrix> cm <pen>
+    /// 0 w <path> S Q`) drawn in the stream's current space, its colour the
+    /// stream's DeviceGray, DeviceRGB or DeviceCMYK one. In the dark
+    /// appearance (colours remapped), a stroke one device pixel wide.
+    static func hairline(_ p: DL3Path, page: DL3Page, components c: [Double], appearance: DL3Appearance, in ctx: CGContext) {
+        guard let pen = p.stroke else { return }
+        let m = affine(page.matrix(p.matrix))
+        if appearance != .light || ![1, 3, 4].contains(c.count) {
+            let t = m.concatenating(ctx.ctm)
+            let det = abs(t.a * t.d - t.b * t.c)
+            guard det > 0 else { return }
+            var q = p
+            q.paint = DL3Path.Paint.stroke
+            q.stroke?.width = 1 / det.squareRoot()
+            paint(q, page: page, in: ctx)
+            return
+        }
+        func n(_ v: Double) -> String { num(v) }
+        var s = "q " + c.map(n).joined(separator: " ") + [" ", " G ", "", " RG ", " K "][c.count]
+        s += [m.a, m.b, m.c, m.d, m.tx, m.ty].map { n(Double($0)) }.joined(separator: " ") + " cm "
+        s += "[" + pen.dash.map(n).joined(separator: " ") + "] \(n(pen.phase)) d \(pen.cap) J \(pen.join) j \(n(pen.miter)) M 0 w\n"
+        for g in p.segs {
+            switch g {
+            case .move(let x, let y): s += "\(n(x)) \(n(y)) m\n"
+            case .line(let x, let y): s += "\(n(x)) \(n(y)) l\n"
+            case .curve(let a, let b, let d, let e, let f, let h): s += [a, b, d, e, f, h].map(n).joined(separator: " ") + " c\n"
+            case .close: s += "h\n"
+            }
+        }
+        s += "S Q"
+        let content = Data(s.utf8)
+        let key = content as NSData
+        let island: DL3ShadingPage
+        if let held = hairlinePages.object(forKey: key) { island = held } else {
+            var out = Data("%PDF-1.4\n".utf8)
+            var offsets: [Int] = []
+            func object(_ body: Data) {
+                offsets.append(out.count)
+                out += Data("\(offsets.count) 0 obj\n".utf8) + body + Data("\nendobj\n".utf8)
+            }
+            object(Data("<< /Type /Catalog /Pages 2 0 R >>".utf8))
+            object(Data("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".utf8))
+            object(Data("<< /Type /Page /Parent 2 0 R /MediaBox [-32000 -32000 32000 32000] /Resources << >> /Contents 4 0 R >>".utf8))
+            object(Data("<< /Length \(content.count) >>\nstream\n".utf8) + content + Data("\nendstream".utf8))
+            let xref = out.count
+            var tail = "xref\n0 \(offsets.count + 1)\n0000000000 65535 f \n"
+            for o in offsets { tail += String(format: "%010d 00000 n \n", o) }
+            tail += "trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+            out += Data(tail.utf8)
+            guard let doc = openPDF(data: out), let pg = Self.page(of: doc, at: 1) else { return }
+            island = DL3ShadingPage(doc, pg)
+            hairlinePages.setObject(island, forKey: key)
+        }
+        _ = drawPDFPage(island.page, in: ctx)
+    }
+
+    /// A number as a PDF content stream writes it (no exponent).
+    static func num(_ v: Double) -> String {
+        guard v.isFinite, abs(v) >= 1e-12 else { return "0" }
+        var s = String(format: "%.12f", v)
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+        return s == "-0" ? "0" : s
+    }
+
     static func shadingPage(_ dict: [UInt8]) -> DL3ShadingPage? {
         let key = Data(dict) as NSData
         if let p = shadingPages.object(forKey: key) { return p }
