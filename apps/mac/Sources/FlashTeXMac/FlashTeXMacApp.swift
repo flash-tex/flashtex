@@ -162,7 +162,7 @@ struct FlashTeXMacApp: App {
         WindowGroup("FlashTeX", for: ProjectWindowID.self) { $id in
             ProjectWindowRoot(id: id, windows: windows)
                 .environmentObject(nearby) // Captures inspector: status pill, pairing code (CaptureInbox.swift)
-                .frame(minWidth: DS.Layout.windowMinWidth, minHeight: DS.Layout.windowMinHeight) // usable from ~900pt: below three columns the preview collapses to a toggle
+                .frame(minWidth: DS.Layout.windowMinWidth, minHeight: DS.Layout.windowMinHeight) // usable from 640pt (half of a 1280pt screen): below three columns the preview collapses to a toggle
                 .onAppear { if !appDelegate.launched { appDelegate.launched = true; launch(model: windows.model(for: id)) } }
         } defaultValue: { ProjectWindowID() }
         .defaultSize(width: 1440, height: 900) // VS Code's DEFAULT_WORKSPACE_WINDOW_SIZE (brief §4); the saved frame wins afterwards
