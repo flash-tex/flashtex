@@ -349,12 +349,13 @@ fn a_failed_run_then_a_revert() {
 
 /// #2815: an `\input` file missing for a moment (a `git checkout`) and back
 /// with the same bytes. The compile while it is missing stops on the fatal
-/// error after one pass (the next would read the `.aux` and `.toc` the
-/// stopped run cut short and typeset every page again); the compile when it
-/// is back restarts before the `\input`, as an edit there does, and needs no
-/// second pass: the run's `.aux` is the one before it went.
+/// error after one pass, as the from-scratch chain does: a second would read
+/// the `.aux` and `.toc` the stopped run cut short, typeset every page again
+/// and stop at the same place. Compiled again with nothing changed it is
+/// that one run again on what the stopped run left; when the file is back,
+/// the compile reads what it left too, as a run from scratch would.
 #[test]
-fn an_input_file_missing_for_a_moment_costs_one_short_run() {
+fn an_input_file_missing_for_a_moment_stops_after_one_run() {
     let Some(e) = env() else {
         common::no_texlive();
         return;
@@ -368,7 +369,6 @@ fn an_input_file_missing_for_a_moment_costs_one_short_run() {
     };
     let doc = "\\documentclass{article}\n\\begin{document}\n\\tableofcontents\n\
                \\input{a}\n\\input{b}\n\\input{c}\n\\end{document}\n";
-    // (the file that goes is the last and short: the restart is late)
     let files = [
         ("doc.tex", doc.to_string()),
         ("a.tex", part("a", 40)),
@@ -383,26 +383,17 @@ fn an_input_file_missing_for_a_moment_costs_one_short_run() {
             break;
         }
     }
-    let pages: usize = field(
-        &compile_and_check(&e, &mut h, &dir, &[], "settled"),
-        "pages",
-    )
-    .parse()
-    .unwrap();
     std::fs::rename(dir.join("c.tex"), dir.join("c.away")).unwrap();
     let r = compile_and_check(&e, &mut h, &dir, &[], "the file gone");
     assert_eq!(field(&r, "status"), "1", "{r}");
     assert_eq!(field(&r, "fatal"), "true", "{r}");
     assert_eq!(field(&r, "passes"), "1", "the file gone: {r}");
+    let r = compile_and_check(&e, &mut h, &dir, &[], "the file still gone");
+    assert_eq!(field(&r, "fatal"), "true", "{r}");
+    assert_eq!(field(&r, "passes"), "1", "the file still gone: {r}");
     std::fs::rename(dir.join("c.away"), dir.join("c.tex")).unwrap();
     let r = compile_and_check(&e, &mut h, &dir, &[], "the file back");
     assert_eq!(field(&r, "status"), "0", "{r}");
-    assert_eq!(field(&r, "passes"), "1", "the file back: {r}");
-    let restart: usize = field(&r, "restart_pages").parse().unwrap();
-    assert!(
-        restart * 2 > pages,
-        "the file back: restarted at page {restart} of {pages}: {r}"
-    );
     let r = compile_and_check(&e, &mut h, &dir, &[], "settled again");
     assert!(r.contains("\"mode\":\"unchanged\""), "{r}");
 }

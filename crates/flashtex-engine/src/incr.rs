@@ -5010,30 +5010,21 @@ impl Session {
             // A pass that stopped on a fatal error (`history` is
             // `fatal_error_stop`: a missing `\input` file in nonstop mode,
             // `\end` never reached, an emergency stop) ends the compile, as
-            // latexmk stops at a run with errors: the next pass would read
-            // what the stopped run truncated (an `.aux` cut at the stop, a
-            // `.toc` opened and never written) and typeset every page from
-            // the document's start again, only to stop at the same place.
-            // The compile is one run on what it found, the run's own state
-            // stays the last complete run's up to the stop, and when the
-            // cause goes (the file is back) the next compile restarts
-            // before it like any edit there: an `\input` file missing for a
-            // moment (a `git checkout`) cost two passes of the whole book
-            // while it was gone and two more when it came back (#2815).
-            // The files it was rewriting and had read (the `.aux`) are read
-            // by the next compile as it read them (`fixed_inputs`, as after
-            // a stopped run): what it left in them is a partial output, not
-            // an input, and the next compile restarts before the cause.
+            // latexmk stops at a run with errors and the from-scratch chain
+            // stops at such a run. The next pass would read what the stopped
+            // run left (an `.aux` cut at the stop, a `.toc` opened and never
+            // written) and typeset every page from the document's start
+            // again, only to stop at the same place: an `\input` file
+            // missing for a moment (a `git checkout`) cost two more passes
+            // of the whole book (#2815). What the run left stays on disk, as
+            // pdfTeX left it: the next compile reads it, as a run from
+            // scratch on the directory would.
             if self
                 .g
                 .as_ref()
                 .is_some_and(|g| g.history == FATAL_ERROR_STOP)
             {
                 rep.fatal = true;
-                if let Some(j) = &self.journal {
-                    self.fixed_inputs = own_outputs(j);
-                    self.fixed_created = created_outputs(j);
-                }
                 break;
             }
             let Some(lookup_or_key) = self.dirty() else {
