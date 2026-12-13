@@ -3335,9 +3335,7 @@ impl Observer for Obs {
             // `finish` reset `newer_seen`). The wait is asked first, so
             // that it does not call the callback at every one of those
             // checkpoints either.
-            if self.held_stop
-                || (self.first_incremental && !self.edit_out)
-                || self.newer_waiting(g)
+            if self.held_stop || (self.first_incremental && !self.edit_out) || self.newer_waiting(g)
             {
                 self.thin_due = true;
             } else {
