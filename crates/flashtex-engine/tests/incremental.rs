@@ -384,7 +384,7 @@ fn a_recoverable_error_mid_document_converges() {
         assert_eq!(field(&r, "status"), status, "{what}: {r}");
     };
     let foo = (30, "\\foo ");
-    let bar = (90, "\\bar ");
+    let bar = (90, "\\nosuchmacro ");
     step(&mut h, &[foo], "an error in the middle", "1");
     step(&mut h, &[], "the error taken out", "0");
     step(&mut h, &[bar], "a later error", "1");
