@@ -254,7 +254,9 @@ public final class DL3RenderImage: @unchecked Sendable {
         let key = info["key"]?.string ?? file
         let url = URL(fileURLWithPath: file)
         switch type {
-        case "jpeg", "jpg" where info["color_space"] == nil:
+        // (a `where` binds to the last pattern only: each pattern needs its own,
+        // or a JPEG the Unicode host sends with `color_space` drew in Device RGB)
+        case "jpeg" where info["color_space"] == nil, "jpg" where info["color_space"] == nil:
             // pdfTeX copies the file as the XObject's DCTDecode stream, and
             // Core Graphics decodes that through its PDF path: drawn smaller
             // than its pixels it decodes at a reduced size, which no CGImage

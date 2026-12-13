@@ -186,6 +186,32 @@ final class RasterImageEdgeTests: XCTestCase {
         }
     }
 
+    /// A JPEG the Unicode host sends with a `color_space` (xdvipdfmx's
+    /// ICCBased for a JPEG with an ICC profile) keeps the sample path, drawn
+    /// in that space; only one without it is drawn from its DCTDecode island.
+    func testJPEGWithColorSpaceIsNotDrawnAsAnIsland() throws {
+        let w = 16, h = 8
+        let px = [UInt8](repeating: 128, count: w * h * 4)
+        let src = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                          provider: CGDataProvider(data: Data(px) as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("dl3-icc-\(ProcessInfo.processInfo.processIdentifier).jpg")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, src, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        for type in ["jpeg", "jpg"] {
+            let plain = try DL3JSON.parse(Array(#"{"id":1,"key":"p","type":"\#(type)","file":"\#(url.path)","width":16,"height":8}"#.utf8))
+            guard case .pdf = try DL3RenderImage.load(plain).get().payload else {
+                return XCTFail("\(type) without color_space: not drawn from its DCTDecode island")
+            }
+            let icc = try DL3JSON.parse(Array(#"{"id":1,"key":"q","type":"\#(type)","file":"\#(url.path)","width":16,"height":8,"color_space":{"type":"icc"}}"#.utf8))
+            if case .pdf = try DL3RenderImage.load(icc).get().payload {
+                XCTFail("\(type) with color_space drawn from the island, in a Device space")
+            }
+        }
+    }
+
     func testJPEGFrameIsReadAsPdfTeXReadsIt() {
         // SOI, an APP0 segment, SOF2 (progressive): 12 bits, 3 x 5, 4 components.
         let d = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x4A, 0x46, 0xFF, 0xC2, 0x00, 0x0B, 12, 0x00, 0x05, 0x00, 0x03, 4])
