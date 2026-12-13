@@ -115,6 +115,109 @@ pub struct Supplement {
     pub page_dict: Dict,
     /// `pdf:exobj <<...>>` (forms only).
     pub form_dict: Dict,
+    /// By `GLYPH` item, in order: the glyph as dvipdfmx's text
+    /// positioning takes it (`super::pdfdev`).
+    pub glyphs: Vec<DevGlyph>,
+    /// Pages at `\mag` 1000: dvipdfmx's origin (`1 0 0 1 x y cm`), bp.
+    pub origin: Option<(f64, f64)>,
+    /// Pages: the colour stack's top at the page's start (fill, stroke),
+    /// which dvipdfmx sets after its origin (`pdf_dev_bop`).
+    pub bop_colors: Option<(Vec<f64>, Vec<f64>)>,
+    /// By `RULE` item, in order: the rule as `pdf_dev_set_rule` takes it.
+    pub rules: Vec<DevRule>,
+    /// By the index of a `SAVE` or `RESTORE` item: the start or end of a
+    /// coloured font's run, as dvipdfmx's `do_glyphs` writes it.
+    pub xtx: HashMap<usize, XtxRun>,
+    /// In item order: where dvipdfmx writes the colour stack's top.
+    pub color_writes: Vec<ColorWrite>,
+    /// The indices of `RESTORE` items that are dvipdfmx's own `Q`
+    /// (`pdf_dev_grestore`, which resets its text state's font).
+    pub dpx_restores: std::collections::BTreeSet<usize>,
+    /// By `IMAGE` item, in order: dvipdfmx's matrix for the image
+    /// (`pdf_dev_put_image`) where it is drawn at the page's own CTM and
+    /// not clipped.
+    pub images: Vec<Option<[f64; 6]>>,
+}
+
+/// `pdf_dev_reset_color` before the item `at`: the colour stack's top
+/// (rounded as dvipdfmx writes it), written if `force`d or if dvipdfmx's
+/// graphics state has another colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColorWrite {
+    pub at: usize,
+    pub force: bool,
+    pub fill: Vec<f64>,
+    pub stroke: Vec<f64>,
+}
+
+impl Supplement {
+    /// `k` items were put in at index `at`: what is noted by the index of
+    /// an item at or after it moves with it.
+    pub fn shift_items(&mut self, at: usize, k: usize) {
+        let mv = |i: usize| if i >= at { i + k } else { i };
+        self.xtx = std::mem::take(&mut self.xtx)
+            .into_iter()
+            .map(|(i, r)| (mv(i), r))
+            .collect();
+        for w in &mut self.color_writes {
+            w.at = mv(w.at);
+        }
+        self.dpx_restores = std::mem::take(&mut self.dpx_restores)
+            .into_iter()
+            .map(mv)
+            .collect();
+    }
+}
+
+/// A coloured native font's run of glyphs (`do_glyphs`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum XtxRun {
+    /// `pdf_color_push` of the font's RGB, `q`, and the `gs` of its
+    /// opacity named for the font's `loaded_fonts` index.
+    Begin {
+        rgb: Vec<f64>,
+        alpha: f64,
+        font: u32,
+    },
+    /// `Q`, and `pdf_color_pop`: the colour stack's top (fill, stroke).
+    End { fill: Vec<f64>, stroke: Vec<f64> },
+}
+
+/// A rule as `pdf_dev_set_rule` takes it: its lower left corner in
+/// dvipdfmx's user space and its size (DVI units), and the CTM relative
+/// to the origin as [`DevGlyph::ctm`] has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DevRule {
+    pub xpos: i32,
+    pub ypos: i32,
+    pub width: i32,
+    pub height: i32,
+    pub ctm: Option<[f64; 6]>,
+}
+
+/// A glyph as `pdf_dev_set_string` takes it: its position in dvipdfmx's
+/// user space (DVI units) and its advance (DVI units), its font's size (DVI units)
+/// and a native font's `extend`, `slant` and `embolden` (a TFM font's
+/// come from the font map).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DevGlyph {
+    /// The DVI font's device font ([`super::fonts::Fonts::dev_font`]).
+    pub font: u32,
+    pub xpos: i32,
+    pub ypos: i32,
+    pub width: i32,
+    pub size: i32,
+    pub extend: f64,
+    pub slant: f64,
+    pub bold: f64,
+    /// On a page (not in a form, at `\mag` 1000): the CTM relative to
+    /// dvipdfmx's origin (the specials' and literal code's `cm`s), the
+    /// positions being less `pdf:bcontent`'s origin (dvi.c's
+    /// `compensation`).
+    pub ctm: Option<[f64; 6]>,
+    /// A special came since the glyph before (dvipdfmx ends the text
+    /// object for every special, `dvi_do_special`'s `graphics_mode`).
+    pub after_special: bool,
 }
 
 /// A page or form as built.
@@ -221,6 +324,12 @@ pub enum Phantom {
 pub struct Doc {
     pub fonts: Fonts,
     pub images: Images,
+    /// dvipdfmx's XObject names (`Im%d` for a raster image, `Fm%d` for a
+    /// PDF page or a `pdf:bxobj` form), numbered in the order its image
+    /// cache gets them: by image id, and by form id.
+    pub image_names: HashMap<u32, String>,
+    pub form_names: HashMap<u32, String>,
+    pub ximages: u32,
     pub named: HashMap<Vec<u8>, Named>,
     /// Named objects closed by `pdf:close`.
     pub closed: Vec<Vec<u8>>,
