@@ -182,7 +182,8 @@ struct PaletteEntry: Identifiable, Equatable {
     enum Payload: Equatable {
         case command(AccessibilityCommand)
         case file(path: String, open: Bool, from: String?)
-        case outline(DocumentOutline.Item)
+        /// A section or label of `path`, a file of the project (open or not).
+        case outline(DocumentOutline.Item, path: String)
         case citation(name: String, detail: String, definedIn: String?)
         /// `:N` / `:N:C` / `:+N` query: not a scope, a jump. #476 has no
         /// typed `:` prefix (colons are only in internal ids like `file:`).
@@ -203,7 +204,9 @@ struct CommandPalette: View {
     @State private var scope: PaletteScope = .all
     @State private var selected: String?
     /// Outline of the active buffer, scanned once when the palette opens.
-    @State private var outline: [DocumentOutline.Item] = []
+    /// Every project file's outline (#2798: only the active file's was
+    /// searched, so a label in another chapter was "No Results").
+    @State private var outlines: [ShellModel.SymbolOutline] = []
     @FocusState private var fieldFocused: Bool
 
     static let identifier = "command.palette"
@@ -273,14 +276,48 @@ struct CommandPalette: View {
         .background(DS.Colors.surfaceRaised)
         .onAppear {
             fieldFocused = true
-            outline = model.outline
+            // The active file's outline at once; every file of the project
+            // (open tabs, then the include tree's unopened files) scanned off main.
+            outlines = [ShellModel.SymbolOutline(path: model.activePath, items: model.outline)]
             selected = filteredEntries().first?.id
+            Task { @MainActor in
+                let all = await model.symbolPickerOutlinesOffMain()
+                guard !all.isEmpty else { return }
+                outlines = all
+                if selected == nil || !filteredEntries().contains(where: { $0.id == selected }) { selected = filteredEntries().first?.id }
+            }
         }
         .onChange(of: query) { _, _ in selected = filteredEntries().first?.id }
         .onChange(of: scope) { _, _ in selected = filteredEntries().first?.id }
     }
 
     // MARK: entries
+
+    /// Sections and labels of every file in `outlines`; a row of another
+    /// file names it (`ch4.tex:17`), as citations name theirs.
+    static func outlineEntries(_ outlines: [ShellModel.SymbolOutline], activePath: String, scope: PaletteScope) -> [PaletteEntry] {
+        var out: [PaletteEntry] = []
+        func place(_ path: String, _ line: Int) -> String { path == activePath ? "line \(line)" : "\(path):\(line)" }
+        if scope == .all || scope == .sections {
+            for o in outlines {
+                for item in o.items where item.kind == .section {
+                    out.append(PaletteEntry(id: "outline:\(o.path)#\(item.id)", title: item.displayTitle,
+                                            context: "\\\(item.command) · \(place(o.path, item.line))",
+                                            payload: .outline(item, path: o.path)))
+                }
+            }
+        }
+        if scope == .all || scope == .labels {
+            for o in outlines {
+                for item in o.items where item.kind == .label {
+                    out.append(PaletteEntry(id: "outline:\(o.path)#\(item.id)", title: item.title,
+                                            context: "\\label · \(place(o.path, item.line))",
+                                            payload: .outline(item, path: o.path)))
+                }
+            }
+        }
+        return out
+    }
 
     private func allEntries() -> [PaletteEntry] {
         var out: [PaletteEntry] = []
@@ -297,20 +334,7 @@ struct CommandPalette: View {
                                         payload: .file(path: name, open: false, from: n.from)))
             }
         }
-        if scope == .all || scope == .sections {
-            for item in outline where item.kind == .section {
-                out.append(PaletteEntry(id: "outline:\(item.id)", title: item.displayTitle,
-                                        context: "\\\(item.command) · line \(item.line)",
-                                        payload: .outline(item)))
-            }
-        }
-        if scope == .all || scope == .labels {
-            for item in outline where item.kind == .label {
-                out.append(PaletteEntry(id: "outline:\(item.id)", title: item.title,
-                                        context: "\\label · line \(item.line)",
-                                        payload: .outline(item)))
-            }
-        }
+        out += Self.outlineEntries(outlines, activePath: model.activePath, scope: scope)
         if scope == .all || scope == .citations {
             for item in model.completionMetadata?.citations ?? [] {
                 out.append(PaletteEntry(id: "cite:\(item.name)", title: item.name,
@@ -404,9 +428,10 @@ struct CommandPalette: View {
                 let role: ProjectDocument.Role = from.map { .included(from: $0) } ?? .opened
                 Task { await model.openAndSwitch(path, role: role) { model.navigationNote = $0 } }
             }
-        case .outline(let item):
+        case .outline(let item, let path):
             dismiss()
-            model.reveal(outlineItem: item)
+            // An unopened file opens as a tab first (Go to Symbol's path).
+            model.goToSymbol(SymbolPickerEntry(path: path, item: item, score: 0))
         case .citation(_, _, let definedIn):
             dismiss()
             if let definedIn { model.switchOrNote(definedIn) }
@@ -432,7 +457,7 @@ private extension PaletteEntry {
         case .file(let path, _, _):
             let style = FileTypeStyle.of(path: path)
             icon = (style.systemImage, style.nsColor)
-        case .outline(let item):
+        case .outline(let item, _):
             icon = (OutlineItemStyle.icon(item), OutlineItemStyle.nsColor(item))
         case .citation:
             icon = ("quote.opening", DS.Palette.typeOrange)
@@ -449,7 +474,7 @@ private extension PaletteEntry {
         switch payload {
         case .command(let command): return command.entry.helpLine + (CommandPaletteModel.isRunnable(command) ? "" : " Not runnable from the palette.")
         case .file(let path, let open, _): return "\(path), \(open ? "open" : "not open"); activate to show it"
-        case .outline(let item): return "\(item.command) \(item.title), line \(item.line); activate to select it"
+        case .outline(let item, let path): return "\(item.command) \(item.title), \(path) line \(item.line); activate to select it"
         case .citation(let name, _, _): return "citation \(name); activate to open its bibliography source"
         case .lineJump: return "\(title); activate to jump"
         }
