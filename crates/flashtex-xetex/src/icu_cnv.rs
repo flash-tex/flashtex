@@ -469,6 +469,10 @@ pub fn open(name: &[u8]) -> Option<Cnv> {
         .map(|&(_, c)| c)?;
     match (c, opts) {
         (Cnv::Iso2022(_), _) | (_, None) => Some(c),
+        // ICU's MBCS converters ignore `version=` and `swaplfnl` (an
+        // EBCDIC table's option): TL2026 xetex reads `GBK,version=1` and
+        // `Shift_JIS,swaplfnl` as GBK and Shift_JIS
+        (Cnv::Mbcs(_), Some(o)) => options(o).map(|_| c),
         _ => None,
     }
 }
@@ -514,6 +518,31 @@ fn options(mut s: &[u8]) -> Option<(Vec<u8>, u32)> {
 mod tests {
     use super::*;
 
+    /// `system::InputCnv::open` resolves names with `crate::ucnv` (ICU's
+    /// alias table) and comes here only for a converter that `ucnv` does
+    /// not port: every alias of a multi-byte or ISO-2022 converter must
+    /// get here and open the same converter, and every other alias must be
+    /// one `ucnv` opens itself.
+    #[test]
+    fn ucnv_leaves_exactly_these_converters_here() {
+        use crate::system::InputCnv;
+        for &(name, c) in ALIASES {
+            let got = InputCnv::open(name.as_bytes());
+            match c {
+                Cnv::Mbcs(_) | Cnv::Iso2022(_) => {
+                    assert_eq!(got, Ok(InputCnv::Cnv(c)), "{name}")
+                }
+                _ => assert!(matches!(got, Ok(InputCnv::Ucnv(_))), "{name}: {got:?}"),
+            }
+        }
+        for name in [&b"ISO_2022,locale=ja,version=2"[..], b"ISO-2022-KR", b"JIS"] {
+            assert_eq!(
+                InputCnv::open(name).map_err(|_| ()),
+                open(name).map(InputCnv::Cnv).ok_or(())
+            );
+        }
+    }
+
     #[test]
     fn names_match_as_icu_matches_them() {
         assert_eq!(strip(b"ISO_8859-01"), b"iso88591");
@@ -525,6 +554,15 @@ mod tests {
         assert!(matches!(open(b"Latin-1"), Some(Cnv::Sbcs(t)) if t[0] == 0x80));
         assert!(matches!(open(b"US-ASCII"), Some(Cnv::Sbcs(t)) if t[0] == 0xFFFD));
         assert_eq!(open(b"no-such-encoding"), None);
+        assert_eq!(open(b"GBK,version=1"), open(b"GBK"));
+        assert_eq!(open(b"Shift_JIS,swaplfnl"), open(b"Shift_JIS"));
+        assert!(open(b"GBK").is_some());
+        use crate::system::InputCnv;
+        assert_eq!(InputCnv::open(b"GBK,version=1"), InputCnv::open(b"GBK"));
+        assert_eq!(
+            InputCnv::open(b"Shift_JIS,swaplfnl"),
+            InputCnv::open(b"Shift_JIS")
+        );
         // as ICU 78 opens them (uconv, ucnv_getName)
         let iso = |n: &[u8]| match open(n) {
             Some(Cnv::Iso2022(c)) => Some(c),
