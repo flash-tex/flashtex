@@ -573,22 +573,23 @@ pub fn os_extra_dirs() -> Vec<PathBuf> {
 
 /// Whether the catalog lists the installed fonts as TeX Live's XeTeX on
 /// this platform sees them through fontconfig (`XeTeXFontMgr_FC`, Linux):
-/// paths as found, `.woff` files, variable fonts' named instances and
-/// `FcFontList`'s order (#2545). Elsewhere TeX Live's XeTeX asks Core Text.
+/// paths as found, fontconfig's names for variable fonts' named instances
+/// and `FcFontList`'s order (#2545). Elsewhere TeX Live's XeTeX asks Core
+/// Text (`core_text_faces`).
 pub const FC_LISTING: bool = cfg!(target_os = "linux");
 
-/// `font-discovery`'s scan of `dirs`, with `.woff` files under
-/// fontconfig's listing.
+/// `font-discovery`'s scan of `dirs`, with its `.woff` files: fontconfig
+/// lists them (FreeType reads WOFF), and so does Core Text (measured,
+/// macOS 26, 2026-12-13: TeX Live 2026's `xetex` with TeX Live's
+/// `Gentium-Regular.woff` registered in Core Text for the process finds
+/// `Gentium` and `Gentium-Regular` and loads it; `.woff2` files Core Text
+/// lists too, but TeX Live's FreeType cannot open them, so such a font is
+/// "not loadable" as one not found).
 fn scan_index(
     dirs: &[PathBuf],
-    fc: bool,
     on_dir: &mut dyn FnMut(&Path),
 ) -> flashtex_font_discovery::FontIndex {
-    if fc {
-        flashtex_font_discovery::FontIndex::scan_traced_woff(dirs, on_dir)
-    } else {
-        flashtex_font_discovery::FontIndex::scan_traced(dirs, on_dir)
-    }
+    flashtex_font_discovery::FontIndex::scan_traced_woff(dirs, on_dir)
 }
 
 /// The (file, face) pairs of a scan: its fonts' faces, then its `.woff`
@@ -749,7 +750,7 @@ impl FontCatalog {
         dirs: &[PathBuf],
         on_dir: &mut dyn FnMut(&Path),
     ) -> (FontCatalog, flashtex_font_discovery::FontIndex) {
-        let index = scan_index(dirs, FC_LISTING, on_dir);
+        let index = scan_index(dirs, on_dir);
         let mut cache = NameCache::load(cache_path);
         let catalog = FontCatalog::from_files_cached(listed_files(&index), &mut cache);
         cache.save(cache_path);
@@ -758,8 +759,7 @@ impl FontCatalog {
 
     /// The catalog of the fonts in `dirs`, in `font-discovery`'s scan order
     /// (directories in the order given, entries sorted, `.otf`, `.ttf` and
-    /// `.ttc` only), on Linux with `.woff` files too and then in
-    /// `FcFontList`'s order.
+    /// `.ttc`, then `.woff`), on Linux in `FcFontList`'s order.
     pub fn scan(dirs: &[PathBuf]) -> FontCatalog {
         FontCatalog::scan_as(dirs, FC_LISTING)
     }
@@ -767,7 +767,7 @@ impl FontCatalog {
     /// [`FontCatalog::scan`] with fontconfig's listing (`fc`) or Core
     /// Text's, whatever the platform.
     pub fn scan_as(dirs: &[PathBuf], fc: bool) -> FontCatalog {
-        FontCatalog::from_files_as(listed_files(&scan_index(dirs, fc, &mut |_| {})), fc)
+        FontCatalog::from_files_as(listed_files(&scan_index(dirs, &mut |_| {})), fc)
     }
 
     /// The installed fonts and a project's own `fonts/` directory:

@@ -521,6 +521,38 @@ mod tests {
         assert_eq!(look("Junicode VF Regular"), None);
     }
 
+    /// Core Text lists `.woff` files too: TeX Live 2026's `xetex` on
+    /// macOS, with TeX Live's `Gentium-Regular.woff` and `Gentium-Bold.woff`
+    /// registered in Core Text for the process (2026-12-13), finds
+    /// `Gentium` ("Gentium"), `Gentium-Regular` and `Gentium Bold` in the
+    /// `.woff` files and loads them; `Gentium Regular` is not found.
+    #[test]
+    fn core_text_lists_woff_files() {
+        let Some(dir) = ["/usr/local/texlive/2026", "/opt/texlive/2026"]
+            .iter()
+            .map(|r| {
+                std::path::PathBuf::from(format!("{r}/texmf-dist/fonts/opentype/SIL/gentium-sil"))
+            })
+            .find(|p| p.join("Gentium-Regular.woff").exists())
+        else {
+            eprintln!("skipped: no TeX Live 2026 gentium-sil");
+            return;
+        };
+        let cat = super::super::FontCatalog::scan_as(&[dir], false);
+        let mut m = super::super::FontMgr::new(std::sync::Arc::new(cat));
+        let mut look = |name: &str| {
+            m.locate_with(name, 10 << 16, &mut |_, _| None).map(|l| {
+                let file = l.path.rsplit('/').next().unwrap_or("").to_string();
+                (file, l.full_name.clone().unwrap_or_default())
+            })
+        };
+        let at = |f: &str, n: &str| Some((f.to_string(), n.to_string()));
+        assert_eq!(look("Gentium"), at("Gentium-Regular.woff", "Gentium"));
+        assert_eq!(look("Gentium-Regular"), at("Gentium-Regular.woff", "Gentium"));
+        assert_eq!(look("Gentium Bold"), at("Gentium-Bold.woff", "Gentium Bold"));
+        assert_eq!(look("Gentium Regular"), None);
+    }
+
     /// #2545 (c): fontconfig lists a `.woff` file (FreeType opens it), as
     /// `fc-query -f '%{index}\t%{postscriptname}\t%{family}\t%{style}\t%{fullname}\t%{weight}\t%{width}\t%{fontformat}\n'`
     /// (fontconfig 2.18.4, Homebrew, 2026-12-12) gives it for TeX Live
