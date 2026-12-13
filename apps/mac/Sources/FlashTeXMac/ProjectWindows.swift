@@ -206,7 +206,7 @@ final class ProjectWindows {
         // Its host ends now and its project copy is released for a later
         // reopen (EngineV3Session.end); while quitting the next launch takes
         // the copies over anyway, and the app's exit ends the hosts.
-        if !terminating { entries[i].model.engineV3.end() }
+        if !terminating { entries[i].model.windowClosed() }
         entries.remove(at: i)
         if frontmostID == id {
             frontmostID = byRecency.first?.id
