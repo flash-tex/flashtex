@@ -146,6 +146,8 @@ length 0, is a corrupt stream: the reader stops (§7).
   rest of `color-spaces`; no minor number either.
 - **`soft-mask`** (2026-12-12, lane ph-deck): the SOFT_MASK item (§4.10),
   for a client that accepts it; no minor number.
+- **`pattern`** (2026-12-13, lane pv-cover): the FILL_PATTERN item
+  (§4.11), for a client that accepts it; no minor number.
 - **`progress-v1`** (2026-10-03): the `PROGRESS` heartbeat (§6.8),
   capability-gated like `diag-v1`, so it needs no minor number: a client
   that does not accept it sees nothing new.
@@ -302,6 +304,7 @@ executes them in order; the state they set is sticky:
 | `0x13` | LINE_STATE | `f64 width, u8 cap, u8 join, f64 miter, u16 k, f64[k] dash, f64 phase` | 3.3 (`accept` `line-state`): the line state stroked glyphs use (text render modes 1 and 2; §11.4) |
 | `0x14` | SHADING | `u32 matrix, u32 len, u8[len] dict` | (`accept` `shading`) paint the clip with a PDF shading, as `sh` does (§4.8) |
 | `0x15` | SOFT_MASK | `u32 form, u32 matrix` | (`accept` `soft-mask`) mask what is painted after it by a FORM's luminosity (§4.10) |
+| `0x16` | FILL_PATTERN | `u32 len, u8[len] dict, u32 len, u8[len] content, u8 n, f64[n] color` | (`accept` `pattern`) PATHs fill with a tiling pattern (§4.11) |
 
 The state at the start of every page and form: fill and stroke colour
 DeviceGray 0 (black), text render mode 0, glyph matrix unset, span 0, the
@@ -554,6 +557,57 @@ that draws SOFT_MASK lists it in its `HELLO` `accept`. One that does not
 gets each as an UNSUPPORTED item for `gs /SMask`, the stream INCOMPLETE,
 the header's `hash` the full stream's. A display-list file carries them
 unless `FLASHTEX_DISPLAY_LIST_ACCEPT` is set without `soft-mask`.
+
+### 4.11 Tiling patterns: `FILL_PATTERN` (`pattern`)
+
+pgf's `pattern=` (and so any TikZ pattern fill: beautybook's page
+backgrounds, hatched regions in figures) fills a path in an uncoloured
+tiling pattern: `/pgfprgb cs r g b /pgfpatN scn` then the path and `f`,
+where `/pgfprgb` is `[/Pattern /DeviceRGB]` in the page's `/ColorSpace`
+resources and `/pgfpatN` an `\immediate\pdfobj stream` with `/PatternType
+1`, its resources `<< /Pattern << >> >>`. Both resource dictionaries are
+pgf's end-of-document `\pdfobj`s (§4.9): pages are sent again once they
+are written.
+
+| Op | Name | Payload | Meaning |
+|---|---|---|---|
+| `0x16` | FILL_PATTERN | `u32 len, u8[len] dict, u32 len, u8[len] content, u8 n, f64[n] color` | from here on, PATHs fill with the tiling pattern whose stream dictionary is `dict` and cell content stream `content`, in colour `color` |
+
+`dict` is the pattern stream's dictionary as the PDF has it, without
+`/Length` and `/Filter` (`<< /Type /Pattern /PatternType 1 … >>`);
+`content` the cell's content stream, unfiltered. `n` is 1, 3 or 4 for an
+uncoloured pattern (`/PaintType 2`: `color` is DeviceGray, DeviceRGB or
+DeviceCMYK, the pattern space's base) and 0 for a coloured one
+(`/Pattern cs /P scn`). FILL_PATTERN is fill-colour state: it lasts until
+a FILL_COLOR (or FILL_COLOR_CS) and RESTORE ends it. The pattern's space
+is the stream's default space, PDF 8.7.3.1: a page's, or a FORM's space
+where it is drawn (the CTM after the FORM item's matrix).
+
+Only a pattern whose dictionary has no keys but `/Type`, `/PatternType 1`,
+`/PaintType`, `/TilingType`, `/BBox`, `/XStep`, `/YStep`, `/Matrix` and
+`/Resources`, the resources naming nothing, is sent: its cell draws the
+same wherever it is carried. Any other pattern, a glyph or rule filled in
+a pattern and a stroke in a pattern space stay UNSUPPORTED `fill colour
+space`; a FORM that fills with the pattern it would inherit is unsupported
+as for any fill colour it reads that differs from a new page's.
+
+**Drawing.** The client fills the PATH as the PDF does, with the pattern
+in the stream's default space, keeping the clip and the fill alpha. The
+Mac preview draws a one-page PDF of the fill (`q /A0 gs /CS0 cs c… /P0 scn
+<matrix> cm <path> f Q`, the pattern as `/P0`, `[/Pattern /DeviceRGB]` or
+the like as `/CS0`, an ExtGState `/ca` as `/A0`) with the default space as
+that page's: Core Graphics' own pattern code then tiles the cell at the
+phase and resolution it does for the PDF (measured: 0 px apart at 1, 2,
+2.86, 4 and 4.25 px/pt, on the page, under a `cm`, in a form, at half
+alpha, coloured with its own `/Matrix`). A page with a FILL_PATTERN is not
+tiled by translation.
+
+**Negotiation.** The host lists `pattern` in its `capabilities`; a client
+that draws FILL_PATTERN lists it in its `HELLO` `accept`. One that does not
+gets each as an UNSUPPORTED item for `fill colour space`, the stream
+INCOMPLETE, the header's `hash` the full stream's. A display-list file
+carries them unless `FLASHTEX_DISPLAY_LIST_ACCEPT` is set without
+`pattern`.
 
 ## 5. Resources
 
@@ -840,7 +894,7 @@ The host answers with its own `HELLO`, or with `ERROR` `{"code":
 A client may add `"accept": [...]` to its `HELLO`: the optional message
 families it wants, of those the host lists in `capabilities` (`diag-v1`,
 §6.7; `progress-v1`, §6.8; `span-shift-v1`, §5.3.1; `shading`, §4.8;
-`alpha`, §4.9; `soft-mask`, §4.10; 3.3's
+`alpha`, §4.9; `soft-mask`, §4.10; `pattern`, §4.11; 3.3's
 features, §11.7). The host ignores names
 it does not know.
 

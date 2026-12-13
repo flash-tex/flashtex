@@ -692,6 +692,10 @@ public enum DL3Renderer {
         /// the colours above carry them, as Core Graphics paints a PDF's
         /// constant alpha; an image or a shading is drawn with the fill one.
         var fillAlpha: CGFloat = 1, strokeAlpha: CGFloat = 1
+        /// FILL_PATTERN (§4.11): PATHs fill with this tiling pattern (its
+        /// stream dictionary, its cell, its colour as the PDF has it) until
+        /// a FILL_COLOR.
+        var fillPattern: (dict: [UInt8], content: [UInt8], color: [CGFloat])?
     }
 
     /// `c` with the constant alpha `a` (the PDF's range, 0...1).
@@ -748,6 +752,9 @@ public enum DL3Renderer {
         ctx.setFillColor(black)
         ctx.setStrokeColor(black)
         ctx.setTextDrawingMode(.fill)
+        // The stream's default space (a page's, or a form's where it is
+        // drawn): a pattern's space (§4.11).
+        let base = ctx.ctm
         for item in page.items {
             switch item {
             case .glyph(let f, let code, let x, let y, _):
@@ -845,7 +852,17 @@ public enum DL3Renderer {
                 }
             case .path(let n):
                 if inText { ctx.setFillColor(gs.fill); inText = false }
-                paint(page.paths[Int(n)], page: page, in: ctx)
+                let p = page.paths[Int(n)]
+                if let pat = gs.fillPattern, p.paint & (DL3Path.Paint.fill | DL3Path.Paint.fillEvenOdd) != 0 {
+                    patternFill(p, pattern: pat, page: page, base: base, alpha: gs.fillAlpha, in: ctx)
+                    if p.paint & DL3Path.Paint.stroke != 0 {
+                        var s = p
+                        s.paint = DL3Path.Paint.stroke
+                        paint(s, page: page, in: ctx)
+                    }
+                    continue
+                }
+                paint(p, page: page, in: ctx)
             case .clip(let n):
                 let p = page.paths[Int(n)]
                 var t = affine(page.matrix(p.matrix))
@@ -919,6 +936,7 @@ public enum DL3Renderer {
                 ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
                 ctx.setTextDrawingMode(mode(gs.textRender))
             case .fillColor(let c):
+                gs.fillPattern = nil
                 gs.fill = alpha(color(c, appearance), gs.fillAlpha); ctx.setFillColor(gs.fill); inText = false
                 if appearance == .dark { gs.textFill = alpha(color(c, appearance, text: true), gs.fillAlpha) }
             case .strokeColor(let c):
@@ -930,6 +948,11 @@ public enum DL3Renderer {
             case .strokeAlpha(let a):
                 gs.strokeAlpha = a
                 gs.stroke = alpha(gs.stroke.copy(alpha: 1) ?? gs.stroke, a); ctx.setStrokeColor(gs.stroke)
+            case .fillPattern(let dict, let content, let c):
+                // An uncoloured pattern's colour as a fill colour would be
+                // drawn (the dark appearance maps it alike).
+                let comps = c.isEmpty ? [] : Array((color(c, appearance).components ?? []).dropLast())
+                gs.fillPattern = (dict, content, comps)
             case .softMask(let id, let m):
                 guard depth < 16, let form = forms[id] else { continue }
                 softMask(form, matrix: affine(page.matrix(m)), forms: forms, depth: depth, pageSize: pageSize, in: ctx)
@@ -990,6 +1013,100 @@ public enum DL3Renderer {
 
     /// The one-page PDFs SHADING items are drawn from, by dictionary.
     private static let shadingPages = NSCache<NSData, DL3ShadingPage>()
+    private static let patternPages = NSCache<NSData, DL3ShadingPage>()
+
+    /// FILL_PATTERN (§4.11): fills `p` with `pattern` as Core Graphics fills
+    /// the PDF's path, by drawing a one-page PDF of the fill (`q … cm <path>
+    /// f Q` in the pattern's colour space) with the stream's default space
+    /// `base` as the page's: Core Graphics' own pattern code tiles the cell
+    /// there, at the phase and resolution it does for the PDF. The clip of
+    /// the context stays.
+    static func patternFill(_ p: DL3Path, pattern: (dict: [UInt8], content: [UInt8], color: [CGFloat]), page: DL3Page,
+                            base: CGAffineTransform, alpha: CGFloat, in ctx: CGContext) {
+        // The path's matrix in the default space: where the stream's own
+        // space is not that (never, for a writer's items), relative to it.
+        let here = ctx.ctm
+        var m = affine(page.matrix(p.matrix))
+        if here != base { m = m.concatenating(here).concatenating(base.inverted()) }
+        // A constant alpha as the PDF sets it, an ExtGState's `/ca` (on the
+        // context instead, the pattern's edges came out 2 levels off).
+        let a = min(max(alpha, 0), 1)
+        var c = a != 1 ? "q /A0 gs " : "q "
+        if !pattern.color.isEmpty { c += "/CS0 cs " + pattern.color.map { num(Double($0)) }.joined(separator: " ") + " " }
+        else { c += "/Pattern cs " }
+        c += "/P0 scn " + [m.a, m.b, m.c, m.d, m.tx, m.ty].map { num(Double($0)) }.joined(separator: " ") + " cm\n"
+        for s in p.segs {
+            switch s {
+            case .move(let x, let y): c += "\(num(x)) \(num(y)) m\n"
+            case .line(let x, let y): c += "\(num(x)) \(num(y)) l\n"
+            case .curve(let a, let b, let d, let e, let f, let g):
+                c += [a, b, d, e, f, g].map(num).joined(separator: " ") + " c\n"
+            case .close: c += "h\n"
+            }
+        }
+        c += p.paint & DL3Path.Paint.fillEvenOdd != 0 ? "f* Q" : "f Q"
+        let space = ["", "/DeviceGray", "", "/DeviceRGB", "/DeviceCMYK"][pattern.color.count]
+        guard let island = patternPage(pattern.dict, cell: pattern.content, space: space, alpha: a, content: Data(c.utf8))
+        else { return }
+        ctx.saveGState()
+        if here != base { ctx.concatenate(base.concatenating(here.inverted())) }
+        _ = drawPDFPage(island.page, in: ctx)
+        ctx.restoreGState()
+    }
+
+    /// A number as a PDF content stream writes it (no exponent).
+    static func num(_ v: Double) -> String {
+        guard v.isFinite, abs(v) >= 1e-12 else { return "0" }
+        var s = String(format: "%.12f", v)
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+        return s == "-0" ? "0" : s
+    }
+
+    /// The one-page PDF of a pattern fill (`patternFill`): `content` with
+    /// the pattern (`dict`, the stream's dictionary without its `/Length`,
+    /// and `cell`) as `/P0`, `[/Pattern <space>]` as `/CS0` and an
+    /// ExtGState of `/ca alpha` as `/A0`.
+    static func patternPage(_ dict: [UInt8], cell: [UInt8], space: String, alpha: CGFloat, content: Data) -> DL3ShadingPage? {
+        guard dict.count >= 2, dict[0] == UInt8(ascii: "<"), dict[1] == UInt8(ascii: "<") else { return nil }
+        var keyData = Data(dict)
+        keyData += Data([0]) + Data(cell) + Data([0]) + Data("\(space) \(Double(alpha))".utf8) + Data([0]) + content
+        let key = keyData as NSData
+        if let p = patternPages.object(forKey: key) { return p }
+        let cs = space.isEmpty ? "" : " /ColorSpace << /CS0 [/Pattern \(space)] >>"
+        let gs = alpha == 1 ? "" : " /ExtGState << /A0 << /ca \(num(Double(alpha))) >> >>"
+        let resources = Data("<< /Pattern << /P0 5 0 R >>\(cs)\(gs) >>".utf8)
+        let pattern = Data("<< /Length \(cell.count)".utf8) + Data(dict[2...]) + Data("\nstream\n".utf8) + Data(cell)
+            + Data("\nendstream".utf8)
+        guard let held = islandPDF(resources: resources, content: content, objects: [pattern]) else { return nil }
+        patternPages.setObject(held, forKey: key)
+        return held
+    }
+
+    /// A one-page PDF of `content` with `resources`, objects 5… being
+    /// `objects`, opened with `openPDF` (so `drawPDFPage` draws it from this
+    /// thread's own document); its MediaBox covers any page.
+    static func islandPDF(resources: Data, content: Data, objects: [Data]) -> DL3ShadingPage? {
+        var out = Data("%PDF-1.4\n".utf8)
+        var offsets: [Int] = []
+        func object(_ body: Data) {
+            offsets.append(out.count)
+            out += Data("\(offsets.count) 0 obj\n".utf8) + body + Data("\nendobj\n".utf8)
+        }
+        object(Data("<< /Type /Catalog /Pages 2 0 R >>".utf8))
+        object(Data("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".utf8))
+        object(Data("<< /Type /Page /Parent 2 0 R /MediaBox [-32000 -32000 32000 32000] /Resources ".utf8) + resources
+               + Data(" /Contents 4 0 R >>".utf8))
+        object(Data("<< /Length \(content.count) >>\nstream\n".utf8) + content + Data("\nendstream".utf8))
+        for o in objects { object(o) }
+        let xref = out.count
+        var tail = "xref\n0 \(offsets.count + 1)\n0000000000 65535 f \n"
+        for o in offsets { tail += String(format: "%010d 00000 n \n", o) }
+        tail += "trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        out += Data(tail.utf8)
+        guard let doc = openPDF(data: out), let p = Self.page(of: doc, at: 1) else { return nil }
+        return DL3ShadingPage(doc, p)
+    }
 
     /// A one-page PDF whose content is `/Sh sh` and whose resources hold
     /// `dict` as `/Sh` (§4.8), opened with `openPDF` (so `drawPDFPage` draws

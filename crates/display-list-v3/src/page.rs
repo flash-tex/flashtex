@@ -73,6 +73,8 @@ pub mod op {
     pub const SHADING: u8 = 0x14;
     /// Sent only to a client that accepts `soft-mask` (spec §4.10).
     pub const SOFT_MASK: u8 = 0x15;
+    /// Sent only to a client that accepts `pattern` (spec §4.11).
+    pub const FILL_PATTERN: u8 = 0x16;
 }
 
 /// Unknown column (the node was not made while reading a file line).
@@ -184,6 +186,16 @@ pub enum Item {
     SoftMask {
         form: u32,
         matrix: u32,
+    },
+    /// The fill colour is a tiling pattern (spec §4.11): `dict` is the
+    /// pattern's stream dictionary and `content` its cell's content stream,
+    /// as the PDF has them; `color` the colour an uncoloured pattern
+    /// (`/PaintType 2`) paints in, DeviceGray, DeviceRGB or DeviceCMYK by
+    /// its length (empty for a coloured one).
+    FillPattern {
+        dict: Vec<u8>,
+        content: Vec<u8>,
+        color: Vec<f64>,
     },
 }
 
@@ -650,6 +662,21 @@ impl Page {
                     o.put_u32(*form);
                     o.put_u32(*matrix);
                 }
+                Item::FillPattern {
+                    dict,
+                    content,
+                    color,
+                } => {
+                    o.put_u8(op::FILL_PATTERN);
+                    o.put_u32(dict.len() as u32);
+                    o.extend_from_slice(dict);
+                    o.put_u32(content.len() as u32);
+                    o.extend_from_slice(content);
+                    o.put_u8(color.len() as u8);
+                    for &c in color {
+                        o.put_f64(c);
+                    }
+                }
             }
         }
         o
@@ -1033,6 +1060,17 @@ pub fn item_ops(body: &[u8]) -> Result<u64, String> {
                     }
                     8 * k as usize
                 }
+                op::FILL_PATTERN => {
+                    let n = d.u32()? as usize;
+                    d.take(n)?;
+                    let n = d.u32()? as usize;
+                    d.take(n)?;
+                    let k = d.u8()?;
+                    if !matches!(k, 0 | 1 | 3 | 4) {
+                        return Err(format!("pattern colour with {k} components"));
+                    }
+                    8 * k as usize
+                }
                 op::LINE_STATE => {
                     // width, cap, join, miter, the dashes, the phase
                     d.take(8 + 1 + 1 + 8)?;
@@ -1081,6 +1119,22 @@ pub fn without_alpha(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
 
 /// The reason a stream gives for a soft mask it does not send (§4.10).
 pub const SMASK_UNSUPPORTED: &str = "gs /SMask";
+
+/// The reason a stream gives for a fill in a pattern it does not send.
+pub const PATTERN_UNSUPPORTED: &str = "fill colour space";
+
+/// `body` for a reader that does not accept `pattern` (spec §4.11): each
+/// FILL_PATTERN item becomes an UNSUPPORTED one, `fill colour space`, as
+/// for a writer without FILL_PATTERN.
+pub fn without_patterns(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
+    without(
+        kind,
+        body,
+        1u64 << op::FILL_PATTERN,
+        PATTERN_UNSUPPORTED,
+        |i| matches!(i, Item::FillPattern { .. }),
+    )
+}
 
 /// `body` for a reader that does not accept `soft-mask` (spec §4.10): each
 /// SOFT_MASK item becomes an UNSUPPORTED one, `gs /SMask`, as
@@ -1310,6 +1364,25 @@ fn dec_items(d: &mut Cursor) -> Result<Vec<Item>, String> {
                 form: d.u32()?,
                 matrix: d.u32()?,
             },
+            op::FILL_PATTERN => {
+                let n = d.u32()? as usize;
+                let dict = d.take(n)?.to_vec();
+                let n = d.u32()? as usize;
+                let content = d.take(n)?.to_vec();
+                let k = d.u8()?;
+                if !matches!(k, 0 | 1 | 3 | 4) {
+                    return Err(format!("pattern colour with {k} components"));
+                }
+                let mut color = Vec::with_capacity(k as usize);
+                for _ in 0..k {
+                    color.push(d.f64()?);
+                }
+                Item::FillPattern {
+                    dict,
+                    content,
+                    color,
+                }
+            }
             _ => return Err(format!("unknown item opcode {o:#04x} at byte {}", d.i - 1)),
         });
     }
@@ -1346,6 +1419,7 @@ mod tests {
                     Item::LineState(_) => op::LINE_STATE,
                     Item::Shading { .. } => op::SHADING,
                     Item::SoftMask { .. } => op::SOFT_MASK,
+                    Item::FillPattern { .. } => op::FILL_PATTERN,
                 }
         })
     }
@@ -1420,6 +1494,48 @@ mod tests {
         p.items
             .retain(|i| !matches!(i, Item::FillAlpha(_) | Item::StrokeAlpha(_)));
         assert_eq!(without_alpha(StreamKind::Page, &p.encode()), None);
+    }
+
+    /// FILL_PATTERN (spec §4.11) round-trips, uncoloured and coloured, and
+    /// a reader without `pattern` gets it as an UNSUPPORTED `fill colour
+    /// space` in an INCOMPLETE stream.
+    #[test]
+    fn patterns_and_a_reader_without_them() {
+        let dict = b"<< /Type /Pattern /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 4 4] /XStep 4 /YStep 4 /Matrix [1 0 0 1 0 0] /Resources << /Pattern << >> >> >>".to_vec();
+        let mut p = Page::new(StreamKind::Page, 0);
+        p.paths.push(Path {
+            paint: paint::FILL,
+            matrix: 0,
+            stroke: None,
+            segs: vec![Seg::Move(0.0, 0.0), Seg::Line(5.0, 0.0), Seg::Close],
+        });
+        p.items = vec![
+            Item::FillPattern {
+                dict: dict.clone(),
+                content: b"0 0 2 2 re f".to_vec(),
+                color: vec![0.5, 0.25, 1.0],
+            },
+            Item::Path(0),
+            Item::FillPattern {
+                dict,
+                content: b"1 0 0 rg 0 0 2 2 re f".to_vec(),
+                color: vec![],
+            },
+            Item::Path(0),
+        ];
+        let body = p.encode();
+        assert_eq!(Page::decode(StreamKind::Page, &body).unwrap(), p);
+        assert_eq!(item_ops(&body), Ok(ops_of(&p.items)));
+        let q = Page::decode(
+            StreamKind::Page,
+            &without_patterns(StreamKind::Page, &body).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(q.flags, flags::INCOMPLETE);
+        assert_eq!(q.unsupported, vec!["fill colour space".to_string()]);
+        assert_eq!(q.items[0], Item::Unsupported(0));
+        assert_eq!(q.items[2], Item::Unsupported(0));
+        assert!(without_patterns(StreamKind::Page, &q.encode()).is_none());
     }
 
     #[test]
