@@ -2146,7 +2146,7 @@ mod tests {
         assert_eq!(g.host.intrinsics.stats.identical, 1);
         let p = g.intr_verify_begin(&[], vec![]);
         g.nest[0].pg_field += 5;
-        let (classes, details) = g.intr_verify_end(p).expect_err("nest[0] is live");
+        let (classes, details) = g.intr_verify_end(p, None).expect_err("nest[0] is live");
         assert_eq!(classes, ["nest"], "{details:?}");
     }
 }
