@@ -12,6 +12,12 @@
 //!   the entry's `.enc` file or with the program's built-in encoding; the
 //!   resource is Classic's `type1` resource (spec §5.1), with the same key.
 //!
+//!   A map entry naming a TrueType file (`.ttf`) makes a `truetype`
+//!   resource drawn by that file with the entry's `.enc` names (or, with
+//!   none, the file's Mac Roman `cmap`), written as xdvipdfmx writes it
+//!   ([`super::ttsimple`]). One naming an OpenType (CFF) file is not drawn
+//!   yet.
+//!
 //!   A TFM font with no Type 1 program (no map entry, or the program not
 //!   found) is drawn from its PK bitmaps as a Type 3 font, as xdvipdfmx
 //!   draws it ([`super::pkfont`]); its resource is Classic's `type3` one.
@@ -317,6 +323,19 @@ pub enum ResKind {
         /// procedures with them).
         encoding: Option<Arc<Vec<Vec<u8>>>>,
     },
+    /// A TrueType program for a TFM font (xdvipdfmx's simple `TrueType`
+    /// font, [`super::ttsimple`]).
+    TrueType {
+        path: String,
+        /// The font's own PostScript name (`tt_get_ps_fontname`).
+        ps_name: String,
+        /// The map's `.enc` file's names (`None`: the font's Mac Roman
+        /// `cmap`), and the file and its `/Name` as for `Type1`.
+        encoding: Option<Arc<Vec<Vec<u8>>>>,
+        enc: Option<Arc<(Vec<u8>, Vec<u8>)>>,
+        slant: i32,
+        extend: i32,
+    },
     /// Not drawable (see `problem` in its JSON).
     Missing,
 }
@@ -570,7 +589,7 @@ impl Fonts {
         };
         let is_t1 = ff.ends_with(".pfb") || ff.ends_with(".pfa") || !ff.contains('.');
         if !is_t1 {
-            return self.missing(&tfm, format!("TFM font {tfm}: {ff} is not a Type 1 font"));
+            return self.load_truetype(t, &tfm, &e, &ff);
         }
         let Some(path) = flashtex_engine::system::find_file(&ff, Format::Type1) else {
             let names = e.enc_file.as_ref().and_then(|file| {
@@ -585,26 +604,10 @@ impl Fonts {
         let Some((program, sha)) = self.read_program(&path) else {
             return self.missing(&tfm, format!("TFM font {tfm}: cannot read {path}"));
         };
-        let (names, enc): (Vec<Vec<u8>>, _) = match &e.enc_file {
-            Some(file) => {
-                let enc = String::from_utf8_lossy(file).into_owned();
-                let data = flashtex_engine::system::find_file(&enc, Format::Enc)
-                    .and_then(|p| std::fs::read(p).ok());
-                match data.as_deref().and_then(parse_enc) {
-                    Some(n) => {
-                        // (no `/Name`: a NULL xdvipdfmx would crash on; the file's)
-                        let name = data
-                            .as_deref()
-                            .and_then(enc_name)
-                            .unwrap_or_else(|| file.clone());
-                        (n, Some(Arc::new((file.clone(), name))))
-                    }
-                    None => {
-                        return self.missing(&tfm, format!("TFM font {tfm}: cannot read {enc}"))
-                    }
-                }
-            }
-            None => (builtin_encoding(&program), None),
+        let (names, enc): (Vec<Vec<u8>>, _) = match map_encoding(&e) {
+            Ok(Some((n, enc))) => (n, Some(enc)),
+            Ok(None) => (builtin_encoding(&program), None),
+            Err(enc) => return self.missing(&tfm, format!("TFM font {tfm}: cannot read {enc}")),
         };
         let mut h = Sha256::new();
         h.update(b"display-list-v3 font\0");
@@ -679,7 +682,119 @@ impl Fonts {
     }
 }
 
+/// The map entry's `.enc` file: its 256 glyph names, and the file as the
+/// map names it with the encoding's `/Name` (`ResKind::Type1`'s `enc`);
+/// `Ok(None)` for none, `Err(file)` for one that cannot be read.
+#[allow(clippy::type_complexity)]
+fn map_encoding(
+    e: &super::fontmap::MapEntry,
+) -> Result<Option<(Vec<Vec<u8>>, Arc<(Vec<u8>, Vec<u8>)>)>, String> {
+    let Some(file) = &e.enc_file else {
+        return Ok(None);
+    };
+    let enc = String::from_utf8_lossy(file).into_owned();
+    let data =
+        flashtex_engine::system::find_file(&enc, Format::Enc).and_then(|p| std::fs::read(p).ok());
+    let names = data.as_deref().and_then(parse_enc).ok_or(enc)?;
+    // (no `/Name`: a NULL xdvipdfmx would crash on; the file's)
+    let name = data
+        .as_deref()
+        .and_then(enc_name)
+        .unwrap_or_else(|| file.clone());
+    Ok(Some((names, Arc::new((file.clone(), name)))))
+}
+
 impl Fonts {
+    /// A TFM font whose map entry names a font file that is not Type 1:
+    /// pdffont.c's next tries for a simple font. A TrueType file
+    /// (`pdf_font_open_truetype`, [`super::ttsimple`]) is a `TrueType`
+    /// font; an OpenType (CFF) file, which xdvipdfmx writes as `Type1C`,
+    /// is not drawn here yet; anything else falls to the PK bitmaps.
+    fn load_truetype(
+        &mut self,
+        t: &TfmDef,
+        tfm: &str,
+        e: &super::fontmap::MapEntry,
+        ff: &str,
+    ) -> Loaded {
+        let lower = ff.to_ascii_lowercase();
+        if lower.ends_with(".otf") {
+            return self.missing(
+                tfm,
+                format!("TFM font {tfm}: {ff} is an OpenType (CFF) font, not drawn yet"),
+            );
+        }
+        let found = flashtex_engine::system::find_file(ff, Format::TrueType)
+            .and_then(|path| Some((self.read_program(&path)?, path)))
+            .filter(|((program, _), _)| super::ttsimple::is_truetype(program, 0));
+        let Some(((program, sha), path)) = found else {
+            let names = map_encoding(e).ok().flatten().map(|(n, _)| n);
+            let why = format!("TFM font {tfm}: cannot find {ff} as a TrueType font");
+            return self.load_pk(t, tfm, ff, names, why);
+        };
+        let (names, enc) = match map_encoding(e) {
+            Ok(Some((n, enc))) => (Some(Arc::new(n)), Some(enc)),
+            Ok(None) => (None, None),
+            Err(enc) => return self.missing(tfm, format!("TFM font {tfm}: cannot read {enc}")),
+        };
+        let ps_name = super::ttsimple::ps_font_name(&program, 0).map_or_else(
+            || ff.to_string(),
+            |n| String::from_utf8_lossy(&n).into_owned(),
+        );
+        let mut h = Sha256::new();
+        h.update(b"display-list-v3 font\0");
+        h.update(b"truetype");
+        h.update(&[0]);
+        h.update(&sha);
+        for g in names.iter().flat_map(|n| n.iter()) {
+            h.update(g);
+            h.update(&[0]);
+        }
+        h.update(&e.slant.to_le_bytes());
+        h.update(&e.extend.to_le_bytes());
+        let key = h.finish();
+        let lossy = |b: &[u8]| Json::Str(String::from_utf8_lossy(b).into_owned());
+        let info = Json::Obj(vec![
+            ("tex_name".into(), Json::Str(tfm.to_string())),
+            ("tex_size".into(), Json::Int(t.size as i64)),
+            ("ps_name".into(), Json::Str(ps_name.clone())),
+            ("format".into(), Json::Str("truetype".into())),
+            ("file".into(), Json::Str(path.clone())),
+            ("program_sha256".into(), Json::Str(hex(&sha))),
+            ("program_bytes".into(), Json::Int(program.len() as i64)),
+            ("slant".into(), Json::Int(e.slant as i64)),
+            ("extend".into(), Json::Int(e.extend as i64)),
+            (
+                "encoding".into(),
+                names.as_ref().map_or(Json::Null, |n| {
+                    Json::Arr(n.iter().map(|g| lossy(g)).collect())
+                }),
+            ),
+        ]);
+        let res = self.add(
+            key,
+            info,
+            program,
+            ResKind::TrueType {
+                path,
+                ps_name,
+                encoding: names,
+                enc,
+                slant: e.slant,
+                extend: e.extend,
+            },
+        );
+        Loaded {
+            def: FontDef::Tfm(t.clone()),
+            res,
+            problem: None,
+            upm: 1000,
+            ascent: 0,
+            descent: 0,
+            advances: Arc::new(Vec::new()),
+        }
+    }
+
     /// pdffont.c's last resort for a simple font, `pdf_font_open_pkfont`:
     /// the PK file of `ident` (the map's font file, or the TFM name) at
     /// pkfont.c's `truedpi`, found as `kpse_find_glyph` finds it (mktexpk
