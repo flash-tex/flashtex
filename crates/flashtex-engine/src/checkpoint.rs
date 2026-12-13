@@ -2058,8 +2058,19 @@ impl Globals {
     /// Drop every checkpoint `keep` rejects, except the newest (their undo
     /// logs merge into their predecessors').
     pub fn retain_checkpoints(&mut self, keep: &dyn Fn(CheckpointId) -> bool) {
+        self.retain_checkpoints_until(keep, &mut || false);
+    }
+
+    /// [`Globals::retain_checkpoints`], stopped between two merges where
+    /// `stop` says so (`Arena::retain_until`): the checkpoints it had not
+    /// looked at yet stay. Whether it went through.
+    pub fn retain_checkpoints_until(
+        &mut self,
+        keep: &dyn Fn(CheckpointId) -> bool,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> bool {
         let order = self.arena.checkpoint_ids().to_vec();
-        self.arena.retain(keep);
+        let done = self.arena.retain_until(keep, stop);
         let ids: std::collections::HashSet<CheckpointId> =
             self.arena.checkpoint_ids().iter().copied().collect();
         // A dropped checkpoint's line journal (the reads and prints of line
@@ -2085,6 +2096,7 @@ impl Globals {
             }
         }
         records.retain(|(i, _)| ids.contains(i));
+        done
     }
 
     /// `retain_checkpoints` for the pending branch (the old run's future,

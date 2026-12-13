@@ -709,6 +709,10 @@ struct Obs {
     thin_at: usize,
 }
 
+/// Mid-run retention merges for at least this long before newer work stops
+/// it (`Obs::thin`): a keystroke waits at most this and one merge for it.
+const THIN_SLICE: std::time::Duration = std::time::Duration::from_millis(2);
+
 /// The most pages an incremental compile ships, none changed, before newer
 /// work may stop it (`Obs::protect_edit`): the page before the edited
 /// paragraph, the edited page and one more.
@@ -799,7 +803,14 @@ impl Obs {
         for &(c, n) in &self.taken {
             ck.insert(c, n);
         }
-        thin(
+        // Newer work stops the merges, after THIN_SLICE of them at least
+        // (so that typing does not put retention off for ever), and the
+        // next checkpoint goes on (`on_checkpoint`).
+        let (preempt, pass, pages_now) = (self.preempt.clone(), self.pass, self.new_pages.len());
+        let t0 = std::time::Instant::now();
+        let mut stop =
+            || t0.elapsed() >= THIN_SLICE && preempt.as_ref().is_some_and(|p| p(pass, pages_now));
+        if !thin(
             g,
             self.budget,
             self.dense,
@@ -808,7 +819,10 @@ impl Obs {
             self.keep_r,
             &pages,
             &ck,
-        );
+            &mut stop,
+        ) {
+            self.thin_due = true;
+        }
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         for p in self.new_pages.iter_mut() {
             if p.ckpt.is_some_and(|c| !ids.contains(&c)) {
@@ -3303,7 +3317,11 @@ impl Observer for Obs {
             self.thin_at = self.ticks + 32;
         }
         if due || pace {
-            if self.newer_waiting(g) {
+            // Nor before the edited page is out (`edit_out`: at most
+            // PROTECT_PAGES pages): the first keystroke after a cold open
+            // of Infinite Descent x2 spent 124 of its 224 ms here, merging
+            // the open's checkpoints around the new cursor, before its page.
+            if self.newer_waiting(g) || (self.first_incremental && !self.edit_out) {
                 self.thin_due = true;
             } else {
                 self.thin(g);
@@ -8249,6 +8267,7 @@ impl Session {
             self.s1_open,
             &pages,
             &self.ck_pages,
+            &mut || false,
         );
         let ids: std::collections::HashSet<CheckpointId> = g.checkpoints().into_iter().collect();
         self.ck_pages.retain(|k, _| ids.contains(k));
@@ -8544,6 +8563,10 @@ pub const MAX_PASSES: usize = 5;
 /// checkpoint, `keep_also` and the preamble's line checkpoints
 /// (`Point::PreambleLine`: a preamble edit restarts at one) are always kept. `pages` maps a page
 /// checkpoint to its page, `ck_pages` any checkpoint to the pages before it.
+///
+/// `stop` is asked after each merge (`Globals::retain_checkpoints_until`):
+/// where it says so, thinning stops there, every checkpoint not yet looked
+/// at kept. Whether it went through.
 #[allow(clippy::too_many_arguments)]
 fn thin(
     g: &mut Globals,
@@ -8554,7 +8577,8 @@ fn thin(
     keep_also: Option<CheckpointId>,
     pages: &HashMap<CheckpointId, usize>,
     ck_pages: &HashMap<CheckpointId, usize>,
-) {
+    stop: &mut dyn FnMut() -> bool,
+) -> bool {
     let (aux_done, aux_point) = (g.layer().aux_done, g.layer().aux_point);
     // the last page's checkpoint: where `\end{document}` re-runs from
     let last_page = pages.iter().max_by_key(|(_, &j)| j).map(|(&c, _)| c);
@@ -8595,11 +8619,13 @@ fn thin(
                 .get(&id)
                 .is_some_and(|&p| p.abs_diff(cursor) <= dense)
     };
-    if g.checkpoints().iter().any(|&id| !pinned(id) && !near(id)) {
-        g.retain_checkpoints(&|id| pinned(id) || near(id));
+    if g.checkpoints().iter().any(|&id| !pinned(id) && !near(id))
+        && !g.retain_checkpoints_until(&|id| pinned(id) || near(id), stop)
+    {
+        return false;
     }
     if g.arena.log_bytes() <= budget {
-        return;
+        return true;
     }
     // The octave of a page's distance from the cursor beyond `dense`.
     let octave = |d: usize| (usize::BITS - 1 - (d / dense.max(1)).leading_zeros()) as usize;
@@ -8655,11 +8681,14 @@ fn thin(
                     .is_some_and(|&p| s <= 1 && p.abs_diff(cursor) <= dense),
             }
         };
-        g.retain_checkpoints(&keep);
+        if !g.retain_checkpoints_until(&keep, stop) {
+            return false;
+        }
         if g.arena.log_bytes() <= budget / 20 * 19 {
             break;
         }
     }
+    true
 }
 
 fn pdf_len(r: &ExtRecord) -> u64 {
