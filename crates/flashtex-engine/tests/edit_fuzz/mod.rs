@@ -68,7 +68,18 @@ pub fn compile(c: &mut Client, view: &mut View, req: &CompileRequest) -> Outcome
 
 /// The messages of one compile, to its DONE (`first`: its first message,
 /// already read: a follow-up compile's STARTED).
-pub fn receive(c: &mut Client, view: &mut View, mut first: Option<Event>) -> Outcome {
+pub fn receive(c: &mut Client, view: &mut View, first: Option<Event>) -> Outcome {
+    receive_until(c, view, first, None).expect("no page limit")
+}
+
+/// [`receive`], stopped after `pages` PAGE messages (`None`: the limit came
+/// first, the compile still running; its next messages are the next call's).
+pub fn receive_until(
+    c: &mut Client,
+    view: &mut View,
+    mut first: Option<Event>,
+    pages: Option<usize>,
+) -> Option<Outcome> {
     let t0 = Instant::now();
     let mut started = Json::Null;
     let mut order = vec![];
@@ -127,6 +138,9 @@ pub fn receive(c: &mut Client, view: &mut View, mut first: Option<Event>) -> Out
                 order.push(p.index);
                 view.page_fonts.insert(p.index, view.fonts.clone());
                 view.pages.insert(p.index, p);
+                if pages.is_some_and(|n| order.len() >= n) {
+                    return None;
+                }
             }
             // (a form by its id, as the client keys it: `resolve` compares
             // the forms a page draws, whose content its hash leaves out;
@@ -169,7 +183,7 @@ pub fn receive(c: &mut Client, view: &mut View, mut first: Option<Event>) -> Out
     let count = done.int_field("pages").unwrap_or(0) as usize;
     view.count = count;
     view.pages.retain(|&i, _| (i as usize) < count);
-    Outcome {
+    Some(Outcome {
         started,
         done,
         order,
@@ -180,7 +194,7 @@ pub fn receive(c: &mut Client, view: &mut View, mut first: Option<Event>) -> Out
         span_shifts,
         declared,
         diags,
-    }
+    })
 }
 
 /// A page with its spans resolved to (file relative to `root`, line) and
@@ -1495,8 +1509,15 @@ fn fuzz_compare(
         let _ = s.bye();
         // (a harness fault, not the host's: say so)
         // (with `tools`, "cold+tools": the scratch compile ran them)
+        // (a document that stops before its `\bibliography` -- a file it
+        // inputs taken away -- runs no tool: "cold" then, and no page of it
+        // reads a `.bbl`)
         let want = if tools { "cold+tools" } else { "cold" };
-        assert_eq!(mode, want, "the scratch compile was not cold: {}", so.done);
+        assert!(
+            mode == want || (tools && mode == "cold" && so.done.str_field("status") == Some("error")),
+            "the scratch compile was not {want} ({mode}): {}",
+            so.done
+        );
         if sv.count != view.count {
             return Err(format!(
                 "{} pages, a scratch compile {}",
@@ -1542,7 +1563,10 @@ fn fuzz_compare(
         }
         Ok(())
     })();
-    let _ = std::fs::remove_dir_all(base.join(copy));
+    // FLASHTEX_FUZZ_KEEP: a failing step's directories stay, for a look
+    if r.is_ok() || std::env::var_os("FLASHTEX_FUZZ_KEEP").is_none() {
+        let _ = std::fs::remove_dir_all(base.join(copy));
+    }
     r
 }
 
@@ -1633,6 +1657,14 @@ fn fuzz_replay(
                 .collect()
         };
         let mut history = vec![read_all()];
+        // FLASHTEX_FUZZ_INTERLEAVE: most COMPILE edits followed by
+        // another are sent with it before the first's DONE (after 0-2 of its
+        // pages), as fast typing sends them: the first is stopped or runs
+        // out, and only the second is compared (not with tools: a cycle's
+        // follow-up compiles would interleave too)
+        let interleave = std::env::var_os("FLASHTEX_FUZZ_INTERLEAVE").is_some() && !tools;
+        let wire_at = |k: usize| matches!(steps.get(k), Some(FuzzStep::Splice { wire: true, .. }));
+        let mut in_flight = false;
         for (k, s) in steps.iter().enumerate() {
             id += 1;
             let mut r = request(id);
@@ -1654,7 +1686,9 @@ fn fuzz_replay(
                     while !text.is_char_boundary(end) {
                         end += 1;
                     }
-                    if *wire {
+                    // (on disk where the file is not there: a shrunk
+                    // sequence may have lost the step that made it)
+                    if *wire && proj.join(file).is_file() {
                         r.edits = vec![Edit {
                             path: file.clone(),
                             offset: at as u64,
@@ -1703,7 +1737,40 @@ fn fuzz_replay(
                     }
                 }
             }
-            let (mode, o, ran) = fuzz_cycle(&mut c, &mut view, &r, tools);
+            if interleave && !in_flight && wire_at(k) && wire_at(k + 1) && k % 5 != 4 {
+                c.compile(&r).unwrap();
+                // (0-2 of its pages, or its DONE, before the next is sent)
+                let n = k % 3;
+                let done = (n > 0)
+                    .then(|| receive_until(&mut c, &mut view, None, Some(n)))
+                    .flatten();
+                in_flight = done.is_none();
+                if in_flight {
+                    history.push(read_all());
+                    if std::env::var_os("FLASHTEX_FUZZ_TRACE").is_some() {
+                        eprintln!("edit fuzz:   {tag} {:>3}: (in flight) {s:?}", k + 1);
+                    }
+                    continue;
+                }
+                // (it finished first: compared as a step of its own)
+                history.push(read_all());
+                fuzz_compare(fh, &scratch.1, &view, &base, main, tools).map_err(|e| (k + 1, e))?;
+                continue;
+            }
+            let (mode, o, ran) = if std::mem::take(&mut in_flight) {
+                c.compile(&r).unwrap();
+                // the first's messages to its DONE (stopped or not), then this one's
+                let first = receive(&mut c, &mut view, None);
+                let st = first.done.str_field("status").unwrap_or("?").to_string();
+                let o = receive(&mut c, &mut view, None);
+                let mode = format!(
+                    "{}+after-{st}",
+                    o.done.str_field("mode").unwrap_or("?")
+                );
+                (mode, o, 0)
+            } else {
+                fuzz_cycle(&mut c, &mut view, &r, tools)
+            };
             // FLASHTEX_FUZZ_TRACE: each step, its compile's mode and status
             if std::env::var_os("FLASHTEX_FUZZ_TRACE").is_some() {
                 let st = o.done.str_field("status").unwrap_or("?");
@@ -1739,7 +1806,11 @@ fn fuzz_replay(
     }));
     drop(host);
     drop(scratch);
-    let _ = std::fs::remove_dir_all(&base);
+    if std::env::var_os("FLASHTEX_FUZZ_KEEP").is_some() && !matches!(r, Ok(Ok(()))) {
+        eprintln!("edit fuzz: kept {}", base.display());
+    } else {
+        let _ = std::fs::remove_dir_all(&base);
+    }
     match r {
         Ok(r) => r.map(|()| stats),
         Err(p) => {
@@ -1846,6 +1917,37 @@ pub fn run(fh: &dyn FuzzHost, roots: &[PathBuf], defaults: &[&str]) {
     );
     for doc in &docs {
         find(doc);
+    }
+    // FLASHTEX_FUZZ_REPLAY=<file>: the steps of a JSON line each, replayed
+    // on each document of FLASHTEX_FUZZ_DOCS instead of the seeds' --
+    // `{"file":..,"at":..,"delete":..,"insert":..,"wire":..}` or `{"revert":N}`
+    if let Some(f) = std::env::var_os("FLASHTEX_FUZZ_REPLAY") {
+        let text = std::fs::read_to_string(&f).unwrap();
+        let steps: Vec<FuzzStep> = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                let j = Json::parse(l).unwrap();
+                match j.int_field("revert") {
+                    Some(to) => FuzzStep::Revert { to: to as usize },
+                    None => FuzzStep::Splice {
+                        file: j.str_field("file").unwrap().to_string(),
+                        at: j.int_field("at").unwrap() as usize,
+                        delete: j.int_field("delete").unwrap_or(0) as usize,
+                        insert: j.str_field("insert").unwrap_or("").to_string(),
+                        wire: j.get("wire").and_then(Json::as_bool).unwrap_or(false),
+                    },
+                }
+            })
+            .collect();
+        let mut bad = vec![];
+        for doc in &docs {
+            if let Err((at, why)) = fuzz_replay(fh, &find(doc), "main.tex", &steps, "replay") {
+                bad.push(format!("{doc}: step {at}: {why}"));
+            }
+        }
+        assert!(bad.is_empty(), "replay: {}", bad.join("\n"));
+        return;
     }
     let mut failures = vec![];
     for seed in first..first + seeds {
