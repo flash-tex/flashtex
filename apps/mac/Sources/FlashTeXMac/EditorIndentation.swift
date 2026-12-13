@@ -526,7 +526,9 @@ extension CompletingTextView {
         // / `Insertion.captureInsertion` — those wrap recognised math at the
         // caret, which would refuse or strip `$…$` when the caret sits in math.
         breakUndoCoalescing()
+        blockStepPending = true // undo/redo leave a caret, not the block selected (#2771)
         insertText(edit.replacement, replacementRange: edit.range)
+        blockStepPending = false
         setSelectedRange(plan.selection)
         undoManager?.setActionName(wholeDocument ? "Re-indent Document" : "Re-indent Lines")
         breakUndoCoalescing()
