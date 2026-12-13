@@ -674,8 +674,8 @@ impl Space for Live<'_> {
         u64::from_le_bytes(self.bytes[off..off + 8].try_into().unwrap())
     }
     fn for_words(&self, off: usize, n: usize, mut f: impl FnMut(usize, u64)) {
-        for (i, b) in self.bytes[off..off + n * 8].chunks_exact(8).enumerate() {
-            f(i, u64::from_le_bytes(b.try_into().unwrap()));
+        for (i, b) in self.bytes[off..off + n * 8].as_chunks::<8>().0.iter().enumerate() {
+            f(i, u64::from_le_bytes(*b));
         }
     }
 }
