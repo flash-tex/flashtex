@@ -34,6 +34,10 @@
 %   a delimited argument, [6] a group, [7] a definition's body; [9] tests
 %   |bm_rec_on| itself) go through |get_next| as they did before those
 %   changes, so that |flashtex_bm_next| sees each control sequence read.
+%   A control sequence |get_next| delivers to a caller that looks only at
+%   the token (|intr_weak|, |matching|, |skipping|) is keyed by whether it
+%   is \.{\\outer}, a \.\# or an alignment tab, or an \.{\\if} or \.{\\fi}
+%   (BOX-MEMO.md \S17).
 %
 % * |bm_font_version|, |bm_hyph_version|: a fresh number whenever a loaded
 %   font's parameters or the hyphenation exceptions change, so that a key
@@ -169,6 +173,7 @@ else begin if intr_rec_on then flashtex_intr_next;
   end_token_list; goto restart; {resume previous level}
 @y
   end_token_list;
+  if intr_rec_on then flashtex_intr_popped; {an intrinsic's read past its call}
   if bm_rec_on then flashtex_bm_popped;
   goto restart; {resume previous level}
 @z
@@ -375,6 +380,15 @@ if intr_rec_on then flashtex_intr_command;
 if bm_rec_on then flashtex_bm_command;
 @z
 
+@x pdftex.web l.29733 - every box context a recording makes is checked (\.{\\lastbox}, \.{\\vsplit})
+@!n:halfword; {a box number}
+begin case cur_chr of
+@y
+@!n:halfword; {a box number}
+begin if bm_rec_on then flashtex_bm_begin_box;
+case cur_chr of
+@z
+
 @x pdftex.web l.29735 - a box a recording moves out of its register
 box_code: begin scan_register_num; fetch_box(cur_box);
   change_box(null); {the box becomes void, at the same level}
@@ -382,6 +396,12 @@ box_code: begin scan_register_num; fetch_box(cur_box);
 box_code: begin scan_register_num; fetch_box(cur_box);
   change_box(null); {the box becomes void, at the same level}
   if bm_rec_on then flashtex_bm_box_use(cur_val,3);
+@z
+
+@x pdftex.web l.29995 - a recording notes that it ended a paragraph (|end_graf| sets |error_count| to 0)
+  error_count:=0;
+@y
+  error_count:=0; if bm_rec_on then flashtex_bm_end_graf;
 @z
 
 @x pdftex.web l.31632 (after changes/intrinsics.ch) - ... and every assignment
@@ -586,6 +606,7 @@ procedure flashtex_bm_internal; external;
 procedure flashtex_bm_pop_cond; external;
 procedure flashtex_bm_switch; external;
 procedure flashtex_bm_command; external;
+procedure flashtex_bm_begin_box; external;
 procedure flashtex_bm_box(@!n:integer); external;
 procedure flashtex_bm_box_use(@!n:integer;@!k:integer); external;
 procedure flashtex_bm_reg_read(@!t:integer;@!n:integer); external;
@@ -597,6 +618,7 @@ procedure flashtex_bm_font_set(@!n:integer;@!a:integer;@!b:integer;@!v:integer);
 procedure flashtex_bm_font_new(@!f:integer;@!w:integer); external;
 procedure flashtex_bm_hyph_changed; external;
 procedure flashtex_bm_packed; external;
+procedure flashtex_bm_end_graf; external;
 procedure flashtex_bm_obj_ref(@!t:integer;@!n:integer); external;
 procedure flashtex_bm_new_obj(@!n:integer); external;
 
