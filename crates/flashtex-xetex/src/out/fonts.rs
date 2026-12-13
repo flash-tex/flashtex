@@ -15,8 +15,9 @@
 //!   A map entry naming a TrueType file (`.ttf`) makes a `truetype`
 //!   resource drawn by that file with the entry's `.enc` names (or, with
 //!   none, the file's Mac Roman `cmap`), written as xdvipdfmx writes it
-//!   ([`super::ttsimple`]). One naming an OpenType (CFF) file is not drawn
-//!   yet.
+//!   ([`super::ttsimple`]). One naming an OpenType (CFF) file makes an
+//!   `opentype` resource with the encoding's names, written as xdvipdfmx's
+//!   `Type1C` font ([`super::type1c`]).
 //!
 //!   A TFM font with no Type 1 program (no map entry, or the program not
 //!   found) is drawn from its PK bitmaps as a Type 3 font, as xdvipdfmx
@@ -332,6 +333,19 @@ pub enum ResKind {
         /// The map's `.enc` file's names (`None`: the font's Mac Roman
         /// `cmap`), and the file and its `/Name` as for `Type1`.
         encoding: Option<Arc<Vec<Vec<u8>>>>,
+        enc: Option<Arc<(Vec<u8>, Vec<u8>)>>,
+        slant: i32,
+        extend: i32,
+    },
+    /// An OpenType (CFF) program for a TFM font (xdvipdfmx's `Type1C`
+    /// font, [`super::type1c`]).
+    Type1C {
+        path: String,
+        /// The CFF's font name (its Name INDEX).
+        ps_name: String,
+        /// The map's `.enc` names, else the CFF's own encoding's.
+        encoding: Arc<Vec<Vec<u8>>>,
+        /// For an `.enc` file, as for `Type1`.
         enc: Option<Arc<(Vec<u8>, Vec<u8>)>>,
         slant: i32,
         extend: i32,
@@ -706,10 +720,10 @@ fn map_encoding(
 
 impl Fonts {
     /// A TFM font whose map entry names a font file that is not Type 1:
-    /// pdffont.c's next tries for a simple font. A TrueType file
-    /// (`pdf_font_open_truetype`, [`super::ttsimple`]) is a `TrueType`
-    /// font; an OpenType (CFF) file, which xdvipdfmx writes as `Type1C`,
-    /// is not drawn here yet; anything else falls to the PK bitmaps.
+    /// pdffont.c's next tries for a simple font. An OpenType (CFF) file
+    /// is a `Type1C` font ([`super::type1c`]), a TrueType file
+    /// (`pdf_font_open_truetype`, [`super::ttsimple`]) a `TrueType` one;
+    /// anything else falls to the PK bitmaps.
     fn load_truetype(
         &mut self,
         t: &TfmDef,
@@ -717,12 +731,14 @@ impl Fonts {
         e: &super::fontmap::MapEntry,
         ff: &str,
     ) -> Loaded {
-        let lower = ff.to_ascii_lowercase();
-        if lower.ends_with(".otf") {
-            return self.missing(
-                tfm,
-                format!("TFM font {tfm}: {ff} is an OpenType (CFF) font, not drawn yet"),
-            );
+        // pdf_font_open_type1c: the file as an OpenType font, else as a
+        // TrueType one, if it is a CFF font
+        let otf = flashtex_engine::system::find_file(ff, Format::OpenType)
+            .or_else(|| flashtex_engine::system::find_file(ff, Format::TrueType))
+            .and_then(|path| Some((self.read_program(&path)?, path)))
+            .filter(|((program, _), _)| super::type1c::open(program, 0).is_some());
+        if let Some(((program, sha), path)) = otf {
+            return self.load_type1c(t, tfm, e, program, sha, path);
         }
         let found = flashtex_engine::system::find_file(ff, Format::TrueType)
             .and_then(|path| Some((self.read_program(&path)?, path)))
@@ -779,6 +795,87 @@ impl Fonts {
                 path,
                 ps_name,
                 encoding: names,
+                enc,
+                slant: e.slant,
+                extend: e.extend,
+            },
+        );
+        Loaded {
+            def: FontDef::Tfm(t.clone()),
+            res,
+            problem: None,
+            upm: 1000,
+            ascent: 0,
+            descent: 0,
+            advances: Arc::new(Vec::new()),
+        }
+    }
+
+    /// An OpenType (CFF) file for a TFM font: `Type1C`, drawn with the
+    /// map's `.enc` names, else the CFF's own encoding (which xdvipdfmx
+    /// cannot read when it is a predefined one: no font then).
+    fn load_type1c(
+        &mut self,
+        t: &TfmDef,
+        tfm: &str,
+        e: &super::fontmap::MapEntry,
+        program: Arc<Vec<u8>>,
+        sha: [u8; 32],
+        path: String,
+    ) -> Loaded {
+        let Some((cff, name)) = super::type1c::open(&program, 0) else {
+            return self.missing(tfm, format!("TFM font {tfm}: {path} is not a CFF font"));
+        };
+        let (names, enc) = match map_encoding(e) {
+            Ok(Some((n, enc))) => (n, Some(enc)),
+            Ok(None) => match super::type1c::builtin_encoding(cff) {
+                Some(n) => (n, None),
+                None => {
+                    return self.missing(
+                        tfm,
+                        format!("TFM font {tfm}: {path} has a predefined CFF encoding"),
+                    )
+                }
+            },
+            Err(enc) => return self.missing(tfm, format!("TFM font {tfm}: cannot read {enc}")),
+        };
+        let ps_name = String::from_utf8_lossy(&name).into_owned();
+        let mut h = Sha256::new();
+        h.update(b"display-list-v3 font\0");
+        h.update(b"opentype");
+        h.update(&[0]);
+        h.update(&sha);
+        for g in &names {
+            h.update(g);
+            h.update(&[0]);
+        }
+        h.update(&e.slant.to_le_bytes());
+        h.update(&e.extend.to_le_bytes());
+        let key = h.finish();
+        let lossy = |b: &[u8]| Json::Str(String::from_utf8_lossy(b).into_owned());
+        let info = Json::Obj(vec![
+            ("tex_name".into(), Json::Str(tfm.to_string())),
+            ("tex_size".into(), Json::Int(t.size as i64)),
+            ("ps_name".into(), Json::Str(ps_name.clone())),
+            ("format".into(), Json::Str("opentype".into())),
+            ("file".into(), Json::Str(path.clone())),
+            ("program_sha256".into(), Json::Str(hex(&sha))),
+            ("program_bytes".into(), Json::Int(program.len() as i64)),
+            ("slant".into(), Json::Int(e.slant as i64)),
+            ("extend".into(), Json::Int(e.extend as i64)),
+            (
+                "encoding".into(),
+                Json::Arr(names.iter().map(|g| lossy(g)).collect()),
+            ),
+        ]);
+        let res = self.add(
+            key,
+            info,
+            program,
+            ResKind::Type1C {
+                path,
+                ps_name,
+                encoding: Arc::new(names),
                 enc,
                 slant: e.slant,
                 extend: e.extend,
