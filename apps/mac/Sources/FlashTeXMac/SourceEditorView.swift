@@ -1106,7 +1106,16 @@ struct SourceEditorView: NSViewRepresentable {
                     tv.undoManager?.setActionName("Insert Capture")
                     tv.breakUndoCoalescing() // following typing starts a new step
                     let inserted = NSRange(location: ns.location, length: (edit.text as NSString).length)
-                    tv.setSelectedRange(inserted)
+                    // With vim on, a selection is VISUAL mode, where `u` lowercases
+                    // it instead of undoing (#2718: Move to… rewrote
+                    // `\input{MyChapters/part}` and `u` made it `mychapters`). The
+                    // caret goes to the start of the edit; the find indicator
+                    // still shows what changed.
+                    if (tv as? CompletingTextView)?.isVimActive == true {
+                        tv.setSelectedRange(NSRange(location: inserted.location, length: 0))
+                    } else {
+                        tv.setSelectedRange(inserted)
+                    }
                     tv.scrollRangeToVisible(inserted)
                     tv.showFindIndicator(for: inserted)
                     tv.window?.makeFirstResponder(tv)
