@@ -3324,14 +3324,21 @@ impl Observer for Obs {
             // PROTECT_PAGES pages): the first keystroke after a cold open
             // of Infinite Descent x2 spent 124 of its 224 ms here, merging
             // the open's checkpoints around the new cursor, before its page.
-            // Asked first, so that the wait does not ask `newer_waiting` at
-            // every checkpoint before that page: its answer stays in
-            // `newer_seen`, and a held stop's (`preempt_now` consumed the
-            // news) was about the next compile. Carried into the run that
-            // compile continued (`finish`, before it reset `newer_seen`),
-            // it stopped that run at its first checkpoint with nothing
-            // newer waiting (#2655).
-            if (self.first_incremental && !self.edit_out) || self.newer_waiting(g) {
+            // Nor at a held stop (`held_stop`: the run stops here, and
+            // `preempt_now` consumed the news): `newer_waiting` would ask
+            // again, and the answer, about the compile that stopped this
+            // one, stays in `newer_seen`. The wait above leaves a thinning
+            // due at almost every checkpoint before the edited page, so a
+            // held stop there nearly always asked; a compile that continued
+            // the run (`finish`) inherited the answer and stopped at its
+            // first checkpoint with nothing newer waiting (#2655, before
+            // `finish` reset `newer_seen`). The wait is asked first, so
+            // that it does not call the callback at every one of those
+            // checkpoints either.
+            if self.held_stop
+                || (self.first_incremental && !self.edit_out)
+                || self.newer_waiting(g)
+            {
                 self.thin_due = true;
             } else {
                 self.thin(g);
