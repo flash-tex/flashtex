@@ -2585,6 +2585,21 @@ pub struct ExternalEffect {
     pub kind: &'static str,
     /// The command as executed (after restricted-mode quoting).
     pub command: Vec<u8>,
+    /// How many files the run had opened for output when it ran
+    /// (`opens_len`).
+    pub opens: usize,
+    /// The files a `\write18` command changed (`command_scene`), each with
+    /// what it was just before: what a restore to a checkpoint before the
+    /// command must find there again (`changed_by_command_since`).
+    pub changed: Vec<FsChange>,
+}
+
+/// A file a command changed (made, rewrote or removed): its name, by
+/// `out_key`, and its stamp just before the command (`None`: no file).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FsChange {
+    pub path: String,
+    before: Option<Stamp>,
 }
 
 static EXTERNAL_EFFECTS: Mutex<Vec<ExternalEffect>> = Mutex::new(Vec::new());
@@ -2609,6 +2624,8 @@ fn record_effect(kind: &'static str, command: &[u8]) {
     EXTERNAL_EFFECTS.lock().unwrap().push(ExternalEffect {
         kind,
         command: command.to_vec(),
+        opens: opens_len(),
+        changed: vec![],
     });
     if let Some(p) = std::env::var_os("FLASHTEX_EXTERNAL_EFFECTS") {
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -2644,6 +2661,8 @@ pub fn runsystem(cmd: &[u8]) -> i32 {
     if allow == 1 || allow == 2 {
         let _ = std::io::stdout().flush();
         record_effect("write18", &safecmd);
+        let at = external_effects_len() - 1;
+        let before = recording_reads().then(command_scene);
         let status = match in_process_tool(&safecmd, allow == 2) {
             Some(status) => status,
             None => shell_command(&safecmd)
@@ -2651,6 +2670,9 @@ pub fn runsystem(cmd: &[u8]) -> i32 {
                 .map(|s| s.code().unwrap_or(-1))
                 .unwrap_or(127),
         };
+        if let Some(before) = before {
+            note_command_changes(at, before);
+        }
         if status != 0 {
             // system(3)'s status is the wait status: the code times 256.
             eprintln!("system returned with code {}", status * 256);
@@ -4991,6 +5013,168 @@ pub fn external_effects_since(n: usize) -> Vec<ExternalEffect> {
 /// Put back external effects a restore cut (`Globals::reattach_pending`).
 pub fn append_external_effects(e: &[ExternalEffect]) {
     EXTERNAL_EFFECTS.lock().unwrap().extend_from_slice(e);
+}
+
+/// [`append_external_effects`] for a convergence jump: the old run's
+/// effects after the convergence point, where it had made `old_opens`
+/// output opens and the new run has made `new_opens`.
+pub fn append_external_effects_at(e: &[ExternalEffect], old_opens: usize, new_opens: usize) {
+    let mut fx = EXTERNAL_EFFECTS.lock().unwrap();
+    for x in e {
+        let mut x = x.clone();
+        x.opens = x.opens.saturating_sub(old_opens) + new_opens;
+        fx.push(x);
+    }
+}
+
+/// The files a shell command may change that the run may have made: the
+/// files (not directories) directly in the working directory and in the
+/// output directory, and every output file the engine wrote, with their
+/// stamps now. Lane W18-RESTORE (#2867).
+fn command_scene() -> std::collections::HashMap<String, Stamp> {
+    let mut m: std::collections::HashMap<String, Stamp> = Default::default();
+    let mut list = |dir: &str, prefix: Option<&str>| {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            let path = match prefix {
+                Some(p) => format!("{p}/{name}"),
+                None => name,
+            };
+            if let Some(st) = disk_stamp(&path) {
+                m.insert(out_key(&path), st);
+            }
+        }
+    };
+    list(".", None);
+    if let Some(od) = output_directory().filter(|d| !d.is_empty() && out_key(d) != ".") {
+        list(&od, Some(&od));
+    }
+    let engine: Vec<String> = STAMPS.with(|s| {
+        s.borrow()
+            .keys()
+            .filter(|k| !m.contains_key(*k))
+            .cloned()
+            .collect()
+    });
+    for k in engine {
+        if let Some(st) = disk_stamp(&k) {
+            m.insert(k, st);
+        }
+    }
+    m
+}
+
+/// After a `\write18` command: the files of `before` (`command_scene`,
+/// just before it ran) and of the scene now that differ, noted on the
+/// command's effect, the `at`-th.
+fn note_command_changes(at: usize, before: std::collections::HashMap<String, Stamp>) {
+    let after = command_scene();
+    let mut changed: Vec<FsChange> = before
+        .iter()
+        .filter(|(k, st)| after.get(*k) != Some(st))
+        .map(|(k, st)| FsChange {
+            path: k.clone(),
+            before: Some(*st),
+        })
+        .chain(
+            after
+                .keys()
+                .filter(|k| !before.contains_key(*k))
+                .map(|k| FsChange {
+                    path: k.clone(),
+                    before: None,
+                }),
+        )
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    changed.sort_by(|a, b| a.path.cmp(&b.path));
+    file_trace(|| {
+        let names: Vec<&str> = changed.iter().map(|c| c.path.as_str()).collect();
+        format!("command changed {names:?}")
+    });
+    if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().get_mut(at) {
+        e.changed = changed;
+    }
+}
+
+/// Why a restore to a checkpoint taken after `effects` external effects
+/// and `opens` output opens would not find the files as the run had them
+/// there (`None`: it would). Lane W18-RESTORE (#2867): a shell command the
+/// run ran after the checkpoint changed or removed a file the run had made
+/// before it -- an output the engine had written, or a file an earlier
+/// command made or changed -- and the file is not as it was then. The
+/// restore would run the commands after the checkpoint again on what that
+/// command left, where a run from scratch makes the file again first (page
+/// one writes `tool-data.txt`, a command on page two reads it and removes
+/// it: restored after page one, the command found nothing). A file the
+/// engine opened for output again between the checkpoint and the command
+/// is the restore's tails' and instances' (`checkpoint::rewritten_since`,
+/// `changed_outside`); one the run did not make (the project's own, or the
+/// commands' made after the checkpoint) is what a run from scratch finds
+/// too.
+pub fn changed_by_command_since(effects: usize, opens: usize) -> Option<String> {
+    let fx = EXTERNAL_EFFECTS.lock().unwrap();
+    if fx.iter().all(|e| e.changed.is_empty()) {
+        return None;
+    }
+    let later = fx.get(effects..)?;
+    let earlier: std::collections::HashSet<&str> = fx[..effects]
+        .iter()
+        .flat_map(|e| e.changed.iter().map(|c| c.path.as_str()))
+        .collect();
+    let mut seen: std::collections::HashSet<&str> = Default::default();
+    OPENS.with(|o| {
+        let o = o.borrow();
+        let n = opens.min(o.len());
+        // A file a command made or changed before the checkpoint that the
+        // engine opened for output (truncated) after it, and not before:
+        // no instance of it is kept, and what it held there is gone.
+        if let Some(p) = o[n..]
+            .iter()
+            .find(|p| earlier.contains(p.as_str()) && !o[..n].contains(p))
+        {
+            return Some(format!(
+                "{p}, which a shell command made or changed before the checkpoint, was opened for output after it"
+            ));
+        }
+        for e in later {
+            for c in &e.changed {
+                // (only its first change after the checkpoint: what it was
+                // before that is what it was at the checkpoint)
+                if !seen.insert(c.path.as_str()) {
+                    continue;
+                }
+                let reopened = o
+                    .get(n..e.opens.clamp(n, o.len()))
+                    .is_some_and(|v| v.contains(&c.path));
+                if reopened {
+                    continue;
+                }
+                let made = earlier.contains(c.path.as_str()) || o[..n].contains(&c.path);
+                if !made || disk_stamp(&c.path) == c.before {
+                    continue;
+                }
+                return Some(format!(
+                    "{} was {} by a shell command after the checkpoint",
+                    c.path,
+                    if c.before.is_some() {
+                        "changed or removed"
+                    } else {
+                        "made"
+                    }
+                ));
+            }
+        }
+        None
+    })
 }
 
 pub fn tex_input_type() -> bool {
