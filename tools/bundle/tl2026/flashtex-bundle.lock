@@ -4,4 +4,4 @@
 # nothing is fetched before the user agrees. bundle-publish.yml publishes exactly
 # this digest at this URL, and refuses any other.
 url = "https://github.com/flash-tex/flashtex/releases/download/texbundle-tl2026-6/texlive2026.ttb"
-digest = "f19c71108221884fa7eb2efc733d5ba86856d8fcecc5d0dc49bec06022d12da3"
+digest = "3289599e7ff627beccd7ef48b3111b71f3431ab9f7c67aba87be1101d4ac5af5"
