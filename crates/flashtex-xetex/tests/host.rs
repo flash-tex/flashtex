@@ -1534,12 +1534,6 @@ fn an_s0_saved_after_a_keystroke_is_the_one_saved_at_once() {
                 ("FLASHTEX_S0_CACHE", cache_s.as_str()),
                 // (no save before the second compile: it comes at once)
                 ("FLASHTEX_UNICODE_SAVE_IDLE_MS", "3000"),
-                // (no signature is racy: a stat signature's `racy` word says
-                // whether it was taken within 2 s of its file's times, so
-                // it depends on how long the runs took, not on what the
-                // save holds; the `.aux`'s one in S₀'s key was 1 at once
-                // and 0 after the keystroke on a loaded PC, #2528)
-                ("FLASHTEX_RACY_MS", "0"),
             ],
             &dir.join(format!("{tag}.err")),
         );
@@ -1653,28 +1647,11 @@ fn an_s0_saved_after_a_keystroke_is_the_one_saved_at_once() {
     );
     let edited = doc.replace("Some words", "Some more words");
     let later = saved(&dir.join("cache-b"), &[doc, &edited], "later");
-    // (the first byte that differs and is not volatile, with the three
-    // files' bytes around it, in hex)
-    let hex = |x: &[u8], p: usize| -> String {
-        x[p.saturating_sub(56)..(p + 24).min(x.len())]
-            .chunks(8)
-            .map(|c| c.iter().map(|b| format!("{b:02x}")).collect::<String>())
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let unmasked =
-        (0..at_once.len().min(later.len())).find(|&p| !volatile[p] && at_once[p] != later[p]);
     assert!(
-        at_once.len() == later.len() && unmasked.is_none(),
-        "the S0 saved after a keystroke differs from the one saved at once: {}; \
-         first byte not volatile: {unmasked:?}{}",
-        diff(&at_once, &later),
-        unmasked.map_or(String::new(), |p| format!(
-            "\n at once: {}\n again:   {}\n later:   {}",
-            hex(&at_once, p),
-            hex(&again, p),
-            hex(&later, p)
-        ))
+        at_once.len() == later.len()
+            && (0..at_once.len()).all(|p| volatile[p] || at_once[p] == later[p]),
+        "the S0 saved after a keystroke differs from the one saved at once: {}",
+        diff(&at_once, &later)
     );
     let log = std::fs::read_to_string(dir.join("later.err")).unwrap_or_default();
     assert!(log.contains("\"saved_s0\""), "the save was made: {log}");
@@ -2840,16 +2817,6 @@ fn the_font_lists_name_the_families_a_lookup_finds() {
 /// vouched for by the kernel's events at the next compile's check of S₀
 /// (no `stat`), and a change to it is still seen: the compile after it
 /// runs the preamble again.
-///
-/// The host runs with no racy window (`FLASHTEX_RACY_MS=0`, as
-/// `flashtex_runtime::fswatch`'s own test): a signature is racy, and never
-/// kept, within 2 s of the file's modification time *or its change time*
-/// (`StatSig`), and the change time of a file just written cannot be put
-/// back. With the window, the second compile's check kept the signature
-/// only where the first two compiles took over 2 s: a cold format build,
-/// or a slow runner. A warm M5 Pro takes 0.6 s, and the test failed there
-/// every time (main's `rust flashtex-xetex (macos-15)`, run 42912571683).
-/// Without the window the change is seen by the watcher's event alone.
 #[test]
 fn files_outside_the_document_are_watched_and_their_changes_seen() {
     if !texlive() {
@@ -2857,12 +2824,17 @@ fn files_outside_the_document_are_watched_and_their_changes_seen() {
         return;
     }
     let dir = scratch("fswatch");
-    // the file outside the document
+    // the file outside the document, its time in the past (a signature taken
+    // within its file's time tick is racy: compared by content, not kept)
     let ext = dir.join("ext").join("ext.tex");
     std::fs::create_dir_all(ext.parent().unwrap()).unwrap();
-    let write_ext =
-        |word: &str| std::fs::write(&ext, format!("\\def\\extword{{{word}}}\n")).unwrap();
-    write_ext("Alpha");
+    let write_ext = |word: &str, ago: u64| {
+        std::fs::write(&ext, format!("\\def\\extword{{{word}}}\n")).unwrap();
+        let f = std::fs::File::options().write(true).open(&ext).unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(ago))
+            .unwrap();
+    };
+    write_ext("Alpha", 7200);
     let ext = std::fs::canonicalize(&ext).unwrap();
     let doc = |body: &str| {
         format!(
@@ -2873,11 +2845,7 @@ fn files_outside_the_document_are_watched_and_their_changes_seen() {
     };
     let (proj, out) = project(&dir, &doc("One"));
     let err = dir.join("host.err");
-    let h = start_with(
-        &dir,
-        &[("FLASHTEX_FSWATCH_DEBUG", "1"), ("FLASHTEX_RACY_MS", "0")],
-        &err,
-    );
+    let h = start_with(&dir, &[("FLASHTEX_FSWATCH_DEBUG", "1")], &err);
     let mut c = Client::connect(&h.sock).unwrap();
     let log = || std::fs::read_to_string(Path::new(&out).join("main.log")).unwrap();
     let compile = |c: &mut Client, id: i64, text: String| {
@@ -2893,10 +2861,9 @@ fn files_outside_the_document_are_watched_and_their_changes_seen() {
     // signature from the watcher's first `stat` of it
     compile(&mut c, 2, doc("Two"));
     assert!(log().contains("EXT:Alpha"), "{}", log());
-    // the file changes (to another length: its signature differs on any
-    // file system's time stamps): the next compile's check sees its event,
-    // `stat`s it again, and the preamble runs again
-    write_ext("Beta");
+    // the file changes (another time in the past): the next compile's check
+    // sees its event, `stat`s it again, and the preamble runs again
+    write_ext("Beta", 3600);
     compile(&mut c, 3, doc("Two"));
     assert!(log().contains("EXT:Beta"), "{}", log());
     c.bye().unwrap();
@@ -3115,4 +3082,282 @@ fn an_include_in_a_subdirectory_writes_its_aux_under_the_output_directory() {
     }
     assert_eq!(auxes[0], auxes[1], "in process and a run of its own");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The (status, fonts, pages, start) of a compile.
+type FontOut = (Option<String>, Vec<String>, Vec<Vec<u8>>, String);
+
+/// A font step: the main file's text, and font files written in
+/// `FLASHTEX_FONT_DIRS` before the compile (name, bytes, `true`: the file's
+/// old modification time put back, as `cp -p`).
+type FontStep<'a> = (String, Vec<(&'a str, &'a [u8], bool)>);
+
+/// Runs `steps` in `dir/tag` resident (`reopen`: the document closed and
+/// reopened from its persisted S0 before every compile after the first) or
+/// as the oracle (`resident` false: `FLASHTEX_UNICODE_INPROCESS=0`, a host
+/// and a name cache of its own each compile).
+fn font_steps(
+    dir: &Path,
+    tag: &str,
+    resident: bool,
+    reopen: bool,
+    steps: &[FontStep],
+) -> Vec<FontOut> {
+    let sub = dir.join(tag);
+    let fonts = sub.join("fonts");
+    std::fs::create_dir_all(&fonts).unwrap();
+    let (proj, out) = project(&sub, &steps[0].0);
+    let s0 = sub.join("s0").to_string_lossy().into_owned();
+    let fonts_s = fonts.to_string_lossy().into_owned();
+    let mut host: Option<(Host, Client)> = None;
+    let mut outs = vec![];
+    for (i, (text, writes)) in steps.iter().enumerate() {
+        for (name, bytes, keep_time) in writes {
+            let font = fonts.join(name);
+            let t = if *keep_time {
+                // (past the file system's timestamp granularity: Linux
+                // takes the status-change time from a coarse clock)
+                std::thread::sleep(Duration::from_millis(50));
+                std::fs::metadata(&font).unwrap().modified().unwrap()
+            } else {
+                std::time::SystemTime::UNIX_EPOCH
+                    + Duration::from_secs(1_700_000_000 + 60 * i as u64)
+            };
+            std::fs::write(&font, bytes).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&font)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
+        // a new host: the oracle's every compile, the resident's at a
+        // reopen (after the old one ended, its S0 written)
+        if !resident || reopen {
+            if let Some((mut h, mut c)) = host.take() {
+                c.bye().unwrap();
+                let t = Instant::now();
+                while h.child.try_wait().unwrap().is_none() {
+                    assert!(
+                        t.elapsed() < Duration::from_secs(120),
+                        "the host did not end"
+                    );
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+        if host.is_none() {
+            let cache = sub.join(format!("cache{}", if resident { 0 } else { i }));
+            let cache = cache.to_string_lossy().into_owned();
+            let mut e = vec![
+                ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+                ("FLASHTEX_FONT_DIRS", fonts_s.as_str()),
+                ("FLASHTEX_CACHE_DIR", cache.as_str()),
+            ];
+            if resident {
+                e.push(("FLASHTEX_S0_CACHE", s0.as_str()));
+            } else {
+                e.push(("FLASHTEX_UNICODE_INPROCESS", "0"));
+                e.push(("FLASHTEX_UNICODE_SPARES", "0"));
+            }
+            let h = start_with(&sub, &e, &sub.join(format!("host{i}.err")));
+            // (the socket file exists from `bind`, a moment before `listen`)
+            let t = Instant::now();
+            let c = loop {
+                match Client::connect(&h.sock) {
+                    Ok(c) => break c,
+                    Err(e) if t.elapsed() < Duration::from_secs(10) => {
+                        let _ = e;
+                        std::thread::sleep(Duration::from_millis(20))
+                    }
+                    Err(e) => panic!("connect: {e}"),
+                }
+            };
+            host = Some((h, c));
+        }
+        let (_, c) = host.as_mut().unwrap();
+        let id = i as i64 + 1;
+        let mut r = request(id, &proj, &out);
+        r.buffers = vec![("main.tex".into(), text.clone())];
+        c.compile(&r).unwrap();
+        let (ev, done) = events(c, id);
+        let starts = done
+            .get("starts")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default();
+        let pages = ev
+            .iter()
+            .filter_map(|e| match e {
+                Event::Page(p) => Some(p.encode()),
+                _ => None,
+            })
+            .collect();
+        let fonts = ev
+            .iter()
+            .filter_map(|e| match e {
+                Event::Font(f) => Some(f.info.str_field("ps_name").unwrap_or("").to_string()),
+                _ => None,
+            })
+            .collect();
+        outs.push((
+            done.str_field("status").map(String::from),
+            fonts,
+            pages,
+            starts,
+        ));
+    }
+    if let Some((_, mut c)) = host.take() {
+        c.bye().unwrap();
+    }
+    outs
+}
+
+/// Runs `steps` as the oracle and resident, checks the oracle's statuses
+/// (`ok`: whether each compile is `ok`), and compares every compile.
+fn font_case(name: &str, reopen: bool, steps: &[FontStep], ok: &[bool]) {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "flashtex-host-{name}-{}-{}",
+        if reopen { "reopen" } else { "open" },
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let own = font_steps(&dir, "own", false, reopen, steps);
+    let got = font_steps(&dir, "resident", true, reopen, steps);
+    let said: Vec<bool> = own.iter().map(|o| o.0.as_deref() == Some("ok")).collect();
+    assert_eq!(
+        said,
+        ok,
+        "the oracle's statuses: {:?}",
+        own.iter().map(|o| &o.0).collect::<Vec<_>>()
+    );
+    for (i, (a, b)) in got.iter().zip(&own).enumerate() {
+        assert_eq!(a.0, b.0, "compile {}: the status ({})", i + 1, a.3);
+        assert_eq!(a.1, b.1, "compile {}: the fonts ({})", i + 1, a.3);
+        assert!(a.2 == b.2, "compile {}: the pages differ ({})", i + 1, a.3);
+    }
+    eprintln!(
+        "started from: {:?}",
+        got.iter().map(|o| &o.3).collect::<Vec<_>>()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A document whose main font is `family`, with a body long enough for
+/// several pages; `tail` ends it.
+fn font_doc(family: &str, tail: &str) -> String {
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let mut body = String::new();
+    for i in 1..=3 {
+        body.push_str(&format!("\\section{{Part {i}}}\n"));
+        for _ in 0..6 {
+            body.push_str(&para.repeat(3));
+            body.push_str("\n\n");
+        }
+    }
+    format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\setmainfont{{TeX Gyre {family}}}\n\\begin{{document}}\n{body}{tail}\n\\end{{document}}\n"
+    )
+}
+
+/// TeX Gyre Cursor (the app's bundled copy) renamed `TeX Gyre <family>`.
+fn cursor_as(family: &str) -> Vec<u8> {
+    let cursor = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/mac/Fonts/texgyrecursor-regular.otf"),
+    )
+    .unwrap();
+    renamed_font(&cursor, "Cursor", family)
+}
+
+/// A font file rewritten in place with a font of another family (#2296):
+/// the directory's listing and identity are unchanged, so the resident
+/// host's catalog and S0's key, both kept while the font directories are,
+/// answered as before the change, where a compile in a process of its own
+/// reads the file's names again. The file is then written back with the
+/// size and modification time it had (`cp -p`), so only its status-change
+/// time says it changed.
+fn a_font_file_rewritten_in_place(reopen: bool) {
+    let (x, y) = (cursor_as("Prob3x"), cursor_as("Prob3y"));
+    let steps: Vec<FontStep> = vec![
+        (
+            font_doc("Prob3x", "See this."),
+            vec![("prob3x.otf", x.as_slice(), false)],
+        ),
+        (
+            font_doc("Prob3x", "See this."),
+            vec![("prob3x.otf", y.as_slice(), false)],
+        ),
+        (font_doc("Prob3x", "See that."), vec![]),
+        (
+            font_doc("Prob3x", "See that."),
+            vec![("prob3x.otf", x.as_slice(), true)],
+        ),
+        (font_doc("Prob3x", "See this."), vec![]),
+    ];
+    font_case("inplace", reopen, &steps, &[true, false, false, true, true]);
+}
+
+#[test]
+fn a_font_file_rewritten_in_place_with_another_family_is_seen() {
+    a_font_file_rewritten_in_place(false);
+}
+
+#[test]
+fn a_font_file_rewritten_in_place_while_closed_is_seen() {
+    a_font_file_rewritten_in_place(true);
+}
+
+/// A font file no lookup has used yet, rewritten in place with a font of
+/// another family, then asked for by its old family (#2504): the kept
+/// catalog, made before the change, still lists the old family in that
+/// file, where a fresh run reads the file's names again and finds nothing.
+/// Then the file is written back with its old modification time
+/// (`cp -p`): found again.
+fn an_unused_font_file_rewritten_in_place(reopen: bool) {
+    let (x, q, z) = (
+        cursor_as("Prob3x"),
+        cursor_as("Prob3q"),
+        cursor_as("Prob3z"),
+    );
+    let steps: Vec<FontStep> = vec![
+        (
+            font_doc("Prob3x", "See this."),
+            vec![
+                ("prob3x.otf", x.as_slice(), false),
+                ("prob3q.otf", q.as_slice(), false),
+            ],
+        ),
+        (
+            font_doc("Prob3q", "See this."),
+            vec![("prob3q.otf", z.as_slice(), false)],
+        ),
+        (font_doc("Prob3q", "See that."), vec![]),
+        (
+            font_doc("Prob3q", "See that."),
+            vec![("prob3q.otf", q.as_slice(), true)],
+        ),
+        (font_doc("Prob3q", "See this."), vec![]),
+    ];
+    font_case("unused", reopen, &steps, &[true, false, false, true, true]);
+}
+
+#[test]
+fn an_unused_font_file_rewritten_in_place_is_not_found_by_its_old_family() {
+    an_unused_font_file_rewritten_in_place(false);
+}
+
+#[test]
+fn an_unused_font_file_rewritten_in_place_while_closed_is_not_found_by_its_old_family() {
+    an_unused_font_file_rewritten_in_place(true);
 }

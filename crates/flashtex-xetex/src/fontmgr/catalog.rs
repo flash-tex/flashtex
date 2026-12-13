@@ -323,6 +323,10 @@ pub fn os_extra_dirs() -> Vec<PathBuf> {
 #[derive(Debug, Default)]
 pub struct FontCatalog {
     faces: Vec<CatalogFace>,
+    /// Each font file's [`Stamp`] when its faces' names were read (or the
+    /// identity the kept catalog was checked against): a file rewritten in
+    /// place since no longer holds what the catalog says it does (#2504).
+    stamps: std::collections::HashMap<PathBuf, Stamp>,
 }
 
 impl FontCatalog {
@@ -338,6 +342,7 @@ impl FontCatalog {
     pub fn from_files<I: IntoIterator<Item = (PathBuf, u32)>>(files: I) -> FontCatalog {
         let mut seen = std::collections::HashSet::new();
         let mut faces = Vec::new();
+        let mut stamps = std::collections::HashMap::new();
         for (path, index) in files {
             let is_link =
                 std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
@@ -349,9 +354,15 @@ impl FontCatalog {
             if !seen.insert((real, index)) {
                 continue;
             }
-            faces.extend(CatalogFace::read(&path, index));
+            let stamp = file_stamp(&path);
+            if let Some(face) = CatalogFace::read(&path, index) {
+                if let Some(st) = stamp {
+                    stamps.insert(path.clone(), st);
+                }
+                faces.push(face);
+            }
         }
-        FontCatalog { faces }
+        FontCatalog { faces, stamps }
     }
 
     /// [`FontCatalog::from_files`] with the names of each face taken from
@@ -364,6 +375,7 @@ impl FontCatalog {
     ) -> FontCatalog {
         let mut seen = std::collections::HashSet::new();
         let mut faces = Vec::new();
+        let mut stamps = std::collections::HashMap::new();
         for (path, index) in files {
             let is_link =
                 std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink());
@@ -373,6 +385,9 @@ impl FontCatalog {
                 continue;
             }
             let stamp = file_stamp(&path);
+            if let Some(st) = stamp {
+                stamps.insert(path.clone(), st);
+            }
             if let Some((pattern, names)) = stamp.and_then(|st| cache.get(&path, index, st)) {
                 faces.push(CatalogFace::from_cache(path, index, pattern, names));
                 continue;
@@ -384,7 +399,7 @@ impl FontCatalog {
                 faces.push(face);
             }
         }
-        FontCatalog { faces }
+        FontCatalog { faces, stamps }
     }
 
     /// [`FontCatalog::system`] through the name cache at
@@ -470,7 +485,42 @@ impl FontCatalog {
 
     /// A catalog of faces built by the caller.
     pub fn from_faces(faces: Vec<CatalogFace>) -> FontCatalog {
-        FontCatalog { faces }
+        FontCatalog {
+            faces,
+            stamps: Default::default(),
+        }
+    }
+
+    /// Whether the font file at `path` is as it was when this catalog read
+    /// its names: its size, modification time and status-change time are
+    /// the same (a file the catalog has no stamp for, a bundle face, is
+    /// taken as it is). One status call (#2504).
+    pub fn still_reads(&self, path: &Path) -> bool {
+        match self.stamps.get(path) {
+            None => true,
+            Some(st) => file_stamp(path).as_ref() == Some(st),
+        }
+    }
+
+    /// Whether every font file this catalog has a stamp for is as it was
+    /// when the catalog read its names (a status call a file): what a
+    /// lookup that found nothing depends on (#2504).
+    pub fn all_still_read(&self) -> bool {
+        self.stamps
+            .iter()
+            .all(|(p, st)| file_stamp(p).as_ref() == Some(st))
+    }
+
+    /// A hash of the faces' files and their stamps: the same for two
+    /// catalogs made from the same files as they were, in this process or
+    /// another (#2504).
+    pub fn stamps_hash(&self) -> [u64; 2] {
+        let mut seen = std::collections::BTreeMap::new();
+        for f in &self.faces {
+            seen.entry(&f.path)
+                .or_insert_with(|| self.stamps.get(&f.path));
+        }
+        flashtex_engine::persist::hash128(format!("{seen:?}").as_bytes())
     }
 
     pub fn faces(&self) -> &[CatalogFace] {
@@ -524,20 +574,29 @@ pub fn has_math_table(path: &Path, index: u32) -> bool {
         .unwrap_or(false)
 }
 
-/// A file's size and modification time (nanoseconds since the epoch), the
-/// key a cached face's names are valid for.
-fn file_stamp(path: &Path) -> Option<(u64, u128)> {
+/// A file's size, modification time and status-change time (nanoseconds
+/// since the epoch), the key a cached face's names are valid for. The
+/// status-change time is set by every write and cannot be set back: a file
+/// rewritten in place with another font of the same size, its old
+/// modification time put back (`cp -p`), is read again (#2296).
+type Stamp = (u64, u128, i128);
+
+fn file_stamp(path: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(path).ok()?;
     let t = m
         .modified()
         .ok()?
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?;
-    Some((m.len(), t.as_nanos()))
+    Some((
+        m.len(),
+        t.as_nanos(),
+        flashtex_engine::os::file_stat(&m).ctime_ns,
+    ))
 }
 
 /// The names read from each face, kept between runs in a JSON file: by
-/// (path, face index), with the file's size and modification time. A face
+/// (path, face index), with the file's [`Stamp`]. A face
 /// whose file changed is read again. Only entries used by the last scan are
 /// kept, so the file does not grow with fonts that were removed.
 #[derive(Default)]
@@ -549,13 +608,13 @@ pub struct NameCache {
 
 #[derive(Clone)]
 struct Entry {
-    stamp: (u64, u128),
+    stamp: Stamp,
     pattern: PatternNames,
     names: NameCollection,
 }
 
 /// The format of the cache file; another version is ignored.
-const NAME_CACHE_VERSION: &str = "flashtex-xetex font names 1";
+const NAME_CACHE_VERSION: &str = "flashtex-xetex font names 2";
 
 impl NameCache {
     /// `$FLASHTEX_CACHE_DIR`, else the user's cache directory
@@ -607,6 +666,7 @@ impl NameCache {
                 let index = e.get("index")?.as_u64()? as u32;
                 let size = e.get("size")?.as_u64()?;
                 let mtime: u128 = e.get("mtime")?.as_str()?.parse().ok()?;
+                let ctime: i128 = e.get("ctime")?.as_str()?.parse().ok()?;
                 let pattern = PatternNames {
                     full_names: strs(e.get("pfull"))?,
                     families: strs(e.get("pfam"))?,
@@ -621,7 +681,7 @@ impl NameCache {
                 Some((
                     (path, index),
                     Entry {
-                        stamp: (size, mtime),
+                        stamp: (size, mtime, ctime),
                         pattern,
                         names,
                     },
@@ -638,7 +698,7 @@ impl NameCache {
         &mut self,
         path: &Path,
         index: u32,
-        stamp: (u64, u128),
+        stamp: Stamp,
     ) -> Option<(PatternNames, NameCollection)> {
         let key = (path.to_path_buf(), index);
         let e = self.old.get(&key).filter(|e| e.stamp == stamp)?.clone();
@@ -647,14 +707,7 @@ impl NameCache {
         Some(out)
     }
 
-    fn put(
-        &mut self,
-        path: &Path,
-        index: u32,
-        stamp: (u64, u128),
-        p: &PatternNames,
-        n: &NameCollection,
-    ) {
+    fn put(&mut self, path: &Path, index: u32, stamp: Stamp, p: &PatternNames, n: &NameCollection) {
         self.changed = true;
         self.new.push((
             (path.to_path_buf(), index),
@@ -684,6 +737,7 @@ impl NameCache {
                 m.insert("index".into(), Value::Num(f64::from(*i)));
                 m.insert("size".into(), Value::Num(e.stamp.0 as f64));
                 m.insert("mtime".into(), Value::Str(e.stamp.1.to_string()));
+                m.insert("ctime".into(), Value::Str(e.stamp.2.to_string()));
                 m.insert("pfull".into(), arr(&e.pattern.full_names));
                 m.insert("pfam".into(), arr(&e.pattern.families));
                 m.insert("pstyle".into(), arr(&e.pattern.styles));
@@ -955,7 +1009,8 @@ mod cache_tests {
         let key = (fonts[0].clone(), 0);
         let mut c3 = NameCache::load(&cache_path);
         let st = c3.old[&key].stamp;
-        assert!(c3.get(&fonts[0], 0, (st.0 + 1, st.1)).is_none());
+        assert!(c3.get(&fonts[0], 0, (st.0 + 1, st.1, st.2)).is_none());
+        assert!(c3.get(&fonts[0], 0, (st.0, st.1, st.2 + 1)).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
