@@ -103,6 +103,22 @@ const OPACITY_EXPECTED: &str = concat!(
     " q 1.9925 w 6.227 -13.27 m 6.227 -8.13 l S Q q 0 0 m 1 1 l S Q Q\n",
 );
 
+/// Rules under a transformation are dvipdfmx's rules in its user space
+/// (`pdf_dev_set_rule`), stroked or filled as anywhere else.
+const RULE_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\shipout\hbox{\special{pdf:btrans xscale 0.75 yscale 0.75}\kern3pt%
+\vrule width 20pt height 1pt\vrule width 10pt height 8pt\special{pdf:etrans}%
+\vrule width 2pt height 2pt}
+\end
+"#;
+
+const RULE_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g q .75 0 0 .75 0 -1.993 cm",
+    " q .9963 w 2.989 -7.472 m 22.914 -7.472 l S Q",
+    " q 22.914 -7.97 9.963 7.97 re f Q Q 0 G 0 g",
+    " q 1.9925 w 33.873 -7.97 m 33.873 -5.978 l S Q Q\n",
+);
+
 const PNG: [u8; 71] = [
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0x57, 0xdd, 0x52,
@@ -130,6 +146,11 @@ fn a_literal_at_the_contents_point_writes_no_cm() {
 #[test]
 fn an_opacity_the_operators_set_is_not_written_again() {
     assert_eq!(page_content("gs", OPACITY_INPUT), OPACITY_EXPECTED);
+}
+
+#[test]
+fn rules_under_a_transformation_are_dvipdfmxs_rules() {
+    assert_eq!(page_content("rule", RULE_INPUT), RULE_EXPECTED);
 }
 
 fn page_content(tag: &str, input: &str) -> String {

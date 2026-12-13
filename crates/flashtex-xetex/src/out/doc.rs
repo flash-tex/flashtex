@@ -147,6 +147,10 @@ pub struct Supplement {
     /// before the page's, and the index of the display list's reading of
     /// it (`SAVE`, `FILL_COLOR`, `PATH`, `RESTORE`), if it has one.
     pub background: Option<(Paint, Option<usize>)>,
+    /// Pages at `\mag` 1000, by the index of a `PATH` item: a rule under a
+    /// transformation (which the display list draws as a path), as
+    /// `pdf_dev_set_rule` takes it.
+    pub path_rules: std::collections::BTreeMap<usize, DevRule>,
 }
 
 /// A colour a background is filled with: device components, or a spot
@@ -201,6 +205,10 @@ impl Supplement {
         if let Some((_, Some(i))) = &mut self.background {
             *i = mv(*i);
         }
+        self.path_rules = std::mem::take(&mut self.path_rules)
+            .into_iter()
+            .map(|(i, r)| (mv(i), r))
+            .collect();
         self.xtx = std::mem::take(&mut self.xtx)
             .into_iter()
             .map(|(i, r)| (mv(i), r))
