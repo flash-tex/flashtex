@@ -40,6 +40,8 @@
 # The checkpoints of a resident engine: S0 at the document's start (src/ckpt.rs).
 --change crates/flashtex-xetex/changes/checkpoint.ch
 --change crates/flashtex-xetex/changes/intrinsics.ch
+# Null reads on which TeX Live's xetex crashes, stopped as fatal errors (DESIGN section 13).
+--change crates/flashtex-xetex/changes/undefined.ch
 # Faster routines that compute exactly what xetex.web's do (the pdfTeX
 # engine's changes/throughput.ch [1] and [3]; each change carries its proof
 # of identity): get_next's fast path inlined into its callers, the rest out
