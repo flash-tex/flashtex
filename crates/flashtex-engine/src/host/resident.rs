@@ -1046,6 +1046,7 @@ impl Engine {
             &server::font_formats(&req).join(","),
         ));
         ps.peer.span_shift = conn.span_shift;
+        ps.peer.shading = conn.shading;
         // (a save of this S₀ still being written by this process: wait for it)
         // (`FLASHTEX_S1=off`: a reopen never uses a stored S₁, which is
         // still saved)
@@ -2886,6 +2887,7 @@ mod tests {
     /// and once the tick has passed, the copy is signed again without the
     /// bytes being compared at every edit.
     #[test]
+    #[cfg(unix)]
     fn an_edit_applies_to_another_program_s_write_within_the_tick() {
         use flashtex_display_list::json::{obj, s as js, Json};
         let dir = std::env::temp_dir().join(format!("ftx-apply-racy-{}", std::process::id()));
