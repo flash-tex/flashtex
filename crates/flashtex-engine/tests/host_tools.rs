@@ -852,6 +852,47 @@ fn a_glossaries_numbers_glossary_is_not_nomencls() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A project's own `nomencl.ist` (nomencl's manual, §5.2) is the one
+/// makeindex uses, as latexmk runs it in the document's directory; kpathsea
+/// finds it as `./nomencl.ist`, relative to the host's directory, not the
+/// scratch directory makeindex runs in (#2640's review).
+#[test]
+fn a_projects_own_nomencl_ist_is_used() {
+    let Some(bin) = tex_bin() else {
+        eprintln!("skipped: no TeX Live");
+        return;
+    };
+    let host = start_host("nomist", &[]);
+    let d = scratch("nomist");
+    let ist = std::process::Command::new(bin.join("kpsewhich"))
+        .arg("nomencl.ist")
+        .output()
+        .unwrap();
+    let ist = String::from_utf8(ist.stdout).unwrap();
+    let mut style = std::fs::read_to_string(ist.trim()).unwrap();
+    style.push_str("\npreamble \"\\\\begin{thenomenclature}%local style\\n\"\n");
+    std::fs::write(d.join("nomencl.ist"), style).unwrap();
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\usepackage{nomencl}
+\makenomenclature
+\begin{document}
+Speed $v$\nomenclature{$v$}{speed}.
+\printnomenclature
+\end{document}
+",
+    )
+    .unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let dones = cy.events("done");
+    assert_eq!(dones[0].str_field("status"), Some("ok"), "{cy:?}");
+    let nls = String::from_utf8(std::fs::read(d.join("out/main.nls")).unwrap()).unwrap();
+    assert!(nls.contains("%local style"), "{nls}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// pythontex runs the document's Python code: the host never runs it, and
 /// says so once (`TOOL` `skip`), with external tools on or off.
 #[test]
