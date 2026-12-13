@@ -4196,7 +4196,9 @@ impl Globals {
                         cs_name => {
                             // §406
                             {
+                                self.dl_token_begin();
                                 r = self.get_avail();
+                                self.dl_token_end();
                                 p = r;
                                 b = self.is_in_csname;
                                 self.is_in_csname = true;
@@ -4204,10 +4206,14 @@ impl Globals {
                                     self.get_x_token();
                                     if (self.cur_cs == 0i32) {
                                         {
-                                            q = self.get_avail();
-                                            self.mem[crate::ix::U((p) as usize)].set_hh_rh(q);
-                                            { let __v280 = self.cur_tok; self.mem[crate::ix::U((q) as usize)].set_hh_lh(__v280); }
-                                            p = q;
+                                            self.dl_token_begin();
+                                            {
+                                                q = self.get_avail();
+                                                self.mem[crate::ix::U((p) as usize)].set_hh_rh(q);
+                                                { let __v280 = self.cur_tok; self.mem[crate::ix::U((q) as usize)].set_hh_lh(__v280); }
+                                                p = q;
+                                            }
+                                            self.dl_token_end();
                                         }
                                     }
                                     if (self.cur_cs != 0i32) { break; }
