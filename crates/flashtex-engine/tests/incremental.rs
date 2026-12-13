@@ -8054,6 +8054,71 @@ fn a_call_reading_the_hyphenchar_a_font_took_from_the_default_at_its_load() {
     }
 }
 
+/// (x-review on #2272) pdfTeX's font expansion makes a font (`cmr10+10`,
+/// `auto_expand_font`) the first time a line needs it, and finds it again
+/// through its parent's `pdf_font_elink`, not through `eqtb`. The first font
+/// made at a number leaves the fonts' version alone, so the states before
+/// and after it share a version. Here an edit's paragraph makes `cmr10+10`
+/// and a registered `\measure` of the same text, after it, is recorded
+/// finding it; the next edit sets the paragraph without expansion, the
+/// restore takes the font away, and the call, every key equal, must make it
+/// again: the font loaded after the call (`cmr12`, its `/F` resource named
+/// by its number) is the one after it, as in a scratch run.
+#[test]
+fn a_call_that_finds_an_expanded_font_an_edit_took_away() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |adjust: &str, word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\font\\fx=cmr10 \\pdffontexpand\\fx 30 30 10 autoexpand\n\
+             \\efcode\\fx`a=1000 \\efcode\\fx`e=1000 \\efcode\\fx`n=1000 \\efcode\\fx`o=1000 \\efcode\\fx`s=1000 \\efcode\\fx`t=1000\n\
+             \\newcommand\\txt{{one tone seen anon season onset toast eats nests stone notes tease sonnet assent ones}}\n\
+             \\newcommand\\measure[1]{{\\begingroup\\setbox0\\vbox{{\\hsize=70pt \\fx\\pdfadjustspacing=2 \\tolerance=1000 \\hbadness=10000 \\hfuzz=16383pt #1\\par}}\\global\\dimen1=\\ht0 \\endgroup}}\n\
+             \\begin{{document}}\n\
+             Some {word} text.\n\n\
+             {{\\fx\\hsize=70pt \\pdfadjustspacing={adjust} \\tolerance=1000 \\hbadness=10000 \\hfuzz=16383pt \\txt\\par}}\n\
+             \\relax\\measure{{\\txt}}\\the\\dimen1\n\n\
+             {{\\font\\g=cmr12 \\g x\\par}}\n\
+             \\end{{document}}\n"
+        )
+    };
+    for mode in ["off", "on"] {
+        let dir = e.dir.join(format!("expanded-font-taken-away-{mode}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                ("FLASHTEX_BOXMEMO", mode),
+                ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+            ],
+        );
+        let first = doc("0", "plain");
+        for _ in 0..3 {
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+            if r.contains("\"mode\":\"unchanged\"") {
+                break;
+            }
+        }
+        // the paragraph makes `cmr10+10` and the call finds it; then it
+        // makes none, and the call must
+        for (adjust, word) in [
+            ("2", "plainx"),
+            ("0", "plain"),
+            ("2", "plainx"),
+            ("0", "plain"),
+        ] {
+            let text = doc(adjust, word);
+            let what = format!("{mode} adjust {adjust}");
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text)], &what);
+        }
+    }
+}
+
 /// A TFM file with two characters, `A` and `V`, both 0.5 wide, and one
 /// kern of `kern` (a `fix_word`, in design-size units times 2^20) between
 /// `A` and `V`; check sum 0x12345678, design size 10pt, seven parameters.
