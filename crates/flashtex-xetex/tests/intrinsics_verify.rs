@@ -136,6 +136,10 @@ fn setup(doc: &str) -> Option<(&'static Path, PathBuf, PathBuf)> {
     std::fs::write(dir.join("main.tex"), doc).unwrap();
     // (the cache directory is the process's environment: one test at a time)
     let _one = FORMAT.lock().unwrap_or_else(|p| p.into_inner());
+    // Put back the value cargo gave (.cargo/config.toml's cache under
+    // target/), not nothing: without it the runs below, and every later
+    // test in this binary, write their caches under the user's HOME.
+    let configured = std::env::var_os("FLASHTEX_FORMAT_CACHE_DIR");
     std::env::set_var(
         "FLASHTEX_FORMAT_CACHE_DIR",
         std::env::temp_dir().join("flashtex-xetex-intr-format-cache"),
@@ -143,7 +147,10 @@ fn setup(doc: &str) -> Option<(&'static Path, PathBuf, PathBuf)> {
     let children = flashtex_xetex::host::proc::Children::new(exe).unwrap();
     let format = flashtex_xetex::host::format::ensure(exe, "xelatex", &children)
         .expect("build FlashTeX xelatex format");
-    std::env::remove_var("FLASHTEX_FORMAT_CACHE_DIR");
+    match configured {
+        Some(d) => std::env::set_var("FLASHTEX_FORMAT_CACHE_DIR", d),
+        None => std::env::remove_var("FLASHTEX_FORMAT_CACHE_DIR"),
+    }
     Some((exe, dir, format))
 }
 
