@@ -19,6 +19,35 @@ pub fn is_postscript(data: &[u8]) -> bool {
     data.starts_with(b"%!") || data.starts_with(&[0xC5, 0xD0, 0xD3, 0xC6])
 }
 
+/// A MetaPost picture (pdfximage.c's `check_for_mp`: a first line starting
+/// `%!PS` and, within the next ten lines, a `%%Creator:` line naming
+/// MetaPost). xdvipdfmx draws one itself (`mps_include_page`), in the
+/// picture's own coordinates; it is not converted by the `D` command.
+pub fn is_metapost(data: &[u8]) -> bool {
+    // (mfgets: a line ends at CR, LF or CR LF)
+    let mut rest = data;
+    let mut lines = std::iter::from_fn(|| {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest.iter().position(|&c| c == b'\n' || c == b'\r');
+        let line = &rest[..end.unwrap_or(rest.len())];
+        let mut next = end.map_or(rest.len(), |k| k + 1);
+        if end.is_some_and(|k| rest[k] == b'\r') && rest.get(next) == Some(&b'\n') {
+            next += 1;
+        }
+        rest = &rest[next..];
+        Some(line)
+    });
+    if !lines.next().is_some_and(|l| l.starts_with(b"%!PS")) {
+        return false;
+    }
+    lines.take(10).any(|l| {
+        l.strip_prefix(b"%%Creator:")
+            .is_some_and(|r| r.len() >= 8 && r.windows(8).any(|w| w == b"MetaPost"))
+    })
+}
+
 /// The last `D` line of the first `dvipdfmx.cfg` found (TEXMFCONFIG,
 /// TEXMFSYSCONFIG, TEXMFDIST, as kpathsea searches them), its quotes
 /// taken off.
@@ -207,5 +236,9 @@ mod tests {
         assert!(is_postscript(b"%!PS-Adobe-3.0 EPSF-3.0\n"));
         assert!(is_postscript(&[0xC5, 0xD0, 0xD3, 0xC6, 0, 0]));
         assert!(!is_postscript(b"%PDF-1.5"));
+        assert!(is_metapost(
+            b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 1 1\n%%Creator: MetaPost 2.02\n"
+        ));
+        assert!(!is_metapost(b"%!PS-Adobe-3.0 EPSF-3.0\n%%Creator: dvips\n"));
     }
 }

@@ -1306,11 +1306,18 @@ impl<M: Metrics> Builder<'_, M> {
 /// converted PDF's path; any other picture's path as it is.
 fn postscript_as_pdf(path: &str, version: (u32, u32)) -> Result<String, String> {
     use std::io::Read;
-    let mut head = [0u8; 4];
-    let n = std::fs::File::open(path)
-        .and_then(|mut f| f.read(&mut head))
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(16 << 10).read_to_end(&mut head))
         .map_err(|e| format!("cannot read {path}: {e}"))?;
-    if super::eps::is_postscript(&head[..n]) {
+    if super::eps::is_metapost(&head) {
+        // xdvipdfmx draws it itself, in its own coordinates: converted, it
+        // would land offset by its bounding box's corner (review lane
+        // x-review-6)
+        Err(format!(
+            "MetaPost picture {path}: xdvipdfmx draws it itself (mps_include_page), not supported"
+        ))
+    } else if super::eps::is_postscript(&head) {
         super::eps::convert(path, version)
     } else {
         Ok(path.to_string())

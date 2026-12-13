@@ -113,3 +113,49 @@ fn psfile_is_converted_and_placed_as_xdvipdfmx_places_it() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A MetaPost picture (`.mps`: xetex.def writes `PSfile=` for it too) is
+/// one xdvipdfmx draws itself (pdfximage.c's `check_for_mp`,
+/// `mps_include_page`), in the picture's own coordinates: TeX Live 2026
+/// puts this one's box at (72, 720) under the same `2 0 0 2 -20 -40 cm`,
+/// its form's /BBox `[10 20 30 30]`. Converted by Ghostscript (`-dEPSCrop`
+/// moves it to the origin) it landed at (52, 680). Not supported: not
+/// drawn, reported. (Review lane x-review-6.)
+#[test]
+fn a_metapost_picture_is_not_converted() {
+    if !have_gs() {
+        eprintln!("skipped: no Ghostscript (gs)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flashtex-xetex-mps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("cfg/dvipdfmx")).unwrap();
+    std::fs::write(dir.join("t.tex"), INPUT.replace("r.eps", "r.mps")).unwrap();
+    std::fs::write(
+        dir.join("r.mps"),
+        EPS.replace("%%EndComments", "%%Creator: MetaPost 2.02\n%%EndComments"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("cfg/dvipdfmx/dvipdfmx.cfg"), CFG).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
+        .current_dir(&dir)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .env("FLASHTEX_RESOLVER", "cwd")
+        .env("TEXMFDIST", dir.join("cfg"))
+        .env_remove("TEXMFCONFIG")
+        .env_remove("TEXMFSYSCONFIG")
+        .args(["-ini", "-interaction=nonstopmode", "t.tex"])
+        .output()
+        .expect("run flashtex-xetex");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let bytes = std::fs::read(dir.join("t.pdf")).unwrap();
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let pages = pdf.pages().unwrap();
+    let content = String::from_utf8(pdf.page_content(pages[0]).unwrap()).unwrap();
+    assert!(
+        ctm_at_do(&content).is_none(),
+        "a converted MetaPost picture was drawn: {content}\n{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
