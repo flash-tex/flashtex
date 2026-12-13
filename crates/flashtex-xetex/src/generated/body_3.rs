@@ -4624,6 +4624,10 @@ impl Globals {
         let mut q: halfword = 0; // §508
         let mut unbalance: halfword = 0; // §508
         let mut hash_brace: halfword = 0; // §508
+        let mut tt: halfword = 0; // §508
+        let mut c: i32 = 0; // §508
+        #[allow(unused_mut)]
+        let mut __av_eqtb = self.eqtb.view::<9606998>();
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
         'l_found_f: {
@@ -4811,7 +4815,97 @@ impl Globals {
                         }
                     } else {
                         // §512
-                        self.get_token();
+                        {
+                            'l_found1_f: {
+                                'l_done3_f: {
+                                    if (!self.intr_verify_on) {
+                                        while true {
+                                            {
+                                                if (self.cur_input.state_field != token_list) {
+                                                    break 'l_done3_f;
+                                                }
+                                                if (self.cur_input.loc_field == (268435455i32).wrapping_neg()) {
+                                                    break 'l_done3_f;
+                                                }
+                                                tt = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh().lh();
+                                                if (tt >= cs_token_flag) {
+                                                    {
+                                                        c = __av_eqtb[crate::ix::U((((tt).wrapping_sub(33554431i32)) - 1) as usize)].hh().b0();
+                                                        if (c >= outer_call) {
+                                                            break 'l_done3_f;
+                                                        }
+                                                        if (((c <= car_ret) && (c >= tab_mark)) && (self.align_state == 0i32)) {
+                                                            break 'l_done3_f;
+                                                        }
+                                                        if (c == mac_param) {
+                                                            {
+                                                                self.cur_cs = (tt).wrapping_sub(33554431i32);
+                                                                self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh().rh();
+                                                                self.cur_cmd = c;
+                                                                self.cur_chr = __av_eqtb[crate::ix::U(((self.cur_cs) - 1) as usize)].hh().rh();
+                                                                self.cur_tok = tt;
+                                                                break 'l_found1_f;
+                                                            }
+                                                        }
+                                                        self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh().rh();
+                                                    }
+                                                } else {
+                                                    {
+                                                        c = (tt / max_char_val);
+                                                        if (c == out_param) {
+                                                            break 'l_done3_f;
+                                                        }
+                                                        if ((c == tab_mark) && (self.align_state == 0i32)) {
+                                                            break 'l_done3_f;
+                                                        }
+                                                        if ((tt < right_brace_limit) || (c == mac_param)) {
+                                                            {
+                                                                self.cur_cs = 0i32;
+                                                                self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh().rh();
+                                                                self.cur_cmd = c;
+                                                                self.cur_chr = (tt % max_char_val);
+                                                                if (c == left_brace) {
+                                                                    self.align_state = (self.align_state).wrapping_add(1i32);
+                                                                } else {
+                                                                    if (c == right_brace) {
+                                                                        self.align_state = (self.align_state).wrapping_sub(1i32);
+                                                                    }
+                                                                }
+                                                                self.cur_tok = tt;
+                                                                break 'l_found1_f;
+                                                            }
+                                                        }
+                                                        self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh().rh();
+                                                    }
+                                                }
+                                                {
+                                                    {
+                                                        q = self.avail;
+                                                        if (q == (268435455i32).wrapping_neg()) {
+                                                            q = self.get_avail();
+                                                        } else {
+                                                            {
+                                                                self.avail = __av_mem[crate::ix::U((q) as usize)].hh().rh();
+                                                                __av_mem[crate::ix::U((q) as usize)].set_hh_rh((268435455i32).wrapping_neg());
+                                                                self.dyn_used = (self.dyn_used).wrapping_add(1i32);
+                                                                self.dl_new_node(q);
+                                                                if self.intr_verify_on {
+                                                                    self.flashtex_intr_cell(q, 1i32);
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    __av_mem[crate::ix::U((p) as usize)].set_hh_rh(q);
+                                                    __av_mem[crate::ix::U((q) as usize)].set_hh_lh(tt);
+                                                    p = q;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                self.get_token();
+                            }
+                        }
                     }
                     if (self.cur_tok < right_brace_limit) {
                         if (self.cur_cmd < right_brace) {
@@ -5078,8 +5172,13 @@ impl Globals {
     pub fn pass_text(&mut self) {
         let mut l: i32 = 0; // §529
         let mut save_scanner_status: small_number = 0; // §529
+        let mut t: halfword = 0; // §529
+        let mut q: halfword = 0; // §529
+        let mut c: i32 = 0; // §529
         #[allow(unused_mut)]
         let mut __av_eqtb = self.eqtb.view::<9606998>();
+        #[allow(unused_mut)]
+        let mut __av_mem = self.mem.view::<5000000>();
         'l_done_f: {
             save_scanner_status = self.scanner_status;
             self.scanner_status = skipping;
@@ -5087,20 +5186,65 @@ impl Globals {
             self.skip_line = self.line;
             while true {
                 {
-                    self.get_next();
-                    if (self.cur_cmd == fi_or_else) {
-                        {
-                            if (l == 0i32) {
-                                break 'l_done_f;
-                            }
-                            if (self.cur_chr == fi_code) {
-                                l = (l).wrapping_sub(1i32);
+                    'l_continue_b: loop {
+                        if (self.cur_input.state_field == token_list) {
+                            if (self.cur_input.loc_field != (268435455i32).wrapping_neg()) {
+                                if (!self.intr_verify_on) {
+                                    {
+                                        t = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh().lh();
+                                        if (t >= cs_token_flag) {
+                                            {
+                                                q = (t).wrapping_sub(33554431i32);
+                                                c = __av_eqtb[crate::ix::U(((q) - 1) as usize)].hh().b0();
+                                                if ((c < outer_call) && (((c > car_ret) || (c < tab_mark)) || (self.align_state != 0i32))) {
+                                                    {
+                                                        if ((c != fi_or_else) && (c != if_test)) {
+                                                            {
+                                                                self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh().rh();
+                                                                continue 'l_continue_b;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            {
+                                                c = (t / max_char_val);
+                                                if ((c != out_param) && ((c != tab_mark) || (self.align_state != 0i32))) {
+                                                    {
+                                                        self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh().rh();
+                                                        if (c == left_brace) {
+                                                            self.align_state = (self.align_state).wrapping_add(1i32);
+                                                        } else {
+                                                            if (c == right_brace) {
+                                                                self.align_state = (self.align_state).wrapping_sub(1i32);
+                                                            }
+                                                        }
+                                                        continue 'l_continue_b;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
-                    } else {
-                        if (self.cur_cmd == if_test) {
-                            l = (l).wrapping_add(1i32);
+                        self.get_next();
+                        if (self.cur_cmd == fi_or_else) {
+                            {
+                                if (l == 0i32) {
+                                    break 'l_done_f;
+                                }
+                                if (self.cur_chr == fi_code) {
+                                    l = (l).wrapping_sub(1i32);
+                                }
+                            }
+                        } else {
+                            if (self.cur_cmd == if_test) {
+                                l = (l).wrapping_add(1i32);
+                            }
                         }
+                        break 'l_continue_b;
                     }
                 }
             }
