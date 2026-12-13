@@ -3977,6 +3977,50 @@ mod tests {
         assert_eq!(pdf.pages().unwrap().len(), 1);
     }
 
+    /// A soft mask is set under the CTM in effect at its `gs` (PDF 32000
+    /// 11.6.5.2). pgf's shadows (beamer's `shadow=true` blocks) write
+    /// `1 0 0 1 x y cm /pgfsmaskN gs 1 0 0 1 -x -y cm`, which xdvipdfmx
+    /// copies into the stream; this writer keeps the CTM in its own state,
+    /// so the `gs` was written at the stream's CTM and the mask sat at the
+    /// page's origin: the shadow was not drawn.
+    #[test]
+    fn a_soft_mask_is_set_under_the_ctm_of_its_gs() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let mut doc = Doc::new();
+        let mut body = special("pdf:obj @pgfextgs <<>>");
+        body.extend(special("pdf:put @resources << /ExtGState @pgfextgs >>"));
+        body.extend(special(
+            "pdf:bxobj @pgfsmask5 width 20pt height 10pt depth 0pt",
+        ));
+        body.extend(special("pdf:code 0 0 5 5 re f"));
+        body.extend(special(
+            "pdf:exobj <</Group <</S/Transparency /CS/DeviceGray>> >>",
+        ));
+        body.extend(special(
+            "pdf:put @pgfextgs << /pgfsmask5 << /SMask << /S /Luminosity /G @pgfsmask5>> >> >>",
+        ));
+        body.extend(special(
+            "pdf:code q 1 0 0 1 10 20 cm /pgfsmask5 gs 1 0 0 1 -10 -20 cm 0 0 5 5 re f Q",
+        ));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let text = String::from_utf8_lossy(&bytes);
+        let at = text.find("/pgfsmask5 gs").expect("the gs");
+        let line = &text[text[..at].rfind('\n').unwrap() + 1..];
+        let line = &line[..line.find('\n').unwrap()];
+        assert_eq!(
+            line, "1 0 0 1 82 740 cm /pgfsmask5 gs 1 0 0 1 -82 -740 cm",
+            "{text}"
+        );
+    }
+
     /// hyperref's form fields are `pdf:ann @textN …` with the AcroForm's
     /// `/Fields` naming them (`pdf:put @afields @textN`): the widget is one
     /// object, in the page's `/Annots` and in `/Fields`, with what `pdf:put
