@@ -1574,6 +1574,13 @@ impl Globals {
                         if end < 0 && line.is_empty() {
                             return -1;
                         }
+                        // input_line tests skipNextLF against the raw
+                        // line's first byte: a line that converts to
+                        // nothing (an escape sequence alone) after a CR is
+                        // a line, not the LF of a CRLF
+                        if f.skip_next_lf && !(line.is_empty() && end == b'\n' as i32) {
+                            f.skip_next_lf = false;
+                        }
                         f.decoded
                             .extend(m.decode(&line).into_iter().map(|c| c as i32));
                         f.decoded
