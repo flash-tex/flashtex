@@ -232,6 +232,9 @@ public struct DL3Dest: Equatable, Sendable {
 public struct DL3Page: Equatable, Sendable {
     public enum StreamKind: Sendable { case page, form }
     public static let flagIncomplete: UInt32 = 1, flagNoGeometry: UInt32 = 2
+    /// A FORM that is a transparency group (spec §4.9): composited with
+    /// alphas 1, then painted with the fill alpha where it is drawn.
+    public static let flagGroup: UInt32 = 4
 
     public var kind: StreamKind
     /// PAGE: 0-based ship-out index; FORM: the form's id.
@@ -266,6 +269,7 @@ public struct DL3Page: Equatable, Sendable {
 
     public var incomplete: Bool { flags & Self.flagIncomplete != 0 }
     public var noGeometry: Bool { flags & Self.flagNoGeometry != 0 }
+    public var group: Bool { flags & Self.flagGroup != 0 }
     /// Box width/height in bp.
     public var boxWidth: Double { box[2] - box[0] }
     public var boxHeight: Double { box[3] - box[1] }

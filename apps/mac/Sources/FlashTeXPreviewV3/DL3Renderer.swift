@@ -727,14 +727,18 @@ public enum DL3Renderer {
     /// items outside it are skipped and glyph origins and rule edges are
     /// handed over as the whole page rounds them. `cull`: see `draw`.
     /// `pageSize`: the page's (bp) when this is a form it draws; nil, this
-    /// stream's box.
+    /// stream's box. `alphas`: the fill and stroke alpha it starts with (a
+    /// FORM's are those where it is drawn, spec §4.9).
     static func drawStream(_ prepared: DL3PreparedPage, forms: [UInt32: DL3PreparedPage], in ctx: CGContext, depth: Int,
-                           appearance: DL3Appearance = .light, tile: Tile? = nil, cull: [CGRect] = [], pageSize: CGSize? = nil) {
+                           appearance: DL3Appearance = .light, tile: Tile? = nil, cull: [CGRect] = [], pageSize: CGSize? = nil,
+                           alphas: (fill: CGFloat, stroke: CGFloat) = (1, 1)) {
         let page = prepared.page
         let pageSize = pageSize ?? CGSize(width: page.box[2] - page.box[0], height: page.box[3] - page.box[1])
         let H = page.box[3]
         let black = color([0], appearance)
-        var gs = GState(fill: black, stroke: black, textRender: 0, textFill: appearance == .dark ? color([0], appearance, text: true) : nil)
+        var gs = GState(fill: alpha(black, alphas.fill), stroke: alpha(black, alphas.stroke), textRender: 0,
+                        textFill: appearance == .dark ? alpha(color([0], appearance, text: true), alphas.fill) : nil,
+                        fillAlpha: alphas.fill, strokeAlpha: alphas.stroke)
         var inText = false // dark: the text fill is set on the context
         var stack: [GState] = []
         var glyphMatrix = CGAffineTransform.identity
@@ -906,11 +910,22 @@ public enum DL3Renderer {
                 ctx.saveGState()
                 ctx.concatenate(affine(page.matrix(m)))
                 let b = form.page.box
+                // A transparency group (§4.9): its content starts from alphas 1
+                // and is composited, and the result painted with the fill alpha
+                // (and under the soft mask) where it is drawn, as Core Graphics
+                // paints a group XObject: a transparency layer, begun before the
+                // box clip as for an included PDF's group (§5.2).
+                let group = form.page.group
+                if group { ctx.setAlpha(min(max(gs.fillAlpha, 0), 1)); ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
                 ctx.clip(to: CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1]))
                 // A form starts from the graphics state where it is drawn (PDF `Do`),
                 // but its items set their own colours; mirror the current ones.
-                ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
-                drawStream(form, forms: forms, in: ctx, depth: depth + 1, appearance: appearance, pageSize: pageSize)
+                let alphas: (fill: CGFloat, stroke: CGFloat) = group ? (1, 1) : (gs.fillAlpha, gs.strokeAlpha)
+                ctx.setFillColor(alpha(gs.fill.copy(alpha: 1) ?? gs.fill, alphas.fill))
+                ctx.setStrokeColor(alpha(gs.stroke.copy(alpha: 1) ?? gs.stroke, alphas.stroke)); inText = false
+                drawStream(form, forms: forms, in: ctx, depth: depth + 1, appearance: appearance, pageSize: pageSize,
+                           alphas: alphas)
+                if group { ctx.endTransparencyLayer() }
                 ctx.restoreGState()
                 lastFont = nil
                 ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false

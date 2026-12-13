@@ -21,6 +21,11 @@ pub mod flags {
     pub const INCOMPLETE: u32 = 1;
     /// No geometry (\pdfdraftmode, or DVI mode): the items are empty.
     pub const NO_GEOMETRY: u32 = 2;
+    /// A FORM that is a transparency group (its `/Group` has `/S
+    /// /Transparency`, spec §4.9): the client paints it as PDF paints a
+    /// group XObject, composited with alphas 1, then painted with the fill
+    /// alpha (and under the soft mask) where it is drawn.
+    pub const GROUP: u32 = 4;
 }
 
 /// Section tags.

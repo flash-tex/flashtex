@@ -1,0 +1,28 @@
+% Preview probe pv-form-later (lane ph-deck, 2026-12-12): forms first drawn
+% on a page that pdfTeX writes after the page (a non-immediate \pdfxform is
+% written with the first page that draws it), in a state other than a new
+% page's. What a form reads is known only once it is written, so the page
+% is sent again then (display-list-v3 §4.3, §6.4).
+%  p1  a form that sets its own colour, drawn in red: drawn
+%  p2  a form that paints with the inherited colour, drawn in blue:
+%      INCOMPLETE (a FORM starts black)
+%  p3  a form drawing a nested form that sets its colour, drawn in red: drawn
+\documentclass{article}
+\usepackage{xcolor}
+\pagestyle{empty}
+\begin{document}
+\setbox0=\hbox{{\color{green!50!black}A form with its own colour}}
+\pdfxform0 \edef\FA{\the\pdflastxform}
+\setbox0=\hbox{Inherited colour}
+\pdfxform0 \edef\FB{\the\pdflastxform}
+\setbox0=\hbox{{\color{black}Nested: }[\pdfrefxform\FA]}
+\pdfxform0 \edef\FC{\the\pdflastxform}
+
+\noindent{\color{red}Red: \pdfrefxform\FA}
+\newpage
+
+\noindent{\color{blue}Blue: \pdfrefxform\FB}
+\newpage
+
+\noindent{\color{red}Red, nested: \pdfrefxform\FC}
+\end{document}
