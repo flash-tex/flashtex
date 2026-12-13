@@ -229,6 +229,19 @@ final class VimMode {
         insertUndoManager = manager
     }
 
+    /// `o`/`O`, `c{motion}`, `cc`/`S`, `C`, `s`: the edit made before insert
+    /// mode belongs to the session's undo step, as in Vim (#2740: `o`,
+    /// typing, Esc took two `u`, the first leaving the opened line). The
+    /// session's group opens before that edit, as `willChangeText` opens
+    /// it at a plain session's first change.
+    private func openInsertUndoGroup() {
+        guard isOn, insertUndoManager == nil, let manager = textView?.undoManager,
+              manager.groupsByEvent, manager.groupingLevel == 0 else { return }
+        manager.groupsByEvent = false
+        manager.beginUndoGrouping()
+        insertUndoManager = manager
+    }
+
     private func closeInsertUndoGroup() {
         guard let manager = insertUndoManager else { insertUndoClosePending = false; return }
         if manager.groupingLevel > 1 { insertUndoClosePending = true; return }
@@ -1191,6 +1204,7 @@ final class VimMode {
             setCaret(range.location)
             if linewise { setCaret(firstNonBlank(fromLineStart: lineStart(min(range.location, length)))) } else { clampNormalCaret() }
         case .change:
+            openInsertUndoGroup()
             store(range, linewise: linewise)
             replace(range, with: "", actionName: "Change")
             enterInsert(at: range.location)
@@ -1284,6 +1298,7 @@ final class VimMode {
     }
 
     private func deleteChars(count: Int, forward: Bool, thenInsert: Bool = false) {
+        if thenInsert { openInsertUndoGroup() }
         let c = caret
         let range: NSRange
         if forward {
@@ -1306,6 +1321,7 @@ final class VimMode {
         var end = start
         for i in 0..<count { if i > 0, end < length { end += 1 }; end = lineEnd(end) }
         let indent = firstNonBlank(fromLineStart: start)
+        openInsertUndoGroup()
         store(NSRange(location: start, length: min(length, end + 1) - start), linewise: true)
         replace(NSRange(location: indent, length: end - indent), with: "", actionName: "Change Line")
         pendingOperator = nil
@@ -1320,6 +1336,7 @@ final class VimMode {
     }
 
     private func openLine(below: Bool) {
+        openInsertUndoGroup()
         let c = caret
         let indent = text.substring(with: NSRange(location: lineStart(c), length: firstNonBlank(fromLineStart: lineStart(c)) - lineStart(c)))
         if below {

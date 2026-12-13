@@ -63,6 +63,36 @@ final class VimInsertUndoTests: XCTestCase {
         XCTAssertEqual(tv.string, "first line then $2\\sum x$ zero.\n")
     }
 
+    /// #2740: `o`, `O`, `C`, `cw`, `cc`, `s` edit before insert mode; that
+    /// edit and the typing after it are one `u`, as in Vim (the edit was its
+    /// own step: `o`, typing, Esc, `u` left the opened line).
+    func testOneUOndoesAChangeCommandAndItsTyping() throws {
+        HostedWindowSupport.prepare()
+        let window = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        self.window = window
+        let scroll = CompletingTextView.scrollable()
+        scroll.frame = window.contentView!.bounds
+        window.contentView!.addSubview(scroll)
+        let tv = try XCTUnwrap(scroll.documentView as? CompletingTextView)
+        tv.allowsUndo = true
+        window.orderFrontRegardless()
+        window.makeFirstResponder(tv)
+        tv.vimEnabledOverride = true
+        defer { tv.vimEnabledOverride = false }
+        let start = "    return n if n < 2 else fib(n - 1)\n"
+        for (keys, typed) in [("o", "y = 2"), ("O", "y = 2"), ("C", "pass"), ("cw", "yield"), ("cc", "pass"), ("s", "R")] {
+            tv.string = start
+            tv.setSelectedRange(NSRange(location: 4, length: 0))
+            tv.undoManager?.removeAllActions()
+            type(tv, keys)
+            type(tv, typed)
+            escape(tv)
+            XCTAssertNotEqual(tv.string, start, keys)
+            key(tv, "u")
+            XCTAssertEqual(tv.string, start, "\(keys): one u undoes the command and its typing")
+        }
+    }
+
     private struct Host: View {
         final class Box { var text = "" }
         let box: Box
