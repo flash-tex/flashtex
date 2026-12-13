@@ -39,11 +39,92 @@ struct Rule {
     /// The source, relative to the output directory.
     file: String,
     state: [u8; 32],
-    /// The output it makes.
-    output: String,
+    /// The outputs it makes (a glossary per `\@newglossary` for
+    /// makeglossaries), then its transcript.
+    outputs: Vec<String>,
+    log: String,
     /// `.bib` files it needs that do not exist.
     missing: Vec<String>,
     argv: Vec<String>,
+}
+
+/// The hash of a rule's outputs as they are, or `None` when there is none.
+fn outputs_state(job: &Job, outputs: &[String]) -> Option<[u8; 32]> {
+    let mut h = vec![];
+    let mut any = false;
+    for o in outputs {
+        h.extend_from_slice(o.as_bytes());
+        h.push(0);
+        if let Some(d) = read_output(job, o) {
+            any = true;
+            h.extend_from_slice(&sha256(&d));
+        }
+        h.push(1);
+    }
+    any.then(|| sha256(&h))
+}
+
+/// makeglossaries' rule for JOB (latexmk's `glossaries_latexmkrc`, as the
+/// pdfTeX host applies it, `host::external`): when `JOB.aux` names
+/// glossaries (`\@newglossary{type}{log}{out}{in}`) and the run wrote the
+/// main glossary's or the acronyms' input (`JOB.glo`, `JOB.acn`). Its state
+/// is what makeglossaries reads of the `.aux`, each glossary's input and
+/// the style.
+fn glossaries_rule(job: &Job, aux: &str) -> Option<Rule> {
+    let jn = &job.jobname;
+    let mut state = vec![];
+    let (mut outputs, mut inputs) = (vec![], vec![]);
+    let mut ist = None;
+    for l in aux.lines() {
+        let keep = [
+            "\\@newglossary{",
+            "\\@istfilename{",
+            "\\@glsorder{",
+            "\\@xdylanguage{",
+            "\\@gls@codepage{",
+            "\\@gls@extramakeindexopts{",
+        ];
+        if !keep.iter().any(|k| l.starts_with(k)) {
+            continue;
+        }
+        state.extend_from_slice(l.as_bytes());
+        state.push(b'\n');
+        let args: Vec<&str> = l
+            .split('{')
+            .skip(1)
+            .map(|a| a.trim_end().trim_end_matches('}'))
+            .collect();
+        if l.starts_with("\\@newglossary{") && args.len() == 4 {
+            inputs.push(format!("{jn}.{}", args[3]));
+            outputs.push(format!("{jn}.{}", args[2]));
+        } else if l.starts_with("\\@istfilename{") && args.len() == 1 {
+            ist = Some(args[0].to_string());
+        }
+    }
+    let wrote = [format!("{jn}.glo"), format!("{jn}.acn")];
+    if outputs.is_empty()
+        || !wrote
+            .iter()
+            .any(|f| inputs.contains(f) && read_output(job, f).is_some())
+    {
+        return None;
+    }
+    for f in inputs.iter().chain(ist.iter()) {
+        state.extend_from_slice(f.as_bytes());
+        state.push(0);
+        if let Some(d) = read_output(job, f) {
+            state.extend_from_slice(&sha256(&d));
+        }
+    }
+    Some(Rule {
+        tool: "makeglossaries",
+        file: format!("{jn}.glo"),
+        state: sha256(&state),
+        outputs,
+        log: format!("{jn}.glg"),
+        missing: vec![],
+        argv: vec![jn.clone()],
+    })
 }
 
 /// What bibtex reads of the `.aux`: `\citation`, `\bibdata`, `\bibstyle`
@@ -171,7 +252,8 @@ fn rules(job: &Job) -> Vec<Rule> {
             tool: "biber",
             file: format!("{jn}.bcf"),
             state,
-            output: format!("{jn}.bbl"),
+            outputs: vec![format!("{jn}.bbl")],
+            log: format!("{jn}.blg"),
             missing,
             argv: vec![
                 "--input-directory".into(),
@@ -203,10 +285,14 @@ fn rules(job: &Job) -> Vec<Rule> {
                 tool: "bibtex",
                 file: format!("{jn}.aux"),
                 state: sha256(&state),
-                output: format!("{jn}.bbl"),
+                outputs: vec![format!("{jn}.bbl")],
+                log: format!("{jn}.blg"),
                 missing,
                 argv: vec![jn.clone()],
             });
+        }
+        if let Some(r) = glossaries_rule(job, &aux) {
+            v.push(r);
         }
     }
     if let Some(d) = external::read(&out.join(format!("{jn}.idx"))) {
@@ -214,19 +300,46 @@ fn rules(job: &Job) -> Vec<Rule> {
             tool: "makeindex",
             file: format!("{jn}.idx"),
             state: sha256(&d),
-            output: format!("{jn}.ind"),
+            outputs: vec![format!("{jn}.ind")],
+            log: format!("{jn}.ilg"),
             missing: vec![],
             argv: vec!["-o".into(), format!("{jn}.ind"), format!("{jn}.idx")],
+        });
+    }
+    // nomencl, as latexmk's `nomenclature_latexmkrc` makes it
+    if let Some(d) = external::read(&out.join(format!("{jn}.nlo"))) {
+        v.push(Rule {
+            tool: "makeindex",
+            file: format!("{jn}.nlo"),
+            state: sha256(&d),
+            outputs: vec![format!("{jn}.nls")],
+            log: format!("{jn}.nlg"),
+            missing: vec![],
+            argv: vec![
+                format!("{jn}.nlo"),
+                "-s".into(),
+                "nomencl.ist".into(),
+                "-o".into(),
+                format!("{jn}.nls"),
+                "-t".into(),
+                format!("{jn}.nlg"),
+            ],
         });
     }
     v
 }
 
-fn program<'a>(p: &'a Programs, tool: &str) -> Option<&'a PathBuf> {
+fn program(p: &Programs, tool: &str) -> Option<PathBuf> {
     match tool {
-        "biber" => p.biber.as_ref(),
-        "bibtex" => p.bibtex.as_ref(),
-        _ => p.makeindex.as_ref(),
+        "biber" => p.biber.clone(),
+        "bibtex" => p.bibtex.clone(),
+        // TeX Live's, beside its other programs
+        "makeglossaries" => p
+            .bin
+            .as_ref()
+            .map(|b| b.join(flashtex_engine::os::exe_name("makeglossaries")))
+            .filter(|p| p.is_file()),
+        _ => p.makeindex.clone(),
     }
 }
 
@@ -303,7 +416,7 @@ pub fn after_compile(
         // Through the capped, handle-checked reader: a `.bbl` that is a
         // FIFO, a device or a link out of the project is missing, never
         // opened blocking or read without limit (REVIEW-SEC2 on #2403).
-        let have = read_output(job, &r.output).map(|d| sha256(&d));
+        let have = outputs_state(job, &r.outputs);
         let reason = match memory.last.get(&key) {
             None if have.is_none() => Some("its output is missing"),
             None => Some("first run"),
@@ -354,11 +467,7 @@ pub fn after_compile(
             } else {
                 None
             };
-        let Some(prog) = builtin
-            .as_ref()
-            .or_else(|| program(programs, r.tool))
-            .or(fetched.as_ref())
-        else {
+        let Some(prog) = builtin.or_else(|| program(programs, r.tool)).or(fetched) else {
             skip(&missing_why, memory);
             continue;
         };
@@ -381,7 +490,7 @@ pub fn after_compile(
             ("INDEXSTYLE", format!("{root}:{dir}:")),
         ];
         let (code, ms) = run(
-            prog,
+            &prog,
             &r.argv,
             &job.output_dir,
             &env,
@@ -395,14 +504,10 @@ pub fn after_compile(
         }
         ran = true;
         memory.last.insert(key.clone(), r.state);
-        let now = read_output(job, &r.output).map(|d| sha256(&d));
+        let now = outputs_state(job, &r.outputs);
         let ch = now.is_some() && now != have;
         changed |= ch && code.is_some();
-        let log_ext = if r.tool == "makeindex" { "ilg" } else { "blg" };
-        let log_name = format!(
-            "{}.{log_ext}",
-            r.file.rsplit_once('.').map_or(r.file.as_str(), |x| x.0)
-        );
+        let log_name = r.log.clone();
         let log_path = job.output_dir.join(&log_name);
         let log = read_output(job, &log_name)
             .map(|d| String::from_utf8_lossy(&d).into_owned())
@@ -515,6 +620,72 @@ mod tests {
         ))
         .unwrap();
         (Job::parse(&j, &out).unwrap(), base)
+    }
+
+    /// latexmk's nomencl and glossaries rules (its `nomenclature_latexmkrc`
+    /// and `glossaries_latexmkrc`), as the pdfTeX host applies them:
+    /// makeindex with `nomencl.ist` on `main.nlo`, and makeglossaries for
+    /// every glossary `main.aux` names, its state each glossary's input.
+    #[test]
+    fn nomencl_and_glossaries_have_rules() {
+        let base = std::env::temp_dir().join(format!("ft-xetex-gls-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let out = base.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("main.nlo"), "\\nomenclatureentry{v}{1}\n").unwrap();
+        std::fs::write(
+            out.join("main.aux"),
+            "\\relax\n\\@newglossary{main}{glg}{gls}{glo}\n\\@newglossary{acronym}{alg}{acr}{acn}\n\\@istfilename{main.ist}\n\\@glsorder{word}\n",
+        )
+        .unwrap();
+        std::fs::write(out.join("main.glo"), "\\glossaryentry{a}{1}\n").unwrap();
+        std::fs::write(out.join("main.ist"), "% style\n").unwrap();
+        let j = Json::parse(&format!(
+            r#"{{"id": 1, "root": "{}", "main": "main.tex", "output_dir": "{}"}}"#,
+            base.display(),
+            out.display()
+        ))
+        .unwrap();
+        let job = Job::parse(&j, &out).unwrap();
+        let r = rules(&job);
+        let nom = r
+            .iter()
+            .find(|r| r.file == "main.nlo")
+            .expect("a nomencl rule");
+        assert_eq!(nom.tool, "makeindex");
+        assert_eq!(
+            nom.argv,
+            [
+                "main.nlo",
+                "-s",
+                "nomencl.ist",
+                "-o",
+                "main.nls",
+                "-t",
+                "main.nlg"
+            ]
+        );
+        assert_eq!(
+            (nom.outputs.as_slice(), nom.log.as_str()),
+            (&["main.nls".to_string()][..], "main.nlg")
+        );
+        let gls = r
+            .iter()
+            .find(|r| r.tool == "makeglossaries")
+            .expect("a glossaries rule");
+        assert_eq!(gls.argv, ["main"]);
+        assert_eq!(gls.outputs, ["main.gls", "main.acr"]);
+        // a new glossary entry changes its state
+        let before = gls.state;
+        std::fs::write(
+            out.join("main.glo"),
+            "\\glossaryentry{a}{1}\n\\glossaryentry{b}{2}\n",
+        )
+        .unwrap();
+        let r = rules(&job);
+        let gls = r.iter().find(|r| r.tool == "makeglossaries").unwrap();
+        assert_ne!(gls.state, before);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn missing_bibs(job: &Job) -> Vec<String> {
