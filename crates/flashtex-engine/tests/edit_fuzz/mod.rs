@@ -1664,7 +1664,10 @@ fn fuzz_tools(proj: &Path, main: &str) -> bool {
     }
     fuzz_sources(proj, main).iter().any(|f| {
         f.ends_with(".bib")
-            || std::fs::read_to_string(proj.join(f)).is_ok_and(|t| t.contains("\\makeindex"))
+            || std::fs::read_to_string(proj.join(f)).is_ok_and(|t| {
+                // (imakeidx runs makeindex itself, through `\write18`)
+                t.contains("\\makeindex") && !t.contains("{imakeidx}")
+            })
     })
 }
 
