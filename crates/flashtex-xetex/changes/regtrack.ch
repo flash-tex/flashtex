@@ -34,6 +34,13 @@
 %
 % GPL-2.0-or-later, like the rest of crates/flashtex-xetex.
 
+@x xetex.web l.5444 - |show_eqtb| reads a control sequence's meaning
+begin sprint_cs(n); print_char("="); print_cmd_chr(eq_type(n),equiv(n));
+@y
+begin sprint_cs(n); print_char("="); flashtex_reg_read(n);
+print_cmd_chr(eq_type(n),equiv(n));
+@z
+
 @x xetex.web l.5605 - |show_eqtb| reads a skip or muskip register
   begin print_esc("skip"); print_int(n-skip_base); print_char("=");
   print_spec(equiv(n),"pt");
@@ -60,11 +67,11 @@ print_char("="); print_scaled(eqtb[n].sc); print("pt");
 print_char("="); flashtex_reg_read(n); print_scaled(eqtb[n].sc); print("pt");
 @z
 
-@x after changes/intrinsics.ch - a local definition, for the register log (skips)
+@x after changes/intrinsics.ch - a local definition, for the register log (skips, meanings)
 begin if intr_verify_on then flashtex_intr_op(1,p,t,e);
 @y
 begin if intr_verify_on then flashtex_intr_op(1,p,t,e);
-if (p>=skip_base)and(p<local_base) then flashtex_reg_define_ptr(p,t,e,0);
+if (p<local_base)or(p>eqtb_size) then flashtex_reg_define_ptr(p,t,e,0);
 @z
 
 @x after changes/intrinsics.ch - a local word definition, for the register log
@@ -74,11 +81,11 @@ begin if intr_verify_on then flashtex_intr_op(2,p,w,0);
 if p>=count_base then flashtex_reg_define(p,w,0);
 @z
 
-@x after changes/intrinsics.ch - a global definition, for the register log (skips)
+@x after changes/intrinsics.ch - a global definition, for the register log (skips, meanings)
 begin if intr_verify_on then flashtex_intr_op(9,p,t,e);
 @y
 begin if intr_verify_on then flashtex_intr_op(9,p,t,e);
-if (p>=skip_base)and(p<local_base) then flashtex_reg_define_ptr(p,t,e,1);
+if (p<local_base)or(p>eqtb_size) then flashtex_reg_define_ptr(p,t,e,1);
 @z
 
 @x after changes/intrinsics.ch - a global word definition, for the register log
@@ -88,13 +95,35 @@ begin if intr_verify_on then flashtex_intr_op(10,p,w,0);
 if p>=count_base then flashtex_reg_define(p,w,1);
 @z
 
+@x xetex.web l.7223 - a group's end, for the register log
+cur_group:=save_level(save_ptr); cur_boundary:=save_index(save_ptr);
+if eTeX_ex then decr(save_ptr)
+@y
+cur_group:=save_level(save_ptr); cur_boundary:=save_index(save_ptr);
+if eTeX_ex then decr(save_ptr);
+flashtex_reg_group_end
+@z
+
 @x after changes/web2c.ch - a restore at a group's end, for the register log
 @<Store \(s)|save...@>=
 if (p<int_base)or(p>eqtb_size) then
 @y
 @<Store \(s)|save...@>=
-if (p>=count_base)or((p>=skip_base)and(p<local_base)) then flashtex_reg_restore(p);
+if (p>=count_base)or(p<local_base) then flashtex_reg_restore(p);
 if (p<int_base)or(p>eqtb_size) then
+@z
+
+@x xetex.web l.7483 - \.{\\meaning} and \.{\\show} read a macro's text
+begin print_cmd_chr(cur_cmd,cur_chr);
+@y
+begin flashtex_cs_read(cur_cs); print_cmd_chr(cur_cmd,cur_chr);
+@z
+
+@x xetex.web l.9360 - |macro_call| reads the macro's text
+warning_index:=cur_cs; ref_count:=cur_chr; r:=link(ref_count); n:=0;
+@y
+flashtex_cs_read(cur_cs);
+warning_index:=cur_cs; ref_count:=cur_chr; r:=link(ref_count); n:=0;
 @z
 
 @x xetex.web l.9809 - a \.{\\countdef} or \.{\\dimendef} token's value
@@ -117,6 +146,22 @@ assign_mu_glue: begin flashtex_reg_read(m); scanned_result(equiv(m))(mu_val);
   end;
 @z
 
+@x xetex.web l.10181 - a sparse register's value (its \.{\\countdef} token)
+  if cur_val_level<glue_val then cur_val:=sa_int(m)
+@y
+  if cur_val_level<glue_val then
+    begin flashtex_sa_read(m); cur_val:=sa_int(m);
+    end
+@z
+
+@x xetex.web l.10190 - a sparse register's value (the register command)
+    else if cur_val_level<glue_val then cur_val:=sa_int(cur_ptr)
+@y
+    else if cur_val_level<glue_val then
+      begin flashtex_sa_read(cur_ptr); cur_val:=sa_int(cur_ptr);
+      end
+@z
+
 @x xetex.web l.10195 - the register command's value
 int_val:cur_val:=count(cur_val);
 dimen_val:cur_val:=dimen(cur_val);
@@ -135,6 +180,27 @@ glue_val: begin flashtex_reg_read(skip_base+cur_val); cur_val:=skip(cur_val);
   end;
 mu_val: begin flashtex_reg_read(mu_skip_base+cur_val); cur_val:=mu_skip(cur_val);
   end;
+@z
+
+@x xetex.web l.11520 - an expansion reads whether a macro is \.{\\protected}
+  if cur_cmd>=call then
+    if info(link(cur_chr))=protected_token then
+      begin cur_cmd:=relax; cur_chr:=no_expand_flag;
+      end;
+@y
+  if cur_cmd>=call then
+    begin flashtex_cs_read(cur_cs);
+    if info(link(cur_chr))=protected_token then
+      begin cur_cmd:=relax; cur_chr:=no_expand_flag;
+      end;
+    end;
+@z
+
+@x xetex.web l.12022 - \.{\\ifx} reads both macros' texts
+begin p:=link(cur_chr); q:=link(equiv(n)); {omit reference counts}
+@y
+begin flashtex_cs_read(n); flashtex_cs_read(cur_cs);
+p:=link(cur_chr); q:=link(equiv(n)); {omit reference counts}
 @z
 
 @x xetex.web l.15197 - the shipout reads \.{\\count0} to \.{\\count9}
@@ -158,11 +224,66 @@ n:=qo(n); flashtex_reg_read(count_base+n); flashtex_reg_read(scaled_base+n);
 flashtex_reg_read(skip_base+n);
 @z
 
+@x xetex.web l.27650 - \.{\\let} and \.{\\futurelet} copy a macro's text
+  if cur_cmd>=call then add_token_ref(cur_chr)
+@y
+  flashtex_cs_read(cur_cs);
+  if cur_cmd>=call then add_token_ref(cur_chr)
+@z
+
 @x xetex.web l.28074 - \.{\\advance}, \.{\\multiply} and \.{\\divide} read the old value
 found: if p<glue_val then@+if e then w:=sa_int(l)@+else w:=eqtb[l].int
 @y
 found: if (q<>register)and(not e) then flashtex_reg_read(l);
+if e then flashtex_sa_read(l);
 if p<glue_val then@+if e then w:=sa_int(l)@+else w:=eqtb[l].int
+@z
+
+@x xetex.web l.32861 - |get_x_or_protected| reads whether a macro is \.{\\protected}
+  if (cur_cmd>=call)and(cur_cmd<end_template) then
+    if info(link(cur_chr))=protected_token then return;
+@y
+  if (cur_cmd>=call)and(cur_cmd<end_template) then
+    begin flashtex_cs_read(cur_cs);
+    if info(link(cur_chr))=protected_token then return;
+    end;
+@z
+
+@x xetex.web l.33742 - a sparse register's element freed with its value zero
+if sa_ref(q)<>null then return;
+@y
+if sa_ref(q)<>null then return;
+flashtex_sa_read(q);
+@z
+
+@x xetex.web l.33783 - |show_sa| reads a sparse register
+begin begin_diagnostic; print_char("{"); print(s); print_char(" ");
+@y
+begin flashtex_sa_read(p); begin_diagnostic; print_char("{"); print(s); print_char(" ");
+@z
+
+@x after changes/intrinsics.ch - a sparse word definition, for the register log
+procedure sa_w_def(@!p:pointer;@!w:integer);
+begin if intr_verify_on then flashtex_intr_op(5,0,0,0);
+@y
+procedure sa_w_def(@!p:pointer;@!w:integer);
+begin if intr_verify_on then flashtex_intr_op(5,0,0,0);
+flashtex_sa_define(p,w,0);
+@z
+
+@x after changes/intrinsics.ch - a global sparse word definition, for the register log
+procedure gsa_w_def(@!p:pointer;@!w:integer); {global |sa_w_def|}
+begin if intr_verify_on then flashtex_intr_op(5,0,0,0);
+@y
+procedure gsa_w_def(@!p:pointer;@!w:integer); {global |sa_w_def|}
+begin if intr_verify_on then flashtex_intr_op(5,0,0,0);
+flashtex_sa_define(p,w,1);
+@z
+
+@x xetex.web l.34101 - a sparse register's restore at a group's end
+begin repeat p:=sa_loc(sa_chain);
+@y
+begin repeat p:=sa_loc(sa_chain); flashtex_sa_restore(p);
 @z
 
 @x the new sections go at the end of part 54
@@ -175,6 +296,16 @@ procedure flashtex_reg_define(@!p,@!w,@!g:integer); external;
   {|eqtb[p]| is defined to |w|, globally if |g=1|}
 procedure flashtex_reg_define_ptr(@!p,@!t,@!e,@!g:integer); external;
   {|eqtb[p]| (a skip register) is defined to |e| of type |t|, globally if |g=1|}
+procedure flashtex_cs_read(@!p:integer); external;
+  {control sequence |p|'s macro text is read}
+procedure flashtex_sa_read(@!p:integer); external;
+  {sparse register element |p|'s value is read}
+procedure flashtex_sa_define(@!p,@!w,@!g:integer); external;
+  {sparse register element |p| is defined to |w|, globally if |g=1|}
+procedure flashtex_sa_restore(@!p:integer); external;
+  {|sa_restore| restores or keeps sparse register element |p|}
+procedure flashtex_reg_group_end; external;
+  {|unsave| has ended a group}
 procedure flashtex_reg_restore(@!p:integer); external;
   {|unsave| restores or keeps |eqtb[p]|}
 

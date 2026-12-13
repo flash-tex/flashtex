@@ -33,40 +33,43 @@
 //! `FLASHTEX_REGTRACK=off` turns the rule off (nothing is logged).
 
 use crate::generated::consts::{
-    count_base, int_base, level_one, lo_mem_stat_max, mu_skip_base, scaled_base, skip_base,
-    tracing_assigns_code,
+    active_base, count_base, eqtb_size, glue_base, int_base, level_one, lo_mem_stat_max,
+    mu_skip_base, scaled_base, skip_base, tracing_assigns_code,
 };
 use crate::generated::Globals;
 
-/// One access to a register.
+/// One access to a register or a control sequence's meaning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ev {
-    /// 0..=255: `\count`, 256..=511: `\dimen`, 512..=767: `\skip`,
-    /// 768..=1023: `\muskip`.
-    pub reg: u16,
+    /// The `eqtb` location ([`key_of`]).
+    pub key: u32,
     pub kind: u8,
     /// `save_ptr` then (a definition's save, a restore's slot).
     pub slot: u32,
-    /// A definition's value (a skip register's: the glue specification).
+    /// A definition's value (a pointer's: the pointer).
     pub w: i32,
 }
 
 /// The value is read.
 pub const READ: u8 = 1;
-/// A word definition, with these bits: global; the register's save level
-/// is the current level (no save); e-TeX mode (a definition to the value it
-/// has does nothing); the old value is `w`.
+/// A definition, with these bits: global; no save (the location's save
+/// level is the current level, or the level is one); e-TeX mode (a
+/// definition to the value it has does nothing); the old value is `w`.
 pub const DEFINE: u8 = 2;
 pub const GLOBAL: u8 = 4;
 pub const LEVEL_EQ: u8 = 8;
 pub const ETEX: u8 = 16;
 pub const EQ_OLD: u8 = 32;
-/// `unsave` at the register's save entry `slot`: restored (else retained:
+/// `unsave` at the location's save entry `slot`: restored (else retained:
 /// a global definition in the group keeps its value).
 pub const RESTORE: u8 = 64;
 pub const RESTORED: u8 = 128;
+/// `unsave` ends a group (key 0; `slot`: `save_ptr` after), with
+/// `\tracingrestores` on ([`TRACED`]).
+pub const GROUP_END: u8 = 8;
+pub const TRACED: u8 = 16;
 
-/// At most this many events are kept per run (12 bytes each): past it the
+/// At most this many events are kept per run (16 bytes each): past it the
 /// log stops and the rule refuses (`Log::full_at`).
 const CAP: usize = 1 << 23;
 
@@ -78,24 +81,50 @@ pub struct Log {
     pub ev: Vec<Ev>,
     /// Where the log stopped, if it did.
     pub full_at: Option<usize>,
-    /// Each register's last event since the last page checkpoint was a
-    /// read (another read adds nothing to [`follow`]).
-    read_last: Vec<bool>,
+    /// Each location's last event since the last page checkpoint was a
+    /// read (another read adds nothing to [`follow`]), by key; the words of
+    /// it set since.
+    read_last: Vec<u64>,
+    dirty: Vec<u32>,
 }
 
 impl Log {
+    /// A read of `key`'s value.
+    #[inline]
+    pub fn read(&mut self, key: u32) {
+        let (w, b) = ((key >> 6) as usize, 1u64 << (key & 63));
+        if self.read_last.get(w).is_some_and(|x| x & b != 0) {
+            return;
+        }
+        self.push(Ev {
+            key,
+            kind: READ,
+            slot: 0,
+            w: 0,
+        });
+    }
+
+    #[cold]
     fn push(&mut self, e: Ev) {
         if self.full_at.is_some() {
             return;
         }
-        if self.read_last.is_empty() {
-            self.read_last = vec![false; NREGS];
+        let (w, b) = ((e.key >> 6) as usize, 1u64 << (e.key & 63));
+        if self.read_last.len() <= w {
+            self.read_last.resize(w + 1, 0);
         }
-        let r = &mut self.read_last[e.reg as usize];
-        if e.kind == READ && *r {
-            return;
+        let x = &mut self.read_last[w];
+        if e.kind == READ {
+            if *x & b != 0 {
+                return;
+            }
+            if *x == 0 {
+                self.dirty.push(w as u32);
+            }
+            *x |= b;
+        } else {
+            *x &= !b;
         }
-        *r = e.kind == READ;
         if self.ev.len() >= CAP {
             self.full_at = Some(self.ev.len());
             return;
@@ -111,13 +140,17 @@ impl Log {
             ev: self.ev[..n].to_vec(),
             full_at: self.full_at.filter(|&f| f <= n),
             read_last: vec![],
+            dirty: vec![],
         }
     }
 
     /// A page checkpoint: [`follow`] may start here, so the next read of
-    /// each register is logged.
+    /// each location is logged.
     pub fn at_checkpoint(&mut self) {
-        self.read_last.fill(false);
+        for &w in &self.dirty {
+            self.read_last[w as usize] = 0;
+        }
+        self.dirty.clear();
     }
 
     /// Whether the events `a..b` are all kept.
@@ -131,43 +164,71 @@ pub fn enabled() -> bool {
     std::env::var("FLASHTEX_REGTRACK").as_deref() != Ok("off")
 }
 
-/// How many registers the log knows.
-const NREGS: usize = 1024;
-
-/// The register at `eqtb` location `p`, if it is one of 0..255.
-pub fn reg_of(p: i32) -> Option<u16> {
-    if (count_base..count_base + 256).contains(&p) {
-        Some((p - count_base) as u16)
-    } else if (scaled_base..scaled_base + 256).contains(&p) {
-        Some((p - scaled_base + 256) as u16)
-    } else if (skip_base..skip_base + 256).contains(&p) {
-        Some((p - skip_base + 512) as u16)
-    } else if (mu_skip_base..mu_skip_base + 256).contains(&p) {
-        Some((p - mu_skip_base + 768) as u16)
-    } else {
-        None
-    }
+/// The key the log knows `eqtb` location `p` by, if it knows it: the count,
+/// dimen, skip and muskip registers 0..255 and the control sequences
+/// (regions 1 and 2, and those above `eqtb_size`).
+pub fn key_of(p: i32) -> Option<u32> {
+    let reg = |b: i32| (b..b + 256).contains(&p);
+    (reg(count_base)
+        || reg(scaled_base)
+        || reg(skip_base)
+        || reg(mu_skip_base)
+        || (active_base..glue_base).contains(&p)
+        || p > eqtb_size)
+        .then_some(p as u32)
 }
 
-/// Whether register `r` holds a glue specification (a pointer).
-pub fn is_glue(r: u16) -> bool {
-    r >= 512
+/// Sparse count and dimen registers (e-TeX's, above 255) are known by
+/// their element's address in `mem` plus this.
+pub const SA_BASE: u32 = 1 << 24;
+
+/// The key of sparse register element `q`.
+pub fn sa_key(q: i32) -> u32 {
+    SA_BASE + q as u32
+}
+
+/// Whether `key` is a count or dimen register (a word), 0..255.
+pub fn is_word(key: u32) -> bool {
+    let p = key as i32;
+    (count_base..count_base + 256).contains(&p) || (scaled_base..scaled_base + 256).contains(&p)
+}
+
+/// Whether `key` is a skip or muskip register (a glue pointer).
+pub fn is_glue(key: u32) -> bool {
+    let p = key as i32;
+    (skip_base..skip_base + 256).contains(&p) || (mu_skip_base..mu_skip_base + 256).contains(&p)
+}
+
+/// Whether `key` is a control sequence's meaning.
+pub fn is_cs(key: u32) -> bool {
+    let p = key as i32;
+    (active_base..glue_base).contains(&p) || p > eqtb_size
+}
+
+/// A register's name, for notes (`count12`), or a control sequence's
+/// location (`cs1180000`).
+pub fn name_of(key: u32) -> String {
+    if key >= SA_BASE {
+        return format!("sparse register at {}", key - SA_BASE);
+    }
+    let p = key as i32;
+    for (b, n) in [
+        (count_base, "count"),
+        (scaled_base, "dimen"),
+        (skip_base, "skip"),
+        (mu_skip_base, "muskip"),
+    ] {
+        if (b..b + 256).contains(&p) {
+            return format!("{n}{}", p - b);
+        }
+    }
+    format!("cs{p}")
 }
 
 /// Whether glue pointer `p` is one of the static specifications
 /// (`zero_glue` .. `fil_neg_glue`, xetex.web §162), which no run allocates.
 pub fn static_glue(p: i32) -> bool {
     (0..=lo_mem_stat_max).contains(&p)
-}
-
-/// The `eqtb` location of register `r` (the inverse of [`reg_of`]).
-pub fn loc_of(r: u16) -> i32 {
-    match r {
-        0..=255 => count_base + r as i32,
-        256..=511 => scaled_base + r as i32 - 256,
-        512..=767 => skip_base + r as i32 - 512,
-        _ => mu_skip_base + r as i32 - 768,
-    }
 }
 
 impl Globals {
@@ -185,13 +246,18 @@ impl Globals {
         if !self.host.regs.on {
             return;
         }
-        if let Some(reg) = reg_of(p) {
-            self.host.regs.push(Ev {
-                reg,
-                kind: READ,
-                slot: 0,
-                w: 0,
-            });
+        if let Some(key) = key_of(p) {
+            self.host.regs.read(key);
+        }
+    }
+
+    /// Control sequence `p`'s meaning is read (`get_next` and the few
+    /// others that look one up, `changes/regtrack.ch`): the fast path of
+    /// [`flashtex_reg_read`](Self::flashtex_reg_read), for every token.
+    #[inline]
+    pub fn flashtex_cs_read(&mut self, p: i32) {
+        if self.host.regs.on && p >= active_base {
+            self.host.regs.read(p as u32);
         }
     }
 
@@ -202,16 +268,11 @@ impl Globals {
         if !self.host.regs.on {
             return;
         }
-        let Some(reg) = reg_of(p) else {
+        let Some(key) = key_of(p) else {
             return;
         };
         if self.eqtb_int(int_base + tracing_assigns_code) > 0 {
-            self.host.regs.push(Ev {
-                reg,
-                kind: READ,
-                slot: 0,
-                w: 0,
-            });
+            self.host.regs.read(key);
         }
         let mut kind = DEFINE;
         if g == 1 {
@@ -227,35 +288,31 @@ impl Globals {
             kind |= EQ_OLD;
         }
         let slot = self.save_ptr as u32;
-        self.host.regs.push(Ev { reg, kind, slot, w });
+        self.host.regs.push(Ev { key, kind, slot, w });
     }
 
     /// `eq_define(p, t, e)` (`g = 0`) or `geq_define(p, t, e)` (`g = 1`)
-    /// begins, at a skip register's location: as
+    /// begins, at a skip register's or a control sequence's location: as
     /// [`flashtex_reg_define`](Self::flashtex_reg_define), with the
     /// pointer `e` for the value (e-TeX's test: the same type and pointer).
+    /// (`eq_define` saves nothing at level one.)
     #[inline(never)]
     pub fn flashtex_reg_define_ptr(&mut self, p: i32, t: i32, e: i32, g: i32) {
         if !self.host.regs.on {
             return;
         }
-        let Some(reg) = reg_of(p) else {
+        let Some(key) = key_of(p) else {
             return;
         };
         if self.eqtb_int(int_base + tracing_assigns_code) > 0 {
-            self.host.regs.push(Ev {
-                reg,
-                kind: READ,
-                slot: 0,
-                w: 0,
-            });
+            self.host.regs.read(key);
         }
         let hh = self.eqtb[crate::ix::U((p - 1) as usize)].hh();
         let mut kind = DEFINE;
         if g == 1 {
             kind |= GLOBAL;
         }
-        if hh.b1() == self.cur_level {
+        if hh.b1() == self.cur_level || self.cur_level as i32 == level_one {
             kind |= LEVEL_EQ;
         }
         if self.eTeX_mode == 1 {
@@ -266,10 +323,105 @@ impl Globals {
         }
         let slot = self.save_ptr as u32;
         self.host.regs.push(Ev {
-            reg,
+            key,
             kind,
             slot,
             w: e,
+        });
+    }
+
+    /// `unsave` has ended a group (`changes/regtrack.ch`).
+    #[inline(never)]
+    pub fn flashtex_reg_group_end(&mut self) {
+        if !self.host.regs.on {
+            return;
+        }
+        let mut kind = GROUP_END;
+        if self.eqtb_int(int_base + crate::generated::consts::tracing_restores_code) > 0 {
+            kind |= TRACED;
+        }
+        let slot = self.save_ptr as u32;
+        self.host.regs.push(Ev {
+            key: 0,
+            kind,
+            slot,
+            w: self.cur_level as i32,
+        });
+    }
+
+    /// Sparse register element `q` if it is a count or dimen register's.
+    fn sa_word(&self, q: i32) -> Option<u32> {
+        use crate::generated::consts::dimen_val_limit;
+        if q <= lo_mem_stat_max || q as usize >= self.mem.len() {
+            return None;
+        }
+        let i = self.mem[crate::ix::U(q as usize)].hh().b0() as i32;
+        (i < dimen_val_limit).then(|| sa_key(q))
+    }
+
+    /// A sparse count or dimen register's value is read
+    /// (`changes/regtrack.ch`).
+    #[inline(never)]
+    pub fn flashtex_sa_read(&mut self, q: i32) {
+        if !self.host.regs.on {
+            return;
+        }
+        if let Some(key) = self.sa_word(q) {
+            self.host.regs.read(key);
+        }
+    }
+
+    /// `sa_w_def(q, w)` (`g = 0`) or `gsa_w_def(q, w)` (`g = 1`) begins:
+    /// as [`flashtex_reg_define`](Self::flashtex_reg_define), for an
+    /// element of e-TeX's sparse arrays, which saves the value with the
+    /// group's level (`sa_level`, the restore's slot) and compares it
+    /// first in every mode.
+    #[inline(never)]
+    pub fn flashtex_sa_define(&mut self, q: i32, w: i32, g: i32) {
+        if !self.host.regs.on {
+            return;
+        }
+        let Some(key) = self.sa_word(q) else {
+            return;
+        };
+        if self.eqtb_int(int_base + tracing_assigns_code) > 0 {
+            self.host.regs.read(key);
+        }
+        let ix = crate::ix::U(q as usize);
+        let mut kind = DEFINE | ETEX;
+        if g == 1 {
+            kind |= GLOBAL;
+        }
+        if self.mem[ix].hh().b1() == self.cur_level {
+            kind |= LEVEL_EQ;
+        }
+        if self.mem[crate::ix::U(q as usize + 2)].int() == w {
+            kind |= EQ_OLD;
+        }
+        let slot = self.cur_level as u32;
+        self.host.regs.push(Ev { key, kind, slot, w });
+    }
+
+    /// `sa_restore` comes to sparse register element `q`'s saved value
+    /// (of the group at `sa_level`): restores it, or keeps the global one.
+    #[inline(never)]
+    pub fn flashtex_sa_restore(&mut self, q: i32) {
+        if !self.host.regs.on {
+            return;
+        }
+        let Some(key) = self.sa_word(q) else {
+            return;
+        };
+        let mut kind = RESTORE;
+        if self.mem[crate::ix::U(q as usize)].hh().b1() as i32 != level_one {
+            kind |= RESTORED;
+        }
+        let slot = self.sa_level as u32;
+        self.host.regs.push(Ev {
+            key,
+            kind,
+            slot,
+            w: 0,
         });
     }
 
@@ -280,11 +432,11 @@ impl Globals {
         if !self.host.regs.on {
             return;
         }
-        let Some(reg) = reg_of(p) else {
+        let Some(key) = key_of(p) else {
             return;
         };
         let mut kind = RESTORE;
-        let level = if p < int_base {
+        let level = if !(int_base..=eqtb_size).contains(&p) {
             self.eqtb[crate::ix::U((p - 1) as usize)].hh().b1() as u16
         } else {
             self.xeq(p)
@@ -294,7 +446,7 @@ impl Globals {
         }
         let slot = self.save_ptr as u32;
         self.host.regs.push(Ev {
-            reg,
+            key,
             kind,
             slot,
             w: 0,
@@ -312,16 +464,35 @@ pub enum GlueVal {
     Spec([u64; 4]),
 }
 
-/// A kept page checkpoint's skip register whose word-space value is the old
-/// run's while the run that owns the checkpoint has `val` there: the
-/// convergence jump took the old run's later states over where the old run
-/// never reads the register (`crate::conv`), and a restore of the
-/// checkpoint puts `val` in ([`Globals::put_glue_fixes`]).
+/// A pointer value a [`Fix`] puts in: a skip register's glue, or a macro's
+/// token list (its tokens, after the reference count, which is `null`: the
+/// location holds the only reference).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GlueFix {
-    /// The register's `eqtb` location.
-    pub loc: i32,
-    pub val: GlueVal,
+pub enum Val {
+    Glue(GlueVal),
+    Toks(Vec<i32>),
+}
+
+/// Where a [`Fix`]'s value is: in `eqtb`, or saved on the save stack (the
+/// word at that position) by a definition in a group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    Eqtb(i32),
+    Save(i32),
+}
+
+/// A kept page checkpoint's pointer value (a skip register's, a macro's
+/// meaning) whose word-space value is the old run's while the run that
+/// owns the checkpoint has `val` there: the convergence jump took the old
+/// run's later states over where the old run never reads it
+/// (`crate::conv`), and a restore of the checkpoint puts `val` in
+/// ([`Globals::put_fixes`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fix {
+    /// The `eqtb` location whose value it is ([`key_of`]).
+    pub key: u32,
+    pub at: At,
+    pub val: Val,
 }
 
 /// A memory word's `rh` half (`link`, `equiv`, a glue reference count).
@@ -329,56 +500,88 @@ pub fn rh_of(w: u64) -> i32 {
     w as u32 as i32
 }
 
+/// A memory word's `lh` half (`info`, a token list's reference count).
+pub fn lh_of(w: u64) -> i32 {
+    (w >> 32) as u32 as i32
+}
+
 /// Word `w` with its `rh` half `v`.
 pub fn with_rh(w: u64, v: i32) -> u64 {
     w & !0xffff_ffff | v as u32 as u64
 }
 
-/// `fixes` with `new`'s registers set to `new`'s values.
-pub fn merge_fixes(fixes: &[GlueFix], new: &[GlueFix]) -> Vec<GlueFix> {
-    let mut v: Vec<GlueFix> = fixes
+/// A memory word of halves `lh` and `rh`.
+pub fn hh(lh: i32, rh: i32) -> u64 {
+    (lh as u32 as u64) << 32 | rh as u32 as u64
+}
+
+/// `fixes` with `keys`' fixes replaced by `new`.
+pub fn merge_fixes(fixes: &[Fix], keys: &[u32], new: &[Fix]) -> Vec<Fix> {
+    let mut v: Vec<Fix> = fixes
         .iter()
-        .filter(|f| !new.iter().any(|n| n.loc == f.loc))
+        .filter(|f| !keys.contains(&f.key))
         .cloned()
         .collect();
     v.extend_from_slice(new);
     v
 }
 
+/// XeTeX's `null` (`min_halfword`).
+pub const NULL: i32 = -0x0FFF_FFFF;
+
 impl Globals {
-    /// Put each fix's value in its register, as `eq_define` puts a value at
-    /// the register's level: the new value's reference taken (a static
-    /// specification's count raised, or a specification of the value's
-    /// words allocated with `get_node`), the old one's dropped
-    /// (`delete_glue_ref`). The register's type and level stay.
-    pub fn put_glue_fixes(&mut self, fixes: &[GlueFix]) {
+    /// Put each fix's value where it is, as a definition puts a value: the
+    /// new value's reference taken (a static specification's count raised;
+    /// a specification of the value's words allocated with `get_node`, a
+    /// token list with `get_avail`), the old one's dropped
+    /// (`delete_glue_ref`, `delete_token_ref`). The type and level stay.
+    pub fn put_fixes(&mut self, fixes: &[Fix]) {
         use crate::generated::consts::glue_spec_size;
+        use crate::generated::types::memory_word;
         for f in fixes {
-            let at = crate::ix::U((f.loc - 1) as usize);
-            let old = rh_of(self.eqtb[at].to_bits());
+            let word = match f.at {
+                At::Eqtb(p) => self.eqtb[crate::ix::U((p - 1) as usize)].to_bits(),
+                At::Save(s) => self.save_stack[crate::ix::U(s as usize)].to_bits(),
+            };
+            let old = rh_of(word);
             let new = match &f.val {
-                GlueVal::Static(s) => {
+                Val::Glue(GlueVal::Static(s)) => {
                     // (`add_glue_ref`: the count is the word's `rh`)
                     let ix = crate::ix::U(*s as usize);
                     let w = self.mem[ix].to_bits();
-                    self.mem[ix] = crate::generated::types::memory_word::from_bits(with_rh(
-                        w,
-                        rh_of(w).wrapping_add(1),
-                    ));
+                    self.mem[ix] = memory_word::from_bits(with_rh(w, rh_of(w).wrapping_add(1)));
                     *s
                 }
-                GlueVal::Spec(ws) => {
+                Val::Glue(GlueVal::Spec(ws)) => {
                     let q = self.get_node(glue_spec_size);
                     for (k, &b) in ws.iter().enumerate() {
-                        self.mem[crate::ix::U(q as usize + k)] =
-                            crate::generated::types::memory_word::from_bits(b);
+                        self.mem[crate::ix::U(q as usize + k)] = memory_word::from_bits(b);
+                    }
+                    q
+                }
+                Val::Toks(ts) => {
+                    let q = self.get_avail();
+                    self.mem[crate::ix::U(q as usize)] = memory_word::from_bits(hh(NULL, NULL));
+                    let mut r = q;
+                    for &t in ts {
+                        let s = self.get_avail();
+                        self.mem[crate::ix::U(s as usize)] = memory_word::from_bits(hh(t, NULL));
+                        let w = self.mem[crate::ix::U(r as usize)].to_bits();
+                        self.mem[crate::ix::U(r as usize)] = memory_word::from_bits(with_rh(w, s));
+                        r = s;
                     }
                     q
                 }
             };
-            let e = self.eqtb[at].to_bits();
-            self.eqtb[at] = crate::generated::types::memory_word::from_bits(with_rh(e, new));
-            self.delete_glue_ref(old);
+            let w = memory_word::from_bits(with_rh(word, new));
+            match f.at {
+                At::Eqtb(p) => self.eqtb[crate::ix::U((p - 1) as usize)] = w,
+                At::Save(s) => self.save_stack[crate::ix::U(s as usize)] = w,
+            }
+            match f.val {
+                Val::Glue(_) => self.delete_glue_ref(old),
+                Val::Toks(_) => self.delete_token_ref(old),
+            }
         }
     }
 }
@@ -395,53 +598,97 @@ pub enum Stop {
     Equal,
     /// A checkpoint holds the value on the save stack.
     Saved,
-    /// The old run defines the register at the value's level, or drops the
+    /// The old run defines the location at the value's level, or drops the
     /// value at a group's end: the runs are the same again from there.
     Killed,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Loc {
+/// Where the followed value is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Loc {
     Eqtb,
+    /// Saved on the save stack, at this position.
     Slot(u32),
+    /// Saved at this position in the new run only: the old run defined the
+    /// location to the value it had, which e-TeX does not save, in a group
+    /// where both runs now have that value. The group's end
+    /// ([`GROUP_END`]) puts it back.
+    NewSlot(u32),
+    /// Saved at this position in the old run only: the old run defined the
+    /// location to the new run's value.
+    OldSlot(u32),
     Gone,
 }
 
-/// Follow register `reg`'s value at the comparison point, which the new
-/// run has as `v_new` and the old run otherwise, through the old run's
-/// events `ev` from there on. (A skip register's `v_new` is its pointer
-/// where that is a static specification, which a definition can name too;
-/// else `None`: a specification of the new run's own, which nothing but a
-/// read of the register could hand to a definition.) `bounds[k]`: how many of `ev` come before the
-/// old run's `k+1`th later page checkpoint. Returns how many of those
-/// checkpoints come before anything reads the value, each with it in the
-/// register (`eqtb`) and nowhere else, and why it stops there.
-pub fn follow(ev: &[Ev], bounds: &[usize], reg: u16, v_new: Option<i32>) -> (usize, Stop) {
-    let mut loc = Loc::Eqtb;
+/// Follow location `key`'s value at the comparison point, which is at
+/// `start` there and which the new run has as `v_new` (and the old run
+/// otherwise), through the old run's events `ev` from there on. (A
+/// pointer's `v_new` is the pointer where that is a static glue
+/// specification, which a definition can name too; else `None`: a value of
+/// the new run's own, which nothing but a read could hand to a definition.)
+/// `bounds[k]`: how many of `ev` come before the old run's `k+1`th later
+/// page checkpoint. Returns where the value is at each of those checkpoints
+/// before anything reads it, and why it stops there; after a
+/// [`Stop::Killed`] the value is nowhere.
+pub fn trace(
+    ev: &[Ev],
+    bounds: &[usize],
+    key: u32,
+    v_new: Option<i32>,
+    start: Loc,
+) -> (Vec<Loc>, Stop) {
+    let mut loc = start;
     let mut at = 0;
-    for (k, &b) in bounds.iter().enumerate() {
-        for e in ev[at.min(b)..b].iter().filter(|e| e.reg == reg) {
+    let mut locs = vec![];
+    for &b in bounds {
+        for e in ev[at.min(b)..b]
+            .iter()
+            .filter(|e| e.key == key || e.key == 0)
+        {
+            if e.key == 0 {
+                // a group's end: the new run's own save comes back
+                if e.kind & GROUP_END != 0 {
+                    if let Loc::NewSlot(s) = loc {
+                        // (a sparse register's save is by level)
+                        let below = if key >= SA_BASE {
+                            (e.w as u32) < s
+                        } else {
+                            e.slot < s
+                        };
+                        if below {
+                            if e.kind & TRACED != 0 {
+                                return (locs, Stop::Read);
+                            }
+                            loc = Loc::Eqtb;
+                        }
+                    }
+                }
+                continue;
+            }
             if e.kind == READ {
                 if loc == Loc::Eqtb {
-                    return (k, Stop::Read);
+                    return (locs, Stop::Read);
                 }
             } else if e.kind & DEFINE != 0 {
-                if loc != Loc::Eqtb {
+                if e.kind & GLOBAL != 0 && matches!(loc, Loc::NewSlot(_) | Loc::OldSlot(_)) {
+                    loc = Loc::Gone;
+                } else if loc != Loc::Eqtb {
                     continue;
-                }
-                if e.kind & (GLOBAL | LEVEL_EQ) != 0 {
-                    // (in e-TeX mode a definition to the value the register
+                } else if e.kind & (GLOBAL | LEVEL_EQ) != 0 {
+                    // (in e-TeX mode a definition to the value the location
                     // has does nothing: the value is `w` in both runs)
                     loc = Loc::Gone;
-                } else if e.kind & ETEX != 0 && (e.kind & EQ_OLD != 0 || Some(e.w) == v_new) {
-                    return (k, Stop::Equal);
+                } else if e.kind & ETEX != 0 && e.kind & EQ_OLD != 0 {
+                    loc = Loc::NewSlot(e.slot);
+                } else if e.kind & ETEX != 0 && Some(e.w) == v_new {
+                    loc = Loc::OldSlot(e.slot);
                 } else {
                     loc = Loc::Slot(e.slot);
                 }
             } else if e.kind & RESTORE != 0 {
                 let restored = e.kind & RESTORED != 0;
                 loc = match loc {
-                    Loc::Slot(s) if s == e.slot => {
+                    Loc::Slot(s) | Loc::OldSlot(s) if s == e.slot => {
                         if restored {
                             Loc::Eqtb
                         } else {
@@ -453,15 +700,28 @@ pub fn follow(ev: &[Ev], bounds: &[usize], reg: u16, v_new: Option<i32>) -> (usi
                 };
             }
             if loc == Loc::Gone {
-                return (k, Stop::Killed);
+                return (locs, Stop::Killed);
             }
         }
         at = b;
-        if loc != Loc::Eqtb {
-            return (k, Stop::Saved);
+        // (a checkpoint inside the group: the runs' save stacks differ)
+        if matches!(loc, Loc::NewSlot(_) | Loc::OldSlot(_)) {
+            return (locs, Stop::Equal);
         }
+        locs.push(loc);
     }
-    (bounds.len(), Stop::End)
+    (locs, Stop::End)
+}
+
+/// [`trace`] from the location itself, up to the first checkpoint that
+/// holds the value elsewhere ([`Stop::Saved`]): how many checkpoints hold
+/// it unread in its location, and why it stops there.
+pub fn follow(ev: &[Ev], bounds: &[usize], key: u32, v_new: Option<i32>) -> (usize, Stop) {
+    let (locs, stop) = trace(ev, bounds, key, v_new, Loc::Eqtb);
+    match locs.iter().position(|l| *l != Loc::Eqtb) {
+        Some(k) => (k, Stop::Saved),
+        None => (locs.len(), stop),
+    }
 }
 
 #[cfg(test)]
@@ -470,7 +730,7 @@ mod tests {
 
     fn ev(kind: u8, slot: u32, w: i32) -> Ev {
         Ev {
-            reg: 7,
+            key: 7,
             kind,
             slot,
             w,
@@ -490,7 +750,7 @@ mod tests {
         assert_eq!(follow(&es, &[3, 5], 7, Some(1)), (2, Stop::End));
         // (another register's events do not count)
         let other = [Ev {
-            reg: 8,
+            key: 8,
             ..ev(READ, 0, 0)
         }];
         assert_eq!(follow(&other, &[1], 7, Some(1)), (1, Stop::End));
@@ -548,12 +808,99 @@ mod tests {
     }
 
     #[test]
-    fn registers_map_to_their_locations() {
-        for r in [0u16, 255, 256, 511] {
-            assert_eq!(reg_of(loc_of(r)), Some(r));
+    fn a_saved_value_is_followed_through_its_restore() {
+        let local = DEFINE | ETEX;
+        // saved at slot 4 at the start, restored, then defined at its level
+        let es = [
+            ev(local, 6, 2),
+            ev(RESTORE | RESTORED, 6, 0),
+            ev(RESTORE | RESTORED, 4, 0),
+            ev(DEFINE | LEVEL_EQ, 2, 3),
+        ];
+        assert_eq!(
+            trace(&es, &[3, 4], 7, None, Loc::Slot(4)),
+            (vec![Loc::Eqtb], Stop::Killed)
+        );
+        // a read while it is saved reads the group's value
+        let es = [ev(READ, 0, 0), ev(RESTORE | RESTORED, 4, 0)];
+        assert_eq!(
+            trace(&es, &[1, 2], 7, None, Loc::Slot(4)),
+            (vec![Loc::Slot(4), Loc::Eqtb], Stop::End)
+        );
+        // a global definition in the group: the saved value is dropped
+        let es = [ev(DEFINE | GLOBAL, 5, 4), ev(RESTORE, 4, 0)];
+        assert_eq!(
+            trace(&es, &[2], 7, None, Loc::Slot(4)),
+            (vec![], Stop::Killed)
+        );
+    }
+
+    #[test]
+    fn a_definition_to_one_run_s_value_is_followed_to_the_group_s_end() {
+        let local = DEFINE | ETEX;
+        // the old run's value again: the new run saves its own at 3
+        let es = [
+            ev(local | EQ_OLD, 3, 2),
+            ev(READ, 0, 0),
+            ev(local, 5, 4),
+            ev(RESTORE | RESTORED, 5, 0),
+            Ev {
+                key: 0,
+                ..ev(GROUP_END, 4, 0)
+            },
+            Ev {
+                key: 0,
+                ..ev(GROUP_END, 2, 0)
+            },
+        ];
+        assert_eq!(
+            trace(&es, &[6], 7, None, Loc::Eqtb),
+            (vec![Loc::Eqtb], Stop::End)
+        );
+        // a checkpoint inside the group stops it
+        assert_eq!(
+            trace(&es, &[1, 6], 7, None, Loc::Eqtb),
+            (vec![], Stop::Equal)
+        );
+        // the group's end traced: the new run would show its restore
+        let mut traced = es;
+        traced[5].kind |= TRACED;
+        assert_eq!(
+            trace(&traced, &[6], 7, None, Loc::Eqtb),
+            (vec![], Stop::Read)
+        );
+        // the new run's value: the old run saves its own, and restores it
+        let es = [
+            ev(local, 3, 1),
+            ev(READ, 0, 0),
+            ev(RESTORE | RESTORED, 3, 0),
+        ];
+        assert_eq!(
+            trace(&es, &[3], 7, Some(1), Loc::Eqtb),
+            (vec![Loc::Eqtb], Stop::End)
+        );
+    }
+
+    #[test]
+    fn locations_have_keys() {
+        for p in [
+            count_base,
+            count_base + 255,
+            scaled_base,
+            skip_base + 3,
+            mu_skip_base,
+        ] {
+            assert_eq!(key_of(p), Some(p as u32));
         }
-        assert_eq!(reg_of(count_base - 1), None);
-        assert_eq!(reg_of(count_base + 256), None);
-        assert_eq!(reg_of(scaled_base + 256), None);
+        assert!(is_glue(key_of(skip_base + 52).unwrap()));
+        assert!(is_word(key_of(scaled_base + 1).unwrap()));
+        assert!(is_cs(key_of(active_base + 65).unwrap()));
+        assert!(is_cs(key_of(eqtb_size + 1).unwrap()));
+        assert_eq!(key_of(count_base + 256), None);
+        // (past the dimen registers, `eqtb_size`: the hash's extra
+        // control sequences)
+        assert!(is_cs(key_of(scaled_base + 256).unwrap()));
+        assert_eq!(key_of(glue_base), None);
+        assert_eq!(name_of((skip_base + 52) as u32), "skip52");
     }
 }

@@ -528,6 +528,9 @@ pub struct Iso<'a, O: Space, N: Space> {
     side_written: Option<&'a [u64]>,
     side_later: Vec<(i32, u64)>,
     steps: usize,
+    /// The save stack's saved `eqtb` words below `int_base` (or above
+    /// `eqtb_size`) as the walk met them: (position, location).
+    saved: Vec<(i32, i32)>,
     cur_task: Option<(K, i32, i32)>,
     /// The convergence test (`check`): a token whose word is the same at
     /// the same address in both states is paired without a cover
@@ -618,6 +621,7 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             side_written: None,
             side_later: Vec::new(),
             steps: 0,
+            saved: Vec::new(),
         }
     }
 
@@ -2085,6 +2089,7 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                     let pos = rh(x);
                     let (sx, sy) = (self.o.save(t - 1), self.n.save(t - 1));
                     if !(INT_BASE..=EQTB_SIZE).contains(&pos) {
+                        self.saved.push((t - 1, pos));
                         self.eqtb_word(sx, sy);
                     } else {
                         self.eq("saved value", int(sx), int(sy));
@@ -2732,6 +2737,28 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
             eprintln!("[checkmem]   {} ranges: {}", ranges.len(), lo.join(" "));
         }
         Ok((w.nodes, missed, count))
+    }
+}
+
+/// The live state's saved `eqtb` words below `int_base` or above
+/// `eqtb_size` (a meaning, a skip register's glue: a word with a pointer
+/// type a group's end puts back): (save stack position, `eqtb` location),
+/// read as the structural comparison reads the save stack.
+pub fn saved_words(g: &Globals, slots: &[ScalarSlot]) -> Result<Vec<(i32, i32)>, String> {
+    let l = Layout::new(g, slots);
+    let live = Live {
+        bytes: g.arena.bytes(),
+    };
+    let st = || St {
+        sp: &live,
+        l: &l,
+        hi_mem_min: g.hi_mem_min,
+    };
+    let mut w = Iso::new(st(), st());
+    w.save_stack();
+    match w.err {
+        Some(e) => Err(e),
+        None => Ok(w.saved),
     }
 }
 

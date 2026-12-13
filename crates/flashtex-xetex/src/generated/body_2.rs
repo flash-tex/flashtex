@@ -43,6 +43,7 @@ impl Globals {
                 {
                     self.sprint_cs(n);
                     self.print_char(61i32);
+                    self.flashtex_reg_read(n);
                     self.print_cmd_chr(self.eqtb[crate::ix::U(((n) - 1) as usize)].hh().b0(), self.eqtb[crate::ix::U(((n) - 1) as usize)].hh().rh());
                     if (self.eqtb[crate::ix::U(((n) - 1) as usize)].hh().b0() >= call) {
                         {
@@ -987,6 +988,7 @@ impl Globals {
             if (self.mem[crate::ix::U(((q).wrapping_add(1i32)) as usize)].hh().lh() != (268435455i32).wrapping_neg()) {
                 break 'l_exit_f;
             }
+            self.flashtex_sa_read(q);
             if (self.mem[crate::ix::U((q) as usize)].hh().b0() < dimen_val_limit) {
                 if (self.mem[crate::ix::U(((q).wrapping_add(2i32)) as usize)].int() == 0i32) {
                     s = word_node_size;
@@ -1042,6 +1044,7 @@ impl Globals {
     // §1634
     pub fn show_sa(&mut self, mut p: halfword, mut s: str_number) {
         let mut t: small_number = 0; // §1634
+        self.flashtex_sa_read(p);
         self.begin_diagnostic();
         self.print_char(123i32);
         self.print(s);
@@ -1235,6 +1238,7 @@ impl Globals {
         if self.intr_verify_on {
             self.flashtex_intr_op(5i32, 0i32, 0i32, 0i32);
         }
+        self.flashtex_sa_define(p, w, 0i32);
         { let __v164 = (self.mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh().lh()).wrapping_add(1i32); self.mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_hh_lh(__v164); }
         if (self.mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int() == w) {
             {
@@ -1291,6 +1295,7 @@ impl Globals {
         if self.intr_verify_on {
             self.flashtex_intr_op(5i32, 0i32, 0i32, 0i32);
         }
+        self.flashtex_sa_define(p, w, 1i32);
         { let __v167 = (self.mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh().lh()).wrapping_add(1i32); self.mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_hh_lh(__v167); }
         if (self.eqtb[crate::ix::U(((7892325i32) - 1) as usize)].int() > 0i32) {
             self.show_sa(p, 65862i32);
@@ -1311,6 +1316,7 @@ impl Globals {
         let mut p: halfword = 0; // §1652
         loop {
             p = self.mem[crate::ix::U(((self.sa_chain).wrapping_add(1i32)) as usize)].hh().lh();
+            self.flashtex_sa_restore(p);
             if (self.mem[crate::ix::U((p) as usize)].hh().b1() == level_one) {
                 {
                     if (self.mem[crate::ix::U((p) as usize)].hh().b0() >= dimen_val_limit) {
@@ -1474,7 +1480,7 @@ impl Globals {
             if self.intr_verify_on {
                 self.flashtex_intr_op(1i32, p, t, e);
             }
-            if ((p >= skip_base) && (p < local_base)) {
+            if ((p < local_base) || (p > eqtb_size)) {
                 self.flashtex_reg_define_ptr(p, t, e, 0i32);
             }
             if (((self.eTeX_mode == 1i32) && (self.eqtb[crate::ix::U(((p) - 1) as usize)].hh().b0() == t)) && (self.eqtb[crate::ix::U(((p) - 1) as usize)].hh().rh() == e)) {
@@ -1549,7 +1555,7 @@ impl Globals {
         if self.intr_verify_on {
             self.flashtex_intr_op(9i32, p, t, e);
         }
-        if ((p >= skip_base) && (p < local_base)) {
+        if ((p < local_base) || (p > eqtb_size)) {
             self.flashtex_reg_define_ptr(p, t, e, 1i32);
         }
         if (self.eqtb[crate::ix::U(((7892325i32) - 1) as usize)].int() > 0i32) {
@@ -1685,7 +1691,7 @@ impl Globals {
                                             { let __ix191 = self.save_ptr; let __v192 = self.eqtb[crate::ix::U(((undefined_control_sequence) - 1) as usize)]; self.save_stack[crate::ix::U((__ix191) as usize)] = __v192; }
                                         }
                                         // §313
-                                        if ((p >= count_base) || ((p >= skip_base) && (p < local_base))) {
+                                        if ((p >= count_base) || (p < local_base)) {
                                             self.flashtex_reg_restore(p);
                                         }
                                         if ((p < int_base) || (p > eqtb_size)) {
@@ -1740,6 +1746,7 @@ impl Globals {
                 if (self.eTeX_mode == 1i32) {
                     self.save_ptr = (self.save_ptr).wrapping_sub(1i32);
                 }
+                self.flashtex_reg_group_end();
             }
         } else {
             // §311
@@ -1811,6 +1818,7 @@ impl Globals {
     /// symbolic form, including the expansion of a macro or mark.
     // §326
     pub fn print_meaning(&mut self) {
+        self.flashtex_cs_read(self.cur_cs);
         self.print_cmd_chr(self.cur_cmd, self.cur_chr);
         if (self.cur_cmd >= call) {
             {
@@ -3353,6 +3361,7 @@ impl Globals {
                 self.flashtex_intr_observe();
             }
             self.intr_at_switch = false;
+            self.flashtex_cs_read(self.cur_cs);
             self.warning_index = self.cur_cs;
             ref_count = self.cur_chr;
             r = self.mem[crate::ix::U((ref_count) as usize)].hh().rh();

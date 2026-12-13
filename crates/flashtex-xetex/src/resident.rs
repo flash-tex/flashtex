@@ -1461,7 +1461,7 @@ impl Engine {
                     if let Start::Page(i) = start {
                         let fix = self.pages[i].fix.clone();
                         if !fix.is_empty() {
-                            g.put_glue_fixes(&fix);
+                            g.put_fixes(&fix);
                             if crate::conv::on() {
                                 eprintln!(
                                     "[conv] restored page {} with {} skip register fixes",

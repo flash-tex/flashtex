@@ -74,8 +74,8 @@ pub struct PageCk {
     /// `Host::warns` then.
     pub warns: [u64; 2],
     /// Skip registers whose value the word space holds as another run had
-    /// it: a restore puts these values in (`crate::regtrack::GlueFix`).
-    pub fix: std::sync::Arc<Vec<crate::regtrack::GlueFix>>,
+    /// it: a restore puts these values in (`crate::regtrack::Fix`).
+    pub fix: std::sync::Arc<Vec<crate::regtrack::Fix>>,
 }
 
 /// The run's state outside the word space that a checkpoint keeps besides
