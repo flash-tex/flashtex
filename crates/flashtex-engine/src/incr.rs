@@ -671,6 +671,10 @@ struct Obs {
     /// At the convergence point: the characters the new run had shipped
     /// that the old run had not (`same_words`).
     char_or: Vec<(usize, u64)>,
+    /// At the convergence point: `history` differed, and the new run's is
+    /// at least `warning_issued` (`same_words`): the word's offset and the
+    /// new run's word, which the jump puts into the old run's states.
+    hist: Option<(usize, u64)>,
     /// A run from the format: newer work stops it only once S₀ is taken
     /// (`cold`), so that the next compile restarts from S₀ or later.
     preempt_after_s0: bool,
@@ -1243,6 +1247,7 @@ impl Obs {
         };
         let t = Instant::now();
         let mut char_or = vec![];
+        let mut hist = None;
         // (compared as the restore would correct it, then shifted by the
         // edit)
         let mut stages = self
@@ -1267,6 +1272,7 @@ impl Obs {
                 stop,
                 &mut char_or,
                 aside.as_mut(),
+                Some(&mut hist),
             )
         });
         // READ-TRACK: equal but for a dormant line: the old run's pages are
@@ -1355,6 +1361,7 @@ impl Obs {
             }
             self.dead_cells = n;
             self.char_or = char_or;
+            self.hist = hist;
             self.rerun_from = rerun_from;
         }
         self.iso_s += t.elapsed().as_secs_f64();
@@ -1592,6 +1599,7 @@ impl Obs {
                 Box::new(|| false),
                 &mut char_or,
                 None,
+                None,
             )
         });
         self.test_s += t.elapsed().as_secs_f64();
@@ -1735,6 +1743,7 @@ fn same_words(
     mut stop: Box<dyn FnMut() -> bool + '_>,
     char_or: &mut Vec<(usize, u64)>,
     mut dorm: Option<&mut crate::dormant::Aside>,
+    mut hist: Option<&mut Option<(usize, u64)>>,
 ) -> Result<usize, String> {
     let t = Instant::now();
     let Some(d) = g.diff_pending_until(old, &mut *stop)? else {
@@ -1775,12 +1784,37 @@ fn same_words(
     // and test sees the sets as they are for the document now. A set that
     // lost a character (the only use of a glyph deleted) does not converge.
     char_or.clear();
+    // `history` (tex.web §76) only ever rises: `error` raises it to
+    // `error_message_issued`, `begin_diagnostic` and the warnings (pdfTeX's,
+    // e-TeX's) from `spotless` to `warning_issued`, and nothing else reads
+    // it but the end of the run (the exit status, `final_cleanup`'s
+    // "(see the transcript file ...)", pdfTeX's "no output PDF file" after a
+    // fatal error). So the old run's future from here, with the new run's
+    // value in it, is the new run's: its value at a later state is the
+    // larger of the new run's here and what the old run raised it to since,
+    // which the jump works out from the old run's error counts
+    // (`ExtRecord::errors`). That holds only while the new run's value is
+    // at least `warning_issued`: a warning in the old run leaves no count.
+    // One recoverable error in the middle of a book made every later
+    // `history` differ from the old run's, and the run never converged
+    // (#2821); nor did the one that took the error out again.
+    if let Some(h) = hist.as_deref_mut() {
+        *h = None;
+    }
     let words: Vec<_> = words
         .into_iter()
         .filter(|w| {
             if w.region == "pdf_char_used" && w.new & w.old == w.old {
                 char_or.push((w.off, w.new & !w.old));
                 false
+            } else if w.scalar == Some("history") && history_of(w.new) >= HISTORY_WARNING {
+                match hist.as_deref_mut() {
+                    Some(h) => {
+                        *h = Some((w.off, w.new));
+                        false
+                    }
+                    None => true,
+                }
             } else {
                 true
             }
@@ -2001,6 +2035,7 @@ pub(crate) fn same_state(g: &mut Globals, n: CheckpointId) -> Result<usize, Stri
             Box::new(|| false),
             &mut char_or,
             None,
+            None,
         )
     });
     if r.is_ok() && !char_or.is_empty() {
@@ -2083,6 +2118,15 @@ fn live_len(g: &Globals, region: &str) -> Option<usize> {
 /// Whether a differing word lies wholly in the dead part of its array
 /// (`live_len`), or differs only there: its elements below the live
 /// length are equal.
+/// `warning_issued` and `error_message_issued` (tex.web §76).
+const HISTORY_WARNING: i32 = crate::generated::consts::warning_issued;
+const HISTORY_ERROR: i32 = crate::generated::consts::error_message_issued;
+
+/// The value of `history` in its spilled word.
+fn history_of(word: u64) -> i32 {
+    word as u32 as i32
+}
+
 fn dead_word(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
     // L5's marks of the control sequences read so far: bookkeeping of the
     // read-set, rebuilt from it at a convergence (`readset::rebuild_seen`)
@@ -2119,6 +2163,14 @@ fn dead_word(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
         if rel / elem >= lo && (rel + 7) / elem <= hi {
             return true;
         }
+    }
+    // tex.web §79: `help_line[k]` is read only for `k < help_ptr` (`error`
+    // prints them, counting `help_ptr` down to 0; `dg_error` reads them
+    // there too), and each `help0`..`help6` sets `help_ptr` with the lines
+    // it reads. With `help_ptr` 0 (compared) none is read before the next
+    // help sets it: the last error's help stays behind there.
+    if w.region == "help_line" && g.help_ptr == 0 {
+        return true;
     }
     match w.scalar {
         // pdftex.web: the length of the last stream, set by every
@@ -2160,6 +2212,16 @@ fn dead_word(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
         // after an `.aux` read whose last such entry changed (the arXiv
         // paper's L5 patch: "long_state: 0x72 -> 0x73").
         Some("long_state") => return true,
+        // tex.web §316-§318: `show_context` sets `base_ptr`, and its pseudo
+        // printing `trick_count` (`begin_pseudoprint`) and `first_count`
+        // (`set_trick_count`, which §318 makes sure ran), before it reads
+        // them; `print_char` reads `trick_count` only while `selector` is
+        // `pseudo`, which only `show_context` sets, for that printing.
+        // `group_warning`, `if_warning`, `file_warning` and `do_endv`
+        // (§1131) set `base_ptr` before they walk from it, and `error`'s `E` option reads the one its own
+        // `show_context` set. Each is one command's scratch: an error
+        // leaves the context it showed behind in them.
+        Some("base_ptr" | "trick_count" | "first_count") => return true,
         // pdftex.web §693: outside text mode (`pdf_doing_text` false, which
         // is compared), `pdf_begin_string` calls `pdf_begin_text` before it
         // reads any of these, and `pdf_begin_text` sets them all (the first
@@ -5929,6 +5991,7 @@ impl Session {
                 Box::new(|| false),
                 &mut char_or,
                 None,
+                None,
             )
             .and_then(|n| {
                 // (no jump here to carry extra characters into the old
@@ -6904,6 +6967,7 @@ impl Session {
             preempted: false,
             interruptible: false,
             char_or: vec![],
+            hist: None,
             preempt_after_s0: false,
             protect_edit: false,
             first_incremental: false,
@@ -7997,6 +8061,38 @@ impl Session {
             // from the convergence point on (see `same_words`)
             for &(off, bits) in &obs.char_or {
                 g.arena.or_from(old, off, bits)?;
+            }
+            // `history`, where it differed (see `same_words`): the new run's
+            // value from the convergence point on, and `error_message_issued`
+            // from the first old state after an error the old run issued
+            // since.
+            if let Some((off, word)) = obs.hist {
+                let new = history_of(word);
+                let set = |h: i32| move |v: u64| (v & !0xffff_ffff) | u64::from(h as u32);
+                g.arena.map_from(old, off, &set(new))?;
+                let mut live = new;
+                if new < HISTORY_ERROR {
+                    let base = g.record_of(old)?.errors;
+                    let chain = g.checkpoints();
+                    let at = chain
+                        .iter()
+                        .position(|&i| i == old)
+                        .ok_or("no convergence point")?;
+                    let first = chain[at + 1..]
+                        .iter()
+                        .copied()
+                        .find(|&i| g.record_of(i).is_ok_and(|r| r.errors > base));
+                    if let Some(e) = first {
+                        g.arena.map_from(e, off, &set(HISTORY_ERROR))?;
+                    }
+                    if crate::diag::errors() > base {
+                        live = HISTORY_ERROR;
+                    }
+                }
+                g.history = live;
+                if self.opts.debug {
+                    eprintln!("[incr] history {new} from the convergence point on (live {live})");
+                }
             }
             // The old run's checkpoints from the convergence point on hold
             // its PDF file positions: correct them whenever one is restored.
