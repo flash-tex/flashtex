@@ -29,8 +29,9 @@
 //!   file: they must be equal, and an old checkpoint where one may be a
 //!   moved line is *dirty* ([`Rec::marks`]).
 //! * SyncTeX's file tag and line in nodes (changes/synctex.ch): written by
-//!   `get_node`, copied by `copy_node_list`, read by nothing (the `.synctex`
-//!   file is not written). `crate::iso` compares the tag and not the line.
+//!   `get_node`, copied by `copy_node_list`, read by nothing in a resident
+//!   run (which writes no `.synctex` file, src/synctex.rs). `crate::iso`
+//!   compares the tag and not the line.
 //! * Reads into output or state: the run's *journal* (changes/lineshift.ch)
 //!   records every `\inputlineno` read and every line number printed, with
 //!   the file where TeX knows it. An entry of the old run after the

@@ -618,10 +618,11 @@ impl Globals {
         self.mltex_enabled_p = false;
         // §1895
         self.synctex_tag_counter = 0i32;
-        // §1902
+        self.synctex_reset();
+        // §1916
         self.halting_on_error_p = false;
         self.kpse_make_tex_discard_errors = false;
-        // §1916
+        // §1930
         self.intr_state[crate::ix::U((100i32) as usize)] = hash_base;
         self.intr_state[crate::ix::U((101i32) as usize)] = frozen_control_sequence;
         self.intr_state[crate::ix::U((102i32) as usize)] = font_id_base;
@@ -645,9 +646,9 @@ impl Globals {
         self.intr_state[crate::ix::U((120i32) as usize)] = hash_prime;
         self.intr_state[crate::ix::U((121i32) as usize)] = eqtb_top;
         self.intr_on = self.flashtex_intr_enabled();
-        // §1921
+        // §1935
         self.ls_cond_depth = 0i32;
-        // §1925
+        // §1939
         self.bm_rec_on = false;
         self.bm_at_switch = false;
         self.bm_font_version = 0i32;
@@ -1825,9 +1826,9 @@ impl Globals {
     /// filename in `full_source_filename_stack`, and if we fail to find
     /// one fall back on the non-file:line:error style.
     /// @<Basic print...
-    // §1904
+    // §1918
     pub fn print_file_line(&mut self) {
-        let mut level: i32 = 0; // §1904
+        let mut level: i32 = 0; // §1918
         level = self.in_open;
         while ((level > 0i32) && (self.full_source_filename_stack[crate::ix::U((level) as usize)] == 0i32)) {
             level = (level).wrapping_sub(1i32);

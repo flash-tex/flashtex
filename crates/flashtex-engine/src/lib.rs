@@ -93,6 +93,8 @@ pub mod revalidate;
 pub mod statediff;
 #[cfg(not(feature = "tex82"))]
 pub mod strsearch;
+#[cfg(not(feature = "tex82"))]
+pub mod synctex;
 pub mod system;
 #[cfg(not(feature = "tex82"))]
 pub mod texlines;

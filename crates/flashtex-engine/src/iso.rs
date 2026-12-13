@@ -989,10 +989,10 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
     /// (changes/synctex.ch): the `int` halves of its last two words, the
     /// file tag and the line that `get_node` or a copy wrote there. The
     /// tag is compared. The line is not: only `get_node` writes it and only
-    /// `copy_node_list` reads it, into another node's line, since the
-    /// `.synctex` file is not written. So it is dead like a free cell's
-    /// words, which it becomes when the node is freed. An edit that adds a
-    /// line break moves the lines of every node made after it (DESIGN.md
+    /// `copy_node_list` reads it, into another node's line, since a
+    /// resident run writes no `.synctex` file (src/synctex.rs). So it is
+    /// dead like a free cell's words, which it becomes when the node is
+    /// freed. An edit that adds a line break moves the lines of every node made after it (DESIGN.md
     /// §5.3 rule (c), `crate::lineshift`).
     fn sync_fields(&mut self, a: i32, b: i32, size: i32) {
         let t = size - SYNCTEX_FIELD_SIZE;

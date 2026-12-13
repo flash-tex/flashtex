@@ -1173,6 +1173,8 @@ pub struct RunOptions {
     pub output_format: Option<i32>,
     pub draftmode: bool,
     pub output_comment: Option<Vec<u8>>,
+    /// `-synctex=N` (texmfmp.c's `synctexoption`; src/synctex.rs).
+    pub synctex: Option<i32>,
     pub cnf_lines: Vec<String>,
     /// The arguments after the options (`argv[optind..]`).
     pub args: Vec<String>,
@@ -1203,6 +1205,7 @@ impl RunOptions {
             output_format: None,
             draftmode: false,
             output_comment: None,
+            synctex: None,
             cnf_lines: vec![],
             args: vec![],
             first_arg: None,
@@ -1239,6 +1242,8 @@ pub struct Run {
     pub output_format: Option<i32>,
     pub draftmode: bool,
     pub output_comment: Option<Vec<u8>>,
+    /// `-synctex=N`; `None`: no option (synctex.c's `SYNCTEX_NO_OPTION`).
+    pub synctex: Option<i32>,
 }
 
 impl Default for Run {
@@ -1269,6 +1274,7 @@ impl Default for Run {
             output_format: None,
             draftmode: false,
             output_comment: None,
+            synctex: None,
         }
     }
 }
@@ -1597,6 +1603,7 @@ pub fn configure(mut o: RunOptions) {
         output_format: o.output_format,
         draftmode: o.draftmode,
         output_comment,
+        synctex: o.synctex,
     });
     if program_changed {
         reset_resolver(&prog, false);
@@ -1730,13 +1737,15 @@ Usage: pdftex [OPTION]... [TEXNAME[.tex]] [COMMANDS]
 -recorder               enable filename recorder
 [-no]-shell-escape      disable/enable \\write18{SHELL COMMAND}
 -shell-restricted       enable restricted \\write18
+-synctex=NUMBER         generate SyncTeX data for previewers according to
+                          bits of NUMBER (`man synctex' for details)
 -translate-file=TCXNAME use the TCX file TCXNAME
 -8bit                   make all characters printable by default
 -help                   display this help and exit
 -version                output version information and exit
 
 Not implemented by this engine yet: -enc, -ipc, -ipc-start, -kpathsea-debug,
--mktex, -no-mktex, -mltex, -src-specials, -synctex.
+-mktex, -no-mktex, -mltex, -src-specials.
 ";
 
 /// `-version` (printversion.c's layout): pdfTeX's version, and what this
@@ -2299,6 +2308,12 @@ thread_local! {
     /// openclose.c's `fullnameoffile`: the path the last `open_input` (or
     /// `open_in_or_pipe`) opened, before `./` is taken off `nameoffile`.
     static FULL_NAME_OF_FILE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `fullnameoffile`, as texmfmp.c's `generic_synctex_get_current_name`
+/// reads it (src/synctex.rs).
+pub fn full_name_of_file() -> Option<String> {
+    FULL_NAME_OF_FILE.with(|f| f.borrow().clone())
 }
 
 /// tex.ch's `tex_input_type`: 1 while `\input` opens a file, 0 for
@@ -4840,6 +4855,22 @@ fn terminal_capture_byte(b: u8) -> bool {
         }
         None => false,
     })
+}
+
+/// What C's `printf` writes to stdout beside TeX's own terminal output
+/// (synctex.c's messages, src/synctex.rs): into the captured terminal when
+/// a host captures it, else to stdout.
+pub fn term_raw(bytes: &[u8]) {
+    for &b in bytes {
+        if !terminal_capture_byte(b) {
+            let _ = std::io::stdout().write_all(&[b]);
+        }
+    }
+}
+
+/// The engine runs inside a host that outlives the run (`set_resident`).
+pub fn is_resident() -> bool {
+    RESIDENT.with(|r| r.get())
 }
 
 /// Bytes captured from the terminal so far.
