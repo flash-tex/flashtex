@@ -6076,6 +6076,48 @@ fn a_continued_run_after_a_stop_equals_a_scratch_compile() {
     }
 }
 
+/// A file saved while a compile runs, before that compile opened it: the
+/// run reads the new text and makes spans from it, which the next
+/// compile's `move_spans` (from the text at the last compile's start)
+/// must not move again. The edit fuzz (lane edit-fuzz, `it73`) found it on
+/// input-tree: step 19 typed in `chapters/one.tex`, step 20 saved a line
+/// inserted above while step 19's compile ran; continued, page 2's span of
+/// the new line said line 4 against a scratch compile's 3.
+#[test]
+fn spans_a_stopped_run_made_from_a_newer_file_move_once() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let steps = r#"
+{"file":"chapters/sec/beta.tex","at":0,"delete":29,"insert":"","wire":false}
+{"write":[["fzfile1.tex","\\section{Added 1}\\label{fzadd1}\nA paragraph of an added file, with a reference to Section~\\ref{fzadd1} and some words to wrap.\n"]],"splices":[["chapters/sec/beta.tex",0,0,"\\input{fzfile1}\n"]]}
+{"file":"chapters/sec/beta.tex","at":72,"delete":0,"insert":"ufs","wire":false}
+{"revert":2}
+{"file":"chapters/sec/beta.tex","at":38,"delete":1,"insert":"","wire":false}
+{"file":"chapters/sec/beta.tex","at":0,"delete":0,"insert":"\\label{fz2}","wire":true}
+{"revert":5}
+{"file":"chapters/sec/beta.tex","at":31,"delete":0,"insert":"gi","wire":false}
+{"file":"fzfile1.tex","at":40,"delete":0,"insert":"fqm","wire":true}
+{"revert":0}
+{"file":"chapters/two.tex","at":13,"delete":0,"insert":"\n","wire":true}
+{"file":"main.tex","at":130,"delete":0,"insert":"\\label{fz3}","wire":true}
+{"file":"main.tex","at":372,"delete":0,"insert":"te","wire":false}
+{"file":"main.tex","at":175,"delete":1,"insert":" ","wire":true}
+{"file":"chapters/three.tex","at":75,"delete":0,"insert":"\n","wire":true}
+{"revert":14}
+{"file":"chapters/three.tex","at":41,"delete":0,"insert":" sed adipiscing lorem amet","wire":false}
+{"file":"chapters/three.tex","at":15,"delete":1,"insert":" ","wire":true}
+{"file":"chapters/one.tex","at":90,"delete":0,"insert":"nue","wire":true}
+{"file":"chapters/one.tex","at":41,"delete":0,"insert":"\\InputIfFileExists{fzopt}{}{\\textit{(no option file)}}\n","wire":false}
+"#;
+    let src = manifest.join("tests/fuzz-fixtures/input-tree");
+    if let Err(e) = edit_fuzz::replay_interleaved(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+}
+
 /// The pdfTeX host under the edit fuzz (`edit_fuzz`): a scratch compile is
 /// a fresh host's, of a copy of the directory.
 struct PdftexFuzz;
