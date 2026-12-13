@@ -278,6 +278,94 @@ pub struct CatalogFace {
     pub fetch: Option<String>,
 }
 
+/// Core Text's faces of a variable font (TeX Live's macOS XeTeX,
+/// `XeTeXFontMgr_Mac`), each with the names `readNames` gets from Core
+/// Text: `None` when Core Text lists the face as the `name` table names it
+/// (no `fvar`, no named instance at the default coordinates, or a face of
+/// a collection).
+///
+/// Core Text lists each named instance but those at the default
+/// coordinates as a face of its own, and names every face after its
+/// instance: full name the `name` table's full name (id 4), a space and
+/// the instance's subfamily name; style that subfamily name; PostScript
+/// name the instance's (`postScriptNameID`) or the face's, `_` and the
+/// subfamily name with blanks as `-`; the default face keeps its own
+/// PostScript name. So `STIXTwoText.ttf` is `STIX Two Text Regular`
+/// (`STIXTwoText`), `STIX Two Text Medium` (`STIXTwoText_Medium`) ... and
+/// `NotoSansSyriac-Regular.ttf` `Noto Sans Syriac Regular Regular`.
+/// Measured on macOS 26 (2026-12-13) through `NSFontManager`'s family
+/// members and `CTFontCopyName`, as `XeTeXFontMgr_Mac` reads them, for
+/// every installed variable font not hidden (STIX Two Text, Skia, Kefa III,
+/// Noto Sans Syriac, Noto Sans Nag Mundari).
+///
+/// XeTeX opens every one of these faces as face 0 of the file
+/// (`getFileNameFromCTFont`: FreeType's face whose PostScript name is Core
+/// Text's, searched only in a collection), so they share the file's face,
+/// its `OS/2` data and the default instance's outlines; they differ only
+/// in their names. In a collection no face carries an instance's
+/// PostScript name, `getFileNameFromCTFont` fails and the instance cannot
+/// be loaded; such instances are not listed (only hidden system fonts,
+/// `.SF ...`, are variable collections on macOS 26).
+fn core_text_faces(
+    src: &FileBytes,
+    face: &Face<'_>,
+    records: &[NameRecord],
+    names: &NameCollection,
+) -> Option<Vec<(PatternNames, NameCollection)>> {
+    if sfnt::face_count(src).unwrap_or(1) > 1 {
+        return None;
+    }
+    let fvar = face.fvar()?;
+    let default = fvar
+        .instances
+        .iter()
+        .find(|n| n.coords.iter().zip(&fvar.axes).all(|(c, a)| *c == a.def))?;
+    let full = names.full_names.first()?.clone();
+    let english = |id: u16| -> Option<String> {
+        let pick = |want: &dyn Fn(&NameRecord) -> bool| {
+            records.iter().find(|r| r.name_id == id && want(r)).map(|r| {
+                if r.platform == 1 {
+                    sfnt::decode_mac_roman(&r.bytes)
+                } else {
+                    sfnt::decode_utf16be(&r.bytes)
+                }
+            })
+        };
+        pick(&|r| r.platform == 3 && r.language == 0x409)
+            .or_else(|| pick(&|r| r.platform == 1 && r.encoding == 0 && r.language == 0))
+            .or_else(|| pick(&|r| r.platform == 0 || r.platform == 3))
+    };
+    let pattern_families = pattern_names(records).families;
+    let named = |style: String, ps: String| {
+        let full = format!("{full} {style}");
+        let pattern = PatternNames {
+            full_names: vec![full.clone()],
+            families: pattern_families.clone(),
+            styles: vec![style.clone()],
+            variable: false,
+        };
+        let names = NameCollection {
+            family_names: names.family_names.clone(),
+            style_names: vec![style],
+            full_names: vec![full],
+            ps_name: ps,
+        };
+        (pattern, names)
+    };
+    let mut out = vec![named(english(default.strid)?, names.ps_name.clone())];
+    for (_, ns) in fvar.listed_instances() {
+        let Some(style) = english(ns.strid) else {
+            continue;
+        };
+        let ps = (ns.psid != 0xFFFF)
+            .then(|| english(ns.psid))
+            .flatten()
+            .unwrap_or_else(|| format!("{}_{}", names.ps_name, style.replace(' ', "-")));
+        out.push(named(style, ps));
+    }
+    Some(out)
+}
+
 impl CatalogFace {
     /// Reads the face's names; `None` when FreeType could not open it
     /// (`readNames` then returns an empty collection, and the face is
@@ -320,6 +408,14 @@ impl CatalogFace {
             design: Mutex::new(None),
             fetch: None,
         };
+        if !instances {
+            if let Some(faces) = core_text_faces(&src, &face, &records, &names) {
+                return faces
+                    .into_iter()
+                    .map(|(pattern, names)| make(index, pattern, names))
+                    .collect();
+            }
+        }
         let mut out = vec![make(index, pattern_names(&records), names.clone())];
         let fvar = if instances { face.fvar() } else { None };
         if let Some(fvar) = fvar {
@@ -794,8 +890,9 @@ struct Entry {
 }
 
 /// The format of the cache file; another version is ignored (3: a face's
-/// named instances and variable pattern, #2545).
-const NAME_CACHE_VERSION: &str = "flashtex-xetex font names 3";
+/// named instances and variable pattern, #2545; 4: Core Text's names and
+/// named instances of a variable font).
+const NAME_CACHE_VERSION: &str = "flashtex-xetex font names 4";
 
 impl NameCache {
     /// `$FLASHTEX_CACHE_DIR`, else the user's cache directory

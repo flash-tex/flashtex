@@ -439,11 +439,86 @@ mod tests {
             ));
         }
         assert_eq!(got, want);
-        // Without fontconfig's listing (macOS), the face alone.
-        assert_eq!(
-            super::super::CatalogFace::read_listed(&path, 0, false).len(),
-            1
-        );
+    }
+
+    /// TeX Live's macOS XeTeX asks Core Text, which lists a variable
+    /// font's named instances (but the default's) as faces of their own,
+    /// all of face 0 of the file, and names each after its instance: the
+    /// `name` table's full name, a space and the instance's subfamily
+    /// (also for the default face, which `fixdif-zh-cn`'s log shows as
+    /// `STIX Two Text Regular`). Expected: `NSFontManager`'s members of
+    /// `Junicode VF` and `CTFontCopyName` of each, as `XeTeXFontMgr_Mac`
+    /// reads them (macOS 26, TeX Live 2026's `JunicodeVF-Roman.ttf`
+    /// registered for the process, 2026-12-13), in `fvar` order.
+    #[test]
+    fn core_text_names_a_variable_fonts_instances() {
+        let Some(path) = ["/usr/local/texlive/2026", "/opt/texlive/2026"]
+            .iter()
+            .map(|r| {
+                std::path::PathBuf::from(format!(
+                    "{r}/texmf-dist/fonts/truetype/public/junicodevf/JunicodeVF-Roman.ttf"
+                ))
+            })
+            .find(|p| p.exists())
+        else {
+            eprintln!("skipped: no TeX Live 2026 JunicodeVF");
+            return;
+        };
+        let want = "\
+0	JunicodeVF-Regular	Junicode VF	Regular	Junicode VF Regular Regular
+0	JunicodeVFRoman-Light	Junicode VF	Light	Junicode VF Regular Light
+0	JunicodeVFRoman-Medium	Junicode VF	Medium	Junicode VF Regular Medium
+0	JunicodeVFRoman-SmBold	Junicode VF	SmBold	Junicode VF Regular SmBold
+0	JunicodeVFRoman-Bold	Junicode VF	Bold	Junicode VF Regular Bold
+0	JunicodeVFRoman-CondMedium	Junicode VF	Cond Medium	Junicode VF Regular Cond Medium
+0	JunicodeVFRoman-CondLight	Junicode VF	Cond Light	Junicode VF Regular Cond Light
+0	JunicodeVFRoman-Cond	Junicode VF	Cond	Junicode VF Regular Cond
+0	JunicodeVFRoman-SmCondMedium	Junicode VF	SmCond Medium	Junicode VF Regular SmCond Medium
+0	JunicodeVFRoman-SmCondLight	Junicode VF	SmCond Light	Junicode VF Regular SmCond Light
+0	JunicodeVFRoman-SmCond	Junicode VF	SmCond	Junicode VF Regular SmCond
+0	JunicodeVFRoman-SmExp	Junicode VF	SmExp	Junicode VF Regular SmExp
+0	JunicodeVFRoman-SmExpMedium	Junicode VF	SmExp Medium	Junicode VF Regular SmExp Medium
+0	JunicodeVFRoman-SmExpSmBold	Junicode VF	SmExp SmBold	Junicode VF Regular SmExp SmBold
+0	JunicodeVFRoman-SmExpBold	Junicode VF	SmExp Bold	Junicode VF Regular SmExp Bold
+0	JunicodeVFRoman-Exp	Junicode VF	Exp	Junicode VF Regular Exp
+0	JunicodeVFRoman-ExpMedium	Junicode VF	Exp Medium	Junicode VF Regular Exp Medium
+0	JunicodeVFRoman-ExpSmBold	Junicode VF	Exp SmBold	Junicode VF Regular Exp SmBold
+0	JunicodeVFRoman-ExpBold	Junicode VF	Exp Bold	Junicode VF Regular Exp Bold
+";
+        let faces = super::super::CatalogFace::read_listed(&path, 0, false);
+        let mut got = String::new();
+        for f in &faces {
+            let n = &f.names;
+            got.push_str(&format!(
+                "{}\t{}\t{}\t{}\t{}\n",
+                f.index,
+                n.ps_name,
+                n.family_names.join(","),
+                n.style_names.join(","),
+                n.full_names.join(",")
+            ));
+            assert_eq!(f.pattern.full_names, n.full_names);
+            assert_eq!(f.pattern.styles, n.style_names);
+        }
+        assert_eq!(got, want);
+        // XeTeX's lookups over Core Text's faces (TeX Live 2026 `xetex`,
+        // macOS, `STIXTwoText.ttf`: `\fontname` of "STIX Two Text" is
+        // "STIX Two Text Regular", "STIX Two Text Bold" and
+        // "STIXTwoText_Bold" are found, "STIX Two Text/B" is the regular
+        // face): the family selects the default face by its full name, an
+        // instance is found by full and PostScript name, at face 0.
+        let cat = super::super::FontCatalog::from_files_as([(path.clone(), 0)], false);
+        let mut m = super::super::FontMgr::new(std::sync::Arc::new(cat));
+        let mut look = |name: &str| {
+            m.locate_with(name, 10 << 16, &mut |_, _| None)
+                .map(|l| (l.face_index, l.full_name.clone()))
+        };
+        let full = |s: &str| Some((0, Some(s.to_string())));
+        assert_eq!(look("Junicode VF"), full("Junicode VF Regular Regular"));
+        assert_eq!(look("Junicode VF/B"), full("Junicode VF Regular Regular"));
+        assert_eq!(look("Junicode VF Regular Bold"), full("Junicode VF Regular Bold"));
+        assert_eq!(look("JunicodeVFRoman-Cond"), full("Junicode VF Regular Cond"));
+        assert_eq!(look("Junicode VF Regular"), None);
     }
 
     /// #2545 (c): fontconfig lists a `.woff` file (FreeType opens it), as
