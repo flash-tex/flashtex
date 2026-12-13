@@ -31,7 +31,9 @@
 //! extension table (`gsm-03.38-2009`), and the algorithmic UTF-7,
 //! IMAP-mailbox-name, SCSU, BOCU-1, ISO-2022, HZ, LMBCS, ISCII and
 //! x11-compound-text: [`open`] reports such a name as [`Opened::Unported`].
-
+//! For those `system.rs`'s `InputCnv::open` tries [`crate::icu_cnv`], which
+//! has GBK, GB 18030, EUC-KR, windows-949, cp949, Big5, Shift_JIS, EUC-JP
+//! and the ISO-2022 converters.
 
 /// `UCNV_MAX_CONVERTER_NAME_LENGTH`.
 const MAX_CONVERTER_NAME_LENGTH: usize = 60;

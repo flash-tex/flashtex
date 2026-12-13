@@ -514,6 +514,31 @@ fn options(mut s: &[u8]) -> Option<(Vec<u8>, u32)> {
 mod tests {
     use super::*;
 
+    /// `system::InputCnv::open` resolves names with `crate::ucnv` (ICU's
+    /// alias table) and comes here only for a converter that `ucnv` does
+    /// not port: every alias of a multi-byte or ISO-2022 converter must
+    /// get here and open the same converter, and every other alias must be
+    /// one `ucnv` opens itself.
+    #[test]
+    fn ucnv_leaves_exactly_these_converters_here() {
+        use crate::system::InputCnv;
+        for &(name, c) in ALIASES {
+            let got = InputCnv::open(name.as_bytes());
+            match c {
+                Cnv::Mbcs(_) | Cnv::Iso2022(_) => {
+                    assert_eq!(got, Ok(InputCnv::Cnv(c)), "{name}")
+                }
+                _ => assert!(matches!(got, Ok(InputCnv::Ucnv(_))), "{name}: {got:?}"),
+            }
+        }
+        for name in [&b"ISO_2022,locale=ja,version=2"[..], b"ISO-2022-KR", b"JIS"] {
+            assert_eq!(
+                InputCnv::open(name).map_err(|_| ()),
+                open(name).map(InputCnv::Cnv).ok_or(())
+            );
+        }
+    }
+
     #[test]
     fn names_match_as_icu_matches_them() {
         assert_eq!(strip(b"ISO_8859-01"), b"iso88591");
