@@ -98,7 +98,7 @@ pub enum Node {
     },
     /// The box moved out of the call's `hole`-th foreign register.
     Hole(usize),
-    /// A span's `\copy` of its `i`-th copied foreign register (§17.6):
+    /// A span's `\copy` of its `i`-th copied foreign register (§18.6):
     /// rebuilt by `copy_node_list` of the register's box, as the normal
     /// path made it (its nodes keep that box's SyncTeX tags), then the box
     /// node's own words as the call left them (`box_end`'s shift for
@@ -336,7 +336,7 @@ pub fn self_contained(f: &Frag) -> bool {
     fn list(v: &[Node]) -> bool {
         v.iter().all(|n| match n {
             Node::Char(_) => true,
-            // (a span's copy is of a foreign register's box, §17.6)
+            // (a span's copy is of a foreign register's box, §18.6)
             Node::Hole(_) | Node::Copy(..) => false,
             Node::Big { fields, .. } => fields.iter().all(|x| match &x.to {
                 Ref::Null | Ref::Toks(_) | Ref::Action(_) => true,
@@ -716,7 +716,7 @@ impl Globals {
         self.frag_take_span(first, stop, holes, &[], new_objs, None)
     }
 
-    /// [`Globals::frag_take`] for a span (§17.6): `copies` are the copies
+    /// [`Globals::frag_take`] for a span (§18.6): `copies` are the copies
     /// of foreign boxes it made, each kept as `Node::Copy`, and `tag` the
     /// SyncTeX tag every other node it made carries.
     pub(crate) fn frag_take_span(
@@ -790,7 +790,7 @@ impl Globals {
     }
 
     /// [`Globals::frag_make`], with `copies[i]` the node its `Node::Copy(i)`
-    /// stands for, a copy made again (§17.6).
+    /// stands for, a copy made again (§18.6).
     pub(crate) fn frag_make_span(
         &mut self,
         f: &Frag,
