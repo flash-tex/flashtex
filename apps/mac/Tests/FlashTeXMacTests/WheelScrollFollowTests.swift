@@ -10,6 +10,7 @@ import XCTest
 final class WheelScrollFollowTests: XCTestCase {
     func testAWheelScrollOfThePreviewStopsFollowing() throws {
         let model = ShellModel()
+        model.engineV3.model = model // (set when the session starts; no host here)
         let pages = EngineV3PagesView(session: model.engineV3)
         XCTAssertTrue(model.caretFollow.isArmed)
         // A classic wheel's notch: line units, no phase (AppKit posts no live scroll for it).
