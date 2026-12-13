@@ -1592,8 +1592,9 @@ pub fn read_s0(
 // page-aligned, `S0_PAGE`; v6: the key's stat signatures hold the change
 // time, `StatSig::ctime_ns`; v7: the records hold READ-TRACK's counts,
 // `crate::dormant::Dorm`; v8: the forms the preamble wrote,
-// `displaylist::KeptForm`)
-const MAGIC: &[u8] = b"flashtex S0 v9";
+// `displaylist::KeptForm`; v10: the records hold the error count,
+// `ExtRecord::errors`)
+const MAGIC: &[u8] = b"flashtex S0 v10";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).

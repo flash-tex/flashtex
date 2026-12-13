@@ -338,6 +338,62 @@ fn a_failed_run_then_a_revert() {
     compile_and_check(&e, &mut h, &dir, &[], "settle again");
 }
 
+/// #2821: a recoverable error in the middle of a document (an undefined
+/// control sequence, a half-typed command) is an output like any other. The
+/// run with it converges with the run without it, and so does the run that
+/// takes it out again, although `history` differs in every later state
+/// (`error_message_issued` against `warning_issued`): the jump puts the
+/// right value into the old run's later states, which a later error the old
+/// run issued raises again. The exit status tells: the last steps restart
+/// between the two errors.
+#[test]
+fn a_recoverable_error_mid_document_converges() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("error-mid");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // an overfull box first (`history` is `warning_issued` from there), and
+    // a line on the terminal per paragraph, which brings the terminal's and
+    // the log's columns back together after an error's lines
+    let doc = |errs: &[(usize, &str)]| -> String {
+        let body: String = (0..120)
+            .map(|i| {
+                let bad = errs.iter().find(|x| x.0 == i).map_or("", |x| x.1);
+                format!("\\typeout{{paragraph {i}}}{bad}{}", para(i, "alpha"))
+            })
+            .collect();
+        format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n\\hbox to 1pt{{an overfull box}}\n\
+             {body}\\end{{document}}\n"
+        )
+    };
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(&[]))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    let step = |h: &mut Host, errs: &[(usize, &str)], what: &str, status: &str| {
+        let r = compile_and_check(&e, h, &dir, &[("doc.tex", &doc(errs))], what);
+        assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
+        assert_ne!(field(&r, "converged_at"), "null", "{what}: no convergence: {r}");
+        assert_eq!(field(&r, "status"), status, "{what}: {r}");
+    };
+    let foo = (30, "\\foo ");
+    let bar = (90, "\\bar ");
+    step(&mut h, &[foo], "an error in the middle", "1");
+    step(&mut h, &[], "the error taken out", "0");
+    step(&mut h, &[bar], "a later error", "1");
+    step(&mut h, &[foo, bar], "an error before it", "1");
+    step(&mut h, &[bar], "that one taken out", "1");
+    // (restarts between the two: `history` there is `warning_issued`)
+    step(&mut h, &[], "the later one taken out", "0");
+}
+
 fn para(i: usize, word: &str) -> String {
     format!(
         "Paragraph {i} with the word {word}, and enough text to fill a few lines \
