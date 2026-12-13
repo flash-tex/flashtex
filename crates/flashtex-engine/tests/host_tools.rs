@@ -420,6 +420,65 @@ fn makeindex_runs_and_the_index_is_typeset() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+const GLS_DOC: &str = r"\documentclass{article}
+\usepackage[acronym]{glossaries}
+\makeglossaries
+\newglossaryentry{tex}{name={TeX},description={a typesetting system}}
+\newglossaryentry{latex}{name={LaTeX},description={a macro package}}
+\newacronym{pdf}{PDF}{portable document format}
+\begin{document}
+We use \gls{tex} and \gls{latex}, and write \gls{pdf} files. Again \gls{pdf}.
+\printglossaries
+\end{document}
+";
+
+/// #2704: a glossaries document got no glossary and no acronym list (the
+/// thesis lost a page against pdflatex + makeglossaries). The host runs
+/// makeglossaries' makeindex for each glossary the `.aux` declares, and
+/// what it installs is what TeX Live's makeglossaries makes from the final
+/// run's files.
+#[test]
+fn glossaries_are_made_as_makeglossaries_makes_them() {
+    let Some(bin) = tex_bin() else {
+        common::no_texlive();
+        return;
+    };
+    let host = start_host("gls", &[]);
+    let d = scratch("gls");
+    std::fs::write(d.join("main.tex"), GLS_DOC).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let mut files: Vec<&str> = cy.events("run").iter().filter_map(|r| r.str_field("file")).collect();
+    files.sort();
+    assert_eq!(files, ["main.acn", "main.glo"], "{cy:?}");
+    assert_eq!(cy.dones.last().unwrap().str_field("cause"), Some("tools"));
+    let h = common::fresh_dir("flashtex-tools-gls-hand");
+    let _ = std::fs::remove_dir_all(&h);
+    std::fs::create_dir_all(&h).unwrap();
+    for f in ["main.aux", "main.glo", "main.acn", "main.ist"] {
+        std::fs::copy(d.join("out").join(f), h.join(f)).unwrap();
+    }
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let st = Command::new(bin.join("makeglossaries"))
+        .args(["-q", "main"])
+        .env("PATH", path)
+        .current_dir(&h)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    for f in ["main.gls", "main.acr"] {
+        assert_eq!(
+            std::fs::read(h.join(f)).unwrap(),
+            std::fs::read(d.join("out").join(f)).unwrap(),
+            "{f}"
+        );
+    }
+    let gls = String::from_utf8(std::fs::read(d.join("out/main.gls")).unwrap()).unwrap();
+    assert!(gls.contains("glossentry{latex}"), "{gls}");
+    let _ = std::fs::remove_dir_all(&h);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// A document's first compile runs a second pass for its `.aux` (DESIGN.md
 /// §5.5), which typesets the pages again with the references resolved:
 /// the client must end up holding those pages, not the first pass's (the
