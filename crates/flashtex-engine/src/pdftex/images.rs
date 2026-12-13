@@ -427,6 +427,8 @@ impl Globals {
                 hash: e.hash,
                 image_type: e.image_type,
                 colorspace_ref: e.colorspace_ref,
+                // (the attr is not read again: what the S0 stored)
+                attr_group: e.attr_group,
                 ..ImageEntry::default()
             };
             match e.image_type {
