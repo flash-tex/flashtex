@@ -332,6 +332,8 @@ pub struct Fonts {
     /// [`Fonts::select`].
     names: HashMap<u16, u32>,
     dpx_selected: std::collections::HashSet<i32>,
+    /// dvipdfmx's `loaded_fonts` index of each DVI font selected.
+    dpx_loaded: HashMap<i32, u32>,
     dpx_idents: std::collections::HashSet<Vec<u8>>,
     dpx_count: u32,
 }
@@ -351,6 +353,12 @@ impl Fonts {
         self.defined.insert(k, loaded);
     }
 
+    /// The DVI font `k`'s index in dvipdfmx's `loaded_fonts` (the order
+    /// in which fonts were first selected).
+    pub fn loaded_index(&self, k: i32) -> Option<u32> {
+        self.dpx_loaded.get(&k).copied()
+    }
+
     /// DVI font `k` is selected (`fnt`). xdvipdfmx loads a font when it is
     /// first selected (dvi.c's `do_fnt`) and names it by its place in its
     /// font cache (`pdf_font_resource_name`): a Type 0 font takes two
@@ -362,6 +370,8 @@ impl Fonts {
         if !self.dpx_selected.insert(k) {
             return;
         }
+        let n = self.dpx_loaded.len() as u32;
+        self.dpx_loaded.insert(k, n);
         let Some(l) = self.defined.get(&k) else {
             return;
         };

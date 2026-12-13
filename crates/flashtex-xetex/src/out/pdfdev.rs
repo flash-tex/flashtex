@@ -261,9 +261,18 @@ impl Dev {
                 (width, (x, ypos), (x, ypos.wrapping_add(height)))
             };
             // `dev_sprint_line`
-            p_dtoa(w as f64 * self.dvi2pts, (self.precision + 1).min(DEV_PRECISION_MAX), out);
+            p_dtoa(
+                w as f64 * self.dvi2pts,
+                (self.precision + 1).min(DEV_PRECISION_MAX),
+                out,
+            );
             out.extend_from_slice(b" w ");
-            for (v, op) in [(p0.0, None), (p0.1, Some(b'm')), (p1.0, None), (p1.1, Some(b'l'))] {
+            for (v, op) in [
+                (p0.0, None),
+                (p0.1, Some(b'm')),
+                (p1.0, None),
+                (p1.1, Some(b'l')),
+            ] {
                 self.sprint_bp(out, v);
                 out.push(b' ');
                 if let Some(op) = op {

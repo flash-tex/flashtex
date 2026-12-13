@@ -20,7 +20,7 @@
 //! it. Positions are exact decimals ([`Fx`], 10⁻¹² bp), rounded once to
 //! scaled points for the display list (spec §4.2).
 
-use super::doc::{Annot, Built, Col, DevGlyph, DevRule, Doc, Phantom, Raw, Supplement};
+use super::doc::{Annot, Built, Col, DevGlyph, DevRule, Doc, Phantom, Raw, Supplement, XtxRun};
 use super::fonts::{
     FontDef, NativeDef, TfmDef, XDV_FLAG_COLORED, XDV_FLAG_EMBOLDEN, XDV_FLAG_EXTEND,
     XDV_FLAG_SLANT, XDV_FLAG_VERTICAL,
@@ -876,9 +876,24 @@ impl<'a, M: Metrics> Builder<'a, M> {
         // A coloured font's run (do_glyphs): `pdf_color_push`, which leaves
         // the text object, then `q` and the opacity's `gs`; after it `Q`
         // and `pdf_color_pop`.
-        if color.is_some() {
+        let mut xtx_begun = false;
+        if let Some((c, a)) = &color {
             self.after_special = true;
-            self.cur().save();
+            let font = self.doc.fonts.loaded_index(k);
+            let s = self.cur();
+            if let Some(font) = font {
+                let at = s.dl.items.len();
+                s.sup.xtx.insert(
+                    at,
+                    XtxRun::Begin {
+                        rgb: c.0.clone(),
+                        alpha: *a,
+                        font,
+                    },
+                );
+                xtx_begun = true;
+            }
+            s.save();
         }
         for (&(dx, dy), &g) in xy.iter().zip(gids) {
             let (ux, uy) = (
@@ -950,7 +965,26 @@ impl<'a, M: Metrics> Builder<'a, M> {
             }
         }
         if color.is_some() {
-            self.cur().restore();
+            let (fill, stroke) = self
+                .doc
+                .colors
+                .last()
+                .cloned()
+                .map_or((Col::black(), Col::black()), |(f, s)| {
+                    (dpx_rounded(f), dpx_rounded(s))
+                });
+            let s = self.cur();
+            let at = s.dl.items.len();
+            if xtx_begun {
+                s.sup.xtx.insert(
+                    at,
+                    XtxRun::End {
+                        fill: fill.0,
+                        stroke: stroke.0,
+                    },
+                );
+            }
+            s.restore();
             self.after_special = true;
         }
     }
@@ -1527,10 +1561,13 @@ pub fn rect_corners(x: f64, y0: f64, w: f64, y1: f64) -> [(f64, f64); 4] {
     [(x, y0), (x + w, y0), (x + w, y1), (x, y1)]
 }
 
-
 /// A colour as dvipdfmx writes it: `%g` of each value rounded to 0.001.
 fn dpx_rounded(c: Col) -> Col {
-    Col(c.0.into_iter().map(|v| (v / 0.001 + 0.5).floor() * 0.001).collect())
+    Col(c
+        .0
+        .into_iter()
+        .map(|v| (v / 0.001 + 0.5).floor() * 0.001)
+        .collect())
 }
 
 #[cfg(test)]

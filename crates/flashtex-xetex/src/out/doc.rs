@@ -125,6 +125,23 @@ pub struct Supplement {
     pub bop_colors: Option<(Vec<f64>, Vec<f64>)>,
     /// By `RULE` item, in order: the rule as `pdf_dev_set_rule` takes it.
     pub rules: Vec<DevRule>,
+    /// By the index of a `SAVE` or `RESTORE` item: the start or end of a
+    /// coloured font's run, as dvipdfmx's `do_glyphs` writes it.
+    pub xtx: HashMap<usize, XtxRun>,
+}
+
+/// A coloured native font's run of glyphs (`do_glyphs`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum XtxRun {
+    /// `pdf_color_push` of the font's RGB, `q`, and the `gs` of its
+    /// opacity named for the font's `loaded_fonts` index.
+    Begin {
+        rgb: Vec<f64>,
+        alpha: f64,
+        font: u32,
+    },
+    /// `Q`, and `pdf_color_pop`: the colour stack's top (fill, stroke).
+    End { fill: Vec<f64>, stroke: Vec<f64> },
 }
 
 /// A rule as `pdf_dev_set_rule` takes it: its lower left corner in

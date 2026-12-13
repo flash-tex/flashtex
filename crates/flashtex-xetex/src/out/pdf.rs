@@ -30,7 +30,7 @@
 //! is structural and visual, not byte-level).
 
 use super::agl::Agl;
-use super::doc::{Doc, Named, Outline, Supplement};
+use super::doc::{Doc, Named, Outline, Supplement, XtxRun};
 use super::fonts::{FaceData, FontRes, ResKind};
 use super::images::Kind;
 use super::num::{fmt_num, push_num, push_uint};
@@ -125,7 +125,9 @@ impl Default for TextGs {
 /// A colour from a colour special as dvipdfmx writes it, and any other
 /// (a literal's) in full.
 fn any_color(c: &mut Vec<u8>, v: &[f64], stroke: bool) {
-    if v.iter().all(|&x| ((x / 0.001 + 0.5).floor() * 0.001 - x).abs() < 1e-9) {
+    if v.iter()
+        .all(|&x| ((x / 0.001 + 0.5).floor() * 0.001 - x).abs() < 1e-9)
+    {
         dpx_color(c, v, stroke);
         return;
     }
@@ -776,9 +778,14 @@ impl<'a> Writer<'a> {
         let written = |v: f64| {
             let mut b = Vec::new();
             p_dtoa(v, 3, &mut b);
-            std::str::from_utf8(&b).ok().and_then(|t| t.parse().ok()).unwrap_or(v)
+            std::str::from_utf8(&b)
+                .ok()
+                .and_then(|t| t.parse().ok())
+                .unwrap_or(v)
         };
-        let (ox, oy) = sup.origin.map_or((0.0, 0.0), |(x, y)| (written(x), written(y)));
+        let (ox, oy) = sup
+            .origin
+            .map_or((0.0, 0.0), |(x, y)| (written(x), written(y)));
         let x_of = |sp: i32| sp as f64 / K - ox;
         let y_of = |sp: i32| h - sp as f64 / K - oy;
         let off = |m: [f64; 6]| [m[0], m[1], m[2], m[3], m[4] - ox, m[5] - oy];
@@ -803,7 +810,13 @@ impl<'a> Writer<'a> {
         // Leave the text object and the group; with `sep`, end the line
         // for an operator other than dvipdfmx's text (which starts with
         // a space).
-        fn leave(c: &mut Vec<u8>, dev: &mut Dev, in_text: &mut bool, group: &mut Option<[f64; 6]>, sep: bool) {
+        fn leave(
+            c: &mut Vec<u8>,
+            dev: &mut Dev,
+            in_text: &mut bool,
+            group: &mut Option<[f64; 6]>,
+            sep: bool,
+        ) {
             if dev.in_text() {
                 dev.graphics_mode(c);
             }
@@ -850,6 +863,8 @@ impl<'a> Writer<'a> {
             };
         }
         let mut rule_no = 0;
+        // the depth of a coloured font's run's `q`, in one
+        let mut xtx_depth: Option<usize> = None;
         for (idx, it) in p.items.iter().enumerate() {
             match it {
                 Item::Glyph {
@@ -1022,6 +1037,8 @@ impl<'a> Writer<'a> {
                 Item::FillColor(col) => st.dl_fill = col.0.clone(),
                 Item::StrokeColor(col) => st.dl_stroke = col.0.clone(),
                 Item::TextRender(m) => st.want_tr = *m,
+                // in a coloured font's run, its `gs` has set the opacity
+                Item::FillAlpha(_) | Item::StrokeAlpha(_) if xtx_depth.is_some() => {}
                 Item::FillAlpha(a) | Item::StrokeAlpha(a) => {
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
                     let fill = matches!(it, Item::FillAlpha(_));
@@ -1037,6 +1054,28 @@ impl<'a> Writer<'a> {
                 }
                 Item::LineState(l) => st.want_line = Some(l.clone()),
                 Item::Span(_) => {}
+                Item::Save if matches!(sup.xtx.get(&idx), Some(XtxRun::Begin { .. })) => {
+                    let Some(XtxRun::Begin { rgb, alpha, font }) = sup.xtx.get(&idx) else {
+                        unreachable!()
+                    };
+                    // `pdf_color_push` (stroke and fill), then
+                    // `pdf_dev_gsave` and the opacity's `gs`
+                    leave(&mut c, &mut dev, &mut in_text, &mut group, false);
+                    dpx_color(&mut c, rgb, true);
+                    dpx_color(&mut c, rgb, false);
+                    st.pdf_fill = rgb.clone();
+                    st.pdf_stroke = rgb.clone();
+                    st_stack.push(st.clone());
+                    depth += 1;
+                    let name = format!("Xtx_Gs_{font:08x}");
+                    let a = n(*alpha, 5);
+                    res.gs.insert(
+                        name.clone(),
+                        format!("<</Type /ExtGState /ca {a} /CA {a}>>"),
+                    );
+                    let _ = write!(Bytes(&mut c), " q /{name} gs ");
+                    xtx_depth = Some(depth);
+                }
                 Item::Save => {
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
                     st_stack.push(st.clone());
@@ -1059,12 +1098,27 @@ impl<'a> Writer<'a> {
                     }
                 }
                 Item::Restore => {
-                    leave(&mut c, &mut dev, &mut in_text, &mut group, true);
+                    let end = match sup.xtx.get(&idx) {
+                        Some(XtxRun::End { fill, stroke }) => Some((fill, stroke)),
+                        _ => None,
+                    };
+                    leave(&mut c, &mut dev, &mut in_text, &mut group, end.is_none());
                     if let Some(t) = st_stack.pop() {
                         st = t;
                     }
                     depth = depth.saturating_sub(1);
-                    c.extend_from_slice(b"Q\n");
+                    match end {
+                        // `pdf_dev_grestore`, then `pdf_color_pop`
+                        Some((fill, stroke)) => {
+                            c.extend_from_slice(b" Q");
+                            dpx_color(&mut c, stroke, true);
+                            dpx_color(&mut c, fill, false);
+                            st.pdf_fill = fill.clone();
+                            st.pdf_stroke = stroke.clone();
+                            xtx_depth = None;
+                        }
+                        None => c.extend_from_slice(b"Q\n"),
+                    }
                 }
                 Item::Rule {
                     kind,
@@ -4852,7 +4906,10 @@ mod tests {
     fn scaled_text_is_xdvipdfmxs_text_under_its_cm() {
         use super::super::page::tests::{page_bytes, special, NoTfm};
         use super::super::page::Builder;
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/mac/Fonts/lmmono10-regular.otf");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../apps/mac/Fonts/lmmono10-regular.otf"
+        );
         let mut body = vec![252];
         body.extend(0u32.to_be_bytes());
         body.extend((10i32 << 16).to_be_bytes());
@@ -4886,5 +4943,49 @@ mod tests {
             "{content}"
         );
         assert!(content.contains("q 2 0 0 2 0 0 cm"), "{content}");
+    }
+
+    /// A coloured font's run: `do_glyphs`' colour push, `q`, the opacity's
+    /// `gs` named for the font's `loaded_fonts` index, and after the run
+    /// `Q` and the colour stack's top.
+    #[test]
+    fn a_coloured_fonts_run_is_written_as_do_glyphs_writes_it() {
+        use super::super::page::tests::{page_bytes, NoTfm};
+        use super::super::page::Builder;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../apps/mac/Fonts/lmmono10-regular.otf"
+        );
+        let mut body = vec![252];
+        body.extend(0u32.to_be_bytes());
+        body.extend((10i32 << 16).to_be_bytes());
+        body.extend(0x0200u16.to_be_bytes());
+        body.push(path.len() as u8);
+        body.extend(path.as_bytes());
+        body.extend(0u32.to_be_bytes());
+        body.extend(0x990000ffu32.to_be_bytes());
+        body.push(171);
+        body.push(253);
+        body.extend(0i32.to_be_bytes());
+        body.extend(1u16.to_be_bytes());
+        body.extend([0u8; 8]);
+        body.extend(36u16.to_be_bytes());
+        let mut doc = Doc::new();
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let pdf = PdfFile::parse(&bytes).unwrap();
+        let page = pdf.pages().unwrap()[0];
+        let content = String::from_utf8(pdf.page_content(page).unwrap()).unwrap();
+        assert_eq!(
+            content,
+            " q 1 0 0 1 72 720 cm 0 G 0 g 0.6 0 0 RG 0.6 0 0 rg q /Xtx_Gs_00000000 gs  \
+             BT /F1 9.9626 Tf 0 0 Td[<0024>]TJ ET Q 0 G 0 g Q\n"
+        );
     }
 }
