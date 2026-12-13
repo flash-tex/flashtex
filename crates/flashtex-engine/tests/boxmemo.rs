@@ -1260,7 +1260,8 @@ fn a_span_that_ends_the_paragraph_it_began_never_replays() {
     // begin it again. Recorded where `\\prevgraf` was 0 and offered where it
     // is 1, a replay would leave 1 where pdfTeX gives 0. Such a span is
     // refused at its end; one whose paragraph stays open replays
-    // (`spans_begin_paragraphs`)
+    // (`spans_begin_paragraphs`). (The picture appends nothing, and the
+    // null font's space glue is made first, so that nothing else refuses it)
     let s = check_files(
         "span-prevgraf",
         &[
@@ -1269,9 +1270,9 @@ fn a_span_that_ends_the_paragraph_it_began_never_replays() {
                 "t.tex",
                 &[
                     SPAN_PRELUDE,
-                    "\\def\\pic{\\noindent\\par\\setbox0\\hbox\\bgroup}\n\
+                    "\\def\\pic{\\noindent\\par\\setbox0\\hbox\\bgroup}\\def\\endpic{\\egroup\\global\\dimen1=\\wd0 }\n\
                      \\def\\two{\\n=0 \\input p \\relax\\message{[\\the\\prevgraf]}}\n\
-                     \\setbox3\\vbox{\\two}\\setbox3\\vbox{\\two}\n\
+                     \\setbox9\\hbox{x x}\\setbox3\\vbox{\\two}\\setbox3\\vbox{\\two}\n\
                      \\setbox3\\vbox{\\prevgraf=1 \\two}\\setbox3\\vbox{\\prevgraf=1 \\two}\n\
                      \\stop\n",
                 ]
