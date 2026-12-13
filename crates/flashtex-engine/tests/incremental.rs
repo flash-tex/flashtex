@@ -1706,6 +1706,53 @@ fn a_cold_run_stopped_past_s0_is_kept() {
     }
 }
 
+/// Issue #2186: a first compile (no `.aux`) stopped past S₀, and the next
+/// compile only once the working directory's signature is no longer racy
+/// (`StatSig::racy`: more than `RACY_NS` after the stopped run made its
+/// files; a slow machine, a debug build, or the user reading a page before
+/// typing). That compile's first pass takes the stopped run's lookup of the
+/// `.aux` as it was made (not there: `fixed_created`), and it creates no
+/// file, so the directory's signature is the same when the pass ends: the
+/// check before the next pass must make that lookup again all the same.
+/// It took the unchanged directory as proof that no lookup's answer had
+/// changed, the compile ended after one pass, and the PDF kept the first
+/// pass's undefined references (`a_cold_run_stopped_past_s0_is_kept`'s
+/// "opened and stopped" case on a slow machine, 123587 vs 132171 bytes).
+#[test]
+fn a_stopped_first_compiles_aux_is_looked_for_again_past_the_racy_window() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let base = refs_doc("", 8);
+    let dir = e.dir.join("cold-stop-open-settled");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("doc.tex"), &base).unwrap();
+    let reference = dir.with_extension("ref");
+    copy_dir(&dir, &reference);
+    let mut h = Host::start(&e, &dir);
+    let r = h.cmd("compile-interrupt 1 2");
+    assert!(r.contains("\"preempted\":true"), "not stopped: {r}");
+    assert!(
+        dir.join("doc.aux").exists(),
+        "the stopped run wrote no .aux"
+    );
+    // past the racy window: the directory's signature now proves that
+    // nothing was added to it or removed since
+    let window = u64::try_from(flashtex_engine::system::RACY_NS).unwrap();
+    std::thread::sleep(std::time::Duration::from_nanos(window + 200_000_000));
+    let edited = base.replacen("Paragraph 3 with", "Paragraph 3 now with", 1);
+    std::fs::write(dir.join("doc.tex"), &edited).unwrap();
+    std::fs::write(reference.join("doc.tex"), &edited).unwrap();
+    let r2 = h.cmd("compile");
+    assert!(
+        field(&r2, "passes").parse::<usize>().unwrap_or(0) > 1,
+        "the .aux the stopped run wrote was not read by a next pass: {r2}"
+    );
+    check_against(&e, &dir, &reference, &r2, "opened, stopped and settled");
+}
+
 /// Lane COLD-OPEN: a first compile (no `.aux`) takes its `.aux` point where
 /// `\document` begins, before it looks for the `.aux`, so the passes the new
 /// `.aux` asks for restart there, not from the format; the output is a
@@ -2075,7 +2122,7 @@ fn a_restart_after_a_toc_write_keeps_the_toc() {
 #[test]
 fn a_longer_longest_line_converges() {
     let Some(e) = env() else {
-        eprintln!("no TeX Live found; skipping");
+        common::no_texlive();
         return;
     };
     let dir = e.dir.join("longest");
@@ -2221,7 +2268,7 @@ fn an_unwritten_form_converges() {
 #[test]
 fn destinations_under_a_matrix_equal_scratch_runs() {
     let Some(e) = env() else {
-        eprintln!("no TeX Live found; skipping");
+        common::no_texlive();
         return;
     };
     let dir = e.dir.join("matrix");
@@ -2366,7 +2413,7 @@ fn page_insertion_records_compare_their_split_fields_only_when_split_up() {
 #[test]
 fn intrinsics_recorded_after_an_edit_converge() {
     let Some(e) = env() else {
-        eprintln!("no TeX Live found; skipping");
+        common::no_texlive();
         return;
     };
     let dir = e.dir.join("intrinsics");
@@ -5853,6 +5900,82 @@ fn reopen_from_stored_s0(e: &Env, dir: &Path, doc: &str, s0: &Path, what: &str) 
     h
 }
 
+/// (lane F-FONTKEY) BOX-MEMO's font version in a stored S₀ is a number of
+/// the process that wrote it, and the process that opens it counts its own
+/// versions from 1: the version after the first font changes of the body
+/// was then the stored one's again, and a call recorded before those changes
+/// replayed after them. Here a registered `\measure` reads
+/// `\hyphenchar\font` at the start of the body and after each of 24 changes
+/// of it, with every other key equal (`\count1` is reset before each call
+/// and each follows a `]`). A host settles the document and stores S₀;
+/// another opens it and types before the calls: every number typeset must
+/// be the `\hyphenchar` of its place. Run with BOX-MEMO off, on and verify.
+#[test]
+fn a_stored_s0s_font_version_is_not_one_of_the_opening_process() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let calls: String = (1..=24)
+        .map(|k| {
+            format!(
+                "\\global\\count1=0 \\hyphenchar\\font={} \\measure{{Hello}}[\\the\\count1]\n",
+                100 + k
+            )
+        })
+        .collect();
+    let after = paras(0, 30, "beta");
+    let doc = |word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newcommand\\measure[1]{{\\begingroup\\setbox0\\hbox{{#1}}\\global\\count1=\\hyphenchar\\font \\endgroup}}\n\
+             \\begin{{document}}\nSome {word} text.\n\n\
+             []\\global\\count1=0 \\measure{{Hello}}[\\the\\count1]\n{calls}\\hyphenchar\\font=45 \\par\n\n\
+             {after}\\end{{document}}\n"
+        )
+    };
+    for mode in ["off", "on", "verify"] {
+        let dir = e.dir.join(format!("s0-font-version-{mode}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = [
+            ("FLASHTEX_BOXMEMO", mode),
+            ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+            ("FLASHTEX_BOXMEMO_VERIFY_FAIL", "1"),
+        ];
+        let s0 = dir.with_extension("s0");
+        let _ = std::fs::remove_file(&s0);
+        let first = doc("plain");
+        {
+            let mut h = Host::start_env(&e, &dir, &env);
+            for k in 0..4 {
+                let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+                if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+                    break;
+                }
+            }
+            let r = h.cmd(&format!("save {}", s0.display()));
+            assert!(r.contains("\"saved\""), "{mode}: {r}");
+        }
+        // a new process opens the stored S₀
+        let mut h = Host::start_env(&e, &dir, &env);
+        let reference = dir.with_extension("ref");
+        copy_dir(&dir, &reference);
+        let r = h.cmd(&format!("open {}", s0.display()));
+        assert!(
+            r.contains("\"mode\":\"open\""),
+            "{mode}: not opened from S0: {r}"
+        );
+        check_against(&e, &dir, &reference, &r, &format!("{mode}: the open"));
+        // edits before the calls: their windows record them, then replay
+        for word in ["plainx", "plain", "plainx", "plain"] {
+            let text = doc(word);
+            let what = format!("{mode} {word}");
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text)], &what);
+        }
+    }
+}
+
 /// Lane COLD-OPEN: a stored S₀ whose preamble read images (`\pdfximage` of
 /// two pages of one PDF, a PNG with alpha, a JPEG and a JBIG2 page) reopens
 /// in a new host, equal to scratch runs, and the body's edits then run from
@@ -7618,6 +7741,117 @@ fn an_output_changed_by_another_program_is_not_restored_over() {
             mine == theirs,
             "{what}: outw.txt differs from a scratch run's: {r}"
         );
+    }
+}
+
+/// Lane REVIEW-INCR: a persisted S₀'s key (`host::make_key_from`, S₁'s
+/// too) keyed a file open at S₀ by the bytes its stream had consumed only,
+/// and left out every earlier read of that file closed again. A preamble
+/// that reads its own source to the end (`\openin`, `\read` to the end,
+/// `\closein`) and keeps the line count: after a line added to the body
+/// with no host running, a new host opened S₀ (the stream's prefix the
+/// same) and typeset the old count. Either the open is refused, or it
+/// equals scratch runs.
+#[test]
+fn a_stored_s0_keys_a_closed_read_of_a_file_open_there() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("s0-closed-read");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |extra: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newread\\src \\newcount\\nlines\n\
+             \\openin\\src=\\jobname.tex\n\
+             \\def\\nextline{{\\ifeof\\src\\else\\read\\src to\\x\
+             \\global\\advance\\nlines 1 \\expandafter\\nextline\\fi}}\n\
+             \\nextline\\closein\\src\n\
+             \\edef\\srclines{{\\the\\nlines}}\n\
+             \\begin{{document}}\n\
+             The source has \\srclines\\ lines.\n\n{}{extra}\\end{{document}}\n",
+            paras(0, 6, "alpha")
+        )
+    };
+    let s0 = dir.with_extension("s0");
+    drop(reopen_from_stored_s0(
+        &e,
+        &dir,
+        &doc(""),
+        &s0,
+        "s0-closed-read: the open",
+    ));
+    // a line added to the body, after S₀'s position, with no host running
+    std::fs::write(dir.join("doc.tex"), doc("One more line.\n\n")).unwrap();
+    open_changed_s0(&e, &dir, &s0, "doc.tex", "s0-closed-read: a line added");
+}
+
+/// A new host opens the stored S₀ `s0` after a change made with no host
+/// running: refused (naming `needle`), then a compile; or opened. Either
+/// way equal to scratch runs.
+fn open_changed_s0(e: &Env, dir: &Path, s0: &Path, needle: &str, what: &str) {
+    let mut h = Host::start(e, dir);
+    let reference = dir.with_extension("ref");
+    copy_dir(dir, &reference);
+    writeln!(h.stdin, "open {}", s0.display()).unwrap();
+    h.stdin.flush().unwrap();
+    let mut line = String::new();
+    h.stdout.read_line(&mut line).unwrap();
+    if line.contains("\"error\"") {
+        assert!(
+            line.contains(needle),
+            "{what}: S0 refused for another reason: {line}"
+        );
+        let what = format!("{what}: after the refused open");
+        compile_and_check(e, &mut h, dir, &[], &what);
+    } else {
+        check_against(e, dir, &reference, &line, &format!("{what}: the open"));
+    }
+}
+
+/// Lane REVIEW-INCR: the same key takes a stream open at S₀ by the bytes
+/// it consumed, but a reader at the end of a file whose last byte is not a
+/// newline, or just after a CR, has looked one byte further
+/// (`incr::read_through`): text appended there extends its last line, or
+/// adds one. `\begin{document}` on the last line of a file input with the
+/// primitive (no `\pdffilesize` of it keys it whole), the line without a
+/// final newline or ending in a CR: after text is appended with no host
+/// running, the open is refused, or equals scratch runs.
+#[test]
+fn a_stored_s0_keys_the_byte_its_last_line_looked_at() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    // (what is appended changes the last line: "Tail texts more" from
+    // scratch, "Tail text s more" from an S₀ that read it as a line of its
+    // own; one paragraph, or two)
+    let cases: [(&str, &str, &str); 2] = [
+        ("no final newline", "\\begin{document}Tail text", "s more"),
+        ("a final CR", "\\begin{document}Tail text\r", "\nmore text"),
+    ];
+    for (i, (what, part, more)) in cases.into_iter().enumerate() {
+        let dir = e.dir.join(format!("s0-eol-{i}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pre.tex"), part).unwrap();
+        let doc = format!(
+            "\\documentclass{{article}}\n\\input pre \n{}\\end{{document}}\n",
+            paras(0, 6, "alpha")
+        );
+        let s0 = dir.with_extension("s0");
+        let what = format!("s0-eol, {what}");
+        drop(reopen_from_stored_s0(
+            &e,
+            &dir,
+            &doc,
+            &s0,
+            &format!("{what}: the open"),
+        ));
+        std::fs::write(dir.join("pre.tex"), format!("{part}{more}")).unwrap();
+        open_changed_s0(&e, &dir, &s0, "pre.tex", &format!("{what}: appended"));
     }
 }
 

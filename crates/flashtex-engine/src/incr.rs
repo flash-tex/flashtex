@@ -4990,10 +4990,13 @@ impl Session {
         let t0 = Instant::now();
         // the disk as it is now for this compile's lookups and checks (its
         // directories outside the document as the watches vouch for them)
-        {
+        // (and the display list's font keys kept from before, as they vouch
+        // for what those were made from, for this compile only)
+        let _fonts = {
             let _check = crate::fswatch::check();
             system::refresh_disk_dirs();
-        }
+            crate::displaylist::compile_scope()
+        };
         let i0 = crate::os::thread_counts();
         let f0 = crate::os::events();
         let mut paused_how = "";
@@ -6134,13 +6137,25 @@ impl Session {
             .filter(|&(p, all)| all && system::outside_change(p).is_none())
             .map(|(p, _)| p.to_string())
             .collect();
+        // An external command's scratch file, made and removed within the
+        // run (`ReadLog::scratch`: minted's `.config.minted`): not changed,
+        // nor is the lookup that found it.
+        let scratch: std::collections::HashSet<String> = j
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .chain(j.lookups.iter().filter_map(|l| l.found.as_deref()))
+            .filter(|p| j.scratch(p))
+            .map(|p| p.strip_prefix("./").unwrap_or(p).to_string())
+            .collect();
+        let is_scratch = |p: &str| scratch.contains(p.strip_prefix("./").unwrap_or(p));
         for (i, f) in j.files_mut().iter_mut().enumerate() {
             // S₀'s key checked the files read before it, except those still
             // open there (only their prefix is keyed).
             if i < key_files && !key_open.contains(&f.path) {
                 continue;
             }
-            if fixed.contains(&f.path) || own.contains(&f.path) {
+            if fixed.contains(&f.path) || own.contains(&f.path) || is_scratch(&f.path) {
                 continue;
             }
             if crate::fswatch::sig(&f.path).as_ref() == Some(&f.stat) {
@@ -6249,6 +6264,9 @@ impl Session {
         // and made again only where that does not show its answer)
         let mut verify = crate::lookupproof::Verifier::new();
         self.aux_appeared = false;
+        // a lookup kept below with an answer that no longer holds
+        // (`fixed_created`)
+        let mut kept_stale = false;
         for (i, l) in j
             .lookups
             .iter()
@@ -6264,6 +6282,9 @@ impl Session {
                     now
                 });
             if *now != l.found {
+                if now.is_none() && l.found.as_deref().is_some_and(is_scratch) {
+                    continue;
+                }
                 // (a file the run this pass stands for wrote, which it
                 // looked for before and did not find: `fixed_created`)
                 if l.found.is_none()
@@ -6271,6 +6292,7 @@ impl Session {
                         .as_deref()
                         .is_some_and(|p| self.fixed_created.contains(&system::out_key(p)))
                 {
+                    kept_stale = true;
                     continue;
                 }
                 if l.found.is_none() && now.as_deref().is_some_and(|p| p.ends_with(".aux")) {
@@ -6294,6 +6316,23 @@ impl Session {
             }
             if !seen.iter().any(|(x, _)| *x == d) {
                 seen.push((d, s));
+            }
+        }
+        // The journal keeps an answer for this pass that the directories,
+        // as they are now, no longer give (the `.aux` a stopped first
+        // compile wrote, which that run looked for and did not find): the
+        // signatures taken above are newer than that answer, so they vouch
+        // for no lookup. With them the next check, the directories
+        // unchanged since (the pass rewrites the files, it creates none),
+        // took every answer as holding and never made that lookup again:
+        // the compile ended after one pass, the `.aux` unread (#2186, where
+        // the signatures were not racy: more than `RACY_NS` after the
+        // stopped run made its files). No signature forces the lookups
+        // again (`truncate_journal`).
+        if kept_stale {
+            for (_, s) in seen.iter_mut() {
+                *s = StatSig::default();
+                s.racy = true;
             }
         }
         self.changed_lookup_last = bad_last;
@@ -7875,8 +7914,16 @@ impl Session {
             o.preempt = self.preempt.clone();
             o.cancel = self.cancel.clone();
             o.painted = self.painted.clone();
-            // (a stop the stopped run took the news for is not this one's)
+            // (a stop the stopped run took the news for is not this one's,
+            // nor news it saw at its last checkpoint: a held stop's
+            // `on_checkpoint` may ask `newer_waiting` to thin after
+            // `preempt_now` consumed the news, and the answer was about
+            // this compile, then waiting. Kept, it stopped this run at its
+            // first checkpoint with nothing newer waiting, and the `DONE`
+            // held the paused run's pages so far: typing during the cold
+            // open of a book left it at 31-1,130 pages, "recovered")
             o.held_stop = false;
+            o.newer_seen = false;
             match &again {
                 Ok((_, changed, _)) => {
                     o.changed_lookup_last = o.changed_lookup_last.max(self.changed_lookup_last);
