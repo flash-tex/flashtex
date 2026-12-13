@@ -1867,7 +1867,11 @@ pub fn with_resolver_for<T>(prog: &str, f: impl FnOnce(&mut dyn FileResolver) ->
     let mut g = RESOLVER.lock().unwrap();
     let r = g.get_or_insert_with(|| {
         crate::lookupproof::resolver_changed();
-        crate::resolver::default_resolver(prog, ENGINE_NAME)
+        let mut r = crate::resolver::default_resolver(prog, ENGINE_NAME);
+        if DEFER_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
+            r.defer_memo(true);
+        }
+        r
     });
     crate::lookupproof::process_resolver(r.as_ref());
     f(r.as_mut())
@@ -1878,7 +1882,11 @@ pub(crate) fn with_resolver<T>(f: impl FnOnce(&mut dyn FileResolver) -> T) -> T 
     let mut g = RESOLVER.lock().unwrap();
     let r = g.get_or_insert_with(|| {
         crate::lookupproof::resolver_changed();
-        crate::resolver::default_resolver(&prog, ENGINE_NAME)
+        let mut r = crate::resolver::default_resolver(&prog, ENGINE_NAME);
+        if DEFER_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
+            r.defer_memo(true);
+        }
+        r
     });
     crate::lookupproof::process_resolver(r.as_ref());
     f(r.as_mut())
@@ -1896,6 +1904,19 @@ pub fn refresh_disk_dirs() {
         with_resolver(|r| r.refresh_disk_dirs());
     }
 }
+
+/// The lookup memo's deferred span (`FileResolver::defer_memo`): on for a
+/// compile from the format, off (each new lookup remembered then) after it.
+pub fn defer_lookup_memo(on: bool) {
+    // (a resolver made inside the span starts it: `with_resolver`)
+    DEFER_MEMO.store(on, std::sync::atomic::Ordering::Relaxed);
+    if RESOLVER.lock().unwrap().is_some() {
+        with_resolver(|r| r.defer_memo(on));
+    }
+}
+
+/// Inside [`defer_lookup_memo`]'s span.
+static DEFER_MEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `kpse_invocation_name`: what pdfTeX's C parts name the program in their
 /// warnings, `argv[0]` as the program was invoked (a path, if it was run by
