@@ -212,6 +212,7 @@ pub fn reset_state() {
     STATE.with(|s| *s.borrow_mut() = CState::default());
     crate::displaylist::engine_reset();
     crate::lineshift::reset();
+    crate::incr::reset_full_walks();
 }
 
 crate::codec_struct!(CState {

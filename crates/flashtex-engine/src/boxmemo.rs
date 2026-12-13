@@ -95,6 +95,22 @@ struct Config {
     stats_out: Option<String>,
     debug: bool,
     verify_fail: bool,
+    /// Test only (FLASHTEX_BOXMEMO_FAULT=swap-let or swap-glue): the replay
+    /// swaps which control sequence shares which list, or which skip
+    /// register shares which glue specification, on purpose (`bm_swap`), to
+    /// show that the full-state verifier sees it.
+    fault_swap: Option<Swap>,
+}
+
+/// `Config::fault_swap`: what `Globals::bm_swap` swaps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Swap {
+    /// The sources of the first two `\let`s of a control sequence to a
+    /// macro.
+    Let,
+    /// The sources of the first two assignments that share a skip
+    /// register's glue specification (`\skip1=\skip2`).
+    Glue,
 }
 
 /// The macros offered by default (BOX-MEMO.md §2, §11): framed.sty's frame
@@ -163,6 +179,11 @@ pub struct Stats {
     /// many differed.
     pub full_verified: u64,
     pub full_differences: u64,
+    /// Of those, the comparisons the restricted walk settled, and those
+    /// the full walk did (`incr::same_state`: periodic, or the restricted
+    /// one did not hold).
+    pub restricted_walks: u64,
+    pub full_walks: u64,
     /// The word space's checkpoints at the end of the run: the full
     /// verification leaves none of its own (#2141).
     pub checkpoints_at_end: u64,
@@ -389,6 +410,18 @@ struct Context {
     /// `\prevdepth`) at the call: a draw call's first spaces and lines
     /// depend on it.
     aux: u64,
+    /// Whether pdfTeX's `save_tail` is null at the call. It names the node
+    /// before the last auto kern (`\pdfappendkern`, `\pdfprependkern`),
+    /// which `adjust_interword_glue` reads through for a space after the
+    /// kern. A call changes it only by appending a character (to null) or
+    /// an auto kern (to a node of its own), so what it leaves depends on
+    /// this alone ([`Entry::clear_save_tail`]).
+    save_tail_null: bool,
+    /// pdfTeX's color stacks (`colorstackused`): `\pdfcolorstack <n>`
+    /// checks `n` against them, and a draw call's whatsits name one. Only
+    /// `\pdfcolorstackinit` (refused in a call) adds one, and a restore can
+    /// take one away.
+    color_stacks: i32,
 }
 
 /// How K2 keeps the value at one `eqtb` location.
@@ -477,6 +510,8 @@ fn key_hash(k1: &[i32], ctx: &Context, k2: &[i32], k4: &[i32]) -> u64 {
         ctx.hyph_version,
         ctx.aux as i32,
         (ctx.aux >> 32) as i32,
+        ctx.save_tail_null as i32,
+        ctx.color_stacks,
         k1.len() as i32,
         k2.len() as i32,
         k4.len() as i32,
@@ -493,6 +528,10 @@ struct Entry {
     /// are offered (a recording would refuse them). Its operations are
     /// empty.
     doomed: bool,
+    /// How far above `first`, `pool_ptr` and `str_ptr` the call goes: an
+    /// offer replays only where its normal path would not overflow the
+    /// buffer, the pool or the string table (`crate::capacity`, #2308).
+    cap: crate::capacity::Need,
     hash: u64,
     /// `bm_k2_hash` of K2.
     k2hash: u64,
@@ -524,6 +563,10 @@ struct Entry {
     /// and the list's `aux` after them.
     frag: Option<crate::boxfrag::Frag>,
     aux: u64,
+    /// The call set `save_tail` to null where it was not (it appended a
+    /// character, in a box of its own or in its output): a replay does too
+    /// ([`Context::save_tail_null`]).
+    clear_save_tail: bool,
     /// A last `\\ignorespaces` (its token), run after the replay.
     trailer: Option<i32>,
     ops: Vec<Op>,
@@ -554,6 +597,10 @@ struct Entry {
     /// packs none leaves it as it was, which a replay must then do too (it
     /// is the state's, not the call's).
     last_badness: Option<i32>,
+    /// How far above the call's start its normal path takes each of TeX's
+    /// stacks (`Room`): an offer replays only where the normal path would
+    /// not overflow one (#2265).
+    room: Room,
     /// The call ended a paragraph (`end_graf`), which sets `error_count` to
     /// 0 (tex.web §1096) where a replay leaves it: replayed only while the
     /// count is 0 (BOX-MEMO.md §17, errors).
@@ -561,6 +608,27 @@ struct Entry {
     last_used: u64,
     hits: u64,
     bytes: usize,
+}
+
+/// How far above its start a call takes TeX's stacks, as their overflow
+/// tests check them: the deepest group level at which it opens a group
+/// (`new_save_level`, tex.web §274), and `save_ptr` (§273), `input_ptr`
+/// (§321), `param_ptr` (§390) and `nest_ptr` (§216) where their tests
+/// look. Each but the first is bounded by the high-water mark the
+/// statistics keep (`max_save_stack` & co. at the call's end, less the
+/// pointer at its start): exact when the call raised it, more than enough
+/// when it did not. A replay pushes none of them, and the key holds no
+/// stack position, so a call recorded with room to spare would replay where
+/// its normal path stops with `TeX capacity exceeded`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Room {
+    /// The deepest `cur_level` a group opens at, above the start's; -1 if
+    /// the call opens no group.
+    level: i32,
+    save: i32,
+    input: i32,
+    param: i32,
+    nest: i32,
 }
 
 /// The state a recording compares at its end with its start.
@@ -575,6 +643,12 @@ struct Frame {
     nest_ptr: i32,
     mode: i32,
     tail: i32,
+    /// pdfTeX's `save_tail` ([`Context::save_tail_null`]).
+    save_tail: i32,
+    /// The call's list's `prev_graf` (`\\prevgraf` of a vertical list):
+    /// `new_graf` sets it to 0 outside `eq_define` (tex.web §1091), even
+    /// for an empty paragraph that appends nothing (`\\noindent\\par`).
+    prev_graf: i32,
     page: Vec<i64>,
     fonts: (i32, i32),
     font_glue: Vec<i32>,
@@ -588,6 +662,15 @@ struct Frame {
     outputs: (i32, i32, u64, usize, usize),
     /// The line-shift journal (`crate::lineshift::journal_mark`).
     lines: (u64, Vec<(i32, i32)>, bool),
+    /// The call's list's `aux` and `eTeX_aux`, and in math mode the words of
+    /// its tail noad: commands that change the list in place, appending
+    /// nothing (#2266). `\over` on an empty math list sets
+    /// `incompleat_noad` (tex.web §1181); `\limits` sets the tail op noad's
+    /// subtype (§1159), and `^`, `_` fill its scripts (§1176, §1186); a
+    /// letter the font lacks sets `space_factor` (§1034, §1036).
+    aux: u64,
+    eaux: i32,
+    tail_noad: Vec<u64>,
 }
 
 /// An existing object a recording referred to: its type, its number, and
@@ -601,6 +684,9 @@ struct ObjRef {
 
 struct Rec {
     cs: i32,
+    /// Where the call started in the buffer, the pool and the string
+    /// table, whose markers measure it (`crate::capacity`).
+    cap: crate::capacity::Probe,
     obj_refs: Vec<ObjRef>,
     new_objs: Vec<i32>,
     last_link: i32,
@@ -643,6 +729,11 @@ struct Rec {
     created: Vec<i32>,
     /// The call packed a box (`hpack`, `vpackage`), so it set `last_badness`.
     packed: bool,
+    /// The deepest `cur_level` above the start's at which the call opened a
+    /// group (`flashtex_bm_group`), -1 for none; and `param_ptr` at the
+    /// start ([`Room`]).
+    peak_level: i32,
+    param0: i32,
     /// The call ended a paragraph (`flashtex_bm_end_graf`).
     ends_graf: bool,
     /// Verifying the entry of this index (of `store[cs]`).
@@ -733,6 +824,11 @@ fn with_config<R>(f: impl FnOnce(&Config) -> R) -> R {
                 stats_out: std::env::var("FLASHTEX_BOXMEMO_STATS").ok(),
                 debug: std::env::var_os("FLASHTEX_BOXMEMO_DEBUG").is_some(),
                 verify_fail: std::env::var_os("FLASHTEX_BOXMEMO_VERIFY_FAIL").is_some(),
+                fault_swap: match std::env::var("FLASHTEX_BOXMEMO_FAULT").as_deref() {
+                    Ok("swap-let") => Some(Swap::Let),
+                    Ok("swap-glue") => Some(Swap::Glue),
+                    _ => None,
+                },
             });
         }
         f(c.as_ref().unwrap())
@@ -947,6 +1043,19 @@ thread_local! {
 /// The host: an edit's window opens (`true`) or closes.
 pub fn record_window(open: bool) {
     WINDOW.with(|w| w.set(Some(open)));
+}
+
+/// `incr::same_state` settled a full-state comparison by the restricted
+/// walk (`true`) or the full one.
+pub(crate) fn note_walk(restricted: bool) {
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        if restricted {
+            s.stats.restricted_walks += 1;
+        } else {
+            s.stats.full_walks += 1;
+        }
+    });
 }
 
 /// The engine restored a checkpoint (`Globals::fill_scalars`): a recording
@@ -2170,6 +2279,8 @@ impl Globals {
             font_version: self.bm_font_version,
             hyph_version: self.bm_hyph_version,
             aux: self.cur_list.aux_field.0,
+            save_tail_null: self.save_tail == 0,
+            color_stacks: crate::pdftex::utils::color_stacks_used(),
         }
     }
 
@@ -2223,6 +2334,8 @@ impl Globals {
             nest_ptr: self.nest_ptr,
             mode: self.cur_list.mode_field,
             tail: self.cur_list.tail_field,
+            save_tail: self.save_tail,
+            prev_graf: self.cur_list.pg_field,
             page,
             fonts: (self.font_ptr, self.fmem_ptr),
             font_glue,
@@ -2238,7 +2351,36 @@ impl Globals {
                 crate::system::external_effects_len(),
             ),
             lines: crate::lineshift::journal_mark(),
+            aux: self.cur_list.aux_field.0,
+            eaux: self.cur_list.eTeX_aux_field,
+            tail_noad: self.bm_tail_noad(),
         }
+    }
+
+    /// The words of the current list's tail noad, in math mode ([`Frame`]).
+    ///
+    /// A tail that is no noad (a style, a choice, glue, a kern, a penalty,
+    /// a whatsit) has no words here, and needs none: no command changes
+    /// such a tail in place at the call's own level. `sub_sup` (tex.web
+    /// §1176) and `math_limit_switch` (§1159) test for a noad first, and
+    /// otherwise append one or complain; `build_choices` (§1174),
+    /// `\\middle` and `\\right` (§1191) change their lists only through an
+    /// `unsave` of a group older than the call, which is `Group`.
+    fn bm_tail_noad(&self) -> Vec<u64> {
+        let l = &self.cur_list;
+        if l.mode_field.abs() != k::mmode || l.tail_field == l.head_field {
+            return vec![];
+        }
+        let p = l.tail_field;
+        let t = self.mem[p as usize].hh().b0();
+        let size = match t {
+            t if t == k::fraction_noad => k::fraction_noad_size,
+            t if t == k::radical_noad => k::radical_noad_size,
+            t if t == k::accent_noad => k::accent_noad_size,
+            t if (k::ord_noad..=k::right_noad).contains(&t) => k::noad_size,
+            _ => return vec![],
+        };
+        (p..p + size).map(|i| self.mem[i as usize].0).collect()
     }
 }
 
@@ -2771,16 +2913,17 @@ impl Globals {
                 s.index.insert(cs, ix);
             }
         });
-        let (found, partial) = ST.with(|s| {
+        let (found, partial, no_room) = ST.with(|s| {
             let s = s.borrow();
             let (Some(v), Some(ix)) = (
                 s.store.get(&cs),
                 s.index.get(&cs).and_then(|ix| ix.get(&hash)),
             ) else {
-                return (None, None);
+                return (None, None, false);
             };
             let mut best: Option<(u64, usize)> = None;
             let mut partial = None;
+            let mut no_room = false;
             let mut k2_seen: Vec<(*const i32, bool)> = vec![];
             for (i, e) in ix.iter().map(|&i| (i, &v[i])) {
                 if best.is_some_and(|(u, _)| u >= e.last_used) {
@@ -2793,6 +2936,10 @@ impl Globals {
                     || e.k4 != k4_now
                     || !e.line.is_none_or(|l| l == self.line)
                 {
+                    continue;
+                }
+                if !self.bm_room_ok(&e.room) {
+                    no_room = true;
                     continue;
                 }
                 // (K2 in place, once per kept K2)
@@ -2825,6 +2972,8 @@ impl Globals {
                         let q = self.font_glue[*f as usize];
                         q > LO_MEM_STAT_MAX && self.bm_glue_fields(q) == *w
                     })
+                    && self.cap_room_ok(&e.cap)
+                    && self.sys_obj_ptr + e.new_objs as i32 <= k::sup_obj_tab_size
                     && self.bm_new_cs_placeable(&e.new_cs);
                 if rest_ok {
                     best = Some((e.last_used, i));
@@ -2832,9 +2981,12 @@ impl Globals {
                     partial = Some((e.last_used, i));
                 }
             }
-            (best.map(|b| b.1), partial.map(|p| p.1))
+            (best.map(|b| b.1), partial.map(|p| p.1), no_room)
         });
-        let mut why = "NotRecorded";
+        // (an entry kept back only by its room on the stacks is its own
+        // reason, `Room`: the call runs for real, and is recorded again
+        // with the room it takes from here)
+        let mut why = if no_room { "Room" } else { "NotRecorded" };
         let doomed = found
             .is_some_and(|i| ST.with(|s| s.borrow().store.get(&cs).is_some_and(|v| v[i].doomed)));
         if doomed {
@@ -2905,7 +3057,7 @@ impl Globals {
             }
         }
         self.bm_miss(why);
-        if debug() && why == "NotRecorded" {
+        if debug() && matches!(why, "NotRecorded" | "Room") {
             let now = self.bm_key_by_loc();
             let diff: Vec<String> = LAST_KEY.with(|l| {
                 l.borrow().get(&cs).map_or(vec![], |old| {
@@ -2959,6 +3111,7 @@ impl Globals {
         let start = self.bm_frame();
         let rec = Rec {
             cs,
+            cap: self.cap_probe(),
             obj_refs: vec![],
             new_objs: vec![],
             last_link: self.pdf_last_link,
@@ -2984,6 +3137,8 @@ impl Globals {
             ops: vec![],
             created: vec![],
             packed: false,
+            peak_level: -1,
+            param0: self.param_ptr,
             ends_graf: false,
             verify,
         };
@@ -3069,6 +3224,7 @@ impl Globals {
                 let bytes = 4 * (rec.k1.len() + rec.k2.len()) + 64;
                 let entry = Entry {
                     doomed: true,
+                    cap: Default::default(),
                     hash: key_hash(&rec.k1, &rec.ctx, &[], &[]),
                     k2hash,
                     k1: rec.k1,
@@ -3090,6 +3246,7 @@ impl Globals {
                     holes: rec.holes.iter().map(|h| (h.0, h.2.clone())).collect(),
                     frag: None,
                     aux: 0,
+                    clear_save_tail: false,
                     trailer: None,
                     voids: rec.voids,
                     line: rec.line_read.then_some(self.line),
@@ -3102,6 +3259,11 @@ impl Globals {
                     rs_locs: vec![],
                     ops: vec![],
                     last_badness: None,
+                    // (expanded for real: needs no room)
+                    room: Room {
+                        level: -1,
+                        ..Room::default()
+                    },
                     ends_graf: rec.ends_graf,
                     last_used: now,
                     hits: 0,
@@ -3345,7 +3507,10 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_group(&mut self, c: i32) {
+        let level = self.cur_level;
         self.bm_with_rec(|r| {
+            // (`new_save_level` tests `cur_level` before it raises it)
+            r.peak_level = r.peak_level.max(level - r.start.cur_level);
             r.box_stack.push(r.boxes.clone());
             r.ops.push(Op::Begin(c));
         });
@@ -3915,6 +4080,13 @@ impl Globals {
             k::set_page_dimen,
             k::set_page_int,
             k::set_prev_graf,
+            // `\\font`, `\\letterspacefont`, `\\pdfcopyfont` make the font's
+            // identifier the one just defined (`eqtb[font_id_base+f]`,
+            // `font_id_text(f)`, which `\\the\\font` and box displays show)
+            // outside `eq_define`, which a replay would not do again (#2184)
+            k::def_font,
+            k::letterspace_font,
+            k::pdf_copy_font,
         ]
         .contains(&c)
         {
@@ -3933,8 +4105,32 @@ impl Globals {
             false
         } else if c == k::leader_ship {
             chr != k::a_leaders - 1
+        } else if c == k::un_vbox && chr > k::copy_code {
+            // e-TeX's \pagediscards and \splitdiscards (`unpackage`'s
+            // "Handle saved items"): they move `disc_ptr`'s items, which no
+            // key holds, into the list and leave none. A call recorded
+            // while there were none would be replayed once a \vsplit or a
+            // page break has kept some (the end check sees no change then)
+            false
         } else if c == k::remove_item || c == k::set_aux {
             self.nest_ptr > outer
+        } else if c == k::ital_corr
+            || ((c == k::spacer || c == k::ex_space)
+                && self
+                    .bm_eq(INT_BASE + k::pdf_adjust_interword_glue_code)
+                    .int()
+                    > 0)
+        {
+            // `\\/` reads its list's tail (tex.web §1113): before the call's
+            // first node there, that is a node from before the call, which
+            // no key holds (#2267). So does a space under
+            // `\\pdfadjustinterwordglue` (pdftex.web's "Append a normal
+            // inter-word space": `adjust_interword_glue(tail, temp_ptr)`
+            // widens the glue by the `\\knbscode`, `\\stbscode` and
+            // `\\shbscode` of the character at the tail, or of the one
+            // before an auto kern there, through `save_tail`)
+            let start_tail = self.bm_with_rec(|r| r.start.tail).unwrap_or(0);
+            !(self.nest_ptr == outer && self.cur_list.tail_field == start_tail)
         } else {
             // (`\\lastbox` and `\\vsplit`: `flashtex_bm_begin_box`, which
             // `\\setbox`, `\\raise` and the other box contexts reach too)
@@ -3964,6 +4160,19 @@ impl Globals {
         if !ok {
             self.bm_abort("Command");
         }
+    }
+
+    /// Whether node `q` is one the call appended to its list, whose tail
+    /// at the call's start was `tail0`.
+    fn bm_appended(&self, tail0: i32, q: i32) -> bool {
+        let mut p = self.bm_link(tail0);
+        while p != 0 {
+            if p == q {
+                return true;
+            }
+            p = self.bm_link(p);
+        }
+        false
     }
 
     /// The save-stack entries a call left at its own level: only those of
@@ -4035,11 +4244,20 @@ impl Globals {
             Some("Error")
         } else if self.after_token != 0 || self.scanner_status != scanner {
             Some("State")
-        } else if end.nest_ptr != start.nest_ptr || end.mode != start.mode {
+        } else if end.nest_ptr != start.nest_ptr
+            || end.mode != start.mode
+            || end.prev_graf != start.prev_graf
+        {
             Some("OuterList")
         } else if end.tail != start.tail && start.mode != -k::hmode {
             // only in restricted horizontal mode may a call append: no
             // paragraph, no page builder
+            Some("OuterList")
+        } else if end.eaux != start.eaux
+            || end.tail_noad != start.tail_noad
+            || (end.aux != start.aux && start.mode.abs() == k::mmode)
+        {
+            // (a scalar `aux` the replay sets: `Entry::aux`)
             Some("OuterList")
         } else if self
             .bm_with_rec(|r| r.pending_box.is_some())
@@ -4052,6 +4270,16 @@ impl Globals {
             Some("Fonts")
         } else if end.marks != start.marks {
             Some("Marks")
+        } else if end.save_tail != 0
+            && (end.save_tail != start.save_tail || self.bm_appended(start.tail, end.save_tail))
+        {
+            // the call's last auto kern (`\\pdfappendkern`,
+            // `\\pdfprependkern`) left `save_tail` at a node of its own,
+            // which a space after the call reads through
+            // (`adjust_interword_glue`): a replay makes that node again
+            // somewhere else. Null, the replay sets
+            // (`Entry::clear_save_tail`); as it was, the call did not set it
+            Some("SaveTail")
         } else if !self
             .bm_with_rec(|r| {
                 // only the links' objects, made one after the other: counted
@@ -4088,6 +4316,11 @@ impl Globals {
         }
         self.bm_rec_on = false;
         let mut rec = ST.with(|s| s.borrow_mut().rec.take()).unwrap();
+        // (how much of the buffer, the pool and the string table it used:
+        // unknown when it may have been cut short at the top, #2308)
+        if self.cap_need(&rec.cap).is_none() {
+            return self.bm_abort_taken(rec, "Capacity");
+        }
         for n in gboxes {
             if n < 256 {
                 rec.ops.push(Op::Def {
@@ -4196,6 +4429,44 @@ impl Globals {
         Ok(())
     }
 
+    /// The room a finished recording took on TeX's stacks ([`Room`]). What
+    /// a local assignment saves depends on its location's level and on
+    /// whether it holds that very value already, which the key does not
+    /// hold (`eq_define`, tex.web §277, `eq_save`, §276, and e-TeX's
+    /// "reassigning"): nothing where the location's level is the current
+    /// one, the call is at level one, or the same pointer is assigned
+    /// again (`\\let\\a\\b` twice); one word for a location at
+    /// `level_zero` (a control sequence never defined); two otherwise. So
+    /// each local assignment, at the call's own level or in a group of its
+    /// own, may take up to two more words on another path.
+    fn bm_room_of(&self, rec: &Rec) -> Room {
+        let more = 2 * rec
+            .ops
+            .iter()
+            .filter(|o| matches!(o, Op::Def { kind, .. } | Op::Sa { kind, .. } if *kind < 2))
+            .count() as i32;
+        let s = &rec.start;
+        Room {
+            level: rec.peak_level,
+            save: (self.max_save_stack - s.save_ptr).max(0) + more,
+            input: (self.max_in_stack - rec.base).max(0),
+            param: (self.max_param_stack - rec.param0).max(0),
+            nest: (self.max_nest_stack - s.nest_ptr).max(0),
+        }
+    }
+
+    /// Whether a call with this room, made now, stays within every one of
+    /// TeX's stacks, as its normal path's overflow tests decide
+    /// (`new_save_level` and `check_full_save_stack`, `push_input`,
+    /// `macro_call`, `push_nest`).
+    fn bm_room_ok(&self, r: &Room) -> bool {
+        (r.level < 0 || self.cur_level + r.level < k::max_quarterword)
+            && self.save_ptr + r.save <= k::save_size - 7
+            && self.input_ptr + r.input < k::stack_size
+            && self.param_ptr + r.param <= k::param_size
+            && self.nest_ptr + r.nest < k::nest_size
+    }
+
     /// Abandon a recording already taken out of the state (its end check).
     fn bm_abort_taken(&mut self, rec: Rec, why: &str) {
         ST.with(|s| s.borrow_mut().rec = Some(rec));
@@ -4212,6 +4483,7 @@ impl Globals {
         trailer: Option<i32>,
     ) {
         let line = self.line;
+        let room = self.bm_room_of(&rec);
         let mut bytes = 4 * (rec.k1.len() + rec.k2.len() + rec.k4.len())
             // (a macro's tokens are shared: `intern_tokens` counts them once)
             + 16 * rec.k3.len()
@@ -4299,8 +4571,11 @@ impl Globals {
                 v.retain(|p| !rec.created.contains(p));
                 v
             };
+            // (`bm_finish` checked it can tell)
+            let cap = self.cap_need(&rec.cap).unwrap_or_default();
             let entry = Entry {
                 doomed: false,
+                cap,
                 hash: key_hash(&rec.k1, &rec.ctx, &[], &[]),
                 k2hash,
                 k1: rec.k1,
@@ -4314,6 +4589,8 @@ impl Globals {
                 holes: rec.holes.iter().map(|h| (h.0, h.2.clone())).collect(),
                 frag,
                 aux,
+                // (`bm_finish` let it through: null, or as it was)
+                clear_save_tail: self.save_tail == 0 && rec.start.save_tail != 0,
                 trailer,
                 voids: rec.voids,
                 line: rec.line_read.then_some(line),
@@ -4335,6 +4612,7 @@ impl Globals {
                 rs_locs,
                 ops: rec.ops,
                 last_badness,
+                room,
                 ends_graf: rec.ends_graf,
                 last_used: now,
                 hits: 0,
@@ -4661,6 +4939,59 @@ impl Globals {
         }
     }
 
+    /// Test only (FLASHTEX_BOXMEMO_FAULT=swap-let): the first two `\let`s
+    /// of a control sequence to a macro swap their sources. With
+    /// `\let\R\X \let\S\Y`, `X` and `Y` macros with equal bodies, the
+    /// replay gives `R` `Y`'s list and `S` `X`'s: every reference count is
+    /// what the normal path leaves, so no word of either list differs; only
+    /// the pairing of each list with itself through `X` and `Y`, entries
+    /// neither path wrote, shows it (review of #2211, REVIEW-C2 M1).
+    ///
+    /// FLASHTEX_BOXMEMO_FAULT=swap-glue does the same to the first two
+    /// assignments that share a skip register's glue specification
+    /// (`\skip1=\skip2`, `Val::GlueFrom`): with equal specifications held
+    /// by a box register too, only the box's glue nodes, which pair each
+    /// specification with itself, show it.
+    ///
+    /// The first replay of the job is left whole: the job's first
+    /// comparison is a full walk (`incr::same_state`'s periodic one), and a
+    /// difference ends the entry's replays, so the swap is met by the
+    /// restricted walk.
+    fn bm_swap(ops: &[Op], what: Swap) -> Vec<Op> {
+        static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let mut ops = ops.to_vec();
+        if SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+            return ops;
+        }
+        let lets: Vec<usize> = (0..ops.len())
+            .filter(|&i| match what {
+                Swap::Let => matches!(&ops[i], Op::Def { t, v: Val::LetCs(_), .. }
+                    if (CALL..=LONG_OUTER_CALL).contains(t)),
+                Swap::Glue => matches!(
+                    &ops[i],
+                    Op::Def {
+                        v: Val::GlueFrom(..),
+                        ..
+                    }
+                ),
+            })
+            .collect();
+        if let [i, j, ..] = lets[..] {
+            let (Op::Def { t: ti, v: vi, .. }, Op::Def { t: tj, v: vj, .. }) =
+                (ops[i].clone(), ops[j].clone())
+            else {
+                unreachable!()
+            };
+            if let Op::Def { t, v, .. } = &mut ops[i] {
+                (*t, *v) = (tj, vj);
+            }
+            if let Op::Def { t, v, .. } = &mut ops[j] {
+                (*t, *v) = (ti, vi);
+            }
+        }
+        ops
+    }
+
     /// Replay entry `i` of `cs`; its trailer token, if any, for the caller
     /// to back up (`main_control` then runs it).
     fn bm_replay(&mut self, cs: i32, i: usize) -> Option<i32> {
@@ -4696,7 +5027,14 @@ impl Globals {
                 }
             }
         }
-        for o in &ops {
+        let swapped;
+        let run: &[Op] = if let Some(what) = with_config(|c| c.fault_swap) {
+            swapped = Self::bm_swap(&ops, what);
+            &swapped
+        } else {
+            &ops
+        };
+        for o in run {
             match o {
                 Op::Begin(c) => self.new_save_level(*c),
                 Op::End => self.unsave(),
@@ -4775,17 +5113,30 @@ impl Globals {
                 self.cur_list.tail_field = last;
             }
             self.cur_list.aux_field = crate::generated::types::memory_word(aux);
+        } else if let Some((_, None, aux, _, _)) = draw {
+            // a scalar `aux` the call changed in place (a letter the font
+            // lacks sets `space_factor`, appending nothing: #2266); math
+            // mode's is a pointer, which the call left as it was
+            if self.cur_list.mode_field.abs() != k::mmode {
+                self.cur_list.aux_field = crate::generated::types::memory_word(aux);
+            }
         }
         let n = ops.len() as u64;
-        ST.with(|s| {
+        let clear_save_tail = ST.with(|s| {
             let mut s = s.borrow_mut();
+            let mut clear = false;
             if let Some(e) = s.store.get_mut(&cs).and_then(|v| v.get_mut(i)) {
                 e.fast = ops;
                 e.rs_locs = rs_locs;
+                clear = e.clear_save_tail;
             }
             s.stats.hits += 1;
             s.stats.replayed_ops += n;
+            clear
         });
+        if clear_save_tail {
+            self.save_tail = 0;
+        }
         if debug() {
             eprintln!(
                 "boxmemo: replayed \\{} ({n} ops) in {:?}",
