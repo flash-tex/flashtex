@@ -17,6 +17,7 @@ tools/parity/pdftext.py, which the scoreboard already uses.
 """
 
 import collections
+import contextlib
 import filecmp
 import glob
 import gzip
@@ -26,6 +27,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import zlib
 
@@ -59,6 +61,20 @@ PT2_MAX_QDF_BYTES = int(float(os.environ.get("FLASHTEX_PT2_MAX_QDF_MB", "1024"))
 class PT2TooLarge(Exception):
     """A PDF whose P-T2 normalisation is over PT2_MAX_QDF_BYTES. Not a PdfError: compare_pt2
     lets it through, and parity.score_safe records the document as a harness error."""
+
+
+class PT2OracleUnreadable(Exception):
+    """The oracle's own PDF could not be normalised (qpdf) or read (pdftext): P-T2 was not
+    measured. Not a PdfError: compare_pt2 lets it through, and parity.score_safe records the
+    document as a harness error (unmeasured; its tier reads partial), never as the engine
+    failing P-T2. It used to read as that. On the hosted board of 2026-11-13 to 11-15 qpdf was
+    refused every oracle PDF (Ubuntu 26.04's AppArmor profile of qpdf, and a cache under
+    ~/.cache), and all 4110 documents "failed" P-T2 with "oracle PDF: qpdf exit 2: open ...:
+    Permission denied": the arXiv and T4 rows read "below bar", and the fixtures, templates
+    and packages rows, 0 % too, read "equal" to v1's 0 % (p5-scoreboard 43723688890). A PDF
+    of the candidate's that cannot be read is still the candidate failing."""
+
+
 TAG = re.compile(r"^[A-Z]{6}\+")
 SNIP = 200
 # What a run converts with \write18 (epstopdf.sty's `<name>-eps-converted-to.pdf`,
@@ -284,6 +300,43 @@ def ships_conversion(src):
     return any(GENERATED.search(name) for _, _, files in os.walk(src) for name in files)
 
 
+@contextlib.contextmanager
+def qpdf_readable(pdf, beside=None):
+    """A path of `pdf` that qpdf may open: a hard link to it (a copy where a link cannot be
+    made) named `*.pdf`, beside the file `beside` that qpdf is about to write, else in a new
+    temporary directory; removed afterwards.
+
+    qpdf is not free to open what this process can. Ubuntu 26.04 confines /usr/bin/qpdf with
+    an AppArmor profile (/etc/apparmor.d/qpdf, enforced): under $HOME only `[^.]**.pdf`
+    (.json, .qdf, .in, .out), and `/tmp/**.pdf`. The oracle's PDFs are in the cache, by
+    default ~/.cache/flashtex-parity, so on that image every P-T2 read "oracle PDF: qpdf exit
+    2: open ...: Permission denied" (the hosted board since ubuntu-latest became 26.04 on
+    2026-11-13; p5-scoreboard 43723688890: P-T2 0 of 4110 documents, with P-T1 at 100 % and
+    L0-L3 at 99.9 to 100 %). A hard link under a path the profile allows is opened (measured
+    on that image, run 43746070730); a symbolic link is not, the profile sees where it points."""
+    made = None
+    if beside is not None:
+        link = beside + ".in.pdf"
+    else:
+        made = tempfile.mkdtemp(prefix="flashtex-qpdf-")
+        link = os.path.join(made, "in.pdf")
+    try:
+        if os.path.lexists(link):
+            os.remove(link)
+        try:
+            os.link(pdf, link)
+        except OSError:  # another file system, or one without hard links
+            shutil.copyfile(pdf, link)
+        yield link
+    finally:
+        try:
+            os.remove(link)
+        except OSError:
+            pass
+        if made:
+            shutil.rmtree(made, ignore_errors=True)
+
+
 def embeds_type3(pdf):
     """Whether `pdf` has a Type3 font, as pdfTeX embeds every PK font (True
     when it can't be told: no qpdf, or qpdf fails). `--object-streams=disable`
@@ -292,8 +345,9 @@ def embeds_type3(pdf):
     if not q or not os.path.isfile(pdf):
         return True
     try:
-        p = subprocess.run([q, "--object-streams=disable", "--stream-data=preserve", pdf, "-"], capture_output=True,
-                           timeout=pcapture.WALL_FACTOR * 300, preexec_fn=pcapture.cpu_preexec(300))
+        with qpdf_readable(pdf) as src:
+            p = subprocess.run([q, "--object-streams=disable", "--stream-data=preserve", src, "-"], capture_output=True,
+                               timeout=pcapture.WALL_FACTOR * 300, preexec_fn=pcapture.cpu_preexec(300))
     except (OSError, subprocess.SubprocessError):
         return True
     return p.returncode not in (0, 3) or re.search(rb"/Subtype\s*/Type3\b", p.stdout) is not None
@@ -794,8 +848,9 @@ def normalise_pdf(pdf, out):
         resource.setrlimit(resource.RLIMIT_FSIZE, (cap + 1, cap + 1))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     # 300 CPU seconds (harness.cpu_preexec), with the wall-clock backstop
-    p = subprocess.run([q] + QPDF_ARGS + [pdf, out], capture_output=True, timeout=pcapture.WALL_FACTOR * 300,
-                       preexec_fn=pcapture.cpu_preexec(300, limit if cap > 0 else None))
+    with qpdf_readable(pdf, beside=out) as src:  # `pdf` may be where qpdf is not let in (the cache)
+        p = subprocess.run([q] + QPDF_ARGS + [src, out], capture_output=True, timeout=pcapture.WALL_FACTOR * 300,
+                           preexec_fn=pcapture.cpu_preexec(300, limit if cap > 0 else None))
     size = os.path.getsize(out) if os.path.isfile(out) else 0
     if cap > 0 and (p.returncode == -25 or size > cap):  # -25: SIGXFSZ
         try:
@@ -827,11 +882,12 @@ def signature(pdf, work, name):
 
 
 def compare_pt2(ref_pdf, cand_pdf, work):
-    """P-T2 on two PDFs; every sub-check is reported, `ok` only when all pass."""
+    """P-T2 on two PDFs; every sub-check is reported, `ok` only when all pass. Raises
+    PT2OracleUnreadable (and PT2TooLarge) where it cannot be measured."""
     try:
         rp, rf = signature(ref_pdf, work, "oracle")
     except (pdftext.PdfError, OSError, subprocess.SubprocessError) as e:
-        return {"ok": False, "why": f"oracle PDF: {e}"[:300]}
+        raise PT2OracleUnreadable(f"P-T2 not measured: the oracle's PDF could not be read: {e}"[:300]) from e
     try:
         cp, cf = signature(cand_pdf, work, "candidate")
     except (pdftext.PdfError, OSError, subprocess.SubprocessError) as e:
