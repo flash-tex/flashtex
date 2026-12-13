@@ -1408,7 +1408,11 @@ impl Obs {
                                 }
                             }
                         };
-                        ok.map(|()| {
+                        let words = match objs.as_ref() {
+                            Some(a) => crate::objrows::translate(g, a, &o.cstate.avl),
+                            None => Ok(vec![]),
+                        };
+                        ok.and_then(|()| words).map(|words| {
                             if self.debug {
                                 eprintln!(
                                     "[incr] page {}: renumbered objects: rows {rows:?}, {} avl \
@@ -1419,7 +1423,7 @@ impl Obs {
                                 );
                             }
                             self.obj_jump = Some(crate::objrows::Jump {
-                                words: objs.take().map(|a| a.words).unwrap_or_default(),
+                                words,
                                 avl: std::mem::take(&mut avl_diffs),
                             });
                             n

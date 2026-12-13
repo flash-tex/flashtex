@@ -145,6 +145,10 @@ pub struct Aside {
     pub words: Vec<(usize, u64)>,
     /// The rows put in (sorted).
     pub rows: Vec<i32>,
+    /// Each row's type in the new run (0: in no list).
+    ty_new: HashMap<i32, i32>,
+    /// The old run's first word (`obj_info`, `obj_link`) of each row put in.
+    old_first: HashMap<i32, u64>,
 }
 
 /// The convergence's part of the jump: the words to put into every kept
@@ -255,8 +259,74 @@ pub fn check(
     }
     Ok(Aside {
         words: aside.iter().map(|w| (w.off, w.new)).collect(),
+        ty_new: rows
+            .iter()
+            .map(|&k| (k, ty.get(&(k, false)).copied().unwrap_or(0)))
+            .collect(),
+        old_first: rows
+            .iter()
+            .map(|&k| {
+                let e = row(k, true);
+                (k, e.int0 as u32 as u64 | (e.int1 as u32 as u64) << 32)
+            })
+            .collect(),
         rows,
     })
+}
+
+/// OBJ-RENUMBER.md §3 item 4: the words to put in, with every name (a named
+/// object's `obj_info`, minus a string number, and a `dest_names` entry's
+/// `objname`) as the old state's string of the same text. The two string
+/// pools may number the same texts differently (#2851's strings rule); the
+/// old state's `avl` (`old_avl`) finds the old object of each name, whose
+/// `obj_info` holds the old string. A name the old state lacks fails.
+pub fn translate(
+    g: &Globals,
+    a: &Aside,
+    old_avl: &crate::pdftex::avlstuff::State,
+) -> Result<Vec<(usize, u64)>, String> {
+    let base = |name: &str| {
+        g.arena
+            .regions
+            .iter()
+            .find(|r| r.name == name)
+            .map(|r| r.off)
+            .ok_or_else(|| format!("no {name} region"))
+    };
+    let (obj_base, dest_base) = (base("obj_tab")?, base("dest_names").unwrap_or(usize::MAX));
+    let old_string = |t: i32, s: i32| -> Result<i32, String> {
+        let text = g.str_bytes(s);
+        let y = old_avl.find_name(t, &text).ok_or_else(|| {
+            format!("the old run has no object of type {t} named {:?}", String::from_utf8_lossy(&text))
+        })?;
+        let int0 = match a.old_first.get(&y) {
+            Some(&w) => w as u32 as i32,
+            None => g.obj_tab.raw().get(y as usize).map_or(0, |e| e.int0),
+        };
+        if int0 >= 0 {
+            return Err(format!("the old run's object {y} has no name"));
+        }
+        Ok(-int0)
+    };
+    let mut out = Vec::with_capacity(a.words.len());
+    for &(off, v) in &a.words {
+        let lo = v as u32 as i32;
+        let hi = v & !0xffff_ffff;
+        let v = if off >= obj_base && off < obj_base + g.obj_tab.len() * ROW && (off - obj_base) % ROW == 0 {
+            let k = ((off - obj_base) / ROW) as i32;
+            match a.ty_new.get(&k) {
+                Some(&t) if lo < 0 && t != 0 => hi | (-old_string(t, -lo)?) as u32 as u64,
+                _ if lo < 0 => return Err(format!("named object {k} in no list")),
+                _ => v,
+            }
+        } else if off >= dest_base && (off - dest_base) % 8 == 0 && lo > 0 {
+            hi | old_string(DEST, lo)? as u32 as u64
+        } else {
+            v
+        };
+        out.push((off, v));
+    }
+    Ok(out)
 }
 
 /// OBJ-RENUMBER.md §3 item 5: the place, among `recs` (the old run's

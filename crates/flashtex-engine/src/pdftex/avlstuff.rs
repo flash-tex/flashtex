@@ -165,6 +165,12 @@ impl State {
         }
     }
 
+    /// The object of type `t` named `name`, if any (OBJ-RENUMBER: a name's
+    /// string number in another state, `crate::objrows::translate`).
+    pub fn find_name(&self, t: i32, name: &[u8]) -> Option<i32> {
+        self.trees.get(&t)?.get(&Key::Name(name.to_vec())).copied()
+    }
+
     /// The same objects under the same keys (`CState::same_as`).
     pub fn same_as(&self, o: &State) -> bool {
         self.trees.len() == o.trees.len()
