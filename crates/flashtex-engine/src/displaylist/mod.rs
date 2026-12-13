@@ -231,9 +231,12 @@ struct State {
     /// number: the last bytes each was written with, in this run or an
     /// earlier one. Names: they outlive restores (each use says which).
     objs: HashMap<u32, Arc<Vec<u8>>>,
-    /// The streams emitted with an ExtGState of an object pdfTeX had not
-    /// written yet (`GsAnswer::settled`), to be built again when it is
-    /// (`dl_obj`). Engine state: dropped at every restore.
+    /// The streams emitted with an ExtGState read from an object, to be
+    /// built again when pdfTeX writes it (`dl_obj`) where they read it
+    /// before it was written in this run (`GsAnswer::settled`) or from
+    /// other bytes. Kept across restores: a page the restored checkpoint
+    /// keeps is not shipped again, and must follow the object pgf (or a
+    /// `\pdfobj`) writes at the end of the document all the same.
     waiting: Vec<Job>,
     /// The object `dl_obj` is writing (pdfTeX marks it written after).
     writing: Option<u32>,
@@ -1336,13 +1339,13 @@ fn font_ident(fm: Option<&crate::pdftex::mapfile::FmEntry>) -> Vec<u8> {
 }
 
 /// Keep `job` (`State::waiting`) when its display list `m` has an
-/// ExtGState of an object pdfTeX has not written yet; it replaces what
-/// waited for the same stream.
+/// ExtGState read from an object; it replaces what waited for the same
+/// stream.
 fn dl_wait(job: Job, m: &Memo) {
     let waits = m
         .queries
         .iter()
-        .any(|(_, a)| matches!(a, Answer::ExtGState(g) if !g.settled()));
+        .any(|(_, a)| matches!(a, Answer::ExtGState(g) if g.obj.is_some()));
     with(|st| {
         st.waiting.retain(|j| (j.form, j.id) != (job.form, job.id));
         if waits {
@@ -1359,7 +1362,6 @@ fn forget_engine_state() {
         st.advances.clear();
         st.font_kinds.clear();
         st.capture = None;
-        st.waiting.clear();
         st.writing = None;
     });
     forget_file_cache();
@@ -1923,20 +1925,38 @@ impl Globals {
         let data = self.obj_tab[n as usize].int4;
         let at = |k: i32| self.pdf_mem.get((data + k) as usize).copied().unwrap_or(1);
         if at(1) > 0 || at(3) > 0 {
-            return; // a stream, or a file's contents
+            // a stream, or a file's contents: not the bytes of an earlier run
+            with(|st| st.objs.remove(&(n as u32)));
+            return;
         }
         let bytes = Arc::new(self.str_bytes(s));
+        let hash = crate::persist::hash128(&bytes);
         let n = n as u32;
+        // (the pages shipped in this run or kept by the checkpoint it
+        // resumed from; a later one is shipped again, or no longer exists)
+        let pages = self.total_pages.max(0) as u32;
         let jobs = with(|st| {
             st.objs.insert(n, bytes);
+            // Built again: what read this object before pdfTeX wrote it in
+            // this run, or from bytes other than these (a page kept from an
+            // earlier run, with the object written again otherwise).
+            // (a job whose stream was emitted since from other bytes is
+            // dropped: `dl_wait` would have replaced it, but for a stream of
+            // an earlier job)
+            let memo = &st.memo;
+            st.waiting.retain(|j| {
+                memo.get(&(j.form, j.id))
+                    .is_some_and(|m| m.digest == j.digest)
+            });
             let (now, later): (Vec<Job>, Vec<Job>) =
                 std::mem::take(&mut st.waiting).into_iter().partition(|j| {
-                    st.memo.get(&(j.form, j.id)).is_some_and(|m| {
-                        m.digest == j.digest
-                            && m.queries
-                                .iter()
-                                .any(|(_, a)| matches!(a, Answer::ExtGState(g) if g.obj == Some(n)))
-                    })
+                    (j.form || j.id < pages)
+                        && memo.get(&(j.form, j.id)).is_some_and(|m| {
+                            m.queries.iter().any(|(_, a)| {
+                                matches!(a, Answer::ExtGState(g) if g.obj == Some(n)
+                                    && (!g.written || g.hash != Some(hash)))
+                            })
+                        })
                 });
             st.waiting = later;
             st.writing = Some(n);
@@ -2077,6 +2097,8 @@ enum Query {
     ExtGState(Vec<u8>),
     /// The form a soft mask's group object is (`gs`).
     SoftMaskForm(u32),
+    /// Whether image `/Im<n>` is a PDF page with a transparency group.
+    ImageGroup(u32),
 }
 
 /// The engine's answer to `Query::ExtGState`.
@@ -2110,6 +2132,7 @@ enum Answer {
     FormReads(Option<u16>),
     ExtGState(GsAnswer),
     SoftMaskForm(Result<u32, String>),
+    ImageGroup(Option<bool>),
 }
 
 impl Query {
@@ -2124,6 +2147,7 @@ impl Query {
             Query::FormReads(n) => Answer::FormReads(env.form_reads(n)),
             Query::ExtGState(name) => Answer::ExtGState(env.ext_gstate_answer(&name)),
             Query::SoftMaskForm(n) => Answer::SoftMaskForm(env.soft_mask_form(n)),
+            Query::ImageGroup(n) => Answer::ImageGroup(env.image_group(n)),
         }
     }
 }
@@ -2215,6 +2239,15 @@ impl interp::Env for Recording<'_> {
         }
         let a = self.env.soft_mask_form(obj);
         self.queries.insert(q, Answer::SoftMaskForm(a.clone()));
+        a
+    }
+    fn image_group(&mut self, image: u32) -> Option<bool> {
+        let q = Query::ImageGroup(image);
+        if let Some(Answer::ImageGroup(a)) = self.queries.get(&q) {
+            return *a;
+        }
+        let a = self.env.image_group(image);
+        self.queries.insert(q, Answer::ImageGroup(a));
         a
     }
 }
@@ -2409,6 +2442,16 @@ impl interp::Env for WidthEnv<'_> {
             left -= 1;
         }
         Err("gs /SMask (a group that is not a form)".into())
+    }
+    /// From the image's description (protocol §5.2): a PDF's `group`.
+    fn image_group(&mut self, image: u32) -> Option<bool> {
+        let key = self.g.dl_image_key(image)?;
+        with(|st| {
+            let info = st.images.get(&key)?;
+            (info.str_field("type") == Some("pdf"))
+                .then(|| matches!(info.get("group"), Some(Json::Bool(true))))
+        })
+        .flatten()
     }
     /// What form `/Fm<form>` reads (`interp::Output::reads`): known when
     /// pdfTeX has written the form (`is_obj_written`; a form written after
@@ -3065,6 +3108,14 @@ impl Globals {
                 ],
                 _ => vec![],
             };
+            // The Form XObject pdfTeX writes for the page is a transparency
+            // group (protocol §5.2's `group`): `\pdfximage attr` gives it a
+            // `/Group` (graphicx does for every PDF), or the page has one,
+            // which pdfTeX copies (`group_ref`, -1 until it is written).
+            let mut extra = extra;
+            if matches!(e.data, ImageData::Pdf(_)) && (e.attr_group || e.group_ref != 0) {
+                extra.push(("group".to_string(), Json::Bool(true)));
+            }
             let mut kv = vec![
                 ("type".to_string(), js(typ)),
                 (

@@ -121,6 +121,12 @@ pub trait Env {
     fn soft_mask_form(&mut self, _obj: u32) -> Result<u32, String> {
         Err("gs /SMask".into())
     }
+    /// Whether image `/Im<image>` is an included PDF page whose Form
+    /// XObject is a transparency group (`Some(true)`) or is not
+    /// (`Some(false)`); `None` for a raster image (or one not known).
+    fn image_group(&mut self, _image: u32) -> Option<bool> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1227,8 +1233,21 @@ impl<'a, E: Env> Interp<'a, E> {
                     };
                     let m = self.gs.ctm;
                     if let Some(n) = num(b"Im") {
-                        // (an image is painted with the fill alpha)
-                        self.read(state::FILL_ALPHA);
+                        // A raster image is painted with the fill alpha, and
+                        // so is an included PDF page whose form is a
+                        // transparency group: composited, then painted with
+                        // `ca` (the client's layer). One without a group
+                        // paints each of its objects with `ca` (fills) or
+                        // `CA` (strokes), which the client cannot draw:
+                        // Core Graphics' drawPDFPage paints the page whole.
+                        if self.env.image_group(n) == Some(false) {
+                            self.read(state::FILL_ALPHA | state::STROKE_ALPHA);
+                            if self.gs.fill_alpha != 1.0 || self.gs.stroke_alpha != 1.0 {
+                                self.unsupported("an included PDF page without a group under an alpha");
+                            }
+                        } else {
+                            self.read(state::FILL_ALPHA);
+                        }
                         self.tell_fill_alpha();
                         let mi = self.matrix(&m);
                         if !self.images.contains(&n) {
@@ -2335,6 +2354,73 @@ mod tests {
         assert_eq!(
             out.page.unsupported,
             vec!["gs /SMask".to_string(), "gs /SMask /None".to_string()]
+        );
+    }
+
+    #[test]
+    fn an_included_pdf_page_without_a_group_under_an_alpha_is_incomplete() {
+        // pdfTeX includes a PDF page as a Form XObject. With a /Group
+        // (graphicx gives every PDF one) it is composited, then painted
+        // with `ca`: the client's layer. Without one, each of its objects is
+        // painted with `ca` or `CA` (Core Graphics' rendering of the PDF);
+        // the client's drawPDFPage paints the page whole, 1177-2354 px off
+        // at 2 px/pt (review of #2634), so the page is INCOMPLETE.
+        struct ImEnv;
+        impl Env for ImEnv {
+            fn width(&mut self, _font: u32, _code: u8) -> Option<i64> {
+                Some(5000)
+            }
+            fn resname_prefix(&self) -> &[u8] {
+                b""
+            }
+            fn ext_gstate(&mut self, name: &[u8]) -> Result<ExtG, String> {
+                Ok(match name {
+                    b"a" => ExtG {
+                        fill_alpha: Some(0.5),
+                        ..ExtG::default()
+                    },
+                    _ => ExtG {
+                        stroke_alpha: Some(0.3),
+                        ..ExtG::default()
+                    },
+                })
+            }
+            fn image_group(&mut self, image: u32) -> Option<bool> {
+                match image {
+                    1 => Some(true),
+                    2 => Some(false),
+                    _ => None,
+                }
+            }
+        }
+        let run = |kind: StreamKind, s: &str| {
+            interpret(
+                &mut ImEnv,
+                kind,
+                1,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+        };
+        for (s, incomplete) in [
+            ("/a gs /Im1 Do", false),
+            ("/b gs /Im1 Do", false),
+            ("/a gs /Im3 Do", false),
+            ("/Im2 Do", false),
+            ("/a gs /Im2 Do", true),
+            ("/b gs /Im2 Do", true),
+        ] {
+            let out = run(StreamKind::Page, s);
+            assert_eq!(!out.page.unsupported.is_empty(), incomplete, "{s}");
+        }
+        // In a form, the page without a group reads both alphas.
+        let both = state::FILL_ALPHA | state::STROKE_ALPHA;
+        assert_eq!(run(StreamKind::Form, "/Im2 Do").reads & both, both);
+        assert_eq!(
+            run(StreamKind::Form, "/Im1 Do").reads & both,
+            state::FILL_ALPHA
         );
     }
 

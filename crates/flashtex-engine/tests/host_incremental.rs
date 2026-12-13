@@ -1536,6 +1536,155 @@ fn a_newer_compile_preempts_the_running_one() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Typing during a document's first compile (lane recover, 2026-12-12): the
+/// app opened Infinite Descent x2 and typed on page 887 while its cold
+/// compile ran, and the book settled at 31 to 1,130 pages, "recovered",
+/// with undefined references. Each keystroke's edit is ahead of the cold
+/// run, so the compile continues the stopped run (`Session::finish`); the
+/// run kept the news of the compile that stopped it (`Obs::newer_seen`,
+/// asked after a held stop) and stopped again at its first checkpoint with
+/// nothing newer waiting, and that compile's `DONE` was the paused run's
+/// pages so far, `error` (exit code -2), as the last result. Here the keys
+/// come in a burst, each once the compile before it has started: none may
+/// end `error`, and the last one's pages equal a from-scratch compile.
+#[test]
+fn typing_during_the_first_compile_settles_as_a_scratch_compile() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-coldtype");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, late) = ("main.tex", "late.tex");
+    // The article's last paragraphs in a file of their own, `\input` at the
+    // end: a key there is ahead of the cold run (the book's chapter files).
+    let text = article(200);
+    let body = text.strip_suffix("\\end{document}\n").unwrap();
+    let cut = body[..body.len() * 9 / 10].rfind("\n\n").unwrap() + 2;
+    std::fs::write(
+        proj.join(main),
+        format!("{}\\input{{late}}\n\\end{{document}}\n", &body[..cut]),
+    )
+    .unwrap();
+    std::fs::write(proj.join(late), &body[cut..]).unwrap();
+    let host = start_host("ct");
+    let scratch = start_host("cu");
+    // The last prose line: ahead of the cold run while the keys come.
+    let text = std::fs::read_to_string(proj.join(late)).unwrap();
+    let lines: Vec<&str> = text.split('\n').collect();
+    let line = (0..lines.len())
+        .rev()
+        .find(|&i| {
+            let t = lines[i];
+            t.split(' ').count() > 6 && !t.trim_start().starts_with('%') && !t.starts_with('\\')
+        })
+        .expect("a prose line");
+    let (w, _) = middle_word(lines[line]).expect("a word");
+    let offset = (lines[..line].iter().map(|l| l.len() + 1).sum::<usize>() + w) as u64;
+    // An even number of keys: a letter typed, then deleted.
+    const KEYS: i64 = 40;
+    let key = |k: i64| {
+        let mut r = req(k + 2, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: late.into(),
+            offset,
+            delete: if k % 2 == 0 { 0 } else { 1 },
+            insert: if k % 2 == 0 {
+                "q".into()
+            } else {
+                String::new()
+            },
+        }];
+        r
+    };
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    c.compile(&req(1, &proj, &out, main)).unwrap();
+    let last = KEYS + 1;
+    // The first key once the cold run has a few pages; each later one as
+    // soon as the compile before it has started (it stops at its first
+    // checkpoint: a held one, `REQ_PREEMPT`, once retention's pace falls
+    // there), and the last one runs to the end.
+    let (mut sent, mut cold_pages, mut dones) = (0i64, 0usize, vec![]);
+    let mut last_done = None;
+    while last_done.is_none() {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => {
+                let id = j.int_field("id").unwrap_or(0);
+                if sent > 0 && sent < KEYS && id == sent + 1 {
+                    c.compile(&key(sent)).unwrap();
+                    sent += 1;
+                }
+                if j.get("keep").and_then(Json::as_bool) != Some(true) {
+                    view = View::default();
+                }
+            }
+            Event::Font(f) => {
+                view.fonts.insert(f.id, f.key);
+            }
+            Event::Sources(s) => {
+                for (i, p) in s.files {
+                    view.files.insert(i, p);
+                }
+                for (i, f, l) in s.spans {
+                    view.spans.insert(i, (f, l));
+                }
+            }
+            Event::Page(p) => {
+                view.page_fonts.insert(p.index, view.fonts.clone());
+                view.pages.insert(p.index, p);
+                cold_pages += 1;
+                if sent == 0 && cold_pages == 5 {
+                    c.compile(&key(0)).unwrap();
+                    sent = 1;
+                }
+            }
+            Event::Done(d) => {
+                if d.int_field("id") == Some(last) {
+                    last_done = Some(d.clone());
+                }
+                dones.push(d);
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+    let cancelled = dones
+        .iter()
+        .filter(|d| d.str_field("status") == Some("cancelled"))
+        .count();
+    for d in &dones {
+        assert_ne!(
+            d.str_field("status"),
+            Some("error"),
+            "a compile with nothing newer waiting ended stopped: {d}"
+        );
+    }
+    let done = last_done.unwrap();
+    assert_eq!(done.str_field("status"), Some("ok"), "{done}");
+    assert!(cancelled > 0, "no compile was preempted: {dones:?}");
+    let count = done.int_field("pages").unwrap_or(0) as usize;
+    view.count = count;
+    view.pages.retain(|&i, _| (i as usize) < count);
+    let (p2, o2) = snapshot(&base, &proj, &out, "c");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        main,
+        "typed during the first compile",
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// LIVE-30MS, TYPING-50MS: typing faster than the edited page arrives must
 /// not starve the preview. No incremental compile is stopped by newer work
 /// before its changed page: each sends it even when superseded (then stops,
@@ -3094,6 +3243,137 @@ fn a_pdf_image_box_is_sent_in_bp() {
         assert_eq!(num(k), want, "{k} in {m:?}");
     }
     assert_eq!(m.str_field("page_box"), Some("crop"), "{m:?}");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// An ExtGState in an object (`\pdfobj`) written at the end of the
+/// document, after the pages whose `gs` names it, as pgf writes its own:
+/// an edit that resumes the compile past page 1 keeps page 1 (it is not
+/// shipped again), and when the object is written with other bytes page 1
+/// must follow them, as a scratch compile of the edited document draws it
+/// (review of #2634: every restore dropped the streams waiting for the
+/// object, and a stream that had read it was never built again).
+#[test]
+fn a_kept_page_follows_its_ext_gstate_object_written_again() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-gsobj");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let doc = |alpha: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\pdfobj reserveobjnum \\edef\\gsobj{{\\the\\pdflastobj}}\n\
+             \\edef\\x{{\\noexpand\\pdfpageresources{{/ExtGState \\gsobj\\space 0 R}}}}\\x\n\
+             \\AtEndDocument{{\\immediate\\pdfobj useobjnum \\gsobj{{<< /a << /ca \\myalpha >> >>}}}}\n\
+             \\begin{{document}}\n\
+             \\pdfliteral{{/a gs 1 0 0 rg 0 0 50 50 re f}}Page one.\n\
+             \\newpage\n\
+             Page two.\n\
+             \\newpage\n\
+             \\gdef\\myalpha{{{alpha}}}Page three.\n\
+             \\end{{document}}\n"
+        )
+    };
+    let fill_alpha = |p: &Page| -> Vec<f64> {
+        p.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::FillAlpha(a) => Some(*a),
+                _ => None,
+            })
+            .collect()
+    };
+    std::fs::write(proj.join(main), doc("0.2")).unwrap();
+    let host = start_host("gsobj");
+    let mut c = Client::connect_accepting(&host.1, &[flashtex_display_list::accept::ALPHA]).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    assert_eq!(fill_alpha(&view.pages[&0]), vec![0.2], "{:?}", view.pages[&0].unsupported);
+    std::fs::write(proj.join(main), doc("0.9")).unwrap();
+    let o = compile(&mut c, &mut view, &req(2, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    assert_eq!(o.done.str_field("mode"), Some("incremental"), "{}", o.done);
+    // (page 2 kept too: the run resumed past page 1; page 1 arrives again
+    // only as the object is written)
+    assert!(!o.order.contains(&1), "page 2 was shipped again: {:?}", o.order);
+    let p = &view.pages[&0];
+    assert!(p.unsupported.is_empty(), "{:?}", p.unsupported);
+    assert_eq!(fill_alpha(p), vec![0.9], "page 1 kept the object's old bytes");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Protocol §5.2's `group`: graphicx gives every included PDF a
+/// transparency group through `\pdfximage attr{/Group ...}`, which the
+/// preview paints as a layer; a bare `\pdfximage` has none. pdfTeX frees
+/// the attr once the XObject is written (with the first page that draws
+/// it), so a page typeset later, here after an edit resumes the compile
+/// past that page, must still send the group (a key without it would also
+/// be a new key for the same image).
+#[test]
+fn a_pdf_image_is_a_transparency_group_when_its_attr_gives_one() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-pdfgroup");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/images/pdf-hand.pdf"),
+        proj.join("hand.pdf"),
+    )
+    .unwrap();
+    let main = "main.tex";
+    let doc = |text: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{graphicx}}\n\\begin{{document}}\n\
+             \\includegraphics{{hand}}\n\\newpage\n\
+             \\pdfximage{{hand.pdf}}\\pdfrefximage\\pdflastximage\n\\newpage\n\
+             \\includegraphics{{hand}} {text}\n\\end{{document}}\n"
+        )
+    };
+    std::fs::write(proj.join(main), doc("One.")).unwrap();
+    let host = start_host("pdfgroup");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{:?}", o.done);
+    std::fs::write(proj.join(main), doc("Two.")).unwrap();
+    let o = compile(&mut c, &mut view, &req(2, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{:?}", o.done);
+    // graphicx's image is `/Im1`, the bare one `/Im2`
+    let groups = |id: i64| -> Vec<Option<bool>> {
+        view.images
+            .iter()
+            .filter(|m| matches!(m.get("id"), Some(Json::Int(i)) if *i == id))
+            .map(|m| match m.get("group") {
+                Some(Json::Bool(b)) => Some(*b),
+                _ => None,
+            })
+            .collect()
+    };
+    let (g1, g2) = (groups(1), groups(2));
+    assert!(
+        !g1.is_empty() && g1.iter().all(|g| *g == Some(true)),
+        "/Im1: {g1:?} in {:?}",
+        view.images
+    );
+    assert!(
+        !g2.is_empty() && g2.iter().all(|g| g.is_none()),
+        "/Im2: {g2:?} in {:?}",
+        view.images
+    );
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }
