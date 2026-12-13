@@ -342,6 +342,11 @@ impl<M: Metrics> Builder<'_, M> {
             // read before the page (papersize) or configuration flags
         } else if t.starts_with(b"src:") {
             // source specials: no output
+        } else if let Some(r) = t
+            .strip_prefix(b"PSfile")
+            .or_else(|| t.strip_prefix(b"psfile"))
+        {
+            self.ps_file(r);
         } else if t.is_empty() {
         } else {
             let w = t
@@ -1161,11 +1166,11 @@ impl<M: Metrics> Builder<'_, M> {
             self.cur().unsupported(format!("image {f} not found"), None);
             return;
         };
-        let id = match self
-            .doc
-            .images
-            .load(&path, t.page.unwrap_or(0), t.pagebox.unwrap_or(0))
-        {
+        let id = match postscript_as_pdf(&path, self.doc.version).and_then(|path| {
+            self.doc
+                .images
+                .load(&path, t.page.unwrap_or(0), t.pagebox.unwrap_or(0))
+        }) {
             Ok(id) => id,
             Err(e) => {
                 self.doc.diag(e.clone());
@@ -1178,6 +1183,46 @@ impl<M: Metrics> Builder<'_, M> {
         }
         if draw && !t.hide {
             self.place_image(id, &t);
+        }
+    }
+
+    /// dvips's `PSfile=FILE` (or `psfile=`) with its dimensions and
+    /// transformation (spc_dvips.c's `spc_handler_ps_file`): the file loaded
+    /// as `pdf_ximage_load_image` loads it (PostScript converted to PDF,
+    /// [`super::eps`]) and placed as `spc_put_image` places it.
+    fn ps_file(&mut self, r: &[u8]) {
+        let mut i = skip_white_dpx(r, 0);
+        if i + 1 >= r.len() || r[i] != b'=' {
+            self.doc
+                .diag("No filename specified for PSfile special.".to_string());
+            return;
+        }
+        i += 1;
+        let Some((file, rest)) = parse_filename(&r[i..]) else {
+            self.doc
+                .diag("No filename specified for PSfile special.".to_string());
+            return;
+        };
+        let Some(t) = read_dims_dvips(rest) else {
+            self.doc.diag(format!(
+                "PSfile: bad dimension/transformation in `{}'",
+                lossy(r)
+            ));
+            return;
+        };
+        let f = String::from_utf8_lossy(file).into_owned();
+        let path = flashtex_engine::system::find_file(&f, flashtex_engine::resolver::Format::Pict);
+        let loaded = match path {
+            Some(path) => postscript_as_pdf(&path, self.doc.version)
+                .and_then(|path| self.doc.images.load(&path, 0, 0)),
+            None => Err(format!("Failed to read image file: {f}")),
+        };
+        match loaded {
+            Ok(id) => self.place_image(id, &t),
+            Err(e) => {
+                self.doc.diag(e.clone());
+                self.cur().unsupported(e, None);
+            }
         }
     }
 
@@ -1255,6 +1300,198 @@ impl<M: Metrics> Builder<'_, M> {
             self.expand_annot(r);
         }
     }
+}
+
+/// A picture xdvipdfmx converts (PostScript, [`super::eps`]) as the
+/// converted PDF's path; any other picture's path as it is.
+fn postscript_as_pdf(path: &str, version: (u32, u32)) -> Result<String, String> {
+    use std::io::Read;
+    let mut head = [0u8; 4];
+    let n = std::fs::File::open(path)
+        .and_then(|mut f| f.read(&mut head))
+        .map_err(|e| format!("cannot read {path}: {e}"))?;
+    if super::eps::is_postscript(&head[..n]) {
+        super::eps::convert(path, version)
+    } else {
+        Ok(path.to_string())
+    }
+}
+
+/// dpxutil.c's `skip_white`.
+fn skip_white_dpx(s: &[u8], mut i: usize) -> usize {
+    while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\x0c' | b'\r' | b'\n' | 0) {
+        i += 1;
+    }
+    i
+}
+
+/// spc_util.c's `skip_blank`: spaces and tabs.
+fn skip_blank(s: &[u8], mut i: usize) -> usize {
+    while i < s.len() && matches!(s[i], b' ' | b'\t') {
+        i += 1;
+    }
+    i
+}
+
+/// spc_dvips.c's `parse_filename`: quoted by `"` or `'`, or up to a space;
+/// the name and what follows it.
+fn parse_filename(s: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (q, start) = match s.first() {
+        None => return None,
+        Some(&c) if c == b'"' || c == b'\'' => (c, 1),
+        Some(_) => (b' ', 0),
+    };
+    let end = s[start..]
+        .iter()
+        .position(|&c| c == q)
+        .map_or(s.len(), |k| start + k);
+    let next = if q != b' ' {
+        if end >= s.len() {
+            return None;
+        }
+        end + 1
+    } else {
+        end
+    };
+    if end == start {
+        return None;
+    }
+    Some((&s[start..end], &s[next..]))
+}
+
+/// dpxutil.c's `parse_float_decimal`: the number's text, `None` without a
+/// digit; and where it stops.
+fn parse_float_decimal(s: &[u8], mut i: usize) -> (Option<f64>, usize) {
+    let st = i;
+    if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
+        i += 1;
+    }
+    let (mut state, mut digits) = (0i32, 0);
+    while i < s.len() && state >= 0 {
+        match s[i] {
+            b'+' | b'-' if state == 2 => {
+                state = 3;
+                i += 1;
+            }
+            b'.' if state <= 0 => {
+                state = 1;
+                i += 1;
+            }
+            b'0'..=b'9' => {
+                digits += 1;
+                i += 1;
+            }
+            b'E' | b'e' if digits != 0 && state != 2 => {
+                state = 2;
+                i += 1;
+            }
+            _ => state = -1,
+        }
+    }
+    if digits == 0 {
+        return (None, i);
+    }
+    (Some(atof(&s[st..i])), i)
+}
+
+/// C's `atof` on what `parse_float_decimal` accepted: the longest prefix
+/// that is a number.
+fn atof(s: &[u8]) -> f64 {
+    let t = String::from_utf8_lossy(s);
+    (1..=t.len())
+        .rev()
+        .find_map(|n| t[..n].parse::<f64>().ok())
+        .unwrap_or(0.0)
+}
+
+/// spc_util.c's `spc_read_dimtrns_dvips`: `hoffset voffset hsize vsize
+/// hscale vscale angle clip llx lly urx ury rwi rhi` (`rwi`, `rhi` in
+/// tenths of a bp), `key=value` or `key='value'`; the transformation is
+/// `make_transmatrix(hoffset, voffset, hscale/100, vscale/100, angle)`.
+/// Clipping only with `clip`. `None` where the C fails (an unknown key, a
+/// missing value).
+pub fn read_dims_dvips(s: &[u8]) -> Option<Dims> {
+    let mut t = Dims {
+        sxy: (1.0, 1.0),
+        clip: Some(false),
+        ..Dims::default()
+    };
+    let (mut xoff, mut yoff, mut xs, mut ys, mut rot) = (0.0, 0.0, 1.0, 1.0, 0.0);
+    let mut bbox: Option<[f64; 4]> = None;
+    let mut i = skip_blank(s, 0);
+    while i < s.len() {
+        // parse_c_ident
+        if !(s[i].is_ascii_alphabetic() || s[i] == b'_') {
+            break;
+        }
+        let st = i;
+        while i < s.len() && (s[i].is_ascii_alphanumeric() || s[i] == b'_') {
+            i += 1;
+        }
+        let key = &s[st..i];
+        i = skip_blank(s, i);
+        if key == b"clip" {
+            t.clip = Some(true);
+            continue;
+        }
+        if !matches!(
+            key,
+            b"hoffset"
+                | b"voffset"
+                | b"hsize"
+                | b"vsize"
+                | b"hscale"
+                | b"vscale"
+                | b"angle"
+                | b"llx"
+                | b"lly"
+                | b"urx"
+                | b"ury"
+                | b"rwi"
+                | b"rhi"
+        ) {
+            return None;
+        }
+        if i < s.len() && s[i] == b'=' {
+            i = skip_blank(s, i + 1);
+        }
+        let v;
+        if i < s.len() && (s[i] == b'\'' || s[i] == b'"') {
+            let q = s[i];
+            let (x, j) = parse_float_decimal(s, skip_blank(s, i + 1));
+            let j = skip_blank(s, j);
+            if x.is_some() && s.get(j) != Some(&q) {
+                return None;
+            }
+            v = x;
+            i = j + 1;
+        } else {
+            let (x, j) = parse_float_decimal(s, i);
+            v = x;
+            i = j;
+        }
+        let v = v?;
+        match key {
+            b"hoffset" => xoff = v,
+            b"voffset" => yoff = v,
+            b"hsize" => t.width = Some(v),
+            b"vsize" => t.height = Some(v),
+            b"hscale" => xs = v / 100.0,
+            b"vscale" => ys = v / 100.0,
+            b"angle" => rot = std::f64::consts::PI * v / 180.0,
+            b"llx" => bbox.get_or_insert([0.0; 4])[0] = v,
+            b"lly" => bbox.get_or_insert([0.0; 4])[1] = v,
+            b"urx" => bbox.get_or_insert([0.0; 4])[2] = v,
+            b"ury" => bbox.get_or_insert([0.0; 4])[3] = v,
+            b"rwi" => t.width = Some(v / 10.0),
+            _ => t.height = Some(v / 10.0),
+        }
+        i = skip_blank(s, i);
+    }
+    t.bbox = bbox;
+    let (c, sn) = (rot.cos(), rot.sin());
+    t.matrix = Some([xs * c, xs * sn, -ys * sn, ys * c, xoff, yoff]);
+    Some(t)
 }
 
 /// A rotation by `deg` degrees, counterclockwise (PDF space, y up).
@@ -1804,6 +2041,36 @@ mod tests {
         for k in [&b"HideToolbar"[..], b"FitWindow", b"HideMenubar"] {
             assert_eq!(vp.get(k), Some(&Obj::Bool(true)), "{}", lossy(k));
         }
+    }
+
+    #[test]
+    fn dvips_dimensions() {
+        // graphicx's xetex.def: `PSfile="f.eps" llx=0 lly=0 urx=467 ury=87 rwi=1757`
+        let t = read_dims_dvips(b" llx=0 lly=0 urx=467 ury=87 rwi=1757 ").unwrap();
+        let i = t.info();
+        assert!(i.has_width && !i.has_height && i.has_bbox && !i.clip);
+        assert!((i.width - 175.7).abs() < 1e-9);
+        assert_eq!(i.bbox, [0.0, 0.0, 467.0, 87.0]);
+        assert_eq!(i.matrix, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        // quoted values, scales in percent, offsets, clip without a value
+        let t = read_dims_dvips(b"hscale='50' vscale=200 hoffset=3 voffset=-4 clip llx=1 rhi=20")
+            .unwrap();
+        let i = t.info();
+        assert!(i.clip && i.has_height && (i.height - 2.0).abs() < 1e-9);
+        assert_eq!(i.matrix, [0.5, 0.0, 0.0, 2.0, 3.0, -4.0]);
+        assert_eq!(i.bbox, [1.0, 0.0, 0.0, 0.0]);
+        // an unknown key or a missing value: the special fails
+        assert!(read_dims_dvips(b"width=3").is_none());
+        assert!(read_dims_dvips(b"rwi=").is_none());
+        assert_eq!(
+            parse_filename(b"'a b.eps' llx=1"),
+            Some((&b"a b.eps"[..], &b" llx=1"[..]))
+        );
+        assert_eq!(
+            parse_filename(b"f.eps llx=1"),
+            Some((&b"f.eps"[..], &b" llx=1"[..]))
+        );
+        assert_eq!(parse_filename(b"\"f.eps"), None);
     }
 
     #[test]
