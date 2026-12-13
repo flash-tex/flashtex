@@ -2334,6 +2334,74 @@ fn an_undefined_name_converges() {
     }
 }
 
+/// #2835 in a file opened after the edit. An edit that changes how many
+/// names the run looks up and never defines changes the string count, so
+/// the file's name has another string number in each run. A token-list
+/// level above the file's that is not a macro's (a backed-up token,
+/// `\everypar`) keeps that number in `name`: pdftex.web's
+/// `begin_token_list` sets `name` only for a macro, and TeX reads it only
+/// for one (§314). The runs still converge inside the file. The file is
+/// read with the primitive `\@@input` and the sections' fonts are loaded
+/// before the edit: LaTeX's `\input` and a newly loaded font define a
+/// name after the dead ones, which takes another hash position (#2851's
+/// limit). (Review lane x-review-6.)
+#[test]
+fn an_undefined_name_converges_in_a_later_file() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("dead-name-later-file");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        // (the fonts the sections use, loaded before the edit)
+        s.push_str("\\section{Intro}\n");
+        s.push_str(&para(0, "eta"));
+        // (one lookup per word: the runs' string counts differ)
+        for w in word.split(' ') {
+            s.push_str(&format!(
+                "{{\\expandafter\\ifx\\csname probe@{w}\\endcsname\\relax\\fi}}%\n"
+            ));
+        }
+        s.push_str("\\makeatletter\\@@input part.tex \\makeatother\n\\end{document}\n");
+        s
+    };
+    let mut part = String::new();
+    for k in 0..6 {
+        part.push_str(&format!("\\section{{Part {k}}}\n"));
+        for i in 0..6 {
+            part.push_str(&para(k * 6 + i, "eta"));
+        }
+    }
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc("alpha")), ("part.tex", &part)],
+            "settle",
+        );
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    for word in ["beta gamma delta", "alpha", "epsilon zeta"] {
+        let r = compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc(word)), ("part.tex", &part)],
+            word,
+        );
+        eprintln!("{word}: converged_at {}", field(&r, "converged_at"));
+        assert!(r.contains("\"mode\":\"incremental\""), "{word}: {r}");
+        assert_ne!(field(&r, "converged_at"), "null", "{word}: {r}");
+    }
+}
+
 /// #2835: a font's identifier keeps the name of the control sequence that
 /// loaded it (pdftex.web §1257's `font_id_text`). A one-character name's
 /// is the character's number, below 256, while a longer name spelled
@@ -3243,7 +3311,7 @@ fn a_spliced_journal_keeps_the_files_read_before_the_end() {
                 s.push_str(&p);
             }
             if i == 150 {
-                // the primitive: one open of the file (LaTeX's `\\input`
+                // the primitive: one open of the file (LaTeX's `\input`
                 // tests for it first, a second journal entry)
                 s.push_str("\\csname @@input\\endcsname tail.tex\n\n");
             }

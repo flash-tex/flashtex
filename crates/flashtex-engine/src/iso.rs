@@ -3215,6 +3215,12 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             // a file level's name: its file name's string (pdftex.web §303:
             // 0 the terminal, up to 17 a `\read`, 18 and 19 `\scantokens`)
             self.same_str("input name", x.name_field, y.name_field);
+        } else if x.state_field == TOKEN_LIST && x.index_field != MACRO {
+            // (not a macro's token list: `begin_token_list` never sets
+            // `name`, which keeps the level below's, and TeX reads it only
+            // for a macro's, pdftex.web §314. A file's below, opened after
+            // the edit, has another string number in each run when their
+            // string counts differ: review lane x-review-6)
         } else {
             // (a token list's: the control sequence of the macro it runs)
             self.eq("input name", x.name_field, y.name_field);
