@@ -724,7 +724,7 @@ mod tests {
         assert_eq!(vf.fonts[0].size, 0x0010_0000);
         assert_eq!(vf.fonts[1].font_id, -2);
         assert_eq!(vf.fonts[1].name, b"other");
-        assert_eq!(vf.packet(b'A' as i32).as_deref(), Some(&[b'B'][..]));
+        assert_eq!(vf.packet(b'A' as i32).as_deref(), Some(&b"B"[..]));
         assert_eq!(
             vf.packet(0x41000).as_deref(),
             Some(&[op::PUSH, op::POP][..])
@@ -772,7 +772,7 @@ mod tests {
         // without the signature ("VF file may be corrupt") the file is
         // read on from its second byte: here a packet for `A`
         let vf = Vf::parse(&[0, 1, b'A', 0, 0, 0, b'B', op::POST]).unwrap();
-        assert_eq!(vf.packet(b'A' as i32).as_deref(), Some(&[b'B'][..]));
+        assert_eq!(vf.packet(b'A' as i32).as_deref(), Some(&b"B"[..]));
         assert!(Vf::parse(&[op::POST]).is_err());
     }
 
