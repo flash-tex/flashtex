@@ -422,6 +422,280 @@ enum FuzzStep {
     Revert {
         to: usize,
     },
+    /// Files written (`Some`) or removed (`None`), then splices made, on
+    /// disk, in one step (FLASHTEX_FUZZ_REAL: a file added with the
+    /// `\input` of it, or taken out with it).
+    Files {
+        write: Vec<(String, Option<String>)>,
+        splices: Vec<(String, usize, usize, String)>,
+    },
+}
+
+/// `texts` after `s` (a `Splice` or `Files`; offsets clamped to char
+/// boundaries as a replay clamps them).
+fn fuzz_apply(texts: &[(String, String)], s: &FuzzStep) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = texts.to_vec();
+    let splice = |v: &mut Vec<(String, String)>, file: &str, at: usize, del: usize, ins: &str| {
+        let i = match v.iter().position(|(f, _)| f == file) {
+            Some(i) => i,
+            None => {
+                v.push((file.to_string(), String::new()));
+                v.len() - 1
+            }
+        };
+        let t = &mut v[i].1;
+        let mut a = at.min(t.len());
+        while !t.is_char_boundary(a) {
+            a -= 1;
+        }
+        let mut e = (a + del).min(t.len());
+        while !t.is_char_boundary(e) {
+            e += 1;
+        }
+        t.replace_range(a..e, ins);
+    };
+    match s {
+        FuzzStep::Splice {
+            file,
+            at,
+            delete,
+            insert,
+            ..
+        } => splice(&mut v, file, *at, *delete, insert),
+        FuzzStep::Files { write, splices } => {
+            for (f, t) in write {
+                v.retain(|(g, _)| g != f);
+                if let Some(t) = t {
+                    v.push((f.clone(), t.clone()));
+                }
+            }
+            for (f, at, del, ins) in splices {
+                splice(&mut v, f, *at, *del, ins);
+            }
+        }
+        FuzzStep::Revert { .. } => unreachable!(),
+    }
+    let main = v[0].0.clone();
+    v[1..].sort();
+    debug_assert_eq!(v[0].0, main);
+    v
+}
+
+/// FLASHTEX_FUZZ_REAL: an editor's edits rather than a keystroke's -- a
+/// burst of words typed, a block of lines pasted or cut, a selection
+/// deleted across an environment's `\begin` or `\end`, a preamble line
+/// (a package, a length, a class option), a file added with its `\input`
+/// or taken out with it, a file an `\InputIfFileExists` looks for made or
+/// removed (its name's case changed, for a case-insensitive volume).
+/// `None`: nowhere to make one.
+fn fuzz_real_step(
+    rng: &mut Rng,
+    texts: &[(String, String)],
+    main: &str,
+    fi: usize,
+    labels: &mut usize,
+    wire: bool,
+) -> Option<FuzzStep> {
+    let (file, text) = &texts[fi];
+    if file.ends_with(".bib") {
+        return None;
+    }
+    let body = if file == main {
+        text.find("\\begin{document}").map_or(0, |i| i + 16)
+    } else {
+        0
+    };
+    let end = text.find("\\end{document}").unwrap_or(text.len());
+    let step = |at: usize, delete: usize, insert: String| FuzzStep::Splice {
+        file: file.clone(),
+        at,
+        delete,
+        insert,
+        wire,
+    };
+    let lines: Vec<usize> = std::iter::once(body)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .filter(|&i| i >= body && i < end)
+        .collect();
+    let pick = |rng: &mut Rng, v: &[usize]| -> Option<usize> {
+        (!v.is_empty()).then(|| v[rng.below(v.len())])
+    };
+    const WORDS: [&str; 12] = [
+        "lorem", "ipsum", "dolor", "sit", "amet", "consectetur", "adipiscing", "elit",
+        "sed", "do", "eiusmod", "tempor",
+    ];
+    match rng.below(100) {
+        // a burst of words typed after a word
+        k if k < 22 => {
+            let ends: Vec<usize> = (body.max(1)..end)
+                .filter(|&i| {
+                    let b = text.as_bytes();
+                    b[i - 1].is_ascii_alphabetic() && b[i] == b' '
+                })
+                .collect();
+            let at = pick(rng, &ends)?;
+            let n = 1 + rng.below(8);
+            let ins: String = (0..n)
+                .map(|_| format!(" {}", WORDS[rng.below(WORDS.len())]))
+                .collect();
+            Some(step(at, 0, ins))
+        }
+        // a block of lines pasted (from this file or another source)
+        k if k < 40 => {
+            let (sf, st) = &texts[rng.below(texts.len())];
+            if sf.ends_with(".bib") {
+                return None;
+            }
+            let sb = if sf == main {
+                st.find("\\begin{document}").map_or(0, |i| i + 16)
+            } else {
+                0
+            };
+            let se = st.find("\\end{document}").unwrap_or(st.len());
+            let sl: Vec<usize> = std::iter::once(sb)
+                .chain(st.match_indices('\n').map(|(i, _)| i + 1))
+                .filter(|&i| i >= sb && i < se)
+                .collect();
+            if sl.len() < 2 {
+                return None;
+            }
+            let a = rng.below(sl.len() - 1);
+            let b = (a + 1 + rng.below(8)).min(sl.len() - 1);
+            let block = st[sl[a]..sl[b]].to_string();
+            let at = pick(rng, &lines)?;
+            Some(step(at, 0, block))
+        }
+        // a block of lines cut
+        k if k < 52 => {
+            if lines.len() < 2 {
+                return None;
+            }
+            let a = rng.below(lines.len() - 1);
+            let b = (a + 1 + rng.below(6)).min(lines.len() - 1);
+            Some(step(lines[a], lines[b] - lines[a], String::new()))
+        }
+        // a selection deleted across an environment's begin or end
+        k if k < 62 => {
+            let marks: Vec<usize> = text
+                .match_indices("\\begin{")
+                .chain(text.match_indices("\\end{"))
+                .map(|(i, _)| i)
+                .filter(|&i| i >= body && i < end)
+                .collect();
+            let m = pick(rng, &marks)?;
+            let close = m + text[m..].find('}')? + 1;
+            let mut a = m.saturating_sub(1 + rng.below(120)).max(body);
+            while !text.is_char_boundary(a) {
+                a -= 1;
+            }
+            let mut b = (close + rng.below(80)).min(end);
+            while !text.is_char_boundary(b) {
+                b += 1;
+            }
+            Some(step(a, b - a, String::new()))
+        }
+        // a preamble line
+        k if k < 74 && file == main && body > 0 => {
+            const PRE: [&str; 9] = [
+                "\\usepackage{xcolor}\n",
+                "\\usepackage{microtype}\n",
+                "\\setlength{\\parskip}{4pt plus 1pt}\n",
+                "\\renewcommand{\\baselinestretch}{1.15}\n",
+                "\\usepackage{lipsum}\n",
+                "\\usepackage[T1]{fontenc}\n",
+                "\\setlength{\\parindent}{0pt}\n",
+                "\\usepackage{booktabs}\n",
+                "\\AtBeginDocument{\\small}\n",
+            ];
+            let dc = text.find("\\documentclass");
+            // (a class option, sometimes: 11pt put in or taken out)
+            if let Some(dc) = dc.filter(|_| rng.chance(25)) {
+                let line_end = dc + text[dc..].find('\n')?;
+                let l = &text[dc..line_end];
+                return Some(if let Some(o) = l.find("11pt,") {
+                    step(dc + o, 5, String::new())
+                } else if let Some(o) = l.find('[') {
+                    step(dc + o + 1, 0, "11pt,".into())
+                } else {
+                    step(dc + 14, 0, "[11pt]".into())
+                });
+            }
+            let at = text[..body - 16].rfind('\n').map_or(0, |i| i + 1);
+            Some(step(at, 0, PRE[rng.below(PRE.len())].into()))
+        }
+        // a file added with its \input, or an added one taken out with it
+        k if k < 88 => {
+            let added: Vec<&String> = texts
+                .iter()
+                .map(|(f, _)| f)
+                .filter(|f| f.starts_with("fzfile"))
+                .collect();
+            if !added.is_empty() && rng.chance(40) {
+                let f = added[rng.below(added.len())].clone();
+                let stem = f.trim_end_matches(".tex");
+                let mut splices = vec![];
+                for (g, t) in texts {
+                    let pat = format!("\\input{{{stem}}}\n");
+                    if let Some(i) = t.find(&pat) {
+                        splices.push((g.clone(), i, pat.len(), String::new()));
+                    }
+                }
+                return Some(FuzzStep::Files {
+                    write: vec![(f, None)],
+                    splices,
+                });
+            }
+            *labels += 1;
+            let n = *labels;
+            let name = format!("fzfile{n}");
+            let at = pick(rng, &lines)?;
+            let content = format!(
+                "\\section{{Added {n}}}\\label{{fzadd{n}}}\nA paragraph of an added file, \
+                 with a reference to Section~\\ref{{fzadd{}}} and some words to wrap.\n",
+                1 + rng.below(n)
+            );
+            Some(FuzzStep::Files {
+                write: vec![(format!("{name}.tex"), Some(content))],
+                splices: vec![(file.clone(), at, 0, format!("\\input{{{name}}}\n"))],
+            })
+        }
+        // a file an \InputIfFileExists looks for: the test put in, or the
+        // file made (its name's case varied) or removed
+        _ => {
+            let has = texts.iter().any(|(_, t)| t.contains("\\InputIfFileExists{fzopt}"));
+            if !has {
+                let at = pick(rng, &lines)?;
+                return Some(step(
+                    at,
+                    0,
+                    "\\InputIfFileExists{fzopt}{}{\\textit{(no option file)}}\n".into(),
+                ));
+            }
+            let present: Vec<String> = texts
+                .iter()
+                .map(|(f, _)| f.clone())
+                .filter(|f| f.eq_ignore_ascii_case("fzopt.tex"))
+                .collect();
+            if let Some(f) = present.first().filter(|_| rng.chance(50)) {
+                return Some(FuzzStep::Files {
+                    write: vec![(f.clone(), None)],
+                    splices: vec![],
+                });
+            }
+            const NAMES: [&str; 3] = ["fzopt.tex", "FzOpt.tex", "FZOPT.tex"];
+            let mut write: Vec<(String, Option<String>)> =
+                present.into_iter().map(|f| (f, None)).collect();
+            *labels += 1;
+            write.push((
+                NAMES[rng.below(NAMES.len())].to_string(),
+                Some(format!("Option file version {}.\n", *labels)),
+            ));
+            Some(FuzzStep::Files {
+                write,
+                splices: vec![],
+            })
+        }
+    }
 }
 
 /// The document's editable sources: the main file and the `.tex` files
@@ -612,6 +886,10 @@ fn fuzz_step(
     done: usize,
     labels: &mut usize,
 ) -> FuzzStep {
+    // (a file taken out moves the others' places)
+    if last.is_some_and(|(f, _)| f >= texts.len()) {
+        *last = None;
+    }
     if done > 1 && rng.chance(12) {
         return FuzzStep::Revert {
             to: rng.below(done),
@@ -627,6 +905,16 @@ fn fuzz_step(
         Some((f, _)) => (f + 1 + rng.below(texts.len() - 1)) % texts.len(),
         None => rng.below(texts.len()),
     };
+    // FLASHTEX_FUZZ_REAL: an editor's edits, two steps in five (the draw
+    // only then, so that the default sequences stay as they were)
+    if std::env::var_os("FLASHTEX_FUZZ_REAL").is_some() && rng.chance(40) {
+        if let Some(s) = fuzz_real_step(rng, texts, main, fi, labels, wire) {
+            if let FuzzStep::Splice { at, .. } = &s {
+                *last = Some((fi, *at));
+            }
+            return s;
+        }
+    }
     let (file, text) = &texts[fi];
     // the `.bib` keys, for citations
     let keys: Vec<String> = texts
@@ -1290,9 +1578,9 @@ fn fuzz_replay(
             ));
         }
         fuzz_compare(fh, &scratch.1, &view, &base, main, tools).map_err(|e| (0, e))?;
-        let files = fuzz_sources(&proj, main);
+        // (rescanned each step: FLASHTEX_FUZZ_REAL adds and removes files)
         let read_all = || -> Vec<(String, String)> {
-            files
+            fuzz_sources(&proj, main)
                 .iter()
                 .map(|f| (f.clone(), std::fs::read_to_string(proj.join(f)).unwrap()))
                 .collect()
@@ -1333,7 +1621,37 @@ fn fuzz_replay(
                     }
                 }
                 FuzzStep::Revert { to } => {
-                    for (f, t) in &history[(*to).min(history.len() - 1)] {
+                    let snap = &history[(*to).min(history.len() - 1)];
+                    for f in fuzz_sources(&proj, main) {
+                        if !snap.iter().any(|(g, _)| *g == f) {
+                            let _ = std::fs::remove_file(proj.join(f));
+                        }
+                    }
+                    for (f, t) in snap {
+                        std::fs::write(proj.join(f), t).unwrap();
+                    }
+                }
+                FuzzStep::Files { write, splices } => {
+                    for (f, t) in write {
+                        match t {
+                            Some(t) => std::fs::write(proj.join(f), t).unwrap(),
+                            None => {
+                                let _ = std::fs::remove_file(proj.join(f));
+                            }
+                        }
+                    }
+                    for (f, at, del, ins) in splices {
+                        let text = std::fs::read_to_string(proj.join(f)).unwrap_or_default();
+                        let mut at = (*at).min(text.len());
+                        while !text.is_char_boundary(at) {
+                            at -= 1;
+                        }
+                        let mut end = (at + del).min(text.len());
+                        while !text.is_char_boundary(end) {
+                            end += 1;
+                        }
+                        let mut t = text.clone();
+                        t.replace_range(at..end, ins);
                         std::fs::write(proj.join(f), t).unwrap();
                     }
                 }
@@ -1446,6 +1764,13 @@ pub fn run(fh: &dyn FuzzHost, roots: &[PathBuf], defaults: &[&str]) {
     let first = env_n("FLASHTEX_FUZZ_SEED", 1);
     let seeds = env_n("FLASHTEX_FUZZ_SEEDS", 1);
     let steps_n = env_n("FLASHTEX_FUZZ_STEPS", 8) as usize;
+    // FLASHTEX_FUZZ_ROOTS: more directories of fixture directories, before
+    // the host's own (colon-separated; documents outside the repository)
+    let extra: Vec<PathBuf> = std::env::var_os("FLASHTEX_FUZZ_ROOTS")
+        .map(|v| std::env::split_paths(&v).collect())
+        .unwrap_or_default();
+    let roots: Vec<PathBuf> = extra.into_iter().chain(roots.iter().cloned()).collect();
+    let roots = roots.as_slice();
     let find = |doc: &str| -> PathBuf {
         roots
             .iter()
@@ -1505,23 +1830,8 @@ pub fn run(fh: &dyn FuzzHost, roots: &[PathBuf], defaults: &[&str]) {
                 let texts = history.last().unwrap().clone();
                 let s = fuzz_step(&mut rng, &texts, main, &mut last, k + 1, &mut labels);
                 let next = match &s {
-                    FuzzStep::Splice {
-                        file,
-                        at,
-                        delete,
-                        insert,
-                        ..
-                    } => texts
-                        .iter()
-                        .map(|(f, t)| {
-                            let mut t = t.clone();
-                            if f == file {
-                                t.replace_range(*at..(*at + delete).min(t.len()), insert);
-                            }
-                            (f.clone(), t)
-                        })
-                        .collect(),
                     FuzzStep::Revert { to } => history[*to].clone(),
+                    s => fuzz_apply(&texts, s),
                 };
                 history.push(next);
                 steps.push(s);
