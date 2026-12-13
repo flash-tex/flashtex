@@ -1724,6 +1724,30 @@ fn fuzz_compare(
     main: &str,
     tools: bool,
 ) -> Result<(), String> {
+    // (a document whose `.aux` never settles -- tikzmark's positions that
+    // move the picture they mark -- stops its passes where they repeat, so
+    // what it ends with depends on the `.aux` it started from: a scratch
+    // compile from the output directory as the compile found it, `pre`, is
+    // the one to match when the one from its end differs)
+    let r = fuzz_compare_from(host, sock, view, base, main, tools, false);
+    if r.is_err() && base.join("pre").is_dir() {
+        if let Ok(()) = fuzz_compare_from(host, sock, view, base, main, tools, true) {
+            return Ok(());
+        }
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fuzz_compare_from(
+    host: &dyn FuzzHost,
+    sock: &Path,
+    view: &View,
+    base: &Path,
+    main: &str,
+    tools: bool,
+    from_pre: bool,
+) -> Result<(), String> {
     let (proj, out) = (base.join("a/proj"), base.join(outdir("a")));
     let (proj, out) = (proj.as_path(), out.as_path());
     // (`b` and `c` by turns: the scratch host holds one document, so a
@@ -1754,7 +1778,7 @@ fn fuzz_compare(
         const LINE: &[u8] = b"==> Fatal error occurred, no output PDF file produced!";
         l.windows(LINE.len()).any(|w| w == LINE)
     });
-    if fatal && base.join("pre").is_dir() {
+    if (fatal || from_pre) && base.join("pre").is_dir() {
         let _ = std::fs::remove_dir_all(&o2);
         copy_dir(&base.join("pre"), &o2);
         // (FLASHTEX_FUZZ_INPLACE: the sources as they are now)
