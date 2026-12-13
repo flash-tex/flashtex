@@ -72,6 +72,19 @@ final class BridgeSession {
     private var relaunchWork: [Child: DispatchWorkItem] = [:]
     /// `terminate()` was called: no child is relaunched afterwards.
     private(set) var detached = false
+    /// Every session alive in this process (weakly), so that a window can see
+    /// that another already holds the app's one capture store (#2151).
+    private static let live = NSHashTable<BridgeSession>.weakObjects()
+    /// This session runs the bridge on `storeDirectory`, or will relaunch it:
+    /// it is that store's owner in this app.
+    var claimsStore: Bool { !detached && (running || relaunching == .bridge || relaunchWork[.bridge] != nil) }
+    /// Some session of this app claims `storeDirectory` (see `claimsStore`). A
+    /// second bridge on the same store only exits with `store_in_use` and
+    /// goes through the relaunch backoff.
+    static func storeClaimed(_ storeDirectory: URL) -> Bool {
+        let dir = storeDirectory.standardizedFileURL.path
+        return live.allObjects.contains { $0.claimsStore && $0.storeDirectory.standardizedFileURL.path == dir }
+    }
     /// After an automatic relaunch and its reconciliation: which child, and a
     /// one-line summary the shell may show (captures reported uncertain,
     /// destination restored or lost, reconciliation actions).
@@ -131,6 +144,7 @@ final class BridgeSession {
         client = c
         bind(self)
         status = "attached: \(executable.lastPathComponent)"
+        Self.live.add(self)
     }
 
     /// Launches the bridge and returns it with a binder: once bound, its events
@@ -174,7 +188,10 @@ final class BridgeSession {
             note(status)
             // `expectedApplication` is kept: an adoption the editor performs while
             // the bridge is down is recognized after the relaunch, not sent as an edit.
-            scheduleRelaunch(.bridge, afterExit: code)
+            // One stopped for not answering relaunches whatever its status.
+            let unresponsive = restartingUnresponsiveBridge
+            restartingUnresponsiveBridge = false
+            scheduleRelaunch(.bridge, afterExit: unresponsive && code == 0 ? SIGTERM : code)
         }
         onChange()
     }
@@ -282,7 +299,8 @@ final class BridgeSession {
             guard let launch = ledgerLaunch, let context = documentContext ?? shadowContext() else { return }
             let source = context.currentSource()
             let outcome = await openLedger(executable: launch.executable, arguments: launch.arguments, store: launch.store,
-                                           path: context.path, currentText: source.text, currentRevision: source.revision)
+                                           path: context.path, currentText: source.text, currentRevision: source.revision,
+                                           currentSource: context.currentSource)
             guard !detached else { return }
             relaunchCount[.ledger, default: 0] += 1
             note("relaunched \(launch.executable.lastPathComponent) (relaunch \(relaunchCount[.ledger]!)): \(ledgerStatus)")
@@ -457,8 +475,19 @@ final class BridgeSession {
 
     /// Launches the helper on `store` and aligns it with the editor. Returns
     /// the revision the editor must be at (only ever advancing it).
+    ///
+    /// `currentText` and `currentRevision` are the source as the open began,
+    /// which decides whose text stands (the buffer's, or a durable document
+    /// with receipts owed). `currentSource` reads the source as it is now:
+    /// the helper takes a while to start and answer, `durable` is nil until
+    /// it has, and `edited` persists nothing without it, so what the user
+    /// types meanwhile is written to the store here (`followSource`). Without
+    /// it those edits were lost to the store, which then "matched the buffer"
+    /// at the same revision number with the older text, and the next edit or
+    /// capture found it diverged.
     func openLedger(executable: URL, arguments: [String] = [], store: URL, path: String,
-                    currentText: String, currentRevision: Int, timeout: TimeInterval = 15) async -> LedgerOpen {
+                    currentText: String, currentRevision: Int,
+                    currentSource: (() -> (text: String, revision: Int))? = nil, timeout: TimeInterval = 15) async -> LedgerOpen {
         ledger?.terminate()
         ledger = nil
         ledgerError = nil
@@ -476,10 +505,12 @@ final class BridgeSession {
             let st = try await l.status(timeout: timeout)
             for tx in st.pendingReceipts { transactions[tx.edit.editId] = tx }
             guard let existing = st.document else {
-                durable = try await l.initialize(.init(projectId: projectId, path: path, revision: currentRevision, text: currentText))
-                ledgerStatus = "edit ledger: fresh store at revision \(currentRevision)"
+                let made = try await l.initialize(.init(projectId: projectId, path: path, revision: currentRevision, text: currentText))
+                let doc = try await followSource(l, from: made, atLeast: currentRevision, source: currentSource)
+                durable = doc
+                ledgerStatus = "edit ledger: fresh store at revision \(doc.revision)"
                 onChange()
-                return .fresh(revision: currentRevision)
+                return .fresh(revision: doc.revision)
             }
             guard existing.projectId == projectId, existing.path == path else {
                 ledgerError = "edit ledger store holds \(existing.projectId)/\(existing.path), not \(projectId)/\(path)"
@@ -489,8 +520,17 @@ final class BridgeSession {
             }
             durable = existing
             if existing.text == currentText {
-                let target = max(existing.revision, currentRevision)
-                try await alignStore(to: target)
+                let target: Int
+                if let currentSource {
+                    // The store and the buffer agreed when the open began: what was typed since is an ordinary edit.
+                    durable = nil
+                    let doc = try await followSource(l, from: existing, atLeast: currentRevision, source: currentSource)
+                    durable = doc
+                    target = doc.revision
+                } else {
+                    target = max(existing.revision, currentRevision)
+                    try await alignStore(to: target)
+                }
                 ledgerStatus = "edit ledger: store matches the buffer at revision \(target)"
                 onChange()
                 return .aligned(revision: target)
@@ -504,9 +544,17 @@ final class BridgeSession {
                 return .adoptDurable(text: existing.text, revision: target)
             }
             // No receipts owed: the buffer (the user's current source) replaces the durable text.
-            durable = try await l.replaceDocument(expectedRevision: existing.revision, expectedSha256: existing.sourceSha256, text: currentText)
-            let target = max(durable!.revision, currentRevision)
-            try await alignStore(to: target)
+            let target: Int
+            if let currentSource {
+                durable = nil
+                let doc = try await followSource(l, from: existing, atLeast: currentRevision, source: currentSource)
+                durable = doc
+                target = doc.revision
+            } else {
+                durable = try await l.replaceDocument(expectedRevision: existing.revision, expectedSha256: existing.sourceSha256, text: currentText)
+                target = max(durable!.revision, currentRevision)
+                try await alignStore(to: target)
+            }
             ledgerStatus = "edit ledger: buffer replaced the stored document (revision \(target))"
             onChange()
             return .bufferReplacedStore(revision: target)
@@ -517,6 +565,29 @@ final class BridgeSession {
             note(ledgerStatus)
             onChange()
             return .unavailable(ledgerError!)
+        }
+    }
+
+    /// Brings the store from `start` to the editor's source as it is now, and
+    /// to revision `atLeast` (`openLedger`). The source is read again after
+    /// every await, and the caller sets `durable` to the result in the same
+    /// turn, so no edit falls between the two: until then `durable` is nil and
+    /// `edited` persists nothing. Without a `source` only the revision moves.
+    private func followSource(_ l: EditLedgerClient, from start: EditLedgerV1.Document, atLeast: Int,
+                              source: (() -> (text: String, revision: Int))?) async throws -> EditLedgerV1.Document {
+        var doc = start
+        var steps = 0
+        while true {
+            let now = source?()
+            if let now, now.text != doc.text {
+                doc = try await l.replaceDocument(expectedRevision: doc.revision, expectedSha256: doc.sourceSha256, text: now.text)
+            } else if doc.revision < max(atLeast, now?.revision ?? atLeast) {
+                doc = try await l.replaceDocument(expectedRevision: doc.revision, expectedSha256: doc.sourceSha256, text: doc.text)
+            } else {
+                return doc
+            }
+            steps += 1
+            if steps > 10_000 { throw LineProcessFailure.undecodable("revision alignment exceeded 10000 steps") }
         }
     }
 
@@ -537,8 +608,11 @@ final class BridgeSession {
     /// the rename may or may not have completed) and re-reads the durable state.
     private func reopenLedger(timeout: TimeInterval = 15) async -> Bool {
         guard let launch = ledgerLaunch else { return false }
-        ledger?.terminate()
-        ledger = nil
+        let old = ledger
+        ledger = nil // (its exit, if still to come, is not ours: no relaunch)
+        // One that stopped answering (`ledgerApplyTimeout`) may still run and
+        // hold the store's lock: it is gone before the new one opens the store.
+        await old?.terminateAndWait()
         ledgerError = nil
         do {
             var events: ((EditLedgerClient.Event) -> Void)?
@@ -837,8 +911,24 @@ final class BridgeSession {
     private(set) var pendingTransaction: Transaction?
     /// Bridge edits held back until the pending receipt is acknowledged.
     private var deferredEdits: [TransferV1.DocumentEdit] = []
+    var deferredEditCount: Int { deferredEdits.count }
     /// Whole-document adoption the shell is about to perform (not an ordinary edit).
     private var expectedAdoption: String?
+
+    /// The longest the helper may take to commit one approved edit. A helper
+    /// that is alive but does not answer is then handled as one whose reply
+    /// was lost: it is stopped and the store reopened to read what is durable
+    /// (`reopenLedger`), so the approval ends either way.
+    var ledgerApplyTimeout: TimeInterval = 30
+    /// The longest the bridge may take to acknowledge `capture_applied`. A
+    /// bridge that is alive but does not answer is restarted
+    /// (`restartUnresponsiveBridge`): the receipt is then in flight at an exit,
+    /// which the relaunch settles from the edit ledger, and the reopen carries
+    /// the newest text (the edits held back meanwhile).
+    var receiptTimeout: TimeInterval = 30
+    /// The bridge is being restarted because it stopped answering: its exit
+    /// relaunches it whatever its status (a clean exit at SIGTERM too).
+    private var restartingUnresponsiveBridge = false
 
     /// Step 3 (helper side): commits the verified edit durably — source and
     /// applied ID together, fsynced — and returns the durable document the
@@ -852,7 +942,7 @@ final class BridgeSession {
             throw LedgerError.alreadyApplied(edit.editId)
         }
         do {
-            let applied = try await l.apply(edit)
+            let applied = try await l.apply(edit, timeout: ledgerApplyTimeout)
             durable = applied.document
             transactions[edit.editId] = .init(edit: edit, receipt: applied.receipt, documentBefore: nil,
                                               documentAfterSha256: applied.document.sourceSha256, confirmed: false)
@@ -973,9 +1063,19 @@ final class BridgeSession {
     }
 
     private func sendApplied(_ receipt: TransferV1.CaptureApplied) {
-        client.send(.captureApplied, receipt, as: TransferV1.CaptureApplied.self) { [weak self] result in
+        let c = client
+        c.send(.captureApplied, receipt, as: TransferV1.CaptureApplied.self, timeout: receiptTimeout) { [weak self] result in
             guard let self else { return }
             switch result {
+            case .failure(.timeout(let s)):
+                // Alive but not answering: whether it recorded the receipt is
+                // unknown, and every edit typed meanwhile is held back for it.
+                // The receipt stays in flight; the restart settles it.
+                if var tx = self.pendingTransaction { tx.lastFailure = LineProcessFailure.timeout(s).text; self.pendingTransaction = tx }
+                self.setCapture(receipt.captureId, .applied, "durable locally; the bridge did not acknowledge the receipt within \(Int(s)) s; restarting it")
+                self.status = "capture_applied unanswered for \(Int(s)) s — restarting the bridge to settle the receipt from the edit ledger"
+                self.note(self.status)
+                if self.client === c { self.restartUnresponsiveBridge(c) }
             case .success(let ack):
                 self.pendingTransaction = nil
                 self.transactionTrace.append("confirmed")
@@ -992,6 +1092,16 @@ final class BridgeSession {
             }
             self.onChange()
         }
+    }
+
+    /// Stops a bridge that is alive but does not answer. Its exit takes the
+    /// crash path (`handle(.exited)` → `scheduleRelaunch` → `relaunch`): the
+    /// receipt in flight is marked uncertain and settled from the edit ledger
+    /// (`markInFlightUncertain`, `reconcile`), the held-back edits are dropped
+    /// and the document is reopened with the newest text.
+    private func restartUnresponsiveBridge(_ c: BridgeClient) {
+        restartingUnresponsiveBridge = true
+        Task { await c.terminateAndWait() }
     }
 
     /// Exact bridge acknowledgement → helper drops the recovery snapshot.

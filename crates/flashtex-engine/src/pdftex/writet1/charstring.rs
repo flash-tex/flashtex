@@ -175,11 +175,8 @@ enum Owner {
 impl Owner {
     fn error(&self, msg: impl std::fmt::Display) -> Fail {
         match self {
-            Owner::Subr(s) => Fail(format!("Subr ({s}): {msg}")),
-            Owner::Glyph(n) => Fail(format!(
-                "CharString (/{}): {msg}",
-                String::from_utf8_lossy(n)
-            )),
+            Owner::Subr(s) => Fail::from(format!("Subr ({s}): {msg}")),
+            Owner::Glyph(n) => Fail::of(&[b"CharString (/", n, format!("): {msg}").as_bytes()]),
         }
     }
 }
@@ -221,7 +218,7 @@ impl Stack {
     #[inline]
     fn pop(&mut self, n: i32) -> Result<()> {
         if (self.values.len() as i64) < i64::from(n) {
-            return Err(Fail(format!(
+            return Err(Fail::from(format!(
                 "CharString: invalid access ({n}) to stack ({} entries)",
                 self.values.len()
             )));
@@ -233,7 +230,7 @@ impl Stack {
             // that is refused here.
             let grown = self.values.len() + n.unsigned_abs() as usize;
             if grown > CC_STACK_SIZE {
-                return Err(Fail(format!(
+                return Err(Fail::from(format!(
                     "CharString: invalid access ({n}) to stack ({} entries)",
                     self.values.len()
                 )));
@@ -461,6 +458,20 @@ impl Charstrings {
         self.glyphs.push(cs);
     }
 
+    /// Start the operand stack as `values` (writet1.c's `cc_stack`, as the
+    /// last font left it).
+    pub fn set_stack(&mut self, values: &[i32]) {
+        self.stack.clear();
+        for &v in values {
+            self.stack.push(v);
+        }
+    }
+
+    /// The operand stack, bottom first.
+    pub fn stack_values(&self) -> Vec<i32> {
+        self.stack.values.clone()
+    }
+
     /// Forget the glyphs (`t1_subset_charstrings` starts afresh).
     pub fn clear_glyphs(&mut self) {
         self.glyphs.clear();
@@ -609,7 +620,9 @@ impl Charstrings {
             Target::Subr(s) => {
                 let idx = usize::try_from(s).ok().filter(|&i| i < self.subrs.len());
                 let Some(idx) = idx else {
-                    return Err(Fail(format!("Subrs array: entry index out of range ({s})")));
+                    return Err(Fail::from(format!(
+                        "Subrs array: entry index out of range ({s})"
+                    )));
                 };
                 if !self.subrs[idx].valid {
                     return Ok(None);

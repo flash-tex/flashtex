@@ -26,6 +26,7 @@ use crate::pdftex::writefont::{
     FdEntry, FONTBBOX1_CODE, FONTNAME_CODE, FONT_KEYS, ITALIC_ANGLE_CODE, STEMV_CODE,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 const CHARSTRINGS: &[u8] = b"/CharStrings";
 const SUBRS: &[u8] = b"/Subrs";
@@ -60,8 +61,9 @@ pub(super) struct Embedded {
     pub length1: i32,
     pub length2: i32,
     /// Where the subset tag was written into `bytes` (the font name's
-    /// prefix), for a copy given another tag (`super::cache`).
-    pub tag_at: Option<usize>,
+    /// prefix) and how many of its bytes landed there, for a copy given
+    /// another tag (`super::cache`).
+    pub tag_at: Option<(usize, usize)>,
 }
 
 /// `writet1`'s body: embed `font` as `job` asks.
@@ -83,7 +85,6 @@ pub(super) fn embed(font: &[u8], job: Job, host: &mut dyn Host) -> Result<Embedd
         scan: true,
         synthetic: false,
         standard_encoding: false,
-        fontname_offset: 0,
         tag_at: None,
         length1: 0,
         length2: 0,
@@ -186,10 +187,9 @@ struct Type1<'a, 'h> {
     synthetic: bool,
     /// The font's `/Encoding` is StandardEncoding (`ENC_STANDARD`).
     standard_encoding: bool,
-    /// Where the font name's subset tag goes (`t1_fontname_offset`).
-    fontname_offset: i32,
-    /// Where the subset tag was written, from the start of `out.bytes`.
-    tag_at: Option<usize>,
+    /// Where the subset tag was written, from the start of `out.bytes`,
+    /// and how many of its bytes landed.
+    tag_at: Option<(usize, usize)>,
     length1: i32,
     length2: i32,
     cs: Charstrings,
@@ -230,7 +230,7 @@ impl Type1<'_, '_> {
     }
 
     fn line_error(&self, what: &str) -> Fail {
-        Fail(format!("{what}: `{}'", self.r.line.quoted()))
+        Fail::of(&[what.as_bytes(), b": `", self.r.line.quoted(), b"'"])
     }
 
     // --- the encrypted part --------------------------------------------
@@ -288,7 +288,7 @@ impl Type1<'_, '_> {
         if line.starts_with(b"/FontType") {
             let i = self.scan_num(b"FontType".len() + 1)?.0 as i32;
             if i != 1 {
-                return Err(Fail(format!("Type{i} fonts unsupported by pdfTeX")));
+                return Err(Fail::from(format!("Type{i} fonts unsupported by pdfTeX")));
             }
             return Ok(());
         }
@@ -340,7 +340,7 @@ impl Type1<'_, '_> {
             name.extend_from_slice(format!("-Extend_{}", self.fm.extend).as_bytes());
         }
         if self.fm.is_subsetted() {
-            self.fontname_offset = self.out.offset() + start as i32;
+            self.persist.fontname_offset = self.out.offset() + start as i32;
             let line = [&text[..start], b"ABCDEF+", &name, &text[p..]].concat();
             self.r.line.set_text(line);
         }
@@ -439,10 +439,11 @@ impl Type1<'_, '_> {
                 self.standard_encoding = true;
                 return Ok(standard_names());
             }
-            return Err(Fail(format!(
-                "cannot subset font (unknown predefined encoding `{}')",
-                String::from_utf8_lossy(&word)
-            )));
+            return Err(Fail::of(&[
+                b"cannot subset font (unknown predefined encoding `",
+                &word,
+                b"')",
+            ]));
         }
         // Two forms: `/Encoding [/a /b ...] readonly def`, or
         //     /Encoding 256 array 0 1 255 {1 index exch /.notdef put} for
@@ -623,11 +624,29 @@ impl Type1<'_, '_> {
             let fontname = self.fd.fontname.as_deref().unwrap_or_default();
             let tag = self.host.subset_tag(glyphs, fontname);
             self.fd.subset_tag = Some(tag);
-            let at = usize::try_from(self.fontname_offset - self.out.base).ok();
-            if let (true, Some(at)) = (self.fontname_offset != 0, at) {
-                if let Some(slot) = self.out.bytes.get_mut(at..at + 6) {
-                    slot.copy_from_slice(&tag);
-                    self.tag_at = Some(at);
+            // `strncpy(fb_array + t1_fontname_offset, subset_tag, 6)`. The
+            // offset is writet1.c's static: a font without `/FontName`
+            // before `/Encoding` has the previous subset font's, and pdfTeX
+            // writes the tag there, over whatever this font has at that
+            // place. Bytes past what is written so far are overwritten
+            // later, so only those that landed are kept for a cache replay.
+            let offset = self.persist.fontname_offset;
+            if offset == 0 {
+                // `assert(t1_fontname_offset != 0)`: pdfTeX aborts. We
+                // don't copy the crash (ruling 2026-11-01); the tag is not
+                // written and the run goes on with a warning.
+                let name = self.fm.ff_name.as_deref().unwrap_or(&self.fm.tfm_name);
+                let mut msg = b"Type 1 font file `".to_vec();
+                msg.extend_from_slice(name);
+                msg.extend_from_slice(
+                    b"': no /FontName before /Encoding, subset tag not written \
+                      (pdfTeX aborts here)",
+                );
+                self.host.warn(&msg);
+            } else if let Ok(at) = usize::try_from(offset - self.out.base) {
+                let n = write_tag(&mut self.out.bytes, at, &tag);
+                if n > 0 {
+                    self.tag_at = Some((at, n));
                 }
             }
         }
@@ -699,7 +718,9 @@ impl Type1<'_, '_> {
                 .ok()
                 .and_then(|i| self.cs.subrs.get_mut(i))
             else {
-                return Err(Fail(format!("Subrs array: entry index out of range ({n})")));
+                return Err(Fail::from(format!(
+                    "Subrs array: entry index out of range ({n})"
+                )));
             };
             if self.token_pair.is_none() {
                 self.token_pair = token_pair(&cs.data);
@@ -707,7 +728,7 @@ impl Type1<'_, '_> {
             *slot = cs;
         } else {
             if self.cs.glyphs.len() as i32 + 1 > self.dict.size {
-                return Err(Fail(format!(
+                return Err(Fail::from(format!(
                     "CharStrings dict: more entries than dict size ({})",
                     self.dict.size
                 )));
@@ -864,6 +885,18 @@ impl Type1<'_, '_> {
             }
             return Ok(());
         }
+        // writet1.c's `cc_stack`/`stack_ptr` are file statics that no font
+        // start resets (pdfTeX 1.40.29 writet1.c: `cs_init` and `writet1`
+        // leave them, only `cc_clear` empties them): the walks start on the
+        // stack the last font's walks left, and leave theirs to the next.
+        self.cs.set_stack(&self.persist.cc_stack);
+        let walked = self.mark_walks();
+        self.persist.cc_stack = self.cs.stack_values();
+        walked
+    }
+
+    /// The walks of [`Self::mark_glyphs`]: `.notdef`, then the glyph set.
+    fn mark_walks(&mut self) -> Result<()> {
         let mut env = MarkEnv {
             len_iv: self.len_iv,
             last_arg_other_subr3: &mut self.persist.last_arg_other_subr3,
@@ -871,10 +904,23 @@ impl Type1<'_, '_> {
             host: &mut *self.host,
         };
         self.cs.mark(&mut env, Target::Glyph(NOTDEF))?;
-        // the glyph set as it is now: a `seac` adds to it as the walks go
-        let glyphs: Vec<Vec<u8>> = env.glyph_set.iter().flatten().cloned().collect();
-        for glyph in &glyphs {
-            self.cs.mark(&mut env, Target::Glyph(glyph))?;
+        // libavl's traverser over the live tree: a `seac` adds its base and
+        // accent as the walks go, and after an insertion `avl_t_next`
+        // refreshes, so a name added after the current one is visited too
+        // (marking a glyph that is not in the font warns again: "glyph
+        // `acute' undefined" twice), one added before it is not
+        let mut cur: Option<Vec<u8>> = None;
+        loop {
+            let next = env.glyph_set.as_ref().and_then(|set| match &cur {
+                None => set.first().cloned(),
+                Some(c) => set
+                    .range::<[u8], _>((Bound::Excluded(c.as_slice()), Bound::Unbounded))
+                    .next()
+                    .cloned(),
+            });
+            let Some(glyph) = next else { break };
+            self.cs.mark(&mut env, Target::Glyph(&glyph))?;
+            cur = Some(glyph);
         }
         Ok(())
     }
@@ -945,6 +991,16 @@ impl Type1<'_, '_> {
     }
 }
 
+/// Write `tag` at `at` in `bytes`, as far as `bytes` goes; how many of its
+/// bytes landed.
+pub(super) fn write_tag(bytes: &mut [u8], at: usize, tag: &[u8]) -> usize {
+    let n = bytes.len().saturating_sub(at).min(tag.len());
+    if n > 0 {
+        bytes[at..at + n].copy_from_slice(&tag[..n]);
+    }
+    n
+}
+
 /// `isspace` in the C locale.
 fn is_c_space(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
@@ -994,7 +1050,7 @@ pub(super) mod tests {
         cipher::encrypt(Cipher::CHARSTRING, [0; 4].iter().chain(code).copied())
     }
 
-    const CLEAR: &[u8] = b"%!PS-AdobeFont-1.0: Test 001\n\
+    pub(in super::super) const CLEAR: &[u8] = b"%!PS-AdobeFont-1.0: Test 001\n\
         /FontType 1 def\n\
         /FontName /Test def\n\
         /UniqueID 5000000 def\n\
@@ -1043,8 +1099,13 @@ pub(super) mod tests {
     /// The font as a PFA: the private part encrypted after four zero
     /// bytes, in hexadecimal, then the zeros and `cleartomark`.
     pub(in super::super) fn pfa() -> Vec<u8> {
+        pfa_with(CLEAR)
+    }
+
+    /// [`pfa`] with another clear part.
+    pub(in super::super) fn pfa_with(clear: &[u8]) -> Vec<u8> {
         let sealed = cipher::encrypt(Cipher::EEXEC, [0; 4].into_iter().chain(private()));
-        let mut font = CLEAR.to_vec();
+        let mut font = clear.to_vec();
         for chunk in sealed.chunks(32) {
             for b in chunk {
                 font.extend_from_slice(format!("{b:02x}").as_bytes());
@@ -1066,6 +1127,17 @@ pub(super) mod tests {
     }
 
     fn embed_with(font: &[u8], typ: u16, slant: i32, glyphs: &[&str]) -> Result<Run> {
+        embed_after(font, typ, slant, glyphs, &mut Persist::default())
+    }
+
+    /// [`embed_with`] with writet1.c's statics as an earlier font left them.
+    fn embed_after(
+        font: &[u8],
+        typ: u16,
+        slant: i32,
+        glyphs: &[&str],
+        persist: &mut Persist,
+    ) -> Result<Run> {
         let mut fm = FmEntry::new();
         fm.typ = typ | F_TYPE1;
         fm.slant = slant;
@@ -1073,12 +1145,11 @@ pub(super) mod tests {
             gl_tree: Some(glyphs.iter().map(|g| g.as_bytes().to_vec()).collect()),
             ..Default::default()
         };
-        let mut persist = Persist::default();
         let mut host = TestHost::default();
         let job = Job {
             fm: &fm,
             fd: &mut fd,
-            persist: &mut persist,
+            persist,
             fb_base: 0,
         };
         let out = embed(font, job, &mut host)?;
@@ -1173,10 +1244,79 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_font_without_a_name_first_takes_the_last_fonts_tag_offset() {
+        // writet1.c's `t1_fontname_offset` is a static that only a subset
+        // font's `/FontName` line sets. A font whose `/FontName` comes after
+        // `/Encoding` has the tag written where the previous subset font's
+        // name was, over its own bytes there (pdfTeX 1.40.29 measured: two
+        // cmr10 subsets, the second with `/FontName` moved, its
+        // `/FontBBox {-40 -250` became `/FontBBox {RITJWY50`).
+        let mut persist = Persist::default();
+        let first = embed_after(&pfa(), F_SUBSETTED, 0, &["A"], &mut persist).unwrap();
+        let at = find(&first.out.bytes, b"XYZXYZ+Test").unwrap();
+        assert_eq!(persist.fontname_offset, at as i32);
+        let late = String::from_utf8(CLEAR.to_vec())
+            .unwrap()
+            .replace("/FontName /Test def\n", "")
+            .replace(
+                "readonly def\ncurrentfile",
+                "readonly def\n/FontName /Test def\ncurrentfile",
+            );
+        let second = embed_after(
+            &pfa_with(late.as_bytes()),
+            F_SUBSETTED,
+            0,
+            &["A"],
+            &mut persist,
+        )
+        .unwrap();
+        let bytes = &second.out.bytes;
+        // the tag is where the first font's was, the name keeps `ABCDEF+`
+        assert_eq!(&bytes[at..at + 6], b"XYZXYZ");
+        assert_eq!(second.out.tag_at, Some((at, 6)));
+        assert!(has(bytes, "/FontName /ABCDEF+Test def\n"));
+        // and the static now points at the second font's late name
+        let late_at = find(bytes, b"ABCDEF+Test").unwrap();
+        assert_eq!(persist.fontname_offset, late_at as i32);
+        // with no font before it, nothing is written
+        // (pdfTeX's assertion), and the run says so (ruling 2026-11-01)
+        let alone = embed_with(&pfa_with(late.as_bytes()), F_SUBSETTED, 0, &["A"]).unwrap();
+        assert_eq!(alone.out.tag_at, None);
+        assert_eq!(alone.host.warnings.len(), 1);
+        assert!(alone.host.warnings[0].contains("no /FontName before /Encoding"));
+        assert_ne!(&alone.out.bytes[at..at + 6], b"XYZXYZ");
+    }
+
+    #[test]
+    fn the_operand_stack_is_kept_from_font_to_font() {
+        // writet1.c's `cc_stack`/`stack_ptr` are statics that only
+        // `cc_clear` empties (#2408): an operand an earlier font's walks
+        // left is under `.notdef`'s `hsbw`, which takes exactly two.
+        let mut persist = Persist {
+            cc_stack: vec![7],
+            ..Persist::default()
+        };
+        // a font embedded whole is not walked: the stack stays
+        embed_after(&pfa(), 0, 0, &[], &mut persist).unwrap();
+        assert_eq!(persist.cc_stack, [7]);
+        let e = embed_after(&pfa(), F_SUBSETTED, 0, &["A"], &mut persist)
+            .err()
+            .unwrap();
+        assert_eq!(
+            e.0,
+            b"CharString (/.notdef): more arguments on stack (3) than required (2)"
+        );
+        // with an empty stack the walks end on it empty (`endchar` clears)
+        let mut persist = Persist::default();
+        embed_after(&pfa(), F_SUBSETTED, 0, &["A"], &mut persist).unwrap();
+        assert!(persist.cc_stack.is_empty());
+    }
+
+    #[test]
     fn a_truncated_font_is_an_error() {
         let mut font = pfa();
         font.truncate(CLEAR.len() + 40);
         let e = embed_with(&font, 0, 0, &[]).err().unwrap();
-        assert_eq!(e.0, "unexpected end of file");
+        assert_eq!(e.0, b"unexpected end of file");
     }
 }

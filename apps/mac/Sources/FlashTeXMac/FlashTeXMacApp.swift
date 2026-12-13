@@ -12,18 +12,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var launched = false
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // Each window with unsaved edits asks in turn, brought forward so
-        // the question names what you see; Cancel in any keeps the app open.
-        for model in windows.models {
-            guard Self.askBeforeQuitting(model) else { return .terminateCancel }
-        }
+        guard Self.confirmQuit(windows.models, ask: Self.askBeforeQuitting) else { return .terminateCancel }
         windows.beginTerminating()
         return .terminateNow
     }
 
-    /// The quit question for one window: true to go on quitting.
-    @MainActor static func askBeforeQuitting(_ model: ShellModel) -> Bool {
-        guard model.project.anyDirty, model.documentURL != nil || !model.activeText.isEmpty else { return true }
+    /// One window's answer to the quit question.
+    enum QuitAnswer: Equatable {
+        /// Saved, or nothing to save: go on quitting.
+        case goOn
+        /// Don't Save: its edits are discarded on purpose.
+        case discard
+        /// Cancel (or a save that did not complete): the app stays open.
+        case cancel
+    }
+
+    /// Each window with unsaved edits asks in turn (`ask`: the alert in the
+    /// app), brought forward so the question names what you see; Cancel in
+    /// any keeps the app open. True when every window agreed to quit.
+    ///
+    /// Don't Save holds that window's autosave at once: its timer would
+    /// otherwise fire while a later window's question is up (the main queue
+    /// is served in the modal panel's run-loop mode) and write the file, or
+    /// the untitled draft the next launch then recovers (S-REVIEW on #2442).
+    /// What Don't Save discards is discarded only once every window agreed:
+    /// Cancel in a later window leaves the earlier ones open, so they keep
+    /// their drafts and their autosave.
+    @MainActor static func confirmQuit(_ models: [ShellModel], ask: (ShellModel) -> QuitAnswer) -> Bool {
+        var discarded: [ShellModel] = []
+        for model in models {
+            switch ask(model) {
+            case .goOn: continue
+            case .discard:
+                model.holdAutosaveForQuit()
+                discarded.append(model)
+            case .cancel:
+                for m in discarded { m.releaseAutosaveHold() }
+                return false
+            }
+        }
+        for model in discarded {
+            // Every dirty member stays recoverable next launch (DirtySnapshots.swift); nothing is written to the files.
+            model.preserveDirtyBuffers(reason: "quit without saving")
+            model.discardUntitledDraft() // an untitled buffer's text was discarded on purpose (UntitledDrafts.swift)
+        }
+        return true
+    }
+
+    /// The quit question for one window.
+    @MainActor static func askBeforeQuitting(_ model: ShellModel) -> QuitAnswer {
+        guard quitNeedsAsking(model) else { return .goOn }
         ProjectWindows.shared.entry(for: model)?.window?.makeKeyAndOrderFront(nil)
         let dirty = model.project.listing.filter(\.isDirty).map(\.path)
         let alert = NSAlert()
@@ -55,14 +93,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if model.files.conflict != nil { model.resolveConflictPanel() }
                 }
             }
-            return allSaved && !model.project.anyDirty
-        case .alertSecondButtonReturn:
-            // Every dirty member stays recoverable next launch (DirtySnapshots.swift); nothing is written to the files.
-            model.preserveDirtyBuffers(reason: "quit without saving")
-            model.dropUntitledDraft() // an untitled buffer's text was discarded on purpose (UntitledDrafts.swift)
-            return true
-        default: return false
+            return allSaved && !model.project.anyDirty ? .goOn : .cancel
+        case .alertSecondButtonReturn: return .discard
+        default: return .cancel
         }
+    }
+
+    /// Whether quitting must ask about `model`'s unsaved edits. A background
+    /// autosave in flight is settled first (its reply waited for, as the
+    /// main-thread save was): the question names only edits that are really
+    /// unsaved, and Don't Save never answers it while a save it doesn't know
+    /// about is still writing them.
+    @MainActor static func quitNeedsAsking(_ model: ShellModel) -> Bool {
+        model.files.settleBackgroundSaves()
+        return model.project.anyDirty && (model.documentURL != nil || !model.activeText.isEmpty)
     }
 
     /// Held for the app's lifetime: without it App Nap and timer coalescing
@@ -75,6 +119,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// become an explicit conflict state, never a silent overwrite).
     func applicationDidBecomeActive(_ notification: Notification) {
         for model in windows.models { Task { @MainActor in await model.refreshDiskStatus() } }
+    }
+
+    /// Files opened from outside before the first window appeared (a
+    /// launch by a double-click in Finder): `launch` opens them into it.
+    private(set) var pendingOpen: [URL] = []
+
+    /// The files waiting for the first window, handed over once.
+    func takePendingOpen() -> [URL] { defer { pendingOpen = [] }; return pendingOpen }
+
+    /// Takes the open-documents Apple event (Finder, Open With, the Dock,
+    /// `open -a`) before NSApplication does: answered by SwiftUI, it opened
+    /// an empty window of its own and never the file (#2578).
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleOpenDocuments(_:withReplyEvent:)),
+                                                     forEventClass: AEEventClass(kCoreEventClass), andEventID: AEEventID(kAEOpenDocuments))
+    }
+
+    @objc func handleOpenDocuments(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
+        openFromOutside(ExternalOpen.fileURLs(in: event))
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) { openFromOutside(urls.filter(\.isFileURL)) }
+
+    /// Opens files from outside the app (ExternalOpen.swift); held until the
+    /// first window is up when the app is still launching.
+    func openFromOutside(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        guard launched else { pendingOpen += urls; return }
+        MainActor.assumeIsolated { _ = windows.openExternal(urls) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -190,7 +263,12 @@ struct FlashTeXMacApp: App {
         // The windows the last run had open (ProjectWindows.restore), unless
         // this launch was told what to open.
         if windows.showWindow == nil { windows.showWindow = { [openWindow] in openWindow(value: $0) } }
-        if ProjectWindows.restoresWindows() { windows.restore(windows.savedRestorable(), first: model) }
+        // Files the app was launched to open (a double-click in Finder):
+        // the first fills this window; then nothing else is reopened, as
+        // for FLASHTEX_OPEN, so the file you opened is the window in front.
+        let external = appDelegate.takePendingOpen()
+        if !external.isEmpty { windows.openExternal(external) }
+        else if ProjectWindows.restoresWindows() { windows.restore(windows.savedRestorable(), first: model) }
         // A paired iPad reconnects at launch without opening any window (mac-capture-fluid).
         if CaptureInboxFeature.autoAdvertise(pairs: nearby.pairs.count) { nearby.startAdvertising() }
         // Automation: open a secondary window at launch for evidence captures.

@@ -366,6 +366,9 @@ pub struct Spec {
     /// The document's persisted S₀ (`crate::s0file`): a run with no kept
     /// state for its command starts from it when it holds.
     pub s0_file: Option<PathBuf>,
+    /// What an incremental client holds (`crate::out::FrameDigests`): the
+    /// run sends only the page and form frames it does not.
+    pub held: Option<crate::out::HeldFrames>,
 }
 
 /// Where a run started.
@@ -674,6 +677,9 @@ impl Engine {
                         "the display list's source map is made in one run, not the other".into(),
                     );
                 }
+                // (the environment and kpathsea's configuration files: the
+                // point key holds the switches, not those; #2058)
+                m.key.check_config()?;
                 m.key.check(m.key.clock, line)?;
                 m.key.check_arm()?;
                 if let Some(d) = m.font_dirs {
@@ -1524,6 +1530,7 @@ impl Engine {
                 spec.dl,
                 spec.font_formats,
                 Some(self.font_cache.clone()),
+                spec.held,
             );
             o.compress = !spec.preview;
             Box::new(o)
