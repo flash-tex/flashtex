@@ -651,9 +651,12 @@ impl Globals {
     }
 
     /// `find_input_file` (texmfmp.c, XeTeX's): string `s` as UTF-8, looked
-    /// for in `-output-directory`, then as a TeX input.
+    /// for in `-output-directory`, then as a TeX input. `gettexstring`
+    /// gives a C string, so a name holding `^^@` ends at it (as
+    /// `Globals::raw_file_name`): `\filesize{^^@x.clo}` is the size of the
+    /// `.tex` kpathsea finds for "", as TeX Live's.
     fn find_input_file(&mut self, s: i32) -> Option<String> {
-        let name = crate::system::tex_string_utf8(self, s);
+        let name = crate::system::tex_c_string(self, s);
         let name = String::from_utf8_lossy(&name).into_owned();
         flashtex_engine::system::find_input(&name)
     }
@@ -743,7 +746,8 @@ impl Globals {
             flashtex_engine::system::note_whole_read(&path);
             flashtex_engine::pdftex::md5::digest(&data)
         } else {
-            let bytes = crate::system::tex_string_utf8(self, s);
+            // (`md5_append(&state, xname, strlen(xname))`)
+            let bytes = crate::system::tex_c_string(self, s);
             flashtex_engine::pdftex::md5::digest(&bytes)
         };
         if self.pool_ptr + 32 >= crate::generated::consts::pool_size {

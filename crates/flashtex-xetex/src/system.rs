@@ -1029,9 +1029,17 @@ impl Globals {
         self.name_of_file[..n].to_vec()
     }
 
-    /// The same as a `String` (a name that is not UTF-8 is read lossily).
+    /// `nameoffile + 1` as the C parts read it: a C string, so it ends at
+    /// the first 0 byte. A name holding `^^@` (U+0000, which `pack_file_name`
+    /// writes as a 0 byte) is looked up, opened and checked by the part
+    /// before it: `\input ^^@x.clo` asks kpathsea for "" and finds the
+    /// `.tex` of LaTeX's tools ("File ignored"), `\openout` of `a^^@b.txt`
+    /// writes `a` (measured with TL 2026 xetex). A name that is not UTF-8
+    /// is read lossily.
     pub(crate) fn raw_file_name(&self) -> String {
-        String::from_utf8_lossy(&self.raw_name_bytes()).into_owned()
+        let b = self.raw_name_bytes();
+        let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+        String::from_utf8_lossy(&b[..end]).into_owned()
     }
 
     /// Replace `name_of_file` by `name` (UTF-8), as web2c does after opening
@@ -2105,6 +2113,17 @@ pub fn command_line(args: &[String]) -> Vec<u8> {
         line.push(b' ');
     }
     line
+}
+
+/// `gettexstring(s)` as the C code that takes it reads it: a C string,
+/// so the bytes before the first `^^@` (`find_input_file`, `getmd5sum`'s
+/// `strlen`).
+pub fn tex_c_string(g: &Globals, s: i32) -> Vec<u8> {
+    let mut b = tex_string_utf8(g, s);
+    if let Some(end) = b.iter().position(|&c| c == 0) {
+        b.truncate(end);
+    }
+    b
 }
 
 /// The bytes of pool string `s` as UTF-8 (texmfmp.c's XeTeX
