@@ -2911,7 +2911,10 @@ fn a_first_warning_does_not_stop_convergence() {
             body.push_str(&format!(
                 "\\typeout{{Part {i}}}\\section{{Part {i}}}\\label{{p{i}}}\n"
             ));
-            if later && i == 20 {
+            // (on a page after the convergence point, which is page 11:
+            // the jump that takes the warning out carries the old run's
+            // raise of `history` through `changes/history.ch`'s counts)
+            if later && i == 22 {
                 body.push_str(&format!("Words{wide}\n\n"));
             }
             for _ in 0..4 {
@@ -2995,9 +2998,15 @@ fn a_first_warning_does_not_stop_convergence() {
         let runs: Vec<&str> = log.split("[conv] start page").skip(2).collect();
         assert_eq!(runs.len(), 2, "{case}: {log}");
         for (k, (run, level)) in runs.iter().zip([1, 0]).enumerate() {
+            // (the test that holds is the one that set `history` aside: a
+            // failed test prints the same line)
+            let note = format!("[conv]   history: {level} from here on");
+            let lines: Vec<&str> = run.lines().collect();
             assert!(
-                run.contains(&format!("[conv]   history: {} from here on", level)),
-                "{case} {k}: {run}"
+                lines
+                    .windows(2)
+                    .any(|w| w[0].contains(": Ok(") && w[1] == note),
+                "{case} {k}: no claim with history {level}: {run}"
             );
             assert!(run.contains("[conv] jumped"), "{case} {k}: no jump: {run}");
             // (a run that ends with the old run's warning at its end)
