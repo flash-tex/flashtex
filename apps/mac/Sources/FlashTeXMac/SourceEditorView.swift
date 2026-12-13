@@ -34,9 +34,10 @@ struct SourceEditorView: NSViewRepresentable {
     @Binding var text: String
     var selection: ShellModel.Selection?
     var pendingEdit: ShellModel.PendingEdit?
-    /// The document shown (its project path). A whole-buffer reset that keeps
-    /// it (a reload from disk, a revert) is one undoable step; one that
-    /// changes it is a document switch. Nil: no reset is undoable.
+    /// The document shown (its project path). Each document has its own undo
+    /// stack (#2745), and a whole-buffer reset of a document's text (a reload
+    /// from disk, a revert, an edit made while another tab was shown) is one
+    /// undoable step on it (#2744). Nil: the window's one stack, as before.
     var documentID: String? = nil
     var marks: [EditorDiagnostics.Mark] = []
     /// Editor revision the buffer is at; completion metadata binds to it.
@@ -170,6 +171,7 @@ struct SourceEditorView: NSViewRepresentable {
         tv.setAccessibilityLabel("LaTeX source") // FlashTeXAccessibility: VoiceOver names the editor
         tv.setAccessibilityHelp("LaTeX source editor. Moving the selection announces the line and column, and any diagnostic under the insertion point.")
         tv.string = text
+        context.coordinator.lastDocumentID = documentID
         if let caret = initialCaretUTF16(), caret >= 0, caret <= (tv.string as NSString).length {
             context.coordinator.programmaticChanges += 1 // placed, not moved: nothing is announced
             tv.setSelectedRange(NSRange(location: caret, length: 0)) // onCaretChange → model.caretUTF16
@@ -253,14 +255,21 @@ struct SourceEditorView: NSViewRepresentable {
         // still holds that instance the comparison is a pointer check.
         var textReset = false
         if text != co.lastKnownText {
-            // The same document replaced (a reload after an outside change):
-            // the text view's undo stack holds ranges into the text before, so
-            // the replacement goes on it as one step (#2744: `u` after a reload
-            // replayed the old steps at stale offsets, deleting characters of
-            // the new text, and autosave wrote the damage).
-            let undoable = documentID != nil && documentID == co.lastDocumentID && tv.allowsUndo && tv.undoManager != nil
-            let before = undoable ? tv.string : nil
-            let caretBefore = tv.selectedRange()
+            // A document's undo stack holds ranges into the text it was
+            // recorded on. When that text was replaced (a reload after an
+            // outside change, or an edit while another tab was shown), the
+            // replacement goes on the stack as one step, so `u` first brings
+            // the text back (#2744: `u` after a reload replayed the old steps
+            // at stale offsets, deleting characters of the new text, and
+            // autosave wrote the damage). A switch makes the next document's
+            // own stack current (`undoManager(for:)`; #2745: one stack for
+            // every tab replayed one file's edit in another).
+            let previous = co.lastDocumentID
+            if let previous, previous != documentID { co.shownTexts[previous] = co.lastKnownText }
+            let before: String? = documentID == nil || !tv.allowsUndo ? nil
+                : documentID == previous ? co.lastKnownText : co.shownTexts[documentID!]
+            co.lastDocumentID = documentID
+            tv.breakUndoCoalescing() // typing coalesced so far stays a step of the text it was typed in
             co.programmaticChanges += 1
             co.liveShare.suspended += 1 // a reset is a document switch or a reload, not typing
             tv.string = text // drops temporary attributes; repaint marks below
@@ -270,7 +279,7 @@ struct SourceEditorView: NSViewRepresentable {
             co.textResets += 1
             co.textWasReset()
             textReset = true
-            if let before { co.registerResetUndo(restoring: before, caret: caretBefore, in: tv) }
+            if let before, before != text { co.registerResetUndo(restoring: before, in: tv) }
         }
         co.lastDocumentID = documentID
         if liveShare != nil || co.liveShare.link != nil { co.syncLiveShare(liveShare, in: tv, textReset: textReset) }
@@ -589,22 +598,36 @@ struct SourceEditorView: NSViewRepresentable {
         private(set) var definitionRequests: [EditorIntelligence.DefinitionTarget] = []
         /// `SourceEditorView.documentID` at the last update.
         var lastDocumentID: String?
+        /// Each document's undo stack (#2745), by `documentID`.
+        private(set) var undoManagers: [String: UndoManager] = [:]
+        /// Each document's text when another was shown in its place: a
+        /// different text on its return was changed meanwhile (#2744).
+        var shownTexts: [String: String] = [:]
 
-        /// Undo of a same-document reset: the text before it comes back as an
-        /// ordinary edit (the model and autosave follow, and the edit's own
-        /// undo is the redo), with the caret where it was; the steps below it
-        /// on the stack were recorded against that text.
-        func registerResetUndo(restoring old: String, caret: NSRange, in tv: NSTextView) {
+        /// The shown document's own undo stack; without a `documentID`, the
+        /// window's (the text view's default).
+        func undoManager(for view: NSTextView) -> UndoManager? {
+            guard let id = lastDocumentID else { return view.window?.undoManager }
+            if let m = undoManagers[id] { return m }
+            let m = UndoManager()
+            undoManagers[id] = m
+            return m
+        }
+
+        /// Undo of a reset of the shown document's text: the text before it
+        /// comes back as an ordinary edit (the model and autosave follow, and
+        /// that edit's own undo is the redo), the caret kept where it is; the
+        /// steps below it on the stack were recorded against that text.
+        func registerResetUndo(restoring old: String, in tv: NSTextView) {
             guard let undo = tv.undoManager else { return }
             undo.registerUndo(withTarget: tv) { tv in
+                let caret = tv.selectedRange().location
                 let full = NSRange(location: 0, length: (tv.string as NSString).length)
                 tv.breakUndoCoalescing()
                 tv.insertText(old, replacementRange: full)
                 tv.undoManager?.setActionName("Reload from Disk")
                 tv.breakUndoCoalescing()
-                let length = (tv.string as NSString).length
-                let location = min(caret.location, length)
-                tv.setSelectedRange(NSRange(location: location, length: 0))
+                tv.setSelectedRange(NSRange(location: min(caret, (tv.string as NSString).length), length: 0))
             }
             undo.setActionName("Reload from Disk")
         }

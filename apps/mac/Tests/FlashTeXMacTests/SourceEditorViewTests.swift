@@ -508,7 +508,53 @@ final class SourceEditorViewTests: XCTestCase {
         model.documents.append(.init(path: "b.tex", text: "other document\n"))
         model.activePath = "b.tex"
         try await waitUntil("the switch in the view") { tv.string == "other document\n" }
-        XCTAssertNotEqual(undo.undoActionName, "Reload from Disk")
+        XCTAssertFalse(tv.undoManager?.canUndo ?? true, "b.tex has its own, empty, stack")
+    }
+
+    /// #2745: each document has its own undo stack. With one stack for every
+    /// tab, `u` after a switch replayed the other file's last edit at the
+    /// same offsets in this one, deleting unrelated text. An edit made to a
+    /// document while another was shown is one step on its stack (#2744).
+    func testEachDocumentUndoesItsOwnEdits() async throws {
+        let model = ShellModel()
+        model.replaceProject(entryText: "% main\n\\input{ch1}\n")
+        model.documents.append(.init(path: "ch1.tex", text: "\\chapter{Paragraphs}\\label{ch:par}\nText.\n"))
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        func type(_ s: String, at: Int) async throws {
+            tv.setSelectedRange(NSRange(location: at, length: 0))
+            tv.insertText(s, replacementRange: NSRange(location: at, length: 0))
+            try await turn()
+        }
+        func show(_ path: String) async throws {
+            model.activePath = path
+            try await waitUntil("\(path) shown") { tv.string == model.activeText }
+            try await turn()
+        }
+        try await show("ch1.tex")
+        try await type(" C1", at: ("\\chapter{Paragraphs}\\label{ch:par}\nText." as NSString).length)
+        try await show("main.tex")
+        try await type(" %M1", at: ("% main" as NSString).length)
+        XCTAssertEqual(model.activeText, "% main %M1\n\\input{ch1}\n")
+        try await show("ch1.tex")
+        tv.undoManager?.undo()
+        XCTAssertEqual(tv.string, "\\chapter{Paragraphs}\\label{ch:par}\nText.\n", "ch1's own edit is undone, nothing else")
+        try await waitUntil("the model follows") { model.activeText == tv.string }
+        XCTAssertEqual(model.documents.first { $0.path == "main.tex" }?.text, "% main %M1\n\\input{ch1}\n")
+        try await show("main.tex")
+        tv.undoManager?.undo()
+        XCTAssertEqual(tv.string, "% main\n\\input{ch1}\n")
+
+        // ch1 changed while main was shown (a rename in another buffer): back
+        // in ch1, the first undo brings back the text it had when left.
+        try await waitUntil("main's undo reaches the model") { model.activeText == tv.string }
+        let i = try XCTUnwrap(model.documents.firstIndex { $0.path == "ch1.tex" })
+        model.documents[i].text = "\\chapter{Paragraphs}\\label{ch:para}\nText.\n"
+        try await show("ch1.tex")
+        XCTAssertEqual(tv.undoManager?.undoActionName, "Reload from Disk")
+        tv.undoManager?.undo()
+        XCTAssertEqual(tv.string, "\\chapter{Paragraphs}\\label{ch:par}\nText.\n")
     }
 
     func testCaptureInsertionIsOneUndoStepDeliveredToTheModelOnce() async throws {
