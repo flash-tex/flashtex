@@ -1168,7 +1168,8 @@ final class ProjectDocuments {
         }
         guard let data = try? Data(contentsOf: url) else { return "cannot reload \(path): it is not on disk" }
         guard let disk = String(exactUTF8: data) else { return "cannot reload \(path): not readable as UTF-8" }
-        if isDirty(path), case .failed(let why) = model.preserveDiscardedText(doc.text, at: url, reason: "discarded by a reload of \(path) from disk") {
+        let wasDirty = isDirty(path)
+        if wasDirty, case .failed(let why) = model.preserveDiscardedText(doc.text, at: url, reason: "discarded by a reload of \(path) from disk") {
             return "not reloaded: the unsaved edits to \(path) could not be kept (\(why))"
         }
         if model.activePath != path, case .refused(let why) = switchDocument(to: path) { return "cannot reload \(path): \(why)" }
@@ -1177,6 +1178,10 @@ final class ProjectDocuments {
         diskBaselines[path] = SourceDigest.sha256Hex(data)
         saveConflicts[path] = nil
         model.updateActiveText(disk)
+        // A member has no session buffer to restore (the entry's Edit ›
+        // Restore Discarded Buffer): its discarded edits are offered right
+        // away, so File › Restore Unsaved Snapshot… brings them back (#2786).
+        if wasDirty { model.offerDirtySnapshot(for: url, currentText: disk) }
         status = "reloaded \(path) from disk (\(data.count) bytes)"
         FlashTeXLog.write("project: " + status)
         return nil

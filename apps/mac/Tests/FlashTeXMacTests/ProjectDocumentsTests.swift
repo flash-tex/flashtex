@@ -462,6 +462,48 @@ final class ProjectDocumentsTests: XCTestCase {
         XCTAssertFalse(p.memberWatchedPaths.contains("chapter.tex"), "a closed tab is not watched as a member")
     }
 
+    /// #2786: a member tab's disk conflict resolves like the entry's. Reload
+    /// offers the discarded edits (File › Restore Unsaved Snapshot…), the
+    /// panel says what a reload changes, and the File menu item is enabled.
+    func testAMemberConflictReloadOffersTheEditsBackAndTheMenuResolvesIt() async throws {
+        let project = try TempProject()
+        defer { project.remove() }
+        let model = ShellModel()
+        XCTAssertEqual(model.openTex(at: project.main), .opened)
+        let p = model.project
+        _ = await p.openDiscoveredIncludes()
+        let chapterURL = project.root.appendingPathComponent("project/chapter.tex")
+        XCTAssertFalse(model.canResolveDiskConflict)
+
+        p.switchDocument(to: "chapter.tex")
+        model.updateActiveText("Mine text.")
+        try "Disk line one.\nDisk line two.\n".write(to: chapterURL, atomically: true, encoding: .utf8)
+        guard case .conflict = p.saveDocumentNow("chapter.tex") else { return XCTFail("save: \(p.status)") }
+        XCTAssertNotNil(model.activeDiskConflict, "the banner shows")
+        XCTAssertTrue(model.canResolveDiskConflict, "File › Resolve On-Disk Conflict… is enabled on the member tab")
+        XCTAssertEqual(DiskConflictBanner.reloadHelp(member: true),
+                       "Replace this buffer with the file on disk; your edits stay recoverable (File › Restore Unsaved Snapshot…)")
+
+        // Compare…: what a reload would change, not the conflict alone.
+        let review = try XCTUnwrap(model.memberConflictReview("chapter.tex"))
+        XCTAssertTrue(review.contains("Reload chapter.tex: 10 → 30 bytes, 1 → 3 lines."), review)
+        XCTAssertTrue(review.contains("Lines only on disk: 3; only in your buffer: 1."), review)
+
+        // Reload: the disk text, and the edits offered back.
+        XCTAssertNil(p.reloadDocumentFromDisk("chapter.tex"))
+        XCTAssertEqual(model.activeText, "Disk line one.\nDisk line two.\n")
+        XCTAssertNil(model.activeDiskConflict)
+        XCTAssertFalse(model.canResolveDiskConflict)
+        XCTAssertEqual(model.files.offeredSnapshots.map(\.text), ["Mine text."], "File › Restore Unsaved Snapshot… is enabled")
+        let offered = try XCTUnwrap(model.files.offeredSnapshots.first)
+        XCTAssertTrue(model.restoreDirtySnapshot(offered))
+        XCTAssertEqual(model.activePath, "chapter.tex")
+        XCTAssertEqual(model.activeText, "Mine text.")
+        XCTAssertTrue(p.isDirty("chapter.tex"), "restored, unsaved")
+        XCTAssertEqual(model.files.offeredSnapshots, [])
+        XCTAssertEqual(try String(contentsOf: chapterURL, encoding: .utf8), "Disk line one.\nDisk line two.\n", "nothing written")
+    }
+
     func testAMemberReloadedFromABOMFileKeepsTheMarkOnSave() async throws {
         let project = try TempProject()
         defer { project.remove() }
