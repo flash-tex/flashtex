@@ -805,8 +805,11 @@ impl Obs {
         }
         // Newer work stops the merges, after THIN_SLICE of them at least
         // (so that typing does not put retention off for ever), and the
-        // next checkpoint goes on (`on_checkpoint`).
-        let (preempt, pass, pages_now) = (self.preempt.clone(), self.pass, self.new_pages.len());
+        // next checkpoint goes on (`on_checkpoint`); only where it may stop
+        // the run (`newer_waiting`).
+        let may_stop = !(self.preempt_after_s0 && g.layer().s0.is_none()) && !self.protecting();
+        let preempt = self.preempt.clone().filter(|_| may_stop);
+        let (pass, pages_now) = (self.pass, self.new_pages.len());
         let t0 = std::time::Instant::now();
         let mut stop =
             || t0.elapsed() >= THIN_SLICE && preempt.as_ref().is_some_and(|p| p(pass, pages_now));
