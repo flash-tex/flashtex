@@ -260,6 +260,7 @@ public final class DL3RenderImage: @unchecked Sendable {
                 return .failure(DL3Error("\(file): cannot decode"))
             }
             var samples = info["color_space"].flatMap { pdfColored(img, $0) } ?? deviceSamples(img)
+            if type == "png" { samples = alphaOfEightBits(samples) }
             // A JPEG in the PDF is a DCTDecode stream, which Core Graphics
             // reads through its JPEG data provider; drawn small, that one
             // decodes at a reduced size (the DCT's own scaling) where
@@ -375,6 +376,38 @@ func pdfColored(_ img: CGImage, _ cs: DL3JSON) -> CGImage? {
     return CGImage(width: img.width, height: img.height, bitsPerComponent: img.bitsPerComponent, bitsPerPixel: img.bitsPerPixel,
                    bytesPerRow: img.bytesPerRow, space: space, bitmapInfo: img.bitmapInfo, provider: provider,
                    decode: nil, shouldInterpolate: false, intent: intent)
+}
+
+/// A 16-bit PNG's alpha as pdfTeX writes it: its `/SMask` has 8 bits per
+/// sample, the high byte of each 16-bit alpha (writepng.c), while the
+/// colour keeps 16. ImageIO decodes the alpha at 16 bits, which composited
+/// up to 2 levels off the PDF (pv-images' RGBA 16 page: 4,183/16,280/64,769
+/// px at 1, 2 and 4 px/pt, 0 so). The image unchanged at 8 bits, or
+/// without an unpremultiplied alpha.
+func alphaOfEightBits(_ img: CGImage) -> CGImage {
+    guard img.bitsPerComponent == 16, img.bitsPerPixel % 16 == 0,
+          img.alphaInfo == .last || img.alphaInfo == .first,
+          let space = img.colorSpace, let data = img.dataProvider?.data as Data? else { return img }
+    var bytes = [UInt8](data)
+    let n = img.bitsPerPixel / 16
+    let alpha = img.alphaInfo == .last ? n - 1 : 0
+    let little = img.byteOrderInfo == .order16Little
+    let (hi, lo) = little ? (1, 0) : (0, 1)
+    guard bytes.count >= (img.height - 1) * img.bytesPerRow + img.width * n * 2 else { return img }
+    bytes.withUnsafeMutableBufferPointer { b in
+        for y in 0..<img.height {
+            var o = y * img.bytesPerRow + alpha * 2
+            for _ in 0..<img.width {
+                b[o + lo] = b[o + hi]
+                o += n * 2
+            }
+        }
+    }
+    guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+          let out = CGImage(width: img.width, height: img.height, bitsPerComponent: 16, bitsPerPixel: img.bitsPerPixel,
+                            bytesPerRow: img.bytesPerRow, space: space, bitmapInfo: img.bitmapInfo, provider: provider,
+                            decode: nil, shouldInterpolate: false, intent: img.renderingIntent) else { return img }
+    return out
 }
 
 /// The decoded samples in the PDF's device colour space, as pdfTeX embeds
