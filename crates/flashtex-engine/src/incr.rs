@@ -1049,7 +1049,9 @@ impl Obs {
                         // edited while a preamble edit's compile ran, and the
                         // old run's frame pages were kept).
                         None if self.changed.contains(path) => {
-                            return Err(format!("{path} changed, and the old run reads it from {x}"));
+                            return Err(format!(
+                                "{path} changed, and the old run reads it from {x}"
+                            ));
                         }
                         None => {
                             if x != y {
