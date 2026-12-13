@@ -6119,6 +6119,33 @@ fn spans_follow_a_file_saved_as_a_compile_starts() {
     }
 }
 
+/// The output directory the project's own (the `.aux` and `.toc` beside
+/// the sources, pdflatex's default): the engine's outputs are no user
+/// texts, whose spans move with their lines (`move_spans`). The edit fuzz
+/// (lane fuzz-2) found input-tree's contents page pointing at line 8 of a
+/// 6-line `main.toc` against a scratch compile's line 2: the host kept the
+/// `.toc` as a user's text, and its rewrite by the compiles themselves,
+/// stopped ones among them, moved the spans the run had made from it.
+#[test]
+fn spans_into_the_engines_own_outputs_do_not_move() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let steps = r#"
+{"file":"chapters/three.tex","at":0,"delete":0,"insert":"\\input{chapters/sec/alpha}\n","wire":true}
+{"file":"chapters/three.tex","at":43,"delete":0,"insert":"\\input{chapters/sec/alpha}\n\\chapter{Three}\n","wire":true}
+{"file":"chapters/sec/beta.tex","at":75,"delete":0,"insert":"}","wire":true}
+{"file":"chapters/sec/beta.tex","at":50,"delete":0,"insert":"qr","wire":false}
+{"file":"chapters/sec/beta.tex","at":82,"delete":0,"insert":"xy","wire":true}
+"#;
+    let src = manifest.join("tests/fuzz-fixtures/input-tree");
+    if let Err(e) = edit_fuzz::replay_interleaved_in_place(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+}
+
 /// The pdfTeX host under the edit fuzz (`edit_fuzz`): a scratch compile is
 /// a fresh host's, of a copy of the directory.
 struct PdftexFuzz;
