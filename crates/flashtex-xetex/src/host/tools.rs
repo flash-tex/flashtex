@@ -244,6 +244,8 @@ fn rules(job: &Job) -> Vec<Rule> {
     let jn = &job.jobname;
     let mut v = vec![];
     let bcf = out.join(format!("{jn}.bcf"));
+    let aux =
+        external::read(&out.join(format!("{jn}.aux"))).and_then(|d| String::from_utf8(d).ok());
     // Every source goes through the pdfTeX host's reader (`external::read`):
     // a regular file of at most the tools' 64 MiB limit, else missing.
     if let Some(d) = external::read(&bcf) {
@@ -263,10 +265,8 @@ fn rules(job: &Job) -> Vec<Rule> {
                 jn.clone(),
             ],
         });
-    } else if let Some(aux) =
-        external::read(&out.join(format!("{jn}.aux"))).and_then(|d| String::from_utf8(d).ok())
-    {
-        let (rel, bibs) = aux_lines(&aux);
+    } else if let Some(aux) = &aux {
+        let (rel, bibs) = aux_lines(aux);
         if !bibs.is_empty() {
             let mut state = rel.into_bytes();
             let mut missing = vec![];
@@ -291,11 +291,20 @@ fn rules(job: &Job) -> Vec<Rule> {
                 argv: vec![jn.clone()],
             });
         }
-        if let Some(r) = glossaries_rule(job, &aux) {
-            v.push(r);
-        }
     }
-    if let Some(d) = external::read(&out.join(format!("{jn}.idx"))) {
+    // (with biber as with bibtex: latexmk's glossaries rule does not
+    // depend on the bibliography's)
+    let gls = aux.as_deref().and_then(|a| glossaries_rule(job, a));
+    // A file a glossary makes is makeglossaries' (glossaries.sty's
+    // `numbers` glossary is JOB.nlo -> JOB.nls, its `index` JOB.idx ->
+    // JOB.ind): makeindex with nomencl.ist (or the default style) accepts
+    // none of its `\glossaryentry` lines and would leave an empty file.
+    let made_by_glossaries: Vec<String> = gls.iter().flat_map(|g| g.outputs.clone()).collect();
+    let glossary_makes = |f: &str| made_by_glossaries.iter().any(|o| o == f);
+    v.extend(gls);
+    if let Some(d) = external::read(&out.join(format!("{jn}.idx")))
+        .filter(|_| !glossary_makes(&format!("{jn}.ind")))
+    {
         v.push(Rule {
             tool: "makeindex",
             file: format!("{jn}.idx"),
@@ -307,7 +316,9 @@ fn rules(job: &Job) -> Vec<Rule> {
         });
     }
     // nomencl, as latexmk's `nomenclature_latexmkrc` makes it
-    if let Some(d) = external::read(&out.join(format!("{jn}.nlo"))) {
+    if let Some(d) = external::read(&out.join(format!("{jn}.nlo")))
+        .filter(|_| !glossary_makes(&format!("{jn}.nls")))
+    {
         v.push(Rule {
             tool: "makeindex",
             file: format!("{jn}.nlo"),
