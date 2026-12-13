@@ -926,10 +926,9 @@ impl Globals {
         };
         // (registers 0..255 whose value the old run does not read from
         // here on, set aside: `crate::regtrack`)
+        let regtrack = crate::regtrack::enabled();
         let (regs, mut left): (Vec<WordDiff>, Vec<WordDiff>) = left.into_iter().partition(|w| {
-            crate::regtrack::enabled()
-                && w.region == "eqtb"
-                && crate::regtrack::reg_of(w.index as i32 + 1).is_some()
+            regtrack && w.region == "eqtb" && crate::regtrack::reg_of(w.index as i32 + 1).is_some()
         });
         // (`history`: [`Raise`])
         if let Some(h) = layout.iter().find(|s| s.name == "history") {
