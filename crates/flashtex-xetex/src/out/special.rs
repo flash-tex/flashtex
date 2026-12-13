@@ -140,12 +140,17 @@ fn trim(s: &[u8]) -> &[u8] {
 }
 
 /// Components with 3 decimals, as dvipdfmx writes them (measured: xcolor's
-/// `rgb 0.7843 0.3921 0` is `.784 .392 0 rg`).
+/// `rgb 0.7843 0.3921 0` is `.784 .392 0 rg`): pdfcolor.c's `ROUND(v,
+/// 0.001)`, `floor(v / 0.001 + 0.5) * 0.001`, written with `%g`. Dividing
+/// is not multiplying by 1000: `0.8855 / 0.001` is 885.4999…, so `.885`
+/// (beamer's mirage theme), where `(0.8855 * 1000.0).round()` gave `.886`.
+/// The thousandths are divided by 1000 (not multiplied by 0.001) so the
+/// value is the decimal's nearest double, as `%g` prints it.
 fn rounded(c: Col) -> Col {
     Col(c
         .0
         .into_iter()
-        .map(|v| (v * 1000.0).round() / 1000.0)
+        .map(|v| (v / 0.001 + 0.5).floor() / 1000.0)
         .collect())
 }
 
@@ -1686,6 +1691,22 @@ mod tests {
         assert_eq!(
             q("[0.12345 0.0005 0.9996]"),
             Some(Col(vec![0.123, 0.001, 1.0]))
+        );
+        // measured (beamer's mirage theme, xcolor's mix): `color push rgb
+        // 0.80518 0.84157 0.8855` is `0.805 0.842 0.885 rg`
+        let c3 = |s: &str| {
+            read_color(&mut Parser::new(s.as_bytes())).map(|c| {
+                let mut b = Vec::new();
+                for v in c.0 {
+                    super::super::num::push_num(&mut b, v, 5);
+                    b.push(b' ');
+                }
+                String::from_utf8(b).unwrap()
+            })
+        };
+        assert_eq!(
+            c3("rgb 0.80518 0.84157 0.8855").as_deref(),
+            Some("0.805 0.842 0.885 ")
         );
         assert_eq!(
             q("/DeviceCMYK [0 0 0 1]"),
