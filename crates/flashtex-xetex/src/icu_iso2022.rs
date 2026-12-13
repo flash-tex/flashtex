@@ -24,10 +24,11 @@
 //! as that ICU does.
 
 use crate::icu_mbcs::{self, Mbcs};
-use std::sync::OnceLock;
 
-/// An ISO-2022 converter: `ISO_2022,locale=..,version=..`.
-#[derive(Debug)]
+/// An ISO-2022 converter: `ISO_2022,locale=..,version=..`. Its tables are
+/// decoded at compile time, so the converters are `const`s: the crate keeps
+/// no process-wide state (tests/no_process_state.rs).
+#[derive(Debug, PartialEq, Eq)]
 pub struct Iso2022 {
     locale: Locale,
     version: u8,
@@ -40,27 +41,19 @@ enum Locale {
     Zh,
 }
 
-impl PartialEq for Iso2022 {
-    fn eq(&self, o: &Iso2022) -> bool {
-        std::ptr::eq(self, o)
-    }
-}
-
-impl Eq for Iso2022 {}
-
-pub static ISO_2022_JP: Iso2022 = Iso2022::new(Locale::Ja, 0);
-pub static ISO_2022_JP_1: Iso2022 = Iso2022::new(Locale::Ja, 1);
-pub static ISO_2022_JP_2: Iso2022 = Iso2022::new(Locale::Ja, 2);
+pub const ISO_2022_JP: Iso2022 = Iso2022::new(Locale::Ja, 0);
+pub const ISO_2022_JP_1: Iso2022 = Iso2022::new(Locale::Ja, 1);
+pub const ISO_2022_JP_2: Iso2022 = Iso2022::new(Locale::Ja, 2);
 /// JIS7.
-pub static ISO_2022_JP_3: Iso2022 = Iso2022::new(Locale::Ja, 3);
+pub const ISO_2022_JP_3: Iso2022 = Iso2022::new(Locale::Ja, 3);
 /// JIS8.
-pub static ISO_2022_JP_4: Iso2022 = Iso2022::new(Locale::Ja, 4);
-pub static ISO_2022_KR: Iso2022 = Iso2022::new(Locale::Ko, 0);
-pub static ISO_2022_CN: Iso2022 = Iso2022::new(Locale::Zh, 0);
+pub const ISO_2022_JP_4: Iso2022 = Iso2022::new(Locale::Ja, 4);
+pub const ISO_2022_KR: Iso2022 = Iso2022::new(Locale::Ko, 0);
+pub const ISO_2022_CN: Iso2022 = Iso2022::new(Locale::Zh, 0);
 /// ISO-2022-CN-EXT.
-pub static ISO_2022_CN_1: Iso2022 = Iso2022::new(Locale::Zh, 1);
+pub const ISO_2022_CN_1: Iso2022 = Iso2022::new(Locale::Zh, 1);
 /// ISO-2022-CN-CNS (as version 1 when reading).
-pub static ISO_2022_CN_2: Iso2022 = Iso2022::new(Locale::Zh, 2);
+pub const ISO_2022_CN_2: Iso2022 = Iso2022::new(Locale::Zh, 2);
 
 /// `_ISO2022Open`: the converter for a `locale=` and `version=` option
 /// (the locale as ICU compares it: `ja`/`jp`, `ko`/`kr` or `zh`/`cn`, alone
@@ -205,7 +198,7 @@ const ESCAPES: &[(&[u8], Designates)] = &[
 ];
 
 /// ICU's ISO-8859-7 (`ISO8859_7`), bytes 0x80..0xFF.
-static ISO_8859_7: [u16; 128] = [
+const ISO_8859_7: &[u16; 128] = &[
     0x0080, 0x0081, 0x0082, 0x0083, 0x0084, 0x0085, 0x0086, 0x0087, 0x0088, 0x0089, 0x008A, 0x008B,
     0x008C, 0x008D, 0x008E, 0x008F, 0x0090, 0x0091, 0x0092, 0x0093, 0x0094, 0x0095, 0x0096, 0x0097,
     0x0098, 0x0099, 0x009A, 0x009B, 0x009C, 0x009D, 0x009E, 0x009F, 0x00A0, 0x2018, 0x2019, 0x00A3,
@@ -221,44 +214,44 @@ static ISO_8859_7: [u16; 128] = [
 
 /// A 94-by-94 set read from ICU (`gen.py`'s format, first bytes as
 /// prefixes): pairs of bytes 0x21..0x7E to code points, U+FFFD unmapped.
+/// Decoded at compile time; each set is a `&Set94` const, so the table is
+/// one copy in read-only data.
 struct Set94 {
-    data: &'static [u8],
-    table: OnceLock<Vec<u16>>,
+    table: [u16; 94 * 94],
 }
 
 impl Set94 {
-    const fn new(data: &'static [u8]) -> Set94 {
-        Set94 {
-            data,
-            table: OnceLock::new(),
+    const fn new(d: &[u8]) -> Set94 {
+        let mut t = [0xFFFDu16; 94 * 94];
+        let n = u16::from_le_bytes([d[0], d[1]]) as usize;
+        let mut k = 2;
+        let mut j = 0;
+        while j < n {
+            assert!(d[k] == 1, "one lead byte as the prefix");
+            let (lead, lo, hi) = (d[k + 1] as usize, d[k + 2] as usize, d[k + 3] as usize);
+            k += 4;
+            let mut b = lo;
+            while b <= hi {
+                t[(lead - 0x21) * 94 + b - 0x21] = u16::from_le_bytes([d[k], d[k + 1]]);
+                k += 2;
+                b += 1;
+            }
+            j += 1;
         }
+        assert!(k == d.len(), "the blocks cover the data");
+        Set94 { table: t }
     }
 
     fn get(&self, lead: u8, trail: u8) -> u32 {
-        let t = self.table.get_or_init(|| {
-            let mut t = vec![0xFFFDu16; 94 * 94];
-            let d = self.data;
-            let n = u16::from_le_bytes([d[0], d[1]]) as usize;
-            let mut k = 2;
-            for _ in 0..n {
-                let (lead, lo, hi) = (d[k + 1] as usize, d[k + 2] as usize, d[k + 3] as usize);
-                k += 4;
-                for b in lo..=hi {
-                    t[(lead - 0x21) * 94 + b - 0x21] = u16::from_le_bytes([d[k], d[k + 1]]);
-                    k += 2;
-                }
-            }
-            t
-        });
-        t[(lead as usize - 0x21) * 94 + trail as usize - 0x21] as u32
+        self.table[(lead as usize - 0x21) * 94 + trail as usize - 0x21] as u32
     }
 }
 
-static JIS_X_0212: Set94 = Set94::new(include_bytes!("icu_mbcs/jis0212.bin"));
-static GB_2312: Set94 = Set94::new(include_bytes!("icu_mbcs/gb2312.bin"));
-static CNS_1: Set94 = Set94::new(include_bytes!("icu_mbcs/cns1.bin"));
-static CNS_2: Set94 = Set94::new(include_bytes!("icu_mbcs/cns2.bin"));
-static ISO_IR_165_SET: Set94 = Set94::new(include_bytes!("icu_mbcs/isoir165.bin"));
+const JIS_X_0212: &Set94 = &Set94::new(include_bytes!("icu_mbcs/jis0212.bin"));
+const GB_2312: &Set94 = &Set94::new(include_bytes!("icu_mbcs/gb2312.bin"));
+const CNS_1: &Set94 = &Set94::new(include_bytes!("icu_mbcs/cns1.bin"));
+const CNS_2: &Set94 = &Set94::new(include_bytes!("icu_mbcs/cns2.bin"));
+const ISO_IR_165_SET: &Set94 = &Set94::new(include_bytes!("icu_mbcs/isoir165.bin"));
 
 const ESC: u8 = 0x1B;
 const SO: u8 = 0x0E;

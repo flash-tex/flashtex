@@ -527,7 +527,7 @@ mod tests {
         assert_eq!(open(b"no-such-encoding"), None);
         // as ICU 78 opens them (uconv, ucnv_getName)
         let iso = |n: &[u8]| match open(n) {
-            Some(Cnv::Iso2022(c)) => Some(c as *const _),
+            Some(Cnv::Iso2022(c)) => Some(c),
             _ => None,
         };
         use icu_iso2022::{
@@ -556,7 +556,7 @@ mod tests {
         ] {
             assert_eq!(
                 iso(name),
-                want.map(|c| c as *const _),
+                want,
                 "{}",
                 String::from_utf8_lossy(name)
             );
