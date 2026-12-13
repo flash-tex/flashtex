@@ -688,14 +688,16 @@ fn a_font_identifiers_name_is_part_of_the_key() {
     // same on every path); \relax ends the scan for `at`/`scaled`, which
     // would otherwise expand the call inside \font. \show resets \y, which
     // the call's \xdef keys on, so that the second call of each pair hits.
+    // The empty paragraph after each \font sets the error count back to 0
+    // (`end_graf`): no call is recorded while it is not (BOX-MEMO.md §17).
     let s = check(
         "fontname",
         "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
          \\def\\measure{\\begingroup\\edef\\x{\\the\\font}\\setbox0\\hbox{}%\n\
          \\xdef\\y{\\meaning\\x/\\expandafter\\string\\x/\\detokenize\\expandafter{\\x}}\\endgroup}\n\
          \\def\\show{\\message{[\\y]}\\global\\let\\y\\relax}\\let\\y\\relax\n\
-         \\measure\\show\\measure\\show\\font\\renamed=nosuchfontfile \\relax\n\
-         \\measure\\show\\measure\\show\\font\\again=nosuchfontfile \\relax\n\
+         \\measure\\show\\measure\\show\\font\\renamed=nosuchfontfile \\relax\\noindent\\par\n\
+         \\measure\\show\\measure\\show\\font\\again=nosuchfontfile \\relax\\noindent\\par\n\
          \\measure\\show\\measure\\show\\end\n",
     );
     assert_eq!(stat(&s, "hits"), 3, "{s}");
