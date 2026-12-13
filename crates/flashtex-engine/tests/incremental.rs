@@ -2792,6 +2792,63 @@ fn a_user_link_whose_uri_changes_does_not_converge_early() {
     assert!(converged >= 2, "only {converged} of 3 edits converged");
 }
 
+/// A letter typed before a link moves the link's `/Rect`, and the link's
+/// annotation waits in the object stream being filled (pdfTeX's
+/// `\pdfobjcompresslevel` 2) until 100 objects are in it. No state before
+/// that stream is written equals the old run's, and the run used to test
+/// at 1, 2, 4, 8, ... pages on, and after the stream was written it failed
+/// still on the written stream's entries (`pdf_os_objoff`) until the next
+/// stream held as many: 33 pages typeset for a letter on *Infinite
+/// Descent* x2's page 60. Now it tests once, waits for the stream to be
+/// written, and converges at the first page after; every compile equals
+/// scratch runs.
+#[test]
+fn a_moved_link_converges_once_its_object_stream_is_written() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("objstm-link");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str| -> String {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\usepackage{hyperref}\n\\pdfobjcompresslevel=2\n\
+             \\begin{document}\n",
+        );
+        for k in 0..90 {
+            let w = if k == 20 { word } else { "alpha" };
+            s.push_str(&format!(
+                "Paragraph {k} with the word {w} \\href{{https://example.invalid/{k}}}{{a link}} \
+                 and enough text to fill a few lines of the page so that the document ships \
+                 several pages; math $a^{k}+b$.\n\n"
+            ));
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("alpha"))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    for (word, what) in [("alphaa", "a letter"), ("alpha", "deleted again")] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], what);
+        assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
+        let at: usize = field(&r, "converged_at")
+            .parse()
+            .unwrap_or_else(|_| panic!("{what}: no convergence: {r}"));
+        let before = diffs_before(&r, at);
+        assert_eq!(before.len(), 1, "{what}: one test before the stream is written: {r}");
+        assert!(
+            before[0].1.starts_with("the object stream being filled differs"),
+            "{what}: {r}"
+        );
+    }
+}
+
 /// BEAMER-V3 review: a document whose first (cold) compile stops with an
 /// error (`\pdfstartlink` in vertical mode) leaves the same log, aux and
 /// (no) PDF as a scratch run.
