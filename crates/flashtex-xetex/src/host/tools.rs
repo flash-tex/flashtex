@@ -305,6 +305,8 @@ fn rules(job: &Job) -> Vec<Rule> {
     let jn = &job.jobname;
     let mut v = vec![];
     let bcf = out.join(format!("{jn}.bcf"));
+    let aux =
+        external::read(&out.join(format!("{jn}.aux"))).and_then(|d| String::from_utf8(d).ok());
     // Every source goes through the pdfTeX host's reader (`external::read`):
     // a regular file of at most the tools' 64 MiB limit, else missing.
     if let Some(d) = external::read(&bcf) {
@@ -324,13 +326,8 @@ fn rules(job: &Job) -> Vec<Rule> {
                 jn.clone(),
             ],
         });
-    } else if let Some(aux) =
-        external::read(&out.join(format!("{jn}.aux"))).and_then(|d| String::from_utf8(d).ok())
-    {
-        v.extend(bibtex_rule(job, jn, &aux));
-        if let Some(r) = glossaries_rule(job, &aux) {
-            v.push(r);
-        }
+    } else if let Some(aux) = &aux {
+        v.extend(bibtex_rule(job, jn, aux));
     }
     // multibib, bibunits, chapterbib: bibtex for each other `X.bbl` the run
     // read or looked for (its log, as latexmk reads it: `No file X.bbl.`,
@@ -351,7 +348,19 @@ fn rules(job: &Job) -> Vec<Rule> {
             v.extend(bibtex_rule(job, &base, &aux));
         }
     }
-    if let Some(d) = external::read(&out.join(format!("{jn}.idx"))) {
+    // (with biber as with bibtex: latexmk's glossaries rule does not
+    // depend on the bibliography's)
+    let gls = aux.as_deref().and_then(|a| glossaries_rule(job, a));
+    // A file a glossary makes is makeglossaries' (glossaries.sty's
+    // `numbers` glossary is JOB.nlo -> JOB.nls, its `index` JOB.idx ->
+    // JOB.ind): makeindex with nomencl.ist (or the default style) accepts
+    // none of its `\glossaryentry` lines and would leave an empty file.
+    let made_by_glossaries: Vec<String> = gls.iter().flat_map(|g| g.outputs.clone()).collect();
+    let glossary_makes = |f: &str| made_by_glossaries.iter().any(|o| o == f);
+    v.extend(gls);
+    if let Some(d) = external::read(&out.join(format!("{jn}.idx")))
+        .filter(|_| !glossary_makes(&format!("{jn}.ind")))
+    {
         v.push(Rule {
             tool: "makeindex",
             file: format!("{jn}.idx"),
@@ -363,7 +372,9 @@ fn rules(job: &Job) -> Vec<Rule> {
         });
     }
     // nomencl, as latexmk's `nomenclature_latexmkrc` makes it
-    if let Some(d) = external::read(&out.join(format!("{jn}.nlo"))) {
+    if let Some(d) = external::read(&out.join(format!("{jn}.nlo")))
+        .filter(|_| !glossary_makes(&format!("{jn}.nls")))
+    {
         v.push(Rule {
             tool: "makeindex",
             file: format!("{jn}.nlo"),
@@ -687,6 +698,44 @@ mod tests {
         ))
         .unwrap();
         (Job::parse(&j, &out).unwrap(), base)
+    }
+
+    /// #2649's review: a biber document gets the glossaries rule too, and
+    /// glossaries' `numbers` glossary (JOB.nlo -> JOB.nls) is
+    /// makeglossaries', not nomencl's makeindex rule's.
+    #[test]
+    fn glossaries_with_biber_and_numbers() {
+        let base = std::env::temp_dir().join(format!("ft-xetex-glsnum-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let out = base.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("main.bcf"), "<bcf:controlfile/>\n").unwrap();
+        std::fs::write(
+            out.join("main.aux"),
+            "\\relax\n\\@newglossary{main}{glg}{gls}{glo}\n\\@newglossary{numbers}{nlg}{nls}{nlo}\n\\@istfilename{main.ist}\n",
+        )
+        .unwrap();
+        std::fs::write(out.join("main.glo"), "\\glossaryentry{a}{1}\n").unwrap();
+        std::fs::write(out.join("main.nlo"), "\\glossaryentry{one}{1}\n").unwrap();
+        let j = Json::parse(&format!(
+            r#"{{"id": 1, "root": "{}", "main": "main.tex", "output_dir": "{}"}}"#,
+            base.display(),
+            out.display()
+        ))
+        .unwrap();
+        let job = Job::parse(&j, &out).unwrap();
+        let r = rules(&job);
+        assert!(r.iter().any(|r| r.tool == "biber"));
+        let gls = r
+            .iter()
+            .find(|r| r.tool == "makeglossaries")
+            .expect("a glossaries rule beside biber's");
+        assert_eq!(gls.outputs, ["main.gls", "main.nls"]);
+        assert!(
+            !r.iter().any(|r| r.file == "main.nlo"),
+            "no nomencl makeindex on the numbers glossary"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// latexmk's nomencl and glossaries rules (its `nomenclature_latexmkrc`

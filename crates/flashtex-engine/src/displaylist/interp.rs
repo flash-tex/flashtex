@@ -27,6 +27,31 @@ pub struct Marker {
     pub col: u16,
 }
 
+/// The parts of the graphics state a PDF form takes from where it is
+/// drawn (`Do`), as bits: what a form reads before it sets them
+/// ([`Output::reads`]), and what differs from a new page's where a form is
+/// drawn. A display-list FORM starts from a new page's state (spec §4.3), so
+/// a form drawn in another state is the PDF's only when it reads none of
+/// what differs.
+pub mod state {
+    pub const FILL: u16 = 1 << 0;
+    pub const STROKE: u16 = 1 << 1;
+    pub const TR: u16 = 1 << 2;
+    pub const WIDTH: u16 = 1 << 3;
+    pub const CAP: u16 = 1 << 4;
+    pub const JOIN: u16 = 1 << 5;
+    pub const MITER: u16 = 1 << 6;
+    pub const DASH: u16 = 1 << 7;
+    pub const TC: u16 = 1 << 8;
+    pub const TW: u16 = 1 << 9;
+    pub const TZ: u16 = 1 << 10;
+    pub const TL: u16 = 1 << 11;
+    pub const TS: u16 = 1 << 12;
+    /// What a stroke paints with besides its colour.
+    pub const PEN: u16 = WIDTH | CAP | JOIN | MITER | DASH;
+    pub const ALL: u16 = (1 << 13) - 1;
+}
+
 /// What the interpreter needs from the engine.
 pub trait Env {
     /// The `/Widths` entry of `code` in font `/F<font>`, in tenths of a
@@ -60,6 +85,12 @@ pub trait Env {
     /// The dictionary of shading `/<name>` of this stream's resources, as
     /// the PDF has it, when v3 carries it (SHADING, spec §4.8); else `None`.
     fn shading(&mut self, _name: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    /// What form `/Fm<form>` reads of the state it is drawn in
+    /// ([`Output::reads`], [`state`]), when the engine has written the form
+    /// and its display list is known; else `None`.
+    fn form_reads(&mut self, _form: u32) -> Option<u16> {
         None
     }
 }
@@ -120,6 +151,9 @@ struct GState {
     told_fill: Col,
     told_stroke: Col,
     told_tr: u8,
+    /// In a form: the parts of the state ([`state`]) it has not set, which
+    /// the PDF takes from where the form is drawn. None on a page.
+    inherited: u16,
 }
 
 impl GState {
@@ -146,6 +180,7 @@ impl GState {
             told_fill: Col::black(),
             told_stroke: Col::black(),
             told_tr: 0,
+            inherited: 0,
         }
     }
 }
@@ -156,6 +191,9 @@ pub struct Output {
     pub fonts: Vec<u32>,
     pub images: Vec<u32>,
     pub forms: Vec<u32>,
+    /// Of a form: the parts of the state ([`state`]) it paints with before
+    /// it sets them, which the PDF takes from where it is drawn.
+    pub reads: u16,
 }
 
 struct Interp<'a, E: Env> {
@@ -188,6 +226,8 @@ struct Interp<'a, E: Env> {
     fonts: Vec<u32>,
     images: Vec<u32>,
     forms: Vec<u32>,
+    /// [`Output::reads`].
+    reads: u16,
     unsupported: HashMap<String, u32>,
     /// The glyph advances of the current font at the current size.
     adv: AdvCache,
@@ -304,7 +344,15 @@ pub fn interpret<E: Env>(
         mi: 0,
         page: Page::new(kind, index),
         mats: HashMap::new(),
-        gs: GState::new(ctm),
+        gs: GState {
+            // A form starts from the state where it is drawn.
+            inherited: if kind == StreamKind::Form {
+                state::ALL
+            } else {
+                0
+            },
+            ..GState::new(ctm)
+        },
         stack: Vec::new(),
         tm: Mat::IDENTITY,
         tlm: Mat::IDENTITY,
@@ -321,6 +369,7 @@ pub fn interpret<E: Env>(
         fonts: Vec::new(),
         images: Vec::new(),
         forms: Vec::new(),
+        reads: 0,
         unsupported: HashMap::new(),
         adv: AdvCache::new(),
         glyph_mat: None,
@@ -332,6 +381,7 @@ pub fn interpret<E: Env>(
         fonts: it.fonts,
         images: it.images,
         forms: it.forms,
+        reads: it.reads,
     }
 }
 
@@ -789,21 +839,25 @@ impl<'a, E: Env> Interp<'a, E> {
             b"w" => {
                 if let Some([v]) = Self::nums::<1>(ops) {
                     self.gs.line_width = v;
+                    self.gs.inherited &= !state::WIDTH;
                 }
             }
             b"J" => {
                 if let Some([v]) = Self::nums::<1>(ops) {
                     self.gs.cap = (v.0 / super::fixed::ONE).clamp(0, 2) as u8;
+                    self.gs.inherited &= !state::CAP;
                 }
             }
             b"j" => {
                 if let Some([v]) = Self::nums::<1>(ops) {
                     self.gs.join = (v.0 / super::fixed::ONE).clamp(0, 2) as u8;
+                    self.gs.inherited &= !state::JOIN;
                 }
             }
             b"M" => {
                 if let Some([v]) = Self::nums::<1>(ops) {
                     self.gs.miter = v;
+                    self.gs.inherited &= !state::MITER;
                 }
             }
             b"d" => {
@@ -813,6 +867,7 @@ impl<'a, E: Env> Interp<'a, E> {
                         .filter_map(|o| if let Obj::Num(v) = o { Some(*v) } else { None })
                         .collect();
                     self.gs.phase = *p;
+                    self.gs.inherited &= !state::DASH;
                 }
             }
             b"ri" | b"i" => {}
@@ -903,8 +958,10 @@ impl<'a, E: Env> Interp<'a, E> {
                     let c = Col { n, v };
                     if op[0].is_ascii_lowercase() {
                         self.gs.fill = c;
+                        self.gs.inherited &= !state::FILL;
                     } else {
                         self.gs.stroke = c;
+                        self.gs.inherited &= !state::STROKE;
                     }
                 }
             }
@@ -925,8 +982,10 @@ impl<'a, E: Env> Interp<'a, E> {
                 let c = Col { n, v };
                 if op == b"cs" {
                     self.gs.fill = c;
+                    self.gs.inherited &= !state::FILL;
                 } else {
                     self.gs.stroke = c;
+                    self.gs.inherited &= !state::STROKE;
                 }
             }
             b"sc" | b"scn" | b"SC" | b"SCN" => {
@@ -947,8 +1006,10 @@ impl<'a, E: Env> Interp<'a, E> {
                 };
                 if fill {
                     self.gs.fill = c;
+                    self.gs.inherited &= !state::FILL;
                 } else {
                     self.gs.stroke = c;
+                    self.gs.inherited &= !state::STROKE;
                 }
             }
             // text
@@ -963,31 +1024,37 @@ impl<'a, E: Env> Interp<'a, E> {
             b"Tc" => {
                 if let Some([v]) = Self::nums::<1>(ops) {
                     self.gs.tc = v;
+                    self.gs.inherited &= !state::TC;
                 }
             }
             b"Tw" => {
                 if let Some([v]) = Self::nums::<1>(ops) {
                     self.gs.tw = v;
+                    self.gs.inherited &= !state::TW;
                 }
             }
             b"Tz" => {
                 if let Some([v]) = Self::nums::<1>(ops) {
                     self.gs.tz = v;
+                    self.gs.inherited &= !state::TZ;
                 }
             }
             b"TL" => {
                 if let Some([v]) = Self::nums::<1>(ops) {
                     self.gs.tl = v;
+                    self.gs.inherited &= !state::TL;
                 }
             }
             b"Ts" => {
                 if let Some([v]) = Self::nums::<1>(ops) {
                     self.gs.ts = v;
+                    self.gs.inherited &= !state::TS;
                 }
             }
             b"Tr" => {
                 if let Some([v]) = Self::nums::<1>(ops) {
                     self.gs.tr = (v.0 / super::fixed::ONE).clamp(0, 7) as u8;
+                    self.gs.inherited &= !state::TR;
                 }
             }
             b"Tf" => {
@@ -1000,6 +1067,7 @@ impl<'a, E: Env> Interp<'a, E> {
                 if let Some([tx, ty]) = Self::nums::<2>(ops) {
                     if op == b"TD" {
                         self.gs.tl = -ty;
+                        self.gs.inherited &= !state::TL;
                     }
                     self.tlm = Mat::translate(tx, ty).then(&self.tlm);
                     self.tm = self.tlm;
@@ -1034,6 +1102,7 @@ impl<'a, E: Env> Interp<'a, E> {
                 ) {
                     self.gs.tw = aw;
                     self.gs.tc = ac;
+                    self.gs.inherited &= !(state::TW | state::TC);
                     self.next_line();
                     self.show(b, o);
                 }
@@ -1074,11 +1143,19 @@ impl<'a, E: Env> Interp<'a, E> {
                         }
                         self.page.items.push(Item::Image { id: n, matrix: mi });
                     } else if let Some(n) = num(b"Fm") {
-                        if !self.initial_state() {
-                            // The PDF draws the form in this colour, text
-                            // render mode, pen; the FORM would start black.
+                        // The PDF draws the form in this colour, text
+                        // render mode, pen and text state; the FORM starts
+                        // from a new page's. That differs only where the
+                        // form reads what differs here (`state`); a form
+                        // not known yet may read anything.
+                        let differs = self.differs() & !self.gs.inherited;
+                        let reads = self.env.form_reads(n).unwrap_or(state::ALL);
+                        if reads & differs != 0 {
                             self.unsupported("a form drawn in a state other than a new page's");
                         }
+                        // What it reads of what this form inherits, this
+                        // form reads too.
+                        self.read(reads);
                         let mi = self.matrix(&m);
                         if !self.forms.contains(&n) {
                             self.forms.push(n);
@@ -1142,27 +1219,40 @@ impl<'a, E: Env> Interp<'a, E> {
             && g.ctm.is_translation()
     }
 
-    /// The graphics state is a new page's (spec §4.3), but for the CTM, the
-    /// clip and the font: what a form drawn here starts from. A PDF form
-    /// inherits the state it is drawn in (`Do`), while a display-list FORM
-    /// starts from a new page's.
-    fn initial_state(&self) -> bool {
+    /// The parts of the graphics state ([`state`]) that are not a new
+    /// page's (spec §4.3); the CTM, the clip and the font are not among
+    /// them. A PDF form inherits the state it is drawn in (`Do`), while a
+    /// display-list FORM starts from a new page's.
+    fn differs(&self) -> u16 {
         let g = &self.gs;
         let black = Col::black();
-        g.fill == black
-            && g.stroke == black
-            && g.tr == 0
-            && g.line_width == Fx::ONE
-            && g.cap == 0
-            && g.join == 0
-            && g.miter == Fx::from_int(10)
-            && g.dash.is_empty()
-            && g.phase.is_zero()
-            && g.tc.is_zero()
-            && g.tw.is_zero()
-            && g.tz == Fx::from_int(100)
-            && g.tl.is_zero()
-            && g.ts.is_zero()
+        let mut d = 0;
+        for (differs, bit) in [
+            (g.fill != black, state::FILL),
+            (g.stroke != black, state::STROKE),
+            (g.tr != 0, state::TR),
+            (g.line_width != Fx::ONE, state::WIDTH),
+            (g.cap != 0, state::CAP),
+            (g.join != 0, state::JOIN),
+            (g.miter != Fx::from_int(10), state::MITER),
+            (!g.dash.is_empty() || !g.phase.is_zero(), state::DASH),
+            (!g.tc.is_zero(), state::TC),
+            (!g.tw.is_zero(), state::TW),
+            (g.tz != Fx::from_int(100), state::TZ),
+            (!g.tl.is_zero(), state::TL),
+            (!g.ts.is_zero(), state::TS),
+        ] {
+            if differs {
+                d |= bit;
+            }
+        }
+        d
+    }
+
+    /// The stream paints with `parts` of the state: in a form, those it has
+    /// not set come from where it is drawn ([`Output::reads`]).
+    fn read(&mut self, parts: u16) {
+        self.reads |= parts & self.gs.inherited;
     }
 
     fn current_point(&self) -> (Fx, Fx) {
@@ -1175,6 +1265,7 @@ impl<'a, E: Env> Interp<'a, E> {
     }
 
     fn next_line(&mut self) {
+        self.read(state::TL);
         self.tlm = Mat::translate(Fx::ZERO, -self.gs.tl).then(&self.tlm);
         self.tm = self.tlm;
         self.tlm_f = f6_translate(&self.tlm_f, 0.0, -self.gs.tl.viewer_f64());
@@ -1213,6 +1304,18 @@ impl<'a, E: Env> Interp<'a, E> {
         if k > u16::MAX as u32 {
             self.unsupported("font number");
             return;
+        }
+        if !bytes.is_empty() {
+            // A glyph is placed with the text state and painted as the
+            // render mode says (an inherited one is the client's 0 here,
+            // and read).
+            let paint = match self.gs.tr & 3 {
+                0 => state::FILL,
+                1 => state::STROKE | state::PEN,
+                2 => state::FILL | state::STROKE | state::PEN,
+                _ => 0,
+            };
+            self.read(state::TR | state::TC | state::TW | state::TZ | state::TS | paint);
         }
         if !self.fonts.contains(&k) {
             self.fonts.push(k);
@@ -1369,6 +1472,12 @@ impl<'a, E: Env> Interp<'a, E> {
         self.re_count = 0;
         if path.is_empty() {
             return;
+        }
+        if bits & (paint::FILL | paint::FILL_EVEN_ODD) != 0 {
+            self.read(state::FILL);
+        }
+        if bits & paint::STROKE != 0 {
+            self.read(state::STROKE | state::PEN);
         }
         self.set_span(at);
         let ctm = self.gs.ctm;
@@ -1733,6 +1842,137 @@ mod tests {
         }
         // Restored before the form: as a new page's again.
         assert!(at("q 1 0 0 rg Q").is_empty());
+    }
+
+    /// An environment that knows what each form reads.
+    struct FormsEnv(HashMap<u32, u16>);
+    impl Env for FormsEnv {
+        fn width(&mut self, font: u32, code: u8) -> Option<i64> {
+            TestEnv.width(font, code)
+        }
+        fn resname_prefix(&self) -> &[u8] {
+            b""
+        }
+        fn form_reads(&mut self, form: u32) -> Option<u16> {
+            self.0.get(&form).copied()
+        }
+    }
+
+    #[test]
+    fn a_form_reads_what_it_paints_with_before_setting_it() {
+        // A PDF form takes from where it is drawn the parts of the state it
+        // has not set; `reads` says which of them it paints with.
+        let reads = |s: &str, env: &mut FormsEnv| {
+            interpret(
+                env,
+                StreamKind::Form,
+                1,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+            .reads
+        };
+        let mut none = FormsEnv(HashMap::new());
+        let pen = state::PEN;
+        let text = state::TR | state::TC | state::TW | state::TZ | state::TS;
+        for (s, want) in [
+            ("", 0),
+            ("0 0 5 5 re f", state::FILL),
+            ("0 0 1 rg 0 0 5 5 re f", 0),
+            ("/DeviceRGB cs 1 0 0 sc 0 0 5 5 re f", 0),
+            ("0 0 5 5 re W n", 0),
+            ("0 0 m 5 5 l S", state::STROKE | pen),
+            ("2 w 0 G 0 0 m 5 5 l S", pen & !state::WIDTH),
+            ("q 2 w Q 0 0 m 5 5 l S", state::STROKE | pen),
+            ("0 0 5 5 re B", state::FILL | state::STROKE | pen),
+            ("BT /F1 10 Tf 1 0 0 1 0 0 Tm (o) Tj ET", text | state::FILL),
+            (
+                "1 Tr BT /F1 10 Tf (o) Tj ET",
+                text & !state::TR | state::STROKE | pen,
+            ),
+            (
+                "BT /F1 10 Tf (o) Tj T* (o) Tj ET",
+                text | state::FILL | state::TL,
+            ),
+            (
+                "BT /F1 10 Tf 0 -12 TD (o) Tj T* (o) Tj ET",
+                text | state::FILL,
+            ),
+            ("0 Tc 0 Tw 100 Tz 0 Ts 0 Tr 0 g BT /F1 10 Tf (o) Tj ET", 0),
+            ("/Sh sh", 0),
+            ("/Im3 Do", 0),
+            // A form not known yet may read anything it inherits.
+            ("/Fm2 Do", state::ALL),
+            (
+                "0 g 0 G /Fm2 Do",
+                state::ALL & !(state::FILL | state::STROKE),
+            ),
+        ] {
+            assert_eq!(reads(s, &mut none), want, "{s}");
+        }
+        // A known form's reads pass through what this one inherits.
+        let mut known = FormsEnv(HashMap::from([(2, state::FILL | state::WIDTH)]));
+        assert_eq!(reads("/Fm2 Do", &mut known), state::FILL | state::WIDTH);
+        assert_eq!(reads("1 0 0 rg /Fm2 Do", &mut known) & state::FILL, 0);
+        // ... and one drawn here in a state it reads is not the PDF's.
+        let out = interpret(
+            &mut known,
+            StreamKind::Form,
+            1,
+            b"1 0 0 rg /Fm2 Do",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        assert_eq!(
+            out.page.unsupported,
+            vec!["a form drawn in a state other than a new page's".to_string()]
+        );
+        // A page inherits nothing.
+        let page = interpret(
+            &mut none,
+            StreamKind::Page,
+            0,
+            b"0 0 5 5 re f",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        assert_eq!(page.reads, 0);
+    }
+
+    #[test]
+    fn a_form_drawn_in_a_state_it_does_not_read() {
+        // pgf's shadings are forms that only `sh`, and TikZ draws them
+        // with its pen (`0.4 w`) and colours set: the PDF's form ignores
+        // them, and so does the FORM. A form reading what differs is
+        // still not the PDF's.
+        let mut env = FormsEnv(HashMap::from([
+            (3, 0),
+            (4, state::FILL),
+            (5, state::STROKE | state::PEN),
+        ]));
+        let at = |pre: &str, form: u32, env: &mut FormsEnv| {
+            incomplete(
+                format!("{pre} q 1 0 0 1 10 10 cm /Fm{form} Do Q").as_bytes(),
+                env,
+            )
+        };
+        let no = vec!["a form drawn in a state other than a new page's".to_string()];
+        for pre in [
+            "1 0 0 rg", "0 0 1 RG", "0.4 w", "1 j", "[1] 0 d", "2 Tc", "1 Tr",
+        ] {
+            assert!(at(pre, 3, &mut env).is_empty(), "{pre}");
+        }
+        assert_eq!(at("1 0 0 rg", 4, &mut env), no);
+        assert!(at("0 0 1 RG 0.4 w", 4, &mut env).is_empty());
+        assert_eq!(at("0.4 w", 5, &mut env), no);
+        assert!(at("1 0 0 rg", 5, &mut env).is_empty());
+        // A form the engine has not written (or not seen) may read anything.
+        assert_eq!(at("0.4 w", 6, &mut env), no);
+        assert!(at("", 6, &mut env).is_empty());
     }
 
     #[test]

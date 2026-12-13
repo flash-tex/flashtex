@@ -293,10 +293,15 @@ jobs:
                   files=UNKNOWN
                 fi ;;
               merge_group)
-                # The merge group's own diff: base_sha (main) to head_sha
-                # (main plus every pull request up to and including this one).
+                # Main to head_sha: every pull request up to and including
+                # this one. Not base_sha: for every group but the first it is
+                # the group ahead's head, so a group's diff held its last pull
+                # request alone. Where only the queue's last group runs (lane
+                # QUEUE-KEEPER cancels the rest on the one PC runner), engine
+                # parity then skipped engine changes ahead of it (run
+                # 49057642580: #2064 merged on #2526's diff, 2026-12-13).
                 # The compare API lists at most 300 files; at the cap, UNKNOWN.
-                files=$(gh api "repos/$THIS_REPO/compare/$MG_BASE...$MG_HEAD" \
+                files=$(gh api "repos/$THIS_REPO/compare/main...$MG_HEAD" \
                           --jq 'if (.files | length) >= 300 then "UNKNOWN" else .files[].filename end') \
                   || files=UNKNOWN ;;
               *)
