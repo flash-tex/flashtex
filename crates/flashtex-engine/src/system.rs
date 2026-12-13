@@ -2409,7 +2409,7 @@ pub fn recorder_record_input(name: &str) {
 /// first lookup of a TFM, PK, GF or OFM file reads every `texfonts.map` on
 /// the font map path (fontmap.c's `read_all_maps`, from tex-file.c's
 /// `target_fontmaps`), once per process.
-fn recorder_fontmaps() {
+pub fn recorder_fontmaps() {
     static LISTED: AtomicBool = AtomicBool::new(false);
     if !fontmaps_due(&LISTED, run().recorder) {
         return;
@@ -2468,6 +2468,18 @@ fn recorder_line(prefix: &str, listed: &str) {
         let _ = writeln!(rec.file, "{prefix} {listed}");
         let _ = rec.file.flush();
     }
+}
+
+/// lib/openclose.c's `recorder_record_output` alone, for the XeTeX port's
+/// `open_output` (which notes the write itself): an `OUTPUT` line.
+pub fn recorder_record_output(name: &str) {
+    recorder_line("OUTPUT", name);
+}
+
+/// `recorder_change_filename(new_name)` for the XeTeX port's `open_log_file`
+/// (the `.fls` takes the job's name; with `-output-directory`, there).
+pub fn recorder_rename(new_name: &str) {
+    recorder_change_filename(new_name)
 }
 
 /// `recorder_change_filename`.
@@ -2752,17 +2764,31 @@ fn create_by_bytes(name: &[u8]) -> Option<File> {
 }
 
 impl Globals {
-    /// `name_of_file`, trimmed. `name_length` is authoritative when set, but
-    /// §51 opens the pool file without setting it.
+    /// `name_of_file`. `name_length` is authoritative when set, but §51
+    /// opens the pool file without setting it: then the blank-padded buffer
+    /// is trimmed. A name with its length set keeps its spaces, as the C
+    /// string does: `\openin1={ b}` looks for ` b.tex`, not `b.tex`.
     /// Its bytes are the file system's (UTF-8 names come out as they went
     /// in); a name that is not UTF-8 is read with replacement characters.
+    ///
+    /// This is the name as web2c's C side sees it (`nameoffile + 1`, a C
+    /// string), so it ends at a NUL (`^^@`) in the name: pdfTeX's
+    /// `\input b^^@zz` reads `b.tex`, `\openout1=w^^@x.tex` writes `w`, and
+    /// `\openin1=^^@x` opens what the empty name opens. The string TeX
+    /// itself keeps (and prints, as in `\openout1 = `w^^@x.tex'`) is whole.
     fn raw_file_name(&self) -> String {
         let raw: &[u8] = if self.name_length > 0 {
             &self.name_of_file[..self.name_length as usize]
         } else {
             &self.name_of_file[..]
         };
-        String::from_utf8_lossy(raw).trim().to_string()
+        let raw = raw.split(|&b| b == 0).next().unwrap_or_default();
+        let s = String::from_utf8_lossy(raw);
+        if self.name_length > 0 {
+            s.into_owned()
+        } else {
+            s.trim().to_string()
+        }
     }
 
     /// `name_of_file`'s bytes, trimmed as [`Self::raw_file_name`] trims

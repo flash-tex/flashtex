@@ -4802,7 +4802,7 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
                 // the key's build, after the header length, the magic and
                 // the S₀ tag (`host::s1::Head`)
                 let mut d = std::fs::read(&s1_file).unwrap();
-                let at = 8 + 8 + b"flashtex S1 v2".len() + 16;
+                let at = 8 + 8 + b"flashtex S1 v3".len() + 16;
                 d[at] ^= 1;
                 std::fs::write(&s1_file, d).unwrap();
             }
@@ -5050,6 +5050,71 @@ fn a_reopen_from_s1_puts_back_a_file_rewritten_after_it() {
         &o2,
         "main.tex",
         "the reopen",
+    );
+    let (pdf, log) = (
+        std::fs::read(out.join("main.pdf")).unwrap(),
+        std::fs::read(out.join("main.log")).unwrap(),
+    );
+    let _ = c.bye();
+    drop(host);
+    let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+    assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
+    assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Review of #1899 (lane REVIEW): S₁ holds the chunks that differ from the
+/// S₀ file it was written over, and named that S₀ only by its key; an S₀
+/// file written again with the same key and other bytes (a preamble edit
+/// and its revert retake S₀, PREAMBLE-FAST) took the old S₁ over another
+/// base. S₁ now names the S₀ file's content too (the hash in its header,
+/// `host::data_hash`): with the stored S₀ file's hash another (as a
+/// same-key rewrite gives), the reopen refuses S₁ (`s1_error`) and runs
+/// from S₀, and the PDF and the log equal a scratch compile's.
+#[test]
+fn a_reopen_refuses_s1_over_another_s0_file() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1other");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store(&proj, &out, &cache, "s1oa");
+    // (the S₀ file's content hash is the last 16 bytes of its header)
+    let s0 = std::fs::read_dir(&cache)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "s0"))
+        .unwrap();
+    let mut b = std::fs::read(&s0).unwrap();
+    let hlen = u64::from_le_bytes(b[..8].try_into().unwrap()) as usize;
+    b[8 + hlen - 16] ^= 1;
+    std::fs::write(&s0, &b).unwrap();
+    let cache_env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
+    let host = start_host_env("s1ob", &cache_env);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    let o = s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+    assert_eq!(
+        o.done.int_field("s1_pages"),
+        None,
+        "S1 was used: {}",
+        o.done
+    );
+    assert!(
+        o.done
+            .str_field("s1_error")
+            .is_some_and(|e| e.contains("another S0 file")),
+        "S1 refused for another reason: {}",
+        o.done
     );
     let (pdf, log) = (
         std::fs::read(out.join("main.pdf")).unwrap(),
@@ -6058,6 +6123,106 @@ fn random_edit_sequences_equal_scratch_compiles() {
             "index-include",
         ],
     );
+}
+
+/// A run that ends without its PDF (a full disk: pdfTeX's `fwrite()
+/// failed`, then "no output PDF file produced") keeps the pages the client
+/// shows, and says why (#2218). Before, its `DONE` was `status: error,
+/// pages: 0, diagnostics: 0`: the app removed every page
+/// (`setCount(0, complete: true)`) and the Problems pane named no cause.
+/// Now `pages` is the last count, as for a compile that `failed`, and the
+/// `!pdfTeX error` line is an error `DIAGNOSTIC`, as diag-v1 reads it. A
+/// second such compile in a row keeps the count too; once the disk has
+/// room again the next compile is `ok` with the same pages. The full disk
+/// is the host's file-size limit (`prlimit`, RLIMIT_FSIZE) lowered after
+/// the first compile, with SIGXFSZ ignored, so a write past it fails
+/// (EFBIG). (Never `/dev/full` as the PDF: a restart reads the PDF back,
+/// and `/dev/full` reads as endless zeros.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_keeps_the_pages_shown_and_says_why() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-fullkeep");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let text = article(4);
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    // the host inherits the ignored SIGXFSZ (a write past the limit then
+    // fails instead of ending the process)
+    // SAFETY: signal(2) with SIG_IGN has no memory-safety preconditions.
+    unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+    let h = start_host("fullkeep");
+    let fsize = |bytes: u64| {
+        let l = libc::rlimit64 {
+            rlim_cur: bytes,
+            rlim_max: libc::RLIM64_INFINITY,
+        };
+        // SAFETY: prlimit64(2) on the host (our child) with a valid limit.
+        let r = unsafe {
+            libc::prlimit64(
+                h.0.id() as libc::pid_t,
+                libc::RLIMIT_FSIZE,
+                &l,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(r, 0, "prlimit: {}", std::io::Error::last_os_error());
+    };
+    let mut c = Client::connect(&h.1).unwrap();
+    c.reader()
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(300)))
+        .unwrap();
+    let mut view = View::default();
+    let first = compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+    let d = &first.done;
+    assert_eq!(d.str_field("status"), Some("ok"), "{d:?}");
+    let pages = d.int_field("pages");
+    assert!(pages >= Some(2), "{d:?}");
+    // the disk is full: no file grows past 4 KB (the PDF is ~20 KB)
+    // (each edit is saved first: the host could not write a buffer now)
+    fsize(4096);
+    for (id, word) in [(2, "Begin"), (3, "Open")] {
+        std::fs::write(proj.join("main.tex"), text.replacen("Start", word, 1)).unwrap();
+        let full = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        let d = &full.done;
+        eprintln!("{id}: DONE {d:?}");
+        assert_eq!(d.str_field("status"), Some("error"), "{id}: {d:?}");
+        assert_eq!(d.get("pdf"), Some(&Json::Null), "{id}: {d:?}");
+        assert_eq!(
+            d.int_field("pages"),
+            pages,
+            "{id}: the pages shown stay: {d:?}"
+        );
+        assert!(
+            full.diagnostics
+                .iter()
+                .any(|j| j.str_field("severity") == Some("error")
+                    && j.str_field("message")
+                        .is_some_and(|m| m.contains("pdfTeX error"))),
+            "{id}: no error names the cause: {:?} {d:?}",
+            full.diagnostics
+        );
+        assert!(d.int_field("diagnostics") >= Some(1), "{id}: {d:?}");
+    }
+    // the disk has room again
+    fsize(libc::RLIM64_INFINITY);
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let again = compile(&mut c, &mut view, &req(4, &proj, &out, "main.tex"));
+    let d = &again.done;
+    assert_eq!(d.str_field("status"), Some("ok"), "{d:?}");
+    assert_eq!(d.int_field("pages"), pages, "{d:?}");
+    assert!(std::fs::read(out.join("main.pdf"))
+        .unwrap()
+        .starts_with(b"%PDF-"));
+    c.bye().unwrap();
+    drop(h);
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// A `COMPILE`'s buffers and edits are written only inside the project

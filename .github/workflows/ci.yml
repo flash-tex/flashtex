@@ -723,7 +723,9 @@ jobs:
       actions: read
     runs-on: [self-hosted, Linux, X64, flashtex-linux]
     defaults: *pc-scope
-    timeout-minutes: 45
+    # (a merge group of up to 16 PRs touches most crates; on a PC shared with
+    # agent builds quick took 45 min and timed out, run 49105019467)
+    timeout-minutes: 75
     steps: *quick-steps
 
   quick-fallback:
