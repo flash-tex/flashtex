@@ -34,6 +34,7 @@ pub mod crash;
 pub mod diag;
 pub mod external;
 mod resident;
+pub(crate) use resident::line_change;
 pub mod s0cache;
 pub mod s0write;
 pub mod s1;
