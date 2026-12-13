@@ -189,6 +189,10 @@ pub(crate) struct Conn {
     /// from where they are drawn (spec §4.3); without it, a stream that
     /// relies on that comes INCOMPLETE.
     pub form_state: bool,
+    /// The client accepted `image-state`: an included PDF page starts from
+    /// where it is drawn (spec §5.2); without it, a stream that relies on
+    /// that comes INCOMPLETE.
+    pub image_state: bool,
     /// The client accepted `span-shift-v1`: moved lines reach it as
     /// `SPAN_SHIFT`s, not as every moved span re-declared (spec §5.3.1).
     pub span_shift: bool,
@@ -822,6 +826,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
     let diag;
     let progress;
     let form_state;
+    let image_state;
     let span_shift;
     let shading;
     let profile;
@@ -853,6 +858,10 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
             form_state = j.get("accept").and_then(Json::as_array).is_some_and(|a| {
                 a.iter()
                     .any(|x| x.as_str() == Some(flashtex_display_list::accept::FORM_STATE))
+            });
+            image_state = j.get("accept").and_then(Json::as_array).is_some_and(|a| {
+                a.iter()
+                    .any(|x| x.as_str() == Some(flashtex_display_list::accept::IMAGE_STATE))
             });
             span_shift = j.get("accept").and_then(Json::as_array).is_some_and(|a| {
                 a.iter()
@@ -911,6 +920,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
         diag,
         progress,
         form_state,
+        image_state,
         span_shift,
         shading,
     });
@@ -945,15 +955,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
                     run.cancel();
                 }
                 if req.get("export").and_then(Json::as_bool) == Some(true) {
-                    match start_export(
-                        cfg,
-                        &out,
-                        &req,
-                        id,
-                        conn.diag,
-                        conn.shading,
-                        conn.form_state,
-                    ) {
+                    match start_export(cfg, &out, &req, id, conn.diag, &conn) {
                         Ok(run) => export = Some(run),
                         Err(e) => error(&out, req.int_field("id"), "request", &e),
                     }
@@ -1505,8 +1507,7 @@ fn start_export(
     req: &Json,
     conn: u64,
     diag: bool,
-    shading: bool,
-    form_state: bool,
+    accepts: &Conn,
 ) -> Result<Running, String> {
     let id = req.int_field("id").ok_or("COMPILE needs an integer id")?;
     let job = Job::parse(req, conn)?;
@@ -1524,8 +1525,15 @@ fn start_export(
         .env(
             "FLASHTEX_DISPLAY_LIST_ACCEPT",
             [
-                (shading, flashtex_display_list::accept::SHADING),
-                (form_state, flashtex_display_list::accept::FORM_STATE),
+                (accepts.shading, flashtex_display_list::accept::SHADING),
+                (
+                    accepts.form_state,
+                    flashtex_display_list::accept::FORM_STATE,
+                ),
+                (
+                    accepts.image_state,
+                    flashtex_display_list::accept::IMAGE_STATE,
+                ),
             ]
             .iter()
             .filter(|(on, _)| *on)

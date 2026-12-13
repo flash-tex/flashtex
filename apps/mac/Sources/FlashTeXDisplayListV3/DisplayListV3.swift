@@ -30,6 +30,9 @@ public enum DL3 {
     public static let progressCapability = "progress-v1"
     /// `HELLO.accept`: FORMs flagged INHERITS start from where they are drawn (spec §4.3).
     public static let formStateAccept = "form-state"
+    /// `HELLO.accept`: an included PDF page (IMAGE `pdf`) starts from the
+    /// colours, text render mode and LINE_STATE where it is drawn (spec §5.2).
+    public static let imageStateAccept = "image-state"
     /// The `HELLO` `accept` entry for SHADING items (§4.8).
     public static let shadingCapability = "shading"
     /// The host capability (`HELLO.capabilities`) for `TRIM`: the client
@@ -168,10 +171,16 @@ public enum DL3Item: Equatable, Sendable {
     /// Paint the clip with the PDF shading `dict` (its dictionary as the
     /// PDF has it) under matrix `matrix` (§4.8, `accept` `shading`).
     case shading(matrix: UInt32, dict: [UInt8])
+    /// The line state an included PDF page drawn after it strokes with
+    /// (`accept` `image-state`, §5.2); scoped by SAVE/RESTORE.
+    case lineState(DL3Stroke)
 }
 
 public struct DL3Stroke: Equatable, Sendable {
     public var width: Double, cap: UInt8, join: UInt8, miter: Double, dash: [Double], phase: Double
+    public init(width: Double, cap: UInt8, join: UInt8, miter: Double, dash: [Double], phase: Double) {
+        self.width = width; self.cap = cap; self.join = join; self.miter = miter; self.dash = dash; self.phase = phase
+    }
 }
 
 public enum DL3Seg: Equatable, Sendable {
@@ -226,6 +235,9 @@ public struct DL3Page: Equatable, Sendable {
     /// The stream draws a form in a state other than a new page's (exact
     /// for a `form-state` client; the host sends it INCOMPLETE to others).
     public static let flagFormState: UInt32 = 8
+    /// The stream draws an included PDF page in a state other than a new
+    /// page's (exact for an `image-state` client; INCOMPLETE to others).
+    public static let flagImageState: UInt32 = 16
 
     public var kind: StreamKind
     /// PAGE: 0-based ship-out index; FORM: the form's id.
@@ -418,6 +430,12 @@ public struct DL3Page: Equatable, Sendable {
             case 0x0C: out.append(.span(try d.u32()))
             case 0x0D: out.append(.textRender(try d.u8()))
             case 0x0E: out.append(.unsupported(try d.u32()))
+            case 0x13:
+                let width = try d.f64(), cap = try d.u8(), join = try d.u8(), miter = try d.f64()
+                let nd = Int(try d.u16())
+                var dash: [Double] = []
+                for _ in 0 ..< nd { dash.append(try d.f64()) }
+                out.append(.lineState(DL3Stroke(width: width, cap: cap, join: join, miter: miter, dash: dash, phase: try d.f64())))
             case 0x14:
                 let m = try d.u32()
                 let n = Int(try d.u32())

@@ -461,6 +461,10 @@ pub fn init_from_env() {
         form_state: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
             parse_font_formats(&s).contains(flashtex_display_list::accept::FORM_STATE)
         }),
+        // (the same for `image-state`)
+        image_state: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
+            parse_font_formats(&s).contains(flashtex_display_list::accept::IMAGE_STATE)
+        }),
         // A file's reader is our own: it takes SHADING, unless
         // FLASHTEX_DISPLAY_LIST_ACCEPT is set and does not list it (the
         // socket host's export for a client that does not take it).
@@ -573,6 +577,10 @@ pub struct Peer {
     /// starts from the state where it is drawn. Without it, a stream flagged
     /// FORM_STATE is sent INCOMPLETE.
     pub form_state: bool,
+    /// The reader accepts `image-state` (spec §5.2): an included PDF page
+    /// starts from the state where it is drawn. Without it, a stream flagged
+    /// IMAGE_STATE is sent INCOMPLETE, without its LINE_STATE items.
+    pub image_state: bool,
     fonts: HashMap<u32, [u8; 32]>,
     images: HashMap<u32, [u8; 32]>,
     spans: HashMap<u32, (u32, u32)>,
@@ -649,6 +657,15 @@ impl Peer {
         let body = (!self.form_state)
             .then(|| {
                 flashtex_display_list::page::without_form_state(body.as_deref().unwrap_or(&e.body))
+            })
+            .flatten()
+            .or(body);
+        let body = (!self.image_state)
+            .then(|| {
+                flashtex_display_list::page::without_image_state(
+                    sk,
+                    body.as_deref().unwrap_or(&e.body),
+                )
             })
             .flatten()
             .or(body);

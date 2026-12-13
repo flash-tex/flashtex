@@ -158,6 +158,44 @@ final class PdfTeXXObjectParityTests: XCTestCase {
         }
     }
 
+    /// pv-pdf-inclusion p9: a page without colour or line operators, drawn
+    /// in red fill, blue stroke and a 4 bp pen. pdfTeX's Form XObject paints
+    /// with them (a form inherits the state of its `Do`); the display list
+    /// tells them before the IMAGE and flags the stream IMAGE_STATE (spec
+    /// §5.2), and the renderer draws the page from a copy that sets them.
+    func testAnIncludedPageStartsFromTheStateItIsDrawnIn() throws {
+        let plain = "10 10 60 20 re f 10 40 20 30 re f 40 45 m 70 70 l S"
+        var included = "%PDF-1.4\n", offsets: [Int] = []
+        let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 80] /Contents 4 0 R /Resources << >> >>",
+                    "<< /Length \(plain.utf8.count) >>\nstream\n\(plain)\nendstream"]
+        for (i, o) in objs.enumerated() { offsets.append(included.utf8.count); included += "\(i + 1) 0 obj\n\(o)\nendobj\n" }
+        let xref = included.utf8.count
+        included += "xref\n0 \(objs.count + 1)\n0000000000 65535 f \n" + offsets.map { String(format: "%010d 00000 n \n", $0) }.joined()
+        included += "trailer\n<< /Size \(objs.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        let url = try Self.write(Data(included.utf8), "pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let form = "/Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 80 80] /Matrix [1 0 0 1 0 0] "
+            + "/Group << /S /Transparency /K false /I false >> /Resources << >>"
+        let reference = Self.pdf(content: "1 0 0 rg 0 0 1 RG 4 w\n" + Self.ops(Self.pagePlacements), xobject: (form, Data(plain.utf8)))
+        let info: DL3JSON = .object(["id": .int(1), "key": .string(url.lastPathComponent), "type": .string("pdf"), "file": .string(url.path),
+                                     "page": .int(1), "page_box": .string("crop"), "width": .double(80), "height": .double(80),
+                                     "orig_x": .double(0), "orig_y": .double(0), "group": .bool(true)])
+        let image = try DL3RenderImage.load(info).get()
+        var mine = Self.prepared(image, Self.pagePlacements)
+        mine.page.items = [.fillColor([1, 0, 0]), .strokeColor([0, 0, 1]),
+                           .lineState(DL3Stroke(width: 4, cap: 0, join: 0, miter: 10, dash: [], phase: 0))] + mine.page.items
+        mine.page.flags = DL3Page.flagImageState
+        let d = Self.diffs(mine, reference)
+        XCTAssertEqual(d.count, 3)
+        for d in d {
+            XCTAssertEqual(d.pixels, 0, "p9 at \(d.scale)x: \(d.pixels) px differ (max Δ \(d.maxDelta))")
+        }
+        // Drawn as it is (a new page's state), the page is black with a 1 bp pen.
+        mine.page.flags = 0
+        XCTAssertTrue(Self.diffs(mine, reference).allSatisfy { $0.pixels > 0 })
+    }
+
     /// The repository's fixtures/preview-probes/pv-images.
     /// An included page that fills with an axial shading pattern.
     static let patternResources = "<< /Pattern << /P1 << /PatternType 2 /Matrix [1 0 0 1 0 0] /Shading << /ShadingType 2 "
