@@ -2661,6 +2661,7 @@ pub fn runsystem(cmd: &[u8]) -> i32 {
     if allow == 1 || allow == 2 {
         let _ = std::io::stdout().flush();
         record_effect("write18", &safecmd);
+        let at = external_effects_len() - 1;
         let before = recording_reads().then(command_scene);
         let status = match in_process_tool(&safecmd, allow == 2) {
             Some(status) => status,
@@ -2670,7 +2671,7 @@ pub fn runsystem(cmd: &[u8]) -> i32 {
                 .unwrap_or(127),
         };
         if let Some(before) = before {
-            note_command_changes(before);
+            note_command_changes(at, before);
         }
         if status != 0 {
             // system(3)'s status is the wait status: the code times 256.
@@ -5071,8 +5072,8 @@ fn command_scene() -> std::collections::HashMap<String, Stamp> {
 
 /// After a `\write18` command: the files of `before` (`command_scene`,
 /// just before it ran) and of the scene now that differ, noted on the
-/// command's effect, the last one.
-fn note_command_changes(before: std::collections::HashMap<String, Stamp>) {
+/// command's effect, the `at`-th.
+fn note_command_changes(at: usize, before: std::collections::HashMap<String, Stamp>) {
     let after = command_scene();
     let mut changed: Vec<FsChange> = before
         .iter()
@@ -5099,7 +5100,7 @@ fn note_command_changes(before: std::collections::HashMap<String, Stamp>) {
         let names: Vec<&str> = changed.iter().map(|c| c.path.as_str()).collect();
         format!("command changed {names:?}")
     });
-    if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().last_mut() {
+    if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().get_mut(at) {
         e.changed = changed;
     }
 }
@@ -5121,10 +5122,10 @@ fn note_command_changes(before: std::collections::HashMap<String, Stamp>) {
 /// too.
 pub fn changed_by_command_since(effects: usize, opens: usize) -> Option<String> {
     let fx = EXTERNAL_EFFECTS.lock().unwrap();
-    let later = fx.get(effects..)?;
-    if later.iter().all(|e| e.changed.is_empty()) {
+    if fx.iter().all(|e| e.changed.is_empty()) {
         return None;
     }
+    let later = fx.get(effects..)?;
     let earlier: std::collections::HashSet<&str> = fx[..effects]
         .iter()
         .flat_map(|e| e.changed.iter().map(|c| c.path.as_str()))
@@ -5133,6 +5134,17 @@ pub fn changed_by_command_since(effects: usize, opens: usize) -> Option<String> 
     OPENS.with(|o| {
         let o = o.borrow();
         let n = opens.min(o.len());
+        // A file a command made or changed before the checkpoint that the
+        // engine opened for output (truncated) after it, and not before:
+        // no instance of it is kept, and what it held there is gone.
+        if let Some(p) = o[n..]
+            .iter()
+            .find(|p| earlier.contains(p.as_str()) && !o[..n].contains(p))
+        {
+            return Some(format!(
+                "{p}, which a shell command made or changed before the checkpoint, was opened for output after it"
+            ));
+        }
         for e in later {
             for c in &e.changed {
                 // (only its first change after the checkpoint: what it was
