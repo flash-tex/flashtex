@@ -1706,6 +1706,53 @@ fn a_cold_run_stopped_past_s0_is_kept() {
     }
 }
 
+/// Issue #2186: a first compile (no `.aux`) stopped past S₀, and the next
+/// compile only once the working directory's signature is no longer racy
+/// (`StatSig::racy`: more than `RACY_NS` after the stopped run made its
+/// files; a slow machine, a debug build, or the user reading a page before
+/// typing). That compile's first pass takes the stopped run's lookup of the
+/// `.aux` as it was made (not there: `fixed_created`), and it creates no
+/// file, so the directory's signature is the same when the pass ends: the
+/// check before the next pass must make that lookup again all the same.
+/// It took the unchanged directory as proof that no lookup's answer had
+/// changed, the compile ended after one pass, and the PDF kept the first
+/// pass's undefined references (`a_cold_run_stopped_past_s0_is_kept`'s
+/// "opened and stopped" case on a slow machine, 123587 vs 132171 bytes).
+#[test]
+fn a_stopped_first_compiles_aux_is_looked_for_again_past_the_racy_window() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let base = refs_doc("", 8);
+    let dir = e.dir.join("cold-stop-open-settled");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("doc.tex"), &base).unwrap();
+    let reference = dir.with_extension("ref");
+    copy_dir(&dir, &reference);
+    let mut h = Host::start(&e, &dir);
+    let r = h.cmd("compile-interrupt 1 2");
+    assert!(r.contains("\"preempted\":true"), "not stopped: {r}");
+    assert!(
+        dir.join("doc.aux").exists(),
+        "the stopped run wrote no .aux"
+    );
+    // past the racy window: the directory's signature now proves that
+    // nothing was added to it or removed since
+    let window = u64::try_from(flashtex_engine::system::RACY_NS).unwrap();
+    std::thread::sleep(std::time::Duration::from_nanos(window + 200_000_000));
+    let edited = base.replacen("Paragraph 3 with", "Paragraph 3 now with", 1);
+    std::fs::write(dir.join("doc.tex"), &edited).unwrap();
+    std::fs::write(reference.join("doc.tex"), &edited).unwrap();
+    let r2 = h.cmd("compile");
+    assert!(
+        field(&r2, "passes").parse::<usize>().unwrap_or(0) > 1,
+        "the .aux the stopped run wrote was not read by a next pass: {r2}"
+    );
+    check_against(&e, &dir, &reference, &r2, "opened, stopped and settled");
+}
+
 /// Lane COLD-OPEN: a first compile (no `.aux`) takes its `.aux` point where
 /// `\document` begins, before it looks for the `.aux`, so the passes the new
 /// `.aux` asks for restart there, not from the format; the output is a
@@ -2075,7 +2122,7 @@ fn a_restart_after_a_toc_write_keeps_the_toc() {
 #[test]
 fn a_longer_longest_line_converges() {
     let Some(e) = env() else {
-        eprintln!("no TeX Live found; skipping");
+        common::no_texlive();
         return;
     };
     let dir = e.dir.join("longest");
@@ -2221,7 +2268,7 @@ fn an_unwritten_form_converges() {
 #[test]
 fn destinations_under_a_matrix_equal_scratch_runs() {
     let Some(e) = env() else {
-        eprintln!("no TeX Live found; skipping");
+        common::no_texlive();
         return;
     };
     let dir = e.dir.join("matrix");
@@ -2366,7 +2413,7 @@ fn page_insertion_records_compare_their_split_fields_only_when_split_up() {
 #[test]
 fn intrinsics_recorded_after_an_edit_converge() {
     let Some(e) = env() else {
-        eprintln!("no TeX Live found; skipping");
+        common::no_texlive();
         return;
     };
     let dir = e.dir.join("intrinsics");
@@ -5851,6 +5898,82 @@ fn reopen_from_stored_s0(e: &Env, dir: &Path, doc: &str, s0: &Path, what: &str) 
     );
     check_against(e, dir, &reference, &r, what);
     h
+}
+
+/// (lane F-FONTKEY) BOX-MEMO's font version in a stored S₀ is a number of
+/// the process that wrote it, and the process that opens it counts its own
+/// versions from 1: the version after the first font changes of the body
+/// was then the stored one's again, and a call recorded before those changes
+/// replayed after them. Here a registered `\measure` reads
+/// `\hyphenchar\font` at the start of the body and after each of 24 changes
+/// of it, with every other key equal (`\count1` is reset before each call
+/// and each follows a `]`). A host settles the document and stores S₀;
+/// another opens it and types before the calls: every number typeset must
+/// be the `\hyphenchar` of its place. Run with BOX-MEMO off, on and verify.
+#[test]
+fn a_stored_s0s_font_version_is_not_one_of_the_opening_process() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let calls: String = (1..=24)
+        .map(|k| {
+            format!(
+                "\\global\\count1=0 \\hyphenchar\\font={} \\measure{{Hello}}[\\the\\count1]\n",
+                100 + k
+            )
+        })
+        .collect();
+    let after = paras(0, 30, "beta");
+    let doc = |word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newcommand\\measure[1]{{\\begingroup\\setbox0\\hbox{{#1}}\\global\\count1=\\hyphenchar\\font \\endgroup}}\n\
+             \\begin{{document}}\nSome {word} text.\n\n\
+             []\\global\\count1=0 \\measure{{Hello}}[\\the\\count1]\n{calls}\\hyphenchar\\font=45 \\par\n\n\
+             {after}\\end{{document}}\n"
+        )
+    };
+    for mode in ["off", "on", "verify"] {
+        let dir = e.dir.join(format!("s0-font-version-{mode}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = [
+            ("FLASHTEX_BOXMEMO", mode),
+            ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+            ("FLASHTEX_BOXMEMO_VERIFY_FAIL", "1"),
+        ];
+        let s0 = dir.with_extension("s0");
+        let _ = std::fs::remove_file(&s0);
+        let first = doc("plain");
+        {
+            let mut h = Host::start_env(&e, &dir, &env);
+            for k in 0..4 {
+                let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+                if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+                    break;
+                }
+            }
+            let r = h.cmd(&format!("save {}", s0.display()));
+            assert!(r.contains("\"saved\""), "{mode}: {r}");
+        }
+        // a new process opens the stored S₀
+        let mut h = Host::start_env(&e, &dir, &env);
+        let reference = dir.with_extension("ref");
+        copy_dir(&dir, &reference);
+        let r = h.cmd(&format!("open {}", s0.display()));
+        assert!(
+            r.contains("\"mode\":\"open\""),
+            "{mode}: not opened from S0: {r}"
+        );
+        check_against(&e, &dir, &reference, &r, &format!("{mode}: the open"));
+        // edits before the calls: their windows record them, then replay
+        for word in ["plainx", "plain", "plainx", "plain"] {
+            let text = doc(word);
+            let what = format!("{mode} {word}");
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text)], &what);
+        }
+    }
 }
 
 /// Lane COLD-OPEN: a stored S₀ whose preamble read images (`\pdfximage` of

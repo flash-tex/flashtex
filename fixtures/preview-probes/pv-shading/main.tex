@@ -1,0 +1,32 @@
+% Preview probe pv-shading (lane ph-deck, 2026-12-12): pgf shadings, which
+% pdfTeX writes as forms whose stream is `/Sh sh` with the shading in the
+% form's resources (pgfsys-pdftex.def). The display list draws them as
+% SHADING items (display-list-v3 §4.8).
+%  p1  \pgfuseshading in text: axial (horizontal, vertical, stitched), radial,
+%      in RGB, grey and CMYK, at fractional positions
+%  p2  the same under \rotatebox and \scalebox (a turned, scaled matrix)
+%  p3  TikZ \shade (drawn with TikZ's pen and colours set)
+\documentclass{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{pgf,tikz,graphicx}
+\pgfdeclarehorizontalshading{hrgb}{1cm}{rgb(0cm)=(1,0,0); rgb(2cm)=(0,0,1); rgb(4cm)=(0,1,0)}
+\pgfdeclareverticalshading{vgray}{2.5cm}{gray(0cm)=(0.1); gray(1.7cm)=(0.9)}
+\pgfdeclareradialshading{ball}{\pgfpoint{-0.4cm}{0.4cm}}{rgb(0cm)=(1,1,1); rgb(0.6cm)=(0.2,0.4,0.8); rgb(1cm)=(0,0,0.3)}
+\pgfdeclarehorizontalshading{hcmyk}{8mm}{cmyk(0cm)=(0,0,1,0); cmyk(3cm)=(1,0,0,0.2)}
+\pagestyle{empty}
+\begin{document}
+Axial: \pgfuseshading{hrgb}\quad grey: \pgfuseshading{vgray}
+
+\hspace*{0.37pt}radial: \pgfuseshading{ball}\quad CMYK: \pgfuseshading{hcmyk}
+\newpage
+\rotatebox{30}{\pgfuseshading{hrgb}}\quad
+\scalebox{0.6}[1.3]{\pgfuseshading{ball}}\quad
+\rotatebox{-90}{\scalebox{-1}[1]{\pgfuseshading{hcmyk}}}
+\newpage
+\begin{tikzpicture}
+\shade[left color=red, right color=blue] (0,0) rectangle (3,1);
+\shade[ball color=orange] (4.5,0.5) circle (0.8);
+\shade[top color=yellow, bottom color=green!50!black, shading angle=30] (6,0) rectangle (8,1.5);
+\shade[inner color=white, outer color=purple] (0,-2) circle (0.9);
+\end{tikzpicture}
+\end{document}

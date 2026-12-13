@@ -41,6 +41,7 @@
 
 pub mod fixed;
 pub mod interp;
+mod pdfdict;
 
 use crate::generated::Globals;
 use crate::resolver::Format;
@@ -91,6 +92,7 @@ pub fn enabled() -> bool {
 // `tests::eqtb_locations_match_the_translation` checks that `pdf_ship_out`
 // and `pdf_print_mag_bp` still read them.
 const COUNT_BASE: usize = crate::generated::consts::count_base as usize;
+const PDF_PAGE_RESOURCES_LOC: usize = crate::generated::consts::pdf_page_resources_loc as usize;
 const MAG_LOC: usize =
     (crate::generated::consts::int_base + crate::generated::consts::mag_code) as usize;
 
@@ -453,6 +455,12 @@ pub fn init_from_env() {
         font_formats: std::env::var("FLASHTEX_DISPLAY_LIST_FONT_FORMATS")
             .ok()
             .map(|s| parse_font_formats(&s)),
+        // A file's reader is our own: it takes SHADING, unless
+        // FLASHTEX_DISPLAY_LIST_ACCEPT is set and does not list it (the
+        // socket host's export for a client that does not take it).
+        shading: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
+            parse_font_formats(&s).contains(flashtex_display_list::accept::SHADING)
+        }),
         ..Peer::default()
     };
     init_with_sink(Box::new(StreamSink { w: Some(w), peer }));
@@ -563,6 +571,9 @@ pub struct Peer {
     /// sends it the shifts since the last, and re-declares only the spans
     /// they do not place.
     pub span_shift: bool,
+    /// The reader accepts `shading` (spec §4.8); without it, a stream with
+    /// SHADING items is sent with them UNSUPPORTED, INCOMPLETE.
+    pub shading: bool,
     /// The number of `State::span_shifts` this reader's spans account for.
     shift_seq: u64,
 }
@@ -616,7 +627,18 @@ impl Peer {
                 return false;
             }
         }
-        send(if e.form { kind::FORM } else { kind::PAGE }, &e.body)
+        let (k, sk) = if e.form {
+            (kind::FORM, StreamKind::Form)
+        } else {
+            (kind::PAGE, StreamKind::Page)
+        };
+        match (!self.shading)
+            .then(|| flashtex_display_list::page::without_shadings(sk, &e.body))
+            .flatten()
+        {
+            Some(body) => send(k, &body),
+            None => send(k, &e.body),
+        }
     }
 
     /// A `SOURCES` body for the spans (and their files) the reader does not
@@ -1684,6 +1706,7 @@ impl Globals {
             env: WidthEnv {
                 g: self,
                 prefix: prefix.clone(),
+                form: cap.form,
             },
             queries: HashMap::new(),
         };
@@ -1695,12 +1718,14 @@ impl Globals {
                 fonts: vec![],
                 images: vec![],
                 forms: vec![],
+                // (no stream: nothing is known of what it reads)
+                reads: interp::state::ALL,
             }
         } else {
             interp::interpret(&mut env, kind, cap.id, &cap.bytes, bh, ctm, &cap.markers)
         };
         let mut queries: Vec<(Query, Answer)> = env.queries.into_iter().collect();
-        queries.sort_unstable_by_key(|q| q.0);
+        queries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let page = &mut out.page;
         page.width = wsp;
         page.height = hsp;
@@ -1763,6 +1788,7 @@ impl Globals {
                     digest,
                     queries: Arc::new(queries),
                     image_keys: Arc::new(image_keys),
+                    reads: out.reads,
                     emitted: e.clone(),
                 },
             )
@@ -1779,8 +1805,9 @@ impl Globals {
         let mut env = WidthEnv {
             g: self,
             prefix: prefix.to_vec(),
+            form: m.emitted.form,
         };
-        let same = m.queries.iter().all(|(q, a)| q.ask(&mut env) == *a);
+        let same = m.queries.iter().all(|(q, a)| q.clone().ask(&mut env) == *a);
         same && m
             .emitted
             .fonts
@@ -1844,16 +1871,24 @@ struct Memo {
     queries: Arc<Vec<(Query, Answer)>>,
     /// The images the items name, with their keys as `dl_image_key` gave them.
     image_keys: Arc<Vec<(u32, Option<[u8; 32]>)>>,
+    /// Of a form: what it reads of the state where it is drawn
+    /// (`interp::Output::reads`).
+    reads: u16,
     emitted: Emitted,
 }
 
 /// A question the interpreter asks the engine (`interp::Env`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Query {
     Width(u32, u8),
     Advance(u32, u8),
     FontProblem(u32),
     Typeset(u32, u8),
+    /// A shading of the stream's resources, by name: the resources are not
+    /// in the memo's digest (pgf's shadings are forms with the same `/Sh
+    /// sh` stream and different resources).
+    Shading(Vec<u8>),
+    FormReads(u32),
 }
 
 #[derive(Clone, PartialEq)]
@@ -1862,6 +1897,8 @@ enum Answer {
     Advance(Option<(i64, i64)>),
     FontProblem(Option<String>),
     Typeset(bool),
+    Shading(Option<Vec<u8>>),
+    FormReads(Option<u16>),
 }
 
 impl Query {
@@ -1872,6 +1909,8 @@ impl Query {
             Query::Advance(f, c) => Answer::Advance(env.advance(f, c)),
             Query::FontProblem(f) => Answer::FontProblem(env.font_problem(f)),
             Query::Typeset(f, c) => Answer::Typeset(env.typeset(f, c)),
+            Query::Shading(name) => Answer::Shading(env.shading(&name)),
+            Query::FormReads(n) => Answer::FormReads(env.form_reads(n)),
         }
     }
 }
@@ -1922,11 +1961,31 @@ impl interp::Env for Recording<'_> {
     fn resname_prefix(&self) -> &[u8] {
         self.env.resname_prefix()
     }
+    fn shading(&mut self, name: &[u8]) -> Option<Vec<u8>> {
+        let q = Query::Shading(name.to_vec());
+        if let Some(Answer::Shading(a)) = self.queries.get(&q) {
+            return a.clone();
+        }
+        let a = self.env.shading(name);
+        self.queries.insert(q, Answer::Shading(a.clone()));
+        a
+    }
+    fn form_reads(&mut self, form: u32) -> Option<u16> {
+        let q = Query::FormReads(form);
+        if let Some(Answer::FormReads(a)) = self.queries.get(&q) {
+            return *a;
+        }
+        let a = self.env.form_reads(form);
+        self.queries.insert(q, Answer::FormReads(a));
+        a
+    }
 }
 
 struct WidthEnv<'a> {
     g: &'a mut Globals,
     prefix: Vec<u8>,
+    /// The stream is a form's (`pdf_cur_form`), not a page's.
+    form: bool,
 }
 
 impl interp::Env for WidthEnv<'_> {
@@ -2018,6 +2077,51 @@ impl interp::Env for WidthEnv<'_> {
     }
     fn resname_prefix(&self) -> &[u8] {
         &self.prefix
+    }
+    /// From the stream's resources as pdfTeX will write them after it
+    /// (`@<Print additional resources@>`): the form's `\pdfxform resources`
+    /// (`obj_xform_resources`) or the page's `\pdfpageresources`.
+    fn shading(&mut self, name: &[u8]) -> Option<Vec<u8>> {
+        let g = &mut *self.g;
+        let toks = if self.form {
+            let k = g.pdf_cur_form;
+            if k <= 0 || k as usize >= g.obj_tab.len() {
+                return None;
+            }
+            let data = g.obj_tab[k as usize].int4;
+            *g.pdf_mem.get((data + 5) as usize)?
+        } else {
+            g.eqtb[PDF_PAGE_RESOURCES_LOC - 1].hh().rh()
+        };
+        if toks == 0 {
+            return None;
+        }
+        pdfdict::shading(&g.dl_tokens(toks), name)
+    }
+    /// What form `/Fm<form>` reads (`interp::Output::reads`): known when
+    /// pdfTeX has written the form (`is_obj_written`; a form written after
+    /// the page that draws it is not), from the display list emitted for it.
+    fn form_reads(&mut self, form: u32) -> Option<u16> {
+        let g = &*self.g;
+        // pdfTeX's list of form objects (`head_tab`, `obj_link`); `obj_info`
+        // is the form's `/Fm` number (as `dl_keep_forms_at` reads it)
+        let head = (crate::generated::consts::obj_type_xform - 1) as usize;
+        let mut k = g.head_tab[head];
+        let mut left = g.obj_ptr.max(0) as usize + 1;
+        let mut written = false;
+        while k > 0 && left > 0 && (k as usize) < g.obj_tab.len() {
+            let o = &g.obj_tab[k as usize];
+            if o.int0 as u32 == form {
+                written = o.int2 > -1;
+                break;
+            }
+            k = o.int1;
+            left -= 1;
+        }
+        if !written {
+            return None;
+        }
+        with(|st| st.memo.get(&(true, form)).map(|m| m.reads)).flatten()
     }
 }
 
