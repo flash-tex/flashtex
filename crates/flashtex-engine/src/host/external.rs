@@ -692,6 +692,20 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
             });
         }
     }
+    // A glossary's input is the glossary's (glossaries' `index` option:
+    // `\@newglossary{index}{ilg}{ind}{idx}`): makeindex without its style
+    // finds no `\indexentry` there and writes an empty `.ind` over the one
+    // the glossary rule made, every round (makeglossaries runs only the one).
+    let owned: Vec<String> = rules
+        .iter()
+        .filter(|r| r.key.glossary.is_some())
+        .map(|r| r.key.source())
+        .collect();
+    rules.retain(|r| {
+        r.key.glossary.is_some()
+            || r.key.tool != Tool::Makeindex
+            || !owned.contains(&r.key.source())
+    });
     Snapshot {
         root: root.to_path_buf(),
         out,
@@ -1575,6 +1589,66 @@ mod tests {
             "a style outside the output directory"
         );
         assert!(aux_glossaries(b"\\relax\n").is_empty());
+    }
+
+    /// glossaries' `index` option makes a glossary of `main.idx` (as
+    /// pdflatex wrote it, TeX Live 2026): only the glossary's makeindex runs
+    /// on it, as makeglossaries does. A plain makeindex too would write an
+    /// empty `main.ind` (0 entries accepted) over the glossary's, every round.
+    #[test]
+    fn an_index_glossary_owns_its_idx() {
+        let d = std::env::temp_dir().join(format!("ext-gls-idx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("main.aux"),
+            "\\relax \n\\providecommand\\@newglossary[4]{}\n\\@newglossary{main}{glg}{gls}{glo}\n\\@newglossary{index}{ilg}{ind}{idx}\n\\providecommand\\@glsorder[1]{}\n\\providecommand\\@istfilename[1]{}\n\\@istfilename{main.ist}\n\\@glsorder{word}\n\\gdef \\@abspage@last{1}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("main.idx"),
+            "\\glossaryentry{dog?\\glossentry{dog}|setentrycounter[]{page}\"\\glsnumberformat}{1}\n",
+        )
+        .unwrap();
+        std::fs::write(d.join("main.glo"), "").unwrap();
+        std::fs::write(d.join("main.ist"), "keyword \"\\\\glossaryentry\"\n").unwrap();
+        let mut journal = ReadLog::default();
+        journal.outputs = ["main.aux", "main.idx", "main.glo", "main.ist"]
+            .iter()
+            .map(|f| d.join(f).to_string_lossy().into_owned())
+            .collect();
+        let snap = snapshot(&d, &d, "main", Some(&journal));
+        let rules: Vec<(String, Vec<String>)> = snap
+            .rules
+            .iter()
+            .map(|r| (r.key.source(), r.key.makeindex_args()))
+            .collect();
+        assert_eq!(
+            rules,
+            [
+                (
+                    "main.glo".to_string(),
+                    ["-s", "main.ist", "-t", "main.glg", "-o", "main.gls", "main.glo"]
+                        .map(String::from)
+                        .to_vec()
+                ),
+                (
+                    "main.idx".to_string(),
+                    ["-s", "main.ist", "-t", "main.ilg", "-o", "main.ind", "main.idx"]
+                        .map(String::from)
+                        .to_vec()
+                ),
+            ]
+        );
+        // without the glossary, main.idx is an index: makeindex as before
+        std::fs::write(d.join("main.aux"), "\\relax \n").unwrap();
+        let snap = snapshot(&d, &d, "main", Some(&journal));
+        let args: Vec<Vec<String>> = snap.rules.iter().map(|r| r.key.makeindex_args()).collect();
+        assert_eq!(
+            args,
+            [["-o", "main.ind", "main.idx"].map(String::from).to_vec()]
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
