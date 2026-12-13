@@ -109,18 +109,28 @@ fn garbage<S: Space>(
     s: &St<'_, S>,
     cov: &[u64],
     free: &[u64],
-    slots: &[ScalarSlot],
     why_p: Option<i32>,
 ) -> Vec<u64> {
     let words = (MEM_TOP as usize + 64) / 64 + 1;
     let mut unr = vec![0u64; words];
     let (lo_max, hi_min, end) = (s.sc("lo_mem_max"), s.sc("hi_mem_min"), s.sc("mem_end"));
     let in_range = |p: i32| (MEM_BOT..=lo_max).contains(&p) || (hi_min..=end).contains(&p);
+    // (the allocated cells neither reached nor free: 64 at a time)
     let mut any = false;
-    for p in (MEM_BOT..=lo_max.min(MEM_TOP)).chain(hi_min.max(0)..=end.min(MEM_TOP)) {
-        if !bit(cov, p) && !bit(free, p) {
-            set(&mut unr, p);
-            any = true;
+    for (a, b) in [
+        (MEM_BOT, lo_max.min(MEM_TOP)),
+        (hi_min.max(0), end.min(MEM_TOP)),
+    ] {
+        if a > b {
+            continue;
+        }
+        let (a, b) = (a as usize, b as usize);
+        for w in a >> 6..=b >> 6 {
+            let lo = if w == a >> 6 { a & 63 } else { 0 };
+            let hi = if w == b >> 6 { b & 63 } else { 63 };
+            let u = !(cov[w] | free[w]) & (u64::MAX >> (63 - hi)) & (u64::MAX << lo);
+            unr[w] |= u;
+            any |= u != 0;
         }
     }
     if !any {
@@ -156,31 +166,61 @@ fn garbage<S: Space>(
         if r.name == "mem" || r.name == "(scalars)" || walked_region(r.name) || plain_data(r.name) {
             continue;
         }
-        let mut k = 0;
-        while k + 4 <= r.bytes {
-            let off = r.off + k;
-            let rel = k;
-            k += 4;
-            let w = s.sp.word(off & !7);
-            let v = (w >> ((off & 7) * 8)) as u32 as i32;
+        let end = scanned_bytes(r, s);
+        if end < r.bytes && is_unr(0) {
+            // (the zeros past the scanned part, as a word-by-word scan of
+            // them would mark them)
+            mark(
+                0,
+                NODE_SPAN,
+                -1,
+                &|| format!("{}+zeros", r.name),
+                &mut live,
+                &mut todo,
+                &mut parent,
+            );
+        }
+        // (an element of the region at byte `rel` holding `v`)
+        let mut hit = |rel: usize, v: i32, live: &mut Vec<u64>, todo: &mut Vec<(i32, i32)>| {
             if is_unr(v) {
                 let what = || {
-                    if r.name == "(scalars)" {
-                        slots
-                            .iter()
-                            .rev()
-                            .find(|x| x.off <= rel)
-                            .map_or(String::new(), |x| x.name.to_string())
-                    } else {
-                        format!(
-                            "{}[{}]+{}",
-                            r.name,
-                            rel / r.elem.max(1),
-                            rel % r.elem.max(1)
-                        )
-                    }
+                    format!(
+                        "{}[{}]+{}",
+                        r.name,
+                        rel / r.elem.max(1),
+                        rel % r.elem.max(1)
+                    )
                 };
-                mark(v, NODE_SPAN, -1, &what, &mut live, &mut todo, &mut parent);
+                mark(v, NODE_SPAN, -1, &what, live, todo, &mut parent);
+            }
+        };
+        if r.off & 7 == 0 {
+            // (8 bytes at a time, as two 4-byte elements in their order;
+            // a zero word is two zeros)
+            let zero = is_unr(0);
+            let n = end / 8;
+            s.sp.for_words(r.off, n, |i, w| {
+                if w != 0 || zero {
+                    hit(i * 8, w as u32 as i32, &mut live, &mut todo);
+                    hit(i * 8 + 4, (w >> 32) as u32 as i32, &mut live, &mut todo);
+                }
+            });
+            if end - n * 8 >= 4 {
+                let w = s.sp.word(r.off + n * 8);
+                hit(n * 8, w as u32 as i32, &mut live, &mut todo);
+            }
+        } else {
+            let mut k = 0;
+            while k + 4 <= end {
+                let off = r.off + k;
+                let w = s.sp.word(off & !7);
+                hit(
+                    k,
+                    (w >> ((off & 7) * 8)) as u32 as i32,
+                    &mut live,
+                    &mut todo,
+                );
+                k += 4;
             }
         }
     }
@@ -255,6 +295,48 @@ fn garbage<S: Space>(
         *u &= !l;
     }
     unr
+}
+
+/// How much of region `r` `garbage` scans word by word: all of it but
+/// `pdf_mem` past `pdf_mem_ptr`, which holds only zeros.
+///
+/// `pdf_mem` (pdftex.web §675) is 10 M words, of which *Infinite Descent*
+/// x2 uses 16, and scanning it whole was 40 MB of each dead-cell pass, ~9 of
+/// its ~13 ms there (two passes a keystroke on that book's late pages). Its words
+/// past `pdf_mem_ptr` are zeros in every state the engine reaches:
+/// `pdf_get_mem` is the only allocation and only moves `pdf_mem_ptr` up,
+/// every write is into a block it returned (below `pdf_mem_ptr`), the
+/// format's undump writes only `pdf_mem[1..pdf_mem_ptr)`, the region
+/// starts zeroed, and a restore or a convergence jump puts back a state the
+/// run had, with its own `pdf_mem_ptr`. Zeros mark nothing but cell 0, and
+/// the caller marks that when the scan stops short. A space without the
+/// scalar (the unit tests') is scanned whole. With
+/// `FLASHTEX_DEAD_CELLS_VERIFY` the rest is read and checked.
+fn scanned_bytes<S: Space>(r: &crate::arena::RegionInfo, s: &St<'_, S>) -> usize {
+    if r.name != "pdf_mem" || !s.l.scalars.contains_key("pdf_mem_ptr") {
+        return r.bytes;
+    }
+    let end = (s.sc("pdf_mem_ptr").max(0) as usize)
+        .saturating_mul(r.elem.max(1))
+        .min(r.bytes);
+    if dead_cells_verify() {
+        let mut k = end & !7;
+        while k + 8 <= r.bytes {
+            let w = s.sp.word(r.off + k);
+            let w = if k < end { w >> ((end - k) * 8) } else { w };
+            assert!(
+                w == 0,
+                "FLASHTEX_DEAD_CELLS_VERIFY: pdf_mem holds {w:#x} at byte {k}, past pdf_mem_ptr's {end}"
+            );
+            k += 8;
+        }
+    }
+    end
+}
+
+fn dead_cells_verify() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("FLASHTEX_DEAD_CELLS_VERIFY").is_some())
 }
 
 /// The most words a node takes (pdfTeX's largest, a `\pdfstartlink` or
@@ -573,6 +655,12 @@ fn int(w: u64) -> i32 {
 /// A state's word space, read by byte offset.
 pub trait Space {
     fn word(&self, off: usize) -> u64;
+    /// `f(i, word)` for the `n` words from byte `off` (8-aligned), in order.
+    fn for_words(&self, off: usize, n: usize, mut f: impl FnMut(usize, u64)) {
+        for i in 0..n {
+            f(i, self.word(off + i * 8));
+        }
+    }
 }
 
 /// The live space.
@@ -584,6 +672,11 @@ impl Space for Live<'_> {
     #[inline]
     fn word(&self, off: usize) -> u64 {
         u64::from_le_bytes(self.bytes[off..off + 8].try_into().unwrap())
+    }
+    fn for_words(&self, off: usize, n: usize, mut f: impl FnMut(usize, u64)) {
+        for (i, b) in self.bytes[off..off + n * 8].chunks_exact(8).enumerate() {
+            f(i, u64::from_le_bytes(b.try_into().unwrap()));
+        }
     }
 }
 
@@ -603,6 +696,29 @@ impl Space for Old<'_> {
             // valid while the arena and the branch are unchanged.
             Some(&p) if !p.is_null() => unsafe { *p.add((off & (CHUNK_BYTES - 1)) >> 3) },
             _ => self.d.old_word(&self.g.arena, off),
+        }
+    }
+    fn for_words(&self, off: usize, n: usize, mut f: impl FnMut(usize, u64)) {
+        let mut i = 0;
+        while i < n {
+            let o = off + i * 8;
+            let at = (o & (CHUNK_BYTES - 1)) >> 3;
+            let m = (CHUNK_BYTES / 8 - at).min(n - i);
+            match self.table.get(o >> CHUNK_SHIFT) {
+                Some(&p) if !p.is_null() => {
+                    // SAFETY: as in `word`; `at + m` <= the chunk's words.
+                    let ws = unsafe { std::slice::from_raw_parts(p.add(at), m) };
+                    for (j, &w) in ws.iter().enumerate() {
+                        f(i + j, w);
+                    }
+                }
+                _ => {
+                    for j in 0..m {
+                        f(i + j, self.d.old_word(&self.g.arena, o + j * 8));
+                    }
+                }
+            }
+            i += m;
         }
     }
 }
@@ -3185,13 +3301,13 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
             if !(ok_o && ok_n) && dead_rule {
                 if !ok_o {
                     let d = dead_o.get_or_insert_with(|| {
-                        free_o.map(|f| garbage(&g.arena.regions, &w.o, &w.cov_o, f, slots, None))
+                        free_o.map(|f| garbage(&g.arena.regions, &w.o, &w.cov_o, f, None))
                     });
                     ok_o = d.as_ref().is_some_and(|d| bit(d, p));
                 }
                 if !ok_n {
                     let d = dead_n.get_or_insert_with(|| {
-                        free_n.map(|f| garbage(&g.arena.regions, &w.n, &w.cov_n, f, slots, None))
+                        free_n.map(|f| garbage(&g.arena.regions, &w.n, &w.cov_n, f, None))
                     });
                     ok_n = d.as_ref().is_some_and(|d| bit(d, p));
                 }
@@ -3203,11 +3319,11 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
                 if dead_rule && std::env::var_os("FLASHTEX_DEAD_CELLS_WHY").is_some() {
                     if let (false, Some(f)) = (ok_o, free_o) {
                         eprint!("[dead-cells] old: ");
-                        garbage(&g.arena.regions, &w.o, &w.cov_o, f, slots, Some(p));
+                        garbage(&g.arena.regions, &w.o, &w.cov_o, f, Some(p));
                     }
                     if let (false, Some(f)) = (ok_n, free_n) {
                         eprint!("[dead-cells] new: ");
-                        garbage(&g.arena.regions, &w.n, &w.cov_n, f, slots, Some(p));
+                        garbage(&g.arena.regions, &w.n, &w.cov_n, f, Some(p));
                     }
                 }
                 return Err(format!(
@@ -3855,7 +3971,7 @@ mod tests {
             l,
             hi_mem_min: HI_MIN,
         };
-        garbage(regions, &s, &cov, &free, &[], None)
+        garbage(regions, &s, &cov, &free, None)
     }
 
     /// A line's end TeX leaked (pdfTeX does, for a link broken across lines:
@@ -3895,5 +4011,30 @@ mod tests {
             assert!(!bit(&dead, p), "cell {p} is live (pdf_mem -> 9500 -> 3000)");
         }
         assert!(bit(&dead, 4000), "the unrelated node is still dead");
+    }
+
+    /// `pdf_mem` is scanned up to `pdf_mem_ptr` only (`scanned_bytes`): a
+    /// word below it still keeps what it points at live, and the region
+    /// past it (zeros in every state the engine reaches; a word put there
+    /// here only shows that it is not read) does not.
+    #[test]
+    fn pdf_mem_is_scanned_up_to_its_pointer() {
+        let (mut w, mut l, regions) = dead_space();
+        // pdf_mem_ptr = 2: elements 0 and 1 are the used part
+        l.scalars.insert("pdf_mem_ptr", (SCALARS + 3 * 8, 4));
+        w.0.insert(SCALARS + 3 * 8, 2);
+        w.put(3000, hh(10, 9, NULL));
+        w.put(3001, halves(NULL, 0));
+        w.put(4000, hh(10, 9, NULL));
+        w.put(4001, halves(NULL, 0));
+        // pdf_mem[1] = 3000 (used); pdf_mem[2] = 4000 (past the pointer)
+        w.0.insert(STACK, 3000u64 << 32);
+        w.0.insert(STACK + 8, 4000);
+        let dead = dead_of(&w, &l, &regions, &[3000, 3001, 4000, 4001]);
+        assert!(!bit(&dead, 3000), "pdf_mem[1] keeps 3000 live");
+        assert!(
+            bit(&dead, 4000),
+            "pdf_mem[2], past pdf_mem_ptr, is not read"
+        );
     }
 }
