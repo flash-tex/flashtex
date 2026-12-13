@@ -14,6 +14,7 @@ import Foundation
 enum DL3PageIsland {
     /// The one-page PDFs, by the included page's identity and the state.
     private static let cache = NSCache<NSString, DL3ShadingPage>()
+    private static let lock = NSLock()
 
     /// `page` drawn after `prefix` (content operators that set the state),
     /// or nil when the page cannot be copied (the caller then draws the page
@@ -21,7 +22,21 @@ enum DL3PageIsland {
     static func page(_ page: CGPDFPage, key: String, prefix: String) -> DL3ShadingPage? {
         let k = "\(key)|\(page.pageNumber)|\(prefix)" as NSString
         if let p = cache.object(forKey: k) { return p }
-        guard let data = pdf(page, prefix: prefix), let doc = DL3Renderer.openPDF(data: data),
+        // One copy at a time, read from a document of its own: Core Graphics'
+        // documents are not safe to read from two threads (`drawPDFPage`).
+        lock.lock()
+        defer { lock.unlock() }
+        if let p = cache.object(forKey: k) { return p }
+        var source = page
+        var own: CGPDFDocument?
+        if let bytes = DL3PDFBytes.of(page) ?? page.document.flatMap(DL3PDFBytes.of),
+           let provider = CGDataProvider(data: bytes.data as CFData), let d = CGPDFDocument(provider),
+           let p = d.page(at: page.pageNumber) {
+            own = d
+            source = p
+        }
+        let built = withExtendedLifetime(own) { pdf(source, prefix: prefix) }
+        guard let data = built, let doc = DL3Renderer.openPDF(data: data),
               let island = DL3Renderer.page(of: doc, at: 1) else { return nil }
         let p = DL3ShadingPage(doc, island)
         cache.setObject(p, forKey: k)
@@ -107,8 +122,14 @@ enum DL3PageIsland {
             let b = pageBox(page: dict)
             head += " /MediaBox [\(b.map(number).joined(separator: " "))]"
         }
-        guard let res = inheritedResources(dict), let r = w.dictionary(res, depth: 0) else { return nil }
-        head += " /Resources " + r
+        if let res = inheritedResources(dict) {
+            guard let r = w.dictionary(res, depth: 0) else { return nil }
+            head += " /Resources " + r
+        } else {
+            head += " /Resources << >>"
+        }
+        var unit: CGPDFReal = 1
+        if CGPDFDictionaryGetNumber(dict, "UserUnit", &unit), unit != 1 { head += " /UserUnit " + number(Double(unit)) }
         var group: CGPDFDictionaryRef?
         if CGPDFDictionaryGetDictionary(dict, "Group", &group), let group {
             guard let g = w.dictionary(group, depth: 0) else { return nil }
@@ -195,14 +216,18 @@ enum DL3PageIsland {
 
         mutating func entries(_ d: CGPDFDictionaryRef, skip: Set<String>, depth: Int) -> String? {
             var pairs: [(String, CGPDFObjectRef)] = []
+            var raw: [String: [UInt8]] = [:]
             CGPDFDictionaryApplyBlock(d, { key, obj, _ in
-                pairs.append((String(cString: key), obj))
+                let bytes = Self.bytes(key)
+                let k = String(decoding: bytes, as: UTF8.self)
+                pairs.append((k, obj))
+                raw[k] = bytes
                 return true
             }, nil)
             var s = ""
             for (k, obj) in pairs.sorted(by: { $0.0 < $1.0 }) where !skip.contains(k) && k != "Parent" {
                 guard let v = value(obj, depth: depth + 1) else { return nil }
-                s += " " + name(k) + " " + v
+                s += " " + name(raw[k] ?? Array(k.utf8)) + " " + v
             }
             return s
         }
@@ -226,13 +251,30 @@ enum DL3PageIsland {
             ids[id] = n
             var format = CGPDFDataFormat.raw
             guard let data = CGPDFStreamCopyData(st, &format) as Data?,
-                  let body = entries(dict, skip: ["Length", "Filter", "DecodeParms"], depth: depth) else { failed = true; return nil }
-            let filter: String
+                  let body = entries(dict, skip: ["Length", "Filter", "DecodeParms", "F", "FFilter", "FDecodeParms", "DL"], depth: depth) else {
+                failed = true; return nil
+            }
+            var filter: String
             switch format {
             case .raw: filter = ""
             case .jpegEncoded: filter = " /Filter /DCTDecode"
             case .JPEG2000: filter = " /Filter /JPXDecode"
             @unknown default: failed = true; return nil
+            }
+            // The image filter's own parameters (DCTDecode's /ColorTransform):
+            // the last filter's entry of /DecodeParms.
+            if format != .raw {
+                var parms: CGPDFObjectRef?
+                var arr: CGPDFArrayRef?
+                if CGPDFDictionaryGetArray(dict, "DecodeParms", &arr), let arr, CGPDFArrayGetCount(arr) > 0 {
+                    CGPDFArrayGetObject(arr, CGPDFArrayGetCount(arr) - 1, &parms)
+                } else {
+                    CGPDFDictionaryGetObject(dict, "DecodeParms", &parms)
+                }
+                if let parms, CGPDFObjectGetType(parms) == .dictionary {
+                    guard let v = value(parms, depth: depth + 1) else { failed = true; return nil }
+                    filter += " /DecodeParms " + v
+                }
             }
             put(n, "<<" + body + filter + " /Length \(data.count) >>\nstream\n", data, "\nendstream")
             return "\(n) 0 R"
@@ -253,7 +295,7 @@ enum DL3PageIsland {
             case .name:
                 var p: UnsafePointer<CChar>?
                 guard CGPDFObjectGetValue(obj, .name, &p), let p else { return nil }
-                return name(String(cString: p))
+                return name(Self.bytes(p))
             case .string:
                 var s: CGPDFStringRef?
                 guard CGPDFObjectGetValue(obj, .string, &s), let s else { return nil }
@@ -276,10 +318,15 @@ enum DL3PageIsland {
             }
         }
 
+        /// A C string's bytes, as they are (a name need not be UTF-8).
+        static func bytes(_ p: UnsafePointer<CChar>) -> [UInt8] {
+            Array(UnsafeBufferPointer(start: UnsafeRawPointer(p).assumingMemoryBound(to: UInt8.self), count: strlen(p)))
+        }
+
         /// `/name`, its bytes outside `!`–`~`, delimiters and `#` as `#xx`.
-        func name(_ s: String) -> String {
+        func name(_ bytes: [UInt8]) -> String {
             var o = "/"
-            for b in s.utf8 {
+            for b in bytes {
                 if b < 0x21 || b > 0x7E || "()<>[]{}/%#".utf8.contains(b) { o += String(format: "#%02X", b) } else { o.append(Character(UnicodeScalar(b))) }
             }
             return o

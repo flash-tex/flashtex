@@ -1202,11 +1202,11 @@ impl<'a, E: Env> Interp<'a, E> {
                             let d = self.differs() & !self.rgb_black() & !self.gs.inherited;
                             let g = &self.gs;
                             let text = state::TC | state::TW | state::TZ | state::TL | state::TS;
-                            if d & text != 0
+                            let untold = d & text != 0
                                 || (d & state::FILL != 0 && g.fill.n == 0)
                                 || (d & state::STROKE != 0 && g.stroke.n == 0)
-                                || (d & state::TR != 0 && g.tr > 3)
-                            {
+                                || (d & state::TR != 0 && g.tr > 3);
+                            if untold {
                                 self.unsupported(
                                     "an included PDF page drawn in a state other than a new page's",
                                 );
@@ -1239,7 +1239,9 @@ impl<'a, E: Env> Interp<'a, E> {
                                 dash: g.dash.iter().map(|d| d.to_f64()).collect(),
                                 phase: g.phase.to_f64(),
                             };
-                            if pen != self.gs.told_pen {
+                            // (no LINE_STATE in a stream that is not IMAGE_STATE:
+                            // only such a stream loses them for an older client)
+                            if !untold && pen != self.gs.told_pen {
                                 self.page.items.push(Item::LineState(pen.clone()));
                                 self.gs.told_pen = pen;
                             }
@@ -2128,6 +2130,14 @@ mod tests {
             ..new_pen()
         };
         assert!(items[..k].contains(&Item::LineState(pen)), "{items:?}");
+        // A page that cannot be drawn from what is told gets no LINE_STATE.
+        let out = run("1 Tc 4 w", 1);
+        assert_eq!(out.page.flags & flags::IMAGE_STATE, 0);
+        assert!(!out
+            .page
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::LineState(_))));
         // A new page's pen is not told; after a restore it is told again.
         let items = run("q 4 w /Im1 Do Q /Im1 Do", 1).page.items;
         assert_eq!(
