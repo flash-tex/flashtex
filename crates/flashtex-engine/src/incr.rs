@@ -5994,13 +5994,25 @@ impl Session {
             .filter(|&(p, all)| all && system::outside_change(p).is_none())
             .map(|(p, _)| p.to_string())
             .collect();
+        // An external command's scratch file, made and removed within the
+        // run (`ReadLog::scratch`: minted's `.config.minted`): not changed,
+        // nor is the lookup that found it.
+        let scratch: std::collections::HashSet<String> = j
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .chain(j.lookups.iter().filter_map(|l| l.found.as_deref()))
+            .filter(|p| j.scratch(p))
+            .map(|p| p.strip_prefix("./").unwrap_or(p).to_string())
+            .collect();
+        let is_scratch = |p: &str| scratch.contains(p.strip_prefix("./").unwrap_or(p));
         for (i, f) in j.files_mut().iter_mut().enumerate() {
             // S₀'s key checked the files read before it, except those still
             // open there (only their prefix is keyed).
             if i < key_files && !key_open.contains(&f.path) {
                 continue;
             }
-            if fixed.contains(&f.path) || own.contains(&f.path) {
+            if fixed.contains(&f.path) || own.contains(&f.path) || is_scratch(&f.path) {
                 continue;
             }
             if crate::fswatch::sig(&f.path).as_ref() == Some(&f.stat) {
@@ -6124,6 +6136,9 @@ impl Session {
                     now
                 });
             if *now != l.found {
+                if now.is_none() && l.found.as_deref().is_some_and(is_scratch) {
+                    continue;
+                }
                 // (a file the run this pass stands for wrote, which it
                 // looked for before and did not find: `fixed_created`)
                 if l.found.is_none()
