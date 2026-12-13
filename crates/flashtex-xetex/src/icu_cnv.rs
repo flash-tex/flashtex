@@ -469,6 +469,10 @@ pub fn open(name: &[u8]) -> Option<Cnv> {
         .map(|&(_, c)| c)?;
     match (c, opts) {
         (Cnv::Iso2022(_), _) | (_, None) => Some(c),
+        // ICU's MBCS converters ignore `version=` and `swaplfnl` (an
+        // EBCDIC table's option): TL2026 xetex reads `GBK,version=1` and
+        // `Shift_JIS,swaplfnl` as GBK and Shift_JIS
+        (Cnv::Mbcs(_), Some(o)) => options(o).map(|_| c),
         _ => None,
     }
 }
@@ -550,6 +554,15 @@ mod tests {
         assert!(matches!(open(b"Latin-1"), Some(Cnv::Sbcs(t)) if t[0] == 0x80));
         assert!(matches!(open(b"US-ASCII"), Some(Cnv::Sbcs(t)) if t[0] == 0xFFFD));
         assert_eq!(open(b"no-such-encoding"), None);
+        assert_eq!(open(b"GBK,version=1"), open(b"GBK"));
+        assert_eq!(open(b"Shift_JIS,swaplfnl"), open(b"Shift_JIS"));
+        assert!(open(b"GBK").is_some());
+        use crate::system::InputCnv;
+        assert_eq!(InputCnv::open(b"GBK,version=1"), InputCnv::open(b"GBK"));
+        assert_eq!(
+            InputCnv::open(b"Shift_JIS,swaplfnl"),
+            InputCnv::open(b"Shift_JIS")
+        );
         // as ICU 78 opens them (uconv, ucnv_getName)
         let iso = |n: &[u8]| match open(n) {
             Some(Cnv::Iso2022(c)) => Some(c),
