@@ -15,8 +15,9 @@ changing (at most --max-passes); the candidate runs the same number of
 passes. Then compare.py compares the two PDFs, and the XDV check
 (precision.xdv_check) holds the candidate's glyph origins to TeX's exact
 positions, read from the XDV of one more `-no-pdf` reference pass, within
---xdv-tol (0.001 bp). In the self-test that check measures xdvipdfmx and
-does not gate.
+--xdv-tol (0.001 bp), or to where xdvipdfmx puts the same glyph (its text
+positioning's rounding, which a writer of its bytes shares). In the
+self-test that check measures xdvipdfmx and does not gate.
 
     run.py --engine <bin> [--cases GLOB ...] [--jobs N] [--keep] [--json OUT]
     run.py --self-test        # xelatex against xelatex, and against qpdf rewrites
@@ -218,7 +219,7 @@ def run_case(name, src, engines, fmts, tmp, opt, timeout, keep, xdv_check=None, 
             # R1: where xelatex wrote no XDV, the position check is not made
             (oracle if same_error else msgs).append("no reference XDV for the position check")
         else:
-            x = P.xdv_check(rep.models[1], xdv, xdv_check, examples=opt.examples)
+            x = P.xdv_check(rep.models[1], xdv, xdv_check, examples=opt.examples, ref=rep.models[0])
             res["xdv"] = x
             if x["over"] and gate_xdv:
                 msgs.append("%d glyphs more than %g bp from TeX's position (XDV)" % (x["over"], xdv_check))
