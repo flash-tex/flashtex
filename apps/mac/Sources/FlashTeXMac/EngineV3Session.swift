@@ -157,6 +157,10 @@ final class EngineV3Session {
     @ObservationIgnored private var lastSentID = 0
     /// DIAGNOSTIC messages of the compile in progress (published at its DONE).
     @ObservationIgnored private var diagnostics: [DL3JSON] = []
+    /// The image files (project-relative) the runs since the last full one
+    /// read (IMAGE `file`, #2828): ProjectDocuments watches them, so an
+    /// outside change to a figure recompiles, as one to an `\input` file does.
+    @ObservationIgnored private(set) var imagesRead: Set<String> = []
     /// diag-v1 DIAGs of the compile in progress (the host sends these
     /// instead of DIAGNOSTICs when it offers diag-v1).
     @ObservationIgnored private var diags: [DL3Diag] = []
@@ -1574,6 +1578,7 @@ final class EngineV3Session {
             generation = model.projectGeneration
             sentTexts = [:]; hostBytes = [:]; fastPending = []; fastAnchors = [:]; fastCheck = [:]; compiledTexts = [:]; fastSentID = [:]; caretWindows = [:]; caretWindow = nil; inputsAtSync = nil
             toolDiagnostics = []; problemsClearTeX = true; toolNote = nil; toolCycleID = -1
+            imagesRead = []; model.project.watchGraphics([])
             if model.engineV3ResultStatus != nil { model.engineV3ResultStatus = nil } // another project: no "failed" of the last one's
             dropPages(); layoutRevision &+= 1
             staleChangedNow()
@@ -1835,10 +1840,48 @@ final class EngineV3Session {
         let others = paths.filter { !editor.contains($0) }
         guard !others.isEmpty else { return }
         projectFileSetChanges += 1
+        // A figure the last compile looked for and did not find appeared
+        // (#2828): compile, as when a read one changes (its watcher).
+        let missing = missingFiles()
+        if model.autoCompile, !missing.isEmpty, others.contains(where: { Self.isMissingGraphic($0, root: root, missing: missing) }) {
+            model.implicitFilesChanged()
+        }
         if !trustPending {
             trustPending = true
             if logDone { log("project files changed (\(others.count), e.g. \(others[0])): trust is decided again before the next compile") }
         }
+    }
+
+    /// The names of the last compile's ``File `name' not found'' errors (graphicx's, LaTeX's).
+    private func missingFiles() -> Set<String> {
+        let messages = diags.map(\.message) + diagnostics.compactMap { $0["message"]?.string }
+        return Self.missingFileNames(in: messages)
+    }
+
+    static func missingFileNames(in messages: [String]) -> Set<String> {
+        var out = Set<String>()
+        for m in messages {
+            guard let open = m.range(of: "File `"), let close = m.range(of: "' not found", range: open.upperBound ..< m.endIndex) else { continue }
+            out.insert(String(m[open.upperBound ..< close.lowerBound]))
+        }
+        return out
+    }
+
+    /// `path` (absolute, under `root`) is an image file graphicx would take
+    /// for one of the `missing` names: `name` itself, or `name` plus a
+    /// graphics extension, relative to the root or (a `\graphicspath`) by its last components.
+    static func isMissingGraphic(_ path: String, root: String, missing: Set<String>) -> Bool {
+        // (FSEvents names /var/… by its real path, /private/var/…)
+        guard let base = [root, "/private" + root].first(where: { path.hasPrefix($0 + "/") }) else { return false }
+        let rel = String(path.dropFirst(base.count + 1))
+        let ext = (rel as NSString).pathExtension.lowercased()
+        guard ["png", "jpg", "jpeg", "pdf", "jbig2", "jb2", "mps", "eps"].contains(ext) else { return false }
+        let stem = (rel as NSString).deletingPathExtension
+        for name in missing {
+            let n = name.hasPrefix("./") ? String(name.dropFirst(2)) : name
+            if n == rel || n == stem || rel.hasSuffix("/" + n) || stem.hasSuffix("/" + n) { return true }
+        }
+        return false
     }
 
     // MARK: external tools (protocol 3.2)
@@ -2034,6 +2077,7 @@ final class EngineV3Session {
         switch out {
         case .started(let j):
             typesettingID = j["id"]?.int.map(Int.init)
+            if j["keep"]?.bool == false { imagesRead = [] } // every image the run draws is sent again
             // A newer client compile (not a tools follow-up) ends the tool cycle it superseded.
             if let id = typesettingID, j["cause"]?.string != "tools" {
                 newestClientStartedID = max(newestClientStartedID, id)
@@ -2089,6 +2133,8 @@ final class EngineV3Session {
             let onScreen = view?.pageArrived(index, changed: changed, compileID: compileID, image: image) ?? false
             if changed, !onScreen { latency.offscreen(compile: compileID) }
             if logDone { log("PAGE \(index) compile \(compileID) changed \(changed) onScreen \(onScreen) image \(image.map { "\(type(of: $0.image)) \($0.pixelsPerPoint)" } ?? "nil") view \(view != nil)") }
+        case .imageFile(let file):
+            if let rel = projectPath(ofEngineFile: file) { imagesRead.insert(rel) } // (nil: TeX Live's, not the project's)
         case .sources(let src):
             changeSourceMap(.apply(src))
         case .spanShift(let s):
@@ -2133,6 +2179,7 @@ final class EngineV3Session {
             doneCount &+= 1
             if let after = afterNextDone { afterNextDone = nil; DispatchQueue.main.async(execute: after) }
             lastDone = j
+            if let model, imagesRead != model.project.graphicsWatchedSet { model.project.watchGraphics(imagesRead) }
             if status == "failed", let project, !project.exists, let model {
                 compile(model: model, reason: "recover") // the copy vanished under the host
             }
@@ -3047,6 +3094,8 @@ final class EngineV3Reader: @unchecked Sendable {
         /// `span-shift-v1` (§5.3.1): the spans of a file's later lines moved.
         case spanShift(DL3SpanShifts)
         case done(DL3JSON, compileID: Int)
+        /// An IMAGE's `file` (absolute, in the project copy): the run read it.
+        case imageFile(String)
         case exportDone(DL3JSON)
         case tool(DL3JSON)
         /// `progress-v1`: the host is typesetting (a pass started, pages shipped).
@@ -3094,7 +3143,9 @@ final class EngineV3Reader: @unchecked Sendable {
             if j["keep"]?.bool == false { bindings.reset(); forms = [:] }
             return .started(j)
         case .font(let f): bindings.bind(font: f, cache: cache); return nil
-        case .image(let j): bindings.bind(image: j, cache: cache); return nil
+        case .image(let j):
+            bindings.bind(image: j, cache: cache)
+            return j["file"]?.string.map { .imageFile($0) }
         case .page(let p):
             var timing = EngineV3Latency.PageTiming(readNs: t.readNs, decodedNs: t.decodedNs)
             let prepared = bindings.prepare(p)
