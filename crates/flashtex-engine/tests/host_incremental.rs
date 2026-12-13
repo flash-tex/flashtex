@@ -1536,6 +1536,155 @@ fn a_newer_compile_preempts_the_running_one() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Typing during a document's first compile (lane recover, 2026-12-12): the
+/// app opened Infinite Descent x2 and typed on page 887 while its cold
+/// compile ran, and the book settled at 31 to 1,130 pages, "recovered",
+/// with undefined references. Each keystroke's edit is ahead of the cold
+/// run, so the compile continues the stopped run (`Session::finish`); the
+/// run kept the news of the compile that stopped it (`Obs::newer_seen`,
+/// asked after a held stop) and stopped again at its first checkpoint with
+/// nothing newer waiting, and that compile's `DONE` was the paused run's
+/// pages so far, `error` (exit code -2), as the last result. Here the keys
+/// come in a burst, each once the compile before it has started: none may
+/// end `error`, and the last one's pages equal a from-scratch compile.
+#[test]
+fn typing_during_the_first_compile_settles_as_a_scratch_compile() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-coldtype");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, late) = ("main.tex", "late.tex");
+    // The article's last paragraphs in a file of their own, `\input` at the
+    // end: a key there is ahead of the cold run (the book's chapter files).
+    let text = article(200);
+    let body = text.strip_suffix("\\end{document}\n").unwrap();
+    let cut = body[..body.len() * 9 / 10].rfind("\n\n").unwrap() + 2;
+    std::fs::write(
+        proj.join(main),
+        format!("{}\\input{{late}}\n\\end{{document}}\n", &body[..cut]),
+    )
+    .unwrap();
+    std::fs::write(proj.join(late), &body[cut..]).unwrap();
+    let host = start_host("ct");
+    let scratch = start_host("cu");
+    // The last prose line: ahead of the cold run while the keys come.
+    let text = std::fs::read_to_string(proj.join(late)).unwrap();
+    let lines: Vec<&str> = text.split('\n').collect();
+    let line = (0..lines.len())
+        .rev()
+        .find(|&i| {
+            let t = lines[i];
+            t.split(' ').count() > 6 && !t.trim_start().starts_with('%') && !t.starts_with('\\')
+        })
+        .expect("a prose line");
+    let (w, _) = middle_word(lines[line]).expect("a word");
+    let offset = (lines[..line].iter().map(|l| l.len() + 1).sum::<usize>() + w) as u64;
+    // An even number of keys: a letter typed, then deleted.
+    const KEYS: i64 = 40;
+    let key = |k: i64| {
+        let mut r = req(k + 2, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: late.into(),
+            offset,
+            delete: if k % 2 == 0 { 0 } else { 1 },
+            insert: if k % 2 == 0 {
+                "q".into()
+            } else {
+                String::new()
+            },
+        }];
+        r
+    };
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    c.compile(&req(1, &proj, &out, main)).unwrap();
+    let last = KEYS + 1;
+    // The first key once the cold run has a few pages; each later one as
+    // soon as the compile before it has started (it stops at its first
+    // checkpoint: a held one, `REQ_PREEMPT`, once retention's pace falls
+    // there), and the last one runs to the end.
+    let (mut sent, mut cold_pages, mut dones) = (0i64, 0usize, vec![]);
+    let mut last_done = None;
+    while last_done.is_none() {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => {
+                let id = j.int_field("id").unwrap_or(0);
+                if sent > 0 && sent < KEYS && id == sent + 1 {
+                    c.compile(&key(sent)).unwrap();
+                    sent += 1;
+                }
+                if j.get("keep").and_then(Json::as_bool) != Some(true) {
+                    view = View::default();
+                }
+            }
+            Event::Font(f) => {
+                view.fonts.insert(f.id, f.key);
+            }
+            Event::Sources(s) => {
+                for (i, p) in s.files {
+                    view.files.insert(i, p);
+                }
+                for (i, f, l) in s.spans {
+                    view.spans.insert(i, (f, l));
+                }
+            }
+            Event::Page(p) => {
+                view.page_fonts.insert(p.index, view.fonts.clone());
+                view.pages.insert(p.index, p);
+                cold_pages += 1;
+                if sent == 0 && cold_pages == 5 {
+                    c.compile(&key(0)).unwrap();
+                    sent = 1;
+                }
+            }
+            Event::Done(d) => {
+                if d.int_field("id") == Some(last) {
+                    last_done = Some(d.clone());
+                }
+                dones.push(d);
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+    let cancelled = dones
+        .iter()
+        .filter(|d| d.str_field("status") == Some("cancelled"))
+        .count();
+    for d in &dones {
+        assert_ne!(
+            d.str_field("status"),
+            Some("error"),
+            "a compile with nothing newer waiting ended stopped: {d}"
+        );
+    }
+    let done = last_done.unwrap();
+    assert_eq!(done.str_field("status"), Some("ok"), "{done}");
+    assert!(cancelled > 0, "no compile was preempted: {dones:?}");
+    let count = done.int_field("pages").unwrap_or(0) as usize;
+    view.count = count;
+    view.pages.retain(|&i, _| (i as usize) < count);
+    let (p2, o2) = snapshot(&base, &proj, &out, "c");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        main,
+        "typed during the first compile",
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// LIVE-30MS, TYPING-50MS: typing faster than the edited page arrives must
 /// not starve the preview. No incremental compile is stopped by newer work
 /// before its changed page: each sends it even when superseded (then stops,
@@ -6007,6 +6156,128 @@ fn buffers_through_a_symlink_out_of_the_project_are_refused() {
     );
     let _ = c.bye();
     drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A PDF the disk cannot take (#1612: the disk filled, `!pdfTeX error:
+/// pdftex: fwrite() failed`, then the next COMPILE seemed to hang) ends
+/// that compile with a `DONE`, and the host serves the next COMPILE on
+/// the same connection, which compiles the document again. The full disk
+/// is the host's file-size limit (`prlimit`, RLIMIT_FSIZE) lowered after
+/// the first compile, with SIGXFSZ ignored: a write past it fails (EFBIG),
+/// as `ulimit -f` did in #1612's reproduction. (Not `/dev/full` as the
+/// PDF: a restart reads the PDF it wrote back, and `/dev/full` reads as
+/// endless zeros, so the host filled its memory instead.) Every wait is
+/// bounded, so a hang fails the test instead of stalling it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pdf_write_failure_leaves_the_host_serving() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let t0 = Instant::now();
+    let base = common::fresh_dir("flashtex-host-diskfull");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let text = article(4);
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    // the host inherits the ignored SIGXFSZ (a write past the limit then
+    // fails instead of ending the process); the test binary's own
+    // disposition is put back once the host is spawned
+    // SAFETY: signal(2) with SIG_IGN has no memory-safety preconditions.
+    let old = unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+    let h = start_host("diskfull");
+    // SAFETY: as above, with the disposition signal(2) returned.
+    unsafe { libc::signal(libc::SIGXFSZ, old) };
+    let fsize = |bytes: u64| {
+        let l = libc::rlimit64 {
+            rlim_cur: bytes,
+            rlim_max: libc::RLIM64_INFINITY,
+        };
+        // SAFETY: prlimit64(2) on the host (our child) with a valid limit.
+        let r = unsafe {
+            libc::prlimit64(
+                h.0.id() as libc::pid_t,
+                libc::RLIMIT_FSIZE,
+                &l,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(r, 0, "prlimit: {}", std::io::Error::last_os_error());
+    };
+    let mut c = Client::connect(&h.1).unwrap();
+    c.reader()
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(300)))
+        .unwrap();
+    let mut view = View::default();
+    eprintln!("{:?}: compile 1", t0.elapsed());
+    let first = compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+    assert_eq!(
+        first.done.str_field("status"),
+        Some("ok"),
+        "{:?}",
+        first.done
+    );
+    let pages = first.done.int_field("pages");
+    assert!(pages >= Some(2), "{:?}", first.done);
+    // the disk is full for the PDF only: no file grows past half the PDF's
+    // size, and every other file the compile writes (the log with the
+    // error, the .aux, the edited main file) fits well below that, so the
+    // PDF's write is the one that fails
+    let size = |n: &str| std::fs::metadata(out.join(n)).map_or(0, |m| m.len());
+    let limit = size("main.pdf") / 2;
+    let biggest = std::fs::read_dir(&out)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name() != "main.pdf")
+        .map(|e| e.metadata().unwrap().len())
+        .chain([text.len() as u64])
+        .max()
+        .unwrap();
+    assert!(
+        biggest + 4096 < limit,
+        "the PDF ({} bytes) is not the one file past the limit: another is {biggest} bytes",
+        size("main.pdf")
+    );
+    // (the edit is saved first: it then fits whatever the limit)
+    std::fs::write(proj.join("main.tex"), text.replacen("Start", "Begin", 1)).unwrap();
+    fsize(limit);
+    let r = req(2, &proj, &out, "main.tex");
+    eprintln!("{:?}: compile 2 (the disk is full)", t0.elapsed());
+    let full = compile(&mut c, &mut view, &r);
+    eprintln!("{:?}: DONE {:?}", t0.elapsed(), full.done);
+    assert_ne!(full.done.str_field("status"), Some("ok"), "{:?}", full.done);
+    // the failure is the PDF's write: the log, which fits, ends with
+    // pdfTeX's error for it (`pdftex_fail("fwrite() failed")`, utils.c;
+    // `pdftex/output.rs`). (The Classic host sends no diagnostic for it,
+    // #2218, so the log is where it shows.)
+    let log = std::fs::read_to_string(out.join("main.log")).unwrap();
+    assert!(
+        log.lines()
+            .any(|l| l.starts_with("!pdfTeX error:") && l.ends_with("fwrite() failed")),
+        "the PDF's write is not what failed:\n{log}"
+    );
+    // the disk has room again: the next COMPILE is served
+    fsize(libc::RLIM64_INFINITY);
+    let pdf = out.join("main.pdf");
+    let mut r = req(3, &proj, &out, "main.tex");
+    r.buffers = vec![("main.tex".into(), text.clone())];
+    eprintln!("{:?}: compile 3 (room again)", t0.elapsed());
+    let again = compile(&mut c, &mut view, &r);
+    assert_eq!(
+        again.done.str_field("status"),
+        Some("ok"),
+        "{:?}",
+        again.done
+    );
+    assert_eq!(again.done.int_field("pages"), pages, "{:?}", again.done);
+    assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+    c.bye().unwrap();
+    drop(h);
     let _ = std::fs::remove_dir_all(&base);
 }
 
