@@ -104,6 +104,13 @@ fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
         "{tag}: {}",
         verify.stats
     );
+    // the comparisons leave no checkpoint behind (#2141)
+    assert_eq!(
+        stat(&verify.stats, "checkpoints_at_end"),
+        0,
+        "{tag}: {}",
+        verify.stats
+    );
     // every admitted call is also compared on the whole engine state
     assert_eq!(
         stat(&verify.stats, "full_verified"),
@@ -195,6 +202,23 @@ fn outside_the_model_never_replays() {
 }
 
 #[test]
+fn lastbox_in_a_box_context_never_takes_the_outer_list() {
+    // (lane AUDIT-MATH) `\\setbox3\\lastbox` reaches `begin_box` through
+    // `scan_box`, not as a command of its own: it took the box the call
+    // was offered after off the outer list, and `\\endgroup` freed it
+    // (`link` of the recorded tail, read at the end, was a freed node's)
+    let s = check(
+        "lastbox-outer",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0\n\
+         \\def\\measure{\\begingroup\\setbox3\\lastbox\\global\\dimen1=\\wd3 \\endgroup}\n\
+         \\def\\one#1{\\setbox1#1{\\hbox{\\vrule width 1pt}\\relax\\measure}\\showbox1 }\n\
+         \\one\\hbox\\one\\hbox\\one\\hbox\\one\\vbox\\one\\vbox\\one\\vbox\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
 fn void_box_reads_are_part_of_the_key() {
     let s = check(
         "void",
@@ -261,6 +285,36 @@ fn a_tail_that_reads_past_the_call_never_replays() {
          \\measure{2pt}2\\measure{2pt}2\\measure{2pt}2\\message{[\\the\\dimen1|\\the\\count1]}\\end\n",
     );
     assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
+fn material_left_at_the_adjust_heads_is_dead() {
+    // (#2264, lane FUZZ-REPLAY) a paragraph's line (tex.web §888), an
+    // `\\hbox` in vertical mode (§1076) and pdfTeX's `\\vadjust pre` move
+    // their `\\vadjust` material to `adjust_head` (`pre_adjust_head`) and
+    // leave its link pointing there; the box is freed later, at other
+    // places on the two paths. The full verifier walked those dead links
+    // and reported `box dimension differs` on a correct replay
+    for (tag, body) in [
+        ("adjust-par", "\\noindent\\vadjust{\\kern3pt}\\par"),
+        ("adjust-pre", "\\noindent\\vadjust pre{\\kern3pt}\\par"),
+        ("adjust-hbox", "\\hbox{\\vadjust{\\kern3pt}}"),
+    ] {
+        let s = check(
+            tag,
+            &[
+                "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+                 \\hsize=100pt \\tolerance=10000 \\parfillskip=0pt plus 1fil\n\
+                 \\def\\measure#1{\\setbox0\\vbox{",
+                body,
+                "}\\global\\dimen1=\\ht0 \\setbox0\\hbox{}}\n\
+                 \\measure{1}\\message{[\\the\\dimen1]}\\measure{1}\\message{[\\the\\dimen1]}\
+                 \\measure{1}\\message{[\\the\\dimen1]}\\end\n",
+            ]
+            .concat(),
+        );
+        assert!(stat(&s, "hits") >= 2, "{tag}: {s}");
+    }
 }
 
 #[test]
@@ -334,6 +388,30 @@ fn links_recorded_after_an_object_stream_began() {
              \\one\\one\\one\\one\\end\n",
         ]
         .concat(),
+    );
+    assert!(stat(&s, "hits") >= 3, "{s}");
+}
+
+#[test]
+fn calls_in_inserts_and_vadjusts_compare_their_save_stack() {
+    // (lane AUDIT-MATH) pdfTeX's `\\insert` and `\\vadjust` save two words
+    // below their group's boundary (the number and `\\vadjust pre`'s flag);
+    // the full verifier read one and took the flag for a restore entry of
+    // the group around them. Whether that misread failed depended on what
+    // the save stack held there before: the box group of an `\\hbox` with a
+    // character in it, as plain.tex's `\\p@renwd` leaves it, makes it fail
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "insert-group",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\font\\f=cmr10 \\setbox0=\\hbox{\\f B}\n\
+         \\def\\measure{\\dimen0=1pt\\relax}\n\
+         \\setbox1\\vbox{\\insert100{\\measure x}\\insert100{\\measure x}\\insert100{\\measure x}}\n\
+         \\setbox1\\vbox{\\noindent\\f x\\vadjust{\\measure x}\\vadjust pre{\\measure x}\\par}\\end\n",
+        &[("cmr10.tfm", tfm)],
     );
     assert!(stat(&s, "hits") >= 3, "{s}");
 }
@@ -448,6 +526,188 @@ fn long_shapes_are_never_keys() {
     assert_eq!(stat(&s, "hits"), 1, "{s}");
 }
 
+/// The calls below define `\reserved@a` before they read it, as LaTeX's
+/// `\@ifnextchar` and expl3's `\tl_set:Nn` do; between the calls the
+/// document gives it other meanings (BOX-MEMO.md §17).
+const RESERVED: &str =
+    "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\@=11 \\scrollmode\n\
+    \\def\\show{\\message{[\\the\\dimen1|\\the\\count1|\\meaning\\reserved@a|\\meaning\\tmp]}}\n";
+
+#[test]
+fn a_meaning_assigned_before_it_is_read_is_not_keyed() {
+    // `\def\reserved@a` first: what it held is not an input (its first
+    // access is a write), so a call hits whatever the document left there;
+    // its new meaning, read later in the call, is the call's own
+    let s = check(
+        "write-first",
+        &[
+            RESERVED,
+            "\\def\\measure#1{\\def\\reserved@a{#1}\\begingroup\\setbox0\\hbox{\\vrule width\\reserved@a}\
+             \\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\def\\reserved@a{x}\\measure{1pt}\\show\\def\\reserved@a{yy}\\measure{1pt}\\show\
+             \\let\\reserved@a\\relax\\measure{1pt}\\show\\def\\reserved@a{2pt}\\measure{1pt}\\show\
+             \\measure{2pt}\\show\\end\n",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 3, "{s}");
+    assert!(stat(&s, "k3_written_first") >= 1, "{s}");
+}
+
+#[test]
+fn a_target_passed_as_an_argument_is_not_keyed() {
+    // expl3's `\tl_set:Nn \l__cmd_tmpa_tl {..}`: the control sequence is
+    // matched as an argument, then defined; neither reads its meaning
+    let s = check(
+        "write-first-arg",
+        &[
+            RESERVED,
+            "\\def\\set#1#2{\\def#1{#2}}\n\
+             \\def\\measure#1{\\set\\reserved@a{#1}\\begingroup\\setbox0\\hbox{\\vrule width\\reserved@a}\
+             \\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\def\\reserved@a{x}\\measure{1pt}\\show\\def\\reserved@a{yy}\\measure{1pt}\\show\
+             \\let\\reserved@a\\relax\\measure{1pt}\\show\\end\n",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn a_meaning_read_before_it_is_assigned_is_keyed() {
+    // `\ifx\reserved@a\relax` reads it before the `\def`, and an `\edef`
+    // reads its target in its own body: both keep the meaning in the key,
+    // so a call after a change is a miss (and the logs agree)
+    let s = check(
+        "read-first",
+        &[
+            RESERVED,
+            "\\def\\measure#1{\\ifx\\reserved@a\\relax\\gdef\\tmp{R}\\else\\gdef\\tmp{M}\\fi\\def\\reserved@a{#1}\
+             \\begingroup\\setbox0\\hbox{\\vrule width\\reserved@a}\\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\let\\reserved@a\\relax\\measure{1pt}\\show\\let\\reserved@a\\relax\\measure{1pt}\\show\
+             \\def\\reserved@a{x}\\measure{1pt}\\show\\let\\reserved@a\\relax\\measure{1pt}\\show\n\
+             \\def\\measure#1{\\edef\\tmp{\\tmp#1}\\begingroup\\setbox0\\hbox{\\vrule width 1pt}\
+             \\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\def\\tmp{a}\\measure{b}\\show\\def\\tmp{a}\\measure{b}\\show\\def\\tmp{c}\\measure{b}\\show\\end\n",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 3, "{s}");
+}
+
+#[test]
+fn a_meaning_an_endgroup_brings_back_is_keyed() {
+    // a local `\def` in a group of the call's own is undone at its
+    // `\endgroup`: the read after it sees what the document left, which is
+    // then an input of the call
+    let s = check(
+        "restored",
+        &[
+            RESERVED,
+            "\\def\\measure#1{\\begingroup\\def\\reserved@a{#1}\\endgroup\
+             \\begingroup\\setbox0\\hbox{\\vrule width\\reserved@a}\\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\def\\reserved@a{1pt}\\measure{9pt}\\show\\measure{9pt}\\show\
+             \\def\\reserved@a{2pt}\\measure{9pt}\\show\\measure{9pt}\\show\\end\n",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn an_argument_that_turns_outer_is_a_miss() {
+    // `\x`, an argument of `\set` inside the call, is read only as a token:
+    // the key holds that it is not `\outer` (nor `#`, `&`, `\if`, `\fi`).
+    // Once it is, matching `\set`'s argument is an error, so that call must
+    // not be replayed
+    let s = check(
+        "token-outer",
+        &[
+            RESERVED,
+            "\\def\\set#1{\\def\\tmp{#1}}\n\
+             \\def\\measure#1{\\set\\x\\begingroup\\setbox0\\hbox{\\vrule width #1}\
+             \\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\let\\x\\relax\\measure{1pt}\\show\\measure{1pt}\\show\\def\\x{}\\measure{1pt}\\show\
+             \\outer\\def\\x{}\\measure{1pt}\\show\\end\n",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+    assert!(stat(&s, "k3_tokens") >= 1, "{s}");
+}
+
+#[test]
+fn a_token_that_turns_into_a_parameter_is_a_miss() {
+    // `\x` in a body that is not expanded is read only as a token: the key
+    // holds that it is not a `#` (nor `\outer`, `&`, `\if`, `\fi`). Once it
+    // is one, `\def` takes it as a parameter (an error here), so that call
+    // must not be replayed. changes/throughput.ch [7] read the body's tokens
+    // in place, unseen by the recording: with that, this log differs. (The
+    // `\vbox` of a paragraph after the error: no call is offered until a
+    // paragraph's end sets `error_count` back to 0)
+    let s = check(
+        "token",
+        &[
+            RESERVED,
+            "\\def\\measure#1{\\def\\tmp{\\x #1}\\begingroup\\setbox0\\hbox{\\vrule width 1pt}\
+             \\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\let\\x\\relax\\measure{1}\\show\\measure{1}\\show\\let\\x=#\\measure{1}\\show\
+             \\setbox9\\vbox{\\indent\\par}\\let\\x\\relax\\measure{1}\\show\\end\n",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+    assert!(stat(&s, "k3_tokens") >= 1, "{s}");
+}
+
+#[test]
+fn a_meaning_defined_twice_at_the_call_level_is_not_keyed() {
+    // `\@ifnextchar`'s shape, twice in one call: the first `\def` frees
+    // what `\reserved@a` held (the free list then begins with its nodes),
+    // and the second's token list is made of them, at the old address. A
+    // read after that finds the call's own meaning, not the old one come
+    // back: no `\endgroup` of the call could bring it back
+    let s = check(
+        "write-twice",
+        &[
+            RESERVED,
+            "\\def\\measure#1{\\def\\reserved@a{#1}\\def\\reserved@a{#1}\
+             \\begingroup\\setbox0\\hbox{\\vrule width\\reserved@a}\\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\def\\reserved@a{x}\\measure{1pt}\\show\\def\\reserved@a{yy}\\measure{1pt}\\show\
+             \\def\\reserved@a{zzz}\\measure{1pt}\\show\\def\\reserved@a{2pt}\\measure{1pt}\\show\\end\n",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 3, "{s}");
+}
+
+#[test]
+fn a_formula_before_a_replayed_call_is_not_state() {
+    // (lane AUDIT-MATH) a call that typesets a formula leaves
+    // `mlist_to_hlist`'s style, size, mu and penalties as its formula ended;
+    // a replay leaves the last formula's before it. Every conversion sets
+    // them before it reads them, so the full verifier holds them dead, as
+    // it holds `cur_mlist`
+    let Some((files, fonts)) = math_fonts() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "math-scratch",
+        &[
+            "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\catcode`\\^=7 \\scrollmode\n",
+            fonts,
+            "\\def\\measure{\\begingroup\\setbox0\\hbox{$x^2$}\\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\long\\def\\one#1{#1\\global\\dimen1=0pt \\measure\\message{[\\the\\dimen1]}}\n\
+             \\one{}\\one{}\\one{\\setbox3\\hbox{$\\scriptscriptstyle u$}}\n\
+             \\one{\\setbox3\\vbox{\\hsize=100pt \\noindent$a$\\par}}\\one{\\setbox3\\hbox{$\\scriptstyle u$}}\\end\n",
+        ]
+        .concat(),
+        &files,
+    );
+    assert!(stat(&s, "hits") >= 3, "{s}");
+}
+
 #[test]
 fn boxes_set_at_the_calls_level_replay() {
     // (lane FANCYHDR) fancyhdr's head and foot run `\normalsize` at the
@@ -472,6 +732,25 @@ fn boxes_set_at_the_calls_level_replay() {
 }
 
 #[test]
+fn a_call_whose_command_reads_a_parameter_after_it_never_replays() {
+    // (lane AUDIT-MATH) a body ending in `\\let#1= ` (expl3's
+    // `\\cs_set_eq:NN`) leaves `\\let` to read its source after the call:
+    // here a parameter of the macro the call is in, whose `out_param`
+    // pushes the argument's list at the level the body had. Before, the
+    // recording did not see the read past it and kept `a`; the next call
+    // replayed `\\let\\x=a` and left `b` to be typeset
+    let s = check(
+        "read-past-param",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure#1{\\let#1= }\\def\\caller#1{\\measure\\x#1}\n\
+         \\def\\show{\\message{[\\meaning\\x]}\\let\\x\\relax}\\let\\x\\relax\n\
+         \\caller a\\show\\caller b\\show\\caller c\\show\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert_eq!(stat(&s, "Level"), 1, "{s}");
+}
+
+#[test]
 fn boxes_at_the_calls_level_not_its_own_never_replay() {
     // a box left at the call's level that is not the call's alone: one
     // moved out of a register it did not make (`\\box9`, a hole), one whose
@@ -489,6 +768,24 @@ fn boxes_at_the_calls_level_not_its_own_never_replay() {
          \\def\\one{\\setbox1\\hbox{\\measure{1pt}\\showbox8 }\\showbox1 }\n\
          \\one\\one\\one\n\
          \\def\\measure#1{\\setbox8\\hbox{\\kern#1}\\box8 }\n\
+         \\one\\one\\one\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
+fn a_call_that_ends_its_paragraph_never_replays() {
+    // (lane AUDIT-GROUPS, #2268) `\\par\\noindent` in a call made in an
+    // empty paragraph: `end_graf` pops the paragraph and frees its head,
+    // which the next paragraph's `push_nest` takes back from `get_avail`,
+    // so the end check found the same list; the `\\parskip` glue went to
+    // the enclosing `\\vbox`. On main a replay dropped it
+    let s = check(
+        "repar",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0 \\parskip=3pt\n\
+         \\def\\measure{\\par\\noindent}\n\
+         \\def\\one{\\setbox1\\vbox{\\hrule\\noindent\\measure\\vrule width 1pt\\par}\\showbox1 }\n\
          \\one\\one\\one\\end\n",
     );
     assert_eq!(stat(&s, "hits"), 0, "{s}");
@@ -518,12 +815,37 @@ fn a_box_made_in_a_group_is_not_the_calls_after_it() {
 
 /// TeX Live's `cmr10.tfm`, or `None` (the test then passes with a note).
 fn cmr10() -> Option<Vec<u8>> {
+    tex_file("cmr10.tfm")
+}
+
+/// TeX Live's file `name`, or `None` (the test then passes with a note).
+fn tex_file(name: &str) -> Option<Vec<u8>> {
     let bin = flashtex_engine::resolver::find_texlive_bin()?;
     let out = Command::new(bin.join("kpsewhich"))
-        .arg("cmr10.tfm")
+        .arg(name)
         .output()
         .ok()?;
     std::fs::read(String::from_utf8_lossy(&out.stdout).trim()).ok()
+}
+
+/// Files for [`check_with`]: (name, bytes).
+type Files = Vec<(&'static str, Vec<u8>)>;
+
+/// Plain TeX's four text-size fonts, as files for [`check_with`], and the
+/// lines that load them into families 0-3 at every size.
+fn math_fonts() -> Option<(Files, &'static str)> {
+    let mut files = vec![];
+    for n in ["cmr10.tfm", "cmmi10.tfm", "cmsy10.tfm", "cmex10.tfm"] {
+        files.push((n, tex_file(n)?));
+    }
+    Some((
+        files,
+        "\\font\\r=cmr10 \\font\\i=cmmi10 \\font\\s=cmsy10 \\font\\e=cmex10\n\
+         \\textfont0=\\r \\scriptfont0=\\r \\scriptscriptfont0=\\r\n\
+         \\textfont1=\\i \\scriptfont1=\\i \\scriptscriptfont1=\\i\n\
+         \\textfont2=\\s \\scriptfont2=\\s \\scriptscriptfont2=\\s\n\
+         \\textfont3=\\e \\scriptfont3=\\e \\scriptscriptfont3=\\e\n",
+    ))
 }
 
 #[test]
@@ -606,6 +928,67 @@ fn an_outer_control_sequence_in_a_definition_is_in_the_key() {
 }
 
 #[test]
+fn a_replayed_paragraph_in_another_language_matches_the_normal_path() {
+    // (#2312, lane AUDIT-HYPH) `line_break` leaves `cur_lang`, `l_hyf`,
+    // `r_hyf`, their `init_` copies and e-TeX's `hyph_index` as its
+    // paragraph's language set them; a replay leaves the previous call's.
+    // Each is written before every read within one command, so the whole
+    // state otherwise agrees. The calls alternate two languages (the first
+    // with saved hyphenation codes) and hyphen minima; the third and fourth
+    // replay the first and second. The measured heights are TeX Live 2026
+    // pdfTeX 1.40.29's (`pdftex -ini -etex`, macOS arm64).
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let src = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\lefthyphenmin=2 \\righthyphenmin=3\n\
+         \\savinghyphcodes=1 \\language=1 \\patterns{1a1 1e1 1i1}\n\
+         \\savinghyphcodes=0 \\language=0 \\patterns{a1b}\n\
+         \\font\\tenrm=cmr10 \\tenrm \\hyphenchar\\tenrm=`-\n\
+         \\def\\measure#1{\\begingroup\\setbox0\\vbox{\\hsize=1pt \\hbadness10000 \\hfuzz16000pt\n\
+         \\pretolerance-1 \\hyphenpenalty=0 \\hskip0pt #1}\\global\\dimen1=\\ht0 \\endgroup}\n\
+         \\def\\show{\\message{[\\the\\dimen1]}}\n\
+         \\measure{abacabab}\\show\n\
+         \\language=1 \\lefthyphenmin=1 \\righthyphenmin=1 \\measure{abacabab}\\show\n\
+         \\language=0 \\lefthyphenmin=2 \\righthyphenmin=3 \\measure{abacabab}\\show\n\
+         \\language=1 \\lefthyphenmin=1 \\righthyphenmin=1 \\measure{abacabab}\\show\n\
+         \\end\n";
+    let s = check_with("language", src, &[("cmr10.tfm", tfm.clone())]);
+    assert!(stat(&s, "hits") >= 2, "{s}");
+    // the heights pdfTeX measures: language 0 breaks the word once, language
+    // 1 at every vowel
+    let d = scratch("language-oracle");
+    std::fs::write(d.join("cmr10.tfm"), tfm).unwrap();
+    std::fs::write(d.join("t.tex"), src).unwrap();
+    let log = run(&d, "on", "measure").log.replace('\n', "");
+    assert!(
+        log.contains("[13.88889pt] [42.36104pt] [13.88889pt] [42.36104pt]"),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_callers_parameter_read_past_the_call_is_not_the_calls() {
+    // (#2198) `\\count1=5` reads on past the body for more digits. The
+    // `#1` after `\\measure` in the caller pushes the caller's argument at
+    // the input level the body had, so its `7` and `\\relax` looked like the
+    // call's own. They are not in its key: once the argument is `8\\relax`
+    // the count is 58, not the recorded 57. Such a read is past the call
+    // and abandons the recording
+    let s = check(
+        "caller-param",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure{\\global\\count1=5}\\def\\caller#1{\\measure#1}\n\
+         \\def\\show{\\message{[\\the\\count1]}}\n\
+         \\caller{7\\relax}\\show\\caller{7\\relax}\\show\\caller{7\\relax}\\show\n\
+         \\caller{8\\relax}\\show\\caller{8\\relax}\\show\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert!(stat(&s, "Level") >= 1, "{s}");
+}
+
+#[test]
 fn whatsits_of_a_call_act_at_its_shipout() {
     // (lane AUDIT-WHATSIT) the shipout-time whatsits a recorded call
     // leaves, replayed: a `\\write` and a `\\special shipout` /
@@ -683,16 +1066,42 @@ fn calls_in_math_groups_compare_their_save_stack() {
     // `\\label` in `equation`). The full verifier walks the save stack
     // group by group as `show_save_groups` does; it took the display's
     // nest level for inline math under a math group, read the `$$` as an
-    // `\\eqno` with a saved word, and misread every entry below
+    // `\\eqno` with a saved word, and misread every entry below. (A `\\par`
+    // after each: INITEX has no math fonts, which is an error, and no call
+    // is offered until a paragraph's end sets `error_count` back to 0)
     let s = check(
         "math-group",
         "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\scrollmode\n\
          \\hsize=100pt \\tracingonline=0\n\
          \\def\\measure#1{\\begingroup\\setbox0\\hbox{\\vrule width #1}\\global\\dimen1=\\wd0 \\endgroup}\n\
          \\def\\one{\\begingroup\\count1=1 $$ {\\measure{2pt}} \\eqno {\\measure{3pt}} $$\\endgroup\\message{[\\the\\dimen1]}}\n\
-         \\one\\one\\one\\end\n",
+         \\one\\par\\one\\par\\one\\par\\end\n",
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn a_call_that_ends_a_paragraph_is_not_replayed_after_an_error() {
+    // (beamer-polish, sound-a in verify mode: `\@oddhead` after an edit
+    // that made errors) a call that ends a paragraph -- here in a `\vbox`,
+    // beamer's head in its `\parbox`es -- sets `error_count` to 0
+    // (`end_graf`), which a replay does not. Recorded at 0, then offered
+    // after 99 scrolled errors: replayed, the count stayed at 99 and the
+    // next error was the hundredth ("That makes 100 errors"), where the
+    // normal path counts it as the first. No call is offered while the
+    // count is not 0 (BOX-MEMO.md §17, errors)
+    let s = check(
+        "error-count",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\hsize=100pt \\parfillskip=0pt plus 1fil \\tolerance=10000 \\hbadness=10000 \\vbadness=10000\n\
+         \\hfuzz=16383pt \\vfuzz=16383pt\n\
+         \\def\\measure#1{\\begingroup\\setbox0\\vbox{\\noindent\\vrule width #1 height 2pt\\par}\
+         \\global\\dimen1=\\ht0 \\endgroup}\n\
+         \\def\\errs{\\ifnum\\count9<99 \\advance\\count9 by 1 \\undefinedx\\expandafter\\errs\\fi}\n\
+         \\measure{1pt}\\measure{1pt}\\errs\\measure{1pt}\\undefinedx\\message{[\\the\\count9|\\the\\dimen1]}\
+         \\measure{1pt}\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 1, "{s}");
 }
 
 #[test]
@@ -756,6 +1165,25 @@ fn hyphenation_exceptions_are_part_of_the_key() {
     assert!(stat(&s, "hits") >= 2, "{s}");
 }
 
+#[test]
+fn calls_in_a_nested_alignment_compare_the_outer_preamble_by_words() {
+    // (lane AUDIT-MATH) an alignment in a cell of another (amsmath's
+    // `pmatrix` in `align`) saves the outer preamble on the alignment
+    // stack; its alignrecords' `info` is no node type, and the full
+    // verifier walked it as a node list ("unknown node type 76") for
+    // every call replayed in the inner alignment
+    let s = check(
+        "nested-align",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\&=4 \\scrollmode\n\
+         \\def\\measure{\\dimen0=1pt\\relax}\n\
+         \\setbox1\\vbox{\\halign{#&#\\cr a&\\vbox{\\halign{#\\cr\\relax\\measure x\\cr\\relax\\measure y\\cr\
+         \\relax\\measure z\\cr}}\\cr}}\n\
+         \\setbox1\\vbox{\\halign{#\\cr\\vbox{\\halign{#&#\\cr\\relax\\measure x&\\relax\\measure y\\cr\
+         \\relax\\measure z&w\\cr}}\\cr}}\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 4, "{s}");
+}
+
 /// e-TeX's penalty arrays are K2 values kept by content, not by pointer
 /// (BOX-MEMO.md §3): `\clubpenalties` set three times, the third array is
 /// allocated where the first one was freed, and a call that breaks a
@@ -776,6 +1204,22 @@ fn etex_penalty_arrays_are_compared_by_content() {
          \\clubpenalties=1 7000 \\measure{10pt}\\show\\measure{10pt}\\show\n\
          {\\clubpenalties=1 300 \\measure{10pt}\\show\\measure{10pt}\\show}\n\
          {\\clubpenalties=1 400 \\measure{10pt}\\show\\measure{10pt}\\show}\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 3, "{s}");
+}
+
+#[test]
+fn a_call_that_ends_no_paragraph_is_replayed_after_an_error() {
+    // (#2433's test, REVIEW-3 on #2041) only a call that ends a paragraph
+    // resets `error_count`; one that does not is replayed at any count.
+    // Calls 3 and 4 come after an undefined control sequence, with the
+    // count at 1: replayed (3 hits), where refusing every offer at a
+    // nonzero count replayed only call 2
+    let s = check(
+        "error-no-par",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure#1{\\begingroup\\setbox0\\hbox{\\vrule width #1 height 2pt}\\global\\dimen1=\\wd0 \\endgroup}\n\
+         \\measure{1pt}\\measure{1pt}\\undefinedx\\measure{1pt}\\measure{1pt}\\message{[\\the\\dimen1]}\\end\n",
     );
     assert!(stat(&s, "hits") >= 3, "{s}");
 }
