@@ -930,7 +930,11 @@ mod kpse {
     /// mktex script runs for it: kpathsea's first pass is that lookup, and
     /// a `must_exist` lookup answers what it finds; when it finds nothing
     /// the key is dropped (the memo does not keep "not found" there
-    /// anyway).
+    /// anyway). Before those lookups the disk directories are refreshed
+    /// ([`FileResolver::refresh_disk_dirs`]), as at a compile's start: an
+    /// entry signs the directories as they are at the end, so kpathsea's
+    /// expansion of `//` must be the one of the end too, not the one cached
+    /// at the span's start (a subdirectory made during the span).
     ///
     /// `FLASHTEX_LOOKUP_MEMO=off` turns the memo off.
     #[derive(Default)]
@@ -1777,6 +1781,15 @@ mod kpse {
             };
             let t0 = std::time::Instant::now();
             let n = keys.len();
+            // kpathsea's expansion of a `//` element is the one cached at
+            // the compile's start, while an entry made now signs the
+            // directories as they are now: a subdirectory made during the
+            // span would be in the parent's signature but not searched, and
+            // the entry would keep answering without it. So the expansion
+            // is brought up to date first, as at a compile's start.
+            if n > 0 {
+                self.refresh_disk_dirs();
+            }
             for (name, f, kind) in keys {
                 let Ok(n) = CString::new(name.as_str()) else {
                     continue;
