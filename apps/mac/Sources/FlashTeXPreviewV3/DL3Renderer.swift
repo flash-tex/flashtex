@@ -263,6 +263,10 @@ public final class DL3RenderImage: @unchecked Sendable {
                   let img = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: true] as CFDictionary) else {
                 return .failure(DL3Error("\(file): cannot decode"))
             }
+            // `/Interpolate true` (graphicx's `interpolate=true`): Core Graphics
+            // draws such an XObject smoothed where it shrinks it, as a context
+            // draws a CGImage made to interpolate at `.default` quality.
+            let interpolate = info["interpolate"]?.bool == true
             // A JPEG pdfTeX writes as it is (its Device space): the XObject
             // pdfTeX writes, drawn through Core Graphics' PDF image path. That
             // path decodes a DCTDecode stream at a reduced size (the DCT's own
@@ -270,7 +274,7 @@ public final class DL3RenderImage: @unchecked Sendable {
             // CGImage drawn directly does not match for a rotated image (a
             // 2 cm JPEG turned 30° at 2 px/pt: 2,818 px apart, max Δ 87).
             if type != "png", info["color_space"] == nil, let data = try? Data(contentsOf: url),
-               let pdf = jpegPDF(data), let doc = DL3Renderer.openPDF(data: pdf), let page = DL3Renderer.page(of: doc, at: 1) {
+               let pdf = jpegPDF(data, interpolate: interpolate), let doc = DL3Renderer.openPDF(data: pdf), let page = DL3Renderer.page(of: doc, at: 1) {
                 return .success(DL3RenderImage(key: key, payload: .image(page), document: doc, cost: img.bytesPerRow * img.height))
             }
             var samples = info["color_space"].flatMap { pdfColored(img, $0) } ?? deviceSamples(img)
@@ -281,10 +285,16 @@ public final class DL3RenderImage: @unchecked Sendable {
             // came out black in the preview, grey in the PDF). So the same
             // provider here, in the space chosen above.
             if type != "png", let provider = CGDataProvider(url: url as CFURL), let space = samples.colorSpace,
-               let jpeg = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: false, intent: samples.renderingIntent),
+               let jpeg = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: interpolate, intent: samples.renderingIntent),
                jpeg.width == samples.width, jpeg.height == samples.height,
                jpeg.colorSpace?.numberOfComponents == space.numberOfComponents, let recolored = jpeg.copy(colorSpace: space) {
                 samples = recolored
+            } else if interpolate, let provider = samples.dataProvider, let space = samples.colorSpace,
+                      let smooth = CGImage(width: samples.width, height: samples.height, bitsPerComponent: samples.bitsPerComponent,
+                                           bitsPerPixel: samples.bitsPerPixel, bytesPerRow: samples.bytesPerRow, space: space,
+                                           bitmapInfo: samples.bitmapInfo, provider: provider, decode: samples.decode,
+                                           shouldInterpolate: true, intent: samples.renderingIntent) {
+                samples = smooth
             }
             return .success(DL3RenderImage(key: key, payload: .raster(samples), cost: img.bytesPerRow * img.height))
         case "pdf":
@@ -307,7 +317,7 @@ public final class DL3RenderImage: @unchecked Sendable {
     /// `/Decode [1 0 1 0 1 0 1 0]`; the file as the `/DCTDecode` stream),
     /// in the unit square: `/I Do`, as the PDF's own `cm` then `Do`. Nil
     /// for data pdfTeX would not take (no frame header, other components).
-    static func jpegPDF(_ data: Data) -> Data? {
+    static func jpegPDF(_ data: Data, interpolate: Bool = false) -> Data? {
         let b = [UInt8](data)
         guard b.count > 4, b[0] == 0xFF, b[1] == 0xD8 else { return nil }
         var i = 2
@@ -342,7 +352,7 @@ public final class DL3RenderImage: @unchecked Sendable {
         obj(Data("<< /Type /Catalog /Pages 2 0 R >>".utf8))
         obj(Data("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".utf8))
         obj(Data("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /XObject << /I 4 0 R >> >> /Contents 5 0 R >>".utf8))
-        var image = Data("<<\n/Type /XObject\n/Subtype /Image\n/Width \(f.w)\n/Height \(f.h)\n/BitsPerComponent \(f.bpc)\n/Length \(data.count)\n/ColorSpace \(space)\n/Filter /DCTDecode\n>>\nstream\n".utf8)
+        var image = Data("<<\n/Type /XObject\n/Subtype /Image\n\(interpolate ? "/Interpolate true\n" : "")/Width \(f.w)\n/Height \(f.h)\n/BitsPerComponent \(f.bpc)\n/Length \(data.count)\n/ColorSpace \(space)\n/Filter /DCTDecode\n>>\nstream\n".utf8)
         image.append(data); image.append(Data("\nendstream".utf8))
         obj(image)
         obj(Data("<< /Length 5 >>\nstream\n/I Do\nendstream".utf8))

@@ -2743,6 +2743,13 @@ impl Globals {
                 ("y_res".to_string(), Json::Int(e.y_res as i64)),
             ];
             kv.extend(extra);
+            // graphicx's `interpolate=true` (`attr{/Interpolate true}`): the
+            // image XObject's `/Interpolate true` (§5.2); recorded when the
+            // image was read, as pdfTeX deletes the attr once it writes the
+            // XObject (#2708). A PDF page is a form: no `/Interpolate`.
+            if e.interpolate && e.image_type != IMAGE_TYPE_PDF {
+                kv.push(("interpolate".to_string(), Json::Bool(true)));
+            }
             Json::Obj(kv)
         })
     }
@@ -3043,6 +3050,19 @@ fn c_int(t: &[u8]) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_attr_that_interpolates() {
+        assert!(crate::pdftex::images::interpolates(b"/Interpolate true"));
+        assert!(crate::pdftex::images::interpolates(
+            b"/Decode[1 0]/Interpolate true"
+        ));
+        assert!(crate::pdftex::images::interpolates(
+            b"/Group<</S/Transparency/K false/I false>>/Interpolate  true"
+        ));
+        assert!(!crate::pdftex::images::interpolates(b"/Interpolate false"));
+        assert!(!crate::pdftex::images::interpolates(b""));
+    }
 
     /// `Globals::file_level` finds what walking the input stack finds, on
     /// random sequences of the pushes and pops TeX makes: token lists

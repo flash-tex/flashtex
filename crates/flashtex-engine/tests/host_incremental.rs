@@ -3191,6 +3191,75 @@ fn an_image_drawn_again_after_a_restore_names_its_file() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// #2708 (review x-review-4): pdftex.def keeps one XObject per file and
+/// options, and pdfTeX deletes its `attr` once it writes the XObject (at
+/// the end of the first page that draws it). A page that draws the image
+/// again after a restore must still say `interpolate`, as a scratch
+/// compile's does.
+#[test]
+fn an_interpolated_image_drawn_again_after_a_restore_still_interpolates() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-image-interp");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/images/png-rgb8.png"),
+        proj.join("logo.png"),
+    )
+    .unwrap();
+    // The same file and options on every page: pdftex.def's one XObject.
+    let mut doc =
+        String::from("\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n");
+    for i in 1..=6 {
+        doc.push_str(&format!(
+            "\\includegraphics[width=1cm,interpolate=true]{{logo}}\n\nPage {i} text.\n\n\\newpage\n"
+        ));
+    }
+    doc.push_str("\\end{document}\n");
+    let main = "main.tex";
+    std::fs::write(proj.join(main), &doc).unwrap();
+    let host = start_host("imginterp");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{:?}", o.done);
+    assert!(!view.images.is_empty(), "no IMAGE message");
+    for m in &view.images {
+        assert_eq!(
+            m.get("interpolate").and_then(Json::as_bool),
+            Some(true),
+            "scratch: {m:?}"
+        );
+    }
+    // A word on page 4: the run restarts after page 3; the XObject (and
+    // its attr) was written and deleted on page 1.
+    let at = doc.find("Page 4 text").unwrap() + 5;
+    let mut r = req(2, &proj, &out, main);
+    r.edits = vec![Edit {
+        path: main.into(),
+        offset: at as u64,
+        delete: 1,
+        insert: "IV".into(),
+    }];
+    let o = compile(&mut c, &mut view, &r);
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{:?}", o.done);
+    assert_ne!(o.done.str_field("mode"), Some("cold"), "{:?}", o.done);
+    for m in &view.images {
+        assert_eq!(
+            m.get("interpolate").and_then(Json::as_bool),
+            Some(true),
+            "after the restore: {m:?}"
+        );
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Protocol §5.2: a PDF image's `width`, `height`, `orig_x` and `orig_y` are
 /// the included page's box in bp, as the PDF gives it, not pdfTeX's scaled
 /// points (`bp2int`), which the host sent before (found by INFDESC-APP on
