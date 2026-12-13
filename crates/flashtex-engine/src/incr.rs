@@ -586,6 +586,10 @@ struct Obs {
     /// Convergence tests missed, and the next page to test.
     fails: usize,
     next_test: usize,
+    /// The last test failed on the object stream being filled alone
+    /// (`OS_PENDING`): `pdf_os_cntr` then. No test passes before that
+    /// stream is written, so the next is at the first page after.
+    os_wait: Option<i32>,
     /// A test was skipped at a page shipped before the edited page.
     skipped_unchanged: bool,
     /// The old run's `last_byte_reads` at its end.
@@ -955,6 +959,7 @@ impl Obs {
         let t = Instant::now();
         let i0 = crate::os::thread_counts();
         self.tests += 1;
+        self.os_wait = None;
         let r = self.test(g, new, old);
         self.test_s += t.elapsed().as_secs_f64();
         if let (Some(a), Some(b)) = (i0, crate::os::thread_counts()) {
@@ -969,6 +974,9 @@ impl Obs {
             Err(why) => {
                 if self.debug {
                     eprintln!("[incr] page {}: {why}", self.pages_so_far());
+                }
+                if why.starts_with(OS_PENDING) {
+                    self.os_wait = Some(g.pdf_os_cntr);
                 }
                 if self.diffs.len() < 8 {
                     self.diffs
@@ -1969,6 +1977,13 @@ fn same_words_inner(
     if (!left.is_empty() || side_any) && relabel {
         // Nodes allocated in other places: compare the structures.
         if let Some(w) = left.iter().find(|w| w.region != "mem" && !iso_covers(g, w)) {
+            if left
+                .iter()
+                .filter(|w| w.region != "mem" && !iso_covers(g, w))
+                .all(|w| os_pending_word(g, w))
+            {
+                return Err(format!("{OS_PENDING}: {w}"));
+            }
             if debug && w.region == "pdf_mem" {
                 eprintln!("[incr] {}", pdf_mem_owner(g, w.index));
             }
@@ -2169,13 +2184,57 @@ fn live_len(g: &Globals, region: &str) -> Option<usize> {
         "pdf_os_buf" => {
             if g.pdf_os_mode {
                 g.pdf_ptr
+            } else if os_stream_done(g) {
+                0
             } else {
                 g.pdf_os_ptr
+            }
+        }
+        // pdftex.web `pdf_os_prepare_obj` and `pdf_os_write_objstream`:
+        // the object numbers and offsets of the object stream being filled
+        // are its entries `0..=pdf_os_objidx` (each set as its object
+        // begins, read only when the stream is written); none once it is
+        // written (`os_stream_done`). The written stream's entries stay
+        // behind, and differ after an edit that changed an object's length
+        // in it (a link's `/Rect`): the test failed on them until the next
+        // stream had as many objects.
+        "pdf_os_objnum" | "pdf_os_objoff" => {
+            if os_stream_done(g) {
+                0
+            } else {
+                g.pdf_os_objidx + 1
             }
         }
         _ => return None,
     };
     Some(n.max(0) as usize)
+}
+
+/// A test's failure on the object stream being filled alone: its buffer,
+/// its entries, its length (`pdf_ptr` while in object stream mode,
+/// `pdf_os_ptr` out of it) differ (`os_pending_word`). The stream only grows
+/// until `pdf_os_write_objstream` writes it, so no later test passes before
+/// then; the run tests again at the first page after (`Obs::os_wait`). An
+/// edit that moves a link on its line changes the link's `/Rect` in the
+/// stream: on *Infinite Descent* x2's page 60 the run typeset 33 pages,
+/// testing at 1, 2, 4, 8 and 16 pages on.
+const OS_PENDING: &str = "the object stream being filled differs";
+
+fn os_pending_word(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
+    matches!(w.region, "pdf_os_buf" | "pdf_os_objoff" | "pdf_os_objnum")
+        || w.scalar == Some("pdf_os_ptr")
+        || (w.scalar == Some("pdf_ptr") && g.pdf_os_mode)
+}
+
+/// No object stream is being filled: pdftex.web's `pdf_os_write_objstream`
+/// wrote the last one (`pdf_os_cur_objnum := 0`, out of object stream
+/// mode), and the next object stream object starts afresh
+/// (`pdf_os_prepare_obj`: `pdf_os_objidx := 0`, `pdf_ptr := 0` right after
+/// `pdf_os_switch` loaded `pdf_os_ptr`). Until then nothing reads the
+/// stream's buffer, its entries or `pdf_os_ptr` (the end's
+/// `pdf_os_switch(true)` and `pdf_os_write_objstream` return at once).
+fn os_stream_done(g: &Globals) -> bool {
+    g.pdf_os_cur_objnum == 0 && !g.pdf_os_mode
 }
 
 /// Whether a differing word lies wholly in the dead part of its array
@@ -2269,6 +2328,11 @@ fn dead_word(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
             "pdf_h" | "pdf_v" | "pdf_tj_start_h" | "pdf_f" | "pdf_last_f" | "pdf_last_fs"
             | "pdf_cur_Tm_a",
         ) => return !g.pdf_doing_text,
+        // pdftex.web `pdf_os_switch`: where the object stream's `pdf_ptr`
+        // waits while out of object stream mode, read only on the way in;
+        // in the mode `pdf_ptr` is it (the way out sets it again), and once
+        // the stream is written (`os_stream_done`) the next one starts at 0
+        Some("pdf_os_ptr") => return g.pdf_os_mode || os_stream_done(g),
         Some(_) => return false,
         None => {}
     }
@@ -3580,7 +3644,12 @@ impl Observer for Obs {
         if skip {
             self.skipped_unchanged = true;
         }
-        if self.converge && j >= self.next_test && !skip {
+        // (an object stream's difference stays until the stream is written)
+        let due = match self.os_wait {
+            Some(c) => g.pdf_os_cntr != c || os_stream_done(g),
+            None => j >= self.next_test,
+        };
+        if self.converge && due && !skip {
             if let Some(old) = self
                 .old_pages
                 .get(j - self.base - 1)
@@ -3617,12 +3686,14 @@ impl Observer for Obs {
                 }
                 // Back off after three misses (an edit that reflows the
                 // rest never converges): test at 1, 2, 4, ... pages on.
-                self.fails += 1;
-                self.next_test = j + if self.fails < 3 {
-                    1
-                } else {
-                    1 << (self.fails - 2).min(6)
-                };
+                if self.os_wait.is_none() {
+                    self.fails += 1;
+                    self.next_test = j + if self.fails < 3 {
+                        1
+                    } else {
+                        1 << (self.fails - 2).min(6)
+                    };
+                }
             }
         }
         if self.stop_at == Some(j) {
@@ -7007,6 +7078,7 @@ impl Session {
             fails: 0,
             skipped_unchanged: false,
             next_test: 0,
+            os_wait: None,
             old_last_byte_reads_end: None,
             old_matrix_uses_end: None,
             old_unset_reads_end: None,
