@@ -5142,11 +5142,11 @@ pub fn changed_by_command_since(effects: usize, opens: usize) -> Option<String> 
                 }
                 let reopened = o
                     .get(n..e.opens.clamp(n, o.len()))
-                    .is_some_and(|v| v.iter().any(|p| *p == c.path));
+                    .is_some_and(|v| v.contains(&c.path));
                 if reopened {
                     continue;
                 }
-                let made = earlier.contains(c.path.as_str()) || o[..n].iter().any(|p| *p == c.path);
+                let made = earlier.contains(c.path.as_str()) || o[..n].contains(&c.path);
                 if !made || disk_stamp(&c.path) == c.before {
                     continue;
                 }
