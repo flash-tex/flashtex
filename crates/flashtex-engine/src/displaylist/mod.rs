@@ -1718,6 +1718,8 @@ impl Globals {
                 fonts: vec![],
                 images: vec![],
                 forms: vec![],
+                // (no stream: nothing is known of what it reads)
+                reads: interp::state::ALL,
             }
         } else {
             interp::interpret(&mut env, kind, cap.id, &cap.bytes, bh, ctm, &cap.markers)
@@ -1786,6 +1788,7 @@ impl Globals {
                     digest,
                     queries: Arc::new(queries),
                     image_keys: Arc::new(image_keys),
+                    reads: out.reads,
                     emitted: e.clone(),
                 },
             )
@@ -1868,6 +1871,9 @@ struct Memo {
     queries: Arc<Vec<(Query, Answer)>>,
     /// The images the items name, with their keys as `dl_image_key` gave them.
     image_keys: Arc<Vec<(u32, Option<[u8; 32]>)>>,
+    /// Of a form: what it reads of the state where it is drawn
+    /// (`interp::Output::reads`).
+    reads: u16,
     emitted: Emitted,
 }
 
@@ -1882,6 +1888,7 @@ enum Query {
     /// in the memo's digest (pgf's shadings are forms with the same `/Sh
     /// sh` stream and different resources).
     Shading(Vec<u8>),
+    FormReads(u32),
 }
 
 #[derive(Clone, PartialEq)]
@@ -1891,6 +1898,7 @@ enum Answer {
     FontProblem(Option<String>),
     Typeset(bool),
     Shading(Option<Vec<u8>>),
+    FormReads(Option<u16>),
 }
 
 impl Query {
@@ -1902,6 +1910,7 @@ impl Query {
             Query::FontProblem(f) => Answer::FontProblem(env.font_problem(f)),
             Query::Typeset(f, c) => Answer::Typeset(env.typeset(f, c)),
             Query::Shading(name) => Answer::Shading(env.shading(&name)),
+            Query::FormReads(n) => Answer::FormReads(env.form_reads(n)),
         }
     }
 }
@@ -1959,6 +1968,15 @@ impl interp::Env for Recording<'_> {
         }
         let a = self.env.shading(name);
         self.queries.insert(q, Answer::Shading(a.clone()));
+        a
+    }
+    fn form_reads(&mut self, form: u32) -> Option<u16> {
+        let q = Query::FormReads(form);
+        if let Some(Answer::FormReads(a)) = self.queries.get(&q) {
+            return *a;
+        }
+        let a = self.env.form_reads(form);
+        self.queries.insert(q, Answer::FormReads(a));
         a
     }
 }
@@ -2079,6 +2097,31 @@ impl interp::Env for WidthEnv<'_> {
             return None;
         }
         pdfdict::shading(&g.dl_tokens(toks), name)
+    }
+    /// What form `/Fm<form>` reads (`interp::Output::reads`): known when
+    /// pdfTeX has written the form (`is_obj_written`; a form written after
+    /// the page that draws it is not), from the display list emitted for it.
+    fn form_reads(&mut self, form: u32) -> Option<u16> {
+        let g = &*self.g;
+        // pdfTeX's list of form objects (`head_tab`, `obj_link`); `obj_info`
+        // is the form's `/Fm` number (as `dl_keep_forms_at` reads it)
+        let head = (crate::generated::consts::obj_type_xform - 1) as usize;
+        let mut k = g.head_tab[head];
+        let mut left = g.obj_ptr.max(0) as usize + 1;
+        let mut written = false;
+        while k > 0 && left > 0 && (k as usize) < g.obj_tab.len() {
+            let o = &g.obj_tab[k as usize];
+            if o.int0 as u32 == form {
+                written = o.int2 > -1;
+                break;
+            }
+            k = o.int1;
+            left -= 1;
+        }
+        if !written {
+            return None;
+        }
+        with(|st| st.memo.get(&(true, form)).map(|m| m.reads)).flatten()
     }
 }
 

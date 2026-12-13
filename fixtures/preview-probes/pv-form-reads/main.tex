@@ -1,0 +1,28 @@
+% Preview probe pv-form-reads (lane ph-deck, 2026-12-12): forms drawn in a
+% graphics state other than a new page's. A PDF form takes from where it is
+% drawn what it has not set; a display-list FORM starts from a new page's
+% state. The two agree when the form reads none of what differs.
+%  p1  forms that set what they paint with, drawn under a wide red pen and
+%      a red fill: the PDF's (drawn from the display list)
+%  p2  forms that read what differs (a stroke with the inherited pen, a fill
+%      with the inherited colour): not the PDF's (INCOMPLETE, the PDF)
+\documentclass{article}
+\usepackage{xcolor}
+\pagestyle{empty}
+\setbox0\hbox to 30pt{\pdfliteral{0 0 1 rg 0 0 30 10 re f}\hss}
+\immediate\pdfxform0 \edef\fill{\the\pdflastxform}
+\setbox0\hbox to 30pt{\pdfliteral{1.5 w 0 1 0 RG 0 0 m 30 10 l S}\hss}
+\immediate\pdfxform0 \edef\stroke{\the\pdflastxform}
+\setbox0\hbox{\color{blue}Blue text}
+\immediate\pdfxform0 \edef\text{\the\pdflastxform}
+\setbox0\hbox to 30pt{\pdfliteral{0 0 30 10 re f}\hss}
+\immediate\pdfxform0 \edef\inkfill{\the\pdflastxform}
+\setbox0\hbox to 30pt{\pdfliteral{0 0 1 RG 0 0 m 30 10 l S}\hss}
+\immediate\pdfxform0 \edef\inkstroke{\the\pdflastxform}
+\begin{document}
+\pdfliteral{3 w 1 0 0 RG}A \pdfrefxform\fill\ B \pdfrefxform\stroke\
+{\color{red}C \pdfrefxform\text\ D \pdfrefxform\fill}
+\newpage
+{\color{red}E \pdfrefxform\inkfill}\par
+\pdfliteral{3 w}F \pdfrefxform\inkstroke
+\end{document}
