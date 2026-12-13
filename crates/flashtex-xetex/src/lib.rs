@@ -51,9 +51,9 @@ pub mod fontmgr;
 pub mod generated;
 #[cfg(unix)]
 pub mod host;
+pub mod icu_cnv;
 pub mod intrinsics;
 mod intrinsics_verify;
-pub mod icu_cnv;
 pub mod iso;
 pub mod native;
 pub mod out;
