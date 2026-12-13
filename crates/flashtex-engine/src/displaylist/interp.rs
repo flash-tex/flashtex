@@ -2103,9 +2103,17 @@ mod tests {
         let junk = b"put @resources << /ColorSpace @pgfcolorspaces >> 0 0 1 rg 0 0 5 5 re f";
         assert!(incomplete(junk, &mut TestEnv).is_empty());
         let items = |s: &[u8]| {
-            interpret(&mut TestEnv, StreamKind::Page, 0, s, fx("20"), Mat::IDENTITY, &[])
-                .page
-                .items
+            interpret(
+                &mut TestEnv,
+                StreamKind::Page,
+                0,
+                s,
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+            .page
+            .items
         };
         assert_eq!(items(junk), items(b"0 0 1 rg 0 0 5 5 re f"));
         assert_eq!(
