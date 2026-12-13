@@ -70,6 +70,23 @@ const IMAGE_EXPECTED: &str = concat!(
 );
 
 /// A 2x2 grey PNG.
+/// A `pdf:literal` at `pdf:bcontent`'s own point moves the origin by
+/// nothing, and xdvipdfmx writes no `cm` for it (`pdf_dev_concat` skips
+/// the identity): the point less the coordinate is 0 exactly.
+const LITERAL_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\kern 12.3pt A\special{pdf:bcontent}\special{pdf:literal /G0 gs}%
+\kern3.3pt\special{pdf:literal 0 0 m}\special{pdf:econtent}}
+\end
+"#;
+
+const LITERAL_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g",
+    " BT /F1 9.9626 Tf 12.254 -10.122 Td[<001b>]TJ ET",
+    " q 1 0 0 1 17.484 -10.122 cm /G0 gs",
+    " 1 0 0 1 3.288 0 cm 0 0 m 1 0 0 1 -3.288 0 cm Q 0 G 0 g Q\n",
+);
+
 const PNG: [u8; 71] = [
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0x57, 0xdd, 0x52,
@@ -89,6 +106,11 @@ fn images_are_put_as_xdvipdfmx_puts_them_under_a_transformation() {
 }
 
 /// The first page's content stream of `input` run by `flashtex-xetex -ini`.
+#[test]
+fn a_literal_at_the_contents_point_writes_no_cm() {
+    assert_eq!(page_content("lit", LITERAL_INPUT), LITERAL_EXPECTED);
+}
+
 fn page_content(tag: &str, input: &str) -> String {
     let dir = std::env::temp_dir().join(format!("flashtex-xetex-dpx-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
