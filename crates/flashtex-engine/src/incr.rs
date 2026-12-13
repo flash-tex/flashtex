@@ -3363,10 +3363,11 @@ fn end_kept(
 
 /// Whether a differing word only records where bytes went in the PDF file
 /// (DESIGN.md §5.3: file positions are relocatable). No typesetting reads
-/// them: they are written into the file's cross-reference table at the end
-/// and `redo_to` never keeps an old run's end (the end re-runs). A word
-/// that is one of them is allowed to differ; `relocate_positions` sets the
-/// old run's values right after the jump.
+/// them: they are written into the file's cross-reference table at the end,
+/// which re-runs after the jump (from inside the end only where `end_kept`
+/// finds it the old run's, and with the positions put right there too). A
+/// word that is one of them is allowed to differ; `relocate_positions` sets
+/// the old run's values right after the jump.
 fn position_only(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
     match w.scalar {
         Some("pdf_gone" | "pdf_save_offset" | "pdf_stream_length_offset") => true,
