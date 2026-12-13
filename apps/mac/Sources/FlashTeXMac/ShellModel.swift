@@ -713,6 +713,15 @@ final class ShellModel {
     /// `UntitledDocument.caretUTF16` while the window still shows the untouched
     /// untitled document (the editor view places its caret there when made),
     /// else nil.
+    /// Which document the editor shows: the entry file and the active tab.
+    /// A reload from disk keeps it (its reset is an undo step); opening
+    /// another file into the window or switching tabs changes it (#2744
+    /// review: an Open into the untitled window kept `main.tex` as the key,
+    /// so the template came back with one ⌘Z too many).
+    var editorDocumentIdentity: String {
+        (documentURL?.standardizedFileURL.path ?? "") + "\u{0}" + activePath
+    }
+
     var untitledDocumentCaret: Int? {
         guard documentURL == nil, activePath == UntitledDocument.path,
               activeText.utf8.count == UntitledDocument.text.utf8.count, activeText == UntitledDocument.text else { return nil }
