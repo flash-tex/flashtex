@@ -7558,7 +7558,11 @@ impl Session {
         obs.painted = self.painted.clone();
         obs.preempt_after_s0 = true;
         g.layer().observer = Some(Box::new(obs));
+        // (its new lookups remembered after it, off the first page's path:
+        // `resolver::Memo`, "Deferred")
+        system::defer_lookup_memo(true);
         let status = g.run_to_end();
+        system::defer_lookup_memo(false);
         self.g = Some(g);
         let status = status.inspect_err(|_| {
             system::record_reads_into(None);
