@@ -486,7 +486,20 @@ impl<M: Metrics> Builder<'_, M> {
 
     /// Concatenate `m` to the CTM as a transformation about the current
     /// point (dvipdfmx's `pdf:btrans`, `x:scale`, `x:rotate`).
+    /// A matrix that cannot be inverted is not applied, with a warning:
+    /// `pdf_dev_concat` refuses it (`fabs(detP(M)) < OUR_EPSILON`, 2.5e-16)
+    /// because Adobe Reader erases the page under one (`x:scale 0 0`, which
+    /// graphicx writes for an image scaled to nothing, then draws it at its
+    /// own size).
     pub fn concat_about_point(&mut self, m: Mat) {
+        let f = m.to_f64();
+        if (f[0] * f[3] - f[1] * f[2]).abs() < 2.5e-16 {
+            self.doc.diag(format!(
+                "Transformation matrix not invertible: [{} {} {} {} {} {}]",
+                f[0], f[1], f[2], f[3], f[4], f[5]
+            ));
+            return;
+        }
         let (ux, uy) = self.user_point();
         let (x, y) = self.rel(ux, uy);
         let t = Mat::translate(-x, -y).then(&m).then(&Mat::translate(x, y));
