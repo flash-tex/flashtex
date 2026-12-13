@@ -1082,7 +1082,7 @@ impl Globals {
                         .collect();
                     Some(KeptForm {
                         index: n,
-                        body: e.body.as_ref().clone(),
+                        body: e.body.bytes().as_ref().clone(),
                         hash: e.hash,
                         fonts: e.fonts.clone(),
                         images: e.images.clone(),
@@ -1147,7 +1147,7 @@ impl Globals {
             let e = Emitted {
                 form: true,
                 index: kf.index,
-                body: Arc::new(body),
+                body: Arc::new(Body::new(body)),
                 hash: kf.hash,
                 fonts: kf.fonts,
                 images: kf.images,
