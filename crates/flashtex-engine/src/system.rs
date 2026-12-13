@@ -4718,9 +4718,7 @@ pub fn closed_outputs_as_left(open: &[&str]) -> Vec<String> {
             .collect()
     });
     keys.into_iter()
-        .filter(|(k, st)| {
-            !FOREIGN.with(|f| f.borrow().contains(k)) && disk_stamp(k) == Some(*st)
-        })
+        .filter(|(k, st)| !FOREIGN.with(|f| f.borrow().contains(k)) && disk_stamp(k) == Some(*st))
         .map(|(k, _)| k)
         .collect()
 }
