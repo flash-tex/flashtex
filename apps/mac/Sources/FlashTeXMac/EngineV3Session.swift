@@ -2466,6 +2466,22 @@ final class EngineV3Session {
                                      mode: EngineV3ErrorPolicy.Mode = .bestEffort, engine: String = "pdfLaTeX") -> [RuntimeV1.Diagnostic] {
         let kept = EngineV3ErrorPolicy.keptErrors(diags.map(Self.policyItem), mode: mode)
         var lines = EngineV3LineIndexes()
+        // A project file not open in a tab (#2819): its text as the compile
+        // read it, from the project copy, read once per file.
+        var copyTexts: [String: String?] = [:]
+        func copyText(_ file: String) -> String? {
+            if let known = copyTexts[file] { return known }
+            var text: String?
+            if !file.hasPrefix("/"), !file.contains(".."), let root = roots.first {
+                let path = root + file
+                if let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int, size <= 8 << 20,
+                   let data = FileManager.default.contents(atPath: path) {
+                    text = String(data: data, encoding: .utf8)
+                }
+            }
+            copyTexts[file] = text
+            return text
+        }
         return diags.enumerated().map { i, d in
             let error = d["severity"]?.string == "error"
             let severity: RuntimeV1.Severity = error && kept.contains(i) ? .error : .warning
@@ -2475,7 +2491,7 @@ final class EngineV3Session {
             if let reported = d["file"]?.string {
                 let file = Self.relativeToCopy(reported, roots: roots)
                 let line = Int(d["line"]?.int ?? 0)
-                if let text = texts?[file] ?? documents[file], line > 0,
+                if let text = texts?[file] ?? documents[file] ?? (line > 0 ? copyText(file) : nil), line > 0,
                    let range = lines.range(file, text, line: line) {
                     source = RuntimeV1.SourceRange(path: file, startByte: range.lowerBound, endByte: range.upperBound)
                 } else {
