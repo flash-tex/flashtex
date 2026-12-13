@@ -809,17 +809,73 @@ fn a_restore_sees_an_output_a_later_command_removed() {
     .into_iter()
     .enumerate()
     {
-        restore_after_a_command_removed(&mut c, &format!("cmdremoved{n}"), 100 * n as i64, made);
+        restore_after_a_command_removed(
+            &mut c,
+            &format!("cmdremoved{n}"),
+            100 * n as i64,
+            made,
+            "out/tool-data.txt",
+        );
     }
 }
 
-fn restore_after_a_command_removed(c: &mut Client, name: &str, ids: i64, made: &str) {
+/// #2867 for a file in a subfolder of the output directory, which a shell
+/// command on page one makes (minted's `_minted-*` folders, an
+/// `\include`'s outputs in a subfolder): the folder's tree is watched too.
+#[test]
+fn a_restore_sees_a_file_in_a_subfolder_a_later_command_removed() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let host = start_host("cmdsubdir", &[]);
+    let mut c = Client::connect(&host.1).unwrap();
+    restore_after_a_command_removed(
+        &mut c,
+        "cmdsubdir",
+        0,
+        "\\immediate\\write18{mkdir -p out/sub/deeper && printf data > out/sub/deeper/tool-data.txt}\n",
+        "out/sub/deeper/tool-data.txt",
+    );
+}
+
+/// #2867 for a file a pipe's command makes (`\\openout|"cmd"`,
+/// `\\input|"cmd"`): what a pipe's command changes is watched as a
+/// `\\write18`'s is. (A restore after an `\\input|` already restarts before
+/// it: the journal finds no such file.)
+#[test]
+fn a_restore_sees_a_file_a_pipe_made_that_a_later_command_removed() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let host = start_host("cmdpipe", &[]);
+    let mut c = Client::connect(&host.1).unwrap();
+    for (n, made) in [
+        "\\immediate\\openout5=|\"cat > out/tool-data.txt\"\n\
+         \\immediate\\write5{data}\\immediate\\closeout5\n",
+        "\\makeatletter\\@@input|\"printf data > out/tool-data.txt\" \\makeatother\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        restore_after_a_command_removed(
+            &mut c,
+            &format!("cmdpipe{n}"),
+            100 * n as i64,
+            made,
+            "out/tool-data.txt",
+        );
+    }
+}
+
+fn restore_after_a_command_removed(c: &mut Client, name: &str, ids: i64, made: &str, file: &str) {
     let d = scratch(name);
     let doc = format!(
         "\\documentclass{{article}}\n\\begin{{document}}\n\
          Page one.\n{made}\
          \\newpage Page two.\n\
-         \\immediate\\write18{{if test -f out/tool-data.txt; then printf found > out/flag.tex; else printf missing > out/flag.tex; fi; rm -f out/tool-data.txt}}\n\
+         \\immediate\\write18{{if test -f {file}; then printf found > out/flag.tex; else printf missing > out/flag.tex; fi; rm -f {file}}}\n\
          \\makeatletter\\everyeof{{\\noexpand}}\\edef\\flag{{\\@@input flag.tex }}\\everyeof{{}}\\makeatother\n\
          \\typeout{{FLAG=[\\flag]}}\\flag\n\
          \\newpage Page three.\n\n\\newpage Page four.\n\\end{{document}}\n"

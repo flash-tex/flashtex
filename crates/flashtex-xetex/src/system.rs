@@ -296,6 +296,7 @@ impl PasFile for AlphaFile {
         self.at_eof = true;
         if let Some(mut c) = self.child.take() {
             let _ = c.wait();
+            flashtex_engine::system::pipe_waited(&c);
         }
     }
 }

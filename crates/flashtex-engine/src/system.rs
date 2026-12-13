@@ -840,6 +840,7 @@ impl PasFile for AlphaFile {
         // `pclose`: the command has its end of file, and is waited for.
         if let Some(mut c) = self.child.take() {
             let _ = c.wait();
+            pipe_waited(&c);
         }
     }
 }
@@ -2602,6 +2603,17 @@ pub struct FsChange {
     before: Option<Stamp>,
 }
 
+impl FsChange {
+    /// What a command changed is not known: the trees were too large to
+    /// list (`SCENE_MAX`). Its path is empty.
+    fn unknown() -> FsChange {
+        FsChange {
+            path: String::new(),
+            before: None,
+        }
+    }
+}
+
 static EXTERNAL_EFFECTS: Mutex<Vec<ExternalEffect>> = Mutex::new(Vec::new());
 
 /// Every command this run has executed, in order.
@@ -2751,13 +2763,20 @@ fn run_popen(cmd: &str, read: bool) -> Option<std::process::Child> {
     match allow {
         1 | 2 => {
             record_effect(if read { "pipe-in" } else { "pipe-out" }, &safecmd);
+            let at = external_effects_len() - 1;
+            let before = recording_reads().then(command_scene);
             let mut c = shell_command(&safecmd);
             if read {
                 c.stdout(std::process::Stdio::piped());
             } else {
                 c.stdin(std::process::Stdio::piped());
             }
-            c.spawn().ok()
+            let child = c.spawn().ok()?;
+            // (what it changed is noted when it has ended: `pipe_waited`)
+            if let Some(before) = before {
+                PIPE_SCENES.with(|p| p.borrow_mut().push((child.id(), at, before)));
+            }
+            Some(child)
         }
         -1 => {
             eprintln!("\nrunpopen quotation error in command line: {cmd}");
@@ -5027,33 +5046,33 @@ pub fn append_external_effects_at(e: &[ExternalEffect], old_opens: usize, new_op
     }
 }
 
+/// What `command_scene` holds: each file's stamp, by `out_key`, and
+/// whether the listing was cut short (`SCENE_MAX`).
+type Scene = (std::collections::HashMap<String, Stamp>, bool);
+
+/// `command_scene` lists at most this many entries: past it the scene is
+/// incomplete and a command's changes unknown (`FsChange::unknown`).
+const SCENE_MAX: usize = 20_000;
+
 /// The files a shell command may change that the run may have made: the
-/// files (not directories) directly in the working directory and in the
-/// output directory, and every output file the engine wrote, with their
-/// stamps now. Lane W18-RESTORE (#2867).
-fn command_scene() -> std::collections::HashMap<String, Stamp> {
+/// files in the working directory's tree and in the output directory's
+/// (minted's `_minted-*` folders, an `\include`'s `.aux` in a subfolder),
+/// and every output file the engine wrote, with their stamps now. Symbolic
+/// links to directories and version-control folders are not followed.
+/// Lane W18-RESTORE (#2867, #2875's follow-up).
+fn command_scene() -> Scene {
     let mut m: std::collections::HashMap<String, Stamp> = Default::default();
-    let mut list = |dir: &str, prefix: Option<&str>| {
-        let Ok(rd) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for e in rd.flatten() {
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
-                continue;
-            }
-            let name = e.file_name().to_string_lossy().into_owned();
-            let path = match prefix {
-                Some(p) => format!("{p}/{name}"),
-                None => name,
-            };
-            if let Some(st) = disk_stamp(&path) {
-                m.insert(out_key(&path), st);
-            }
-        }
-    };
-    list(".", None);
-    if let Some(od) = output_directory().filter(|d| !d.is_empty() && out_key(d) != ".") {
-        list(&od, Some(&od));
+    let od = output_directory().filter(|d| !d.is_empty() && out_key(d) != ".");
+    // (the output directory inside the working directory is listed under
+    // its own name, as the engine names its files there)
+    let od_id = od
+        .as_deref()
+        .and_then(|d| std::fs::metadata(d).ok())
+        .map(|m| crate::os::file_id(&m));
+    let mut left = SCENE_MAX;
+    let mut full = walk(".", None, od_id, &mut m, &mut left);
+    if let Some(od) = &od {
+        full &= walk(od, Some(od), None, &mut m, &mut left);
     }
     let engine: Vec<String> = STAMPS.with(|s| {
         s.borrow()
@@ -5067,31 +5086,86 @@ fn command_scene() -> std::collections::HashMap<String, Stamp> {
             m.insert(k, st);
         }
     }
-    m
+    (m, full)
+}
+
+/// `command_scene`'s walk of `dir` (named `prefix/...`; `None`: the working
+/// directory, named relatively), skipping the directory whose file id is
+/// `skip`. False: more than `left` entries.
+fn walk(
+    dir: &str,
+    prefix: Option<&str>,
+    skip: Option<u64>,
+    m: &mut std::collections::HashMap<String, Stamp>,
+    left: &mut usize,
+) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return true;
+    };
+    for e in rd.flatten() {
+        if *left == 0 {
+            return false;
+        }
+        *left -= 1;
+        let name = e.file_name().to_string_lossy().into_owned();
+        let path = match prefix {
+            Some(p) => format!("{p}/{name}"),
+            None => name.clone(),
+        };
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            if matches!(name.as_str(), ".git" | ".hg" | ".svn") {
+                continue;
+            }
+            let id = std::fs::metadata(&path)
+                .ok()
+                .map(|m| crate::os::file_id(&m));
+            if skip.is_some() && id == skip {
+                continue;
+            }
+            if !walk(&path, Some(&path), skip, m, left) {
+                return false;
+            }
+            continue;
+        }
+        if let Some(st) = disk_stamp(&path) {
+            m.insert(out_key(&path), st);
+        }
+    }
+    true
 }
 
 /// After a `\write18` command: the files of `before` (`command_scene`,
 /// just before it ran) and of the scene now that differ, noted on the
 /// command's effect, the `at`-th.
-fn note_command_changes(at: usize, before: std::collections::HashMap<String, Stamp>) {
-    let after = command_scene();
+fn note_command_changes(at: usize, before: Scene) {
+    let (before, full_before) = before;
+    let (after, full_after) = command_scene();
+    // (a file whose stamp is the engine's own last write, which it may
+    // make while a pipe's command runs, is not the command's doing)
+    let engines = |k: &str, st: &Stamp| {
+        STAMPS.with(|m| m.borrow().get(k) == Some(st)) && !FOREIGN.with(|f| f.borrow().contains(k))
+    };
     let mut changed: Vec<FsChange> = before
         .iter()
         .filter(|(k, st)| after.get(*k) != Some(st))
+        .filter(|(k, _)| !after.get(*k).is_some_and(|a| engines(k, a)))
         .map(|(k, st)| FsChange {
             path: k.clone(),
             before: Some(*st),
         })
         .chain(
             after
-                .keys()
-                .filter(|k| !before.contains_key(*k))
-                .map(|k| FsChange {
+                .iter()
+                .filter(|(k, a)| !before.contains_key(*k) && !engines(k, a))
+                .map(|(k, _)| FsChange {
                     path: k.clone(),
                     before: None,
                 }),
         )
         .collect();
+    if !(full_before && full_after) {
+        changed.push(FsChange::unknown());
+    }
     if changed.is_empty() {
         return;
     }
@@ -5103,6 +5177,28 @@ fn note_command_changes(at: usize, before: std::collections::HashMap<String, Sta
     if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().get_mut(at) {
         e.changed = changed;
     }
+}
+
+thread_local! {
+    /// The pipes' commands running (`run_popen`): each one's process id,
+    /// its external effect's index and the scene before it started.
+    static PIPE_SCENES: std::cell::RefCell<Vec<(u32, usize, Scene)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A pipe's command (`\input|cmd`, `\openout|cmd`) has ended (`pclose`):
+/// what it changed is noted on its effect, as for a `\write18`. (No
+/// checkpoint is taken while a pipe is open: `AlphaFile::snapshot`.)
+pub fn pipe_waited(child: &std::process::Child) {
+    let id = child.id();
+    let Some((_, at, before)) = PIPE_SCENES.with(|p| {
+        let mut p = p.borrow_mut();
+        let i = p.iter().position(|x| x.0 == id)?;
+        Some(p.swap_remove(i))
+    }) else {
+        return;
+    };
+    note_command_changes(at, before);
 }
 
 /// Why a restore to a checkpoint taken after `effects` external effects
@@ -5149,6 +5245,12 @@ pub fn changed_by_command_since(effects: usize, opens: usize) -> Option<String> 
             for c in &e.changed {
                 // (only its first change after the checkpoint: what it was
                 // before that is what it was at the checkpoint)
+                if c.path.is_empty() {
+                    return Some(
+                        "a shell command ran after the checkpoint in a directory tree too large to list"
+                            .into(),
+                    );
+                }
                 if !seen.insert(c.path.as_str()) {
                     continue;
                 }
