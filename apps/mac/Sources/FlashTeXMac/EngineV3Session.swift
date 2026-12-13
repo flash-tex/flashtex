@@ -2584,6 +2584,7 @@ final class EngineV3Session {
             return found
         }
         var labelSites: [String: [EngineV3DiagPresent.Site]]?
+        var loadSites: [String: EngineV3DiagPresent.Site?] = [:]
         return diags.enumerated().compactMap { i, d in
             guard d.severity != "info" else { return nil } // \show, tight/loose boxes: not problems
             guard folds[i] == nil else { return nil }
@@ -2642,6 +2643,17 @@ final class EngineV3Session {
                 // Only a macro with a known definition (the user's, in effect): the
                 // kernel's own (\GenericWarning, \@setref, \use_i:nn) say nothing to the author.
                 if let def { notes.append("in \(name) (defined at \(def))") }
+            }
+            // A problem inside a project package or class is also marked where
+            // the document loads it (#2824; EditorDiagnostics.packageHints).
+            if let source, ProjectManifest.isPackagePath(source.path) {
+                let frames = d.trace.filter { $0.kind == "file" }.compactMap { f in f.loc?.file.map { (file: rel($0), line: f.loc?.line ?? 0) } }
+                let outer = frames.drop { $0.file == source.path }.first.map { "\($0.file):\($0.line)" } ?? ""
+                let key = source.path + "\u{0}" + outer
+                if loadSites[key] == nil { loadSites[key] = .some(EngineV3PackageSite.site(of: source.path, in: projectTexts, near: frames)) }
+                if let site = loadSites[key] ?? nil {
+                    labels.append(.init(source: site.source, text: "\(ProjectManifest.packageDisplayName(source.path)) is loaded here", primary: false))
+                }
             }
             if !labels.isEmpty, let source { labels.insert(.init(source: source, text: "", primary: true), at: 0) }
             let help = d.help.isEmpty ? nil : RuntimeV1.Diagnostic.Help(message: d.help.joined(separator: " "))
