@@ -72,7 +72,7 @@ fn icu_converters_read_lines_as_xetex_does() {
 /// `flashtex-xetex -ini -etex -no-pdf` on `file` in `dir`.
 fn run(dir: &std::path::Path, file: &str) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
-        .current_dir(&dir)
+        .current_dir(dir)
         .env("SOURCE_DATE_EPOCH", "0")
         .env("FORCE_SOURCE_DATE", "1")
         .env("FLASHTEX_RESOLVER", "cwd")
