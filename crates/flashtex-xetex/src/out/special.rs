@@ -431,11 +431,12 @@ impl<M: Metrics> Builder<'_, M> {
     fn dpx_point(&self) -> ((f64, f64), (f64, f64)) {
         let d = super::pdfdev::dvi2pts();
         let (x, y) = (self.r.h as f64 * d, -(self.r.v as f64) * d);
-        let (cx, cy) = self
-            .cur_ref()
-            .coords
-            .last()
-            .map_or((0.0, 0.0), |&(x, y)| (x.to_f64(), y.to_f64()));
+        // the coordinate as dvipdfmx pushed it, a point of DVI units in
+        // bp: the same point less itself is 0 exactly (so a `pdf:literal`
+        // there writes no `cm`)
+        let (cx, cy) = self.cur_ref().coords.last().map_or((0.0, 0.0), |&(x, y)| {
+            ((x.to_f64() / d).round() * d, (y.to_f64() / d).round() * d)
+        });
         ((x, y), (x - cx, y - cy))
     }
 
