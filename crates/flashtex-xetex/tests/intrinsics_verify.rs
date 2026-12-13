@@ -225,6 +225,10 @@ fn setup(doc: &str) -> Option<(&'static Path, PathBuf, PathBuf)> {
     std::fs::write(dir.join("main.tex"), doc).unwrap();
     // (the cache directory is the process's environment: one test at a time)
     let _one = FORMAT.lock().unwrap_or_else(|p| p.into_inner());
+    // Put back the value cargo gave (.cargo/config.toml's cache under
+    // target/), not nothing: without it the runs below, and every later
+    // test in this binary, write their caches under the user's HOME.
+    let configured = std::env::var_os("FLASHTEX_FORMAT_CACHE_DIR");
     std::env::set_var(
         "FLASHTEX_FORMAT_CACHE_DIR",
         std::env::temp_dir().join("flashtex-xetex-intr-format-cache"),
@@ -232,7 +236,10 @@ fn setup(doc: &str) -> Option<(&'static Path, PathBuf, PathBuf)> {
     let children = flashtex_xetex::host::proc::Children::new(exe).unwrap();
     let format = flashtex_xetex::host::format::ensure(exe, "xelatex", &children)
         .expect("build FlashTeX xelatex format");
-    std::env::remove_var("FLASHTEX_FORMAT_CACHE_DIR");
+    match configured {
+        Some(d) => std::env::set_var("FLASHTEX_FORMAT_CACHE_DIR", d),
+        None => std::env::remove_var("FLASHTEX_FORMAT_CACHE_DIR"),
+    }
     Some((exe, dir, format))
 }
 
@@ -1004,6 +1011,73 @@ fn a_body_ending_in_an_expansion_is_not_kept() {
         "@H@\\relax\n@H@\\relax\n@H@\\relax",
         "Level",
     );
+}
+
+/// A call whose real path is not replayable (here it writes to a file,
+/// which a check does not compare, after a call that did not) is never a
+/// pass (#2203, main's slice-2 test ported). Slice 3's guard sees the
+/// changed `\IntrC` and admits no variant, so no check is made at all;
+/// `a_check_whose_real_path_is_not_pure_is_a_difference` makes the guard
+/// admit such a call and shows the check a difference.
+#[test]
+fn a_check_whose_real_path_is_not_replayable_is_no_pass() {
+    let Some((exe, dir, format)) = setup(
+        "\\documentclass{article}\\newwrite\\IntrW\\immediate\\openout\\IntrW=\\jobname.w\n\
+         \\newcount\\IntrC\\def\\pdfstringdefPreHook{\\ifodd\\IntrC\\immediate\\write\\IntrW{x}\\fi\\relax}\n\
+         \\begin{document}\\relax\n\\IntrC=1 \\pdfstringdefPreHook\n\\IntrC=0 \\pdfstringdefPreHook\n\
+         \\IntrC=1 \\pdfstringdefPreHook\nx\\end{document}\n",
+    ) else {
+        return;
+    };
+    let off = run(exe, &dir, &format, Some("off"));
+    let v = run(exe, &dir, &format, Some("verify"));
+    assert_same_output(&off, &v);
+    assert_eq!(count(&v.stats, "verify.identical"), 0, "{}", v.stats);
+    assert_eq!(count(&v.stats, "verify.differing"), 0, "{}", v.stats);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A reason that only means the recorder does not keep the real path
+/// (`Capacity`: the loop makes 50,010 assignments, more than a recording
+/// keeps) is no difference when the states agree: everything such a path
+/// changes is compared, and here it ends where the variant's one
+/// assignment does. The check is unverified, not a difference (REVIEW-C2
+/// on #2205, main's TooManyOps test ported): a sweep in verify mode stays
+/// green on it. `skip-read` leaves `\IntrSel` out of the read set, so the
+/// third call is admitted after `\IntrSel` became the loop.
+#[test]
+fn a_check_whose_real_path_was_too_long_to_record_is_no_difference() {
+    let Some((exe, dir, format)) = setup(
+        "\\documentclass{article}\\countdef\\IntrK=201\n\
+         \\def\\IntrLoop{\\advance\\IntrK by 1 \\ifnum\\IntrK<50010 \\expandafter\\IntrLoop\\fi}\n\
+         \\def\\IntrSel{\\relax}\\def\\pdfstringdefPreHook{\\IntrSel\\IntrK=0 \\relax}\n\
+         \\begin{document}\\relax\n\\pdfstringdefPreHook\n\\pdfstringdefPreHook\n\
+         \\def\\IntrSel{\\IntrLoop}\n\\pdfstringdefPreHook\n\
+         x\\end{document}\n",
+    ) else {
+        return;
+    };
+    let off = run(exe, &dir, &format, Some("off"));
+    let f = run_with(
+        exe,
+        &dir,
+        &format,
+        Opts {
+            mode: Some("verify"),
+            fault: Some("skip-read"),
+            fail: true,
+            ..Opts::default()
+        },
+    );
+    assert_same_output(&off, &f);
+    let s = &f.stats;
+    assert_eq!(count(s, "verify.unverified.Capacity"), 1, "{s}");
+    assert_eq!(count(s, "verify.differing"), 0, "{s}");
+    assert_eq!(count(s, "verify.checked"), 1, "{s}");
+    assert_eq!(count(s, "verify.identical"), 1, "{s}");
+    // (FLASHTEX_INTRINSICS_VERIFY_FAIL: an unverified check is no failure)
+    assert_eq!(f.status, Some(0), "{}", f.stderr);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A call that reads a token from below its body's input level reads past

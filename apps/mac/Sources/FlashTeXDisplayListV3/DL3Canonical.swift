@@ -96,6 +96,7 @@ public enum DL3Canonical {
             case .span(let n): o += "span \(n)\n"
             case .textRender(let m): o += "tr \(m)\n"
             case .unsupported(let n): o += "u \(n)\n"
+            case .shading(let m, let d): o += "sh \(m) \(String(decoding: d, as: UTF8.self))\n"
             }
         }
         for l in p.links {

@@ -71,6 +71,34 @@ const EXCLUDED_SCALARS: &str = "cur_cmd cur_chr cur_cs cur_tok cur_val cur_val_l
 
 const EXCLUDED_REGIONS: &str = "dig trick_buf pstack input_stack param_stack";
 
+/// The reasons a recording stops (`crate::intrinsics`'s aborts and marks)
+/// whose effect a check does not see: the input files' positions and
+/// encodings (`FileInput`), files written and `\write`s (`FileOutput`), a
+/// box's dimension and a sparse register, both in `mem` (`BoxDimen`,
+/// `SparseRegister`, slice 3's `Sparse`), and output, of which the check
+/// compares only the log's length (`Output`). Slice 3's allowlist adds the
+/// two catch-alls that cover them: a command (`Command`: `\openin`,
+/// `\read`, `\immediate\write`, `\wd`, `\fontdimen`, `\hyphenation`, ...)
+/// or an expandable primitive (`Expandable`: `\input`, ...) the recorder
+/// does not run. A real path with one of them is a difference whatever
+/// the states (#2203).
+const HIDDEN_EFFECTS: [&str; 8] = [
+    "FileInput",
+    "FileOutput",
+    "BoxDimen",
+    "SparseRegister",
+    "Sparse",
+    "Output",
+    "Command",
+    "Expandable",
+];
+
+/// Does a real path that stopped being recordable for `why` do something
+/// a check does not see ([`HIDDEN_EFFECTS`])?
+pub(crate) fn is_hidden_effect(why: &str) -> bool {
+    HIDDEN_EFFECTS.contains(&why)
+}
+
 /// A check in progress: C and the replay's state I.
 pub(crate) struct Pending {
     ck: CheckpointId,
@@ -134,9 +162,27 @@ impl Globals {
         }
     }
 
-    /// The real path is done: compare, drop C. `Err`: the classes and the
+    /// The real path is done: compare, drop C. `bad`: why the real path is
+    /// not replayable (the recording's abort or a mark it left changed), if
+    /// it is not. `Ok`: identical, or unverified; `Err`: the classes and the
     /// first details of the differences.
-    pub(crate) fn intr_verify_end(&mut self, p: Pending) -> Result<(), (Vec<String>, Vec<String>)> {
+    ///
+    /// * A reason in [`HIDDEN_EFFECTS`]: the real path did something a
+    ///   replay does not, outside the compared state, so equal states are
+    ///   no pass: the check is a difference of the class `impure.<reason>`
+    ///   (#2203).
+    /// * Any other reason only means the recorder could not or would not
+    ///   keep this path (`Capacity`, a glue, shape or box value, a tracing
+    ///   write, a group, conditional, string or error left changed, ...),
+    ///   and whatever such a path changed is in the compared state: a
+    ///   difference found is one, and equal states are counted
+    ///   `verify.unverified.<reason>`, neither a pass nor a difference
+    ///   (REVIEW-C2 on #2205).
+    pub(crate) fn intr_verify_end(
+        &mut self,
+        p: Pending,
+        bad: Option<&'static str>,
+    ) -> Result<(), (Vec<String>, Vec<String>)> {
         if self.arena.checkpoint_ids().last() != Some(&p.ck) {
             // A checkpoint taken inside the window (S₀'s arming, or a page
             // checkpoint at `big_switch`, which runs before
@@ -155,18 +201,32 @@ impl Globals {
             return Ok(());
         }
         self.intr_pop_used_up();
-        let diffs = self.intr_compare(&p);
+        let mut diffs = self.intr_compare(&p);
         self.intr_churn_stop();
         self.drop_checkpoint(p.ck);
+        let mut classes: BTreeSet<String> = diffs.iter().map(|d| d.0.to_string()).collect();
+        match bad {
+            Some(w) if is_hidden_effect(w) => {
+                classes.insert(format!("impure.{w}"));
+                diffs.insert(
+                    0,
+                    ("impure", format!("the real path is not replayable ({w})")),
+                );
+            }
+            Some(w) if diffs.is_empty() => {
+                *self.host.intrinsics.stats.unverified.entry(w).or_default() += 1;
+                return Ok(());
+            }
+            _ => {}
+        }
         if diffs.is_empty() {
             let s = &mut self.host.intrinsics.stats;
             s.checked += 1;
             s.identical += 1;
             return Ok(());
         }
-        let classes: BTreeSet<&'static str> = diffs.iter().map(|d| d.0).collect();
         Err((
-            classes.into_iter().map(String::from).collect(),
+            classes.into_iter().collect(),
             diffs.into_iter().map(|d| d.1).take(3).collect(),
         ))
     }
