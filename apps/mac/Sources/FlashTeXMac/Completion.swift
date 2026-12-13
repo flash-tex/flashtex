@@ -3041,12 +3041,24 @@ final class CompletingTextView: NSTextView {
     /// reach the session's stack through `undo:`/`redo:` below. Outside a
     /// session neither is answered here and everything is AppKit's.
     var liveShareUndoManager: UndoManager? { (delegate as? SourceEditorView.Coordinator)?.liveShare.link?.undoManager }
-    @objc func undo(_ sender: Any?) { liveShareUndoManager?.undo() }
-    @objc func redo(_ sender: Any?) { liveShareUndoManager?.redo() }
-    /// Only a session answers `undo:`/`redo:` here; otherwise they travel
-    /// the responder chain as before.
+    @objc func undo(_ sender: Any?) {
+        if let m = liveShareUndoManager { m.undo(); return }
+        vim.closeInsertUndoGroup() // an open vim insert group would make undo() raise (#2690 review)
+        undoManager?.undo()
+    }
+    @objc func redo(_ sender: Any?) {
+        if let m = liveShareUndoManager { m.redo(); return }
+        vim.closeInsertUndoGroup()
+        undoManager?.redo()
+    }
+    /// A vim insert session's undo group is open (per-event grouping off):
+    /// NSUndoManager's undo/redo raise at grouping level 1 then, so Edit ▸
+    /// Undo is answered here and closes the group first.
+    private var vimInsertUndoOpen: Bool { vimActive && vim.insertUndoGroupOpen }
+    /// Only a Live Share session or an open vim insert group answers
+    /// `undo:`/`redo:` here; otherwise they travel the responder chain as before.
     override func responds(to aSelector: Selector!) -> Bool {
-        if aSelector == #selector(undo(_:)) || aSelector == #selector(redo(_:)) { return liveShareUndoManager != nil }
+        if aSelector == #selector(undo(_:)) || aSelector == #selector(redo(_:)) { return liveShareUndoManager != nil || vimInsertUndoOpen }
         return super.responds(to: aSelector)
     }
     var compileResult: RuntimeV1.CompileResult? {
@@ -3149,7 +3161,8 @@ final class CompletingTextView: NSTextView {
     /// an image the image paste would take enables it.
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         // Live Share: Edit ▸ Undo/Redo name and enable the session's stack.
-        if let m = liveShareUndoManager, item.action == #selector(undo(_:)) || item.action == #selector(redo(_:)) {
+        if let m = liveShareUndoManager ?? (vimInsertUndoOpen ? undoManager : nil),
+           item.action == #selector(undo(_:)) || item.action == #selector(redo(_:)) {
             let undo = item.action == #selector(undo(_:))
             (item as? NSMenuItem)?.title = undo ? m.undoMenuItemTitle : m.redoMenuItemTitle
             return undo ? m.canUndo : m.canRedo
@@ -3260,6 +3273,7 @@ final class CompletingTextView: NSTextView {
     }
 
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        if vimActive { vim.willChangeText() } // an insert session is one undo step (VimMode.swift)
         let ok = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
         if ok { shiftSnippetStops(edit: affectedCharRange, replacementLength: (replacementString as NSString?)?.length ?? 0) }
         if ok { texpandEditor?.willChange(affectedCharRange, replacement: replacementString) } // the exact edit TeXpand sees (TeXpandEditor.swift)

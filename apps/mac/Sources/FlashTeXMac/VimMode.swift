@@ -193,7 +193,52 @@ final class VimMode {
             if oldValue == .visual || oldValue == .visualLine, mode != .visual, mode != .visualLine {
                 lastVisual = (visualAnchor, visualHead, oldValue == .visualLine)
             }
+            if oldValue == .insert, mode != .insert { closeInsertUndoGroup() }
         }
+    }
+
+    // MARK: one undo step per insert session (#2690)
+
+    /// The undo manager holding the open insert session's group.
+    private weak var insertUndoManager: UndoManager?
+    /// Leaving insert found a nested group still open (a linked
+    /// `\begin`/`\end` rename): the session's group closes once it has.
+    private var insertUndoClosePending = false
+
+    /// Called before every text change (`CompletingTextView.shouldChangeText`).
+    /// AppKit's typing coalescing ends whenever the caret moves by itself:
+    /// an auto-closed `$…$` or `{…}` (the caret is put back between the
+    /// pair), stepping over a closer. So an insert session became several
+    /// undo steps and `u` peeled it back a few characters at a time, leaving
+    /// half a formula. The session's changes go in one explicit group
+    /// instead, opened at its first change (in a fresh event, so no per-event
+    /// group is open) with per-event grouping off until insert mode ends.
+    func willChangeText() {
+        guard let manager = textView?.undoManager else { return }
+        if insertUndoClosePending { closeInsertUndoGroup() }
+        guard isOn, mode == .insert else { return }
+        if let open = insertUndoManager {
+            // An undo inside the session (Edit ▸ Undo) closed the group;
+            // the typing after it goes in a new one.
+            if open === manager, manager.groupingLevel == 0 { manager.beginUndoGrouping() }
+            return
+        }
+        guard manager.groupsByEvent, manager.groupingLevel == 0 else { return }
+        manager.groupsByEvent = false
+        manager.beginUndoGrouping()
+        insertUndoManager = manager
+    }
+
+    /// Whether an insert session's undo group is open (Edit ▸ Undo must close it first).
+    var insertUndoGroupOpen: Bool { insertUndoManager != nil }
+
+    func closeInsertUndoGroup() {
+        guard let manager = insertUndoManager else { insertUndoClosePending = false; return }
+        if manager.groupingLevel > 1 { insertUndoClosePending = true; return }
+        if manager.groupingLevel == 1 { manager.endUndoGrouping() }
+        manager.groupsByEvent = true
+        insertUndoManager = nil
+        insertUndoClosePending = false
     }
     private var count: Int?
     private var pendingOperator: Operator?
@@ -311,6 +356,7 @@ final class VimMode {
     }
 
     func deactivate() {
+        closeInsertUndoGroup()
         isOn = false
         // Another editor may still have Vim on (its own override, or this
         // view simply closing): the status line follows what is left, and
