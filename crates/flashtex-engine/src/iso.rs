@@ -1268,8 +1268,9 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             return;
         }
         // no scalar, and no word of the intrinsics' bookkeeping (plain
-        // values the byte comparison compares), may name a dead control
-        // sequence: such a number may be one (`cur_cs`, `warning_index`,
+        // values the byte comparison compares; their recordings' live
+        // values `intrinsics` checks), may name a dead control sequence:
+        // such a number may be one (`cur_cs`, `warning_index`,
         // `after_token`), and a stray equal integer only fails the test
         let mut names: Vec<(&'static str, usize)> = l
             .scalars
@@ -1288,7 +1289,7 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
                 }
             }
         }
-        for r in ["intr_state", "intr_data"] {
+        for r in ["intr_state"] {
             let Some(&(off, bytes)) = l.regions.get(r) else {
                 continue;
             };
@@ -2880,7 +2881,13 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             let ao = |s: &Self, i: usize| s.o.i32_at(l.intr_data, i);
             let an = |s: &Self, i: usize| s.n.i32_at(l.intr_data, i);
             match w {
-                LiveWord::Value(i) => self.eq("intrinsics word", ao(self, i), an(self, i)),
+                LiveWord::Value(i) => {
+                    let v = ao(self, i);
+                    self.eq("intrinsics word", v, an(self, i));
+                    if self.dead_cs(v) || self.dead_tok(v) {
+                        fail!(self, "an intrinsics word may name a control sequence whose name differs ({v})");
+                    }
+                }
                 LiveWord::Equiv { ty, at: i } => {
                     let t = ao(self, ty);
                     self.eq("intrinsics eq_type", t, an(self, ty));
