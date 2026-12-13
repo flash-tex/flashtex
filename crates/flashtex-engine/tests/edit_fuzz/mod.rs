@@ -1839,7 +1839,12 @@ fn fuzz_compare(
                 &base.join("a"),
             ),
         );
-        if mine != theirs {
+        // (main memory exhausted on both sides: where it runs out depends on
+        // where the run's nodes lie, which a convergence need not keep --
+        // free memory is not compared and the node graphs only up to
+        // isomorphism, DESIGN.md §5.3)
+        const FULL: &str = "TeX capacity exceeded, sorry [main memory size=";
+        if mine != theirs && !(mine.contains(FULL) && theirs.contains(FULL)) {
             let k = mine
                 .lines()
                 .zip(theirs.lines())
@@ -1959,6 +1964,8 @@ fn fuzz_replay(
             && !tools;
         let wire_at = |k: usize| matches!(steps.get(k), Some(FuzzStep::Splice { wire: true, .. }));
         let mut in_flight = false;
+        // (the first message of a compile in flight, already read)
+        let mut started = None;
         for (k, s) in steps.iter().enumerate() {
             id += 1;
             // (kept for the compile after one in flight: `fuzz_compare`)
@@ -2050,6 +2057,13 @@ fn fuzz_replay(
                 c.compile(&r).unwrap();
                 // (0-2 of its pages, or its DONE, before the next is sent)
                 let n = k % 3;
+                // (with none, its first message, STARTED, which the host
+                // sends once it has made the edits: the next step's file
+                // saved before that raced with them, "edit outside the
+                // file")
+                if n == 0 {
+                    started = Some(c.next_event().unwrap().expect("host closed the connection"));
+                }
                 let done = (n > 0)
                     .then(|| receive_until(&mut c, &mut view, None, Some(n)))
                     .flatten();
@@ -2069,7 +2083,7 @@ fn fuzz_replay(
             let (mode, o, ran) = if std::mem::take(&mut in_flight) {
                 c.compile(&r).unwrap();
                 // the first's messages to its DONE (stopped or not), then this one's
-                let first = receive(&mut c, &mut view, None);
+                let first = receive(&mut c, &mut view, started.take());
                 let st = first.done.str_field("status").unwrap_or("?").to_string();
                 let o = receive(&mut c, &mut view, None);
                 let mode = format!("{}+after-{st}", o.done.str_field("mode").unwrap_or("?"));
