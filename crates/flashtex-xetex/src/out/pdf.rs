@@ -1103,6 +1103,17 @@ impl<'a> Writer<'a> {
                 enc,
                 ..
             } => self.type1_font(num, &r, ps_name, encoding, enc.as_deref(), &used),
+            ResKind::Pk {
+                pk,
+                point_size,
+                encoding,
+            } => self.pk_font(
+                num,
+                pk,
+                *point_size,
+                encoding.as_deref().map(|e| &e[..]),
+                &used,
+            ),
             ResKind::Missing => {
                 // nothing can draw it; Helvetica stands in so the PDF is valid
                 self.object(num, b"<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>");
@@ -1347,6 +1358,58 @@ impl<'a> Writer<'a> {
             .unwrap_or_default();
         let d = format!(
             "<</Type /Font /Subtype /Type1 /BaseFont /{base} /FirstChar {first} /LastChar {last} /Widths {wa}{enc_entry} /FontDescriptor {fd} 0 R{tu}>>"
+        );
+        self.object(num, d.as_bytes());
+        Ok(())
+    }
+
+    /// pkfont.c's `pdf_font_load_pkfont`: the Type 3 font of a PK file's
+    /// glyphs used, each glyph procedure a compressed stream.
+    fn pk_font(
+        &mut self,
+        num: u32,
+        pk: &[u8],
+        point_size: f64,
+        encoding: Option<&[Vec<u8>]>,
+        used: &BTreeSet<u16>,
+    ) -> Result<(), String> {
+        let t = super::pkfont::load(pk, used, point_size, encoding)?;
+        let mut procs = String::new();
+        for (_, name, proc) in &t.procs {
+            let o = self.alloc();
+            self.stream(o, b"", proc, true);
+            let _ = write!(procs, "/{} {o} 0 R ", String::from_utf8_lossy(name));
+        }
+        let cp = self.alloc();
+        self.object(cp, format!("<<{procs}>>").as_bytes());
+        let enc = match &t.differences {
+            Some(d) => {
+                let e = self.alloc();
+                self.object(
+                    e,
+                    format!("<</Type /Encoding /Differences [{d} ]>>").as_bytes(),
+                );
+                format!(" /Encoding {e} 0 R")
+            }
+            None => String::new(),
+        };
+        let wa = self.alloc();
+        let mut w = String::from("[");
+        for v in &t.widths {
+            let _ = write!(w, " {}", n(*v, 8));
+        }
+        w.push_str(" ]");
+        self.object(wa, w.as_bytes());
+        let [x0, y0, x1, y1] = t.bbox;
+        let s = n(t.scale, 8);
+        let d = format!(
+            "<</Type /Font /Subtype /Type3 /CharProcs {cp} 0 R /Resources <</ProcSet [/PDF /ImageB]>>{enc} /FontBBox [{} {} {} {}] /Widths {wa} 0 R /FontMatrix [{s} 0 0 {s} 0 0] /FirstChar {} /LastChar {}>>",
+            n(x0, 8),
+            n(y0, 8),
+            n(x1, 8),
+            n(y1, 8),
+            t.first,
+            t.last
         );
         self.object(num, d.as_bytes());
         Ok(())
