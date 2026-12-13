@@ -615,19 +615,23 @@ struct SourceEditorView: NSViewRepresentable {
         }
 
         /// Undo of a reset of the shown document's text: the text before it
-        /// comes back as an ordinary edit (the model and autosave follow, and
-        /// that edit's own undo is the redo), the caret kept where it is; the
-        /// steps below it on the stack were recorded against that text.
+        /// comes back as an ordinary edit (the model and autosave follow), the
+        /// caret kept where it is; the steps below it on the stack were
+        /// recorded against that text. Both directions are this step (the
+        /// replacement itself registers nothing), so redo goes forward again.
         func registerResetUndo(restoring old: String, in tv: NSTextView) {
             guard let undo = tv.undoManager else { return }
-            undo.registerUndo(withTarget: tv) { tv in
+            undo.registerUndo(withTarget: tv) { [weak self] tv in
+                let now = tv.string
                 let caret = tv.selectedRange().location
-                let full = NSRange(location: 0, length: (tv.string as NSString).length)
+                let full = NSRange(location: 0, length: (now as NSString).length)
                 tv.breakUndoCoalescing()
+                tv.undoManager?.disableUndoRegistration()
                 tv.insertText(old, replacementRange: full)
-                tv.undoManager?.setActionName("Reload from Disk")
+                tv.undoManager?.enableUndoRegistration()
                 tv.breakUndoCoalescing()
                 tv.setSelectedRange(NSRange(location: min(caret, (tv.string as NSString).length), length: 0))
+                self?.registerResetUndo(restoring: now, in: tv) // the way back (redo while undoing)
             }
             undo.setActionName("Reload from Disk")
         }

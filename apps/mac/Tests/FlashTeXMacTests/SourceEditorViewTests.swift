@@ -502,6 +502,11 @@ final class SourceEditorViewTests: XCTestCase {
         undo.redo()
         undo.redo()
         XCTAssertEqual(tv.string, disk, "redo goes forward to the reloaded text")
+        try await waitUntil("the model follows the redo") { model.activeText == disk }
+        undo.undo()
+        XCTAssertEqual(tv.string, typed, "and undo goes back again")
+        undo.redo()
+        XCTAssertEqual(tv.string, disk)
 
         // A document switch is not a reload: nothing goes on the stack.
         try await turn()
