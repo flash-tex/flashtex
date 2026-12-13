@@ -114,7 +114,9 @@ pub trait FileResolver: Send {
     /// `kpse_find_file(name, format, must_exist)` as web2c's `open_input`
     /// calls it: with `must_exist`, kpathsea also searches the disk beyond
     /// `ls-R` and may run an mktex script (`mktextfm`). The flag says
-    /// whether a script made the file.
+    /// whether a script ran: it made the file, or it made nothing and
+    /// kpathsea noted the name in `missfont.log`. Either is an external
+    /// effect a later run cannot skip (no memo, no proof, a barrier).
     fn find_ex(
         &mut self,
         name: &str,
@@ -171,6 +173,11 @@ pub trait FileResolver: Send {
     /// (`mktextfm`) then runs with its error output discarded. Nothing
     /// where there is no kpathsea.
     fn set_make_tex_discard_errors(&mut self, _discard: bool) {}
+    /// A compile starts: what web2c's process exit did at the end of the
+    /// last one (kpathsea's `missfont.log` closed, to be opened again in
+    /// this compile's output directory). Nothing where there is no
+    /// kpathsea.
+    fn run_starts(&mut self) {}
     /// writet3.c's `kpse_find_pk(name, dpi, &font_ret)`: the PK file of
     /// font `name` at `dpi` (or an alias or a fallback resolution), which
     /// mktexpk may make if `make` (and kpathsea's settings allow it). None
@@ -664,6 +671,7 @@ mod kpse {
             must_exist: c_int,
             made: *mut c_int,
         ) -> *mut c_char;
+        fn flashtex_kpse_close_missfont(k: *mut c_void);
         fn flashtex_kpse_format(k: *mut c_void, name: *const c_char) -> c_int;
         fn flashtex_kpse_set_lsr_cache(dir: *const c_char, salt: *const c_char);
         fn flashtex_kpse_find(k: *mut c_void, name: *const c_char, format: c_int) -> *mut c_char;
@@ -1614,6 +1622,10 @@ mod kpse {
                 });
                 (p.map(PathBuf::from), made != 0)
             })
+        }
+        fn run_starts(&mut self) {
+            // SAFETY: the live instance or null, which the shim checks.
+            unsafe { flashtex_kpse_close_missfont(self.k) }
         }
         fn refresh_disk_dirs(&mut self) {
             use crate::statsig::StatSig;

@@ -800,6 +800,9 @@ impl FileResolver for BundleResolver {
         let (found, _) = self.kpse.find_ex(name, format, must_exist);
         (self.resolve(found), false)
     }
+    fn run_starts(&mut self) {
+        self.kpse.run_starts();
+    }
     fn find_all(&mut self, name: &str, format: Format) -> Vec<PathBuf> {
         self.bundle.prepare_lookup(name);
         let all = self.kpse.find_all(name, format);
