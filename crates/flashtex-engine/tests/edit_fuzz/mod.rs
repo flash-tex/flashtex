@@ -481,6 +481,12 @@ fn fuzz_apply(texts: &[(String, String)], s: &FuzzStep) -> Vec<(String, String)>
     v
 }
 
+/// Whether `t` opens as many groups and environments as it closes.
+fn balanced(t: &str) -> bool {
+    t.matches('{').count() == t.matches('}').count()
+        && t.matches("\\begin{").count() == t.matches("\\end{").count()
+}
+
 /// FLASHTEX_FUZZ_REAL: an editor's edits rather than a keystroke's -- a
 /// burst of words typed, a block of lines pasted or cut, a selection
 /// deleted across an environment's `\begin` or `\end`, a preamble line
@@ -559,9 +565,13 @@ fn fuzz_real_step(
             if sl.len() < 2 {
                 return None;
             }
-            let a = rng.below(sl.len() - 1);
-            let b = (a + 1 + rng.below(8)).min(sl.len() - 1);
-            let block = st[sl[a]..sl[b]].to_string();
+            // (a balanced block, of a few tries: a selection across an
+            // environment's end is a kind of its own)
+            let block = (0..6).find_map(|_| {
+                let a = rng.below(sl.len() - 1);
+                let b = (a + 1 + rng.below(8)).min(sl.len() - 1);
+                Some(st[sl[a]..sl[b]].to_string()).filter(|t| balanced(t))
+            })?;
             let at = pick(rng, &lines)?;
             Some(step(at, 0, block))
         }
@@ -570,8 +580,11 @@ fn fuzz_real_step(
             if lines.len() < 2 {
                 return None;
             }
-            let a = rng.below(lines.len() - 1);
-            let b = (a + 1 + rng.below(6)).min(lines.len() - 1);
+            let (a, b) = (0..6).find_map(|_| {
+                let a = rng.below(lines.len() - 1);
+                let b = (a + 1 + rng.below(6)).min(lines.len() - 1);
+                balanced(&text[lines[a]..lines[b]]).then_some((a, b))
+            })?;
             Some(step(lines[a], lines[b] - lines[a], String::new()))
         }
         // a selection deleted across an environment's begin or end
@@ -635,9 +648,11 @@ fn fuzz_real_step(
                 let stem = f.trim_end_matches(".tex");
                 let mut splices = vec![];
                 for (g, t) in texts {
-                    let pat = format!("\\input{{{stem}}}\n");
-                    if let Some(i) = t.find(&pat) {
-                        splices.push((g.clone(), i, pat.len(), String::new()));
+                    for cmd in ["input", "include"] {
+                        let pat = format!("\\{cmd}{{{stem}}}\n");
+                        if let Some(i) = t.find(&pat) {
+                            splices.push((g.clone(), i, pat.len(), String::new()));
+                        }
                     }
                 }
                 return Some(FuzzStep::Files {
@@ -645,10 +660,35 @@ fn fuzz_real_step(
                     splices,
                 });
             }
+            // (an included file taken away, its `\input` or `\include` left:
+            // TeX stops at it, until an undo puts the file back)
+            let others: Vec<&String> = texts
+                .iter()
+                .map(|(f, _)| f)
+                .filter(|f| *f != main && f.ends_with(".tex") && !f.starts_with("fzfile"))
+                .collect();
+            if !others.is_empty() && rng.chance(15) {
+                return Some(FuzzStep::Files {
+                    write: vec![(others[rng.below(others.len())].clone(), None)],
+                    splices: vec![],
+                });
+            }
             *labels += 1;
             let n = *labels;
             let name = format!("fzfile{n}");
             let at = pick(rng, &lines)?;
+            // (an `\include` where the document has them: its own `.aux`)
+            let include = texts.iter().any(|(_, t)| t.contains("\\include{")) && rng.chance(50);
+            if include && file == main {
+                let content = format!(
+                    "\\section{{Included {n}}}\\label{{fzadd{n}}}\nAn included file's text, see \
+                     page~\\pageref{{fzadd{n}}}.\n"
+                );
+                return Some(FuzzStep::Files {
+                    write: vec![(format!("{name}.tex"), Some(content))],
+                    splices: vec![(file.clone(), at, 0, format!("\\include{{{name}}}\n"))],
+                });
+            }
             let content = format!(
                 "\\section{{Added {n}}}\\label{{fzadd{n}}}\nA paragraph of an added file, \
                  with a reference to Section~\\ref{{fzadd{}}} and some words to wrap.\n",
@@ -771,6 +811,7 @@ fn names_a_file(text: &str, i: usize) -> bool {
             | "includegraphics"
             | "bibliography"
             | "bibliographystyle"
+            | "addbibresource"
     ) || (name.starts_with("use") && name.ends_with("theme"));
     // (in its arguments, up to the closing brace)
     loads && !text[bs + 1 + name.len()..i].contains('}')
@@ -890,6 +931,12 @@ fn fuzz_step(
     if last.is_some_and(|(f, _)| f >= texts.len()) {
         *last = None;
     }
+    // FLASHTEX_FUZZ_REAL: an undo of the last step, often (an edit that
+    // broke the document is mended soon, as an author would)
+    let real = std::env::var_os("FLASHTEX_FUZZ_REAL").is_some();
+    if real && done > 1 && rng.chance(15) {
+        return FuzzStep::Revert { to: done - 2 };
+    }
     if done > 1 && rng.chance(12) {
         return FuzzStep::Revert {
             to: rng.below(done),
@@ -907,7 +954,7 @@ fn fuzz_step(
     };
     // FLASHTEX_FUZZ_REAL: an editor's edits, two steps in five (the draw
     // only then, so that the default sequences stay as they were)
-    if std::env::var_os("FLASHTEX_FUZZ_REAL").is_some() && rng.chance(40) {
+    if real && rng.chance(40) {
         if let Some(s) = fuzz_real_step(rng, texts, main, fi, labels, wire) {
             if let FuzzStep::Splice { at, .. } = &s {
                 *last = Some((fi, *at));
