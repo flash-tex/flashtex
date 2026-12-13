@@ -4896,10 +4896,13 @@ impl Session {
         let t0 = Instant::now();
         // the disk as it is now for this compile's lookups and checks (its
         // directories outside the document as the watches vouch for them)
-        {
+        // (and the display list's font keys kept from before, as they vouch
+        // for what those were made from, for this compile only)
+        let _fonts = {
             let _check = crate::fswatch::check();
             system::refresh_disk_dirs();
-        }
+            crate::displaylist::compile_scope()
+        };
         // A new calendar day since the session's clock was taken (DESIGN.md
         // §13, 2026-11-01): every state holds the old day's `\today`, so
         // this compile runs from the format with the clock of now, and its
