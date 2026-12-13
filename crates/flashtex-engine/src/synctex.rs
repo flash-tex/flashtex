@@ -1,5 +1,11 @@
 //! SyncTeX's controller: TeX Live 2026's `texk/web2c/synctexdir/synctex.c`
-//! (SyncTeX version 1, with `synctex-pdftex.h`), ported routine by routine.
+//! (SyncTeX version 1), ported routine by routine.
+//!
+//! The routines are the provided methods of [`Engine`], whose required
+//! methods are what synctex.c reads of its engine through `synctex-pdftex.h`
+//! or `synctex-xetex.h`: this crate's `Globals` implements it below, and the
+//! XeTeX engine's (crates/flashtex-xetex/src/synctex.rs) as XeTeX's header
+//! says (the tag and line in one word, `Output:xdv` or `pdf`).
 //!
 //! `changes/synctex.ch` calls these routines where TeX Live's synctex-*.ch
 //! files call synctex.c: as a file is opened (`synctex_start_input`), as a
@@ -23,9 +29,9 @@
 //! `generic_synctex_get_current_name` (the full name of the file opened
 //! last, made absolute with the working directory) and `output_directory`.
 //! Its `printf`s go to the terminal as C's `printf` does, beside TeX's own
-//! output (`system::term_raw`).
+//! output (`Engine::st_printf`).
 //!
-//! In a resident host (the app's incremental engine, `system::is_resident`)
+//! In a resident host (the app's incremental engine, `Engine::st_resident`)
 //! no file is ever opened: a run there is restarted from checkpoints, which
 //! a file written as pages ship out cannot follow. The host maps positions
 //! through the display list instead (docs/protocol/display-list-v3.md).
@@ -153,8 +159,8 @@ impl Out {
     }
 }
 
-/// synctex.c's `synctex_ctxt`.
-struct Ctxt {
+/// synctex.c's `synctex_ctxt` (opaque outside this module).
+pub struct Ctxt {
     file: Option<Out>,
     busy_name: Option<String>,
     root_name: Option<String>,
@@ -268,47 +274,57 @@ fn absolute(name: &str) -> bool {
     name.starts_with('/')
 }
 
-/// `printf` beside TeX's terminal output.
-fn printf(s: &str) {
-    system::term_raw(s.as_bytes());
-}
-
-impl Globals {
-    fn st_int(&self, p: i32) -> i32 {
-        self.mem[p as usize].int()
-    }
-
+/// What synctex.c reads of the engine (its `SYNCTEX_*` macros and the
+/// engine header, `synctex-pdftex.h` or `synctex-xetex.h`), and the
+/// controller itself as provided methods: the generated code of each engine
+/// calls them through its own `synctex_*` routines.
+pub trait Engine {
+    /// XeTeX: no quotes taken off the job name (synctex.c's `XeTeX` branches).
+    const XETEX: bool;
+    /// `box_node_size`, `rule_node_size`, `medium_node_size`.
+    const BOX: i32;
+    const RULE: i32;
+    const MEDIUM: i32;
+    /// `mem[p].cint`.
+    fn st_int(&self, p: i32) -> i32;
+    /// `SYNCTEX_TYPE(p)`.
+    fn st_type(&self, p: i32) -> i32;
     /// `SYNCTEX_TAG_MODEL(p, TYPE)` for a node of `size` words.
-    fn st_tag(&self, p: i32, size: i32) -> i32 {
-        self.st_int(p + size - 2)
-    }
-
+    fn st_tag(&self, p: i32, size: i32) -> i32;
     /// `SYNCTEX_LINE_MODEL(p, TYPE)`.
-    fn st_line(&self, p: i32, size: i32) -> i32 {
-        self.st_int(p + size - 1)
-    }
-
+    fn st_line(&self, p: i32, size: i32) -> i32;
     /// `SYNCTEX_VALUE`.
-    fn synctex_value(&self) -> i32 {
-        self.eqtb[SYNCTEX_LOC - 1].int()
-    }
-
-    fn set_synctex_value(&mut self, v: i32) {
-        self.eqtb[SYNCTEX_LOC - 1].set_int(v);
-    }
-
-    /// `SYNCTEX_GET_JOB_NAME()`.
-    fn st_job_name(&self) -> String {
-        if self.job_name == 0 {
-            return String::new();
-        }
-        String::from_utf8_lossy(&self.str_bytes(self.job_name)).into_owned()
-    }
-
-    /// `SYNCTEX_GET_LOG_NAME()` (`texmf_log_name`).
-    fn st_log_name(&self) -> String {
-        String::from_utf8_lossy(&self.str_bytes(self.log_name)).into_owned()
-    }
+    fn synctex_value(&self) -> i32;
+    fn set_synctex_value(&mut self, v: i32);
+    /// `SYNCTEX_CURH`, `SYNCTEX_CURV`.
+    fn st_cur_h(&self) -> i32;
+    fn st_cur_v(&self) -> i32;
+    /// `SYNCTEX_RULE_WD`, `_HT`, `_DP`.
+    fn st_rule(&self) -> (i32, i32, i32);
+    /// `SYNCTEX_GET_TOTAL_PAGES()`.
+    fn st_total_pages(&self) -> i32;
+    /// `SYNCTEX_PDF_CUR_FORM` (0 where there are no forms).
+    fn st_cur_form(&self) -> i32;
+    /// `SYNCTEX_interaction`.
+    fn st_interaction(&self) -> i32;
+    /// `SYNCTEX_OFFSET_IS_PDF`.
+    fn st_offset_is_pdf(&self) -> bool;
+    /// `SYNCTEX_OUTPUT`.
+    fn st_output_name(&self) -> &'static str;
+    /// `SYNCTEX_GET_JOB_NAME()`, `SYNCTEX_GET_LOG_NAME()`.
+    fn st_job_name(&self) -> String;
+    fn st_log_name(&self) -> String;
+    /// texmfmp.c's `fullnameoffile`.
+    fn st_full_name(&self) -> Option<String>;
+    /// `SYNCTEX_CURRENT_TAG`.
+    fn st_cur_tag(&self) -> i32;
+    /// Under `-synctex=0` synctex.c gives the file no tag: the level keeps
+    /// its parent's and the engine's counter goes back.
+    fn st_untag(&mut self);
+    /// A resident host: no file (see the module documentation).
+    fn st_resident(&self) -> bool;
+    /// C's `printf`, beside the engine's own terminal output.
+    fn st_printf(&mut self, s: &str);
 
     /// The `SYNCTEX_IGNORE` of the box messages: off, `\synctex=0`, no file,
     /// or inside a form without the forms option.
@@ -334,7 +350,7 @@ impl Globals {
 
     /// The working file is forgotten: a new run (`synctex_ctxt`'s initial
     /// value, which each run of the C program starts from).
-    pub fn synctex_reset(&mut self) {
+    fn synctex_reset(&mut self) {
         with(|c| {
             if let Some(f) = c.file.take() {
                 f.close();
@@ -372,12 +388,12 @@ impl Globals {
     }
 
     /// `synctexinitcommand`.
-    pub fn synctex_init_command(&mut self) {
+    fn synctex_init_command(&mut self) {
         with(|c| self.st_read_command_line_option(c));
     }
 
     /// `synctexabort`.
-    pub fn synctex_abort(&mut self, _log_opened: bool) {
+    fn synctex_abort(&mut self, _log_opened: bool) {
         with(st_abort);
     }
 
@@ -391,7 +407,7 @@ impl Globals {
         }
         self.st_read_command_line_option(c);
         let mut tmp = self.st_job_name();
-        if !tmp.is_empty() && !system::is_resident() {
+        if !tmp.is_empty() && !self.st_resident() {
             let mut busy = String::new();
             if let Some(dir) = system::output_directory() {
                 if !absolute(&tmp) {
@@ -400,7 +416,7 @@ impl Globals {
                     busy.push('/');
                 }
             }
-            if tmp.len() > 1 && tmp.starts_with('"') && tmp.ends_with('"') {
+            if !Self::XETEX && tmp.len() > 1 && tmp.starts_with('"') && tmp.ends_with('"') {
                 c.quoted = true;
                 tmp.pop();
                 busy.push_str(&tmp[1..]);
@@ -430,13 +446,13 @@ impl Globals {
                     c.count = 0;
                     return c.file.is_some();
                 } else {
-                    printf(&format!(
+                    self.st_printf(&format!(
                         "\nSyncTeX warning: no synchronization, problem with {busy}\n"
                     ));
                 }
             }
         } else if tmp.is_empty() {
-            printf("\nSyncTeX information: no synchronization with keyboard input\n");
+            self.st_printf("\nSyncTeX information: no synchronization with keyboard input\n");
         }
         st_abort(c);
         false
@@ -457,7 +473,7 @@ impl Globals {
 
     /// `generic_synctex_get_current_name` (texmfmp.c).
     fn st_current_name(&self) -> String {
-        let Some(full) = system::full_name_of_file() else {
+        let Some(full) = self.st_full_name() else {
             return String::new();
         };
         if full.is_empty() || absolute(&full) {
@@ -472,8 +488,8 @@ impl Globals {
     /// `synctexstartinput`, after changes/synctex.ch has given the file the
     /// next tag (synctex.c's own counter, which counts as ours does unless
     /// SyncTeX is off).
-    pub fn synctex_start_input(&mut self) {
-        if system::is_resident() {
+    fn synctex_start_input(&mut self) {
+        if self.st_resident() {
             // No file, and every file keeps the tag changes/synctex.ch gave
             // it, even after an abort: the line-shift journal tells files
             // apart by their tags (src/lineshift.rs).
@@ -484,12 +500,10 @@ impl Globals {
             if c.off {
                 // synctex.c gives no tag: the level keeps the one it was
                 // opened with (its parent's), and the counter stays.
-                let outer = self.input_stack[(self.input_ptr - 1) as usize].synctex_tag_field;
-                self.cur_input.synctex_tag_field = outer;
-                self.synctex_tag_counter -= 1;
+                self.st_untag();
                 return;
             }
-            let tag = self.cur_input.synctex_tag_field;
+            let tag = self.st_cur_tag();
             if tag == 1 {
                 let mut root = self.st_current_name();
                 if root.is_empty() {
@@ -506,14 +520,14 @@ impl Globals {
     }
 
     /// `synctexterminate`.
-    pub fn synctex_terminate(&mut self, log_opened: bool) {
+    fn synctex_terminate(&mut self, log_opened: bool) {
         let log_name = if log_opened {
             Some(self.st_log_name())
         } else {
             None
         };
         let job_name = self.st_job_name();
-        let interaction = self.interaction;
+        let interaction = self.st_interaction();
         with(|c| {
             if let Some(tmp) = log_name {
                 let mut real = tmp;
@@ -541,7 +555,7 @@ impl Globals {
                         }
                         if std::fs::rename(&busy, &real).is_ok() {
                             if interaction > 0 {
-                                printf(&if c.quoted {
+                                self.st_printf(&if c.quoted {
                                     format!("\nSyncTeX written on \"{real}\"")
                                 } else {
                                     format!("\nSyncTeX written on {real}.")
@@ -563,7 +577,7 @@ impl Globals {
                     let _ = std::fs::remove_file(&real);
                 }
             } else {
-                let mut real = if job_name.len() > 1 && job_name.starts_with('"') {
+                let mut real = if !Self::XETEX && job_name.len() > 1 && job_name.starts_with('"') {
                     let mut s = job_name[1..].to_string();
                     if s.ends_with('"') {
                         s.pop();
@@ -589,41 +603,41 @@ impl Globals {
     }
 
     /// `synctexsheet`.
-    pub fn synctex_sheet(&mut self, mag: i32) {
+    fn synctex_sheet(&mut self, mag: i32) {
         with(|c| {
             if c.off {
                 if self.synctex_value() != 0 && !c.warn {
                     c.warn = true;
-                    printf("\nSyncTeX warning: Synchronization was disabled from\nthe command line with -synctex=0\nChanging the value of \\synctex has no effect.");
+                    self.st_printf("\nSyncTeX warning: Synchronization was disabled from\nthe command line with -synctex=0\nChanging the value of \\synctex has no effect.");
                 }
                 return;
             }
-            if self.total_pages == 0 && mag > 0 {
+            if self.st_total_pages() == 0 && mag > 0 {
                 c.magnification = mag;
             }
             if self.st_prepare_content(c) {
-                st_record_sheet(c, self.total_pages + 1);
+                st_record_sheet(c, self.st_total_pages() + 1);
             }
         });
     }
 
     /// `synctexteehs`.
-    pub fn synctex_teehs(&mut self) {
+    fn synctex_teehs(&mut self) {
         with(|c| {
             if c.off || c.file.is_none() {
                 return;
             }
-            st_record_teehs(c, self.total_pages);
+            st_record_teehs(c, self.st_total_pages());
         });
     }
 
     /// `synctexpdfxform`.
-    pub fn synctex_pdfxform(&mut self, _p: i32) {
+    fn synctex_pdfxform(&mut self, _p: i32) {
         with(|c| {
             if c.off {
                 if self.synctex_value() != 0 && !c.warn {
                     c.warn = true;
-                    printf("\nSyncTeX warning: Synchronization was disabled from\nthe command line with -synctex=0\nChanging the value of \\synctex has no effect.");
+                    self.st_printf("\nSyncTeX warning: Synchronization was disabled from\nthe command line with -synctex=0\nChanging the value of \\synctex has no effect.");
                 }
                 return;
             }
@@ -634,7 +648,7 @@ impl Globals {
                 }
                 c.form_depth += 1;
                 if c.with_forms() {
-                    let len = c.put(format!("<{}\n", self.pdf_cur_form));
+                    let len = c.put(format!("<{}\n", self.st_cur_form()));
                     if !c.record_len(len) {
                         st_abort(c);
                     }
@@ -644,7 +658,7 @@ impl Globals {
     }
 
     /// `synctexmrofxfdp`.
-    pub fn synctex_mrofxfdp(&mut self) {
+    fn synctex_mrofxfdp(&mut self) {
         with(|c| {
             if c.file.is_none() {
                 return;
@@ -665,28 +679,28 @@ impl Globals {
     }
 
     /// `synctexpdfrefxform`.
-    pub fn synctex_pdfrefxform(&mut self, objnum: i32) {
+    fn synctex_pdfrefxform(&mut self, objnum: i32) {
         with(|c| {
             if c.file.is_none() {
                 return;
             }
             // synctex_record_node_pdfrefxform
-            c.curh = self.cur_h;
-            c.curv = self.cur_v;
+            c.curh = self.st_cur_h();
+            c.curv = self.st_cur_v();
             if self.st_ignore(c) {
                 return;
             }
             let unit = c.unit;
             let len = if c.should_compress_v() {
-                c.put(format!("f{}:{},=\n", objnum, self.cur_h / unit))
+                c.put(format!("f{}:{},=\n", objnum, self.st_cur_h() / unit))
             } else {
                 let l = c.put(format!(
                     "f{}:{},{}\n",
                     objnum,
-                    self.cur_h / unit,
-                    self.cur_v / unit
+                    self.st_cur_h() / unit,
+                    self.st_cur_v() / unit
                 ));
-                c.lastv = self.cur_v;
+                c.lastv = self.st_cur_v();
                 l
             };
             if !c.record_len(len) {
@@ -696,7 +710,7 @@ impl Globals {
     }
 
     /// `synctexvlist`.
-    pub fn synctex_vlist(&mut self, this_box: i32) {
+    fn synctex_vlist(&mut self, this_box: i32) {
         if self.synctex_value() == 0 {
             return; // every one of its ignore tests starts with `!SYNCTEX_VALUE`
         }
@@ -706,17 +720,17 @@ impl Globals {
             }
             c.node = this_box;
             c.recorder = false;
-            c.tag = self.st_tag(this_box, box_node_size);
-            c.line = self.st_line(this_box, box_node_size);
-            c.curh = self.cur_h;
-            c.curv = self.cur_v;
+            c.tag = self.st_tag(this_box, Self::BOX);
+            c.line = self.st_line(this_box, Self::BOX);
+            c.curh = self.st_cur_h();
+            c.curv = self.st_cur_v();
             c.not_void = true;
             self.st_record_box(c, '[', this_box);
         });
     }
 
     /// `synctextsilv`.
-    pub fn synctex_tsilv(&mut self, this_box: i32) {
+    fn synctex_tsilv(&mut self, this_box: i32) {
         if self.synctex_value() == 0 {
             return; // every one of its ignore tests starts with `!SYNCTEX_VALUE`
         }
@@ -725,10 +739,10 @@ impl Globals {
                 return;
             }
             c.node = this_box;
-            c.tag = self.st_tag(this_box, box_node_size);
-            c.line = self.st_line(this_box, box_node_size);
-            c.curh = self.cur_h;
-            c.curv = self.cur_v;
+            c.tag = self.st_tag(this_box, Self::BOX);
+            c.line = self.st_line(this_box, Self::BOX);
+            c.curh = self.st_cur_h();
+            c.curv = self.st_cur_v();
             c.recorder = false;
             let len = c.put("]\n".into());
             if !c.record_len(len) {
@@ -738,7 +752,7 @@ impl Globals {
     }
 
     /// `synctexvoidvlist`.
-    pub fn synctex_void_vlist(&mut self, p: i32, _this_box: i32) {
+    fn synctex_void_vlist(&mut self, p: i32, _this_box: i32) {
         if self.synctex_value() == 0 {
             return; // every one of its ignore tests starts with `!SYNCTEX_VALUE`
         }
@@ -747,17 +761,17 @@ impl Globals {
                 return;
             }
             c.node = p;
-            c.tag = self.st_tag(p, box_node_size);
-            c.line = self.st_line(p, box_node_size);
-            c.curh = self.cur_h;
-            c.curv = self.cur_v;
+            c.tag = self.st_tag(p, Self::BOX);
+            c.line = self.st_line(p, Self::BOX);
+            c.curh = self.st_cur_h();
+            c.curv = self.st_cur_v();
             c.recorder = false;
             self.st_record_box(c, 'v', p);
         });
     }
 
     /// `synctexhlist`.
-    pub fn synctex_hlist(&mut self, this_box: i32) {
+    fn synctex_hlist(&mut self, this_box: i32) {
         if self.synctex_value() == 0 {
             return; // every one of its ignore tests starts with `!SYNCTEX_VALUE`
         }
@@ -766,10 +780,10 @@ impl Globals {
                 return;
             }
             c.node = this_box;
-            c.tag = self.st_tag(this_box, box_node_size);
-            c.line = self.st_line(this_box, box_node_size);
-            c.curh = self.cur_h;
-            c.curv = self.cur_v;
+            c.tag = self.st_tag(this_box, Self::BOX);
+            c.line = self.st_line(this_box, Self::BOX);
+            c.curh = self.st_cur_h();
+            c.curv = self.st_cur_v();
             c.recorder = false;
             c.not_void = true;
             self.st_record_box(c, '(', this_box);
@@ -777,7 +791,7 @@ impl Globals {
     }
 
     /// `synctextsilh`.
-    pub fn synctex_tsilh(&mut self, this_box: i32) {
+    fn synctex_tsilh(&mut self, this_box: i32) {
         if self.synctex_value() == 0 {
             return; // every one of its ignore tests starts with `!SYNCTEX_VALUE`
         }
@@ -786,10 +800,10 @@ impl Globals {
                 return;
             }
             c.node = this_box;
-            c.tag = self.st_tag(this_box, box_node_size);
-            c.line = self.st_line(this_box, box_node_size);
-            c.curh = self.cur_h;
-            c.curv = self.cur_v;
+            c.tag = self.st_tag(this_box, Self::BOX);
+            c.line = self.st_line(this_box, Self::BOX);
+            c.curh = self.st_cur_h();
+            c.curv = self.st_cur_v();
             c.recorder = false;
             let len = c.put(")\n".into());
             if !c.record_len(len) {
@@ -799,7 +813,7 @@ impl Globals {
     }
 
     /// `synctexvoidhlist`.
-    pub fn synctex_void_hlist(&mut self, p: i32, _this_box: i32) {
+    fn synctex_void_hlist(&mut self, p: i32, _this_box: i32) {
         if self.synctex_value() == 0 {
             return; // every one of its ignore tests starts with `!SYNCTEX_VALUE`
         }
@@ -811,17 +825,17 @@ impl Globals {
                 self.st_record_kern(c, c.node);
             }
             c.node = p;
-            c.tag = self.st_tag(p, box_node_size);
-            c.line = self.st_line(p, box_node_size);
-            c.curh = self.cur_h;
-            c.curv = self.cur_v;
+            c.tag = self.st_tag(p, Self::BOX);
+            c.line = self.st_line(p, Self::BOX);
+            c.curh = self.st_cur_h();
+            c.curv = self.st_cur_v();
             c.recorder = false;
             self.st_record_box(c, 'h', p);
         });
     }
 
     /// `synctexmath`.
-    pub fn synctex_math(&mut self, p: i32, _this_box: i32) {
+    fn synctex_math(&mut self, p: i32, _this_box: i32) {
         if self.synctex_value() == 0 {
             return; // every one of its ignore tests starts with `!SYNCTEX_VALUE`
         }
@@ -829,31 +843,31 @@ impl Globals {
             if self.st_ignore(c) {
                 return;
             }
-            if c.recorder && self.st_context_did_change(c, p, medium_node_size) {
+            if c.recorder && self.st_context_did_change(c, p, Self::MEDIUM) {
                 self.st_record_kern(c, c.node);
             }
             c.node = p;
-            c.tag = self.st_tag(p, medium_node_size);
-            c.line = self.st_line(p, medium_node_size);
-            c.curh = self.cur_h;
-            c.curv = self.cur_v;
+            c.tag = self.st_tag(p, Self::MEDIUM);
+            c.line = self.st_line(p, Self::MEDIUM);
+            c.curh = self.st_cur_h();
+            c.curv = self.st_cur_v();
             c.recorder = false;
-            self.st_record_point(c, '$', p, medium_node_size);
+            self.st_record_point(c, '$', p, Self::MEDIUM);
         });
     }
 
     /// `synctexhorizontalruleorglue`.
-    pub fn synctex_horizontal_rule_or_glue(&mut self, p: i32, _this_box: i32) {
+    fn synctex_horizontal_rule_or_glue(&mut self, p: i32, _this_box: i32) {
         if self.synctex_value() == 0 {
             return; // every one of its ignore tests starts with `!SYNCTEX_VALUE`
         }
         with(|c| {
-            let t = self.mem[p as usize].hh().b0();
+            let t = self.st_type(p);
             let size = match t {
-                rule_node => rule_node_size,
-                glue_node | kern_node => medium_node_size,
+                rule_node => Self::RULE,
+                glue_node | kern_node => Self::MEDIUM,
                 _ => {
-                    printf(&format!("\nSynchronize ERROR: unknown node type {t}\n"));
+                    self.st_printf(&format!("\nSynchronize ERROR: unknown node type {t}\n"));
                     0
                 }
             };
@@ -861,67 +875,67 @@ impl Globals {
                 return;
             }
             c.node = p;
-            c.curh = self.cur_h;
-            c.curv = self.cur_v;
+            c.curh = self.st_cur_h();
+            c.curv = self.st_cur_v();
             c.recorder = false;
             match t {
                 rule_node => {
-                    c.tag = self.st_tag(p, rule_node_size);
-                    c.line = self.st_line(p, rule_node_size);
+                    c.tag = self.st_tag(p, Self::RULE);
+                    c.line = self.st_line(p, Self::RULE);
                     self.st_record_rule(c, p);
                 }
                 glue_node => {
-                    c.tag = self.st_tag(p, medium_node_size);
-                    c.line = self.st_line(p, medium_node_size);
-                    self.st_record_point(c, 'g', p, medium_node_size);
+                    c.tag = self.st_tag(p, Self::MEDIUM);
+                    c.line = self.st_line(p, Self::MEDIUM);
+                    self.st_record_point(c, 'g', p, Self::MEDIUM);
                 }
                 kern_node => {
-                    c.tag = self.st_tag(p, medium_node_size);
-                    c.line = self.st_line(p, medium_node_size);
+                    c.tag = self.st_tag(p, Self::MEDIUM);
+                    c.line = self.st_line(p, Self::MEDIUM);
                     self.st_record_kern(c, p);
                 }
-                _ => printf(&format!("\nSynchronize ERROR: unknown node type {t}\n")),
+                _ => self.st_printf(&format!("\nSynchronize ERROR: unknown node type {t}\n")),
             }
         });
     }
 
     /// `synctexkern`.
-    pub fn synctex_kern(&mut self, p: i32, this_box: i32) {
+    fn synctex_kern(&mut self, p: i32, this_box: i32) {
         if self.synctex_value() == 0 {
             return; // every one of its ignore tests starts with `!SYNCTEX_VALUE`
         }
         with(|c| {
-            if self.st_ignore_node(c, p, medium_node_size) {
+            if self.st_ignore_node(c, p, Self::MEDIUM) {
                 return;
             }
-            if self.st_context_did_change(c, p, medium_node_size) {
+            if self.st_context_did_change(c, p, Self::MEDIUM) {
                 if c.recorder {
                     self.st_record_kern(c, c.node);
                 }
                 if c.node == this_box {
                     // first node in the list
                     c.node = p;
-                    c.tag = self.st_tag(p, medium_node_size);
-                    c.line = self.st_line(p, medium_node_size);
+                    c.tag = self.st_tag(p, Self::MEDIUM);
+                    c.line = self.st_line(p, Self::MEDIUM);
                     c.recorder = true;
                 } else {
                     c.node = p;
-                    c.tag = self.st_tag(p, medium_node_size);
-                    c.line = self.st_line(p, medium_node_size);
+                    c.tag = self.st_tag(p, Self::MEDIUM);
+                    c.line = self.st_line(p, Self::MEDIUM);
                     c.recorder = false;
                     self.st_record_kern(c, p);
                 }
             } else {
                 c.node = p;
-                c.tag = self.st_tag(p, medium_node_size);
-                c.line = self.st_line(p, medium_node_size);
+                c.tag = self.st_tag(p, Self::MEDIUM);
+                c.line = self.st_line(p, Self::MEDIUM);
                 c.recorder = true;
             }
         });
     }
 
     /// `synctexcurrent`.
-    pub fn synctex_current(&mut self) {
+    fn synctex_current(&mut self) {
         if self.synctex_value() == 0 {
             return; // every one of its ignore tests starts with `!SYNCTEX_VALUE`
         }
@@ -931,16 +945,21 @@ impl Globals {
             }
             let unit = c.unit;
             let len = if c.should_compress_v() {
-                c.put(format!("x{},{}:{},=\n", c.tag, c.line, self.cur_h / unit))
+                c.put(format!(
+                    "x{},{}:{},=\n",
+                    c.tag,
+                    c.line,
+                    self.st_cur_h() / unit
+                ))
             } else {
                 let l = c.put(format!(
                     "x{},{}:{},{}\n",
                     c.tag,
                     c.line,
-                    self.cur_h / unit,
-                    self.cur_v / unit
+                    self.st_cur_h() / unit,
+                    self.st_cur_v() / unit
                 ));
-                c.lastv = self.cur_v;
+                c.lastv = self.st_cur_v();
                 l
             };
             if len > 0 {
@@ -956,11 +975,11 @@ impl Globals {
         if c.file.is_none() {
             return true;
         }
-        let pdf = self.pdf_output_value > 0;
+        let pdf = self.st_offset_is_pdf();
         let off = if pdf { 0 } else { 4736287 / c.unit };
         let len = c.put(format!(
             "Output:{}\nMagnification:{}\nUnit:{}\nX Offset:{}\nY Offset:{}\n",
-            if pdf { "pdf" } else { "dvi" },
+            self.st_output_name(),
             c.magnification,
             c.unit,
             off,
@@ -978,10 +997,7 @@ impl Globals {
     /// `[`, `(`, `v` or `h`, the box's tag, line, position and dimensions.
     fn st_record_box(&mut self, c: &mut Ctxt, kind: char, p: i32) {
         let unit = c.unit;
-        let (tag, line) = (
-            self.st_tag(p, box_node_size),
-            self.st_line(p, box_node_size),
-        );
+        let (tag, line) = (self.st_tag(p, Self::BOX), self.st_line(p, Self::BOX));
         let w = self.st_int(p + width_offset) / unit;
         let h = self.st_int(p + height_offset) / unit;
         let d = self.st_int(p + depth_offset) / unit;
@@ -1027,10 +1043,7 @@ impl Globals {
     /// `synctex_record_node_kern`.
     fn st_record_kern(&mut self, c: &mut Ctxt, p: i32) {
         let unit = c.unit;
-        let (tag, line) = (
-            self.st_tag(p, medium_node_size),
-            self.st_line(p, medium_node_size),
-        );
+        let (tag, line) = (self.st_tag(p, Self::MEDIUM), self.st_line(p, Self::MEDIUM));
         let w = self.st_int(p + width_offset) / unit;
         let len = if c.should_compress_v() {
             c.put(format!("k{tag},{line}:{},=:{w}\n", c.curh / unit))
@@ -1051,14 +1064,11 @@ impl Globals {
     /// `synctex_record_node_rule`.
     fn st_record_rule(&mut self, c: &mut Ctxt, p: i32) {
         let unit = c.unit;
-        let (tag, line) = (
-            self.st_tag(p, rule_node_size),
-            self.st_line(p, rule_node_size),
-        );
+        let (tag, line) = (self.st_tag(p, Self::RULE), self.st_line(p, Self::RULE));
         let (w, h, d) = (
-            self.rule_wd / unit,
-            self.rule_ht / unit,
-            self.rule_dp / unit,
+            self.st_rule().0 / unit,
+            self.st_rule().1 / unit,
+            self.st_rule().2 / unit,
         );
         let len = if c.should_compress_v() {
             c.put(format!("r{tag},{line}:{},=:{w},{h},{d}\n", c.curh / unit))
@@ -1074,6 +1084,151 @@ impl Globals {
         if !c.record_len(len) {
             st_abort(c);
         }
+    }
+}
+
+/// pdfTeX (`synctex-pdftex.h`).
+impl Engine for Globals {
+    const XETEX: bool = false;
+    const BOX: i32 = box_node_size;
+    const RULE: i32 = rule_node_size;
+    const MEDIUM: i32 = medium_node_size;
+    fn st_int(&self, p: i32) -> i32 {
+        self.mem[p as usize].int()
+    }
+    fn st_type(&self, p: i32) -> i32 {
+        self.mem[p as usize].hh().b0()
+    }
+    fn st_tag(&self, p: i32, size: i32) -> i32 {
+        self.st_int(p + size - 2)
+    }
+    fn st_line(&self, p: i32, size: i32) -> i32 {
+        self.st_int(p + size - 1)
+    }
+    fn synctex_value(&self) -> i32 {
+        self.eqtb[SYNCTEX_LOC - 1].int()
+    }
+    fn set_synctex_value(&mut self, v: i32) {
+        self.eqtb[SYNCTEX_LOC - 1].set_int(v);
+    }
+    fn st_cur_h(&self) -> i32 {
+        self.cur_h
+    }
+    fn st_cur_v(&self) -> i32 {
+        self.cur_v
+    }
+    fn st_rule(&self) -> (i32, i32, i32) {
+        (self.rule_wd, self.rule_ht, self.rule_dp)
+    }
+    fn st_total_pages(&self) -> i32 {
+        self.total_pages
+    }
+    fn st_cur_form(&self) -> i32 {
+        self.pdf_cur_form
+    }
+    fn st_interaction(&self) -> i32 {
+        self.interaction
+    }
+    /// `pdfoutputvalue>0`.
+    fn st_offset_is_pdf(&self) -> bool {
+        self.pdf_output_value > 0
+    }
+    fn st_output_name(&self) -> &'static str {
+        if self.pdf_output_value > 0 {
+            "pdf"
+        } else {
+            "dvi"
+        }
+    }
+    fn st_job_name(&self) -> String {
+        if self.job_name == 0 {
+            return String::new();
+        }
+        String::from_utf8_lossy(&self.str_bytes(self.job_name)).into_owned()
+    }
+    fn st_log_name(&self) -> String {
+        String::from_utf8_lossy(&self.str_bytes(self.log_name)).into_owned()
+    }
+    fn st_full_name(&self) -> Option<String> {
+        system::full_name_of_file()
+    }
+    fn st_cur_tag(&self) -> i32 {
+        self.cur_input.synctex_tag_field
+    }
+    fn st_untag(&mut self) {
+        let outer = self.input_stack[(self.input_ptr - 1) as usize].synctex_tag_field;
+        self.cur_input.synctex_tag_field = outer;
+        self.synctex_tag_counter -= 1;
+    }
+    fn st_resident(&self) -> bool {
+        system::is_resident()
+    }
+    fn st_printf(&mut self, s: &str) {
+        system::term_raw(s.as_bytes());
+    }
+}
+
+/// The routines changes/synctex.ch declares `external`.
+impl Globals {
+    pub fn synctex_reset(&mut self) {
+        Engine::synctex_reset(self)
+    }
+    pub fn synctex_init_command(&mut self) {
+        Engine::synctex_init_command(self)
+    }
+    pub fn synctex_start_input(&mut self) {
+        Engine::synctex_start_input(self)
+    }
+    pub fn synctex_terminate(&mut self, log_opened: bool) {
+        Engine::synctex_terminate(self, log_opened)
+    }
+    pub fn synctex_abort(&mut self, log_opened: bool) {
+        Engine::synctex_abort(self, log_opened)
+    }
+    pub fn synctex_sheet(&mut self, mag: i32) {
+        Engine::synctex_sheet(self, mag)
+    }
+    pub fn synctex_teehs(&mut self) {
+        Engine::synctex_teehs(self)
+    }
+    pub fn synctex_pdfxform(&mut self, p: i32) {
+        Engine::synctex_pdfxform(self, p)
+    }
+    pub fn synctex_mrofxfdp(&mut self) {
+        Engine::synctex_mrofxfdp(self)
+    }
+    pub fn synctex_pdfrefxform(&mut self, objnum: i32) {
+        Engine::synctex_pdfrefxform(self, objnum)
+    }
+    pub fn synctex_vlist(&mut self, b: i32) {
+        Engine::synctex_vlist(self, b)
+    }
+    pub fn synctex_tsilv(&mut self, b: i32) {
+        Engine::synctex_tsilv(self, b)
+    }
+    pub fn synctex_void_vlist(&mut self, p: i32, b: i32) {
+        Engine::synctex_void_vlist(self, p, b)
+    }
+    pub fn synctex_hlist(&mut self, b: i32) {
+        Engine::synctex_hlist(self, b)
+    }
+    pub fn synctex_tsilh(&mut self, b: i32) {
+        Engine::synctex_tsilh(self, b)
+    }
+    pub fn synctex_void_hlist(&mut self, p: i32, b: i32) {
+        Engine::synctex_void_hlist(self, p, b)
+    }
+    pub fn synctex_math(&mut self, p: i32, b: i32) {
+        Engine::synctex_math(self, p, b)
+    }
+    pub fn synctex_horizontal_rule_or_glue(&mut self, p: i32, b: i32) {
+        Engine::synctex_horizontal_rule_or_glue(self, p, b)
+    }
+    pub fn synctex_kern(&mut self, p: i32, b: i32) {
+        Engine::synctex_kern(self, p, b)
+    }
+    pub fn synctex_current(&mut self) {
+        Engine::synctex_current(self)
     }
 }
 

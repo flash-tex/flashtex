@@ -325,6 +325,8 @@ impl Globals {
         self.synctex_tag_counter = 0i32;
         // §1719
         self.halting_on_error_p = false;
+        // §1733
+        self.synctex_reset();
         // §8
         if self.initex_tables() {
             {

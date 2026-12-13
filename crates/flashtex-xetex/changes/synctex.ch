@@ -1,10 +1,9 @@
-% changes/synctex.ch -- SyncTeX's memory layout and the \synctex parameter,
-% without SyncTeX's output.
+% changes/synctex.ch -- SyncTeX's memory layout and the \synctex parameter;
+% changes/synctex-rec.ch adds the calls that write the .synctex file.
 %
 % The XeTeX counterpart of crates/flashtex-engine/changes/synctex.ch, which
 % explains why the layout is re-specified (it can show beyond \tracingstats
-% memory accounting, in what |get_node| leaves in a node) and why the
-% recording calls are not. TeX Live's XeTeX applies |xetex_ch_synctex|
+% memory accounting, in what |get_node| leaves in a node). TeX Live's XeTeX applies |xetex_ch_synctex|
 % (synctexdir/am/synctex.am): synctex-xe-def.ch0, synctex-mem.ch0,
 % synctex-e-mem.ch0, synctex-e-mem.ch1, synctex-rec.ch0 and
 % synctex-e-rec.ch0, then synctex-xe-rec.ch3 after xetex.ch. The one

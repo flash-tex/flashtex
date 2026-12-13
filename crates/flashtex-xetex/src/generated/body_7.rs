@@ -8917,6 +8917,8 @@ impl Globals {
                 }
             }
         }
+        // §1735
+        self.synctex_terminate(self.log_opened);
         // §1387
         if self.log_opened {
             {

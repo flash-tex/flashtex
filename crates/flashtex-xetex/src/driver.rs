@@ -45,16 +45,6 @@ pub fn command(argv: &[String]) -> Command {
         keep.push(a.clone());
     }
     let mut o = flashtex_engine::cli::parse(&keep);
-    // The pdfTeX engine writes SyncTeX's file (flashtex_engine::synctex);
-    // this one has only its node layout (changes/synctex.ch), so it refuses
-    // the option as it did, rather than run without the file.
-    if o.synctex.is_some() {
-        eprintln!(
-            "{}: option -synctex is not implemented by this engine yet",
-            o.invocation_name
-        );
-        std::process::exit(1);
-    }
     // Invoked under its own name (which kpathsea's rule reads as `pdftex`),
     // the program is xetex: kpathsea's program name selects the search
     // paths. As `xelatex` it is xelatex.

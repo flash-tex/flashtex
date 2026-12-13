@@ -34,12 +34,13 @@ In order:
 | `virtex.ch` | INITEX and production runs in one program, `-etex`, the default format (the pdfTeX engine's, unchanged). |
 | `web2c-hooks.ch` | The text of tex.ch that TeX Live's feature change files match: web2c's integer parameters (before e-TeX's in XeTeX) and one undump line. |
 | *third_party/pdftex/web2c/* | `tracingstacklevels.ch`, `partoken-102.ch`, `partoken.ch`, `locnull-optimize.ch`, `unbalanced-braces.ch`, `showstream.ch`, unmodified. |
-| `synctex.ch` | SyncTeX's memory layout as `synctex-xe-def.ch0` and the other synctex files make it for XeTeX: the file tag and line in ONE word (`lh`, `rh`), so box nodes have 8 words, rule nodes 5, math/glue/kern/penalty nodes 3; the `\synctex` parameter; no `.synctex` file. |
+| `synctex.ch` | SyncTeX's memory layout as `synctex-xe-def.ch0` and the other synctex files make it for XeTeX: the file tag and line in ONE word (`lh`, `rh`), so box nodes have 8 words, rule nodes 5, math/glue/kern/penalty nodes 3; the `\synctex` parameter. |
 | `xetex-web2c.ch` | What `xetex.ch` and `tex-binpool.ch` change in xetex.web itself: the banner; Unicode terminal and input files; the pool loaded from the program; `name_of_file` ends with a 0; `history=output_failure`; `new_character` for native fonts; `hlist_out`'s labels and an upwards empty box in `vlist_out`; `dvi_close`; bigtrie by `biggest_lang` and `max_hyph_char`; the format holds the pool strings' starts only; no native fonts in a format; a shorthand definition starts from `\relax`'s `too_big_usv` ([49.1222]); the code after the main program moved before it. |
 | `tex-mltex.ch` | tex.ch's ML\TeX character access (named so because ML\TeX's terms forbid a changed copy called `mltex.ch`; its header has them), through which `xetex.ch` applies a TFM font's TECkit mapping: `char_info` reads the effective character (`effective_char`, which maps it unless it is a ligature's, `xtx_ligature_present`), `orig_char_info` where tex.ch avoids substitution (font loading, `new_character`, `hlist_out`'s output, math), and the main loop checks the effective character. ML\TeX's substitutions themselves are not re-specified (`mltex_enabled_p` is always false). |
 | *third_party/xetex/* | `char-warning-xetex.ch`, unmodified. |
 | `web2c-run.ch` | How a run is set up and reports itself (the pdfTeX engine's `web2c-run.ch`): texmf.cnf values, `-interaction`, file:line:error, `-halt-on-error`, the status lines (a TCX file is "ignored", as xetex.ch says), `%&format`, `-jobname`, `\write18` (the command made UTF-8), `openin_any`/`openout_any`, `-output-comment`, `-no-pdf`; no TCX tables in the format and no pdfTeX banner. |
 | `displaylist.ch` | The display list's source map (the pdfTeX engine's `displaylist.ch`): `dl_new_node` at every node allocation, `dl_copy` for copies and merged native words, `dl_hyph_begin`/`dl_hyph_end` around a hyphenation attempt (native-word preparation included), `dl_token_begin`/`dl_token_end` around allocations that are never shipped, `dl_node` as `hlist_out`/`vlist_out` output each node; bodies in `src/dlsource.rs`. |
+| `synctex-rec.ch` | SyncTeX's recording calls (`synctex-rec.ch0`, `synctex-e-rec.ch0`, `synctex-xe-rec.ch3`), at the same places: each file opened, each sheet, box, run of characters, kern, math node, rule and glue; the end of the run. The controller is the pdfTeX engine's (`flashtex_engine::synctex`), given XeTeX's one-word layout, `Output:pdf`/`xdv` and PDF's one-inch origin by `src/synctex.rs`. Applied last, to the WEB the other change files leave, as TeX Live applies it after `xetex.ch`. |
 
 ## Not re-specified (phase S0)
 
@@ -65,7 +66,7 @@ show in a document that uses TFM fonts only and none of the features named;
 - The output driver: `-no-pdf` is the only mode; without it the program
   still writes XDV (phase 3, with the PDF backend).
 - tex.ch's hashed `\hyphenation` table (its order shows only in a format),
-  ML\TeX (`-mltex`), encTeX, source specials, `-synctex`, IPC: as in the
+  ML\TeX (`-mltex`), encTeX, source specials, IPC: as in the
   pdfTeX engine (`crates/flashtex-engine/changes/README.md`).
 - `\XeTeXinputencoding` on the terminal level: `input_file[0]` is not the
   terminal here.

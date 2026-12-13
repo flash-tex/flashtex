@@ -61,6 +61,7 @@ pub mod resident;
 pub mod s0file;
 pub mod state;
 pub mod statediff;
+pub mod synctex;
 pub mod system;
 pub mod xetex_ext;
 
