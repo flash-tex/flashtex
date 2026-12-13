@@ -285,7 +285,7 @@ pub fn subset(data: &[u8], index: u32, used: &BTreeSet<u16>) -> Result<Vec<u8>, 
             Some(b) => (b, checksum(b)),
             None => (e.data, e.sum),
         };
-        if offset % 4 != 0 {
+        if !offset.is_multiple_of(4) {
             let p = 4 - offset % 4;
             body.resize(body.len() + p, 0);
             offset += p;
