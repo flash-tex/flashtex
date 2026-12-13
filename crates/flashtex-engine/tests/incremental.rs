@@ -2896,7 +2896,8 @@ fn a_user_link_whose_uri_changes_does_not_converge_early() {
 /// page checkpoint: it reads back the `.aux` the pages wrote. When that
 /// `.aux` is the one the old run's end read (a letter typed into a
 /// paragraph), the end goes on from the old run's checkpoint inside it
-/// instead (`end_kept`, with a timed checkpoint at almost every command);
+/// instead (`end_kept`, with a timed checkpoint at almost every command,
+/// taken in the end however far it is from the cursor: `Obs::in_end`);
 /// when it is not (a section title, which the `.aux` holds for the table of
 /// contents), the end re-runs. Every compile equals scratch runs (a kept
 /// end over a changed `.aux` would miss LaTeX's "Label(s) may have
@@ -2930,7 +2931,13 @@ fn the_end_goes_on_from_the_old_run_when_the_aux_is_the_same() {
         s.push_str("\\end{document}\n");
         s
     };
-    let mut h = Host::start_env(&e, &dir, &[("FLASHTEX_TIMED_S", "0.0000001")]);
+    // (every command a timed checkpoint; retention keeps those within one
+    // page of the cursor, and the end is pages away from the edit)
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[("FLASHTEX_TIMED_S", "0.0000001"), ("FLASHTEX_DENSE", "1")],
+    );
     for k in 0..4 {
         let r = compile_and_check(
             &e,
@@ -2944,12 +2951,16 @@ fn the_end_goes_on_from_the_old_run_when_the_aux_is_the_same() {
         }
     }
     for (word, title, kept, what) in [
-        ("alphxa", "Part", Some(true), "a letter"),
+        // (the end re-runs after the cold run, and takes its checkpoints)
+        ("alphxa", "Part", None, "a letter"),
         ("alpha", "Part", Some(true), "the letter deleted"),
         // (the `.aux` differs: the end re-runs; a later pass may keep it)
         ("alpha", "Prat", None, "a section title"),
         ("alpha", "Part", None, "the title back"),
-        ("alphxa", "Part", Some(true), "a letter again"),
+        // (its second pass ran the end without a jump, taking no checkpoint
+        // there: the next end re-runs once)
+        ("alphxa", "Part", None, "a letter again"),
+        ("alpha", "Part", Some(true), "the letter deleted again"),
     ] {
         let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word, title))], what);
         assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
