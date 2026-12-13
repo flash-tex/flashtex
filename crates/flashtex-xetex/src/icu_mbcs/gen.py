@@ -17,6 +17,11 @@ point per byte between them (0 where that byte is not final after the
 prefix). Sequences through states where everything is unassigned are left
 out: icu_mbcs.rs substitutes for them, or for GB 18030's four-byte ones
 computes them as ICU does (gb18030Ranges).
+
+The 94-by-94 character sets of ISO-2022 that no converter above holds
+(icu_iso2022.rs) are read through the ISO-2022 converters themselves: SET.bin
+for each designator and pair of bytes 21..7E, in the same format with the
+first byte as the prefix (U+FFFD where ICU gives that).
 """
 import subprocess, sys, struct, os
 
@@ -24,6 +29,8 @@ CONVERTERS = {
     'gbk': ('GBK', ['0-80, 81-fe:1, ff', '40-7e, 80-fe']),
     'big5': ('Big5', ['0-80, 81-fe:1, ff', '40-7e, 80-fe']),
     'euckr': ('EUC-KR', ['0-9f, a1-fe:1', 'a1-fe']),
+    'win949': ('windows-949', ['0-80, 81-fe:1, ff', '40-7e, 80-fe']),
+    'cp949': ('cp949', ['0-84, 8f-fe:1', '40-7e, 80-fe']),
     'sjis': ('Shift_JIS', ['0-80, 81-9f:1, a0-df, e0-fc:1, fd-ff', '40-7e, 80-fc']),
     'eucjp': ('EUC-JP', ['0-8d, 8e:2, 8f:3, 90-9f, a1-fe:1', 'a1-fe', 'a1-e4',
                          'a1-fe:1, a1:4, a3-a4:4, ef-f2:4, f4-fe:4', 'a1-fe.u']),
@@ -93,4 +100,37 @@ def main():
         open(os.path.join(outdir, key + '.bin'), 'wb').write(data)
         print(key, len(seqs), len(blocks), len(data))
 
+# 94-sets: converter, bytes before the pair (designator, shift)
+SETS94 = {
+    'jis0212': ('ISO-2022-JP-1', '1b242844'),
+    'gb2312': ('ISO-2022-CN', '1b2429410e'),
+    'cns1': ('ISO-2022-CN', '1b2429470e'),
+    'cns2': ('ISO-2022-CN', '1b242a481b4e'),
+    'isoir165': ('ISO-2022-CN-EXT', '1b2429450e'),
+}
+
+def sets94(icuconv, outdir):
+    pairs = [(a, b) for a in range(0x21, 0x7f) for b in range(0x21, 0x7f)]
+    for key, (name, pre) in SETS94.items():
+        inp = ''.join(pre + '%02x%02x\n' % ab for ab in pairs)
+        res = subprocess.run([icuconv, name], input=inp, capture_output=True, text=True, check=True).stdout.split('\n')
+        rows = {}
+        for (a, b), r in zip(pairs, res):
+            cps = r.split()
+            assert len(cps) == 1, (key, a, b, r)
+            cp = int(cps[0], 16)
+            assert 0 < cp <= 0xFFFF, (key, a, b, r)
+            if cp != 0xFFFD:
+                rows.setdefault(a, {})[b] = cp
+        data = bytearray(struct.pack('<H', len(rows)))
+        for a in sorted(rows):
+            vals = rows[a]
+            lo, hi = min(vals), max(vals)
+            data += bytes([1, a, lo, hi])
+            for b in range(lo, hi + 1):
+                data += struct.pack('<H', vals.get(b, 0xFFFD))
+        open(os.path.join(outdir, key + '.bin'), 'wb').write(data)
+        print(key, sum(map(len, rows.values())), len(data))
+
 main()
+sets94(*sys.argv[1:3])

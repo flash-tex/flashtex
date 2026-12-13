@@ -1,10 +1,12 @@
 //! The ICU converters `\XeTeXinputencoding` and `\XeTeXdefaultencoding`
 //! name (XeTeX_ext.c's `getencodingmodeandinfo` and `setinputfileencoding`
 //! open them with `ucnv_open`): ICU's matching of converter names, and the
-//! converters TeX documents use: UTF-8, single-byte ones and the
-//! multi-byte ones of [`crate::icu_mbcs`]. The multi-byte aliases are every
-//! alias ICU 78 lists for those converters (`uconv -l`) less three that
-//! open another converter (`ibm-943`, `KSC_5601`, `KS_C_5601-1987`).
+//! converters TeX documents use: UTF-8, single-byte ones, the multi-byte
+//! ones of [`crate::icu_mbcs`] and the ISO-2022 ones of
+//! [`crate::icu_iso2022`]. Their aliases are every alias ICU 78 lists for
+//! those converters (`uconv -l`) less one that opens another converter
+//! (`ibm-943`); `KSC_5601` and `KS_C_5601-1987`, listed for EUC-KR too,
+//! open windows-949.
 //!
 //! The single-byte tables are the Unicode mapping tables (as Python's
 //! codecs have them), with the bytes those leave undefined mapped to the
@@ -12,7 +14,7 @@
 //! (measured: TeX Live 2026's xetex reads 0x81 in windows-1252 as U+0081).
 //! Each alias here was checked against that xetex: it opens a converter.
 
-use crate::icu_mbcs;
+use crate::{icu_iso2022, icu_mbcs};
 
 /// An ICU converter (an index into [`CONVERTERS`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +27,9 @@ pub enum Cnv {
     Sbcs(&'static [u16; 128]),
     /// A multi-byte converter ([`crate::icu_mbcs`]).
     Mbcs(&'static crate::icu_mbcs::Mbcs),
+    /// An ISO-2022 converter ([`crate::icu_iso2022`]): it reads a line at
+    /// a time.
+    Iso2022(&'static crate::icu_iso2022::Iso2022),
 }
 
 static ISO_8859_1: [u16; 128] = [
@@ -187,6 +192,17 @@ static CONVERTERS: &[Cnv] = &[
     Cnv::Mbcs(&icu_mbcs::BIG5),
     Cnv::Mbcs(&icu_mbcs::SHIFT_JIS),
     Cnv::Mbcs(&icu_mbcs::EUC_JP),
+    Cnv::Mbcs(&icu_mbcs::WINDOWS_949),
+    Cnv::Mbcs(&icu_mbcs::CP949),
+    Cnv::Iso2022(&icu_iso2022::ISO_2022_JP),
+    Cnv::Iso2022(&icu_iso2022::ISO_2022_JP_1),
+    Cnv::Iso2022(&icu_iso2022::ISO_2022_JP_2),
+    Cnv::Iso2022(&icu_iso2022::ISO_2022_JP_3),
+    Cnv::Iso2022(&icu_iso2022::ISO_2022_JP_4),
+    Cnv::Iso2022(&icu_iso2022::ISO_2022_KR),
+    Cnv::Iso2022(&icu_iso2022::ISO_2022_CN),
+    Cnv::Iso2022(&icu_iso2022::ISO_2022_CN_1),
+    Cnv::Iso2022(&icu_iso2022::ISO_2022_CN_2),
 ];
 
 impl Cnv {
@@ -363,6 +379,44 @@ static ALIASES: &[(&str, Cnv)] = &[
     ("xmscp932", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
     ("xsjis", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
     ("xwindows950", Cnv::Mbcs(&icu_mbcs::BIG5)),
+    ("windows9492000", Cnv::Mbcs(&icu_mbcs::WINDOWS_949)),
+    ("windows949", Cnv::Mbcs(&icu_mbcs::WINDOWS_949)),
+    ("ksc56011987", Cnv::Mbcs(&icu_mbcs::WINDOWS_949)),
+    ("ksc56011989", Cnv::Mbcs(&icu_mbcs::WINDOWS_949)),
+    ("ksc5601", Cnv::Mbcs(&icu_mbcs::WINDOWS_949)),
+    ("csksc56011987", Cnv::Mbcs(&icu_mbcs::WINDOWS_949)),
+    ("korean", Cnv::Mbcs(&icu_mbcs::WINDOWS_949)),
+    ("isoir149", Cnv::Mbcs(&icu_mbcs::WINDOWS_949)),
+    ("ms949", Cnv::Mbcs(&icu_mbcs::WINDOWS_949)),
+    ("xksc5601", Cnv::Mbcs(&icu_mbcs::WINDOWS_949)),
+    ("ibm949p1101999", Cnv::Mbcs(&icu_mbcs::CP949)),
+    ("ibm949", Cnv::Mbcs(&icu_mbcs::CP949)),
+    ("cp949", Cnv::Mbcs(&icu_mbcs::CP949)),
+    ("949", Cnv::Mbcs(&icu_mbcs::CP949)),
+    ("ibm949vasciivsubvpua", Cnv::Mbcs(&icu_mbcs::CP949)),
+    ("xibm949", Cnv::Mbcs(&icu_mbcs::CP949)),
+    ("iso2022jp", Cnv::Iso2022(&icu_iso2022::ISO_2022_JP)),
+    ("csiso2022jp", Cnv::Iso2022(&icu_iso2022::ISO_2022_JP)),
+    ("xwindowsiso2022jp", Cnv::Iso2022(&icu_iso2022::ISO_2022_JP)),
+    ("xwindows50220", Cnv::Iso2022(&icu_iso2022::ISO_2022_JP)),
+    ("iso2022jp1", Cnv::Iso2022(&icu_iso2022::ISO_2022_JP_1)),
+    ("jisencoding", Cnv::Iso2022(&icu_iso2022::ISO_2022_JP_1)),
+    ("csjisencoding", Cnv::Iso2022(&icu_iso2022::ISO_2022_JP_1)),
+    ("ibm5054", Cnv::Iso2022(&icu_iso2022::ISO_2022_JP_1)),
+    ("jis", Cnv::Iso2022(&icu_iso2022::ISO_2022_JP_1)),
+    ("xwindows50221", Cnv::Iso2022(&icu_iso2022::ISO_2022_JP_1)),
+    ("iso2022jp2", Cnv::Iso2022(&icu_iso2022::ISO_2022_JP_2)),
+    ("csiso2022jp2", Cnv::Iso2022(&icu_iso2022::ISO_2022_JP_2)),
+    ("jis7", Cnv::Iso2022(&icu_iso2022::ISO_2022_JP_3)),
+    ("jis8", Cnv::Iso2022(&icu_iso2022::ISO_2022_JP_4)),
+    ("iso2022kr", Cnv::Iso2022(&icu_iso2022::ISO_2022_KR)),
+    ("csiso2022kr", Cnv::Iso2022(&icu_iso2022::ISO_2022_KR)),
+    ("iso2022cn", Cnv::Iso2022(&icu_iso2022::ISO_2022_CN)),
+    ("csiso2022cn", Cnv::Iso2022(&icu_iso2022::ISO_2022_CN)),
+    ("xiso2022cngb", Cnv::Iso2022(&icu_iso2022::ISO_2022_CN)),
+    ("iso2022cnext", Cnv::Iso2022(&icu_iso2022::ISO_2022_CN_1)),
+    ("iso2022cncns", Cnv::Iso2022(&icu_iso2022::ISO_2022_CN_2)),
+    ("xiso2022cncns", Cnv::Iso2022(&icu_iso2022::ISO_2022_CN_2)),
 ];
 
 /// ICU's `ucnv_io_stripASCIIForCompare`: a name with its letters in lower
@@ -394,14 +448,66 @@ pub fn strip(name: &[u8]) -> Vec<u8> {
     out
 }
 
-/// `ucnv_open(name)`: the converter, if it is one of these. Options after
-/// a comma (`name,swaplfnl`) are not read: such a name is not found.
+/// `ucnv_open(name)`: the converter, if it is one of these. ICU looks the
+/// name up to its first comma; the options after it choose the ISO-2022
+/// converter of `ISO_2022,locale=ja,version=2`, and an alias of an ISO-2022
+/// converter brings its own options, which win over the name's. Other
+/// names with options (`name,swaplfnl`) are not found here.
 pub fn open(name: &[u8]) -> Option<Cnv> {
-    let key = strip(name);
-    ALIASES
+    let (base, opts) = match name.iter().position(|&c| c == b',') {
+        Some(k) => (&name[..k], Some(&name[k..])),
+        None => (name, None),
+    };
+    let key = strip(base);
+    if key == b"iso2022" {
+        let (locale, version) = options(opts.unwrap_or(b""))?;
+        return icu_iso2022::open(&locale, version).map(Cnv::Iso2022);
+    }
+    let c = ALIASES
         .iter()
         .find(|(k, _)| k.as_bytes() == key.as_slice())
-        .map(|&(_, c)| c)
+        .map(|&(_, c)| c)?;
+    match (c, opts) {
+        (Cnv::Iso2022(_), _) | (_, None) => Some(c),
+        _ => None,
+    }
+}
+
+/// ucnv_bld.cpp's `parseConverterOptions` on what follows a name: the last
+/// `locale=` value and `version=` digit (`version=` with nothing after it
+/// is 0 and ends the options); None for a locale ICU finds too long.
+fn options(mut s: &[u8]) -> Option<(Vec<u8>, u32)> {
+    let (mut locale, mut version) = (Vec::new(), 0);
+    while let Some(&c) = s.first() {
+        if c == b',' {
+            s = &s[1..];
+        }
+        if let Some(r) = s.strip_prefix(b"locale=") {
+            let end = r.iter().position(|&c| c == b',').unwrap_or(r.len());
+            if end >= 157 {
+                return None; // ULOC_FULLNAME_CAPACITY
+            }
+            locale = r[..end].to_vec();
+            s = &r[end..];
+        } else if let Some(r) = s.strip_prefix(b"version=") {
+            match r.first() {
+                None => return Some((locale, 0)),
+                Some(d) if d.is_ascii_digit() => {
+                    version = (d - b'0') as u32;
+                    s = &r[1..];
+                }
+                Some(_) => s = r,
+            }
+        } else if let Some(r) = s.strip_prefix(b"swaplfnl") {
+            s = r;
+        } else {
+            match s.iter().position(|&c| c == b',') {
+                Some(k) => s = &s[k + 1..],
+                None => break,
+            }
+        }
+    }
+    Some((locale, version))
 }
 
 #[cfg(test)]
@@ -419,6 +525,48 @@ mod tests {
         assert!(matches!(open(b"Latin-1"), Some(Cnv::Sbcs(t)) if t[0] == 0x80));
         assert!(matches!(open(b"US-ASCII"), Some(Cnv::Sbcs(t)) if t[0] == 0xFFFD));
         assert_eq!(open(b"no-such-encoding"), None);
+        // as ICU 78 opens them (uconv, ucnv_getName)
+        let iso = |n: &[u8]| match open(n) {
+            Some(Cnv::Iso2022(c)) => Some(c as *const _),
+            _ => None,
+        };
+        use icu_iso2022::{
+            ISO_2022_CN, ISO_2022_CN_1, ISO_2022_JP, ISO_2022_JP_1, ISO_2022_JP_2, ISO_2022_KR,
+        };
+        for (name, want) in [
+            (&b"ISO-2022-JP"[..], Some(&ISO_2022_JP)),
+            (b"ISO_2022,locale=ja,version=2", Some(&ISO_2022_JP_2)),
+            (b"ISO-2022,locale=ko", Some(&ISO_2022_KR)),
+            (b"iso2022,locale=zh,version=1", Some(&ISO_2022_CN_1)),
+            (b"ISO_2022,locale=ja_JP", Some(&ISO_2022_JP)),
+            (b"ISO_2022,locale=jp", Some(&ISO_2022_JP)),
+            (b"ISO_2022,locale=JA", None),
+            (b"ISO_2022", None),
+            (b"ISO-2022-JP,version=2", Some(&ISO_2022_JP)),
+            (b"ISO_2022,version=2,locale=ja", Some(&ISO_2022_JP_2)),
+            (b"ISO_2022,locale=ja,version=5", None),
+            (b"ISO_2022,locale=zh,version=3", None),
+            (b"ISO_2022,locale=ja,version=x", Some(&ISO_2022_JP)),
+            (b"ISO_2022,locale=ja,version=29", Some(&ISO_2022_JP_2)),
+            (b"ISO_2022,locale=cn", Some(&ISO_2022_CN)),
+            (b"ISO_2022,locale=kr_x", Some(&ISO_2022_KR)),
+            (b"ISO_2022,locale=japan", None),
+            (b"ISO-2022-JP-2,locale=ko", Some(&ISO_2022_JP_2)),
+            (b"JIS", Some(&ISO_2022_JP_1)),
+        ] {
+            assert_eq!(
+                iso(name),
+                want.map(|c| c as *const _),
+                "{}",
+                String::from_utf8_lossy(name)
+            );
+        }
+        assert_eq!(open(b"korean"), Some(Cnv::Mbcs(&icu_mbcs::WINDOWS_949)));
+        assert_eq!(
+            open(b"KS_C_5601-1987"),
+            Some(Cnv::Mbcs(&icu_mbcs::WINDOWS_949))
+        );
+        assert_eq!(open(b"cp949"), Some(Cnv::Mbcs(&icu_mbcs::CP949)));
         for (k, &c) in CONVERTERS.iter().enumerate() {
             assert_eq!(c.id(), k as i32);
             assert_eq!(Cnv::from_id(k as i32), Some(c));

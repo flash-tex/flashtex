@@ -162,3 +162,54 @@ fn icu_multibyte_converters_read_lines_as_xetex_does() {
     assert_eq!(rest, MB_WANT, "log:\n{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Lines in ICU's ISO-2022 converters ([`flashtex_xetex::icu_iso2022`]),
+/// windows-949 and cp949. Each line is read from the converter's initial
+/// state: the line after `ESC $ B $ 3` reads `$N` as ASCII, not JIS X 0208.
+/// `ISO_2022,locale=ja,version=2` is ISO-2022-JP-2 (`ESC $ ( C` is KS X
+/// 1001 there); an illegal escape is U+FFFD and its bytes after ESC are
+/// read again. cp949, and so ISO-2022-KR, reads 0x5C as U+20A9 (the won
+/// sign, made an escape character here so the file can go on).
+fn iso_input() -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend_from_slice(b"\\catcode`\\{=1 \\catcode`\\}=2 \\catcode\"20A9=0\n");
+    b.extend_from_slice(b"\\XeTeXinputencoding \"ISO-2022-JP\"\n");
+    b.extend_from_slice(b"\\message{[\\number`\x1b$B$3\x1b(B][\\number`\x1b(J\\]}\n");
+    b.extend_from_slice(b"\\message{[\\number`\x1b$B$3\n");
+    b.extend_from_slice(b"$N][\\number`\x1b$Z1]}\n");
+    b.extend_from_slice(b"\\XeTeXinputencoding \"ISO_2022,locale=ja,version=2\"\n");
+    b.extend_from_slice(b"\\message{[\\number`\x1b$(C0!\x1b(B]}\n");
+    b.extend_from_slice(b"\\XeTeXinputencoding \"ISO-2022-CN\"\n");
+    b.extend_from_slice(b"\\message{[\\number`\x1b$)A\x0e0!\x0f][\\number`\x1b$*H\x1bN!!]}\n");
+    b.extend_from_slice(b"\\XeTeXinputencoding \"windows-949\"\n");
+    b.extend_from_slice(b"\\message{[\\number`\xb0\xa1][\\number`\x81\x41]}\n");
+    b.extend_from_slice(b"\\XeTeXinputencoding \"cp949\"\n");
+    b.extend_from_slice(b"\\message{[\\number`\xb0\xa1][\\number`\\\\]}\n");
+    b.extend_from_slice(b"\\XeTeXinputencoding \"ISO-2022-KR\"\n");
+    b.extend_from_slice(b"\x1b$)C\n");
+    b.extend_from_slice(b"\\message{[\\number`\x0e0!\x0f][\\number`\\\\]}\n");
+    b.extend_from_slice(b"\\end\n");
+    b
+}
+
+/// TeX Live 2026's xetex's log after `(./iso.tex` for [`iso_input`]
+/// (MacTeX 2026, measured 2026-12-12).
+const ISO_WANT: &str = " [12371][165] [12371$N][65533$Z1] [44032] [21834][20034]
+[44032][44034] [44032][8361] [44032][8361] )
+No pages of output.
+";
+
+#[test]
+fn icu_iso2022_converters_read_each_line_from_the_start() {
+    let dir = run_dir("iso2022");
+    std::fs::write(dir.join("iso.tex"), iso_input()).unwrap();
+    let out = run(&dir, "iso.tex");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr:\n{stderr}");
+    let log = String::from_utf8_lossy(&std::fs::read(dir.join("iso.log")).unwrap()).into_owned();
+    let (_, rest) = log
+        .split_once("(iso.tex")
+        .unwrap_or_else(|| panic!("no input line in the log:\n{log}"));
+    assert_eq!(rest, ISO_WANT, "log:\n{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
