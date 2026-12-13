@@ -1517,8 +1517,12 @@ fn start_export(
     let id = req.int_field("id").ok_or("COMPILE needs an integer id")?;
     let mut job = Job::parse(req, conn)?;
     if let Some(staging) = job.export_staging() {
-        stage_export(&job.absolute_out_dir(), &staging, &job.jobname)
-            .map_err(|e| format!("cannot prepare the export directory {}: {e}", staging.display()))?;
+        stage_export(&job.absolute_out_dir(), &staging, &job.jobname).map_err(|e| {
+            format!(
+                "cannot prepare the export directory {}: {e}",
+                staging.display()
+            )
+        })?;
         job.out_dir = staging;
     }
     let have_fonts = have_fonts(req);

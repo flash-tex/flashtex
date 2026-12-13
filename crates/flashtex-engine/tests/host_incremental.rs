@@ -3409,11 +3409,19 @@ fn an_export_in_the_same_directory_leaves_the_next_compile_exact() {
             let o = compile(&mut c, &mut view, &r);
             assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
             let staged = base.join("out.export/main.pdf");
-            assert_eq!(o.done.str_field("pdf"), Some(staged.to_str().unwrap()), "{}", o.done);
+            assert_eq!(
+                o.done.str_field("pdf"),
+                Some(staged.to_str().unwrap()),
+                "{}",
+                o.done
+            );
             let pdf = std::fs::read(&staged).unwrap();
             assert!(pdf.windows(12).any(|w| w == b"/FlateDecode"));
             for (f, b) in ["main.pdf", "main.log", "main.aux"].iter().zip(&before) {
-                assert!(&std::fs::read(out.join(f)).unwrap() == b, "the export wrote {f} in the output directory");
+                assert!(
+                    &std::fs::read(out.join(f)).unwrap() == b,
+                    "the export wrote {f} in the output directory"
+                );
             }
         }
         id += 1;
@@ -3442,7 +3450,11 @@ fn an_export_in_the_same_directory_leaves_the_next_compile_exact() {
         done1.str_field("mode"),
         "the compile after an export restarts as it would without one\n{done1}\n{done2}"
     );
-    assert_eq!(done2.get("restart_page"), done1.get("restart_page"), "{done1}\n{done2}");
+    assert_eq!(
+        done2.get("restart_page"),
+        done1.get("restart_page"),
+        "{done1}\n{done2}"
+    );
     assert!(
         pdf1 == pdf2,
         "the preview PDF after an export differs\n{done1}\n{done2}"
