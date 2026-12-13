@@ -200,12 +200,18 @@ final class EditorFoldStore {
 
     func reset() {
         guard !folds.isEmpty || cachedGeneration != -1 else { return }
+        let unfolded = !folds.isEmpty
         folds = []
         mergedHidden = []
         cachedRegions = []
         cachedGeneration = -1
         generation += 1
-        onChange?()
+        // Only unfolding changes what is shown. Dropping the region cache
+        // alone needs no relayout and redisplay: the text was just replaced
+        // (its only caller, `textWasReset`, rescans the gutter itself), and
+        // the redisplay laid out the new text down to the outgoing scroll
+        // offset (#2779).
+        if unfolded { onChange?() }
     }
 
     /// Cached regions of `text`. Computes at most once per generation.
