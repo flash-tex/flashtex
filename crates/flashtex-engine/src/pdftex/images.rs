@@ -83,6 +83,13 @@ pub struct ImageEntry {
     /// Not pdfTeX's: `write_image` has written the image (an S₀ that holds
     /// such an image is not reopened, see [`State`]'s codec).
     pub written: bool,
+    /// Not pdfTeX's: the `attr` of the `\pdfximage` sets `/Interpolate
+    /// true` (graphicx's `interpolate=true`). pdfTeX deletes the attr once
+    /// it writes the XObject (`pdf_write_image`), and pdftex.def keeps one
+    /// XObject per file and options, so a page drawing it after that (or
+    /// after a restore past the page that wrote it) finds no attr; the
+    /// display list's IMAGE says `interpolate` from this (§5.2, #2708).
+    pub interpolate: bool,
 }
 
 /// Cloned at every checkpoint (`crate::checkpoint`): the entries are
@@ -422,6 +429,7 @@ impl Globals {
                 hash: e.hash,
                 image_type: e.image_type,
                 colorspace_ref: e.colorspace_ref,
+                interpolate: e.interpolate,
                 ..ImageEntry::default()
             };
             match e.image_type {
@@ -527,7 +535,13 @@ impl Globals {
             }
             let plain = |e: &ImageEntry| {
                 (
-                    (e.name.clone(), e.file.clone(), e.hash, e.written),
+                    (
+                        e.name.clone(),
+                        e.file.clone(),
+                        e.hash,
+                        e.written,
+                        e.interpolate,
+                    ),
                     [
                         e.image_type,
                         e.color_type,
@@ -566,6 +580,36 @@ impl Globals {
         Ok(())
     }
 
+    /// Not pdfTeX's: the characters of the `attr` of the `\pdfximage`
+    /// being scanned (`obj_ximage_attr(k)`, which `scan_image` sets before
+    /// it calls `read_image`, with `k = obj_ptr`); a control sequence is a
+    /// 0, so no match runs across it. Read only.
+    fn ximage_attr_chars(&self) -> Vec<u8> {
+        const CS_TOKEN_FLAG: i32 = 0o7777;
+        let Some(o) = self.obj_tab.get(self.obj_ptr as usize) else {
+            return Vec::new();
+        };
+        let Some(&attr) = self.pdf_mem.get((o.int4 + 3) as usize) else {
+            return Vec::new();
+        };
+        let mut chars = Vec::new();
+        if attr == 0 {
+            return chars;
+        }
+        // A token list's reference count node, then the tokens.
+        let mut p = self.mem[attr as usize].hh().rh();
+        while p != 0 && chars.len() < 1 << 20 {
+            let t = self.mem[p as usize].hh().lh();
+            chars.push(if t >= CS_TOKEN_FLAG {
+                0
+            } else {
+                (t & 0xFF) as u8
+            });
+            p = self.mem[p as usize].hh().rh();
+        }
+        chars
+    }
+
     /// `readimage` (`\pdfximage`): find and read image `s`, and return its
     /// number.
     #[allow(clippy::too_many_arguments)]
@@ -590,6 +634,7 @@ impl Globals {
             let img = Self::new_image_entry(st);
             let mut e = std::mem::take(&mut st.images[img as usize]);
             e.colorspace_ref = colorspace;
+            e.interpolate = interpolates(&g.ximage_attr_chars());
             let dest = (page_name != 0).then(|| g.c_string(page_name));
             let found = g.find_input_file(s).map(|p| p.into_bytes());
             super::output::set_cur_file_name(found.as_deref());
@@ -963,6 +1008,17 @@ impl State {
     }
 }
 
+/// Whether an image's `attr` sets `/Interpolate true`.
+pub fn interpolates(attr: &[u8]) -> bool {
+    let words: Vec<&[u8]> = attr
+        .split(|c| c.is_ascii_whitespace() || *c == b'/' || *c == 0)
+        .filter(|w| !w.is_empty())
+        .collect();
+    words
+        .windows(2)
+        .any(|w| w[0] == b"Interpolate" && w[1] == b"true")
+}
+
 /// A persisted checkpoint (`host::Session::save_s0`) carries the image
 /// table as `dumpimagemeta` dumps it into a format, with what a copy of the
 /// table carries besides (`crate::checkpoint`): every entry's fields (a
@@ -979,6 +1035,7 @@ impl crate::persist::Codec for State {
             e.file.enc(w);
             e.hash.enc(w);
             e.written.enc(w);
+            e.interpolate.enc(w);
             [
                 e.image_type,
                 e.color_type,
@@ -1042,6 +1099,7 @@ impl crate::persist::Codec for State {
                 file: Codec::dec(r)?,
                 hash: Codec::dec(r)?,
                 written: Codec::dec(r)?,
+                interpolate: Codec::dec(r)?,
                 ..ImageEntry::default()
             };
             let [t, c, wd, ht, rot, xr, yr, np, cs, gr] = <[i32; 10]>::dec(r)?;
