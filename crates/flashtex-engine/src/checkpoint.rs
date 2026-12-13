@@ -136,8 +136,15 @@ fn changed_outside(rec: &ExtRecord, also: &[String]) -> Option<String> {
             _ => None,
         })
     };
-    // a fatal run's PDF, set aside (`system::remove_output`), is back for it
-    system::revive_removed(open());
+    // a fatal run's PDF, set aside (`system::remove_output`), is back for it,
+    // also when the checkpoint had it open and still empty (a preamble
+    // `\pdfobj`): the restore keeps the old run's bytes of every file open
+    // there (`restore`'s tails). A compile after a fatal one restarts there
+    // when the stopped run cut the `.aux` short (#2815).
+    system::revive_removed(rec.files.iter().filter_map(|f| match &f.stream {
+        Stream::Out { path, .. } => Some(path),
+        _ => None,
+    }));
     open()
         .chain(also.iter())
         .find_map(|p| system::outside_change(p))
