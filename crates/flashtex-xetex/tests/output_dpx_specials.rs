@@ -87,6 +87,22 @@ const LITERAL_EXPECTED: &str = concat!(
     " 1 0 0 1 3.288 0 cm 0 0 m 1 0 0 1 -3.288 0 cm Q 0 G 0 g Q\n",
 );
 
+/// An opacity a special's operators set (`/a0 gs`) is theirs: nothing
+/// is written for it before the glyph and the rule drawn after it.
+const OPACITY_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\special{pdf:put @resources <</ExtGState <</a0 <</ca 0.5 /CA 0.5>>>>>>}%
+\special{pdf:literal /a0 gs}A\vrule width 2pt height 2pt\special{pdf:literal direct q 0 0 m 1 1 l S Q}}
+\end
+"#;
+
+const OPACITY_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g",
+    " 1 0 0 1 0 -10.122 cm /a0 gs 1 0 0 1 0 10.122 cm",
+    " BT /F1 9.9626 Tf 0 -10.122 Td[<001b>]TJ ET",
+    " q 1.9925 w 6.227 -13.27 m 6.227 -8.13 l S Q q 0 0 m 1 1 l S Q Q\n",
+);
+
 const PNG: [u8; 71] = [
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0x57, 0xdd, 0x52,
@@ -109,6 +125,11 @@ fn images_are_put_as_xdvipdfmx_puts_them_under_a_transformation() {
 #[test]
 fn a_literal_at_the_contents_point_writes_no_cm() {
     assert_eq!(page_content("lit", LITERAL_INPUT), LITERAL_EXPECTED);
+}
+
+#[test]
+fn an_opacity_the_operators_set_is_not_written_again() {
+    assert_eq!(page_content("gs", OPACITY_INPUT), OPACITY_EXPECTED);
 }
 
 fn page_content(tag: &str, input: &str) -> String {

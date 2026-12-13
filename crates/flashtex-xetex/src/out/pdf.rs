@@ -1214,6 +1214,10 @@ impl<'a> Writer<'a> {
                 Item::TextRender(m) => st.want_tr = *m,
                 // in a coloured font's run, its `gs` has set the opacity
                 Item::FillAlpha(_) | Item::StrokeAlpha(_) if xtx_depth.is_some() => {}
+                // on a page, the opacity is what the specials' own
+                // operators set (`/name gs`): dvipdfmx writes none for a
+                // glyph, rule or image drawn after them
+                Item::FillAlpha(_) | Item::StrokeAlpha(_) if dpx_page => {}
                 Item::FillAlpha(a) | Item::StrokeAlpha(a) => {
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
                     let fill = matches!(it, Item::FillAlpha(_));
