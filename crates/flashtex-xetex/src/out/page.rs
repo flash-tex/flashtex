@@ -241,6 +241,15 @@ impl Stream {
         }
     }
 
+    /// The stroke colour `c` in place of the graphics state's (a coloured
+    /// font's run).
+    pub fn sync_stroke_color(&mut self, c: &Col) {
+        if *c != self.gs.told_stroke {
+            self.push(Item::StrokeColor(Color(c.0.clone())));
+            self.gs.told_stroke = c.clone();
+        }
+    }
+
     pub fn sync_stroke(&mut self) {
         if self.gs.stroke != self.gs.told_stroke {
             self.push(Item::StrokeColor(Color(self.gs.stroke.0.clone())));
@@ -825,6 +834,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             });
             let (xpos, ypos, ctm) = self.dev_place(self.r.h, self.r.v);
             let g = DevGlyph {
+                font: self.doc.fonts.dev_font(k),
                 xpos,
                 ypos,
                 width: dw,
@@ -931,7 +941,12 @@ impl<'a, M: Metrics> Builder<'a, M> {
             }
             match &bold {
                 Some(st) => {
-                    s.sync_stroke();
+                    // `do_glyphs` pushes the font's colour as the stroke
+                    // colour too, so fake bold strokes in it
+                    match &color {
+                        Some((c, _)) => s.sync_stroke_color(c),
+                        None => s.sync_stroke(),
+                    }
                     if s.gs.told_line.as_ref() != Some(st) {
                         s.push(Item::LineState(st.clone()));
                         s.gs.told_line = Some(st.clone());
@@ -959,6 +974,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             let (xpos, ypos, ctm) =
                 self.dev_place(self.r.h.wrapping_add(dx), self.r.v.wrapping_add(dy));
             let dg = DevGlyph {
+                font: self.doc.fonts.dev_font(k),
                 xpos,
                 ypos,
                 width,
@@ -1386,6 +1402,12 @@ impl<'a, M: Metrics> Builder<'a, M> {
             .unwrap_or((Col::black(), Col::black()));
         self.set_colors(Some(f), Some(s));
         self.note_color_write(force);
+        // after dvipdfmx's own `Q` (`x:grestore`, `pdf:econtent`, ...)
+        let st = self.cur();
+        if !force && matches!(st.dl.items.last(), Some(Item::Restore)) {
+            let at = st.dl.items.len() - 1;
+            st.sup.dpx_restores.insert(at);
+        }
     }
 
     /// Where dvipdfmx writes the colour stack's top (`pdf_dev_reset_color`):

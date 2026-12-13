@@ -335,6 +335,9 @@ pub struct Fonts {
     /// dvipdfmx's `loaded_fonts` index of each DVI font selected.
     dpx_loaded: HashMap<i32, u32>,
     dpx_idents: std::collections::HashSet<Vec<u8>>,
+    /// dvipdfmx's device font of each DVI font, numbered by font map key.
+    dev_idents: HashMap<Vec<u8>, u32>,
+    dev_font: HashMap<i32, u32>,
     dpx_count: u32,
 }
 
@@ -351,6 +354,15 @@ impl Fonts {
         };
         let loaded = Loaded { def, ..loaded };
         self.defined.insert(k, loaded);
+    }
+
+    /// The DVI font `k`'s device font (`pdf_dev_locate_font`'s, by font
+    /// map key): DVI fonts of two TFMs aliasing one resource are two.
+    pub fn dev_font(&self, k: i32) -> u32 {
+        self.dev_font
+            .get(&k)
+            .copied()
+            .unwrap_or(u32::MAX - k as u32)
     }
 
     /// The DVI font `k`'s index in dvipdfmx's `loaded_fonts` (the order
@@ -399,14 +411,27 @@ impl Fonts {
             FontDef::Tfm(t) => (t.name.clone(), false),
         };
         let res = l.res;
+        // `pdf_dev_locate_font`'s font: one per font map key (and size)
+        let n = self.dev_idents.len() as u32;
+        let dev = *self.dev_idents.entry(ident.clone()).or_insert(n);
+        self.dev_font.insert(k, dev);
         if !self.dpx_idents.insert(ident) {
             return;
         }
-        if composite {
-            // A new CIDFont and its Type 0 font: a native font differing
+        let cff = || match &l.def {
+            FontDef::Native(n) => is_cff(&n.path, n.index),
+            FontDef::Tfm(_) => false,
+        };
+        if composite && self.names.contains_key(&res) && cff() {
+            // A CFF font differing in `extend`, `slant` or `embolden`:
+            // `pdf_font_cidfont_lookup_cache` finds its CIDFont (it only
+            // tells TrueType ones apart), so the Type 0 font is an alias
+            // (one place, the first's name).
+            self.dpx_count += 1;
+        } else if composite {
+            // A new CIDFont and its Type 0 font: a TrueType font differing
             // in `extend`, `slant` or `embolden` is a font of its own for
-            // xdvipdfmx (`pdf_font_cidfont_lookup_cache` does not find it),
-            // where this writer shares the resource and its name.
+            // xdvipdfmx, where this writer shares the resource and its name.
             self.names.entry(res).or_insert(self.dpx_count + 1);
             self.dpx_count += 2;
         } else if self.names.contains_key(&res) {
@@ -770,6 +795,37 @@ pub fn tfm_widths(b: &[u8]) -> Vec<i32> {
         }
     }
     out
+}
+
+/// Whether the font `path` (face `index` of a collection) has CFF outlines
+/// (an `OTTO` sfnt).
+fn is_cff(path: &[u8], index: u32) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(p) = std::str::from_utf8(path) else {
+        return false;
+    };
+    let Ok(mut f) = std::fs::File::open(p) else {
+        return false;
+    };
+    let mut tag = [0u8; 4];
+    if f.read_exact(&mut tag).is_err() {
+        return false;
+    }
+    if &tag == b"ttcf" {
+        let mut off = [0u8; 4];
+        if f.seek(SeekFrom::Start(12 + 4 * index as u64)).is_err()
+            || f.read_exact(&mut off).is_err()
+        {
+            return false;
+        }
+        if f.seek(SeekFrom::Start(u32::from_be_bytes(off) as u64))
+            .is_err()
+            || f.read_exact(&mut tag).is_err()
+        {
+            return false;
+        }
+    }
+    &tag == b"OTTO"
 }
 
 /// dvipdfmx's `sqxfw`: scaled size `sq` times fix_word `fw` (DVI units),

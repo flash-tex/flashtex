@@ -890,14 +890,20 @@ impl<'a> Writer<'a> {
         // the depth of a coloured font's run's `q`, in one
         let mut xtx_depth: Option<usize> = None;
         // `pdf_dev_reset_color`'s, on pages
-        let mut writes = sup
-            .color_writes
-            .iter()
-            .filter(|_| sup.origin.is_some())
-            .peekable();
+        // (in a form, only the colour in effect: the form keeps its own
+        // colour operators)
+        let page = sup.origin.is_some();
+        let mut writes = sup.color_writes.iter().peekable();
         macro_rules! color_writes {
             ($upto:expr) => {
                 while let Some(w) = writes.next_if(|w| w.at <= $upto) {
+                    // the colour in effect from here, as the page builder's
+                    // graphics state has it
+                    st.dl_stroke = w.stroke.clone();
+                    st.dl_fill = w.fill.clone();
+                    if !page {
+                        continue;
+                    }
                     for (stroke, v) in [(true, &w.stroke), (false, &w.fill)] {
                         let have = if stroke {
                             &mut st.dpx_stroke
@@ -967,6 +973,7 @@ impl<'a> Writer<'a> {
                             // dvipdfmx's own render mode for the font
                             let tr = if g.bold > 0.0 { 2 } else { 0 };
                             (st.want_tr == tr && g.size != 0 && extend != 0.0).then_some(DevFont {
+                                id: g.font,
                                 res: doc.fonts.name(*font),
                                 size: g.size,
                                 extend,
@@ -983,6 +990,14 @@ impl<'a> Writer<'a> {
                         if g.after_special || group != want_group {
                             leave(&mut c, &mut dev, &mut in_text, &mut group, false);
                         }
+                        // (outside the group's `q`, which would restore it)
+                        if st.pdf_tr != 0 && !dev.in_text() {
+                            if !matches!(c.last(), None | Some(b'\n' | b' ')) {
+                                c.push(b'\n');
+                            }
+                            c.extend_from_slice(b"0 Tr\n");
+                            st.pdf_tr = 0;
+                        }
                         if let (None, Some(m)) = (group, want_group) {
                             if !matches!(c.last(), None | Some(b'\n' | b' ')) {
                                 c.push(b'\n');
@@ -991,13 +1006,6 @@ impl<'a> Writer<'a> {
                             write_matrix(&mut c, &m);
                             c.extend_from_slice(b" cm\n");
                             group = Some(m);
-                        }
-                        if st.pdf_tr != 0 && !dev.in_text() {
-                            if !matches!(c.last(), None | Some(b'\n' | b' ')) {
-                                c.push(b'\n');
-                            }
-                            c.extend_from_slice(b"0 Tr\n");
-                            st.pdf_tr = 0;
                         }
                         let bytes = [(code >> 8) as u8, code as u8];
                         let s = if two_byte { &bytes[..] } else { &bytes[1..] };
@@ -1156,6 +1164,8 @@ impl<'a> Writer<'a> {
                             st.pdf_stroke = stroke.clone();
                             st.dpx_fill = fill.clone();
                             st.dpx_stroke = stroke.clone();
+                            st.dl_fill = fill.clone();
+                            st.dl_stroke = stroke.clone();
                         }
                         _ => c.extend_from_slice(b"q\n"),
                     }
@@ -1166,8 +1176,14 @@ impl<'a> Writer<'a> {
                         _ => None,
                     };
                     leave(&mut c, &mut dev, &mut in_text, &mut group, end.is_none());
+                    if end.is_some() || sup.dpx_restores.contains(&idx) {
+                        dev.reset_fonts();
+                    }
                     if let Some(t) = st_stack.pop() {
                         st = t;
+                    }
+                    if xtx_depth.is_some_and(|d| depth <= d) {
+                        xtx_depth = None;
                     }
                     depth = depth.saturating_sub(1);
                     match end {
@@ -5161,5 +5177,109 @@ mod tests {
             content,
             " q 1 0 0 1 72 720 cm 0 G 0 g q 20 0 0 20 0 0 cm /Im0 Do Q Q\n"
         );
+    }
+
+    /// The page content of an XDV page body.
+    fn page_content(body: &[u8]) -> String {
+        use super::super::page::tests::{page_bytes, NoTfm};
+        use super::super::page::Builder;
+        let mut doc = Doc::new();
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let pdf = PdfFile::parse(&bytes).unwrap();
+        let page = pdf.pages().unwrap()[0];
+        String::from_utf8(pdf.page_content(page).unwrap()).unwrap()
+    }
+
+    /// `define_native_font` 0 (lmmono10 at 10pt, `flags` and the fields
+    /// after the face index), `fnt_num_0`, and one glyph (36) at the origin.
+    fn native_glyph(flags: u16, extra: &[u8]) -> Vec<u8> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../apps/mac/Fonts/lmmono10-regular.otf"
+        );
+        let mut body = vec![252];
+        body.extend(0u32.to_be_bytes());
+        body.extend((10i32 << 16).to_be_bytes());
+        body.extend(flags.to_be_bytes());
+        body.push(path.len() as u8);
+        body.extend(path.as_bytes());
+        body.extend(0u32.to_be_bytes());
+        body.extend(extra);
+        body.push(171);
+        body.push(253);
+        body.extend(0i32.to_be_bytes());
+        body.extend(1u16.to_be_bytes());
+        body.extend([0u8; 8]);
+        body.extend(36u16.to_be_bytes());
+        body
+    }
+
+    /// A page background special after a half-transparent coloured font's
+    /// run: the background goes under the page in its own state, and the
+    /// run keeps its colour and opacity (the background once took the
+    /// run's place, drawn at the run's opacity, and the letter came out
+    /// opaque black).
+    #[test]
+    fn a_background_after_a_coloured_run_leaves_the_run_as_it_was() {
+        use super::super::page::tests::special;
+        let mut body = native_glyph(0x0200, &0xff000080u32.to_be_bytes());
+        body.extend(special("background rgb 1 1 0"));
+        let content = page_content(&body);
+        let run = "1 0 0 RG 1 0 0 rg q /Xtx_Gs_00000000 gs  BT /F1 9.9626 Tf 0 0 Td[<0024>]TJ ET Q";
+        assert!(content.contains(run), "{content}");
+        // the background, before the run, with nothing of the run's
+        let bg = content
+            .find(" re f")
+            .or_else(|| content.find(" f"))
+            .unwrap();
+        assert!(bg < content.find("Xtx_Gs").unwrap(), "{content}");
+        assert!(!content[..bg].contains("Xtx_Gs"), "{content}");
+    }
+
+    /// A form drawn after a colour push is drawn in that colour: nothing
+    /// sets the colour back between the push and the form.
+    #[test]
+    fn a_form_after_a_colour_push_is_drawn_in_its_colour() {
+        use super::super::page::tests::special;
+        let mut body = special("pdf:bxobj @box bbox 0 0 10 10");
+        body.extend(special("pdf:code 0 0 10 10 re f"));
+        body.extend(special("pdf:exobj"));
+        body.extend(special("color push rgb 1 0 0"));
+        body.extend(special("pdf:uxobj @box"));
+        body.extend(special("color pop"));
+        let content = page_content(&body);
+        let push = content.find("1 0 0 RG 1 0 0 rg").expect("the push");
+        let draw = content.find(" Do").expect("the form");
+        assert!(push < draw, "{content}");
+        let between = &content[push + "1 0 0 RG 1 0 0 rg".len()..draw];
+        assert!(
+            !between.contains(" g") && !between.contains(" G"),
+            "{content}"
+        );
+    }
+
+    /// A coloured font's fake bold strokes in the font's colour, as
+    /// `do_glyphs`' colour push sets the stroke colour too.
+    #[test]
+    fn a_coloured_fake_bold_font_strokes_in_its_colour() {
+        // XDV_FLAG_COLORED | XDV_FLAG_EMBOLDEN: rgba, then embolden
+        let mut extra = 0xff0000ffu32.to_be_bytes().to_vec();
+        extra.extend(65536i32.to_be_bytes());
+        let content = page_content(&native_glyph(0x0200 | 0x4000, &extra));
+        let gs = content.find("/Xtx_Gs_00000000 gs").expect("the run");
+        let bt = content[gs..].find("BT").unwrap() + gs;
+        assert!(!content[gs..bt].contains(" G"), "{content}");
+        assert!(
+            content.contains("1 0 0 RG 1 0 0 rg q /Xtx_Gs_00000000 gs  BT"),
+            "{content}"
+        );
+        assert!(content.contains("2 Tr"), "{content}");
     }
 }

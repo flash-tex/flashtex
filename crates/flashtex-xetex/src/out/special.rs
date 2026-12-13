@@ -435,7 +435,10 @@ impl<M: Metrics> Builder<'_, M> {
             Item::Restore,
         ];
         let at = 1.min(page.dl.items.len());
+        let k = items.len();
         page.dl.items.splice(at..at, items);
+        // what is noted by item index moves with the items
+        page.sup.shift_items(at, k);
     }
 
     fn x_special(&mut self, r: &[u8]) {

@@ -130,6 +130,9 @@ pub struct Supplement {
     pub xtx: HashMap<usize, XtxRun>,
     /// In item order: where dvipdfmx writes the colour stack's top.
     pub color_writes: Vec<ColorWrite>,
+    /// The indices of `RESTORE` items that are dvipdfmx's own `Q`
+    /// (`pdf_dev_grestore`, which resets its text state's font).
+    pub dpx_restores: std::collections::BTreeSet<usize>,
     /// By `IMAGE` item, in order: dvipdfmx's matrix for the image
     /// (`pdf_dev_put_image`) where it is drawn at the page's own CTM and
     /// not clipped.
@@ -145,6 +148,25 @@ pub struct ColorWrite {
     pub force: bool,
     pub fill: Vec<f64>,
     pub stroke: Vec<f64>,
+}
+
+impl Supplement {
+    /// `k` items were put in at index `at`: what is noted by the index of
+    /// an item at or after it moves with it.
+    pub fn shift_items(&mut self, at: usize, k: usize) {
+        let mv = |i: usize| if i >= at { i + k } else { i };
+        self.xtx = std::mem::take(&mut self.xtx)
+            .into_iter()
+            .map(|(i, r)| (mv(i), r))
+            .collect();
+        for w in &mut self.color_writes {
+            w.at = mv(w.at);
+        }
+        self.dpx_restores = std::mem::take(&mut self.dpx_restores)
+            .into_iter()
+            .map(mv)
+            .collect();
+    }
 }
 
 /// A coloured native font's run of glyphs (`do_glyphs`).
@@ -179,6 +201,8 @@ pub struct DevRule {
 /// come from the font map).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DevGlyph {
+    /// The DVI font's device font ([`super::fonts::Fonts::dev_font`]).
+    pub font: u32,
     pub xpos: i32,
     pub ypos: i32,
     pub width: i32,

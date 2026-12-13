@@ -28,6 +28,9 @@ enum Motion {
 /// two glyphs are of one device font when these are equal.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DevFont {
+    /// The DVI font (dvipdfmx's `font_id`): two DVI fonts sharing a
+    /// resource are still two fonts to `pdf_dev_set_string`.
+    pub id: u32,
     /// The number in the resource's name (`/F{res}`).
     pub res: u32,
     /// The size in DVI units (`sptsize`).
@@ -343,6 +346,15 @@ impl Dev {
         self.motion = Motion::String;
     }
 
+    /// `pdf_dev_reset_fonts(0)`, which dvipdfmx's own `Q` calls
+    /// (`pdf_dev_grestore`): no font, the matrix upright.
+    pub fn reset_fonts(&mut self) {
+        self.ts.font = None;
+        self.ts.slant = 0.0;
+        self.ts.extend = 1.0;
+        self.ts.is_mb = false;
+    }
+
     /// `pdf_dev_set_font`: `/F{res} size Tf`, and fake bold's `Tr`.
     fn set_font(&mut self, out: &mut Vec<u8>, font: &DevFont) {
         // text_mode() must come before is_mb changes
@@ -474,6 +486,7 @@ mod tests {
     fn a_run_is_one_tj_array_with_kerns() {
         let mut d = Dev::new();
         let f = DevFont {
+            id: 0,
             res: 1,
             size: 655360,
             extend: 1.0,
