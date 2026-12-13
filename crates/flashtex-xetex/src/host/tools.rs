@@ -270,31 +270,54 @@ fn bibtex_rule(job: &Job, base: &str, aux: &str) -> Option<Rule> {
     })
 }
 
-/// The `.bbl` files a log says the run read (`(./X.bbl`) or looked for
-/// (`No file X.bbl.`), by base name, in the working directory only.
+/// The `.bbl` files a log says the run read (`(DIR/X.bbl`, any directory:
+/// `./` in the working directory, the `-output-directory`'s own path
+/// otherwise, e.g. `(/abs/out/X.bbl` or `(out/X.bbl`) or looked for
+/// (`No file X.bbl.`), by base name. TeX wraps log lines at
+/// `max_print_line` (79 characters, counted as XeTeX counts them: one per
+/// character, not byte), splitting a name in place (`(/abs/out/bu1` then
+/// `.bbl)`), so a line of exactly 79 characters continues on the next one,
+/// as latexmk rejoins them.
 fn bbls_of_log(log: &str) -> Vec<String> {
+    const MAX_PRINT_LINE: usize = 79;
     let mut v: Vec<String> = vec![];
-    let mut add = |name: &str| {
-        let name = name.strip_prefix("./").unwrap_or(name);
-        if let Some(b) = name.strip_suffix(".bbl") {
-            if !b.is_empty() && !b.contains(['/', '\\', ' ', '(', ')']) && !v.iter().any(|x| x == b)
-            {
-                v.push(b.to_string());
-            }
+    let mut add = |b: &str| {
+        if !b.is_empty() && !b.contains(['/', '\\', ' ', '(', ')']) && !v.iter().any(|x| x == b) {
+            v.push(b.to_string());
         }
     };
+    let mut lines: Vec<String> = vec![];
+    let mut cont = false;
     for l in log.lines() {
-        if let Some(rest) = l.strip_prefix("No file ") {
-            add(rest.trim_end().trim_end_matches('.'));
+        match lines.last_mut() {
+            Some(last) if cont => last.push_str(l),
+            _ => lines.push(l.to_string()),
         }
+        cont = l.chars().count() == MAX_PRINT_LINE;
+    }
+    for l in &lines {
+        if let Some(rest) = l.strip_prefix("No file ") {
+            let name = rest.trim_end().trim_end_matches('.');
+            if let Some(b) = name.strip_prefix("./").unwrap_or(name).strip_suffix(".bbl") {
+                add(b);
+            }
+        }
+        // each `X.bbl` that ends a file name (then `)`, a space, `[`, or
+        // the line's end) inside an open `(`: its base name is what lies
+        // between the last `/`, `\` or `(` and `.bbl`
         let mut at = 0;
-        while let Some(i) = l[at..].find("(./") {
-            let start = at + i + 1;
-            let end = l[start..]
-                .find([')', ' ', '('])
-                .map_or(l.len(), |e| start + e);
-            add(&l[start..end]);
-            at = end.max(start);
+        while let Some(i) = l[at..].find(".bbl") {
+            let dot = at + i;
+            at = dot + 4;
+            if !matches!(l.as_bytes().get(at), None | Some(b')' | b' ' | b'[')) {
+                continue;
+            }
+            let Some(open) = l[..dot].rfind('(') else {
+                continue;
+            };
+            let path = &l[open + 1..dot];
+            let b = path.rsplit(['/', '\\']).next().unwrap_or(path);
+            add(b);
         }
     }
     v
@@ -331,7 +354,7 @@ fn rules(job: &Job) -> Vec<Rule> {
     }
     // multibib, bibunits, chapterbib: bibtex for each other `X.bbl` the run
     // read or looked for (its log, as latexmk reads it: `No file X.bbl.`,
-    // `(./X.bbl`) whose `X.aux` names `\bibdata`
+    // `(DIR/X.bbl`) whose `X.aux` names `\bibdata`
     if external::read(&bcf).is_none() {
         let log = read_output(job, &format!("{jn}.log"))
             .map(|d| String::from_utf8_lossy(&d).into_owned())
@@ -802,6 +825,28 @@ mod tests {
         let gls = r.iter().find(|r| r.tool == "makeglossaries").unwrap();
         assert_ne!(gls.state, before);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// With `-output-directory` (the app's DIR/out layout) TeX logs a read
+    /// `.bbl` under that directory, and wraps the log at 79 characters,
+    /// splitting a long path's name in place. TL2026 xelatex with
+    /// `-output-directory=<abs>/My Dir/out[/aaaaaaaaaaaaaa]` logs exactly
+    /// these lines (the wrapped one is 79 characters; `é` counts once).
+    #[test]
+    fn bbls_of_log_finds_output_directory_and_wrapped_names() {
+        let wrapped = "(/Users/kubar/.cache/flashtex-agents/xe-fix-b/or2/My Dir/out/aaaaaaaaaaaaaa/bu1";
+        assert_eq!(wrapped.chars().count(), 79);
+        let log = format!(
+            "(/Users/kubar/.cache/flashtex-agents/xe-fix-b/or2/My Dir/out/main.bbl)\n\
+             (/Users/kubar/.cache/flashtex-agents/xe-fix-b/or2/My Dir/out/own.bbl) [1\n\
+             (out/rel.bbl)\n\
+             {wrapped}\n.bbl)\n\
+             éééééxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx(./bu\n\
+             2.bbl [2])\n"
+        );
+        assert_eq!(bbls_of_log(&log), ["main", "own", "rel", "bu1", "bu2"]);
+        // not a file name's end, not inside `(`, or a closed `(`
+        assert!(bbls_of_log("x.bbl.\n(./main.aux) y.bbl\nz.bblx)\n").is_empty());
     }
 
     /// multibib and bibunits: a bibtex rule for each other `.bbl` the log
