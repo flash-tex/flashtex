@@ -130,7 +130,8 @@ struct SidebarTree: NSViewRepresentable {
             co.expansionScope = expansionScope
             co.expanded = expandedIDs(expansionScope)
         }
-        if co.rows != rows || scopeChanged { co.reload(rows) }
+        if scopeChanged { co.reload(rows) }
+        else if co.rows != rows { co.update(rows) }
         co.syncSelection(to: selectedID)
     }
 
@@ -141,7 +142,7 @@ struct SidebarTree: NSViewRepresentable {
         /// An outline item: one row, its child items (folders), its parent.
         /// Reference identity is what `NSOutlineView` tracks items by.
         final class Node: NSObject {
-            let row: Row
+            fileprivate(set) var row: Row
             private(set) var children: [Node] = []
             private(set) weak var parent: Node?
             var isFolder: Bool { row.children != nil }
@@ -175,7 +176,49 @@ struct SidebarTree: NSViewRepresentable {
 
         init(_ parent: SidebarTree) { self.parent = parent }
 
+        /// Rows that differ only in what a row shows (a label, the modified
+        /// dot, the active file's spoken label), not in which rows there are:
+        /// the changed rows are redrawn in place. A tab switch changed one
+        /// row's accessibility label and reloaded and re-expanded the whole
+        /// tree (#2779: 15-20 ms of every 180-280 ms switch on a large
+        /// project). Any change of ids or nesting reloads.
+        func update(_ newRows: [Row]) {
+            guard outline != nil, Self.sameShape(rows, newRows) else { return reload(newRows) }
+            rows = newRows
+            var changed: [Node] = []
+            func walk(_ nodes: [Node], _ rows: [Row]) {
+                for (node, row) in zip(nodes, rows) {
+                    if node.row != row {
+                        var shown = row; shown.children = nil
+                        var before = node.row; before.children = nil
+                        node.row = row
+                        if shown != before { changed.append(node) }
+                    }
+                    walk(node.children, row.children ?? [])
+                }
+            }
+            walk(roots, newRows)
+            inPlaceUpdates += 1
+            for node in changed { outline?.reloadItem(node, reloadChildren: false) }
+        }
+
+        /// Updates that redrew rows in place instead of reloading (tests).
+        private(set) var inPlaceUpdates = 0
+        /// Full reloads (tests).
+        private(set) var reloads = 0
+
+        /// The same ids in the same nesting.
+        static func sameShape(_ a: [Row], _ b: [Row]) -> Bool {
+            guard a.count == b.count else { return false }
+            for (x, y) in zip(a, b) {
+                guard x.id == y.id, (x.children == nil) == (y.children == nil) else { return false }
+                if let xc = x.children, let yc = y.children, !sameShape(xc, yc) { return false }
+            }
+            return true
+        }
+
         func reload(_ newRows: [Row]) {
+            reloads += 1
             guard let outline else { return }
             let keptFolder = (outline.selectedRow >= 0 ? outline.item(atRow: outline.selectedRow) as? Node : nil)
                 .flatMap { $0.isFolder ? $0.row.id : nil }
