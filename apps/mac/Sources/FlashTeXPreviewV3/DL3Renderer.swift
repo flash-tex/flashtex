@@ -1074,7 +1074,9 @@ public enum DL3Renderer {
     /// The one-page PDF of a pattern fill (`patternFill`): `content` with
     /// the pattern (`dict`, the stream's dictionary without its `/Length`,
     /// and `cell`) as `/P0`, `[/Pattern <space>]` as `/CS0` and an
-    /// ExtGState of `/ca alpha` as `/A0`.
+    /// ExtGState of `/ca alpha` as `/A0`. A shading pattern's `dict` (`<<
+    /// /PatternType 2 … /Shading 6 0 R >>`) is object 5 as it is, and
+    /// `cell` its shading, object 6 (§4.11).
     static func patternPage(_ dict: [UInt8], cell: [UInt8], space: String, alpha: CGFloat, content: Data) -> DL3ShadingPage? {
         guard dict.count >= 2, dict[0] == UInt8(ascii: "<"), dict[1] == UInt8(ascii: "<") else { return nil }
         var keyData = Data(dict)
@@ -1084,9 +1086,14 @@ public enum DL3Renderer {
         let cs = space.isEmpty ? "" : " /ColorSpace << /CS0 [/Pattern \(space)] >>"
         let gs = alpha == 1 ? "" : " /ExtGState << /A0 << /ca \(num(Double(alpha))) >> >>"
         let resources = Data("<< /Pattern << /P0 5 0 R >>\(cs)\(gs) >>".utf8)
-        let pattern = Data("<< /Length \(cell.count)".utf8) + Data(dict[2...]) + Data("\nstream\n".utf8) + Data(cell)
-            + Data("\nendstream".utf8)
-        guard let held = islandPDF(resources: resources, content: content, objects: [pattern]) else { return nil }
+        let objects: [Data]
+        if dict.starts(with: Array("<< /PatternType 2 ".utf8)) {
+            objects = [Data(dict), Data(cell)]
+        } else {
+            objects = [Data("<< /Length \(cell.count)".utf8) + Data(dict[2...]) + Data("\nstream\n".utf8) + Data(cell)
+                + Data("\nendstream".utf8)]
+        }
+        guard let held = islandPDF(resources: resources, content: content, objects: objects) else { return nil }
         patternPages.setObject(held, forKey: key)
         return held
     }
