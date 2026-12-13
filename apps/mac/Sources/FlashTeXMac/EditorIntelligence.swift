@@ -256,8 +256,8 @@ enum EditorIntelligence {
 
     /// The Return-key insertion at `caret`; see `LaTeXEditing.newline`.
     static func newline(in text: NSString, caret: Int, indentUnit: String, closeEnvironments: Bool,
-                        rules: EnvironmentEditingRules = .conventional) -> NewlineInsertion {
-        LaTeXEditing.newline(in: text, caret: caret, indentUnit: indentUnit, closeEnvironments: closeEnvironments, rules: rules)
+                        rules: EnvironmentEditingRules = .conventional, native: String? = nil) -> NewlineInsertion {
+        LaTeXEditing.newline(in: text, caret: caret, indentUnit: indentUnit, closeEnvironments: closeEnvironments, rules: rules, native: native)
     }
 
     static func templateContinuation(in text: NSString, caret: Int, linePrefix prefix: String,
