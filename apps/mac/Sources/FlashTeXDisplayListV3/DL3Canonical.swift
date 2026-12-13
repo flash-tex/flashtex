@@ -99,6 +99,7 @@ public enum DL3Canonical {
             case .shading(let m, let d): o += "sh \(m) \(String(decoding: d, as: UTF8.self))\n"
             case .fillAlpha(let a): o += "ca \(b(a))\n"
             case .strokeAlpha(let a): o += "CA \(b(a))\n"
+            case .softMask(let f, let m): o += "smask \(f) \(m)\n"
             }
         }
         for l in p.links {

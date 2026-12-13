@@ -33,6 +33,9 @@ public enum DL3 {
     /// The `HELLO` `accept` entry for FILL_ALPHA and STROKE_ALPHA alone
     /// (§11.3): an ExtGState's `ca` and `CA` (pgf's opacity).
     public static let alphaCapability = "alpha"
+    /// The `HELLO` `accept` entry for SOFT_MASK (§4.10): a luminosity
+    /// `/SMask` (pgf's fadings, beamer's shadows).
+    public static let softMaskCapability = "soft-mask"
     /// The host capability (`HELLO.capabilities`) for `TRIM`: the client
     /// sends TRIM only to a host that lists it.
     public static let trimCapability = "trim-v1"
@@ -173,6 +176,10 @@ public enum DL3Item: Equatable, Sendable {
     /// here on, graphics state as the colours are (§11.3, `accept` `alpha`).
     case fillAlpha(Double)
     case strokeAlpha(Double)
+    /// From here on, what is painted is masked by the luminosity of FORM
+    /// `form` drawn under matrix `matrix` on black, clipped to its box
+    /// (§4.10, `accept` `soft-mask`); graphics state.
+    case softMask(form: UInt32, matrix: UInt32)
 }
 
 public struct DL3Stroke: Equatable, Sendable {
@@ -344,7 +351,7 @@ public struct DL3Page: Equatable, Sendable {
             switch it {
             case .path(let n), .clip(let n):
                 if Int(n) >= p.paths.count { throw DL3Error("item names path \(n) of \(p.paths.count)") }
-            case .matrix(let n), .image(_, let n), .form(_, let n), .shading(let n, _):
+            case .matrix(let n), .image(_, let n), .form(_, let n), .shading(let n, _), .softMask(_, let n):
                 if Int(n) > p.matrices.count { throw DL3Error("item names matrix \(n) of \(p.matrices.count)") }
             case .unsupported(let n):
                 if Int(n) >= p.unsupported.count { throw DL3Error("item names unsupported entry \(n)") }
@@ -418,6 +425,7 @@ public struct DL3Page: Equatable, Sendable {
             case 0x0E: out.append(.unsupported(try d.u32()))
             case 0x11: out.append(.fillAlpha(try d.f64()))
             case 0x12: out.append(.strokeAlpha(try d.f64()))
+            case 0x15: out.append(.softMask(form: try d.u32(), matrix: try d.u32()))
             case 0x14:
                 let m = try d.u32()
                 let n = Int(try d.u32())

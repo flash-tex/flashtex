@@ -435,7 +435,7 @@ public struct DL3PreparedPage: @unchecked Sendable {
             case .span(let s): span = s
             case .glyph:
                 if added != span { set.insert(span); added = span }
-            case .form(let id, _):
+            case .form(let id, _), .softMask(let id, _):
                 if !ids.contains(id) { ids.append(id) }
             default: break
             }
@@ -721,9 +721,12 @@ public enum DL3Renderer {
     /// `tile`: the context is a tile of the page raster (`rasterizeTile`):
     /// items outside it are skipped and glyph origins and rule edges are
     /// handed over as the whole page rounds them. `cull`: see `draw`.
+    /// `pageSize`: the page's (bp) when this is a form it draws; nil, this
+    /// stream's box.
     static func drawStream(_ prepared: DL3PreparedPage, forms: [UInt32: DL3PreparedPage], in ctx: CGContext, depth: Int,
-                           appearance: DL3Appearance = .light, tile: Tile? = nil, cull: [CGRect] = []) {
+                           appearance: DL3Appearance = .light, tile: Tile? = nil, cull: [CGRect] = [], pageSize: CGSize? = nil) {
         let page = prepared.page
+        let pageSize = pageSize ?? CGSize(width: page.box[2] - page.box[0], height: page.box[3] - page.box[1])
         let H = page.box[3]
         let black = color([0], appearance)
         var gs = GState(fill: black, stroke: black, textRender: 0, textFill: appearance == .dark ? color([0], appearance, text: true) : nil)
@@ -897,7 +900,7 @@ public enum DL3Renderer {
                 // A form starts from the graphics state where it is drawn (PDF `Do`),
                 // but its items set their own colours; mirror the current ones.
                 ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
-                drawStream(form, forms: forms, in: ctx, depth: depth + 1, appearance: appearance)
+                drawStream(form, forms: forms, in: ctx, depth: depth + 1, appearance: appearance, pageSize: pageSize)
                 ctx.restoreGState()
                 lastFont = nil
                 ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
@@ -922,6 +925,9 @@ public enum DL3Renderer {
             case .strokeAlpha(let a):
                 gs.strokeAlpha = a
                 gs.stroke = alpha(gs.stroke.copy(alpha: 1) ?? gs.stroke, a); ctx.setStrokeColor(gs.stroke)
+            case .softMask(let id, let m):
+                guard depth < 16, let form = forms[id] else { continue }
+                softMask(form, matrix: affine(page.matrix(m)), forms: forms, depth: depth, pageSize: pageSize, in: ctx)
             case .matrix(let n):
                 let m = page.matrix(n)
                 glyphMatrix = CGAffineTransform(a: m.a, b: m.b, c: m.c, d: m.d, tx: 0, ty: 0)
@@ -943,6 +949,38 @@ public enum DL3Renderer {
                 ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
             }
         }
+    }
+
+    /// SOFT_MASK (§4.10): Core Graphics paints a PDF's luminosity soft mask
+    /// as the group drawn in device space on black, in DeviceGray, its box
+    /// clipped without antialiasing (what it draws inside is antialiased as
+    /// anywhere), the samples then the alpha of what is painted. Of the box,
+    /// it keeps no more than the page's width and height, in the group's
+    /// units, from the box's lower left corner: a group wider than the page
+    /// placed left of it (beamer's headline shadows) masks nothing past the
+    /// page's width from its left edge (measured against Core Graphics'
+    /// rendering of pgf's fadings and of synthetic masks at several CTMs).
+    /// Here that mask is a clip of the context (graphics state: RESTORE
+    /// ends it).
+    static func softMask(_ form: DL3PreparedPage, matrix: CGAffineTransform, forms: [UInt32: DL3PreparedPage], depth: Int,
+                         pageSize: CGSize, in ctx: CGContext) {
+        let dev = ctx.ctm
+        let (w, h) = (ctx.width, ctx.height)
+        guard w > 0, h > 0, let g = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                              space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
+        g.setFillColor(gray: 0, alpha: 1)
+        g.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        g.concatenate(dev)
+        g.concatenate(matrix)
+        g.setShouldAntialias(false)
+        let b = form.page.box
+        g.clip(to: CGRect(x: b[0], y: b[1], width: min(b[2] - b[0], pageSize.width), height: min(b[3] - b[1], pageSize.height)))
+        g.setShouldAntialias(true)
+        drawStream(form, forms: forms, in: g, depth: depth + 1, appearance: .light, pageSize: pageSize)
+        guard let mask = g.makeImage() else { return }
+        ctx.concatenate(dev.inverted())
+        ctx.clip(to: CGRect(x: 0, y: 0, width: w, height: h), mask: mask)
+        ctx.concatenate(dev)
     }
 
     /// The one-page PDFs SHADING items are drawn from, by dictionary.

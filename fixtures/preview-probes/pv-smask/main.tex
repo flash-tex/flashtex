@@ -1,0 +1,34 @@
+% Preview probe pv-smask (lane ph-deck, 2026-12-12): soft masks. pgf's
+% fadings set `/SMask << /S /Luminosity /G n 0 R >>`, the group a form
+% XObject drawing a grey shading (pgfsys-pdftex.def); beamer's shadowed
+% blocks use the same for their shadows. The display list sends SOFT_MASK
+% (display-list-v3 §4.10), the pages again once pgf's ExtGState is written.
+%  p1  path fadings (east, north, a circle) on fills, a scope fading over
+%      text and a stroke; the mask ends with the scope
+%  p2  a fading under opacity, and two fadings in a row
+\documentclass{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{tikz}
+\usetikzlibrary{fadings}
+\pagestyle{empty}
+\begin{document}
+Soft masks on page one.
+
+\begin{tikzpicture}
+\fill[blue, path fading=east] (0,0) rectangle (4,2);
+\fill[red, path fading=north] (5,0) rectangle (7,2);
+\fill[green!50!black, path fading=fuzzy ring 15 percent] (9,1) circle (1);
+\begin{scope}[scope fading=south]
+  \fill[orange] (0,-3) rectangle (6,-1);
+  \node[font=\Huge] at (3,-2) {Faded};
+  \draw[line width=3pt] (0,-3) -- (6,-1);
+\end{scope}
+\fill[black] (7,-3) rectangle (8,-1);
+\end{tikzpicture}
+\newpage
+\begin{tikzpicture}
+\fill[blue, opacity=0.5, path fading=west] (0,0) rectangle (4,2);
+\fill[red, path fading=east] (1,1) rectangle (5,3);
+\fill[blue, path fading=south] (2,-1) rectangle (6,1);
+\end{tikzpicture}
+\end{document}

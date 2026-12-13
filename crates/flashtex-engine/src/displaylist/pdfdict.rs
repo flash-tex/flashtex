@@ -319,9 +319,11 @@ pub fn ext_gstates(resources: &[u8]) -> Option<ExtGStates> {
 
 /// The graphics state parameters `/<name>` of `dict` (an ExtGState
 /// dictionary's bytes, `<< … >>`) sets, or why the display list cannot
-/// carry them: of an ExtGState, v3 carries `ca` and `CA`, and the defaults
-/// of `Type`, `SMask` (`/None`), `BM` (`/Normal`, `/Compatible`) and `AIS`
-/// (`false`); any other key, or another value, is the reason (`gs /SMask`).
+/// carry them: of an ExtGState, v3 carries `ca`, `CA` and a luminosity
+/// `SMask` (`/S /Luminosity` and `/G`, no `/BC` or `/TR`) or `/None`, and
+/// the defaults of `Type`, `BM` (`/Normal`, `/Compatible`) and `AIS`
+/// (`false`); any other key, or another value, is the reason (`gs /BM`,
+/// `gs /SMask /Alpha`).
 pub fn ext_gstate(dict: &[u8], name: &[u8]) -> Result<super::interp::ExtG, String> {
     let mut p = P { s: dict, i: 0 };
     let all = match p.value(0) {
@@ -343,7 +345,26 @@ pub fn ext_gstate(dict: &[u8], name: &[u8]) -> Result<super::interp::ExtG, Strin
                 g.stroke_alpha = Some(*a);
                 true
             }
-            (b"SMask", V::Name(m)) => m == b"None",
+            (b"SMask", V::Name(m)) => {
+                g.soft_mask = Some(None);
+                m == b"None"
+            }
+            (b"SMask", V::Dict(m, _)) => {
+                let mut group = None;
+                for (k, v) in m {
+                    match (&k[..], v) {
+                        (b"Type", V::Name(t)) if t == b"Mask" => {}
+                        (b"S", V::Name(s)) if s == b"Luminosity" => {}
+                        (b"G", V::Ref(n)) => group = Some(*n),
+                        (b"S", V::Name(s)) => {
+                            return Err(format!("gs /SMask /{}", String::from_utf8_lossy(s)))
+                        }
+                        _ => return Err(format!("gs /SMask /{}", String::from_utf8_lossy(k))),
+                    }
+                }
+                g.soft_mask = Some(group);
+                group.is_some()
+            }
             (b"BM", V::Name(m)) => m == b"Normal" || m == b"Compatible",
             (b"AIS", V::Bool(b)) => !b,
             _ => false,
@@ -387,25 +408,40 @@ mod tests {
         assert_eq!(
             ext_gstate(obj, b"pgf@CA0.03"),
             Ok(ExtG {
-                fill_alpha: None,
-                stroke_alpha: Some(0.03)
+                stroke_alpha: Some(0.03),
+                ..ExtG::default()
             })
         );
         assert_eq!(
             ext_gstate(obj, b"pgf@ca0"),
             Ok(ExtG {
                 fill_alpha: Some(0.0),
-                stroke_alpha: None
+                ..ExtG::default()
             })
         );
         assert_eq!(
             ext_gstate(obj, b"b"),
             Ok(ExtG {
                 fill_alpha: Some(0.5),
-                stroke_alpha: Some(0.25)
+                stroke_alpha: Some(0.25),
+                soft_mask: Some(None)
             })
         );
-        assert_eq!(ext_gstate(obj, b"pgfsmask11"), Err("gs /SMask".into()));
+        assert_eq!(
+            ext_gstate(obj, b"pgfsmask11"),
+            Ok(ExtG {
+                soft_mask: Some(Some(11)),
+                ..ExtG::default()
+            })
+        );
+        assert_eq!(
+            ext_gstate(b"<</a<</SMask<</S/Alpha/G 4 0 R>>>>>>", b"a"),
+            Err("gs /SMask /Alpha".into())
+        );
+        assert_eq!(
+            ext_gstate(b"<</a<</SMask<</S/Luminosity/G 4 0 R/BC[1]>>>>>>", b"a"),
+            Err("gs /SMask /BC".into())
+        );
         assert_eq!(ext_gstate(obj, b"missing"), Err("gs".into()));
         assert_eq!(
             ext_gstate(b"<</a<</BM/Multiply>>>>", b"a"),
