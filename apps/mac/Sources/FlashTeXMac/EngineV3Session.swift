@@ -2067,7 +2067,11 @@ final class EngineV3Session {
             pageSizes[index] = CGSize(width: p.widthPt, height: p.heightPt)
             glyphIndexes.invalidate(index)
             pageInstalls &+= 1
-            stale.remove(index)
+            // The pill's count follows (#2816): the page's view shows it
+            // current at once (`pageArrived`), and the pill kept the count
+            // from the last `markStale` -- "1151 stale pages" through a whole
+            // cold run while the pages on screen were current.
+            if stale.remove(index) != nil, staleCount != stale.count { staleCount = stale.count }
             pdfFallback[index] = nil
             if index >= pageCount {
                 let before = pageCount

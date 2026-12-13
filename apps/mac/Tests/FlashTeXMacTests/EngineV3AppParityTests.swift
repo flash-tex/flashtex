@@ -72,6 +72,28 @@ final class EngineV3AppParityTests: XCTestCase {
         return try DL3Document(frames: Array(Data(contentsOf: url))).orderedPages
     }
 
+    /// #2816: the pill's stale count follows the pages as they arrive. A
+    /// compile that restarts the ids (`keep: false`, a cold run) marks every
+    /// page stale; each page it sends is current at once on screen, but the
+    /// count stayed at the last `markStale` ("1151 stale pages" through the
+    /// whole run, with only the tail framed stale).
+    func testTheStaleCountFollowsThePagesAsTheyArrive() throws {
+        let pages = try pagesFixture()
+        XCTAssertGreaterThanOrEqual(pages.count, 3)
+        let model = v3Model()
+        defer { model.engineV3Enabled = false }
+        let s = model.engineV3
+        for p in pages.prefix(3) { s.handle(.page(p, compileID: 1, timing: .init(), image: nil)) }
+        XCTAssertEqual(s.staleCount, 0)
+        s.handle(.started(.object(["id": .int(2), "keep": .bool(false)])))
+        XCTAssertEqual(s.staleCount, 3, "a compile that restarts the ids: every page on screen is stale")
+        s.handle(.page(pages[0], compileID: 2, timing: .init(), image: nil))
+        XCTAssertEqual(s.staleCount, 2, "page 1 is current again")
+        s.handle(.page(pages[1], compileID: 2, timing: .init(), image: nil))
+        XCTAssertEqual(s.staleCount, 1)
+        XCTAssertEqual(s.stale, [2])
+    }
+
     // MARK: A13 crash limit, A14 retry
 
     /// A host that dies on every compile but slowly (a malformed font in the
