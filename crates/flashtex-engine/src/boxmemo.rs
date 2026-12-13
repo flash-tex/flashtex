@@ -1901,6 +1901,21 @@ thread_local! {
     static SPAN_FORWARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// A stored image was put into `g`: the host's S₀ or S₁, read from a file
+/// that any process may have written (`host::read_s0`,
+/// `host::s1::File::load_into`). The image holds its writer's version
+/// words, and a version is a number of the process that took it
+/// (`fresh_version` counts from 1 in each): here it would be equal to a
+/// version this process gives another state, the first font change after
+/// an open at the latest (it gave `next_version` its first number, which
+/// was the stored one's), and a call recorded before the change replayed
+/// after it. So the state just read is named afresh, before its checkpoint
+/// is taken: nothing this process recorded describes it (lane F-FONTKEY).
+pub fn opened(g: &mut Globals) {
+    g.bm_font_version = fresh_version();
+    g.bm_hyph_version = fresh_version();
+}
+
 pub fn after_restore(g: &mut Globals) {
     // (the word space is another state: §12.4's entries say nothing of it)
     seen_clear();
@@ -4010,7 +4025,13 @@ impl Globals {
     /// about a third of an edited page's instructions there (lane
     /// EDITED-PAGE). A read past the call anywhere else -- a primitive's
     /// look-ahead, a macro's parameters, an expansion's scan -- still
-    /// abandons it (`flashtex_bm_next`).
+    /// abandons it, here: `get_next` goes on to read the token after the
+    /// call. `flashtex_bm_next`'s level test alone missed one that came
+    /// from a parameter of the macro the call is in (`\\let#1= ` as the
+    /// body's end, called as `\\measure\\x#1`, expl3's `\\cs_set_eq:NN`): its
+    /// `out_param` pushes the argument's list at the body's old level, and
+    /// the recording took the value `\\let` read there as its own (lane
+    /// AUDIT-MATH).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_popped(&mut self) {
@@ -4022,12 +4043,13 @@ impl Globals {
         else {
             return;
         };
-        if self.input_ptr < base
-            && self.bm_at_switch
-            && self.expand_depth_count == 0
-            && self.scanner_status == k::normal
-        {
-            self.bm_finish(None);
+        if self.input_ptr < base {
+            if self.bm_at_switch && self.expand_depth_count == 0 && self.scanner_status == k::normal
+            {
+                self.bm_finish(None);
+            } else {
+                self.bm_abort("Level");
+            }
         }
     }
 
@@ -4935,14 +4957,29 @@ impl Globals {
             // before an auto kern there, through `save_tail`)
             let start_tail = self.bm_with_rec(|r| r.start.tail).unwrap_or(0);
             !(self.nest_ptr == outer && self.cur_list.tail_field == start_tail)
-        } else if c == k::make_box {
-            if chr == k::vsplit_code {
-                false
-            } else if chr == k::last_box_code {
-                self.nest_ptr > outer
-            } else {
-                true
-            }
+        } else {
+            // (`\\lastbox` and `\\vsplit`: `flashtex_bm_begin_box`, which
+            // `\\setbox`, `\\raise` and the other box contexts reach too)
+            true
+        };
+        if !ok {
+            self.bm_abort("Command");
+        }
+    }
+
+    /// `begin_box`, during a recording, for every box context: a command
+    /// (`\\lastbox`), `\\setbox`, `\\raise` and kin, `\\leaders`. `\\vsplit`
+    /// is refused; `\\lastbox` may take a box only off a list the call made
+    /// (tex.web §1080: the box leaves the list, and `\\setbox` may free it
+    /// at the end of a group).
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_begin_box(&mut self) {
+        let outer = self.bm_with_rec(|r| r.start.nest_ptr).unwrap_or(i32::MAX);
+        let ok = if self.cur_chr == k::vsplit_code {
+            false
+        } else if self.cur_chr == k::last_box_code {
+            self.nest_ptr > outer
         } else {
             true
         };

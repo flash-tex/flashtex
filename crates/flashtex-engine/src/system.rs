@@ -1974,6 +1974,13 @@ pub fn texmf_var(var: &str) -> Option<String> {
         .ok()
 }
 
+/// kpathsea's `kpse_out_name_ok_silent` on the run's own kpathsea
+/// instance (texmf.cnf's `openout_any`), for the XeTeX engine, which
+/// prints the refusal under its own `argv[0]` (#2453).
+pub fn out_name_ok_silent(name: &str) -> bool {
+    with_resolver(|r| r.name_ok_silent(name, true))
+}
+
 /// texmf.cnf's yes/no settings as web2c's `texmf_yesno` reads them: true
 /// if the value starts with `1`, `y` or `t`.
 pub fn texmf_yesno(var: &str) -> bool {
@@ -2190,6 +2197,19 @@ pub fn find_input(name: &str) -> Option<String> {
 /// `kpse_find_file(name, format)`, for the C parts (font map files, ...).
 pub fn find_file(name: &str, format: Format) -> Option<String> {
     let p = resolve(name, format);
+    if let Some(p) = &p {
+        read_set_open(p);
+    }
+    p
+}
+
+/// `kpse_find_file(name, format, true)`, as web2c's `open_input` asks for
+/// every file but a TeX input: when the file is not found, kpathsea runs
+/// the format's mktex script (`mktextfm` for a font metric file), takes
+/// what it made, and notes a failure in `missfont.log`. For the XeTeX
+/// port's `open_input` (this engine's own is `Globals::input_path`).
+pub fn find_file_must_exist(name: &str, format: Format) -> Option<String> {
+    let p = resolve_ex(name, format, true);
     if let Some(p) = &p {
         read_set_open(p);
     }
@@ -3623,11 +3643,8 @@ impl Globals {
             "{BANNER}{WEB2C_VERSION} {}",
             crate::resolver::kpathsea_version()
         );
-        for b in s.bytes() {
-            self.str_pool[self.pool_ptr as usize] = b as _;
-            self.pool_ptr += 1;
-        }
-        self.pdftex_banner = self.make_string();
+        // `pdftexbanner = maketexstring(s)`
+        self.pdftex_banner = self.make_tex_string(s.as_bytes());
     }
 
     /// The TCX file's name, as found, into the log (`fputs` in tex.ch).
@@ -3716,30 +3733,13 @@ impl Globals {
         let full = FULL_NAME_OF_FILE
             .with(|f| f.borrow().clone())
             .unwrap_or_default();
-        if full.is_empty() {
-            let mut s = 256;
-            while s < self.str_ptr && self.str_start[s as usize + 1] != self.str_start[s as usize] {
-                s += 1;
-            }
-            return s;
-        }
-        for b in full.bytes() {
-            self.str_pool[self.pool_ptr as usize] = b as _;
-            self.pool_ptr += 1;
-        }
-        self.make_string()
+        self.make_tex_string(full.as_bytes())
     }
 
     /// texmfmp.c's `getjobname`: `-jobname`, else `s`.
     pub fn get_job_name(&mut self, s: i32) -> i32 {
         match run().job_name {
-            Some(j) => {
-                for b in j.bytes() {
-                    self.str_pool[self.pool_ptr as usize] = b as _;
-                    self.pool_ptr += 1;
-                }
-                self.make_string()
-            }
+            Some(j) => self.make_tex_string(j.as_bytes()),
             None => s,
         }
     }
@@ -5095,9 +5095,43 @@ pub struct ReadLog {
     /// it still holds the entry; an entry it does not know is added again,
     /// which only makes the check stricter).
     dir_at: std::sync::Arc<std::collections::HashMap<String, usize>>,
+    /// The names in the working directory just before the run's first
+    /// external command (`\write18`, a pipe), `None` before one ran (or
+    /// when the directory could not be listed): what [`ReadLog::scratch`]
+    /// tells a command's scratch file by.
+    pub shell_before: Option<std::sync::Arc<std::collections::HashSet<String>>>,
 }
 
 impl ReadLog {
+    /// Whether `path`, which the run read, is a scratch file of the
+    /// external commands it ran (minted's `_<hash>.config.minted`, which
+    /// `latexminted config` writes, the run `\input`s and `latexminted
+    /// cleanconfig` deletes): a file directly in the working directory that
+    /// was not there before the run's first external command, that the run
+    /// never opened for output, and that is gone now. The run found nothing
+    /// there before its commands ran and leaves nothing there: as latexmk
+    /// sees it (a source's state before the run against after it), the file
+    /// did not change, and a run of the same tracked inputs makes and reads
+    /// it again the same way. What it held came from the commands, whose
+    /// inputs are the run's own files (tracked) and what no journal tracks
+    /// for any command (DESIGN.md §4.5: a command is an L3 barrier).
+    pub fn scratch(&self, path: &str) -> bool {
+        let Some(before) = self.shell_before.as_ref() else {
+            return false;
+        };
+        let name = path.strip_prefix("./").unwrap_or(path);
+        if name.is_empty() || name.contains('/') || name.contains(std::path::MAIN_SEPARATOR) {
+            return false;
+        }
+        !before.contains(name)
+            && std::fs::symlink_metadata(name).is_err()
+            && !self
+                .outputs
+                .iter()
+                .any(|o| o.strip_prefix("./").unwrap_or(o) == name)
+            && known_content(path).is_none()
+    }
+
     /// `dir`'s entries, lower-cased (case-folded: `lookupproof::fold`) and
     /// sorted, listed once (a directory listed under the same signature
     /// before, by this run or an earlier one, is not listed again:
@@ -5643,6 +5677,16 @@ fn note_barrier(kind: &str) {
     READS.with(|r| {
         if let Some(log) = r.borrow_mut().as_mut() {
             log.barriers.push(kind.to_string());
+            if log.shell_before.is_none() {
+                // (once a run, before its first command: `ReadLog::scratch`)
+                log.shell_before = std::fs::read_dir(".").ok().map(|d| {
+                    std::sync::Arc::new(
+                        d.filter_map(|e| e.ok())
+                            .map(|e| e.file_name().to_string_lossy().into_owned())
+                            .collect(),
+                    )
+                });
+            }
         }
     })
 }
