@@ -503,6 +503,20 @@ final class EngineV3PagesView: NSView {
     @objc func scrolled() { updateVisible() }
     @objc func userScrolled() { session?.model?.caretFollow.userDidScrollPreview() }
 
+    /// A mouse wheel's scroll (#2814): a classic wheel's events have no
+    /// phase, and AppKit posts no live-scroll notification for them, so the
+    /// preview went on following the caret -- the next recompile (an outside
+    /// change on disk) put it back at the caret's page. Any wheel event with
+    /// a delta is the reader's scroll; only the first stops following (the
+    /// controller notes where the caret was, a walk of the buffer).
+    override func scrollWheel(with event: NSEvent) {
+        if event.scrollingDeltaY != 0 || event.scrollingDeltaX != 0,
+           let follow = session?.model?.caretFollow, follow.isArmed {
+            follow.userDidScrollPreview()
+        }
+        super.scrollWheel(with: event)
+    }
+
     // MARK: forward search (source → preview)
 
     private var followedToken = 0
