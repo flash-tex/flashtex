@@ -2351,7 +2351,7 @@ fn apply_changes(root: &Path, req: &Json, written: &mut Written) -> Result<(), S
             use std::os::fd::AsRawFd;
             // SAFETY: an open descriptor; F_GETFL has no other argument.
             let mode = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETFL) } & libc::O_ACCMODE;
-            if mode != libc::O_RDONLY {
+            if mode != libc::O_RDONLY && !in_place_writes() {
                 if let Ok(n) = crate::os::replace_at(&place.0, &place.1, Some(&f), &data) {
                     lap(1, &mut t);
                     let s = sig(&n);
@@ -2506,6 +2506,14 @@ fn same_content(f: &std::fs::File, d: &[u8]) -> Option<bool> {
 #[cfg(all(test, unix))]
 thread_local! {
     static BEFORE_WRITE_OPEN: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+}
+
+/// `FLASHTEX_INPLACE_WRITES=1`: `apply_changes` writes files in place, as
+/// before they were replaced by a rename (for A/B).
+#[cfg(unix)]
+fn in_place_writes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("FLASHTEX_INPLACE_WRITES").is_some_and(|v| v == "1"))
 }
 
 /// A file's directory and its name there (`apply_changes`).

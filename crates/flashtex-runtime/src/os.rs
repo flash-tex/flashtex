@@ -933,16 +933,17 @@ pub fn read_exact_at(f: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io:
 /// Replace the file `name` in directory `dir` with `data` in one step: a
 /// new file beside it (`.<name>.ftx-<pid>-<n>.tmp`) takes the bytes and
 /// `old`'s permission bits, its owner and group where the user may set
-/// them, and on macOS its ACL and extended attributes; it is `fsync`ed and
-/// renamed over `name`. A reader of `name` (the app's file watcher, an
+/// them, and on macOS its ACL and extended attributes, and is renamed
+/// over `name`. A reader of `name` (the app's file watcher, an
 /// editor, another tool) sees the old bytes or the new ones, never a file
 /// cut short or half written, which a rewrite in place shows: a file that
 /// gets shorter was cut and then written. Returns the new file, open: its
 /// `fstat` is the file now at `name`.
 ///
-/// The `fsync` is the plain one (on macOS not `F_FULLFSYNC`, which costs
-/// milliseconds a call, `formats::write_atomic_cache`): this runs at every
-/// edit the editor sends.
+/// No `fsync`: the rename alone is atomic for readers, which is what this
+/// is for. The files are the engine's working copies of the editor's text
+/// (the editor saves the user's files itself), written at every edit, so a
+/// crash that loses the last write loses nothing the editor does not hold.
 ///
 /// `Err(Unsupported)` where a rename would change what the name is: `old`
 /// has other hard links, which would keep the old bytes. On any error the
@@ -1033,8 +1034,6 @@ pub fn replace_at(
             // SAFETY: an open descriptor.
             check(unsafe { libc::fchmod(f.as_raw_fd(), (m.mode() & 0o7777) as libc::mode_t) })?;
         }
-        // SAFETY: an open descriptor.
-        check(unsafe { libc::fsync(f.as_raw_fd()) })?;
         // SAFETY: as for the open.
         check(unsafe {
             libc::renameat(dir.as_raw_fd(), tmp.as_ptr(), dir.as_raw_fd(), to.as_ptr())
