@@ -420,6 +420,44 @@ fn makeindex_runs_and_the_index_is_typeset() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// biblatex: the host runs the user's TeX Live biber on the `.bcf` and
+/// compiles again with its `.bbl`. On macOS that biber is a universal
+/// program whose loader needs `lipo -extract_family`, which macOS 26's
+/// `lipo` lacks; the host runs this machine's slice of it instead
+/// (`host::macho`).
+#[test]
+fn biber_runs_and_the_citations_resolve() {
+    if !tex_bin().is_some_and(|b| b.join("biber").is_file()) {
+        eprintln!("skipped: no TeX Live with biber");
+        return;
+    }
+    let host = start_host("biber", &[]);
+    let d = scratch("biber");
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\usepackage[backend=biber]{biblatex}
+\addbibresource{refs.bib}
+\begin{document}
+Knuth wrote \cite{knuth84}.
+\printbibliography
+\end{document}
+",
+    )
+    .unwrap();
+    std::fs::write(d.join("refs.bib"), BIB).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let dones = cy.events("done");
+    assert_eq!(dones.len(), 1, "{cy:?}");
+    assert_eq!(dones[0].str_field("tool"), Some("biber"));
+    assert_eq!(dones[0].str_field("status"), Some("ok"), "{cy:?}");
+    let bbl = String::from_utf8(std::fs::read(d.join("out/main.bbl")).unwrap()).unwrap();
+    assert!(bbl.contains("\\entry{knuth84}{book}"), "{bbl}");
+    assert_eq!(cy.dones.last().unwrap().str_field("cause"), Some("tools"));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// A document's first compile runs a second pass for its `.aux` (DESIGN.md
 /// §5.5), which typesets the pages again with the references resolved:
 /// the client must end up holding those pages, not the first pass's (the
