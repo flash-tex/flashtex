@@ -647,8 +647,10 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   for an edit typed while it runs: the host log shows each late key continuing it
   (`Some(false)`), so the edit waits for that pass to reach the edited page. The app's
   real-document gate, whose late keys come just after the first `DONE`, went from 74 s
-  to 31 s, not to typing speed. The likely reason, not yet confirmed, is that the pass
-  took S₀ again (`Before::s0_retaken`), and abandoning it would need the old S₀ put back.
+  to 31 s, not to typing speed. Reproduced at the host level (`dl3-keys --open-once
+  --delay-ms 1500`: 21 s a key), the debug log says why: that pass has no pending branch
+  (the complete run's checkpoints after S₀ are not kept when it starts), so there is no
+  checkpoint at the edit to go back to. Keeping them for this pass is the next step.
 - **Page-count shifts:** an edit that adds a page changes `\c@page` for the rest of
   the document, so the state never converges. That common case is handled by viewport
   first, not by convergence.
