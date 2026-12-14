@@ -98,6 +98,10 @@ final class EngineV3CaretMarkTests: XCTestCase {
             let want = EngineV3Session.lineAndColumn(byte: byte, in: text)
             XCTAssertEqual(got.line, want.0, "line at \(u)")
             XCTAssertEqual(got.col, want.1, "column at \(u)")
+            // The tableless scan (a compile in flight's text) agrees.
+            let scanned = EngineV3CaretPlace.place(u, in: ns)
+            XCTAssertEqual(scanned.line, got.line, "scanned line at \(u)")
+            XCTAssertEqual(scanned.col, got.col, "scanned column at \(u)")
         }
         XCTAssertEqual(table.place(4, in: ns).col, 7, "after a, é and the emoji: 1 + 2 + 4 bytes")
         XCTAssertEqual(table.place(3, in: ns).col, 3, "inside the emoji's surrogate pair: its start")
@@ -188,14 +192,13 @@ final class EngineV3CaretMarkTests: XCTestCase {
         _ = s
     }
 
-    /// A caret move alone (arrows, a click) is marked on the next run-loop
-    /// turn; an edit waits for the settle (150 ms) and is marked once, so
-    /// typing does not rebuild the caret page's glyph index on every key.
-    func testACaretMoveIsMarkedAtOnceAndTypingSettles() async throws {
+    /// A caret move alone (arrows, a click) and an edit are both marked on
+    /// the next run-loop turn: no settle (the 150 ms one left the band and
+    /// the bar behind the typed glyphs, the owner's report of 2026-12-13).
+    func testACaretMoveAndAnEditAreMarkedOnTheNextTurn() async throws {
         let (model, pages, window) = try await pane()
         defer { model.engineV3.stop(); window.contentView = nil }
         model.autoCompile = false
-        try await Task.sleep(nanoseconds: 400_000_000) // the first compile's settled mark has run
         let gamma = (Self.doc as NSString).range(of: "gamma").location
         model.caretUTF16 = gamma
         try await Task.sleep(nanoseconds: 30_000_000)
@@ -205,14 +208,33 @@ final class EngineV3CaretMarkTests: XCTestCase {
         let edited = Self.doc.replacingOccurrences(of: "Alpha", with: "Alpha x")
         model.caretUTF16 = gamma + 2
         model.updateActiveText(edited)
-        let typed = Date()
+        XCTAssertTrue(model.engineV3.caretMarkScheduled, "one hop, no timer")
         try await Task.sleep(nanoseconds: 30_000_000)
-        // (On a loaded runner the 30 ms sleep can outlast the settle itself: then "not yet" cannot be seen.)
-        if Date().timeIntervalSince(typed) < EngineV3Session.caretSettle * 0.8 {
-            XCTAssertEqual(pages.caretKey?.utf16, gamma, "typing: not yet, the mark waits for the settle")
-        }
-        try await waitUntil("the settled mark", timeout: 5) { pages.caretKey?.utf16 == gamma + 2 }
+        XCTAssertEqual(pages.caretKey?.utf16, gamma + 2, "typing: marked on the next turn too")
         XCTAssertNotNil(pages.caretMark)
+    }
+
+    /// Settings ▸ "Highlight the caret's line in the preview" off: no mark,
+    /// the layer hidden, and the reader thread installs every page itself;
+    /// on again, the mark is back. Caret following is a separate setting.
+    func testTheHighlightCanBeTurnedOff() async throws {
+        let (model, pages, window) = try await pane()
+        defer { EngineV3CaretMark.enabledOverride = nil; model.engineV3.stop(); window.contentView = nil }
+        let s = model.engineV3
+        let gamma = (Self.doc as NSString).range(of: "gamma").location
+        model.caretUTF16 = gamma
+        try await waitUntil("the mark", timeout: 5) { pages.caretMark != nil }
+        XCTAssertTrue(s.rasterPlan.defersInstall(0), "the caret's page is installed with its mark")
+        EngineV3CaretMark.enabledOverride = false
+        NotificationCenter.default.post(name: EngineV3CaretMark.preferenceChanged, object: nil)
+        XCTAssertNil(pages.caretMark)
+        XCTAssertTrue(pages.caretMarkLayer.isHidden)
+        XCTAssertFalse(s.rasterPlan.defersInstall(0), "off: nothing waits for main")
+        EngineV3CaretMark.enabledOverride = true
+        NotificationCenter.default.post(name: EngineV3CaretMark.preferenceChanged, object: nil)
+        XCTAssertNotNil(pages.caretMark)
+        XCTAssertFalse(pages.caretMarkLayer.isHidden)
+        XCTAssertTrue(EditorPreferences.defaultSnapshot.highlightCaretInPreview, "on by default")
     }
 
     // MARK: the edit window
@@ -423,6 +445,52 @@ final class EngineV3CaretMarkTests: XCTestCase {
         XCTAssertGreaterThan(s.caretMapsByWindow, mapped, "mapped by the compile's window")
         // Mid-word: the "e" of "more".
         try assertBar(pages, s, at: gamma + 3, of: typed, "inside the typed word")
+    }
+
+    /// The owner's report (2026-12-13, with a screenshot): while typing a
+    /// paragraph, the band over its lines and the caret bar trailed the
+    /// characters: the glyphs showed first and the highlight caught up
+    /// later. The mark is now worked out from the page that brings the
+    /// typed glyphs and committed in the same Core Animation transaction:
+    /// when that page's event has been applied the drawn mark is already
+    /// the one for the new page (no settle, no later hop). The delay from
+    /// the page's commit to the first draw of the final mark is printed.
+    func testTheMarkLandsWithTheTypedGlyphs() async throws {
+        try EngineV3TestHost.require()
+        let model = ShellModel()
+        model.replaceProject(entryText: Self.doc, named: "main.tex")
+        let (s, pages, tv, window) = try await editorPane(model, autoCompile: true)
+        defer { s.afterEvent = nil; s.stop(); window.contentView = nil }
+        let gamma = (Self.doc as NSString).range(of: "gamma").location
+        model.caretUTF16 = gamma
+        try await waitUntil("the mark at gamma", timeout: 5) { pages.caretKey?.utf16 == gamma }
+        try assertBar(pages, s, at: gamma, of: Self.doc, "compiled")
+        // Each event that brought page 0 (its glyphs are on the layer once
+        // it is applied): its content, when its bitmap was committed, and the mark drawn then.
+        var landed: [(hash: [UInt8], ns: UInt64, mark: EngineV3CaretMark?)] = []
+        pages.caretDrawLog = []
+        s.afterEvent = { out in
+            guard case .page(let p, _, _, let image) = out, p.page.index == 0 else { return }
+            landed.append((p.page.hash, image?.committedNs ?? MonotonicClock.nowNs(), pages.caretMark))
+        }
+        for (i, ch) in "more ".enumerated() {
+            s.nextKeystrokeNs = MonotonicClock.nowNs()
+            tv.insertText(String(ch), replacementRange: NSRange(location: gamma + i, length: 0))
+            model.updateActiveText(tv.string)
+            model.caretUTF16 = gamma + i + 1
+        }
+        let typed = tv.string
+        try await waitForCompiled(s, model, typed)
+        try await Task.sleep(nanoseconds: 500_000_000) // whatever mark work was still owed has run
+        let final = try XCTUnwrap(pages.caretMark, "a mark after the typing")
+        try assertBar(pages, s, at: gamma + 5, of: typed, "the caret after the typed word")
+        let hash = try XCTUnwrap(s.pages[0]?.page.hash)
+        let brought = try XCTUnwrap(landed.first { $0.hash == hash }, "the event that brought the typed glyphs")
+        let drawn = try XCTUnwrap(pages.caretDrawLog?.first { $0.mark == final }, "the final mark was drawn")
+        let delayMs = (Double(drawn.ns) - Double(brought.ns)) / 1e6
+        print("CARET-HL glyphs-to-highlight delay: \(String(format: "%.3f", delayMs)) ms (negative: drawn before the shared commit)")
+        XCTAssertEqual(brought.mark, final, "the mark was already the new one when the page with the typed glyphs landed")
+        XCTAssertLessThanOrEqual(delayMs, 0, "the highlight never trails the glyphs")
     }
 
     /// LIVE-30MS: the fast path's anchored splices (EngineV3Edits.fastSplice)

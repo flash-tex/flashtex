@@ -44,10 +44,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
-      # texlive/texlive:latest-medium as of 2026-09-27 (TeX Live 2026, pdfTeX
+      # texlive/texlive:latest-medium as of 2026-12-06 (TeX Live 2026, pdfTeX
       # 1.40.29), as in ci.yml's engine-parity-hosted. See
       # .github/actions/texlive-2026.
-      TEXLIVE_IMAGE: texlive/texlive@sha256:961215b30a17099ee677cedbb9163fe755ebca1d7e8b0b9fa73248a2f53bd198
+      TEXLIVE_IMAGE: texlive/texlive@sha256:30fe2ba10175996c10d72832a65e40efab83e97b622b2dec9a6bd769928b4608
       PR: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
