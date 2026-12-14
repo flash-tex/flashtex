@@ -2207,8 +2207,10 @@ fn give_back_free_memory() {
 /// end up holding exactly these bytes, which the engine then reads like
 /// any file. `written` keeps what the host wrote last: while a file's stat
 /// signature is still the one the host left, its bytes come from there
-/// instead of a read, and an edit rewrites the file from the edit on
-/// (truncated or extended to the new length) rather than all of it.
+/// instead of a read. A file's new bytes go to a file beside it, renamed
+/// over it (`os::replace_at`), so a reader sees the old bytes or the new;
+/// where that cannot be done, an edit rewrites the file in place from the
+/// edit on (truncated or extended to the new length).
 #[cfg(not(unix))]
 fn apply_changes(_: &Path, req: &Json, _: &mut Written) -> Result<(), String> {
     if ["buffers", "edits"].iter().any(|k| {
@@ -2263,7 +2265,9 @@ fn apply_changes(root: &Path, req: &Json, written: &mut Written) -> Result<(), S
     // write-only if it may be written (`0o222`: its bytes then unknown, a
     // buffer writes the whole file, as on main), else read-only (a buffer
     // that changes nothing is still taken, a write fails).
-    let open = |rel: &Path, create: bool| -> std::io::Result<std::fs::File> {
+    // (with the directory it was opened in and its name there: where a
+    // write renames its new bytes over it, `write_from`)
+    let open = |rel: &Path, create: bool| -> std::io::Result<(std::fs::File, Place)> {
         #[cfg(test)]
         BEFORE_WRITE_OPEN.with(|hook| {
             let call = hook.borrow_mut().take();
@@ -2272,10 +2276,10 @@ fn apply_changes(root: &Path, req: &Json, written: &mut Written) -> Result<(), S
             }
         });
         let creat = if create { sys::O_CREAT } else { 0 };
-        let f = match server::open_confined(&root_fd, rel, sys::O_RDWR | creat) {
+        let (dir, name, f) = match server::open_confined_in(&root_fd, rel, sys::O_RDWR | creat) {
             Err(e) if e.raw_os_error() == Some(libc::EACCES) => {
-                server::open_confined(&root_fd, rel, sys::O_WRONLY | creat)
-                    .or_else(|_| server::open_confined(&root_fd, rel, sys::O_RDONLY))
+                server::open_confined_in(&root_fd, rel, sys::O_WRONLY | creat)
+                    .or_else(|_| server::open_confined_in(&root_fd, rel, sys::O_RDONLY))
                     .map_err(|_| e)?
             }
             r => r?,
@@ -2283,7 +2287,7 @@ fn apply_changes(root: &Path, req: &Json, written: &mut Written) -> Result<(), S
         if !f.metadata()?.is_file() {
             return Err(std::io::Error::other("not a regular file"));
         }
-        Ok(f)
+        Ok((f, (dir, name)))
     };
     // The bytes of `f` (the file at `path`) now, with its signature taken
     // before they were read or compared: the host's copy while the file is
@@ -2313,8 +2317,13 @@ fn apply_changes(root: &Path, req: &Json, written: &mut Written) -> Result<(), S
         f.read_to_end(&mut data)?;
         Ok((Arc::new(data), now))
     };
-    // Write `data` to `f` (the file at `path`), whose bytes before `from`
-    // are already these and whose length is `old` (when known). The length
+    // Write `data` to `f` (the file at `path`, `place` in its directory).
+    // Whole, to a new file renamed over it (`os::replace_at`): a reader
+    // never sees the file cut short or half written. Where that cannot be
+    // done (a file with other hard links, a directory the user may not
+    // write, a file opened read-only, which then fails as before) in place:
+    // `f`'s bytes before `from` are already these and its length is `old`
+    // (when known). The length
     // is set only where the write leaves it wrong: a file that grows grows
     // by the write (lane T7-MARGIN). A file that gets shorter is cut at the
     // 16 KB boundary at or before its new end, and written from there (or
@@ -2324,6 +2333,7 @@ fn apply_changes(root: &Path, req: &Json, written: &mut Written) -> Result<(), S
     // it was 0.2 ms slower; to a 16 KB boundary it took 0.04 ms (lane
     // T7-HEADROOM, Mac run 2).
     let write_from = |f: std::fs::File,
+                      place: Place,
                       path: &Path,
                       data: Vec<u8>,
                       from: usize,
@@ -2338,6 +2348,18 @@ fn apply_changes(root: &Path, req: &Json, written: &mut Written) -> Result<(), S
         };
         lap(0, &mut t);
         let r = (|| {
+            use std::os::fd::AsRawFd;
+            // SAFETY: an open descriptor; F_GETFL has no other argument.
+            let mode = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETFL) } & libc::O_ACCMODE;
+            if mode != libc::O_RDONLY {
+                if let Ok(n) = crate::os::replace_at(&place.0, &place.1, Some(&f), &data) {
+                    lap(1, &mut t);
+                    let s = sig(&n);
+                    drop((n, f));
+                    lap(3, &mut t);
+                    return Ok(s);
+                }
+            }
             let n = data.len() as u64;
             let r = match old {
                 Some(o) if o <= data.len() => {
@@ -2383,19 +2405,20 @@ fn apply_changes(root: &Path, req: &Json, written: &mut Written) -> Result<(), S
         let p = b.str_field("path").ok_or("a buffer needs path")?;
         let text = b.str_field("text").ok_or("a buffer needs text")?;
         let path = target(p)?;
-        let mut f = open(Path::new(p), true).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (mut f, place) =
+            open(Path::new(p), true).map_err(|e| format!("{}: {e}", path.display()))?;
         match current(&mut f, &path, written) {
             Ok((d, Some(s))) if d.as_slice() == text.as_bytes() => {
                 written.insert(path, (s, d));
             }
             Ok((d, None)) if d.as_slice() == text.as_bytes() => {}
-            _ => write_from(f, &path, text.as_bytes().to_vec(), 0, None, written)?,
+            _ => write_from(f, place, &path, text.as_bytes().to_vec(), 0, None, written)?,
         }
     }
     for e in req.get("edits").and_then(Json::as_array).unwrap_or(&[]) {
         let p = e.str_field("path").ok_or("an edit needs path")?;
         let path = target(p)?;
-        let mut f = open(Path::new(p), false).map_err(|x| format!("{p}: {x}"))?;
+        let (mut f, place) = open(Path::new(p), false).map_err(|x| format!("{p}: {x}"))?;
         let (d, now) = current(&mut f, &path, written).map_err(|x| format!("{p}: {x}"))?;
         let at = e.int_field("offset").ok_or("an edit needs offset")?;
         let del = e.int_field("delete").unwrap_or(0);
@@ -2438,7 +2461,7 @@ fn apply_changes(root: &Path, req: &Json, written: &mut Written) -> Result<(), S
                 (n, Some(d))
             }
         };
-        write_from(f, &path, d, at, Some(old), written)?;
+        write_from(f, place, &path, d, at, Some(old), written)?;
         if let (true, Some(p)) = (edited, &pre) {
             crate::system::note_known_edit(&path, p.clone(), at, del, ins.len());
         }
@@ -2484,6 +2507,10 @@ fn same_content(f: &std::fs::File, d: &[u8]) -> Option<bool> {
 thread_local! {
     static BEFORE_WRITE_OPEN: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
 }
+
+/// A file's directory and its name there (`apply_changes`).
+#[cfg(unix)]
+type Place = (std::fs::File, std::ffi::OsString);
 
 /// Where `apply_changes` cuts a file that gets shorter: a multiple of
 /// this (arm64 macOS's page; APFS's blocks are 4 KB).
@@ -2969,15 +2996,15 @@ mod tests {
         let (_, held) = written.get(&path).unwrap();
         assert_eq!(held.as_slice(), b"<ONE! TWO THREE\n");
         // Under a signature taken after the tick the bytes are not compared
-        // (the cost of an edit): a copy put in its place is used as it is,
-        // and only the edit's bytes are written.
+        // (the cost of an edit): a copy put in its place is used as it is
+        // (the file then replaced by it, edited).
         let (mut s, copy) = written.remove(&path).unwrap();
         s.racy = false;
         let stale = b"<one! two three\n".to_vec();
         assert_eq!(stale.len(), copy.len());
         written.insert(path.clone(), (s, std::sync::Arc::new(stale)));
         super::apply_changes(&dir, &edit(16, ">"), &mut written).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"<ONE! TWO THREE\n>");
+        assert_eq!(std::fs::read(&path).unwrap(), b"<one! two three\n>");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3349,6 +3376,84 @@ mod tests {
         }
         assert_eq!(std::fs::read(&ro).unwrap(), b"fixed\n");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A file the host rewrites shorter is never seen cut short by a
+    /// reader meanwhile (lane flake-kept): written in place it was cut
+    /// (to 0, under 16 KB) and then written, and a reader between saw an
+    /// empty file. Its mode and a link to it stay as they were.
+    #[cfg(unix)]
+    #[test]
+    fn a_reader_never_sees_a_shrinking_file_cut_short() {
+        use flashtex_display_list::json::{obj, s as js, Json};
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let root = std::env::temp_dir().join(format!("ftx-shrink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("main.tex");
+        let start = "x".repeat(6000) + "\n";
+        std::fs::write(&path, &start).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink("main.tex", root.join("link.tex")).unwrap();
+        const EDITS: usize = 400;
+        let least = start.len() - EDITS;
+        let stop = Arc::new(AtomicBool::new(false));
+        let short = Arc::new(AtomicUsize::new(usize::MAX));
+        let reader = {
+            let (path, stop, short) = (path.clone(), stop.clone(), short.clone());
+            std::thread::spawn(move || {
+                let mut reads = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    if let Ok(d) = std::fs::read(&path) {
+                        reads += 1;
+                        if d.len() < least {
+                            short.fetch_min(d.len(), Ordering::Relaxed);
+                        }
+                    }
+                }
+                reads
+            })
+        };
+        let mut written = super::Written::new();
+        for i in 0..EDITS {
+            // one letter deleted at a time, through the link half the time
+            let p = if i % 2 == 0 { "main.tex" } else { "link.tex" };
+            let req = obj([(
+                "edits",
+                Json::Arr(vec![obj([
+                    ("path", js(p)),
+                    ("offset", Json::Int(10)),
+                    ("delete", Json::Int(1)),
+                    ("insert", js("")),
+                ])]),
+            )]);
+            super::apply_changes(&root, &req, &mut written).unwrap();
+        }
+        stop.store(true, Ordering::Relaxed);
+        let reads = reader.join().unwrap();
+        let got = std::fs::read(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let link = std::fs::symlink_metadata(root.join("link.tex")).unwrap();
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name())
+            .filter(|n| n != "main.tex" && n != "link.tex")
+            .collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(reads > 0);
+        let short = short.load(Ordering::Relaxed);
+        assert_eq!(
+            short,
+            usize::MAX,
+            "a reader saw {short} bytes; the file never had fewer than {least} ({reads} reads)"
+        );
+        assert_eq!(got.len(), least);
+        assert_eq!(mode, 0o640);
+        assert!(link.file_type().is_symlink(), "the link stays a link");
+        assert!(leftovers.is_empty(), "left behind: {leftovers:?}");
     }
 
     /// A file the user may write but not read (`0o222`) still takes a

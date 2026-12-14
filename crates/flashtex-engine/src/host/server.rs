@@ -1379,6 +1379,18 @@ pub(crate) fn open_confined(
     rel: &Path,
     flags: i32,
 ) -> std::io::Result<std::fs::File> {
+    open_confined_in(root, rel, flags).map(|(_, _, f)| f)
+}
+
+/// [`open_confined`], with the directory the file was opened in and its
+/// name there (links followed: the file's own directory and name, where a
+/// replacement renamed over it lands, `os::replace_at`).
+#[cfg(unix)]
+pub(crate) fn open_confined_in(
+    root: &rooted::Root,
+    rel: &Path,
+    flags: i32,
+) -> std::io::Result<(std::fs::File, std::ffi::OsString, std::fs::File)> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
     use std::io::{Error, ErrorKind};
@@ -1424,7 +1436,10 @@ pub(crate) fn open_confined(
             rooted::open_dir_at_nofollow(dir, &name)
         };
         match r {
-            Ok(f) if todo.is_empty() => return Ok(f),
+            Ok(f) if todo.is_empty() => {
+                let dir = dirs.pop().expect("the root at least");
+                return Ok((dir, name, f));
+            }
             Ok(d) => {
                 dirs.push(d);
                 continue;

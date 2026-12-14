@@ -196,12 +196,15 @@ impl Job {
     }
 
     /// Write the editor's buffers and apply the edits (spec §6.3), as
-    /// saving would, before compiling.
+    /// saving would, before compiling: each file replaced whole, by a file
+    /// renamed over it (`os::replace_file`), so a reader never sees it cut
+    /// short or half written.
     pub fn apply_files(&self) -> Result<(), String> {
         for (p, t) in &self.buffers {
             let f = self.root.join(p);
             if std::fs::read(&f).ok().as_deref() != Some(t.as_bytes()) {
-                std::fs::write(&f, t).map_err(|e| format!("{}: {e}", f.display()))?;
+                flashtex_engine::os::replace_file(&f, t.as_bytes())
+                    .map_err(|e| format!("{}: {e}", f.display()))?;
             }
         }
         for (p, off, del, ins) in &self.edits {
@@ -212,7 +215,8 @@ impl Job {
                 return Err(format!("{p}: edit outside the file"));
             }
             d.splice(a..b, ins.bytes());
-            std::fs::write(&f, d).map_err(|e| format!("{}: {e}", f.display()))?;
+            flashtex_engine::os::replace_file(&f, &d)
+                .map_err(|e| format!("{}: {e}", f.display()))?;
         }
         Ok(())
     }
