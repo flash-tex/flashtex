@@ -622,6 +622,21 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   sweeps caught them. So each
   new rule ships with a soundness case that fails without it, and sweeps A, C, D and the budget
   sweeps run nightly (§8 T7).
+- **Companion notes (2026-12-13).** Each records what a mechanism does, why it is sound,
+  what makes it fall back and its known gaps:
+  - [SHELL-COMMANDS.md](SHELL-COMMANDS.md): shell commands and restores. Keeping a
+    makeindex run whose inputs repeat (in PR #2715, an exception to §4.5's "any executed
+    command is a barrier"), replaying `latexminted` (in PR #2857), outputs a command removed
+    (in PR #2848), and refusing a checkpoint whose files a later command changed (in PRs
+    #2875, #2877).
+  - [CONVERGENCE-RULES.md](CONVERGENCE-RULES.md): strings compared by their text (in PR
+    #2851), no re-test while the object stream is being filled (in PR #2850), going on from
+    the old run's checkpoint inside `\end{document}` (in PR #2859, which replaces "always
+    re-runs" above when its conditions hold), and the rule that tests asserting a restart
+    path run without timed checkpoints (#2866).
+  - XeTeX: [INCREMENTAL.md §6](../xetex/INCREMENTAL.md#6-state-that-differs-but-is-never-read-again-in-prs-2864-and-2868),
+    state that differs but is never read again (in PRs #2864, #2868).
+  - Earlier rules: [READ-TRACK.md](READ-TRACK.md), [REVALIDATE.md](REVALIDATE.md).
 
 ### 5.4 L4: viewport first
 
