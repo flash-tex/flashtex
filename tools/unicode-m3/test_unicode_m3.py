@@ -105,6 +105,18 @@ class CorpusAssemble(unittest.TestCase):
             idx = json.loads(_r(os.path.join(tmp, "t1", ".m3case.json")))
             self.assertEqual(idx["source_path"], "tools/unicode-m3/README.md")
 
+    def test_path_case_substitutes_and_marks_reference_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            meta = corpus.assemble_case(
+                {"name": "t2", "family": "polyglossia", "reference_clean": True,
+                 "path": "tools/xetex-corpus/docs/p04-polyglossia-hebrew/main.tex",
+                 "subst": [["{Libertinus Serif}", "{LibertinusSerif}[Extension=.otf]"]]},
+                {}, tmp, os.path.join(tmp, "cache"), None)
+            self.assertEqual(meta["substituted"], ["{Libertinus Serif}"])
+            self.assertIn("{LibertinusSerif}[Extension=.otf]", _r(os.path.join(tmp, "t2", "t2.tex")))
+            idx = json.loads(_r(os.path.join(tmp, "t2", ".m3case.json")))
+            self.assertTrue(idx["reference_clean"])
+
     def test_fonts_case_without_fonts_line_is_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:
             meta = corpus.assemble_case(
@@ -141,6 +153,61 @@ class FontconfigConfig(unittest.TestCase):
             text, _ = fontconfig.config([os.path.join(tmp, "a&b")], os.path.join(tmp, "c&d"), [tmp])
             self.assertIn("a&amp;b", text)
             self.assertIn("c&amp;d", text)
+
+
+class FontconfigSystemDirs(unittest.TestCase):
+    """#2525: on NixOS the fonts fontconfig lists are in /nix/store, outside
+    the Debian directories the port scans: they must be among the system
+    directories (so TeX Live's duplicates there are rejected) and be handed
+    to the port in FLASHTEX_FONT_DIRS."""
+
+    def test_fontconfig_dirs_outside_the_ports_count(self):
+        nix = "/nix/store/x-gyre-fonts/share/fonts/opentype"
+        deb = "/usr/share/fonts/truetype/dejavu"
+        saved = fontconfig.fontconfig_dirs
+        fontconfig.fontconfig_dirs = lambda: [nix, deb]
+        try:
+            got = fontconfig.system_dirs()
+        finally:
+            fontconfig.fontconfig_dirs = saved
+        self.assertEqual(got, fontconfig.port_dirs() + [nix])
+        self.assertEqual(fontconfig.outside(got, fontconfig.port_dirs()), [nix])
+
+    def test_a_duplicate_in_a_fontconfig_dir_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tl, nix = os.path.join(tmp, "tl"), os.path.join(tmp, "nix")
+            for d in (tl, nix):
+                os.makedirs(d)
+                _w(os.path.join(d, "texgyretermes-regular.otf"), "")
+            _, rejected = fontconfig.config([tl], "/c", [nix])
+            self.assertEqual(rejected, [os.path.join(nix, "texgyretermes-regular.otf")])
+
+    def test_texlives_own_dirs_listed_by_fontconfig_are_kept(self):
+        # REVIEW-5 on #2526: a system fontconfig that already includes TeX
+        # Live's font tree lists TeX Live's directories; they must not become
+        # "system" directories whose files are rejected as duplicates.
+        with tempfile.TemporaryDirectory() as tmp:
+            tl = os.path.join(tmp, "texmf-dist", "fonts", "opentype")
+            tl_sub = os.path.join(tl, "public", "tex-gyre")
+            nix = os.path.join(tmp, "nix")
+            for d in (tl_sub, nix):
+                os.makedirs(d)
+                _w(os.path.join(d, "texgyretermes-regular.otf"), "")
+            link = os.path.join(tmp, "fonts-link")
+            os.symlink(tl, link)
+            listed = [tl_sub, os.path.join(link, "public", "tex-gyre"), nix]
+            saved = fontconfig.fontconfig_dirs
+            fontconfig.fontconfig_dirs = lambda: listed
+            try:
+                got = fontconfig.system_dirs([tl])
+            finally:
+                fontconfig.fontconfig_dirs = saved
+            self.assertEqual(got, fontconfig.port_dirs() + [nix])
+            _, rejected = fontconfig.config([tl], "/c", got)
+            self.assertEqual(rejected, [os.path.join(nix, "texgyretermes-regular.otf")])
+            # config() keeps TeX Live's files even if handed TeX Live's tree.
+            _, rejected = fontconfig.config([tl], "/c", [tmp])
+            self.assertEqual(rejected, [os.path.join(nix, "texgyretermes-regular.otf")])
 
 
 class SummarizeLoad(unittest.TestCase):
