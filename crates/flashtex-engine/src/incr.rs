@@ -4189,9 +4189,26 @@ impl Session {
                         let mut kept: Vec<host::s1::File> = Vec::with_capacity(fs.len());
                         let mut first_why = None;
                         for f in fs {
-                            let ok = kept.last().map_or(Ok(()), |p| f.extends(p)).and_then(|()| {
-                                f.check(&s0.key, data, &r0, clock, &first_line, Some(usize::MAX))
-                            });
+                            // (the first over S₀, each later one over the
+                            // one before: a rung left out leaves out those
+                            // stored over it)
+                            let first = || match f.base {
+                                0 => Ok(()),
+                                _ => Err("a rung stored over one left out".to_string()),
+                            };
+                            let ok =
+                                kept.last()
+                                    .map_or_else(first, |p| f.extends(p))
+                                    .and_then(|()| {
+                                        f.check(
+                                            &s0.key,
+                                            data,
+                                            &r0,
+                                            clock,
+                                            &first_line,
+                                            Some(usize::MAX),
+                                        )
+                                    });
                             match ok {
                                 Ok(()) => kept.push(f),
                                 Err(e) => {
@@ -4414,10 +4431,10 @@ impl Session {
             let g = self.g.as_mut().ok_or("no engine")?;
             // (the PDF cut at the last rung's length only: the old run's
             // bytes after an earlier rung's are the later rungs')
-            if i == 0 {
-                f.load_into_with(g, s0, i == last)?;
+            if fs.len() == 1 {
+                f.load_into_with(g, s0, true)?;
             } else {
-                f.load_over(g, s0, i == last)?;
+                host::s1::File::load_chain(&fs[..=i], g, s0, i == last)?;
             }
             let (pieces, overrides) = f.head.reloc.clone();
             if !pieces.is_empty() || !overrides.is_empty() {
@@ -4493,6 +4510,18 @@ impl Session {
         viewport: usize,
         s0_file: &str,
     ) -> Result<(usize, host::S0Image), String> {
+        self.prepare_s1_over(viewport, s0_file, None)
+            .map(|(k, _, img)| (k, img))
+    }
+
+    /// [`prepare_s1`](Self::prepare_s1), stored over the ladder's rung
+    /// `base` (lane REOPEN) when given; with S₁'s checkpoint.
+    fn prepare_s1_over(
+        &mut self,
+        viewport: usize,
+        s0_file: &str,
+        base: Option<(CheckpointId, usize)>,
+    ) -> Result<(usize, CheckpointId, host::S0Image), String> {
         if self.paused.is_some() {
             return Err("a run is stopped".into());
         }
@@ -4601,9 +4630,10 @@ impl Session {
                 reloc,
                 clock: self.clock,
                 first_line: &self.first_line,
+                base,
             };
             // (a refusal holds for every earlier checkpoint too)
-            return host::s1::prepare(g, input).map(|img| (k, img));
+            return host::s1::prepare(g, input).map(|img| (k, id, img));
         }
         if kept == 0 {
             why = format!(
@@ -4616,13 +4646,18 @@ impl Session {
 
     /// Lane REOPEN: a rung of the S₁ ladder (`host::s1::ladder_spacing`):
     /// [`prepare_s1`](Self::prepare_s1) for the newest page checkpoint at
-    /// or before page `page`.
+    /// or before page `page`, stored over the rung `base` (its checkpoint
+    /// and pages: `None` for the first, stored over S₀).
     pub fn prepare_rung(
         &mut self,
         page: usize,
         s0_file: &str,
-    ) -> Result<(usize, host::S0Image), String> {
-        self.prepare_s1(page + S1_MARGIN, s0_file)
+        base: Option<(CheckpointId, usize)>,
+    ) -> Result<(usize, CheckpointId, host::S0Image), String> {
+        if base.is_some_and(|(_, b)| page <= b) {
+            return Err(format!("page {page} is not after the rung before"));
+        }
+        self.prepare_s1_over(page + S1_MARGIN, s0_file, base)
     }
 
     /// Memory accounting (lane P4-MEMORY; DESIGN.md §5.2's budget): the

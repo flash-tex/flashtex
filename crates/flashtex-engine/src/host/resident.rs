@@ -1061,7 +1061,7 @@ impl Engine {
                     std::time::Duration::from_secs(30),
                 );
             }
-            if s1_path.is_some() && super::s1::ladder_spacing().is_some() {
+            if s1_path.is_some() && super::s1::ladder_on() {
                 super::s0write::flush(None, std::time::Duration::from_secs(30));
             }
         }
@@ -1072,7 +1072,7 @@ impl Engine {
         // (lane REOPEN: a stored ladder, `FLASHTEX_S1_LADDER`, else S₁)
         let ladder = s1_path
             .as_ref()
-            .filter(|_| reopen && super::s1::ladder_spacing().is_some())
+            .filter(|_| reopen && super::s1::ladder_on())
             .and_then(|p| super::s1::read_ladder(p));
         let mut s1_file: Option<Result<Vec<super::s1::File>, String>> = match ladder {
             Some(l) => Some(l),
@@ -1898,30 +1898,61 @@ impl Engine {
             std::time::Duration::from_secs(30),
         );
         // Lane REOPEN: the ladder, rungs every `n` pages and at the last
-        // page's checkpoint, written before S₁ (whose message says both
-        // are).
-        if let Some(n) = super::s1::ladder_spacing() {
-            super::s1::remove_ladder(&p1);
-            let total = doc.session.pages.len();
+        // page checkpoint that can be one, each stored over the one before
+        // (`s1::RUNG_MAGIC`), written before S₁ (whose message says both
+        // are). The old run's go first: a ladder is one run's.
+        super::s1::remove_ladder(&p1);
+        let total = doc.session.pages.len();
+        if let Some(n) = super::s1::ladder_spacing(total) {
             let mut targets: Vec<usize> = (1..).map(|i| i * n).take_while(|&t| t < total).collect();
             targets.push(total);
-            let mut done_pages = std::collections::BTreeSet::new();
+            let mut base: Option<(crate::arena::CheckpointId, usize)> = None;
             for t in targets {
-                match doc.session.prepare_rung(t, &p0.to_string_lossy()) {
-                    Ok((k, image)) if done_pages.insert(k) => {
-                        let at = super::s1::rung_path(&p1, k);
-                        super::s0write::submit(
-                            &at.to_string_lossy(),
-                            image,
-                            Box::new(|r, _| {
-                                if let Err(e) = r {
-                                    eprintln!("flashtex-host: saving a rung: {e}");
-                                }
-                            }),
-                        );
+                // (the last one tried nearer the end, back from it by 2, 4,
+                // 8, ... pages: an external command late in the document
+                // refuses the checkpoints after it, and the reopen runs on
+                // from the last rung)
+                let mut tries = vec![t];
+                if t == total {
+                    let floor = base.map_or(0, |b| b.1);
+                    let mut d = 2;
+                    while t > floor + d {
+                        tries.push(t - d);
+                        d *= 2;
                     }
-                    Ok(_) => {}
-                    Err(e) => eprintln!("flashtex-host: no rung at page {t}: {e}"),
+                }
+                let mut why = None;
+                for p in tries {
+                    match doc.session.prepare_rung(p, &p0.to_string_lossy(), base) {
+                        Ok((k, id, image)) => {
+                            let at = super::s1::rung_path(&p1, k);
+                            super::s0write::submit(
+                                &at.to_string_lossy(),
+                                image,
+                                Box::new(move |r, ms| match r {
+                                    Err(e) => eprintln!("flashtex-host: saving a rung: {e}"),
+                                    Ok(b)
+                                        if std::env::var_os("FLASHTEX_S1_LADDER_TRACE")
+                                            .is_some() =>
+                                    {
+                                        eprintln!(
+                                            "flashtex-host: rung at page {k}: {b:?} in {ms:.1} ms"
+                                        )
+                                    }
+                                    Ok(_) => {}
+                                }),
+                            );
+                            base = Some((id, k));
+                            why = None;
+                            break;
+                        }
+                        Err(e) => {
+                            why.get_or_insert(e);
+                        }
+                    }
+                }
+                if let Some(e) = why {
+                    eprintln!("flashtex-host: no rung at page {t}: {e}");
                 }
             }
         }

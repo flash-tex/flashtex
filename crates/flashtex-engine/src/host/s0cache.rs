@@ -6,8 +6,9 @@
 //! background, after it has opened its first document:
 //!
 //! * **What.** Only the cache's own names: 32 lowercase hex digits and
-//!   `.s0` or `.s1`. A document's pair is one entry, last used when the
-//!   newer of the two was written or touched; nothing else in the directory
+//!   `.s0`, `.s1` or a ladder rung's `.s1rNNNNNN` (lane REOPEN). A
+//!   document's files are one entry, last used when the newest of them was
+//!   written or touched; nothing else in the directory
 //!   is looked at (a writer's temporary file is `host::S0Image::write`'s).
 //! * **Order and cap.** Least recently used first, until the entries'
 //!   bytes on disk are within the performance mode's cap ([`cap`]: Low
@@ -70,12 +71,15 @@ pub fn hold(paths: &[&Path]) {
     FIRST.notify_all();
 }
 
-/// The cache's name for `p`: its document's hash, if it is `HASH.s0` or
-/// `HASH.s1`.
+/// The cache's name for `p`: its document's hash, if it is `HASH.s0`,
+/// `HASH.s1` or `HASH.s1rNNNNNN` (a ladder's rung, `s1::rung_path`).
 fn entry_of(p: &Path) -> Option<String> {
     let ext = p.extension()?.to_str()?;
     let stem = p.file_stem()?.to_str()?;
-    let ok = matches!(ext, "s0" | "s1")
+    let rung = ext
+        .strip_prefix("s1r")
+        .is_some_and(|n| n.len() == 6 && n.bytes().all(|b| b.is_ascii_digit()));
+    let ok = (matches!(ext, "s0" | "s1") || rung)
         && stem.len() == 32
         && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     ok.then(|| stem.to_string())
@@ -213,13 +217,18 @@ mod tests {
         // (a pair: last used when its newer file was)
         let b0 = file(&d, &format!("{}.s0", h('b')), 100, 6 * day);
         let b1 = file(&d, &format!("{}.s1", h('b')), 100, 4 * day);
+        // (a ladder's rung: its document's entry, lane REOPEN)
+        let b2 = file(&d, &format!("{}.s1r000100", h('b')), 100, 6 * day);
         let held = file(&d, &format!("{}.s0", h('c')), 100, 7 * day);
+        let held_rung = file(&d, &format!("{}.s1r000050", h('c')), 100, 7 * day);
         let recent = file(&d, &format!("{}.s0", h('d')), 100, 60);
         let kept = file(&d, &format!("{}.s0", h('e')), 100, 3 * day);
         let foreign = [
             file(&d, "x.s0", 100, 9 * day),
             file(&d, &format!("{}.s0", "g".repeat(32)), 100, 9 * day),
             file(&d, &format!("{}.s0.1.2.0.tmp", h('f')), 100, 9 * day),
+            file(&d, &format!("{}.s1r12", h('f')), 100, 9 * day),
+            file(&d, &format!("{}.s1rabcdef", h('f')), 100, 9 * day),
         ];
         hold(&[&held]);
         // (touched by `hold`: put back old, to show the hold alone keeps it)
@@ -231,14 +240,14 @@ mod tests {
             .unwrap();
         let size = |p: &Path| on_disk(&std::fs::metadata(p).unwrap());
         // the cap leaves room for the held, the recent and the newest only
-        let cap = size(&held) + size(&recent) + size(&kept);
+        let cap = size(&held) + size(&held_rung) + size(&recent) + size(&kept);
         let r = prune(&d, cap);
-        assert!(!a.exists() && !b0.exists() && !b1.exists());
-        assert!(held.exists() && recent.exists() && kept.exists());
+        assert!(!a.exists() && !b0.exists() && !b1.exists() && !b2.exists());
+        assert!(held.exists() && held_rung.exists() && recent.exists() && kept.exists());
         for f in &foreign {
             assert!(f.exists(), "{}", f.display());
         }
-        assert_eq!((r.entries, r.files), (2, 3));
+        assert_eq!((r.entries, r.files), (2, 4));
         let _ = std::fs::remove_dir_all(&d);
     }
 

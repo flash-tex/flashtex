@@ -5253,12 +5253,24 @@ fn an_edit_after_a_reopen_from_an_s1_ladder_converges_at_the_next_rung() {
     std::fs::write(proj.join("main.tex"), &main).unwrap();
     std::fs::write(proj.join("side.tex"), &side).unwrap();
     s1_store_env(&proj, &out, &cache, "s1la", &[("FLASHTEX_S1_LADDER", "3")]);
-    let rungs = std::fs::read_dir(&cache)
+    let mut rungs: Vec<(String, u64)> = std::fs::read_dir(&cache)
         .unwrap()
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().contains(".s1r"))
-        .count();
-    assert!(rungs >= 3, "{rungs} rungs stored");
+        .map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            (n, e.metadata().unwrap().len())
+        })
+        .collect();
+    rungs.sort();
+    assert!(rungs.len() >= 3, "{rungs:?} rungs stored");
+    // each rung after the first stored over the one before: smaller than
+    // the first, stored over S0
+    assert!(
+        rungs[1..].iter().all(|r| r.1 < rungs[0].1),
+        "rungs not stored as differences: {rungs:?}"
+    );
+    eprintln!("ladder rungs (name, bytes): {rungs:?}");
     let bak = base.join("bak");
     for d in ["proj", "out", "s0"] {
         copy_dir(&base.join(d), &bak.join(d));
