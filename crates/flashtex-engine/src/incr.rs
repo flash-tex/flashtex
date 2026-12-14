@@ -3775,6 +3775,11 @@ pub struct Session {
     paused: Option<Paused>,
     /// The page of the last edit (retention keeps checkpoints dense there).
     cursor: usize,
+    /// Lane REOPEN: the first page whose checkpoints a run since
+    /// [`Session::take_touched_from`] may have changed (a restart's page,
+    /// 0 for a cold run, a restart before S₀ or an S₁ load; `usize::MAX`
+    /// none): the S₁ ladder keeps the rungs up to it.
+    touched_from: usize,
     /// PDF file position corrections of checkpoints inherited from an old
     /// run at a convergence, applied after a restore: each convergence's
     /// (`Step`) composed into one per checkpoint (`Reloc`).
@@ -3986,6 +3991,7 @@ impl Session {
             opts,
             paused: None,
             cursor: 0,
+            touched_from: 0,
             reloc: HashMap::new(),
             seen_memo: SeenMemo::default(),
             defpatch: HashMap::new(),
@@ -4424,6 +4430,7 @@ impl Session {
         reads: Vec<Vec<FileRead>>,
         stop_at: Option<usize>,
     ) -> Result<usize, String> {
+        self.touched_from = 0;
         let s0 = self.s0.as_ref().map(|s| s.id).ok_or("no S0")?;
         let last = fs.len().checked_sub(1).ok_or("no S1")?;
         let mut rungs: Vec<(CheckpointId, usize)> = Vec::with_capacity(fs.len());
@@ -4643,6 +4650,23 @@ impl Session {
             );
         }
         Err(why)
+    }
+
+    /// Lane REOPEN: the first page whose checkpoints a run since the last
+    /// call may have changed (`usize::MAX`: none), and start again. A
+    /// checkpoint at or before it, still in the run's history, holds what
+    /// it held then: a restart truncates after its point, and a
+    /// convergence patches (`reloc`) only those it inherits after it.
+    pub fn take_touched_from(&mut self) -> usize {
+        std::mem::replace(&mut self.touched_from, usize::MAX)
+    }
+
+    /// Lane REOPEN: whether checkpoint `id` is in the run's history (the
+    /// live chain).
+    pub fn is_live_checkpoint(&self, id: CheckpointId) -> bool {
+        self.g
+            .as_ref()
+            .is_some_and(|g| g.checkpoints().contains(&id))
     }
 
     /// Lane REOPEN: a rung of the S₁ ladder (`host::s1::ladder_spacing`):
@@ -7354,6 +7378,7 @@ impl Session {
         stop_at: Option<usize>,
         reason: Option<String>,
     ) -> Result<Report, String> {
+        self.touched_from = 0;
         // (a run from the format: its memory is a scratch run's)
         crate::pdftex::set_garbage(false);
         crate::pdftex::set_unset_reads(0);
@@ -7492,6 +7517,9 @@ impl Session {
         if self.pass == 1 {
             self.cursor = base;
         }
+        // (a restart before S₀ may patch the preamble's state in every
+        // checkpoint after it: `pre_patch_jump`)
+        self.touched_from = self.touched_from.min(if before_s0 { 0 } else { base });
         self.last_restart = Some(r);
         if self.pass == 1 {
             self.next_edits = edits.clone();

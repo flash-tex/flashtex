@@ -746,7 +746,8 @@ pub fn prepare_with_head(g: &mut Globals, i: Input) -> Result<(S0Image, Vec<u8>)
 
 /// Lane REOPEN: whether the S₁ ladder is stored and opened
 /// (`FLASHTEX_S1_LADDER`: `off` or `0` no, `auto` or a page count yes;
-/// unset: [`LADDER_DEFAULT`]).
+/// unset: [`LADDER_DEFAULT`], `auto`, which stores none below
+/// [`LADDER_MIN_PAGES`]).
 pub fn ladder_on() -> bool {
     match std::env::var("FLASHTEX_S1_LADDER").as_deref() {
         Ok("off") | Ok("0") => false,
@@ -756,7 +757,7 @@ pub fn ladder_on() -> bool {
 }
 
 /// The ladder unless `FLASHTEX_S1_LADDER` says otherwise.
-pub const LADDER_DEFAULT: bool = false;
+pub const LADDER_DEFAULT: bool = true;
 
 /// `auto`: no ladder for a document shorter than this. A reopen from a
 /// ladder costs more than one from S₁ alone (each rung is read, checked and
@@ -814,10 +815,13 @@ fn ladder_files(s1: &std::path::Path) -> Vec<(usize, std::path::PathBuf)> {
     v
 }
 
-/// Remove the ladder stored beside S₁'s at `s1`.
-pub fn remove_ladder(s1: &std::path::Path) {
-    for (_, p) in ladder_files(s1) {
-        let _ = std::fs::remove_file(p);
+/// Remove the ladder's rungs after `page` pages (those of a later save are
+/// written over the last that stays).
+pub fn remove_ladder_after(s1: &std::path::Path, page: usize) {
+    for (k, p) in ladder_files(s1) {
+        if k > page {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
 
