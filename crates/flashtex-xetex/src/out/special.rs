@@ -109,6 +109,9 @@ pub fn paper_of(s: &[u8], mag: i32) -> Option<Option<(Fx, Fx)>> {
     let r = t.strip_prefix(b"pdf:")?;
     let mut p = Parser::new(r);
     let k = if p.keyword(b"pagesize") {
+        // (`true` lengths divided by `\mag`, then all of them magnified:
+        // `dpx_util_read_length(&tmp, dvi_tell_mag(), ..)`)
+        p.mag = mag as f64 / 1000.0;
         mag as f64 / 1000.0
     } else if p.keyword(b"papersize") {
         1.0
@@ -457,6 +460,7 @@ impl<M: Metrics> Builder<'_, M> {
 
     fn x_special(&mut self, r: &[u8]) {
         let mut p = Parser::new(r);
+        p.mag = self.mag as f64 / 1000.0;
         let Some(cmd) = p.word().map(<[u8]>::to_vec) else {
             self.doc.unknown_special("x:");
             return;
@@ -514,6 +518,7 @@ impl<M: Metrics> Builder<'_, M> {
 
     fn pdf_special(&mut self, r: &[u8]) {
         let mut p = Parser::new(r);
+        p.mag = self.mag as f64 / 1000.0;
         let Some(cmd) = p.word().map(<[u8]>::to_vec) else {
             self.doc.unknown_special("pdf:");
             return;
@@ -1009,6 +1014,7 @@ impl<M: Metrics> Builder<'_, M> {
     /// before the run, and `catch_phantom`.
     fn dvipdfmx_special(&mut self, r: &[u8]) {
         let mut p = Parser::new(r);
+        p.mag = self.mag as f64 / 1000.0;
         match p.word() {
             Some(b"config") => {}
             Some(b"catch_phantom") => self.catch_phantom(&mut p),

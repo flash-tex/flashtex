@@ -122,11 +122,15 @@ pub fn is_delim(c: u8) -> bool {
 pub struct Parser<'a> {
     pub s: &'a [u8],
     pub i: usize,
+    /// `\mag` / 1000 for a `true` unit (spc_util.c's `spc_util_read_length`
+    /// divides one by `spe->mag`: the page's CTM magnifies it back), 1 where
+    /// dvipdfmx reads lengths without it.
+    pub mag: f64,
 }
 
 impl<'a> Parser<'a> {
     pub fn new(s: &'a [u8]) -> Self {
-        Parser { s, i: 0 }
+        Parser { s, i: 0, mag: 1.0 }
     }
 
     pub fn rest(&self) -> &'a [u8] {
@@ -220,7 +224,11 @@ impl<'a> Parser<'a> {
                 None => return Some(v),
             }
         };
-        let u = unit.strip_prefix(b"true").unwrap_or(&unit);
+        let (u, v) = match unit.strip_prefix(b"true") {
+            Some(u) if self.mag != 0.0 => (u, v / self.mag),
+            Some(u) => (u, v),
+            None => (&unit[..], v),
+        };
         let k = match u {
             b"pt" => 72.0 / 72.27,
             b"bp" => 1.0,

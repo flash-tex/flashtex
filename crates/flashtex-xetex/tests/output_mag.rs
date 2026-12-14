@@ -176,3 +176,43 @@ fn mag_magnifies_the_page_as_xdvipdfmx_does() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A `true` length in `pdf:pagesize` is divided by `\mag` before the
+/// special's lengths are magnified (dvi.c's `scan_special`:
+/// `dpx_util_read_length(&tmp, dvi_tell_mag(), ..)`, then `tmp *
+/// dvi_tell_mag()`), so it is the size it says. TeX Live 2026's xetex +
+/// xdvipdfmx at `\mag=2000` on `width 300truept height 400truept`:
+/// `/MediaBox [0 0 298.88 398.51]`.
+#[test]
+fn a_true_pagesize_is_not_magnified() {
+    let dir = std::env::temp_dir().join(format!("flashtex-xetex-magtrue-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("t.tex"),
+        "\\catcode`\\{=1 \\catcode`\\}=2\n\\mag=2000\n\\shipout\\hbox{\\special{pdf:pagesize width 300truept height 400truept}\\vrule width 10pt height 10pt}\n\\end\n",
+    )
+    .unwrap();
+    Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
+        .current_dir(&dir)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .env("FLASHTEX_RESOLVER", "cwd")
+        .args(["-ini", "-interaction=nonstopmode", "t.tex"])
+        .output()
+        .expect("run flashtex-xetex");
+    let pdf = PdfFile::parse(&std::fs::read(dir.join("t.pdf")).expect("a PDF")).unwrap();
+    let pages = pdf.pages().unwrap();
+    let media: Vec<f64> = match pdf.resolve(pdf.page_attr(pages[0], "MediaBox").unwrap()) {
+        Obj::Array(a) => a
+            .iter()
+            .filter_map(|x| pdf.resolve(x).as_number()?.parse().ok())
+            .collect(),
+        _ => vec![],
+    };
+    assert!(
+        near(&media, &[0.0, 0.0, 298.88, 398.51], 0.005),
+        "MediaBox {media:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
