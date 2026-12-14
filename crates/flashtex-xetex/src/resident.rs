@@ -1189,6 +1189,11 @@ impl Engine {
                 ..Report::default()
             };
         }
+        // The working directory stays this one for the whole run (the host
+        // changes it only between runs), so the lookups ask the system for
+        // it once, as the pdfTeX engine's compiles do (`os::cwd_scope`):
+        // `std::env::current_dir` was a `getcwd` per lookup check.
+        let _cwd = flashtex_engine::os::cwd_scope();
         let c = crate::driver::command(&spec.argv);
         flashtex_engine::system::configure(c.options);
         // a directory made since the last run is searched (#1493)
