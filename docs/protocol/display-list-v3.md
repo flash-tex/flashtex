@@ -909,7 +909,14 @@ finds nothing new against a run newer work stopped and continues that run
 as its own (fast typing: a letter typed, deleted and typed again): the
 pages the stopped run had shipped are this compile's at once, so the host
 sends those the client lacks from its cache and then `PAGES` with them
-current, before the run ships its next page.
+current, before the run ships its next page. A **provisional** first pass
+(an edit before the document has converged, DESIGN.md §5.4: it ran on the
+last run's `.aux` and other outputs as that run read them, and they have
+changed since) sends its pages at once but lists them, from its first page
+on, as `stale`; the passes after it send them again. When no later pass
+runs before `DONE` (the tools are due first), the last `PAGES` keeps them
+stale (`complete: false`) and `DONE` says `"provisional": true`; the
+tools' follow-up compile sends them again.
 
 `DIAGNOSTIC`: `{"id", "severity": "error"|"warning", "message", "file"?, "line"?}`
 (3.3 adds `column` and `hints`, §11.7)
