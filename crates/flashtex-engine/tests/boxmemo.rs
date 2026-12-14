@@ -1249,3 +1249,33 @@ fn a_control_sequence_skipped_by_a_false_conditional_is_in_the_key() {
     // this the test passes with nothing replayed
     assert_eq!(stat(&s, "hits"), 2, "{s}");
 }
+
+#[test]
+fn an_active_math_character_is_part_of_the_key() {
+    // (lane AUDIT-MATH) a character of math code "8000 in a formula stands
+    // for its active character, whose meaning tex.web §1152 reads directly
+    // (`eq_type(cur_cs)`), not through `get_next`: from `set_math_char` (`!`)
+    // and from `scan_math` (`?`, a superscript). Each is redefined between
+    // two calls; the call after it must measure the formula with the new
+    // meaning
+    let Some((files, fonts)) = math_fonts() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "active-math",
+        &[
+            "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\catcode`\\^=7 \\scrollmode\n",
+            fonts,
+            "\\mathcode`\\!=\"8000 \\mathcode`\\?=\"8000\n\
+             {\\catcode`\\!=13 \\gdef!{x}\\catcode`\\?=13 \\gdef?{y}}\n\
+             \\def\\measure{\\begingroup\\setbox0\\hbox{$a!b^?$}\\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\def\\one{\\global\\dimen1=0pt \\measure\\message{[\\the\\dimen1]}}\n\
+             \\one\\one\\one {\\catcode`\\!=13 \\gdef!{xxxx}}\\one\\one\n\
+             {\\catcode`\\?=13 \\gdef?{yyyy}}\\one\\one\\end\n",
+        ]
+        .concat(),
+        &files,
+    );
+    assert!(stat(&s, "hits") >= 4, "{s}");
+}
