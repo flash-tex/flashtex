@@ -1001,6 +1001,27 @@ impl<'a> Writer<'a> {
 
     // ---- images ---------------------------------------------------------------
 
+    /// A PNG's base colour space (`n_base` components): `[/ICCBased ...]`
+    /// for its `iCCP` profile, else a CIE-based space from `sRGB` or
+    /// `cHRM`/`gAMA`, else the Device one.
+    fn png_space(&mut self, col: &PngColor, n_base: u8) -> String {
+        if let Some(icc) = &col.icc {
+            let o = self.alloc();
+            let d = format!(" /N {n_base} /Filter /FlateDecode");
+            self.stream(o, d.as_bytes(), icc, false);
+            format!("[/ICCBased {o} 0 R]")
+        } else {
+            cal_space(col, n_base).unwrap_or_else(|| {
+                if n_base == 1 {
+                    "/DeviceGray"
+                } else {
+                    "/DeviceRGB"
+                }
+                .to_string()
+            })
+        }
+    }
+
     fn image(&mut self, id: u32, num: u32) -> Result<(), String> {
         let Some(img) = self.doc.images.get(id).cloned() else {
             self.object(num, b"null");
@@ -1017,21 +1038,7 @@ impl<'a> Writer<'a> {
                 trans,
             }) = png_passthrough(&data)
             {
-                let base = if let Some(icc) = &col.icc {
-                    let o = self.alloc();
-                    let d = format!(" /N {n_base} /Filter /FlateDecode");
-                    self.stream(o, d.as_bytes(), icc, false);
-                    format!("[/ICCBased {o} 0 R]")
-                } else {
-                    cal_space(&col, n_base).unwrap_or_else(|| {
-                        if n_base == 1 {
-                            "/DeviceGray"
-                        } else {
-                            "/DeviceRGB"
-                        }
-                        .to_string()
-                    })
-                };
+                let base = self.png_space(&col, n_base);
                 let space = match &palette {
                     Some(p) => {
                         let hex: String = p.iter().map(|b| format!("{b:02x}")).collect();
@@ -1040,18 +1047,7 @@ impl<'a> Writer<'a> {
                     None => base,
                 };
                 let mut dict = dict.replace("@CS@", &space);
-                if let Some(intent) = col.srgb_intent.filter(|_| col.icc.is_none()) {
-                    let name = [
-                        "Perceptual",
-                        "RelativeColorimetric",
-                        "Saturation",
-                        "AbsoluteColorimetric",
-                    ]
-                    .get(intent as usize)
-                    .copied()
-                    .unwrap_or("Perceptual");
-                    dict.push_str(&format!(" /Intent /{name}"));
-                }
+                dict.push_str(&png_intent(&col));
                 match &trans {
                     PngTrans::None => {}
                     PngTrans::Key(k) => {
@@ -1082,6 +1078,16 @@ impl<'a> Writer<'a> {
         } else {
             None
         };
+        // A PNG the PDF cannot take as it is (an alpha channel, interlaced,
+        // 16 bits) keeps its colour space all the same: pngimage.c reads
+        // `iCCP`, `sRGB`, `cHRM`/`gAMA` whatever the colour type (TeX Live
+        // 2026: an RGBA PNG with `iCCP` is `[/ICCBased n 0 R]` with its
+        // `/SMask`; with `sRGB` and `gAMA`, `[/CalRGB ...]` and `/Intent`).
+        let png_color = if img.kind == Kind::Png {
+            png_chunks(&data).map(|c| (c.col, if matches!(c.ctype, 0 | 4) { 1 } else { 3 }))
+        } else {
+            None
+        };
 
         let x = match img.kind {
             Kind::Png => flashtex_pdf::images::from_png(&data),
@@ -1102,6 +1108,12 @@ impl<'a> Writer<'a> {
                 return Err(format!("{}: {e}", img.path));
             }
         };
+        let mut extra = String::new();
+        let png_space = png_color.and_then(|(col, n)| {
+            extra = png_intent(&col);
+            let s = self.png_space(&col, n);
+            (!s.starts_with("/Device")).then_some(s)
+        });
         // a JPEG's ICC profile: an ICCBased space in place of the Device one
         let icc_space = jpeg_profile.map(|p| {
             let o = self.alloc();
@@ -1116,6 +1128,7 @@ impl<'a> Writer<'a> {
             self.stream(o, d.as_bytes(), &p, true);
             format!("[/ICCBased {o} 0 R]")
         });
+        let icc_space = icc_space.or(png_space);
         // objects[0] is `num`; the others follow it
         let mut nums = vec![num];
         for _ in 1..x.objects.len() {
@@ -1142,6 +1155,9 @@ impl<'a> Writer<'a> {
                 Some(s) => {
                     let mut d = String::from(" ");
                     d.push_str(&body);
+                    if i == 0 {
+                        d.push_str(&extra);
+                    }
                     if i == 0 && img.kind == Kind::Jpeg {
                         // jpegimage.c: the segments it keeps, and an XMP
                         // packet as the image's /Metadata (uncompressed:
@@ -2904,6 +2920,25 @@ struct PngColor {
     chrm: Option<[f64; 8]>,
 }
 
+/// ` /Intent /...` for a PNG's `sRGB` chunk without an `iCCP` one.
+fn png_intent(col: &PngColor) -> String {
+    match col.srgb_intent.filter(|_| col.icc.is_none()) {
+        Some(intent) => {
+            let name = [
+                "Perceptual",
+                "RelativeColorimetric",
+                "Saturation",
+                "AbsoluteColorimetric",
+            ]
+            .get(intent as usize)
+            .copied()
+            .unwrap_or("Perceptual");
+            format!(" /Intent /{name}")
+        }
+        None => String::new(),
+    }
+}
+
 /// A PNG whose `IDAT` data a PDF can take as it is.
 struct PngPass {
     /// The image dictionary's entries, `@CS@` where the colour space goes.
@@ -2954,7 +2989,20 @@ fn png_soft_mask(rows: &[u8], bpc: u8, width: u32, height: u32, trans: &[u8]) ->
 /// A PNG whose `IDAT` data a PDF can take as it is (8 bits or fewer per
 /// sample, no alpha, no transparency key, not interlaced), as pdfTeX and
 /// dvipdfmx copy it.
-fn png_passthrough(data: &[u8]) -> Option<PngPass> {
+/// What a PNG's chunks say.
+struct PngChunks<'a> {
+    w: u32,
+    h: u32,
+    bits: u8,
+    ctype: u8,
+    interlace: u8,
+    plte: Option<&'a [u8]>,
+    trns: Option<&'a [u8]>,
+    idat: Vec<u8>,
+    col: PngColor,
+}
+
+fn png_chunks(data: &[u8]) -> Option<PngChunks<'_>> {
     if data.len() < 8 || data[..8] != [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
         return None;
     }
@@ -3000,6 +3048,31 @@ fn png_passthrough(data: &[u8]) -> Option<PngPass> {
         }
         pos += 12 + len;
     }
+    Some(PngChunks {
+        w,
+        h,
+        bits,
+        ctype,
+        interlace,
+        plte,
+        trns,
+        idat,
+        col,
+    })
+}
+
+fn png_passthrough(data: &[u8]) -> Option<PngPass> {
+    let PngChunks {
+        w,
+        h,
+        bits,
+        ctype,
+        interlace,
+        plte,
+        trns,
+        idat,
+        col,
+    } = png_chunks(data)?;
     // A 16-bit grey or RGB PNG with a colour key passes through too (PDF
     // takes 16-bit samples with the PNG predictor): the other route has no
     // colour keys.
