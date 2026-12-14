@@ -249,8 +249,29 @@ public final class DL3RenderImage: @unchecked Sendable {
     /// not retain its document: once the document is released the page draws
     /// nothing (every included PDF page was blank in the preview).
     let document: CGPDFDocument?
-    init(key: String, payload: Payload, document: CGPDFDocument? = nil, cost: Int = 0) {
+    /// The interpolation quality Core Graphics draws the PDF's image with
+    /// (raster only): `.default` for an image without `/Interpolate`, but
+    /// `.high` for one of 1 bit per sample (pdfTeX copies a 1-bit grey or
+    /// palette PNG as it is: `/BitsPerComponent 1`), which Core Graphics
+    /// scales with its high-quality filter and draws with antialiased
+    /// edges even when axis-aligned (measured on pv-images' 1-bit grey
+    /// page and a 1-bit palette photo at 1, 2 and 4 px/pt: 0 px apart
+    /// that way, 521 and 31,255 px at `.default` without antialiasing).
+    let interpolation: CGInterpolationQuality
+    init(key: String, payload: Payload, document: CGPDFDocument? = nil, cost: Int = 0,
+         interpolation: CGInterpolationQuality = .default) {
         self.key = key; self.payload = payload; self.document = document; self.cost = cost
+        self.interpolation = interpolation
+    }
+
+    /// A PNG's bit depth (IHDR), nil if the file is not a PNG.
+    static func pngBitDepth(_ url: URL) -> Int? {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        guard let h = try? file.read(upToCount: 25), h.count == 25,
+              h.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+              Array(h[h.startIndex + 12 ..< h.startIndex + 16]) == Array("IHDR".utf8) else { return nil }
+        return Int(h[h.startIndex + 24])
     }
 
     static func load(_ info: DL3JSON) -> Result<DL3RenderImage, DL3Error> {
@@ -286,7 +307,9 @@ public final class DL3RenderImage: @unchecked Sendable {
                jpeg.colorSpace?.numberOfComponents == space.numberOfComponents, let recolored = jpeg.copy(colorSpace: space) {
                 samples = recolored
             }
-            return .success(DL3RenderImage(key: key, payload: .raster(samples), cost: img.bytesPerRow * img.height))
+            let bilevel = type == "png" && pngBitDepth(url) == 1
+            return .success(DL3RenderImage(key: key, payload: .raster(samples), cost: img.bytesPerRow * img.height,
+                                           interpolation: bilevel ? .high : .default))
         case "pdf":
             guard let doc = DL3Renderer.openPDF(url), let page = DL3Renderer.page(of: doc, at: Int(info["page"]?.int ?? 1)) else {
                 return .failure(DL3Error("\(file): cannot open page \(info["page"]?.int ?? 1)"))
@@ -920,7 +943,7 @@ public enum DL3Renderer {
                     // The XObject in the unit square, as the PDF's `cm` then `Do`.
                     DL3Renderer.drawPDFPage(pdfPage, in: ctx)
                 case .raster(let cgImage):
-                    ctx.interpolationQuality = .default // what Core Graphics uses for a PDF image without /Interpolate (measured: .none and .medium/.high differ)
+                    ctx.interpolationQuality = img.interpolation // what Core Graphics uses for this PDF image (see `interpolation`)
                     // Core Graphics draws a PDF's image XObject whose device
                     // transform is axis-aligned (0/90/180/270°) without edge
                     // antialiasing: an edge pixel the image only partly covers
@@ -928,7 +951,8 @@ public enum DL3Renderer {
                     // apart that way at 1–4.25 px/pt, ~1,500 edge pixels apart
                     // antialiased at the pane's 2.86 px/pt; lane BEAMER-V3).
                     // A rotated image keeps its antialiased edges, as there.
-                    if Self.axisAligned(ctx.ctm) { ctx.setShouldAntialias(false) }
+                    // A 1-bit image keeps them (measured; see `interpolation`).
+                    if Self.axisAligned(ctx.ctm), img.interpolation != .high { ctx.setShouldAntialias(false) }
                     ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
                 case .pdf(let pdfPage, let box, let matrix):
                     // pdfTeX includes a PDF page as a Form XObject: its space

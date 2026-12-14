@@ -226,6 +226,9 @@ pub struct Doc {
     pub fonts: Fonts,
     pub images: Images,
     pub named: HashMap<Vec<u8>, Named>,
+    /// Forms a `pdf:uxobj` used before their `pdf:bxobj` (dvipdfmx's
+    /// `pdf_ximage_reserve`): placed with no scaling, made when defined.
+    pub reserved_forms: std::collections::HashSet<u32>,
     /// Named objects closed by `pdf:close`.
     pub closed: Vec<Vec<u8>>,
     pub outlines: Vec<Outline>,
@@ -258,6 +261,10 @@ pub struct Doc {
     /// `dvipdfmx:config C` with 0x0010 on the first page (dvipdfmx.c reads
     /// the first page's config specials before it opens the document).
     pub check_gotos: bool,
+    /// dvipdfmx's annotation grow amount (`dvipdfmx:config g` on the first
+    /// page, bp): a tracked link's rectangle is this much larger on each
+    /// side (`pdf_doc_break_annot`).
+    pub annot_grow: (f64, f64),
     /// The destinations renamed so far: old name to new.
     pub gotos: HashMap<Vec<u8>, Vec<u8>>,
     /// Specials not understood, by their first word, with their count.

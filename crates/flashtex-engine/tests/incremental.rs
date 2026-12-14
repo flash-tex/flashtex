@@ -1325,6 +1325,126 @@ fn interrupt_then(e: &Env, name: &str, base: &str, first: &str, at: &str, second
     check_against(e, &dir, &reference, &r2, name);
 }
 
+/// A beamer deck of 8 frames; frame 2 defines `\later`, which every later
+/// frame uses, from `words[2]`, and frame i says `words[i]`. A frame at
+/// `\AtEndDocument` ships after beamer opened its `.nav`, `.toc` and `.snm`
+/// there (`beamerbasemisc.sty`): a stop point after those opens.
+fn nav_deck(words: &[(usize, &str)]) -> String {
+    let w = |i: usize| {
+        words
+            .iter()
+            .rev()
+            .find(|(k, _)| *k == i)
+            .map_or("plain", |(_, w)| *w)
+    };
+    let mut s = String::from(
+        "\\documentclass{beamer}\n\\def\\later{x}\n\
+         \\AtEndDocument{\\begin{frame}{End}The end.\\end{frame}}\n\
+         \\begin{document}\n\\begin{frame}{Outline}\\tableofcontents\\end{frame}\n",
+    );
+    for i in 1..=8 {
+        if i % 3 == 1 {
+            s += &format!("\\section{{Part {i}}}\n");
+        }
+        let text = if i == 2 {
+            format!("\\gdef\\later{{{}}}", w(2))
+        } else {
+            format!("\\later\\ {}", w(i))
+        };
+        s += &format!(
+            "\\begin{{frame}}{{Frame {i}}}\nSome {text} words on frame {i}, \
+             enough to fill a line or two of the slide.\n\\end{{frame}}\n"
+        );
+    }
+    s + "\\end{document}\n"
+}
+
+/// The first `[incr] fixed inputs [...]` list in `log` from byte `from`.
+fn fixed_inputs_since(log: &Path, from: usize) -> String {
+    let said = std::fs::read_to_string(log).unwrap();
+    said[from..]
+        .lines()
+        .find_map(|l| l.strip_prefix("[incr] fixed inputs "))
+        .and_then(|l| l.split(']').next())
+        .unwrap_or("none")
+        .to_string()
+}
+
+/// Lane recover (beamer typing@50ms, speed's beamer-metropolis rounds): a
+/// stopped run left beamer's `.nav` and `.toc` half rewritten (it stopped
+/// after `\AtEndDocument` reopened them), so the next pass takes them as
+/// the run read them (`fixed_inputs`). That pass restarts after the reads
+/// and stops before the reopening; settled, its journal -- cut back at its
+/// restart point (`truncate_journal`), before the outputs were opened --
+/// listed no output of them, so `own_outputs` dropped them from the fixed
+/// inputs: the next compile compared the `.nav` on disk with the read, took
+/// a difference for an edit and restarted before the read, at the
+/// document's start (here the `.nav` is put back in between). Under
+/// load each later key did the same, took more than 50 ms, and was
+/// cancelled before it painted: the preview froze for the rest of the
+/// burst. A settled run keeps the fixed inputs it took (`Obs::fixed_carry`),
+/// and the compile still equals from-scratch runs.
+#[test]
+fn a_settled_run_keeps_the_fixed_inputs_it_took() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("fixed-carry");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.with_extension("stderr");
+    let err = std::fs::File::create(&log).unwrap();
+    let mut h = Host::start_full(
+        &e,
+        &dir,
+        &[],
+        &[("FLASHTEX_INCR_DEBUG", "1")],
+        Stdio::from(err),
+    );
+    let base = nav_deck(&[]);
+    for _ in 0..3 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    let reference = dir.with_extension("ref");
+    copy_dir(&dir, &reference);
+    let len = |p: &Path| std::fs::metadata(p).unwrap().len() as usize;
+    // 1. Frame 2 changes every later frame: the run goes to the end, and
+    // stops after the frame `\AtEndDocument` ships, the `.nav` reopened.
+    std::fs::write(dir.join("doc.tex"), nav_deck(&[(2, "one")])).unwrap();
+    let r = h.cmd("compile-interrupt 1 8");
+    assert!(r.contains("\"preempted\":true"), "1: not interrupted: {r}");
+    // 2. An edit in frame 5, which that run read: it is settled, and the
+    // next pass, from frame 5, takes the `.nav` as fixed input; it stops
+    // two pages on.
+    std::fs::write(dir.join("doc.tex"), nav_deck(&[(2, "one"), (5, "two")])).unwrap();
+    let at = len(&log);
+    let r = h.cmd("compile-interrupt 1 2");
+    assert!(r.contains("\"preempted\":true"), "2: not interrupted: {r}");
+    let fixed = fixed_inputs_since(&log, at);
+    assert!(
+        fixed.contains("doc.nav"),
+        "2: the .nav is not fixed: {fixed}"
+    );
+    // 3. An edit in frame 6, which that pass read: it is settled too, and
+    // the `.nav` is still the stopped run's.
+    let last = nav_deck(&[(2, "one"), (5, "two"), (6, "three")]);
+    std::fs::write(dir.join("doc.tex"), &last).unwrap();
+    std::fs::write(reference.join("doc.tex"), &last).unwrap();
+    let at = len(&log);
+    let r = h.cmd("compile");
+    let fixed = fixed_inputs_since(&log, at);
+    assert!(
+        fixed.contains("doc.nav") && fixed.contains("doc.toc"),
+        "3: the settled pass dropped the .nav or .toc it took as fixed: {fixed}"
+    );
+    check_against(&e, &dir, &reference, &r, "after two settled stops");
+    compile_and_check(&e, &mut h, &dir, &[], "settle again");
+}
+
 /// P4-SOUNDNESS-D (sweep D, refs-30 `9:revert-after-interrupt`): a removed
 /// label, interrupted in the `.aux` pass, then reverted. The interrupted
 /// pass is abandoned; the revert's pass reads the `.aux` as the complete
@@ -8133,6 +8253,71 @@ fn a_call_reading_the_hyphenchar_a_font_took_from_the_default_at_its_load() {
         let other = doc("-1", "plain");
         let what = format!("{mode} default -1");
         compile_and_check(&e, &mut h, &dir, &[("doc.tex", &other)], &what);
+    }
+}
+
+/// (x-review on #2272) pdfTeX's font expansion makes a font (`cmr10+10`,
+/// `auto_expand_font`) the first time a line needs it, and finds it again
+/// through its parent's `pdf_font_elink`, not through `eqtb`. The first font
+/// made at a number leaves the fonts' version alone, so the states before
+/// and after it share a version. Here an edit's paragraph makes `cmr10+10`
+/// and a registered `\measure` of the same text, after it, is recorded
+/// finding it; the next edit sets the paragraph without expansion, the
+/// restore takes the font away, and the call, every key equal, must make it
+/// again: the font loaded after the call (`cmr12`, its `/F` resource named
+/// by its number) is the one after it, as in a scratch run.
+#[test]
+fn a_call_that_finds_an_expanded_font_an_edit_took_away() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |adjust: &str, word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\font\\fx=cmr10 \\pdffontexpand\\fx 30 30 10 autoexpand\n\
+             \\efcode\\fx`a=1000 \\efcode\\fx`e=1000 \\efcode\\fx`n=1000 \\efcode\\fx`o=1000 \\efcode\\fx`s=1000 \\efcode\\fx`t=1000\n\
+             \\newcommand\\txt{{one tone seen anon season onset toast eats nests stone notes tease sonnet assent ones}}\n\
+             \\newcommand\\measure[1]{{\\begingroup\\setbox0\\vbox{{\\hsize=70pt \\fx\\pdfadjustspacing=2 \\tolerance=1000 \\hbadness=10000 \\hfuzz=16383pt #1\\par}}\\global\\dimen1=\\ht0 \\endgroup}}\n\
+             \\begin{{document}}\n\
+             Some {word} text.\n\n\
+             {{\\fx\\hsize=70pt \\pdfadjustspacing={adjust} \\tolerance=1000 \\hbadness=10000 \\hfuzz=16383pt \\txt\\par}}\n\
+             \\relax\\measure{{\\txt}}\\the\\dimen1\n\n\
+             {{\\font\\g=cmr12 \\g x\\par}}\n\
+             \\end{{document}}\n"
+        )
+    };
+    for mode in ["off", "on"] {
+        let dir = e.dir.join(format!("expanded-font-taken-away-{mode}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                ("FLASHTEX_BOXMEMO", mode),
+                ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+            ],
+        );
+        let first = doc("0", "plain");
+        for _ in 0..3 {
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+            if r.contains("\"mode\":\"unchanged\"") {
+                break;
+            }
+        }
+        // the paragraph makes `cmr10+10` and the call finds it; then it
+        // makes none, and the call must
+        for (adjust, word) in [
+            ("2", "plainx"),
+            ("0", "plain"),
+            ("2", "plainx"),
+            ("0", "plain"),
+        ] {
+            let text = doc(adjust, word);
+            let what = format!("{mode} adjust {adjust}");
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text)], &what);
+        }
     }
 }
 

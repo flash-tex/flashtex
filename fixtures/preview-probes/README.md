@@ -44,6 +44,7 @@ positions 10/10 exact, P-T2 10/10.
 | `pv-annots` | `\pdfstartlink` without and with `/Border`, hyperref's default link boxes, a `/Square` annotation with an `/AP` stream | drawn (annotations are not content; a Core Graphics reference draws none) |
 | `pv-fonts` | Times through its T1 VF (ligatures, kerns), italic, SlantFont and ExtendFont from the map, small caps, microtype expansion and letter spacing, Latin Modern T1 accents | drawn |
 | `pv-page-attrs` | a page with a `\pdfpageattr` transparency `/Group`, and a pdflscape `/Rotate 90` page | drawn (`/Rotate` from `\pdfpageattr` is not in the display list, and the sweep's reference ignores it too) |
+| `pv-optional-content` | optional content written with pdfTeX's primitives (`/OC /name BDC … EMC`, the groups in the catalog's `/OCProperties`, as ocgx2, ocg-p and animate write it): a group off by default holding a fill and a `cm` outside q/Q, and a group that is on | INCOMPLETE (whether a group shows is the catalog's; Core Graphics skips a hidden group's `cm` and keeps a shown group's colour from the text after it) |
 
 Inputs: `make_inputs.py` writes the PNGs and `pv-pdf-inclusion/pages.pdf`
 (plain zlib and hand-written PDF, deterministic). The JPEGs were made once on
