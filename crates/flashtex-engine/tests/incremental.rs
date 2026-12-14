@@ -8439,3 +8439,122 @@ fn a_call_kerning_in_a_copy_of_a_font_that_differs_only_in_its_kerns() {
         assert_ne!(one, width(&dir), "{mode}");
     }
 }
+
+/// OBJ-RENUMBER (docs/design/engine-v2/OBJ-RENUMBER.md): two destinations
+/// moved from the end of page 2 to the top of page 3 swap their object
+/// numbers with page 3's objects (pdfTeX numbers a destination when the page
+/// with it ships). From page 4 on the numbering is the same again, but the
+/// state keeps the old numbers in the object table and the `avl` map:
+/// without the rule no page converges. Objects are written directly, not
+/// into object streams, so that the first pages after the move hold no
+/// pending stream with the old numbers; page 4's destination is the newest
+/// one from there on, so that the list of destinations starts the same in
+/// both runs.
+///
+/// What page 20 does then (`later`):
+/// - `Link`: it links to the destination (`goto num`), which looks it up
+///   again (the `avl` journal): the old run's page 20 holds the old number.
+/// - `Annot`: it writes an annotation as object 15 (`useobjnum`): page 3's
+///   content stream in the first numbering, the second destination in the
+///   other, where pdfTeX refuses it (the object has a destination node) and
+///   the run stops at page 20. It reads that row (the `obj_tab` journal).
+///
+/// Either must re-typeset page 20 live.
+///
+/// `Observe`: page 4 keeps page 3's object number in a macro
+/// (`\pdfpageref`): the TeX side holds a number that differs between the
+/// runs, so no page converges.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Later {
+    Nothing,
+    Link,
+    Annot,
+    Observe,
+}
+
+fn renumber_doc(on_page_3: bool, later: Later) -> String {
+    let dest = "\\pdfdest num 7 xyz\\pdfdest num 9 xyz\n";
+    let mut s =
+        String::from("\\pdfobjcompresslevel=0\n\\documentclass{article}\n\\begin{document}\n");
+    for p in 1..=40 {
+        if p == 3 && on_page_3 {
+            s.push_str(dest);
+        }
+        if p == 4 {
+            s.push_str("\\pdfdest num 8 xyz\n");
+            if later == Later::Observe {
+                s.push_str("\\xdef\\pagethree{\\pdfpageref 3}\n");
+            }
+        }
+        s.push_str(&para(p, "lorem"));
+        if p == 20 {
+            match later {
+                Later::Nothing | Later::Observe => {}
+                Later::Link => s.push_str("A \\pdfstartlink goto num 7 link\\pdfendlink.\n\n"),
+                Later::Annot => s.push_str(
+                    "A \\pdfannot useobjnum 15 width 1pt height 1pt depth 0pt \
+                     {/Subtype /Text /Contents (x)}note.\n\n",
+                ),
+            }
+        }
+        if p == 2 && !on_page_3 {
+            s.push_str(dest);
+        }
+        s.push_str("\\newpage\n");
+    }
+    s.push_str("\\end{document}\n");
+    s
+}
+
+#[test]
+fn renumbered_objects_converge() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    for later in [Later::Nothing, Later::Link, Later::Annot, Later::Observe] {
+        let dir = e.dir.join(format!("renumber-{later:?}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        for _ in 0..2 {
+            compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &renumber_doc(false, later))],
+                "settle",
+            );
+        }
+        for (on3, what) in [(true, "the destination moved down"), (false, "moved back")] {
+            let what = format!("{what} ({later:?})");
+            let r = compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &renumber_doc(on3, later))],
+                &what,
+            );
+            let conv = field(&r, "converged_at");
+            if later == Later::Observe {
+                assert_eq!(conv, "null", "{what}: converged with the macro: {r}");
+                continue;
+            }
+            let at: usize = conv
+                .parse()
+                .unwrap_or_else(|_| panic!("{what}: no convergence: {r}"));
+            assert!(at <= 8, "{what}: converged late: {r}");
+            let kept = field(&r, "rerun_from");
+            if later == Later::Nothing {
+                assert_eq!(kept, "null", "{what}: {r}");
+            } else if on3 || later == Later::Link {
+                // (moving back after the run that stopped at page 20 has no
+                // old page 20 to keep: its end re-runs from page 19)
+                let k: usize = kept
+                    .parse()
+                    .unwrap_or_else(|_| panic!("{what}: page 20 was kept: {r}"));
+                assert!(k < 20, "{what}: page 20 was kept: {r}");
+            }
+        }
+    }
+}

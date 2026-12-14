@@ -81,6 +81,8 @@ pub mod makeindex;
 #[cfg(not(feature = "tex82"))]
 pub mod midline;
 #[cfg(not(feature = "tex82"))]
+pub mod objrows;
+#[cfg(not(feature = "tex82"))]
 pub mod pdftex;
 #[cfg(not(feature = "tex82"))]
 pub mod profile;

@@ -551,6 +551,9 @@ struct Entry {
     obj_refs: Vec<ObjRef>,
     /// Objects the call made (a `\pdfstartlink`'s), made again by a replay.
     new_objs: usize,
+    /// The `obj_tab` rows and `avl` keys the call noted (OBJ-RENUMBER's
+    /// journal, `crate::lineshift::note_obj_row`): a replay notes them again.
+    obj_notes: Vec<u64>,
     /// Fonts whose interword glue the call shares (an assignment's
     /// `GlueFrom(0, f)`, a fragment's `Spec::Font`), with its fields: each
     /// must be there with the same fields (part of the key).
@@ -599,6 +602,8 @@ struct Frame {
     outputs: (i32, i32, u64, usize, usize),
     /// The line-shift journal (`crate::lineshift::journal_mark`).
     lines: (u64, Vec<(i32, i32)>, bool),
+    /// Its object notes (`crate::lineshift::objs_len`).
+    obj_notes: usize,
 }
 
 /// An existing object a recording referred to: its type, its number, and
@@ -2249,6 +2254,7 @@ impl Globals {
                 crate::system::external_effects_len(),
             ),
             lines: crate::lineshift::journal_mark(),
+            obj_notes: crate::lineshift::objs_len(),
         }
     }
 }
@@ -3111,6 +3117,7 @@ impl Globals {
                     last_link: None,
                     obj_refs: rec.obj_refs,
                     new_objs: 0,
+                    obj_notes: vec![],
                     font_glues: vec![],
                     rs_locs: vec![],
                     ops: vec![],
@@ -4087,7 +4094,9 @@ impl Globals {
             Some("State")
         } else if end.outputs != start.outputs {
             Some("Output")
-        } else if end.lines != start.lines {
+        } else if end.lines != start.lines
+            || crate::lineshift::objs_since(start.obj_notes).is_none()
+        {
             Some("LineShift")
         } else {
             None
@@ -4345,6 +4354,7 @@ impl Globals {
                     .flatten(),
                 obj_refs: rec.obj_refs,
                 new_objs: rec.new_objs.len(),
+                obj_notes: crate::lineshift::objs_since(rec.start.obj_notes).unwrap_or_default(),
                 font_glues,
                 rs_locs,
                 ops: rec.ops,
@@ -4763,6 +4773,13 @@ impl Globals {
                 e.new_objs,
                 e.last_link,
             ))
+        });
+        // (OBJ-RENUMBER: the rows and keys the call noted, as if it ran)
+        ST.with(|s| {
+            let s = s.borrow();
+            if let Some(e) = s.store.get(&cs).and_then(|v| v.get(i)) {
+                crate::lineshift::renote(&e.obj_notes);
+            }
         });
         // the links' objects, as `pdf_new_objnum` made them on the normal
         // path (nothing else the call did makes or reads an object)
