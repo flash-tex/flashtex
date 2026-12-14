@@ -552,6 +552,61 @@ pub fn prepare(g: &mut Globals, i: Input) -> Result<S0Image, String> {
     })
 }
 
+/// Lane REOPEN: `FLASHTEX_S1_LADDER=<pages>`: S₁ is also stored as a
+/// ladder, a rung every that many pages and one at the last page's
+/// checkpoint, and a reopen opens all of them (`incr::Session::open_s1`).
+pub fn ladder_spacing() -> Option<usize> {
+    std::env::var("FLASHTEX_S1_LADDER")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+}
+
+/// The file of the ladder's rung after `page` pages, beside S₁'s at `s1`.
+pub fn rung_path(s1: &std::path::Path, page: usize) -> std::path::PathBuf {
+    s1.with_extension(format!("s1r{page:06}"))
+}
+
+/// The ladder's files beside S₁'s at `s1`, in page order.
+fn ladder_files(s1: &std::path::Path) -> Vec<(usize, std::path::PathBuf)> {
+    let (Some(dir), Some(stem)) = (s1.parent(), s1.file_stem().and_then(|s| s.to_str())) else {
+        return vec![];
+    };
+    let pre = format!("{stem}.s1r");
+    let mut v: Vec<(usize, std::path::PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let k = name.strip_prefix(&pre)?.parse::<usize>().ok()?;
+            Some((k, e.path()))
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Remove the ladder stored beside S₁'s at `s1`.
+pub fn remove_ladder(s1: &std::path::Path) {
+    for (_, p) in ladder_files(s1) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// The ladder stored beside S₁'s at `s1`, read (`None`: there is none).
+pub fn read_ladder(s1: &std::path::Path) -> Option<Result<Vec<File>, String>> {
+    let v = ladder_files(s1);
+    if v.is_empty() {
+        return None;
+    }
+    Some(
+        v.iter()
+            .map(|(_, p)| File::read(&p.to_string_lossy()))
+            .collect(),
+    )
+}
+
 /// An S₁ file, read and mapped.
 pub struct File {
     map: MappedFile,
@@ -644,6 +699,19 @@ impl File {
     /// record. The caller applies `head.reloc`, extends the journal and
     /// takes the checkpoint.
     pub fn load_into(&self, g: &mut Globals, s0: CheckpointId) -> Result<(), String> {
+        self.load_into_with(g, s0, true)
+    }
+
+    /// [`load_into`](Self::load_into), the PDF left as it is unless `pdf`
+    /// (a rung of a ladder below its last: the PDF on disk holds the old
+    /// run's bytes past this rung's length, which the last rung's load cuts
+    /// at its own; `check` verified its prefix for every rung).
+    pub fn load_into_with(
+        &self,
+        g: &mut Globals,
+        s0: CheckpointId,
+        pdf: bool,
+    ) -> Result<(), String> {
         let h = &self.head;
         let mut rec = h.rec.clone();
         // The image table, when no image was read between S₀ and S₁: S₀'s
@@ -684,6 +752,7 @@ impl File {
         for (p, len, d, _) in &h.outputs {
             match d {
                 Some(d) => std::fs::write(p, d).map_err(|e| format!("{p}: {e}"))?,
+                None if !pdf => continue,
                 None => std::fs::OpenOptions::new()
                     .write(true)
                     .open(p)
@@ -709,6 +778,54 @@ impl File {
         // (`restore_ext` left placeholders for the opens)
         system::truncate_opens(0);
         system::append_opens(&h.opens);
+        Ok(())
+    }
+
+    /// Lane REOPEN (S₁ ladder): put this rung's state into `g`, which
+    /// holds the rung before it (loaded by `load_into_with` and
+    /// checkpointed): every chunk written since S₀ (`s0`) goes back to S₀'s
+    /// value, then this rung is loaded as over S₀, so that the space is
+    /// what a load of this rung alone over S₀ gives, whatever the earlier
+    /// rung's load and position corrections wrote.
+    pub fn load_over(&self, g: &mut Globals, s0: CheckpointId, pdf: bool) -> Result<(), String> {
+        let resets: Vec<(usize, Vec<u8>)> = {
+            let v = g.arena.view_at(s0)?;
+            v.written_since()
+                .iter()
+                .filter(|c| self.present.binary_search(c).is_err())
+                .map(|&c| (c as usize, v.chunk(c as usize).to_vec()))
+                .collect()
+        };
+        for (c, d) in resets {
+            g.arena.write_through(c * CHUNK_BYTES, &d);
+        }
+        self.load_into_with(g, s0, pdf)
+    }
+
+    /// Lane REOPEN: whether this rung is a later checkpoint of the same run
+    /// as `prev` (the same S₀ file, page count and history up to `prev`):
+    /// `Err` says why not.
+    pub fn extends(&self, prev: &File) -> Result<(), String> {
+        let (h, p) = (&self.head, &prev.head);
+        if h.s0_tag != p.s0_tag || h.s0_data != p.s0_data || h.key.build != p.key.build {
+            return Err("a rung over another S0".into());
+        }
+        if h.total != p.total || h.pages <= p.pages {
+            return Err("a rung of another run".into());
+        }
+        if h.frames.get(..p.frames.len()) != Some(&p.frames[..]) {
+            return Err("a rung whose pages differ from the one before".into());
+        }
+        let same_read = |a: &Read, b: &Read| a.0 == b.0 && a.1 == b.1 && a.3 == b.3;
+        let reads_prefix = h.reads.len() >= p.reads.len()
+            && h.reads.iter().zip(&p.reads).all(|(a, b)| same_read(a, b));
+        if !reads_prefix
+            || h.lookups.get(..p.lookups.len()) != Some(&p.lookups[..])
+            || h.outs.get(..p.outs.len()) != Some(&p.outs[..])
+            || h.opens.get(..p.opens.len()) != Some(&p.opens[..])
+        {
+            return Err("a rung whose journal differs from the one before".into());
+        }
         Ok(())
     }
 
@@ -781,12 +898,20 @@ impl File {
     /// [`journal_reads`](Self::journal_reads)), appended to `j` (S₀'s, as
     /// `incr::Session::open_s0` rebuilds it).
     pub fn extend_journal(&self, j: &mut ReadLog, reads: Vec<FileRead>) {
+        self.extend_journal_after(j, reads, None)
+    }
+
+    /// [`extend_journal`](Self::extend_journal) past `prev`'s entries (a
+    /// ladder's rung before, whose entries `j` holds): `reads` are this
+    /// rung's past `prev`'s.
+    pub fn extend_journal_after(&self, j: &mut ReadLog, reads: Vec<FileRead>, prev: Option<&File>) {
         let h = &self.head;
+        let (nl, no) = prev.map_or((0, 0), |p| (p.head.lookups.len(), p.head.outs.len()));
         for f in reads {
             j.mark_seen(&f.path);
             j.files_mut().push(f);
         }
-        for (name, fmt, must, found) in &h.lookups {
+        for (name, fmt, must, found) in &h.lookups[nl..] {
             j.lookups_mut().push(system::Lookup {
                 name: name.clone(),
                 format: crate::resolver::Format::all()[*fmt as usize],
@@ -794,7 +919,7 @@ impl File {
                 found: found.clone(),
             });
         }
-        j.outputs.extend(h.outs.iter().cloned());
+        j.outputs.extend(h.outs[no..].iter().cloned());
         j.dirs = h.key.dirs.clone();
     }
 }
