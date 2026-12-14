@@ -1746,6 +1746,22 @@ fn fuzz_replay(
             && !tools;
         let wire_at = |k: usize| matches!(steps.get(k), Some(FuzzStep::Splice { wire: true, .. }));
         let mut in_flight = false;
+        // A file's text as the steps left it. While a compile is in flight
+        // the host may be writing its edit to the file (`apply_changes`
+        // cuts a file that shrinks before writing it again), so the disk is
+        // read only between compiles: in flight, the text is the last
+        // snapshot's, the in-flight edit applied to it.
+        let text_of = |history: &[Vec<(String, String)>], in_flight: bool, f: &str| -> String {
+            if in_flight {
+                let snap = history.last().unwrap();
+                snap.iter()
+                    .find(|(g, _)| g == f)
+                    .map(|(_, t)| t.clone())
+                    .unwrap_or_default()
+            } else {
+                std::fs::read_to_string(proj.join(f)).unwrap_or_default()
+            }
+        };
         for (k, s) in steps.iter().enumerate() {
             id += 1;
             let mut r = request(id);
@@ -1757,7 +1773,7 @@ fn fuzz_replay(
                     insert,
                     wire,
                 } => {
-                    let text = std::fs::read_to_string(proj.join(file)).unwrap_or_default();
+                    let text = text_of(&history, in_flight, file);
                     // (a shrunk sequence's offsets on another text)
                     let mut at = (*at).min(text.len());
                     while !text.is_char_boundary(at) {
@@ -1794,6 +1810,9 @@ fn fuzz_replay(
                     }
                 }
                 FuzzStep::Files { write, splices } => {
+                    // (what this step wrote: the text a later splice of it
+                    // takes, in flight too)
+                    let mut wrote: Vec<(&str, String)> = Vec::new();
                     for (f, t) in write {
                         match t {
                             Some(t) => std::fs::write(proj.join(f), t).unwrap(),
@@ -1801,9 +1820,14 @@ fn fuzz_replay(
                                 let _ = std::fs::remove_file(proj.join(f));
                             }
                         }
+                        wrote.retain(|(g, _)| *g != f.as_str());
+                        wrote.push((f.as_str(), t.clone().unwrap_or_default()));
                     }
                     for (f, at, del, ins) in splices {
-                        let text = std::fs::read_to_string(proj.join(f)).unwrap_or_default();
+                        let text = match wrote.iter().find(|(g, _)| *g == f.as_str()) {
+                            Some((_, t)) => t.clone(),
+                            None => text_of(&history, in_flight, f),
+                        };
                         let mut at = (*at).min(text.len());
                         while !text.is_char_boundary(at) {
                             at -= 1;
@@ -1814,7 +1838,9 @@ fn fuzz_replay(
                         }
                         let mut t = text.clone();
                         t.replace_range(at..end, ins);
-                        std::fs::write(proj.join(f), t).unwrap();
+                        std::fs::write(proj.join(f), &t).unwrap();
+                        wrote.retain(|(g, _)| *g != f.as_str());
+                        wrote.push((f.as_str(), t));
                     }
                 }
             }
@@ -1834,7 +1860,23 @@ fn fuzz_replay(
                     .flatten();
                 in_flight = done.is_none();
                 if in_flight {
-                    history.push(read_all());
+                    // (the disk is the host's while it runs: the step's
+                    // edit applied to the last snapshot, taken between
+                    // compiles)
+                    let mut snap = history.last().unwrap().clone();
+                    let at = r
+                        .edits
+                        .first()
+                        .and_then(|ed| Some((snap.iter().position(|(g, _)| *g == ed.path)?, ed)));
+                    match at {
+                        Some((i, ed)) => {
+                            let (a, d) = (ed.offset as usize, ed.delete as usize);
+                            snap[i].1.replace_range(a..a + d, &ed.insert);
+                        }
+                        // (the harness wrote it: on disk already)
+                        None => snap = read_all(),
+                    }
+                    history.push(snap);
                     if std::env::var_os("FLASHTEX_FUZZ_TRACE").is_some() {
                         eprintln!("edit fuzz:   {tag} {:>3}: (in flight) {s:?}", k + 1);
                     }
