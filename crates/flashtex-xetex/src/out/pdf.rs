@@ -1005,20 +1005,23 @@ impl<'a> Writer<'a> {
     /// for its `iCCP` profile, else a CIE-based space from `sRGB` or
     /// `cHRM`/`gAMA`, else the Device one.
     fn png_space(&mut self, col: &PngColor, n_base: u8) -> String {
+        let device = if n_base == 1 {
+            "/DeviceGray"
+        } else {
+            "/DeviceRGB"
+        };
         if let Some(icc) = &col.icc {
+            // a profile pngimage.c's create_cspace_ICCBased refuses leaves
+            // the Device space (no sRGB or CIE-based one in its place)
+            if !icc_accepted(icc, n_base, self.doc.version) {
+                return device.to_string();
+            }
             let o = self.alloc();
             let d = format!(" /N {n_base} /Filter /FlateDecode");
             self.stream(o, d.as_bytes(), icc, false);
             format!("[/ICCBased {o} 0 R]")
         } else {
-            cal_space(col, n_base).unwrap_or_else(|| {
-                if n_base == 1 {
-                    "/DeviceGray"
-                } else {
-                    "/DeviceRGB"
-                }
-                .to_string()
-            })
+            cal_space(col, n_base).unwrap_or_else(|| device.to_string())
         }
     }
 
@@ -2918,6 +2921,71 @@ struct PngColor {
     srgb_intent: Option<u8>,
     gamma: Option<f64>,
     chrm: Option<[f64; 8]>,
+}
+
+/// Whether xdvipdfmx embeds a PNG's `iCCP` profile (`icc`, as the chunk
+/// holds it, zlib-compressed) for a base space of `n_base` components in a
+/// PDF of `version`: pdfcolor.c's `iccp_check_colorspace` and
+/// `iccp_load_profile` (`iccp_unpack_header`, `iccp_version_supported`,
+/// `iccp_devClass_allowed`, the MD5 checksum). TeX Live 2026 (PDF 1.7)
+/// writes `/DeviceRGB` for a version 4.3 profile (moderncv's signature).
+/// libpng's own checks, which drop a chunk before xdvipdfmx sees it, are
+/// not repeated here.
+fn icc_accepted(icc: &[u8], n_base: u8, version: (u32, u32)) -> bool {
+    let Ok(p) = flashtex_pdf::inflate::inflate_zlib(icc, 1 << 26) else {
+        return false;
+    };
+    let n = p.len();
+    if n < 128 || n % 4 != 0 {
+        return false;
+    }
+    let be = |i: usize| u32::from_be_bytes([p[i], p[i + 1], p[i + 2], p[i + 3]]);
+    let want: &[u8] = if n_base == 1 { b"GRAY" } else { b"RGB " };
+    if be(0) as usize != n
+        || &p[16..20] != want
+        || &p[36..40] != b"acsp"
+        || p[100..128].iter().any(|&b| b != 0)
+    {
+        return false;
+    }
+    // icc_versions[]: the newest profile version each PDF version takes
+    const ICC_VERSIONS: [(u8, u8); 11] = [
+        (0, 0),
+        (0, 0),
+        (0, 0),
+        (0x02, 0x10),
+        (0x02, 0x20),
+        (0x04, 0x00),
+        (0x04, 0x00),
+        (0x04, 0x20),
+        (0x04, 0x20),
+        (0x04, 0x20),
+        (0x04, 0x20),
+    ];
+    let idx = (version.0 * 10 + version.1).wrapping_sub(10) as usize;
+    let Some(&(maj, min)) = ICC_VERSIONS.get(idx) else {
+        return false;
+    };
+    if maj < p[8] || (maj == p[8] && min < p[9]) {
+        return false;
+    }
+    if !matches!(&p[12..16], b"scnr" | b"mntr" | b"prtr" | b"spac") {
+        return false;
+    }
+    // the checksum, with the device attributes, intent and ID zero
+    let id = &p[84..100];
+    if id.iter().any(|&b| b != 0) {
+        let mut m = Vec::with_capacity(n);
+        m.extend_from_slice(&p[..56]);
+        m.extend_from_slice(&[0; 12]);
+        m.extend_from_slice(&p[68..84]);
+        m.extend_from_slice(&[0; 16]);
+        m.extend_from_slice(&p[100..]);
+        if flashtex_engine::pdftex::md5::digest(&m) != id {
+            return false;
+        }
+    }
+    true
 }
 
 /// ` /Intent /...` for a PNG's `sRGB` chunk without an `iCCP` one.

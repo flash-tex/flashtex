@@ -8,7 +8,10 @@
 //!
 //! The profile is a real one (a macOS screenshot's display profile, from
 //! the repository's evidence images): libpng drops a stub `iCCP`, and then
-//! xdvipdfmx writes `/DeviceRGB` (measured).
+//! xdvipdfmx writes `/DeviceRGB` (measured). The same profile marked
+//! version 4.3 is refused at PDF 1.7 ("ICC profile format spec. version
+//! 4.3.0 not supported in current PDF version setting"): `/DeviceRGB`
+//! (measured; moderncv's signature).
 
 use flashtex_pdf::deflate::zlib_compress;
 use flashtex_pdf::reader::{Obj, PdfFile};
@@ -76,7 +79,13 @@ fn an_rgba_png_keeps_its_colour_space() {
     let shot = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/evidence/mac-shell-math-times-2026-09-12.png");
     let iccp = iccp_of(&std::fs::read(shot).unwrap());
-    std::fs::write(dir.join("a.png"), rgba_png(&[(b"iCCP", iccp)])).unwrap();
+    std::fs::write(dir.join("a.png"), rgba_png(&[(b"iCCP", iccp.clone())])).unwrap();
+    let z = iccp.iter().position(|&b| b == 0).unwrap();
+    let mut prof = flashtex_pdf::inflate::inflate_zlib(&iccp[z + 2..], 1 << 20).unwrap();
+    prof[8..10].copy_from_slice(&[4, 0x30]);
+    prof[84..100].fill(0);
+    let v43 = [b"x\0\0".as_slice(), &zlib_compress(&prof)].concat();
+    std::fs::write(dir.join("c.png"), rgba_png(&[(b"iCCP", v43)])).unwrap();
     std::fs::write(
         dir.join("b.png"),
         rgba_png(&[
@@ -87,7 +96,7 @@ fn an_rgba_png_keeps_its_colour_space() {
     .unwrap();
     std::fs::write(
         dir.join("t.tex"),
-        "\\catcode`\\{=1 \\catcode`\\}=2\n\\shipout\\hbox{\\special{pdf:image width 20pt (a.png)}\\special{pdf:image width 20pt (b.png)}}\n\\end\n",
+        "\\catcode`\\{=1 \\catcode`\\}=2\n\\shipout\\hbox{\\special{pdf:image width 20pt (a.png)}\\special{pdf:image width 20pt (b.png)}\\special{pdf:image width 20pt (c.png)}}\n\\end\n",
     )
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
@@ -126,6 +135,7 @@ fn an_rgba_png_keeps_its_colour_space() {
         got,
         [
             ("CalRGB".to_string(), Some("Perceptual".to_string())),
+            ("DeviceRGB".to_string(), None),
             ("ICCBased".to_string(), None)
         ]
     );
