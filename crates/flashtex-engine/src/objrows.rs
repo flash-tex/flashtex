@@ -358,6 +358,8 @@ pub fn add_renamed(
         }
     }
     Ok(())
+}
+
 /// Where a row's `obj_offset` word starts.
 const OFFSET_AT: usize = std::mem::offset_of!(obj_entry, int2);
 
