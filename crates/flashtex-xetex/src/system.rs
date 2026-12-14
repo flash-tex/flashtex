@@ -873,6 +873,70 @@ pub fn set_no_pdf(g: &mut Globals, on: bool) {
 /// XeTeX's `BANNER` (xetexextra.h), the same text as xetex.web's banner.
 pub const BANNER: &str = "This is XeTeX, Version 3.141592653-2.6-0.999998";
 
+/// `-help`: texmfmp-help.h's XETEXHELP as TeX Live 2026's `xetex --help`
+/// prints it, as the pdfTeX engine's `HELP` is pdfTeX's: without the options
+/// this engine refuses, which its last line names instead of the address
+/// for bug reports.
+pub const HELP: &str = r#"Usage: xetex [OPTION]... [TEXNAME[.tex]] [COMMANDS]
+   or: xetex [OPTION]... \FIRST-LINE
+   or: xetex [OPTION]... &FMT ARGS
+  Run XeTeX on TEXNAME, usually creating TEXNAME.pdf.
+  Any remaining COMMANDS are processed as XeTeX input, after TEXNAME is read.
+  If the first line of TEXNAME is %&FMT, and FMT is an existing .fmt file,
+  use it.  Else use `NAME.fmt', where NAME is the program invocation name,
+  most commonly `xetex'.
+
+  Alternatively, if the first non-option argument begins with a backslash,
+  interpret all non-option arguments as a line of XeTeX input.
+
+  Alternatively, if the first non-option argument begins with a &, the
+  next word is taken as the FMT to read, overriding all else.  Any
+  remaining arguments are processed as above.
+
+  If no arguments or options are specified, prompt for input.
+
+-cnf-line=STRING        parse STRING as a configuration file line
+-etex                   enable e-TeX extensions
+[-no]-file-line-error   disable/enable file:line:error style messages
+-fmt=FMTNAME            use FMTNAME instead of program name or a %& line
+-halt-on-error          stop processing at the first error
+-ini                    be xeinitex, for dumping formats; this is implicitly
+                          true if the program name is `xeinitex'
+-interaction=STRING     set interaction mode (STRING=batchmode/nonstopmode/
+                          scrollmode/errorstopmode)
+-jobname=STRING         set the job name to STRING
+-output-comment=STRING  use STRING for XDV file comment instead of date
+-output-directory=DIR   use existing DIR as the directory to write files in
+-output-driver=CMD      use CMD as the XDV-to-PDF driver instead of xdvipdfmx
+-no-pdf                 generate XDV (extended DVI) output rather than PDF
+[-no]-parse-first-line  disable/enable parsing of first line of input file
+-papersize=STRING       set PDF media size to STRING
+-progname=STRING        set program (and fmt) name to STRING
+-recorder               enable filename recorder
+[-no]-shell-escape      disable/enable \write18{SHELL COMMAND}
+-shell-restricted       enable restricted \write18
+-translate-file=TCXNAME (ignored)
+-8bit                   make all characters printable, don't use ^^X sequences
+-help                   display this help and exit
+-version                output version information and exit
+
+Not implemented by this engine yet: -kpathsea-debug, -mktex, -no-mktex,
+-mltex, -src-specials, -synctex.
+"#;
+
+/// XeTeX's command line for the pdfTeX engine's parser
+/// (`flashtex_engine::cli::parse_as`): texmfmp.c's `long_options[]` for
+/// XeTeX lack pdfTeX's `-draftmode`, `-enc`, `-ipc`, `-ipc-start` and
+/// `-output-format` (getopt calls them unrecognized) and have `-no-pdf`,
+/// `-output-driver` and `-papersize` (xetexextra.c; `crate::driver` reads
+/// them); `-help` and `-version` are XeTeX's.
+pub const CLI: flashtex_engine::cli::Program = flashtex_engine::cli::Program {
+    without: &["draftmode", "enc", "ipc", "ipc-start", "output-format"],
+    with: &[("no-pdf", 0), ("output-driver", 1), ("papersize", 1)],
+    help: HELP,
+    version: version_text,
+};
+
 /// `-version`.
 pub fn version_text() -> String {
     "XeTeX 3.141592653-2.6-0.999998 (FlashTeX XeTeX port, phase S0)\n\
@@ -1005,9 +1069,18 @@ fn utf16_to_name(units: &[i32]) -> Vec<u8> {
 
 /// The run's file lookup: `kpse_find_file(name, format, must_exist)` the way
 /// web2c's `open_input` asks it, through the pdfTeX engine's resolver.
+///
+/// A font metric file that must exist is asked for with `must_exist`, as
+/// `open_input` asks: kpathsea then runs `mktextfm` for a name it does not
+/// find (an EC or Sauter font at a size without a TFM file is made on the
+/// spot), and writes `mktextfm NAME` to `missfont.log` when that fails.
+/// A format file keeps the plain lookup: for a missing one kpathsea would
+/// run `mktexfmt`, which is not taken up here.
 fn lookup(name: &str, format: Format, must_exist: bool) -> Option<String> {
     if format == Format::Tex && must_exist {
         flashtex_engine::system::find_input(name)
+    } else if format == Format::Tfm && must_exist {
+        flashtex_engine::system::find_file_must_exist(name, format)
     } else {
         flashtex_engine::system::find_file(name, format)
     }
@@ -1020,9 +1093,15 @@ impl Globals {
         self.name_of_file[..n].to_vec()
     }
 
-    /// The same as a `String` (a name that is not UTF-8 is read lossily).
+    /// The same as a `String` (a name that is not UTF-8 is read lossily),
+    /// as web2c's C side sees it (`nameoffile + 1`, a C string): it ends at
+    /// a NUL (`^^@`) in the name, so `\input b^^@zz` reads `b.tex` and
+    /// `\openout1=w^^@x.tex` writes `w`, as XeTeX does. `make_utf16_name`
+    /// and the strings TeX keeps use the whole name (`raw_name_bytes`).
     pub(crate) fn raw_file_name(&self) -> String {
-        String::from_utf8_lossy(&self.raw_name_bytes()).into_owned()
+        let bytes = self.raw_name_bytes();
+        let c = bytes.split(|&b| b == 0).next().unwrap_or_default();
+        String::from_utf8_lossy(c).into_owned()
     }
 
     /// Replace `name_of_file` by `name` (UTF-8), as web2c does after opening
@@ -1048,6 +1127,10 @@ impl Globals {
     fn input_path(&mut self, format: Format, must_exist: bool) -> Option<String> {
         self.host.full_name_of_file = None;
         let s = self.raw_file_name();
+        if format == Format::Tfm {
+            // kpathsea's own reads at the first TFM lookup (`-recorder`)
+            flashtex_engine::system::recorder_fontmaps();
+        }
         let mut found = None;
         // The output-directory shortcut is confined as the pdfTeX engine's
         // `find_input` confines it (FLASHTEX_CONFINE_READS: the name's rule,
@@ -1082,6 +1165,8 @@ impl Globals {
             Some(rest) if searched && !rest.is_empty() && !s.starts_with("./") => rest,
             _ => found.as_str(),
         };
+        // (openclose.c: `recorder_record_input (nameoffile + 1)`)
+        flashtex_engine::system::recorder_record_input(shown);
         let shown = shown.as_bytes().to_vec();
         self.set_name_of_file(&shown);
         Some(found)
@@ -1091,6 +1176,14 @@ impl Globals {
     /// `-output-directory`; if it cannot be created there, into texmf.cnf's
     /// `TEXMFOUTPUT`. The name opened is written back into `name_of_file`.
     fn open_output_file(&mut self) -> Option<File> {
+        self.open_output_file_noted(true)
+    }
+
+    /// `open_output_file`; `record` false for the PDF-mode output, which
+    /// TeX Live's XeTeX never opens itself (XeTeX_ext.c's `open_dvi_output`
+    /// pipes to xdvipdfmx and calls `open_output`, the recorder's
+    /// `OUTPUT` line, only with `-no-pdf`).
+    fn open_output_file_noted(&mut self, record: bool) -> Option<File> {
         let name = self.raw_file_name();
         let absolute = name.starts_with('/');
         let mut fname = name.clone();
@@ -1126,6 +1219,10 @@ impl Globals {
         }
         if f.is_some() {
             flashtex_engine::system::note_output(&fname);
+            // (openclose.c: `recorder_record_output (fname)`)
+            if record {
+                flashtex_engine::system::recorder_record_output(&fname);
+            }
             // a resident run's output opens, in order (`crate::ckpt`: a
             // file opened again after a checkpoint cannot be cut back to it)
             if let Some(r) = self.host.resident.as_mut() {
@@ -1552,6 +1649,8 @@ impl Globals {
                 return false;
             }
             self.host.full_name_of_file = Some(s.clone());
+            // (texmfmp.c: `recorder_record_input (fname + 1)`)
+            flashtex_engine::system::recorder_record_input(cmd);
             // texmfmp.c's `runpopen`, as the pdfTeX engine runs it: in
             // restricted mode (`-shell-restricted`, or texmf.cnf's
             // `shell_escape = p`) only a command in `shell_escape_commands`
@@ -1738,7 +1837,7 @@ impl Globals {
             return self.b_open_out(f);
         }
         *f = ByteFile::default();
-        match self.open_output_file() {
+        match self.open_output_file_noted(false) {
             Some(h) => {
                 let name = self.raw_file_name();
                 if let Some(out) = self.host.out.as_mut() {
@@ -1979,8 +2078,13 @@ impl Globals {
             None => s,
         }
     }
-    /// `recorder_change_filename`: `-recorder` is not supported in phase S0.
-    pub fn recorder_change_filename(&mut self) {}
+    /// `recorder_change_filename(name_of_file)`: with `-recorder`, the
+    /// `.fls` the first file opened started (`xetex<pid>.fls`) takes the
+    /// job's name when the log file opens.
+    pub fn recorder_change_filename(&mut self) {
+        let n = self.raw_file_name();
+        flashtex_engine::system::recorder_rename(&n);
+    }
     /// tex.ch's `tex_input_type`.
     pub fn set_tex_input_type(&mut self, input: bool) {
         self.host.tex_input_type = input;
