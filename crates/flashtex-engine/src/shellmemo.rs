@@ -97,7 +97,7 @@ pub fn shell_status(cmd: &[u8]) -> i32 {
     if enabled() {
         if let Some(md5) = parse(cmd) {
             if let Some(state) = State::now(cmd, &md5) {
-                return replay_or_record(cmd, state);
+                return replay_or_record(cmd, &md5, state);
             }
         }
     }
@@ -473,7 +473,7 @@ fn find(key: [u64; 2]) -> Option<Arc<Record>> {
 }
 
 #[cfg(unix)]
-fn replay_or_record(cmd: &[u8], state: State) -> i32 {
+fn replay_or_record(cmd: &[u8], md5: &str, state: State) -> i32 {
     if let Some(rec) = find(state.key) {
         crate::system::file_trace(|| {
             format!(
@@ -497,7 +497,7 @@ fn replay_or_record(cmd: &[u8], state: State) -> i32 {
             }
         }
     }
-    record(cmd, state)
+    record(cmd, md5, state)
 }
 
 /// Put back what a recorded run did: its files, its terminal output.
@@ -524,10 +524,35 @@ fn replay(rec: &Record) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `name` is one of the files a kept `latexminted` run on `md5`
+/// may write or remove: `_<md5>.<role>.minted` (`command_clean`'s roles)
+/// or `_<md5>_<n>.data.minted` (`--debug`'s data files, which `config`
+/// removes).
+fn own_file(name: &str, md5: &str) -> bool {
+    const ROLES: &[&str] = &["config", "data", "errlog", "highlight", "message", "style"];
+    let Some(rest) = name.strip_prefix('_').and_then(|r| r.strip_prefix(md5)) else {
+        return false;
+    };
+    if let Some(role) = rest
+        .strip_prefix('.')
+        .and_then(|r| r.strip_suffix(".minted"))
+    {
+        return ROLES.contains(&role);
+    }
+    rest.strip_prefix('_')
+        .and_then(|r| r.strip_suffix(".data.minted"))
+        .and_then(|n| n.parse::<u32>().ok())
+        .is_some_and(|n| (1..=100).contains(&n))
+}
+
 /// Run `cmd` live, its terminal output passed on, and keep what it did
-/// when only `*.minted` files in the roots changed and it exited 0.
+/// when only its own `*.minted` files in the roots changed ([`own_file`])
+/// and it exited 0. A change to another file (another document's
+/// `_<md5>.*.minted` in a shared output directory, made by a job running
+/// at the same time) is not this run's doing: such a run is not kept, or a
+/// replay would write or remove the other job's file.
 #[cfg(unix)]
-fn record(cmd: &[u8], state: State) -> i32 {
+fn record(cmd: &[u8], md5: &str, state: State) -> i32 {
     use std::io::Write;
     let others = state.others();
     let out = crate::os::shell_command(cmd)
@@ -561,6 +586,13 @@ fn record(cmd: &[u8], state: State) -> i32 {
             if after.iter().all(|(q, _)| q != p) {
                 changes.push((p.clone(), None));
             }
+        }
+        if let Some((p, _)) = changes.iter().find(|(p, _)| {
+            !p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| own_file(n, md5))
+        }) {
+            return Err(format!("{} changed, not a file of its own", p.display()));
         }
         Ok(changes)
     })();
@@ -600,7 +632,31 @@ fn record(cmd: &[u8], state: State) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{own_file, parse};
+
+    #[test]
+    fn only_its_own_files_are_a_runs_doing() {
+        for n in [
+            "_abc.config.minted",
+            "_abc.data.minted",
+            "_abc.errlog.minted",
+            "_abc.message.minted",
+            "_abc_3.data.minted",
+        ] {
+            assert!(own_file(n, "abc"), "{n}");
+        }
+        for n in [
+            "_abd.data.minted",
+            "_abcd.data.minted",
+            "_abc.index.minted",
+            "abc.highlight.minted",
+            "_abc_0.data.minted",
+            "_abc_101.data.minted",
+            "_abc_x.data.minted",
+        ] {
+            assert!(!own_file(n, "abc"), "{n}");
+        }
+    }
 
     #[test]
     fn only_the_kept_command_lines_are_taken() {

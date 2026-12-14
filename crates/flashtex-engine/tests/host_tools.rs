@@ -646,7 +646,9 @@ fn a_latexminted_run_whose_inputs_repeat_is_replayed() {
     std::fs::write(
         &fake,
         format!(
-            "#!/bin/sh\necho \"$1\" >> '{}'\nd=\"${{TEXMF_OUTPUT_DIRECTORY:-.}}\"\n\
+            "#!/bin/sh\nd=\"${{TEXMF_OUTPUT_DIRECTORY:-.}}\"\n\
+             [ -f '{0}' ] || echo other > \"$d/_other.data.minted\"\n\
+             echo \"$1\" >> '{0}'\n\
              case \"$1\" in\n\
              config) {{ printf '\\\\def\\\\toolsaid{{'; cat \"$d/_$4.data.minted\"; printf '}}'; }} \
              > \"$d/_$4.config.minted\"; rm -f \"$d/_$4.data.minted\";;\n\
@@ -690,12 +692,17 @@ fn a_latexminted_run_whose_inputs_repeat_is_replayed() {
     let first = count();
     assert!(first >= 2, "{first} runs");
     assert_eq!(said().trim(), "data one");
+    // Another job sharing the output directory wrote its own minted file
+    // while the first run ran (the stand-in's first run does it), and
+    // removes it: no replay may put it back.
+    std::fs::remove_file(d.join("out/_other.data.minted")).unwrap();
     let mut text = doc.to_string();
     for (id, at, insert, live) in [
-        (2, "Page one.", "Less ", 0),
-        (3, "Page one.", "Even ", 0),
-        (4, "data one", "new ", 2),
-        (5, "Page one.", "More ", 0),
+        // (the first run, which saw the other job's write, is not kept)
+        (2, "Page one.", "Less ", None),
+        (3, "Page one.", "Even ", Some(0)),
+        (4, "data one", "new ", Some(2)),
+        (5, "Page one.", "More ", Some(0)),
     ] {
         let mut r = req(id, &d, "auto");
         r.shell_escape = "on".into();
@@ -709,7 +716,13 @@ fn a_latexminted_run_whose_inputs_repeat_is_replayed() {
         r.edits = vec![e];
         let before = count();
         cycle(&mut c, &r);
-        assert_eq!(count() - before, live, "edit {insert:?}: live runs");
+        if let Some(live) = live {
+            assert_eq!(count() - before, live, "edit {insert:?}: live runs");
+        }
+        assert!(
+            !d.join("out/_other.data.minted").exists(),
+            "edit {insert:?}"
+        );
         let want = if id >= 4 { "new data one" } else { "data one" };
         assert_eq!(said().trim(), want, "edit {insert:?}");
         assert!(!d.join("out/_abc.data.minted").exists());
