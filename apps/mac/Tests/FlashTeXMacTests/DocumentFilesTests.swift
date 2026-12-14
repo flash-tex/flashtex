@@ -906,6 +906,9 @@ final class DocumentFilesTests: XCTestCase {
         model.files.helperTimeout = 20
         XCTAssertEqual(model.openTex(at: url), .opened)
         model.documentWatcher.stop() // the probe under test is the activation's
+        // Unsaved edits, so the external change is a conflict (a clean
+        // buffer would just reload, #2597).
+        model.updateActiveText("mine\n")
         model.files.policy = fake(["--mode", "late", "--delay", "1"])
         try "changed elsewhere\n".write(to: url, atomically: true, encoding: .utf8)
 
@@ -1037,6 +1040,9 @@ final class DocumentFilesTests: XCTestCase {
         model.files.helperTimeout = 20
         XCTAssertEqual(model.openTex(at: url), .opened)
         model.documentWatcher.stop()
+        // Unsaved edits, so the external change is a conflict (a clean
+        // buffer would just reload, #2597).
+        model.updateActiveText("mine\n")
         model.files.policy = fake(["--mode", "late", "--delay", "2"])
 
         // The probe reads the file (unchanged) and answers 2 s later.
