@@ -24,7 +24,8 @@
 %   there (|flashtex_bm_popped|), before the token after the call is read.
 %
 % * |bm_rec_on|: the recording's observers. The control sequences read
-%   (|get_next|, |\csname|, |\ifcsname|), the assignments and groups
+%   (|get_next|, |\csname|, |\ifcsname|, the active character a math
+%   character of math code |"8000| stands for), the assignments and groups
 %   (|eq_define|, |eq_word_define|, |geq_define|, |geq_word_define|, e-TeX's
 %   |sa_def| family, |new_save_level|, |unsave|), the box registers fetched,
 %   the commands, expansions and internal quantities, conditionals popped,
@@ -47,6 +48,11 @@
 %   the incremental engine, is a change too (|flashtex_bm_font_new|, which
 %   is given the font and the first word of |font_info| made for it: the
 %   words from there to |fmem_ptr| are the font's own).
+%   A font identifier's name (|font_id_text|, which \.{\\string},
+%   \.{\\meaning} and every printed token list show for the token
+%   \.{\\the\\font} makes) is part of that state too: \.{\\font} of a
+%   font loaded before gives it the new identifier's name
+%   (|flashtex_bm_font_named|).
 %
 % GPL-2.0-or-later, like the rest of crates/flashtex-engine.
 
@@ -55,6 +61,21 @@
 @y
   begin ls_free(p); if bm_on then flashtex_bm_freed(p);
   flush_list(p);
+@z
+
+@x pdftex.web l.4541 - a box a recording frees may be one of its holes
+    hlist_node,vlist_node,unset_node: begin flush_node_list(list_ptr(p));
+@y
+    hlist_node,vlist_node,unset_node: begin
+      if bm_rec_on then flashtex_bm_free_box(p);
+      flush_node_list(list_ptr(p));
+@z
+
+@x pdftex.web l.5044 - a recording that leaves its own semantic level is abandoned there
+begin free_avail(head); decr(nest_ptr); cur_list:=nest[nest_ptr];
+@y
+begin free_avail(head); decr(nest_ptr); cur_list:=nest[nest_ptr];
+if bm_rec_on then flashtex_bm_pop_nest;
 @z
 
 @x pdftex.web l.6585 (after changes/readset.ch) - a name looked up is a read, found or not
@@ -308,6 +329,18 @@ read_font_info:=g;
     auto_expand_font := k;
 @z
 
+@x pdftex.web l.17591 - an expanded font linked into a font's list changes the fonts' version, and a recording that does it is abandoned (the links are no operation a replay makes)
+    k := load_expand_font(f, e);
+    pdf_font_elink[k] := pdf_font_elink[f];
+    pdf_font_elink[f] := k;
+@y
+    if bm_rec_on then flashtex_bm_abort(2);
+    k := load_expand_font(f, e);
+    pdf_font_elink[k] := pdf_font_elink[f];
+    pdf_font_elink[f] := k;
+    if bm_on then flashtex_bm_font_set(-4, f, k, e);
+@z
+
 @x pdftex.web l.17816 - ... a letter-spaced one
     letter_space_font := k;
 @y
@@ -315,11 +348,29 @@ read_font_info:=g;
     letter_space_font := k;
 @z
 
+@x pdftex.web l.17839 - a font identifier's name is part of the fonts' version: a letter-spaced font's
+    equiv(u):=f; eqtb[font_id_base+f]:=eqtb[u]; font_id_text(f):=t;
+end;
+@y
+    equiv(u):=f; if bm_on then flashtex_bm_font_named(f,t);
+    eqtb[font_id_base+f]:=eqtb[u]; font_id_text(f):=t;
+end;
+@z
+
 @x pdftex.web l.17917 - ... and a copy
     copy_font_info := k;
 @y
     if bm_on then flashtex_bm_font_new(k,char_base[k]+font_bc[k]);
     copy_font_info := k;
+@z
+
+@x pdftex.web l.17939 - ... a copied font's
+    equiv(u):=f; eqtb[font_id_base+f]:=eqtb[u]; font_id_text(f):=t;
+end;
+@y
+    equiv(u):=f; if bm_on then flashtex_bm_font_named(f,t);
+    eqtb[font_id_base+f]:=eqtb[u]; font_id_text(f):=t;
+end;
 @z
 
 @x pdftex.web l.20923 - a recording notes that it packed a box (it then set |last_badness|)
@@ -334,6 +385,13 @@ begin last_badness:=0; r:=get_node(box_node_size); type(r):=vlist_node;
 @y
 begin last_badness:=0; if bm_rec_on then flashtex_bm_packed;
 r:=get_node(box_node_size); type(r):=vlist_node;
+@z
+
+@x pdftex.web l.28112 - a recording notes that it built the page (every caller: \.{\\par}, \.{\\penalty}, a box, an insertion)
+begin if (link(contrib_head)=null)or output_active then return;
+@y
+begin if bm_rec_on then flashtex_bm_build_page;
+if (link(contrib_head)=null)or output_active then return;
 @z
 
 @x pdftex.web l.28752 (after changes/intrinsics.ch) - |big_switch| ends recordings, marks its own expansions, and checks every command a recording runs
@@ -383,6 +441,22 @@ box_code: begin scan_register_num; fetch_box(cur_box);
   error_count:=0;
 @y
   error_count:=0; if bm_rec_on then flashtex_bm_end_graf;
+@z
+
+@x pdftex.web l.30171 - ... and one whose list it moves (\.{\\unhbox}, \.{\\unvbox})
+else  begin link(tail):=list_ptr(p); change_box(null);
+@y
+else  begin link(tail):=list_ptr(p); change_box(null);
+  if bm_rec_on then flashtex_bm_box_use(cur_val,4);
+@z
+
+@x pdftex.web l.30768 - a character of math code "8000 reads its active character's meaning
+begin cur_cs:=cur_chr+active_base;
+cur_cmd:=eq_type(cur_cs); cur_chr:=equiv(cur_cs);
+@y
+begin cur_cs:=cur_chr+active_base;
+if bm_rec_on then flashtex_bm_read(cur_cs);
+cur_cmd:=eq_type(cur_cs); cur_chr:=equiv(cur_cs);
 @z
 
 @x pdftex.web l.31632 (after changes/intrinsics.ch) - ... and every assignment
@@ -443,6 +517,13 @@ assign_font_int: begin n:=cur_chr; scan_font_ident; f:=cur_val;
     kn_ac_code_base: set_kn_ac_code(f, p, cur_val);
     end;
     if bm_on then flashtex_bm_font_set(n, f, p, cur_val);
+@z
+
+@x pdftex.web l.32378 (after the three changes above, whose numbers are an older file's) - ... and \.{\\font}'s, which renames a font loaded before (the null font when the file is not found)
+common_ending: define(u,set_font,f); eqtb[font_id_base+f]:=eqtb[u]; font_id_text(f):=t;
+@y
+common_ending: define(u,set_font,f); if bm_on then flashtex_bm_font_named(f,t);
+eqtb[font_id_base+f]:=eqtb[u]; font_id_text(f):=t;
 @z
 
 @x pdftex.web l.33519 (after changes/intrinsics.ch) - registered names are found once the format is loaded
@@ -572,6 +653,8 @@ function flashtex_bm_enabled:boolean; external;
 procedure flashtex_bm_loaded; external;
 procedure flashtex_bm_new_cs(@!p:pointer); external;
 procedure flashtex_bm_freed(@!p:pointer); external;
+procedure flashtex_bm_pop_nest; external;
+procedure flashtex_bm_free_box(@!p:pointer); external;
 procedure flashtex_bm_call(@!n:integer;@!s:integer;@!w:pointer); external;
 procedure flashtex_bm_group(@!c:group_code); external;
 procedure flashtex_bm_unsave; external;
@@ -596,8 +679,10 @@ procedure flashtex_bm_abort(@!r:integer); external;
 procedure flashtex_bm_font_changed; external;
 procedure flashtex_bm_font_set(@!n:integer;@!a:integer;@!b:integer;@!v:integer); external;
 procedure flashtex_bm_font_new(@!f:integer;@!w:integer); external;
+procedure flashtex_bm_font_named(@!f:integer;@!t:integer); external;
 procedure flashtex_bm_hyph_changed; external;
 procedure flashtex_bm_packed; external;
+procedure flashtex_bm_build_page; external;
 procedure flashtex_bm_end_graf; external;
 procedure flashtex_bm_obj_ref(@!t:integer;@!n:integer); external;
 procedure flashtex_bm_new_obj(@!n:integer); external;
