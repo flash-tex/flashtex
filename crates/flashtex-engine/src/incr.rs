@@ -3775,6 +3775,11 @@ pub struct Session {
     paused: Option<Paused>,
     /// The page of the last edit (retention keeps checkpoints dense there).
     cursor: usize,
+    /// Lane REOPEN: the first page whose checkpoints a run since
+    /// [`Session::take_touched_from`] may have changed (a restart's page,
+    /// 0 for a cold run, a restart before S₀ or an S₁ load; `usize::MAX`
+    /// none): the S₁ ladder keeps the rungs up to it.
+    touched_from: usize,
     /// PDF file position corrections of checkpoints inherited from an old
     /// run at a convergence, applied after a restore: each convergence's
     /// (`Step`) composed into one per checkpoint (`Reloc`).
@@ -3986,6 +3991,7 @@ impl Session {
             opts,
             paused: None,
             cursor: 0,
+            touched_from: 0,
             reloc: HashMap::new(),
             seen_memo: SeenMemo::default(),
             defpatch: HashMap::new(),
@@ -4189,9 +4195,26 @@ impl Session {
                         let mut kept: Vec<host::s1::File> = Vec::with_capacity(fs.len());
                         let mut first_why = None;
                         for f in fs {
-                            let ok = kept.last().map_or(Ok(()), |p| f.extends(p)).and_then(|()| {
-                                f.check(&s0.key, data, &r0, clock, &first_line, Some(usize::MAX))
-                            });
+                            // (the first over S₀, each later one over the
+                            // one before: a rung left out leaves out those
+                            // stored over it)
+                            let first = || match f.base {
+                                0 => Ok(()),
+                                _ => Err("a rung stored over one left out".to_string()),
+                            };
+                            let ok =
+                                kept.last()
+                                    .map_or_else(first, |p| f.extends(p))
+                                    .and_then(|()| {
+                                        f.check(
+                                            &s0.key,
+                                            data,
+                                            &r0,
+                                            clock,
+                                            &first_line,
+                                            Some(usize::MAX),
+                                        )
+                                    });
                             match ok {
                                 Ok(()) => kept.push(f),
                                 Err(e) => {
@@ -4407,6 +4430,7 @@ impl Session {
         reads: Vec<Vec<FileRead>>,
         stop_at: Option<usize>,
     ) -> Result<usize, String> {
+        self.touched_from = 0;
         let s0 = self.s0.as_ref().map(|s| s.id).ok_or("no S0")?;
         let last = fs.len().checked_sub(1).ok_or("no S1")?;
         let mut rungs: Vec<(CheckpointId, usize)> = Vec::with_capacity(fs.len());
@@ -4414,10 +4438,10 @@ impl Session {
             let g = self.g.as_mut().ok_or("no engine")?;
             // (the PDF cut at the last rung's length only: the old run's
             // bytes after an earlier rung's are the later rungs')
-            if i == 0 {
-                f.load_into_with(g, s0, i == last)?;
+            if fs.len() == 1 {
+                f.load_into_with(g, s0, true)?;
             } else {
-                f.load_over(g, s0, i == last)?;
+                host::s1::File::load_chain(&fs[..=i], g, s0, i == last)?;
             }
             let (pieces, overrides) = f.head.reloc.clone();
             if !pieces.is_empty() || !overrides.is_empty() {
@@ -4493,6 +4517,19 @@ impl Session {
         viewport: usize,
         s0_file: &str,
     ) -> Result<(usize, host::S0Image), String> {
+        self.prepare_s1_over(viewport, s0_file, None)
+            .map(|(k, _, img, _)| (k, img))
+    }
+
+    /// [`prepare_s1`](Self::prepare_s1), stored over the ladder's rung
+    /// `base` (lane REOPEN: its checkpoint, pages and header as encoded)
+    /// when given; with S₁'s checkpoint and header as encoded.
+    fn prepare_s1_over(
+        &mut self,
+        viewport: usize,
+        s0_file: &str,
+        base: Option<(CheckpointId, usize, &[u8])>,
+    ) -> Result<(usize, CheckpointId, host::S0Image, Vec<u8>), String> {
         if self.paused.is_some() {
             return Err("a run is stopped".into());
         }
@@ -4601,9 +4638,10 @@ impl Session {
                 reloc,
                 clock: self.clock,
                 first_line: &self.first_line,
+                base: base.map(|(id, pages, head)| host::s1::RungBase { id, pages, head }),
             };
             // (a refusal holds for every earlier checkpoint too)
-            return host::s1::prepare(g, input).map(|img| (k, img));
+            return host::s1::prepare_with_head(g, input).map(|(img, hb)| (k, id, img, hb));
         }
         if kept == 0 {
             why = format!(
@@ -4614,15 +4652,38 @@ impl Session {
         Err(why)
     }
 
+    /// Lane REOPEN: the first page whose checkpoints a run since the last
+    /// call may have changed (`usize::MAX`: none), and start again. A
+    /// checkpoint at or before it, still in the run's history, holds what
+    /// it held then: a restart truncates after its point, and a
+    /// convergence patches (`reloc`) only those it inherits after it.
+    pub fn take_touched_from(&mut self) -> usize {
+        std::mem::replace(&mut self.touched_from, usize::MAX)
+    }
+
+    /// Lane REOPEN: whether checkpoint `id` is in the run's history (the
+    /// live chain).
+    pub fn is_live_checkpoint(&self, id: CheckpointId) -> bool {
+        self.g
+            .as_ref()
+            .is_some_and(|g| g.checkpoints().contains(&id))
+    }
+
     /// Lane REOPEN: a rung of the S₁ ladder (`host::s1::ladder_spacing`):
     /// [`prepare_s1`](Self::prepare_s1) for the newest page checkpoint at
-    /// or before page `page`.
+    /// or before page `page`, stored over the rung `base` (its checkpoint,
+    /// pages and header as encoded: `None` for the first, stored over S₀);
+    /// with its checkpoint and header as encoded, for the next.
     pub fn prepare_rung(
         &mut self,
         page: usize,
         s0_file: &str,
-    ) -> Result<(usize, host::S0Image), String> {
-        self.prepare_s1(page + S1_MARGIN, s0_file)
+        base: Option<(CheckpointId, usize, &[u8])>,
+    ) -> Result<(usize, CheckpointId, host::S0Image, Vec<u8>), String> {
+        if base.is_some_and(|(_, b, _)| page <= b) {
+            return Err(format!("page {page} is not after the rung before"));
+        }
+        self.prepare_s1_over(page + S1_MARGIN, s0_file, base)
     }
 
     /// Memory accounting (lane P4-MEMORY; DESIGN.md §5.2's budget): the
@@ -7317,6 +7378,7 @@ impl Session {
         stop_at: Option<usize>,
         reason: Option<String>,
     ) -> Result<Report, String> {
+        self.touched_from = 0;
         // (a run from the format: its memory is a scratch run's)
         crate::pdftex::set_garbage(false);
         crate::pdftex::set_unset_reads(0);
@@ -7455,6 +7517,9 @@ impl Session {
         if self.pass == 1 {
             self.cursor = base;
         }
+        // (a restart before S₀ may patch the preamble's state in every
+        // checkpoint after it: `pre_patch_jump`)
+        self.touched_from = self.touched_from.min(if before_s0 { 0 } else { base });
         self.last_restart = Some(r);
         if self.pass == 1 {
             self.next_edits = edits.clone();

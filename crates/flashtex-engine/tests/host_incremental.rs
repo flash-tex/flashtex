@@ -5253,12 +5253,24 @@ fn an_edit_after_a_reopen_from_an_s1_ladder_converges_at_the_next_rung() {
     std::fs::write(proj.join("main.tex"), &main).unwrap();
     std::fs::write(proj.join("side.tex"), &side).unwrap();
     s1_store_env(&proj, &out, &cache, "s1la", &[("FLASHTEX_S1_LADDER", "3")]);
-    let rungs = std::fs::read_dir(&cache)
+    let mut rungs: Vec<(String, u64)> = std::fs::read_dir(&cache)
         .unwrap()
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().contains(".s1r"))
-        .count();
-    assert!(rungs >= 3, "{rungs} rungs stored");
+        .map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            (n, e.metadata().unwrap().len())
+        })
+        .collect();
+    rungs.sort();
+    assert!(rungs.len() >= 3, "{rungs:?} rungs stored");
+    // each rung after the first stored over the one before: smaller than
+    // the first, stored over S0
+    assert!(
+        rungs[1..].iter().all(|r| r.1 < rungs[0].1),
+        "rungs not stored as differences: {rungs:?}"
+    );
+    eprintln!("ladder rungs (name, bytes): {rungs:?}");
     let bak = base.join("bak");
     for d in ["proj", "out", "s0"] {
         copy_dir(&base.join(d), &bak.join(d));
@@ -5366,6 +5378,138 @@ fn an_edit_after_a_reopen_from_an_s1_ladder_converges_at_the_next_rung() {
     let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
     assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
     assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Lane REOPEN: after an edit, the host's next idle save keeps the ladder's
+/// rungs before the edited page (their checkpoints are still the run's) and
+/// writes only those after, over the last that stays; a reopen from that
+/// ladder, and an edit after it, equal scratch compiles.
+#[test]
+fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1-ladder-keep");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    for d in [&proj, &out, &cache] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    let rungs = || -> Vec<(String, std::time::SystemTime)> {
+        let mut v: Vec<_> = std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".s1r"))
+            .map(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                (n, e.metadata().unwrap().modified().unwrap())
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let page_of = |n: &str| n.rsplit("s1r").next().unwrap().parse::<usize>().unwrap();
+    let edit_in = |id: i64, text: &str, part: &str, ins: &str| {
+        let key = format!("\\section{{{part}}}\n\n");
+        let at = text.find(&key).unwrap() + key.len();
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: at as u64,
+            delete: 0,
+            insert: ins.into(),
+        }];
+        r
+    };
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+    ];
+    let wait_saved = |notes: &std::sync::mpsc::Receiver<String>| -> String {
+        let deadline = Instant::now() + Duration::from_secs(600);
+        let mut ladder = None;
+        while Instant::now() < deadline {
+            match notes.recv_timeout(Duration::from_millis(200)) {
+                Ok(l) if l.contains("\"saved_ladder\"") => ladder = Some(l),
+                Ok(l) if l.contains("\"saved_s1\"") || l.contains("\"no_s1\"") => {
+                    if let Some(x) = ladder.take() {
+                        return x;
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("no ladder saved");
+    };
+    let (tx, notes) = std::sync::mpsc::channel();
+    let host = start_host_lines("s1lk", &env, Some(tx));
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    s1_compile_until_unchanged(&mut c, &mut view, &proj, &out, &mut id);
+    let first = wait_saved(&notes);
+    let before = rungs();
+    assert!(before.len() >= 4, "{first}: {before:?}");
+    // an edit late in the document: the rungs before it stay
+    id += 1;
+    let o = compile(&mut c, &mut view, &edit_in(id, &main, "Part 6", "Late "));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let rp = o.done.int_field("restart_page").unwrap_or(-1) as usize;
+    let second = wait_saved(&notes);
+    let after = rungs();
+    let _ = c.bye();
+    drop(host);
+    let kept: Vec<_> = before
+        .iter()
+        .filter(|(n, t)| after.iter().any(|(m, u)| m == n && u == t))
+        .collect();
+    assert!(!kept.is_empty(), "nothing kept: {second}, restart {rp}");
+    assert!(
+        kept.iter().all(|(n, _)| page_of(n) <= rp.max(1)),
+        "a rung after the restart page {rp} kept: {kept:?}"
+    );
+    assert!(kept.len() < after.len(), "nothing written again: {second}");
+    eprintln!(
+        "ladder save at the open: {first}; after the edit (restart page {rp}): {second}; kept {} of {}",
+        kept.len(),
+        after.len()
+    );
+    // a reopen from the mixed ladder, then an edit: as scratch
+    let main2 = std::fs::read_to_string(proj.join("main.tex")).unwrap();
+    let host = start_host_env("s1lk2", &env);
+    let scratch = start_host("s1lks");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut r = req(1, &proj, &out, "main.tex");
+    r.viewport = Some(S1_VIEW);
+    let o = compile(&mut c, &mut view, &r);
+    assert!(o.done.get("s1_error").is_none(), "{}", o.done);
+    assert!(o.done.int_field("s1_pages").is_some(), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "k0");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the reopen",
+    );
+    let o = compile(&mut c, &mut view, &edit_in(2, &main2, "Part 3", "Tiny "));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "k1");
+    compare_with_scratch(
+        &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "the edit",
+    );
+    let _ = c.bye();
+    drop(host);
     let _ = std::fs::remove_dir_all(&base);
 }
 
