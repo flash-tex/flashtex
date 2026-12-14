@@ -229,6 +229,11 @@ struct Target {
     /// unsent). Those the client still lacks go from the cache before the
     /// next page and before DONE (`Live::pay_forms`; spec §5).
     owed: Vec<u32>,
+    /// The compile's first pass is provisional (`incr::Session::
+    /// set_on_provisional`, DESIGN.md §5.4): the pages it re-typesets are
+    /// sent stale, from its first one on, until a later pass sends them
+    /// again (and at the end, if no later pass ran).
+    provisional: bool,
 }
 
 impl Target {
@@ -274,7 +279,13 @@ impl Target {
             return;
         }
         let range = |a: usize, b: usize| Json::Arr(vec![Json::Int(a as i64), Json::Int(b as i64)]);
-        let cur = if complete { count } else { self.next as usize };
+        let mut cur = if complete { count } else { self.next as usize };
+        // (a provisional pass's pages, from its first: stale; all, when the
+        // compile took over a stopped provisional run's pages, `on_continue`)
+        if self.provisional {
+            cur = cur.min(self.first_index.map_or(0, |i| i as usize));
+        }
+        let complete = complete && !self.provisional;
         let mut current = vec![];
         let mut stale = vec![];
         // (pages below `cur` the client was not sent are stale: `missing`)
@@ -1118,6 +1129,7 @@ impl Engine {
             first_io: [(0, 0); 8],
             missing: Default::default(),
             owed: Vec::new(),
+            provisional: false,
         });
         let stop_at = req
             .int_field("viewport")
@@ -1159,6 +1171,22 @@ impl Engine {
             // compile's. Deliver them now and say they are current, instead
             // of when the run ships its next page: the edited page among
             // them is the keystroke's (lane P4-TYPING-200WPM).
+            // Edits before the document has converged (DESIGN.md §5.4): a
+            // user's compile may run a provisional first pass, whose pages
+            // go out at once, marked stale.
+            let edited = ["edits", "buffers"].iter().any(|k| {
+                req.get(k)
+                    .and_then(Json::as_array)
+                    .is_some_and(|a| !a.is_empty())
+            });
+            doc.session.set_user_edit(cause.is_none() && edited);
+            let live = self.live.clone();
+            doc.session
+                .set_on_provisional(Some(std::rc::Rc::new(move || {
+                    if let Some(t) = live.borrow_mut().target.as_mut() {
+                        t.provisional = true;
+                    }
+                })));
             let live = self.live.clone();
             doc.session
                 .set_on_continue(Some(std::rc::Rc::new(move |pages: usize| {
@@ -1297,6 +1325,7 @@ impl Engine {
         doc.session.set_cancel(None);
         doc.session.set_painted(None);
         doc.session.set_on_continue(None);
+        doc.session.set_on_provisional(None);
         doc.session.set_progress(None);
         doc.session.set_defer(None);
         let deferred = matches!(&result, Ok(r) if r.deferred);
@@ -1319,7 +1348,15 @@ impl Engine {
                 };
                 live.pages.truncate(count);
                 live.catch_up(&mut t, count as u32);
+                // A provisional first pass's pages are replaced by the
+                // passes after it; with none (the tools are due first),
+                // they stay stale for the tools' follow-up compile.
+                if rep.passes > 1 {
+                    t.provisional = false;
+                }
                 let mut extra = vec![
+                    // DESIGN.md §5.4: the first pass was provisional
+                    ("provisional".to_string(), Json::Bool(rep.provisional)),
                     (
                         "restart_page".to_string(),
                         Json::Int(rep.restart_pages as i64),
