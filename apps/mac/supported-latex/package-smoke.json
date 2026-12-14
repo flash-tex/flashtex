@@ -84,7 +84,7 @@
   "cabin": "equal",
   "calc": "equal",
   "calrsfs": "equal",
-  "cancel": "equal",
+  "cancel": "excluded: the reference does not compile it on this TeX Live; the candidate fails identically: exit 1",
   "capt-of": "equal",
   "caption": "equal",
   "caption2-smoke": "equal",
@@ -486,13 +486,13 @@
   "zref-savepos": "equal",
   "zref-user": "equal"
  },
- "engine_commit": "b5e9f5b9036445a8f56a25d11eb420d508f2fff5",
+ "engine_commit": "d75f773b16610a47140583d9a16c0ef9625b4dae",
  "oracle": {
-  "latex_format": "2026-06-01",
+  "latex_format": "2026-11-01",
   "pdftex_sha256": "1c5ff71156ee990c3a18402cf06d3671ecf748bd84fb3983dbd5d62b600bc40b",
-  "platform": "Linux 6.18.57 x86_64",
-  "tlpdb_sha256": "909745461c89882e1afdaff0851db7277f055e2cdb35cd45630cf9b7e7d58934",
+  "platform": "Linux 7.0.0-1020-azure x86_64",
+  "tlpdb_sha256": "cd45bcfe3bf6513bceea3f6a3d0261b849d9c9dcd0e9055dbfca724d8b37f31f",
   "version": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)"
  },
- "source": "https://github.com/flash-tex/flashtex/actions/runs/40090722145"
+ "source": "https://github.com/flash-tex/flashtex/actions/runs/49151991363"
 }
