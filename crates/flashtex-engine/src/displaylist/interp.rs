@@ -50,6 +50,12 @@ pub mod state {
     /// What a stroke paints with besides its colour.
     pub const PEN: u16 = WIDTH | CAP | JOIN | MITER | DASH;
     pub const ALL: u16 = (1 << 13) - 1;
+    /// Not a part of the state: the form draws an included PDF page while
+    /// it still inherits a colour or the text render mode. The page paints
+    /// with what it is drawn in, while the client's IMAGE starts black, so
+    /// the form is the PDF's only where those are black (a FORM's
+    /// INHERITS does not reach into an IMAGE).
+    pub const STRICT: u16 = 1 << 13;
 }
 
 /// What the interpreter needs from the engine.
@@ -79,6 +85,13 @@ pub trait Env {
     /// By default, every code.
     fn typeset(&mut self, _font: u32, _code: u8) -> bool {
         true
+    }
+    /// Whether image `/Im<n>` is an included PDF page: pdfTeX writes it as
+    /// a Form XObject (pdftoepdf), whose content inherits the graphics
+    /// state it is drawn in, while the client draws the page from a new
+    /// graphics state. By default, no.
+    fn image_is_pdf_page(&mut self, _image: u32) -> bool {
+        false
     }
     /// The resource-name prefix (`\pdfpkresolution`'s `pdf_resname_prefix`).
     fn resname_prefix(&self) -> &[u8];
@@ -113,11 +126,24 @@ struct Col {
     v: Vec<Fx>,
 }
 
+/// `Col::n` of the colour a form inherits from where it is drawn.
+const INHERITED: u8 = 0xFF;
+/// The text render mode a form inherits from where it is drawn.
+const TR_INHERITED: u8 = 0xFF;
+
 impl Col {
     fn black() -> Col {
         Col {
             n: 1,
             v: vec![Fx::ZERO],
+        }
+    }
+    /// A form's colour before it sets one: the colour where it is drawn
+    /// (flags::INHERITS, spec §4.3).
+    fn inherited() -> Col {
+        Col {
+            n: INHERITED,
+            v: vec![],
         }
     }
     fn wire(&self) -> Color {
@@ -335,6 +361,23 @@ pub fn interpret<E: Env>(
     ctm: Mat,
     markers: &[Marker],
 ) -> Output {
+    let mut page = Page::new(kind, index);
+    let mut gs = GState::new(ctm);
+    if kind == StreamKind::Form {
+        // A PDF form starts from the state where it is drawn (pdfTeX writes
+        // no colour at a form's start): every colour and text render mode
+        // the form sets is told, and until it sets one the client keeps
+        // the one it draws the form in (flags::INHERITS, spec §4.3).
+        page.flags |= flags::INHERITS;
+        gs.fill = Col::inherited();
+        gs.stroke = Col::inherited();
+        gs.told_fill = Col::inherited();
+        gs.told_stroke = Col::inherited();
+        gs.tr = TR_INHERITED;
+        gs.told_tr = TR_INHERITED;
+        // (what it paints with before setting it, it reads: `Output::reads`)
+        gs.inherited = state::ALL;
+    }
     let mut it = Interp {
         env,
         s: stream,
@@ -342,17 +385,9 @@ pub fn interpret<E: Env>(
         height,
         markers,
         mi: 0,
-        page: Page::new(kind, index),
+        page,
         mats: HashMap::new(),
-        gs: GState {
-            // A form starts from the state where it is drawn.
-            inherited: if kind == StreamKind::Form {
-                state::ALL
-            } else {
-                0
-            },
-            ..GState::new(ctm)
-        },
+        gs,
         stack: Vec::new(),
         tm: Mat::IDENTITY,
         tlm: Mat::IDENTITY,
@@ -774,7 +809,7 @@ impl<'a, E: Env> Interp<'a, E> {
 
     fn tell_fill(&mut self) {
         if self.gs.fill != self.gs.told_fill {
-            if self.gs.fill.n == 0 {
+            if self.gs.fill.n == 0 || self.gs.fill.n == INHERITED {
                 self.unsupported("fill colour space");
             } else {
                 self.page.items.push(Item::FillColor(self.gs.fill.wire()));
@@ -785,7 +820,7 @@ impl<'a, E: Env> Interp<'a, E> {
 
     fn tell_stroke(&mut self) {
         if self.gs.stroke != self.gs.told_stroke {
-            if self.gs.stroke.n == 0 {
+            if self.gs.stroke.n == 0 || self.gs.stroke.n == INHERITED {
                 self.unsupported("stroke colour space");
             } else {
                 self.page
@@ -1137,21 +1172,79 @@ impl<'a, E: Env> Interp<'a, E> {
                     };
                     let m = self.gs.ctm;
                     if let Some(n) = num(b"Im") {
+                        if self.env.image_is_pdf_page(n) {
+                            // As a form: the PDF draws the included page's
+                            // ink in this colour, pen, text state; the
+                            // client draws it from a new graphics state.
+                            // In a form, what is not set yet comes from
+                            // where the form is drawn: read it
+                            // (`Output::reads`), the drawer checks it.
+                            // What this form inherits, it reads; a colour
+                            // or mode among it, strictly (state::STRICT).
+                            if self.differs() & !self.rgb_black() & !self.gs.inherited != 0 {
+                                self.unsupported(
+                                    "an included PDF page drawn in a state other than a new page's",
+                                );
+                            }
+                            self.read(state::ALL);
+                            if self.gs.inherited & (state::FILL | state::STROKE | state::TR) != 0 {
+                                self.reads |= state::STRICT;
+                            }
+                        }
                         let mi = self.matrix(&m);
                         if !self.images.contains(&n) {
                             self.images.push(n);
                         }
                         self.page.items.push(Item::Image { id: n, matrix: mi });
                     } else if let Some(n) = num(b"Fm") {
-                        // The PDF draws the form in this colour, text
-                        // render mode, pen and text state; the FORM starts
-                        // from a new page's. That differs only where the
-                        // form reads what differs here (`state`); a form
-                        // not known yet may read anything.
-                        let differs = self.differs() & !self.gs.inherited;
-                        let reads = self.env.form_reads(n).unwrap_or(state::ALL);
-                        if reads & differs != 0 {
+                        // The PDF draws the form in this state; it matters only
+                        // where the form reads what differs here (`state`,
+                        // b9c2c2075); a form not known yet may read anything.
+                        // A FORM inherits the colours and the text render
+                        // mode (INHERITS): reading those, the stream says it
+                        // relies on that (FORM_STATE), and a client without
+                        // `form-state` gets it INCOMPLETE. The pen and the
+                        // text state are not inherited by a FORM.
+                        let mut reads = self.env.form_reads(n).unwrap_or(state::ALL);
+                        // a form that reads the text render mode strokes its
+                        // text where it is drawn in a stroking one
+                        if reads & state::TR != 0
+                            && self.gs.tr != TR_INHERITED
+                            && matches!(self.gs.tr & 3, 1 | 2)
+                        {
+                            reads |= state::STROKE | state::PEN;
+                        }
+                        let differs = self.differs() & !self.gs.inherited & reads;
+                        let colours = state::FILL | state::STROKE | state::TR;
+                        let g = &self.gs;
+                        if differs & colours != 0 {
+                            if (differs & state::FILL != 0 && g.fill.n == 0)
+                                || (differs & state::STROKE != 0 && g.stroke.n == 0)
+                            {
+                                self.unsupported(
+                                    "a form drawn in a colour space v3 cannot express",
+                                );
+                            } else if differs & state::TR != 0 && g.tr > 3 && g.tr != TR_INHERITED {
+                                self.unsupported("a form drawn in text clipping mode (Tr 4-7)");
+                            } else {
+                                self.page.flags |= flags::FORM_STATE;
+                            }
+                        }
+                        if differs & !colours != 0 {
                             self.unsupported("a form drawn in a state other than a new page's");
+                        }
+                        if reads & state::STRICT != 0 {
+                            // it draws an included PDF page in the colours
+                            // and mode it inherits: they must be black here
+                            let strict = self.differs() & !self.rgb_black() & !self.gs.inherited;
+                            if strict & colours != 0 {
+                                self.unsupported(
+                                    "an included PDF page drawn in a state other than a new page's",
+                                );
+                            }
+                            if self.gs.inherited & colours != 0 {
+                                self.reads |= state::STRICT;
+                            }
                         }
                         // What it reads of what this form inherits, this
                         // form reads too.
@@ -1159,6 +1252,20 @@ impl<'a, E: Env> Interp<'a, E> {
                         let mi = self.matrix(&m);
                         if !self.forms.contains(&n) {
                             self.forms.push(n);
+                        }
+                        // The client draws the form in the last told
+                        // colours and mode: tell the pending ones first
+                        // (unless the check above already said they
+                        // cannot be told: no second report).
+                        if self.gs.fill.n != 0 {
+                            self.tell_fill();
+                        }
+                        if self.gs.stroke.n != 0 {
+                            self.tell_stroke();
+                        }
+                        if self.gs.tr != self.gs.told_tr && self.gs.tr <= 3 {
+                            self.page.items.push(Item::TextRender(self.gs.tr));
+                            self.gs.told_tr = self.gs.tr;
                         }
                         self.page.items.push(Item::Form { id: n, matrix: mi });
                     } else {
@@ -1258,6 +1365,21 @@ impl<'a, E: Env> Interp<'a, E> {
         d
     }
 
+    /// The fill and the stroke ([`state`] bits) that are black in DeviceRGB
+    /// (`0 0 0 rg`, as xcolor's rgb model writes it): drawn the same as a
+    /// new page's DeviceGray black.
+    fn rgb_black(&self) -> u16 {
+        let black = |c: &Col| c.n == 3 && c.v.iter().all(|x| x.is_zero());
+        let mut b = 0;
+        if black(&self.gs.fill) {
+            b |= state::FILL;
+        }
+        if black(&self.gs.stroke) {
+            b |= state::STROKE;
+        }
+        b
+    }
+
     /// The stream paints with `parts` of the state: in a form, those it has
     /// not set come from where it is drawn ([`Output::reads`]).
     fn read(&mut self, parts: u16) {
@@ -1316,13 +1438,17 @@ impl<'a, E: Env> Interp<'a, E> {
         }
         if !bytes.is_empty() {
             // A glyph is placed with the text state and painted as the
-            // render mode says (an inherited one is the client's 0 here,
-            // and read).
-            let paint = match self.gs.tr & 3 {
-                0 => state::FILL,
-                1 => state::STROKE | state::PEN,
-                2 => state::FILL | state::STROKE | state::PEN,
-                _ => 0,
+            // render mode says.
+            // (an inherited mode is read as the client's 0; the form that
+            // reads it strokes where it is drawn in a stroking one: `Do`)
+            let paint = match self.gs.tr {
+                TR_INHERITED => state::FILL,
+                t => match t & 3 {
+                    0 => state::FILL,
+                    1 => state::STROKE | state::PEN,
+                    2 => state::FILL | state::STROKE | state::PEN,
+                    _ => 0,
+                },
             };
             self.read(state::TR | state::TC | state::TW | state::TZ | state::TS | paint);
         }
@@ -1337,7 +1463,7 @@ impl<'a, E: Env> Interp<'a, E> {
         // without LINE_STATE (spec §11.4) is a new graphics state's: width
         // 1, miter joins, limit 10, no dash, in stream space. Any other pen,
         // or a CTM that scales or turns it, cannot be expressed.
-        if matches!(self.gs.tr, 1 | 2) && !bytes.is_empty() && !self.plain_pen() {
+        if matches!(self.gs.tr, 1 | 2 | TR_INHERITED) && !bytes.is_empty() && !self.plain_pen() {
             self.set_span(offs.first().copied().unwrap_or(0));
             self.unsupported("stroked text with a line state (LINE_STATE)");
         }
@@ -1399,19 +1525,27 @@ impl<'a, E: Env> Interp<'a, E> {
             }
             if self.gs.tr != self.gs.told_tr {
                 if self.gs.tr > 3 {
+                    // (TR_INHERITED is told as it stands: never unequal)
                     self.unsupported("text clipping (Tr 4-7)");
                 }
                 self.page.items.push(Item::TextRender(self.gs.tr));
                 self.gs.told_tr = self.gs.tr;
             }
-            match self.gs.tr & 3 {
-                0 => self.tell_fill(),
-                1 => self.tell_stroke(),
-                2 => {
+            match self.gs.tr {
+                TR_INHERITED => {
+                    // the mode where the form is drawn: either colour
                     self.tell_fill();
                     self.tell_stroke();
                 }
-                _ => {}
+                t => match t & 3 {
+                    0 => self.tell_fill(),
+                    1 => self.tell_stroke(),
+                    2 => {
+                        self.tell_fill();
+                        self.tell_stroke();
+                    }
+                    _ => {}
+                },
             }
             let (x, y) = if self.gs.ts.is_zero() {
                 trm.apply(Fx::ZERO, Fx::ZERO)
@@ -1852,32 +1986,306 @@ mod tests {
     }
 
     #[test]
-    fn a_form_drawn_in_another_state_is_incomplete() {
-        // pdfTeX writes no colour at a form's start (only a page starts with
-        // the colour stacks' values), so the PDF draws the form's ink in the
-        // colour, text render mode and pen it is drawn in; a FORM starts
-        // black (spec §4.3). (fixtures/preview-probes/pv-form-state)
-        let at = |pre: &str| {
+    fn an_included_pdf_page_drawn_in_another_state_is_incomplete() {
+        // \includegraphics of a PDF page is a Form XObject (/Im<n>) whose
+        // content inherits the state it is drawn in: {\color{red}...} or a
+        // \pdfliteral{4 w} pen paints a page without colour operators red,
+        // or with a 4 bp pen, while the client draws the page from a new
+        // graphics state (fixtures/preview-probes/pv-pdf-inclusion p9). A
+        // raster image does not paint with the state.
+        struct Pdf;
+        impl Env for Pdf {
+            fn width(&mut self, _font: u32, _code: u8) -> Option<i64> {
+                Some(5000)
+            }
+            fn image_is_pdf_page(&mut self, image: u32) -> bool {
+                image == 1
+            }
+            fn resname_prefix(&self) -> &[u8] {
+                b""
+            }
+        }
+        let at = |pre: &str, im: u32| {
             incomplete(
-                format!("{pre} q 1 0 0 1 10 10 cm /Fm3 Do Q").as_bytes(),
-                &mut TestEnv,
+                format!("{pre} q 1 0 0 1 10 10 cm /Im{im} Do Q").as_bytes(),
+                &mut Pdf,
             )
         };
-        assert!(at("").is_empty());
-        assert!(at("0 g 0 G").is_empty());
-        assert!(at("1 0 0 rg 0 g").is_empty());
-        for pre in [
-            "1 0 0 rg", "0 0 1 RG", "0 0 0 rg", "1 Tr", "3 Tr", "2 w", "1 j", "[1] 0 d", "2 Tc",
-            "90 Tz",
-        ] {
+        for pre in ["", "0 g 0 G", "q 1 0 0 rg Q", "2 0 0 2 0 0 cm"] {
+            assert!(at(pre, 1).is_empty(), "{pre}");
+        }
+        for pre in ["1 0 0 rg", "0 0 1 RG", "4 w", "1 J", "[2] 0 d", "3 Tr"] {
             assert_eq!(
-                at(pre),
-                vec!["a form drawn in a state other than a new page's".to_string()],
+                at(pre, 1),
+                vec!["an included PDF page drawn in a state other than a new page's".to_string()],
                 "{pre}"
             );
+            assert!(at(pre, 2).is_empty(), "{pre}: a raster image");
         }
-        // Restored before the form: as a new page's again.
-        assert!(at("q 1 0 0 rg Q").is_empty());
+        // xcolor's rgb black (`0 0 0 rg`) draws as a new page's gray black.
+        assert!(at("0 0 0 rg 0 0 0 RG", 1).is_empty());
+        assert_eq!(at("0 0 0 1 k", 1).len(), 1);
+        // In a form: what is not set yet is the drawer's, so it is read; a
+        // colour or the mode not set yet strictly (the client's IMAGE starts
+        // black, a FORM's inherited colour does not reach it). One set here
+        // is checked here.
+        let pen = state::PEN;
+        let colours = state::FILL | state::STROKE | state::TR;
+        let form = |s: &str| {
+            let out = interpret(
+                &mut Pdf,
+                StreamKind::Form,
+                1,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            );
+            (
+                out.page.unsupported.len(),
+                out.reads & (pen | colours | state::STRICT),
+            )
+        };
+        assert_eq!(form("/Im1 Do"), (0, pen | colours | state::STRICT));
+        assert_eq!(form("0 g 0 G 0 Tr /Im1 Do"), (0, pen));
+        assert_eq!(form("0 0 0 rg 0 0 0 RG 0 Tr /Im1 Do"), (0, pen));
+        assert_eq!(
+            form("0 g /Im1 Do"),
+            (0, pen | state::STROKE | state::TR | state::STRICT)
+        );
+        assert_eq!(form("0 g 0 G 0 Tr 1 w /Im1 Do"), (0, pen & !state::WIDTH));
+        assert_eq!(form("0 g 0 G 0 Tr 4 w /Im1 Do"), (1, pen & !state::WIDTH));
+        assert_eq!(form("1 0 0 rg 0 G 0 Tr /Im1 Do"), (1, pen));
+        assert_eq!(form("/Im2 Do"), (0, 0));
+    }
+
+    #[test]
+    fn a_form_with_an_included_pdf_page_is_drawn_in_black() {
+        // Form 7 draws an included PDF page in the colours it inherits
+        // (state::STRICT): the PDF paints the page red where the form is
+        // drawn in red, the client's IMAGE black. A FORM's INHERITS covers
+        // its own ink (form 8), not an IMAGE's.
+        let strict = state::FILL | state::STROKE | state::TR | state::PEN | state::STRICT;
+        let mut env = FormsEnv(HashMap::from([(7, strict), (8, state::FILL)]));
+        let at = |pre: &str, form: u32, env: &mut FormsEnv| {
+            incomplete(
+                format!("{pre} q 1 0 0 1 10 10 cm /Fm{form} Do Q").as_bytes(),
+                env,
+            )
+        };
+        let no = vec!["an included PDF page drawn in a state other than a new page's".to_string()];
+        assert!(at("", 7, &mut env).is_empty());
+        assert!(at("0 0 0 rg 0 0 0 RG", 7, &mut env).is_empty());
+        assert_eq!(at("1 0 0 rg", 7, &mut env), no);
+        assert_eq!(at("0 0 1 RG", 7, &mut env), no);
+        assert!(at("1 0 0 rg", 8, &mut env).is_empty());
+        // A form drawing form 7 before it sets a colour reads it strictly.
+        let out = interpret(
+            &mut env,
+            StreamKind::Form,
+            1,
+            b"/Fm7 Do",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        assert!(out.page.unsupported.is_empty());
+        assert_ne!(out.reads & state::STRICT, 0);
+        let out = interpret(
+            &mut env,
+            StreamKind::Form,
+            1,
+            b"0 g 0 G 0 Tr /Fm7 Do",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        assert_eq!(out.reads & (state::STRICT | state::FILL), 0);
+    }
+
+    #[test]
+    fn a_form_drawn_in_another_state() {
+        // pdfTeX writes no colour at a form's start (only a page starts with
+        // the colour stacks' values), so the PDF draws the form's ink in the
+        // colour, text render mode and pen it is drawn in
+        // (fixtures/preview-probes/pv-form-state). A FORM inherits the
+        // colours and the mode (INHERITS); the page says it relies on that
+        // (FORM_STATE), so a client without `form-state` gets it INCOMPLETE.
+        // The pen and the text state are not inherited: INCOMPLETE.
+        let at = |pre: &str| {
+            let s = format!("{pre} q 1 0 0 1 10 10 cm /Fm3 Do Q");
+            let out = interpret(
+                &mut TestEnv,
+                StreamKind::Page,
+                0,
+                s.as_bytes(),
+                fx("792"),
+                Mat::IDENTITY,
+                &[],
+            );
+            (
+                out.page.flags & flags::FORM_STATE != 0,
+                out.page.unsupported,
+            )
+        };
+        for pre in ["", "0 g 0 G", "1 0 0 rg 0 g", "q 1 0 0 rg Q"] {
+            assert_eq!(at(pre), (false, vec![]), "{pre}");
+        }
+        for pre in [
+            "1 0 0 rg",
+            "0 0 1 RG",
+            "0 0 0 rg",
+            "1 Tr",
+            "3 Tr",
+            "0 0 0 1 k",
+        ] {
+            assert_eq!(at(pre), (true, vec![]), "{pre}");
+        }
+        // (b9c2c2075's message: the FORM does not inherit what differs)
+        let pen = "a form drawn in a state other than a new page's".to_string();
+        for pre in ["2 w", "1 j", "[1] 0 d", "2 Tc", "90 Tz"] {
+            assert_eq!(at(pre), (false, vec![pen.clone()]), "{pre}");
+        }
+        assert_eq!(
+            at("7 Tr").1,
+            vec!["a form drawn in text clipping mode (Tr 4-7)".to_string()]
+        );
+        assert_eq!(
+            at("/Pattern cs /P1 scn").1,
+            vec!["a form drawn in a colour space v3 cannot express".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_form_tells_the_state_it_is_drawn_in() {
+        // The client draws the form in the last TOLD colours and text
+        // render mode, so the page tells the pending ones before each
+        // FORM (the form itself sets no colour: pdfTeX writes none at a
+        // form's start; see a_form_drawn_in_another_state).
+        let told = |s: &[u8]| {
+            let out = interpret(
+                &mut TestEnv,
+                StreamKind::Page,
+                0,
+                s,
+                fx("792"),
+                Mat::IDENTITY,
+                &[],
+            );
+            assert!(out.page.unsupported.is_empty(), "{s:?}");
+            out.page
+                .items
+                .iter()
+                .filter(|i| {
+                    matches!(
+                        i,
+                        Item::FillColor(_)
+                            | Item::StrokeColor(_)
+                            | Item::TextRender(_)
+                            | Item::Form { .. }
+                    )
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let form = |id: u32| Item::Form { id, matrix: 0 };
+        let red = Item::FillColor(Color(vec![1.0, 0.0, 0.0]));
+        assert_eq!(told(b"1 0 0 rg /Fm1 Do"), vec![red.clone(), form(1)]);
+        assert_eq!(
+            told(b"0 0 1 RG /Fm1 Do"),
+            vec![Item::StrokeColor(Color(vec![0.0, 0.0, 1.0])), form(1)]
+        );
+        assert_eq!(told(b"1 Tr /Fm1 Do"), vec![Item::TextRender(1), form(1)]);
+        // The second form re-tells the new colour ...
+        assert_eq!(
+            told(b"1 0 0 rg /Fm1 Do 0 0 1 rg /Fm1 Do"),
+            vec![
+                red.clone(),
+                form(1),
+                Item::FillColor(Color(vec![0.0, 0.0, 1.0])),
+                form(1),
+            ]
+        );
+        // ... while a form whose state is already told adds no items.
+        assert_eq!(
+            told(b"1 0 0 rg /Fm1 Do /Fm1 Do"),
+            vec![red, form(1), form(1)]
+        );
+        // An unsupported fill (reported once, never told) does not keep a
+        // valid pending stroke colour from being told before the form.
+        let out = interpret(
+            &mut TestEnv,
+            StreamKind::Page,
+            0,
+            b"/Pattern cs /P1 scn 0 0 1 RG /Fm1 Do",
+            fx("792"),
+            Mat::IDENTITY,
+            &[],
+        );
+        let strokes: Vec<_> = out
+            .page
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::StrokeColor(_) | Item::Form { .. }))
+            .cloned()
+            .collect();
+        assert_eq!(
+            strokes,
+            vec![Item::StrokeColor(Color(vec![0.0, 0.0, 1.0])), form(1)]
+        );
+    }
+
+    #[test]
+    fn a_form_starts_from_where_it_is_drawn() {
+        // In a form: no colour before its own, every colour it sets told
+        // (0 g too: it may be drawn in red), and Tr likewise.
+        let s = b"BT /F1 10 Tf 0 0 Td (o) Tj ET 0 0 5 5 re f 0 g 0 0 5 5 re f 1 Tr BT /F1 10 Tf (o) Tj ET 0 Tr q 1 0 0 1 3 3 cm /Fm2 Do Q";
+        let out = interpret(
+            &mut TestEnv,
+            StreamKind::Form,
+            1,
+            s,
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        assert_eq!(
+            out.page.flags & (flags::INHERITS | flags::INCOMPLETE | flags::FORM_STATE),
+            flags::INHERITS
+        );
+        let told: Vec<&Item> = out
+            .page
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i,
+                    Item::FillColor(_)
+                        | Item::StrokeColor(_)
+                        | Item::TextRender(_)
+                        | Item::Glyph { .. }
+                        | Item::Rule { .. }
+                )
+            })
+            .collect();
+        assert!(matches!(told[0], Item::Glyph { .. }), "{told:?}");
+        assert!(matches!(told[1], Item::Rule { .. }), "{told:?}");
+        assert_eq!(told[2], &Item::FillColor(Color(vec![0.0])));
+        assert!(matches!(told[3], Item::Rule { .. }), "{told:?}");
+        assert_eq!(told[4], &Item::TextRender(1));
+        // Tr 1 strokes with the stroke colour still the inherited one.
+        assert!(matches!(told[5], Item::Glyph { .. }), "{told:?}");
+        // A page draws in a new page's state: no INHERITS on pages.
+        let page = interpret(
+            &mut TestEnv,
+            StreamKind::Page,
+            0,
+            b"/Fm1 Do",
+            fx("792"),
+            Mat::IDENTITY,
+            &[],
+        );
+        assert_eq!(page.page.flags, 0);
     }
 
     /// An environment that knows what each form reads.
@@ -1952,12 +2360,28 @@ mod tests {
         let mut known = FormsEnv(HashMap::from([(2, state::FILL | state::WIDTH)]));
         assert_eq!(reads("/Fm2 Do", &mut known), state::FILL | state::WIDTH);
         assert_eq!(reads("1 0 0 rg /Fm2 Do", &mut known) & state::FILL, 0);
-        // ... and one drawn here in a state it reads is not the PDF's.
+        // ... and one drawn here in a colour it reads relies on INHERITS
+        // (FORM_STATE), in a pen it reads is not the PDF's.
         let out = interpret(
             &mut known,
             StreamKind::Form,
             1,
             b"1 0 0 rg /Fm2 Do",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        assert!(
+            out.page.unsupported.is_empty(),
+            "{:?}",
+            out.page.unsupported
+        );
+        assert_ne!(out.page.flags & flags::FORM_STATE, 0);
+        let out = interpret(
+            &mut known,
+            StreamKind::Form,
+            1,
+            b"2 w /Fm2 Do",
             fx("20"),
             Mat::IDENTITY,
             &[],
@@ -1989,6 +2413,7 @@ mod tests {
             (3, 0),
             (4, state::FILL),
             (5, state::STROKE | state::PEN),
+            (7, state::TR | state::FILL),
         ]));
         let at = |pre: &str, form: u32, env: &mut FormsEnv| {
             incomplete(
@@ -2002,10 +2427,16 @@ mod tests {
         ] {
             assert!(at(pre, 3, &mut env).is_empty(), "{pre}");
         }
-        assert_eq!(at("1 0 0 rg", 4, &mut env), no);
+        // (a colour it reads: drawn, relying on INHERITS, FORM_STATE)
+        assert!(at("1 0 0 rg", 4, &mut env).is_empty());
         assert!(at("0 0 1 RG 0.4 w", 4, &mut env).is_empty());
         assert_eq!(at("0.4 w", 5, &mut env), no);
         assert!(at("1 0 0 rg", 5, &mut env).is_empty());
+        // Text in the mode where it is drawn: a stroking one strokes it
+        // with the pen there, which a FORM does not inherit.
+        assert!(at("1 Tr", 7, &mut env).is_empty());
+        assert!(at("0.4 w", 7, &mut env).is_empty());
+        assert_eq!(at("1 Tr 0.4 w", 7, &mut env), no);
         // A form the engine has not written (or not seen) may read anything.
         assert_eq!(at("0.4 w", 6, &mut env), no);
         assert!(at("", 6, &mut env).is_empty());

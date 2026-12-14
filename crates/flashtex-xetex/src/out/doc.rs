@@ -115,6 +115,17 @@ pub struct Supplement {
     pub page_dict: Dict,
     /// `pdf:exobj <<...>>` (forms only).
     pub form_dict: Dict,
+    /// A page: the `pdf:bop` and `pdf:eop` contents in effect when it
+    /// ended ([`Doc::bop`]).
+    pub bop: Option<std::sync::Arc<Vec<u8>>>,
+    pub eop: Option<std::sync::Arc<Vec<u8>>>,
+    /// A page: the fill and stroke colours in effect at its start, which
+    /// dvipdfmx sets after the page's `q` (`pdf_dev_bop`:
+    /// `pdf_dev_reset_color`), and the `q`s still open at its end, which
+    /// it closes (`pdf_dev_eop`: `pdf_dev_grestore_to(0)`). Written only
+    /// around a `pdf:bop` or `pdf:eop`, where they change what is drawn.
+    pub start_colors: Option<(Col, Col)>,
+    pub open_saves: usize,
 }
 
 /// A page or form as built.
@@ -240,6 +251,9 @@ pub struct Doc {
     /// Named destinations, in order: the name and the destination array
     /// (with `@page<n>` for its page).
     pub dests: Vec<(Vec<u8>, Obj)>,
+    /// `pdf:names` entries of the other name trees, by category (the
+    /// first entry of a key is kept).
+    pub name_trees: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, Obj>>,
     /// Forms by id - 1.
     pub forms: Vec<std::sync::Arc<Built>>,
     /// `pdf:majorversion`, `pdf:minorversion` (dvipdfmx's default 1.7 is
@@ -247,6 +261,11 @@ pub struct Doc {
     pub version: (u32, u32),
     /// dvipdfmx's colour stack: (fill, stroke). It lasts across pages.
     pub colors: Vec<(Col, Col)>,
+    /// The page background (pdfdoc.c's static `bgcolor`): set by
+    /// `background`, `pdf:bgcolor`, `x:backgroundcolor`, kept for the
+    /// following pages, filled at the end of each page; `None` is white
+    /// (no fill).
+    pub bgcolor: Option<Col>,
     /// The stack's bottom entry (pdfcolor.c's `color_stack.fill[0]`): set
     /// by `color SPEC` and by `pdf:scolor` with nothing pushed; `None` is
     /// black.
@@ -254,6 +273,11 @@ pub struct Doc {
     pub tracking: Option<Tracking>,
     /// `dvipdfmx:catch_phantom`'s mode.
     pub phantom: Phantom,
+    /// `html:` specials (spc_html.c): the anchor open (`Some(true)` a link,
+    /// `Some(false)` a name) and the `<base href>`, both lasting across
+    /// pages.
+    pub html_anchor: Option<bool>,
+    pub html_base: Option<Vec<u8>>,
     /// `pdf:nolink` (until `pdf:link`): what is drawn does not widen the
     /// link being tracked (dvipdfmx's `link_annot` off).
     pub nolink: bool,
@@ -287,6 +311,17 @@ pub struct Doc {
     /// What went wrong reading the output: the run fails (a page that
     /// cannot be read is never dropped silently).
     pub errors: Vec<String>,
+    /// `pdf:bop` and `pdf:eop` (pdfdoc.c's `pages.bop`/`pages.eop`): the
+    /// content stream written before and after every page's own. Each
+    /// special makes a new stream (one object, shared by the pages that
+    /// ended while it was in effect); one without content changes nothing.
+    /// Only the PDF has them: the display list (and so the live preview)
+    /// shows the page without them.
+    pub bop: Option<std::sync::Arc<Vec<u8>>>,
+    pub eop: Option<std::sync::Arc<Vec<u8>>>,
+    /// `pdf:tounicode`'s CMap and taint keys (spc_pdfm.c's `struct
+    /// tounicode`), which last across pages.
+    pub tounicode: super::cmap::ToUnicode,
 }
 
 impl Doc {
