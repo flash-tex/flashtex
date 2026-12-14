@@ -105,7 +105,9 @@ const ROW: usize = std::mem::size_of::<obj_entry>();
 const INFO_AT: usize = std::mem::offset_of!(obj_entry, int0);
 const _: () = assert!(ROW == 24, "obj_entry is three words");
 const _: () = assert!(
-    INFO_AT.is_multiple_of(8) && std::mem::offset_of!(obj_entry, int1) == INFO_AT + 4 && INFO_AT < 16,
+    INFO_AT.is_multiple_of(8)
+        && std::mem::offset_of!(obj_entry, int1) == INFO_AT + 4
+        && INFO_AT < 16,
     "obj_info and obj_link share a word, before the third"
 );
 const _: () = assert!(
@@ -138,10 +140,13 @@ pub fn split(g: &Globals, words: Vec<WordDiff>) -> (Vec<WordDiff>, Vec<WordDiff>
     let os_idx = |w: &WordDiff| {
         row_word(g, w).is_some_and(|(_, k)| k == 2) && (w.old ^ w.new) & 0xffff_ffff != 0
     };
-    let (aside, rest): (Vec<_>, Vec<_>) =
-        words.into_iter().partition(|w| set_aside(g, w) || os_idx(w));
-    let rows: std::collections::HashSet<usize> =
-        aside.iter().filter_map(|w| row_word(g, w).map(|(r, _)| r)).collect();
+    let (aside, rest): (Vec<_>, Vec<_>) = words
+        .into_iter()
+        .partition(|w| set_aside(g, w) || os_idx(w));
+    let rows: std::collections::HashSet<usize> = aside
+        .iter()
+        .filter_map(|w| row_word(g, w).map(|(r, _)| r))
+        .collect();
     let (third, rest): (Vec<_>, Vec<_>) = rest
         .into_iter()
         .partition(|w| row_word(g, w).is_some_and(|(r, k)| k == 2 && rows.contains(&r)));
@@ -309,7 +314,13 @@ pub fn take_positions(g: &Globals, a: &mut Aside, pos: &[WordDiff]) {
 /// put in; the last override of a word wins, and later convergences shift
 /// it as they shift every position.
 pub fn offset_words(g: &Globals, words: &[(usize, u64)]) -> Vec<(usize, u64)> {
-    let Some(base) = g.arena.regions.iter().find(|r| r.name == "obj_tab").map(|r| r.off) else {
+    let Some(base) = g
+        .arena
+        .regions
+        .iter()
+        .find(|r| r.name == "obj_tab")
+        .map(|r| r.off)
+    else {
         return vec![];
     };
     let end = base + g.obj_tab.len() * ROW;
@@ -343,7 +354,10 @@ pub fn translate(
     let old_string = |t: i32, s: i32| -> Result<i32, String> {
         let text = g.str_bytes(s);
         let y = old_avl.find_name(t, &text).ok_or_else(|| {
-            format!("the old run has no object of type {t} named {:?}", String::from_utf8_lossy(&text))
+            format!(
+                "the old run has no object of type {t} named {:?}",
+                String::from_utf8_lossy(&text)
+            )
         })?;
         let int0 = match a.old_first.get(&y) {
             Some(&w) => w as u32 as i32,
@@ -358,7 +372,10 @@ pub fn translate(
     for &(off, v) in &a.words {
         let lo = v as u32 as i32;
         let hi = v & !0xffff_ffff;
-        let v = if off >= obj_base && off < obj_base + g.obj_tab.len() * ROW && (off - obj_base) % ROW == INFO_AT {
+        let v = if off >= obj_base
+            && off < obj_base + g.obj_tab.len() * ROW
+            && (off - obj_base) % ROW == INFO_AT
+        {
             let k = ((off - obj_base) / ROW) as i32;
             match a.ty_new.get(&k) {
                 Some(&t) if lo < 0 && t != 0 => hi | (-old_string(t, -lo)?) as u32 as u64,
@@ -389,7 +406,8 @@ pub fn first_touch(
         .enumerate()
         .skip(at + 1)
         .find(|(_, (_, r))| {
-            rows.iter().any(|&k| r.objs.binary_search(&(k as u64)).is_ok())
+            rows.iter()
+                .any(|&k| r.objs.binary_search(&(k as u64)).is_ok())
                 || keys.iter().any(|h| r.objs.binary_search(h).is_ok())
         })
         .map(|(i, _)| i)

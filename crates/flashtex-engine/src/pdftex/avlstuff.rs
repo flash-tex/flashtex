@@ -139,12 +139,22 @@ impl State {
             for (k, v) in a.iter() {
                 let w = b.get(k).copied().unwrap_or(0);
                 if w != *v {
-                    out.push(KeyDiff { t, key: k.clone(), this: *v, other: w });
+                    out.push(KeyDiff {
+                        t,
+                        key: k.clone(),
+                        this: *v,
+                        other: w,
+                    });
                 }
             }
             for (k, w) in b.iter() {
                 if a.get(k).is_none() {
-                    out.push(KeyDiff { t, key: k.clone(), this: 0, other: *w });
+                    out.push(KeyDiff {
+                        t,
+                        key: k.clone(),
+                        this: 0,
+                        other: *w,
+                    });
                 }
             }
         }

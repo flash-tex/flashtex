@@ -8474,9 +8474,8 @@ enum Later {
 
 fn renumber_doc(on_page_3: bool, later: Later) -> String {
     let dest = "\\pdfdest num 7 xyz\\pdfdest num 9 xyz\n";
-    let mut s = String::from(
-        "\\pdfobjcompresslevel=0\n\\documentclass{article}\n\\begin{document}\n",
-    );
+    let mut s =
+        String::from("\\pdfobjcompresslevel=0\n\\documentclass{article}\n\\begin{document}\n");
     for p in 1..=40 {
         if p == 3 && on_page_3 {
             s.push_str(dest);

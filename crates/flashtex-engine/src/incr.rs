@@ -1419,7 +1419,12 @@ impl Obs {
                                      entries ({}), first touched in the old run at {touch:?}",
                                     self.pages_so_far(),
                                     avl_diffs.len(),
-                                    avl_diffs.iter().take(4).map(|d| d.show()).collect::<Vec<_>>().join(", ")
+                                    avl_diffs
+                                        .iter()
+                                        .take(4)
+                                        .map(|d| d.show())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
                                 );
                             }
                             self.obj_jump = Some(crate::objrows::Jump {
