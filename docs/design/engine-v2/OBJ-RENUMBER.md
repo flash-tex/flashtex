@@ -119,6 +119,17 @@ words in). It puts the new run's `avl` entries for K into every kept record
 (`patch_records_after`). The old run's checkpoints after the barrier are not kept, as with
 every barrier.
 
+Two details of the jump, both found by the Mac sweep (§6):
+- **Position overrides.** A checkpoint that outlived an earlier convergence carries that
+  convergence's position overrides (`incr::Reloc`: the earlier new run's `obj_offset` words),
+  and every restore writes them after the words the jump put in. So the jump makes each
+  `obj_offset` word it puts in an override of its own correction step: the last override of a
+  word wins, and later convergences shift it as they shift every position.
+- **Offsets left to the corrections.** The test sets aside an `obj_offset` word that holds a
+  file position in both runs (`incr::position_only`) for the position corrections. For a row in
+  R the two values belong to different objects, so the word goes in with the row
+  (`objrows::take_positions`).
+
 **Soundness.** Let O be the old state at *k*, N the new one, and L the locations in R, K and D.
 Everything outside L is equal (the existing test). The old future from *k* reads no location in
 L (item 5). So, step by step, it reads the same values from O as it would from N, computes the
@@ -166,7 +177,23 @@ path to the TeX side is covered:
 
 ## 5. Effect on #2834
 
-**Measured** (see §8 for the run). The belief below was written before the build.
+**Measured** on the Mac (Infinite Descent ×2, the `\vspace` edit of #2834, this lane's
+builds with #2851's strings rule merged in; without it the string pools' words differ and no
+test gets this far):
+- The PDF equals the TL2026 oracle byte for byte (md5 `eed22a1c…`, the same as
+  `gui/oracle/vsp`).
+- Before the rule, every test from page 403 on failed on the C part (`avl`). With the rule
+  and #2851 (no rename step), the test at page 403 gets past the C part and the words, then
+  fails in the
+  structural walk on a renamed destination (`obj_info differs (string 86811 vs 86811)`): the
+  same string number names another text in each pool.
+- With the rename step (§3 item 4 extended, the follow-up on #2851) the objects pass too. The
+  test at page 403, and every later one, now fails on an e-TeX register (a sparse-array
+  `\count`) that holds a value 4 higher in the new run (3883 vs 3887 at page 403, 10057 vs
+  10061 at page 1075). That is a real difference the TeX side holds, not an object number;
+  #2834 does not converge until it is explained. It is outside this rule.
+
+The belief below was written before the build.
 
 ### Belief before the build
 
@@ -209,6 +236,13 @@ edit is compared with a scratch compile:
 | `Observe` | page 4 keeps `\pdfpageref 3` in a macro: the TeX side holds a changed number | (the test fails on the macro; no page converges) |
 
 Case 5 (a typed row in the window) is refused by `objrows::check`; it has no test yet.
+
+**Mac sweep** (`sound-*`, 11 gates, `-j 2`, `FLASHTEX_VERIFY_JUMP/OLDCACHE/PREPARED/RELOC`).
+The first run found 4 mismatches, all from this rule (the same units pass with
+`FLASHTEX_OBJ_RENUMBER=off`): a footnote's destination moved by an edit and back by its revert,
+and the revert's PDF listed object 569 with the old run's file offset as its object stream.
+That was the position-override hole above; with the fix the two units pass (refs-120: 40/40,
+12 converged against 8 with the rule off; full-100: 38/38).
 
 ## 7. Out of scope
 
