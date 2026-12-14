@@ -1379,6 +1379,7 @@ impl Engine {
                                     dorm: c.dorm,
                                     regs: c.regs,
                                     warns: c.warns,
+                                    fix: c.fix.clone(),
                                 })
                                 .collect();
                             let tables = g.host.dl.tables();
@@ -1437,8 +1438,13 @@ impl Engine {
                                         tests: vec![],
                                         dormant: None,
                                         regs: self.regs.clone(),
+                                        regs_from: match start {
+                                            Start::Page(i) => self.pages[i].regs,
+                                            _ => 0,
+                                        },
                                         reg_jump: None,
                                         raise: None,
+                                        glue_jump: None,
                                     });
                                     g.term_out = AlphaFile::captured_terminal();
                                     g.restore_record(rec, base)
@@ -1454,6 +1460,21 @@ impl Engine {
             };
             match restored {
                 Ok(()) => {
+                    // (a page checkpoint a convergence jump took over: its
+                    // skip registers as this run has them, `crate::regtrack`)
+                    if let Start::Page(i) = start {
+                        let fix = self.pages[i].fix.clone();
+                        if !fix.is_empty() {
+                            g.put_fixes(&fix);
+                            if crate::conv::on() {
+                                eprintln!(
+                                    "[conv] restored page {} with {} pointer value fixes",
+                                    self.pages[i].pages,
+                                    fix.len()
+                                );
+                            }
+                        }
+                    }
                     // the checkpoints after the one restored are gone
                     match start {
                         Start::Page(i) => self.pages.truncate(i + 1),

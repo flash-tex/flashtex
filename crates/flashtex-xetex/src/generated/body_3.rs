@@ -551,8 +551,11 @@ impl Globals {
                         break 'l_exit_f;
                     }
                     if ((self.cur_cmd >= call) && (self.cur_cmd < end_template)) {
-                        if (self.mem[crate::ix::U((self.mem[crate::ix::U((self.cur_chr) as usize)].hh().rh()) as usize)].hh().lh() == protected_token) {
-                            break 'l_exit_f;
+                        {
+                            self.flashtex_cs_read(self.cur_cs);
+                            if (self.mem[crate::ix::U((self.mem[crate::ix::U((self.cur_chr) as usize)].hh().rh()) as usize)].hh().lh() == protected_token) {
+                                break 'l_exit_f;
+                            }
                         }
                     }
                     self.expand();
@@ -985,14 +988,20 @@ impl Globals {
                     }
                     assign_glue => {
                         {
-                            self.cur_val = self.eqtb[crate::ix::U(((m) - 1) as usize)].hh().rh();
-                            self.cur_val_level = glue_val;
+                            self.flashtex_reg_read(m);
+                            {
+                                self.cur_val = self.eqtb[crate::ix::U(((m) - 1) as usize)].hh().rh();
+                                self.cur_val_level = glue_val;
+                            }
                         }
                     }
                     assign_mu_glue => {
                         {
-                            self.cur_val = self.eqtb[crate::ix::U(((m) - 1) as usize)].hh().rh();
-                            self.cur_val_level = mu_val;
+                            self.flashtex_reg_read(m);
+                            {
+                                self.cur_val = self.eqtb[crate::ix::U(((m) - 1) as usize)].hh().rh();
+                                self.cur_val_level = mu_val;
+                            }
                         }
                     }
                     set_aux => {
@@ -1219,7 +1228,10 @@ impl Globals {
                                 {
                                     self.cur_val_level = (self.mem[crate::ix::U((m) as usize)].hh().b0() / 64i32);
                                     if (self.cur_val_level < glue_val) {
-                                        self.cur_val = self.mem[crate::ix::U(((m).wrapping_add(2i32)) as usize)].int();
+                                        {
+                                            self.flashtex_sa_read(m);
+                                            self.cur_val = self.mem[crate::ix::U(((m).wrapping_add(2i32)) as usize)].int();
+                                        }
                                     } else {
                                         self.cur_val = self.mem[crate::ix::U(((m).wrapping_add(1i32)) as usize)].hh().rh();
                                     }
@@ -1239,7 +1251,10 @@ impl Globals {
                                                 }
                                             } else {
                                                 if (self.cur_val_level < glue_val) {
-                                                    self.cur_val = self.mem[crate::ix::U(((self.cur_ptr).wrapping_add(2i32)) as usize)].int();
+                                                    {
+                                                        self.flashtex_sa_read(self.cur_ptr);
+                                                        self.cur_val = self.mem[crate::ix::U(((self.cur_ptr).wrapping_add(2i32)) as usize)].int();
+                                                    }
                                                 } else {
                                                     self.cur_val = self.mem[crate::ix::U(((self.cur_ptr).wrapping_add(1i32)) as usize)].hh().rh();
                                                 }
@@ -1260,10 +1275,16 @@ impl Globals {
                                                 }
                                             }
                                             glue_val => {
-                                                self.cur_val = self.eqtb[crate::ix::U((((skip_base).wrapping_add(self.cur_val)) - 1) as usize)].hh().rh();
+                                                {
+                                                    self.flashtex_reg_read((skip_base).wrapping_add(self.cur_val));
+                                                    self.cur_val = self.eqtb[crate::ix::U((((skip_base).wrapping_add(self.cur_val)) - 1) as usize)].hh().rh();
+                                                }
                                             }
                                             mu_val => {
-                                                self.cur_val = self.eqtb[crate::ix::U((((mu_skip_base).wrapping_add(self.cur_val)) - 1) as usize)].hh().rh();
+                                                {
+                                                    self.flashtex_reg_read((mu_skip_base).wrapping_add(self.cur_val));
+                                                    self.cur_val = self.eqtb[crate::ix::U((((mu_skip_base).wrapping_add(self.cur_val)) - 1) as usize)].hh().rh();
+                                                }
                                             }
                                             _ => {}
                                         }
@@ -4698,10 +4719,13 @@ impl Globals {
                                     {
                                         self.get_next();
                                         if (self.cur_cmd >= call) {
-                                            if (self.mem[crate::ix::U((self.mem[crate::ix::U((self.cur_chr) as usize)].hh().rh()) as usize)].hh().lh() == protected_token) {
-                                                {
-                                                    self.cur_cmd = relax;
-                                                    self.cur_chr = no_expand_flag;
+                                            {
+                                                self.flashtex_cs_read(self.cur_cs);
+                                                if (self.mem[crate::ix::U((self.mem[crate::ix::U((self.cur_chr) as usize)].hh().rh()) as usize)].hh().lh() == protected_token) {
+                                                    {
+                                                        self.cur_cmd = relax;
+                                                        self.cur_chr = no_expand_flag;
+                                                    }
                                                 }
                                             }
                                         }
@@ -5270,6 +5294,8 @@ impl Globals {
                                 } else {
                                     // §543
                                     {
+                                        self.flashtex_cs_read(n);
+                                        self.flashtex_cs_read(self.cur_cs);
                                         p = self.mem[crate::ix::U((self.cur_chr) as usize)].hh().rh();
                                         q = self.mem[crate::ix::U((self.eqtb[crate::ix::U(((n) - 1) as usize)].hh().rh()) as usize)].hh().rh();
                                         if (p == q) {
