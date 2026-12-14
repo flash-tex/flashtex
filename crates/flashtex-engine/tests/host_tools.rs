@@ -982,3 +982,71 @@ fn a_restore_sees_a_subfolder_file_a_command_rewrote_in_place() {
     }
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// #2877 review (lane x-review-6): a pipe opened by `\openin|"cmd"`. Its
+/// command removes the file page one wrote, after page two's `\write18`
+/// read it; an edit on page two restores the checkpoint after page one,
+/// where the command must find the file. The pdfTeX engine dropped an
+/// `\openin|` pipe's process at the open, so it was never waited for and
+/// what its command changed was never noted, closed by `\closein` or not.
+/// A pipe whose file is dropped unclosed (opened again for another file)
+/// is never waited for: its changes are unknown, and no checkpoint before
+/// it is restored.
+#[test]
+fn a_restore_sees_an_output_an_openin_pipe_removed() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let host = start_host("cmdopenin", &[]);
+    let mut c = Client::connect(&host.1).unwrap();
+    for (n, after) in ["\\closein5", "\\openin5=flag.tex \\closein5"]
+        .into_iter()
+        .enumerate()
+    {
+        let d = scratch(&format!("cmdopenin{n}"));
+        let doc = format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n\
+             Page one.\n\
+             \\immediate\\openout9=tool-data.txt\n\
+             \\immediate\\write9{{data}}\\immediate\\closeout9\n\
+             \\newpage Page two.\n\
+             \\immediate\\write18{{if test -f out/tool-data.txt; then printf found > out/flag.tex; else printf missing > out/flag.tex; fi}}\n\
+             \\makeatletter\\everyeof{{\\noexpand}}\\edef\\flag{{\\@@input flag.tex }}\\everyeof{{}}\\makeatother\n\
+             \\typeout{{FLAG=[\\flag]}}\\flag\n\
+             \\openin5=|\"rm -f out/tool-data.txt\" {after}\n\
+             \\newpage Page three.\n\\end{{document}}\n"
+        );
+        std::fs::write(d.join("main.tex"), &doc).unwrap();
+        let flag = || {
+            let log = std::fs::read_to_string(d.join("out/main.log")).unwrap();
+            log.lines()
+                .find(|l| l.starts_with("FLAG="))
+                .unwrap_or("none")
+                .to_string()
+        };
+        let ids = 100 * n as i64;
+        let mut r = req(ids + 1, &d, "off");
+        r.shell_escape = "on".into();
+        cycle(&mut c, &r);
+        assert_eq!(flag(), "FLAG=[found ]", "{after}");
+        assert!(!d.join("out/tool-data.txt").exists(), "{after}");
+        let mut text = doc.clone();
+        for (id, at, insert) in [(2, "Page three.", "Less "), (3, "Page two.", "More ")] {
+            let mut r = req(ids + id, &d, "off");
+            r.shell_escape = "on".into();
+            let e = Edit {
+                path: "main.tex".into(),
+                offset: text.find(at).unwrap() as u64,
+                delete: 0,
+                insert: insert.into(),
+            };
+            apply(&mut text, &e);
+            r.edits = vec![e];
+            let cy = cycle(&mut c, &r);
+            eprintln!("{after}: edit {insert:?}: {:?}", cy.dones);
+            assert_eq!(flag(), "FLAG=[found ]", "{after}: edit {insert:?}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
