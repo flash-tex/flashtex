@@ -200,6 +200,10 @@ final class ShellModel {
     /// outstanding after the watcher's single retry; the late reply consumes
     /// it with one more `watcherFired` (#831; DocumentWatcher.swift).
     @ObservationIgnored var pendingWatcherRecheck = false
+    /// Background disk probes sent by `refreshDiskStatus`, and the last one's
+    /// number and applied state: a burst of requests is answered by one probe.
+    @ObservationIgnored var diskProbesStarted = 0
+    @ObservationIgnored var lastDiskProbe: (number: Int, state: ProjectFilesV1.DiskState?)?
     var appliedCaptureIDs: Set<String> = []
     /// Past proposal decisions with outcomes (ReviewHistory.swift); persisted
     /// under Application Support (`FLASHTEX_REVIEW_HISTORY_DIR` overrides, `off` = memory only).
@@ -212,6 +216,9 @@ final class ShellModel {
     var bridgeCaptures: [BridgeSession.Capture] = []
     var bridgeDestination: TransferV1.Anchor?
     private(set) var bridge: BridgeSession?
+    /// `attachBridge` has started an attach that has not finished yet (the
+    /// session is made in a task): `prepareCaptureInbox` starts no second one.
+    @ObservationIgnored var bridgeAttachPending = false
     /// Deadline for each `capture_status` during restart reconciliation.
     var bridgeStatusTimeout: TimeInterval = 15
 
@@ -435,6 +442,8 @@ final class ShellModel {
         }
     }
     @ObservationIgnored private var autosaveWork: DispatchWorkItem?
+    /// Quit's Don't Save answered for this window (`holdAutosaveForQuit`).
+    @ObservationIgnored private var autosaveHeldForQuit = false
     /// Whether an autosave pass is armed (a timer, or a deferral's retry).
     var autosavePending: Bool { autosaveWork != nil }
     /// This model's `autosaveInterval` / `autosaveSuppressedUnderTest` (a
@@ -845,6 +854,7 @@ final class ShellModel {
     func scheduleAutosave() {
         autosaveWork?.cancel()
         autosaveWork = nil
+        guard !autosaveHeldForQuit else { return } // Don't Save answered (AppDelegate.confirmQuit)
         // A buffer with no file keeps a crash draft instead, whatever the
         // setting (UntitledDrafts.swift); never a Save panel.
         guard documentURL == nil || EditorPreferences.shared.autosave else { return }
@@ -884,6 +894,7 @@ final class ShellModel {
     /// edited while its save was in flight is saved again after it.
     private func performAutosave(inBackground: Bool = false) {
         autosaveWork = nil
+        guard !autosaveHeldForQuit else { return } // Don't Save answered (AppDelegate.confirmQuit)
         // A pass that ends here also ends any deferral (below): a start left
         // behind would make a later, unrelated busy spell restart the helper
         // at once, the very thing the deferral prevents (S-REVIEW on #2443).
@@ -1027,6 +1038,23 @@ final class ShellModel {
         guard let pending = autosaveWork else { return }
         pending.cancel()
         performAutosave(inBackground: inBackground)
+    }
+
+    /// Quit's Don't Save for this window (`AppDelegate.confirmQuit`): no
+    /// pending or later autosave pass writes anything for it while the other
+    /// windows are asked. `releaseAutosaveHold()` undoes it when a later
+    /// window cancels the quit.
+    func holdAutosaveForQuit() {
+        autosaveHeldForQuit = true
+        cancelPendingAutosave()
+    }
+
+    /// The quit was cancelled: the window stays open, and its unsaved edits
+    /// are autosaved (or kept as a draft) again.
+    func releaseAutosaveHold() {
+        guard autosaveHeldForQuit else { return }
+        autosaveHeldForQuit = false
+        if project.anyDirty { scheduleAutosave() }
     }
 
     // MARK: navigation (preview -> source)
