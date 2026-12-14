@@ -99,8 +99,19 @@ pub fn enabled() -> bool {
 }
 
 const ROW: usize = std::mem::size_of::<obj_entry>();
-const _: () = assert!(ROW == 24, "obj_entry is three words: (int0, int1), int2, (int3, int4)");
-const _: () = assert!(std::mem::offset_of!(obj_entry, int3) == 16, "obj_os_idx is the low half of the third word");
+/// Where a row's (`obj_info`, `obj_link`) word starts: the generated record
+/// is not `repr(C)`, so Rust lays it out as it likes (today `int2`,
+/// `obj_offset`, first). `row_word`'s word 2 is (`obj_os_idx`, `obj_aux`).
+const INFO_AT: usize = std::mem::offset_of!(obj_entry, int0);
+const _: () = assert!(ROW == 24, "obj_entry is three words");
+const _: () = assert!(
+    INFO_AT % 8 == 0 && std::mem::offset_of!(obj_entry, int1) == INFO_AT + 4 && INFO_AT < 16,
+    "obj_info and obj_link share a word, before the third"
+);
+const _: () = assert!(
+    std::mem::offset_of!(obj_entry, int3) == 16 && std::mem::offset_of!(obj_entry, int4) == 20,
+    "obj_os_idx is the low half of the third word, obj_aux the high half"
+);
 
 /// The row of an `obj_tab` word and which of its three words it is.
 fn row_word(g: &Globals, w: &WordDiff) -> Option<(usize, usize)> {
@@ -312,7 +323,7 @@ pub fn translate(
     for &(off, v) in &a.words {
         let lo = v as u32 as i32;
         let hi = v & !0xffff_ffff;
-        let v = if off >= obj_base && off < obj_base + g.obj_tab.len() * ROW && (off - obj_base) % ROW == 0 {
+        let v = if off >= obj_base && off < obj_base + g.obj_tab.len() * ROW && (off - obj_base) % ROW == INFO_AT {
             let k = ((off - obj_base) / ROW) as i32;
             match a.ty_new.get(&k) {
                 Some(&t) if lo < 0 && t != 0 => hi | (-old_string(t, -lo)?) as u32 as u64,
