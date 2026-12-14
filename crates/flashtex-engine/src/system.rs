@@ -4638,15 +4638,17 @@ pub fn remove_output(path: &str) {
 /// Before a restore relies on output files (`checkpoint::changed_outside`):
 /// puts back those of `need` a fatal run set aside (`remove_output`), unless
 /// something else has taken the name since (then the aside copy goes).
-/// Only a restore whose checkpoint had the file open puts it back: a
-/// compile that restores nothing, or restores to before the file was
-/// opened, leaves it gone, as pdfTeX left it. What it holds is what the
-/// engine wrote and closed, so it is stamped as the engine's; a later run
-/// that opened the file again is caught by `rewritten_at`.
-pub fn revive_removed<'a>(need: impl IntoIterator<Item = &'a String>) {
+/// Only a restore whose checkpoint had the file open puts it back for the
+/// run: a compile that restores nothing leaves it gone, as pdfTeX left it,
+/// and one that restores to before the file was opened takes the old run's
+/// bytes for its tail and sets the file aside again (`checkpoint`'s
+/// `restore`). What it holds is what the engine wrote and closed, so it is
+/// stamped as the engine's; a later run that opened the file again is
+/// caught by `rewritten_at`. Returns the paths put back.
+pub fn revive_removed<'a>(need: impl IntoIterator<Item = &'a String>) -> Vec<String> {
     let need: Vec<String> = need.into_iter().map(|p| out_key(p)).collect();
     if need.is_empty() || REMOVED.with(|r| r.borrow().is_empty()) {
-        return;
+        return vec![];
     }
     let back: Vec<String> = REMOVED.with(|r| {
         let mut r = r.borrow_mut();
@@ -4655,15 +4657,18 @@ pub fn revive_removed<'a>(need: impl IntoIterator<Item = &'a String>) {
         *r = keep;
         back
     });
+    let mut put = vec![];
     for path in back {
         let aside = aside_path(&path);
         if std::fs::metadata(&path).is_err() && std::fs::rename(&aside, &path).is_ok() {
             file_trace(|| format!("put back {path}"));
             stamp_output(&path);
+            put.push(path);
         } else {
             let _ = std::fs::remove_file(&aside);
         }
     }
+    put
 }
 
 /// A run from the format writes its outputs afresh: what fatal runs set

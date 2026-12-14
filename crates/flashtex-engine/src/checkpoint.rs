@@ -134,15 +134,29 @@ fn open_outputs(rec: &ExtRecord) -> Vec<String> {
 /// not all the engine's (`system::outside_change`: another program wrote
 /// it -- an `export` of the same job in the same directory rewrites them
 /// all, also while the engine has them open -- or it is gone).
-fn changed_outside(rec: &ExtRecord, also: &[String]) -> Option<String> {
+///
+/// A file of `also` only that a fatal run set aside is put back too, and
+/// named in `revived`: the caller takes its tail and sets it aside again.
+fn changed_outside(rec: &ExtRecord, also: &[String], revived: &mut Vec<String>) -> Option<String> {
     let open = || {
         rec.files.iter().filter_map(|f| match &f.stream {
             Stream::Out { path, len, .. } if *len > 0 => Some(path),
             _ => None,
         })
     };
-    // a fatal run's PDF, set aside (`system::remove_output`), is back for it
-    system::revive_removed(open());
+    // a fatal run's PDF, set aside (`system::remove_output`), is back for it,
+    // also when the checkpoint had it open and still empty (a preamble
+    // `\pdfobj`): the restore keeps the old run's bytes of every file open
+    // there (`restore`'s tails). A compile after a fatal one restarts there
+    // when the stopped run cut the `.aux` short (#2815).
+    system::revive_removed(rec.files.iter().filter_map(|f| match &f.stream {
+        Stream::Out { path, .. } => Some(path),
+        _ => None,
+    }));
+    // (and the old run's tail of one it opened after the checkpoint: a PDF
+    // opened at the first page, an edit on that page after a fatal run, lane
+    // fuzz-2 -- every such compile was cold, "main.pdf is gone")
+    revived.extend(system::revive_removed(also.iter()));
     open()
         .chain(also.iter())
         .find_map(|p| system::outside_change(p))
@@ -334,6 +348,9 @@ struct Tail {
     path: String,
     base: u64,
     bytes: TailBytes,
+    /// A fatal run had set the file aside (`system::remove_output`): the
+    /// old run left it gone.
+    removed: bool,
 }
 
 /// The old run's bytes of an output file from `base` on: read at the
@@ -1235,7 +1252,7 @@ impl Globals {
         let put = rewritten_since(&rec).map_err(|p| {
             format!("{p} was opened for output again since checkpoint {id} (and before it)")
         })?;
-        if let Some(why) = changed_outside(&rec, &[]) {
+        if let Some(why) = changed_outside(&rec, &[], &mut vec![]) {
             return Err(why);
         }
         self.drop_pending();
@@ -1273,7 +1290,11 @@ impl Globals {
         })?;
         let mut read_back = system::opens_since(rec.opens);
         read_back.extend(system::outputs_since(rec.reads.2));
-        if let Some(why) = changed_outside(&rec, &read_back) {
+        let mut revived = vec![];
+        if let Some(why) = changed_outside(&rec, &read_back, &mut revived) {
+            for p in &revived {
+                system::remove_output(p);
+            }
             return Err(why);
         }
         self.drop_pending();
@@ -1313,6 +1334,7 @@ impl Globals {
                     path: path.clone(),
                     base,
                     bytes,
+                    removed: false,
                 });
             }
         }
@@ -1323,6 +1345,7 @@ impl Globals {
                         path: path.clone(),
                         base: 0,
                         bytes: TailBytes::take(path, 0)?,
+                        removed: false,
                     });
                 }
             }
@@ -1338,9 +1361,21 @@ impl Globals {
                         path,
                         base: 0,
                         bytes,
+                        removed: false,
                     });
                 }
             }
+        }
+        // A file a fatal run had set aside, put back for its tail: gone
+        // again, as the old run left it (the new run creates it when it
+        // opens it; `reattach_pending` writes it back from the tail, and
+        // sets it aside again).
+        for p in &revived {
+            let k = system::out_key(p);
+            for t in tails.iter_mut().filter(|t| system::out_key(&t.path) == k) {
+                t.removed = true;
+            }
+            system::remove_output(p);
         }
         // A file the tails hold from its length at the target on, which the
         // new run opens for output again (truncating it), must keep its
@@ -1606,6 +1641,10 @@ impl Globals {
             drop(h);
             system::logical_settled(&t.path);
             system::stamp_output(&t.path);
+            if t.removed {
+                // (the old run's again: gone, set aside for a later restore)
+                system::remove_output(&t.path);
+            }
         }
         let t_tails = t0.elapsed();
         system::guard_outputs(vec![]);

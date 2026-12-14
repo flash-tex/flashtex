@@ -1779,6 +1779,7 @@ impl Engine {
         let failed = result.is_err();
         let cold = matches!(mode.as_str(), "cold");
         let preamble = matches!(&result, Ok(r) if r.restart_preamble);
+        let fatal = matches!(&result, Ok(r) if r.fatal);
         self.peers.insert(conn.id, t.ps);
         if failed {
             // The engine's state is unknown: start the document afresh.
@@ -1803,9 +1804,22 @@ impl Engine {
         if save {
             self.save_s0();
         }
-        if !cancelled {
-            self.after_compile(conn, req, id, cause);
+        if cancelled {
+            return;
         }
+        // A compile that stopped on a fatal error runs no tool, as latexmk
+        // runs none after a run with errors: makeindex would index the
+        // `.idx` the stopped run cut short, and the compile after it would
+        // read that index (#2815). The cycle is settled.
+        let doc = self.doc.as_mut().unwrap();
+        if fatal && !doc.tools.running && conn.queued.load(Ordering::SeqCst) == 0 {
+            if cause.is_none() {
+                doc.tools.rounds = 0;
+            }
+            settle(doc, &conn, id, false);
+            return;
+        }
+        self.after_compile(conn, req, id, cause);
     }
 
     /// Persist the resident document's S₀ (`--s0-cache`), with one line
