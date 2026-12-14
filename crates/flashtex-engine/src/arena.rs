@@ -3847,6 +3847,12 @@ impl View<'_> {
         // SAFETY: a chunk of CHUNK_WORDS words viewed as bytes.
         unsafe { std::slice::from_raw_parts(w.as_ptr() as *const u8, CHUNK_BYTES) }
     }
+
+    /// The chunks written since the checkpoint, sorted: every chunk whose
+    /// value there may differ from the live space's (some may not).
+    pub fn written_since(&self) -> &[u32] {
+        &self.cs
+    }
 }
 
 // ---------------------------------------------------------------------------

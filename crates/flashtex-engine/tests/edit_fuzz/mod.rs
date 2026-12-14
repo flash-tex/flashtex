@@ -379,6 +379,41 @@ pub trait FuzzHost {
     /// The scratch compile of the copy (`tools`: it runs the external
     /// tools; its first compile must say `cold`).
     fn scratch(&self, proj: &Path, out: &Path, main: &str, tools: bool) -> CompileRequest;
+    /// Lane REOPEN: a host that stores its S₀/S₁ (and ladder) in `cache`,
+    /// for a fuzz that reopens the document in a new one after the
+    /// baseline compiles (`None`: no reopen).
+    fn start_cached(&self, _tag: &str, _cache: &Path) -> Option<(Box<dyn std::any::Any>, PathBuf)> {
+        None
+    }
+}
+
+/// Lane REOPEN: wait (at most 60 s) until the host idle after its compiles
+/// has stored what it stores in `cache`: S₁'s ladder (or S₁) whole, no
+/// writer's file left; or nothing more comes.
+fn wait_stored(cache: &Path) {
+    let t0 = Instant::now();
+    let names = || -> Vec<String> {
+        std::fs::read_dir(cache)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // (S₁ is saved once the host has been idle for 2 s)
+    std::thread::sleep(Duration::from_millis(2500));
+    let mut last = names();
+    while t0.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(500));
+        let now = names();
+        let writing = now.iter().any(|n| n.ends_with(".tmp"));
+        let stored = now.iter().any(|n| n.contains(".s1"));
+        if !writing && now == last && (stored || t0.elapsed() > Duration::from_secs(10)) {
+            return;
+        }
+        last = now;
+    }
 }
 
 /// A directory of this process's own, `$TMPDIR/<prefix>-<pid>-<nanos>`.
@@ -1123,11 +1158,15 @@ fn fuzz_compare(
     let (proj, out) = (base.join("a/proj"), base.join("a/out"));
     let (proj, out) = (proj.as_path(), out.as_path());
     // (`b` and `c` by turns: the scratch host holds one document, so a
-    // directory other than the last one's compiles cold)
-    static TURN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let copy = if TURN.fetch_xor(true, std::sync::atomic::Ordering::Relaxed) {
+    // directory other than the last one's compiles cold. The turn is the
+    // replay's own, marked in `base`: a process-wide one, shared by two
+    // fuzzes running at once, gave a scratch host the same directory twice)
+    let turn = base.join(".turn-c");
+    let copy = if turn.exists() {
+        let _ = std::fs::remove_file(&turn);
         "c"
     } else {
+        let _ = std::fs::write(&turn, b"");
         "b"
     };
     let (p2, o2) = (base.join(copy).join("proj"), base.join(copy).join("out"));
@@ -1250,7 +1289,14 @@ fn fuzz_replay(
     let (proj, out) = (base.join("a/proj"), base.join("a/out"));
     copy_dir(src, &proj);
     std::fs::create_dir_all(&out).unwrap();
-    let host = fh.start(&format!("fz{tag}"), false);
+    let cache = base.join("s0cache");
+    let _ = std::fs::create_dir_all(&cache);
+    let cached = fh.start_cached(&format!("fz{tag}"), &cache);
+    let reopen = cached.is_some();
+    let mut host = match cached {
+        Some(h) => h,
+        None => fh.start(&format!("fz{tag}"), false),
+    };
     let scratch = fh.start(&format!("fzs{tag}"), true);
     let selftest: Option<usize> = std::env::var("FLASHTEX_FUZZ_SELFTEST")
         .ok()
@@ -1294,6 +1340,27 @@ fn fuzz_replay(
             ));
         }
         fuzz_compare(fh, &scratch.1, &view, &base, main, tools).map_err(|e| (0, e))?;
+        // Lane REOPEN: the document reopened in a new host from what the
+        // first stored, as by the app after a restart, before the steps.
+        if reopen {
+            let _ = c.bye();
+            wait_stored(&cache);
+            host = fh.start_cached(&format!("fz{tag}r"), &cache).unwrap();
+            c = Client::connect(&host.1).unwrap();
+            view = View::default();
+            id += 1;
+            let (mode, o, _) = fuzz_cycle(&mut c, &mut view, &request(id), tools);
+            if std::env::var_os("FLASHTEX_FUZZ_TRACE").is_some() {
+                eprintln!(
+                    "edit fuzz:   {tag} reopen: {mode} {} s1 {:?} {:?}",
+                    o.done.str_field("status").unwrap_or("?"),
+                    o.done.int_field("s1_pages"),
+                    o.done.get("s1_error").map(|e| e.to_string())
+                );
+            }
+            fuzz_compare(fh, &scratch.1, &view, &base, main, tools)
+                .map_err(|e| (0, format!("the reopen: {e}")))?;
+        }
         let files = fuzz_sources(&proj, main);
         let read_all = || -> Vec<(String, String)> {
             files
