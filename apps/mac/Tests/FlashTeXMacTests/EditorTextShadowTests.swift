@@ -138,20 +138,19 @@ final class EditorTextShadowTests: XCTestCase {
         print("EditorTextShadow: \(keys) keys at \(shadow.bytes) bytes: copied \(EditorTextShadow.Spares.copiedBytes) B, moved in place \(EditorTextShadow.Spares.movedBytes) B, reused \(EditorTextShadow.Spares.reusedInPlace)")
     }
 
-    /// The same in the hosted editor (real NSTextView, real ShellModel): a
-    /// 1 MB book, 30 keystrokes; the model's text is the view's after each,
-    /// and the shadow copied the whole text for at most half of them: the
-    /// first keys, and any key whose oldest kept text something still holds.
-    /// One holder keeps a text about as long as the spares last, so about
-    /// one key in four copies after the first five (12 or 13 of 30 in a
-    /// debug build on mac-m5pro-kabir; 30 of 30 when no key was in place).
+    /// The same in the hosted editor (real NSTextView, real ShellModel, the
+    /// whole window: status bar, outline, word count): a 1 MB book, 30
+    /// keystrokes; the model's text is the view's after each, and only the
+    /// first `capacity` keys (before any text is old enough to reuse) copied
+    /// the whole text. Something in the window that keeps a text for a few
+    /// keys makes a later key copy it: the word count's scheduled scans each
+    /// held the text they were given for 300 ms (13 of 30 keys copied), and
+    /// the outline scans started at once while a document's first scan ran.
     func testTypingInTheHostedEditorCopiesTheTextForFewKeys() async throws {
         SourceEditorView.Coordinator.verifyShadow = true
-        var s = "\\documentclass{article}\n\\begin{document}\n"
-        while s.utf8.count < 1_000_000 { s += "Naïve café patrons — résumé in hand — watched the tide turn.\n\n" }
-        s += "\\end{document}\n"
         let model = ShellModel()
-        model.replaceProject(entryText: s)
+        // The text is the model's alone (no local keeps the loaded one).
+        model.replaceProject(entryText: Self.hostedBook())
         HostedWindowSupport.prepare()
         let window = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled])
         window.contentView = NSHostingView(rootView: ContentView().environment(model).environmentObject(NearbyState()))
@@ -167,17 +166,24 @@ final class EditorTextShadowTests: XCTestCase {
         let co = try XCTUnwrap(tv.delegate as? SourceEditorView.Coordinator)
         tv.setSelectedRange(NSRange(location: (tv.string as NSString).length / 2, length: 0))
         EditorTextShadow.Spares.resetCounters()
-        var copiedKeys = 0
-        for ch in "the quick brown fox jumps over" {
+        var copied: [Int] = []
+        for (i, ch) in "the quick brown fox jumps over".enumerated() {
             let before = EditorTextShadow.Spares.copiedBytes
             tv.insertText(String(ch), replacementRange: tv.selectedRange())
-            if EditorTextShadow.Spares.copiedBytes > before { copiedKeys += 1 }
+            if EditorTextShadow.Spares.copiedBytes > before { copied.append(i + 1) }
             XCTAssertTrue(model.activeText.sameBytes(as: tv.string))
             try await Task.sleep(nanoseconds: 5_000_000) // the run loop turns between keys, as typing does
         }
         XCTAssertEqual(co.shadowDrifts, 0)
-        XCTAssertLessThanOrEqual(copiedKeys, 15, "most keystrokes reused a buffer in place")
-        print("EditorTextShadow hosted: 30 keys at \(model.activeText.utf8.count) bytes: \(copiedKeys) copied the text, reused \(EditorTextShadow.Spares.reusedInPlace)")
+        let warmup = EditorTextShadow.Spares.capacity
+        XCTAssertEqual(copied.filter { $0 > warmup }, [], "keys after the first \(warmup) copied the text: something held a text a few keys old")
+        print("EditorTextShadow hosted: 30 keys at \(model.activeText.utf8.count) bytes: keys \(copied) copied the text, reused \(EditorTextShadow.Spares.reusedInPlace)")
+    }
+
+    static func hostedBook() -> String {
+        var s = "\\documentclass{article}\n\\begin{document}\n"
+        while s.utf8.count < 1_000_000 { s += "Naïve café patrons — résumé in hand — watched the tide turn.\n\n" }
+        return s + "\\end{document}\n"
     }
 
     /// A linked rename rewrites the partner name on every key, inside the
