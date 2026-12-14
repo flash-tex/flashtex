@@ -1906,7 +1906,7 @@ impl Engine {
         if let Some(n) = super::s1::ladder_spacing(total) {
             let mut targets: Vec<usize> = (1..).map(|i| i * n).take_while(|&t| t < total).collect();
             targets.push(total);
-            let mut base: Option<(crate::arena::CheckpointId, usize)> = None;
+            let mut base: Option<(crate::arena::CheckpointId, usize, Vec<u8>)> = None;
             for t in targets {
                 // (the last one tried nearer the end, back from it by 2, 4,
                 // 8, ... pages: an external command late in the document
@@ -1914,7 +1914,7 @@ impl Engine {
                 // from the last rung)
                 let mut tries = vec![t];
                 if t == total {
-                    let floor = base.map_or(0, |b| b.1);
+                    let floor = base.as_ref().map_or(0, |b| b.1);
                     let mut d = 2;
                     while t > floor + d {
                         tries.push(t - d);
@@ -1923,8 +1923,9 @@ impl Engine {
                 }
                 let mut why = None;
                 for p in tries {
-                    match doc.session.prepare_rung(p, &p0.to_string_lossy(), base) {
-                        Ok((k, id, image)) => {
+                    let over = base.as_ref().map(|(id, k, h)| (*id, *k, h.as_slice()));
+                    match doc.session.prepare_rung(p, &p0.to_string_lossy(), over) {
+                        Ok((k, id, image, head)) => {
                             let at = super::s1::rung_path(&p1, k);
                             super::s0write::submit(
                                 &at.to_string_lossy(),
@@ -1942,7 +1943,7 @@ impl Engine {
                                     Ok(_) => {}
                                 }),
                             );
-                            base = Some((id, k));
+                            base = Some((id, k, head));
                             why = None;
                             break;
                         }

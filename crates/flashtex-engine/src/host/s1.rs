@@ -45,10 +45,98 @@ use std::collections::HashMap;
 /// by hash (`Head::s0_data`).
 pub const MAGIC: &[u8] = b"flashtex S1 v3";
 
-/// Lane REOPEN: a ladder's rung stored as the chunks that differ from the
-/// rung before it (`File::base`, its page count, follows the magic, then
-/// [`RUNG_SAME_MAP`]'s flags): an S₁ file otherwise.
+/// Lane REOPEN: a ladder's rung stored over the rung before it: the chunks
+/// that differ from that rung's, and its header as a difference from that
+/// rung's header ([`delta`]). After the magic: the rung before's page count
+/// (`File::base`), [`RUNG_SAME_MAP`]'s flags, the header's hash, the
+/// difference; then the chunk lists, as an S₁ file's.
 pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v1";
+
+/// One step of a header stored as a difference ([`delta`]): copy `len`
+/// bytes from `off` in the header before (`lit` empty), or put `lit`.
+pub type DeltaOp = (u64, u64, Vec<u8>);
+
+/// `new` as copies from `base` and literal bytes: blocks of `base` found in
+/// `new` by a rolling hash, each extended both ways as far as the bytes
+/// agree.
+pub fn delta(base: &[u8], new: &[u8]) -> Vec<DeltaOp> {
+    const B: usize = 64;
+    const K: u64 = 0x100000001b3;
+    let mut ops: Vec<DeltaOp> = vec![];
+    if base.len() < B || new.len() < B {
+        return vec![(0, 0, new.to_vec())];
+    }
+    let hash = |w: &[u8]| {
+        w.iter()
+            .fold(0u64, |h, &b| h.wrapping_mul(K).wrapping_add(b as u64 + 1))
+    };
+    let pow = (1..B).fold(1u64, |p, _| p.wrapping_mul(K));
+    let mut at: HashMap<u64, usize> = HashMap::new();
+    for o in (0..=base.len() - B).step_by(B) {
+        at.entry(hash(&base[o..o + B])).or_insert(o);
+    }
+    let (mut i, mut lit) = (0usize, 0usize);
+    let mut h = hash(&new[..B]);
+    while i + B <= new.len() {
+        if let Some(&o0) = at.get(&h).filter(|&&o| base[o..o + B] == new[i..i + B]) {
+            let (mut o, mut j, mut m) = (o0, i, B);
+            while o + m < base.len() && j + m < new.len() && base[o + m] == new[j + m] {
+                m += 1;
+            }
+            while j > lit && o > 0 && base[o - 1] == new[j - 1] {
+                o -= 1;
+                j -= 1;
+                m += 1;
+            }
+            if j > lit {
+                ops.push((0, 0, new[lit..j].to_vec()));
+            }
+            ops.push((o as u64, m as u64, vec![]));
+            i = j + m;
+            lit = i;
+            if i + B <= new.len() {
+                h = hash(&new[i..i + B]);
+            }
+            continue;
+        }
+        if i + B < new.len() {
+            h = h
+                .wrapping_sub((new[i] as u64 + 1).wrapping_mul(pow))
+                .wrapping_mul(K)
+                .wrapping_add(new[i + B] as u64 + 1);
+        }
+        i += 1;
+    }
+    if lit < new.len() {
+        ops.push((0, 0, new[lit..].to_vec()));
+    }
+    ops
+}
+
+/// The bytes [`delta`]'s steps make over `base`.
+pub fn undelta(base: &[u8], ops: &[DeltaOp]) -> Result<Vec<u8>, String> {
+    let mut out = vec![];
+    for (off, len, lit) in ops {
+        if lit.is_empty() {
+            let (a, n) = (*off as usize, *len as usize);
+            out.extend_from_slice(
+                base.get(a..a.checked_add(n).ok_or("a bad header difference")?)
+                    .ok_or("a header difference outside the header before")?,
+            );
+        } else {
+            out.extend_from_slice(lit);
+        }
+    }
+    Ok(out)
+}
+
+/// A ladder's rung before the one being taken (`prepare_with_head`): its
+/// checkpoint, its pages and its header as encoded.
+pub struct RungBase<'a> {
+    pub id: CheckpointId,
+    pub pages: usize,
+    pub head: &'a [u8],
+}
 
 /// A rung's flag: the font map's parsed table (`mapfile::State::fms`, 8 MB
 /// encoded, most of a rung's header) is the rung's before, and left out.
@@ -264,9 +352,10 @@ pub struct Input<'a> {
     pub reloc: RelocParts,
     pub clock: (i64, i32),
     pub first_line: &'a [u8],
-    /// Lane REOPEN: a ladder's rung before this one (its checkpoint and
-    /// pages, of the same run): the chunks are those that differ from its.
-    pub base: Option<(CheckpointId, usize)>,
+    /// Lane REOPEN: a ladder's rung before this one, of the same run: the
+    /// chunks are those that differ from its, the header a difference from
+    /// its.
+    pub base: Option<RungBase<'a>>,
 }
 
 /// The byte range of the space's region `name`.
@@ -281,6 +370,12 @@ fn region(g: &Globals, name: &str) -> std::ops::Range<usize> {
 /// Take S₁ out of the engine for writing (`super::s0write` writes it), on
 /// the engine's thread. `Err` says why there is none.
 pub fn prepare(g: &mut Globals, i: Input) -> Result<S0Image, String> {
+    prepare_with_head(g, i).map(|(img, _)| img)
+}
+
+/// [`prepare`], with the header as encoded (a ladder's next rung is stored
+/// as a difference from it: `RungBase::head`).
+pub fn prepare_with_head(g: &mut Globals, i: Input) -> Result<(S0Image, Vec<u8>), String> {
     let rec0 = g.record_of(i.s0_id)?;
     let mut rec = g.record_of(i.id)?;
     if rec.effects_len != 0 {
@@ -476,8 +571,8 @@ pub fn prepare(g: &mut Globals, i: Input) -> Result<S0Image, String> {
     let view = g.arena.view_at(i.id)?;
     // (a rung over the one before: its chunks as that rung's file holds
     // them, the side table blanked)
-    let base_view = match i.base {
-        Some((b, bp)) if bp < i.pages => Some(g.arena.view_at(b)?),
+    let base_view = match &i.base {
+        Some(b) if b.pages < i.pages => Some(g.arena.view_at(b.id)?),
         Some(_) => return Err("no page checkpoint after the rung before".into()),
         None => None,
     };
@@ -560,8 +655,8 @@ pub fn prepare(g: &mut Globals, i: Input) -> Result<S0Image, String> {
     // (a rung over the one before: the font map's table left out when it
     // is that rung's)
     let mut flags = 0u8;
-    if let Some((b, _)) = i.base {
-        let rb = g.record_of(b)?;
+    if let Some(b) = &i.base {
+        let rb = g.record_of(b.id)?;
         if fms_bytes(&rb.cstate.fonts.map.fms) == fms_bytes(&rec.cstate.fonts.map.fms) {
             rec.cstate.fonts.map.fms = Default::default();
             flags |= RUNG_SAME_MAP;
@@ -591,16 +686,22 @@ pub fn prepare(g: &mut Globals, i: Input) -> Result<S0Image, String> {
         reloc: i.reloc,
         sizes: (g.arena.len_bytes() as u64, g.arena.scalar_bytes() as u64),
     };
+    let mut hb = vec![];
+    head.enc(&mut hb);
     let mut h = vec![];
-    match i.base {
-        Some((_, bp)) => {
+    match &i.base {
+        Some(b) => {
             RUNG_MAGIC.to_vec().enc(&mut h);
-            (bp as u64).enc(&mut h);
+            (b.pages as u64).enc(&mut h);
             flags.enc(&mut h);
+            crate::persist::hash128(&hb).enc(&mut h);
+            self::delta(b.head, &hb).enc(&mut h);
         }
-        None => MAGIC.to_vec().enc(&mut h),
+        None => {
+            MAGIC.to_vec().enc(&mut h);
+            h.extend_from_slice(&hb);
+        }
     }
-    head.enc(&mut h);
     if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
         let sz = |f: &dyn Fn(&mut Vec<u8>)| {
             let mut v = vec![];
@@ -628,16 +729,19 @@ pub fn prepare(g: &mut Globals, i: Input) -> Result<S0Image, String> {
             i.pages,
             h.len(),
             chunks.len(),
-            i.base.map(|b| b.1)
+            i.base.as_ref().map(|b| b.pages)
         );
     }
-    Ok(S0Image {
-        head: h,
-        tail: Box::new(|_| {}),
-        chunks,
-        data,
-        all: true,
-    })
+    Ok((
+        S0Image {
+            head: h,
+            tail: Box::new(|_| {}),
+            chunks,
+            data,
+            all: true,
+        },
+        hb,
+    ))
 }
 
 /// Lane REOPEN: whether the S₁ ladder is stored and opened
@@ -727,12 +831,15 @@ pub fn read_ladder(s1: &std::path::Path) -> Option<Result<Vec<File>, String>> {
         return None;
     }
     let mut out: Vec<File> = Vec::with_capacity(v.len());
+    let mut prev: Option<Vec<u8>> = None;
     for (_, p) in &v {
-        let mut f = match File::read(&p.to_string_lossy()) {
-            Ok(f) => f,
+        let base = out.last().map(|b| b.head.pages).zip(prev.as_deref());
+        let (mut f, hb) = match File::read_over(&p.to_string_lossy(), base) {
+            Ok(x) => x,
             Err(e) if out.is_empty() => return Some(Err(e)),
             Err(_) => break,
         };
+        prev = Some(hb);
         if f.map_owed {
             match out.last().filter(|b| b.head.pages == f.base && !b.map_owed) {
                 Some(b) => {
@@ -763,43 +870,73 @@ pub struct File {
 
 impl File {
     pub fn read(path: &str) -> Result<File, String> {
+        Self::read_over(path, None).map(|(f, _)| f)
+    }
+
+    /// [`read`](Self::read), for a ladder (lane REOPEN): `base`, the rung
+    /// before's pages and header as encoded, over which this rung's
+    /// header is stored (`RUNG_MAGIC`; `None`: the first rung, stored
+    /// whole). With this rung's header as encoded, for the next.
+    pub fn read_over(path: &str, base: Option<(u64, &[u8])>) -> Result<(File, Vec<u8>), String> {
         let map = MappedFile::open(path)?;
-        let (head, present, pages, data_off, base, flags) = {
+        let (head, present, pages, data_off, base, flags, hb) = {
             let bytes = map.bytes();
             let hlen =
                 u64::from_le_bytes(bytes.get(..8).ok_or("not an S1 file")?.try_into().unwrap())
                     as usize;
             let mut r = Reader::new(bytes.get(8..8 + hlen).ok_or("S1 file truncated")?);
             let magic = Vec::<u8>::dec(&mut r)?;
-            let (base, flags) = if magic == MAGIC {
-                (0, 0)
+            let (b, flags, head, hb) = if magic == MAGIC {
+                let start = r.pos;
+                let head = Head::dec(&mut r)?;
+                let hb = match base {
+                    Some(_) => return Err("a ladder's rung stored whole after the first".into()),
+                    None => r.buf[start..r.pos].to_vec(),
+                };
+                (0, 0, head, hb)
             } else if magic == RUNG_MAGIC {
                 let b = u64::dec(&mut r)?;
-                if b == 0 {
-                    return Err("an S1 rung over no rung".into());
+                let flags = u8::dec(&mut r)?;
+                let hash = <[u64; 2]>::dec(&mut r)?;
+                let ops = Vec::<DeltaOp>::dec(&mut r)?;
+                let (bp, bh) = base.ok_or("an S1 rung without the rung before")?;
+                if b == 0 || b != bp {
+                    return Err("an S1 rung over another than the rung before".into());
                 }
-                (b, u8::dec(&mut r)?)
+                let hb = undelta(bh, &ops)?;
+                if crate::persist::hash128(&hb) != hash {
+                    return Err("an S1 rung's header does not make up".into());
+                }
+                let mut hr = Reader::new(&hb);
+                let head = Head::dec(&mut hr)?;
+                if hr.pos != hb.len() {
+                    return Err("an S1 rung's header is longer than its record".into());
+                }
+                (b, flags, head, hb)
             } else {
                 return Err("not an S1 file".into());
             };
-            let head = Head::dec(&mut r)?;
+            let base = b;
             let present = Vec::<u32>::dec(&mut r)?;
             let pages = Vec::<u32>::dec(&mut r)?;
             let data_off = (8 + hlen).next_multiple_of(S0_PAGE);
             if bytes.len() < data_off + pages.len() * S0_PAGE {
                 return Err("S1 file truncated".into());
             }
-            (head, present, pages, data_off, base, flags)
+            (head, present, pages, data_off, base, flags, hb)
         };
         let at = chunk_offsets(&present, &pages, data_off)?;
-        Ok(File {
-            map,
-            head,
-            present,
-            at,
-            base,
-            map_owed: flags & RUNG_SAME_MAP != 0,
-        })
+        Ok((
+            File {
+                map,
+                head,
+                present,
+                at,
+                base,
+                map_owed: flags & RUNG_SAME_MAP != 0,
+            },
+            hb,
+        ))
     }
 
     /// Whether S₁ is what a full run reaches from S₀ (`s0`, whose key the
@@ -1123,5 +1260,58 @@ impl File {
         }
         j.outputs.extend(h.outs[no..].iter().cloned());
         j.dirs = h.key.dirs.clone();
+    }
+}
+
+#[cfg(test)]
+mod delta_tests {
+    use super::{delta, undelta};
+
+    /// A header stored as a difference makes up the header again, whatever
+    /// the edits between the two (insertions shift every later byte).
+    #[test]
+    fn a_difference_makes_up_the_header() {
+        let mut x: u64 = 0x9e3779b97f4a7c15;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for case in 0..60 {
+            let n = (rnd() % 20_000) as usize + case;
+            let base: Vec<u8> = (0..n).map(|_| (rnd() % 7) as u8).collect();
+            let mut new = base.clone();
+            for _ in 0..(rnd() % 12) {
+                let at = if new.is_empty() {
+                    0
+                } else {
+                    (rnd() as usize) % new.len()
+                };
+                match rnd() % 3 {
+                    0 => {
+                        let k = (rnd() % 300) as usize;
+                        let ins: Vec<u8> = (0..k).map(|_| rnd() as u8).collect();
+                        new.splice(at..at, ins);
+                    }
+                    1 => {
+                        let k = ((rnd() % 300) as usize).min(new.len() - at);
+                        new.drain(at..at + k);
+                    }
+                    _ if !new.is_empty() => new[at] ^= 0x5a,
+                    _ => {}
+                }
+            }
+            let ops = delta(&base, &new);
+            assert_eq!(undelta(&base, &ops).unwrap(), new, "case {case}");
+            if new == base && n >= 64 {
+                assert!(
+                    ops.iter().all(|o| o.2.is_empty()),
+                    "case {case}: all copies"
+                );
+            }
+        }
+        assert_eq!(undelta(b"", &delta(b"", b"abc")).unwrap(), b"abc");
+        assert_eq!(undelta(b"abc", &delta(b"abc", b"")).unwrap(), b"");
     }
 }

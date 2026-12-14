@@ -4511,17 +4511,18 @@ impl Session {
         s0_file: &str,
     ) -> Result<(usize, host::S0Image), String> {
         self.prepare_s1_over(viewport, s0_file, None)
-            .map(|(k, _, img)| (k, img))
+            .map(|(k, _, img, _)| (k, img))
     }
 
     /// [`prepare_s1`](Self::prepare_s1), stored over the ladder's rung
-    /// `base` (lane REOPEN) when given; with S₁'s checkpoint.
+    /// `base` (lane REOPEN: its checkpoint, pages and header as encoded)
+    /// when given; with S₁'s checkpoint and header as encoded.
     fn prepare_s1_over(
         &mut self,
         viewport: usize,
         s0_file: &str,
-        base: Option<(CheckpointId, usize)>,
-    ) -> Result<(usize, CheckpointId, host::S0Image), String> {
+        base: Option<(CheckpointId, usize, &[u8])>,
+    ) -> Result<(usize, CheckpointId, host::S0Image, Vec<u8>), String> {
         if self.paused.is_some() {
             return Err("a run is stopped".into());
         }
@@ -4630,10 +4631,10 @@ impl Session {
                 reloc,
                 clock: self.clock,
                 first_line: &self.first_line,
-                base,
+                base: base.map(|(id, pages, head)| host::s1::RungBase { id, pages, head }),
             };
             // (a refusal holds for every earlier checkpoint too)
-            return host::s1::prepare(g, input).map(|img| (k, id, img));
+            return host::s1::prepare_with_head(g, input).map(|(img, hb)| (k, id, img, hb));
         }
         if kept == 0 {
             why = format!(
@@ -4646,15 +4647,16 @@ impl Session {
 
     /// Lane REOPEN: a rung of the S₁ ladder (`host::s1::ladder_spacing`):
     /// [`prepare_s1`](Self::prepare_s1) for the newest page checkpoint at
-    /// or before page `page`, stored over the rung `base` (its checkpoint
-    /// and pages: `None` for the first, stored over S₀).
+    /// or before page `page`, stored over the rung `base` (its checkpoint,
+    /// pages and header as encoded: `None` for the first, stored over S₀);
+    /// with its checkpoint and header as encoded, for the next.
     pub fn prepare_rung(
         &mut self,
         page: usize,
         s0_file: &str,
-        base: Option<(CheckpointId, usize)>,
-    ) -> Result<(usize, CheckpointId, host::S0Image), String> {
-        if base.is_some_and(|(_, b)| page <= b) {
+        base: Option<(CheckpointId, usize, &[u8])>,
+    ) -> Result<(usize, CheckpointId, host::S0Image, Vec<u8>), String> {
+        if base.is_some_and(|(_, b, _)| page <= b) {
             return Err(format!("page {page} is not after the rung before"));
         }
         self.prepare_s1_over(page + S1_MARGIN, s0_file, base)
