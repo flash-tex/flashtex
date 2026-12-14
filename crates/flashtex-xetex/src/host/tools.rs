@@ -506,11 +506,19 @@ pub fn after_compile(
         );
         let root = job.root.to_string_lossy().into_owned();
         let dir = job.output_dir.to_string_lossy().into_owned();
-        let env = [
+        let mut env = vec![
             ("BIBINPUTS", format!("{root}:{dir}:")),
             ("BSTINPUTS", format!("{root}:{dir}:")),
             ("INDEXSTYLE", format!("{root}:{dir}:")),
         ];
+        // makeglossaries runs makeindex or xindy through PATH, and an app
+        // started from the Finder has launchd's PATH, without TeX Live's
+        // bin: TeX Live's programs first, as the pdfTeX host runs a tool
+        // (`host::external`'s `run_program`)
+        if let Some(bin) = &programs.bin {
+            let old = std::env::var("PATH").unwrap_or_default();
+            env.push(("PATH", format!("{}:{old}", bin.display())));
+        }
         let (code, ms) = run(
             prog,
             &r.argv,
@@ -746,6 +754,67 @@ mod tests {
         let gls = r.iter().find(|r| r.tool == "makeglossaries").unwrap();
         assert_ne!(gls.state, before);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// makeglossaries runs `makeindex` (or `xindy`) through PATH, and an app
+    /// started from the Finder or the Dock has launchd's PATH, without TeX
+    /// Live's bin: the tool's PATH starts with the TeX Live programs'
+    /// directory (as the pdfTeX host's `run_program` does). A fake
+    /// makeglossaries calls a program found only in its own directory.
+    #[test]
+    fn makeglossaries_finds_tex_lives_programs_on_path() {
+        let base = std::env::temp_dir().join(format!("ft-xetex-glspath-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (bin, out) = (base.join("bin"), base.join("out"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let script = |p: &Path, body: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        script(&bin.join("makeglossaries"), "ft-glspath-sentinel-makeindex");
+        script(
+            &bin.join("ft-glspath-sentinel-makeindex"),
+            "echo made > main.gls",
+        );
+        // the host's `--run-tool PROGRAM ARG...`, without the host
+        let exe = base.join("exe");
+        script(&exe, "shift; exec \"$@\"");
+        std::fs::write(
+            out.join("main.aux"),
+            "\\relax\n\\@newglossary{main}{glg}{gls}{glo}\n\\@istfilename{main.ist}\n",
+        )
+        .unwrap();
+        std::fs::write(out.join("main.glo"), "\\glossaryentry{a}{1}\n").unwrap();
+        let j = Json::parse(&format!(
+            r#"{{"id": 1, "root": "{}", "main": "main.tex", "output_dir": "{}"}}"#,
+            base.display(),
+            out.display()
+        ))
+        .unwrap();
+        let job = Job::parse(&j, &out).unwrap();
+        let programs = Programs {
+            bin: Some(bin.clone()),
+            ..Default::default()
+        };
+        let output: Out = Arc::new(Mutex::new(Box::new(std::io::sink())));
+        let children = Children::new(&exe).unwrap();
+        let running = Arc::new(Mutex::new(Running::default()));
+        let r = after_compile(
+            &job,
+            true,
+            &programs,
+            &mut Memory::default(),
+            &output,
+            Duration::from_secs(20),
+            &children,
+            &running,
+        );
+        let made = std::fs::read_to_string(out.join("main.gls")).ok();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(made.as_deref(), Some("made\n"), "makeglossaries found its makeindex");
+        assert_eq!(r, (true, true));
     }
 
     fn missing_bibs(job: &Job) -> Vec<String> {
