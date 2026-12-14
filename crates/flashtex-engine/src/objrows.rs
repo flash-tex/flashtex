@@ -358,6 +358,39 @@ pub fn add_renamed(
         }
     }
     Ok(())
+/// Where a row's `obj_offset` word starts.
+const OFFSET_AT: usize = std::mem::offset_of!(obj_entry, int2);
+
+/// The `obj_offset` words of rows in R that the test left to the position
+/// corrections (`incr::position_only`: an offset in the file in both runs).
+/// A renumbered row's offset is another object's, so it goes in with the
+/// rest of the row.
+pub fn take_positions(g: &Globals, a: &mut Aside, pos: &[WordDiff]) {
+    for w in pos {
+        if let Some((k, _)) = row_word(g, w) {
+            if a.rows.binary_search(&(k as i32)).is_ok() && !a.words.iter().any(|x| x.0 == w.off) {
+                a.words.push((w.off, w.new));
+            }
+        }
+    }
+}
+
+/// The `obj_offset` words among `words`. The jump makes them position
+/// overrides of its correction step (`incr::Step`): a checkpoint that
+/// outlived an earlier convergence holds an override of the word (the
+/// earlier new run's position), which its restore writes after the words
+/// put in; the last override of a word wins, and later convergences shift
+/// it as they shift every position.
+pub fn offset_words(g: &Globals, words: &[(usize, u64)]) -> Vec<(usize, u64)> {
+    let Some(base) = g.arena.regions.iter().find(|r| r.name == "obj_tab").map(|r| r.off) else {
+        return vec![];
+    };
+    let end = base + g.obj_tab.len() * ROW;
+    words
+        .iter()
+        .copied()
+        .filter(|&(off, _)| off >= base && off < end && (off - base) % ROW == OFFSET_AT)
+        .collect()
 }
 
 /// OBJ-RENUMBER.md §3 item 4: the words to put in, with every name (a named

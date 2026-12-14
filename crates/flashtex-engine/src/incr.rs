@@ -2003,7 +2003,7 @@ fn same_words_inner(
             }
         })
         .collect();
-    let (_pos, left): (Vec<_>, Vec<_>) = words
+    let (pos, left): (Vec<_>, Vec<_>) = words
         .into_iter()
         .filter(|w| !dead_word(g, w))
         // line numbers moved by the edit (DESIGN.md §5.3 rule (c))
@@ -2035,7 +2035,8 @@ fn same_words_inner(
             if aside.is_empty() {
                 (rest, vec![], Some(out))
             } else {
-                let a = crate::objrows::check(g, &aside, &obj_old)?;
+                let mut a = crate::objrows::check(g, &aside, &obj_old)?;
+                crate::objrows::take_positions(g, &mut a, &pos);
                 let rows = a.rows.clone();
                 *out = Some(a);
                 (rest, rows, Some(out))
@@ -2201,8 +2202,11 @@ fn same_words_inner(
                 let (r, renamed) = crate::iso::with_renumber(&skip_rows, check);
                 match r {
                     Ok(v) if !renamed.rows.is_empty() || !renamed.entries.is_empty() => {
-                        crate::objrows::add_renamed(g, out.get_or_insert_with(Default::default), &renamed)
-                            .map(|()| v)
+                        let a = out.get_or_insert_with(Default::default);
+                        crate::objrows::add_renamed(g, a, &renamed).map(|()| {
+                            crate::objrows::take_positions(g, a, &pos);
+                            v
+                        })
                     }
                     r => r,
                 }
@@ -8400,7 +8404,15 @@ impl Session {
             let step = Step {
                 threshold: pdf_len(&rec_old) as i64,
                 delta: pdf_len(&g.record_of(new_id)?) as i64 - pdf_len(&rec_old) as i64,
-                overrides: obs.positions.clone(),
+                // (OBJ-RENUMBER: the offsets the jump puts in, last, so
+                // that they win over earlier overrides of the same words)
+                overrides: {
+                    let mut o = obs.positions.clone();
+                    if let Some(oj) = &obs.obj_jump {
+                        o.extend(crate::objrows::offset_words(g, &oj.words));
+                    }
+                    o
+                },
                 lines: obs.shifts.clone(),
             };
             let notes_new = g.record_of(new_id)?.notes;
