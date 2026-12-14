@@ -374,8 +374,13 @@ pub struct Regs {
 pub struct Builder<'a, M: Metrics> {
     pub doc: &'a mut Doc,
     pub metrics: &'a M,
-    /// bp per DVI unit, as the fraction num/den: `mag` · 100 /
-    /// (6578176 · 1000).
+    /// `\mag`. xdvipdfmx reads DVI positions without it (dvi.c's
+    /// `dvi2pts` is num/den alone) and magnifies the whole page instead:
+    /// `pdf_doc_begin_page(dvi_tell_mag(), ...)` starts its content with
+    /// `q m 0 0 m 72 H-72 cm` (TeX Live 2026 at `\mag=2000`: `q 2 0 0 2 72
+    /// 326.506 cm`), so glyphs, rules, images, forms and literal PDF code
+    /// all scale with it. `pdf:pagesize` lengths are magnified too, and
+    /// an annotation's `width`/`height`/`depth` once more on top.
     pub mag: i32,
     pub r: Regs,
     pub stack: Vec<Regs>,
@@ -419,7 +424,8 @@ impl<'a, M: Metrics> Builder<'a, M> {
         bytes: &[u8],
         marks: Vec<(u32, u32, u16)>,
     ) -> Result<Built, String> {
-        let (w, h) = page_size(doc, bytes);
+        let mag = if mag > 0 { mag } else { 1000 };
+        let (w, h) = page_size(doc, bytes, mag);
         if page_no == 1 {
             let (flags, grow) = first_page_config(bytes);
             doc.check_gotos = flags & 0x10 == 0;
@@ -428,7 +434,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let mut b = Builder {
             doc,
             metrics,
-            mag: if mag > 0 { mag } else { 1000 },
+            mag,
             r: Regs::default(),
             stack: Vec::new(),
             font: None,
@@ -445,7 +451,8 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let (bw, bh) = (round_to(w, 2), round_to(h, 2));
         let mut page = Stream::new(StreamKind::Page, page_no - 1, bh, Mat::IDENTITY);
         page.save();
-        page.gs.ctm = Mat::translate(Fx(ORIGIN), h - Fx(ORIGIN));
+        let m = fx(mag as f64 / 1000.0);
+        page.gs.ctm = Mat([m, Fx::ZERO, Fx::ZERO, m, Fx(ORIGIN), h - Fx(ORIGIN)]);
         page.gs.dev_ctm = page.gs.ctm;
         page.dl.pdf_box = [0.0, 0.0, bw.to_f64(), bh.to_f64()];
         page.dl.width = clamp_i32(w.to_sp());
@@ -476,9 +483,10 @@ impl<'a, M: Metrics> Builder<'a, M> {
         self.streams.last().expect("a stream")
     }
 
-    /// DVI units to bp (exact to 10⁻¹² bp).
+    /// DVI units to bp (exact to 10⁻¹² bp), unmagnified: the page's CTM
+    /// carries `\mag` ([`Builder::mag`]).
     pub fn dvi_to_bp(&self, d: i32) -> Fx {
-        dvi_to_bp(d, self.mag)
+        dvi_to_bp(d, 1000)
     }
 
     /// The current point in dvipdfmx's user space (bp, relative to the
@@ -913,10 +921,17 @@ impl<'a, M: Metrics> Builder<'a, M> {
         } else {
             s.sync_fill(None, None);
         }
-        if ctm.is_translation() {
+        let [ca, cb, cc, cd, _, _] = ctm.0;
+        if cb.is_zero() && cc.is_zero() && ca > Fx::ZERO && cd > Fx::ZERO {
+            // a translation, or `\mag`'s scale on the page
             let (lx, by) = ctm.apply(x0, y0);
+            let (sw, sh) = if ca == Fx::ONE && cd == Fx::ONE {
+                (wb, hb)
+            } else {
+                (fx(wb.to_f64() * ca.to_f64()), fx(hb.to_f64() * cd.to_f64()))
+            };
             let (l, b) = s.to_page(lx, by);
-            let (r, t) = s.to_page(lx + wb, by + hb);
+            let (r, t) = s.to_page(lx + sw, by + sh);
             s.push(Item::Rule {
                 kind,
                 x: l,
@@ -1465,9 +1480,9 @@ fn strtol0(w: &[u8]) -> Option<i64> {
 /// The page's size: the last `pdf:pagesize`/`papersize` special of the
 /// page (dvipdfmx scans a page's specials for it before the page), else
 /// the size an earlier page set, else the default paper.
-fn page_size(doc: &mut Doc, bytes: &[u8]) -> (Fx, Fx) {
+fn page_size(doc: &mut Doc, bytes: &[u8], mag: i32) -> (Fx, Fx) {
     for s in super::special::scan_specials(bytes) {
-        if let Some(sz) = super::special::paper_of(&s) {
+        if let Some(sz) = super::special::paper_of(&s, mag) {
             match sz {
                 Some(sz) => doc.paper = Some(sz),
                 None => doc.paper = None,

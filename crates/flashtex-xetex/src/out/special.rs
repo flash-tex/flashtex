@@ -94,8 +94,10 @@ pub fn scan_specials(b: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// A paper-size special: `Some(Some((w, h)))` (bp), `Some(None)` for
-/// `pdf:pagesize default`, `None` if `s` is not one.
-pub fn paper_of(s: &[u8]) -> Option<Option<(Fx, Fx)>> {
+/// `pdf:pagesize default`, `None` if `s` is not one. dvi.c's
+/// `scan_special` magnifies `pdf:pagesize`'s lengths by `\mag` (`*wd =
+/// tmp * dvi_tell_mag()`), not `papersize`'s.
+pub fn paper_of(s: &[u8], mag: i32) -> Option<Option<(Fx, Fx)>> {
     let t = trim(s);
     if let Some(r) = t.strip_prefix(b"papersize=") {
         let txt = String::from_utf8_lossy(r).into_owned();
@@ -106,9 +108,13 @@ pub fn paper_of(s: &[u8]) -> Option<Option<(Fx, Fx)>> {
     }
     let r = t.strip_prefix(b"pdf:")?;
     let mut p = Parser::new(r);
-    if !(p.keyword(b"pagesize") || p.keyword(b"papersize")) {
+    let k = if p.keyword(b"pagesize") {
+        mag as f64 / 1000.0
+    } else if p.keyword(b"papersize") {
+        1.0
+    } else {
         return None;
-    }
+    };
     if p.keyword(b"default") {
         return Some(None);
     }
@@ -131,7 +137,7 @@ pub fn paper_of(s: &[u8]) -> Option<Option<(Fx, Fx)>> {
             None => break,
         }
     }
-    Some(Some((fx(w?), fx(h?))))
+    Some(Some((fx(w? * k), fx(h? * k))))
 }
 
 fn trim(s: &[u8]) -> &[u8] {
@@ -1913,16 +1919,16 @@ mod tests {
 
     #[test]
     fn paper_specials() {
-        let (w, h) = paper_of(b"pdf:pagesize width 614.295pt height 794.96999pt")
+        let (w, h) = paper_of(b"pdf:pagesize width 614.295pt height 794.96999pt", 1000)
             .unwrap()
             .unwrap();
         assert!((w.to_f64() - 612.0).abs() < 1e-3 && (h.to_f64() - 792.0).abs() < 1e-3);
-        assert_eq!(paper_of(b"pdf:pagesize default"), Some(None));
-        let (w, _) = paper_of(b"papersize=597.50787pt,845.04684pt")
+        assert_eq!(paper_of(b"pdf:pagesize default", 1000), Some(None));
+        let (w, _) = paper_of(b"papersize=597.50787pt,845.04684pt", 1000)
             .unwrap()
             .unwrap();
         assert!((w.to_f64() - 595.2756).abs() < 1e-3);
-        assert_eq!(paper_of(b"pdf:dest (x) [@thispage /Fit]"), None);
+        assert_eq!(paper_of(b"pdf:dest (x) [@thispage /Fit]", 1000), None);
     }
 
     #[test]
