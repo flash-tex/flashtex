@@ -65,6 +65,18 @@ Its P-T2 is measured.
   if its own conversion would fail (no shell escape, no Ghostscript). Each document's
   P-T record gives `seeded_conversions`, and the report and summary line
   count the seeded documents.
+- **Files the run writes carry the oracle's times.** A document can read
+  back the date of a file its own run wrote: `filecontents` writes it in
+  pass 1, and `\pdffilemoddate` (l3pdffile's and embedfile's embedded
+  files) prints the date in the log and puts it in the PDF. The oracle's
+  entry is made once and the candidate runs later, so the two traced passes
+  would read different dates. After the converged passes, before the traced
+  one, `tiers.run_tex` records the time of every file the run wrote (absent
+  from the source tree, or there with another time: `written_mtimes`, kept
+  in the oracle's entry), and gives each such file of the candidate's tree
+  that the oracle's record names the oracle's time (`pin_written`). The
+  contents stay the candidate's own. An entry made before this rule has no
+  record and pins nothing; delete it to make it again.
 - **`-halt-on-error` for both, unless `--no-halt-on-error`.** By default
   pdflatex stops at a document's first `! ` error, so the document is
   excluded by the oracle. That happens to about a quarter of arXiv
@@ -678,6 +690,14 @@ the board's own oracle is another one (the PC's is `909745461c89`, LaTeX
 1 accepts this for frozen v1, whose rates are far below the new engine's. It
 never changes a verdict at v1's 0/440 P-T2, but the board states it.
 
+**The CROSS-ORACLE rule (DESIGN §13, 2026-12-12).** From the LaTeX 2026-11-01
+re-pin on (the board's oracle records `latex_format` 2026-11-01 or later), a
+CROSS-ORACLE v1 cell, T3's or T4's, counts only while the new cell on its row is
+100 % (old cannot exceed that). Otherwise it reads **missing**, and the row is
+not green, until v1 is re-measured on the board's tree. Before the re-pin the
+cell only states the cross-oracle comparison (`scoreboard.py`,
+`cross_oracle_rule_applies`, `cross_oracle_hold`).
+
 **An oracle PDF that cannot be read.** When qpdf (or the parser) fails on the
 oracle's own PDF, P-T2 was not measured: the document is a **harness error**
 (`PT2OracleUnreadable`), unmeasured, and its tier reads partial. It is not the
@@ -693,6 +713,19 @@ expanded to 3.0 GB, and loading it OOM-killed an 8 GB scope. Over
 and the document is a **harness error**: unmeasured, never a pass or a fail.
 Its tier reads partial, so the gate stays red. This is a harness limit, to be
 lifted by a normaliser that leaves image data compressed.
+
+**qpdf may be confined.** Ubuntu 26.04 runs `/usr/bin/qpdf` under an enforced
+AppArmor profile (`/etc/apparmor.d/qpdf`): under `$HOME` it may open only
+`[^.]**.pdf` (also `.json`, `.qdf`, `.in`, `.out`), so nothing under a hidden
+directory, and `/tmp/**.pdf`. The oracle cache is `~/.cache/flashtex-parity` by
+default, and on the hosted board every P-T2 read "oracle PDF: qpdf exit 2:
+open ...: Permission denied" from the day `ubuntu-latest` became 26.04
+(2026-11-13; p5-scoreboard 43723688890: P-T2 0 of 4110, P-T1 100 %, L0-L3
+99.9 to 100 %). `tiers.py` now
+hands qpdf a hard link to its input, named `*.pdf`, beside the file it writes
+(`qpdf_readable`), so the cache may be anywhere. The work directory is where
+qpdf writes: on such a host it must not be under a hidden directory of `$HOME`
+(`$RUNNER_TEMP` and `/tmp` are fine).
 
 **Issues and the gate.** `--issues apply` opens or updates one issue per red
 tier, on complete runs only: a row behind v1, below a target (arXiv L1, T2's

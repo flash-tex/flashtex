@@ -1317,6 +1317,9 @@ impl S0Image {
         let mut pages: Vec<u32> = present.iter().map(|&c| c / per).collect();
         pages.dedup();
         pages.enc(&mut head);
+        // What the file holds, by hash (`data_hash`): an S1 written over
+        // this file names it so (`s1::Head::s0_data`; lane REVIEW).
+        data_hash(&present, &data).enc(&mut head);
         let data_off = (8 + head.len()).next_multiple_of(S0_PAGE) as u64;
         use std::io::Write;
         // (a name of this writer's own, the process's and the time's: a
@@ -1394,6 +1397,19 @@ impl S0Image {
         let on_disk = m.len();
         Ok((m.len(), on_disk))
     }
+}
+
+/// The hash of an S₀ (or S₁) file's chunks: the list of those present and
+/// every chunk's bytes as the image holds them. Two files with one key and
+/// other bytes (a same-key S₀ written again: a preamble edit and its
+/// revert, PREAMBLE-FAST's retake) have other hashes.
+pub(crate) fn data_hash(present: &[u32], data: &[u8]) -> [u64; 2] {
+    let mut b = vec![];
+    present.to_vec().enc(&mut b);
+    let h = crate::persist::hash128(data);
+    b.extend_from_slice(&h[0].to_le_bytes());
+    b.extend_from_slice(&h[1].to_le_bytes());
+    crate::persist::hash128(&b)
 }
 
 /// Remove the temporary files of `path`'s writers that died before
@@ -1493,6 +1509,7 @@ pub fn read_s0(
         let forms = Vec::<crate::displaylist::KeptForm>::dec(&mut r)?;
         let present = Vec::<u32>::dec(&mut r)?;
         let pages = Vec::<u32>::dec(&mut r)?;
+        <[u64; 2]>::dec(&mut r)?;
         let data_off = (8 + hlen).next_multiple_of(S0_PAGE);
         let per = S0_PAGE / CHUNK_BYTES;
         if bytes.len() < data_off + pages.len() * S0_PAGE {
@@ -1544,6 +1561,8 @@ pub fn read_s0(
             }
         }
         g.fill_scalars();
+        // (its version words are its writer's: `boxmemo::opened`)
+        crate::boxmemo::opened(&mut g);
         let load_s = t2.elapsed().as_secs_f64();
 
         let t3 = Instant::now();
@@ -1591,8 +1610,9 @@ pub fn read_s0(
 // page-aligned, `S0_PAGE`; v6: the key's stat signatures hold the change
 // time, `StatSig::ctime_ns`; v7: the records hold READ-TRACK's counts,
 // `crate::dormant::Dorm`; v8: the forms the preamble wrote,
-// `displaylist::KeptForm`)
-const MAGIC: &[u8] = b"flashtex S0 v9";
+// `displaylist::KeptForm`; v9: the configuration, `Key::config` (#2058);
+// v10: the hash of the chunks, `data_hash`)
+const MAGIC: &[u8] = b"flashtex S0 v10";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).
