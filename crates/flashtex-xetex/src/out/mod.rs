@@ -32,6 +32,7 @@ pub mod agl;
 pub mod cffcid;
 pub mod content;
 pub mod doc;
+pub mod eps;
 pub mod fontmap;
 pub mod fonts;
 pub mod images;
