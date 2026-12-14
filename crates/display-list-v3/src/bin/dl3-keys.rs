@@ -78,6 +78,10 @@
 //! were none), and `complete` (the last `PAGES` before `DONE` says all of
 //! `DONE`'s pages are current). Open compiles' lines carry `first_page_ms`
 //! too (`--keys 0`: open only, e.g. a reopen from a persisted S₀).
+//!
+//! `--open-once` opens with one compile and types from its first `DONE`
+//! (with the tools on, before they have run): the keys come while the
+//! document has not converged yet, as in the app right after a first open.
 
 use flashtex_display_list::client::{Client, CompileRequest, Edit, Event};
 use flashtex_display_list::json::{s, Json};
@@ -110,11 +114,24 @@ struct Result {
 }
 
 fn compile(c: &mut Client, held: &mut Held, req: &CompileRequest, target: Option<u32>) -> Result {
+    compile_as(c, held, req, target, true)
+}
+
+/// `compile`; with `settle` false, the compile ends at its own first `DONE`
+/// even with the tools on (`--open-once`: the tools and their follow-up
+/// compile go on while the keys come).
+fn compile_as(
+    c: &mut Client,
+    held: &mut Held,
+    req: &CompileRequest,
+    target: Option<u32>,
+    settle: bool,
+) -> Result {
     let t0 = Instant::now();
     c.compile(req).expect("send COMPILE");
     // With the external tools on, the compile lasts until `TOOL` `settled`
     // for it; its follow-up compiles (same id) are part of it.
-    let tools = req.external_tools.as_deref() == Some("auto");
+    let tools = settle && req.external_tools.as_deref() == Some("auto");
     let (mut last_done, mut settled): (Option<Json>, bool) = (None, false);
     let (mut first_page, mut target_page, mut first_index) = (None, None, None);
     let (mut later_pages, mut stale_seen, mut stale_marked) = (0u32, false, true);
@@ -175,8 +192,12 @@ fn compile(c: &mut Client, held: &mut Held, req: &CompileRequest, target: Option
             }
             Event::Done(d) => {
                 let mine = d.int_field("id") == Some(req.id);
-                if !tools {
+                // (an earlier compile's follow-up, `--open-once`, is not this one's)
+                if !tools && mine {
                     break d;
+                }
+                if !tools {
+                    continue;
                 }
                 if mine {
                     last_done = Some(d);
@@ -261,10 +282,13 @@ fn main() {
         r.includeonly = arg("--includeonly").map(|v| v.split(',').map(str::to_string).collect());
         r
     };
-    // Open: until nothing changes.
+    // Open: until nothing changes (`--open-once`: one compile, its first
+    // `DONE`; the keys then come while the document has not converged: its
+    // `.aux` passes and the tools' follow-up still to run).
+    let once = a.iter().any(|x| x == "--open-once");
     for _ in 0..5 {
         id += 1;
-        let r = compile(&mut c, &mut held, &req(id), None);
+        let r = compile_as(&mut c, &mut held, &req(id), None, !once);
         println!(
             "{}",
             Json::Obj(vec![
@@ -277,7 +301,7 @@ fn main() {
                 ("host".into(), r.done.clone()),
             ])
         );
-        if r.done.str_field("mode") == Some("unchanged") {
+        if once || r.done.str_field("mode") == Some("unchanged") {
             break;
         }
     }

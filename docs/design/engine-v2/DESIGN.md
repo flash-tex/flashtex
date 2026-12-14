@@ -620,6 +620,25 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
 - Re-typeset from the restart point up to the page being viewed, render it, then
   continue to convergence (or the end) in the background.
 - Later pages that aren't current yet are shown **marked stale**.
+- **Edits before the document has converged: the provisional page** (lane COLD-TYPE,
+  2026-12-14). Right after a first open the run is complete but not converged: it left its
+  own outputs (`.aux`, `.toc`) for the next pass, which waits for the tools (`DONE`
+  `deferred`, §5.5) and re-typesets from near the start. An edit's pass used to take those
+  changes up too, so it restarted at S₀ and re-typeset every page before the edit: on
+  *Infinite Descent ×2*, page 887 reached the client 35 s after each keystroke (host level,
+  this Mac, loaded; the app measured 51 s). Rule: a user's compile whose last complete run's
+  own outputs changed since that run read them runs its **first pass on them as that run
+  read them** (§5.5: the previous run's `.aux` is fixed input; a stopped run abandoned for
+  the edit already did this). It restarts at the edit and converges with the last run. Its
+  pages are **provisional**: the host sends them at once, and `PAGES` marks them stale from
+  the first one on. The passes after it take up the changed files and replace them before
+  `DONE`; if none runs before `DONE` (the tools are due first), the pages stay stale until
+  the follow-up compile sends them again. Such a compile may run one pass more than the
+  `MAX_PASSES` cap, since the provisional pass takes nothing up. `DONE` and the output files
+  are the later passes', so the final output equals a fresh compile's. The same holds for a
+  stopped background pass the edit is ahead of: it is abandoned, as before, and the pages
+  that pass had sent are re-sent by the passes after the provisional one, not by it.
+  Socket host: on. `iserve`: `FLASHTEX_PROVISIONAL=1`.
 - **Page-count shifts:** an edit that adds a page changes `\c@page` for the rest of
   the document, so the state never converges. That common case is handled by viewport
   first, not by convergence.
