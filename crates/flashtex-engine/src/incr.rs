@@ -2029,7 +2029,7 @@ fn same_words_inner(
     // `dest_names` entries, set aside for the caller (who checks that the
     // old run never touches them later), the object lists compared without
     // those rows
-    let (left, skip_rows, mut renumber) = match objs {
+    let (left, skip_rows, renumber) = match objs {
         Some(out) if crate::objrows::enabled() => {
             let (aside, rest) = crate::objrows::split(g, left);
             if aside.is_empty() {
@@ -2197,7 +2197,7 @@ fn same_words_inner(
                 check()
             }
         };
-        let r = match renumber.as_deref_mut() {
+        let r = match renumber {
             Some(out) => {
                 let (r, renamed) = crate::iso::with_renumber(&skip_rows, check);
                 match r {
