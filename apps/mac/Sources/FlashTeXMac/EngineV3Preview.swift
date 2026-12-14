@@ -1264,9 +1264,12 @@ final class EngineV3PagesView: NSView {
         arrivedBeforeLayout = [:]
         for (i, compile) in arrived {
             if pageViews[i] == nil { pendingCompile[i] = nil }
-            if !(i < frames.count && frames[i].intersects(visibleRect)) { session?.latency.offscreen(compile: compile) }
+            if !isOnScreen(page: i) { session?.latency.offscreen(compile: compile, retracted: true) }
         }
     }
+
+    /// Whether page `i` is laid out and intersects the visible rect.
+    func isOnScreen(page i: Int) -> Bool { i >= 0 && i < frames.count && frames[i].intersects(visibleRect) }
 
     func formArrived(_ id: UInt32) {
         guard let session else { return }
