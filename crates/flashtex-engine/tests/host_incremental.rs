@@ -5476,7 +5476,7 @@ fn an_idle_save_after_an_edit_rewrites_only_the_rungs_after_it() {
     );
     assert!(kept.len() < after.len(), "nothing written again: {second}");
     eprintln!(
-        "ladder save after the edit (restart page {rp}): {second}; kept {} of {}",
+        "ladder save at the open: {first}; after the edit (restart page {rp}): {second}; kept {} of {}",
         kept.len(),
         after.len()
     );
