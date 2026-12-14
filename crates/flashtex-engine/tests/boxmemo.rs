@@ -1249,3 +1249,78 @@ fn a_control_sequence_skipped_by_a_false_conditional_is_in_the_key() {
     // this the test passes with nothing replayed
     assert_eq!(stat(&s, "hits"), 2, "{s}");
 }
+
+#[test]
+fn an_active_math_character_is_part_of_the_key() {
+    // (lane AUDIT-MATH) a character of math code "8000 in a formula stands
+    // for its active character, whose meaning tex.web §1152 reads directly
+    // (`eq_type(cur_cs)`), not through `get_next`: from `set_math_char` (`!`)
+    // and from `scan_math` (`?`, a superscript). Each is redefined between
+    // two calls; the call after it must measure the formula with the new
+    // meaning
+    let Some((files, fonts)) = math_fonts() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "active-math",
+        &[
+            "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\catcode`\\^=7 \\scrollmode\n",
+            fonts,
+            "\\mathcode`\\!=\"8000 \\mathcode`\\?=\"8000\n\
+             {\\catcode`\\!=13 \\gdef!{x}\\catcode`\\?=13 \\gdef?{y}}\n\
+             \\def\\measure{\\begingroup\\setbox0\\hbox{$a!b^?$}\\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\def\\one{\\global\\dimen1=0pt \\measure\\message{[\\the\\dimen1]}}\n\
+             \\one\\one\\one {\\catcode`\\!=13 \\gdef!{xxxx}}\\one\\one\n\
+             {\\catcode`\\?=13 \\gdef?{yyyy}}\\one\\one\\end\n",
+        ]
+        .concat(),
+        &files,
+    );
+    assert!(stat(&s, "hits") >= 4, "{s}");
+}
+
+#[test]
+fn a_fraction_at_the_calls_level_never_replays() {
+    // (#2556, REVIEW-4 on #2523) `\over`, `\atop`, `\above` and the
+    // `\...withdelims` forms (`math_fraction`, tex.web §1181) at the call's
+    // own math level set `incompleat_noad` and move the list made so far into
+    // the numerator: on an empty list `tail = head` before and after, so the
+    // finished recording saw no change, and a replay (which restores `aux`
+    // only with a fragment) dropped the fraction. The log with BOX-MEMO on
+    // showed `\mathon\hbox\mathoff` where off shows the fraction
+    let head = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\scrollmode\n\
+        \\showboxdepth=100 \\showboxbreadth=1000 \\tracingonline=0 \\fontdimen22\\nullfont=1pt\n\
+        \\def\\x{\\hbox{}}";
+    for (tag, body, before) in [
+        ("over-empty", "\\over", ""),
+        ("atop-empty", "\\atop", ""),
+        ("above-empty", "\\above 1pt", ""),
+        (
+            "overwithdelims-empty",
+            "\\overwithdelims\\delimiter0 \\delimiter0 ",
+            "",
+        ),
+        ("over-after-list", "\\over", "\\x"),
+    ] {
+        let src = format!(
+            "{head}\\def\\measure{{{body}}}\n\
+             \\setbox1\\hbox{{${before}\\measure\\x$}}\\showbox1 \
+             \\setbox1\\hbox{{${before}\\measure\\x$}}\\showbox1 \
+             \\setbox1\\hbox{{${before}\\measure\\x$}}\\showbox1 \\end\n"
+        );
+        let s = check(tag, &src);
+        assert_eq!(stat(&s, "hits"), 0, "{tag}: {s}");
+        assert!(stat(&s, "Command") >= 1, "{tag}: {s}");
+    }
+    // a fraction in a math list the call made is the call's: it still
+    // replays
+    let s = check(
+        "over-in-own-list",
+        &format!(
+            "{head}\\def\\measure{{\\setbox1\\hbox{{$\\x\\over\\x$}}}}\n\
+             \\measure\\showbox1 \\measure\\showbox1 \\measure\\showbox1 \\end\n"
+        ),
+    );
+    assert!(stat(&s, "hits") >= 1, "{s}");
+}

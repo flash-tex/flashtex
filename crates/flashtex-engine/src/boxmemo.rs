@@ -3316,7 +3316,9 @@ impl Globals {
         }
     }
 
-    /// `\csname` and `\ifcsname` looked `p` up.
+    /// `\csname` and `\ifcsname` looked `p` up, or a math character of
+    /// math code `"8000` stands for active character `p` (tex.web §1152,
+    /// which reads its meaning without `get_next`).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_read(&mut self, p: i32) {
@@ -3946,7 +3948,13 @@ impl Globals {
             false
         } else if c == k::leader_ship {
             chr != k::a_leaders - 1
-        } else if c == k::remove_item || c == k::set_aux {
+        } else if c == k::remove_item || c == k::set_aux || c == k::above {
+            // `\over`, `\atop`, `\above` and the `\...withdelims` forms
+            // (`math_fraction`, tex.web §1181) at the call's own level set
+            // `incompleat_noad` and move the list so far into the
+            // numerator: on an empty list `tail = head` before and after,
+            // so `bm_finish` sees no change, and a replay drops the
+            // fraction (#2556)
             self.nest_ptr > outer
         } else {
             // (`\\lastbox` and `\\vsplit`: `flashtex_bm_begin_box`, which
