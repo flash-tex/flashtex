@@ -98,9 +98,9 @@ env:
   CARGO_INCREMENTAL: "0"
   # The oracle of the GitHub-hosted engine jobs (engine-*-hosted): the
   # official texlive/texlive:latest image (scheme-full, TeX Live 2026, pdfTeX
-  # 1.40.29) of 2026-10-04, pinned by its digest, so a night never changes
+  # 1.40.29; LaTeX 2026-11-01) of 2026-12-06, pinned by its digest, so a night never changes
   # oracle under the engine. A new pin is a reviewed change of this line.
-  NIGHTLY_TEXLIVE_IMAGE: texlive/texlive@sha256:a7ae4dfa9d521b5db14446872fa488b839021d1f604d0a3c74461784895f2a67
+  NIGHTLY_TEXLIVE_IMAGE: texlive/texlive@sha256:eab4fd9417b9cbbdf2bc4e74cba339b8430c74efe35232ec95eb648119ca5064
 
 jobs:
   # The wide parity tiers. pdflatex is the oracle and never runs in the product
