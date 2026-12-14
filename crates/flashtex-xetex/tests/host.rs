@@ -4280,3 +4280,118 @@ fn a_read_after_a_group_that_gives_the_new_run_s_value_back_stops_convergence() 
     assert_eq!(got.1, want.1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A sparse register's save is a node in `mem` (e-TeX's `sa_save`), not a
+/// save stack entry (lane fuzz-xe, found by the XeTeX edit fuzz): an edit
+/// changes the value `\count300` keeps at the outer level, and later groups,
+/// each alone on its line, set it to the old run's value. e-TeX does not
+/// save that definition in the old run (the register has the value) and
+/// saves it in the new run, whose save node is made on the group's line: the
+/// display list names that line's span there, and the spans after it are
+/// numbered one higher than in the old run. Nothing reads the register
+/// again, so the value comes back at each group's end, but the old run's
+/// later pages are not the new run's: their source map numbers the spans
+/// as the old run did. Every compile's PDF, log and source map (the
+/// `SOURCES` and `PAGE` messages) must be a run of its own's.
+#[test]
+fn a_sparse_register_saved_in_the_new_run_only_stops_convergence() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("sparse-newslot");
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let mut body = String::new();
+    for i in 1..=24 {
+        body.push_str(&format!("\\section{{Part {i}}}\\label{{p{i}}}\n"));
+        if i == 10 {
+            body.push_str("\\keptcount=0 ");
+        }
+        if i > 12 {
+            body.push_str("\\begingroup \\keptcount=0 \\endgroup\n");
+        }
+        for _ in 0..4 {
+            body.push_str(&para.repeat(3));
+            body.push_str("\n\n");
+        }
+        body.push_str(&format!("See~\\ref{{p{}}}.\n\n", 25 - i));
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\countdef\\keptcount=300\n\
+         \\begin{{document}}\n{body}\\end{{document}}\n"
+    );
+    let edited = doc.replacen("\\keptcount=0 ", "\\keptcount=7 ", 1);
+    let (proj, out) = project(&dir, &doc);
+    let err = dir.join("host.err");
+    let o = Path::new(&out);
+    let outputs = || {
+        (
+            std::fs::read(o.join("main.pdf")).unwrap(),
+            std::fs::read_to_string(o.join("main.log")).unwrap(),
+        )
+    };
+    // (the source map and the pages, in the order the host sent them)
+    let compile = |c: &mut Client, id: i64, text: &str| {
+        let mut r = request(id, &proj, &out);
+        r.buffers = vec![("main.tex".into(), text.to_string())];
+        c.compile(&r).unwrap();
+        events(c, id)
+            .0
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Sources(s) => Some(format!("{s:?}").into_bytes()),
+                Event::Page(p) => Some(p.encode()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let h = start_with(
+        &dir,
+        &[
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+        ],
+        &err,
+    );
+    let mut c = Client::connect(&h.sock).unwrap();
+    compile(&mut c, 1, &doc);
+    compile(&mut c, 2, &doc);
+    let got_dl = compile(&mut c, 3, &edited);
+    let got = outputs();
+    c.bye().unwrap();
+    drop(h);
+    let log = std::fs::read_to_string(&err).unwrap();
+    assert!(!log.contains("UNSOUND"), "{log}");
+    let h = start_with(
+        &dir,
+        &[
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_INPROCESS", "0"),
+        ],
+        &dir.join("ref.err"),
+    );
+    let mut c = Client::connect(&h.sock).unwrap();
+    compile(&mut c, 1, &edited);
+    let want_dl = compile(&mut c, 2, &edited);
+    let want = outputs();
+    c.bye().unwrap();
+    drop(h);
+    let conv: Vec<&str> = log.lines().filter(|l| l.starts_with("[conv]")).collect();
+    assert!(
+        got.0 == want.0,
+        "the PDFs differ; the conv log:\n{}",
+        conv.join("\n")
+    );
+    assert_eq!(got.1, want.1);
+    assert_eq!(got_dl.len(), want_dl.len());
+    if let Some(k) = (0..got_dl.len()).find(|&k| got_dl[k] != want_dl[k]) {
+        panic!(
+            "message {k} of the source map and pages differs:\n  got  {}\n  want {}\nthe conv log:\n{}",
+            String::from_utf8_lossy(&got_dl[k][..got_dl[k].len().min(300)]),
+            String::from_utf8_lossy(&want_dl[k][..want_dl[k].len().min(300)]),
+            conv.join("\n")
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

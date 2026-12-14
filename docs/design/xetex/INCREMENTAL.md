@@ -279,7 +279,11 @@ pdfTeX's own, each needing a XeTeX counterpart written against `xetex.web`:
    e-TeX's sparse `\count` and `\dimen` registers above 255 (xeCJK's last
    penalty, an `\int`) are words in `mem`; the log knows each by its
    element's address, and the test sets one aside like a register 0..255
-   where the element sits at the same address in both runs. Measured with
+   where the element sits at the same address in both runs, up to a
+   definition that one run saves and the other not: a sparse register's
+   save is a node in `mem` (`sa_save`), made on the definition's line, so
+   in one run only it moves the source map's span numbers after it (lane
+   fuzz-xe, found by the edit fuzz). Measured with
    8 CJK keystrokes at a quarter, half and three quarters of the ctex and
    xecjk documents, each verified against a fresh compile: before, 3.1 to
    17.2 pages typeset per key (54 to 162 ms); now 2.1 to 3.0 pages (60 to

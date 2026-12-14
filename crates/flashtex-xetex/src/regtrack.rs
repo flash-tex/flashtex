@@ -675,13 +675,8 @@ pub fn trace(
                 // a group's end: the new run's own save comes back
                 if e.kind & GROUP_END != 0 {
                     if let Loc::NewSlot(s) = loc {
-                        // (a sparse register's save is by level)
-                        let below = if key >= SA_BASE {
-                            (e.w as u32) < s
-                        } else {
-                            e.slot < s
-                        };
-                        if below {
+                        // (never a sparse register's: see the definition)
+                        if e.slot < s {
                             if e.kind & TRACED != 0 {
                                 return (locs, Stop::Read);
                             }
@@ -704,10 +699,20 @@ pub fn trace(
                     // (in e-TeX mode a definition to the value the location
                     // has does nothing: the value is `w` in both runs)
                     loc = Loc::Gone;
-                } else if e.kind & ETEX != 0 && e.kind & EQ_OLD != 0 {
-                    loc = Loc::NewSlot(e.slot);
-                } else if e.kind & ETEX != 0 && Some(e.w) == v_new {
-                    loc = Loc::OldSlot(e.slot);
+                } else if e.kind & ETEX != 0 && (e.kind & EQ_OLD != 0 || Some(e.w) == v_new) {
+                    // one run saves the value and the other not. A sparse
+                    // register's save is a node in `mem` (`sa_save`), made
+                    // on the definition's line: in one run only, it moves
+                    // the display list's span numbers after it (and `mem`'s
+                    // layout), which the other run's later pages keep
+                    if key >= SA_BASE {
+                        return (locs, Stop::Equal);
+                    }
+                    loc = if e.kind & EQ_OLD != 0 {
+                        Loc::NewSlot(e.slot)
+                    } else {
+                        Loc::OldSlot(e.slot)
+                    };
                 } else {
                     loc = Loc::Slot(e.slot);
                 }
@@ -834,6 +839,47 @@ mod tests {
     }
 
     #[test]
+    fn a_sparse_register_saved_in_one_run_only_stops_it() {
+        // (its save is a node in `mem`, made in one run only)
+        let local = DEFINE | ETEX;
+        let sa = |kind: u8, w: i32| Ev {
+            key: SA_BASE + 1165,
+            kind,
+            slot: 2,
+            w,
+        };
+        let new_only = [
+            sa(local | EQ_OLD, 0),
+            Ev {
+                key: 0,
+                kind: GROUP_END,
+                slot: 0,
+                w: 1,
+            },
+        ];
+        assert_eq!(
+            follow(&new_only, &[2], SA_BASE + 1165, Some(7)),
+            (0, Stop::Equal)
+        );
+        let old_only = [sa(local, 7)];
+        assert_eq!(
+            follow(&old_only, &[1], SA_BASE + 1165, Some(7)),
+            (0, Stop::Equal)
+        );
+        // (a register 0..255's is a save stack entry: followed to the end)
+        let es = [
+            ev(local | EQ_OLD, 3, 2),
+            Ev {
+                key: 0,
+                kind: GROUP_END,
+                slot: 2,
+                w: 1,
+            },
+        ];
+        assert_eq!(follow(&es, &[2], 7, Some(1)), (1, Stop::End));
+    }
+
+    #[test]
     fn a_saved_value_is_followed_through_its_restore() {
         let local = DEFINE | ETEX;
         // saved at slot 4 at the start, restored, then defined at its level
@@ -932,8 +978,9 @@ mod tests {
             trace(&es, &[5], key, None, Loc::Eqtb),
             (vec![Loc::Eqtb], Stop::End)
         );
-        // the old run's value again at level 3: the new run's save comes
-        // back at the end of level 3's group, not of a group inside it
+        // the old run's value again at level 3: the new run would save its
+        // own in a node of `mem` the old run does not have (`sa_save`), so
+        // it stops there
         let es = [
             at(DEFINE | ETEX | EQ_OLD, 3, 2),
             end(3),
@@ -942,7 +989,7 @@ mod tests {
         ];
         assert_eq!(
             trace(&es, &[4], key, None, Loc::Eqtb),
-            (vec![Loc::Eqtb], Stop::End)
+            (vec![], Stop::Equal)
         );
         assert_eq!(
             trace(&es, &[2, 4], key, None, Loc::Eqtb),
