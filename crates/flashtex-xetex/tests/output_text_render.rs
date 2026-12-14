@@ -62,15 +62,14 @@ fn states(content: &str) -> Vec<St> {
     out
 }
 
-#[test]
-fn glyphs_follow_a_stroking_render_mode() {
-    let dir = std::env::temp_dir().join(format!("flashtex-xetex-tr-{}", std::process::id()));
+fn content_of(input: &str, tag: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("flashtex-xetex-tr{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let font =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/mac/Fonts/lmmono10-regular.otf");
     std::fs::copy(&font, dir.join("lmmono10-regular.otf")).unwrap();
-    std::fs::write(dir.join("t.tex"), INPUT).unwrap();
+    std::fs::write(dir.join("t.tex"), input).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
         .current_dir(&dir)
         .env("SOURCE_DATE_EPOCH", "0")
@@ -85,6 +84,13 @@ fn glyphs_follow_a_stroking_render_mode() {
     let pdf = PdfFile::parse(&bytes).unwrap();
     let pages = pdf.pages().unwrap();
     let content = String::from_utf8(pdf.page_content(pages[0]).unwrap()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    content
+}
+
+#[test]
+fn glyphs_follow_a_stroking_render_mode() {
+    let content = content_of(INPUT, "");
     let s = states(&content);
     assert_eq!(s.len(), 2, "{content}");
     let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -106,5 +112,24 @@ fn glyphs_follow_a_stroking_render_mode() {
         "{content}"
     );
     assert_eq!(s[1].tr, "0", "{content}");
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// After an `embolden` font's glyph, dvipdfmx writes `0 Tr` at the next
+/// font that is not bold: the mode `1 Tr` set before is gone, though its
+/// `Q` has not come yet. TeX Live 2026's xetex + xdvipdfmx on this input:
+/// `q 1 Tr BT ... [<001b>]TJ ... 2 Tr 0.399994 w ... [<0022>]TJ ... 0 Tr
+/// ... [<002a>]TJ ET Q BT ... [<002e>]TJ ET`.
+#[test]
+fn a_bold_glyph_ends_a_stroking_render_mode() {
+    let content = content_of(
+        r#"\catcode`\{=1 \catcode`\}=2
+\font\x="[lmmono10-regular.otf]" at 20pt
+\font\b="[lmmono10-regular.otf]:embolden=2" at 20pt
+\shipout\hbox{\x\special{pdf:code q 1 Tr}A\b B\x C\special{pdf:code Q}D}
+\end
+"#,
+        "-bold",
+    );
+    let tr: Vec<String> = states(&content).into_iter().map(|s| s.tr).collect();
+    assert_eq!(tr, ["1", "2", "0", "0"], "{content}");
 }

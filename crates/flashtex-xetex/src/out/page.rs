@@ -298,7 +298,16 @@ impl Stream {
     /// operators set; a mode that strokes (1, 2, 5, 6) brings the stroke
     /// colour and the line state, in stream space (spec §11.4).
     pub fn sync_glyph_paint(&mut self, bold: Option<&Stroke>) {
-        let mode = if bold.is_some() { 2 } else { self.gs.tr };
+        let mode = if bold.is_some() {
+            // dvipdfmx ends its fake-bold `2 Tr` with `0 Tr`, at the next
+            // font that is not bold and at `ET` (`dev_set_font`,
+            // `pdf_dev_graphics_mode`): a mode PDF operators set before is
+            // gone from then on, until a `Q` restores it
+            self.gs.tr = 0;
+            2
+        } else {
+            self.gs.tr
+        };
         if matches!(mode, 1 | 2 | 5 | 6) {
             self.sync_stroke();
             let st = match bold {
