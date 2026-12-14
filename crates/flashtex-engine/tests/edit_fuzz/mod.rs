@@ -57,6 +57,8 @@ pub struct Outcome {
     /// `SOURCES` declared (new or moved).
     pub span_shifts: usize,
     pub declared: usize,
+    /// The 3.1 `DIAGNOSTIC`s (a client without diag-v1).
+    pub diagnostics: Vec<Json>,
     /// `DIAG`s (`diag-v1`, spec §6.7), for a client that accepted it.
     pub diags: Vec<flashtex_display_list::diag::Diag>,
 }
@@ -77,7 +79,7 @@ pub fn receive(c: &mut Client, view: &mut View, mut first: Option<Event>) -> Out
     let mut progress = 0;
     let mut progress_files = vec![];
     let (mut span_shifts, mut declared) = (0, 0);
-    let mut diags = vec![];
+    let (mut diagnostics, mut diags) = (vec![], vec![]);
     let done = loop {
         let ev = match first.take() {
             Some(e) => e,
@@ -145,6 +147,7 @@ pub fn receive(c: &mut Client, view: &mut View, mut first: Option<Event>) -> Out
             }
             Event::Pages(j) => pages_msgs.push(j),
             Event::Image(j) => view.images.push(j),
+            Event::Diagnostic(j) => diagnostics.push(j),
             Event::Diag(d) => diags.push(d),
             Event::Done(d) => break d,
             Event::Error(e) => panic!("host error: {e}"),
@@ -179,6 +182,7 @@ pub fn receive(c: &mut Client, view: &mut View, mut first: Option<Event>) -> Out
         progress_files,
         span_shifts,
         declared,
+        diagnostics,
         diags,
     }
 }

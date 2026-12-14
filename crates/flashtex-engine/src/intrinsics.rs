@@ -506,6 +506,9 @@ pub struct Stats {
     pub verified: u64,
     pub verify_differences: u64,
     pub verify_details: Vec<String>,
+    /// The word space's checkpoints at the end of the run: the verifier
+    /// leaves none of its own (#2141: each check used to leave one).
+    pub checkpoints_at_end: u64,
     pub per_cs: std::collections::BTreeMap<String, (u64, u64)>,
 }
 
@@ -1324,6 +1327,21 @@ impl Globals {
         }
     }
 
+    /// `get_next` popped a used-up token list, during a recording
+    /// (changes/boxmemo.ch). A recording ends at `big_switch` while its
+    /// body is still on the stack (`flashtex_intr_switch`), so popping the
+    /// call's own level means `get_next` goes on to read past the call.
+    /// `flashtex_intr_next`'s level test alone missed one that came from a
+    /// parameter of the macro the call is in (`\\let\\x= ` as the body's
+    /// end, called as `\\hook#1`): its `out_param` pushes the argument's
+    /// list at the body's old level (lane AUDIT-MATH).
+    pub fn flashtex_intr_popped(&mut self) {
+        let base = self.st(S_REC_BASE);
+        if base != 0 && self.input_ptr < base {
+            self.rec_abort(Why::Level);
+        }
+    }
+
     /// `macro_call` fed a body to the scanner, during a recording.
     pub fn flashtex_intr_fed(&mut self) {
         if self.st(S_REC_BASE) == 0 {
@@ -1909,7 +1927,12 @@ impl Globals {
     pub fn flashtex_intr_finish(&mut self) {
         let out = CONFIG.with(|c| c.borrow().as_ref().and_then(|c| c.stats_out.clone()));
         let Some(out) = out else { return };
-        let s = STATS.with(|s| format!("{:#?}\n", s.borrow()));
+        let n = self.arena.checkpoint_ids().len() as u64;
+        let s = STATS.with(|s| {
+            let mut s = s.borrow_mut();
+            s.checkpoints_at_end = n;
+            format!("{:#?}\n", s)
+        });
         let _ = std::fs::write(out, s);
     }
 }

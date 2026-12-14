@@ -235,7 +235,11 @@ public final class DL3RenderImage: @unchecked Sendable {
     /// `box` is its /BBox, the selected page box in the page's own
     /// coordinates (bp), and `matrix` its /Matrix (identity unless the page
     /// has /Rotate 90, 180 or 270).
-    public enum Payload { case raster(CGImage), pdf(CGPDFPage, box: CGRect, matrix: CGAffineTransform) }
+    ///
+    /// `.image`: pdfTeX's Image XObject itself, the only content of a
+    /// one-page PDF (`/I Do` in the unit square), drawn by Core Graphics'
+    /// PDF image path as the engine's PDF draws it (a JPEG, `jpegPDF`).
+    public enum Payload { case raster(CGImage), pdf(CGPDFPage, box: CGRect, matrix: CGAffineTransform), image(CGPDFPage) }
     public let key: String
     public let payload: Payload
     /// What holding it costs (decoded samples, or the PDF file's size), for
@@ -245,8 +249,29 @@ public final class DL3RenderImage: @unchecked Sendable {
     /// not retain its document: once the document is released the page draws
     /// nothing (every included PDF page was blank in the preview).
     let document: CGPDFDocument?
-    init(key: String, payload: Payload, document: CGPDFDocument? = nil, cost: Int = 0) {
+    /// The interpolation quality Core Graphics draws the PDF's image with
+    /// (raster only): `.default` for an image without `/Interpolate`, but
+    /// `.high` for one of 1 bit per sample (pdfTeX copies a 1-bit grey or
+    /// palette PNG as it is: `/BitsPerComponent 1`), which Core Graphics
+    /// scales with its high-quality filter and draws with antialiased
+    /// edges even when axis-aligned (measured on pv-images' 1-bit grey
+    /// page and a 1-bit palette photo at 1, 2 and 4 px/pt: 0 px apart
+    /// that way, 521 and 31,255 px at `.default` without antialiasing).
+    let interpolation: CGInterpolationQuality
+    init(key: String, payload: Payload, document: CGPDFDocument? = nil, cost: Int = 0,
+         interpolation: CGInterpolationQuality = .default) {
         self.key = key; self.payload = payload; self.document = document; self.cost = cost
+        self.interpolation = interpolation
+    }
+
+    /// A PNG's bit depth (IHDR), nil if the file is not a PNG.
+    static func pngBitDepth(_ url: URL) -> Int? {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        guard let h = try? file.read(upToCount: 25), h.count == 25,
+              h.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+              Array(h[h.startIndex + 12 ..< h.startIndex + 16]) == Array("IHDR".utf8) else { return nil }
+        return Int(h[h.startIndex + 24])
     }
 
     static func load(_ info: DL3JSON) -> Result<DL3RenderImage, DL3Error> {
@@ -258,6 +283,16 @@ public final class DL3RenderImage: @unchecked Sendable {
             guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
                   let img = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: true] as CFDictionary) else {
                 return .failure(DL3Error("\(file): cannot decode"))
+            }
+            // A JPEG pdfTeX writes as it is (its Device space): the XObject
+            // pdfTeX writes, drawn through Core Graphics' PDF image path. That
+            // path decodes a DCTDecode stream at a reduced size (the DCT's own
+            // scaling) chosen from the whole device transform, which a
+            // CGImage drawn directly does not match for a rotated image (a
+            // 2 cm JPEG turned 30° at 2 px/pt: 2,818 px apart, max Δ 87).
+            if type != "png", info["color_space"] == nil, let data = try? Data(contentsOf: url),
+               let pdf = jpegPDF(data), let doc = DL3Renderer.openPDF(data: pdf), let page = DL3Renderer.page(of: doc, at: 1) {
+                return .success(DL3RenderImage(key: key, payload: .image(page), document: doc, cost: img.bytesPerRow * img.height))
             }
             var samples = info["color_space"].flatMap { pdfColored(img, $0) } ?? deviceSamples(img)
             // A JPEG in the PDF is a DCTDecode stream, which Core Graphics
@@ -272,7 +307,9 @@ public final class DL3RenderImage: @unchecked Sendable {
                jpeg.colorSpace?.numberOfComponents == space.numberOfComponents, let recolored = jpeg.copy(colorSpace: space) {
                 samples = recolored
             }
-            return .success(DL3RenderImage(key: key, payload: .raster(samples), cost: img.bytesPerRow * img.height))
+            let bilevel = type == "png" && pngBitDepth(url) == 1
+            return .success(DL3RenderImage(key: key, payload: .raster(samples), cost: img.bytesPerRow * img.height,
+                                           interpolation: bilevel ? .high : .default))
         case "pdf":
             guard let doc = DL3Renderer.openPDF(url), let page = DL3Renderer.page(of: doc, at: Int(info["page"]?.int ?? 1)) else {
                 return .failure(DL3Error("\(file): cannot open page \(info["page"]?.int ?? 1)"))
@@ -285,6 +322,59 @@ public final class DL3RenderImage: @unchecked Sendable {
         default:
             return .failure(DL3Error("\(file): image type \(type) is not drawn"))
         }
+    }
+
+    /// A one-page PDF whose page draws only pdfTeX's Image XObject for the
+    /// JPEG `data` (writejpg.c `write_jpg`: the frame's size, precision and
+    /// components; DeviceGray, DeviceRGB, or DeviceCMYK with
+    /// `/Decode [1 0 1 0 1 0 1 0]`; the file as the `/DCTDecode` stream),
+    /// in the unit square: `/I Do`, as the PDF's own `cm` then `Do`. Nil
+    /// for data pdfTeX would not take (no frame header, other components).
+    static func jpegPDF(_ data: Data) -> Data? {
+        let b = [UInt8](data)
+        guard b.count > 4, b[0] == 0xFF, b[1] == 0xD8 else { return nil }
+        var i = 2
+        var frame: (bpc: Int, h: Int, w: Int, n: Int)?
+        while i + 3 < b.count {
+            guard b[i] == 0xFF else { return nil }
+            let m = b[i + 1]
+            if m == 0xFF { i += 1; continue }  // fill byte
+            if m == 0xD8 || m == 0x01 || (0xD0...0xD7).contains(m) { i += 2; continue }
+            if m == 0xD9 || m == 0xDA { break }
+            let len = Int(b[i + 2]) << 8 | Int(b[i + 3])
+            // SOF0–SOF15 but DHT (C4), JPG (C8) and DAC (CC): pdfTeX's read_jpg_info
+            if (0xC0...0xCF).contains(m), m != 0xC4, m != 0xC8, m != 0xCC {
+                guard i + 9 < b.count else { return nil }
+                frame = (Int(b[i + 4]), Int(b[i + 5]) << 8 | Int(b[i + 6]), Int(b[i + 7]) << 8 | Int(b[i + 8]), Int(b[i + 9]))
+                break
+            }
+            guard len >= 2 else { return nil }
+            i += 2 + len
+        }
+        guard let f = frame, f.w > 0, f.h > 0 else { return nil }
+        let space: String
+        switch f.n {
+        case 1: space = "/DeviceGray"
+        case 3: space = "/DeviceRGB"
+        case 4: space = "/DeviceCMYK\n/Decode [1 0 1 0 1 0 1 0]"
+        default: return nil
+        }
+        var out = Data("%PDF-1.4\n".utf8)
+        var offsets: [Int] = []
+        func obj(_ body: Data) { offsets.append(out.count); out.append(Data("\(offsets.count) 0 obj\n".utf8)); out.append(body); out.append(Data("\nendobj\n".utf8)) }
+        obj(Data("<< /Type /Catalog /Pages 2 0 R >>".utf8))
+        obj(Data("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".utf8))
+        obj(Data("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /XObject << /I 4 0 R >> >> /Contents 5 0 R >>".utf8))
+        var image = Data("<<\n/Type /XObject\n/Subtype /Image\n/Width \(f.w)\n/Height \(f.h)\n/BitsPerComponent \(f.bpc)\n/Length \(data.count)\n/ColorSpace \(space)\n/Filter /DCTDecode\n>>\nstream\n".utf8)
+        image.append(data); image.append(Data("\nendstream".utf8))
+        obj(image)
+        obj(Data("<< /Length 5 >>\nstream\n/I Do\nendstream".utf8))
+        let xref = out.count
+        var table = "xref\n0 \(offsets.count + 1)\n0000000000 65535 f \n"
+        for o in offsets { table += String(format: "%010d 00000 n \n", o) }
+        table += "trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        out.append(Data(table.utf8))
+        return out
     }
 
     /// pdfTeX's form /Matrix for a page with /Rotate (pdftoepdf.c
@@ -846,10 +936,14 @@ public enum DL3Renderer {
                 switch img.payload {
                 case .raster: if Self.outsideClip(CGRect(x: 0, y: 0, width: 1, height: 1), in: ctx) { ctx.restoreGState(); continue }
                 case .pdf(_, let box, let matrix): if Self.outsideClip(box.applying(matrix), in: ctx) { ctx.restoreGState(); continue }
+                case .image: if Self.outsideClip(CGRect(x: 0, y: 0, width: 1, height: 1), in: ctx) { ctx.restoreGState(); continue }
                 }
                 switch img.payload {
+                case .image(let pdfPage):
+                    // The XObject in the unit square, as the PDF's `cm` then `Do`.
+                    DL3Renderer.drawPDFPage(pdfPage, in: ctx)
                 case .raster(let cgImage):
-                    ctx.interpolationQuality = .default // what Core Graphics uses for a PDF image without /Interpolate (measured: .none and .medium/.high differ)
+                    ctx.interpolationQuality = img.interpolation // what Core Graphics uses for this PDF image (see `interpolation`)
                     // Core Graphics draws a PDF's image XObject whose device
                     // transform is axis-aligned (0/90/180/270°) without edge
                     // antialiasing: an edge pixel the image only partly covers
@@ -857,7 +951,8 @@ public enum DL3Renderer {
                     // apart that way at 1–4.25 px/pt, ~1,500 edge pixels apart
                     // antialiased at the pane's 2.86 px/pt; lane BEAMER-V3).
                     // A rotated image keeps its antialiased edges, as there.
-                    if Self.axisAligned(ctx.ctm) { ctx.setShouldAntialias(false) }
+                    // A 1-bit image keeps them (measured; see `interpolation`).
+                    if Self.axisAligned(ctx.ctm), img.interpolation != .high { ctx.setShouldAntialias(false) }
                     ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
                 case .pdf(let pdfPage, let box, let matrix):
                     // pdfTeX includes a PDF page as a Form XObject: its space
