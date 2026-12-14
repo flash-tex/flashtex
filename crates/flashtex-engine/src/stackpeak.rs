@@ -9,14 +9,15 @@
 //! its recording left the marks lower than pdfTeX's.
 //!
 //! Each mark has a shadow `pk_*`, raised by the generated code wherever the
-//! mark is (`pk <= max` always). A recording lowers the shadows to 0 when it
-//! begins ([`Globals::peaks_begin`]); when it ends
-//! ([`Globals::peaks_end`]) they hold the peaks its normal path reached,
-//! which it keeps relative to the levels it began at, and are raised back
-//! over what they held before (so an enclosing recording's tracking goes
-//! on). A replay at given levels raises the marks and the shadows to where
-//! the normal path's peaks would have taken them ([`Globals::peaks_raise`]),
-//! after checking the normal path would not have overflowed a stack there
+//! mark is (`pk <= max` always). A recording lowers the shadows to [`NONE`],
+//! below every level a mark is raised to, when it begins
+//! ([`Globals::peaks_begin`]); when it ends ([`Globals::peaks_end`]) they
+//! hold the peaks its normal path reached, which it keeps relative to the
+//! levels it began at, and are raised back over what they held before (so
+//! an enclosing recording's tracking goes on). A replay at given levels
+//! raises the marks and the shadows to where the normal path's peaks would
+//! have taken them ([`Globals::peaks_raise`]), after checking the normal
+//! path would not have overflowed a stack there
 //! ([`Globals::peaks_overflow`]).
 
 use crate::generated::consts::{buf_size, nest_size, param_size, save_size, stack_size};
@@ -86,7 +87,10 @@ impl Globals {
     /// returned, for [`Globals::peaks_end`].
     pub fn peaks_begin(&mut self) -> Marks {
         let saved = self.pk_get();
-        self.pk_set([0; 5]);
+        // (below every level, 0 included: a call recorded at `save_ptr = 0`
+        // whose only check is its own `\begingroup` raises the save shadow
+        // to 0, and a replay deeper must raise the mark to its own level)
+        self.pk_set(NO_PEAKS);
         saved
     }
 
@@ -100,7 +104,8 @@ impl Globals {
         for i in 0..5 {
             // (every value a mark is raised to is at least the level the
             // recording began at: its pushes are above its own levels)
-            if cur[i] > 0 && cur[i] >= base[i] {
+            // ([`NONE`] is below every base: a shadow not raised is no peak)
+            if cur[i] >= base[i] {
                 rel[i] = cur[i] - base[i];
             }
             back[i] = saved[i].max(cur[i]);

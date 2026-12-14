@@ -7,7 +7,7 @@
 % not push what its normal expansion pushes, so a replay at a deeper place
 % than its recording left the marks lower than pdfTeX's. Each mark gets a
 % shadow |pk_...|, raised where the mark is raised, which a recording lowers
-% to 0 when it begins and reads, relative to where it began, when it ends:
+% to -1 (below every level) when it begins and reads, relative to where it began, when it ends:
 % the peak its normal path reached. A replay raises the marks (and the
 % shadows) to where the normal path would have taken them.
 %

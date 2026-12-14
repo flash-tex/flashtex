@@ -71,6 +71,19 @@ const SHALLOW_AND_DEEP: &str = r"\catcode`\{=1 \catcode`\}=2 \catcode`\#=6 \trac
 \end
 ";
 
+/// A call recorded at `save_ptr = 0` whose only save check is its own
+/// `\begingroup` (at level 0), replayed inside a group: the normal path
+/// raises `max_save_stack` to 2 there (`8s`), and BOX-MEMO replays the group
+/// without `new_save_level`. A shadow lowered to 0 took that check for none.
+const LEVEL_ZERO_SAVE: &str = r"\catcode`\{=1 \catcode`\}=2 \tracingstats=2
+\def\foo{\begingroup\global\count1=2 \endgroup}
+\def\bar{\begingroup\global\dimen2=2pt \endgroup}
+\foo\foo\foo
+\bar\bar
+\begingroup\bar\endgroup
+\end
+";
+
 fn deeper_replay() -> String {
     let relaxes = "\\relax".repeat(60);
     format!(
@@ -106,6 +119,7 @@ fn a_deeper_replay_raises_the_stack_marks_as_the_expansion_would() {
     for (name, doc) in [
         ("shallow-and-deep", SHALLOW_AND_DEEP.to_string()),
         ("deeper-replay", deeper_replay()),
+        ("level-zero-save", LEVEL_ZERO_SAVE.to_string()),
     ] {
         let d = base.join(name);
         std::fs::create_dir_all(&d).unwrap();
