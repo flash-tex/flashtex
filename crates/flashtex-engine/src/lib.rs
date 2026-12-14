@@ -73,7 +73,6 @@ pub mod iso;
 pub mod ix;
 #[cfg(not(feature = "tex82"))]
 pub mod lineshift;
-pub mod objrows;
 pub mod lookupproof;
 #[cfg(not(feature = "tex82"))]
 pub mod macroprof;
@@ -81,6 +80,7 @@ pub mod macroprof;
 pub mod makeindex;
 #[cfg(not(feature = "tex82"))]
 pub mod midline;
+pub mod objrows;
 #[cfg(not(feature = "tex82"))]
 pub mod pdftex;
 #[cfg(not(feature = "tex82"))]

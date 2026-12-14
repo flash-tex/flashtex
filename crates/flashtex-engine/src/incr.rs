@@ -1434,7 +1434,12 @@ impl Obs {
                                      entries ({}), first touched in the old run at {touch:?}",
                                     self.pages_so_far(),
                                     avl_diffs.len(),
-                                    avl_diffs.iter().take(4).map(|d| d.show()).collect::<Vec<_>>().join(", ")
+                                    avl_diffs
+                                        .iter()
+                                        .take(4)
+                                        .map(|d| d.show())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
                                 );
                             }
                             self.obj_jump = Some(crate::objrows::Jump {
@@ -8434,7 +8439,10 @@ impl Session {
             // a touch of every name in the first old-run record after it).
             if obs.pool_break {
                 let chain = g.arena.checkpoint_ids().to_vec();
-                let at = chain.iter().position(|&i| i == new_id).or_else(|| chain.iter().position(|&i| i == old));
+                let at = chain
+                    .iter()
+                    .position(|&i| i == new_id)
+                    .or_else(|| chain.iter().position(|&i| i == old));
                 if let Some(&next) = at.and_then(|a| chain.get(a + 1)) {
                     g.patch_record(next, &mut |r| {
                         if r.lines.objs.last() != Some(&crate::objrows::POOL_BREAK) {
@@ -8443,7 +8451,10 @@ impl Session {
                     });
                 }
                 if obs.debug {
-                    eprintln!("[incr] pools differ at the jump: break before {:?}", at.and_then(|a| chain.get(a + 1)));
+                    eprintln!(
+                        "[incr] pools differ at the jump: break before {:?}",
+                        at.and_then(|a| chain.get(a + 1))
+                    );
                 }
             }
             if let Some(oj) = &obs.obj_jump {

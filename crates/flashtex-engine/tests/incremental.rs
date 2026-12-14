@@ -8680,9 +8680,8 @@ fn renumber_doc(on_page_3: bool, later: Later) -> String {
     } else {
         "\\pdfdest num 7 xyz\\pdfdest num 9 xyz\n"
     };
-    let mut s = String::from(
-        "\\pdfobjcompresslevel=0\n\\documentclass{article}\n\\begin{document}\n",
-    );
+    let mut s =
+        String::from("\\pdfobjcompresslevel=0\n\\documentclass{article}\n\\begin{document}\n");
     for p in 1..=40 {
         if p == 3 && later == Later::Named {
             s.push_str("\\pdfdest name{p3} xyz\n");
@@ -8722,7 +8721,13 @@ fn renumbered_objects_converge() {
         common::no_texlive();
         return;
     };
-    for later in [Later::Nothing, Later::Link, Later::Annot, Later::Named, Later::Observe] {
+    for later in [
+        Later::Nothing,
+        Later::Link,
+        Later::Annot,
+        Later::Named,
+        Later::Observe,
+    ] {
         let dir = e.dir.join(format!("renumber-{later:?}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
