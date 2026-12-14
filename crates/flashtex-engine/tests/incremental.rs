@@ -2971,6 +2971,79 @@ fn the_end_goes_on_from_the_old_run_when_the_aux_is_the_same() {
     }
 }
 
+/// Review of #2859: after a run stopped at the requested page and kept by
+/// the next compile (`settle_paused`), the run that converges with it goes
+/// on to the rest of the document, not to `\end{document}` alone. It took a
+/// checkpoint at every timed point of every remaining page there (`in_end`,
+/// meant for the end) and merged them away at once: the cost lane
+/// COLD-OPEN removed. Now only a run after a finished one takes them.
+#[test]
+fn the_rest_after_a_kept_paused_run_takes_no_end_checkpoints() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("end-after-paused");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |first: bool, word: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        if first {
+            s.push_str("An extra first paragraph that moves every later line down.\n\n");
+        }
+        for k in 0..120 {
+            let w = if k == 2 { word } else { "alpha" };
+            s.push_str(&format!(
+                "Paragraph {k} with the word {w}, and enough text after it to fill a few \
+                 lines of the page, so that the document runs to several pages.\n\n"
+            ));
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[("FLASHTEX_TIMED_S", "0.0000001"), ("FLASHTEX_DENSE", "1")],
+    );
+    for k in 0..3 {
+        let r = compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc(false, "alpha"))],
+            "settle",
+        );
+        if r.contains("\"mode\":\"unchanged\"") || k == 2 {
+            break;
+        }
+    }
+    // a paragraph before the rest, stopped at page 2: paused
+    std::fs::write(dir.join("doc.tex"), doc(true, "alpha")).unwrap();
+    let first = h.cmd("compile 2");
+    assert!(first.contains("\"paused\":true"), "the paragraph: {first}");
+    // a letter, converging with the kept paused run
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc(true, "alphx"))],
+        "a letter",
+    );
+    assert_ne!(field(&r, "converged_at"), "null", "a letter: {r}");
+    // (94 with the rule, 246 without it on four remaining pages)
+    let taken: usize = r
+        .split("\"ck_stats\":{\"checkpoints\":")
+        .nth(1)
+        .and_then(|s| s.split([',', '}']).next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("no checkpoint count: {r}"));
+    assert!(
+        taken < 170,
+        "{taken} checkpoints taken after the kept paused run: {r}"
+    );
+}
+
 /// BEAMER-V3 review: a document whose first (cold) compile stops with an
 /// error (`\pdfstartlink` in vertical mode) leaves the same log, aux and
 /// (no) PDF as a scratch run.

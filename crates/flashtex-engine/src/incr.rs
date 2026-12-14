@@ -8487,7 +8487,7 @@ impl Session {
             let frames: Vec<[u64; 2]> = self.pages.iter().map(|p| p.frame).collect();
             self.pages.truncate(last_pages);
             let mut o2 = self.observer(t0, last_pages, None);
-            o2.in_end = obs.rerun_from.is_none();
+            o2.in_end = obs.rerun_from.is_none() && !self.unfinished;
             if obs.dormant.is_some() {
                 o2.old_frames = frames;
                 o2.cpu0 = obs.cpu0;
