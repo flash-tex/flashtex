@@ -2081,6 +2081,16 @@ const DEAD_SCALARS: &[&str] = &[
     // tex.web §494: set by `pass_text` when skipping begins, read only by
     // the "Incomplete \if" message of that skip
     "skip_line",
+    // the file name just scanned (tex.web §512): every reader runs after a
+    // `scan_file_name` or an explicit setting in the same command
+    // (`start_input`, `new_font`, `\openin`, `\openout` and `write_out`,
+    // `prompt_file_name` with filenames.ch's saved copies, pdfTeX's file
+    // objects). `new_font` reusing a loaded font sets `cur_name` to that
+    // font's name, which a replayed BOX-MEMO call (LaTeX's `\pickup@font`)
+    // does not (lane AUDIT-MATH)
+    "cur_name",
+    "cur_area",
+    "cur_ext",
     // §305, §389, §473: set by `macro_call` and `scan_toks` before the scan
     // whose runaway message prints it
     "warning_index",
@@ -2121,6 +2131,26 @@ const DEAD_SCALARS: &[&str] = &[
     // tex.web §864: zeroed with `printed_node` before each pass's first
     // `try_break`, its only reader
     "pass_number",
+    // `line_break`'s pass state (#2447): it sets each before it reads it,
+    // in every call, and the only other readers (`try_break`,
+    // `finite_shrink`) run only inside it. `no_shrink_error_yet` (tex.web
+    // §816) and e-TeX's `do_last_line_fit`/`active_node_size` are set
+    // unconditionally at its start, `threshold`, `second_pass` and
+    // `final_pass` on either branch of its `\pretolerance` test (§863),
+    // `auto_breaking` before the first pass (§863)
+    "no_shrink_error_yet",
+    "do_last_line_fit",
+    "active_node_size",
+    "threshold",
+    "second_pass",
+    "final_pass",
+    "auto_breaking",
+    // read only by `short_display` (tex.web §174), whose every outermost
+    // caller sets it first: `hpack`'s box report (§663) and `line_break`
+    // (§864, unconditionally, with `pass_number`) to `null_font`, a
+    // ligature in `show_box` to the ligature's font, and pdfTeX's
+    // `short_display_n` to `null_font` (#2447)
+    "font_in_short_display",
     "prev_p",
     "first_p",
     "prev_char_p",
