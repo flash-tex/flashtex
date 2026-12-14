@@ -426,7 +426,7 @@ pub const GARBAGE_REDO: &str =
 impl Report {
     pub fn json(&self) -> String {
         format!(
-            "{{\"mode\":\"{}\",\"cold_reason\":{},\"status\":{},\"paused\":{},\"restart_pages\":{},\"cursor\":{},\"restart_mid_page\":{},\"restart_preamble\":{},\"restart_midline\":{},\"revalidated\":{},\"revalidated_at_read\":{},\"arm_revalidated\":{},\"preamble_patched\":{},\"restart_gap\":{},\"converged_at\":{},\"rerun_from\":{},\"dormant\":{},\"rerun_pages\":{},\"pages\":{},\"find_s\":{:.6},\"key_s\":{:.6},\"changes_s\":{:.6},\"restore_s\":{:.6},\"page_s\":{:.6},\"total_s\":{:.6},\"tests\":{},\"test_s\":{:.6},\"log_bytes\":{},\"checkpoints\":{},\"diffs\":{:?},\"page_times\":[{}],\"edited\":{},\"passes\":{},\"pass_modes\":{:?},\"pass_s\":[{}],\"oscillation\":{},\"ck_stats\":{},\"l5\":{:?},\"rs_events\":{},\"preempted\":{},\"deferred\":{},\"dead_cells\":{},\"s1_pages\":{},\"s1_error\":{},\"s1_fill_converged\":{}}}",
+            "{{\"mode\":\"{}\",\"cold_reason\":{},\"status\":{},\"paused\":{},\"restart_pages\":{},\"cursor\":{},\"restart_mid_page\":{},\"restart_preamble\":{},\"restart_midline\":{},\"revalidated\":{},\"revalidated_at_read\":{},\"arm_revalidated\":{},\"preamble_patched\":{},\"restart_gap\":{},\"converged_at\":{},\"rerun_from\":{},\"dormant\":{},\"rerun_pages\":{},\"pages\":{},\"find_s\":{:.6},\"key_s\":{:.6},\"changes_s\":{:.6},\"restore_s\":{:.6},\"page_s\":{:.6},\"total_s\":{:.6},\"tests\":{},\"test_s\":{:.6},\"log_bytes\":{},\"checkpoints\":{},\"diffs\":{:?},\"page_times\":[{}],\"edited\":{},\"passes\":{},\"pass_modes\":{:?},\"pass_s\":[{}],\"oscillation\":{},\"ck_stats\":{},\"l5\":{:?},\"rs_events\":{},\"preempted\":{},\"deferred\":{},\"dead_cells\":{},\"s1_pages\":{},\"s1_error\":{},\"s1_fill_converged\":{},\"provisional\":{}}}",
             self.mode,
             self.cold_reason
                 .as_ref()
@@ -506,6 +506,7 @@ impl Report {
             self.s1_fill_converged
                 .map(|p| p.to_string())
                 .unwrap_or_else(|| "null".into()),
+            self.provisional,
         )
     }
 }
@@ -5260,7 +5261,6 @@ impl Session {
                     self.fixed_created = with_carry(created_outputs(j), &self.fixed_created);
                 }
                 self.provisional_due = true;
-                self.reemit_later = self.reemit_from.take().or(self.reemit_later);
             }
         }
         if !self.provisional_due {
@@ -5728,11 +5728,20 @@ impl Session {
                 (r, None)
             }
         };
+        // A provisional pass with an edit to restart at leaves an earlier
+        // re-send point (an abandoned background pass's, from near the
+        // start) to the passes after it, which re-typeset from there anyway
+        // (`reemit_later`); with nothing else changed it restarts there.
+        let defer_reemit =
+            self.provisional && !(edits.is_empty() && changed.is_empty() && bad_lookup.is_none());
         if let Some(e) = reemit {
             let g = self.g.as_mut().unwrap();
             let ids = g.checkpoints();
             let pos = |id: CheckpointId| ids.iter().position(|&i| i == id);
-            if pos(e) < pos(r) {
+            if pos(e) < pos(r) && defer_reemit {
+                let later = self.reemit_later.take();
+                self.reemit_later = self.earlier_ck(later, Some(e));
+            } else if pos(e) < pos(r) {
                 // (an earlier restart is always sound; one before the end of
                 // the `.aux` read reads the `.aux` itself)
                 let q = g.layer().aux_done.and_then(pos);
@@ -6537,6 +6546,12 @@ impl Session {
                 }
                 if l.found.is_none() && now.as_deref().is_some_and(|p| p.ends_with(".aux")) {
                     self.aux_appeared = true;
+                }
+                if self.opts.debug && bad.is_none() {
+                    eprintln!(
+                        "[incr] lookup {i} of {:?} changed: {:?} -> {now:?}",
+                        l.name, l.found
+                    );
                 }
                 // the first bounds the restart point; the last, the
                 // convergence (`Obs::test`)

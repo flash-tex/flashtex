@@ -958,10 +958,18 @@ fn an_edit_before_the_document_converged_gets_its_page_first_marked_provisional(
         &mut Client::connect(&fresh.1).unwrap(),
         &req(1, &fd, "auto"),
     );
+    // (pdfTeX's `/ID` hashes the output file's path, which differs)
+    let no_id = |mut b: Vec<u8>| {
+        if let Some(i) = b.windows(6).rposition(|w| w == b"/ID [<") {
+            let end = (i + 76).min(b.len());
+            b[i..end].fill(b'.');
+        }
+        b
+    };
     for ext in ["pdf", "aux", "toc", "idx", "ind"] {
         let name = format!("out/main.{ext}");
-        let got = std::fs::read(d.join(&name)).unwrap_or_default();
-        let want = std::fs::read(fd.join(&name)).unwrap_or_default();
+        let got = no_id(std::fs::read(d.join(&name)).unwrap_or_default());
+        let want = no_id(std::fs::read(fd.join(&name)).unwrap_or_default());
         assert!(!want.is_empty(), "the fresh host made no main.{ext}");
         assert!(got == want, "main.{ext} differs from a fresh host's");
     }

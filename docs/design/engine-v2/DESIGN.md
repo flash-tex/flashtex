@@ -637,8 +637,12 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   `MAX_PASSES` cap, since the provisional pass takes nothing up. `DONE` and the output files
   are the later passes', so the final output equals a fresh compile's. The same holds for a
   stopped background pass the edit is ahead of: it is abandoned, as before, and the pages
-  that pass had sent are re-sent by the passes after the provisional one, not by it.
-  Socket host: on. `iserve`: `FLASHTEX_PROVISIONAL=1`.
+  that pass had sent are re-sent by the passes after the provisional one, not by it (a
+  provisional pass with no edit to restart at re-sends them itself). Measured after the
+  change on the same document: 8 keys 150 ms apart, page 887 in 37 ms to 624 ms (p50
+  238 ms); the final PDF and `.aux`, `.toc`, `.idx`, `.ind` match those of main's
+  engine on the same keys byte for byte (the PDF's `/ID`, which hashes the output path,
+  aside). Socket host: on. `iserve`: `FLASHTEX_PROVISIONAL=1`.
 - **Page-count shifts:** an edit that adds a page changes `\c@page` for the rest of
   the document, so the state never converges. That common case is handled by viewport
   first, not by convergence.
