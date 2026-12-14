@@ -166,3 +166,12 @@ gfscomplutum
 # The tlpdb records no licence: Apache-2.0 (Adobe), GPL-2.0+ (lcdf-typetools); see
 # texbundle.py NO_LICENCE_RECORDED
 glyphlist
+# Since texbundle-tl2026-6: files that moved out of a bundled package into a new one after
+# LaTeX 2026-06-01, so the bundle still carries every file the -5 bundle did. hyperref's
+# nameref.sty and backref.sty are now the packages nameref and backref (hyperref loads
+# nameref: without it every hyperref document stops), fandol's Braille faces fandol-braille.
+# Found by mapping each runfile of every listed package in the old tree to its owner in the
+# pinned one; nothing else moved (other vanished files were removed upstream).
+nameref
+backref
+fandol-braille
