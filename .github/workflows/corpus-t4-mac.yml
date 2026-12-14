@@ -4,7 +4,7 @@
 #
 # WHY A WORKFLOW OF ITS OWN. A board names one oracle (DESIGN §8). The NixOS
 # PC's T4 (nightly.yml, corpus-t4) is measured against another TeX Live
-# snapshot (LaTeX 2026-06-01), so a Mac board cannot use it, and
+# snapshot (LaTeX 2026-11-01 since the re-pin), so a Mac board cannot use it, and
 # scoreboard.py now marks any T4 run whose texlive.tlpdb or pdftex binary is
 # not the board's own INVALID. This job measures the same corpus, the same way
 # (tools/parity/nightly.py, 50 shards), on the board's Mac.
