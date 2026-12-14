@@ -105,7 +105,7 @@ const ROW: usize = std::mem::size_of::<obj_entry>();
 const INFO_AT: usize = std::mem::offset_of!(obj_entry, int0);
 const _: () = assert!(ROW == 24, "obj_entry is three words");
 const _: () = assert!(
-    INFO_AT % 8 == 0 && std::mem::offset_of!(obj_entry, int1) == INFO_AT + 4 && INFO_AT < 16,
+    INFO_AT.is_multiple_of(8) && std::mem::offset_of!(obj_entry, int1) == INFO_AT + 4 && INFO_AT < 16,
     "obj_info and obj_link share a word, before the third"
 );
 const _: () = assert!(
