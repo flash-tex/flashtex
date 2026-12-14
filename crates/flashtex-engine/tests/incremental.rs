@@ -8656,6 +8656,12 @@ fn a_call_kerning_in_a_copy_of_a_font_that_differs_only_in_its_kerns() {
 ///
 /// Either must re-typeset page 20 live.
 ///
+/// `Named`: the destinations are named, and page 3 has a named
+/// destination of its own before them. Their names become strings in
+/// another order in each run (#2851's strings rule), so a row named `p3` in
+/// one run is named `d7` in the other under the same string number: the
+/// rule puts such a row in under the old run's string for its new name.
+///
 /// `Observe`: page 4 keeps page 3's object number in a macro
 /// (`\pdfpageref`): the TeX side holds a number that differs between the
 /// runs, so no page converges.
@@ -8664,15 +8670,23 @@ enum Later {
     Nothing,
     Link,
     Annot,
+    Named,
     Observe,
 }
 
 fn renumber_doc(on_page_3: bool, later: Later) -> String {
-    let dest = "\\pdfdest num 7 xyz\\pdfdest num 9 xyz\n";
+    let dest = if later == Later::Named {
+        "\\pdfdest name{d7} xyz\\pdfdest name{d9} xyz\n"
+    } else {
+        "\\pdfdest num 7 xyz\\pdfdest num 9 xyz\n"
+    };
     let mut s = String::from(
         "\\pdfobjcompresslevel=0\n\\documentclass{article}\n\\begin{document}\n",
     );
     for p in 1..=40 {
+        if p == 3 && later == Later::Named {
+            s.push_str("\\pdfdest name{p3} xyz\n");
+        }
         if p == 3 && on_page_3 {
             s.push_str(dest);
         }
@@ -8685,7 +8699,7 @@ fn renumber_doc(on_page_3: bool, later: Later) -> String {
         s.push_str(&para(p, "lorem"));
         if p == 20 {
             match later {
-                Later::Nothing | Later::Observe => {}
+                Later::Nothing | Later::Named | Later::Observe => {}
                 Later::Link => s.push_str("A \\pdfstartlink goto num 7 link\\pdfendlink.\n\n"),
                 Later::Annot => s.push_str(
                     "A \\pdfannot useobjnum 15 width 1pt height 1pt depth 0pt \
@@ -8708,7 +8722,7 @@ fn renumbered_objects_converge() {
         common::no_texlive();
         return;
     };
-    for later in [Later::Nothing, Later::Link, Later::Annot, Later::Observe] {
+    for later in [Later::Nothing, Later::Link, Later::Annot, Later::Named, Later::Observe] {
         let dir = e.dir.join(format!("renumber-{later:?}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -8741,7 +8755,7 @@ fn renumbered_objects_converge() {
                 .unwrap_or_else(|_| panic!("{what}: no convergence: {r}"));
             assert!(at <= 8, "{what}: converged late: {r}");
             let kept = field(&r, "rerun_from");
-            if later == Later::Nothing {
+            if matches!(later, Later::Nothing | Later::Named) {
                 assert_eq!(kept, "null", "{what}: {r}");
             } else if on3 || later == Later::Link {
                 // (moving back after the run that stopped at page 20 has no

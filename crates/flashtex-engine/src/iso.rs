@@ -61,6 +61,8 @@ thread_local! {
     /// leaves out of the object lists (sorted): the convergence puts the
     /// new run's rows in (`Run::with_skipped_rows`).
     static SKIP_ROWS: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
+    static RENUMBER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static RENAMED: std::cell::RefCell<Renamed> = std::cell::RefCell::new(Renamed::default());
     /// The differing mem words the last `Iso::check` found only in dead
     /// cells (`garbage`).
     static DEAD_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -416,17 +418,36 @@ fn plain_data(name: &str) -> bool {
         )
 }
 
-/// Run `f` with the `obj_tab` rows `rows` (sorted) left out of the object
-/// lists' walk (OBJ-RENUMBER, `crate::objrows`: rows the jump puts in).
-pub(crate) fn with_skipped_rows<R>(rows: &[i32], f: impl FnOnce() -> R) -> R {
+/// What the walk found renamed under OBJ-RENUMBER (`with_renumber`): rows
+/// (and their types) and `dest_names` entries whose words are equal but
+/// whose name, a string number, names another text in each pool.
+#[derive(Clone, Debug, Default)]
+pub struct Renamed {
+    pub rows: Vec<(i32, i32)>,
+    pub entries: Vec<usize>,
+}
+
+/// Run `f` under OBJ-RENUMBER (`crate::objrows`): the `obj_tab` rows `rows`
+/// (sorted, the rows the jump puts in) are left out of the object lists'
+/// walk, the `dest_names` entries whose words differ (all put in) are not
+/// compared, and a named row or entry whose name's text differs is
+/// collected (`Renamed`) for the jump to put in, not a difference.
+pub(crate) fn with_renumber<R>(rows: &[i32], f: impl FnOnce() -> R) -> (R, Renamed) {
     SKIP_ROWS.with(|c| *c.borrow_mut() = rows.to_vec());
+    RENUMBER.with(|c| c.set(true));
+    RENAMED.with(|c| *c.borrow_mut() = Renamed::default());
     let r = f();
+    RENUMBER.with(|c| c.set(false));
     SKIP_ROWS.with(|c| c.borrow_mut().clear());
-    r
+    (r, RENAMED.with(|c| std::mem::take(&mut *c.borrow_mut())))
 }
 
 fn skipped_row(k: i32) -> bool {
     SKIP_ROWS.with(|c| c.borrow().binary_search(&k).is_ok())
+}
+
+fn renumbering() -> bool {
+    RENUMBER.with(|c| c.get())
 }
 
 /// Run `f` with input level `j`'s `limit`, and the stale `limit`s of the
@@ -1154,6 +1175,15 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
         }
     }
 
+    /// Whether O's string `a` and N's string `b` name the same text (`same_str`
+    /// without failing): without the strings rule, the same number.
+    fn same_name(&self, a: i32, b: i32) -> bool {
+        match self.strs.as_ref().map(|s| s.from) {
+            Some(from) => self.same_text(a, b, from),
+            None => a == b,
+        }
+    }
+
     /// Whether O's string `a` and N's string `b` are the same string: the
     /// same number before `from`; a single character (below 256) only as
     /// itself, since `print` prints one as the character and a longer
@@ -1313,6 +1343,16 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             for k in 0..ptr.max(0) as usize {
                 let x: dest_name_entry = rec_from(&self.o.bytes_at(l.dest_names + k * size, size));
                 let y: dest_name_entry = rec_from(&self.n.bytes_at(l.dest_names + k * size, size));
+                if renumbering() {
+                    // OBJ-RENUMBER: a differing entry is put in; an equal
+                    // one whose name is another text in each pool is too
+                    if (x.objnum, x.objname) == (y.objnum, y.objname)
+                        && !self.same_name(x.objname, y.objname)
+                    {
+                        RENAMED.with(|c| c.borrow_mut().entries.push(k));
+                    }
+                    continue;
+                }
                 self.eq("destination object", x.objnum, y.objnum);
                 self.same_str("destination name", x.objname, y.objname);
                 if self.err.is_some() {
@@ -3429,7 +3469,13 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                     fail!(self, "object lists of type {t} differ");
                 }
                 let (eo, en) = (self.o.obj(ko), self.n.obj(kn));
-                if eo.int0 < 0 && en.int0 < 0 {
+                if eo.int0 < 0 && en.int0 < 0 && renumbering() {
+                    // OBJ-RENUMBER: a row named another text in each pool
+                    // is put in, under the old pool's string for the text
+                    if !self.same_name(-eo.int0, -en.int0) {
+                        RENAMED.with(|c| c.borrow_mut().rows.push((ko, t)));
+                    }
+                } else if eo.int0 < 0 && en.int0 < 0 {
                     // a named object: minus its name's string number
                     self.same_str("obj_info", -eo.int0, -en.int0);
                 } else {
