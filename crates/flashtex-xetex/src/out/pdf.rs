@@ -782,7 +782,8 @@ impl<'a> Writer<'a> {
                 *in_text = false;
             }
         };
-        for it in &p.items {
+        let mut items = p.items.iter().peekable();
+        while let Some(it) = items.next() {
             match it {
                 Item::Glyph {
                     font, code, x, y, ..
@@ -939,8 +940,36 @@ impl<'a> Writer<'a> {
                     let Some(path) = p.paths.get(*k as usize) else {
                         continue;
                     };
-                    c.extend_from_slice(b"q ");
                     let m = p.matrix(path.matrix);
+                    // `W S`: a path that also clips (the clip's path the
+                    // same, next) is one path, as the literal that drew it
+                    // has it, where its matrix only moves it (so its
+                    // stroke is the same in stream space)
+                    let clip = match items.peek() {
+                        Some(Item::Clip(kc)) => p.paths.get(*kc as usize).filter(|cp| {
+                            cp.segs == path.segs
+                                && cp.matrix == path.matrix
+                                && m[..4] == [1.0, 0.0, 0.0, 1.0]
+                        }),
+                        _ => None,
+                    };
+                    if let Some(cp) = clip {
+                        items.next();
+                        if let Some(s) = &path.stroke {
+                            write_stroke(&mut c, s);
+                            c.push(b' ');
+                        }
+                        write_segs(&mut c, &path.segs, Some(&m));
+                        c.extend_from_slice(if cp.paint & paint::CLIP_EVEN_ODD != 0 {
+                            b"W* "
+                        } else {
+                            b"W "
+                        });
+                        c.extend_from_slice(paint_op(path.paint).as_bytes());
+                        c.push(b'\n');
+                        continue;
+                    }
+                    c.extend_from_slice(b"q ");
                     if m != [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
                         write_matrix(&mut c, &m);
                         c.extend_from_slice(b" cm ");
@@ -950,18 +979,7 @@ impl<'a> Writer<'a> {
                         c.push(b' ');
                     }
                     write_segs(&mut c, &path.segs, None);
-                    let fill = path.paint & paint::FILL != 0;
-                    let eo = path.paint & paint::FILL_EVEN_ODD != 0;
-                    let stroke = path.paint & paint::STROKE != 0;
-                    let op = match (fill, eo, stroke) {
-                        (_, true, true) => "B*",
-                        (true, _, true) => "B",
-                        (_, true, false) => "f*",
-                        (true, _, false) => "f",
-                        (false, false, true) => "S",
-                        _ => "n",
-                    };
-                    c.extend_from_slice(op.as_bytes());
+                    c.extend_from_slice(paint_op(path.paint).as_bytes());
                     c.extend_from_slice(b" Q\n");
                 }
                 Item::Clip(k) => {
@@ -2697,6 +2715,21 @@ fn push_nums(c: &mut Vec<u8>, v: &[f64], d: usize) {
 }
 
 /// `w w c J j j m M [dash] phase d` (six decimals), no separator after.
+/// The painting operator of a path's `paint` bits.
+fn paint_op(bits: u8) -> &'static str {
+    let fill = bits & paint::FILL != 0;
+    let eo = bits & paint::FILL_EVEN_ODD != 0;
+    let stroke = bits & paint::STROKE != 0;
+    match (fill, eo, stroke) {
+        (_, true, true) => "B*",
+        (true, _, true) => "B",
+        (_, true, false) => "f*",
+        (true, _, false) => "f",
+        (false, false, true) => "S",
+        _ => "n",
+    }
+}
+
 fn write_stroke(c: &mut Vec<u8>, s: &Stroke) {
     push_num(c, s.width, 6);
     c.extend_from_slice(b" w ");
@@ -5392,6 +5425,48 @@ mod tests {
             assert_eq!(links, ["b", "c", "nowhere"]);
             assert_eq!(outline, ["a", "b"]);
         }
+    }
+
+    /// `pdf:uxobj @name` before `pdf:bxobj @name` places the form made
+    /// later, unscaled at the current point (dvipdfmx's
+    /// `pdf_ximage_reserve` and the "maybe reserved" case of
+    /// `pdf_ximage_scale_image`). TL's tkz-tab manual uses pgf shadings
+    /// on page 1 that it defines on page 2; the port drew nothing.
+    #[test]
+    fn a_form_used_before_it_is_made_is_drawn() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let mut doc = Doc::new();
+        let p1 = special("pdf:uxobj @later");
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&p1)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let mut p2 = special("pdf:bxobj @later width 20pt height 10pt");
+        p2.push(137); // put_rule inside the form
+        p2.extend_from_slice(&(5i32 << 16).to_be_bytes());
+        p2.extend_from_slice(&(10i32 << 16).to_be_bytes());
+        p2.extend(special("pdf:exobj"));
+        p2.extend(special("pdf:uxobj @later"));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 2, &page_bytes(&p2)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        assert_eq!(doc.forms.len(), 1);
+        assert!(doc.reserved_forms.is_empty());
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let text = String::from_utf8_lossy(&bytes);
+        // page 1 places it unscaled at the origin (72, H - 72)
+        assert!(text.contains("q 1 0 0 1 72 720 cm /Fm1 Do Q"), "{text}");
+        // page 2 too: the form's own box is 20 pt by 10 pt
+        assert_eq!(text.matches("cm /Fm1 Do Q").count(), 2, "{text}");
+        let bbox = text.find("/BBox").expect("the form");
+        assert!(
+            text[bbox..].starts_with("/BBox [0 0 19.92528 9.96264]"),
+            "{}",
+            &text[bbox..bbox + 40]
+        );
     }
 
     /// A GoTo action given by reference (`/A @act`) is renamed in its own

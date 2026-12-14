@@ -288,8 +288,21 @@ public final class DL3RenderImage: @unchecked Sendable {
     /// false/I false>>`), which Core Graphics paints through a transparency
     /// layer.
     let group: Bool
-    init(key: String, payload: Payload, document: CGPDFDocument? = nil, cost: Int = 0, group: Bool = false) {
+    /// The interpolation quality Core Graphics draws the PDF's image with
+    /// (raster only): `.default` for an image without `/Interpolate`, but
+    /// `.high` for one of 1 bit per sample (pdfTeX copies a 1-bit grey or
+    /// palette PNG as it is: `/BitsPerComponent 1`), which Core Graphics
+    /// scales with its high-quality filter and draws with antialiased
+    /// edges even when axis-aligned (measured on pv-images' 1-bit grey
+    /// page and a 1-bit palette photo at 1, 2 and 4 px/pt: 0 px apart
+    /// that way, 521 and 31,255 px at `.default` without antialiasing;
+    /// pv-images p5 and p16, runs 43750699156 and 43755355440: `.high` for
+    /// every image put p11's 16-bit image 120 px apart).
+    let interpolation: CGInterpolationQuality
+    init(key: String, payload: Payload, document: CGPDFDocument? = nil, cost: Int = 0, group: Bool = false,
+         interpolation: CGInterpolationQuality = .default) {
         self.key = key; self.payload = payload; self.document = document; self.cost = cost; self.group = group
+        self.interpolation = interpolation
     }
 
     static func load(_ info: DL3JSON) -> Result<DL3RenderImage, DL3Error> {
@@ -325,8 +338,15 @@ public final class DL3RenderImage: @unchecked Sendable {
                jpeg.colorSpace?.numberOfComponents == space.numberOfComponents, let recolored = jpeg.copy(colorSpace: space) {
                 samples = recolored
             }
-            if type == "png", let header = pngHeader(url) { samples = pngSamplesAsPDFTeXWrites(samples, header) }
-            return .success(DL3RenderImage(key: key, payload: .raster(samples), cost: img.bytesPerRow * img.height))
+            // 1 bit per sample, as the PNG has it or as pdfTeX writes it
+            // (`pngSamplesAsPDFTeXWrites`): see `interpolation`
+            var bilevel = samples.bitsPerComponent == 1
+            if type == "png", let header = pngHeader(url) {
+                samples = pngSamplesAsPDFTeXWrites(samples, header)
+                bilevel = header.depth == 1 || samples.bitsPerComponent == 1
+            }
+            return .success(DL3RenderImage(key: key, payload: .raster(samples), cost: img.bytesPerRow * img.height,
+                                           interpolation: bilevel ? .high : .default))
         case "pdf":
             guard let doc = DL3Renderer.openPDF(url), let page = DL3Renderer.page(of: doc, at: Int(info["page"]?.int ?? 1)) else {
                 return .failure(DL3Error("\(file): cannot open page \(info["page"]?.int ?? 1)"))
@@ -1074,7 +1094,7 @@ public enum DL3Renderer {
                     // The XObject in the unit square, as the PDF's `cm` then `Do`.
                     DL3Renderer.drawPDFPage(pdfPage, in: ctx)
                 case .raster(let cgImage):
-                    ctx.interpolationQuality = .default // what Core Graphics uses for a PDF image without /Interpolate (measured: .none and .medium/.high differ)
+                    ctx.interpolationQuality = img.interpolation // what Core Graphics uses for this PDF image (see `interpolation`)
                     // Core Graphics draws a PDF's image XObject whose device
                     // transform is axis-aligned (0/90/180/270°) without edge
                     // antialiasing: an edge pixel the image only partly covers
@@ -1082,20 +1102,8 @@ public enum DL3Renderer {
                     // apart that way at 1–4.25 px/pt, ~1,500 edge pixels apart
                     // antialiased at the pane's 2.86 px/pt; lane BEAMER-V3).
                     // A rotated image keeps its antialiased edges, as there.
-                    // So does a 1-bit image (pdfTeX's `/BitsPerComponent 1`
-                    // for 1-bit grey PNG, which the loader keeps at 1 bit):
-                    // Core Graphics antialiases its edges also when upright
-                    // (pv-images p5 and p16: up to 1,703 px apart, Δ 252,
-                    // with hard edges; run 43750699156), and samples it at
-                    // high interpolation quality: minified (p5's 0.35cm
-                    // copy at 1x) `.default` was 117 px apart, `.high` 0 px
-                    // at 1x, 2x and 4x (run 43755355440; `.high` for every
-                    // image put p11's 16-bit image 120 px apart).
-                    if cgImage.bitsPerComponent == 1 {
-                        ctx.interpolationQuality = .high
-                    } else if Self.axisAligned(ctx.ctm) {
-                        ctx.setShouldAntialias(false)
-                    }
+                    // A 1-bit image keeps them (measured; see `interpolation`).
+                    if Self.axisAligned(ctx.ctm), img.interpolation != .high { ctx.setShouldAntialias(false) }
                     ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
                 case .pdf(let pdfPage, let box, let matrix):
                     // pdfTeX includes a PDF page as a Form XObject: its space
