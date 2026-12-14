@@ -1,0 +1,43 @@
+\documentclass{beamer}
+\usepackage{tikz}
+\begin{document}
+\begin{frame}{Title}
+First frame text \pause and more text.
+\end{frame}
+\begin{frame}{Frame 0}
+\begin{itemize}
+\item<1-> sed elit ipsum sit eiusmod sed
+\item<2-> ipsum sed magna ut dolore sed
+\item<3-> do adipiscing dolor dolore lorem consectetur
+\end{itemize}
+\end{frame}
+\begin{frame}{Frame 1}
+\begin{itemize}
+\item<1-> sed elit adipiscing consectetur eiusmod adipiscing
+\item<2-> incididunt eiusmod elit incididunt magna et
+\item<3-> et dolore lorem lorem ut elit
+\end{itemize}
+\end{frame}
+\begin{frame}{Frame 2}
+\begin{itemize}
+\item<1-> aliqua do adipiscing incididunt aliqua dolor
+\item<2-> aliqua consectetur amet ipsum lorem sit
+\item<3-> sit consectetur tempor amet lorem lorem
+\end{itemize}
+\end{frame}
+\begin{frame}{Frame 3}
+\begin{itemize}
+\item<1-> ipsum amet ipsum dolor ipsum dolor
+\item<2-> aliqua tempor adipiscing magna dolor incididunt
+\item<3-> sit elit adipiscing adipiscing sit ipsum
+\end{itemize}
+\end{frame}
+\begin{frame}{Picture}
+\begin{tikzpicture}
+\draw<1-> (0,0) rectangle (2,1);
+\draw<2->[red] (0,0) -- (2,1);
+\node<3> at (1,0.5) {C};
+\end{tikzpicture}
+\end{frame}
+\input{frames}
+\end{document}

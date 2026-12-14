@@ -6104,6 +6104,39 @@ fn a_file_saved_while_a_compile_runs_is_keyed_as_the_run_read_it() {
     }
 }
 
+/// A run stopped by the next compile goes on when that compile's change is
+/// in a file the stopped run has not read yet (`incr::Session::compile`,
+/// "nothing new"). `finish` then adds the file to what changed, so that the
+/// convergence keeps none of the old run's pages that read it. But at a
+/// checkpoint where the old run already had the file open, the input
+/// stream test found no edit for it and passed equal offsets. The old run's
+/// rest of the file was its old text. The edit fuzz (lane fuzz-2) found a
+/// beamer document whose frames are `\input` at the end: a frame cut
+/// short while a preamble edit's compile ran, and the continued compile
+/// kept the old run's frame pages (20 pages, a scratch compile 18, with no
+/// error from the cut frame).
+#[test]
+fn a_continued_run_keeps_no_old_page_of_a_file_changed_while_it_was_stopped() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let steps = r#"
+{"file":"main.tex","at":216,"delete":1,"insert":"2","wire":false}
+{"file":"main.tex","at":1055,"delete":1,"insert":"3","wire":true}
+{"revert":1}
+{"file":"main.tex","at":739,"delete":0,"insert":"}","wire":false}
+{"file":"main.tex","at":60,"delete":0,"insert":"x","wire":false}
+{"file":"main.tex","at":91,"delete":0,"insert":" adipiscing sed elit do elit do ipsum","wire":true}
+{"file":"frames.tex","at":596,"delete":95,"insert":"","wire":true}
+"#;
+    let src = manifest.join("tests/fuzz-fixtures/beamer-tikz");
+    if let Err(e) = edit_fuzz::replay_interleaved(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+}
+
 /// The pdfTeX host under the edit fuzz (`edit_fuzz`): a scratch compile is
 /// a fresh host's, of a copy of the directory.
 struct PdftexFuzz;
