@@ -179,9 +179,11 @@ impl Log {
         self.eq_old.clear();
     }
 
-    /// Whether the events `a..b` are all kept.
+    /// Whether the events `a..b` are all kept. (A page checkpoint taken
+    /// after the log stopped records its length, which is where it stopped:
+    /// a range that ends there may have lost events, so it is not whole.)
     pub fn whole(&self, a: usize, b: usize) -> bool {
-        a <= b && b <= self.ev.len() && self.full_at.is_none_or(|f| f >= b)
+        a <= b && b <= self.ev.len() && self.full_at.is_none_or(|f| f > b)
     }
 }
 
@@ -766,6 +768,28 @@ mod tests {
             slot,
             w,
         }
+    }
+
+    #[test]
+    fn a_log_that_stopped_is_not_whole_to_a_later_checkpoint() {
+        // (lane fuzz-xe: a TikZ-heavy document filled the log before its
+        // last pages; their checkpoints recorded the length it stopped at,
+        // and the range to them passed as whole, so reads it dropped there
+        // were missed and the jump kept the old run's value)
+        let mut log = Log {
+            on: true,
+            ..Log::default()
+        };
+        for k in 0..CAP {
+            log.push(ev(DEFINE | GLOBAL, 0, k as i32));
+        }
+        assert_eq!(log.full_at, None);
+        assert!(log.whole(0, CAP));
+        // a read past the cap is dropped; a later checkpoint records CAP
+        log.push(ev(READ, 0, 0));
+        assert_eq!(log.full_at, Some(CAP));
+        assert!(!log.whole(0, log.ev.len()));
+        assert!(log.whole(0, CAP - 1));
     }
 
     #[test]
