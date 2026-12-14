@@ -1659,8 +1659,16 @@ impl Obs {
     /// open there, or a later read before `until`, the journal's index)
     /// that a command of the new run (an external effect it made since its
     /// restart: one not in the old run's list) has rewritten since the old
-    /// run read it, if any. Not the edited files (`changed`, test (b) and
-    /// the edits' remap) nor those the runs write (test (b')).
+    /// run read it, if any. Not those the runs write (test (b')).
+    ///
+    /// The files changed when the compile began (`changed`) are checked too:
+    /// `Session::changes` set their journal entries to the disk then (the
+    /// signature, and the content or hash), so this compares the disk now
+    /// with the disk at the start. The edits' remap (test (a)) describes
+    /// the file as it was at the start; one a command of the new run then
+    /// rewrote (a `.ind` already changed when the compile began, which the
+    /// new run's makeindex writes again) is not that file any more. An
+    /// edited source, which nothing rewrites during a compile, still passes.
     fn rewritten_since_read(
         &self,
         o: &ExtRecord,
@@ -1681,10 +1689,7 @@ impl Obs {
         let outs = system::outputs_since(0);
         let skip = |p: &str| {
             let n = norm(p);
-            p.is_empty()
-                || self.changed.iter().any(|c| norm(c) == n)
-                || self.old_outputs.contains(&n)
-                || outs.iter().any(|x| norm(x) == n)
+            p.is_empty() || self.old_outputs.contains(&n) || outs.iter().any(|x| norm(x) == n)
         };
         let all = &self.old_journal_all;
         let open = o.files.iter().filter_map(|f| match &f.stream {
@@ -1706,7 +1711,12 @@ impl Obs {
                 StatSig::of(&r.path).as_ref() == Some(&r.stat)
                     || std::fs::read(&r.path)
                         .ok()
-                        .is_some_and(|d| crate::persist::hash128(&d) == r.hash)
+                        .is_some_and(|d| match &r.content {
+                            // (a user's file: `changes` keeps its content and
+                            // zeroes the hash)
+                            Some(c) => c.as_slice() == d.as_slice(),
+                            None => crate::persist::hash128(&d) == r.hash,
+                        })
             });
             if !same {
                 return Some(r.path.clone());
