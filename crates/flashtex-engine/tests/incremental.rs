@@ -2319,7 +2319,9 @@ fn an_edit_carried_in_a_box_register_skips_the_test_sure_to_fail() {
         s.push_str("\\end{document}\n");
         s
     };
-    let mut h = Host::start(&e, &dir);
+    // (no checkpoints spaced in engine time: which pages are tested
+    // depends on where the restart is)
+    let mut h = Host::start_env(&e, &dir, UNTIMED);
     for k in 0..4 {
         let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("alpha"))], "settle");
         if r.contains("\"mode\":\"unchanged\"") || k == 3 {
@@ -2328,11 +2330,23 @@ fn an_edit_carried_in_a_box_register_skips_the_test_sure_to_fail() {
     }
     // (the first edit's old pages come from a run without tests, which
     // took no prints)
-    let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("aplha"))], "first edit");
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("aplha"))],
+        "first edit",
+    );
     assert!(r.contains("\"mode\":\"incremental\""), "first edit: {r}");
     assert_eq!(field(&r, "tests"), "3", "first edit: {r}");
     // (the same letters: no character newly used in the font)
-    let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("lapha"))], "second edit");
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("lapha"))],
+        "second edit",
+    );
     assert!(r.contains("\"mode\":\"incremental\""), "second edit: {r}");
     assert_eq!(field(&r, "converged_at"), "5", "second edit: {r}");
     assert_eq!(field(&r, "tests"), "1", "second edit: {r}");
