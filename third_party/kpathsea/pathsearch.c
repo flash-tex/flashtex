@@ -36,6 +36,14 @@
 #include <sys/stat.h>   /* for stat bits */
 #endif
 
+#ifdef __APPLE__ /* FlashTeX change (2026-12-12): see casefold_absent.  */
+#include <errno.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #ifdef WIN32
 #undef fputs
 #undef puts
@@ -147,13 +155,65 @@ typedef string (*readable_file_fn_type) (kpathsea, string);
    necessary, given all the other levels of caching (disk, memory, cpu)
    that are going on these days.  */
 
+/* FlashTeX change (2026-12-12): whether the listing below could find
+   nothing for BASE in DIR, known without reading DIR: where DIR is on a
+   local APFS or HFS+ volume that compares names case-insensitively
+   (pathconf's _PC_CASE_SENSITIVE is 0), BASE is ASCII, and no entry is
+   under BASE (lstat says ENOENT). The listing looks for an entry equal to
+   BASE under strcasecmp, which in the "C" locale this process runs in
+   (nothing in the engine, its host or kpathsea calls setlocale) folds
+   ASCII letters only, and for an ASCII BASE leaves the bytes of an entry
+   matching it ASCII too; on such a volume names equal up to the case of
+   ASCII letters name one entry, which lstat finds (a dangling symbolic link
+   too: lstat does not follow it). So none matches, and the answer is NULL,
+   as the listing gives. A cold open made ~300 lookups before its first
+   page, each of which listed the working directory here after not finding
+   the name in it (~11 us; these checks take under 1 us). Anything else
+   (another volume, a case-sensitive one, a name that is not ASCII, an
+   entry under the name, an error) is listed, as upstream does.  */
+#ifdef __APPLE__
+static boolean
+casefold_absent (const_string dir, const_string base)
+{
+  struct statfs fs;
+  struct stat st;
+  string path;
+  const unsigned char *c;
+  boolean absent;
+  for (c = (const unsigned char *) base; *c; c++) {
+    if (*c >= 0x80)
+      return false;
+  }
+  if (statfs (dir, &fs) != 0 || !(fs.f_flags & MNT_LOCAL)
+      || (strcmp (fs.f_fstypename, "apfs") != 0 && strcmp (fs.f_fstypename, "hfs") != 0))
+    return false;
+  if (pathconf (dir, _PC_CASE_SENSITIVE) != 0)
+    return false;
+  path = concat3 (dir, DIR_SEP_STRING, base);
+  absent = lstat (path, &st) != 0 && errno == ENOENT;
+  free (path);
+  return absent;
+}
+#endif
+
+/* FlashTeX change (2026-12-12): casefold_readable_file's body, which
+   lists the directory whatever casefold_absent says where SHORTCUT is
+   false (flashtex_casefold_probe).  */
 static string
-casefold_readable_file (kpathsea kpse, string name)
+casefold_search (kpathsea kpse, string name, boolean shortcut)
 {
   string ret = NULL;
   const_string this_base_name = xbasename (name);
   string this_dir_name = xdirname (name);
-  DIR *thisdir = opendir (this_dir_name);
+  DIR *thisdir;
+
+#ifdef __APPLE__
+  thisdir = shortcut && casefold_absent (this_dir_name, this_base_name)
+            ? NULL : opendir (this_dir_name);
+#else
+  (void) shortcut;
+  thisdir = opendir (this_dir_name);
+#endif
   
 #ifdef KPSE_DEBUG
   if (KPATHSEA_DEBUG_P (KPSE_DEBUG_SEARCH)) {
@@ -196,6 +256,38 @@ casefold_readable_file (kpathsea kpse, string name)
     fputc ('\n', stderr);    
   }
   return ret;
+}
+
+static string
+casefold_readable_file (kpathsea kpse, string name)
+{
+  return casefold_search (kpse, name, true);
+}
+
+/* FlashTeX change (2026-12-12): for the resolver's tests: whether
+   casefold_absent holds for NAME (*ABSENT), and whether the search gives
+   the same with the shortcut as by listing (the return value, 1 or 0).  */
+int
+flashtex_casefold_probe (void *k, const char *name, int *absent)
+{
+  kpathsea kpse = (kpathsea) k;
+  string a = xstrdup (name), b = xstrdup (name);
+  string fast = casefold_search (kpse, a, true);
+  string listed = casefold_search (kpse, b, false);
+  int same = (fast == NULL) == (listed == NULL)
+             && (fast == NULL || strcmp (fast, listed) == 0);
+#ifdef __APPLE__
+  string dir = xdirname (name);
+  *absent = casefold_absent (dir, xbasename (name));
+  free (dir);
+#else
+  *absent = 0;
+#endif
+  free (fast);
+  free (listed);
+  free (a);
+  free (b);
+  return same;
 }
 #endif /* KPSE_CASEFOLDING_SEARCH */
 

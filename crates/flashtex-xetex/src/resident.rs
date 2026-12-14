@@ -366,6 +366,9 @@ pub struct Spec {
     /// The document's persisted S₀ (`crate::s0file`): a run with no kept
     /// state for its command starts from it when it holds.
     pub s0_file: Option<PathBuf>,
+    /// What an incremental client holds (`crate::out::FrameDigests`): the
+    /// run sends only the page and form frames it does not.
+    pub held: Option<crate::out::HeldFrames>,
 }
 
 /// Where a run started.
@@ -1098,13 +1101,25 @@ impl Engine {
         // the first lookup since S₀ that finds something else now (of
         // those before the newest page checkpoint: the later ones are
         // made again whatever the restart)
+        // A lookup the journal lists more than once is made again once, as
+        // the pdfTeX engine's `changes` does: what it finds now is one
+        // answer, compared with what each listing found. (fontspec asks
+        // for `FONT.fontspec` at every font selection: a polyglossia
+        // document's keystroke made the same failed search hundreds of
+        // times, a fifth of its compile.)
         let upto = self.pages.iter().map(|c| c.reads.1).max().unwrap_or(0);
+        let mut again: HashMap<(&str, Format, Option<bool>), Option<String>> = HashMap::new();
         let lookup = j.lookups[s0.reads.1.min(j.lookups.len())
             ..upto
                 .min(j.lookups.len())
                 .max(s0.reads.1.min(j.lookups.len()))]
             .iter()
-            .position(|l| flashtex_engine::system::lookup_again(l) != l.found)
+            .position(|l| {
+                let now = again
+                    .entry((l.name.as_str(), l.format, l.must_exist))
+                    .or_insert_with(|| flashtex_engine::system::lookup_again(l));
+                *now != l.found
+            })
             .map(|i| s0.reads.1 + i);
         Some(Changes { files, lookup })
     }
@@ -1527,6 +1542,7 @@ impl Engine {
                 spec.dl,
                 spec.font_formats,
                 Some(self.font_cache.clone()),
+                spec.held,
             );
             o.compress = !spec.preview;
             Box::new(o)

@@ -39,3 +39,22 @@ final class PaletteImageSpaceTests: XCTestCase {
         XCTAssertEqual(try samples("gray8.png").colorSpace, CGColorSpaceCreateDeviceGray())
     }
 }
+
+/// A PNG of 1 bit per sample (grey line art, a two-colour palette) is
+/// drawn as Core Graphics draws pdfTeX's `/BitsPerComponent 1` image: high
+/// quality interpolation and antialiased edges; deeper images keep
+/// `.default`. The drawing itself is checked by the preview-parity sweep
+/// (pv-images page 5).
+final class OneBitImageTests: XCTestCase {
+    func testOneBitPNGsAreDrawnWithHighQualityInterpolation() throws {
+        func image(_ name: String) throws -> DL3RenderImage {
+            let info: DL3JSON = .object(["id": .int(1), "key": .string(UUID().uuidString), "type": .string("png"),
+                                         "file": .string(PaletteImageSpaceTests.images.appendingPathComponent(name).path)])
+            return try DL3RenderImage.load(info).get()
+        }
+        XCTAssertEqual(try image("gray1.png").interpolation, .high)
+        for name in ["gray8.png", "pal4.png", "pal8.png", "rgb8.png"] {
+            XCTAssertEqual(try image(name).interpolation, .default, name)
+        }
+    }
+}

@@ -636,6 +636,21 @@ pub struct AlphaFile {
 }
 
 impl AlphaFile {
+    /// An output file open at the run's `exit` (`exit_process`), flushed:
+    /// cut to its logical end, as its close would (`cut_to_logical`). C's
+    /// file, truncated at its open, ends at the last byte written; a
+    /// resident run restored from a checkpoint writes over the old run's
+    /// bytes, which only the cut takes off.
+    pub fn cut_at_exit(&mut self) {
+        if self.output.is_some() {
+            if let Some(p) = &self.path {
+                if logical_len(p).is_some() {
+                    cut_to_logical(p);
+                }
+            }
+        }
+    }
+
     /// The file opened, as the run opened it (`crate::lineshift`).
     pub fn opened_path(&self) -> Option<&str> {
         self.path.as_deref()
@@ -2146,6 +2161,19 @@ pub fn find_file(name: &str, format: Format) -> Option<String> {
     p
 }
 
+/// `kpse_find_file(name, format, true)`, as web2c's `open_input` asks for
+/// every file but a TeX input: when the file is not found, kpathsea runs
+/// the format's mktex script (`mktextfm` for a font metric file), takes
+/// what it made, and notes a failure in `missfont.log`. For the XeTeX
+/// port's `open_input` (this engine's own is `Globals::input_path`).
+pub fn find_file_must_exist(name: &str, format: Format) -> Option<String> {
+    let p = resolve_ex(name, format, true);
+    if let Some(p) = &p {
+        read_set_open(p);
+    }
+    p
+}
+
 /// A format file: the resolver's search path first (`TEXFORMATS`, which
 /// starts with the current directory, so a format a build made for itself
 /// wins, as with pdfTeX), then `FLASHTEX_FORMATS` (a colon-separated list
@@ -2396,7 +2424,7 @@ pub fn recorder_record_input(name: &str) {
 /// first lookup of a TFM, PK, GF or OFM file reads every `texfonts.map` on
 /// the font map path (fontmap.c's `read_all_maps`, from tex-file.c's
 /// `target_fontmaps`), once per process.
-fn recorder_fontmaps() {
+pub fn recorder_fontmaps() {
     static LISTED: AtomicBool = AtomicBool::new(false);
     if !fontmaps_due(&LISTED, run().recorder) {
         return;
@@ -2455,6 +2483,18 @@ fn recorder_line(prefix: &str, listed: &str) {
         let _ = writeln!(rec.file, "{prefix} {listed}");
         let _ = rec.file.flush();
     }
+}
+
+/// lib/openclose.c's `recorder_record_output` alone, for the XeTeX port's
+/// `open_output` (which notes the write itself): an `OUTPUT` line.
+pub fn recorder_record_output(name: &str) {
+    recorder_line("OUTPUT", name);
+}
+
+/// `recorder_change_filename(new_name)` for the XeTeX port's `open_log_file`
+/// (the `.fls` takes the job's name; with `-output-directory`, there).
+pub fn recorder_rename(new_name: &str) {
+    recorder_change_filename(new_name)
 }
 
 /// `recorder_change_filename`.
@@ -2724,18 +2764,59 @@ fn run_popen(cmd: &str, read: bool) -> Option<std::process::Child> {
     }
 }
 
+/// `fopen(name, "w")` on a file name's own bytes (Unix); elsewhere, where a
+/// path is not bytes, the name with replacement characters.
+fn create_by_bytes(name: &[u8]) -> Option<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        File::create(std::ffi::OsStr::from_bytes(name)).ok()
+    }
+    #[cfg(not(unix))]
+    {
+        File::create(String::from_utf8_lossy(name).as_ref()).ok()
+    }
+}
+
 impl Globals {
-    /// `name_of_file`, trimmed. `name_length` is authoritative when set, but
-    /// §51 opens the pool file without setting it.
+    /// `name_of_file`. `name_length` is authoritative when set, but §51
+    /// opens the pool file without setting it: then the blank-padded buffer
+    /// is trimmed. A name with its length set keeps its spaces, as the C
+    /// string does: `\openin1={ b}` looks for ` b.tex`, not `b.tex`.
     /// Its bytes are the file system's (UTF-8 names come out as they went
     /// in); a name that is not UTF-8 is read with replacement characters.
+    ///
+    /// This is the name as web2c's C side sees it (`nameoffile + 1`, a C
+    /// string), so it ends at a NUL (`^^@`) in the name: pdfTeX's
+    /// `\input b^^@zz` reads `b.tex`, `\openout1=w^^@x.tex` writes `w`, and
+    /// `\openin1=^^@x` opens what the empty name opens. The string TeX
+    /// itself keeps (and prints, as in `\openout1 = `w^^@x.tex'`) is whole.
     fn raw_file_name(&self) -> String {
         let raw: &[u8] = if self.name_length > 0 {
             &self.name_of_file[..self.name_length as usize]
         } else {
             &self.name_of_file[..]
         };
-        String::from_utf8_lossy(raw).trim().to_string()
+        let raw = raw.split(|&b| b == 0).next().unwrap_or_default();
+        let s = String::from_utf8_lossy(raw);
+        if self.name_length > 0 {
+            s.into_owned()
+        } else {
+            s.trim().to_string()
+        }
+    }
+
+    /// `name_of_file`'s bytes, trimmed as [`Self::raw_file_name`] trims
+    /// them, when they are not UTF-8 (a Latin-1 `^^e9` in `\openout`); None
+    /// for a UTF-8 name.
+    fn non_utf8_file_name(&self) -> Option<Vec<u8>> {
+        let raw: &[u8] = if self.name_length > 0 {
+            &self.name_of_file[..self.name_length as usize]
+        } else {
+            &self.name_of_file[..]
+        };
+        let raw = raw.trim_ascii();
+        std::str::from_utf8(raw).is_err().then(|| raw.to_vec())
     }
 
     /// Split off a `tex.web` device name (§§514, 520: `TeXinputs:`,
@@ -2883,22 +2964,43 @@ impl Globals {
             s.clone()
         };
         let absolute = name.starts_with('/');
+        // A name that is not UTF-8 is opened by its bytes, as web2c's
+        // fopen opens it (#2298): macOS's file systems refuse it (EILSEQ),
+        // so pdfTeX says `I can't write on file', and Linux creates it. The
+        // bookkeeping below names it with replacement characters.
+        let raw = if cfg!(feature = "tex82") {
+            None
+        } else {
+            self.non_utf8_file_name()
+        };
+        let create = |prefix: Option<&str>, fname: &str| match &raw {
+            Some(r) => {
+                let mut b = prefix
+                    .map(|p| format!("{p}/").into_bytes())
+                    .unwrap_or_default();
+                b.extend_from_slice(r);
+                create_by_bytes(&b)
+            }
+            None => File::create(fname).ok(),
+        };
         let mut fname = name.clone();
         let out_dir = run().output_directory;
+        let mut prefix = None;
         if let Some(dir) = &out_dir {
             if !absolute {
                 fname = format!("{dir}/{name}");
+                prefix = Some(dir.as_str());
             }
         }
         file_trace(|| format!("openout {fname} disk {:?}", disk_len(&fname)));
         keep_instance(&fname, &out_key(&fname));
         before_truncate(&fname);
-        let mut f = File::create(&fname).ok();
+        let mut f = create(prefix, &fname);
         if f.is_none() && !absolute {
             // (the hosts: `chapters/one.aux` under the output directory, #1654)
             if let Some(dir) = &out_dir {
                 if make_output_subdir(dir, &name) {
-                    f = File::create(&fname).ok();
+                    f = create(prefix, &fname);
                 }
             }
         }
@@ -2907,7 +3009,7 @@ impl Globals {
                 fname = format!("{out}/{name}");
                 keep_instance(&fname, &out_key(&fname));
                 before_truncate(&fname);
-                f = File::create(&fname).ok();
+                f = create(Some(&out), &fname);
             }
         }
         if f.is_some() {
@@ -3864,6 +3966,13 @@ pub fn exit_process(g: &mut Globals, code: i32) -> ! {
     g.log_file.flush();
     for f in g.write_file.iter_mut() {
         f.flush();
+    }
+    // (an exit closes no file: the log and the `\write` files a restored
+    // run wrote over an old run's end keep that end unless cut here --
+    // `pdftex_fail`'s log after its last line, lane edit-fuzz)
+    g.log_file.cut_at_exit();
+    for f in g.write_file.iter_mut() {
+        f.cut_at_exit();
     }
     g.dvi_file.flush();
     #[cfg(not(feature = "tex82"))]
@@ -5025,9 +5134,43 @@ pub struct ReadLog {
     /// it still holds the entry; an entry it does not know is added again,
     /// which only makes the check stricter).
     dir_at: std::sync::Arc<std::collections::HashMap<String, usize>>,
+    /// The names in the working directory just before the run's first
+    /// external command (`\write18`, a pipe), `None` before one ran (or
+    /// when the directory could not be listed): what [`ReadLog::scratch`]
+    /// tells a command's scratch file by.
+    pub shell_before: Option<std::sync::Arc<std::collections::HashSet<String>>>,
 }
 
 impl ReadLog {
+    /// Whether `path`, which the run read, is a scratch file of the
+    /// external commands it ran (minted's `_<hash>.config.minted`, which
+    /// `latexminted config` writes, the run `\input`s and `latexminted
+    /// cleanconfig` deletes): a file directly in the working directory that
+    /// was not there before the run's first external command, that the run
+    /// never opened for output, and that is gone now. The run found nothing
+    /// there before its commands ran and leaves nothing there: as latexmk
+    /// sees it (a source's state before the run against after it), the file
+    /// did not change, and a run of the same tracked inputs makes and reads
+    /// it again the same way. What it held came from the commands, whose
+    /// inputs are the run's own files (tracked) and what no journal tracks
+    /// for any command (DESIGN.md §4.5: a command is an L3 barrier).
+    pub fn scratch(&self, path: &str) -> bool {
+        let Some(before) = self.shell_before.as_ref() else {
+            return false;
+        };
+        let name = path.strip_prefix("./").unwrap_or(path);
+        if name.is_empty() || name.contains('/') || name.contains(std::path::MAIN_SEPARATOR) {
+            return false;
+        }
+        !before.contains(name)
+            && std::fs::symlink_metadata(name).is_err()
+            && !self
+                .outputs
+                .iter()
+                .any(|o| o.strip_prefix("./").unwrap_or(o) == name)
+            && known_content(path).is_none()
+    }
+
     /// `dir`'s entries, lower-cased (case-folded: `lookupproof::fold`) and
     /// sorted, listed once (a directory listed under the same signature
     /// before, by this run or an earlier one, is not listed again:
@@ -5573,6 +5716,16 @@ fn note_barrier(kind: &str) {
     READS.with(|r| {
         if let Some(log) = r.borrow_mut().as_mut() {
             log.barriers.push(kind.to_string());
+            if log.shell_before.is_none() {
+                // (once a run, before its first command: `ReadLog::scratch`)
+                log.shell_before = std::fs::read_dir(".").ok().map(|d| {
+                    std::sync::Arc::new(
+                        d.filter_map(|e| e.ok())
+                            .map(|e| e.file_name().to_string_lossy().into_owned())
+                            .collect(),
+                    )
+                });
+            }
         }
     })
 }
