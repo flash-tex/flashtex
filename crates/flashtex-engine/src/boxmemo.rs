@@ -163,6 +163,9 @@ pub struct Stats {
     /// many differed.
     pub full_verified: u64,
     pub full_differences: u64,
+    /// The word space's checkpoints at the end of the run: the full
+    /// verification leaves none of its own (#2141).
+    pub checkpoints_at_end: u64,
     /// Control sequences a replay entered again (`Op::NewCs`, §12.3).
     pub entered: u64,
     /// K3's macro bodies compared token by token, the comparisons §12.4's
@@ -513,6 +516,24 @@ struct Entry {
     voids: Vec<i32>,
     /// `line` when the recording read `\inputlineno` (LaTeX's `\begin`).
     line: Option<i32>,
+    /// When the call ran the page builder (any caller: `\par`, `\penalty`,
+    /// a box, ...): whether contributions waited at the call. With
+    /// none it did nothing (with some the recording is refused:
+    /// `flashtex_bm_build_page`), so the entry holds only in the same case
+    /// (lane AUDIT-MATH: a replay over waiting ones left them off the page,
+    /// and `\pagetotal` after it was the normal path's of before them).
+    contrib: Option<bool>,
+    /// `font_ptr` at the recording: an offer needs at least as many fonts.
+    /// The first font made at a number leaves the fonts' version alone
+    /// (`flashtex_bm_font_new`), so a state before it and one after it
+    /// share a version, and a call can find a font without reading `eqtb`:
+    /// pdfTeX's expansion finds `cmr10+10` through its parent's
+    /// `pdf_font_elink` (`get_expand_font`). After an edit's restore took
+    /// that font away, the normal path makes it again and the replay did
+    /// not, so the next font made took its number (x-review on #2272). With
+    /// as many fonts or more, every font up to this number is the one the
+    /// recording saw: another font made at one of them is a version change.
+    font_ptr: i32,
     /// Foreign box registers read for their dimensions or kind, and those
     /// moved into the output (the holes, in order): by `box_key`.
     kb: Vec<(i32, Vec<i32>)>,
@@ -618,6 +639,10 @@ struct Rec {
     /// what the call put there.
     gwritten: HashSet<RegId>,
     line_read: bool,
+    /// The call ran the page builder (`flashtex_bm_build_page`), and
+    /// whether contributions waited at the call (`Entry::contrib`).
+    built_page: bool,
+    contrib_waits: bool,
     /// The box registers that hold a box the call put there (or made void
     /// by moving its box out): read, they are the call's own, not inputs.
     boxes: HashSet<i32>,
@@ -632,6 +657,11 @@ struct Rec {
     /// A foreign box register just fetched, waiting for what is done with
     /// it (`flashtex_bm_box_use`): (register, box).
     pending_box: Option<(i32, i32)>,
+    /// A register the call wrote, just fetched, whose box is or holds a
+    /// hole: only its dimensions, a test or a move may follow (`\copy`
+    /// would read the hole's contents, which the key does not hold).
+    /// (register, whether its box is the hole itself)
+    pending_own: Option<(i32, bool)>,
     kb: Vec<(i32, Vec<i32>)>,
     /// (register, box node, key) of each box moved out of a foreign register
     holes: Vec<(i32, i32, Vec<i32>)>,
@@ -738,6 +768,19 @@ fn with_config<R>(f: impl FnOnce(&Config) -> R) -> R {
 
 pub fn mode() -> Mode {
     with_config(|c| c.mode)
+}
+
+/// BOX-MEMO off on this thread from now on, whatever the environment says
+/// (`crate::incr`: a compile that read a destination's unset words after a
+/// replay is redone from scratch without it, and the session keeps it off,
+/// so that the next compile does not redo itself again; lane REVIEW).
+pub fn disable() {
+    with_config(|_| ());
+    CONFIG.with(|c| {
+        if let Some(c) = c.borrow_mut().as_mut() {
+            c.mode = Mode::Off;
+        }
+    });
 }
 
 /// Macros BOX-MEMO records anywhere, not only in an edit's window (§6), and
@@ -916,6 +959,36 @@ thread_local! {
     /// is never replaced: a version that no font made at `f` has changed
     /// then says that `f`, if it is there, is this font.
     static FONT_FIRST: RefCell<HashMap<i32, i32>> = RefCell::new(HashMap::new());
+}
+
+/// The number that names a font identifier's name `name`: the same number
+/// for the same characters and another for any others (an interned table,
+/// as `next_version`'s is: a string's number in the pool names it in one
+/// timeline only, and no hash stands for a key, BOX-MEMO.md §3).
+fn font_name_number(name: &[i32]) -> i32 {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static TABLE: Mutex<Option<HashMap<Box<[i32]>, i32>>> = Mutex::new(None);
+    let mut t = TABLE.lock().unwrap_or_else(|e| e.into_inner());
+    let t = t.get_or_insert_with(HashMap::new);
+    let n = t.len() as i32;
+    *t.entry(name.into()).or_insert(n)
+}
+
+thread_local! {
+    /// The name the first font made at each font number on this thread got,
+    /// by its number (`font_name_number`; `Globals::flashtex_bm_font_named`).
+    /// An entry is never replaced: a version in which no font made at `f`
+    /// was named otherwise says that `f`, if it is there, has this name.
+    ///
+    /// Nor is the table cleared (`flashtex_bm_loaded` included): the
+    /// versions (`next_version`'s table) and the store outlive a document,
+    /// so a second document on this thread whose first font at `f` gets
+    /// another name must count that as a rename, or one version would name
+    /// two states. That costs such a document a miss, never a wrong replay,
+    /// and the table holds at most one entry per font number (`font_max`).
+    static FONT_NAMED_FIRST: RefCell<std::collections::HashMap<i32, i32>> =
+        RefCell::new(std::collections::HashMap::new());
 }
 
 thread_local! {
@@ -1296,6 +1369,21 @@ fn pop_used_up(g: &mut Globals) {
     {
         g.end_token_list();
     }
+}
+
+/// A stored image was put into `g`: the host's S₀ or S₁, read from a file
+/// that any process may have written (`host::read_s0`,
+/// `host::s1::File::load_into`). The image holds its writer's version
+/// words, and a version is a number of the process that took it
+/// (`fresh_version` counts from 1 in each): here it would be equal to a
+/// version this process gives another state, the first font change after
+/// an open at the latest (it gave `next_version` its first number, which
+/// was the stored one's), and a call recorded before the change replayed
+/// after it. So the state just read is named afresh, before its checkpoint
+/// is taken: nothing this process recorded describes it (lane F-FONTKEY).
+pub fn opened(g: &mut Globals) {
+    g.bm_font_version = fresh_version();
+    g.bm_hyph_version = fresh_version();
 }
 
 pub fn after_restore(g: &mut Globals) {
@@ -2509,6 +2597,36 @@ impl Globals {
         self.bm_with_rec(|r| r.packed = true);
     }
 
+    /// A recording ran the page builder (changes/boxmemo.ch, at `build_page`'s
+    /// start): every caller, `\\par` (tex.web §1091, §1094), `\\penalty`
+    /// (§1103), a box (§1076), an insertion (§1100), `\\end` (§1054). With
+    /// nothing waiting on the contribution list it does nothing, and the
+    /// entry holds only where nothing waits at the call (`Entry::contrib`;
+    /// REVIEW-4 on #2544: a `\\penalty0` call recorded over none replayed
+    /// as nothing over a waiting `\\vskip`). With something waiting,
+    /// whoever put it there, the recording is refused: what the page builder
+    /// does with it depends on the page so far and on the items after it,
+    /// which no key holds, and it may do nothing visible to the end check
+    /// (x-review on #2544: a lone waiting `\\kern` stays where it is; glue
+    /// or a penalty the call adds is discarded on an empty page, and
+    /// `\\lastpenalty` keeps the discarded one).
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_build_page(&mut self) {
+        // (first: the refusal's entry is keyed by `contrib` too, so it
+        // does not turn away the same call where nothing waits)
+        self.bm_with_rec(|r| r.built_page = true);
+        if self.bm_contrib_waits() {
+            self.bm_abort("Page");
+        }
+    }
+
+    /// Whether contributions wait on the main vertical list's contribution
+    /// list (`link(contrib_head)`), at whatever level the call runs.
+    fn bm_contrib_waits(&self) -> bool {
+        self.bm_link(CONTRIB_HEAD) != k::null
+    }
+
     /// A recording ended a paragraph (`end_graf` set `error_count` to 0;
     /// changes/boxmemo.ch): its entry is replayed only while the count is 0.
     #[cold]
@@ -2665,6 +2783,61 @@ impl Globals {
         k
     }
 
+    /// Font `f`'s identifier is about to be named by string `t`
+    /// (changes/boxmemo.ch: `\\font`, `\\letterspacefont` and
+    /// `\\pdfcopyfont`, before they write `eqtb[font_id_base+f]` and
+    /// `font_id_text(f)`; lane AUDIT-MATH). The name is what `\\string`,
+    /// `\\meaning` and every printed token list show for the token
+    /// `\\the\\font` makes, and no `eqtb` entry holds it: `\\font\\b=cmr10`
+    /// after `\\font\\a=cmr10` finds the font loaded and renames it
+    /// (tex.web §1260, §1257), and a `\\font` whose file is not found
+    /// renames the null font. So a name that changes is a change of the
+    /// fonts, named by the font and the new name's characters.
+    ///
+    /// A font being made (its identifier is no `set_font` yet) had no name
+    /// to read. The first one made at each number on this thread leaves the
+    /// version alone, as its making does; one made there under another name
+    /// (an edit's restore took the first away, and the run after it named
+    /// the font otherwise) is a change, so that two states with one version
+    /// have the same names at the same numbers.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_font_named(&mut self, f: i32, t: i32) {
+        let p = k::font_id_base + f;
+        let id = font_name_number(self.bm_str(t));
+        if self.bm_eq(p).hh().b0() != k::set_font {
+            let first = FONT_NAMED_FIRST.with(|m| *m.borrow_mut().entry(f).or_insert(id) == id);
+            if first {
+                return;
+            }
+        } else if self.bm_str(self.hash[(p - k::hash_base) as usize].rh()) == self.bm_str(t) {
+            return;
+        }
+        self.bm_font_version = next_version(self.bm_font_version, [-4, f, id, 0]);
+        // A replay redoes a call's `eqtb` defines but not `font_id_text(f)`
+        // nor this move of the version (REVIEW-4 of #2518): a call that
+        // renames a font is not recorded, nor is an intrinsic hook's run.
+        if self.bm_rec_on {
+            self.bm_abort("FontName");
+        }
+        if self.intr_rec_on {
+            self.flashtex_intr_abort(6);
+        }
+    }
+
+    /// The characters of string `t` (none for a number that names no
+    /// string).
+    fn bm_str(&self, t: i32) -> &[i32] {
+        if t < 0 || t >= self.str_ptr {
+            return &[];
+        }
+        let (a, b) = (
+            self.str_start[t as usize] as usize,
+            self.str_start[t as usize + 1] as usize,
+        );
+        &self.str_pool[a..b]
+    }
+
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_font_changed(&mut self) {
@@ -2696,6 +2869,10 @@ impl Globals {
             return;
         }
         let m = mode();
+        // (switched off on this thread since the engine started: `disable`)
+        if m == Mode::Off {
+            return;
+        }
         ST.with(|s| s.borrow_mut().stats.offers += 1);
         // preconditions (K6). `error_count` (BOX-MEMO.md §17, errors): a
         // call that ends a paragraph (a `\parbox`, a `\vbox` of text) sets
@@ -2724,6 +2901,8 @@ impl Globals {
         // the state: an offer that hits builds no key.
         let hash = key_hash(&k1, &ctx, &[], &[]);
         let k4_now = self.bm_k4();
+        // contributions wait in the main vertical list (`Entry::built_page`)
+        let contrib_waits = self.bm_contrib_waits();
         // (the most recent variant whose whole key holds; whether one held
         // up to K3 or K7 but not them)
         ST.with(|s| {
@@ -2757,6 +2936,8 @@ impl Globals {
                     || e.ctx != ctx
                     || e.k4 != k4_now
                     || !e.line.is_none_or(|l| l == self.line)
+                    || !e.contrib.is_none_or(|w| w == contrib_waits)
+                    || self.font_ptr < e.font_ptr
                 {
                     continue;
                 }
@@ -2940,10 +3121,13 @@ impl Globals {
             kr: vec![],
             gwritten: HashSet::new(),
             line_read: false,
+            built_page: false,
+            contrib_waits: self.bm_contrib_waits(),
             boxes: HashSet::new(),
             box_stack: vec![],
             gboxes: vec![],
             pending_box: None,
+            pending_own: None,
             kb: vec![],
             holes: vec![],
             ops: vec![],
@@ -2986,7 +3170,7 @@ impl Globals {
         let Some(rec) = rec else { return };
         if rec.verify.is_some() {
             if let Some(fv) = FULL.with(|f| f.borrow_mut().take()) {
-                self.retain_checkpoints(&|id| id != fv.ck);
+                self.drop_checkpoint(fv.ck);
             }
         }
         if dbg {
@@ -3058,6 +3242,8 @@ impl Globals {
                     trailer: None,
                     voids: rec.voids,
                     line: rec.line_read.then_some(self.line),
+                    contrib: rec.built_page.then_some(rec.contrib_waits),
+                    font_ptr: rec.start.fonts.0,
                     fast: vec![],
                     new_cs: vec![],
                     last_link: None,
@@ -3206,19 +3392,26 @@ impl Globals {
     /// about a third of an edited page's instructions there (lane
     /// EDITED-PAGE). A read past the call anywhere else -- a primitive's
     /// look-ahead, a macro's parameters, an expansion's scan -- still
-    /// abandons it (`flashtex_bm_next`).
+    /// abandons it, here: `get_next` goes on to read the token after the
+    /// call. `flashtex_bm_next`'s level test alone missed one that came
+    /// from a parameter of the macro the call is in (`\\let#1= ` as the
+    /// body's end, called as `\\measure\\x#1`, expl3's `\\cs_set_eq:NN`): its
+    /// `out_param` pushes the argument's list at the body's old level, and
+    /// the recording took the value `\\let` read there as its own (lane
+    /// AUDIT-MATH).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_popped(&mut self) {
         let Some(base) = self.bm_with_rec(|r| r.base) else {
             return;
         };
-        if self.input_ptr < base
-            && self.bm_at_switch
-            && self.expand_depth_count == 0
-            && self.scanner_status == k::normal
-        {
-            self.bm_finish(None);
+        if self.input_ptr < base {
+            if self.bm_at_switch && self.expand_depth_count == 0 && self.scanner_status == k::normal
+            {
+                self.bm_finish(None);
+            } else {
+                self.bm_abort("Level");
+            }
         }
     }
 
@@ -3643,7 +3836,7 @@ impl Globals {
     #[inline(never)]
     pub fn flashtex_bm_box(&mut self, n: i32) {
         let pending = self
-            .bm_with_rec(|r| r.pending_box.is_some())
+            .bm_with_rec(|r| r.pending_box.is_some() || r.pending_own.is_some())
             .unwrap_or(false);
         if pending {
             // the previous fetch was not a dimension, a test or a move: the
@@ -3652,6 +3845,23 @@ impl Globals {
         }
         let written = self.bm_with_rec(|r| r.boxes.contains(&n)).unwrap_or(false);
         if written {
+            let holes: Vec<i32> = self
+                .bm_with_rec(|r| r.holes.iter().map(|h| h.1).collect())
+                .unwrap_or_default();
+            let p = self.bm_box_value(n);
+            if !holes.is_empty() && p != 0 {
+                // (`\\setbox2\\box9` makes the hole itself the register's box)
+                let own = if holes.contains(&p) {
+                    Some((n, true))
+                } else if self.bm_holds_hole(p, &holes) {
+                    Some((n, false))
+                } else {
+                    None
+                };
+                if own.is_some() {
+                    self.bm_with_rec(|r| r.pending_own = own);
+                }
+            }
             return;
         }
         let p = self.bm_box_value(n);
@@ -3666,17 +3876,57 @@ impl Globals {
         self.bm_with_rec(|r| r.pending_box = Some((n, p)));
     }
 
+    /// `flush_node_list` frees box `p` during a recording. A hole freed
+    /// leaves its address to the next node of its size: a box the call then
+    /// makes there would be taken for the hole at the end, and a replay
+    /// would splice the register's box in its place (lane DRAFTS-BM2).
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_free_box(&mut self, p: i32) {
+        let hole = self
+            .bm_with_rec(|r| r.holes.iter().any(|h| h.1 == p))
+            .unwrap_or(false);
+        if hole {
+            self.bm_abort("HoleFreed");
+        }
+    }
+
     /// The box register a recording just fetched is used: `k` 1 for a
     /// dimension (`\wd` & co.), 2 for a test (`\ifvoid`, `\ifhbox`), 3 for a
-    /// move (`\box`, which voids the register).
+    /// move (`\box`, which voids the register), 4 for a move of its list
+    /// (`\unhbox`, `\unvbox`, which void it too).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_box_use(&mut self, n: i32, k: i32) {
+        // (a register the call wrote, holding a hole: a move takes the hole
+        // node along, its contents unread)
+        if let Some(Some((m, is_hole))) = self.bm_with_rec(|r| r.pending_own.take()) {
+            if m != n || (is_hole && k == 4) {
+                // (`\\unhbox` of the hole itself moves its list into the
+                // output: the contents, which the key does not hold)
+                self.bm_abort("BoxContent");
+            } else if k == 3 && self.cur_list.mode_field.abs() == k::mmode {
+                // (into a formula: as for a foreign box, below)
+                self.bm_abort("MathHole");
+            }
+            return;
+        }
         let Some(Some((m, p))) = self.bm_with_rec(|r| r.pending_box.take()) else {
             return;
         };
-        if m != n {
+        // a foreign box's list moved into the call's output is its contents,
+        // which the key does not hold
+        if m != n || k == 4 {
             return self.bm_abort("BoxContent");
+        }
+        // A box moved into a formula becomes a noad's `sub_box`, and
+        // `mlist_to_hlist` reads more of it than the key holds: `clean_box`
+        // takes it as it is and "simplifies a trivial box" by its list (a
+        // character and a kern: the kern is freed, tex.web §721), and
+        // `make_scripts` and `make_op` change its width and shift (§756,
+        // §750); `rebox` frees it
+        if k == 3 && self.cur_list.mode_field.abs() == k::mmode {
+            return self.bm_abort("MathHole");
         }
         let key = self.bm_box_key(p);
         self.bm_with_rec(|r| {
@@ -3688,6 +3938,33 @@ impl Globals {
                 r.kb.push((n, key));
             }
         });
+    }
+
+    /// Whether box `p` holds one of `holes` anywhere in its lists (the
+    /// lists `boxfrag` takes: a box's, a glue's leaders, a discretionary's).
+    fn bm_holds_hole(&self, p: i32, holes: &[i32]) -> bool {
+        let mut stack = vec![self.mem[(p + 5) as usize].hh().rh()];
+        while let Some(mut q) = stack.pop() {
+            while q != 0 {
+                if q < self.hi_mem_min {
+                    let t = self.mem[q as usize].hh().b0();
+                    if t == k::hlist_node || t == k::vlist_node || t == k::unset_node {
+                        if holes.contains(&q) {
+                            return true;
+                        }
+                        stack.push(self.mem[(q + 5) as usize].hh().rh());
+                    } else if t == k::glue_node {
+                        stack.push(self.mem[(q + 1) as usize].hh().rh());
+                    } else if t == k::disc_node {
+                        let d = self.mem[(q + 1) as usize].hh();
+                        stack.push(d.lh());
+                        stack.push(d.rh());
+                    }
+                }
+                q = self.mem[q as usize].hh().rh();
+            }
+        }
+        false
     }
 
     /// What a box's surroundings can see of it without reading its
@@ -3824,6 +4101,23 @@ impl Globals {
         }
     }
 
+    /// `pop_nest`, during a recording: the call leaves its own semantic
+    /// level. Abandoned there, not at the end: `init_math` on an empty
+    /// paragraph pops it and `push_math` pushes the display at the same
+    /// level, and `after_math` appends the display to the list below and
+    /// `resume_par` pushes the paragraph again (tex.web §1145, §1199,
+    /// §1200), so the end saw the level, the mode and the tail as at the
+    /// start and committed a call without its display (#2495).
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_pop_nest(&mut self) {
+        let n = self.nest_ptr;
+        let below = self.bm_with_rec(|r| n < r.start.nest_ptr).unwrap_or(false);
+        if below {
+            self.bm_abort("OuterList");
+        }
+    }
+
     /// `main_control` at `reswitch`, and `prefixed_command`, during a
     /// recording.
     #[cold]
@@ -3841,6 +4135,16 @@ impl Globals {
             }
         }
         let outer = self.bm_with_rec(|r| r.start.nest_ptr).unwrap_or(i32::MAX);
+        // a list below the call's level is the current one again: the call
+        // ended its own paragraph (`end_graf` popped it), and whatever runs
+        // now writes to an outer list. `new_graf` sets that list's
+        // `prev_graf` to 0 and may append `\parskip` to it, and its
+        // `push_nest` can get the same head back from `get_avail`, so
+        // `nest_ptr`, the mode and `tail` at the end may all match the
+        // start (#2449)
+        if outer != i32::MAX && self.nest_ptr < outer {
+            return self.bm_abort("OuterList");
+        }
         let ok = if c == k::extension {
             [
                 k::open_node,
@@ -3879,18 +4183,85 @@ impl Globals {
         .contains(&c)
         {
             false
+        } else if (c == k::par_end || c == k::math_shift)
+            && self.nest_ptr == outer
+            && self.cur_list.mode_field == k::hmode
+        {
+            // the paragraph the call was made in ends (`end_graf`, or a
+            // display's `line_break`, tex.web §1096, §1145): `pop_nest`
+            // frees its head, which the next paragraph's `push_nest` takes
+            // back from `get_avail`, so the end check would find the same
+            // list where its lines and `\\parskip` went to the enclosing
+            // one (#2268). (In a paragraph the call may append nothing, so
+            // this costs no replay.)
+            false
         } else if c == k::leader_ship {
             chr != k::a_leaders - 1
-        } else if c == k::remove_item || c == k::set_aux {
+        } else if c == k::remove_item || c == k::set_aux || c == k::above {
+            // `\over`, `\atop`, `\above` and the `\...withdelims` forms
+            // (`math_fraction`, tex.web §1181) at the call's own level set
+            // `incompleat_noad` and move the list so far into the
+            // numerator: on an empty list `tail = head` before and after,
+            // so `bm_finish` sees no change, and a replay drops the
+            // fraction (#2556)
             self.nest_ptr > outer
-        } else if c == k::make_box {
-            if chr == k::vsplit_code {
-                false
-            } else if chr == k::last_box_code {
-                self.nest_ptr > outer
-            } else {
-                true
-            }
+        } else if c == k::limit_switch || c == k::sup_mark || c == k::sub_mark {
+            // (lane AUDIT-MATH) in the list the call began in, these change
+            // the node before the call in place: `\\limits` its subtype
+            // (tex.web §1159), a script its field (§1176), filled while the
+            // tail stays where it was. In a math list a call appends nothing
+            // (`bm_finish`), so that node is always the outer one
+            self.nest_ptr > outer
+        } else if c == k::ital_corr {
+            // ... and `\\/` reads it (§1113): the italic correction of the
+            // character the list ends with, before the call unless the call
+            // appended the tail itself (it removes none at its own level)
+            let start_tail = self.bm_with_rec(|r| r.start.tail).unwrap_or(0);
+            self.nest_ptr > outer || self.cur_list.tail_field != start_tail
+        } else if (c == k::spacer || c == k::ex_space)
+            && self.nest_ptr == outer
+            && self.cur_list.mode_field.abs() == k::hmode
+            && self
+                .bm_eq(INT_BASE + k::pdf_adjust_interword_glue_code)
+                .int()
+                > 0
+        {
+            // `append_normal_space` widens the glue by the code of the
+            // character at `tail` (or before an auto kern, through
+            // `save_tail`). While the tail is still the one from before the
+            // call, neither that node nor its kind is in the key, so even a
+            // recording whose tail is no character would replay wrongly
+            // after one (`\\pdfadjustinterwordglue` itself is in K2)
+            self.bm_with_rec(|r| r.start.tail) != Some(self.cur_list.tail_field)
+        } else {
+            // (`\\lastbox` and `\\vsplit`: `flashtex_bm_begin_box`, which
+            // `\\setbox`, `\\raise` and the other box contexts reach too)
+            true
+        };
+        if !ok {
+            self.bm_abort("Command");
+        }
+    }
+
+    /// `begin_box`, during a recording, for every box context: a command
+    /// (`\\lastbox`), `\\setbox`, `\\raise` and kin, `\\leaders`. `\\vsplit`
+    /// is refused; `\\lastbox` may take a box only off a list the call made
+    /// (tex.web §1080: the box leaves the list, and `\\setbox` may free it
+    /// at the end of a group).
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_begin_box(&mut self) {
+        let outer = self.bm_with_rec(|r| r.start.nest_ptr).unwrap_or(i32::MAX);
+        let ok = if self.cur_chr == k::vsplit_code {
+            false
+        } else if self.cur_chr == k::last_box_code {
+            // nor a hole: it would go into a register the call wrote,
+            // whose contents the call may then read (`\\copy`)
+            let t = self.cur_list.tail_field;
+            self.nest_ptr > outer
+                && !self
+                    .bm_with_rec(|r| r.holes.iter().any(|h| h.1 == t))
+                    .unwrap_or(false)
         } else {
             true
         };
@@ -3975,7 +4346,7 @@ impl Globals {
             // paragraph, no page builder
             Some("OuterList")
         } else if self
-            .bm_with_rec(|r| r.pending_box.is_some())
+            .bm_with_rec(|r| r.pending_box.is_some() || r.pending_own.is_some())
             .unwrap_or(false)
         {
             Some("BoxContent")
@@ -4050,6 +4421,17 @@ impl Globals {
             let holes: Vec<i32> = rec.holes.iter().map(|h| h.1).collect();
             if end.tail == start.tail {
                 return self.bm_abort_taken(rec, "Hole");
+            }
+            // A replay splices in the register's box of the moment as it is
+            // (`frag_make`), so the normal path must have left the hole as
+            // the key saw it: `box_end` shifts a box moved by `\raise`,
+            // `\lower`, `\moveleft` or `\moveright` (tex.web §1076)
+            if rec
+                .holes
+                .iter()
+                .any(|(_, p, key)| self.bm_box_key(*p) != *key)
+            {
+                return self.bm_abort_taken(rec, "HoleChanged");
             }
             let first = self.bm_link(start.tail);
             match self.frag_take(first, 0, &holes, &rec.new_objs) {
@@ -4250,6 +4632,8 @@ impl Globals {
                 trailer,
                 voids: rec.voids,
                 line: rec.line_read.then_some(line),
+                contrib: rec.built_page.then_some(rec.contrib_waits),
+                font_ptr: rec.start.fonts.0,
                 fast: compress_groups(&rec.ops),
                 new_cs: rec
                     .ops
@@ -4481,7 +4865,7 @@ impl Globals {
         })();
         self.best_page_break = bpb;
         let ck = fv.ck;
-        self.retain_checkpoints(&|id| id != ck);
+        self.drop_checkpoint(ck);
         let fail = with_config(|c| c.verify_fail);
         ST.with(|s| {
             let mut s = s.borrow_mut();
@@ -4614,6 +4998,11 @@ impl Globals {
             ))
         });
         let (ops, last_badness, rs_locs) = taken?;
+        // (the call's scratch nodes are neither made nor freed: the
+        // variable-size memory may then hold, where the normal path left
+        // them, other words; a destination's unset words show them,
+        // `pdftex::garbage`, lane REVIEW)
+        crate::pdftex::set_garbage(true);
         // the body, used up: as `get_next` pops it
         self.end_token_list();
         // the L5 read-set (DESIGN.md §5.5), as D9's `intr_report_reads`
@@ -4733,6 +5122,8 @@ impl Globals {
 
     /// The end of the run: the statistics.
     pub fn flashtex_bm_finish(&mut self) {
+        let n = self.arena.checkpoint_ids().len() as u64;
+        ST.with(|s| s.borrow_mut().stats.checkpoints_at_end = n);
         write_stats(true);
     }
 }

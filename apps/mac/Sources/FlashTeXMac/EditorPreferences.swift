@@ -34,6 +34,7 @@ import SwiftUI
 /// | `completionPopup`       | nothing in AppKit; `CompletingTextView.requestCompletion` reads the flag |
 /// | `spellCheck`            | nothing here; `LaTeXSpellChecker` observes the flag                      |
 /// | `followCaretInPreview`  | nothing in AppKit; `CaretFollow` reads the flag before each follow        |
+/// | `highlightCaretInPreview` | the preview panes mark the caret again (`EngineV3CaretMark.enabled`)   |
 /// | `relativeLineNumbers`   | `LineNumberGutter.relativeLineNumbers` on the scroll view's ruler         |
 /// | `autosave`              | nothing here; `ShellModel.scheduleAutosave` reads the flag                |
 /// | `environmentRules`      | nothing in AppKit; the Return key, environment completions, Wrap in     |
@@ -103,6 +104,7 @@ final class EditorPreferences {
         var spellCheck: Bool
         var vimKeybindings: Bool
         var followCaretInPreview: Bool
+        var highlightCaretInPreview: Bool
         var relativeLineNumbers: Bool
         var autosave: Bool
         var environmentRules: EnvironmentEditingRules
@@ -132,7 +134,7 @@ final class EditorPreferences {
     static let defaultSnapshot = Snapshot(
         fontFamily: nil, fontSize: 13, lineWrapping: true, tabWidth: 4, indentStyle: .spaces,
         appearance: .system, autoCloseBraces: true, completionPopup: true, spellCheck: true,
-        vimKeybindings: false, followCaretInPreview: true, relativeLineNumbers: false, autosave: true,
+        vimKeybindings: false, followCaretInPreview: true, highlightCaretInPreview: true, relativeLineNumbers: false, autosave: true,
         environmentRules: .conventional, codeThemeID: EditorColorTheme.defaultID, themeOverrides: .init(),
         lineHeight: Double(lineHeightMultiple), ligatures: true, showLineNumbers: true, highlightCurrentLine: true,
         showInvisibles: false, conceal: .default)
@@ -148,7 +150,7 @@ final class EditorPreferences {
 
     enum Key: String, CaseIterable {
         case fontFamily, fontSize, lineWrapping, tabWidth, indentStyle, appearance, autoCloseBraces, completionPopup, spellCheck
-        case vimKeybindings, followCaretInPreview, relativeLineNumbers, autosave, environmentRules
+        case vimKeybindings, followCaretInPreview, highlightCaretInPreview, relativeLineNumbers, autosave, environmentRules
         case codeThemeID, themeOverrides, lineHeight, ligatures, showLineNumbers, highlightCurrentLine, showInvisibles
         case conceal
         case checkForUpdatesAutomatically, lastUpdateCheck, skippedUpdateVersion
@@ -275,6 +277,19 @@ final class EditorPreferences {
     var followCaretInPreview: Bool {
         get { access(keyPath: \.followCaretInPreview); return storage.followCaretInPreview }
         set { update(\.followCaretInPreview, \.followCaretInPreview, newValue, key: .followCaretInPreview) }
+    }
+
+    /// Whether the preview marks the caret: a band over its line, its glyph
+    /// tinted and a caret bar (EngineV3CaretMark.swift). Independent of
+    /// `followCaretInPreview` (scrolling). Default ON: the "you are here"
+    /// the v2 pane always showed; the owner asked for it to be toggleable.
+    var highlightCaretInPreview: Bool {
+        get { access(keyPath: \.highlightCaretInPreview); return storage.highlightCaretInPreview }
+        set {
+            let changed = storage.highlightCaretInPreview != newValue
+            update(\.highlightCaretInPreview, \.highlightCaretInPreview, newValue, key: .highlightCaretInPreview)
+            if changed { NotificationCenter.default.post(name: EngineV3CaretMark.preferenceChanged, object: nil) }
+        }
     }
 
     /// Vim's hybrid line numbering in the gutter: the caret's line keeps its
@@ -411,6 +426,7 @@ final class EditorPreferences {
                  indentStyle: indentStyle, appearance: appearance, autoCloseBraces: autoCloseBraces,
                  completionPopup: completionPopup, spellCheck: spellCheck,
                  vimKeybindings: vimKeybindings, followCaretInPreview: followCaretInPreview,
+                 highlightCaretInPreview: highlightCaretInPreview,
                  relativeLineNumbers: relativeLineNumbers, autosave: autosave, environmentRules: environmentRules,
                  codeThemeID: codeThemeID, themeOverrides: themeOverrides, lineHeight: lineHeight, ligatures: ligatures,
                  showLineNumbers: showLineNumbers, highlightCurrentLine: highlightCurrentLine, showInvisibles: showInvisibles,
@@ -568,6 +584,10 @@ final class EditorPreferences {
             s.followCaretInPreview = value
         } else { repairs.append(.followCaretInPreview) }
 
+        if let value = defaults.object(forKey: Key.highlightCaretInPreview.storageKey) as? Bool {
+            s.highlightCaretInPreview = value
+        } else { repairs.append(.highlightCaretInPreview) }
+
         if let value = defaults.object(forKey: Key.autosave.storageKey) as? Bool {
             s.autosave = value
         } else { repairs.append(.autosave) } // absent: new key, no prior explicit choice to preserve — default ON
@@ -633,6 +653,7 @@ final class EditorPreferences {
         indentStyle = d.indentStyle; appearance = d.appearance; autoCloseBraces = d.autoCloseBraces
         completionPopup = d.completionPopup; spellCheck = d.spellCheck
         vimKeybindings = d.vimKeybindings; followCaretInPreview = d.followCaretInPreview
+        highlightCaretInPreview = d.highlightCaretInPreview
         relativeLineNumbers = d.relativeLineNumbers; autosave = d.autosave; environmentRules = d.environmentRules
         codeThemeID = d.codeThemeID; themeOverrides = d.themeOverrides; lineHeight = d.lineHeight; ligatures = d.ligatures
         showLineNumbers = d.showLineNumbers; highlightCurrentLine = d.highlightCurrentLine; showInvisibles = d.showInvisibles
@@ -691,6 +712,7 @@ final class EditorPreferences {
         case .spellCheck: defaults.set(storage.spellCheck, forKey: k)
         case .vimKeybindings: defaults.set(storage.vimKeybindings, forKey: k)
         case .followCaretInPreview: defaults.set(storage.followCaretInPreview, forKey: k)
+        case .highlightCaretInPreview: defaults.set(storage.highlightCaretInPreview, forKey: k)
         case .relativeLineNumbers: defaults.set(storage.relativeLineNumbers, forKey: k)
         case .autosave: defaults.set(storage.autosave, forKey: k)
         case .environmentRules:
@@ -987,6 +1009,8 @@ struct EditorPreferencesView: View {
                     .accessibilityHint("Modal editing in the source editor: normal, insert and visual modes with Vim motions, operators and : commands; the status bar shows the mode. Also View > Toggle Vim Keybindings (⌃⌘V).")
                 Toggle("Preview follows the caret", isOn: $prefs.followCaretInPreview)
                     .accessibilityHint("While you edit, the preview scrolls to what you are changing — only when it is off screen, and not while you scroll the preview yourself. Command-Shift-J reveals the caret at any time.")
+                Toggle("Highlight the caret's line in the preview", isOn: $prefs.highlightCaretInPreview)
+                    .accessibilityHint("A faint band over the caret's line on the page, with a bar where you are typing. Independent of whether the preview follows the caret.")
                 ErrorLensPreferenceRows() // inline diagnostic text at line ends (ErrorLens.swift)
             }
             Section("Preview") {

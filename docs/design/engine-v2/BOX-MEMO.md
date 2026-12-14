@@ -204,11 +204,23 @@ later.
 - **The outer list.** Touching it at all: a node appended at the call's nest level, `\unskip`,
   `\unkern`, `\unpenalty` or `\lastbox` there, `\lastskip`, `\lastpenalty`, `\lastkern` or
   `\lastnodetype` read there, `\prevdepth`, `\spacefactor` or `\prevgraf` read or set at or below
-  it, or a mode change of that level.
+  it, or a mode change of that level. Any command run while a list below the call's level is the
+  current one, after the call ended its own paragraph (`\par\noindent` sets the enclosing vertical
+  list's `prev_graf` to 0 and may append `\parskip` there, with `nest_ptr`, the mode and `tail` back
+  as they were; #2449).
+  Leaving the call's nest level is refused where it happens
+  (`pop_nest`), even when the level is pushed again before the end: on an empty paragraph,
+  `init_math` pops it and `push_math` pushes the display at the same level, `after_math` appends the
+  display below and `resume_par` pushes the paragraph again, with the same head (#2495).
 - **The page builder.** `\pagegoal` and the other `\page...` dimensions, `\deadcycles`,
   `\insertpenalties`, `\interactionmode`. At the end, the page and contribution lists, `page_so_far`,
   `last_glue`/`last_penalty`/`last_kern`, `output_active` and `insert_penalties` must be as at the
   start.
+- **The paragraph it is in ending.** `\par`, or a display's `$$`, in the paragraph the call was made
+  in (lane AUDIT-GROUPS, #2268). `pop_nest` frees the paragraph's head, and the next paragraph's
+  `push_nest` takes the same node back from `get_avail`. The end check would then find the same list,
+  while the lines and `\parskip` went to the enclosing one. In a paragraph a call may append
+  nothing, so this costs no replay.
 - **Marks.** `\topmark` and its kind (D9's `Why::Mark`). A `\vsplit` that changes the split marks or
   e-TeX's `disc_ptr` (checked at the end).
 - **`last_item` reads outside an allowlist.** The allowlist: `\eTeXversion`, `\pdftexversion`, the
@@ -344,6 +356,12 @@ operations are all local (§11.2, MACRO-REPLAY revision 5's §11.5).
     from an old run that was not recording, so it does not converge there. That is conservative.
   - The version words are fresh numbers. The convergence test treats them as dead (`incr.rs`
     `dead_word`): the arrays they name are compared themselves.
+  - A version is a number of the process that took it (each process counts from 1). A stored S₀ or
+    S₁ holds its writer's, so a process that opens one names the state it read afresh
+    (`boxmemo::opened`, from `host::read_s0` and `host::s1::File::load_into`). Without that the
+    stored number was one this process gave another state, at the first font change after an open
+    at the latest, and a call recorded before the change replayed after it (lane F-FONTKEY; test
+    `a_stored_s0s_font_version_is_not_one_of_the_opening_process`).
 - **Checkpoints inside a recording are fine.** A segment or timed checkpoint in the middle of a
   recording is an ordinary checkpoint. A later restore to it finds `bm_rec_on` true and the Rust
   recorder gone, and `after_restore` clears the flag.
@@ -387,6 +405,14 @@ before it reads. Each item is cited:
   (§913–§918) each set it before reading it. Between two commands it is a dangling pointer to cells
   either path may have reused. The convergence test already treats `temp_head` and `backup_head`
   the same way.
+- `mlist_to_hlist`'s `cur_style`, `cur_size`, `cur_mu` and `mlist_penalties` (lane AUDIT-MATH),
+  held dead with `cur_mlist` (`iso.rs` `DEAD_SCALARS`):
+  - every caller sets `cur_style` and `mlist_penalties` right before the call: `after_math`
+    (§1194, §1196, §1199), `clean_box` (§720), and a nucleus's sub-mlist (§754);
+  - the conversion sets `cur_size` and `cur_mu` from `cur_style` (§703) before it reads them;
+  - all of this happens within the one command that ends the formula.
+
+  A replayed call that typesets a formula leaves them as the last formula *before* the call ended.
 
 Each of these was found by the verifier as a false positive on *Infinite Descent*. Once covered, 0
 differences remained.
@@ -503,6 +529,23 @@ How a draw call is recorded and replayed:
   - At replay, that node is spliced into the rebuilt fragment where the recording found it.
   - `\copy`, `\unhbox` and `\unvbox` of a box not made by the call abandon the recording, because
     they read its contents.
+  - So does anything else that reads the hole's contents or changes it, since a replay splices the
+    register's box in as it is (lane AUDIT-MATH):
+    - `\copy` or `\unhcopy` of a register the call wrote whose box is or holds the hole, and
+      `\unhbox` of the hole itself (`\setbox2\box9\unhbox2`);
+    - `\lastbox` taking the hole back off a list;
+    - the hole freed (`flush_node_list`, as when a register set to it or to a box around it is set
+      again): a box made later can take its address, and the end would take it for the hole
+      (lane DRAFTS-BM2);
+    - a hole the normal path left with other dimensions or another shift than the key's
+      (`\raise`, `\lower`, `\moveleft` and `\moveright` set its shift in `box_end`, tex.web
+      §1076);
+    - a box moved in math mode. It becomes a noad's `sub_box`: `make_scripts` widens and shifts
+      it (§756), `make_op` shifts it (§750), `clean_box` frees the kern of a box that is a
+      character and a kern (§721), and `rebox` frees it.
+
+    `\unhbox` and `\unvbox` of a box the call made around the hole still replay: they move the
+    hole node and don't read it.
 - **The rest of the outer list is untouched.** These are also recorded and replayed: `space_factor`
   (box_end sets it to 1000), the voided register, and the mode (unchanged).
 - **The page builder never runs.** In restricted horizontal mode it cannot.

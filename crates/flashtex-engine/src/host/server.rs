@@ -185,6 +185,10 @@ pub(crate) struct Conn {
     pub diag: bool,
     /// The client accepted `progress-v1`: it gets `PROGRESS` heartbeats (spec §6.8).
     pub progress: bool,
+    /// The client accepted `form-state`: its FORMs flagged INHERITS start
+    /// from where they are drawn (spec §4.3); without it, a stream that
+    /// relies on that comes INCOMPLETE.
+    pub form_state: bool,
     /// The client accepted `span-shift-v1`: moved lines reach it as
     /// `SPAN_SHIFT`s, not as every moved span re-declared (spec §5.3.1).
     pub span_shift: bool,
@@ -817,6 +821,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
     // HELLO
     let diag;
     let progress;
+    let form_state;
     let span_shift;
     let shading;
     let profile;
@@ -844,6 +849,10 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
             progress = j.get("accept").and_then(Json::as_array).is_some_and(|a| {
                 a.iter()
                     .any(|x| x.as_str() == Some(flashtex_display_list::PROGRESS_CAPABILITY))
+            });
+            form_state = j.get("accept").and_then(Json::as_array).is_some_and(|a| {
+                a.iter()
+                    .any(|x| x.as_str() == Some(flashtex_display_list::accept::FORM_STATE))
             });
             span_shift = j.get("accept").and_then(Json::as_array).is_some_and(|a| {
                 a.iter()
@@ -901,6 +910,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
         minor,
         diag,
         progress,
+        form_state,
         span_shift,
         shading,
     });
@@ -935,7 +945,15 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
                     run.cancel();
                 }
                 if req.get("export").and_then(Json::as_bool) == Some(true) {
-                    match start_export(cfg, &out, &req, id, conn.diag, conn.shading) {
+                    match start_export(
+                        cfg,
+                        &out,
+                        &req,
+                        id,
+                        conn.diag,
+                        conn.shading,
+                        conn.form_state,
+                    ) {
                         Ok(run) => export = Some(run),
                         Err(e) => error(&out, req.int_field("id"), "request", &e),
                     }
@@ -1488,6 +1506,7 @@ fn start_export(
     conn: u64,
     diag: bool,
     shading: bool,
+    form_state: bool,
 ) -> Result<Running, String> {
     let id = req.int_field("id").ok_or("COMPILE needs an integer id")?;
     let job = Job::parse(req, conn)?;
@@ -1504,11 +1523,15 @@ fn start_export(
         .env("FLASHTEX_DISPLAY_LIST_FONT_FORMATS", font_formats.join(","))
         .env(
             "FLASHTEX_DISPLAY_LIST_ACCEPT",
-            if shading {
-                flashtex_display_list::accept::SHADING
-            } else {
-                ""
-            },
+            [
+                (shading, flashtex_display_list::accept::SHADING),
+                (form_state, flashtex_display_list::accept::FORM_STATE),
+            ]
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, a)| *a)
+            .collect::<Vec<_>>()
+            .join(","),
         )
         // (as the resident engine: `system::make_output_subdir`, #1654)
         .env(crate::system::OUTPUT_SUBDIRS_ENV, "1")
@@ -1721,6 +1744,14 @@ pub(crate) fn diagnostics(r: impl BufRead, out: &Out, id: i64, root: &Path) -> u
         }
         if let Some(msg) = l.strip_prefix("! ") {
             send_d("error", None, None, msg.to_string());
+            n += 1;
+            continue;
+        }
+        // pdfTeX's fatal error (`pdftex_fail`: no PDF is produced, e.g. a
+        // full disk's `fwrite() failed`, #2218), as diag-v1 reads it
+        // (`diag::scan_terminal`)
+        if l.starts_with("!pdfTeX error") {
+            send_d("error", None, None, l.trim_start_matches('!').to_string());
             n += 1;
             continue;
         }
