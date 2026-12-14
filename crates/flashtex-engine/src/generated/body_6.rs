@@ -7525,6 +7525,9 @@ impl Globals {
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
+            if self.bm_rec_on {
+                self.flashtex_bm_build_page();
+            }
             if ((__av_mem[crate::ix::U((contrib_head) as usize)].hh().rh() == null) || self.output_active) {
                 break 'l_exit_f;
             }
@@ -9326,6 +9329,9 @@ impl Globals {
                                     }
                                 }
                             }
+                        }
+                        if self.bm_rec_on {
+                            self.flashtex_bm_box_use(self.cur_val, 4i32);
                         }
                         self.free_node(p, box_node_size);
                     }
