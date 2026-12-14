@@ -276,7 +276,7 @@ const HALF_SHIFT: [u32; 4] = [0, 24, 16, 0];
 const HALF_MASK: [u32; 4] = [0, u32::MAX, u32::MAX, u32::MAX];
 
 /// The half at `b[p..]` with tag `t`.
-#[inline]
+#[inline(always)]
 fn get_half(b: &[u8], p: usize, t: usize) -> u32 {
     match b.get(p..p + 4) {
         // one load and two shifts, whatever the width
@@ -285,13 +285,19 @@ fn get_half(b: &[u8], p: usize, t: usize) -> u32 {
             let s = HALF_SHIFT[t];
             (((raw << s) as i32 >> s) as u32) & HALF_MASK[t]
         }
-        // the last bytes of the log
-        None => match t {
-            0 => 0,
-            1 => b[p] as i8 as i32 as u32,
-            2 => i16::from_le_bytes([b[p], b[p + 1]]) as i32 as u32,
-            _ => u32::from_le_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]]),
-        },
+        None => get_half_at_end(b, p, t),
+    }
+}
+
+/// `get_half` in the last bytes of the log.
+#[cold]
+#[inline(never)]
+fn get_half_at_end(b: &[u8], p: usize, t: usize) -> u32 {
+    match t {
+        0 => 0,
+        1 => b[p] as i8 as i32 as u32,
+        2 => i16::from_le_bytes([b[p], b[p + 1]]) as i32 as u32,
+        _ => u32::from_le_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]]),
     }
 }
 
@@ -368,44 +374,60 @@ impl Delta {
     /// them to `done`. Applied from the oldest log on, this leaves each word
     /// at its value at the oldest log's checkpoint.
     ///
+    /// Most deltas a rewind meets hold no word not done yet (a chunk
+    /// written on every page: its oldest log gave every word the later ones
+    /// hold), and `done` holds their mask already: that test is inlined into
+    /// the callers' loops, the walk (`apply_needed`) is not.
+    ///
     /// # Safety
     /// `dst` points at CHUNK_WORDS writable words.
-    #[inline]
+    #[inline(always)]
     unsafe fn apply_under(&self, bytes: &[u8], dst: *mut u64, done: &mut [u64; MASK_WORDS]) {
         let need = [self.mask[0] & !done[0], self.mask[1] & !done[1]];
         if need[0] | need[1] != 0 {
-            // Walk the words in order up to the last one needed, decoding
-            // only those (the others' sizes come from their nibbles).
-            let n = self.len();
-            let tags = self.at as usize;
-            let mut p = tags + n.div_ceil(2);
-            let mut i = 0usize;
-            for mw in 0..MASK_WORDS {
-                let mut m = self.mask[mw];
-                let mut left = need[mw];
-                while left != 0 {
-                    let b = m.trailing_zeros();
-                    let t = (bytes[tags + i / 2] >> ((i & 1) * 4)) as usize & 15;
-                    if left >> b & 1 == 1 {
-                        *dst.add(mw * 64 + b as usize) = get_word(bytes, p, t);
-                        left &= left - 1;
-                    }
-                    p += NIBBLE_LEN[t];
-                    i += 1;
-                    m &= m - 1;
+            // SAFETY: the caller's.
+            unsafe { self.apply_needed(bytes, dst, need) };
+            done[0] |= self.mask[0];
+            done[1] |= self.mask[1];
+        }
+    }
+
+    /// `apply_under`'s writes: the words `need` (some of the mask's) into
+    /// `dst`.
+    ///
+    /// # Safety
+    /// `dst` points at CHUNK_WORDS writable words.
+    #[inline(never)]
+    unsafe fn apply_needed(&self, bytes: &[u8], dst: *mut u64, need: [u64; MASK_WORDS]) {
+        // Walk the words in order up to the last one needed, decoding
+        // only those (the others' sizes come from their nibbles).
+        let n = self.len();
+        let tags = self.at as usize;
+        let mut p = tags + n.div_ceil(2);
+        let mut i = 0usize;
+        for mw in 0..MASK_WORDS {
+            let mut m = self.mask[mw];
+            let mut left = need[mw];
+            while left != 0 {
+                let b = m.trailing_zeros();
+                let t = (bytes[tags + i / 2] >> ((i & 1) * 4)) as usize & 15;
+                if left >> b & 1 == 1 {
+                    *dst.add(mw * 64 + b as usize) = get_word(bytes, p, t);
+                    left &= left - 1;
                 }
-                i += m.count_ones() as usize;
-                if mw + 1 < MASK_WORDS && need[mw + 1] != 0 {
-                    // the skipped rest of this mask word: their sizes
-                    let skip = m.count_ones() as usize;
-                    for k in i - skip..i {
-                        p += NIBBLE_LEN[(bytes[tags + k / 2] >> ((k & 1) * 4)) as usize & 15];
-                    }
+                p += NIBBLE_LEN[t];
+                i += 1;
+                m &= m - 1;
+            }
+            i += m.count_ones() as usize;
+            if mw + 1 < MASK_WORDS && need[mw + 1] != 0 {
+                // the skipped rest of this mask word: their sizes
+                let skip = m.count_ones() as usize;
+                for k in i - skip..i {
+                    p += NIBBLE_LEN[(bytes[tags + k / 2] >> ((k & 1) * 4)) as usize & 15];
                 }
             }
         }
-        done[0] |= self.mask[0];
-        done[1] |= self.mask[1];
     }
 }
 
@@ -580,40 +602,56 @@ fn rewound_until(
         let src = unsafe { std::slice::from_raw_parts(start(c), CHUNK_WORDS) };
         buf[i * CHUNK_WORDS..(i + 1) * CHUNK_WORDS].copy_from_slice(src);
     }
-    // the wanted chunks' bits (a test per entry), and each one's index in
-    // `cs` (a lookup per match, not a binary search)
-    let mut want = vec![0u64; nchunks.div_ceil(64)];
+    // each wanted chunk's index in `cs` plus one, 0 for the others (a
+    // lookup per entry, not a binary search)
     let mut slot = vec![0u32; nchunks];
     for (i, &c) in cs.iter().enumerate() {
-        set_bit(&mut want, c as usize);
-        slot[c as usize] = i as u32;
+        slot[c as usize] = i as u32 + 1;
     }
     let mut done = vec![[0u64; MASK_WORDS]; cs.len()];
+    // a sealed log's deltas with a word not done yet: (delta, index in `cs`)
+    let mut need: Vec<(u32, u32)> = Vec::new();
     for (k, log) in logs.iter().enumerate() {
         if k % STOP_LOGS == STOP_LOGS - 1 && stop() {
             return None;
         }
         for &(c, p) in &log.entries {
-            if bit(&want, c as usize) {
-                let i = slot[c as usize] as usize;
+            let s = slot[c as usize] as usize;
+            if s != 0 {
+                let i = s - 1;
                 // SAFETY: a slab chunk; a chunk of `buf`.
                 unsafe {
                     apply_whole_under(p, buf.as_mut_ptr().add(i * CHUNK_WORDS), &mut done[i])
                 };
             }
         }
-        for d in &log.deltas {
-            if bit(&want, d.c as usize) {
-                let i = slot[d.c as usize] as usize;
-                // SAFETY: a chunk of `buf`.
-                unsafe {
-                    d.apply_under(
-                        &log.bytes,
-                        buf.as_mut_ptr().add(i * CHUNK_WORDS),
-                        &mut done[i],
-                    )
-                };
+        // Most deltas of wanted chunks hold no word not done yet
+        // (`Delta::apply_under`): the scan only notes the others, and a
+        // second loop applies them, so that the scan's loop makes no call.
+        // A log holds each chunk once: no delta the scan meets changes what
+        // another one of the log needs. (On Infinite Descent x2's late page
+        // a convergence test meets 1.1 M deltas, 700,000 of wanted chunks,
+        // 35,000 of them with a word to write.)
+        need.clear();
+        for (j, d) in log.deltas.iter().enumerate() {
+            let s = slot[d.c as usize] as usize;
+            if s != 0 {
+                let dn = &done[s - 1];
+                if d.mask[0] & !dn[0] | d.mask[1] & !dn[1] != 0 {
+                    need.push((j as u32, s as u32 - 1));
+                }
             }
+        }
+        for &(j, i) in &need {
+            let (d, i) = (&log.deltas[j as usize], i as usize);
+            // SAFETY: a chunk of `buf`.
+            unsafe {
+                d.apply_under(
+                    &log.bytes,
+                    buf.as_mut_ptr().add(i * CHUNK_WORDS),
+                    &mut done[i],
+                )
+            };
         }
     }
     Some(buf)
