@@ -518,10 +518,10 @@ struct Entry {
     line: Option<i32>,
     /// When the call ran the page builder (any caller: `\par`, `\penalty`,
     /// a box, ...): whether contributions waited at the call. With
-    /// none it did nothing, and with some it moved them (a refusal), so the
-    /// entry holds only in the same case (lane AUDIT-MATH: a replay over
-    /// waiting ones left them off the page, and `\pagetotal` after it was
-    /// the normal path's of before them).
+    /// none it did nothing (with some the recording is refused:
+    /// `flashtex_bm_build_page`), so the entry holds only in the same case
+    /// (lane AUDIT-MATH: a replay over waiting ones left them off the page,
+    /// and `\pagetotal` after it was the normal path's of before them).
     contrib: Option<bool>,
     /// `font_ptr` at the recording: an offer needs at least as many fonts.
     /// The first font made at a number leaves the fonts' version alone
@@ -2600,14 +2600,25 @@ impl Globals {
     /// A recording ran the page builder (changes/boxmemo.ch, at `build_page`'s
     /// start): every caller, `\\par` (tex.web §1091, §1094), `\\penalty`
     /// (§1103), a box (§1076), an insertion (§1100), `\\end` (§1054). With
-    /// nothing waiting on the contribution list it does nothing, with
-    /// something waiting it moves it, so the entry holds only over the same
-    /// case (`Entry::contrib`; REVIEW-4 on #2544: a `\\penalty0` call recorded
-    /// over none replayed as nothing over a waiting `\\vskip`).
+    /// nothing waiting on the contribution list it does nothing, and the
+    /// entry holds only where nothing waits at the call (`Entry::contrib`;
+    /// REVIEW-4 on #2544: a `\\penalty0` call recorded over none replayed
+    /// as nothing over a waiting `\\vskip`). With something waiting,
+    /// whoever put it there, the recording is refused: what the page builder
+    /// does with it depends on the page so far and on the items after it,
+    /// which no key holds, and it may do nothing visible to the end check
+    /// (x-review on #2544: a lone waiting `\\kern` stays where it is; glue
+    /// or a penalty the call adds is discarded on an empty page, and
+    /// `\\lastpenalty` keeps the discarded one).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_build_page(&mut self) {
+        // (first: the refusal's entry is keyed by `contrib` too, so it
+        // does not turn away the same call where nothing waits)
         self.bm_with_rec(|r| r.built_page = true);
+        if self.bm_contrib_waits() {
+            self.bm_abort("Page");
+        }
     }
 
     /// Whether contributions wait on the main vertical list's contribution
