@@ -162,6 +162,26 @@ pub fn note_avl_key(h: u64) {
     with(|s| s.objs.push(h | 1 << 63));
 }
 
+/// For BOX-MEMO: how many object notes the journal holds since the last
+/// checkpoint (`objs_since`).
+pub fn objs_len() -> usize {
+    with(|s| s.objs.len())
+}
+
+/// For BOX-MEMO: the object notes made since there were `n` (a recorded
+/// call's), or `None` when a checkpoint took them meanwhile.
+pub fn objs_since(n: usize) -> Option<Vec<u64>> {
+    with(|s| s.objs.get(n..).map(|v| v.to_vec()))
+}
+
+/// For BOX-MEMO: a replay notes what its recorded call noted, as if the
+/// call had run (OBJ-RENUMBER's journal of the rows and keys it touched).
+pub fn renote(notes: &[u64]) {
+    if !notes.is_empty() {
+        with(|s| s.objs.extend_from_slice(notes));
+    }
+}
+
 /// OBJ-RENUMBER's note for an `avl` key `h` (as `note_avl_key` stores it).
 pub fn avl_note(h: u64) -> u64 {
     h | 1 << 63
@@ -230,7 +250,7 @@ pub fn unrecord(mut here: Vec<LineRead>, mut objs: Vec<u64>) {
 pub fn journal_mark() -> (u64, Vec<(i32, i32)>, bool) {
     with(|s| {
         (
-            s.taken + s.events.len() as u64 + s.objs.len() as u64,
+            s.taken + s.events.len() as u64,
             s.taints.iter().map(|t| (t.head, t.first)).collect(),
             s.confine || !s.def_reads.is_empty(),
         )
