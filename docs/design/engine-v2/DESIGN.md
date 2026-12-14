@@ -650,7 +650,10 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   to 31 s, not to typing speed. Reproduced at the host level (`dl3-keys --open-once
   --delay-ms 1500`: 21 s a key), the debug log says why: that pass has no pending branch
   (the complete run's checkpoints after S₀ are not kept when it starts), so there is no
-  checkpoint at the edit to go back to. Keeping them for this pass is the next step.
+  checkpoint at the edit to go back to. That is deliberate (`restore_discard` for a pass
+  that cannot converge): keeping them holds two runs' undo logs, 2 × 807 MB on a
+  1,072-page book. The next step needs a cheaper hold, such as only the checkpoints near
+  the pages on screen.
 - **Page-count shifts:** an edit that adds a page changes `\c@page` for the rest of
   the document, so the state never converges. That common case is handled by viewport
   first, not by convergence.
