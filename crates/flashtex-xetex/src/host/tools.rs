@@ -380,6 +380,18 @@ pub fn after_compile(
             ("BSTINPUTS", format!("{root}:{dir}:")),
             ("INDEXSTYLE", format!("{root}:{dir}:")),
         ];
+        // TeX Live's universal biber cannot unpack itself on macOS 26: run
+        // this machine's slice of it (`flashtex_engine::host::macho`).
+        let thin;
+        let prog = if r.tool == "biber" {
+            thin = flashtex_engine::host::macho::thin_program(
+                prog,
+                &flashtex_engine::host::macho::default_cache(),
+            );
+            &thin
+        } else {
+            prog
+        };
         let (code, ms) = run(
             prog,
             &r.argv,
