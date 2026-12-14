@@ -85,12 +85,17 @@ env:
 jobs:
   inputs:
     name: sweep inputs (display lists, PDFs; positions, P-T2)
-    runs-on: ubuntu-latest
+    # ubuntu-24.04, not ubuntu-latest: on the ubuntu-26.04 image (20261111)
+    # qpdf may not write under /Users/runner/work/_temp/dl3 (the path both
+    # runners share, above): "qpdf: open …/oracle.qdf.pdf: Permission
+    # denied" for every fixture (run 43747539888, job 132914053988). The last
+    # green inputs job (130170272972) ran on 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       # As ci.yml's engine-parity-hosted: texlive/texlive:latest-medium as of
-      # 2026-09-27 (TeX Live 2026, pdfTeX 1.40.29), pinned by digest.
-      TEXLIVE_IMAGE: texlive/texlive@sha256:961215b30a17099ee677cedbb9163fe755ebca1d7e8b0b9fa73248a2f53bd198
+      # 2026-12-06 (TeX Live 2026, pdfTeX 1.40.29; LaTeX 2026-11-01), pinned by digest.
+      TEXLIVE_IMAGE: texlive/texlive@sha256:30fe2ba10175996c10d72832a65e40efab83e97b622b2dec9a6bd769928b4608
       SOURCE_DATE_EPOCH: "0"
       FORCE_SOURCE_DATE: "1"
     outputs:

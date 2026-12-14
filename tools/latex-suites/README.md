@@ -172,6 +172,18 @@ copies each failing test's `.diff` into DIR (as
 test fails in several configs) right after its directory runs, before
 the next clean.
 
+## Totals on the 2026-11-01 pins (2026-12-12)
+
+On the board's pinned image (`texlive/texlive@sha256:eab4fd94…`, LaTeX 2026-11-01), on the
+NixOS PC: 1,732 executions; pdfTeX passes 1,693 and fails 39, and the engine (main
+`1ac9f7b25`) fails the same 39 with the same diffs (m3graphics001's differs only in the
+program path in pdfTeX's error line), 0 engine-only (`compare_failures.py` exit 0). Per dir:
+base 822/0, cyrillic 1/0, graphics@etex 32/0, tools 143/0, amsmath 45/0, firstaid 32/0,
+latex-lab 379/38, l3kernel 211/1, both backend rows 14/0. `EXPECTED-FAILURES.txt` lists the
+39 with their reasons. 33 latex-lab failures are one cause: the image's l3build runs
+`show-pdf-tags` only for a `--INSERT-PDF-TAGS <opts>|<file>` line, which the release's
+`support/regression-test.tex` does not write, so every "Show PDF Tags" test has an empty XML.
+
 ## Totals (reference engine, 2026-09-29)
 
 Per-dir check results, `--suite all` exit 0 (PASS/FAIL count unique test
@@ -314,7 +326,13 @@ per-engine diff scoping through it, `-c`/`-e` command shape).
 ## Pins
 
 `PINS.txt` holds `<repo> <tag> <sha>` for `latex2e`/`latex3`, matching the
-installed TeX Live (now: format `2025-11-01`, expl3 `2026-01-19`). `fetch.sh`
+board's pinned oracle, the `texlive/texlive` image that `p5-scoreboard.yml` and
+`nightly.yml` pin by digest (now: format `2026-11-01`, expl3 `2026-11-26`, image of
+2026-12-06; until 2026-12-12 they matched MacTeX's format `2025-11-01`, expl3
+`2026-01-19`). On a Mac whose MacTeX is older than the pins, `run.py`'s exit code
+against `EXPECTED-FAILURES.txt` does not describe that tree; the gate is
+`engine-parity.sh t2`, which compares the engine with the reference on the same
+tree (`compare_failures.py`). `fetch.sh`
 shallow-clones them into `.cache/` (git-ignored; never committed) and aborts
 on SHA mismatch. To bump: read the installed `\fmtversion` (`kpsewhich
 latex.ltx`) and `\ExplFileDate` (`kpsewhich expl3.sty`), find the matching

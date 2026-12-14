@@ -59,8 +59,9 @@ concurrency:
 
 env:
   # texlive/texlive:latest (scheme-full, no docs; TeX Live 2026, pdfTeX
-  # 1.40.29) as of 2026-10-04, pinned by its index digest.
-  BUNDLE_IMAGE: texlive/texlive@sha256:a7ae4dfa9d521b5db14446872fa488b839021d1f604d0a3c74461784895f2a67
+  # 1.40.29; LaTeX 2026-11-01 PL 0, expl3 2026-11-26) as of 2026-12-06, pinned
+  # by its index digest. Before: a7ae4dfa… of 2026-10-04 (LaTeX 2026-06-01).
+  BUNDLE_IMAGE: texlive/texlive@sha256:eab4fd9417b9cbbdf2bc4e74cba339b8430c74efe35232ec95eb648119ca5064
   # The same image, digests preserved (the publish job keeps it there).
   MIRROR: ghcr.io/flash-tex/texlive
 

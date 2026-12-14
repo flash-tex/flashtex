@@ -30,6 +30,8 @@ public enum DL3 {
     public static let progressCapability = "progress-v1"
     /// `HELLO.accept`: FORMs flagged INHERITS start from where they are drawn (spec §4.3).
     public static let formStateAccept = "form-state"
+    /// The `HELLO` `accept` entry for SHADING items (§4.8).
+    public static let shadingCapability = "shading"
     /// The host capability (`HELLO.capabilities`) for `TRIM`: the client
     /// sends TRIM only to a host that lists it.
     public static let trimCapability = "trim-v1"
@@ -163,6 +165,9 @@ public enum DL3Item: Equatable, Sendable {
     case span(UInt32)
     case textRender(UInt8)
     case unsupported(UInt32)
+    /// Paint the clip with the PDF shading `dict` (its dictionary as the
+    /// PDF has it) under matrix `matrix` (§4.8, `accept` `shading`).
+    case shading(matrix: UInt32, dict: [UInt8])
 }
 
 public struct DL3Stroke: Equatable, Sendable {
@@ -348,7 +353,7 @@ public struct DL3Page: Equatable, Sendable {
             switch it {
             case .path(let n), .clip(let n):
                 if Int(n) >= p.paths.count { throw DL3Error("item names path \(n) of \(p.paths.count)") }
-            case .matrix(let n), .image(_, let n), .form(_, let n):
+            case .matrix(let n), .image(_, let n), .form(_, let n), .shading(let n, _):
                 if Int(n) > p.matrices.count { throw DL3Error("item names matrix \(n) of \(p.matrices.count)") }
             case .unsupported(let n):
                 if Int(n) >= p.unsupported.count { throw DL3Error("item names unsupported entry \(n)") }
@@ -420,6 +425,10 @@ public struct DL3Page: Equatable, Sendable {
             case 0x0C: out.append(.span(try d.u32()))
             case 0x0D: out.append(.textRender(try d.u8()))
             case 0x0E: out.append(.unsupported(try d.u32()))
+            case 0x14:
+                let m = try d.u32()
+                let n = Int(try d.u32())
+                out.append(.shading(matrix: m, dict: Array(try d.take(n))))
             default: throw DL3Error("unknown item opcode 0x\(String(o, radix: 16))")
             }
         }

@@ -333,7 +333,7 @@ extension DL3Renderer {
         let p = prepared.page
         // (a turned page, `/Rotate`, is drawn whole: its tiles were never measured)
         guard p.quarterTurns == 0, p.box[0] == 0, p.box[1] == 0, !prepared.needsPDFFallback, finiteRules(prepared) else { return false }
-        return !p.items.contains { switch $0 { case .path, .clip, .image, .form: true; case .textRender(let m): m == 1 || m == 2; default: false } }
+        return !p.items.contains { switch $0 { case .path, .clip, .image, .form, .shading: true; case .textRender(let m): m == 1 || m == 2; default: false } }
     }
 
     /// Whether every RULE_GEOMETRY number of the page is finite (rules
@@ -395,7 +395,7 @@ extension DL3Renderer {
             case .glyph, .save, .restore, .fillColor, .strokeColor, .matrix, .span, .unsupported: continue
             case .rule(let kind, _, _, _, _): if kind != .fill { return false }
             case .textRender(let m): if m == 1 || m == 2 { return false }
-            case .path, .clip, .image, .form: return false
+            case .path, .clip, .image, .form, .shading: return false
             }
         }
         return true

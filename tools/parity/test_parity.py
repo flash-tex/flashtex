@@ -1015,6 +1015,30 @@ def elapsed_log(stop=893544, start=12, inner=13, reg=4161, dim="0.0635pt", other
         "Output written on main.pdf (1 page, 9 bytes).", ""])
 
 
+class ErrorCount(unittest.TestCase):
+    # arXiv 2510.20094v2's pdflatex log (max_print_line 79): an overfull box's
+    # display wraps just before a cmsy `!`, so a line begins with `! ` in a run
+    # that issued no error and exited 0
+    WRAPPED = "\n".join([
+        "Overfull \\hbox (7.8995pt too wide) in paragraph at lines 2396--2397",
+        " []\\OT1/cmr/m/it/10.95 Large-$\\OML/cmm/m/it/10.95 ^^L$ \\OT1/cmr/m/it/10.95 ex-p",
+        "licit ap-prox-i-ma-tion.[] \\OT1/cmr/m/n/10.95 Note that for fixed $\\OML/cmm/m/i",
+        "t/10.95 m$ \\OT1/cmr/m/n/10.95 and $\\OML/cmm/m/it/10.95 ^^L \\OMS/cmsy/m/n/10.95 ",
+        "! 1$\\OT1/cmr/m/n/10.95 , we have the es-ti-mate from Eq. ([][]2.6[][])",
+        " []", ""])
+
+    def test_exit_zero_has_no_errors_whatever_the_log_wraps(self):
+        self.assertEqual(capture.error_count(self.WRAPPED), 1)  # the log alone miscounts
+        self.assertEqual(capture.error_count(self.WRAPPED, 0), 0)
+        self.assertEqual(capture.error_count("! Undefined control sequence.\nl.3 \\foo\n", 1), 1)
+
+    def test_l0_passes_against_a_reference_cached_with_the_miscount(self):
+        """The T4 L0 miss: the candidate's unwrapped log (exit 0, 0 errors)
+        against a pdflatex reference cached as exit 0 with 1 error."""
+        self.assertTrue(parity.same_errors({"exit": 0, "errors": 0}, {"exit": 0, "errors": 1}))
+        self.assertFalse(parity.same_errors({"exit": 1, "errors": 2}, {"exit": 1, "errors": 1}))
+
+
 class PTElapsed(unittest.TestCase):
     """Commander ruling (lane P5-PT1-SKIPS): P-T1 masks the values
     `\\pdfelapsedtime` puts into a traced log, and only those
@@ -1608,6 +1632,32 @@ class PTWithOracle(unittest.TestCase):
             self.assertTrue(tiers.compare_pt2(po, pc, self.d)["ok"])
         finally:
             capture.SHELL_ESCAPE = old
+
+    def test_written_files_get_the_oracles_times(self):
+        """A file the run writes (`filecontents`, pass 1) and then reads the
+        date of (\\pdffilemoddate, as l3pdffile's and embedfile's embedded
+        files do) carries each run's own time. The candidate runs later than
+        the oracle, so its traced pass reads another date, unless the files
+        its run wrote are given the times of the oracle's (`times`)."""
+        src = os.path.join(self.d, "src")
+        os.makedirs(src)
+        with open(os.path.join(src, "main.tex"), "w") as f:
+            f.write("\\begin{filecontents}[noheader]{gen.tex}\nembedded\n\\end{filecontents}\n"
+                    "\\documentclass{article}\\begin{document}"
+                    "\\typeout{DATE=\\pdffilemoddate{gen.tex}}Made \\pdffilemoddate{gen.tex}.\\end{document}\n")
+        doc = {"dir": src, "entry": "main.tex"}
+        mo, co, _ = tiers.run_tex(doc, PDFTEX, os.path.join(self.d, "oracle"))
+        self.assertTrue(mo["ok"], mo.get("why"))
+        self.assertIn("gen.tex", mo["written_mtimes"])
+        self.assertNotIn("main.tex", mo["written_mtimes"])  # copied with its time: not written by the run
+        time.sleep(1.1)  # \\pdffilemoddate counts whole seconds
+        _, own, _ = tiers.run_tex(doc, PDFTEX, os.path.join(self.d, "own"))
+        self.assertFalse(tiers.compare_pt1(co, own)["log_equal"])
+        mc, cc, _ = tiers.run_tex(doc, PDFTEX, os.path.join(self.d, "cand"), times=tiers.oracle_times(mo))
+        self.assertTrue(mc["ok"], mc.get("why"))
+        self.assertEqual(os.stat(os.path.join(self.d, "cand", "gen.tex")).st_mtime_ns, mo["written_mtimes"]["gen.tex"])
+        r = tiers.compare_pt1(co, cc)
+        self.assertTrue(r["ok"], r.get("log_line"))
 
     @unittest.skipUnless(shutil.which("gs"), "needs Ghostscript for epstopdf")
     def test_pipeline_twice_keeps_eps_dates_equal(self):
@@ -2878,6 +2928,81 @@ while True:
         finally:
             live.kill()
             live.wait()
+
+
+@unittest.skipUnless(shutil.which("qpdf") and os.name == "posix", "needs qpdf and a POSIX shell")
+class QpdfConfined(unittest.TestCase):
+    """P-T2 where qpdf may not open what Python can. Ubuntu 26.04's AppArmor profile of
+    /usr/bin/qpdf allows, under $HOME, only `[^.]**.pdf`: nothing under a hidden directory,
+    which is where the oracle cache is by default (~/.cache/flashtex-parity). On the hosted
+    board every document's P-T2 failed on "oracle PDF: qpdf exit 2: open ...: Permission
+    denied" (p5-scoreboard 43723688890). The `qpdf` first on PATH here refuses what that
+    profile refuses, in its words, and otherwise runs the real one."""
+
+    PDF = (b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages "
+           b"/Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] "
+           b">>\nendobj\ntrailer\n<< /Root 1 0 R /Size 4 >>\n%%EOF\n")
+
+    def setUp(self):
+        self.d = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d, True)
+        real = shutil.which("qpdf")
+        bin_ = os.path.join(self.d, "bin")
+        os.makedirs(bin_)
+        with open(os.path.join(bin_, "qpdf"), "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n"
+                    "# as /etc/apparmor.d/qpdf: no file under a hidden directory, and only *.pdf\n"
+                    "for a in \"$@\"; do\n"
+                    "  case \"$a\" in\n"
+                    "    -*) ;;\n"
+                    "    */.*|*[!f]) echo \"qpdf: open $a: Permission denied\" >&2; exit 2 ;;\n"
+                    "  esac\n"
+                    "done\n"
+                    "exec '%s' \"$@\"\n" % real)
+        os.chmod(os.path.join(bin_, "qpdf"), 0o755)
+        old = os.environ["PATH"]
+        os.environ["PATH"] = bin_ + os.pathsep + old
+        self.addCleanup(os.environ.__setitem__, "PATH", old)
+        # the oracle's PDF, in a cache under a hidden directory; the work directory is not hidden
+        self.cached = os.path.join(self.d, ".cache", "flashtex-parity", "pt-oracle", "ab", "ab" + "0" * 62, "reference.pdf")
+        os.makedirs(os.path.dirname(self.cached))
+        with open(self.cached, "wb") as f:
+            f.write(self.PDF)
+        self.work = os.path.join(self.d, "work")
+        os.makedirs(self.work)
+
+    def test_the_stand_in_refuses_the_cache_as_the_profile_does(self):
+        p = subprocess.run(["qpdf", "--qdf", self.cached, os.path.join(self.work, "o.pdf")], capture_output=True)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn(b"Permission denied", p.stderr)
+        plain = os.path.join(self.work, "plain.pdf")
+        shutil.copyfile(self.cached, plain)
+        p = subprocess.run(["qpdf", "--qdf", plain, os.path.join(self.work, "o.pdf")], capture_output=True)
+        self.assertIn(p.returncode, (0, 3), p.stderr)
+
+    def test_pt2_reads_an_oracle_pdf_from_a_hidden_cache(self):
+        cand = os.path.join(self.work, "candidate.pdf")
+        shutil.copyfile(self.cached, cand)
+        rec = tiers.compare_pt2(self.cached, cand, os.path.join(self.work, "pt2"))
+        self.assertTrue(rec["ok"], rec)
+        self.assertEqual(rec["pages"], [1, 1])
+        # nothing of it is left: not beside the output, and the cache entry is as it was
+        self.assertEqual(os.listdir(os.path.join(self.work, "pt2")), [])
+        self.assertEqual(os.listdir(os.path.dirname(self.cached)), ["reference.pdf"])
+
+    def test_the_type3_question_is_answered_for_a_pdf_in_a_hidden_cache(self):
+        # "it can't be told" (True) is what a refused open gave: every v1 entry was made again
+        self.assertFalse(tiers.embeds_type3(self.cached))
+        self.assertEqual(os.listdir(os.path.dirname(self.cached)), ["reference.pdf"])
+
+    def test_the_link_is_removed_when_qpdf_fails(self):
+        bad = os.path.join(os.path.dirname(self.cached), "bad.pdf")
+        with open(bad, "wb") as f:
+            f.write(b"not a PDF\n")
+        out = os.path.join(self.work, "bad.qdf.pdf")
+        with self.assertRaises(tiers.pdftext.PdfError):
+            tiers.normalise_pdf(bad, out)
+        self.assertEqual([n for n in os.listdir(self.work) if n.endswith(".in.pdf")], [])
 
 
 @unittest.skipUnless(shutil.which("qpdf"), "needs qpdf")

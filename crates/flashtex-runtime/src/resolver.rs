@@ -728,6 +728,12 @@ mod kpse {
             format: c_int,
             found: *const c_char,
         ) -> *mut *mut c_char;
+        #[cfg(unix)]
+        fn flashtex_casefold_probe(
+            k: *mut c_void,
+            name: *const c_char,
+            absent: *mut c_int,
+        ) -> c_int;
     }
 
     /// TeX Live's kpathsea, vendored and linked (third_party/kpathsea).
@@ -1263,6 +1269,22 @@ mod kpse {
         pub fn memo_counts() -> (u64, u64) {
             use std::sync::atomic::Ordering::Relaxed;
             (MEMO_HITS.load(Relaxed), MEMO_MISSES.load(Relaxed))
+        }
+
+        /// kpathsea's case-insensitive search for `path` (pathsearch.c's
+        /// `casefold_readable_file`, which a search runs in a directory on
+        /// disk where the name is not found as is): whether it is known to
+        /// find nothing without listing the directory (`casefold_absent`),
+        /// and whether it gives the same as by listing. For the tests.
+        #[doc(hidden)]
+        #[cfg(unix)]
+        pub fn casefold_probe(&self, path: &str) -> (bool, bool) {
+            let c = CString::new(path).expect("no NUL");
+            let mut absent: c_int = 0;
+            // SAFETY: the live instance, a NUL-terminated string, an out
+            // parameter the call sets.
+            let same = unsafe { flashtex_casefold_probe(self.k, c.as_ptr(), &mut absent) };
+            (absent != 0, same != 0)
         }
 
         /// How many `lookup_dirs` a memo entry answered, in this process.
@@ -2022,6 +2044,51 @@ mod tests {
         r.set_make_tex_discard_errors(false);
         assert!(!r.make_tex_discard_errors(), "the instance, set again");
         assert!(!super::kpathsea_make_tex_discard_errors(), "the next one");
+    }
+
+    /// kpathsea's case-insensitive search (pathsearch.c) knows it finds
+    /// nothing, without listing the directory, only where listing finds
+    /// nothing; and on a case-insensitive volume (macOS's default APFS), it
+    /// knows so for an ASCII name with no entry under it in any case.
+    #[cfg(all(feature = "kpathsea", unix))]
+    #[test]
+    fn casefold_search_skips_the_listing_only_where_it_finds_nothing() {
+        use super::{FileResolver, Format, KpathseaResolver};
+        let Some(bin) = super::find_texlive_bin() else {
+            return;
+        };
+        let mut r = KpathseaResolver::for_texlive(&bin, "pdflatex", "pdftex");
+        let _ = r.find("plain.tex", Format::Tex); // (the instance started)
+        let d = std::env::temp_dir().join(format!("flashtex-casefold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("Sub.sty")).unwrap();
+        std::fs::write(d.join("Exact.sty"), "").unwrap();
+        std::fs::write(d.join("caf\u{e9}.sty"), "").unwrap();
+        std::os::unix::fs::symlink(d.join("nowhere"), d.join("Dangling.sty")).unwrap();
+        let ci = std::fs::metadata(d.join("EXACT.STY")).is_ok();
+        let at = |n: &str| format!("{}/{n}", d.display());
+        for (name, absent_on_ci) in [
+            ("absent.sty", true),
+            ("ABSENT.sty", true),
+            ("exact.sty", false),
+            ("Exact.sty", false),
+            ("sub.sty", false),
+            ("dangling.sty", false),
+            ("Dangling.sty", false),
+            ("caf\u{e9}.sty", false),
+            ("CAF\u{c9}.sty", false),
+            ("nothing-\u{e9}.sty", false),
+            ("missing-dir/absent.sty", false),
+        ] {
+            let (absent, same) = r.casefold_probe(&at(name));
+            assert!(same, "{name}: the same as by listing");
+            if cfg!(target_os = "macos") && ci {
+                assert_eq!(absent, absent_on_ci, "{name}: known absent");
+            } else if !cfg!(target_os = "macos") {
+                assert!(!absent, "{name}: listed off macOS");
+            }
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// kpathsea's `kpathsea_absolute_p (kpse, name, true)` with `DOSISH`

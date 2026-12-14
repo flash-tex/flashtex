@@ -34,7 +34,12 @@ expect() { # expect <description> <command...>
 }
 
 # 0. The check script itself must parse under the macOS /bin/bash (3.2).
-expect "check script parses under /bin/bash -n" /bin/bash -n "$CHECK"
+# NixOS (the PC's CI runners) has no /bin/bash: parse with the bash on PATH there.
+if [ -x /bin/bash ]; then
+  expect "check script parses under /bin/bash -n" /bin/bash -n "$CHECK"
+else
+  expect "check script parses under bash -n (no /bin/bash here)" bash -n "$CHECK"
+fi
 
 # 1. The violations fire.
 set +e

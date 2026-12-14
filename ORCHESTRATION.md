@@ -1,3 +1,11 @@
+> **SINGLE-MACHINE MODE — 2026-12-12 (owner).** Only the owner's Mac (mac-m5pro-kabir) works on
+> FlashTeX, in one owner session with its own parallel agents. The coordination protocol is
+> **suspended** while that runs: no Commander role, no `coord.py` claims, no
+> `coordination/authority.json` reads or writes, no #1319 (or #2) posts, no ROSTER/TASKS edits.
+> The staffing, multi-machine, Commander and billing text below is historical; DESIGN.md's
+> technical content (gates, parity, §13) still governs. The NixOS PC is used only with at least
+> 16 GB free, an 8G memory cap and at most 2 jobs.
+
 > Latest user override: stop only on an explicit user instruction. A verified
 > completion milestone starts the next improvement cycle. Prioritize exact PDF
 > byte and pixel identity (separate gates), typing-to-visible preview below 200ms,
