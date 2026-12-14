@@ -258,6 +258,10 @@ pub struct Doc {
     /// `dvipdfmx:config C` with 0x0010 on the first page (dvipdfmx.c reads
     /// the first page's config specials before it opens the document).
     pub check_gotos: bool,
+    /// dvipdfmx's annotation grow amount (`dvipdfmx:config g` on the first
+    /// page, bp): a tracked link's rectangle is this much larger on each
+    /// side (`pdf_doc_break_annot`).
+    pub annot_grow: (f64, f64),
     /// The destinations renamed so far: old name to new.
     pub gotos: HashMap<Vec<u8>, Vec<u8>>,
     /// Specials not understood, by their first word, with their count.

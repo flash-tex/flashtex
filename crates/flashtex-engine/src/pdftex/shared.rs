@@ -146,6 +146,20 @@ impl<K: Clone + Eq + Hash, V: Clone> ShardMap<K, V> {
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.shards.iter().flat_map(|s| s.iter())
     }
+
+    pub fn remove(&mut self, k: &K) -> Option<V> {
+        let i = shard_of(k);
+        if !self.shards[i].contains_key(k) {
+            return None;
+        }
+        let _m = crate::memstat::scope(crate::memstat::tag::COW);
+        let shards = Arc::make_mut(&mut self.shards);
+        let old = shards[i].remove(k);
+        if old.is_some() {
+            self.len -= 1;
+        }
+        old
+    }
 }
 
 impl<K: Clone + Eq + Hash, V: Clone + PartialEq> ShardMap<K, V> {
