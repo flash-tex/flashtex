@@ -642,7 +642,13 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   change on the same document: 8 keys 150 ms apart, page 887 in 37 ms to 624 ms (p50
   238 ms); the final PDF and `.aux`, `.toc`, `.idx`, `.ind` match those of main's
   engine on the same keys byte for byte (the PDF's `/ID`, which hashes the output path,
-  aside). Socket host: on. `iserve`: `FLASHTEX_PROVISIONAL=1`.
+  aside). Socket host: on. `iserve`: `FLASHTEX_PROVISIONAL=1`. **Open:** the tools' follow-up
+  pass after a first open (its `.aux` appeared, so it restarts at S₀) is not abandoned
+  for an edit typed while it runs: the host log shows each late key continuing it
+  (`Some(false)`), so the edit waits for that pass to reach the edited page. The app's
+  real-document gate, whose late keys come just after the first `DONE`, went from 74 s
+  to 31 s, not to typing speed. The likely reason, not yet confirmed, is that the pass
+  took S₀ again (`Before::s0_retaken`), and abandoning it would need the old S₀ put back.
 - **Page-count shifts:** an edit that adds a page changes `\c@page` for the rest of
   the document, so the state never converges. That common case is handled by viewport
   first, not by convergence.

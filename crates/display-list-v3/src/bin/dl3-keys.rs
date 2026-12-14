@@ -305,6 +305,11 @@ fn main() {
             break;
         }
     }
+    // `--delay-ms MS`: the keys start MS after the open (with
+    // `--open-once`: while the tools' follow-up runs, as in the app)
+    if let Some(ms) = arg("--delay-ms").and_then(|v| v.parse::<u64>().ok()) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     if keys == 0 {
         let _ = std::io::stdout().flush();
         let _ = c.bye();

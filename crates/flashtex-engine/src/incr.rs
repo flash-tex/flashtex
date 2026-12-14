@@ -5173,6 +5173,17 @@ impl Session {
                     paused_how = "abandoned";
                 }
                 Some(false) => {
+                    if self.opts.debug && user && !self.pass_user && self.on_provisional.is_some() {
+                        let b = self.before_pass.as_ref();
+                        let g = self.g.as_mut();
+                        eprintln!(
+                            "[incr] a background pass not abandoned for the edit: before {}, S0 taken again {}, pending {}, reattach blocked {:?}",
+                            b.is_some(),
+                            b.is_some_and(|b| b.s0_retaken),
+                            g.as_ref().is_some_and(|g| !g.pending_ids().is_empty()),
+                            g.and_then(|g| g.reattach_blocked()),
+                        );
+                    }
                     // (a provisional run's pages stay provisional)
                     if self.paused.as_ref().is_some_and(|p| p.report.provisional) {
                         if let Some(c) = self.on_provisional.clone() {
