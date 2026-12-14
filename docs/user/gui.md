@@ -569,6 +569,7 @@ you trust.
 | Show completion list (off disables both automatic-while-typing and explicit ⌃Space / Esc completion) | on |
 | Vim keybindings (also View › Toggle Vim Keybindings, ⌃⌘V) | off |
 | Preview follows the caret while you edit | on |
+| Highlight the caret's line in the preview | on |
 | Environments tab: indent inside environments the table does not name; per environment, whether the body is indented and what each new line starts with (add your own rows; *Conventional Rules* restores the shipped set) | everything indented except `document`; `\item ` in lists |
 | Capture conversion: provider (None / xAI), key in Keychain, model | xAI (no-op until a key is added) |
 | Check for updates automatically (once a day after launch; only speaks up when a newer release exists) | off |

@@ -71,6 +71,14 @@ fn env() -> Option<Env> {
 
 const ARGS: &[&str] = &["-fmt=pdflatex", "-interaction=nonstopmode", "doc.tex"];
 
+/// Checkpoints at shipouts, read points and the `.aux` points only: no
+/// segment or timed ones, which are spaced in engine time. A test that
+/// asserts which restart a compile took (`revalidated`, `restart_pages`)
+/// runs its host with these, or what it sees depends on the machine's
+/// load: on a loaded runner a timed checkpoint inside a page gave a
+/// revalidation window of its own (merge-queue run 49146920931).
+const UNTIMED: &[(&str, &str)] = &[("FLASHTEX_SEGMENT_S", "off"), ("FLASHTEX_TIMED_S", "0")];
+
 fn engine_env(c: &mut Command, e: &Env) {
     c.env("FLASHTEX_POOL", &e.pool)
         .env("FLASHTEX_FORMATS", &e.fmt)
@@ -545,11 +553,7 @@ fn structural_edits_equal_scratch_runs() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let base = refs_doc("", 8);
-    let mut h = Host::start_env(
-        &e,
-        &dir,
-        &[("FLASHTEX_SEGMENT_S", "off"), ("FLASHTEX_TIMED_S", "0")],
-    );
+    let mut h = Host::start_env(&e, &dir, UNTIMED);
     for _ in 0..3 {
         let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "settle");
         if r.contains("\"mode\":\"unchanged\"") {
@@ -1321,6 +1325,126 @@ fn interrupt_then(e: &Env, name: &str, base: &str, first: &str, at: &str, second
     check_against(e, &dir, &reference, &r2, name);
 }
 
+/// A beamer deck of 8 frames; frame 2 defines `\later`, which every later
+/// frame uses, from `words[2]`, and frame i says `words[i]`. A frame at
+/// `\AtEndDocument` ships after beamer opened its `.nav`, `.toc` and `.snm`
+/// there (`beamerbasemisc.sty`): a stop point after those opens.
+fn nav_deck(words: &[(usize, &str)]) -> String {
+    let w = |i: usize| {
+        words
+            .iter()
+            .rev()
+            .find(|(k, _)| *k == i)
+            .map_or("plain", |(_, w)| *w)
+    };
+    let mut s = String::from(
+        "\\documentclass{beamer}\n\\def\\later{x}\n\
+         \\AtEndDocument{\\begin{frame}{End}The end.\\end{frame}}\n\
+         \\begin{document}\n\\begin{frame}{Outline}\\tableofcontents\\end{frame}\n",
+    );
+    for i in 1..=8 {
+        if i % 3 == 1 {
+            s += &format!("\\section{{Part {i}}}\n");
+        }
+        let text = if i == 2 {
+            format!("\\gdef\\later{{{}}}", w(2))
+        } else {
+            format!("\\later\\ {}", w(i))
+        };
+        s += &format!(
+            "\\begin{{frame}}{{Frame {i}}}\nSome {text} words on frame {i}, \
+             enough to fill a line or two of the slide.\n\\end{{frame}}\n"
+        );
+    }
+    s + "\\end{document}\n"
+}
+
+/// The first `[incr] fixed inputs [...]` list in `log` from byte `from`.
+fn fixed_inputs_since(log: &Path, from: usize) -> String {
+    let said = std::fs::read_to_string(log).unwrap();
+    said[from..]
+        .lines()
+        .find_map(|l| l.strip_prefix("[incr] fixed inputs "))
+        .and_then(|l| l.split(']').next())
+        .unwrap_or("none")
+        .to_string()
+}
+
+/// Lane recover (beamer typing@50ms, speed's beamer-metropolis rounds): a
+/// stopped run left beamer's `.nav` and `.toc` half rewritten (it stopped
+/// after `\AtEndDocument` reopened them), so the next pass takes them as
+/// the run read them (`fixed_inputs`). That pass restarts after the reads
+/// and stops before the reopening; settled, its journal -- cut back at its
+/// restart point (`truncate_journal`), before the outputs were opened --
+/// listed no output of them, so `own_outputs` dropped them from the fixed
+/// inputs: the next compile compared the `.nav` on disk with the read, took
+/// a difference for an edit and restarted before the read, at the
+/// document's start (here the `.nav` is put back in between). Under
+/// load each later key did the same, took more than 50 ms, and was
+/// cancelled before it painted: the preview froze for the rest of the
+/// burst. A settled run keeps the fixed inputs it took (`Obs::fixed_carry`),
+/// and the compile still equals from-scratch runs.
+#[test]
+fn a_settled_run_keeps_the_fixed_inputs_it_took() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("fixed-carry");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.with_extension("stderr");
+    let err = std::fs::File::create(&log).unwrap();
+    let mut h = Host::start_full(
+        &e,
+        &dir,
+        &[],
+        &[("FLASHTEX_INCR_DEBUG", "1")],
+        Stdio::from(err),
+    );
+    let base = nav_deck(&[]);
+    for _ in 0..3 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    let reference = dir.with_extension("ref");
+    copy_dir(&dir, &reference);
+    let len = |p: &Path| std::fs::metadata(p).unwrap().len() as usize;
+    // 1. Frame 2 changes every later frame: the run goes to the end, and
+    // stops after the frame `\AtEndDocument` ships, the `.nav` reopened.
+    std::fs::write(dir.join("doc.tex"), nav_deck(&[(2, "one")])).unwrap();
+    let r = h.cmd("compile-interrupt 1 8");
+    assert!(r.contains("\"preempted\":true"), "1: not interrupted: {r}");
+    // 2. An edit in frame 5, which that run read: it is settled, and the
+    // next pass, from frame 5, takes the `.nav` as fixed input; it stops
+    // two pages on.
+    std::fs::write(dir.join("doc.tex"), nav_deck(&[(2, "one"), (5, "two")])).unwrap();
+    let at = len(&log);
+    let r = h.cmd("compile-interrupt 1 2");
+    assert!(r.contains("\"preempted\":true"), "2: not interrupted: {r}");
+    let fixed = fixed_inputs_since(&log, at);
+    assert!(
+        fixed.contains("doc.nav"),
+        "2: the .nav is not fixed: {fixed}"
+    );
+    // 3. An edit in frame 6, which that pass read: it is settled too, and
+    // the `.nav` is still the stopped run's.
+    let last = nav_deck(&[(2, "one"), (5, "two"), (6, "three")]);
+    std::fs::write(dir.join("doc.tex"), &last).unwrap();
+    std::fs::write(reference.join("doc.tex"), &last).unwrap();
+    let at = len(&log);
+    let r = h.cmd("compile");
+    let fixed = fixed_inputs_since(&log, at);
+    assert!(
+        fixed.contains("doc.nav") && fixed.contains("doc.toc"),
+        "3: the settled pass dropped the .nav or .toc it took as fixed: {fixed}"
+    );
+    check_against(&e, &dir, &reference, &r, "after two settled stops");
+    compile_and_check(&e, &mut h, &dir, &[], "settle again");
+}
+
 /// P4-SOUNDNESS-D (sweep D, refs-30 `9:revert-after-interrupt`): a removed
 /// label, interrupted in the `.aux` pass, then reverted. The interrupted
 /// pass is abandoned; the revert's pass reads the `.aux` as the complete
@@ -1706,6 +1830,53 @@ fn a_cold_run_stopped_past_s0_is_kept() {
     }
 }
 
+/// Issue #2186: a first compile (no `.aux`) stopped past S₀, and the next
+/// compile only once the working directory's signature is no longer racy
+/// (`StatSig::racy`: more than `RACY_NS` after the stopped run made its
+/// files; a slow machine, a debug build, or the user reading a page before
+/// typing). That compile's first pass takes the stopped run's lookup of the
+/// `.aux` as it was made (not there: `fixed_created`), and it creates no
+/// file, so the directory's signature is the same when the pass ends: the
+/// check before the next pass must make that lookup again all the same.
+/// It took the unchanged directory as proof that no lookup's answer had
+/// changed, the compile ended after one pass, and the PDF kept the first
+/// pass's undefined references (`a_cold_run_stopped_past_s0_is_kept`'s
+/// "opened and stopped" case on a slow machine, 123587 vs 132171 bytes).
+#[test]
+fn a_stopped_first_compiles_aux_is_looked_for_again_past_the_racy_window() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let base = refs_doc("", 8);
+    let dir = e.dir.join("cold-stop-open-settled");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("doc.tex"), &base).unwrap();
+    let reference = dir.with_extension("ref");
+    copy_dir(&dir, &reference);
+    let mut h = Host::start(&e, &dir);
+    let r = h.cmd("compile-interrupt 1 2");
+    assert!(r.contains("\"preempted\":true"), "not stopped: {r}");
+    assert!(
+        dir.join("doc.aux").exists(),
+        "the stopped run wrote no .aux"
+    );
+    // past the racy window: the directory's signature now proves that
+    // nothing was added to it or removed since
+    let window = u64::try_from(flashtex_engine::system::RACY_NS).unwrap();
+    std::thread::sleep(std::time::Duration::from_nanos(window + 200_000_000));
+    let edited = base.replacen("Paragraph 3 with", "Paragraph 3 now with", 1);
+    std::fs::write(dir.join("doc.tex"), &edited).unwrap();
+    std::fs::write(reference.join("doc.tex"), &edited).unwrap();
+    let r2 = h.cmd("compile");
+    assert!(
+        field(&r2, "passes").parse::<usize>().unwrap_or(0) > 1,
+        "the .aux the stopped run wrote was not read by a next pass: {r2}"
+    );
+    check_against(&e, &dir, &reference, &r2, "opened, stopped and settled");
+}
+
 /// Lane COLD-OPEN: a first compile (no `.aux`) takes its `.aux` point where
 /// `\document` begins, before it looks for the `.aux`, so the passes the new
 /// `.aux` asks for restart there, not from the format; the output is a
@@ -2075,7 +2246,7 @@ fn a_restart_after_a_toc_write_keeps_the_toc() {
 #[test]
 fn a_longer_longest_line_converges() {
     let Some(e) = env() else {
-        eprintln!("no TeX Live found; skipping");
+        common::no_texlive();
         return;
     };
     let dir = e.dir.join("longest");
@@ -2221,7 +2392,7 @@ fn an_unwritten_form_converges() {
 #[test]
 fn destinations_under_a_matrix_equal_scratch_runs() {
     let Some(e) = env() else {
-        eprintln!("no TeX Live found; skipping");
+        common::no_texlive();
         return;
     };
     let dir = e.dir.join("matrix");
@@ -2366,7 +2537,7 @@ fn page_insertion_records_compare_their_split_fields_only_when_split_up() {
 #[test]
 fn intrinsics_recorded_after_an_edit_converge() {
     let Some(e) = env() else {
-        eprintln!("no TeX Live found; skipping");
+        common::no_texlive();
         return;
     };
     let dir = e.dir.join("intrinsics");
@@ -5853,6 +6024,82 @@ fn reopen_from_stored_s0(e: &Env, dir: &Path, doc: &str, s0: &Path, what: &str) 
     h
 }
 
+/// (lane F-FONTKEY) BOX-MEMO's font version in a stored S₀ is a number of
+/// the process that wrote it, and the process that opens it counts its own
+/// versions from 1: the version after the first font changes of the body
+/// was then the stored one's again, and a call recorded before those changes
+/// replayed after them. Here a registered `\measure` reads
+/// `\hyphenchar\font` at the start of the body and after each of 24 changes
+/// of it, with every other key equal (`\count1` is reset before each call
+/// and each follows a `]`). A host settles the document and stores S₀;
+/// another opens it and types before the calls: every number typeset must
+/// be the `\hyphenchar` of its place. Run with BOX-MEMO off, on and verify.
+#[test]
+fn a_stored_s0s_font_version_is_not_one_of_the_opening_process() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let calls: String = (1..=24)
+        .map(|k| {
+            format!(
+                "\\global\\count1=0 \\hyphenchar\\font={} \\measure{{Hello}}[\\the\\count1]\n",
+                100 + k
+            )
+        })
+        .collect();
+    let after = paras(0, 30, "beta");
+    let doc = |word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newcommand\\measure[1]{{\\begingroup\\setbox0\\hbox{{#1}}\\global\\count1=\\hyphenchar\\font \\endgroup}}\n\
+             \\begin{{document}}\nSome {word} text.\n\n\
+             []\\global\\count1=0 \\measure{{Hello}}[\\the\\count1]\n{calls}\\hyphenchar\\font=45 \\par\n\n\
+             {after}\\end{{document}}\n"
+        )
+    };
+    for mode in ["off", "on", "verify"] {
+        let dir = e.dir.join(format!("s0-font-version-{mode}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = [
+            ("FLASHTEX_BOXMEMO", mode),
+            ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+            ("FLASHTEX_BOXMEMO_VERIFY_FAIL", "1"),
+        ];
+        let s0 = dir.with_extension("s0");
+        let _ = std::fs::remove_file(&s0);
+        let first = doc("plain");
+        {
+            let mut h = Host::start_env(&e, &dir, &env);
+            for k in 0..4 {
+                let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+                if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+                    break;
+                }
+            }
+            let r = h.cmd(&format!("save {}", s0.display()));
+            assert!(r.contains("\"saved\""), "{mode}: {r}");
+        }
+        // a new process opens the stored S₀
+        let mut h = Host::start_env(&e, &dir, &env);
+        let reference = dir.with_extension("ref");
+        copy_dir(&dir, &reference);
+        let r = h.cmd(&format!("open {}", s0.display()));
+        assert!(
+            r.contains("\"mode\":\"open\""),
+            "{mode}: not opened from S0: {r}"
+        );
+        check_against(&e, &dir, &reference, &r, &format!("{mode}: the open"));
+        // edits before the calls: their windows record them, then replay
+        for word in ["plainx", "plain", "plainx", "plain"] {
+            let text = doc(word);
+            let what = format!("{mode} {word}");
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text)], &what);
+        }
+    }
+}
+
 /// Lane COLD-OPEN: a stored S₀ whose preamble read images (`\pdfximage` of
 /// two pages of one PDF, a PNG with alpha, a JPEG and a JBIG2 page) reopens
 /// in a new host, equal to scratch runs, and the body's edits then run from
@@ -5982,7 +6229,7 @@ fn the_recorder_leaves_the_journal_keys_alone() {
         let _ = std::fs::remove_file(&s0);
         let mut got = vec![];
         {
-            let mut h = Host::start_engine(&e, &dir, &[], engine, &[], Stdio::null());
+            let mut h = Host::start_engine(&e, &dir, &[], engine, UNTIMED, Stdio::null());
             for (what, files) in &steps {
                 let files: Vec<(&str, &str)> =
                     files.iter().map(|(n, t)| (*n, t.as_str())).collect();
@@ -6009,7 +6256,7 @@ fn the_recorder_leaves_the_journal_keys_alone() {
                 "doc.fls does not list the files as pdfTeX does:\n{fls}"
             );
         }
-        let mut h = Host::start_engine(&e, &dir, &[], engine, &[], Stdio::null());
+        let mut h = Host::start_engine(&e, &dir, &[], engine, UNTIMED, Stdio::null());
         let reference = dir.with_extension("ref");
         copy_dir(&dir, &reference);
         let r = h.cmd(&format!("open {}", s0.display()));
@@ -6526,11 +6773,10 @@ fn a_size_read_that_left_nothing_does_not_hold_the_restart_back() {
 /// 1). Here boxes made and dropped in a group when the chapter's size is
 /// odd do the same at every keystroke. The words are read only with a
 /// `\pdfsetmatrix` in effect, which the old run between the comparison and
-/// the restart point never had; #1908 left them out there, but the run
-/// from the restart point is live and can still ship the destination under
-/// a matrix (`a_kept_destination_shipped_under_a_matrix_after_a_revalidation`),
-/// so they are compared: no keystroke revalidates (review of #1908, lane
-/// REVIEW), and every compile equals scratch runs.
+/// the restart point never had: they are not compared there (a later read
+/// of them redoes the compile: lane REVIEW,
+/// `a_kept_destination_shipped_under_a_matrix_after_a_revalidation`). Every
+/// keystroke revalidates, and every compile equals scratch runs.
 #[test]
 fn a_revalidation_leaves_out_what_a_destination_never_set() {
     let Some(e) = env() else {
@@ -6539,15 +6785,17 @@ fn a_revalidation_leaves_out_what_a_destination_never_set() {
     };
     // (case, what paragraphs 3-12 of chapter 3, on the comparison's page
     // and the next ones, have, whether the comparison holds: with a matrix
-    // in effect at a destination after it the words are compared; without
-    // one too, since review of #1908. So the comparison holds only when the
-    // two runs' memory happened to hold the same words there: on macOS it
-    // never does; in the Linux debug build it did (nightly 41318867031,
-    // "workspace, debug profile"). Not asserted in either case: what the
-    // memory happened to hold is no property of the engine's, and every
-    // compile equals scratch runs either way)
+    // in effect at a destination after it the words are compared. With no
+    // matrix the comparison holds even where the runs' memory differs,
+    // marking what it keeps (`pdftex::garbage`): every keystroke
+    // revalidates. With one, the old run's later reads of the words refuse
+    // the comparison only when the memory differs: on macOS it did;
+    // in the Linux debug build it did not (nightly 41318867031, "workspace,
+    // debug profile"). Not asserted: what the memory happened to hold is no
+    // property of the engine's, and every compile equals scratch runs
+    // either way)
     let cases = [
-        ("no matrix", "", None),
+        ("no matrix", "", Some(true)),
         (
             "a matrix after the comparison",
             "\\pdfsave\\pdfsetmatrix{1 0 0 1}\\pdfdest name{m\\the\\inputlineno} xyz\\pdfrestore ",
@@ -6590,7 +6838,7 @@ fn a_revalidation_leaves_out_what_a_destination_never_set() {
             .iter()
             .map(|(a, b)| (a.as_str(), b.as_str()))
             .collect();
-        let mut h = Host::start(&e, &dir);
+        let mut h = Host::start_env(&e, &dir, UNTIMED);
         let mut step = |files: &[(&str, &str)], what: &str| {
             for (name, text) in files {
                 std::fs::write(dir.join(name), text).unwrap();
@@ -6634,7 +6882,13 @@ fn a_revalidation_leaves_out_what_a_destination_never_set() {
 /// `matrixused`): with the old run's words, its PDF was not a scratch
 /// run's (`/XYZ 160.667` for `-3920.03`), (a) with the matrix in the old
 /// run after `P2` and (b) with no matrix anywhere until the edit put it in.
-/// Every compile equals scratch runs.
+/// Now (a) does not revalidate (the old run reads such words after the
+/// comparison: `carry_garbage`) and runs on from `P0`, and in (b) the
+/// comparison marks the old run's states it goes on from
+/// (`pdftex::garbage`), and the read of the destination's words in them
+/// redoes the compile from the format (`Session::garbage_redo`). The
+/// compiles between them, with no matrix, revalidate, and every compile
+/// equals scratch runs.
 #[test]
 fn a_kept_destination_shipped_under_a_matrix_after_a_revalidation() {
     let Some(e) = env() else {
@@ -6677,7 +6931,7 @@ fn a_kept_destination_shipped_under_a_matrix_after_a_revalidation() {
         .iter()
         .map(|(a, b)| (a.as_str(), b.as_str()))
         .collect();
-    let mut h = Host::start(&e, &dir);
+    let mut h = Host::start_env(&e, &dir, UNTIMED);
     let mut step = |files: &[(&str, &str)], what: &str| {
         for (name, text) in files {
             std::fs::write(dir.join(name), text).unwrap();
@@ -6685,10 +6939,15 @@ fn a_kept_destination_shipped_under_a_matrix_after_a_revalidation() {
         let reference = dir.with_extension("ref");
         copy_dir(&dir, &reference);
         let r = h.cmd("compile");
-        eprintln!("{what}: revalidated {}", field(&r, "revalidated"));
+        eprintln!(
+            "{what}: revalidated {}, cold {}",
+            field(&r, "revalidated"),
+            field(&r, "cold_reason")
+        );
         check_against(&e, &dir, &reference, &r, what);
         r
     };
+    let redone = |r: &str| field(r, "cold_reason").contains("unset words");
     for k in 0..4 {
         let r = step(&refs, "settle");
         if r.contains("\"mode\":\"unchanged\"") || k == 3 {
@@ -6699,11 +6958,15 @@ fn a_kept_destination_shipped_under_a_matrix_after_a_revalidation() {
         chapter(3),
         chapter(3).replacen("paragraph 30 with", "paragraph 30 withx", 1),
     );
+    // (a)
     for k in 0..4 {
-        step(
+        let what = format!("edit {k}");
+        let r = step(
             &[("ch3.tex", if k % 2 == 0 { &typed } else { &plain })],
-            &format!("edit {k}"),
+            &what,
         );
+        assert!(!redone(&r), "{what}: redone: {r}");
+        assert_ne!(field(&r, "revalidated"), "true", "{what}: {r}");
     }
     // (the next keystroke puts the matrix in, after the restart point the
     // previous compile took: the run from there ships the destination it
@@ -6720,11 +6983,15 @@ fn a_kept_destination_shipped_under_a_matrix_after_a_revalidation() {
         } else {
             unturned(&plain)
         };
-        step(&[("ch3.tex", &t)], &format!("unturned edit {k}"));
+        let what = format!("unturned edit {k}");
+        let r = step(&[("ch3.tex", &t)], &what);
+        assert!(!redone(&r), "{what}: redone: {r}");
+        assert_eq!(field(&r, "revalidated"), "true", "{what}: {r}");
     }
-    // (every compile since the last turned one kept its destination: one
-    // typed now differs from it)
-    step(&[("ch3.tex", &typed)], "the matrix put in, a letter typed");
+    // (b) (every compile since the last turned one kept its destination:
+    // one typed now differs from it)
+    let r = step(&[("ch3.tex", &typed)], "the matrix put in, a letter typed");
+    assert!(redone(&r), "(b): not redone: {r}");
 }
 
 /// Review of #1908 (lane REVIEW), the convergence test's own rule: it
@@ -6732,17 +6999,12 @@ fn a_kept_destination_shipped_under_a_matrix_after_a_revalidation() {
 /// `\pdfsetmatrix` in effect, and the jump keeps the old run's checkpoints,
 /// with the old run's words in a destination kept in a box register. A
 /// later compile that puts a matrix around that box's shipout restarts at
-/// one of them and ships the old words, where a scratch run ships its own.
-/// Fails on main (the PDF differs by its `/XYZ`). Comparing the words in
-/// the convergence test makes it pass but stops three convergence tests
-/// (`a_link_broken_across_lines_does_not_stop_convergence`,
-/// `beamer_navigation_actions_converge`,
-/// `beamer_fragile_frames_restart_near_and_converge`): a sound fix that
-/// keeps them is a design decision (the run noticing such a read in a
-/// lineage that left the words out, and redoing the compile). Ignored
-/// until then.
+/// one of them and ships the old words, where a scratch run ships its own
+/// (before the detector: the PDF differed by its `/XYZ`). The jump marks
+/// the old run's states (`pdftex::garbage`), and the later compile's read
+/// of the words redoes it from the format. Every compile equals scratch
+/// runs.
 #[test]
-#[ignore = "known soundness hole (lane REVIEW): a destination's unset words kept past a convergence"]
 fn a_destination_kept_past_a_convergence_shipped_later_under_a_matrix() {
     let Some(e) = env() else {
         common::no_texlive();
@@ -6790,14 +7052,74 @@ fn a_destination_kept_past_a_convergence_shipped_later_under_a_matrix() {
         &[("doc.tex", &doc(false, false))],
         "the scratch box taken out",
     );
-    eprintln!("converged at {}", field(&r, "converged_at"));
-    compile_and_check(
+    assert_ne!(field(&r, "converged_at"), "null", "{r}");
+    let r = compile_and_check(
         &e,
         &mut h,
         &dir,
         &[("doc.tex", &doc(false, true))],
         "the matrix put in",
     );
+    assert!(
+        field(&r, "cold_reason").contains("unset words"),
+        "not redone: {r}"
+    );
+}
+
+/// Lane REVIEW: a BOX-MEMO replay neither makes nor frees its call's
+/// scratch nodes, so a destination made after it, where the normal path's
+/// scratch box was, has other unset words, and a `\pdfsetmatrix` in effect
+/// at its shipout reads them (in INITEX with `FLASHTEX_BOXMEMO=on` the
+/// PDF was 2,767 bytes against 2,779 with it off). In the host the replay
+/// marks the memory (`pdftex::garbage`), and the read redoes the compile
+/// from the format with BOX-MEMO off: the PDF equals scratch's.
+#[test]
+fn a_destination_shipped_under_a_matrix_after_a_box_memo_replay() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("boxmemo-dest-matrix");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str| {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\usepackage{hyperref}\n\\newcount\\k\n\
+             \\def\\measure#1{\\begingroup\\setbox0\\hbox{\\vrule width#1 height 3pt depth 2pt}\
+             \\global\\dimen1=\\wd0 \\endgroup}\n\\begin{document}\n",
+        );
+        for i in 0..30 {
+            s.push_str(&para(i, if i == 10 { word } else { "alpha" }));
+            if i >= 10 {
+                s.push_str(
+                    "\\measure{2pt}\\global\\advance\\k by 1 \\noindent\\pdfsave\\pdfsetmatrix{-1 0 0 -1}\
+                     \\hbox{\\pdfdest name{d\\the\\k} xyz\\relax}\\pdfrestore\\par\n",
+                );
+            }
+        }
+        s + "\\end{document}\n"
+    };
+    let mut h = Host::start_env(&e, &dir, &[("FLASHTEX_BOXMEMO_NAMES", "measure")]);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("alpha"))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("gamma"))], "an edit");
+    assert!(
+        field(&r, "cold_reason").contains("unset words"),
+        "not redone: {r}"
+    );
+    // (BOX-MEMO is off for the session from there: no redo)
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("alpha"))],
+        "its revert",
+    );
+    assert!(!field(&r, "cold_reason").contains("unset words"), "{r}");
 }
 
 /// Review of #1724: a whole read between `\document`'s start and S₀'s
@@ -7931,6 +8253,71 @@ fn a_call_reading_the_hyphenchar_a_font_took_from_the_default_at_its_load() {
         let other = doc("-1", "plain");
         let what = format!("{mode} default -1");
         compile_and_check(&e, &mut h, &dir, &[("doc.tex", &other)], &what);
+    }
+}
+
+/// (x-review on #2272) pdfTeX's font expansion makes a font (`cmr10+10`,
+/// `auto_expand_font`) the first time a line needs it, and finds it again
+/// through its parent's `pdf_font_elink`, not through `eqtb`. The first font
+/// made at a number leaves the fonts' version alone, so the states before
+/// and after it share a version. Here an edit's paragraph makes `cmr10+10`
+/// and a registered `\measure` of the same text, after it, is recorded
+/// finding it; the next edit sets the paragraph without expansion, the
+/// restore takes the font away, and the call, every key equal, must make it
+/// again: the font loaded after the call (`cmr12`, its `/F` resource named
+/// by its number) is the one after it, as in a scratch run.
+#[test]
+fn a_call_that_finds_an_expanded_font_an_edit_took_away() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |adjust: &str, word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\font\\fx=cmr10 \\pdffontexpand\\fx 30 30 10 autoexpand\n\
+             \\efcode\\fx`a=1000 \\efcode\\fx`e=1000 \\efcode\\fx`n=1000 \\efcode\\fx`o=1000 \\efcode\\fx`s=1000 \\efcode\\fx`t=1000\n\
+             \\newcommand\\txt{{one tone seen anon season onset toast eats nests stone notes tease sonnet assent ones}}\n\
+             \\newcommand\\measure[1]{{\\begingroup\\setbox0\\vbox{{\\hsize=70pt \\fx\\pdfadjustspacing=2 \\tolerance=1000 \\hbadness=10000 \\hfuzz=16383pt #1\\par}}\\global\\dimen1=\\ht0 \\endgroup}}\n\
+             \\begin{{document}}\n\
+             Some {word} text.\n\n\
+             {{\\fx\\hsize=70pt \\pdfadjustspacing={adjust} \\tolerance=1000 \\hbadness=10000 \\hfuzz=16383pt \\txt\\par}}\n\
+             \\relax\\measure{{\\txt}}\\the\\dimen1\n\n\
+             {{\\font\\g=cmr12 \\g x\\par}}\n\
+             \\end{{document}}\n"
+        )
+    };
+    for mode in ["off", "on"] {
+        let dir = e.dir.join(format!("expanded-font-taken-away-{mode}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                ("FLASHTEX_BOXMEMO", mode),
+                ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+            ],
+        );
+        let first = doc("0", "plain");
+        for _ in 0..3 {
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+            if r.contains("\"mode\":\"unchanged\"") {
+                break;
+            }
+        }
+        // the paragraph makes `cmr10+10` and the call finds it; then it
+        // makes none, and the call must
+        for (adjust, word) in [
+            ("2", "plainx"),
+            ("0", "plain"),
+            ("2", "plainx"),
+            ("0", "plain"),
+        ] {
+            let text = doc(adjust, word);
+            let what = format!("{mode} adjust {adjust}");
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &text)], &what);
+        }
     }
 }
 

@@ -145,8 +145,18 @@ else begin if intr_rec_on then flashtex_intr_next;
   end_token_list; goto restart; {resume previous level}
 @y
   end_token_list;
+  if intr_rec_on then flashtex_intr_popped; {an intrinsic's read past its call}
   if bm_rec_on then flashtex_bm_popped;
   goto restart; {resume previous level}
+@z
+
+@x pdftex.web l.8782 (after changes/intrinsics.ch) - ... and a parameter's |out_param|: a caller's list would land at the recording's own level (#2198)
+begin if intr_rec_on then flashtex_intr_next;
+begin_token_list(param_stack[param_start+cur_chr-1],parameter);
+@y
+begin if intr_rec_on then flashtex_intr_next;
+if bm_rec_on then flashtex_bm_next;
+begin_token_list(param_stack[param_start+cur_chr-1],parameter);
 @z
 
 @x pdftex.web l.8961 (after changes/intrinsics.ch) - every expansion a recording makes is checked
@@ -356,6 +366,15 @@ get_x_token; intr_at_switch:=false; bm_at_switch:=false;@/
 reswitch: @<Give diagnostic information, if requested@>;
 if intr_rec_on then flashtex_intr_command;
 if bm_rec_on then flashtex_bm_command;
+@z
+
+@x pdftex.web l.29733 - every box context a recording makes is checked (\.{\\lastbox}, \.{\\vsplit})
+@!n:halfword; {a box number}
+begin case cur_chr of
+@y
+@!n:halfword; {a box number}
+begin if bm_rec_on then flashtex_bm_begin_box;
+case cur_chr of
 @z
 
 @x pdftex.web l.29735 - a box a recording moves out of its register
@@ -574,6 +593,7 @@ procedure flashtex_bm_internal; external;
 procedure flashtex_bm_pop_cond; external;
 procedure flashtex_bm_switch; external;
 procedure flashtex_bm_command; external;
+procedure flashtex_bm_begin_box; external;
 procedure flashtex_bm_box(@!n:integer); external;
 procedure flashtex_bm_box_use(@!n:integer;@!k:integer); external;
 procedure flashtex_bm_reg_read(@!t:integer;@!n:integer); external;

@@ -1,0 +1,22 @@
+% Preview probe: optional content (PDF 1.5 OCGs) written with pdfTeX's
+% primitives, as ocgx2, ocg-p and animate write it: `/OC /name BDC ... EMC`
+% in the page stream, the groups in the catalog's /OCProperties. Page 1: a
+% group that is off by default, holding a fill and a `cm` outside any q/Q;
+% Core Graphics skips both, so the text after it moves. Page 2: a group
+% that is on. Whether a group shows is the catalog's, which the display
+% list does not carry: the page is INCOMPLETE and falls back to the PDF.
+\documentclass{article}
+\pagestyle{empty}
+\immediate\pdfobj{<</Type/OCG/Name(Hidden)>>}\edef\ocoff{\the\pdflastobj\space 0 R}
+\immediate\pdfobj{<</Type/OCG/Name(Shown)>>}\edef\ocon{\the\pdflastobj\space 0 R}
+\pdfcatalog{/OCProperties <</OCGs [\ocoff\space\ocon] /D <</OFF [\ocoff]>>>>}
+\pdfpageresources{/Properties <</oc1 \ocoff /oc2 \ocon>>}
+\begin{document}
+\noindent Before the hidden group.\par
+\noindent\pdfliteral{/OC /oc1 BDC 1 0 0 1 40 -20 cm 0 0 1 rg 0 0 30 30 re f EMC}%
+Text after it, which moves where the group is hidden.
+\newpage
+\noindent Before the shown group.\par
+\noindent\pdfliteral{/OC /oc2 BDC 1 0 0 rg 0 -20 30 30 re f EMC}%
+Text after it.
+\end{document}
