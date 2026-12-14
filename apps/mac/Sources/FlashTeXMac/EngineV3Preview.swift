@@ -146,6 +146,9 @@ struct EngineV3ScrollView: NSViewRepresentable {
         // A scroll by hand stops following until the next edit (CaretFollow.swift).
         NotificationCenter.default.addObserver(pages, selector: #selector(EngineV3PagesView.userScrolled),
                                                name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        // Settings ▸ "Highlight the caret's line in the preview" (EngineV3CaretMark.swift).
+        NotificationCenter.default.addObserver(pages, selector: #selector(EngineV3PagesView.caretHighlightPreferenceChanged),
+                                               name: EngineV3CaretMark.preferenceChanged, object: nil)
         session.view = pages
         session.scheduleCaretMark() // the caret on the page (EngineV3CaretMark.swift): not a SwiftUI input
         return scroll
@@ -208,6 +211,15 @@ final class EngineV3LayerTarget: @unchecked Sendable {
     /// commit time (after `CATransaction.commit()` + `flush()`), or nil.
     func install(_ contents: AnyObject, ticket: UInt64) -> UInt64? { install(contents, ticket: ticket, stored: false) }
 
+    /// On main: installs `contents` and runs `alongside` (the caret mark
+    /// worked out from the new page) in the same transaction, so both
+    /// reach the screen in one commit. `alongside` does not run when a
+    /// newer raster already installed.
+    @MainActor
+    func install(_ contents: AnyObject, ticket: UInt64, alongside: () -> Void) -> UInt64? {
+        install(contents, ticket: ticket, stored: false, alongside: alongside)
+    }
+
     /// A stored page's bitmap (instant reopen): never over a compile's.
     func installStored(_ contents: AnyObject, ticket: UInt64) -> UInt64? { install(contents, ticket: ticket, stored: true) }
 
@@ -221,7 +233,7 @@ final class EngineV3LayerTarget: @unchecked Sendable {
         CATransaction.commit()
     }
 
-    private func install(_ contents: AnyObject, ticket: UInt64, stored: Bool) -> UInt64? {
+    private func install(_ contents: AnyObject, ticket: UInt64, stored: Bool, alongside: () -> Void = {}) -> UInt64? {
         lock.lock()
         guard ticket > installed, !(stored && hasReal) else { lock.unlock(); return nil }
         installed = ticket
@@ -231,6 +243,7 @@ final class EngineV3LayerTarget: @unchecked Sendable {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.contents = contents
+        alongside()
         var pair: EngineV3PresentPair?
         if let probe, let onPresented {
             let p = EngineV3PresentPair(onPresented)
@@ -467,6 +480,14 @@ final class EngineV3PagesView: NSView {
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); relayout() }
     override func viewDidEndLiveResize() { relayout() }
     override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize) }
+    /// The pane is shown again (the narrow layout's Show preview: a
+    /// collapsed split column is hidden). While hidden its visible rect is
+    /// empty, so every page view was let go (`updateVisible`) and the pane
+    /// came back blank until a scroll (#2579): the visible pages are drawn now.
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        if abs(available - (laidOut?.width ?? -1)) > 0.5 { relayout() } else { updateVisible() }
+    }
 
     @objc func scrolled() { updateVisible() }
     @objc func userScrolled() { session?.model?.caretFollow.userDidScrollPreview() }
@@ -580,7 +601,7 @@ final class EngineV3PagesView: NSView {
     @discardableResult
     func activate(_ link: DL3Link) -> EngineV3Links.Action? {
         guard let session, let model = session.model else { return nil }
-        let action = model.activateEngineV3Link(link, pages: session.pages.mapValues(\.page))
+        let action = model.activateEngineV3Link(link, pages: session.pages.mapValues(\.page), pageCount: session.pageCount)
         if case .reveal(let target) = action { reveal(target, explicit: true) }
         return action
     }
@@ -733,6 +754,10 @@ final class EngineV3PagesView: NSView {
     var caretKey: CaretKey?
     var caretMark: EngineV3CaretMark?
     lazy var caretMarkLayer = EngineV3CaretMarkLayer()
+    /// The page of the last mark (the caret's page for the raster plan, EngineV3CaretMark.swift).
+    var caretPage: Int?
+    /// Tests: each draw of the mark (when it was drawn, and what), when non-nil.
+    var caretDrawLog: [(ns: UInt64, mark: EngineV3CaretMark?)]?
     /// The pages the pane holds a view for (near the visible area).
     var heldPageIndexes: [Int] { pageViews.keys.sorted() }
 
@@ -1106,13 +1131,25 @@ final class EngineV3PagesView: NSView {
         let smooth = session.smoothFonts
         // Replacing a stored bitmap: it stays dimmed until this one is committed.
         let replacesStored = v.showsStored, generation = v.generation
+        // A compile's new content for the caret's page: installed on main
+        // with the caret mark worked out from it (as `pageArrived` does).
+        let withCaret = compileID != nil && session.rasterPlan.defersInstall(i)
         Self.rasterQueue.async { [weak self] in
             let t0 = MonotonicClock.nowNs()
             let image: AnyObject? = fallback.flatMap { DL3Renderer.rasterizeToSurface(pdfPage: $0, scale: ppp, appearance: look, smoothFonts: smooth) }
                 ?? DL3Renderer.rasterizeToSurface(prepared, forms: forms, scale: ppp, appearance: look, smoothFonts: smooth)
+            guard let image else { return }
+            if withCaret {
+                EngineV3Session.onMain { [weak self] in
+                    guard let self, let committed = target.install(image, ticket: ticket, alongside: { self.markCaretWithPage() }) else { return }
+                    if replacesStored, let v = self.pageViews[i], v.generation == generation { v.showsStored = false }
+                    if let compileID { self.recordCommit(compileID: compileID, page: i, installNs: t0, commitNs: committed) }
+                }
+                return
+            }
             // Installed from this queue (the target is thread-safe); the main
             // thread only records it.
-            guard let image, let committed = target.install(image, ticket: ticket) else { return }
+            guard let committed = target.install(image, ticket: ticket) else { return }
             if replacesStored {
                 EngineV3Session.onMain { [weak self] in
                     if let v = self?.pageViews[i], v.generation == generation { v.showsStored = false }
@@ -1179,7 +1216,9 @@ final class EngineV3PagesView: NSView {
             v.hashKey = image.hash
             let compile = pendingCompile.removeValue(forKey: i)
             let t0 = MonotonicClock.nowNs()
-            let committed = image.committedNs ?? v.target.install(image.image, ticket: image.ticket)
+            // Left to main (the caret's page): the mark is worked out from
+            // the page and committed with its bitmap.
+            let committed = image.committedNs ?? v.target.install(image.image, ticket: image.ticket, alongside: { markCaretWithPage() })
             // The compile's bitmap is on the layer now (or a newer one is): undim after it, never before.
             v.showsStored = false
             v.setStale(false)

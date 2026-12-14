@@ -2,15 +2,18 @@
 """Writes the image and PDF inputs of fixtures/preview-probes (deterministic:
 plain zlib PNGs and hand-written PDFs, no imaging library). It writes beside
 itself. The JPEGs are not made here: sips (macOS) made them once from
-rgb8.png (README.md), and they are kept as made.
+rgb8.png and from `--jpeg-source`'s line drawing (README.md), and they are
+kept as made.
 
     python3 -I fixtures/preview-probes/make_inputs.py
+    python3 -I fixtures/preview-probes/make_inputs.py --jpeg-source lines.png
 
 These are inputs only. Every expected pixel comes from the oracle: CI's
 preview-parity sweep renders pdflatex's own PDF of each fixture.
 """
 import os
 import struct
+import sys
 import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -125,6 +128,31 @@ def pdfs():
     ])
 
 
+def jpeg_source(path):
+    """pv-jpeg-transform's source: a 400x300 RGB line drawing (a grid, two
+    diagonals, part of a ring), whose thin lines show which reduced size a
+    JPEG decoder chose."""
+    w, h = 400, 300
+    rows = []
+    for y in range(h):
+        r = bytearray()
+        for x in range(w):
+            c = (235, 235, 235)
+            if x % 40 == 0 or y % 40 == 0:
+                c = (90, 90, 90)
+            if abs(x * 3 - y * 4) < 3 or abs((w - x) * 3 - y * 4) < 3:
+                c = (20, 20, 160)
+            d = (x - 200) ** 2 + (y - 150) ** 2
+            if 52 ** 2 < d < 60 ** 2 and x < 230:
+                c = (0, 0, 0)
+            r += bytes(c)
+        rows.append(bytes(r))
+    png(path, w, h, 8, 2, rows)
+
+
 if __name__ == "__main__":
-    images()
-    pdfs()
+    if sys.argv[1:2] == ["--jpeg-source"]:
+        jpeg_source(sys.argv[2])
+    else:
+        images()
+        pdfs()
