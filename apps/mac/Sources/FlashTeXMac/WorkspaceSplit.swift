@@ -286,6 +286,17 @@ struct WorkspaceSplitPane: NSViewControllerRepresentable {
         return vc
     }
 
+    /// The split tree takes what it is offered, as the editor, preview and Problems panes inside
+    /// it do. Without this SwiftUI measured the split view controller's view by Auto Layout
+    /// (`measureMin:max:ideal:`, the whole tree's constraints with every hosted pane in them) on
+    /// each of the window's layout passes: a status-line change at every key and compile reply,
+    /// 375 times and 68 ms of main thread in the real-doc gate's late phase on an M5 Pro, about
+    /// ten times that on the hosted VM (#2144). The window's minimum is ContentView's frame
+    /// (`DS.Layout.windowMinWidth`), above the split's own (`WorkspaceSplitViewController`).
+    func sizeThatFits(_ proposal: ProposedViewSize, nsViewController: WorkspaceSplitViewController, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 400, height: proposal.height ?? 400)
+    }
+
     func updateNSViewController(_ vc: WorkspaceSplitViewController, context: Context) {
         // Replace the sidebar's root only when what it was built from changed:
         // a new root re-evaluates the whole sidebar (Project tree, Outline),

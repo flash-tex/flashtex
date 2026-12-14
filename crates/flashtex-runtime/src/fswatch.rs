@@ -280,10 +280,7 @@ pub fn sig(path: &str) -> Option<StatSig> {
             }
         );
     }
-    match (deps, &key) {
-        (Some(deps), Some(k)) if !s.is_some_and(|s| s.racy) => w.entry(k, deps).sig = Some(s),
-        _ => MEMO.with(|m| m.borrow_mut().entry(path.to_string()).or_default().0 = Some(s)),
-    }
+    w.record(path, key.as_deref(), deps, s);
     s
 }
 
@@ -438,6 +435,30 @@ impl Watch {
             };
         }
         e
+    }
+
+    /// Keep `s`, `path`'s signature taken under `deps` (as `key`): in its
+    /// entry, or where it is racy or not watched in the check's own
+    /// [`MEMO`]. A racy signature is not kept, but the watches made for it
+    /// are, as for the file the user types in: a directory written just
+    /// before a compile -- a cold open making its output directory in the
+    /// document's -- is `stat`ed again at each check, and not walked again
+    /// as well.
+    fn record(
+        &mut self,
+        path: &str,
+        key: Option<&str>,
+        deps: Option<Vec<Dep>>,
+        s: Option<StatSig>,
+    ) {
+        if let (Some(deps), Some(k)) = (deps, key) {
+            let e = self.entry(k, deps);
+            if !s.is_some_and(|s| s.racy) {
+                e.sig = Some(s);
+                return;
+            }
+        }
+        MEMO.with(|m| m.borrow_mut().entry(path.to_string()).or_default().0 = Some(s));
     }
 
     /// The watches `path` (absolute, [`watched_as`]) depends on, made
@@ -1175,5 +1196,39 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    /// A racy signature is the check's own answer, never kept, but the
+    /// watches made for it are: the next check `stat`s the path again
+    /// under them, without walking its way again.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_racy_signatures_watches_are_kept() {
+        let d = std::env::temp_dir().join(format!("fswatch-racy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let d = std::fs::canonicalize(&d).unwrap();
+        let f = d.join("f.tex");
+        std::fs::write(&f, b"one").unwrap();
+        let p = f.to_str().unwrap();
+        let mut w = Watch::new().expect("a queue");
+        let deps = w.arm(p).expect("watched");
+        let now = StatSig::of_within(p, 0).unwrap();
+        let racy = StatSig { racy: true, ..now };
+        w.record(p, Some(p), Some(deps.clone()), Some(racy));
+        let e = w.kept(p).expect("its watches kept");
+        assert_eq!(e.deps, deps);
+        assert!(e.sig.is_none(), "a racy signature is never kept");
+        assert!(matches!(
+            MEMO.with(|m| m.borrow().get(p).and_then(|e| e.0)),
+            Some(Some(s)) if s.racy
+        ));
+        // (a later signature that is not racy, under the same watches)
+        w.record(p, Some(p), Some(deps), Some(now));
+        assert!(matches!(
+            w.kept(p).and_then(|e| e.sig),
+            Some(Some(s)) if !s.racy && s.len == 3
+        ));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

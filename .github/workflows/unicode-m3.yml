@@ -70,10 +70,10 @@ env:
   # a candidate's panic is reported with its frames (latex.py)
   RUST_BACKTRACE: "1"
   # nightly.yml's oracle: texlive/texlive:latest (scheme-full, TeX Live 2026)
-  # of 2026-10-04, the image bundle-publish.yml packs the bundle from.
-  TEXLIVE_IMAGE: texlive/texlive@sha256:a7ae4dfa9d521b5db14446872fa488b839021d1f604d0a3c74461784895f2a67
+  # of 2026-12-06, the image bundle-publish.yml packs the bundle from.
+  TEXLIVE_IMAGE: texlive/texlive@sha256:eab4fd9417b9cbbdf2bc4e74cba339b8430c74efe35232ec95eb648119ca5064
   # ci.yml's scheme-medium pin (Classic's host only needs pdflatex.fmt).
-  TEXLIVE_MEDIUM: texlive/texlive@sha256:961215b30a17099ee677cedbb9163fe755ebca1d7e8b0b9fa73248a2f53bd198
+  TEXLIVE_MEDIUM: texlive/texlive@sha256:30fe2ba10175996c10d72832a65e40efab83e97b622b2dec9a6bd769928b4608
 
 jobs:
   build:

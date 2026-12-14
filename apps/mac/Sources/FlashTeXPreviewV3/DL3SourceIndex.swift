@@ -129,9 +129,20 @@ public struct DL3SourceMap: Sendable {
     /// its `from`, and `x - delta` when that is at or past `from`), and at
     /// epoch 0 the base's that the overlay does not supersede.
     public func spans(line: Int, where matches: (String) -> Bool) -> Set<UInt32> {
+        spans(line: line, files: fileIDs(where: matches))
+    }
+
+    /// The ids of the files for which `matches(path)` holds (to look up
+    /// many lines of one file without matching its path each time).
+    public func fileIDs(where matches: (String) -> Bool) -> Set<UInt32> {
+        Set(files.compactMap { matches($0.value) ? $0.key : nil })
+    }
+
+    /// The spans of `line` in the files `ids` (`spans(line:where:)`).
+    public func spans(line: Int, files ids: Set<UInt32>) -> Set<UInt32> {
         var out = Set<UInt32>()
         guard line >= 0, line <= Int(UInt32.max) else { return out }
-        for (id, path) in files where matches(path) {
+        for id in ids {
             var lines: Set<UInt32> = [UInt32(line)]
             var e = epoch
             while true {

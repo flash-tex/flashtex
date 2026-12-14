@@ -1,0 +1,51 @@
+import SwiftUI
+
+/// Over the editor while the active document changed on disk and has
+/// unsaved edits (`ShellModel.activeDiskConflict`, #2597): autosave of it is
+/// paused until you choose, so this is a banner, not a footer note that the
+/// window's width could cut off. Keep Mine writes this buffer over the file;
+/// Reload takes the file (the edits stay recoverable); Compare… shows what
+/// a reload would change and offers both (the reviewed conflict panel).
+struct DiskConflictBanner: View {
+    @Environment(ShellModel.self) var model
+
+    static func headline(_ c: DocumentConflict) -> String {
+        switch c.kind {
+        case .deletedExternally: "\(c.url.lastPathComponent) was deleted on disk."
+        case .alreadyExists: "A file named \(c.url.lastPathComponent) appeared on disk."
+        default: "\(c.url.lastPathComponent) changed on disk, and this window has unsaved edits."
+        }
+    }
+    static let detail = "Autosave is paused until you choose which version to keep."
+
+    var body: some View {
+        if let conflict = model.activeDiskConflict {
+            HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(DS.Colors.severityWarning)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: DS.Space.xs) {
+                    Text(Self.headline(conflict)).font(DS.Fonts.secondary.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(Self.detail).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Button("Keep Mine") { model.keepMineOnDisk() }
+                    .ideDefault()
+                    .help("Write this buffer over the file on disk")
+                Button("Reload") { model.reloadTheirsFromDisk() }
+                    .ideSecondary()
+                    .help("Replace this buffer with the file on disk; your edits stay recoverable (Edit > Restore Discarded Buffer)")
+                Button("Compare…") { model.resolveConflictPanel() }
+                    .ideSecondary()
+                    .help("See what reloading would change, then choose")
+            }
+            .padding(DS.Space.m)
+            .background(DS.Colors.surfaceSecondary)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Self.headline(conflict) + " " + Self.detail)
+            .accessibilityIdentifier("editor.disk-conflict")
+        }
+    }
+}

@@ -175,6 +175,7 @@ struct EditorPane: View {
             // directory outside the root, a resolved package) is read-only:
             // the strip says where it really lives (ShellModel+PackageNavigation.swift).
             if let note = model.project.readOnlyNote(for: model.activePath) { ReadOnlyBanner(note: note) }
+            DiskConflictBanner() // the file changed on disk under unsaved edits: autosave paused until you choose (#2597)
             SourceEditorView(
                 text: Binding(get: { model.activeText }, set: { t in PerfSignposts.interval("modelUpdate") { model.updateActiveText(t) } }),
                 selection: model.selection,
