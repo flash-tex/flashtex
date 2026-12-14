@@ -12,8 +12,8 @@ DIR/out, as the app lays a project out):
 2. Each scenario then starts a new host with the same cache and compiles:
    * `same`: nothing changed while closed: the compile must start from S0;
    * `body`: a sentence added in the body while closed: from S0;
-   * `preamble`: a command defined in the preamble, on the line after
-     `\\documentclass`, while closed: S0 refused;
+   * `preamble`: another command defined in the preamble, on the line
+     after `\\documentclass`, while closed: S0 refused;
    * `preamble_end`: the same, on the line before `\\begin{document}`: S0
      refused, or taken where it holds (an S0 whose read prefix of
      main.tex ends before that line goes on to read the new line itself;
@@ -355,10 +355,14 @@ def main():
         pre_end = body.replace(b'\\begin{document}', b'\\newcommand\\addedwhileclosed{x}\n\\begin{document}', 1)
         open(main_tex, 'wb').write(pre_end)
         verify(work, env(cache), 'preamble_end', out, bad)
-        # (the line after `\documentclass`: read before any S0)
+        # (the line after `\documentclass`: read before any S0. Another
+        # definition than preamble_end's: where `\begin{document}` follows
+        # `\documentclass` (d06-beamer-nav, d12-dvipdfmx-gotos-colors) the
+        # same one made the same text, whose S0 preamble_end's compile had
+        # just saved, and starting from it was right)
         dc = body.find(b'\\documentclass')
         nl = body.find(b'\n', dc) + 1 if dc >= 0 else 0
-        pre = body[:nl] + b'\\newcommand\\addedwhileclosed{x}\n' + body[nl:]
+        pre = body[:nl] + b'\\newcommand\\addedafterclass{y}\n' + body[nl:]
         open(main_tex, 'wb').write(pre)
         r = verify(work, env(cache), 'preamble', out, bad)
         if (r['starts'] or [None])[0] == 's0':
