@@ -2763,10 +2763,9 @@ pub fn runsystem(cmd: &[u8]) -> i32 {
         record_effect("write18", &safecmd);
         let status = match in_process_tool(&safecmd, allow == 2) {
             Some(status) => status,
-            None => shell_command(&safecmd)
-                .status()
-                .map(|s| s.code().unwrap_or(-1))
-                .unwrap_or(127),
+            // (a kept `latexminted` run whose inputs repeat is replayed
+            // from its record: `crate::shellmemo`)
+            None => crate::shellmemo::shell_status(&safecmd),
         };
         if status != 0 {
             // system(3)'s status is the wait status: the code times 256.
