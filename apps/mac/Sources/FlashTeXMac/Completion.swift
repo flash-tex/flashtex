@@ -4120,6 +4120,7 @@ final class CompletingTextView: NSTextView {
         _ = texpand // TeXpand watches edits from the first keystroke (off: it only checks the switch)
         if hasMarkedText() { super.keyDown(with: event); return } // IME composition owns the keys (mac-editor-accessibility)
         if vimActive, let key = VimMode.Key(event: event), vim.handle(key) { return } // VimMode.swift: normal/visual keys, Esc in insert
+        if vimActive, vim.dropsOptionCharacter(event) { return } // #2724: NORMAL/VISUAL never type ⌥ characters
         if event.modifierFlags.contains(.control), event.charactersIgnoringModifiers == " " {
             requestCompletion()
             return
