@@ -322,7 +322,7 @@ final class ProjectWindows {
         model.windows = self
         let outcome = model.openTex(at: file)
         guard outcome == .opened else {
-            requester?.captureNote = model.captureNote
+            noteOpenFailure(model.captureNote, requester: requester)
             return (.failed(outcome), nil)
         }
         let id = ProjectWindowID()
@@ -332,6 +332,19 @@ final class ProjectWindows {
         return (.openedNew(id), model)
     }
 
+    /// Why the last open failed, as shown.
+    @ObservationIgnored private(set) var lastOpenFailure: String?
+
+    /// A failed open says why in the window that asked, else in the front
+    /// window: a file from outside (Finder, `open -a`) has no requester when
+    /// every window holds a project, and its failure (a Latin-1 file, not
+    /// UTF-8) went only to the log, so nothing at all happened (#2752).
+    private func noteOpenFailure(_ note: String?, requester: ShellModel?) {
+        let note = note ?? "Could not open the file."
+        lastOpenFailure = note
+        (requester ?? frontmost ?? placeholder).captureNote = note
+    }
+
     /// `url`, or for a folder the entry its manifest names (ProjectManifest.swift).
     private func resolve(_ url: URL, with requester: ShellModel?) -> URL? {
         var isDirectory: ObjCBool = false
@@ -339,7 +352,7 @@ final class ProjectWindows {
         switch (requester ?? placeholder).manifest.resolveEntry(in: url) {
         case .success(let entry): return entry
         case .failure(let f):
-            requester?.captureNote = "Could not open \(url.lastPathComponent): \(f.why)"
+            noteOpenFailure("Could not open \(url.lastPathComponent): \(f.why)", requester: requester)
             return nil
         }
     }
