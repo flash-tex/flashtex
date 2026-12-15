@@ -188,7 +188,15 @@ impl EngineHost<'_> {
                         PathBuf::from(format!("./{n}"))
                     }
                 })
-                .or_else(|| find_ist_kpathsea(&name)),
+                // (kpathsea's `.` is the process's directory, not `d`: an
+                // answer relative to it is made absolute, or makeindex
+                // would open it in `d`; a project's own `nomencl.ist`)
+                .or_else(|| {
+                    find_ist_kpathsea(&name).map(|p| match std::env::current_dir() {
+                        Ok(c) if p.is_relative() => c.join(p),
+                        _ => p,
+                    })
+                }),
             None => find_ist_kpathsea(&name),
         }?;
         Some(path_bytes(&found))

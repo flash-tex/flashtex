@@ -775,7 +775,8 @@ The host answers with its own `HELLO`, or with `ERROR` `{"code":
            "bundle": null,
            "formats": [{"name": "pdflatex", "status": "ready", "ms": 93.8}],
            "tools": {"bibtex": "built-in", "biber": "/Library/TeX/texbin/biber",
-                     "makeindex": "built-in"},
+                     "makeindex": "built-in",
+                     "makeglossaries": "/Library/TeX/texbin/makeglossaries"},
            "external_tools": "off"}}
 ```
 
@@ -794,7 +795,8 @@ the user compiles.
 tools"): `"built-in"` for its own port, run in-process with or without a TeX
 Live (bibtex and makeindex, lane RUST-TOOLS; `FLASHTEX_BIBTEX=external` or
 `FLASHTEX_MAKEINDEX=external` makes it TeX Live's program instead), else the
-path of TeX Live's program, else null (biber without a TeX Live).
+path of TeX Live's program, else null (biber or makeglossaries without a TeX
+Live).
 
 `texmf.bundle` is the configured bundle (DESIGN.md §4.4), null when none
 is: `FLASHTEX_BUNDLE_URL` and `FLASHTEX_BUNDLE_DIGEST`, else the first
@@ -984,6 +986,8 @@ default 120 s):
 | `biber JOB.bcf` | the run wrote `JOB.bcf` (biblatex) | the `.bcf`, the data sources it names |
 | `bibtex BASE` | otherwise, for each `BASE.bbl` the run read or looked for whose `BASE.aux` the run wrote and names `\bibdata` | the `.aux` lines bibtex reads (`\citation`, `\bibdata`, `\bibstyle`, `\@input` and the `.aux` files it inputs), the `.bib` files, the `.bst` |
 | `makeindex -o X.ind X.idx` | for each `X.idx` the run wrote | the `.idx` |
+| `makeindex X.nlo -s nomencl.ist -o X.nls -t X.nlg` | for each `X.nls` the run read or looked for whose `X.nlo` it wrote (nomencl; latexmk's `nomenclature_latexmkrc`) | the `.nlo` |
+| `makeglossaries X` | for each `X.gls` or `X.acr` the run read or looked for whose `X.glo` or `X.acn` it wrote (glossaries; latexmk's `glossaries_latexmkrc`), with TeX Live's makeglossaries | what makeglossaries reads of `X.aux` (`\@newglossary`, `\@istfilename`, `\@glsorder`, `\@xdylanguage`, `\@gls@codepage`, `\@gls@extramakeindexopts`), each glossary's input file, the style the run wrote |
 
 A program runs when its sources differ from its last run's, or when its
 output is missing or not what that run made; bibtex and biber do not run
@@ -1551,9 +1555,11 @@ SAVE/RESTORE to `saveGState`/`restoreGState` and CLIP to `addPath` + `clip`.
 - The resident engine is not interrupted inside a page: a newer `COMPILE`
   waits for the running one's page (and, today, for the rest of its run,
   which the next compile then starts from).
-- External tools (3.2): bibtex, biber and makeindex only (latexmk's
-  defaults); makeglossaries, xindy, splitindex and custom latexmk rules are
-  not run. What a tool made is remembered per host process: a new host runs
+- External tools (3.2): bibtex, biber and makeindex (latexmk's defaults),
+  and nomencl's makeindex and makeglossaries (the custom rules latexmk ships
+  for them); xindy (but through makeglossaries), splitindex, pythontex and
+  other custom latexmk rules are not run. makeglossaries is TeX Live's
+  program: without a TeX Live it is skipped, and says so. What a tool made is remembered per host process: a new host runs
   each needed tool once more (its unchanged output is not re-installed, so
   no recompile follows).
 - S₀ persisted with `--s0-cache` does not carry source spans: after a
