@@ -1670,7 +1670,7 @@ final class EngineV3Session {
                     EngineV3Session.sendThreads.note(.file)
                     try? FileManager.default.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
                     if (try? FileManager.default.destinationOfSymbolicLink(atPath: dst.path)) != nil { try? FileManager.default.removeItem(at: dst) }
-                    try? Data(text.utf8).write(to: dst)
+                    try? Data(text.utf8).write(to: dst, options: .atomic) // (a reader never sees it half written)
                 }
                 req.buffers.append((doc.path, doc.text))
             }

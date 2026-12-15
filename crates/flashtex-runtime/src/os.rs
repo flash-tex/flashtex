@@ -926,6 +926,202 @@ pub fn read_exact_at(f: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io:
     }
 }
 
+// ---------------------------------------------------------------------------
+// Replacing a user's file whole (the host's writes of the editor's text)
+// ---------------------------------------------------------------------------
+
+/// Replace the file `name` in directory `dir` with `data` in one step: a
+/// new file beside it (`.<name>.ftx-<pid>-<n>.tmp`) takes the bytes and
+/// `old`'s permission bits, its owner and group where the user may set
+/// them, and on macOS its ACL and extended attributes, and is renamed
+/// over `name`. A reader of `name` (the app's file watcher, an
+/// editor, another tool) sees the old bytes or the new ones, never a file
+/// cut short or half written, which a rewrite in place shows: a file that
+/// gets shorter was cut and then written. Returns the new file, open: its
+/// `fstat` is the file now at `name`.
+///
+/// No `fsync`: the rename alone is atomic for readers, which is what this
+/// is for. The files are the engine's working copies of the editor's text
+/// (the editor saves the user's files itself), written at every edit, so a
+/// crash that loses the last write loses nothing the editor does not hold.
+///
+/// `Err(Unsupported)` where a rename would change what the name is: `old`
+/// has other hard links, which would keep the old bytes. On any error the
+/// new file is removed and `name` is as it was.
+#[cfg(unix)]
+pub fn replace_at(
+    dir: &std::fs::File,
+    name: &std::ffi::OsStr,
+    old: Option<&std::fs::File>,
+    data: &[u8],
+) -> std::io::Result<std::fs::File> {
+    use std::ffi::CString;
+    use std::io::{Error, ErrorKind, Write};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let meta = old.map(|f| f.metadata()).transpose()?;
+    if meta.as_ref().is_some_and(|m| m.nlink() > 1) {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "a file with other hard links",
+        ));
+    }
+    let nul = |_| Error::new(ErrorKind::InvalidInput, "NUL in file name");
+    let mut t = Vec::with_capacity(name.len() + 40);
+    t.push(b'.');
+    t.extend_from_slice(name.as_bytes());
+    t.extend_from_slice(
+        format!(
+            ".ftx-{}-{}.tmp",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        )
+        .as_bytes(),
+    );
+    let tmp = CString::new(t).map_err(nul)?;
+    let to = CString::new(name.as_bytes()).map_err(nul)?;
+    // (a new file gets what a plain create gives, 0o666 less the umask; a
+    // replacement its old file's bits, below)
+    let mode: libc::c_uint = if meta.is_some() { 0o600 } else { 0o666 };
+    // SAFETY: NUL-terminated names that outlive the calls, an open
+    // directory descriptor, and the variadic mode as the promoted `c_uint`.
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            tmp.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            mode,
+        )
+    };
+    if fd < 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: `fd` is freshly opened and owned by nothing else.
+    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    let check = |rc: libc::c_int| {
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(Error::last_os_error())
+        }
+    };
+    let r = (|| {
+        f.write_all(data)?;
+        if let (Some(o), Some(m)) = (old, &meta) {
+            // (each a best effort: what may not be copied stays as created)
+            #[cfg(target_os = "macos")]
+            // SAFETY: two open descriptors; a null state is allowed.
+            unsafe {
+                libc::fcopyfile(
+                    o.as_raw_fd(),
+                    f.as_raw_fd(),
+                    std::ptr::null_mut(),
+                    libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
+                );
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = o;
+            // SAFETY: an open descriptor; ids from the old file's stat.
+            unsafe {
+                if libc::fchown(f.as_raw_fd(), m.uid(), m.gid()) != 0 {
+                    libc::fchown(f.as_raw_fd(), libc::uid_t::MAX, m.gid());
+                }
+            }
+            // (after the owner: a `chown` clears set-id bits)
+            // SAFETY: an open descriptor.
+            check(unsafe { libc::fchmod(f.as_raw_fd(), (m.mode() & 0o7777) as libc::mode_t) })?;
+        }
+        // SAFETY: as for the open.
+        check(unsafe {
+            libc::renameat(dir.as_raw_fd(), tmp.as_ptr(), dir.as_raw_fd(), to.as_ptr())
+        })
+    })();
+    match r {
+        Ok(()) => Ok(f),
+        Err(e) => {
+            // SAFETY: as for the open.
+            unsafe { libc::unlinkat(dir.as_raw_fd(), tmp.as_ptr(), 0) };
+            Err(e)
+        }
+    }
+}
+
+/// Write `data` to the file at `path` as [`replace_at`] does, atomically:
+/// through a symbolic link to the file it names (the link stays a link).
+/// Where the rename cannot be used (a file with other hard links, a
+/// directory the user may not write, a dangling link, not a regular file)
+/// the file is written in place, by `std::fs::write`, as before; a file
+/// the user may not write is refused as `std::fs::write` refuses it.
+pub fn replace_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::{Error, ErrorKind};
+        use std::os::unix::fs::OpenOptionsExt;
+        let atomic = || -> std::io::Result<()> {
+            let invalid = || Error::new(ErrorKind::InvalidInput, "no file name");
+            let target = match std::fs::canonicalize(path) {
+                Ok(t) => t,
+                // a new file (not a dangling link): its directory resolved
+                Err(e)
+                    if e.kind() == ErrorKind::NotFound
+                        && std::fs::symlink_metadata(path).is_err() =>
+                {
+                    let parent = path
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or(Path::new("."));
+                    std::fs::canonicalize(parent)?.join(path.file_name().ok_or_else(invalid)?)
+                }
+                Err(e) => return Err(e),
+            };
+            let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+                return Err(invalid());
+            };
+            let dir = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY)
+                .open(parent)?;
+            // (opened for writing, not truncated: the user's permission to
+            // write it, as an in-place write needs)
+            let old = match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&target)
+            {
+                Ok(f) => Some(f),
+                Err(e) if e.kind() == ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
+            if let Some(o) = &old {
+                if !o.metadata()?.is_file() {
+                    return Err(Error::new(ErrorKind::Unsupported, "not a regular file"));
+                }
+            }
+            replace_at(&dir, name, old.as_ref(), data).map(drop)
+        };
+        atomic().or_else(|_| std::fs::write(path, data))
+    }
+    #[cfg(not(unix))]
+    {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let tmp = path.with_file_name(format!(".{name}.ftx-{}.tmp", std::process::id()));
+        std::fs::write(&tmp, data)?;
+        if let Ok(m) = std::fs::metadata(path) {
+            let _ = std::fs::set_permissions(&tmp, m.permissions());
+        }
+        std::fs::rename(&tmp, path).or_else(|_| {
+            let _ = std::fs::remove_file(&tmp);
+            std::fs::write(path, data)
+        })
+    }
+}
+
 /// Make `dst` a copy of `src` sharing its blocks (APFS `clonefile`, O(1));
 /// false where the file system cannot (the caller copies instead).
 pub fn clone_file(src: &str, dst: &str) -> bool {
@@ -2063,6 +2259,60 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
+    /// `replace_file` writes through a link to its file (the link stays),
+    /// keeps the file's mode, leaves nothing beside it, keeps a hard link
+    /// shared (written in place), and refuses a file the user may not
+    /// write.
+    #[cfg(unix)]
+    #[test]
+    fn replace_file_keeps_links_mode_and_refusals() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("ftx-replace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let real = dir.join("sub/real.tex");
+        std::fs::write(&real, "a long old text\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let link = dir.join("link.tex");
+        std::os::unix::fs::symlink("sub/real.tex", &link).unwrap();
+        super::replace_file(&link, b"new\n").unwrap();
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read(&real).unwrap(), b"new\n");
+        assert_eq!(std::fs::metadata(&real).unwrap().mode() & 0o777, 0o640);
+        let names = |d: &std::path::Path| -> Vec<_> {
+            let mut v: Vec<_> = std::fs::read_dir(d)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(&dir.join("sub")), ["real.tex"]);
+        // a new file
+        super::replace_file(&dir.join("new.tex"), b"n").unwrap();
+        assert_eq!(std::fs::read(dir.join("new.tex")).unwrap(), b"n");
+        // a hard link: both names keep one file
+        let hard = dir.join("hard.tex");
+        std::fs::hard_link(&real, &hard).unwrap();
+        super::replace_file(&real, b"both\n").unwrap();
+        assert_eq!(std::fs::read(&hard).unwrap(), b"both\n");
+        // a read-only file is refused, unchanged (root may write anything)
+        let ro = dir.join("ro.tex");
+        std::fs::write(&ro, "fixed").unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let r = super::replace_file(&ro, b"changed");
+        let got = std::fs::read(&ro).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(r.is_err());
+            assert_eq!(got, b"fixed");
+        }
+    }
+
     /// Inside a scope the working directory is the one the scope found;
     /// scopes nest, and each puts the outer state back.
     #[test]
