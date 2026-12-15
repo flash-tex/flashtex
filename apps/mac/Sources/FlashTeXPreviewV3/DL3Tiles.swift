@@ -391,7 +391,7 @@ extension DL3Renderer {
         if prepared.fonts.values.contains(where: { $0.type3 != nil }) { return false }
         for it in p.items {
             switch it {
-            case .glyph, .save, .restore, .fillColor, .strokeColor, .matrix, .span, .unsupported: continue
+            case .glyph, .save, .restore, .fillColor, .strokeColor, .matrix, .span, .unsupported, .lineState: continue
             case .rule(let kind, _, _, _, _): if kind != .fill { return false }
             case .textRender(let m): if m == 1 || m == 2 { return false }
             case .path, .clip, .image, .form, .shading: return false

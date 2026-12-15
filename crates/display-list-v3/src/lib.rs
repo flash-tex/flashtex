@@ -77,6 +77,10 @@ pub mod accept {
     /// (§4.3); without it, a stream that draws a form in another colour or
     /// text render mode than a new page's comes INCOMPLETE.
     pub const FORM_STATE: &str = "form-state";
+    /// An IMAGE of an included PDF page starts from the colours, text
+    /// render mode and LINE_STATE where it is drawn (§5.2); without it, a
+    /// stream flagged IMAGE_STATE comes INCOMPLETE.
+    pub const IMAGE_STATE: &str = "image-state";
     /// SHADING items (spec §4.8); also the LaTeX host's capability.
     pub const SHADING: &str = "shading";
 }

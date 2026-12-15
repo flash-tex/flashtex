@@ -32,6 +32,29 @@ pub mod flags {
     /// takes `form-state`; to one that does not, the host sends the stream
     /// with INCOMPLETE ([`without_form_state`]).
     pub const FORM_STATE: u32 = 8;
+    /// PAGE or FORM: the stream draws an included PDF page (an IMAGE of
+    /// type `pdf`) in a fill or stroke colour, text render mode or line
+    /// state other than a new page's; each is told before the IMAGE (the
+    /// line state by LINE_STATE). Exact for a client that takes
+    /// `image-state`; to one that does not, the host sends the stream with
+    /// INCOMPLETE and without its LINE_STATE items ([`without_image_state`]).
+    pub const IMAGE_STATE: u32 = 16;
+}
+
+/// The body of a PAGE or FORM as a host sends it to a client that does not
+/// accept `image-state` (spec §5.2): INCOMPLETE added and the LINE_STATE
+/// items left out when the stream draws an included PDF page in a state
+/// other than a new page's ([`flags::IMAGE_STATE`]), else `None` (send the
+/// body as it is). The content hash stays: it names the full stream.
+pub fn without_image_state(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
+    let f = u32::from_le_bytes(body.get(4..8)?.try_into().ok()?);
+    if f & flags::IMAGE_STATE == 0 {
+        return None;
+    }
+    let mut p = Page::decode(kind, body).ok()?;
+    p.items.retain(|it| !matches!(it, Item::LineState(_)));
+    p.flags |= flags::INCOMPLETE;
+    Some(p.encode())
 }
 
 /// The body of a PAGE or FORM as a host sends it to a client that does not
@@ -1629,5 +1652,29 @@ mod tests {
         assert_eq!(d.items, p.items);
         assert_eq!(d.hash, Page::decode(StreamKind::Page, &body).unwrap().hash);
         assert_eq!(without_form_state(&old), None);
+    }
+
+    #[test]
+    fn an_image_state_stream_is_incomplete_without_its_line_states() {
+        let mut p = Page::new(StreamKind::Page, 3);
+        let pen = Stroke {
+            width: 4.0,
+            cap: 0,
+            join: 0,
+            miter: 10.0,
+            dash: vec![],
+            phase: 0.0,
+        };
+        p.items.push(Item::LineState(pen));
+        p.items.push(Item::Image { id: 1, matrix: 0 });
+        assert_eq!(without_image_state(StreamKind::Page, &p.encode()), None);
+        p.flags = flags::IMAGE_STATE;
+        let body = p.encode();
+        let old = without_image_state(StreamKind::Page, &body).expect("patched");
+        let d = Page::decode(StreamKind::Page, &old).unwrap();
+        assert_eq!(d.flags, flags::IMAGE_STATE | flags::INCOMPLETE);
+        // (a client without `image-state` does not take LINE_STATE)
+        assert_eq!(d.items, vec![Item::Image { id: 1, matrix: 0 }]);
+        assert_eq!(d.hash, Page::decode(StreamKind::Page, &body).unwrap().hash);
     }
 }

@@ -927,6 +927,10 @@ public enum DL3Renderer {
         var fill: CGColor; var stroke: CGColor; var textRender: UInt8
         /// Dark appearance: the fill colour for text, kept readable on the ground.
         var textFill: CGColor?
+        /// The colours as the items gave them, and the last LINE_STATE: what
+        /// an included PDF page starts from (`image-state`, spec §5.2).
+        var fillValues: [Double] = [0], strokeValues: [Double] = [0]
+        var line: DL3Stroke?
     }
 
     /// Draws `prepared` into `ctx`, whose user space is the page's PDF user
@@ -1105,7 +1109,20 @@ public enum DL3Renderer {
                     // A 1-bit image keeps them (measured; see `interpolation`).
                     if Self.axisAligned(ctx.ctm), img.interpolation != .high { ctx.setShouldAntialias(false) }
                     ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-                case .pdf(let pdfPage, let box, let matrix):
+                case .pdf(var pdfPage, let box, let matrix):
+                    // A page drawn in a colour, mode or pen other than a new
+                    // page's (IMAGE_STATE): the PDF's form inherits them, so
+                    // the page is drawn from a copy whose content sets them
+                    // first (`DL3PageIsland`).
+                    var island: DL3ShadingPage?
+                    if page.flags & DL3Page.flagImageState != 0 {
+                        let prefix = DL3PageIsland.prefix(fill: gs.fillValues, stroke: gs.strokeValues, textRender: gs.textRender, line: gs.line)
+                        if !prefix.isEmpty, let p = DL3PageIsland.page(pdfPage, key: img.key, prefix: prefix) {
+                            island = p
+                            pdfPage = p.page
+                        }
+                    }
+                    defer { withExtendedLifetime(island) {} }
                     // pdfTeX includes a PDF page as a Form XObject: its space
                     // is the page's own coordinates (bp), its /BBox the
                     // selected page box there, its /Matrix the rotation (if
@@ -1145,8 +1162,11 @@ public enum DL3Renderer {
                 // A form starts from the graphics state where it is drawn (PDF `Do`),
                 // but its items set their own colours; mirror the current ones.
                 ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
+                // (a FORM inherits the colours and the mode, not the line state)
+                var formState = gs
+                formState.line = nil
                 drawStream(form, forms: forms, in: ctx, depth: depth + 1, appearance: appearance,
-                           inherited: form.page.inherits ? gs : nil)
+                           inherited: form.page.inherits ? formState : nil)
                 ctx.restoreGState()
                 lastFont = nil
                 ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
@@ -1161,9 +1181,13 @@ public enum DL3Renderer {
                 ctx.setTextDrawingMode(mode(gs.textRender))
             case .fillColor(let c):
                 gs.fill = color(c, appearance); ctx.setFillColor(gs.fill); inText = false
+                gs.fillValues = c
                 if appearance == .dark { gs.textFill = color(c, appearance, text: true) }
             case .strokeColor(let c):
                 gs.stroke = color(c, appearance); ctx.setStrokeColor(gs.stroke)
+                gs.strokeValues = c
+            case .lineState(let l):
+                gs.line = l
             case .matrix(let n):
                 let m = page.matrix(n)
                 glyphMatrix = CGAffineTransform(a: m.a, b: m.b, c: m.c, d: m.d, tx: 0, ty: 0)

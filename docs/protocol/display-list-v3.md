@@ -191,7 +191,7 @@ u32     index        PAGE: 0-based index of the page in the document: the
                      full run
                      FORM: the form's id (pdfTeX's `/Fm<n>` number)
 u32     flags        bit 0 INCOMPLETE, bit 1 NO_GEOMETRY, bit 2 INHERITS,
-                     bit 3 FORM_STATE (§4.7)
+                     bit 3 FORM_STATE, bit 4 IMAGE_STATE (§4.7)
 i32     width        PAGE: TeX's page width (sp);  FORM: box width (sp)
 i32     height       PAGE: TeX's page height (sp); FORM: height + depth (sp)
 i32[10] counts       \count0 .. \count9 at ship-out (FORM: zeros)
@@ -295,7 +295,7 @@ executes them in order; the state they set is sticky:
 | `0x10` | STROKE_COLOR_CS | `u32 cs, u8 n, f64[n]` | 3.3: the same, for stroking |
 | `0x11` | FILL_ALPHA | `f64 a` | 3.3 (`color-spaces`): constant fill alpha, the PDF's `ca` (§11.3) |
 | `0x12` | STROKE_ALPHA | `f64 a` | 3.3 (`color-spaces`): constant stroke alpha, the PDF's `CA` |
-| `0x13` | LINE_STATE | `f64 width, u8 cap, u8 join, f64 miter, u16 k, f64[k] dash, f64 phase` | 3.3 (`accept` `line-state`): the line state stroked glyphs use (text render modes 1 and 2; §11.4) |
+| `0x13` | LINE_STATE | `f64 width, u8 cap, u8 join, f64 miter, u16 k, f64[k] dash, f64 phase` | 3.3 (`accept` `line-state`): the line state stroked glyphs use (text render modes 1 and 2; §11.4); with `accept` `image-state`, the line state an included PDF page starts from (§5.2) |
 | `0x14` | SHADING | `u32 matrix, u32 len, u8[len] dict` | (`accept` `shading`) paint the clip with a PDF shading, as `sh` does (§4.8) |
 
 The state at the start of every page and form: fill and stroke colour
@@ -459,6 +459,10 @@ keys it with the forms' hashes too.
 - **FORM_STATE**: the stream draws a form in a colour or text render mode
   other than a new page's (§4.3); INCOMPLETE is added for a client that
   does not accept `form-state`.
+- **IMAGE_STATE**: the stream draws an included PDF page in a colour,
+  text render mode or line state other than a new page's (§5.2); a client
+  that does not accept `image-state` gets the stream with INCOMPLETE added
+  and its LINE_STATE items left out.
 
 ### 4.8 Shadings: `SHADING` (`shading`)
 
@@ -621,6 +625,20 @@ page with `/Rotate` 90, 180 or 270 also has pdfTeX's form `/Matrix` (the page
 turned clockwise about its box, the turned box keeping its lower-left
 corner). So: apply the matrix, then the form matrix if rotated, clip to the
 box, and draw the page's content stream as it is. All four values are bp.
+
+**Included pages and the state (`image-state`, adopted 2026-12-13, lane
+pv-p3).** That Form XObject starts from the graphics state of its `Do`: a
+page without colour or line operators drawn in `\color{red}` or after
+`\pdfliteral{4 w}` paints red, with a 4 bp pen. A client that lists
+`image-state` in `HELLO.accept` draws a `pdf` IMAGE from the fill and
+stroke colour, the text render mode and the line state in force at the
+IMAGE item; the LaTeX host tells each of them right before every such
+IMAGE (the line state by a LINE_STATE item, which SAVE/RESTORE scope; a
+FORM starts from a new page's line state), and flags a stream that draws
+one in a state other than a new page's IMAGE_STATE (§4.7). The text state
+(`Tc`, `Tw`, `Tz`, `TL`, `Ts`), a text clipping mode and a colour space
+v3 cannot express are not told: such a page is INCOMPLETE. The Mac client
+draws the page from a one-page copy whose content sets the state first.
 *Note (2026-10-03, lane INFDESC-APP):* `flashtex-host` currently sends
 `width`, `height`, `orig_x` and `orig_y` of a PDF image in scaled points
 (pdfTeX's `bp2int`), not bp; the Mac client reads a box no PDF page can have
