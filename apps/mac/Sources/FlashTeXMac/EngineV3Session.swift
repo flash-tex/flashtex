@@ -1810,8 +1810,9 @@ final class EngineV3Session {
                 } else {
                     self.finishExport(.failure(.failed("the engine wrote no PDF (status \(status))\(self.firstError.map { ": " + $0 } ?? "")")))
                 }
-                // The export wrote the preview's PDF path (same output directory and
-                // job name): pages drawn from the PDF take theirs from the new file.
+                // The exported PDF holds the preview's pages (it runs in a copy of the
+                // output directory, `<out>.export`, #2700): pages drawn from a PDF can
+                // take theirs from it.
                 self.loadFallbacks(pdf: pdf, data: data)
                 self.sendHeld()
             }
