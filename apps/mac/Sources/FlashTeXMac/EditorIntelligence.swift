@@ -599,9 +599,42 @@ final class LineNumberGutter: NSRulerView {
         needsDisplay = true
     }
 
+    /// The text view's width when last seen: the layout re-wraps when it
+    /// changes, so every number moves (#2753).
+    private var clientWidth: CGFloat?
+    /// Redraws after the text view's width changed (tests, evidence).
+    private(set) var resizeRedraws = 0
+
+    /// A wider or narrower text view re-wraps its lines, so the numbers move
+    /// to other rows. Nothing else redrew the gutter then: after a window
+    /// grow it kept the old wrapping (numbers next to the wrong rows, past
+    /// the last line) until the caret moved; scrolling copies the ruler's
+    /// old pixels and redraws only the exposed strip (#2753).
+    override var clientView: NSView? {
+        didSet { if clientView !== oldValue { observe(clientView, instead: oldValue) } }
+    }
+
+    private func observe(_ view: NSView?, instead old: NSView?) {
+        let center = NotificationCenter.default
+        if let old { center.removeObserver(self, name: NSView.frameDidChangeNotification, object: old) }
+        clientWidth = view?.frame.width
+        guard let view else { return }
+        view.postsFrameChangedNotifications = true
+        center.removeObserver(self, name: NSView.frameDidChangeNotification, object: view) // once, however it was set
+        center.addObserver(self, selector: #selector(clientFrameChanged(_:)), name: NSView.frameDidChangeNotification, object: view)
+    }
+
+    @objc private func clientFrameChanged(_ note: Notification) {
+        guard let width = clientView?.frame.width, width != clientWidth else { return }
+        clientWidth = width
+        resizeRedraws += 1
+        setNeedsRedraw()
+    }
+
     init(scrollView: NSScrollView) {
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = scrollView.documentView
+        observe(clientView, instead: nil) // (property observers may not run from init)
         ruleThickness = 40
         // macOS 14+ defaults `clipsToBounds` to false, and the ruler's
         // full-bounds background/hairline fill can paint outside the scroll
