@@ -943,6 +943,10 @@ final class ProjectDocuments {
         carets.removeValue(forKey: path); diskBaselines.removeValue(forKey: path)
         if model.anchor?.path == path { model.anchor = nil }
         model.log("project: detached \(path) — \(model.documents.count) documents")
+        // The file is an unopened input now: watched like one, and the engine
+        // reads it from disk again (a compile walks and relinks it; #2738).
+        armImplicitWatchers()
+        model.implicitFilesChanged()
         return note(.detached(path: path), extra: " (" + Self.detachScopeNote + ")")
     }
 
