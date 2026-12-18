@@ -172,4 +172,30 @@ final class EngineV3ToolsTests: XCTestCase {
         model.updateActiveText(Self.source.replacingOccurrences(of: "As ", with: "As shown, "))
         try await waitUntil("trust decided again") { !s.projectTrusted && !s.compiling }
     }
+
+    /// #2763: after the file set changes, a trusted project's next typed
+    /// key does not go out through the fast path (whose compiles carried
+    /// external tools off while trust was pending, forever, since only the
+    /// slow path walks): the slow path decides trust again and its compile
+    /// runs the tools.
+    func testAFileSetChangeDoesNotTurnTheToolsOffForTyping() async throws {
+        let main = try project(quarantined: false)
+        let model = try await started(main)
+        defer { model.engineV3.stop() }
+        let s = model.engineV3
+        try await waitUntil("the tools to settle") { s.toolsSettled && !s.compiling }
+        XCTAssertTrue(s.projectTrusted)
+        XCTAssertTrue(s.fastPathAllowed(model: model))
+        let before = s.projectFileSetChanges
+        try "% scratch\n".write(to: main.deletingLastPathComponent().appendingPathComponent("zz-outside.tex"), atomically: true, encoding: .utf8)
+        try await waitUntil("the file-set change", timeout: 10) { s.projectFileSetChanges > before }
+        XCTAssertTrue(s.trustPending)
+        XCTAssertFalse(s.fastPathAllowed(model: model), "a key typed now takes the slow path, which walks")
+        model.updateActiveText(Self.source.replacingOccurrences(of: "As ", with: "As shown, "))
+        try await waitUntil("trust decided again") { !s.trustPending && !s.compiling }
+        XCTAssertTrue(s.projectTrusted, "an unchanged trusted project stays trusted")
+        XCTAssertTrue(s.fastPathAllowed(model: model), "typing takes the fast path again")
+        try await waitUntil("the tools to settle") { s.toolsSettled && !s.compiling }
+        XCTAssertNil(s.toolNote, "the tools ran: \(s.toolNote ?? "")")
+    }
 }
