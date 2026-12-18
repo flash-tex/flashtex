@@ -77,6 +77,40 @@ final class EditorUndoReplaceAllTests: XCTestCase {
                        "two replacements before the caret shrank by 2 each")
     }
 
+    /// #2771: undoing Sort Lines or Re-indent Document (one replacement of a
+    /// block) selected the whole block; in vim NORMAL the next `i` + key
+    /// replaced it. The undo and the redo leave a caret.
+    func testUndoingSortLinesAndReindentLeavesACaret() throws {
+        let original = "a\nPara 4\n\nPara 5\nPara 2\nPara 9\nz\n"
+        let (window, tv) = try host(original)
+        defer { window.orderOut(nil) }
+        tv.undoManager?.removeAllActions()
+        let block = (original as NSString).range(of: "Para 4\n\nPara 5\nPara 2\nPara 9")
+        tv.setSelectedRange(block)
+        tv.sortLinesDescending(nil)
+        XCTAssertNotEqual(tv.string, original)
+        let caret = (tv.string as NSString).range(of: "Para 5").location + 2
+        tv.setSelectedRange(NSRange(location: caret, length: 0))
+        tv.undoManager?.undo()
+        XCTAssertEqual(tv.string, original)
+        XCTAssertEqual(tv.selectedRange().length, 0, "no selection of the restored block")
+        XCTAssertTrue(NSLocationInRange(tv.selectedRange().location, block), "the caret stays in the block")
+        tv.undoManager?.redo()
+        XCTAssertNotEqual(tv.string, original)
+        XCTAssertEqual(tv.selectedRange().length, 0, "a redo leaves a caret too")
+
+        let doc = "\\begin{document}\n\\begin{itemize}\n\\item a\n\\item b\n\\end{itemize}\nText.\n\\end{document}\n"
+        tv.string = doc
+        tv.undoManager?.removeAllActions()
+        let at = (doc as NSString).range(of: "\\item b").location
+        tv.setSelectedRange(NSRange(location: at, length: 0))
+        tv.reindentWholeDocument(nil)
+        XCTAssertNotEqual(tv.string, doc, "the items are indented")
+        tv.undoManager?.undo()
+        XCTAssertEqual(tv.string, doc)
+        XCTAssertEqual(tv.selectedRange().length, 0, "no selection of the re-indented span")
+    }
+
     /// One edit undone keeps AppKit's selection of the restored text.
     func testUndoingOneDeletionStillSelectsWhatCameBack() throws {
         let (window, tv) = try host("keep this word here\n")

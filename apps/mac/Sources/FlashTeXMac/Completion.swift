@@ -3319,6 +3319,12 @@ final class CompletingTextView: NSTextView {
 
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
         let ok = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+        if blockStepPending {
+            blockStepPending = false
+            if ok, allowsUndo, let manager = undoManager, !manager.isUndoing, !manager.isRedoing {
+                registerReplayMarker(MultiPlaceStep(ranges: [affectedCharRange], lengths: [(replacementString as NSString?)?.length ?? 0]), on: manager)
+            }
+        }
         if ok { shiftSnippetStops(edit: affectedCharRange, replacementLength: (replacementString as NSString?)?.length ?? 0) }
         if ok { texpandEditor?.willChange(affectedCharRange, replacement: replacementString) } // the exact edit TeXpand sees (TeXpandEditor.swift)
         if ok { editTailWillChange(affectedCharRange, replacement: replacementString) } // EditorEditTail.swift
@@ -3336,6 +3342,12 @@ final class CompletingTextView: NSTextView {
         /// Where `caret` in the text after the step is in the text before it
         /// (an undo); a caret inside a replacement goes to its start.
         func caretBefore(_ caret: Int) -> Int {
+            // One block (Sort Lines, Re-indent): a caret inside keeps its
+            // offset into the block, so it stays near the line it was on.
+            if ranges.count == 1, let range = ranges.first, let length = lengths.first,
+               caret > range.location, caret < range.location + length {
+                return range.location + min(caret - range.location, range.length)
+            }
             var delta = 0
             for (range, length) in zip(ranges, lengths) {
                 let start = range.location + delta
@@ -3347,6 +3359,10 @@ final class CompletingTextView: NSTextView {
         /// Where `caret` in the text before the step is in the text after it
         /// (a redo); a caret inside a replaced range goes to its replacement's end.
         func caretAfter(_ caret: Int) -> Int {
+            if ranges.count == 1, let range = ranges.first, let length = lengths.first,
+               caret > range.location, caret < NSMaxRange(range) {
+                return range.location + min(caret - range.location, length)
+            }
             var delta = 0
             for (range, length) in zip(ranges, lengths) {
                 if NSMaxRange(range) <= caret { delta += length - range.length } else if range.location < caret { return range.location + delta + length } else { break }
@@ -3354,6 +3370,12 @@ final class CompletingTextView: NSTextView {
             return caret + delta
         }
     }
+
+    /// Set by a command that rewrites a block in one edit (Sort Lines,
+    /// Re-indent): its undo and redo leave a caret, not the block selected
+    /// (#2771: undoing Re-indent Document selected three quarters of a
+    /// chapter in vim NORMAL, and the next `i` + key replaced it).
+    var blockStepPending = false
 
     /// The step an undo or redo in progress replays, and the caret before it.
     private var replayStep: MultiPlaceStep?
