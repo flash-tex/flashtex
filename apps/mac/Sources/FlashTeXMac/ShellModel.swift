@@ -167,6 +167,11 @@ final class ShellModel {
         /// editor then tracks like an auto-inserted closer so typing `}` steps
         /// over it (SourceEditorView.applyPendingEdit → pendingClosers).
         var trackedCloser: Int? = nil
+        /// A collapsed caret here (post-edit UTF-16) instead of selecting
+        /// what the edit wrote: Rename Symbol's one edit spans its first to
+        /// its last occurrence, and selecting that left thousands of
+        /// characters selected (VISUAL in vim, #2726).
+        var caretAfter: Int? = nil
     }
     struct CaptureRefund: Equatable { var proposal: RuntimeV1.CaptureProposal; var anchorBefore: InsertionAnchor }
     var caretUTF16: Int = 0 {
