@@ -1551,9 +1551,11 @@ SAVE/RESTORE to `saveGState`/`restoreGState` and CLIP to `addPath` + `clip`.
 - The resident engine is not interrupted inside a page: a newer `COMPILE`
   waits for the running one's page (and, today, for the rest of its run,
   which the next compile then starts from).
-- External tools (3.2): bibtex, biber and makeindex only (latexmk's
-  defaults); makeglossaries, xindy, splitindex and custom latexmk rules are
-  not run. What a tool made is remembered per host process: a new host runs
+- External tools (3.2): bibtex, biber and makeindex (latexmk's
+  defaults), and makeglossaries' makeindex runs for the glossaries
+  package's `makeindex` mode (each `\@newglossary` of the `.aux`, with its
+  `.ist`); xindy (glossaries' `xindy` mode included), bib2gls, splitindex
+  and custom latexmk rules are not run. What a tool made is remembered per host process: a new host runs
   each needed tool once more (its unchanged output is not re-installed, so
   no recompile follows).
 - S₀ persisted with `--s0-cache` does not carry source spans: after a
