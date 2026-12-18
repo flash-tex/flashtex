@@ -7570,6 +7570,11 @@ impl Session {
             system::guard_every_output(true);
             g.restore_discard(r)
         } else {
+            // (a READ-REVALIDATE: the restore to `p2` follows, if the
+            // comparison holds)
+            if let Some(p) = &probe {
+                g.arena.restore_via(p.p2);
+            }
             g.restore(r)
         };
         crate::os::phase_mark('r');
