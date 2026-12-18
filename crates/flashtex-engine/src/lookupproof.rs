@@ -6,7 +6,7 @@
 
 use crate::system::{self, Lookup};
 pub use flashtex_runtime::lookupproof::{
-    folded_listing, note, process_resolver, resolver_changed, Answer,
+    fold, folded_listing, note, process_resolver, resolver_changed, Answer,
 };
 
 /// Checks a run's lookups against their proofs, for one pass over a

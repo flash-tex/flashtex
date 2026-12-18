@@ -5241,10 +5241,15 @@ pub struct ReadLog {
     /// which only makes the check stricter).
     dir_at: std::sync::Arc<std::collections::HashMap<String, usize>>,
     /// The names in the working directory just before the run's first
-    /// external command (`\write18`, a pipe), `None` before one ran (or
-    /// when the directory could not be listed): what [`ReadLog::scratch`]
-    /// tells a command's scratch file by.
+    /// external command (`\write18`, a pipe), case-folded
+    /// (`lookupproof::fold`), `None` before one ran (or when the directory
+    /// could not be listed): what [`ReadLog::scratch`] tells a command's
+    /// scratch file by.
     pub shell_before: Option<std::sync::Arc<std::collections::HashSet<String>>>,
+    /// How many files and lookups the run had noted when it took
+    /// `shell_before`: a file read or found before that is not a scratch
+    /// file of the commands (none had run yet).
+    pub shell_at: (usize, usize),
 }
 
 impl ReadLog {
@@ -5268,7 +5273,18 @@ impl ReadLog {
         if name.is_empty() || name.contains('/') || name.contains(std::path::MAIN_SEPARATOR) {
             return false;
         }
-        !before.contains(name)
+        // (folded: on a case-insensitive file system, APFS's, kpathsea
+        // returns the name as the document asked for it, `./Chapter.tex`
+        // for `chapter.tex`; folding more than the file system does only
+        // keeps a file from counting as scratch)
+        let (files, lookups) = self.shell_at;
+        !before.contains(&crate::lookupproof::fold(name))
+            && !self.files[..files.min(self.files.len())]
+                .iter()
+                .any(|f| f.path == path)
+            && !self.lookups[..lookups.min(self.lookups.len())]
+                .iter()
+                .any(|l| l.found.as_deref() == Some(path))
             && std::fs::symlink_metadata(name).is_err()
             && !self
                 .outputs
@@ -5827,10 +5843,11 @@ fn note_barrier(kind: &str) {
                 log.shell_before = std::fs::read_dir(".").ok().map(|d| {
                     std::sync::Arc::new(
                         d.filter_map(|e| e.ok())
-                            .map(|e| e.file_name().to_string_lossy().into_owned())
+                            .map(|e| crate::lookupproof::fold(&e.file_name().to_string_lossy()))
                             .collect(),
                     )
                 });
+                log.shell_at = (log.files.len(), log.lookups.len());
             }
         }
     })
@@ -6574,6 +6591,46 @@ mod known_content_tests {
         clear_known_content();
         assert!(known_content(&path).is_none());
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+
+    /// A user file the run read under another letter case than it has on
+    /// disk (`\InputIfFileExists{Chapter}` for `chapter.tex`: kpathsea on
+    /// APFS returns `./Chapter.tex`) is not a command's scratch file once
+    /// it is deleted (#2654's review): its deletion is a change.
+    #[test]
+    fn a_file_listed_under_another_case_is_not_scratch() {
+        let mut log = ReadLog::default();
+        log.shell_before = Some(std::sync::Arc::new(
+            ["chapter.tex".to_string()].into_iter().collect(),
+        ));
+        log.shell_at = (0, 0);
+        // (no such file in the test's working directory, in any case)
+        assert!(!log.scratch("./Chapter.tex"));
+        // a name the listing did not have is scratch once gone
+        assert!(log.scratch("./tool-scratch-x-review-3.tex"));
+    }
+
+    /// A file found before the run's first command is not that command's
+    /// scratch file, whatever the listing says.
+    #[test]
+    fn a_file_found_before_the_first_command_is_not_scratch() {
+        let mut log = ReadLog::default();
+        log.shell_before = Some(std::sync::Arc::new(Default::default()));
+        log.lookups_mut().push(Lookup {
+            name: "early-x-review-3".into(),
+            format: Format::Tex,
+            must_exist: None,
+            found: Some("./early-x-review-3.tex".into()),
+        });
+        log.shell_at = (0, 1);
+        assert!(!log.scratch("./early-x-review-3.tex"));
+        log.shell_at = (0, 0);
+        assert!(log.scratch("./early-x-review-3.tex"));
     }
 }
 
