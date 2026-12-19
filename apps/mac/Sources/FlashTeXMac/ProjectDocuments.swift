@@ -642,6 +642,7 @@ final class ProjectDocuments {
     /// through the project copy's links), so an outside change recompiles
     /// the preview.
     func armImplicitWatchers() {
+        armMemberWatchers()
         guard let root = projectRoot else { rearmImplicitWatchers([:]); return }
         let open = Set(model.documents.map(\.path))
         var urls: [String: URL] = [:]
@@ -916,6 +917,65 @@ final class ProjectDocuments {
         if let root = projectRoot, let offered = model.offerDirtySnapshot(for: root.appendingPathComponent(path), currentText: text) {
             status = "opened \(path); unsaved text from before is available (\(offered.reason))"
         }
+        armMemberWatchers()
+    }
+
+    // MARK: open members changed on disk (#2754)
+
+    /// One watcher per open member file (the entry has its own, in
+    /// DocumentFiles): a clean member reloads in place when its file changes
+    /// on disk, as the entry does. Members had none, so a `git checkout` or
+    /// another editor left their tabs, and the compile, on the old text.
+    @ObservationIgnored private var memberWatchers: [String: DocumentWatcher] = [:]
+    /// `path`'s text on disk, when it is a readable UTF-8 file of the project.
+    func diskText(of path: String) -> String? {
+        guard let root = projectRoot, case .file(let url) = Self.rootedFile(path, under: root),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return String(exactUTF8: data)
+    }
+
+    /// Paths an open member watcher covers (tests).
+    var memberWatchedPaths: Set<String> { Set(memberWatchers.keys) }
+
+    func armMemberWatchers() {
+        var current: [String: URL] = [:]
+        if let root = projectRoot {
+            for doc in model.documents where doc.path != entryPath && readOnlyNote(for: doc.path) == nil {
+                if case .file(let url) = Self.rootedFile(doc.path, under: root) { current[doc.path] = url }
+            }
+        }
+        for path in memberWatchers.keys where current[path] == nil { memberWatchers.removeValue(forKey: path)?.stop() }
+        for (path, url) in current where memberWatchers[path]?.url != url {
+            let watcher = memberWatchers[path] ?? DocumentWatcher()
+            watcher.onChange = { [weak self] in self?.memberChangedOnDisk(path) }
+            watcher.watch(url)
+            memberWatchers[path] = watcher
+        }
+    }
+
+    /// `path`'s file changed on disk: with no unsaved edits its buffer and
+    /// baseline become the disk text (no tab switch) and the engine compiles;
+    /// with unsaved edits nothing changes here (saving it reports the
+    /// conflict). True when the buffer was replaced.
+    @discardableResult
+    func memberChangedOnDisk(_ path: String) -> Bool {
+        guard path != entryPath, !isDirty(path), readOnlyNote(for: path) == nil, let root = projectRoot,
+              let i = model.documents.firstIndex(where: { $0.path == path }),
+              case .file(let url) = Self.rootedFile(path, under: root),
+              memberWatchers[path]?.url == url, // a watcher from a project replaced since does nothing
+              let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int,
+              size <= ProjectIncludes.maxDocumentBytes,
+              let data = try? Data(contentsOf: url), let disk = String(exactUTF8: data) else { return false }
+        diskBaselines[path] = SourceDigest.sha256Hex(data)
+        guard disk != model.documents[i].text else { return false } // our own save, or a touch
+        baselines[path] = disk
+        saveConflicts[path] = nil
+        if model.activePath == path { model.updateActiveText(disk) } else { model.documents[i].text = disk }
+        status = "reloaded \(path): it changed on disk and had no unsaved edits"
+        model.captureNote = "Reloaded \(path): it changed on disk and had no unsaved edits."
+        FlashTeXLog.write("project: " + status)
+        if model.activePath != path { model.implicitFilesChanged() } // the active one compiles as an edit
+        return true
     }
 
     // MARK: detach
@@ -939,6 +999,7 @@ final class ProjectDocuments {
             if let root = projectRoot { model.preserveDirtyText(doc.text, at: root.appendingPathComponent(path), reason: "detached from the project with unsaved edits") }
         }
         model.documents.removeAll { $0.path == path }
+        armMemberWatchers()
         roles.removeValue(forKey: path); origins.removeValue(forKey: path); baselines.removeValue(forKey: path)
         carets.removeValue(forKey: path); diskBaselines.removeValue(forKey: path)
         if model.anchor?.path == path { model.anchor = nil }
@@ -1127,7 +1188,8 @@ final class ProjectDocuments {
         }
         guard let data = try? Data(contentsOf: url) else { return "cannot reload \(path): it is not on disk" }
         guard let disk = String(exactUTF8: data) else { return "cannot reload \(path): not readable as UTF-8" }
-        if isDirty(path), case .failed(let why) = model.preserveDiscardedText(doc.text, at: url, reason: "discarded by a reload of \(path) from disk") {
+        let wasDirty = isDirty(path)
+        if wasDirty, case .failed(let why) = model.preserveDiscardedText(doc.text, at: url, reason: "discarded by a reload of \(path) from disk") {
             return "not reloaded: the unsaved edits to \(path) could not be kept (\(why))"
         }
         if model.activePath != path, case .refused(let why) = switchDocument(to: path) { return "cannot reload \(path): \(why)" }
@@ -1136,6 +1198,10 @@ final class ProjectDocuments {
         diskBaselines[path] = SourceDigest.sha256Hex(data)
         saveConflicts[path] = nil
         model.updateActiveText(disk)
+        // A member has no session buffer to restore (the entry's Edit ›
+        // Restore Discarded Buffer): its discarded edits are offered right
+        // away, so File › Restore Unsaved Snapshot… brings them back (#2786).
+        if wasDirty { model.offerDirtySnapshot(for: url, currentText: disk) }
         status = "reloaded \(path) from disk (\(data.count) bytes)"
         FlashTeXLog.write("project: " + status)
         return nil
