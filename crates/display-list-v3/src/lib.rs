@@ -84,6 +84,8 @@ pub mod accept {
     pub const ALPHA: &str = "alpha";
     /// SOFT_MASK items (spec §4.10): an ExtGState's luminosity `/SMask`.
     pub const SOFT_MASK: &str = "soft-mask";
+    /// FILL_PATTERN items (spec §4.11): a fill in a tiling pattern.
+    pub const PATTERN: &str = "pattern";
 }
 
 /// 3.3 host capability: the host answers RESOLVE and LOCATE (spec §11.6).

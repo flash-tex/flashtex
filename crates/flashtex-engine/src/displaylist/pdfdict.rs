@@ -306,8 +306,18 @@ pub fn is_link_annot(annot: &[u8]) -> bool {
 }
 
 /// Where a resources dictionary has its `/ExtGState` entries.
+pub type ExtGStates = Entry;
+
+/// Where `resources` (as [`shading`] reads them) has its ExtGState
+/// dictionary, if it has one.
+pub fn ext_gstates(resources: &[u8]) -> Option<ExtGStates> {
+    entry(resources, b"ExtGState")
+}
+
+/// Where a resources dictionary has a category of resources
+/// (`/ExtGState`, `/ColorSpace`, `/Pattern`).
 #[derive(Debug, PartialEq)]
-pub enum ExtGStates {
+pub enum Entry {
     /// Written there: the bytes of the `<< … >>` in the resources.
     Direct(std::ops::Range<usize>),
     /// In object `n` (`/ExtGState n 0 R`): pgf's, a `\pdfobj` it writes
@@ -315,18 +325,28 @@ pub enum ExtGStates {
     Ref(u32),
 }
 
-/// Where `resources` (as [`shading`] reads them) has its ExtGState
+/// Where `resources` (as [`shading`] reads them) has its `/<key>`
 /// dictionary, if it has one.
-pub fn ext_gstates(resources: &[u8]) -> Option<ExtGStates> {
+pub fn entry(resources: &[u8], key: &[u8]) -> Option<Entry> {
     let mut p = P { s: resources, i: 0 };
     let top = p.entries(0)?;
     p.skip();
     if p.i != resources.len() {
         return None;
     }
-    match get(&top, b"ExtGState")? {
-        V::Dict(_, range) => Some(ExtGStates::Direct(range.clone())),
-        V::Ref(n) => Some(ExtGStates::Ref(*n)),
+    match get(&top, key)? {
+        V::Dict(_, range) => Some(Entry::Direct(range.clone())),
+        V::Ref(n) => Some(Entry::Ref(*n)),
+        _ => None,
+    }
+}
+
+/// The top dictionary's entries of `dict` (`<< … >>`, as [`ext_gstate`]
+/// reads it).
+fn top(dict: &[u8]) -> Option<Vec<(Vec<u8>, V)>> {
+    let mut p = P { s: dict, i: 0 };
+    match p.value(0) {
+        Some(V::Dict(d, _)) => Some(d),
         _ => None,
     }
 }
@@ -343,6 +363,82 @@ pub fn transparency_group(attr: &[u8]) -> bool {
     };
     matches!(get(&d, b"Group"), Some(V::Dict(g, _))
         if matches!(get(g, b"S"), Some(V::Name(n)) if n == b"Transparency"))
+}
+
+/// Colour space `/<name>` of `dict` (a `/ColorSpace` dictionary) as a
+/// pattern space v3 carries (spec §4.11): `[/Pattern /DeviceGray]`,
+/// `/DeviceRGB`, `/DeviceCMYK` (the base's components: pgf's `/pgfprgb`),
+/// or `/Pattern` alone (0, a coloured pattern's).
+pub fn pattern_space(dict: &[u8], name: &[u8]) -> Option<u8> {
+    let d = top(dict)?;
+    match get(&d, name)? {
+        V::Name(n) if n == b"Pattern" => Some(0),
+        V::Arr(a) => match &a[..] {
+            [V::Name(p)] if p == b"Pattern" => Some(0),
+            [V::Name(p), V::Name(b)] if p == b"Pattern" => match &b[..] {
+                b"DeviceGray" => Some(1),
+                b"DeviceRGB" => Some(3),
+                b"DeviceCMYK" => Some(4),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The object pattern `/<name>` of `dict` (a `/Pattern` dictionary) is,
+/// when it names one by reference (pgf's `\pdfobj stream`s).
+pub fn pattern_ref(dict: &[u8], name: &[u8]) -> Option<u32> {
+    match get(&top(dict)?, name)? {
+        V::Ref(n) => Some(*n),
+        _ => None,
+    }
+}
+
+/// Whether `attr` (the inside of a pattern stream's dictionary, as
+/// `\pdfobj stream attr {…}` gives it) is a tiling pattern v3 carries:
+/// `/PatternType 1` with its `/PaintType`, `/TilingType`, `/BBox`,
+/// `/XStep`, `/YStep` and, optionally, `/Matrix`, and resources that name
+/// nothing (pgf's `/Resources << /Pattern << >> >>`), so that the cell's
+/// content stream draws the same wherever it is carried; no other key.
+pub fn tiling_pattern(attr: &[u8]) -> bool {
+    let mut p = P { s: attr, i: 0 };
+    let Some(d) = p.entries(0) else { return false };
+    p.skip();
+    if p.i != attr.len() {
+        return false;
+    }
+    let num = |k: &[u8], ok: &dyn Fn(f64) -> bool| matches!(get(&d, k), Some(V::Num(v)) if ok(*v));
+    let empty_resources = match get(&d, b"Resources") {
+        None => true,
+        Some(V::Dict(r, _)) => r
+            .iter()
+            .all(|(_, v)| matches!(v, V::Dict(e, _) if e.is_empty())),
+        _ => false,
+    };
+    only(
+        &d,
+        &[
+            b"Type",
+            b"PatternType",
+            b"PaintType",
+            b"TilingType",
+            b"BBox",
+            b"XStep",
+            b"YStep",
+            b"Matrix",
+            b"Resources",
+        ],
+    ) && get(&d, b"Type").is_none_or(|t| *t == V::Name(b"Pattern".to_vec()))
+        && num(b"PatternType", &|v| v == 1.0)
+        && num(b"PaintType", &|v| v == 1.0 || v == 2.0)
+        && num(b"TilingType", &|v| v == 1.0 || v == 2.0 || v == 3.0)
+        && nums(get(&d, b"BBox"), 4)
+        && num(b"XStep", &|v| v != 0.0)
+        && num(b"YStep", &|v| v != 0.0)
+        && get(&d, b"Matrix").is_none_or(|m| nums(Some(m), 6))
+        && empty_resources
 }
 
 /// The graphics state parameters `/<name>` of `dict` (an ExtGState
@@ -421,6 +517,43 @@ mod tests {
         assert!(!transparency_group(b"/Interpolate true"));
         assert!(!transparency_group(b"/Group 12 0 R"));
         assert!(!transparency_group(b"/Group << /S /Other >>"));
+    }
+
+    /// pgf's pattern resources: the `/ColorSpace` and `/Pattern` it writes
+    /// at the end of the document, and a pattern's `\pdfobj stream` attrs.
+    #[test]
+    fn pattern_spaces_and_patterns() {
+        let res = b"/ColorSpace 3 0 R /Pattern 2 0 R /ExtGState 1 0 R /Font << /F1 4 0 R >>";
+        assert_eq!(entry(res, b"Pattern"), Some(Entry::Ref(2)));
+        assert_eq!(entry(res, b"ColorSpace"), Some(Entry::Ref(3)));
+        assert_eq!(entry(res, b"Shading"), None);
+        let res = b"/ColorSpace << /pgfprgb [/Pattern /DeviceRGB] >>";
+        assert_eq!(entry(res, b"ColorSpace"), Some(Entry::Direct(12..48)));
+        let cs = b"<< /pgfprgb [/Pattern /DeviceRGB] /pgfpgray [/Pattern /DeviceGray] /pgfpcmyk [/Pattern /DeviceCMYK] /P /Pattern /Q [/Pattern] /i [/ICCBased 5 0 R] >>";
+        assert_eq!(pattern_space(cs, b"pgfprgb"), Some(3));
+        assert_eq!(pattern_space(cs, b"pgfpgray"), Some(1));
+        assert_eq!(pattern_space(cs, b"pgfpcmyk"), Some(4));
+        assert_eq!(pattern_space(cs, b"P"), Some(0));
+        assert_eq!(pattern_space(cs, b"Q"), Some(0));
+        assert_eq!(pattern_space(cs, b"i"), None);
+        assert_eq!(pattern_space(cs, b"none"), None);
+        let pats = b"<< /pgfpat3 297 0 R /d << /PatternType 1 >> >>";
+        assert_eq!(pattern_ref(pats, b"pgfpat3"), Some(297));
+        assert_eq!(pattern_ref(pats, b"d"), None);
+        let pgf = b" /Type /Pattern /PatternType 1 /PaintType 2 /TilingType 1 /BBox [-0.99628 -0.99628 3.9851 3.9851] /XStep 2.98883 /YStep 2.98883 /Matrix [1.0 0.0 0.0 1.0 0.0 0.0] /Resources <</Pattern<<>>>> ";
+        assert!(tiling_pattern(pgf));
+        assert!(tiling_pattern(
+            b"/PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 1 1] /XStep 1 /YStep 1"
+        ));
+        for bad in [
+            &b"/PatternType 2 /Shading 4 0 R"[..],
+            b"/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Resources << /Font << /F1 4 0 R >> >>",
+            b"/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 1 1] /XStep 0 /YStep 1",
+            b"/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 1] /XStep 1 /YStep 1",
+            b"/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Extra 1",
+        ] {
+            assert!(!tiling_pattern(bad), "{}", String::from_utf8_lossy(bad));
+        }
     }
 
     // As pgfsys-pdftex.def's \pgfsys@horishading writes them (pgf 3.1.11).

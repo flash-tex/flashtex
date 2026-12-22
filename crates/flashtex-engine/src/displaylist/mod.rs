@@ -238,14 +238,18 @@ struct State {
     /// number: the last bytes each was written with, in this run or an
     /// earlier one. Names: they outlive restores (each use says which).
     objs: HashMap<u32, Arc<Vec<u8>>>,
-    /// The streams emitted with an ExtGState read from an object, to be
+    /// The `\pdfobj stream`s pdfTeX wrote: the attributes (the inside of
+    /// the stream's dictionary) and the data, by object (pgf's patterns).
+    streams: HashMap<u32, ObjStream>,
+    /// The streams emitted with a resource read from an object (an
+    /// ExtGState, pgf's `/ColorSpace` or `/Pattern` dictionary), to be
     /// built again when pdfTeX writes it (`dl_obj`) where they read it
-    /// before it was written in this run (`GsAnswer::settled`) or from
-    /// other bytes; and those drawing a form pdfTeX had not written yet
-    /// (`Job::forms`), to be built again when it is (`dl_forms_written`).
-    /// The first are kept across restores: a page the restored checkpoint
-    /// keeps is not shipped again, and must follow the object pgf (or a
-    /// `\pdfobj`) writes at the end of the document all the same.
+    /// before it was written in this run or from other bytes; and those
+    /// drawing a form pdfTeX had not written yet (`Job::forms`), to be built
+    /// again when it is (`dl_forms_written`). The first are kept across
+    /// restores: a page the restored checkpoint keeps is not shipped again,
+    /// and must follow the object pgf (or a `\pdfobj`) writes at the end of
+    /// the document all the same.
     waiting: Vec<Job>,
     /// The object `dl_obj` is writing (pdfTeX marks it written after).
     writing: Option<u32>,
@@ -306,6 +310,7 @@ impl State {
             memo: HashMap::new(),
             kept_pending: Vec::new(),
             objs: HashMap::new(),
+            streams: HashMap::new(),
             waiting: Vec::new(),
             writing: None,
             group_form: None,
@@ -672,6 +677,9 @@ pub fn init_from_env() {
         soft_mask: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
             parse_font_formats(&s).contains(flashtex_display_list::accept::SOFT_MASK)
         }),
+        pattern: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
+            parse_font_formats(&s).contains(flashtex_display_list::accept::PATTERN)
+        }),
         ..Peer::default()
     };
     init_with_sink(Box::new(StreamSink { w: Some(w), peer }));
@@ -796,6 +804,9 @@ pub struct Peer {
     /// The reader accepts `soft-mask` (spec §4.10); without it, SOFT_MASK
     /// items are sent UNSUPPORTED (`gs /SMask`), INCOMPLETE.
     pub soft_mask: bool,
+    /// The reader accepts `pattern` (spec §4.11); without it, FILL_PATTERN
+    /// items are sent UNSUPPORTED (`fill colour space`), INCOMPLETE.
+    pub pattern: bool,
     /// The number of `State::span_shifts` this reader's spans account for.
     shift_seq: u64,
 }
@@ -858,7 +869,8 @@ impl Peer {
         // capability the reader lacks adapts the body in turn: what it does
         // not accept is UNSUPPORTED in what it gets)
         use flashtex_display_list::page::{
-            without_alpha, without_form_state, without_shadings, without_soft_masks,
+            without_alpha, without_form_state, without_patterns, without_shadings,
+            without_soft_masks,
         };
         type Strip = fn(StreamKind, &[u8]) -> Option<Vec<u8>>;
         let plain = e.body.bytes();
@@ -867,6 +879,7 @@ impl Peer {
             (self.shading, without_shadings as Strip),
             (self.alpha, without_alpha),
             (self.soft_mask, without_soft_masks),
+            (self.pattern, without_patterns),
             (self.form_state, |_, b| without_form_state(b)),
         ] {
             if !ok {
@@ -1576,10 +1589,7 @@ fn font_ident(fm: Option<&crate::pdftex::mapfile::FmEntry>) -> Vec<u8> {
 /// has not written yet; it replaces what waited for the same stream.
 fn dl_wait(mut job: Job, m: &Memo, unwritten: bool) {
     job.forms = unwritten;
-    let waits = unwritten
-        || m.queries
-            .iter()
-            .any(|(_, a)| matches!(a, Answer::ExtGState(g) if g.obj.is_some()));
+    let waits = unwritten || m.queries.iter().any(|(_, a)| a.obj().is_some());
     with(|st| {
         st.waiting.retain(|j| (j.form, j.id) != (job.form, job.id));
         if waits {
@@ -1604,10 +1614,7 @@ fn forget_engine_state() {
         st.waiting.retain_mut(|j| {
             j.forms = false;
             memo.get(&(j.form, j.id)).is_some_and(|m| {
-                m.digest == j.digest
-                    && m.queries
-                        .iter()
-                        .any(|(_, a)| matches!(a, Answer::ExtGState(g) if g.obj.is_some()))
+                m.digest == j.digest && m.queries.iter().any(|(_, a)| a.obj().is_some())
             })
         });
     });
@@ -2190,7 +2197,13 @@ impl Globals {
         for (q, a) in old.queries.iter() {
             match (q, a) {
                 (Query::ExtGState(name), Answer::ExtGState(g)) if objs && g.obj.is_some() => {
-                    replay.insert(name.clone(), g.obj.unwrap());
+                    replay.insert((Replay::ExtGState, name.clone()), g.obj.unwrap());
+                }
+                (Query::PatternSpace(name), Answer::PatternSpace(a)) if objs && a.obj.is_some() => {
+                    replay.insert((Replay::PatternSpace, name.clone()), a.obj.unwrap());
+                }
+                (Query::Pattern(name), Answer::Pattern(a)) if objs && a.obj.is_some() => {
+                    replay.insert((Replay::Pattern, name.clone()), a.obj.unwrap());
                 }
                 (Query::FormReads(_), _) => {}
                 _ => {
@@ -2218,7 +2231,7 @@ impl Globals {
         &mut self,
         job: &Job,
         seed: HashMap<Query, Answer>,
-        replay: HashMap<Vec<u8>, u32>,
+        replay: HashMap<(Replay, Vec<u8>), u32>,
     ) -> Memo {
         let mut frame = job.frame.clone();
         let mut env = Recording {
@@ -2352,9 +2365,26 @@ impl Globals {
         }
         let data = self.obj_tab[n as usize].int4;
         let at = |k: i32| self.pdf_mem.get((data + k) as usize).copied().unwrap_or(1);
-        if at(1) > 0 || at(3) > 0 {
-            // a stream, or a file's contents: not the bytes of an earlier run
-            with(|st| st.objs.remove(&(n as u32)));
+        if at(3) > 0 {
+            // a file's contents: not the bytes of an earlier run
+            with(|st| {
+                st.objs.remove(&(n as u32));
+                st.streams.remove(&(n as u32));
+            });
+            return;
+        }
+        if at(1) > 0 {
+            // a stream: its attributes are still a token list here
+            // (`obj_obj_stream_attr`, deleted once written)
+            let attr = match at(2) {
+                0 => Vec::new(),
+                t => self.dl_tokens(t),
+            };
+            let bytes = Arc::new(self.str_bytes(s));
+            with(|st| {
+                st.objs.remove(&(n as u32));
+                st.streams.insert(n as u32, (Arc::new(attr), bytes))
+            });
             return;
         }
         let bytes = Arc::new(self.str_bytes(s));
@@ -2379,12 +2409,9 @@ impl Globals {
             let (now, later): (Vec<Job>, Vec<Job>) =
                 std::mem::take(&mut st.waiting).into_iter().partition(|j| {
                     (j.form || j.id < pages)
-                        && memo.get(&(j.form, j.id)).is_some_and(|m| {
-                            m.queries.iter().any(|(_, a)| {
-                                matches!(a, Answer::ExtGState(g) if g.obj == Some(n)
-                                    && (!g.written || g.hash != Some(hash)))
-                            })
-                        })
+                        && memo
+                            .get(&(j.form, j.id))
+                            .is_some_and(|m| m.queries.iter().any(|(_, a)| a.stale(n, hash)))
                 });
             st.waiting = later;
             st.writing = Some(n);
@@ -2502,6 +2529,37 @@ enum Query {
     SoftMaskForm(u32),
     /// Whether image `/Im<n>` is a PDF page with a transparency group.
     ImageGroup(u32),
+    /// A colour space of the stream's resources, by name (`cs`): a pattern
+    /// space's base.
+    PatternSpace(Vec<u8>),
+    /// A pattern of the stream's resources, by name (`scn`).
+    Pattern(Vec<u8>),
+}
+
+/// A `\pdfobj stream` as `dl_obj` keeps it: its attributes and its data.
+type ObjStream = (Arc<Vec<u8>>, Arc<Vec<u8>>);
+
+/// What a replayed answer was read from (`Recording::replay`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Replay {
+    ExtGState,
+    PatternSpace,
+    Pattern,
+}
+
+/// The engine's answer to a question about a resource the stream's
+/// resources may name by reference (`Query::PatternSpace`,
+/// `Query::Pattern`): pgf writes its `/ColorSpace` and `/Pattern`
+/// dictionaries at the end of the document, after the pages.
+#[derive(Clone, PartialEq)]
+struct ObjAnswer<T> {
+    /// The object the resources name for the dictionary, if by reference,
+    /// and a hash of the bytes it was read from, if the engine has them.
+    obj: Option<u32>,
+    hash: Option<[u64; 2]>,
+    /// pdfTeX has written that object in this run.
+    written: bool,
+    value: T,
 }
 
 /// The engine's answer to `Query::ExtGState`.
@@ -2517,14 +2575,6 @@ struct GsAnswer {
     gs: Result<interp::ExtG, String>,
 }
 
-impl GsAnswer {
-    /// Read from what the PDF will have: the resources themselves, or an
-    /// object pdfTeX has written in this run.
-    fn settled(&self) -> bool {
-        self.obj.is_none() || self.written
-    }
-}
-
 #[derive(Clone, PartialEq)]
 enum Answer {
     Width(Option<i64>),
@@ -2537,6 +2587,32 @@ enum Answer {
     ExtGState(GsAnswer),
     SoftMaskForm(Result<u32, String>),
     ImageGroup(Option<bool>),
+    PatternSpace(ObjAnswer<Option<u8>>),
+    Pattern(ObjAnswer<Result<Arc<interp::Pattern>, String>>),
+}
+
+impl Answer {
+    /// The object the answer was read from, if one.
+    fn obj(&self) -> Option<u32> {
+        match self {
+            Answer::ExtGState(g) => g.obj,
+            Answer::PatternSpace(a) => a.obj,
+            Answer::Pattern(a) => a.obj,
+            _ => None,
+        }
+    }
+    /// Read from object `n` before pdfTeX wrote it in this run, or from
+    /// bytes other than those whose hash is `hash` (a stream kept from an
+    /// earlier run, with the object written again otherwise).
+    fn stale(&self, n: u32, hash: [u64; 2]) -> bool {
+        let (obj, written, h) = match self {
+            Answer::ExtGState(g) => (g.obj, g.written, g.hash),
+            Answer::PatternSpace(a) => (a.obj, a.written, a.hash),
+            Answer::Pattern(a) => (a.obj, a.written, a.hash),
+            _ => return false,
+        };
+        obj == Some(n) && (!written || h != Some(hash))
+    }
 }
 
 impl Query {
@@ -2553,6 +2629,10 @@ impl Query {
             Query::ExtGState(name) => Answer::ExtGState(env.ext_gstate_answer(&name)),
             Query::SoftMaskForm(n) => Answer::SoftMaskForm(env.soft_mask_form(n)),
             Query::ImageGroup(n) => Answer::ImageGroup(env.image_group(n)),
+            Query::PatternSpace(name) => {
+                Answer::PatternSpace(env.pattern_space_answer(&name, None))
+            }
+            Query::Pattern(name) => Answer::Pattern(env.pattern_answer(&name, None)),
         }
     }
 }
@@ -2561,9 +2641,9 @@ impl Query {
 struct Recording<'a> {
     env: WidthEnv<'a>,
     queries: HashMap<Query, Answer>,
-    /// ExtGStates read from these objects, not from the resources now
-    /// (`Globals::dl_obj`).
-    replay: HashMap<Vec<u8>, u32>,
+    /// ExtGStates (and pattern spaces, patterns) read from these objects,
+    /// not from the resources now (`Globals::dl_obj`).
+    replay: HashMap<(Replay, Vec<u8>), u32>,
 }
 
 impl interp::Env for Recording<'_> {
@@ -2638,7 +2718,7 @@ impl interp::Env for Recording<'_> {
         if let Some(Answer::ExtGState(a)) = self.queries.get(&q) {
             return a.gs.clone();
         }
-        let a = match self.replay.get(name) {
+        let a = match self.replay.get(&(Replay::ExtGState, name.to_vec())) {
             Some(&n) => self.env.ext_gstate_obj(n, name),
             None => self.env.ext_gstate_answer(name),
         };
@@ -2663,6 +2743,31 @@ impl interp::Env for Recording<'_> {
         let a = self.env.image_group(image);
         self.queries.insert(q, Answer::ImageGroup(a));
         a
+    }
+    fn pattern_space(&mut self, name: &[u8]) -> Option<u8> {
+        let q = Query::PatternSpace(name.to_vec());
+        if let Some(Answer::PatternSpace(a)) = self.queries.get(&q) {
+            return a.value;
+        }
+        let obj = self
+            .replay
+            .get(&(Replay::PatternSpace, name.to_vec()))
+            .copied();
+        let a = self.env.pattern_space_answer(name, obj);
+        let v = a.value;
+        self.queries.insert(q, Answer::PatternSpace(a));
+        v
+    }
+    fn pattern(&mut self, name: &[u8]) -> Result<Arc<interp::Pattern>, String> {
+        let q = Query::Pattern(name.to_vec());
+        if let Some(Answer::Pattern(a)) = self.queries.get(&q) {
+            return a.value.clone();
+        }
+        let obj = self.replay.get(&(Replay::Pattern, name.to_vec())).copied();
+        let a = self.env.pattern_answer(name, obj);
+        let v = a.value.clone();
+        self.queries.insert(q, Answer::Pattern(a));
+        v
     }
 }
 
@@ -2711,6 +2816,89 @@ impl WidthEnv<'_> {
                 written: true,
                 gs: Err("gs".into()),
             },
+        }
+    }
+
+    /// The dictionary the stream's resources give for `key` (`ColorSpace`,
+    /// `Pattern`): its bytes, and the object it is, if by reference
+    /// (`replay`: that object, whatever the resources now say), with
+    /// whether pdfTeX has written it in this run.
+    fn res_dict(
+        &mut self,
+        key: &[u8],
+        replay: Option<u32>,
+    ) -> (Option<u32>, Option<[u64; 2]>, bool, Option<Vec<u8>>) {
+        let at = match replay {
+            Some(n) => Some(pdfdict::Entry::Ref(n)),
+            None => {
+                let res = self.resources().unwrap_or_default();
+                match pdfdict::entry(&res, key) {
+                    Some(pdfdict::Entry::Direct(r)) => {
+                        return (None, None, true, Some(res[r].to_vec()))
+                    }
+                    e => e,
+                }
+            }
+        };
+        match at {
+            Some(pdfdict::Entry::Ref(n)) => {
+                let (written, b) = self.obj_bytes(n);
+                let hash = b.as_ref().map(|b| crate::persist::hash128(b));
+                (Some(n), hash, written, b.map(|b| b.to_vec()))
+            }
+            _ => (None, None, true, None),
+        }
+    }
+
+    /// Object `n`'s bytes as pdfTeX wrote it last (`dl_obj`), and whether
+    /// it has written it in this run.
+    fn obj_bytes(&mut self, n: u32) -> (bool, Option<Arc<Vec<u8>>>) {
+        let g = &*self.g;
+        let written = with(|st| st.writing == Some(n)).unwrap_or(false)
+            || g.obj_tab.get(n as usize).is_some_and(|o| o.int2 > -1);
+        (written, with(|st| st.objs.get(&n).cloned()).flatten())
+    }
+
+    /// Colour space `/<name>` of the stream's resources as a pattern space
+    /// (`interp::Env::pattern_space`).
+    fn pattern_space_answer(&mut self, name: &[u8], replay: Option<u32>) -> ObjAnswer<Option<u8>> {
+        let (obj, hash, written, dict) = self.res_dict(b"ColorSpace", replay);
+        ObjAnswer {
+            obj,
+            hash,
+            written,
+            value: dict.and_then(|d| pdfdict::pattern_space(&d, name)),
+        }
+    }
+
+    /// Pattern `/<name>` of the stream's resources (`interp::Env::pattern`):
+    /// the dictionary names a `\pdfobj stream` pdfTeX has written (pgf
+    /// writes each pattern `\immediate`ly), kept by `dl_obj`.
+    fn pattern_answer(
+        &mut self,
+        name: &[u8],
+        replay: Option<u32>,
+    ) -> ObjAnswer<Result<Arc<interp::Pattern>, String>> {
+        let (obj, hash, written, dict) = self.res_dict(b"Pattern", replay);
+        let value = (|| {
+            let m = pdfdict::pattern_ref(&dict?, name)?;
+            let (attr, data) = with(|st| st.streams.get(&m).cloned()).flatten()?;
+            pdfdict::tiling_pattern(&attr).then(|| {
+                let mut d = b"<<".to_vec();
+                d.extend_from_slice(&attr);
+                d.extend_from_slice(b">>");
+                Arc::new(interp::Pattern {
+                    dict: d,
+                    content: data.to_vec(),
+                })
+            })
+        })()
+        .ok_or_else(|| "fill colour space".to_string());
+        ObjAnswer {
+            obj,
+            hash,
+            written,
+            value,
         }
     }
 
@@ -2844,6 +3032,12 @@ impl interp::Env for WidthEnv<'_> {
     /// (`obj_xform_resources`) or the page's `\pdfpageresources`.
     fn shading(&mut self, name: &[u8]) -> Option<Vec<u8>> {
         pdfdict::shading(&self.resources()?, name)
+    }
+    fn pattern_space(&mut self, name: &[u8]) -> Option<u8> {
+        self.pattern_space_answer(name, None).value
+    }
+    fn pattern(&mut self, name: &[u8]) -> Result<Arc<interp::Pattern>, String> {
+        self.pattern_answer(name, None).value
     }
     fn ext_gstate(&mut self, name: &[u8]) -> Result<interp::ExtG, String> {
         self.ext_gstate_answer(name).gs
