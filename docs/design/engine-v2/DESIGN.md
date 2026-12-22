@@ -533,6 +533,11 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
   this run.
 - **External writes** are spliced from per-page logs (`.aux`, `.log`, `.toc` and
   others). `\end{document}` always re-runs.
+- **A restore sees the files as the run had them at the checkpoint.** Each `\write18`
+  notes the files it changed (the working and output directories, and the engine's
+  outputs) with their state before it. A checkpoint is not restored when a command after
+  it changed a file the run had made by then and the file is not back as it was; the
+  restart walks back past it (#2867).
 
 **As built (review 2026-09-30, track 1 §3.1; P4-L2-L3 "Deviations").** The text above is the
 D8 specification; what landed differs, and D8's rewording is proposed to the owner (§2):
