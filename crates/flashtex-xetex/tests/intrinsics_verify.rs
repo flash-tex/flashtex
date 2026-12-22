@@ -282,14 +282,8 @@ fn the_packages_hook_replays_to_the_real_paths_output() {
         for other in [&off, &on, &verify] {
             assert_same_output(&default, other);
         }
-        // on is the default (as in the pdfTeX engine)
-        assert!(off.stats.is_empty());
-        assert_eq!(
-            count(&default.stats, "replayed"),
-            count(&on.stats, "replayed"),
-            "{}",
-            default.stats
-        );
+        // off is the default (DESIGN.md's D9: not before P-T1 parity)
+        assert!(default.stats.is_empty() && off.stats.is_empty());
         eprintln!("on (pdf {pdf}):\n{}\nverify:\n{}", on.stats, verify.stats);
         assert!(count(&on.stats, "replayed") > 0, "{}", on.stats);
         assert_eq!(count(&verify.stats, "replayed"), 0, "{}", verify.stats);

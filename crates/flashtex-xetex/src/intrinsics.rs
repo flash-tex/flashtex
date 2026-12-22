@@ -181,13 +181,15 @@ pub enum Mode {
     Verify,
 }
 
-/// `FLASHTEX_INTRINSICS`: `off` (or `0`), `verify` (`report`, slice 1's
-/// name), else on: the default, as in the pdfTeX engine.
+/// `FLASHTEX_INTRINSICS`: `on`, `verify` (`report`, slice 1's name), else
+/// off. Off by default: DESIGN.md's D9 defers guarded intrinsics until
+/// P-T1 parity, which the Unicode engine has not reached (the pdfTeX
+/// engine's are on by default).
 pub fn mode() -> Mode {
     match std::env::var("FLASHTEX_INTRINSICS").as_deref() {
-        Ok("off" | "0") => Mode::Off,
+        Ok("on") => Mode::On,
         Ok("verify" | "report") => Mode::Verify,
-        _ => Mode::On,
+        _ => Mode::Off,
     }
 }
 
