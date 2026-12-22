@@ -31,8 +31,9 @@ struct Run {
     pdf: Option<Vec<u8>>,
 }
 
-/// Run `\input t` in INITEX with BOX-MEMO in `mode`, offering `names`.
-fn run(dir: &Path, mode: &str, names: &str) -> Run {
+/// Run `\input t` in INITEX with BOX-MEMO in `mode`, offering the macros
+/// `names` and the environments `spans` (§19).
+fn run_spans(dir: &Path, mode: &str, names: &str, spans: &str) -> Run {
     let pool = Path::new(env!("CARGO_MANIFEST_DIR")).join("pdftex.pool");
     let stats = dir.join(format!("stats-{mode}.txt"));
     let _ = std::fs::remove_file(&stats);
@@ -45,6 +46,7 @@ fn run(dir: &Path, mode: &str, names: &str) -> Run {
         .env("FORCE_SOURCE_DATE", "1")
         .env("FLASHTEX_BOXMEMO", mode)
         .env("FLASHTEX_BOXMEMO_NAMES", names)
+        .env("FLASHTEX_BOXMEMO_SPANS", spans)
         .env("FLASHTEX_BOXMEMO_STATS", &stats)
         .env("FLASHTEX_BOXMEMO_VERIFY_FAIL", "1")
         .stdin(Stdio::null())
@@ -75,24 +77,29 @@ fn stat(stats: &str, key: &str) -> u64 {
 /// Run `src` off, on and verify; the logs must agree and the verifier find
 /// nothing. Returns the "on" statistics.
 fn check(tag: &str, src: &str) -> String {
-    check_with(tag, src, &[])
+    check_files(tag, &[("t.tex", src)], "")
 }
 
-/// [`check`] with `files` (name, bytes) next to `t.tex`.
-fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
-    check_log(tag, src, files).0
+/// [`check`] with more files beside `t.tex`, offering `spans`; the files
+/// are written afresh before each run (a run may rewrite one).
+fn check_files(tag: &str, files: &[(&str, &str)], spans: &str) -> String {
+    check_in(&scratch(tag), tag, files, spans).0
 }
 
-/// [`check_with`], returning the "on" statistics and the log.
-fn check_log(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> (String, String) {
-    let d = scratch(tag);
-    for (n, b) in files {
-        std::fs::write(d.join(n), b).unwrap();
-    }
-    std::fs::write(d.join("t.tex"), src).unwrap();
-    let off = run(&d, "off", "measure");
-    let on = run(&d, "on", "measure");
-    let verify = run(&d, "verify", "measure");
+/// [`check_files`] in the directory `d`, which may hold other files;
+/// returns the "on" statistics and the log.
+fn check_in(d: &Path, tag: &str, files: &[(&str, &str)], spans: &str) -> (String, String) {
+    let write = || {
+        for (n, src) in files {
+            std::fs::write(d.join(n), src).unwrap();
+        }
+    };
+    write();
+    let off = run_spans(d, "off", "measure", spans);
+    write();
+    let on = run_spans(d, "on", "measure", spans);
+    write();
+    let verify = run_spans(d, "verify", "measure", spans);
     assert_eq!(off.log, on.log, "{tag}: log with BOX-MEMO on differs");
     assert!(off.pdf == on.pdf, "{tag}: PDF with BOX-MEMO on differs");
     assert!(
@@ -137,6 +144,20 @@ fn check_log(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> (String, String
         on.stats
     );
     (on.stats, off.log)
+}
+
+/// [`check`] with `files` (name, bytes) next to `t.tex`.
+fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
+    check_log(tag, src, files).0
+}
+
+/// [`check_with`], returning the "on" statistics and the log.
+fn check_log(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> (String, String) {
+    let d = scratch(tag);
+    for (n, b) in files {
+        std::fs::write(d.join(n), b).unwrap();
+    }
+    check_in(&d, tag, &[("t.tex", src)], "")
 }
 
 /// `\measure{W}` measures what a frame adds around a rule of width W, in a
@@ -1586,7 +1607,7 @@ fn a_replayed_paragraph_in_another_language_matches_the_normal_path() {
     let d = scratch("language-oracle");
     std::fs::write(d.join("cmr10.tfm"), tfm).unwrap();
     std::fs::write(d.join("t.tex"), src).unwrap();
-    let log = run(&d, "on", "measure").log.replace('\n', "");
+    let log = run_spans(&d, "on", "measure", "").log.replace('\n', "");
     assert!(
         log.contains("[13.88889pt] [42.36104pt] [13.88889pt] [42.36104pt]"),
         "{log}"
@@ -1813,7 +1834,7 @@ fn a_replay_keeps_the_buffers_and_the_pools_overflows() {
         let tag = format!("capacity-cap{i}");
         let d = scratch(&tag);
         std::fs::write(d.join("t.tex"), &src).unwrap();
-        let off = run(&d, "off", "measure");
+        let off = run_spans(&d, "off", "measure", "");
         assert!(off.log.contains(want), "{tag}: {}", off.log);
         let s = check(&tag, &src);
         assert!(stat(&s, "hits") >= 2, "{tag}: {s}");
@@ -2327,7 +2348,7 @@ fn a_display_on_an_empty_paragraph_is_never_left_out() {
     assert_eq!(stat(&s, "hits"), 0, "{s}");
     let d = scratch("display-empty-par-oracle");
     std::fs::write(d.join("t.tex"), src).unwrap();
-    let log = run(&d, "on", "measure").log.replace('\n', "");
+    let log = run_spans(&d, "on", "measure", "").log.replace('\n', "");
     assert!(
         log.contains("[ht 5.0pt] [ht 5.0pt] [ht 5.0pt] [4] [4] [4]"),
         "{log}"
@@ -2350,4 +2371,534 @@ fn a_call_that_starts_a_paragraph_where_prevgraf_was_zero_never_replays() {
     );
     assert!(log.contains("[0]"), "{log}");
     assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+/// A LaTeX-like `\begin`/`\end` in INITEX: `\begin{pic}` opens a group and
+/// a box in the paragraph, `\end{pic}` closes them; the picture is read
+/// from its own file (`p.tex`), as `\input` of a TikZ picture is.
+const SPAN_PRELUDE: &str = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+    \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0 \\hsize=200pt \\parindent=0pt\n\
+    \\countdef\\n=1 \\let\\stop\\end \\let\\bgroup={ \\let\\egroup=}\n\
+    \\def\\begin#1{\\begingroup\\csname#1\\endcsname}\\def\\end#1{\\csname end#1\\endcsname\\endgroup}\n\
+    \\def\\pic{\\setbox0\\hbox\\bgroup}\\def\\endpic{\\egroup\\global\\dimen1=\\wd0 \\box0 }\n\
+    \\def\\one{\\n=0 x \\input p y \\message{[\\the\\n|\\the\\dimen1]}}\n";
+
+/// The picture: two lines of drawing between `\begin{pic}` and `\end{pic}`.
+const SPAN_PIC: &str = "\\begin{pic}\\vrule width 3pt height 2pt\\kern2pt\n\
+    \\vrule height 5pt width 1pt\\global\\advance\\n by 1 \\def\\x{y}\n\
+    \\end{pic}\n";
+
+#[test]
+fn spans_replay_in_a_paragraph() {
+    // a picture read from its file in horizontal mode, four times with the
+    // same state: replayed, the file is read past its lines and the
+    // paragraph is the normal path's
+    let s = check_files(
+        "span",
+        &[
+            ("p.tex", SPAN_PIC),
+            (
+                "t.tex",
+                &[SPAN_PRELUDE, "\\one\\one\\one\\one\\par\\showlists\\stop\n"].concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn spans_begin_paragraphs() {
+    // a picture that starts a paragraph (`\indent`, LaTeX's
+    // `\leavevmode`) in vertical mode: on the main vertical list (the page
+    // builder runs), inside a `\vbox`, and after a paragraph skip that
+    // changed; the paragraph is still open at the span's end (§19.3)
+    let s = check_files(
+        "span-graf",
+        &[
+            ("p.tex", SPAN_PIC),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\vsize=60pt \\parskip=1pt plus 1pt \\baselineskip=12pt \\output={\\showbox255 \\shipout\\box255}\n\
+                     \\def\\pic{\\indent\\setbox0\\hbox\\bgroup}\n\
+                     \\def\\two{\\n=0 \\input p z\\par\\message{[\\the\\n|\\the\\dimen1]}}\n\
+                     \\two\\two\\two\\two\\two\\two\\parskip=2pt \\two\\two\n\
+                     \\setbox3\\vbox{\\two\\two\\two}\\showbox3 \\setbox3\\vbox{\\two\\two}\\showbox3\n\
+                     \\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert!(stat(&s, "hits") >= 6, "{s}");
+}
+
+#[test]
+fn a_span_that_ends_the_paragraph_it_began_never_replays() {
+    // (#2223's prev_graf fix, for spans) the picture begins and ends an
+    // empty paragraph at its own level (`\\noindent\\par` in a `\\vbox`):
+    // `new_graf` sets that list's `\\prevgraf` to 0, which no key holds, and
+    // the paragraph is not open at the span's end, where a replay would
+    // begin it again. Recorded where `\\prevgraf` was 0 and offered where it
+    // is 1, a replay would leave 1 where pdfTeX gives 0. Such a span is
+    // refused at its end; one whose paragraph stays open replays
+    // (`spans_begin_paragraphs`). (The picture appends nothing, and the
+    // null font's space glue is made first, so that nothing else refuses it)
+    let s = check_files(
+        "span-prevgraf",
+        &[
+            ("p.tex", SPAN_PIC),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\def\\pic{\\noindent\\par\\setbox0\\hbox\\bgroup}\\def\\endpic{\\egroup\\global\\dimen1=\\wd0 }\n\
+                     \\def\\two{\\n=0 \\input p \\relax\\message{[\\the\\prevgraf]}}\n\
+                     \\setbox9\\hbox{x x}\\setbox3\\vbox{\\two}\\setbox3\\vbox{\\two}\n\
+                     \\setbox3\\vbox{\\prevgraf=1 \\two}\\setbox3\\vbox{\\prevgraf=1 \\two}\n\
+                     \\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
+fn spans_where_the_page_breaks() {
+    // pictures that begin paragraphs on the main vertical list, pages of
+    // five lines: where the page builder's run at a paragraph's start
+    // fires the output routine, a replay would typeset the picture with
+    // the output still to run; it is read normally there
+    let s = check_files(
+        "span-page",
+        &[
+            ("p.tex", SPAN_PIC),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\vsize=60pt \\parskip=1pt \\baselineskip=12pt \\output={\\shipout\\box255}\n\
+                     \\def\\pic{\\indent\\setbox0\\hbox\\bgroup}\n\
+                     \\def\\two{\\n=0 \\input p z\\par\\message{[\\the\\n|\\the\\dimen1|\\the\\pagetotal]}}\n\
+                     \\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\n\
+                     \\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert!(stat(&s, "hits") >= 6, "{s}");
+}
+
+#[test]
+fn spans_change_a_foreign_boxs_dimension() {
+    // amsmath's `\resetMathstrut@` in miniature: the picture sets the
+    // height of a box it did not make (`\ht9`) from one it made, then
+    // copies it; and it reads a box register after a group that assigned
+    // it ended (the register holds the caller's box again: keyed). The
+    // caller changes box 9 between pictures: replayed only when it is as
+    // recorded, and the logs agree
+    let pic = "\\begin{pic}\\setbox0\\hbox{\\vrule height 7pt}\\ht9=\\ht0 \\copy9\n\
+               {\\setbox8\\hbox{\\vrule width 1pt}}\\kern\\wd8 \\global\\dimen2=\\ht9\n\
+               \\end{pic}\n";
+    let s = check_files(
+        "span-boxdim",
+        &[
+            ("p.tex", pic),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\setbox9\\hbox{\\vrule width 2pt height 3pt}\\setbox8\\hbox{\\vrule width 4pt}\n\
+                     \\def\\three{\\n=0 x \\input p y \\message{[\\the\\dimen1|\\the\\dimen2|\\the\\ht9]}}\n\
+                     \\three\\three\\three\\setbox9\\hbox{\\vrule width 5pt height 3pt}\\three\\three\n\
+                     \\setbox8\\hbox{\\vrule width 6pt}\\three\\three\\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    // the first recording keys box 9 before its `\ht` changed (3pt), so the
+    // second call misses and records it as it stays (7pt); the third
+    // replays. A new box 9 and a new box 8 (read after its group ended)
+    // each cost one recording more
+    assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
+#[test]
+fn spans_in_a_macros_argument() {
+    // `\scalebox{..}{\begin{pic}..\end{pic}}` in miniature: the picture is
+    // read token by token from the argument (a token list), then the
+    // argument goes on; and from a macro's body. Another argument, or a
+    // body whose picture reads a parameter (`#1`), is not replayed
+    let s = check_files(
+        "span-toks",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\wrap#1{[\\hbox{#1}]}\n\
+                 \\def\\body#1{\\begin{pic}\\vrule width 2pt\\kern#1\\end{pic}}\n\
+                 \\def\\fixed{\\begin{pic}\\vrule width 4pt height 1pt\\global\\advance\\n1 \\end{pic}z}\n\
+                 \\def\\one#1{\\n=0 x\\wrap{\\begin{pic}\\vrule width #1 height 2pt\\global\\advance\\n1 \\end{pic}y}\\message{[\\the\\n|\\the\\dimen1]}}\n\
+                 \\one{3pt}\\one{3pt}\\one{3pt}\\one{5pt}\\one{3pt}\n\
+                 \\n=0 \\fixed\\n=0 \\fixed\\n=0 \\fixed\\body{1pt}\\body{1pt}\\body{2pt}\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    assert!(stat(&s, "hits") >= 4, "{s}");
+}
+
+/// A paragraph of four inputs of `p.tex`; `pre` runs before the fourth.
+fn span_copy_case(tag: &str, pic: &str, setup: &str, pre: &str) -> String {
+    check_files(
+        tag,
+        &[
+            ("p.tex", pic),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    setup,
+                    "\\def\\cp{\\n=0 x \\input p y \\message{[\\the\\n|\\the\\dimen1]}}\n\\cp\\cp\\cp",
+                    pre,
+                    "\\cp\\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    )
+}
+
+#[test]
+fn spans_box_set_in_a_group_is_the_callers_again() {
+    // (review of #1997, daniel-parent) a `\setbox5` inside a group of the
+    // picture, then `\copy5` after the group: the copy is of the caller's
+    // box, which changes before the fourth picture
+    let s = span_copy_case(
+        "span-grpbox",
+        "\\begin{pic}{\\setbox5\\hbox{\\vrule width 2pt height 1pt}}\\copy5\\kern1pt\n\\end{pic}\n",
+        "\\setbox5\\hbox{\\vrule width 1pt height 1pt}\n",
+        "\\setbox5\\hbox{\\vrule width 7pt height 1pt}",
+    );
+    assert!(stat(&s, "hits") >= 1, "{s}");
+}
+
+#[test]
+fn spans_copy_a_box_made_elsewhere() {
+    // (review of #1997) a `\copy` of a box made in another file: its
+    // nodes keep that file's SyncTeX tag
+    let s = span_copy_case(
+        "span-copytag",
+        "\\begin{pic}\\copy5\\kern1pt\n\\end{pic}\n",
+        "\\setbox5\\hbox{\\vrule width 1pt height 1pt}\n",
+        "",
+    );
+    assert!(stat(&s, "hits") >= 1, "{s}");
+}
+
+#[test]
+fn spans_raise_a_copy() {
+    // (review of #2014) `\raise2pt\copy9`: `box_end` shifts the copy
+    let s = span_copy_case(
+        "span-raisecopy",
+        "\\begin{pic}\\vrule width 1pt\\raise2pt\\copy9 \\lower1pt\\copy9 \\end{pic}\n",
+        "\\setbox9\\hbox{\\vrule width 2pt height 3pt}\n",
+        "",
+    );
+    assert!(stat(&s, "hits") >= 1, "{s}");
+}
+
+#[test]
+fn spans_after_an_endinput_on_their_line_are_not_replayed() {
+    // (#2185, REVIEW-A on #1997) a picture file that begins
+    // `\ifdefined\figsoff\endinput\fi\begin{tikzpicture}`: with the flag
+    // set, `\endinput` has ended the file at this line (`force_eof`), and
+    // the normal path reads none of the picture's other lines. A recording
+    // made without the flag would replay all of them (`[1|6.0pt]` instead
+    // of `[0|5.0pt]`, and the caller's `\end{pic}` would close no group).
+    // The flag goes on and off again: replayed without it, refused with it
+    const P: &str =
+        "\\ifx\\stopnow\\relax\\endinput\\fi\\begin{pic}\\vrule width 3pt height 2pt\\kern2pt\n\
+        \\vrule height 5pt width 1pt\\global\\advance\\n by 1 \\def\\x{y}\n\
+        \\end{pic}\n";
+    let s = check_files(
+        "span-endinput",
+        &[
+            ("p.tex", P),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\one\\one\\let\\stopnow\\relax\n\
+                     \\n=0 x \\input p \\end{pic} y \\message{[\\the\\n|\\the\\dimen1]}\n\
+                     \\n=0 x \\input p \\end{pic} y \\message{[\\the\\n|\\the\\dimen1]}\n\
+                     \\let\\stopnow\\undefined \\one\\one\\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    // (the second `\one` and the last two: the picture without the flag)
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn spans_with_a_savepos_are_not_replayed() {
+    // (REVIEW-A on #1997) a `remember picture` picture: its `\pdfsavepos`
+    // node is not one `boxfrag` keeps, so the span is never recorded
+    // (`WhatsitKind`) and every picture takes the normal path
+    let s = check_files(
+        "span-savepos",
+        &[
+            (
+                "p.tex",
+                "\\begin{pic}\\vrule width 3pt height 2pt\\pdfsavepos\n\
+                 \\kern2pt\\vrule height 5pt width 1pt\\global\\advance\\n by 1\n\
+                 \\end{pic}\n",
+            ),
+            (
+                "t.tex",
+                &[SPAN_PRELUDE, "\\one\\one\\one\\par\\showlists\\stop\n"].concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert!(stat(&s, "WhatsitKind") >= 1, "{s}");
+}
+
+#[test]
+fn spans_copy_then_global_void_is_not_replayed() {
+    // (#1997) `\copy9` of a foreign box, then `\global\setbox9=\box3`
+    // (box 3 void): the replay rebuilds the copies after every logged op,
+    // so it copied the already-voided box and lost the hbox (3 hits, each
+    // replayed picture only `\kern 1.0`). The record-time guard refuses a
+    // global box assignment after a copy — as a BoxDim after a copy is
+    // refused — trading the hit for correctness: hits is 0.
+    let pic = "\\begin{pic}\\copy9 \\global\\setbox9=\\box3 \\kern1pt\n\\end{pic}\n";
+    let src = [
+        SPAN_PRELUDE,
+        "\\def\\cp{\\setbox9\\hbox{\\vrule width 2pt height 3pt}\
+         \\n=0 x \\input p y \\message{[\\the\\n|\\the\\dimen1]}}\n\
+         \\cp\\cp\\cp\\cp\\par\\showlists\\stop\n",
+    ]
+    .concat();
+    let files = [("p.tex", pic), ("t.tex", src.as_str())];
+    let d = scratch("span-copyvoid");
+    let write = || {
+        for (n, src) in &files {
+            std::fs::write(d.join(n), src).unwrap();
+        }
+    };
+    write();
+    let off = run_spans(&d, "off", "measure", "pic");
+    write();
+    let on = run_spans(&d, "on", "measure", "pic");
+    write();
+    let verify = run_spans(&d, "verify", "measure", "pic");
+    assert_eq!(off.log, on.log, "log with BOX-MEMO on differs");
+    assert_eq!(off.log, verify.log, "log in verification mode differs");
+    assert_eq!(
+        stat(&verify.stats, "verify_differences"),
+        0,
+        "{}",
+        verify.stats
+    );
+    assert_eq!(
+        stat(&verify.stats, "full_differences"),
+        0,
+        "{}",
+        verify.stats
+    );
+    // rules in the `\showlists` transcript: 8 is pdftex's count
+    // (`pdftex -ini -etex` on this input) and the BOX-MEMO-off run's — the
+    // expected value never comes from the memoised run. Before the fix the
+    // memoised run held 2.
+    let rules = |log: &str| log.matches("\\rule").count();
+    assert_eq!(rules(&off.log), 8, "pdftex counts 8 rules");
+    assert_eq!(rules(&on.log), 8, "{}", on.stats);
+    assert_eq!(rules(&verify.log), 8, "{}", verify.stats);
+    assert_eq!(stat(&on.stats, "hits"), 0, "{}", on.stats);
+    // the refusal is what keeps the span from replaying: a recording
+    // abandoned as `BoxContent`, so a change that re-enables the hit
+    // without making the replay right shows here as well as in `hits`
+    assert!(stat(&on.stats, "BoxContent") >= 1, "{}", on.stats);
+}
+
+#[test]
+fn spans_fall_back_when_the_file_changed() {
+    // the same file name and first line, its next line rewritten by
+    // `\write` between the inputs: the recorded lines are not the file's,
+    // so it is read normally; then the state it reads changed (\n)
+    let s = check_files(
+        "span-file",
+        &[
+            ("p.tex", SPAN_PIC),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\one\\one\n\
+                     \\toks0={\\begin{pic}\\vrule width 3pt height 2pt\\kern2pt}\
+                     \\toks2={\\vrule height 6pt width 4pt\\global\\advance\\n by 1 \\def\\x{y}}\
+                     \\toks4={\\end{pic}}\n\
+                     \\immediate\\openout3=p.tex \\immediate\\write3{\\the\\toks0}\
+                     \\immediate\\write3{\\the\\toks2}\\immediate\\write3{\\the\\toks4}\\immediate\\closeout3\n\
+                     \\one\\one\\n=5 x \\input p y \\message{[\\the\\n|\\the\\dimen1]}\\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    // the second input before the rewrite, the second after it
+    assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
+/// The bracketed messages of a log, its lines joined.
+fn messages(log: &str) -> String {
+    let log = log.replace('\n', "");
+    let mut out = vec![];
+    let mut rest = log.as_str();
+    while let Some(a) = rest.find('[') {
+        let Some(b) = rest[a..].find(']') else { break };
+        out.push(&rest[a..a + b + 1]);
+        rest = &rest[a + b + 1..];
+    }
+    out.join(" ")
+}
+
+/// A span that begins a paragraph on the main vertical list, then sets
+/// something the page builder reads (§19.3): `\two` makes that run's
+/// picture with the page builder's run at `\indent` reading what the
+/// argument `#1` leaves. The picture is read from `p.tex`.
+fn span_page_case(tag: &str, setup: &str, calls: &str) -> (String, String) {
+    let pic = "\\begin{pic}\\vrule width 3pt height 2pt\\kern2pt\n\
+               \\vrule height 5pt width 1pt\\global\\advance\\n by 1 \\def\\x{y}\n\
+               \\end{pic}\n";
+    let t = [SPAN_PRELUDE, setup, calls, "\\stop\n"].concat();
+    check_in(&scratch(tag), tag, &[("p.tex", pic), ("t.tex", &t)], "pic")
+}
+
+#[test]
+fn spans_page_builder_keeps_the_discards_of_the_paragraph_start() {
+    // `\global\savingvdiscards=1` after `\indent`: the paragraph skip the
+    // page builder throws away on the empty page there is freed, not kept
+    // for `\pagediscards` (pdfTeX: 0 7 7 7 7). A replay ran the page builder
+    // after the whole log, which keeps it (0 7 8 8 8; verification: "List
+    // pointer null in one state only")
+    let (_, log) = span_page_case(
+        "span-page-disc",
+        "\\vsize=60pt \\parskip=1pt plus 1pt \\baselineskip=12pt \\output={\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\pic{\\indent\\global\\savingvdiscards=1 \\setbox0\\hbox\\bgroup}\n\
+         \\def\\two{\\n=0 \\input p z\\par\\setbox5\\vbox{\\pagediscards}\\message{[disc \\the\\ht5]}\\global\\savingvdiscards=0 \\penalty-10000 }\n",
+        "\\setbox9\\hbox{x x}\\two\\two\\two\\two\\two\n",
+    );
+    let m = messages(&log);
+    assert!(
+        m.contains("[disc 0.0pt] [] [] [disc 7.0pt] [] [] [disc 7.0pt] [] [] [disc 7.0pt] [] [] [disc 7.0pt]"),
+        "{m}"
+    );
+}
+
+#[test]
+fn spans_page_builder_prints_with_the_newlinechar_of_the_paragraph_start() {
+    // `\tracingpages=1`: where the page ends in a box, the paragraph skip
+    // is a breakpoint and its cost is printed, with the `\newlinechar` of
+    // `\indent`'s time (pdfTeX prints `% t=0.0 g=60.0 b=10000 p=0
+    // c=100000#` whole, twice). The span recorded over a page ending in a
+    // penalty, which prints nothing; replayed, its page builder printed
+    // with the `\newlinechar` the span set after `\indent`, `=`
+    let (_, log) = span_page_case(
+        "span-page-nlc",
+        "\\vsize=60pt \\parskip=1pt \\baselineskip=12pt \\tracingpages=1 \\output={\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\pic{\\indent\\global\\newlinechar=`= \\setbox0\\hbox\\bgroup}\n\
+         \\def\\two#1{#1\\n=0 \\input p z\\par\\global\\newlinechar=-1 \\penalty-10000 }\n",
+        "\\two{\\hbox{}\\penalty10000 }\\two{\\hbox{}\\penalty10000 }\\two{\\hbox{}\\penalty10000 }\\two{\\hbox{}}\\two{\\hbox{}}\n",
+    );
+    assert_eq!(
+        log.matches("% t=0.0 g=60.0 b=10000 p=0 c=100000#").count(),
+        2,
+        "{log}"
+    );
+}
+
+#[test]
+fn spans_that_set_the_page_goal_before_the_paragraph_are_read_normally() {
+    // `\global\vsize=5pt` before `\indent`: the page builder's run there
+    // fires the output routine when a waiting 8pt rule overfills the page.
+    // The span was recorded where a 1pt rule did not, and offered where
+    // `bm_page_quiet` found the page quiet with the `\vsize` of the call
+    // (60pt); its replay's page builder, run with 5pt, fired the output
+    // routine inside the replay ("a span's file level is not the current
+    // level"). pdfTeX's order of the picture and the output routines:
+    let (_, log) = span_page_case(
+        "span-page-vsize",
+        "\\vsize=60pt \\parskip=1pt \\baselineskip=12pt \\output={\\message{[output \\the\\badness]}\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\pic{\\global\\vsize=5pt \\indent\\setbox0\\hbox\\bgroup}\n\
+         \\def\\two#1{\\hrule height #1 \\n=0 \\input p z\\message{[\\the\\n|\\the\\dimen1]}\\par\\global\\vsize=60pt \\penalty-10000 }\n",
+        "\\two{1pt}\\two{1pt}\\two{8pt}\\two{1pt}\\two{8pt}\n",
+    );
+    let m = messages(&log);
+    assert!(
+        m.contains(
+            "[1|6.0pt] [] [] [output 10000] [output 10000] [1|6.0pt] [] [] [output 10000] \
+             [output 10000] [output 1000000] [1|6.0pt] [] [] [output 0] [1|6.0pt] [] [] \
+             [output 10000] [output 10000] [output 1000000] [1|6.0pt] [] [] [output 0]"
+        ),
+        "{m}"
+    );
+}
+
+#[test]
+fn spans_that_set_the_max_depth_after_the_paragraph_starts_are_read_normally() {
+    // `\global\maxdepth=2pt` after `\indent`, where a waiting rule of depth
+    // 5pt makes the page builder freeze the page: its depth is cut to the
+    // `\maxdepth` of `\indent`'s time, 0pt (pdfTeX: total 7pt, depth 0pt)
+    let (_, log) = span_page_case(
+        "span-page-maxdepth",
+        "\\vsize=60pt \\maxdepth=0pt \\parskip=1pt \\baselineskip=12pt \\output={\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\pic{\\indent\\global\\maxdepth=2pt \\setbox0\\hbox\\bgroup}\n\
+         \\def\\two{\\hrule height 1pt depth 5pt \\n=0 \\input p z\\message{[page \\the\\pagetotal|\\the\\pagedepth]}\\par\\global\\maxdepth=0pt \\penalty-10000 }\n",
+        "\\two\\two\\two\\two\n",
+    );
+    assert_eq!(
+        messages(&log).matches("[page 7.0pt|0.0pt]").count(),
+        4,
+        "{log}"
+    );
+}
+
+#[test]
+fn spans_whose_paragraph_skip_shrinks_infinitely_are_read_normally() {
+    // a `\parskip` of infinite shrink is thrown away on an empty page, and
+    // on a page ending in a box is `build_page`'s error, whose context is
+    // the picture's input: pdfTeX shows `\pic ->\indent` and `l.1
+    // \begin{pic}`, twice. A replay's error would show the replay's
+    let (_, log) = span_page_case(
+        "span-page-shrink",
+        "\\vsize=60pt \\parskip=0pt minus 1fil \\baselineskip=12pt \\output={\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\pic{\\indent\\setbox0\\hbox\\bgroup}\n\
+         \\def\\two#1{#1\\n=0 \\input p z\\par\\penalty-10000 }\n",
+        "\\two{}\\two{}\\two{}\\two{\\hbox{}}\\two{\\hbox{}}\n",
+    );
+    assert_eq!(
+        log.matches("! Infinite glue shrinkage found on current page.\n\\pic ->\\indent ")
+            .count(),
+        2,
+        "{log}"
+    );
 }

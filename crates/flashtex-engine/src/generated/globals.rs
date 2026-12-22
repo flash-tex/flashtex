@@ -1362,6 +1362,8 @@ pub struct Globals {
     pub bm_font_version: i32,
     // §1960
     pub bm_hyph_version: i32,
+    // §1960
+    pub bm_span_cs: halfword,
     // §1963
     pub seg_stack: crate::arena::Arr<halfword>,
     // §1963
@@ -1934,6 +1936,7 @@ pub const SCALAR_BYTES: usize = 0
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
+    + crate::arena::slot::<halfword>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
@@ -2802,6 +2805,7 @@ impl Globals {
             bm_cand: __arena.arr(__r_bm_cand, 630193),
             bm_font_version: 0,
             bm_hyph_version: 0,
+            bm_span_cs: 0,
             seg_stack: __arena.arr(__r_seg_stack, 16384),
             seg_ptr: 0,
             pk_in_stack: 0,
@@ -3367,6 +3371,7 @@ impl Globals {
         v.pod(&mut self.bm_at_switch);
         v.pod(&mut self.bm_font_version);
         v.pod(&mut self.bm_hyph_version);
+        v.pod(&mut self.bm_span_cs);
         v.pod(&mut self.seg_ptr);
         v.pod(&mut self.pk_in_stack);
         v.pod(&mut self.pk_nest_stack);

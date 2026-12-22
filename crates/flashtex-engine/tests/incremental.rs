@@ -215,6 +215,13 @@ fn strict_log(log: &[u8]) -> Vec<u8> {
     out.join("\n").into_bytes()
 }
 
+/// The log of a run that stopped on a fatal error, after which pdfTeX
+/// writes no PDF (pdftex.web §1513).
+fn fatal_log(log: &Path) -> bool {
+    const LINE: &[u8] = b" ==> Fatal error occurred, no output PDF file produced!";
+    std::fs::read(log).is_ok_and(|b| b.windows(LINE.len()).any(|w| w == LINE))
+}
+
 /// The directory's files but the PDF and the log, with their contents: what
 /// the next from-scratch run may read.
 fn dir_state(d: &Path) -> Vec<(String, Vec<u8>)> {
@@ -297,7 +304,9 @@ fn check_against_mode(
         }
         c.stdin(Stdio::null()).stdout(Stdio::null());
         c.status().unwrap();
-        if seen.contains(&dir_state(reference)) {
+        // (a run that stopped on a fatal error ends the chain, as it ends
+        // the host's compile: `incr::Session::more_passes`)
+        if seen.contains(&dir_state(reference)) || fatal_log(&reference.join("doc.log")) {
             break;
         }
     }
@@ -366,6 +375,164 @@ fn a_failed_run_then_a_revert() {
         "the revert compiled from scratch: {r}"
     );
     compile_and_check(&e, &mut h, &dir, &[], "settle again");
+}
+
+/// #2815: an `\input` file missing for a moment (a `git checkout`) and back
+/// with the same bytes. The compile while it is missing stops on the fatal
+/// error after one pass, as the from-scratch chain does: a second would read
+/// the `.aux` and `.toc` the stopped run cut short, typeset every page again
+/// and stop at the same place. Compiled again with nothing changed it is
+/// that one run again on what the stopped run left; when the file is back,
+/// the compile reads what it left too, as a run from scratch would.
+#[test]
+fn an_input_file_missing_for_a_moment_stops_after_one_run() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("missing-input");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let part = |n: &str, k: usize| -> String {
+        let body: String = (0..k).map(|i| para(i, n)).collect();
+        format!("\\section{{Part {n}}}\\label{{sec:{n}}}\nSee section~\\ref{{sec:c}} on page~\\pageref{{sec:c}}.\n{body}")
+    };
+    let doc = "\\documentclass{article}\n\\begin{document}\n\\tableofcontents\n\
+               \\input{a}\n\\input{b}\n\\input{c}\n\\end{document}\n";
+    let files = [
+        ("doc.tex", doc.to_string()),
+        ("a.tex", part("a", 40)),
+        ("b.tex", part("b", 40)),
+        ("c.tex", part("c", 8)),
+    ];
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &files, "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    std::fs::rename(dir.join("c.tex"), dir.join("c.away")).unwrap();
+    let r = compile_and_check(&e, &mut h, &dir, &[], "the file gone");
+    assert_eq!(field(&r, "status"), "1", "{r}");
+    assert_eq!(field(&r, "fatal"), "true", "{r}");
+    assert_eq!(field(&r, "passes"), "1", "the file gone: {r}");
+    let r = compile_and_check(&e, &mut h, &dir, &[], "the file still gone");
+    assert_eq!(field(&r, "fatal"), "true", "{r}");
+    assert_eq!(field(&r, "passes"), "1", "the file still gone: {r}");
+    std::fs::rename(dir.join("c.away"), dir.join("c.tex")).unwrap();
+    let r = compile_and_check(&e, &mut h, &dir, &[], "the file back");
+    assert_eq!(field(&r, "status"), "0", "{r}");
+    let r = compile_and_check(&e, &mut h, &dir, &[], "settled again");
+    assert!(r.contains("\"mode\":\"unchanged\""), "{r}");
+}
+
+/// #2815 again: after a compile that stopped on a fatal error, an edit
+/// before the first page restarts from a checkpoint taken before the PDF was
+/// opened. The stopped run set its PDF aside (`system::remove_output`), and
+/// the restore keeps the old run's bytes of each file opened after the
+/// checkpoint (`restore`'s tails), the PDF among them. Only the files open at
+/// the checkpoint came back (`changed_outside`), so the compile went cold:
+/// "main.pdf is gone" (edit fuzz, lane fuzz-2: on a tikz document every
+/// compile was cold while an `\input` file was missing).
+#[test]
+fn an_edit_before_the_pdf_opens_after_a_fatal_compile_is_incremental() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("fatal-before-pdf");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let body: String = (0..60).map(|i| para(i, "a")).collect();
+    let doc = format!(
+        "\\documentclass{{article}}\n\\begin{{document}}\n{body}\\input{{b}}\n\\end{{document}}\n"
+    );
+    let b = (0..4).map(|i| para(i, "b")).collect::<String>();
+    let files = [("doc.tex", doc.as_str()), ("b.tex", b.as_str())];
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &files, "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    std::fs::rename(dir.join("b.tex"), dir.join("b.away")).unwrap();
+    let r = compile_and_check(&e, &mut h, &dir, &[], "the file gone");
+    assert_eq!(field(&r, "fatal"), "true", "{r}");
+    let edited = doc.replacen("Paragraph 0 ", "Paragraph zero ", 1);
+    assert_ne!(edited, doc);
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &edited)],
+        "an edit on page 1",
+    );
+    assert_eq!(field(&r, "fatal"), "true", "{r}");
+    assert_ne!(field(&r, "mode"), "\"cold\"", "an edit on page 1: {r}");
+    std::fs::rename(dir.join("b.away"), dir.join("b.tex")).unwrap();
+    compile_and_check(&e, &mut h, &dir, &[], "the file back");
+}
+
+/// #2815 after a stopped compile: the complete run before it stopped on a
+/// fatal error (an `\input` file missing), which left the `.toc` it had
+/// opened empty. The next compile is stopped before it reaches its edit and
+/// abandoned (`abandon_paused`); the one after it took the files the fatal
+/// run wrote as fixed inputs, "as that run read them", for a pass after it
+/// to correct. No pass follows a fatal run, so its restart kept the full
+/// `.toc` the fatal run had read, where a scratch run reads the empty one
+/// (edit fuzz, lane fuzz-2: a book's contents page, interleaved edits).
+#[test]
+fn a_compile_after_an_abandoned_one_finds_what_a_fatal_run_cut_short() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("fatal-abandoned-toc");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sec = |n: usize, w: &str| -> String {
+        let body: String = (0..6).map(|i| para(i, w)).collect();
+        // (a typewriter title in bold: the font substitution's warning is
+        // in the log where the `.toc` is read, or at the first section)
+        format!("\\section{{Part {n} \\texttt{{t}}}}\n{body}")
+    };
+    let body: String = (0..8).map(|n| sec(n, "word")).collect();
+    let base = format!(
+        "\\documentclass{{article}}\n\\begin{{document}}\n\\tableofcontents\n\\newpage\n{body}\\end{{document}}\n"
+    );
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    let fatal = base.replace("\\end{document}", "\\input{gone}\n\\end{document}");
+    let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &fatal)], "fatal");
+    assert_eq!(field(&r, "fatal"), "true", "{r}");
+    let reference = dir.with_extension("ref");
+    copy_dir(&dir, &reference);
+    // (late in the document, stopped after a page: then an edit before
+    // where it started, which it has not reached)
+    let first = fatal.replacen("Part 6 ", "Part six ", 1);
+    assert_ne!(first, fatal);
+    std::fs::write(dir.join("doc.tex"), &first).unwrap();
+    let r = h.cmd("compile-interrupt 1 1");
+    assert!(r.contains("\"preempted\":true"), "not stopped: {r}");
+    let second = first.replacen(
+        "Paragraph 2 with the word word",
+        "Paragraph 2 with the word other",
+        1,
+    );
+    assert_ne!(second, first);
+    std::fs::write(dir.join("doc.tex"), &second).unwrap();
+    std::fs::write(reference.join("doc.tex"), &second).unwrap();
+    let r2 = h.cmd("compile");
+    assert_eq!(field(&r2, "fatal"), "true", "{r2}");
+    check_against(&e, &dir, &reference, &r2, "after the abandoned compile");
 }
 
 /// #2141: the intrinsics verifier in the host, where the page checkpoints
@@ -10836,6 +11003,101 @@ fn renumbered_objects_converge() {
                     .unwrap_or_else(|_| panic!("{what}: page 20 was kept: {r}"));
                 assert!(k < 20, "{what}: page 20 was kept: {r}");
             }
+            if on3 && later == Later::Annot {
+                // The annotation's object is no longer 15's: the run stops
+                // on pdfTeX's fatal error at page 20, after one pass
+                // (#2815), with the `.aux` cut short there. Compiled again
+                // as it is, the run reads that `.aux` and stops again; the
+                // move back then reads the `.aux` the run before it read,
+                // so its run can converge with that one (a run after only
+                // the first fatal one reads another `.aux` than it read,
+                // whose `\@abspage@last` differs on every page).
+                assert_eq!(field(&r, "fatal"), "true", "{what}: {r}");
+                let what = format!("{what}, compiled again");
+                let r = compile_and_check(&e, &mut h, &dir, &[], &what);
+                assert_eq!(field(&r, "fatal"), "true", "{what}: {r}");
+            }
         }
     }
+}
+
+/// BOX-MEMO spans (BOX-MEMO.md §19.4) in the host, with a timed checkpoint
+/// asked for at every input line (`FLASHTEX_TIMED_S` near 0; 20 ms by
+/// default, which a tikz-cd diagram often takes). A timed checkpoint taken
+/// inside a span takes the line-shift journal's entries, after which the
+/// span cannot tell its own and is abandoned (`LineShift`); verified, a span
+/// whose recording saw no checkpoint then disagreed with the guard that let
+/// its replay through ("normal path not pure after the guard passed:
+/// LineShift", every run on the PC at the letters typed after "that is
+/// constant" in fixtures/real-world/tikzcd-shaded-notes). The host now holds
+/// a timed checkpoint back until the span ends. Only the spans are offered
+/// (`FLASHTEX_BOXMEMO_NAMES` empty), so the statistics' verified calls are the
+/// spans': at least one, none abandoned for `LineShift`. In verification mode with
+/// `FLASHTEX_BOXMEMO_VERIFY_FAIL` a difference ends the host (status 3), so
+/// every compile must report, and equal scratch runs.
+#[test]
+fn spans_hold_timed_checkpoints_back() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/real-world/tikzcd-shaded-notes/main.tex");
+    let Ok(src) = std::fs::read_to_string(&fixture) else {
+        eprintln!("skipped: no {}", fixture.display());
+        return;
+    };
+    let dir = e.dir.join("spans-timed");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let at = src.find("that is constant").unwrap() + "that is constant".len();
+    let typed = format!("{}x{}", &src[..at], &src[at..]);
+    let stats = dir.with_extension("stats");
+    let _ = std::fs::remove_file(&stats);
+    let stats_s = stats.to_string_lossy().into_owned();
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[
+            ("FLASHTEX_TIMED_S", "0.0000001"),
+            ("FLASHTEX_BOXMEMO", "verify"),
+            ("FLASHTEX_BOXMEMO_VERIFY_FAIL", "1"),
+            ("FLASHTEX_BOXMEMO_SPANS", "tikzcd"),
+            ("FLASHTEX_BOXMEMO_NAMES", ""),
+            ("FLASHTEX_BOXMEMO_STATS", &stats_s),
+        ],
+    );
+    for _ in 0..3 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &src)], "settle");
+        assert!(r.contains("\"mode\""), "settle: {r}");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    for k in 0..3 {
+        for (what, text) in [("typed", &typed), ("reverted", &src)] {
+            let what = format!("key {k} {what}");
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", text)], &what);
+            assert!(
+                r.contains("\"mode\""),
+                "{what}: the host ended (a verification difference?): {r}"
+            );
+        }
+    }
+    drop(h);
+    // (written where each compile's window closes, `boxmemo::record_window`)
+    let s = std::fs::read_to_string(&stats).unwrap_or_default();
+    let stat = |key: &str| -> u64 {
+        s.lines()
+            .find_map(|l| {
+                let l = l.trim().trim_end_matches(',');
+                let (k, v) = l.split_once(':')?;
+                (k.trim().trim_matches('"') == key).then(|| v.trim().parse().ok())?
+            })
+            .unwrap_or(0)
+    };
+    // (verification mode counts an admitted replay as `verified`)
+    assert!(stat("verified") >= 1, "no span replayed:\n{s}");
+    assert_eq!(stat("LineShift"), 0, "{s}");
+    assert_eq!(stat("verify_differences"), 0, "{s}");
 }
