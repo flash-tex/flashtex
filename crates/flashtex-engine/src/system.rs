@@ -6369,7 +6369,43 @@ pub fn note_file(path: &str) {
     crate::os::io_time(crate::os::io::NOTE, || note_file_timed(path))
 }
 
+thread_local! {
+    /// The path [`note_file`] was last told of and the bytes it kept of it,
+    /// for the open that follows ([`noted_text`]).
+    static NOTED: std::cell::RefCell<Option<(String, std::sync::Arc<Vec<u8>>)>> =
+        const { std::cell::RefCell::new(None) };
+    /// The user's files as a run's owner compared them ([`serve_texts`]).
+    static SERVED: std::cell::RefCell<std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// The bytes the read journal has just kept of `path`: what the open that
+/// follows the lookup must read. A file read from the disk instead, line by
+/// line, that another program rewrites in place meanwhile gives the run
+/// the start of one text and the end of another, while the journal says it
+/// read the first whole. `None`: read the disk (no journal, not the user's
+/// file, read before in this run, or written by it). Given once.
+pub fn noted_text(path: &str) -> Option<std::sync::Arc<Vec<u8>>> {
+    NOTED
+        .with(|n| n.borrow_mut().take())
+        .filter(|(p, _)| p == path)
+        .map(|(_, d)| d)
+}
+
+/// The user's files a run that goes on inside them is to read
+/// ([`served_text`]): as its owner compared them with the last run's.
+/// Empty for none (after the run).
+pub fn serve_texts(texts: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>) {
+    SERVED.with(|s| *s.borrow_mut() = texts);
+}
+
+/// `path` as [`serve_texts`] has it.
+pub fn served_text(path: &str) -> Option<std::sync::Arc<Vec<u8>>> {
+    SERVED.with(|s| s.borrow().get(path).cloned())
+}
+
 fn note_file_timed(path: &str) {
+    NOTED.with(|n| *n.borrow_mut() = None);
     note_ahead_read(path);
     let read = READS.with(|r| {
         let mut b = r.borrow_mut();
@@ -6429,6 +6465,9 @@ fn note_file_timed(path: &str) {
         });
         read
     });
+    if let Some(d) = &read {
+        NOTED.with(|n| *n.borrow_mut() = Some((path.to_string(), d.clone())));
+    }
     // A file saved after `Session::changes` compared it (at the run's
     // start) and before the run opened it here: the display list's spans
     // move to the text the run reads before the run makes any from it. In a

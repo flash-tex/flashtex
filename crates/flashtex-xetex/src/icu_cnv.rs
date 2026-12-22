@@ -520,17 +520,49 @@ mod tests {
 
     /// `system::InputCnv::open` resolves names with `crate::ucnv` (ICU's
     /// alias table) and comes here only for a converter that `ucnv` does
-    /// not port: every alias of a multi-byte or ISO-2022 converter must
-    /// get here and open the same converter, and every other alias must be
-    /// one `ucnv` opens itself.
+    /// not port: every alias of an ISO-2022 converter must get here and
+    /// open the same converter, and every other alias must be one `ucnv`
+    /// opens itself. `ucnv` has every table of ICU's data, the multi-byte
+    /// ones included (`crate::ucnv_mbcs`), so the multi-byte converters
+    /// here are no longer reached; each of their aliases must read lines
+    /// as `ucnv` reads them.
     #[test]
     fn ucnv_leaves_exactly_these_converters_here() {
         use crate::system::InputCnv;
+        // a fixed pseudo-random sequence (xorshift)
+        let mut seed = 0x2490_2382_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
         for &(name, c) in ALIASES {
             let got = InputCnv::open(name.as_bytes());
             match c {
-                Cnv::Mbcs(_) | Cnv::Iso2022(_) => {
-                    assert_eq!(got, Ok(InputCnv::Cnv(c)), "{name}")
+                Cnv::Iso2022(_) => assert_eq!(got, Ok(InputCnv::Cnv(c)), "{name}"),
+                Cnv::Mbcs(m) => {
+                    let Ok(InputCnv::Ucnv(u)) = got else {
+                        panic!("{name}: {got:?}")
+                    };
+                    for k in 0..400 {
+                        let len = (next() % 24) as usize;
+                        let line: Vec<u8> = (0..len)
+                            .map(|_| {
+                                let r = next();
+                                // high bytes mostly, as multi-byte text is
+                                let b = if k % 2 == 0 { r as u8 | 0x80 } else { r as u8 };
+                                if b == b'\n' || b == b'\r' {
+                                    b'a'
+                                } else {
+                                    b
+                                }
+                            })
+                            .collect();
+                        let mut want = Vec::new();
+                        crate::ucnv::to_unicode(u, &line, &mut want);
+                        assert_eq!(icu_mbcs::decode(m, &line), want, "{name}: {line:02x?}");
+                    }
                 }
                 _ => assert!(matches!(got, Ok(InputCnv::Ucnv(_))), "{name}: {got:?}"),
             }
@@ -558,11 +590,23 @@ mod tests {
         assert_eq!(open(b"Shift_JIS,swaplfnl"), open(b"Shift_JIS"));
         assert!(open(b"GBK").is_some());
         use crate::system::InputCnv;
-        assert_eq!(InputCnv::open(b"GBK,version=1"), InputCnv::open(b"GBK"));
-        assert_eq!(
-            InputCnv::open(b"Shift_JIS,swaplfnl"),
-            InputCnv::open(b"Shift_JIS")
-        );
+        // `crate::ucnv` opens these (keeping `version`, which ICU's
+        // multi-byte converters ignore): they read as the names alone
+        for (with, without) in [
+            (&b"GBK,version=1"[..], &b"GBK"[..]),
+            (b"Shift_JIS,swaplfnl", b"Shift_JIS"),
+        ] {
+            let line = b"a\x81\x40\x82\xa0\xb0\xa1\xff\x83";
+            let read = |n: &[u8]| match InputCnv::open(n) {
+                Ok(InputCnv::Ucnv(u)) => {
+                    let mut out = Vec::new();
+                    crate::ucnv::to_unicode(u, line, &mut out);
+                    out
+                }
+                got => panic!("{got:?}"),
+            };
+            assert_eq!(read(with), read(without));
+        }
         // as ICU 78 opens them (uconv, ucnv_getName)
         let iso = |n: &[u8]| match open(n) {
             Some(Cnv::Iso2022(c)) => Some(c),

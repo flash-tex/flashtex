@@ -41,6 +41,7 @@ use super::fontmap::{enc_name, parse_enc, FontMap, MapIndex};
 use super::vf::{sqxfw, Tfm, Vf, VfFontDef};
 use flashtex_display_list::json::Json;
 use flashtex_display_list::sha256::{hex, sha256, Sha256};
+use flashtex_engine::displaylist::fixed::Fx;
 use flashtex_engine::resolver::Format;
 use flashtex_engine::system::StatSig;
 use std::collections::{HashMap, HashSet};
@@ -62,7 +63,20 @@ pub struct FontCache {
     /// By [`face_key`], with the program's SHA-256.
     faces: Mutex<HashMap<[u8; 32], KeptFace>>,
     agl: Mutex<Option<(AglFiles, Arc<Agl>)>>,
+    /// By resource key: a simple font's widths as its PDF font has them
+    /// ([`Fonts::width_table`]), and by key and code one code's
+    /// ([`Fonts::code_width`]).
+    width_tables: Mutex<HashMap<[u8; 32], WidthTable>>,
+    code_widths: Mutex<CodeWidths>,
 }
+
+/// A simple PDF font's width of each code 0–255, as the PDF writes it
+/// (`super::pdf::geometry`); `None` where the program cannot be read.
+pub type WidthTable = Option<Arc<Vec<Fx>>>;
+
+/// One code's width of a simple font, by resource key and code
+/// ([`Fonts::code_width`]).
+type CodeWidths = HashMap<([u8; 32], u16), Fx>;
 
 type KeptFace = ([u8; 32], Arc<FaceData>);
 
@@ -270,10 +284,28 @@ pub struct VfLoaded {
     pub dev: Vec<(i32, usize)>,
 }
 
+/// What TeX Live's xdvipdfmx makes of a font when a page first selects
+/// it (dvi.c `do_fnt`): XeTeX runs the PDF output through xdvipdfmx, and
+/// where that stops, xetex writes no PDF (#2545: a `.woff` file or a
+/// variable font's named instance, both of which fontconfig lists).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Locate {
+    /// Located: one more of pdfdev.c's device fonts.
+    Ok,
+    /// xdvipdfmx stops there with this message (`ERROR`).
+    Fatal(String),
+    /// Located as font id -1 (`pdf_dev_locate_font` found no resource for
+    /// it): xdvipdfmx stops at the first string drawn with it
+    /// (`pdf_dev_set_string`'s "Invalid font: -1 (n)").
+    Invalid,
+}
+
 /// What the page builder needs of a defined font.
 #[derive(Clone, Debug)]
 pub struct Loaded {
     pub def: FontDef,
+    /// What xdvipdfmx makes of it ([`Locate`]).
+    pub locate: Locate,
     /// The display-list resource id (0: a virtual font, which has none).
     pub res: u16,
     /// A virtual font: its place in [`Fonts::vfs`].
@@ -430,6 +462,10 @@ pub struct Fonts {
     pub cache: Option<Arc<FontCache>>,
     /// Without one, the faces this run parsed ([`Fonts::face_data`]).
     faces: HashMap<[u8; 32], Arc<FaceData>>,
+    /// Without one, the width tables made ([`Fonts::width_table`],
+    /// [`Fonts::code_width`]), shared by the copies of the document.
+    width_tables: Arc<Mutex<HashMap<[u8; 32], WidthTable>>>,
+    code_widths: Arc<Mutex<CodeWidths>>,
     /// How many virtual fonts are being read, each for the one before.
     vf_loading: usize,
     /// xdvipdfmx's resource names (`F{n}`) by resource, see
@@ -493,7 +529,15 @@ impl Fonts {
         if let (FontDef::Tfm(t), None) = (&def, &loaded.tfm) {
             loaded.tfm = self.tfm_file(&t.name).ok();
         }
-        let loaded = Loaded { def, ..loaded };
+        let locate = match &def {
+            FontDef::Native(n) => self.native_locate(n),
+            FontDef::Tfm(_) => Locate::Ok,
+        };
+        let loaded = Loaded {
+            def,
+            locate,
+            ..loaded
+        };
         self.defined.insert(k, loaded);
     }
 
@@ -796,6 +840,7 @@ impl Fonts {
         ]);
         let res = self.add(key, info, Arc::new(Vec::new()), ResKind::Missing);
         Loaded {
+            locate: Locate::Ok,
             def: FontDef::Tfm(TfmDef {
                 checksum: 0,
                 size: 0,
@@ -827,6 +872,39 @@ impl Fonts {
         };
         self.programs.insert(path.to_string(), (data.clone(), sha));
         Some((data, sha))
+    }
+
+    /// What xdvipdfmx makes of native font `n` ([`Locate`]), as TeX Live
+    /// 2026's dvi.c `dvi_locate_native_font` and cid.c's
+    /// `CIDFont_cache_find` decide it: a file that is neither an OpenType
+    /// (`OTTO`), TrueType (`0x00010000`, `true`), collection (`ttcf`) nor
+    /// Type 1 (`.pfb`) file is not found (dpxfile.c's `qcheck_filetype`:
+    /// a `.woff`); a collection's face index past its last face stops
+    /// `ttc_read_offset`; any other file's face index above 0 (a named
+    /// instance, `instance << 16`) opens no resource
+    /// (cidtype2.c's "Invalid TTC index (not TTC font)").
+    fn native_locate(&mut self, n: &NativeDef) -> Locate {
+        let name = String::from_utf8_lossy(&n.path).into_owned();
+        let not_found = || Locate::Fatal(format!("Cannot proceed without the font: {name}"));
+        let Some((p, _)) = self.read_program(&name) else {
+            return not_found();
+        };
+        match p.get(..4) {
+            Some(b"ttcf") => {
+                let faces = p
+                    .get(8..12)
+                    .map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+                if n.index >= faces {
+                    Locate::Fatal("Invalid TTC index number".into())
+                } else {
+                    Locate::Ok
+                }
+            }
+            Some(b"OTTO" | b"true" | [0, 1, 0, 0]) if n.index > 0 => Locate::Invalid,
+            Some(b"OTTO" | b"true" | [0, 1, 0, 0]) => Locate::Ok,
+            Some([0x80, 1, ..]) => Locate::Ok,
+            _ => not_found(),
+        }
     }
 
     /// Face `index` of the program whose SHA-256 is `sha`, parsed once (by
@@ -895,6 +973,7 @@ impl Fonts {
             },
         );
         Loaded {
+            locate: Locate::Ok,
             def: FontDef::Native(n.clone()),
             res,
             vf: None,
@@ -936,6 +1015,29 @@ impl Fonts {
         self.faces.get(&face_key(sha, index)).cloned()
     }
 
+    /// The width table of the resource whose key is `key` (made by `make`
+    /// once, in the resident engine's cache when there is one, which its
+    /// runs share; else once per run).
+    pub fn width_table(&self, key: &[u8; 32], make: impl FnOnce() -> WidthTable) -> WidthTable {
+        let mut tables = match &self.cache {
+            Some(c) => c.width_tables.lock(),
+            None => self.width_tables.lock(),
+        }
+        .unwrap_or_else(|e| e.into_inner());
+        tables.entry(*key).or_insert_with(make).clone()
+    }
+
+    /// The width of code `code` of the resource whose key is `key` (made
+    /// by `make` once, as [`Fonts::width_table`]).
+    pub fn code_width(&self, key: &[u8; 32], code: u16, make: impl FnOnce() -> Fx) -> Fx {
+        let mut widths = match &self.cache {
+            Some(c) => c.code_widths.lock(),
+            None => self.code_widths.lock(),
+        }
+        .unwrap_or_else(|e| e.into_inner());
+        *widths.entry((*key, code)).or_insert_with(make)
+    }
+
     /// The font files this run read.
     pub fn programs_read(&self) -> HashSet<String> {
         self.programs.keys().cloned().collect()
@@ -950,6 +1052,7 @@ impl Fonts {
         if self.font_map().get(&t.name).is_none() {
             return match self.vf_locate(&t.name, t.size) {
                 Ok(Some(vf)) => Loaded {
+                    locate: Locate::Ok,
                     def: FontDef::Tfm(t.clone()),
                     res: 0,
                     vf: Some(vf),
@@ -1027,6 +1130,7 @@ impl Fonts {
         // its place is taken before a virtual font's own fonts are located
         let name = String::from_utf8_lossy(&d.name).into_owned();
         self.located.push(Loaded {
+            locate: Locate::Ok,
             def: FontDef::Tfm(t.clone()),
             res: 0,
             vf: None,
@@ -1180,6 +1284,7 @@ impl Fonts {
             },
         );
         Loaded {
+            locate: Locate::Ok,
             def: FontDef::Tfm(t.clone()),
             res,
             vf: None,
@@ -1298,6 +1403,7 @@ impl Fonts {
             },
         );
         Loaded {
+            locate: Locate::Ok,
             def: FontDef::Tfm(t.clone()),
             res,
             vf: None,
@@ -1381,6 +1487,7 @@ impl Fonts {
             },
         );
         Loaded {
+            locate: Locate::Ok,
             def: FontDef::Tfm(t.clone()),
             res,
             vf: None,
@@ -1494,6 +1601,7 @@ impl Fonts {
             },
         );
         Loaded {
+            locate: Locate::Ok,
             def: FontDef::Tfm(t.clone()),
             res,
             vf: None,

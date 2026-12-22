@@ -805,6 +805,32 @@ impl Loaded {
             .map_or(0, |i| i + 1)
     }
 
+    /// `add_metrics`'s width of `code` of encoding `enc` in a font
+    /// [`convert`] keeps it in (not mapped to `.notdef`, its glyph in the
+    /// font): its glyph's width scaled by the FontMatrix to 1000 units per
+    /// em, not rounded; `None` for a code [`convert`] drops. A glyph
+    /// whose name is not UTF-8 has `.notdef`'s width, as [`convert`] finds
+    /// it among the glyphs it keeps by that name made UTF-8. [`convert`]'s
+    /// widths are these; the display list's glyph positions read them too
+    /// (`super::pdf::geometry`), for every code the font has.
+    pub fn code_width(&self, enc: &[Vec<u8>], code: u16) -> Option<f64> {
+        let name = enc
+            .get(code as usize)
+            .map(Vec::as_slice)
+            .unwrap_or(b".notdef");
+        if code > 0xff || name == b".notdef" || self.lookup(name) == 0 {
+            return None;
+        }
+        let g = if std::str::from_utf8(name).is_ok() {
+            self.lookup(name)
+        } else {
+            0
+        };
+        let scaling = self.top.get("FontMatrix", 0).map_or(1.0, |m| 1000.0 * m);
+        let w = self.metrics(g, &mut Vec::new()).map_or(0.0, |m| m.sbw[2]);
+        Some(scaling * w)
+    }
+
     /// `t1char_get_metrics` for glyph `gid`.
     pub fn metrics(&self, gid: usize, warn: &mut Vec<String>) -> Result<t1char::Glyph, Fatal> {
         let subrs = self.subrs.as_deref().unwrap_or(&[]);
@@ -1131,13 +1157,11 @@ pub fn convert(
     let subrs = l.subrs.as_deref().unwrap_or(&[]);
     let subr = |i: usize| subrs.get(i).cloned();
     let mut cstrings: Vec<Vec<u8>> = Vec::new();
-    let mut wx: Vec<f64> = Vec::new();
     let mut gid = 0;
     while gid < glyphs.len() {
         let cs = &l.glyphs[l.lookup(glyphs[gid].as_bytes())].1;
         let (t2, gm) = t1char::convert(cs, &subr, subrs.len(), default_width, nominal, warn)?;
         cstrings.push(t2);
-        wx.push(gm.sbw[2]);
         if let Some(s) = gm.seac {
             for code in [s.achar, s.bchar] {
                 let name = standard_encoding_name(code as i32);
@@ -1220,16 +1244,9 @@ pub fn convert(
     let mut idx = Vec::new();
     pack_index(&[top], &mut idx);
     out[topdict_at..topdict_at + idx.len()].copy_from_slice(&idx);
-    let scaling = l.top.get("FontMatrix", 0).map_or(1.0, |m| 1000.0 * m);
     let widths = kept
         .iter()
-        .map(|(code, name)| {
-            let g = glyphs
-                .iter()
-                .position(|g| g.as_bytes() == *name)
-                .unwrap_or(0);
-            (*code, scaling * wx.get(g).copied().unwrap_or(0.0))
-        })
+        .map(|&(code, _)| (code, l.code_width(enc, code).unwrap_or(0.0)))
         .collect();
     Ok(Converted {
         program: out,

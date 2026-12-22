@@ -231,7 +231,7 @@ The fixed header is 124 bytes. Section tags:
 | 4 | `LINKS` | `u32 n`, then n links (§4.5) |
 | 5 | `DESTS` | `u32 n`, then n destinations (§4.5) |
 | 6 | `UNSUPPORTED` | `u32 n`, then n × {`u16 len`, UTF-8 text}: what the page used that v3 cannot express |
-| 7 | `ORIGINS` | exact geometry (§3), and every 3.3 Typst page (§11.2): `u32 n`, then n × `f64[2]`: each GLYPH's origin (X, Y) in stream space, in item order (§4.2); the Typst host's `ORIGINS_F64` (#1335) is this section |
+| 7 | `ORIGINS` | exact geometry (§3), every 3.3 Typst page (§11.2), and `flashtex-host-unicode`'s pages and forms with glyphs (§4.4): `u32 n`, then n × `f64[2]`: each GLYPH's origin (X, Y) in stream space, in item order (§4.2); the Typst host's `ORIGINS_F64` (#1335) is this section |
 | 8 | `PAGE_META` | 3.3: UTF-8 JSON, the page's metadata (§11.2) |
 | 9 | `RULE_GEOMETRY` | exact geometry (§3): `u32 n`, then n × `f64[7]`: what the PDF draws each RULE with, in item order (§4.4) |
 | 10 | `COLORSPACES` | 3.3: `u32 n`, then n colour spaces, referenced as 1..n (§11.3) |
@@ -389,11 +389,29 @@ the PDF does: translate by (e, f), then fill that rectangle or stroke that
 line with butt caps. (Drawn from the sp rectangle instead, a 0.249 bp
 stroked rule's edge row differs from the PDF's by one coverage level at
 5.25, 6.5 and 6.75 px/pt: measured on proof-practice-21242.)
-`flashtex-host-unicode` sends `RULE_GEOMETRY` (not `ORIGINS`, so it does
-not claim `exact-geometry`) on every page and form with a rule: the numbers
-its own PDF writer draws the rule with (five decimals, e = f = 0); and its
-glyph MATRIX entries are the text matrix that writer writes (six decimals),
-so its glyphs and rules draw as its PDF does (lane UNICODE-PREVIEW-QA).
+`flashtex-host-unicode` sends `RULE_GEOMETRY` on every page and form with
+a rule, and `ORIGINS` on every page and form with a glyph its PDF writer
+draws (it does not claim `exact-geometry`: a form written as a special's
+own bytes carries neither). Both are where FlashTeX's own PDF draws them:
+the writer's content stream read back as a viewer reads it (§4.2), the
+writer noting which glyph and rule each string byte and painting operator
+is. Its text is placed as xdvipdfmx places it (`Td` moves of three
+decimals, kerns in thousandths of an em, each glyph advanced by its PDF
+font's `/W`, `/DW` or `/Widths`), not where the XDV file puts it, so a
+glyph's ORIGINS entry and its (x, y), the sp rounding of the exact origin,
+follow the PDF; its glyph MATRIX entries are the PDF's text rendering
+matrix (exact, then binary64); a stroked glyph's LINE_STATE width is the
+PDF's `w` in stream space; a rule's RULE_GEOMETRY and rectangle are the
+PDF's numbers under its CTM's translation (its kind the PDF's: xdvipdfmx
+strokes a rule up to 5 bp thick), and a rule under a transformation is a
+path of the PDF's `re` or line under its CTM; an IMAGE's or FORM's matrix
+is the CTM of its `Do`, and the matrix of a path or clip a special
+paints, or of a path the writer draws under a `cm` of its own, the CTM
+the PDF paints it with (a special's `q 1 0 0 1 x y cm` has xdvipdfmx's
+rounded x, y). A map entry's SlantFont and ExtendFont stay in the font's
+`font_matrix` (§5.1), not in the glyph matrix, though xdvipdfmx writes
+them into the text matrix. So its glyphs, rules, paths and images draw as
+its PDF does (lanes UNICODE-PREVIEW-QA, UNICODE-PREVIEW-POSITIONS).
 
 **Paths** (`\pdfliteral` graphics: TikZ/pgf, `\pdfsetmatrix`, colour
 boxes, …):
