@@ -54,9 +54,10 @@ enum TextIn {
 
 /// A file's ICU converter (`UFILE.conversionData`): [`crate::ucnv`]'s,
 /// which resolves every name through ICU's alias table and has the
-/// single-byte and Unicode converters; or, for a name that ICU opens and
-/// [`crate::ucnv`] does not port, one of [`crate::icu_cnv`]'s multi-byte
-/// and ISO-2022 converters.
+/// Unicode converters and every table of ICU's data, single- and
+/// multi-byte; or, for a name that ICU opens and [`crate::ucnv`] does not
+/// port, one of [`crate::icu_cnv`]'s ISO-2022 converters (its multi-byte
+/// ones are names [`crate::ucnv`] opens itself).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputCnv {
     Ucnv(crate::ucnv::Converter),
