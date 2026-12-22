@@ -385,6 +385,15 @@ struct Context {
     par_token: i32,
     font_version: i32,
     hyph_version: i32,
+    /// `font_ptr` at the call (lane AUDIT-VF). The font versions name the
+    /// changes made to fonts, not how many there are: pdfTeX makes an
+    /// expanded font when a line first needs its ratio (`auto_expand_font`,
+    /// from `hpack`, pdftex.web §705), with no control sequence that K3
+    /// could see. A call recorded after another paragraph made the fonts
+    /// it needs makes none; after a restore that took them away, the normal
+    /// path makes them inside the call, and a replay would not, so every
+    /// later font would take another number.
+    font_ptr: i32,
     /// The current list's `aux` (`\spacefactor` and `clang`, or
     /// `\prevdepth`) at the call: a draw call's first spaces and lines
     /// depend on it.
@@ -487,6 +496,7 @@ fn key_hash(k1: &[i32], ctx: &Context, k2: &[i32], k4: &[i32]) -> u64 {
         ctx.par_token,
         ctx.font_version,
         ctx.hyph_version,
+        ctx.font_ptr,
         ctx.aux as i32,
         (ctx.aux >> 32) as i32,
         ctx.save_tail_null as i32,
@@ -2289,6 +2299,7 @@ impl Globals {
             par_token: self.par_token,
             font_version: self.bm_font_version,
             hyph_version: self.bm_hyph_version,
+            font_ptr: self.font_ptr,
             aux: self.cur_list.aux_field.0,
             save_tail_null: self.save_tail == 0,
             color_stacks: crate::pdftex::utils::color_stacks_used(),
@@ -2742,6 +2753,12 @@ impl Globals {
     /// A font parameter was set (changes/boxmemo.ch): `n` -1 for
     /// `\fontdimen` (`a` its place in `font_info`), else `assign_font_int`'s
     /// code (`a` the font, `b` the character), and `v` the value.
+    /// `n` -4 (lane F-FONTKEY): `get_expand_font` linked expanded font `b`
+    /// of ratio `v` into font `a`'s list, after `load_expand_font` made it
+    /// or found it made for another font of the same name and size and
+    /// `copy_expand_params` handed it over (its back link, step and code
+    /// tables are then `a`'s). What that leaves is a function of the state
+    /// before and the three numbers, so the change is named by them.
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_font_set(&mut self, n: i32, a: i32, b: i32, v: i32) {
@@ -2909,7 +2926,9 @@ impl Globals {
         } else if self.bm_str(self.hash[(p - k::hash_base) as usize].rh()) == self.bm_str(t) {
             return;
         }
-        self.bm_font_version = next_version(self.bm_font_version, [-4, f, id, 0]);
+        // (-5: -4 is `flashtex_bm_font_set`'s expanded-font link, #2500,
+        // -3 a font made at another font's number, -1 `\\fontdimen`)
+        self.bm_font_version = next_version(self.bm_font_version, [-5, f, id, 0]);
         // A replay redoes a call's `eqtb` defines but not `font_id_text(f)`
         // nor this move of the version (REVIEW-4 of #2518): a call that
         // renames a font is not recorded, nor is an intrinsic hook's run.
@@ -3382,6 +3401,16 @@ impl Globals {
     pub fn flashtex_bm_abort(&mut self, r: i32) {
         match r {
             1 => self.bm_abort("Mag"),
+            // `get_expand_font` found no font of this ratio in the font's
+            // list (lane F-FONTKEY): `load_expand_font` makes one, which the
+            // end's frame refuses anyway (`Fonts`), or finds the one another
+            // font of the same name and size made (a font and its
+            // `\pdfcopyfont` copy) and `copy_expand_params` hands it over to
+            // this font: its back link, ratio and code tables, and both
+            // fonts' lists. Those writes are in no operation log, so a replay
+            // would skip them, and a later shipout writes the expanded font
+            // with the PDF font of the font it is linked to.
+            2 => self.bm_abort("FontLinks"),
             _ => self.bm_abort("Other"),
         }
     }
