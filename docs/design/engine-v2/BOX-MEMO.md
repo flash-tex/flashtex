@@ -209,6 +209,11 @@ later.
   `\insertpenalties`, `\interactionmode`. At the end, the page and contribution lists, `page_so_far`,
   `last_glue`/`last_penalty`/`last_kern`, `output_active` and `insert_penalties` must be as at the
   start.
+- **The paragraph it is in ending.** `\par`, or a display's `$$`, in the paragraph the call was made
+  in (lane AUDIT-GROUPS, #2268). `pop_nest` frees the paragraph's head, and the next paragraph's
+  `push_nest` takes the same node back from `get_avail`. The end check would then find the same list,
+  while the lines and `\parskip` went to the enclosing one. In a paragraph a call may append
+  nothing, so this costs no replay.
 - **Marks.** `\topmark` and its kind (D9's `Why::Mark`). A `\vsplit` that changes the split marks or
   e-TeX's `disc_ptr` (checked at the end).
 - **`last_item` reads outside an allowlist.** The allowlist: `\eTeXversion`, `\pdftexversion`, the
@@ -268,6 +273,18 @@ A recording ends at `big_switch` once every input level from the body's on is us
 - `align_state`, `nest_ptr`, the mode, `tail`, `scanner_status` and `after_token`;
 - the string, hash and font counters;
 - the output counters and the page-builder state of §4.1.
+
+**The list in place** (lane AUDIT-GROUPS, #2266). Some commands change the call's list without
+appending to it:
+- `\over` on an empty math list sets `incompleat_noad` (tex.web §1181);
+- `\limits` sets the tail op noad's subtype (§1159);
+- `^` and `_` fill the tail noad's scripts (§1176, §1186);
+- a letter the font lacks sets `space_factor` (§1034).
+
+The end check therefore also compares the list's `eTeX_aux` and, in math mode, its `aux` and the
+words of its tail noad. Any of these that changed abandons the recording (`OuterList`). Any other
+`aux` is a scalar, `\spacefactor` or `\prevdepth`: the entry keeps it, and every replay sets it, not
+only a draw call's.
 
 ### 4.3 The effects: an operation log, as D9 keeps one
 

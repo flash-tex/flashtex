@@ -163,6 +163,9 @@ pub struct Stats {
     /// many differed.
     pub full_verified: u64,
     pub full_differences: u64,
+    /// The word space's checkpoints at the end of the run: the full
+    /// verification leaves none of its own (#2141).
+    pub checkpoints_at_end: u64,
     /// Control sequences a replay entered again (`Op::NewCs`, §12.3).
     pub entered: u64,
     /// K3's macro bodies compared token by token, the comparisons §12.4's
@@ -513,6 +516,24 @@ struct Entry {
     voids: Vec<i32>,
     /// `line` when the recording read `\inputlineno` (LaTeX's `\begin`).
     line: Option<i32>,
+    /// When the call ran the page builder (any caller: `\par`, `\penalty`,
+    /// a box, ...): whether contributions waited at the call. With
+    /// none it did nothing (with some the recording is refused:
+    /// `flashtex_bm_build_page`), so the entry holds only in the same case
+    /// (lane AUDIT-MATH: a replay over waiting ones left them off the page,
+    /// and `\pagetotal` after it was the normal path's of before them).
+    contrib: Option<bool>,
+    /// `font_ptr` at the recording: an offer needs at least as many fonts.
+    /// The first font made at a number leaves the fonts' version alone
+    /// (`flashtex_bm_font_new`), so a state before it and one after it
+    /// share a version, and a call can find a font without reading `eqtb`:
+    /// pdfTeX's expansion finds `cmr10+10` through its parent's
+    /// `pdf_font_elink` (`get_expand_font`). After an edit's restore took
+    /// that font away, the normal path makes it again and the replay did
+    /// not, so the next font made took its number (x-review on #2272). With
+    /// as many fonts or more, every font up to this number is the one the
+    /// recording saw: another font made at one of them is a version change.
+    font_ptr: i32,
     /// Foreign box registers read for their dimensions or kind, and those
     /// moved into the output (the holes, in order): by `box_key`.
     kb: Vec<(i32, Vec<i32>)>,
@@ -585,6 +606,15 @@ struct Frame {
     outputs: (i32, i32, u64, usize, usize),
     /// The line-shift journal (`crate::lineshift::journal_mark`).
     lines: (u64, Vec<(i32, i32)>, bool),
+    /// The call's list's `aux` and `eTeX_aux`, and in math mode the words of
+    /// its tail noad: commands that change the list in place, appending
+    /// nothing (#2266). `\over` on an empty math list sets
+    /// `incompleat_noad` (tex.web §1181); `\limits` sets the tail op noad's
+    /// subtype (§1159), and `^`, `_` fill its scripts (§1176, §1186); a
+    /// letter the font lacks sets `space_factor` (§1034, §1036).
+    aux: u64,
+    eaux: i32,
+    tail_noad: Vec<u64>,
 }
 
 /// An existing object a recording referred to: its type, its number, and
@@ -618,6 +648,10 @@ struct Rec {
     /// what the call put there.
     gwritten: HashSet<RegId>,
     line_read: bool,
+    /// The call ran the page builder (`flashtex_bm_build_page`), and
+    /// whether contributions waited at the call (`Entry::contrib`).
+    built_page: bool,
+    contrib_waits: bool,
     /// The box registers that hold a box the call put there (or made void
     /// by moving its box out): read, they are the call's own, not inputs.
     boxes: HashSet<i32>,
@@ -738,6 +772,19 @@ fn with_config<R>(f: impl FnOnce(&Config) -> R) -> R {
 
 pub fn mode() -> Mode {
     with_config(|c| c.mode)
+}
+
+/// BOX-MEMO off on this thread from now on, whatever the environment says
+/// (`crate::incr`: a compile that read a destination's unset words after a
+/// replay is redone from scratch without it, and the session keeps it off,
+/// so that the next compile does not redo itself again; lane REVIEW).
+pub fn disable() {
+    with_config(|_| ());
+    CONFIG.with(|c| {
+        if let Some(c) = c.borrow_mut().as_mut() {
+            c.mode = Mode::Off;
+        }
+    });
 }
 
 /// Macros BOX-MEMO records anywhere, not only in an edit's window (§6), and
@@ -2222,7 +2269,36 @@ impl Globals {
                 crate::system::external_effects_len(),
             ),
             lines: crate::lineshift::journal_mark(),
+            aux: self.cur_list.aux_field.0,
+            eaux: self.cur_list.eTeX_aux_field,
+            tail_noad: self.bm_tail_noad(),
         }
+    }
+
+    /// The words of the current list's tail noad, in math mode ([`Frame`]).
+    ///
+    /// A tail that is no noad (a style, a choice, glue, a kern, a penalty,
+    /// a whatsit) has no words here, and needs none: no command changes
+    /// such a tail in place at the call's own level. `sub_sup` (tex.web
+    /// §1176) and `math_limit_switch` (§1159) test for a noad first, and
+    /// otherwise append one or complain; `build_choices` (§1174),
+    /// `\\middle` and `\\right` (§1191) change their lists only through an
+    /// `unsave` of a group older than the call, which is `Group`.
+    fn bm_tail_noad(&self) -> Vec<u64> {
+        let l = &self.cur_list;
+        if l.mode_field.abs() != k::mmode || l.tail_field == l.head_field {
+            return vec![];
+        }
+        let p = l.tail_field;
+        let t = self.mem[p as usize].hh().b0();
+        let size = match t {
+            t if t == k::fraction_noad => k::fraction_noad_size,
+            t if t == k::radical_noad => k::radical_noad_size,
+            t if t == k::accent_noad => k::accent_noad_size,
+            t if (k::ord_noad..=k::right_noad).contains(&t) => k::noad_size,
+            _ => return vec![],
+        };
+        (p..p + size).map(|i| self.mem[i as usize].0).collect()
     }
 }
 
@@ -2524,6 +2600,36 @@ impl Globals {
         self.bm_with_rec(|r| r.packed = true);
     }
 
+    /// A recording ran the page builder (changes/boxmemo.ch, at `build_page`'s
+    /// start): every caller, `\\par` (tex.web §1091, §1094), `\\penalty`
+    /// (§1103), a box (§1076), an insertion (§1100), `\\end` (§1054). With
+    /// nothing waiting on the contribution list it does nothing, and the
+    /// entry holds only where nothing waits at the call (`Entry::contrib`;
+    /// REVIEW-4 on #2544: a `\\penalty0` call recorded over none replayed
+    /// as nothing over a waiting `\\vskip`). With something waiting,
+    /// whoever put it there, the recording is refused: what the page builder
+    /// does with it depends on the page so far and on the items after it,
+    /// which no key holds, and it may do nothing visible to the end check
+    /// (x-review on #2544: a lone waiting `\\kern` stays where it is; glue
+    /// or a penalty the call adds is discarded on an empty page, and
+    /// `\\lastpenalty` keeps the discarded one).
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_build_page(&mut self) {
+        // (first: the refusal's entry is keyed by `contrib` too, so it
+        // does not turn away the same call where nothing waits)
+        self.bm_with_rec(|r| r.built_page = true);
+        if self.bm_contrib_waits() {
+            self.bm_abort("Page");
+        }
+    }
+
+    /// Whether contributions wait on the main vertical list's contribution
+    /// list (`link(contrib_head)`), at whatever level the call runs.
+    fn bm_contrib_waits(&self) -> bool {
+        self.bm_link(CONTRIB_HEAD) != k::null
+    }
+
     /// A recording ended a paragraph (`end_graf` set `error_count` to 0;
     /// changes/boxmemo.ch): its entry is replayed only while the count is 0.
     #[cold]
@@ -2711,6 +2817,10 @@ impl Globals {
             return;
         }
         let m = mode();
+        // (switched off on this thread since the engine started: `disable`)
+        if m == Mode::Off {
+            return;
+        }
         ST.with(|s| s.borrow_mut().stats.offers += 1);
         // preconditions (K6). `error_count` (BOX-MEMO.md §17, errors): a
         // call that ends a paragraph (a `\parbox`, a `\vbox` of text) sets
@@ -2739,6 +2849,8 @@ impl Globals {
         // the state: an offer that hits builds no key.
         let hash = key_hash(&k1, &ctx, &[], &[]);
         let k4_now = self.bm_k4();
+        // contributions wait in the main vertical list (`Entry::built_page`)
+        let contrib_waits = self.bm_contrib_waits();
         // (the most recent variant whose whole key holds; whether one held
         // up to K3 or K7 but not them)
         ST.with(|s| {
@@ -2772,6 +2884,8 @@ impl Globals {
                     || e.ctx != ctx
                     || e.k4 != k4_now
                     || !e.line.is_none_or(|l| l == self.line)
+                    || !e.contrib.is_none_or(|w| w == contrib_waits)
+                    || self.font_ptr < e.font_ptr
                 {
                     continue;
                 }
@@ -2955,6 +3069,8 @@ impl Globals {
             kr: vec![],
             gwritten: HashSet::new(),
             line_read: false,
+            built_page: false,
+            contrib_waits: self.bm_contrib_waits(),
             boxes: HashSet::new(),
             box_stack: vec![],
             gboxes: vec![],
@@ -3001,7 +3117,7 @@ impl Globals {
         let Some(rec) = rec else { return };
         if rec.verify.is_some() {
             if let Some(fv) = FULL.with(|f| f.borrow_mut().take()) {
-                self.retain_checkpoints(&|id| id != fv.ck);
+                self.drop_checkpoint(fv.ck);
             }
         }
         if dbg {
@@ -3073,6 +3189,8 @@ impl Globals {
                     trailer: None,
                     voids: rec.voids,
                     line: rec.line_read.then_some(self.line),
+                    contrib: rec.built_page.then_some(rec.contrib_waits),
+                    font_ptr: rec.start.fonts.0,
                     fast: vec![],
                     new_cs: vec![],
                     last_link: None,
@@ -3153,6 +3271,21 @@ impl Globals {
             }
         }
         if token && !token_matters(t) {
+            if d == SEEN_WRITTEN {
+                // what `p` held before the call is back (an `\\endgroup`),
+                // but the call's own value is still saved in a group of it:
+                // `p` stays [`SEEN_WRITTEN`], so a later read finds the
+                // call's values as its own and the one from before by `pre`
+                // (x-review on #2064: made [`SEEN_TOKEN`] here, a later
+                // local write pushed the call's value to `pre`, and the full
+                // read after the outer `\\endgroup` keyed nothing)
+                self.bm_with_rec(|r| {
+                    if !r.k3.contains(&(p, Meaning::Token)) {
+                        r.k3.push((p, Meaning::Token));
+                    }
+                });
+                return;
+            }
             Self::bm_set_seen(p, SEEN_TOKEN);
             self.bm_with_rec(|r| r.k3.push((p, Meaning::Token)));
             return;
@@ -3899,6 +4032,18 @@ impl Globals {
         .contains(&c)
         {
             false
+        } else if (c == k::par_end || c == k::math_shift)
+            && self.nest_ptr == outer
+            && self.cur_list.mode_field == k::hmode
+        {
+            // the paragraph the call was made in ends (`end_graf`, or a
+            // display's `line_break`, tex.web §1096, §1145): `pop_nest`
+            // frees its head, which the next paragraph's `push_nest` takes
+            // back from `get_avail`, so the end check would find the same
+            // list where its lines and `\\parskip` went to the enclosing
+            // one (#2268). (In a paragraph the call may append nothing, so
+            // this costs no replay.)
+            false
         } else if c == k::leader_ship {
             chr != k::a_leaders - 1
         } else if c == k::remove_item || c == k::set_aux {
@@ -4008,6 +4153,12 @@ impl Globals {
         } else if end.tail != start.tail && start.mode != -k::hmode {
             // only in restricted horizontal mode may a call append: no
             // paragraph, no page builder
+            Some("OuterList")
+        } else if end.eaux != start.eaux
+            || end.tail_noad != start.tail_noad
+            || (end.aux != start.aux && start.mode.abs() == k::mmode)
+        {
+            // (a scalar `aux` the replay sets: `Entry::aux`)
             Some("OuterList")
         } else if self
             .bm_with_rec(|r| r.pending_box.is_some())
@@ -4285,6 +4436,8 @@ impl Globals {
                 trailer,
                 voids: rec.voids,
                 line: rec.line_read.then_some(line),
+                contrib: rec.built_page.then_some(rec.contrib_waits),
+                font_ptr: rec.start.fonts.0,
                 fast: compress_groups(&rec.ops),
                 new_cs: rec
                     .ops
@@ -4516,7 +4669,7 @@ impl Globals {
         })();
         self.best_page_break = bpb;
         let ck = fv.ck;
-        self.retain_checkpoints(&|id| id != ck);
+        self.drop_checkpoint(ck);
         let fail = with_config(|c| c.verify_fail);
         ST.with(|s| {
             let mut s = s.borrow_mut();
@@ -4649,6 +4802,11 @@ impl Globals {
             ))
         });
         let (ops, last_badness, rs_locs) = taken?;
+        // (the call's scratch nodes are neither made nor freed: the
+        // variable-size memory may then hold, where the normal path left
+        // them, other words; a destination's unset words show them,
+        // `pdftex::garbage`, lane REVIEW)
+        crate::pdftex::set_garbage(true);
         // the body, used up: as `get_next` pops it
         self.end_token_list();
         // the L5 read-set (DESIGN.md §5.5), as D9's `intr_report_reads`
@@ -4738,6 +4896,13 @@ impl Globals {
                 self.cur_list.tail_field = last;
             }
             self.cur_list.aux_field = crate::generated::types::memory_word(aux);
+        } else if let Some((_, None, aux, _, _)) = draw {
+            // a scalar `aux` the call changed in place (a letter the font
+            // lacks sets `space_factor`, appending nothing: #2266); math
+            // mode's is a pointer, which the call left as it was
+            if self.cur_list.mode_field.abs() != k::mmode {
+                self.cur_list.aux_field = crate::generated::types::memory_word(aux);
+            }
         }
         let n = ops.len() as u64;
         ST.with(|s| {
@@ -4768,6 +4933,8 @@ impl Globals {
 
     /// The end of the run: the statistics.
     pub fn flashtex_bm_finish(&mut self) {
+        let n = self.arena.checkpoint_ids().len() as u64;
+        ST.with(|s| s.borrow_mut().stats.checkpoints_at_end = n);
         write_stats(true);
     }
 }

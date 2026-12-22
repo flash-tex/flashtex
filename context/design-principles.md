@@ -94,8 +94,9 @@ surface should land about one notch calmer than JetBrains ships it.
   treatment; see §5.)
 - Source↔preview is an Overleaf-style split rendered with Canvas cleanliness.
 - Splits drag, respect minimums, and persist per project.
-- Usable from ~900pt wide. Below the point where three columns fit, collapse the
-  preview to a toggle rather than crushing it.
+- Usable from 640pt wide, so two windows tile side by side on a 1280pt screen
+  (and on a 14-inch MacBook Pro's 1512pt). Below the point where three columns
+  fit, collapse the preview to a toggle rather than crushing it.
 
 ## 5. Tabs and navigation
 

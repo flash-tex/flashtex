@@ -323,29 +323,32 @@ pub fn color() -> bool {
 }
 
 /// The last build's page count for a main file is kept in
-/// `<cache>/flashtex/progress/<hash>` (the user's cache directory; the
-/// project gets nothing): the expected total of the next build's bar.
+/// `<cache>/flashtex/progress/<hash>` (the user's cache directory, or
+/// `$FLASHTEX_CACHE_DIR/progress/<hash>` when that is set, as the XeTeX
+/// port's font catalog does; the project gets nothing): the expected total
+/// of the next build's bar.
 pub fn cache_file(main: &Path) -> Option<PathBuf> {
-    let base = if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches"))
+    // (.cargo/config.toml sets FLASHTEX_CACHE_DIR under target/, so the
+    // tests' builds write nothing under the user's HOME)
+    let base = if let Some(d) = std::env::var_os("FLASHTEX_CACHE_DIR").filter(|v| !v.is_empty()) {
+        PathBuf::from(d)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches/flashtex"))?
     } else if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("flashtex"))?
     } else {
         std::env::var_os("XDG_CACHE_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-    }?;
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?
+            .join("flashtex")
+    };
     // FNV-1a of the main file's path: stable across runs and Rust versions.
     let mut h: u64 = 0xcbf29ce484222325;
     for b in main.to_string_lossy().bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100000001b3);
     }
-    Some(
-        base.join("flashtex")
-            .join("progress")
-            .join(format!("{h:016x}")),
-    )
+    Some(base.join("progress").join(format!("{h:016x}")))
 }
 
 /// The page count a cache file holds (`pages=N`).

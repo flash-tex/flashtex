@@ -1,0 +1,40 @@
+import AppKit
+import XCTest
+@testable import FlashTeXMac
+
+/// #2719: ⌘W always closed the whole project window, even with several
+/// tabs open, and a reopen brought back only the entry file.
+@MainActor
+final class CloseTabTests: XCTestCase {
+    func testCommandWClosesTheActiveIncludedTabBeforeTheWindow() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("close-tab-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "\\documentclass{book}\n\\begin{document}\n\\include{ch1}\n\\end{document}\n"
+            .write(to: root.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        try "\\chapter{One}\n".write(to: root.appendingPathComponent("ch1.tex"), atomically: true, encoding: .utf8)
+        let m = ShellModel()
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        _ = await m.project.openDocument("ch1.tex", role: .included(from: "main.tex"))
+        m.project.switchDocument(to: "ch1.tex")
+        XCTAssertEqual(m.documents.map(\.path), ["main.tex", "ch1.tex"])
+        XCTAssertEqual(m.activePath, "ch1.tex")
+
+        XCTAssertTrue(m.closeActiveTab(), "⌘W is taken: the tab closes, not the window")
+        let deadline = Date().addingTimeInterval(5)
+        while m.documents.count > 1, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(m.documents.map(\.path), ["main.tex"])
+        XCTAssertEqual(m.activePath, "main.tex")
+        XCTAssertFalse(m.closeActiveTab(), "the entry alone: ⌘W closes the window")
+
+        func key(_ c: String, _ flags: NSEvent.ModifierFlags) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                             characters: c, charactersIgnoringModifiers: c, isARepeat: false, keyCode: 13)!
+        }
+        typealias A = ProjectWindowAccessor.AccessorView
+        XCTAssertTrue(A.isCloseKey(key("w", .command)))
+        XCTAssertFalse(A.isCloseKey(key("w", [.command, .option])), "⌘⌥W is Wrap Selection in Command")
+        XCTAssertFalse(A.isCloseKey(key("W", [.command, .shift])), "⌘⇧W is Wrap Selection in Environment")
+        XCTAssertFalse(A.isCloseKey(key("q", .command)))
+    }
+}

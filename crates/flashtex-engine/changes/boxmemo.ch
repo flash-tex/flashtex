@@ -150,6 +150,15 @@ else begin if intr_rec_on then flashtex_intr_next;
   goto restart; {resume previous level}
 @z
 
+@x pdftex.web l.8782 (after changes/intrinsics.ch) - ... and a parameter's |out_param|: a caller's list would land at the recording's own level (#2198)
+begin if intr_rec_on then flashtex_intr_next;
+begin_token_list(param_stack[param_start+cur_chr-1],parameter);
+@y
+begin if intr_rec_on then flashtex_intr_next;
+if bm_rec_on then flashtex_bm_next;
+begin_token_list(param_stack[param_start+cur_chr-1],parameter);
+@z
+
 @x pdftex.web l.8961 (after changes/intrinsics.ch) - every expansion a recording makes is checked
 reswitch: intr_at_switch:=false;
 if intr_rec_on then flashtex_intr_expand;
@@ -325,6 +334,13 @@ begin last_badness:=0; r:=get_node(box_node_size); type(r):=vlist_node;
 @y
 begin last_badness:=0; if bm_rec_on then flashtex_bm_packed;
 r:=get_node(box_node_size); type(r):=vlist_node;
+@z
+
+@x pdftex.web l.28112 - a recording notes that it built the page (every caller: \.{\\par}, \.{\\penalty}, a box, an insertion)
+begin if (link(contrib_head)=null)or output_active then return;
+@y
+begin if bm_rec_on then flashtex_bm_build_page;
+if (link(contrib_head)=null)or output_active then return;
 @z
 
 @x pdftex.web l.28752 (after changes/intrinsics.ch) - |big_switch| ends recordings, marks its own expansions, and checks every command a recording runs
@@ -589,6 +605,7 @@ procedure flashtex_bm_font_set(@!n:integer;@!a:integer;@!b:integer;@!v:integer);
 procedure flashtex_bm_font_new(@!f:integer;@!w:integer); external;
 procedure flashtex_bm_hyph_changed; external;
 procedure flashtex_bm_packed; external;
+procedure flashtex_bm_build_page; external;
 procedure flashtex_bm_end_graf; external;
 procedure flashtex_bm_obj_ref(@!t:integer;@!n:integer); external;
 procedure flashtex_bm_new_obj(@!n:integer); external;
