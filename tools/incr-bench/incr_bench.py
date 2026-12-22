@@ -328,16 +328,24 @@ def compare_start(tag, pre, content, status=None):
     return got, term, fut
 
 
-def compare(tag, started):
+def compare(tag, started, after_interrupt=False):
+    """What differs from the reference. After an interrupted compile (`after_interrupt`) the reference
+    starts from the directory before it, so it lacks what that compile's complete passes wrote. A run
+    that stops on a fatal error before it opens its outputs (a package that is not installed) leaves
+    those as they are, as pdfTeX does; a PDF among them is still to be a whole one, not the
+    stopped pass's part."""
     if started is None:
         return None
     got, term, fut = started
     ref = fut.result()
     REFRUNS[tag] = ref['<runs>']
+    left = after_interrupt and FATAL in (ref.get(f'{a.doc}.log') or b'')
     bad = []
     for ext in ('pdf', 'log', 'aux', 'out', 'toc'):
         n = f'{a.doc}.{ext}'
         if n in ref or n in got:
+            if left and n not in ref and (ext != 'pdf' or got[n].rstrip().endswith(b'%%EOF')):
+                continue
             if ref.get(n) != got.get(n):
                 if ext == 'log' and got.get(n) is not None and ref.get(n) is not None:
                     # DESIGN §1.1 P-T1 ruling N2: end-of-run capacity and
@@ -368,6 +376,7 @@ def one(content, tag, interrupt=None, pre=None):
     stopped is not verified. `pre`: the directory the reference starts
     from (after an interrupted compile: as the last complete one left it,
     the files the interrupted run was rewriting being its inputs as read)."""
+    after_interrupt = pre is not None
     pre = pre if pre is not None else snapshot(work)
     with open(os.path.join(work, editfile), 'wb') as f:
         f.write(content)
@@ -413,7 +422,7 @@ def one(content, tag, interrupt=None, pre=None):
 
     def finish():
         """The record and the log line, once the reference is done."""
-        bad = compare(tag, started)
+        bad = compare(tag, started, after_interrupt)
         rec = dict(tag=tag, mode=r['mode'], restart_pages=r['restart_pages'], converged_at=r['converged_at'],
                    rerun_pages=r['rerun_pages'], pages=r['pages'], first_changed=first, edited_page=edited_page,
                    edited_page_s=edited_s, edited_page_cpu=edited_cpu,

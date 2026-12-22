@@ -633,6 +633,9 @@ struct Obs {
     os_wait: Option<i32>,
     /// A test was skipped at a page shipped before the edited page.
     skipped_unchanged: bool,
+    /// Lane REOPEN: test convergence with this old checkpoint only (a
+    /// ladder's fill: `Session::s1_segments`).
+    test_only: Option<CheckpointId>,
     /// The old run's `last_byte_reads` at its end.
     old_last_byte_reads_end: Option<u64>,
     /// The old run's `matrix_uses` at its end.
@@ -656,6 +659,10 @@ struct Obs {
     /// answer is different now (`Session::changes`): a checkpoint taken
     /// before it would keep the old run's answer (#1502).
     changed_lookup_last: Option<usize>,
+    /// The files that changed while the run was stopped (`Session::finish`):
+    /// what the old run reads of one it has open may be neither the text
+    /// the edits place nor the file's now.
+    stopped_changed: Vec<String>,
     /// The convergence keeps the old run's pages only up to this checkpoint
     /// of the old run, and the run goes on live from it (`after_run`): the
     /// last page checkpoint before the old run's first later barrier or
@@ -901,7 +908,7 @@ impl Obs {
             self.far,
             self.cursor,
             self.s0,
-            self.keep_r,
+            self.keep_r.as_slice(),
             &pages,
             &ck,
             &mut stop,
@@ -1131,6 +1138,17 @@ impl Obs {
                     if path != p {
                         return Err(format!("reading {p}, the old run {path}"));
                     }
+                    // A file that changed again while the run was stopped
+                    // (`finish`), after the compile's own edit of it: that
+                    // edit places only the first change, and what the old
+                    // run reads of it from here on may have changed since
+                    // (review of #2870: a second edit far below the first,
+                    // kept from the old run's later pages).
+                    if self.stopped_changed.contains(path) {
+                        return Err(format!(
+                            "{path} changed while the run was stopped, and the old run reads it from {x}"
+                        ));
+                    }
                     match self.edits.iter().find(|e| e.path == *path) {
                         Some(e) => {
                             if *x < e.old_end() || e.remap(*x) != *y {
@@ -1141,6 +1159,20 @@ impl Obs {
                                     e.delta()
                                 ));
                             }
+                        }
+                        // A file that changed with no edit to place its
+                        // change: what the old run reads of it from here on
+                        // may not be the file's now. `finish` adds the files
+                        // that changed while the run was stopped to `changed`
+                        // only; the stopped run had not opened such a file,
+                        // the old run had it open here (edit fuzz, lane
+                        // fuzz-2: beamer frames `\input` at the end, a frame
+                        // edited while a preamble edit's compile ran, and the
+                        // old run's frame pages were kept).
+                        None if self.changed.contains(path) => {
+                            return Err(format!(
+                                "{path} changed, and the old run reads it from {x}"
+                            ));
                         }
                         None => {
                             if x != y {
@@ -4539,6 +4571,7 @@ impl Observer for Obs {
             let old_page = self.old_pages.get(j - self.base - 1);
             if let Some(old) = old_page
                 .and_then(|p| p.ckpt)
+                .filter(|o| self.test_only.is_none_or(|t| t == *o))
                 .filter(|o| g.pending_ids().contains(o))
             {
                 // The page builder's lists or a box in `eqtb` differ from
@@ -4752,6 +4785,11 @@ pub struct Session {
     unfinished: bool,
     /// The page of the last edit (retention keeps checkpoints dense there).
     cursor: usize,
+    /// Lane REOPEN: the first page whose checkpoints a run since
+    /// [`Session::take_touched_from`] may have changed (a restart's page,
+    /// 0 for a cold run, a restart before S₀ or an S₁ load; `usize::MAX`
+    /// none): the S₁ ladder keeps the rungs up to it.
+    touched_from: usize,
     /// PDF file position corrections of checkpoints inherited from an old
     /// run at a convergence, applied after a restore: each convergence's
     /// (`Step`) composed into one per checkpoint (`Reloc`).
@@ -4886,6 +4924,17 @@ pub struct Session {
     /// compile's passes (`more_passes`); and is running (`compile_pass`).
     s1_fill_due: bool,
     s1_filling: bool,
+    /// Lane REOPEN (an S₁ ladder, `host::s1::File::extends`): the rungs
+    /// opened from disk, in page order (the last is `s1_open`), kept by
+    /// retention while `s1_open` is; and the fills still to run, by the
+    /// checkpoint each restarts at (S₀ or a rung; the viewport's first),
+    /// each converging with the rung after it. A single S₁'s is `[S₀]`.
+    s1_rungs: Vec<CheckpointId>,
+    s1_segments: Vec<(CheckpointId, Option<CheckpointId>)>,
+    /// The fill being run or stopped (put back in `s1_segments` when it is
+    /// abandoned), and the old checkpoint it converges with (`None`: any).
+    s1_fill_seg: Option<(CheckpointId, Option<CheckpointId>)>,
+    fill_target: Option<CheckpointId>,
     /// The restart point of the pass being run (`None`: from the format).
     pass_restart: Option<CheckpointId>,
     /// `set_user_edit`: the next compile is the user's (an edit, not the
@@ -4985,6 +5034,7 @@ impl Session {
             paused: None,
             unfinished: false,
             cursor: 0,
+            touched_from: 0,
             reloc: HashMap::new(),
             seen_memo: SeenMemo::default(),
             defpatch: HashMap::new(),
@@ -5030,6 +5080,10 @@ impl Session {
             s1_open: None,
             s1_fill_due: false,
             s1_filling: false,
+            s1_rungs: vec![],
+            s1_segments: vec![],
+            s1_fill_seg: None,
+            fill_target: None,
             pass_restart: None,
             s1_info: None,
         }
@@ -5114,16 +5168,49 @@ impl Session {
         self.open_s1(path, None, stop_at)
     }
 
+    /// [`open_s1`](Self::open_s1) from one stored S₁.
+    pub fn open_s1_file(
+        &mut self,
+        path: &str,
+        s1: Option<Result<host::s1::File, String>>,
+        stop_at: Option<usize>,
+    ) -> Result<Report, String> {
+        self.open_s1(path, s1.map(|r| r.map(|f| vec![f])), stop_at)
+    }
+
     /// [`open_s0`](Self::open_s0), then S₁ (`host::s1`, saved by
     /// `prepare_s1` in this or another process) from `s1` if it is there,
     /// holds and is before the viewport `stop_at`: the run goes on from S₁,
     /// and the pages before it are filled from S₀ once the compile's passes
     /// are done (`s1_fill`). Without S₁ (`Report::s1_error` says why), as
     /// `open_s0`. `s1` is the stored file as `host::s1::File::read` read it.
+    ///
+    /// Lane REOPEN: `s1` may be a ladder, several rungs of one run in page
+    /// order (`host::s1::File::extends`), each checked as S₁ is. They are
+    /// loaded in turn over S₀, each checkpointed, as the old run's page
+    /// checkpoints; the run goes on from the last, and the fills, one per
+    /// rung (the viewport's first), each converge with the rung after it.
+    /// An edit then restarts at the rung before it and converges with the
+    /// next, as in a session that had typeset the document itself.
     pub fn open_s1(
         &mut self,
         path: &str,
-        s1: Option<Result<host::s1::File, String>>,
+        s1: Option<Result<Vec<host::s1::File>, String>>,
+        stop_at: Option<usize>,
+    ) -> Result<Report, String> {
+        self.open_s1_or(path, s1, None, stop_at)
+    }
+
+    /// [`open_s1`](Self::open_s1) from a stored ladder (`s1`), with the
+    /// single S₁ stored beside it at `fallback`: when no rung holds (or
+    /// none could be read), the reopen goes on from that S₁ if it holds,
+    /// as without a ladder, not from S₀ (review of #2890: an S₁ written
+    /// while the ladder was off, beside stale rungs).
+    pub fn open_s1_or(
+        &mut self,
+        path: &str,
+        s1: Option<Result<Vec<host::s1::File>, String>>,
+        fallback: Option<&std::path::Path>,
         stop_at: Option<usize>,
     ) -> Result<Report, String> {
         // #2291 (Commander ruling): with `-recorder` every run is from the
@@ -5186,14 +5273,79 @@ impl Session {
                 // written, `host::s1::File::journal_reads`)
                 let f = g.record_of(s0.id).and_then(|r0| {
                     let t = Instant::now();
-                    let f = f?;
                     let data = host::s1::s0_data_hash(path)?;
-                    f.check(&s0.key, data, &r0, clock, &first_line, stop_at)?;
+                    let pick = |f: Result<Vec<host::s1::File>, String>| {
+                        let fs = f?;
+                        if fs.is_empty() {
+                            return Err("no S1".to_string());
+                        }
+                        // (a ladder's run goes on from its last rung, wherever
+                        // the viewport is: its fills ship the pages before. A
+                        // rung that does not hold is left out: each holds or
+                        // not by itself, and those kept are still one run's.)
+                        let fs = if fs.len() > 1 {
+                            let mut kept: Vec<host::s1::File> = Vec::with_capacity(fs.len());
+                            let mut first_why = None;
+                            for f in fs {
+                                // (the first over S₀, each later one over the
+                                // one before: a rung left out leaves out those
+                                // stored over it)
+                                let first = || match f.base {
+                                    0 => Ok(()),
+                                    _ => Err("a rung stored over one left out".to_string()),
+                                };
+                                let ok = kept.last().map_or_else(first, |p| f.extends(p)).and_then(
+                                    |()| {
+                                        f.check(
+                                            &s0.key,
+                                            data,
+                                            &r0,
+                                            clock,
+                                            &first_line,
+                                            Some(usize::MAX),
+                                        )
+                                    },
+                                );
+                                match ok {
+                                    Ok(()) => kept.push(f),
+                                    Err(e) => {
+                                        first_why.get_or_insert(e);
+                                    }
+                                }
+                            }
+                            if kept.is_empty() {
+                                return Err(first_why.unwrap_or_else(|| "no rung".into()));
+                            }
+                            kept
+                        } else {
+                            fs
+                        };
+                        if fs.len() == 1 {
+                            fs[0].check(&s0.key, data, &r0, clock, &first_line, stop_at)?;
+                        }
+                        Ok(fs)
+                    };
+                    let fs = match (pick(f), fallback) {
+                        (Ok(fs), _) => fs,
+                        (Err(e), Some(p)) if p.is_file() => {
+                            let one = host::s1::File::read(&p.to_string_lossy()).map(|f| vec![f]);
+                            pick(one).map_err(|e1| format!("{e}; the S1 beside it: {e1}"))?
+                        }
+                        (Err(e), _) => return Err(e),
+                    };
                     s1_ms.push(("check", ms(t)));
                     let t = Instant::now();
-                    let reads = f.journal_reads()?;
+                    // (each rung's reads past the one before's)
+                    let mut reads = Vec::with_capacity(fs.len());
+                    let mut had = 0;
+                    for f in &fs {
+                        let r = f.journal_reads()?;
+                        let n = r.len();
+                        reads.push(r.into_iter().skip(had).collect::<Vec<_>>());
+                        had = n;
+                    }
                     s1_ms.push(("reads", ms(t)));
-                    Ok((f, reads))
+                    Ok((fs, reads))
                 });
                 f.map_err(|e| s1_error = Some(e)).ok()
             }
@@ -5324,11 +5476,14 @@ impl Session {
         self.pass_restart = Some(id);
         let mut base = 0;
         let mut s1 = s1;
-        if let Some((f, reads)) = s1.as_mut() {
+        let ladder = s1.as_ref().is_some_and(|(fs, _)| fs.len() > 1);
+        if let Some((fs, reads)) = s1.as_mut() {
             let t = Instant::now();
-            base = self.load_s1(f, std::mem::take(reads))?;
+            base = self.load_s1(fs, std::mem::take(reads), stop_at)?;
             s1_ms.push(("load", ms(t)));
         }
+        // (a ladder: the viewport is shipped by its fill, `s1_segments`)
+        let stop_at = if ladder { None } else { stop_at };
         let mut obs = self.observer(t0, base, stop_at);
         obs.preempt = self.preempt.clone();
         obs.cancel = self.cancel.clone();
@@ -5357,6 +5512,12 @@ impl Session {
         if !rep.paused && crate::pdftex::take_garbage_read() {
             return self.garbage_redo(t0, stop_at);
         }
+        // (a ladder: its fills now, the pages before its last rung)
+        if ladder && !rep.paused {
+            rep.passes = 1;
+            rep.pass_modes.push(rep.mode.clone());
+            self.more_passes(t0, &mut rep)?;
+        }
         Ok(rep)
     }
 
@@ -5364,31 +5525,62 @@ impl Session {
     /// state through the write barrier, its host state, the journal's
     /// reads up to it, its page frames; then take its checkpoint. Returns
     /// the pages before it.
-    fn load_s1(&mut self, f: &host::s1::File, reads: Vec<FileRead>) -> Result<usize, String> {
-        let g = self.g.as_mut().ok_or("no engine")?;
+    fn load_s1(
+        &mut self,
+        fs: &[host::s1::File],
+        reads: Vec<Vec<FileRead>>,
+        stop_at: Option<usize>,
+    ) -> Result<usize, String> {
+        self.touched_from = 0;
         let s0 = self.s0.as_ref().map(|s| s.id).ok_or("no S0")?;
-        f.load_into(g, s0)?;
-        let (pieces, overrides) = f.head.reloc.clone();
-        if !pieces.is_empty() || !overrides.is_empty() {
-            let r = Reloc {
-                pieces,
-                overrides: overrides
-                    .into_iter()
-                    .map(|(o, a, b)| (o as usize, a, b))
-                    .collect(),
-                count: 1,
-                ..Reloc::default()
-            };
-            r.apply_positions(g);
+        let last = fs.len().checked_sub(1).ok_or("no S1")?;
+        let mut rungs: Vec<(CheckpointId, usize)> = Vec::with_capacity(fs.len());
+        for (i, (f, reads)) in fs.iter().zip(reads).enumerate() {
+            let g = self.g.as_mut().ok_or("no engine")?;
+            // (the PDF cut at the last rung's length only: the old run's
+            // bytes after an earlier rung's are the later rungs')
+            if fs.len() == 1 {
+                f.load_into_with(g, s0, true)?;
+            } else {
+                host::s1::File::load_chain(&fs[..=i], g, s0, i == last)?;
+            }
+            let (pieces, overrides) = f.head.reloc.clone();
+            if !pieces.is_empty() || !overrides.is_empty() {
+                let r = Reloc {
+                    pieces,
+                    overrides: overrides
+                        .into_iter()
+                        .map(|(o, a, b)| (o as usize, a, b))
+                        .collect(),
+                    count: 1,
+                    ..Reloc::default()
+                };
+                r.apply_positions(g);
+            }
+            // (a ladder's rung: the old run's line journals between the rung
+            // before and it, which its checkpoint's record takes now: the
+            // convergence rules read what the old run read and touched
+            // after a convergence point there, `host::s1::Input::lines`.
+            // Loading put none in: `restore_ext` cleared them)
+            if fs.len() > 1 {
+                let l = &f.head.rec.lines;
+                for r in &l.here {
+                    crate::lineshift::journal_push(r.clone());
+                }
+                crate::lineshift::renote(&l.objs);
+            }
+            let mut j = system::record_reads_into(None).ok_or("no journal")?;
+            f.extend_journal_after(&mut j, reads, i.checked_sub(1).map(|k| &fs[k]));
+            system::record_reads_into(Some(j));
+            // (the `.aux` was read before S₁: no read-set begins in this run)
+            g.layer().aux_armed = false;
+            let id = g.checkpoint()?;
+            let n = f.head.pages as usize;
+            self.ck_pages.insert(id, n);
+            rungs.push((id, n));
         }
-        let mut j = system::record_reads_into(None).ok_or("no journal")?;
-        f.extend_journal(&mut j, reads);
-        system::record_reads_into(Some(j));
-        // (the `.aux` was read before S₁: no read-set begins in this run)
-        g.layer().aux_armed = false;
-        let id = g.checkpoint()?;
-        let n = f.head.pages as usize;
-        self.ck_pages.insert(id, n);
+        let f = &fs[last];
+        let (id, n) = rungs[last];
         self.pages = f
             .head
             .frames
@@ -5400,9 +5592,26 @@ impl Session {
                 frame_len,
             })
             .collect();
-        if let Some(p) = self.pages.last_mut() {
-            p.ckpt = Some(id);
+        for &(c, k) in &rungs {
+            self.pages[k - 1].ckpt = Some(c);
         }
+        // The fills: from the rung before the viewport (page `stop_at - 1`;
+        // S₀ before the first) to the last rung, then from S₀ to that rung,
+        // each converging with its end only (every fill re-runs the
+        // document's end when it converges: two in all, as a single S₁'s
+        // one). An edit before they are done converges with any rung.
+        let v = stop_at.map_or(0, |s| s.saturating_sub(1));
+        let from = rungs[..last]
+            .iter()
+            .rev()
+            .find(|&&(_, k)| k <= v)
+            .map(|&(c, _)| c);
+        self.s1_segments = match from {
+            Some(r) => vec![(r, Some(id)), (s0, Some(r))],
+            None => vec![(s0, Some(id))],
+        };
+        self.s1_rungs = rungs.iter().map(|r| r.0).collect();
+        self.s1_fill_seg = None;
         self.s1_open = Some(id);
         self.s1_fill_due = true;
         self.s1_info = Some((n, f.head.total as usize));
@@ -5422,6 +5631,20 @@ impl Session {
         viewport: usize,
         s0_file: &str,
     ) -> Result<(usize, host::S0Image), String> {
+        self.prepare_s1_over(viewport, s0_file, None, false)
+            .map(|(k, _, img, _)| (k, img))
+    }
+
+    /// [`prepare_s1`](Self::prepare_s1), stored over the ladder's rung
+    /// `base` (lane REOPEN: its checkpoint, pages and header as encoded)
+    /// when given; with S₁'s checkpoint and header as encoded.
+    fn prepare_s1_over(
+        &mut self,
+        viewport: usize,
+        s0_file: &str,
+        base: Option<(CheckpointId, usize, &[u8])>,
+        rung: bool,
+    ) -> Result<(usize, CheckpointId, host::S0Image, Vec<u8>), String> {
         if self.paused.is_some() {
             return Err("a run is stopped".into());
         }
@@ -5514,6 +5737,20 @@ impl Session {
                     continue;
                 }
             };
+            // (a ladder's rung: its whole interval's line journals, from
+            // the rung before or S₀, `host::s1::Input::lines`)
+            let lines = match rung {
+                true => match g.lines_between(base.map_or(s0_id, |b| b.0), id) {
+                    Some(l) => Some(l),
+                    None => {
+                        why = format!(
+                            "page {k}'s checkpoint has no line journals since the rung before"
+                        );
+                        continue;
+                    }
+                },
+                false => None,
+            };
             let journal = self.journal.as_ref().ok_or("no journal")?;
             let input = host::s1::Input {
                 s0_id,
@@ -5530,9 +5767,11 @@ impl Session {
                 reloc,
                 clock: self.clock,
                 first_line: &self.first_line,
+                base: base.map(|(id, pages, head)| host::s1::RungBase { id, pages, head }),
+                lines,
             };
             // (a refusal holds for every earlier checkpoint too)
-            return host::s1::prepare(g, input).map(|img| (k, img));
+            return host::s1::prepare_with_head(g, input).map(|(img, hb)| (k, id, img, hb));
         }
         if kept == 0 {
             why = format!(
@@ -5557,6 +5796,40 @@ impl Session {
         let s0 = self.s0.as_mut().ok_or("no S0")?;
         s0.key.check_refresh(clock, &first_line)?;
         Ok(host::settled::settled(&s0.key).then(|| s0.key.clone()))
+    }
+
+    /// Lane REOPEN: the first page whose checkpoints a run since the last
+    /// call may have changed (`usize::MAX`: none), and start again. A
+    /// checkpoint at or before it, still in the run's history, holds what
+    /// it held then: a restart truncates after its point, and a
+    /// convergence patches (`reloc`) only those it inherits after it.
+    pub fn take_touched_from(&mut self) -> usize {
+        std::mem::replace(&mut self.touched_from, usize::MAX)
+    }
+
+    /// Lane REOPEN: whether checkpoint `id` is in the run's history (the
+    /// live chain).
+    pub fn is_live_checkpoint(&self, id: CheckpointId) -> bool {
+        self.g
+            .as_ref()
+            .is_some_and(|g| g.checkpoints().contains(&id))
+    }
+
+    /// Lane REOPEN: a rung of the S₁ ladder (`host::s1::ladder_spacing`):
+    /// [`prepare_s1`](Self::prepare_s1) for the newest page checkpoint at
+    /// or before page `page`, stored over the rung `base` (its checkpoint,
+    /// pages and header as encoded: `None` for the first, stored over S₀);
+    /// with its checkpoint and header as encoded, for the next.
+    pub fn prepare_rung(
+        &mut self,
+        page: usize,
+        s0_file: &str,
+        base: Option<(CheckpointId, usize, &[u8])>,
+    ) -> Result<(usize, CheckpointId, host::S0Image, Vec<u8>), String> {
+        if base.is_some_and(|(_, b, _)| page <= b) {
+            return Err(format!("page {page} is not after the rung before"));
+        }
+        self.prepare_s1_over(page + S1_MARGIN, s0_file, base, true)
     }
 
     /// Memory accounting (lane P4-MEMORY; DESIGN.md §5.2's budget): the
@@ -6081,6 +6354,11 @@ impl Session {
         self.s1_open = b.s1_open;
         if self.s1_open.is_some() {
             self.s1_fill_due = true;
+            if let Some(seg) = self.s1_fill_seg.take() {
+                if !self.s1_segments.contains(&seg) {
+                    self.s1_segments.insert(0, seg);
+                }
+            }
             if self.reemit_from.is_some() && self.reemit_from == self.s0.as_ref().map(|s| s.id) {
                 self.reemit_from = None;
             }
@@ -6279,6 +6557,13 @@ impl Session {
                 // it read a destination's unset words in memory not a
                 // scratch run's (`garbage_redo`; lane REVIEW): then back to
                 // the complete run it was replacing
+                // (a ladder's fill, stopped: settling it would drop the rungs
+                // after it, which the change's run converges with; lane
+                // REOPEN)
+                Some(true) if self.s1_fill_seg.is_some() && self.s1_rungs.len() > 1 => {
+                    self.abandon_paused(true)?;
+                    paused_how = "abandoned";
+                }
                 Some(true) if crate::pdftex::garbage_read_pending() => {
                     crate::pdftex::take_garbage_read();
                     self.abandon_paused(true)?;
@@ -6510,8 +6795,35 @@ impl Session {
         let Some(s0) = self.s0.as_ref().map(|s| s.id) else {
             return Ok(true);
         };
+        // (a fill stopped and then gone on with by `finish` is done)
+        self.s1_fill_seg = None;
+        if self.s1_segments.is_empty() {
+            self.s1_segments.push((s0, None));
+        }
+        while !self.s1_segments.is_empty() {
+            if !self.s1_fill_one(t0, rep)? {
+                return Ok(false);
+            }
+            if self.s1_open.is_none() {
+                break;
+            }
+        }
         self.s1_fill_due = false;
-        self.reemit_from = Some(s0);
+        self.s1_segments.clear();
+        // (every fill done: the history is this process's, as after a
+        // single S₁'s fill from S₀)
+        self.s1_open = None;
+        self.s1_rungs.clear();
+        Ok(true)
+    }
+
+    /// One fill of [`s1_fill`](Self::s1_fill)'s: the first of
+    /// `s1_segments`.
+    fn s1_fill_one(&mut self, t0: Instant, rep: &mut Report) -> Result<bool, String> {
+        let seg = self.s1_segments.remove(0);
+        self.s1_fill_seg = Some(seg);
+        self.reemit_from = Some(seg.0);
+        self.fill_target = seg.1;
         self.s1_filling = true;
         // (never a compile's first pass, even after an open whose report
         // counts none: that one is the edit's, which moves the retention
@@ -6542,8 +6854,11 @@ impl Session {
             if let Some(pp) = self.paused.as_mut() {
                 pp.report = rep.clone();
             }
+            // (still due: `finish` goes on with the fills after this one)
+            self.s1_fill_due = true;
             return Ok(false);
         }
+        self.s1_fill_seg = None;
         rep.pass_s.push(p.total_s);
         rep.status = p.status;
         rep.pages = p.pages;
@@ -6564,8 +6879,26 @@ impl Session {
     fn s1_complete_if_from_s0(&mut self) {
         let s0 = self.s0.as_ref().map(|s| s.id);
         if self.pass_restart.is_none() || self.pass_restart == s0 {
-            self.s1_open = None;
-            self.s1_fill_due = false;
+            // (a ladder's later fills, from rungs the pass kept: still due,
+            // and its history before them still not this process's)
+            // (the old run's, detached until a convergence jump: kept)
+            let ids: std::collections::HashSet<CheckpointId> = self
+                .g
+                .as_ref()
+                .map(|g| {
+                    let mut v = g.checkpoints();
+                    v.extend(g.pending_ids());
+                    v.into_iter().collect()
+                })
+                .unwrap_or_default();
+            self.s1_segments.retain(|(c, t)| {
+                ids.contains(c) && Some(*c) != s0 && t.is_none_or(|t| ids.contains(&t))
+            });
+            if self.s1_segments.is_empty() {
+                self.s1_open = None;
+                self.s1_fill_due = false;
+                self.s1_rungs.clear();
+            }
         }
     }
 
@@ -6872,7 +7205,17 @@ impl Session {
             let g = self.g.as_mut().unwrap();
             let ids = g.checkpoints();
             let pos = |id: CheckpointId| ids.iter().position(|&i| i == id);
-            if pos(e) < pos(r) && defer_reemit {
+            // (a ladder's fill restarts at its rung, after S₀, when nothing
+            // changed: lane REOPEN)
+            let fill_at_rung = self.s1_filling
+                && edits.is_empty()
+                && changed.is_empty()
+                && bad_lookup.is_none()
+                && patch.is_none()
+                && pos(e) > pos(r);
+            if fill_at_rung {
+                r = e;
+            } else if pos(e) < pos(r) && defer_reemit {
                 let later = self.reemit_later.take();
                 self.reemit_later = self.earlier_ck(later, Some(e));
             } else if pos(e) < pos(r) {
@@ -8454,6 +8797,7 @@ impl Session {
             typeset_instr: None,
             fails: 0,
             skipped_unchanged: false,
+            test_only: self.fill_target.filter(|_| self.s1_filling),
             next_test: 0,
             os_wait: None,
             old_last_byte_reads_end: None,
@@ -8465,6 +8809,7 @@ impl Session {
 
             old_lines: HashMap::new(),
             changed_lookup_last: None,
+            stopped_changed: vec![],
             rerun_from: None,
             dormant: None,
             dormant_off: false,
@@ -8523,6 +8868,7 @@ impl Session {
         stop_at: Option<usize>,
         reason: Option<String>,
     ) -> Result<Report, String> {
+        self.touched_from = 0;
         // (a run from the format: its memory is a scratch run's)
         crate::pdftex::set_garbage(false);
         crate::pdftex::set_unset_reads(0);
@@ -8676,6 +9022,9 @@ impl Session {
         if self.pass == 1 {
             self.cursor = base;
         }
+        // (a restart before S₀ may patch the preamble's state in every
+        // checkpoint after it: `pre_patch_jump`)
+        self.touched_from = self.touched_from.min(if before_s0 { 0 } else { base });
         self.last_restart = Some(r);
         if self.pass == 1 {
             self.next_edits = edits.clone();
@@ -9436,6 +9785,9 @@ impl Session {
                         if !o.changed.contains(p) {
                             o.changed.push(p.clone());
                         }
+                        if !o.stopped_changed.contains(p) {
+                            o.stopped_changed.push(p.clone());
+                        }
                     }
                 }
                 // cannot tell: no convergence
@@ -10060,6 +10412,11 @@ impl Session {
             .collect();
         // (S₁ opened from disk stays while the history before it is not
         // this process's: the fill converges with it)
+        // (and a ladder's rungs: its fills converge with them, lane REOPEN)
+        let mut keep: Vec<CheckpointId> = self.s1_open.into_iter().collect();
+        if self.s1_open.is_some() {
+            keep.extend(&self.s1_rungs);
+        }
         thin(
             g,
             budget,
@@ -10067,7 +10424,7 @@ impl Session {
             far,
             cursor,
             s0,
-            self.s1_open,
+            &keep,
             &pages,
             &self.ck_pages,
             &mut || false,
@@ -10416,7 +10773,7 @@ fn thin(
     far: usize,
     cursor: usize,
     s0: Option<CheckpointId>,
-    keep_also: Option<CheckpointId>,
+    keep_also: &[CheckpointId],
     pages: &HashMap<CheckpointId, usize>,
     ck_pages: &HashMap<CheckpointId, usize>,
     stop: &mut dyn FnMut() -> bool,
@@ -10457,7 +10814,7 @@ fn thin(
     // here as in the budget steps below, far from the cursor or not)
     let pinned = |id: CheckpointId| {
         Some(id) == s0
-            || Some(id) == keep_also
+            || keep_also.contains(&id)
             || Some(id) == aux_done
             || Some(id) == aux_point
             || Some(id) == last_page
@@ -10509,7 +10866,7 @@ fn thin(
     for (s, kmin) in steps {
         let keep = |id: CheckpointId| -> bool {
             if Some(id) == s0
-                || Some(id) == keep_also
+                || keep_also.contains(&id)
                 || Some(id) == aux_done
                 || Some(id) == aux_point
                 || Some(id) == last_page

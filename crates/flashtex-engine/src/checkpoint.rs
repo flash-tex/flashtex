@@ -2358,6 +2358,34 @@ impl Globals {
             .collect()
     }
 
+    /// The line journals of the live chain's checkpoints after `from` up to
+    /// and including `to`, as one interval's (`Rec::take_journals_before`,
+    /// as retention merges them): what the run read and touched between
+    /// the two. Lane REOPEN: a ladder's rung holds its interval's
+    /// (`host::s1::Input::lines`). `None`: `to` is not after `from` in the
+    /// chain, or a checkpoint between has no record.
+    pub fn lines_between(
+        &self,
+        from: CheckpointId,
+        to: CheckpointId,
+    ) -> Option<crate::lineshift::Rec> {
+        let l = self.layer_ref()?;
+        let chain = self.arena.checkpoint_ids();
+        let a = chain.iter().position(|&i| i == from)?;
+        let b = chain.iter().position(|&i| i == to)?;
+        if b <= a {
+            return None;
+        }
+        let mut acc = crate::lineshift::Rec::default();
+        for id in &chain[a + 1..=b] {
+            let r = l.records.iter().rev().find(|(i, _)| i == id)?;
+            let mut x = r.1.lines.clone();
+            x.take_journals_before(&mut acc);
+            acc = x;
+        }
+        Some(acc)
+    }
+
     /// Drop every checkpoint.
     pub fn forget_checkpoints(&mut self) {
         self.drop_pending();
