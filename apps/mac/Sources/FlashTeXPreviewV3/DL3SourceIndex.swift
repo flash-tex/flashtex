@@ -217,9 +217,13 @@ public struct DL3SourceIndex: Sendable {
     /// Span id → its glyphs' indexes in `glyphs` (painting order): a line's
     /// glyphs without a pass over the page's.
     let bySpan: [UInt32: [Int32]]
+    /// The page's box (page points, y down from its top-left corner); empty
+    /// when the page carries none.
+    public let bounds: CGRect
 
     public init(_ prepared: DL3PreparedPage) {
         let page = prepared.page
+        bounds = CGRect(x: 0, y: 0, width: max(prepared.widthPt, 0), height: max(prepared.heightPt, 0))
         var out: [DL3GlyphRef] = []
         out.reserveCapacity(page.items.count)
         var span: UInt32 = 0
@@ -289,15 +293,34 @@ public struct DL3SourceIndex: Sendable {
         return bestD <= maxDistance * maxDistance ? best : nil
     }
 
-    /// Forward search: the glyphs of `spans`; with `col`, only the glyph at
-    /// (or the last before) that column, when the columns are known.
+    /// Whether `g` is drawn on the page. pgf hides a covered beamer overlay
+    /// (`\pause`, `\uncover`, `\item<2->`) by drawing it 2000 bp up and to
+    /// the right (`\pgfsys@begininvisible`), so the PDF and the display list
+    /// have those glyphs off the page (#2800). With no page box, every glyph is.
+    public func onPage(_ g: DL3GlyphRef) -> Bool {
+        bounds.isEmpty || g.cell.intersects(bounds)
+    }
+
+    /// Forward search: the glyphs of `spans` the page shows (all of them
+    /// when it shows none, every one drawn off the page); with `col`, only
+    /// the glyph at (or the last before) that column, when the columns are
+    /// known.
     public func glyphs(of spans: Set<UInt32>, col: Int? = nil) -> [DL3GlyphRef] {
         var at: [Int32] = []
         for s in spans { if let i = bySpan[s] { at += i } }
         if spans.count > 1 { at.sort() } // painting order, as a filter over the page gave
         let all = at.map { glyphs[Int($0)] }
-        guard let col, !all.isEmpty else { return all }
-        return Self.pick(all, col: col).map { [$0] } ?? all
+        let shown = all.filter { onPage($0) }
+        let line = shown.isEmpty ? all : shown
+        guard let col, !line.isEmpty else { return line }
+        return Self.pick(line, col: col).map { [$0] } ?? line
+    }
+
+    /// Forward search's target on this page: the glyphs' box, or the page
+    /// when they are all drawn off it.
+    public func target(_ gs: [DL3GlyphRef]) -> CGRect? {
+        guard let box = Self.box(gs) else { return nil }
+        return bounds.isEmpty || box.intersects(bounds) ? box : bounds
     }
 
     /// The glyph at `col` of a line's glyphs (painting order): the last one
