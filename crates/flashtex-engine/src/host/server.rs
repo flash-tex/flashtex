@@ -199,9 +199,29 @@ pub(crate) struct Conn {
     /// and STROKE_ALPHA; without either, a stream with one comes
     /// INCOMPLETE (spec §11.3).
     pub alpha: bool,
+    /// The client accepted `soft-mask`: it gets SOFT_MASK; without it, a
+    /// stream with one comes INCOMPLETE (spec §4.10).
+    pub soft_mask: bool,
 }
 
 impl Conn {
+    /// The capability-gated items the client accepted, as
+    /// `FLASHTEX_DISPLAY_LIST_ACCEPT` lists them for an export's engine.
+    fn accepts(&self) -> String {
+        use flashtex_display_list::accept::{ALPHA, FORM_STATE, SHADING, SOFT_MASK};
+        [
+            (self.shading, SHADING),
+            (self.form_state, FORM_STATE),
+            (self.alpha, ALPHA),
+            (self.soft_mask, SOFT_MASK),
+        ]
+        .iter()
+        .filter(|x| x.0)
+        .map(|x| x.1)
+        .collect::<Vec<_>>()
+        .join(",")
+    }
+
     pub fn is_cancelled(&self, id: i64) -> bool {
         self.cancelled
             .lock()
@@ -815,6 +835,9 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     // FILL_ALPHA/STROKE_ALPHA (pgf's opacity, an ExtGState's `ca`/`CA`)
     // for a client that accepts them (spec §11.3).
     flashtex_display_list::accept::ALPHA,
+    // SOFT_MASK (pgf's fadings, beamer's shadows) for a client that
+    // accepts it (spec §4.10).
+    flashtex_display_list::accept::SOFT_MASK,
 ];
 
 fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
@@ -832,6 +855,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
     let span_shift;
     let shading;
     let alpha;
+    let soft_mask;
     let profile;
     let minor = match read_frame(&mut r) {
         Ok(Some((k, body))) if k == kind::C_HELLO => {
@@ -874,6 +898,10 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
                 use flashtex_display_list::accept::{ALPHA, COLOR_SPACES};
                 a.iter()
                     .any(|x| x.as_str() == Some(ALPHA) || x.as_str() == Some(COLOR_SPACES))
+            });
+            soft_mask = j.get("accept").and_then(Json::as_array).is_some_and(|a| {
+                a.iter()
+                    .any(|x| x.as_str() == Some(flashtex_display_list::accept::SOFT_MASK))
             });
             // A mode the host does not know is ignored, as unknown names are
             // (the host's own then stays, and its HELLO says which).
@@ -927,6 +955,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
         span_shift,
         shading,
         alpha,
+        soft_mask,
     });
     if let Some(p) = profile {
         let _ = tx.send(Req::Profile {
@@ -959,16 +988,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
                     run.cancel();
                 }
                 if req.get("export").and_then(Json::as_bool) == Some(true) {
-                    match start_export(
-                        cfg,
-                        &out,
-                        &req,
-                        id,
-                        conn.diag,
-                        conn.shading,
-                        conn.form_state,
-                        conn.alpha,
-                    ) {
+                    match start_export(cfg, &out, &req, id, conn.diag, conn.accepts()) {
                         Ok(run) => export = Some(run),
                         Err(e) => error(&out, req.int_field("id"), "request", &e),
                     }
@@ -1524,9 +1544,7 @@ fn start_export(
     req: &Json,
     conn: u64,
     diag: bool,
-    shading: bool,
-    form_state: bool,
-    alpha: bool,
+    accepts: String,
 ) -> Result<Running, String> {
     let id = req.int_field("id").ok_or("COMPILE needs an integer id")?;
     let mut job = Job::parse(req, conn)?;
@@ -1552,19 +1570,7 @@ fn start_export(
         .current_dir(&root)
         .env("FLASHTEX_DISPLAY_LIST_HAVE_FONTS", have_fonts.join(","))
         .env("FLASHTEX_DISPLAY_LIST_FONT_FORMATS", font_formats.join(","))
-        .env(
-            "FLASHTEX_DISPLAY_LIST_ACCEPT",
-            [
-                (shading, flashtex_display_list::accept::SHADING),
-                (form_state, flashtex_display_list::accept::FORM_STATE),
-                (alpha, flashtex_display_list::accept::ALPHA),
-            ]
-            .iter()
-            .filter(|(on, _)| *on)
-            .map(|(_, a)| *a)
-            .collect::<Vec<_>>()
-            .join(","),
-        )
+        .env("FLASHTEX_DISPLAY_LIST_ACCEPT", accepts)
         // (as the resident engine: `system::make_output_subdir`, #1654)
         .env(crate::system::OUTPUT_SUBDIRS_ENV, "1")
         .stdin(Stdio::null())

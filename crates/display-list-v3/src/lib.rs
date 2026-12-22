@@ -82,6 +82,8 @@ pub mod accept {
     /// FILL_ALPHA and STROKE_ALPHA alone (§11.3), for a reader that takes
     /// no other part of `color-spaces`.
     pub const ALPHA: &str = "alpha";
+    /// SOFT_MASK items (spec §4.10): an ExtGState's luminosity `/SMask`.
+    pub const SOFT_MASK: &str = "soft-mask";
 }
 
 /// 3.3 host capability: the host answers RESOLVE and LOCATE (spec §11.6).

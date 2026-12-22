@@ -142,7 +142,7 @@ impl Model {
                 self.pay(&format!("page {}", p.index));
                 let h = self.bind(&p, "page");
                 for it in &p.items {
-                    if let Item::Form { id, .. } = it {
+                    if let Item::Form { id, .. } | Item::SoftMask { form: id, .. } = it {
                         self.owed.push((p.index, *id));
                     }
                 }

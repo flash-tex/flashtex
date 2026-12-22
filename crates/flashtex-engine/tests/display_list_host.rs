@@ -366,7 +366,7 @@ fn host_negotiates_shading() {
 /// client that accepts `alpha` gets the alphas, one that does not gets the
 /// page INCOMPLETE (`gs`).
 #[test]
-fn host_sends_alpha_once_pgf_writes_its_ext_gstate() {
+fn host_sends_alpha_and_soft_masks_once_pgf_writes_its_ext_gstate() {
     if find_texlive_bin().is_none() {
         common::no_texlive();
         return;
@@ -398,9 +398,11 @@ fn host_sends_alpha_once_pgf_writes_its_ext_gstate() {
     assert!(st.success(), "building pdflatex.fmt failed");
     std::fs::write(
         proj.join("main.tex"),
-        "\\documentclass{article}\n\\usepackage{tikz}\n\\begin{document}\n\
+        "\\documentclass{article}\n\\usepackage{tikz}\n\\usetikzlibrary{fadings}\n\
+         \\begin{document}\n\
          \\tikz \\fill[red, opacity=0.5] (0,0) rectangle (1,1);\n\\newpage\n\
-         \\tikz \\draw[blue, draw opacity=0.25] (0,0) -- (1,1);\n\\end{document}\n",
+         \\tikz \\draw[blue, draw opacity=0.25] (0,0) -- (1,1);\n\\newpage\n\
+         \\tikz \\fill[blue, path fading=east] (0,0) rectangle (2,1);\n\\end{document}\n",
     )
     .unwrap();
     let sock = PathBuf::from(format!("/tmp/ftalpha-{}.sock", std::process::id()));
@@ -436,6 +438,7 @@ fn host_sends_alpha_once_pgf_writes_its_ext_gstate() {
         req.output_dir = Some(base.join(format!("out{id}")).to_str().unwrap().into());
         c.compile(&req).unwrap();
         let mut pages = std::collections::BTreeMap::new();
+        let mut forms = std::collections::BTreeSet::new();
         let mut arrived = 0;
         loop {
             match c.next_event().unwrap().expect("host closed the connection") {
@@ -443,15 +446,22 @@ fn host_sends_alpha_once_pgf_writes_its_ext_gstate() {
                     arrived += 1;
                     pages.insert(p.index, p);
                 }
+                Event::Form(f) => {
+                    forms.insert(f.index);
+                }
                 Event::Done(_) => break,
                 _ => {}
             }
         }
         c.bye().unwrap();
-        (pages, arrived)
+        (pages, arrived, forms)
     };
-    let (pages, arrived) = run(&[flashtex_display_list::accept::ALPHA], 1);
-    assert_eq!(pages.len(), 2);
+    let (alpha, mask) = (
+        flashtex_display_list::accept::ALPHA,
+        flashtex_display_list::accept::SOFT_MASK,
+    );
+    let (pages, arrived, forms) = run(&[alpha, mask], 1);
+    assert_eq!(pages.len(), 3);
     assert!(arrived > 2, "the pages were not sent again ({arrived})");
     assert_eq!(
         pages[&0].flags & flags::INCOMPLETE,
@@ -467,8 +477,27 @@ fn host_sends_alpha_once_pgf_writes_its_ext_gstate() {
         pages[&1].unsupported
     );
     assert!(pages[&1].items.contains(&Item::StrokeAlpha(0.25)));
-    let (pages, _) = run(&[], 2);
-    for p in pages.values() {
+    // The fading: a SOFT_MASK of its group's FORM, which was sent.
+    assert_eq!(
+        pages[&2].flags & flags::INCOMPLETE,
+        0,
+        "{:?}",
+        pages[&2].unsupported
+    );
+    let group = pages[&2].items.iter().find_map(|i| match i {
+        Item::SoftMask { form, .. } => Some(*form),
+        _ => None,
+    });
+    assert!(
+        group.is_some_and(|f| forms.contains(&f)),
+        "{group:?} {forms:?}"
+    );
+    let (pages, _, _) = run(&[alpha], 2);
+    assert_eq!(pages[&2].unsupported, vec!["gs /SMask".to_string()]);
+    assert_ne!(pages[&2].flags & flags::INCOMPLETE, 0);
+    let (pages, _, _) = run(&[], 3);
+    assert_eq!(pages[&2].unsupported, vec!["gs /SMask".to_string()]);
+    for p in pages.values().take(2) {
         assert_ne!(p.flags & flags::INCOMPLETE, 0);
         assert_eq!(p.unsupported, vec!["gs".to_string()]);
         assert!(!p

@@ -657,6 +657,9 @@ pub fn init_from_env() {
             a.contains(flashtex_display_list::accept::ALPHA)
                 || a.contains(flashtex_display_list::accept::COLOR_SPACES)
         }),
+        soft_mask: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
+            parse_font_formats(&s).contains(flashtex_display_list::accept::SOFT_MASK)
+        }),
         ..Peer::default()
     };
     init_with_sink(Box::new(StreamSink { w: Some(w), peer }));
@@ -778,6 +781,9 @@ pub struct Peer {
     /// either, a stream with FILL_ALPHA or STROKE_ALPHA items is sent with
     /// them UNSUPPORTED (`gs`), INCOMPLETE.
     pub alpha: bool,
+    /// The reader accepts `soft-mask` (spec §4.10); without it, SOFT_MASK
+    /// items are sent UNSUPPORTED (`gs /SMask`), INCOMPLETE.
+    pub soft_mask: bool,
     /// The number of `State::span_shifts` this reader's spans account for.
     shift_seq: u64,
 }
@@ -837,20 +843,26 @@ impl Peer {
             (kind::PAGE, StreamKind::Page)
         };
         // (the bytes as made, unpacked if the host packed them; then each
-        // capability the reader lacks adapts the body in turn)
-        use flashtex_display_list::page::{without_alpha, without_form_state, without_shadings};
+        // capability the reader lacks adapts the body in turn: what it does
+        // not accept is UNSUPPORTED in what it gets)
+        use flashtex_display_list::page::{
+            without_alpha, without_form_state, without_shadings, without_soft_masks,
+        };
+        type Strip = fn(StreamKind, &[u8]) -> Option<Vec<u8>>;
         let plain = e.body.bytes();
-        let body = (!self.shading)
-            .then(|| without_shadings(sk, &plain))
-            .flatten();
-        let body = (!self.alpha)
-            .then(|| without_alpha(sk, body.as_deref().unwrap_or(&plain)))
-            .flatten()
-            .or(body);
-        let body = (!self.form_state)
-            .then(|| without_form_state(body.as_deref().unwrap_or(&plain)))
-            .flatten()
-            .or(body);
+        let mut body: Option<Vec<u8>> = None;
+        for (ok, strip) in [
+            (self.shading, without_shadings as Strip),
+            (self.alpha, without_alpha),
+            (self.soft_mask, without_soft_masks),
+            (self.form_state, |_, b| without_form_state(b)),
+        ] {
+            if !ok {
+                if let Some(b) = strip(sk, body.as_deref().unwrap_or(&plain)) {
+                    body = Some(b);
+                }
+            }
+        }
         send(k, body.as_deref().unwrap_or(&plain))
     }
 
@@ -2082,6 +2094,7 @@ impl Globals {
                 forms: vec![],
                 // (no stream: nothing is known of what it reads)
                 reads: interp::state::ALL,
+                deferred: vec![],
             }
         } else {
             interp::interpret(
@@ -2146,6 +2159,7 @@ impl Globals {
             queries: Arc::new(queries),
             image_keys: Arc::new(image_keys),
             reads: out.reads,
+            deferred: Arc::new(out.deferred),
             emitted: Emitted {
                 form: job.form,
                 index: job.id,
@@ -2307,6 +2321,9 @@ fn format_real(m: i32, d: u32) -> String {
     s
 }
 
+/// `interp::Output::deferred`, shared.
+type Deferred = Arc<Vec<(u32, u16)>>;
+
 /// A display list as `dl_emit` built it (`State::memo`).
 #[derive(Clone)]
 struct Memo {
@@ -2320,6 +2337,9 @@ struct Memo {
     /// Of a form: what it reads of the state where it is drawn
     /// (`interp::Output::reads`).
     reads: u16,
+    /// Of a form: the forms it drew before they were known
+    /// (`interp::Output::deferred`).
+    deferred: Deferred,
     emitted: Emitted,
 }
 
@@ -2338,6 +2358,8 @@ enum Query {
     ImageIsPdfPage(u32),
     /// An ExtGState of the stream's resources, by name (`gs`).
     ExtGState(Vec<u8>),
+    /// The form a soft mask's group object is (`gs`).
+    SoftMaskForm(u32),
     /// Whether image `/Im<n>` is a PDF page with a transparency group.
     ImageGroup(u32),
 }
@@ -2373,6 +2395,7 @@ enum Answer {
     FormReads(Option<u16>),
     ImageIsPdfPage(bool),
     ExtGState(GsAnswer),
+    SoftMaskForm(Result<u32, String>),
     ImageGroup(Option<bool>),
 }
 
@@ -2388,6 +2411,7 @@ impl Query {
             Query::FormReads(n) => Answer::FormReads(env.form_reads(n)),
             Query::ImageIsPdfPage(n) => Answer::ImageIsPdfPage(env.image_is_pdf_page(n)),
             Query::ExtGState(name) => Answer::ExtGState(env.ext_gstate_answer(&name)),
+            Query::SoftMaskForm(n) => Answer::SoftMaskForm(env.soft_mask_form(n)),
             Query::ImageGroup(n) => Answer::ImageGroup(env.image_group(n)),
         }
     }
@@ -2481,6 +2505,15 @@ impl interp::Env for Recording<'_> {
         let gs = a.gs.clone();
         self.queries.insert(q, Answer::ExtGState(a));
         gs
+    }
+    fn soft_mask_form(&mut self, obj: u32) -> Result<u32, String> {
+        let q = Query::SoftMaskForm(obj);
+        if let Some(Answer::SoftMaskForm(a)) = self.queries.get(&q) {
+            return a.clone();
+        }
+        let a = self.env.soft_mask_form(obj);
+        self.queries.insert(q, Answer::SoftMaskForm(a.clone()));
+        a
     }
     fn image_group(&mut self, image: u32) -> Option<bool> {
         let q = Query::ImageGroup(image);
@@ -2675,6 +2708,27 @@ impl interp::Env for WidthEnv<'_> {
     fn ext_gstate(&mut self, name: &[u8]) -> Result<interp::ExtG, String> {
         self.ext_gstate_answer(name).gs
     }
+    /// The form XObject that is object `obj`: its `/Fm` number (`obj_info`
+    /// in pdfTeX's list of forms), once pdfTeX has written it.
+    fn soft_mask_form(&mut self, obj: u32) -> Result<u32, String> {
+        let g = &*self.g;
+        let head = (crate::generated::consts::obj_type_xform - 1) as usize;
+        let mut k = g.head_tab[head];
+        let mut left = g.obj_ptr.max(0) as usize + 1;
+        while k > 0 && left > 0 && (k as usize) < g.obj_tab.len() {
+            let o = &g.obj_tab[k as usize];
+            if k as u32 == obj {
+                return if o.int2 > -1 {
+                    Ok(o.int0 as u32)
+                } else {
+                    Err("gs /SMask (a group not written yet)".into())
+                };
+            }
+            k = o.int1;
+            left -= 1;
+        }
+        Err("gs /SMask (a group that is not a form)".into())
+    }
     /// From the image's description (protocol §5.2): a PDF's `group`.
     fn image_group(&mut self, image: u32) -> Option<bool> {
         let key = self.g.dl_image_key(image)?;
@@ -2689,6 +2743,27 @@ impl interp::Env for WidthEnv<'_> {
     /// pdfTeX has written the form (`is_obj_written`; a form written after
     /// the page that draws it is not), from the display list emitted for it.
     fn form_reads(&mut self, form: u32) -> Option<u16> {
+        self.form_reads_at(form, 0)
+    }
+}
+
+impl WidthEnv<'_> {
+    /// [`interp::Env::form_reads`], `depth` forms down: a form's own reads,
+    /// and what the forms it drew before they were known read of what they
+    /// inherited there.
+    fn form_reads_at(&mut self, form: u32, depth: u32) -> Option<u16> {
+        if depth >= 8 {
+            return None;
+        }
+        let (reads, deferred) = self.written_form_reads(form)?;
+        let mut all = reads;
+        for &(n, inherited) in deferred.iter() {
+            all |= self.form_reads_at(n, depth + 1)? & inherited;
+        }
+        Some(all)
+    }
+
+    fn written_form_reads(&mut self, form: u32) -> Option<(u16, Deferred)> {
         let g = &*self.g;
         // pdfTeX's list of form objects (`head_tab`, `obj_link`); `obj_info`
         // is the form's `/Fm` number (as `dl_keep_forms_at` reads it)
@@ -2708,7 +2783,12 @@ impl interp::Env for WidthEnv<'_> {
         if !written {
             return None;
         }
-        with(|st| st.memo.get(&(true, form)).map(|m| m.reads)).flatten()
+        with(|st| {
+            st.memo
+                .get(&(true, form))
+                .map(|m| (m.reads, m.deferred.clone()))
+        })
+        .flatten()
     }
 }
 

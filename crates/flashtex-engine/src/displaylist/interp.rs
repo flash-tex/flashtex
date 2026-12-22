@@ -69,6 +69,9 @@ pub mod state {
 pub struct ExtG {
     pub fill_alpha: Option<f64>,
     pub stroke_alpha: Option<f64>,
+    /// `/SMask`: `Some(None)` for `/None`, `Some(Some(n))` for a luminosity
+    /// mask whose group is the form XObject of object `n`.
+    pub soft_mask: Option<Option<u32>>,
 }
 
 /// What the interpreter needs from the engine.
@@ -124,6 +127,12 @@ pub trait Env {
     /// the engine does not know the dictionary).
     fn ext_gstate(&mut self, _name: &[u8]) -> Result<ExtG, String> {
         Err("gs".into())
+    }
+    /// The `/Fm` number of the form XObject that is object `obj` (a soft
+    /// mask's group, `/G obj 0 R`), when pdfTeX has written it; else why
+    /// the mask cannot be carried.
+    fn soft_mask_form(&mut self, _obj: u32) -> Result<u32, String> {
+        Err("gs /SMask".into())
     }
     /// Whether image `/Im<image>` is an included PDF page whose Form
     /// XObject is a transparency group (`Some(true)`) or is not
@@ -207,6 +216,8 @@ struct GState {
     stroke_alpha: f64,
     told_fill_alpha: f64,
     told_stroke_alpha: f64,
+    /// A SOFT_MASK is in effect (the client clips to it).
+    soft_mask: bool,
     /// In a form: the parts of the state ([`state`]) it has not set, which
     /// the PDF takes from where the form is drawn. None on a page.
     inherited: u16,
@@ -240,6 +251,7 @@ impl GState {
             stroke_alpha: 1.0,
             told_fill_alpha: 1.0,
             told_stroke_alpha: 1.0,
+            soft_mask: false,
             inherited: 0,
         }
     }
@@ -254,6 +266,11 @@ pub struct Output {
     /// Of a form: the parts of the state ([`state`]) it paints with before
     /// it sets them, which the PDF takes from where it is drawn.
     pub reads: u16,
+    /// Of a form: the forms it draws that were not known yet (pdfTeX
+    /// writes a nested form after the form that draws it), each with the
+    /// parts of the state it inherits there; what they read of those parts
+    /// this form reads too, once they are known.
+    pub deferred: Vec<(u32, u16)>,
 }
 
 struct Interp<'a, E: Env> {
@@ -288,6 +305,8 @@ struct Interp<'a, E: Env> {
     forms: Vec<u32>,
     /// [`Output::reads`].
     reads: u16,
+    /// [`Output::deferred`].
+    deferred: Vec<(u32, u16)>,
     unsupported: HashMap<String, u32>,
     /// The glyph advances of the current font at the current size.
     adv: AdvCache,
@@ -439,6 +458,7 @@ pub fn interpret<E: Env>(
         images: Vec::new(),
         forms: Vec::new(),
         reads: 0,
+        deferred: Vec::new(),
         unsupported: HashMap::new(),
         adv: AdvCache::new(),
         glyph_mat: None,
@@ -451,6 +471,7 @@ pub fn interpret<E: Env>(
         images: it.images,
         forms: it.forms,
         reads: it.reads,
+        deferred: it.deferred,
     }
 }
 
@@ -969,6 +990,15 @@ impl<'a, E: Env> Interp<'a, E> {
                             self.gs.stroke_alpha = a;
                             self.gs.inherited &= !state::STROKE_ALPHA;
                         }
+                        match g.soft_mask {
+                            None => {}
+                            // The client's mask is a clip: Q ends it, a
+                            // later `gs` cannot.
+                            Some(None) if self.gs.soft_mask => self.unsupported("gs /SMask /None"),
+                            Some(None) => {}
+                            Some(Some(_)) if self.gs.soft_mask => self.unsupported("gs /SMask"),
+                            Some(Some(obj)) => self.soft_mask(obj),
+                        }
                     }
                     Err(why) => self.unsupported(&why),
                 }
@@ -1291,7 +1321,8 @@ impl<'a, E: Env> Interp<'a, E> {
                         // relies on that (FORM_STATE), and a client without
                         // `form-state` gets it INCOMPLETE. The pen and the
                         // text state are not inherited by a FORM.
-                        let mut reads = self.env.form_reads(n).unwrap_or(state::ALL);
+                        let known = self.env.form_reads(n);
+                        let mut reads = known.unwrap_or(state::ALL);
                         // a form that reads the text render mode strokes its
                         // text where it is drawn in a stroking one
                         if reads & state::TR != 0
@@ -1333,8 +1364,20 @@ impl<'a, E: Env> Interp<'a, E> {
                             }
                         }
                         // What it reads of what this form inherits, this
-                        // form reads too.
-                        self.read(reads);
+                        // form reads too; of a form not known yet, once it
+                        // is (`Output::deferred`; STRICT goes through where
+                        // this form passes on colours it inherits).
+                        match known {
+                            Some(_) => self.read(reads),
+                            None => {
+                                let strict = if self.gs.inherited & colours != 0 {
+                                    state::STRICT
+                                } else {
+                                    0
+                                };
+                                self.defer(n, self.gs.inherited | strict);
+                            }
+                        }
                         let mi = self.matrix(&m);
                         if !self.forms.contains(&n) {
                             self.forms.push(n);
@@ -1405,6 +1448,27 @@ impl<'a, E: Env> Interp<'a, E> {
         }
     }
 
+    /// `gs` sets a luminosity soft mask whose group is object `obj`: a
+    /// SOFT_MASK of the group's FORM under the CTM (spec §4.10). The FORM
+    /// starts from a new page's state, as at `Do`.
+    fn soft_mask(&mut self, obj: u32) {
+        let n = match self.env.soft_mask_form(obj) {
+            Ok(n) => n,
+            Err(why) => return self.unsupported(&why),
+        };
+        // (a group starts with alpha 1, whatever the state: PDF 11.6.6)
+        if !self.draws_form(n, state::FILL_ALPHA | state::STROKE_ALPHA) {
+            return self.unsupported("gs /SMask");
+        }
+        let m = self.gs.ctm;
+        let matrix = self.matrix(&m);
+        if !self.forms.contains(&n) {
+            self.forms.push(n);
+        }
+        self.page.items.push(Item::SoftMask { form: n, matrix });
+        self.gs.soft_mask = true;
+    }
+
     fn font_number(&self, name: &[u8]) -> Option<u32> {
         let rest = name.strip_prefix(b"F")?;
         let prefix = self.env.resname_prefix();
@@ -1472,6 +1536,35 @@ impl<'a, E: Env> Interp<'a, E> {
             b |= state::STROKE;
         }
         b
+    }
+
+    /// Form `n`, not known yet, is drawn where this stream has `inherited`
+    /// ([`state`]) from where it is drawn: what `n` reads of those, this
+    /// stream reads too, once `n` is known ([`Output::deferred`]).
+    fn defer(&mut self, n: u32, inherited: u16) {
+        if inherited != 0 && !self.deferred.contains(&(n, inherited)) {
+            self.deferred.push((n, inherited));
+        }
+    }
+
+    /// Form `n` is drawn here as a soft mask's group, which the client
+    /// draws from a new page's state: whether what it reads is as a new
+    /// page has it, apart from `free`, so that the FORM draws as the PDF
+    /// does. What it reads of what this stream inherits, this stream reads
+    /// too; a form not known yet may read anything here, and what it reads
+    /// of the inherited parts is known later ([`Output::deferred`]).
+    fn draws_form(&mut self, n: u32, free: u16) -> bool {
+        let differs = self.differs() & !self.gs.inherited & !free;
+        match self.env.form_reads(n) {
+            Some(reads) => {
+                self.read(reads & !free);
+                reads & differs == 0
+            }
+            None => {
+                self.defer(n, self.gs.inherited & !free);
+                differs == 0
+            }
+        }
     }
 
     /// The stream paints with `parts` of the state: in a form, those it has
@@ -2451,14 +2544,33 @@ mod tests {
             ("0 Tc 0 Tw 100 Tz 0 Ts 0 Tr 0 g BT /F1 10 Tf (o) Tj ET", 0),
             ("/Sh sh", 0),
             ("/Im3 Do", 0),
-            // A form not known yet may read anything it inherits.
-            ("/Fm2 Do", state::ALL & !alpha),
-            (
-                "0 g 0 G /Fm2 Do",
-                state::ALL & !(state::FILL | state::STROKE | alpha),
-            ),
         ] {
             assert_eq!(reads(s, &mut none), want, "{s}");
+        }
+        // A form not known yet (pdfTeX writes a nested form after the one
+        // that draws it) may read anything it inherits: what it reads of
+        // that is known later (`Output::deferred`). Passing on a colour or
+        // the mode it inherits, it passes on STRICT too (the nested form may
+        // draw an included PDF page in them).
+        for (s, inherited) in [
+            ("/Fm2 Do", state::ALL | state::STRICT),
+            (
+                "0 g 0 G /Fm2 Do",
+                state::ALL & !(state::FILL | state::STROKE) | state::STRICT,
+            ),
+            ("0 g 0 G 0 Tr /Fm2 Do", state::ALL & !(state::FILL | state::STROKE | state::TR)),
+        ] {
+            let out = interpret(
+                &mut none,
+                StreamKind::Form,
+                1,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            );
+            assert_eq!(out.reads, 0, "{s}");
+            assert_eq!(out.deferred, vec![(2, inherited)], "{s}");
         }
         // A known form's reads pass through what this one inherits.
         let mut known = FormsEnv(HashMap::from([(2, state::FILL | state::WIDTH)]));
@@ -2613,11 +2725,11 @@ mod tests {
                 match name {
                     b"a" => Ok(ExtG {
                         fill_alpha: Some(0.5),
-                        stroke_alpha: None,
+                        ..ExtG::default()
                     }),
                     b"b" => Ok(ExtG {
-                        fill_alpha: None,
                         stroke_alpha: Some(0.25),
+                        ..ExtG::default()
                     }),
                     _ => Err("gs /SMask".into()),
                 }
@@ -2674,6 +2786,77 @@ mod tests {
             &[],
         );
         assert_eq!(set.reads & state::FILL_ALPHA, 0);
+    }
+
+    #[test]
+    fn a_luminosity_soft_mask_is_its_group_form() {
+        // `gs` with `/SMask << /S /Luminosity /G n 0 R >>`: a SOFT_MASK of
+        // the form that object n is, under the CTM (spec §4.10); one whose
+        // group the engine does not know, or set again, is UNSUPPORTED.
+        struct SmEnv;
+        impl Env for SmEnv {
+            fn width(&mut self, _font: u32, _code: u8) -> Option<i64> {
+                Some(5000)
+            }
+            fn resname_prefix(&self) -> &[u8] {
+                b""
+            }
+            fn ext_gstate(&mut self, name: &[u8]) -> Result<ExtG, String> {
+                let obj = match name {
+                    b"m" => 12,
+                    b"none" => {
+                        return Ok(ExtG {
+                            soft_mask: Some(None),
+                            ..ExtG::default()
+                        })
+                    }
+                    _ => 99,
+                };
+                Ok(ExtG {
+                    soft_mask: Some(Some(obj)),
+                    ..ExtG::default()
+                })
+            }
+            fn soft_mask_form(&mut self, obj: u32) -> Result<u32, String> {
+                if obj == 12 {
+                    Ok(3)
+                } else {
+                    Err("gs /SMask".into())
+                }
+            }
+            fn form_reads(&mut self, _form: u32) -> Option<u16> {
+                Some(state::FILL_ALPHA)
+            }
+        }
+        let out = interpret(
+            &mut SmEnv,
+            StreamKind::Page,
+            0,
+            b"q 2 0 0 2 5 6 cm /m gs 0 0 5 5 re f Q q /none gs /x gs Q q /m gs /none gs Q",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        let masks: Vec<&Item> = out
+            .page
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::SoftMask { .. }))
+            .collect();
+        assert_eq!(masks.len(), 2);
+        let Item::SoftMask { form, matrix } = masks[0] else {
+            unreachable!()
+        };
+        assert_eq!(*form, 3);
+        assert_eq!(
+            out.page.matrices[*matrix as usize - 1],
+            [2.0, 0.0, 0.0, 2.0, 5.0, 6.0]
+        );
+        assert_eq!(out.forms, vec![3]);
+        assert_eq!(
+            out.page.unsupported,
+            vec!["gs /SMask".to_string(), "gs /SMask /None".to_string()]
+        );
     }
 
     #[test]
