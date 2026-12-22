@@ -5894,10 +5894,15 @@ pub struct ReadLog {
     /// The names in the working directory just before the run's first
     /// external command (`\write18`, a pipe), and those in the output
     /// directory (`-output-directory`) as `<dir>/<name>`, with `<dir>/`
-    /// itself when it was listed; `None` before a command ran (or when the
-    /// working directory could not be listed): what [`ReadLog::scratch`]
-    /// tells a command's scratch file by.
+    /// itself when it was listed, all case-folded (`lookupproof::fold`);
+    /// `None` before a command ran (or when the working directory could not
+    /// be listed): what [`ReadLog::scratch`] tells a command's scratch file
+    /// by.
     pub shell_before: Option<std::sync::Arc<std::collections::HashSet<String>>>,
+    /// How many files and lookups the run had noted when it took
+    /// `shell_before`: a file read or found before that is not a scratch
+    /// file of the commands (none had run yet).
+    pub shell_at: (usize, usize),
 }
 
 impl ReadLog {
@@ -5928,11 +5933,24 @@ impl ReadLog {
             // (directly in the output directory, which was listed)
             let od = output_directory();
             let od = od.as_deref().map(|d| d.trim_end_matches(sep));
-            if od.is_none_or(|d| d != dir) || !before.contains(&format!("{dir}/")) {
+            if od.is_none_or(|d| d != dir)
+                || !before.contains(&crate::lookupproof::fold(&format!("{dir}/")))
+            {
                 return false;
             }
         }
-        !before.contains(name)
+        // (folded: on a case-insensitive file system, APFS's, kpathsea
+        // returns the name as the document asked for it, `./Chapter.tex`
+        // for `chapter.tex`; folding more than the file system does only
+        // keeps a file from counting as scratch)
+        let (files, lookups) = self.shell_at;
+        !before.contains(&crate::lookupproof::fold(name))
+            && !self.files[..files.min(self.files.len())]
+                .iter()
+                .any(|f| f.path == path)
+            && !self.lookups[..lookups.min(self.lookups.len())]
+                .iter()
+                .any(|l| l.found.as_deref() == Some(path))
             && std::fs::symlink_metadata(name).is_err()
             && !self
                 .outputs
@@ -6509,7 +6527,7 @@ fn note_barrier(kind: &str) {
                 let names = |dir: &str| {
                     std::fs::read_dir(dir).ok().map(|d| {
                         d.filter_map(|e| e.ok())
-                            .map(|e| e.file_name().to_string_lossy().into_owned())
+                            .map(|e| crate::lookupproof::fold(&e.file_name().to_string_lossy()))
                             .collect::<Vec<String>>()
                     })
                 };
@@ -6521,11 +6539,15 @@ fn note_barrier(kind: &str) {
                         .map(|d| d.trim_end_matches(['/', std::path::MAIN_SEPARATOR]))
                         .filter(|d| !d.is_empty() && *d != ".");
                     if let Some(v) = od.and_then(|d| Some((d, names(d)?))) {
-                        all.insert(format!("{}/", v.0));
-                        all.extend(v.1.into_iter().map(|n| format!("{}/{n}", v.0)));
+                        all.insert(crate::lookupproof::fold(&format!("{}/", v.0)));
+                        all.extend(
+                            v.1.into_iter()
+                                .map(|n| crate::lookupproof::fold(&format!("{}/{n}", v.0))),
+                        );
                     }
                     std::sync::Arc::new(all)
                 });
+                log.shell_at = (log.files.len(), log.lookups.len());
             }
         }
     })
@@ -7331,6 +7353,50 @@ mod known_content_tests {
         clear_known_content();
         assert!(known_content(&path).is_none());
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+
+    /// A user file the run read under another letter case than it has on
+    /// disk (`\InputIfFileExists{Chapter}` for `chapter.tex`: kpathsea on
+    /// APFS returns `./Chapter.tex`) is not a command's scratch file once
+    /// it is deleted (#2654's review): its deletion is a change.
+    #[test]
+    fn a_file_listed_under_another_case_is_not_scratch() {
+        let log = ReadLog {
+            shell_before: Some(std::sync::Arc::new(
+                ["chapter.tex".to_string()].into_iter().collect(),
+            )),
+            shell_at: (0, 0),
+            ..Default::default()
+        };
+        // (no such file in the test's working directory, in any case)
+        assert!(!log.scratch("./Chapter.tex"));
+        // a name the listing did not have is scratch once gone
+        assert!(log.scratch("./tool-scratch-x-review-3.tex"));
+    }
+
+    /// A file found before the run's first command is not that command's
+    /// scratch file, whatever the listing says.
+    #[test]
+    fn a_file_found_before_the_first_command_is_not_scratch() {
+        let mut log = ReadLog {
+            shell_before: Some(std::sync::Arc::new(Default::default())),
+            ..Default::default()
+        };
+        log.lookups_mut().push(Lookup {
+            name: "early-x-review-3".into(),
+            format: Format::Tex,
+            must_exist: None,
+            found: Some("./early-x-review-3.tex".into()),
+        });
+        log.shell_at = (0, 1);
+        assert!(!log.scratch("./early-x-review-3.tex"));
+        log.shell_at = (0, 0);
+        assert!(log.scratch("./early-x-review-3.tex"));
     }
 }
 
