@@ -859,12 +859,25 @@ page without colour or line operators drawn in `\color{red}` or after
 `\pdfliteral{4 w}` paints red, with a 4 bp pen. A client that lists
 `image-state` in `HELLO.accept` draws a `pdf` IMAGE from the fill and
 stroke colour, the text render mode and the IMAGE_LINE_STATE in force at
-the IMAGE item; the LaTeX host tells each of them right before every such
-IMAGE, and flags a stream that draws one in a state other than a new
-page's IMAGE_STATE (§4.7). The text state (`Tc`, `Tw`, `Tz`, `TL`, `Ts`),
-a text clipping mode and a colour space v3 cannot express are not told:
-such a page is INCOMPLETE. The Mac client draws the page from a one-page
-copy whose content sets the state first.
+the IMAGE item. What a page reads is what its content paints with before
+it sets it (the LaTeX host reads that from the file, §10); a page that
+reads the text render mode, drawn in mode 1 or 2, reads the stroke colour
+and the line state too. The LaTeX host tells what the page reads right
+before the IMAGE, as it stands there (a new page's state included, where
+the client's last told one differs: the client draws every `pdf` IMAGE of
+an IMAGE_STATE stream from the told state), and tells nothing it does not
+read; it flags a stream that draws a page in a state other than a new
+page's, where the page reads what differs, IMAGE_STATE (§4.7). A page
+whose state differs only in what it does not read is drawn as it is, and
+its stream is not flagged. The text state (`Tc`, `Tw`, `Tz`, `TL`, `Ts`),
+a text clipping mode, a colour space v3 cannot express and a pattern fill
+(FILL_PATTERN is for PATHs, §4.11) are not told: a stream that draws a
+page reading one of those where it differs is INCOMPLETE. So is a form
+that draws a page reading a colour or the mode the form inherits, where
+it is drawn in another than a new page's (the IMAGE in the FORM is drawn
+from the FORM's state, which the form's stream cannot flag). The Mac
+client draws the page from a one-page copy whose content sets the state
+first.
 
 **IMAGE_LINE_STATE** (`0x17`, LINE_STATE's operands, adopted 2026-12-22)
 is the PDF's line state as `w`, `J`, `j`, `M` and `d` set it: the content
@@ -1818,7 +1831,9 @@ SAVE/RESTORE to `saveGState`/`restoreGState` and CLIP to `addPath` + `clip`.
   text render mode, pen or text state other than a new page's (pdfTeX
   writes it as a form: the `IMAGE` is drawn from §4.3's state), when the
   page's content paints with what differs before it sets it (read from the
-  file; pdfTeX's own pages begin `0 g 0 G`). It also flags stroked text (modes 1, 2) whose pen is not a new
+  file; pdfTeX's own pages begin `0 g 0 G`): for a client without
+  `image-state`, and for one with it where that state cannot be told
+  (§5.2). It also flags stroked text (modes 1, 2) whose pen is not a new
   graphics state's or whose CTM scales or turns it, for a client without
   `line-state` (§11.4); and a glyph a `\pdfliteral` shows in a code TeX has
   not typeset in that font (it is not in the PDF's font subset, and past

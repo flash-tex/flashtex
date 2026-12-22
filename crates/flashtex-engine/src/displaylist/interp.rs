@@ -1421,12 +1421,24 @@ impl<'a, E: Env> Interp<'a, E> {
                             // (`Env::image_reads`, read from the file).
                             // (The alphas are the image's, below.)
                             let alphas = state::FILL_ALPHA | state::STROKE_ALPHA;
-                            let reads = self.env.image_reads(n) & !alphas;
+                            let mut reads = self.env.image_reads(n) & !alphas;
+                            // a page that reads the text render mode strokes
+                            // its text where it is drawn in a stroking one
+                            // (as a form does, below)
+                            if reads & state::TR != 0
+                                && self.gs.tr != TR_INHERITED
+                                && matches!(self.gs.tr & 3, 1 | 2)
+                            {
+                                reads |= state::STROKE | state::PEN;
+                            }
                             let d = self.differs() & !self.rgb_black() & !self.gs.inherited & reads;
                             let g = &self.gs;
                             let text = state::TC | state::TW | state::TZ | state::TL | state::TS;
+                            // (a pattern fill is not a colour the page can
+                            // start from: §4.11 carries it for PATHs only)
                             let untold = d & text != 0
-                                || (d & state::FILL != 0 && g.fill.n == 0)
+                                || (d & state::FILL != 0
+                                    && (g.fill.n == 0 || g.fill.space.is_some()))
                                 || (d & state::STROKE != 0 && g.stroke.n == 0)
                                 || (d & state::TR != 0 && g.tr > 3);
                             if untold {
@@ -1442,27 +1454,42 @@ impl<'a, E: Env> Interp<'a, E> {
                             {
                                 self.reads |= state::STRICT;
                             }
-                            // The state the page starts from, told (what
-                            // the check above found it cannot tell stays
-                            // untold: no second report).
-                            if self.gs.fill.n != 0 {
-                                self.tell_fill();
-                            }
-                            if self.gs.stroke.n != 0 {
-                                self.tell_stroke();
-                            }
-                            if self.gs.tr != self.gs.told_tr && self.gs.tr <= 3 {
-                                self.page.items.push(Item::TextRender(self.gs.tr));
-                                self.gs.told_tr = self.gs.tr;
-                            }
-                            // The pen: the PDF's numbers, in user space (the
-                            // page's form space under the IMAGE's matrix),
-                            // by its own item; LINE_STATE is the glyphs' pen
-                            // in stream space (§11.4), told apart.
-                            let pen = self.image_pen();
-                            if !untold && pen != self.gs.told_image_pen {
-                                self.page.items.push(Item::ImageLineState(pen.clone()));
-                                self.gs.told_image_pen = pen;
+                            // The state the page starts from, told: what it
+                            // reads, as it stands here (the client draws
+                            // every included page of an IMAGE_STATE stream
+                            // from the told state, this one too, whether or
+                            // not it differs from a new page's). What it does
+                            // not read is not told (a stream that draws such
+                            // a page stays as it was); a page the check above
+                            // found cannot be told gets nothing (no second
+                            // report).
+                            if !untold {
+                                // (an inherited colour is the drawer's: STRICT)
+                                let device =
+                                    |c: &Col| c.n != 0 && c.n != INHERITED && c.space.is_none();
+                                if reads & state::FILL != 0 && device(&self.gs.fill) {
+                                    self.tell_fill();
+                                }
+                                if reads & state::STROKE != 0 && device(&self.gs.stroke) {
+                                    self.tell_stroke();
+                                }
+                                if reads & state::TR != 0
+                                    && self.gs.tr != self.gs.told_tr
+                                    && self.gs.tr <= 3
+                                {
+                                    self.page.items.push(Item::TextRender(self.gs.tr));
+                                    self.gs.told_tr = self.gs.tr;
+                                }
+                                // The pen: the PDF's numbers, in user space
+                                // (the page's form space under the IMAGE's
+                                // matrix), by its own item; LINE_STATE is the
+                                // glyphs' pen in stream space (§11.4), told
+                                // apart.
+                                let pen = self.image_pen();
+                                if reads & state::PEN != 0 && pen != self.gs.told_image_pen {
+                                    self.page.items.push(Item::ImageLineState(pen.clone()));
+                                    self.gs.told_image_pen = pen;
+                                }
                             }
                         }
                         // A raster image is painted with the fill alpha, and
@@ -2992,6 +3019,151 @@ mod tests {
             .items
             .iter()
             .any(|i| matches!(i, Item::ImageLineState(_))));
+    }
+
+    /// Image 1 is an included PDF page that reads `.0` ([`state`]); the
+    /// pattern space and pattern of [`a_fill_in_a_pattern_is_a_fill_pattern`].
+    struct ReadsEnv(u32);
+    impl Env for ReadsEnv {
+        fn width(&mut self, font: u32, code: u8) -> Option<i64> {
+            TestEnv.width(font, code)
+        }
+        fn resname_prefix(&self) -> &[u8] {
+            b""
+        }
+        fn image_is_pdf_page(&mut self, image: u32) -> bool {
+            image == 1
+        }
+        fn image_reads(&mut self, _image: u32) -> u32 {
+            self.0
+        }
+        fn pattern_space(&mut self, name: &[u8]) -> Option<u8> {
+            (name == b"pgfprgb").then_some(3)
+        }
+        fn pattern(&mut self, name: &[u8]) -> Result<Arc<Pattern>, String> {
+            if name == b"pgfpat3" {
+                Ok(Arc::new(Pattern {
+                    dict: b"<< /PatternType 1 >>".to_vec(),
+                    content: b"0 0 1 1 re f".to_vec(),
+                }))
+            } else {
+                Err("fill colour space".into())
+            }
+        }
+    }
+
+    #[test]
+    fn an_included_page_is_told_only_what_it_reads() {
+        // With `image-state` the page starts from the told state (§5.2).
+        // What it does not read is neither checked (#2637) nor told: the
+        // stream is as before. What it reads is told as it stands, and
+        // what cannot be told makes it INCOMPLETE, once.
+        let run = |reads: u32, s: &str| {
+            let out = interpret(
+                &mut ReadsEnv(reads),
+                StreamKind::Page,
+                0,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            );
+            let k = out
+                .page
+                .items
+                .iter()
+                .position(|i| matches!(i, Item::Image { .. }))
+                .expect("the IMAGE");
+            let told: Vec<Item> = out.page.items[..k].to_vec();
+            (
+                out.page.flags & flags::IMAGE_STATE != 0,
+                told,
+                out.page.unsupported,
+            )
+        };
+        let red = Item::FillColor(Color(vec![1.0, 0.0, 0.0]));
+        let blue = Item::StrokeColor(Color(vec![0.0, 0.0, 1.0]));
+        let pen = |w: f64| {
+            Item::ImageLineState(Stroke {
+                width: w,
+                ..default_pen()
+            })
+        };
+        let none: Vec<String> = vec![];
+        // Nothing it reads differs: nothing told, not flagged.
+        assert_eq!(
+            run(state::FILL, "0 0 1 RG 4 w 1 J 2 Tr /Im1 Do"),
+            (false, vec![], none.clone())
+        );
+        assert_eq!(
+            run(0, "1 0 0 rg 0 0 1 RG 4 w /Im1 Do"),
+            (false, vec![], none.clone())
+        );
+        // What it reads, and only that.
+        assert_eq!(
+            run(state::FILL, "1 0 0 rg 0 0 1 RG 4 w /Im1 Do"),
+            (true, vec![red.clone()], none.clone())
+        );
+        assert_eq!(
+            run(
+                state::STROKE | state::WIDTH,
+                "1 0 0 rg 0 0 1 RG 4 w 2 Tr /Im1 Do"
+            ),
+            (true, vec![blue.clone(), pen(4.0)], none.clone())
+        );
+        // Reading the mode, in a stroking one: the stroke and the pen too.
+        assert_eq!(
+            run(state::TR, "1 0 0 rg 0 0 1 RG 3 w 1 Tr /Im1 Do"),
+            (
+                true,
+                vec![blue.clone(), Item::TextRender(1), pen(3.0)],
+                none.clone()
+            )
+        );
+        // ... and a stroke it cannot be told is INCOMPLETE.
+        let untold =
+            vec!["an included PDF page drawn in a state other than a new page's".to_string()];
+        assert_eq!(
+            run(state::TR, "/Foo CS 1 Tr /Im1 Do"),
+            (false, vec![Item::Unsupported(0)], untold.clone())
+        );
+        // A pattern fill (FILL_PATTERN is for PATHs, §4.11): nothing to
+        // report where the page does not read the fill, INCOMPLETE (once)
+        // where it does.
+        let pattern = "/pgfprgb cs 0.5 0.25 1 /pgfpat3 scn 0 0 1 RG";
+        assert_eq!(
+            run(state::STROKE, &format!("{pattern} /Im1 Do")),
+            (true, vec![blue.clone()], none.clone())
+        );
+        assert_eq!(
+            run(state::FILL, &format!("{pattern} /Im1 Do")),
+            (false, vec![Item::Unsupported(0)], untold.clone())
+        );
+        assert_eq!(
+            run(state::FILL, "/Pattern cs /pgfpat3 scn /Im1 Do").2,
+            untold
+        );
+        // A new page's state is told too, where the client's differs: the
+        // client draws every included page of an IMAGE_STATE stream from
+        // what is told, whether or not that page is drawn in another state.
+        let (flagged, told, unsupported) = run(
+            state::FILL | state::WIDTH,
+            "1 0 0 rg 4 w BT /F1 10 Tf 2 Tr (o) Tj ET 0 g 1 w 0 Tr /Im1 Do",
+        );
+        assert!(!flagged && unsupported.is_empty(), "{unsupported:?}");
+        assert_eq!(told.last(), Some(&Item::FillColor(Color(vec![0.0]))));
+        // (the glyphs' pen is LINE_STATE's; the page's is a new one's: untold)
+        assert!(
+            !told.iter().any(|i| matches!(i, Item::ImageLineState(_))),
+            "{told:?}"
+        );
+        let (_, told, _) = run(state::FILL | state::WIDTH, "4 w /Im1 Do 1 w /Im1 Do");
+        assert_eq!(
+            told.iter()
+                .filter(|i| matches!(i, Item::ImageLineState(_)))
+                .count(),
+            1
+        );
     }
 
     #[test]
