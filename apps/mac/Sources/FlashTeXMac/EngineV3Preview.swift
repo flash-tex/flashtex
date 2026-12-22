@@ -545,7 +545,7 @@ final class EngineV3PagesView: NSView {
         // view horizontally too (centred when it is outside the margin).
         let insetX = min(CaretFollow.visibleMargin, max(0, visible.width / 2 - 1))
         let offX = rect.minX < visible.minX + insetX || rect.maxX > visible.maxX - insetX
-        let top = CaretFollow.revealTop(rect: rect, page: f, visible: visible, contentHeight: bounds.height, explicit: explicit)
+        let top = CaretFollow.revealTop(rect: rect, page: frames[target.page], visible: visible, contentHeight: bounds.height, explicit: explicit)
         if offX || top != nil {
             let y = top ?? visible.minY
             var x = visible.minX
