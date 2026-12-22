@@ -2259,17 +2259,11 @@ fn an_edit_saved_while_a_cancelled_compile_runs_is_seen() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Convergence, measurement only (`crate::conv`, step 1): an edit early in
-/// a long document; the restarted run finds a page after which its state
-/// is the last complete run's, and every page after it is the old run's
-/// (the measurement checks its claim against the run's own pages).
-#[test]
-fn the_convergence_measurement_finds_a_point_that_holds() {
-    if !texlive() {
-        eprintln!("skipped: no TeX Live");
-        return;
-    }
-    let dir = scratch("conv");
+/// The host's log of three compiles of a long document, the last an edit
+/// early in it (the convergence tests below): `debug` sets
+/// `FLASHTEX_UNICODE_CONV_DEBUG`.
+fn convergence_session_log(tag: &str, debug: bool) -> String {
+    let dir = scratch(tag);
     let para = "Words and more words that fill the page, again and again, until the \
                 paragraph is long enough to break into several lines of text. ";
     let mut body = String::new();
@@ -2287,14 +2281,11 @@ fn the_convergence_measurement_finds_a_point_that_holds() {
     let sub = dir.join("run");
     let (proj, out) = project(&sub, &doc);
     let err = sub.join("host.err");
-    let h = start_with(
-        &sub,
-        &[
-            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
-            ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
-        ],
-        &err,
-    );
+    let mut env = vec![("FLASHTEX_PIN_CLOCK", "1760000000.5")];
+    if debug {
+        env.push(("FLASHTEX_UNICODE_CONV_DEBUG", "1"));
+    }
+    let h = start_with(&sub, &env, &err);
     let mut c = Client::connect(&h.sock).unwrap();
     for (id, text) in [(1, &doc), (2, &doc), (3, &edited)] {
         let mut r = request(id, &proj, &out);
@@ -2305,6 +2296,21 @@ fn the_convergence_measurement_finds_a_point_that_holds() {
     c.bye().unwrap();
     drop(h);
     let log = std::fs::read_to_string(&err).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    log
+}
+
+/// Convergence, measurement only (`crate::conv`, step 1): an edit early in
+/// a long document; the restarted run finds a page after which its state
+/// is the last complete run's, and every page after it is the old run's
+/// (the measurement checks its claim against the run's own pages).
+#[test]
+fn the_convergence_measurement_finds_a_point_that_holds() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let log = convergence_session_log("conv", true);
     let runs: Vec<&str> = log
         .lines()
         .filter(|l| l.starts_with("[conv] run:"))
@@ -2314,7 +2320,28 @@ fn the_convergence_measurement_finds_a_point_that_holds() {
         runs.iter().any(|l| l.contains("holds")),
         "no claim that holds: {runs:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Without `FLASHTEX_UNICODE_CONV_DEBUG` the host keeps no old pages to
+/// check a claim against, so its log gives the measurement's summary and
+/// no verdict: it used to call every claim "UNSOUND" (the old run's 0
+/// pages) in the log of every converged keystroke.
+#[test]
+fn without_the_debug_switch_a_claim_gets_no_verdict() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let log = convergence_session_log("conv-nodebug", false);
+    let runs: Vec<&str> = log
+        .lines()
+        .filter(|l| l.starts_with("[conv] run:"))
+        .collect();
+    assert!(
+        runs.iter().any(|l| l.contains("claim Some")),
+        "no claim: {log}"
+    );
+    assert!(!log.contains("UNSOUND"), "{log}");
 }
 
 /// The convergence jump (`crate::conv`): an edit early in a long document
