@@ -1223,17 +1223,34 @@ impl Engine {
                     .iter()
                     .filter(|f| f.path == *p)
                     .collect();
-                if reads.is_empty() {
+                // A file open at a persisted S₀ (the main file) was opened
+                // in the process that saved it: this journal, which starts
+                // at S₀ (`open_s0`: `reads` (0, 0, 0)), does not list that
+                // read. It is read all the same (#2705: taken as unread, an
+                // edit after the first paragraph left the last page valid,
+                // and the edit never reached the PDF).
+                let unlisted = self.s0.as_ref().is_some_and(|s0| {
+                    s0.reads.0 == 0
+                        && s0.rec.files.iter().any(|f| {
+                            matches!(&f.stream, crate::system::Stream::In { path, .. } if path == p)
+                        })
+                });
+                if reads.is_empty() && !unlisted {
                     continue;
                 }
                 let open = ck.rec.files.iter().find_map(|f| match &f.stream {
                     crate::system::Stream::In { path, offset } if path == p => Some(*offset),
                     _ => None,
                 });
+                // read once, by the reader open there (the unlisted one: no
+                // other read since S₀), and only up to before the change
+                let once = if unlisted {
+                    reads.is_empty()
+                } else {
+                    reads.len() == 1 && reads[0].closed_at.is_none()
+                };
                 let ok = match (open, first) {
-                    (Some(off), Some(d)) => {
-                        off <= *d && reads.len() == 1 && reads[0].closed_at.is_none()
-                    }
+                    (Some(off), Some(d)) => off <= *d && once,
                     _ => false,
                 };
                 if !ok {
