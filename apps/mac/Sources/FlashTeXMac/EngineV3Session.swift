@@ -509,8 +509,14 @@ final class EngineV3Session {
     /// host fails (`phase` `.failed`, no DONE comes) (ProjectWindows' restore order).
     @ObservationIgnored var afterNextDone: (() -> Void)?
 
+    /// The window closed (`end`): nothing starts a host for it again
+    /// (#2717). An outside edit of an included file restarted a ~200 MB
+    /// host and compiled the whole document for every closed window.
+    @ObservationIgnored private(set) var ended = false
+
     /// Starts the host (once) and compiles the model's documents.
     func start(model: ShellModel) {
+        guard !ended else { return }
         self.model = model
         if startHeld {
             // Held (restore order): the stored pages now, the host later.
@@ -754,6 +760,7 @@ final class EngineV3Session {
     /// project copy (`EngineV3Mirror.release`), so reopening the project in
     /// this run takes it over and compiles from its S₀, not from the format.
     func end() {
+        ended = true
         let copy = project, host = self.host
         stop()
         project = nil

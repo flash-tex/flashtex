@@ -720,6 +720,12 @@ final class ProjectDocuments {
         return out
     }
 
+    /// The window closed (#2717): no unopened include is watched any more.
+    func stopWatching() { rearmImplicitWatchers([:]) }
+
+    /// The unopened includes watched now (tests).
+    var implicitWatcherCount: Int { implicitWatchers.count }
+
     /// Keeps exactly one `DocumentWatcher` per path the last
     /// `implicitClosureDocuments()` pass considered (including one whose read
     /// failed — a symlink or size violation a later edit might fix, or a file

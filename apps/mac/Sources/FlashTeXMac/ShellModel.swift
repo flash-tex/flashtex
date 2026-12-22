@@ -1121,8 +1121,6 @@ final class ShellModel {
     /// Whether Export PDF… and Print… are enabled: the engine's export.
     var exportAvailable: Bool { engineV3Enabled && engineV3.exportAvailable }
 
-    /// An unopened file the project reads changed on disk (ProjectDocuments'
-    /// include watchers): the engine compiles again.
     /// ⌘W (#2719): detaches the active tab, as its × button does, when it
     /// is not the entry and other tabs are open; returns whether ⌘W was
     /// taken (a refusal, such as unsaved edits, is shown, and the window
@@ -1140,6 +1138,18 @@ final class ShellModel {
         return true
     }
 
+    /// Its window closed (ProjectWindows.closed, #2717): the watchers stop
+    /// and the engine session ends for good, so an outside edit of an
+    /// included file no longer starts a host and a whole-document compile
+    /// for a window that is gone.
+    func windowClosed() {
+        project.stopWatching()
+        manifest.stopWatching()
+        engineV3.end()
+    }
+
+    /// An unopened file the project reads changed on disk (ProjectDocuments'
+    /// include watchers): the engine compiles again.
     func implicitFilesChanged() {
         if engineV3Enabled { engineV3.compileNow(model: self, reason: "files") }
     }
