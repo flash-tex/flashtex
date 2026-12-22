@@ -78,6 +78,26 @@ enum CaretFollow {
         return max(visibleMargin, min(wanted, max(0, (viewportHeight - targetHeight) / 2)))
     }
 
+    /// The pane's new top (document coordinates, y down) that reveals
+    /// `rect`, a target on the page laid out at `page`, or nil when it needs
+    /// no vertical scroll: a target outside the comfort band (the viewport
+    /// inset by `visibleMargin`) comes in with `revealInset` of room. An
+    /// explicit request (⌘⇧J, a link) on a page the pane can hold whole shows
+    /// that whole page, centred, unless it is in view already: a slide, where
+    /// the room alone left the rest of the slide below the edge (#2800).
+    static func revealTop(rect: CGRect, page: CGRect, visible: CGRect, contentHeight: CGFloat, explicit: Bool) -> CGFloat? {
+        let maxY = max(0, contentHeight - visible.height)
+        if explicit, page.height <= visible.height {
+            if page.minY >= visible.minY - 0.5, page.maxY <= visible.maxY + 0.5 { return nil }
+            return min(max(page.midY - visible.height / 2, 0), maxY)
+        }
+        let inset = min(visibleMargin, max(0, visible.height / 2 - 1))
+        guard rect.minY < visible.minY + inset || rect.maxY > visible.maxY - inset else { return nil }
+        let room = revealInset(viewportHeight: visible.height, targetHeight: rect.height)
+        let y = rect.minY < visible.minY + inset ? rect.minY - room : rect.maxY + room - visible.height
+        return min(max(y, 0), maxY)
+    }
+
     /// Animate a hop of at most this many viewport heights; a longer jump is
     /// instant (animating pages of distance is exactly where scroll animation
     /// drops frames, and nobody reads the blur).
