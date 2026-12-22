@@ -648,8 +648,27 @@ final class ProjectDocuments {
         for path in discoverClosure().paths where !open.contains(path) {
             if case .file(let url) = Self.rootedFile(path, under: root) { urls[path] = url }
         }
+        addBibliographies(declaredIn: model.documents.map(\.text), open: open, root: root, to: &urls)
         rearmImplicitWatchers(urls)
     }
+
+    /// The `.bib` files `texts` declare (`\bibliography{refs}`,
+    /// `\addbibresource{refs.bib}`) that are not open, for the watchers
+    /// (#2716): an outside edit of the bibliography recompiles, and the
+    /// host reruns bibtex, as an edit of an unopened include does. Only
+    /// the include tree was watched, so a changed `.bib` waited for ⌘B.
+    private func addBibliographies(declaredIn texts: [String], open: Set<String>, root: URL, to urls: inout [String: URL]) {
+        for text in texts {
+            for name in BibScanner.declaredBibliographies(in: text) {
+                guard let path = try? ProjectIncludes.normalize(name), !open.contains(path), urls[path] == nil,
+                      case .file(let url) = Self.rootedFile(path, under: root) else { continue }
+                urls[path] = url
+            }
+        }
+    }
+
+    /// The paths the implicit watchers watch now (tests).
+    var implicitWatchedPaths: [String] { implicitWatchers.keys.sorted() }
 
     func implicitClosureDocuments() -> [ImplicitDocument] {
         guard let root = projectRoot else { rearmImplicitWatchers([:]); return [] }
@@ -666,6 +685,7 @@ final class ProjectDocuments {
                   let text = String(exactUTF8: data) else { continue }
             out.append(ImplicitDocument(path: path, text: text))
         }
+        addBibliographies(declaredIn: model.documents.map(\.text) + out.map(\.text), open: open, root: root, to: &urls)
         rearmImplicitWatchers(urls)
         // The package inputs (ProjectManifest.swift): the root's own
         // `.sty`/`.cls` files and the manifest's `texinputs`, after the

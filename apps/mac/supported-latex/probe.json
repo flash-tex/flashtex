@@ -341,6 +341,9 @@
    "DeclareSizeFunction": {
     "d": "macro:#1#2->\\@namedef {s@fct@#1}{#2}"
    },
+   "DeclareStrongEmphSequence": {
+    "d": "macro:#1->\\protected@edef \\strongfontdeclare@clist {\\zap@space #1, \\@empty \\strongemforce \\strongemreset }"
+   },
    "DeclareSymbolFont": {
     "d": "macro:#1#2#3#4#5->\\def \\reserved@a {\\DeclareSymbolFont@m@dropped {#1}{#2}{#3}}\\edef \\reserved@b {#4}\\series@maybe@drop@one@m \\reserved@b \\reserved@b \\expandafte"
    },
@@ -355,6 +358,9 @@
    },
    "DeclareTemplateInterface": {
     "d": "\\protected\\long macro:#1#2#3#4->\\__template_declare_template_keys:nnnn {#1}{#2}{#3}{#4}"
+   },
+   "DeclareTemplateInterfaceEquivalents": {
+    "d": "\\protected macro:->\\__cmd_start:nNNnnn {+m+mo+m}\\DeclareTemplateInterfaceEquivalents  \\DeclareTemplateInterfaceEquivalents code {\\__cmd_grab_m_long:w \\__cmd_gra"
    },
    "DeclareTextAccent": {
     "d": "macro:#1#2#3->\\DeclareTextCommand #1{#2}{\\add@accent {#3}}"
@@ -441,7 +447,7 @@
     "d": "\\long macro:#1->\\cs_if_exist_use:cF {exp_args:N#1}{\\msg_expandable_error:nnn {kernel}{unknown-arg-expansion}{#1}}"
    },
    "ExplLoaderFileDate": {
-    "d": "macro:->2026-09-09"
+    "d": "macro:->2026-11-26"
    },
    "ExplSyntaxOff": {
     "d": "\\protected\\long macro:->"
@@ -733,7 +739,7 @@
     "d": "\\mathchar\"23D"
    },
    "IncludeInRelease": {
-    "d": "macro:#1->\\if@includeinrelease \\PackageError {latexrelease}{mis-matched IncludeInRelease}{There is an \\string \\EndIncludeRelease \\space missing}\\@includeinrelea"
+    "d": "macro:#1->\\if@includeinrelease \\PackageError {latexrelease}{mis-matched IncludeInRelease}{There is an \\noexpand \\EndIncludeInRelease missing}\\@includeinreleasef"
    },
    "IndentBox": {
     "d": "\\char\"20"
@@ -939,7 +945,7 @@
     "d": "\\mathchar\"700A"
    },
    "OmitIndent": {
-    "d": "\\long macro:->\\box_gclear:N \\g_para_indent_box "
+    "d": "\\protected\\long macro:->\\mode_if_vertical:TF {\\noindent }{\\box_gclear:N \\g_para_indent_box }"
    },
    "OptionNotUsed": {
     "d": "macro:->\\ifx \\@currext \\@clsextension \\xdef \\@unusedoptionlist {\\ifx \\@unusedoptionlist \\@empty \\else \\@unusedoptionlist ,\\fi \\expandafter \\@remove@eq@value \\Cu"
@@ -1125,6 +1131,9 @@
    "SaveLastSkip": {
     "d": "macro:->\\let \\RestoreLastSkip \\relax \\ifvmode \\ifdim \\lastskip =\\z@ \\ifnum \\lastnodetype =11\\let \\RestoreLastSkip \\nobreak \\else \\let \\RestoreLastSkip \\relax \\f"
    },
+   "SetCurrentKnownTemplateKeys": {
+    "d": "\\protected\\long macro:#1->\\exp_args:NVV \\__template_keys_set_known:nnn \\l__template_current_type_tl \\l__template_current_template_tl {#1}"
+   },
    "SetDefaultHookLabel": {
     "d": "\\protected macro:->\\__cmd_start_optimized: \\SetDefaultHookLabel code "
    },
@@ -1132,7 +1141,7 @@
     "d": "\\protected macro:->\\__cmd_start:nNNnnn {O{\\@currname }+m}\\SetKeys  \\SetKeys code {\\__cmd_grab_D:w []\\__cmd_grab_m_long:w }{{\\prg_do_nothing: \\@currname }{\\prg_d"
    },
    "SetKnownTemplateKeys": {
-    "d": "\\protected\\long macro:#1#2#3->\\tl_if_empty:oTF {#3}{\\tl_set_eq:NN \\UnusedTemplateKeys \\c_empty_tl }{\\keys_set_known:noN {template/#1/#2}{#3}\\UnusedTemplateKeys "
+    "d": "\\protected\\long macro:#1#2#3->\\__template_keys_set_known:nnn {#1}{#2}{#3}"
    },
    "SetMathAlphabet": {
     "d": "macro:#1#2#3#4#5#6->\\@tempswafalse \\edef \\reserved@b {#3}\\def \\cdp@elt ##1##2##3##4{\\def \\reserved@c {##1}\\ifx \\reserved@b \\reserved@c \\@tempswatrue \\fi }\\cdp@l"
@@ -1144,7 +1153,7 @@
     "d": "macro:#1#2#3#4#5#6->\\def \\reserved@a {\\SetSymbolFont@m@dropped {#1}{#2}{#3}{#4}}\\edef \\reserved@b {#5}\\series@maybe@drop@one@m \\reserved@b \\reserved@b \\expandaf"
    },
    "SetTemplateKeys": {
-    "d": "\\protected\\long macro:#1#2#3->\\tl_if_empty:oF {#3}{\\keys_set:no {template/#1/#2}{#3}}"
+    "d": "\\protected\\long macro:#1#2#3->\\__template_keys_set:nnn {#1}{#2}{#3}"
    },
    "ShipoutBox": {
     "d": "\\char\"2D"
@@ -1294,7 +1303,7 @@
     "d": "macro:->\\r a"
    },
    "abovecaptionskip": {
-    "d": "\\skip49"
+    "d": "\\skip50"
    },
    "abovedisplayshortskip": {
     "d": "\\abovedisplayshortskip"
@@ -1461,7 +1470,7 @@
     "d": "\\begingroup"
    },
    "belowcaptionskip": {
-    "d": "\\skip50"
+    "d": "\\skip51"
    },
    "belowdisplayshortskip": {
     "d": "\\belowdisplayshortskip"
@@ -1569,7 +1578,7 @@
     "d": "macro:->\\vspace \\bigskipamount "
    },
    "bigskipamount": {
-    "d": "\\skip26"
+    "d": "\\skip27"
    },
    "bigsqcup": {
     "d": "\\mathchar\"1346"
@@ -1917,10 +1926,10 @@
     "d": "macro:->.5"
    },
    "dblfloatsep": {
-    "d": "\\skip41"
+    "d": "\\skip42"
    },
    "dbltextfloatsep": {
-    "d": "\\skip42"
+    "d": "\\skip43"
    },
    "dbltopfraction": {
     "d": "macro:->.7"
@@ -2349,7 +2358,7 @@
     "d": "macro:->\\@tempswatrue \\@fileswtrue \\@ifnextchar [\\filec@ntents@opt \\filec@ntents "
    },
    "fill": {
-    "d": "\\skip28"
+    "d": "\\skip29"
    },
    "finalhyphendemerits": {
     "d": "\\finalhyphendemerits"
@@ -2364,7 +2373,7 @@
     "d": "macro:->.5"
    },
    "floatsep": {
-    "d": "\\skip38"
+    "d": "\\skip39"
    },
    "flushbottom": {
     "d": "macro:->\\protect \\flushbottom  ",
@@ -2380,7 +2389,7 @@
     "d": "macro:->LaTeX2e"
    },
    "fmtversion": {
-    "d": "macro:->2026-06-01"
+    "d": "macro:->2026-11-01"
    },
    "fnsymbol": {
     "d": "macro:#1->\\expandafter \\@fnsymbol \\csname c@#1\\endcsname "
@@ -2768,7 +2777,7 @@
     "d": "\\long macro:#1->\\tex_the:D \\__int_eval:w #1\\__int_eval_end: "
    },
    "intextsep": {
-    "d": "\\skip40"
+    "d": "\\skip41"
    },
    "intop": {
     "d": "\\mathchar\"1352"
@@ -2793,7 +2802,7 @@
     "d": "macro:->\\ifnum \\@itemdepth >\\thr@@ \\@toodeep \\else \\advance \\@itemdepth \\@ne \\edef \\@itemitem {labelitem\\romannumeral \\the \\@itemdepth }\\expandafter \\list \\csna"
    },
    "itemsep": {
-    "d": "\\skip33"
+    "d": "\\skip34"
    },
    "iterate": {
     "d": "\\relax"
@@ -3149,10 +3158,10 @@
     "d": "macro:#1->\\edef \\reserved@a {\\endgroup \\setbox #1\\hbox {\\begingroup \\aftergroup }\\def \\noexpand \\@currenvir {\\@currenvir }\\def \\noexpand \\@currenvline {\\on@line"
    },
    "ltcmddate": {
-    "d": "macro:->2026-04-26"
+    "d": "macro:->2026-07-28"
    },
    "ltcmdversion": {
-    "d": "macro:->v1.3l"
+    "d": "macro:->v1.3n"
    },
    "magstep": {
     "d": "macro:#1->\\ifcase #1 \\@m \\or 1200\\or 1440\\or 1728\\or 2074\\or 2488\\fi \\relax "
@@ -3374,7 +3383,7 @@
     "d": "macro:->\\vspace \\medskipamount "
    },
    "medskipamount": {
-    "d": "\\skip25"
+    "d": "\\skip26"
    },
    "medspace": {
     "d": "macro:->\\x@protect \\:\\protect \\:  "
@@ -3850,7 +3859,7 @@
     "d": "\\parindent"
    },
    "parsep": {
-    "d": "\\skip34"
+    "d": "\\skip35"
    },
    "parshape": {
     "d": "\\parshape"
@@ -3871,7 +3880,7 @@
     "d": "\\partokencontext"
    },
    "partopsep": {
-    "d": "\\skip32"
+    "d": "\\skip33"
    },
    "pdffilesize": {
     "d": "\\pdffilesize"
@@ -4379,7 +4388,7 @@
     "d": "macro:->\\vspace \\smallskipamount "
    },
    "smallskipamount": {
-    "d": "\\skip24"
+    "d": "\\skip25"
    },
    "smash": {
     "d": "macro:->\\protect \\smash  ",
@@ -4474,6 +4483,21 @@
    },
    "string": {
     "d": "\\string"
+   },
+   "strongem": {
+    "d": "macro:->\\protect \\strongem  ",
+    "s": "macro:->\\@nomath \\strongem \\edef \\strong@currfont {\\csname \\curr@fontshape /\\f@size \\endcsname }\\expandafter \\do@strongfont@update \\strongfontdeclare@clist \\do@"
+   },
+   "strongemforce": {
+    "d": "\\protected macro:->\\def \\strongem@force {/}"
+   },
+   "strongemph": {
+    "d": "macro:->\\protect \\strongemph  ",
+    "s": "\\long macro:#1->\\ifmmode \\nfss@text {\\strongem #1}\\else \\hmode@bgroup \\text@command {#1}\\strongem \\check@icl #1\\check@icr \\expandafter \\egroup \\fi "
+   },
+   "strongemreset": {
+    "d": "macro:->\\protect \\strongemreset  ",
+    "s": "macro:->\\bfseries \\upshape \\ulcshape "
    },
    "strut": {
     "d": "macro:->\\protect \\strut  ",
@@ -4784,7 +4808,7 @@
     "d": "macro:->\\?-cmd \\textfiveoldstyle \\?\\textfiveoldstyle "
    },
    "textfloatsep": {
-    "d": "\\skip39"
+    "d": "\\skip40"
    },
    "textflorin": {
     "d": "macro:->\\?-cmd \\textflorin \\?\\textflorin "
@@ -5252,7 +5276,7 @@
     "d": "\\dimen117"
    },
    "topsep": {
-    "d": "\\skip31"
+    "d": "\\skip32"
    },
    "topskip": {
     "d": "\\topskip"
@@ -5376,7 +5400,7 @@
    },
    "underline": {
     "d": "macro:->\\protect \\underline  ",
-    "s": "\\long macro:#1->\\relax \\ifmmode \\@@underline {#1}\\else $\\@@underline {\\hbox {#1}}\\m@th $\\relax \\fi "
+    "s": "\\long macro:#1->\\relax \\ifmmode \\expandafter \\@@underline \\else \\expandafter \\underline@text \\fi {#1}"
    },
    "unexpanded": {
     "d": "\\unexpanded"
@@ -5647,7 +5671,7 @@
   ]
  },
  "oracle": {
-  "tlpdb_sha256": "50f564d8438549d29274e29cd9cfb4cdad2caa65d32517a2390c6d6f4472ab00",
+  "tlpdb_sha256": "cd45bcfe3bf6513bceea3f6a3d0261b849d9c9dcd0e9055dbfca724d8b37f31f",
   "version": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)"
  },
  "packages": {
@@ -5708,7 +5732,7 @@
      "d": "macro:->\\relax "
     },
     "AlCapHSkip": {
-     "d": "\\skip62"
+     "d": "\\skip63"
     },
     "AlCapNameFnt": {
      "d": "macro:->\\relax "
@@ -5717,7 +5741,7 @@
      "d": "\\long macro:#1->\\textnormal {#1}\\unskip "
     },
     "AlCapSkip": {
-     "d": "\\skip61"
+     "d": "\\skip62"
     },
     "AlCapSty": {
      "d": "\\long macro:#1->\\textnormal {\\textbf {#1}}\\unskip "
@@ -6140,13 +6164,13 @@
      "d": "macro:->\\procedureautorefname "
     },
     "algoheightrule": {
-     "d": "\\skip67"
+     "d": "\\skip68"
     },
     "algoheightruledefault": {
-     "d": "\\skip66"
+     "d": "\\skip67"
     },
     "algomargin": {
-     "d": "\\skip58"
+     "d": "\\skip59"
     },
     "algorithmautorefname": {
      "d": "macro:->algorithm"
@@ -6158,13 +6182,13 @@
      "d": "macro:->Algorithm"
     },
     "algoskipindent": {
-     "d": "\\skip63"
+     "d": "\\skip64"
     },
     "algotitleheightrule": {
-     "d": "\\skip69"
+     "d": "\\skip70"
     },
     "algotitleheightruledefault": {
-     "d": "\\skip68"
+     "d": "\\skip69"
     },
     "algowidth": {
      "d": "\\dimen151"
@@ -6324,25 +6348,25 @@
      "d": "macro:#1#2->\\lowercase {\\def \\@tempa {#2}}\\@ifundefined {@tempswa\\@tempa }{\\PackageError {ifthen}{You can only set a boolean to `true' or `false'}\\@ehc }{\\@ifun"
     },
     "skipalgocfslide": {
-     "d": "\\skip59"
+     "d": "\\skip60"
     },
     "skiphlne": {
-     "d": "\\skip55"
-    },
-    "skiplength": {
-     "d": "\\skip57"
-    },
-    "skiplinenumber": {
-     "d": "\\skip53"
-    },
-    "skiprule": {
-     "d": "\\skip54"
-    },
-    "skiptext": {
      "d": "\\skip56"
     },
+    "skiplength": {
+     "d": "\\skip58"
+    },
+    "skiplinenumber": {
+     "d": "\\skip54"
+    },
+    "skiprule": {
+     "d": "\\skip55"
+    },
+    "skiptext": {
+     "d": "\\skip57"
+    },
     "skiptotal": {
-     "d": "\\skip52"
+     "d": "\\skip53"
     },
     "smaller": {
      "c": "\\long macro:[#1]->\\relsize {-#1}",
@@ -6490,7 +6514,7 @@
      "d": "macro:->\\textbf {if}"
     },
     "algorithmicindent": {
-     "d": "\\skip52"
+     "d": "\\skip53"
     },
     "algorithmicinputs": {
      "d": "macro:->\\textbf {inputs}"
@@ -7091,10 +7115,10 @@
      "d": "\\long macro:#1->\\mskip #1\\relax "
     },
     "multlinegap": {
-     "d": "\\skip52"
+     "d": "\\skip53"
     },
     "multlinetaggap": {
-     "d": "\\skip53"
+     "d": "\\skip54"
     },
     "nobreakdash": {
      "d": "macro:->\\leavevmode \\toks@ \\@emptytoks \\def \\@tempa ##1{\\toks@ \\@xp {\\the \\toks@ -}\\FN@ \\next@ }\\DN@ {\\ifx \\@let@token -\\@xp \\@tempa \\else \\setboxz@h {\\the \\tok"
@@ -8145,7 +8169,7 @@
      "d": "\\dimen152"
     },
     "extratabsurround": {
-     "d": "\\skip51"
+     "d": "\\skip52"
     },
     "firsthline": {
      "d": "macro:->\\multicolumn 1{@{}c@{}}{\\global \\backup@length \\ht \\@arstrutbox \\global \\advance \\backup@length \\dp \\@arstrutbox \\global \\advance \\backup@length \\arrayr"
@@ -8367,7 +8391,7 @@
     },
     "babelsublr": {
      "d": "macro:->\\protect \\babelsublr  ",
-     "s": "\\long macro:#1->\\leavevmode {\\bbl@textdir \\z@ #1}"
+     "s": "\\long macro:#1->\\leavevmode {\\bbl@sublr {#1}}"
     },
     "babeltags": {
      "d": "\\long macro:#1->\\edef \\bbl@tempa {\\zap@space #1 \\@empty }\\def \\bbl@tempb ##1=##2\\@@ {\\edef \\bbl@tempc {\\noexpand \\newcommand \\expandafter \\noexpand \\csname ##1\\"
@@ -9121,7 +9145,7 @@
      "d": "\\dimen152"
     },
     "extratabsurround": {
-     "d": "\\skip51"
+     "d": "\\skip52"
     },
     "firsthline": {
      "d": "macro:->\\multicolumn 1{@{}c@{}}{\\global \\backup@length \\ht \\@arstrutbox \\global \\advance \\backup@length \\dp \\@arstrutbox \\global \\advance \\backup@length \\arrayr"
@@ -9181,7 +9205,7 @@
      "d": "\\long macro:#1#2->\\enit@toks {#2}\\expandafter \\edef \\csname enit@align@#1\\endcsname {\\def \\noexpand \\enit@align ####1{\\nobreak \\the \\enit@toks }}"
     },
     "labelindent": {
-     "d": "\\skip51"
+     "d": "\\skip52"
     },
     "newlist": {
      "d": "macro:->\\enit@newlist \\newenvironment "
@@ -10037,7 +10061,7 @@
      "d": "macro:->0.4pt"
     },
     "headwidth": {
-     "d": "\\skip51"
+     "d": "\\skip52"
     },
     "ifbotfloat": {
      "d": "\\long macro:#1#2->\\ifx \\f@nch@botfloat \\@empty #2\\else #1\\fi "
@@ -15649,16 +15673,16 @@
      "d": "\\count284"
     },
     "LTleft": {
-     "d": "\\skip51"
+     "d": "\\skip52"
     },
     "LTpost": {
-     "d": "\\skip54"
+     "d": "\\skip55"
     },
     "LTpre": {
-     "d": "\\skip53"
+     "d": "\\skip54"
     },
     "LTright": {
-     "d": "\\skip52"
+     "d": "\\skip53"
     },
     "endfirsthead": {
      "d": "macro:->\\LT@end@hd@ft \\LT@firsthead "
@@ -15744,7 +15768,7 @@
      "d": "\\dimen152"
     },
     "extratabsurround": {
-     "d": "\\skip51"
+     "d": "\\skip52"
     },
     "firsthline": {
      "d": "macro:->\\multicolumn 1{@{}c@{}}{\\global \\backup@length \\ht \\@arstrutbox \\global \\advance \\backup@length \\dp \\@arstrutbox \\global \\advance \\backup@length \\arrayr"
@@ -16178,10 +16202,10 @@
      "d": "\\long macro:#1->\\mskip #1\\relax "
     },
     "multlinegap": {
-     "d": "\\skip55"
+     "d": "\\skip56"
     },
     "multlinetaggap": {
-     "d": "\\skip56"
+     "d": "\\skip57"
     },
     "newcases": {
      "d": "macro:#1#2#3#4#5#6->\\newenvironment {#1}{\\MT_start_cases:nnnn {#2}{#3}{#4}{#5}}{\\MH_end_cases: \\right #6}"
@@ -16218,7 +16242,7 @@
      "d": "macro:->:"
     },
     "origjot": {
-     "d": "\\skip57"
+     "d": "\\skip58"
     },
     "overbracket": {
      "d": "macro:->\\@ifnextchar [{\\MT_overbracket_I:w }{\\MT_overbracket_I:w [\\l_MT_bracketheight_fdim ]}"
@@ -17149,7 +17173,7 @@
      "d": "\\dimen156"
     },
     "multicolbaselineskip": {
-     "d": "\\skip52"
+     "d": "\\skip53"
     },
     "multicolmindepthstring": {
      "d": "macro:->p"
@@ -17164,7 +17188,7 @@
      "d": "macro:#1->\\col@number #1\\relax \\ifnum \\col@number <\\tw@ \\PackageWarning {multicol}{Using `\\number \\col@number ' columns doesn't seem a good idea."
     },
     "multicolsep": {
-     "d": "\\skip51"
+     "d": "\\skip52"
     },
     "multicoltolerance": {
      "d": "\\count288"
@@ -17265,7 +17289,7 @@
      "d": "macro:->"
     },
     "bibhang": {
-     "d": "\\skip51"
+     "d": "\\skip52"
     },
     "bibinfo": {
      "d": "macro:#1->\\expandafter \\let \\expandafter \\@tempa \\csname bibinfo@X@#1\\endcsname \\@ifx {\\@tempa \\relax }{\\@firstofone }{\\@tempa }"
@@ -17305,7 +17329,7 @@
      "d": "macro:->\\section *{\\refname \\@mkboth {\\MakeUppercase {\\refname }}{\\MakeUppercase {\\refname }}}"
     },
     "bibsep": {
-     "d": "\\skip52"
+     "d": "\\skip53"
     },
     "citealp": {
      "d": "macro:->\\protect \\citealp  ",
@@ -17513,10 +17537,10 @@
      "d": "\\protected macro:->\\leavevmode \\@ifstar {\\Gscale@@box \\totalheight }{\\Gscale@@box \\height }"
     },
     "rotFPbot": {
-     "d": "\\skip52"
+     "d": "\\skip53"
     },
     "rotFPtop": {
-     "d": "\\skip51"
+     "d": "\\skip52"
     },
     "rotate": {
      "d": "macro:#1->\\leavevmode \\Grot@setangle {#1}\\setbox \\z@ \\color@hbox \\ignorespaces "
@@ -18339,22 +18363,22 @@
      "d": "macro:->\\footnotesize "
     },
     "subfigbottomskip": {
-     "d": "\\skip53"
+     "d": "\\skip54"
     },
     "subfigcapmargin": {
      "d": "\\dimen152"
     },
     "subfigcapskip": {
-     "d": "\\skip52"
+     "d": "\\skip53"
     },
     "subfigcaptopadj": {
      "d": "\\dimen151"
     },
     "subfiglabelskip": {
-     "d": "\\skip54"
+     "d": "\\skip55"
     },
     "subfigtopskip": {
-     "d": "\\skip51"
+     "d": "\\skip52"
     },
     "subfigure": {
      "d": "macro:->\\bgroup \\let \\subfig@oldlabel =\\label \\let \\label =\\subfloat@label \\@nameuse {if\\@captype topcap}\\else \\advance \\@nameuse {c@\\@captype }\\@ne \\fi \\refste"
@@ -18411,7 +18435,7 @@
      "d": "\\dimen152"
     },
     "extratabsurround": {
-     "d": "\\skip51"
+     "d": "\\skip52"
     },
     "firsthline": {
      "d": "macro:->\\multicolumn 1{@{}c@{}}{\\global \\backup@length \\ht \\@arstrutbox \\global \\advance \\backup@length \\dp \\@arstrutbox \\global \\advance \\backup@length \\arrayr"
