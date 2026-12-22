@@ -397,6 +397,18 @@ enum NewFilePath {
     }
 
     /// The `\input{…}` (or `\usepackage{…}`) line inserted at the caret, on its own line.
+    /// Where a reference goes for a caret at `byte`: the caret itself at
+    /// the start or end of a line, else the end of its line (#2718: with
+    /// the caret inside `\input{chapters/part}` the insert split the
+    /// argument and the compile failed). Byte offsets.
+    static func lineBoundary(in text: String, atByte byte: Int) -> Int {
+        let u = Array(text.utf8)
+        guard byte > 0, byte < u.count, u[byte - 1] != 0x0A, u[byte] != 0x0A else { return min(max(byte, 0), u.count) }
+        var end = byte
+        while end < u.count, u[end] != 0x0A { end += 1 }
+        return end
+    }
+
     static func referenceText(for path: String, kind: ProjectIncludes.Kind = .input, into text: String, atByte byte: Int) -> String {
         Insertion.insertionText(referenceCommand(for: path, kind: kind) ?? "", into: text, atByte: byte)
     }
@@ -648,7 +660,9 @@ extension ProjectDocuments {
     func insertReferenceAtCaret(to path: String, kind: ProjectIncludes.Kind = .input) -> String? {
         if model.pendingEdit != nil { return "another edit is still pending in the editor" }
         let text = model.activeText
-        guard let byte = model.caretByte, let ns = text.nsRange(utf8Bytes: .init(path: model.activePath, startByte: byte, endByte: byte)) else {
+        guard let caret = model.caretByte else { return "the caret is not at a valid position" }
+        let byte = NewFilePath.lineBoundary(in: text, atByte: caret)
+        guard let ns = text.nsRange(utf8Bytes: .init(path: model.activePath, startByte: byte, endByte: byte)) else {
             return "the caret is not at a valid position"
         }
         model.pendingEdit = .init(path: model.activePath, nsRange: ns,
@@ -686,7 +700,14 @@ extension ProjectDocuments {
         guard let path = MissingIncludeFix.path(for: argument) else {
             return noteCreate(.refused("cannot create a file for \\input{\(argument)}: not a rooted path"))
         }
-        return await createDocument(path, text: "", role: .included(from: from))
+        let outcome = await createDocument(path, text: "", role: .included(from: from))
+        guard case .created(let created) = outcome else { return outcome }
+        // You create the file to write it (#2714): it becomes the active
+        // tab, and a compile clears the "No file ch7.tex" problem, which
+        // otherwise stayed until the first keystroke in the new file.
+        switchDocument(to: created)
+        if model.engineV3Enabled { model.engineV3.compileNow(model: model, reason: "files") }
+        return outcome
     }
 
     // MARK: rename / delete
