@@ -259,8 +259,9 @@ without leaving the app, or open an existing `.tex` file.
   auto-indents and closes `\begin{env}` with the matching `\end{env}`.
 - **Find** (⌘F / ⌘⌥F): AppKit's native find bar in the source editor —
   incremental search as you type, with a Replace row (⌘⌥F) whose replacements
-  are one undoable edit. Find Next/Previous have no key equivalent (Return /
-  Shift-Return in the find bar's own field do the same); **⌘E** sets the
+  are one undoable edit. **⌘G** / **⌘⇧G** find the next / previous match,
+  from the find bar's field or from the text (Return / Shift-Return in the
+  find bar's own field do the same); **⌘E** sets the
   current selection as the search string, **⌘J** re-centers it in view. The
   find bar searches the active file only.
 - **Environments**: a caret on `\begin{X}` or `\end{X}` highlights both ends
@@ -599,6 +600,7 @@ you trust.
 | Tab / ⇧Tab | Otherwise: indent / outdent the touched line(s) |
 | ⌘⇧Space | Signature help for the command whose argument the caret is in |
 | ⌘F / ⌘⌥F | Find… / Find and Replace… (native find bar in the editor) |
+| ⌘G / ⌘⇧G | Find next / previous match of the find bar's search |
 | ⌘E / ⌘J | Use selection for Find / jump to (center) the current selection |
 | ⌘/ | Comment or uncomment the selected lines |
 | ⌘-click / ⌘⇧D | Go to matching `\label`↔`\ref`, `\begin`↔`\end`, open `\input` file |
@@ -623,7 +625,7 @@ you trust.
 | Edit › Open Capture Proposal… | Open a capture proposal file (review sheet; Return approves) |
 | ⌘⇧I | Toggle the Captures inspector (iPad captures, proposals, Insert at caret) |
 | ⌘⇧U | Submit sample capture… (PNG/JPEG through the bridge) |
-| ⌘⇧G | Convert the latest received capture |
+| ⌘⌥G | Convert the latest received capture |
 | Edit › Restore Discarded Buffer | Bring back text discarded when opening another file |
 | File › Resolve On-Disk Conflict… / Reload From Disk… / Restore Unsaved Snapshot… | File-state recovery (see *Projects*) |
 | View › Show Preview Debug Status | Status word and display-list identity in the preview header |
