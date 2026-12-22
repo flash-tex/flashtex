@@ -6449,6 +6449,29 @@ fn spans_follow_a_file_saved_as_a_compile_starts() {
     }
 }
 
+/// [`spans_into_the_engines_own_outputs_do_not_move`] for a file a tool
+/// the run executes writes: imakeidx's `\write18` makeindex, whose `.ind`
+/// beside the sources the host kept as a user's text. The edit fuzz (lane
+/// fuzz-2) found the index page's span at line 26 of `main.ind` against a
+/// scratch compile's 22.
+#[test]
+fn spans_into_a_tools_output_do_not_move() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let steps = r#"
+{"file":"part.tex","at":491,"delete":1243,"insert":"","wire":true}
+{"revert":0}
+{"file":"part.tex","at":368,"delete":0,"insert":"m","wire":false}
+"#;
+    let src = manifest.join("tests/fuzz-fixtures/imakeidx-tikz");
+    if let Err(e) = edit_fuzz::replay_interleaved_in_place(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+}
+
 /// The output directory the project's own (the `.aux` and `.toc` beside
 /// the sources, pdflatex's default): the engine's outputs are no user
 /// texts, whose spans move with their lines (`move_spans`). The edit fuzz
