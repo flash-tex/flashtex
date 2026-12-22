@@ -322,6 +322,7 @@ impl Globals {
         // §233
         self.nest_ptr = 0i32;
         self.max_nest_stack = 0i32;
+        self.pk_nest_stack = 0i32;
         self.cur_list.mode_field = vmode;
         self.cur_list.head_field = contrib_head;
         self.cur_list.tail_field = contrib_head;
@@ -378,6 +379,7 @@ impl Globals {
         self.cur_group = bottom_level;
         self.cur_boundary = 0i32;
         self.max_save_stack = 0i32;
+        self.pk_save_stack = 0i32;
         // §309
         self.mag_set = 0i32;
         // §390
@@ -618,6 +620,8 @@ impl Globals {
         self.mltex_enabled_p = false;
         // §1896
         self.synctex_tag_counter = 0i32;
+        self.synctex_node_counter = 0i32;
+        self.synctex_state = synctex_unknown;
         // §1903
         self.halting_on_error_p = false;
         self.kpse_make_tex_discard_errors = false;
@@ -1637,6 +1641,13 @@ impl Globals {
                     self.print_esc(592i32);
                 } else {
                     {
+                        if self.intr_rec_on {
+                            if (p >= frozen_null_font) {
+                                if (p < undefined_control_sequence) {
+                                    self.flashtex_intr_abort(6i32);
+                                }
+                            }
+                        }
                         if ((p >= prim_eqtb_base) && (p < frozen_null_font)) {
                             self.print_esc((self.prim[crate::ix::U(((p).wrapping_sub(15526i32)) as usize)].rh()).wrapping_sub(1i32));
                         } else {
@@ -3881,7 +3892,7 @@ impl Globals {
                 // §1892
                 if (s >= medium_node_size) {
                     {
-                        { let __v53 = self.cur_input.synctex_tag_field; __av_mem[crate::ix::U((((r).wrapping_add(s)).wrapping_sub(2i32)) as usize)].set_int(__v53); }
+                        { let __v53 = self.cur_input.synctex_node_tag_field; __av_mem[crate::ix::U((((r).wrapping_add(s)).wrapping_sub(2i32)) as usize)].set_int(__v53); }
                         { let __v54 = self.line; __av_mem[crate::ix::U((((r).wrapping_add(s)).wrapping_sub(1i32)) as usize)].set_int(__v54); }
                     }
                 }

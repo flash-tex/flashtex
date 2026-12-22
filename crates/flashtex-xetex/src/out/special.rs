@@ -1940,6 +1940,9 @@ impl<M: Metrics> Builder<'_, M> {
         let m = draw.then(&Mat::translate(x, y)).then(&ctm);
         let n = s.matrix(m.to_f64());
         s.use_image(id);
+        // a raster is painted with the fill alpha; a PDF page is a
+        // form, whose strokes have the stroke alpha too
+        s.sync_alpha(img.kind == super::images::Kind::Pdf);
         s.push(Item::Image { id, matrix: n });
         if clip {
             s.restore();

@@ -2408,23 +2408,82 @@ fn same_words_inner(
 pub(crate) fn same_state(g: &mut Globals, n: CheckpointId) -> Result<usize, String> {
     let debug = std::env::var_os("FLASHTEX_BOXMEMO_DEBUG").is_some();
     let mut char_or = vec![];
-    let r = crate::iso::align_by_words(|| {
-        same_words(
-            g,
-            n,
-            false,
-            false,
-            true,
-            debug,
-            Box::new(|| false),
-            &mut char_or,
-            None,
-        )
+    let words = |g: &mut Globals, char_or: &mut Vec<(usize, u64)>| {
+        crate::iso::align_by_words(|| {
+            same_words(
+                g,
+                n,
+                false,
+                false,
+                true,
+                debug,
+                Box::new(|| false),
+                char_or,
+                None,
+            )
+        })
+    };
+    // The restricted walk first (`iso::restricted`), the full one when it
+    // fails and at every `FLASHTEX_BOXMEMO_FULL_EVERY`th call (default 32;
+    // 1: always, as before). FLASHTEX_BOXMEMO_WALK_CHECK=1 runs the full
+    // walk after every restricted one that held and aborts if it does not:
+    // the check that the restricted walk is no weaker.
+    let (every, check) = walk_config();
+    let k = FULL_WALKS.with(|c| {
+        let k = c.get();
+        c.set(k + 1);
+        k
     });
+    let restricted = every != 1 && !k.is_multiple_of(every);
+    let mut r = if restricted {
+        crate::iso::restricted(|| words(g, &mut char_or))
+    } else {
+        Err(String::new())
+    };
+    if r.is_ok() && check {
+        let mut c2 = vec![];
+        if let Err(e) = words(g, &mut c2) {
+            eprintln!("FLASHTEX_BOXMEMO_WALK_CHECK: the restricted walk held, the full one: {e}");
+            std::process::abort();
+        }
+    }
+    crate::boxmemo::note_walk(r.is_ok());
+    if let Err(e) = &r {
+        if restricted && (debug || check) {
+            eprintln!("boxmemo verify: the restricted walk did not hold ({e}): the full walk");
+        }
+        r = words(g, &mut char_or);
+    }
     if r.is_ok() && !char_or.is_empty() {
         return Err(format!("pdf_char_used differs in {} words", char_or.len()));
     }
     r
+}
+
+thread_local! {
+    /// `same_state`'s calls so far in this job (its periodic full walk).
+    static FULL_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A new job in this thread (`crate::pdftex::reset_state`): the periodic
+/// full walk counts from its first call again.
+pub(crate) fn reset_full_walks() {
+    FULL_WALKS.with(|c| c.set(0));
+}
+
+/// `same_state`'s FLASHTEX_BOXMEMO_FULL_EVERY (at least 1) and
+/// FLASHTEX_BOXMEMO_WALK_CHECK.
+fn walk_config() -> (u64, bool) {
+    static C: std::sync::OnceLock<(u64, bool)> = std::sync::OnceLock::new();
+    *C.get_or_init(|| {
+        let every = std::env::var("FLASHTEX_BOXMEMO_FULL_EVERY")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(32u64)
+            .max(1);
+        let check = std::env::var_os("FLASHTEX_BOXMEMO_WALK_CHECK").is_some_and(|v| v == "1");
+        (every, check)
+    })
 }
 
 /// Arrays whose elements from a pointer on are dead between two commands,
@@ -2580,9 +2639,15 @@ fn dead_word(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
     if w.region == "intr_state" && g.intr_state[crate::intrinsics::REC_SLOT] == 0 {
         let (r, rel) = g.arena.region_at(w.off);
         let elem = r.elem.max(1);
-        let (lo, hi) = crate::intrinsics::REC_SCRATCH;
-        if rel / elem >= lo && (rel + 7) / elem <= hi {
-            return true;
+        for (lo, hi) in [
+            crate::intrinsics::REC_SCRATCH,
+            // (the stack shadows it lowered when it was fed, and its levels
+            // then: set at every feed, read only at the recording's end)
+            crate::intrinsics::REC_PEAK_SCRATCH,
+        ] {
+            if rel / elem >= lo && (rel + 7) / elem <= hi {
+                return true;
+            }
         }
     }
     match w.scalar {
@@ -2600,6 +2665,12 @@ fn dead_word(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
         Some(
             "max_buf_stack" | "max_in_stack" | "max_nest_stack" | "max_param_stack"
             | "max_save_stack",
+        ) => return true,
+        // Their shadows (changes/stackpeak.ch, `crate::stackpeak`): read
+        // only by the tests that raise them and the marks, and by a
+        // recording, which lowers them first.
+        Some(
+            "pk_buf_stack" | "pk_in_stack" | "pk_nest_stack" | "pk_param_stack" | "pk_save_stack",
         ) => return true,
         // §970-§977, §1010: `vert_break` always sets it (its loop takes
         // at least the list's end as a champion) and the two callers read
@@ -4529,6 +4600,14 @@ impl Session {
         s1: Option<Result<host::s1::File, String>>,
         stop_at: Option<usize>,
     ) -> Result<Report, String> {
+        // #2291 (Commander ruling): with `-recorder` every run is from the
+        // format, with a `.fls` of its own; an open of S₀ would list only
+        // the body's files, so it is refused and the caller compiles
+        // (`compile_pass`: cold). Refused before S₀ is read, so nothing is
+        // recorded for it.
+        if self.run_options.recorder {
+            return Err("-recorder: S0 is not opened, every run is cold (#2291)".into());
+        }
         let _m = crate::memstat::scope(crate::memstat::tag::ENGINE);
         let t0 = Instant::now();
         let first_line = self.first_line.clone();
@@ -6054,6 +6133,11 @@ impl Session {
         debug_assert!(self.paused.is_none(), "a pass began with a run paused");
         if let Some(why) = self.force_cold.take() {
             return self.cold(t0, stop_at, Some(why));
+        }
+        // #2291 (Commander ruling): with `-recorder` every pass runs from the
+        // format, so its `.fls` lists every file a from-scratch run opens
+        if system::run().recorder {
+            return self.cold(t0, stop_at, Some("-recorder".into()));
         }
         let (clock, first_line) = (self.clock, self.first_line.clone());
         let Some(s0) = self.s0.as_mut() else {
@@ -7882,6 +7966,8 @@ impl Session {
         self.reemit_from = None;
         crate::pdftex::reset_state();
         crate::pdftex::utils::arm_pinned_seed();
+        // (a new run: a new `.fls`, #2291)
+        system::reset_recorder();
         system::truncate_terminal(0);
         crate::diag::reset();
         system::truncate_external_effects(0);

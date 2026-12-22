@@ -368,6 +368,104 @@ fn a_failed_run_then_a_revert() {
     compile_and_check(&e, &mut h, &dir, &[], "settle again");
 }
 
+/// #2141: the intrinsics verifier in the host, where the page checkpoints
+/// come before its checks, whose checkpoints are nested ones
+/// (`Arena::checkpoint_nested`). Every check finds no difference, the
+/// outputs equal scratch runs, and a replay broken on purpose
+/// (`FLASHTEX_INTRINSICS_FAULT`) is found in the host as on the command line.
+#[test]
+fn intrinsics_verify_in_the_host() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let hook = "\\def\\IntrHook{\\begingroup\\let\\x\\relax\\endgroup\\global\\count9=5 \
+                \\gdef\\last{\\relax}\\let\\z\\relax}";
+    let doc = format!(
+        "\\documentclass{{article}}\n{hook}\n\\begin{{document}}\n\\input{{body}}\n\\end{{document}}\n"
+    );
+    let body = |w: &str| -> String {
+        (0..40)
+            .map(|i| format!("\\IntrHook {}", para(i, if i == 30 { w } else { "alpha" })))
+            .collect()
+    };
+    let mut seen = vec![];
+    for fault in ["", "drop-last"] {
+        let dir = e.dir.join(format!("intr-verify{fault}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let err_path = e.dir.join(format!("intr-verify{fault}.err"));
+        let err = std::fs::File::create(&err_path).unwrap();
+        // every parameterless macro is a candidate: a format run's
+        // registered names are those the format was made with
+        let env = [
+            ("FLASHTEX_INTRINSICS", "verify-all"),
+            ("FLASHTEX_INTRINSICS_DEBUG", "1"),
+            ("FLASHTEX_INTRINSICS_FAULT", fault),
+        ];
+        let mut h = Host::start_full(&e, &dir, &[], &env, Stdio::from(err));
+        let files = |w: &str| [("doc.tex", doc.clone()), ("body.tex", body(w))];
+        for (k, w) in ["alpha", "alpha", "alphb", "alpha"].iter().enumerate() {
+            let fs = files(w);
+            let fs: Vec<(&str, &str)> = fs.iter().map(|(n, t)| (*n, t.as_str())).collect();
+            if fault.is_empty() {
+                let r = compile_and_check(&e, &mut h, &dir, &fs, &format!("compile {k}"));
+                if k == 2 {
+                    // a restart (from S0, with no convergence tests: no
+                    // pending branch while its checks run)
+                    assert!(r.contains("\"mode\":\"incremental\""), "{r}");
+                }
+            } else {
+                for (name, text) in &fs {
+                    std::fs::write(dir.join(name), text).unwrap();
+                }
+                h.cmd("compile");
+            }
+        }
+        drop(h);
+        let err = std::fs::read_to_string(&err_path).unwrap();
+        // one `verify: N differences ...` line per check (and other
+        // `verify: ` lines of FLASHTEX_INTRINSICS_DEBUG's)
+        let counts: Vec<u64> = err
+            .lines()
+            .filter_map(|l| {
+                l.strip_prefix("verify: ")?
+                    .split_once(" differences ")?
+                    .0
+                    .parse()
+                    .ok()
+            })
+            .collect();
+        let checks = counts.len();
+        let differing = counts.iter().filter(|&&n| n > 0).count();
+        // every check drops its checkpoint, in the restarted run too
+        // (REVIEW-A on #2161: with a pending branch `drop_checkpoint` still
+        // keeps it; no run here has one)
+        let kept: Vec<&str> = err
+            .lines()
+            .filter(|l| l.ends_with("kept after its check"))
+            .collect();
+        assert!(
+            kept.is_empty(),
+            "{fault}: {} kept: {:?}",
+            kept.len(),
+            &kept[..kept.len().min(3)]
+        );
+        assert_eq!(
+            differing,
+            err.lines()
+                .filter(|l| l.starts_with("intrinsics verify: "))
+                .count(),
+            "{fault}: each difference reported"
+        );
+        seen.push((checks, differing));
+    }
+    let (checks, differing) = seen[0];
+    assert!(checks >= 39, "{seen:?}: the host's checks");
+    assert_eq!(differing, 0, "{seen:?}");
+    assert!(seen[1].1 > 0, "{seen:?}: the broken replay was not found");
+}
+
 /// Edit fuzz (lane fuzz-2): a preamble line saved just as a compile
 /// began, after the compile had checked S₀'s key and before it looked for
 /// changes (`FLASHTEX_TEST_SAVE_AFTER_KEY` lands the save there). The
@@ -1192,6 +1290,78 @@ fn l5_ifcsname_of_a_short_name_is_a_read() {
     ];
     for (what, q, empty) in cases {
         compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(q, empty))], what);
+    }
+}
+
+/// changes/readset.ch (#2436): in a formula, a character of math code
+/// `"8000` stands for its active character, whose meaning tex.web §1152
+/// reads with `eq_type` and `equiv` directly, from `set_math_char` (the `Q`
+/// of `aQb`) and from `scan_math` (the superscript `R` of `c^R`): no
+/// `get_next` delivers it, and it is a read all the same. Here the `.aux`
+/// defines the active `Q` and `R`, a formula on the first page is the only
+/// reader of each before `\end{document}` reads the `.aux` again, and an
+/// edit on the last page changes the definition the `.aux` holds: the `.aux`
+/// pass must restart before the formula (it restarted after both pages were
+/// shipped, in `\end{document}`, and kept the formula's page), and every
+/// compile equals scratch runs.
+#[test]
+fn l5_an_active_math_character_is_a_read() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("l5-math-active");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |q: &str, r: &str| -> String {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\mathcode`\\Q=\"8000 \\mathcode`\\R=\"8000\n\
+             {\\catcode`\\Q=13 \\gdef Q{x}\\catcode`\\R=13 \\gdef R{y}}\n\\begin{document}\n",
+        );
+        for i in 0..40 {
+            s.push_str(&para(i, "omicron"));
+            if i == 9 {
+                s.push_str("A formula $aQb$ and more text.\n\n");
+            }
+            if i == 14 {
+                s.push_str("Another formula $c^R$ and more text.\n\n");
+            }
+        }
+        // (`\begingroup`, `\catcode`, `\gdef` and `\endgroup` are written
+        // as they are: the `.aux` line makes `Q` and `R` active for its
+        // `\gdef`s)
+        s.push_str(&format!(
+            "\\makeatletter\n\\immediate\\write\\@auxout{{\\begingroup\
+             \\catcode`\\string\\Q=13 \\catcode`\\string\\R=13 \
+             \\gdef Q{{{q}}}\\gdef R{{{r}}}\\endgroup}}\n\\makeatother\n"
+        ));
+        s.push_str("\\end{document}\n");
+        s
+    };
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..3 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("x", "y"))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    let cases = [
+        ("set_math_char's character gets more letters", "xyzw", "y"),
+        ("scan_math's character gets more letters", "xyzw", "yyy"),
+        ("both get their first meanings again", "x", "y"),
+    ];
+    for (what, q, r) in cases {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(q, r))], what);
+        // (the pass that finds the changed `.aux` patches the entry in and
+        // restarts where it was first read: without this the test would
+        // pass on a host that re-reads everything from the `.aux` point)
+        let l5 = r.split("\"l5\":").nth(1).unwrap_or("");
+        let l5 = l5.split("\"]").next().unwrap_or("");
+        assert!(
+            l5.contains("restart at page") && !l5.contains("re-read from the .aux point"),
+            "{what}: the .aux pass did not restart at the entry's first read: {l5}"
+        );
+        eprintln!("{what}: l5 {l5}");
     }
 }
 
@@ -6423,10 +6593,13 @@ fn a_stored_s0_with_images_reopens() {
 /// directory as pdfTeX does (`INPUT defs.tex` for `\input`, not
 /// `./defs.tex`: `system::record_file_as`; `INPUT ./defs.tex` for the
 /// `\pdffilesize` of LaTeX's `\IfFileExists`), while the incremental
-/// journal keeps the path found. So a host with `-recorder` makes the same restarts as one
-/// without, for a body edit (S₀ kept), an edit of a file the preamble read
-/// (S₀'s key fails) and of one the body read, and stores and reopens the
-/// same S₀; every compile equals scratch runs.
+/// journal keeps the path found. Without `-recorder` the steps restart as
+/// they say: a body edit keeps S₀, an edit of a file the preamble read
+/// fails S₀'s key, and a stored S₀ reopens. With it (#2291, Commander
+/// ruling) every compile runs from the format with a `.fls` of its own,
+/// and an `open` of the stored S₀ is refused (the caller compiles, cold)
+/// before anything is recorded: no stray `pdflatex<pid>.fls` is left.
+/// Every compile equals scratch runs.
 #[test]
 fn the_recorder_leaves_the_journal_keys_alone() {
     let Some(e) = env() else {
@@ -6471,7 +6644,6 @@ fn the_recorder_leaves_the_journal_keys_alone() {
         "converged_at",
         "revalidated",
     ];
-    let mut seen: Vec<Vec<String>> = vec![];
     for recorder in [false, true] {
         let dir = e.dir.join(format!("recorder-{recorder}"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6499,6 +6671,10 @@ fn the_recorder_leaves_the_journal_keys_alone() {
             assert!(r.contains("\"saved\""), "recorder {recorder}: {r}");
         }
         if recorder {
+            // #2291: every pass from the format, a body edit included
+            for g in &got {
+                assert!(g.contains("mode=\"cold\""), "-recorder: not cold: {got:?}");
+            }
             let fls = std::fs::read_to_string(dir.join("doc.fls")).unwrap_or_default();
             assert!(
                 // (`\input`'s `open_input` spelling, and LaTeX's
@@ -6507,31 +6683,50 @@ fn the_recorder_leaves_the_journal_keys_alone() {
                     && fls.lines().any(|l| l == "INPUT ./defs.tex"),
                 "doc.fls does not list the files as pdfTeX does:\n{fls}"
             );
+        } else {
+            // (the steps test what they say: S₀ kept, then its key failing)
+            assert!(
+                got[1].contains("mode=\"incremental\" restart_preamble=false"),
+                "{got:?}"
+            );
+            assert!(got[2].contains("restart_preamble=true"), "{got:?}");
         }
+        let fls_files = |d: &Path| -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(d)
+                .unwrap()
+                .flatten()
+                .map(|x| x.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.ends_with(".fls"))
+                .collect();
+            v.sort();
+            v
+        };
         let mut h = Host::start_engine(&e, &dir, &[], engine, UNTIMED, Stdio::null());
         let reference = dir.with_extension("ref");
         copy_dir(&dir, &reference);
-        let r = h.cmd(&format!("open {}", s0.display()));
-        assert!(
-            r.contains("\"mode\":\"open\""),
-            "recorder {recorder}: not opened from S0: {r}"
-        );
-        check_against(&e, &dir, &reference, &r, "the open");
-        got.push(format!("open: mode={}", field(&r, "mode")));
-        seen.push(got);
+        let before = fls_files(&dir);
+        // (not `cmd`: an error is an answer here)
+        writeln!(h.stdin, "open {}", s0.display()).unwrap();
+        h.stdin.flush().unwrap();
+        let mut r = String::new();
+        h.stdout.read_line(&mut r).unwrap();
+        if recorder {
+            assert!(
+                r.contains("\"error\"") && r.contains("-recorder"),
+                "-recorder: S0 opened: {r}"
+            );
+            assert_eq!(fls_files(&dir), before, "the refused open left a .fls");
+            let r = compile_and_check(&e, &mut h, &dir, &[], "after the refused open");
+            assert!(r.contains("\"mode\":\"cold\""), "{r}");
+            assert_eq!(fls_files(&dir), ["doc.fls"], "a stray .fls");
+        } else {
+            assert!(
+                r.contains("\"mode\":\"open\""),
+                "recorder {recorder}: not opened from S0: {r}"
+            );
+            check_against(&e, &dir, &reference, &r, "the open");
+        }
     }
-    assert_eq!(seen[0], seen[1], "-recorder changed the restarts");
-    // (the steps test what they say: S₀ kept, then its key failing)
-    assert!(
-        seen[1][1].contains("mode=\"incremental\" restart_preamble=false"),
-        "{:?}",
-        seen[1]
-    );
-    assert!(
-        seen[1][2].contains("restart_preamble=true"),
-        "{:?}",
-        seen[1]
-    );
 }
 
 /// Lane COLD-OPEN: a beamer document (its preamble declares the navigation
@@ -9032,5 +9227,1000 @@ fn a_page_shipped_in_the_preamble_stays_after_a_restart_at_s0() {
             pdf_pages(&dir).to_string(),
             "{what}: {r}"
         );
+    }
+}
+
+/// AUDIT-PAGES: where an edit's compile restarted and converged (shown with
+/// `--nocapture`).
+fn page_trace(what: &str, r: &str) {
+    eprintln!(
+        "{what}: mode {} restart_pages {} converged_at {} rerun_from {} pages {}",
+        field(r, "mode"),
+        field(r, "restart_pages"),
+        field(r, "converged_at"),
+        field(r, "rerun_from"),
+        field(r, "pages")
+    );
+}
+
+/// AUDIT-PAGES: the page builder's state at the restart points between pages
+/// (DESIGN.md §5.2, after `build_page`) and at convergence (§5.3): held
+/// floats, footnotes split across pages (with `\skip`, `\dimen` and `\count`
+/// of the class changed mid-document), marks and e-TeX mark classes read by
+/// the header, `\lastpenalty`, `\pagetotal` and the rest read in vertical
+/// mode right after `build_page`, and `\afterpage`. The edits lengthen a
+/// paragraph early, mid and late, reflow two pages that converge later, and
+/// remove a float and a split footnote; each is reverted.
+#[test]
+fn page_builder_state_at_restart_points_equals_scratch_runs() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("pages");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fig = |pos: &str, h: &str, k: usize| {
+        format!(
+            "\\begin{{figure}}[{pos}]\\centering\\rule{{4cm}}{{{h}}}\
+             \\caption{{Figure {k}}}\\label{{fig{k}}}\\end{{figure}}\n"
+        )
+    };
+    let long_fn = format!(
+        "A long footnote {}and ends.",
+        "that goes on and on with words ".repeat(30)
+    );
+    let readout =
+        "\\par\\penalty 7 \\edef\\x{P\\the\\lastpenalty/K\\the\\lastkern/S\\the\\lastskip/\
+                   N\\the\\lastnodetype/T\\the\\pagetotal/G\\the\\pagegoal/D\\the\\pagedepth/\
+                   I\\the\\insertpenalties}\\noindent\\x\\par\\kern 3pt\\penalty 9 \
+                   \\noindent\\the\\lastkern/\\the\\lastpenalty\\par\n";
+    let mut at: std::collections::BTreeMap<usize, String> = Default::default();
+    for (i, s) in [
+        (3, fig("t", "3cm", 1)),
+        (9, fig("b", "2cm", 2)),
+        (15, fig("h", "2cm", 3)),
+        (16, fig("p", "12cm", 4)),
+        (22, fig("tbp", "0.5\\textheight", 5)),
+        (23, fig("t", "6cm", 6)),
+        (31, fig("!h", "3cm", 8)),
+        (8, format!("Text\\footnote{{{long_fn}}} here.")),
+        (19, format!("Again\\footnote{{{long_fn}}}.")),
+        (
+            25,
+            "\\setlength{\\skip\\footins}{20pt plus 4pt}\\setlength{\\dimen\\footins}{4cm}".into(),
+        ),
+        (28, format!("x\\footnote{{{long_fn}}}\\footnote{{second}}")),
+        (36, "\\count\\footins=800 z\\footnote{scaled}".into()),
+        (
+            12,
+            "\\afterpage{\\noindent AFTERPAGE \\thepage\\par}".into(),
+        ),
+    ] {
+        at.entry(i).or_default().push_str(&s);
+    }
+    for i in (0..48).step_by(7) {
+        at.entry(i)
+            .or_default()
+            .push_str(&format!("\\section{{Sec {i}}}\\markright{{R{i}}}"));
+    }
+    for i in (0..48).step_by(2) {
+        at.entry(i)
+            .or_default()
+            .push_str(&format!("\\marks1{{a{i}}}"));
+    }
+    for i in (1..48).step_by(4) {
+        at.entry(i).or_default().push_str(readout);
+    }
+    let body: String = (0..48)
+        .map(|i| {
+            format!(
+                "{}{}",
+                at.get(&i).map_or("", |s| s.as_str()),
+                para(i, "beta")
+            )
+        })
+        .collect();
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{afterpage}}\\usepackage{{fancyhdr}}\\pagestyle{{fancy}}\n\
+         \\fancyhead[L]{{\\leftmark}}\\fancyhead[C]{{\\topmarks1/\\firstmarks1/\\botmarks1}}\
+         \\fancyhead[R]{{\\rightmark}}\n\
+         \\begin{{document}}\n{body}See p.~\\pageref{{fig5}}.\n\\end{{document}}\n"
+    );
+    let longer = |t: &str, i: usize| {
+        t.replacen(
+            &format!("Paragraph {i} with"),
+            &format!(
+                "Paragraph {i}, now edited and longer than before so that it takes a line or two more, with"
+            ),
+            1,
+        )
+    };
+    let drop = |t: &str, i: usize| {
+        let a = t.find(&format!("Paragraph {i} with")).unwrap();
+        let b = a + t[a..].find("\n\n").unwrap() + 2;
+        format!("{}{}", &t[..a], &t[b..])
+    };
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..3 {
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc)], "settle");
+    }
+    let edits = [
+        ("early", longer(&doc, 5)),
+        ("mid", longer(&doc, 21)),
+        ("a reflow that converges later", drop(&longer(&doc, 8), 13)),
+        ("late", longer(&doc, 40)),
+        ("two paragraphs", longer(&longer(&doc, 15), 16)),
+        ("a float removed", doc.replacen(&fig("p", "12cm", 4), "", 1)),
+        (
+            "a float removed early",
+            doc.replacen(&fig("t", "3cm", 1), "", 1),
+        ),
+        (
+            "a split footnote removed",
+            doc.replacen(&format!("Again\\footnote{{{long_fn}}}."), "Again.", 1),
+        ),
+    ];
+    for (what, text) in &edits {
+        assert_ne!(text, &doc, "{what}");
+        page_trace(
+            what,
+            &compile_and_check(&e, &mut h, &dir, &[("doc.tex", text)], what),
+        );
+        compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc)],
+            &format!("{what}: revert"),
+        );
+    }
+}
+
+/// AUDIT-PAGES: the page builder's primitives across restart points and
+/// convergence: a box `\vsplit` piece by piece over many pages (split marks,
+/// `\splitdiscards`), `\pagediscards`, `\outputpenalty`, `\insertpenalties`
+/// and `\deadcycles` read by the header inside the output routine,
+/// `\holdinginserts` switched on and off, `\pagegoal` set and a forced break
+/// by `\vadjust`, a longtable across pages, and hyperref's per-page links.
+#[test]
+fn page_builder_primitives_at_restart_points_equal_scratch_runs() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("pages2");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src: String = (0..80)
+        .map(|k| format!("\\marks2{{s{k}}}\\mark{{sm{k}}}\\hbox{{source line {k}}}\\penalty0\\vskip 2pt plus 1pt\n"))
+        .collect();
+    let take = "\\par\\setbox\\piece=\\vsplit\\src to 1in \\noindent[SF\\splitfirstmark/SB\\splitbotmark/\
+                \\splitfirstmarks2/\\splitbotmarks2/\\the\\ht\\piece/\\the\\ht\\src]\\par\
+                \\setbox\\sdisc=\\vbox{\\splitdiscards}\\noindent[D\\the\\ht\\sdisc]\\par\\box\\piece\
+                \\setbox\\pdisc=\\vbox{\\pagediscards}\\noindent[PD\\the\\ht\\pdisc/\\the\\dp\\pdisc]\\par\n";
+    let mut at: std::collections::BTreeMap<usize, String> = Default::default();
+    for i in (2..48).step_by(4) {
+        at.entry(i).or_default().push_str(take);
+    }
+    for i in (0..48).step_by(3) {
+        at.entry(i)
+            .or_default()
+            .push_str("\\vskip 7pt plus 2pt\\penalty 30\\kern 3pt\\vskip 2pt\n");
+    }
+    for (i, s) in [
+        (
+            5,
+            format!(
+                "See \\pageref{{s30}}\\footnote{{note {}}}.",
+                "words ".repeat(80)
+            ),
+        ),
+        (11, "\\pagegoal=300pt ".to_string()),
+        (
+            14,
+            "\\noindent[\\the\\insertpenalties]\\vadjust{\\penalty-10000}".to_string(),
+        ),
+        (
+            18,
+            "\\begin{longtable}{ll}A&B\\\\\\endhead ".to_string()
+                + &(0..60)
+                    .map(|k| format!("r{k}&v{k}\\\\"))
+                    .collect::<String>()
+                + "\\end{longtable}\n",
+        ),
+        (
+            24,
+            "\\global\\holdinginserts=1 x\\footnote{held}".to_string(),
+        ),
+        (27, "\\global\\holdinginserts=0 ".to_string()),
+        (
+            30,
+            "\\section{Thirty}\\label{s30}\\href{http://a.b}{link}".to_string(),
+        ),
+        (33, "\\penalty-10001 ".to_string()),
+    ] {
+        at.entry(i).or_default().push_str(&s);
+    }
+    let body: String = (0..48)
+        .map(|i| {
+            format!(
+                "{}{}",
+                at.get(&i).map_or("", |s| s.as_str()),
+                para(i, "beta")
+            )
+        })
+        .collect();
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{longtable}}\\usepackage{{fancyhdr}}\\pagestyle{{fancy}}\n\
+         \\fancyhead[L]{{OP\\the\\outputpenalty/IP\\the\\insertpenalties/DC\\the\\deadcycles}}\
+         \\fancyhead[R]{{\\topmarks2/\\botmarks2}}\\usepackage{{hyperref}}\n\
+         \\savingvdiscards=1 \\splitmaxdepth=1pt \\splittopskip=5pt\n\
+         \\newbox\\src\\newbox\\piece\\newbox\\sdisc\\newbox\\pdisc\n\\setbox\\src=\\vbox{{{src}}}\n\\begin{{document}}\n{body}\\end{{document}}\n"
+    );
+    let longer = |t: &str, i: usize| {
+        t.replacen(
+            &format!("Paragraph {i} with"),
+            &format!(
+                "Paragraph {i}, now edited and longer than before so that it takes a line or two more, with"
+            ),
+            1,
+        )
+    };
+    let drop = |t: &str, i: usize| {
+        let a = t.find(&format!("Paragraph {i} with")).unwrap();
+        let b = a + t[a..].find("\n\n").unwrap() + 2;
+        format!("{}{}", &t[..a], &t[b..])
+    };
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..3 {
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc)], "settle");
+    }
+    let edits = [
+        ("early", longer(&doc, 3)),
+        ("mid", longer(&doc, 20)),
+        ("a reflow that converges later", drop(&longer(&doc, 9), 13)),
+        ("late", longer(&doc, 40)),
+        ("in the held pages", longer(&doc, 25)),
+        ("a split taken out", doc.replacen(take, "", 3)),
+    ];
+    for (what, text) in &edits {
+        assert_ne!(text, &doc, "{what}");
+        page_trace(
+            what,
+            &compile_and_check(&e, &mut h, &dir, &[("doc.tex", text)], what),
+        );
+        compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc)],
+            &format!("{what}: revert"),
+        );
+    }
+}
+
+/// AUDIT-PAGES: output routines of their own (installed after
+/// `\begin{document}`, the run ended by the primitive `\end`) that carry
+/// state into the next page: `\holdinginserts` double output, an output that
+/// puts half the page back and changes `\vsize` (so `\deadcycles` and the
+/// next page's goal depend on it), and one that emits an insertion and a
+/// mark for the next page. Each with split insertions of a class whose
+/// `\skip`, `\dimen` and `\count` change mid-document and `\floatingpenalty`.
+#[test]
+fn output_routines_carrying_state_across_restart_points_equal_scratch_runs() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let info = "\\def\\info{\\hbox{OP\\the\\outputpenalty\\ IP\\the\\insertpenalties\\ DC\\the\\deadcycles\\ \
+                T:\\topmark/F:\\firstmark/B:\\botmark\\ M1:\\topmarks1/\\firstmarks1/\\botmarks1}}";
+    let outputs = [
+        (
+            "hold",
+            "\\global\\holdinginserts=1 \\output={\\ifnum\\holdinginserts>0 \\global\\holdinginserts=0 \
+             \\unvbox255 \\penalty\\outputpenalty\\else\\global\\holdinginserts=1 \\shipout\\vbox{\\info\\box255\
+             \\ifvoid\\notes\\else\\vskip\\skip\\notes\\box\\notes\\fi}\\fi}",
+        ),
+        (
+            "putback",
+            "\\maxdeadcycles=100 \\newcount\\oc \\output={\\global\\advance\\oc1 \\ifodd\\oc \
+             \\setbox0=\\vsplit255 to 1in \\shipout\\vbox{\\info\\box0}\\unvbox255 \\penalty\\outputpenalty\
+             \\global\\vsize=2.5in\\else\\global\\vsize=3in \\shipout\\vbox{\\info\\box255\
+             \\ifvoid\\notes\\else\\box\\notes\\fi}\\fi}",
+        ),
+        (
+            "emit",
+            "\\newcount\\oc \\output={\\global\\advance\\oc1 \\shipout\\vbox{\\info\\box255\
+             \\ifvoid\\notes\\else\\box\\notes\\fi}\\ifnum\\oc<9 \\insert\\notes{\\hbox{from output \\the\\oc}}\
+             \\mark{out\\the\\oc}\\fi}",
+        ),
+    ];
+    let note = format!(
+        "\\insert\\notes{{\\hsize=4in\\noindent {}end}}",
+        "note words go on ".repeat(25)
+    );
+    let mut at: std::collections::BTreeMap<usize, String> = Default::default();
+    for i in (0..44).step_by(3) {
+        at.entry(i)
+            .or_default()
+            .push_str(&format!("\\mark{{m{i}}}\\marks1{{n{i}}}"));
+    }
+    for (i, s) in [
+        (4, note.clone()),
+        (9, format!("\\floatingpenalty=50 {note}{note}")),
+        (17, "\\insert\\notes{\\hbox{short}}".to_string()),
+        (
+            20,
+            format!("\\skip\\notes=12pt \\dimen\\notes=0.5in \\count\\notes=1000 {note}"),
+        ),
+        (27, note.clone()),
+        (
+            33,
+            format!("\\floatingpenalty=20000 {note}\\insert\\notes{{\\hbox{{x}}}}"),
+        ),
+        (38, "\\par\\penalty-10000 ".to_string()),
+    ] {
+        at.entry(i).or_default().push_str(&s);
+    }
+    let body: String = (0..44)
+        .map(|i| {
+            format!(
+                "{}{}",
+                at.get(&i).map_or("", |s| s.as_str()),
+                para(i, "beta")
+            )
+        })
+        .collect();
+    let longer = |t: &str, i: usize| {
+        t.replacen(
+            &format!("Paragraph {i} with"),
+            &format!(
+                "Paragraph {i}, now edited and longer so that it takes a line or two more, with"
+            ),
+            1,
+        )
+    };
+    let drop = |t: &str, i: usize| {
+        let a = t.find(&format!("Paragraph {i} with")).unwrap();
+        let b = a + t[a..].find("\n\n").unwrap() + 2;
+        format!("{}{}", &t[..a], &t[b..])
+    };
+    for (name, output) in outputs {
+        let dir = e.dir.join(format!("output-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc = format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n\\makeatletter\n\
+             \\hsize=4in \\vsize=3in \\maxdepth=2pt \\parfillskip=0pt plus 1fil \\tolerance=9999\n\
+             \\newinsert\\notes \\skip\\notes=6pt plus 2pt \\dimen\\notes=1in \\count\\notes=500\n\
+             {info}\n{output}\n{body}\\par\\vfill\\penalty-20000\\@@end\n"
+        );
+        let mut h = Host::start(&e, &dir);
+        for _ in 0..2 {
+            compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc)],
+                &format!("{name}: settle"),
+            );
+        }
+        let edits = [
+            ("early", longer(&doc, 2)),
+            ("mid", longer(&doc, 19)),
+            ("a reflow that converges later", drop(&longer(&doc, 8), 12)),
+            ("late", longer(&doc, 35)),
+            ("an insertion removed", doc.replacen(&note, "", 1)),
+        ];
+        for (what, text) in &edits {
+            assert_ne!(text, &doc, "{what}");
+            let what = format!("{name}: {what}");
+            page_trace(
+                &what,
+                &compile_and_check(&e, &mut h, &dir, &[("doc.tex", text)], &what),
+            );
+            compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc)],
+                &format!("{what}: revert"),
+            );
+        }
+    }
+}
+
+/// AUDIT-PAGES: LaTeX's two-column float queues (`\@deferlist`, the column
+/// state carried from the first column to the second and to the next page),
+/// marginal notes, `\clearpage` flushing held floats, a longtable whose rows
+/// are edited, and hyperref footnotes split across pages; a float removed
+/// from a queue and one added.
+#[test]
+fn twocolumn_float_queues_at_restart_points_equal_scratch_runs() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("pages-twocol");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fig = |env: &str, pos: &str, h: &str, k: usize| {
+        format!(
+            "\\begin{{{env}}}[{pos}]\\centering\\rule{{2cm}}{{{h}}}\
+             \\caption{{Figure {k}}}\\label{{fig{k}}}\\end{{{env}}}\n"
+        )
+    };
+    let long_fn = format!(
+        "A long footnote {}and ends.",
+        "that goes on and on with words ".repeat(30)
+    );
+    let mut at: std::collections::BTreeMap<usize, String> = Default::default();
+    for (i, s) in [
+        (3, fig("figure", "t", "3cm", 1)),
+        (5, fig("figure*", "t", "4cm", 2)),
+        (9, fig("figure", "b", "2cm", 3)),
+        (14, fig("figure", "p", "15cm", 4)),
+        (15, fig("figure*", "tp", "6cm", 5)),
+        (
+            22,
+            fig("figure", "t", "5cm", 6) + &fig("figure", "t", "5cm", 7),
+        ),
+        (26, "\\clearpage ".to_string()),
+        (30, fig("figure*", "t", "3cm", 8)),
+        (34, "\\marginpar{m34}".to_string()),
+        (8, format!("Text\\footnote{{{long_fn}}} here.")),
+        (19, format!("Again\\footnote{{{long_fn}}}.")),
+        (
+            40,
+            "\\begin{longtable}{ll}A&B\\\\\\endhead ".to_string()
+                + &(0..50)
+                    .map(|k| format!("row{k}&v{k}\\\\"))
+                    .collect::<String>()
+                + "\\end{longtable}\n",
+        ),
+        (44, "See \\ref{fig5} on \\pageref{fig5}.".to_string()),
+    ] {
+        at.entry(i).or_default().push_str(&s);
+    }
+    let body: String = (0..70)
+        .map(|i| {
+            format!(
+                "{}{}",
+                at.get(&i).map_or("", |s| s.as_str()),
+                para(i, "beta")
+            )
+        })
+        .collect();
+    let doc = format!(
+        "\\documentclass[twocolumn]{{article}}\n\\usepackage{{longtable}}\\usepackage{{hyperref}}\n\
+         \\begin{{document}}\n{body}\\end{{document}}\n"
+    );
+    let longer = |t: &str, i: usize| {
+        t.replacen(
+            &format!("Paragraph {i} with"),
+            &format!(
+                "Paragraph {i}, now edited and longer than before so that it takes a line or two more, with"
+            ),
+            1,
+        )
+    };
+    let drop = |t: &str, i: usize| {
+        let a = t.find(&format!("Paragraph {i} with")).unwrap();
+        let b = a + t[a..].find("\n\n").unwrap() + 2;
+        format!("{}{}", &t[..a], &t[b..])
+    };
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..3 {
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc)], "settle");
+    }
+    let edits = [
+        ("early", longer(&doc, 4)),
+        ("mid", longer(&doc, 23)),
+        ("a reflow that converges later", drop(&longer(&doc, 10), 17)),
+        ("late", longer(&doc, 60)),
+        (
+            "a row edited",
+            doc.replacen("row30&v30", "row30 edited and longer&v30", 1),
+        ),
+        (
+            "a page float removed",
+            doc.replacen(&fig("figure", "p", "15cm", 4), "", 1),
+        ),
+        (
+            "a wide float removed",
+            doc.replacen(&fig("figure*", "t", "4cm", 2), "", 1),
+        ),
+        (
+            "a float added",
+            doc.replacen(
+                "Paragraph 12 with",
+                &(fig("figure", "t", "4cm", 9) + "Paragraph 12 with"),
+                1,
+            ),
+        ),
+    ];
+    for (what, text) in &edits {
+        assert_ne!(text, &doc, "{what}");
+        page_trace(
+            what,
+            &compile_and_check(&e, &mut h, &dir, &[("doc.tex", text)], what),
+        );
+        compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc)],
+            &format!("{what}: revert"),
+        );
+    }
+}
+
+/// AUDIT-PAGES: edits inside what the page builder holds across a restart
+/// point: the text of a footnote split over two pages, a held float's
+/// caption and height, a mark read as the next page's `\topmarks`, a
+/// deferred `\afterpage` body, and the page count changed by one late page
+/// (read by `\pageref` before it).
+#[test]
+fn edits_inside_held_page_material_equal_scratch_runs() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("pages-held");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let long_fn = format!(
+        "A long footnote {}and ends.",
+        "that goes on and on with words ".repeat(30)
+    );
+    let mut at: std::collections::BTreeMap<usize, String> = Default::default();
+    for (i, s) in [
+        (2, "See the last page, \\pageref{last}.".to_string()),
+        (26, format!("Text\\footnote{{{long_fn}}} here.")),
+        (
+            30,
+            "\\begin{figure}[t]\\centering\\rule{4cm}{5cm}\\caption{Held caption}\\end{figure}"
+                .to_string(),
+        ),
+        (
+            31,
+            "\\begin{figure}[t]\\centering\\rule{4cm}{9cm}\\caption{Second held}\\end{figure}"
+                .to_string(),
+        ),
+        (34, "\\afterpage{\\noindent DEFERRED TEXT\\par}".to_string()),
+        (37, "\\marks1{the mark}".to_string()),
+    ] {
+        at.entry(i).or_default().push_str(&s);
+    }
+    let body: String = (0..90)
+        .map(|i| {
+            format!(
+                "{}{}",
+                at.get(&i).map_or("", |s| s.as_str()),
+                para(i, "beta")
+            )
+        })
+        .collect();
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{afterpage}}\\usepackage{{fancyhdr}}\\pagestyle{{fancy}}\n\
+         \\fancyhead[C]{{\\topmarks1/\\firstmarks1/\\botmarks1}}\n\
+         \\begin{{document}}\n{body}\\label{{last}}\\end{{document}}\n"
+    );
+    let mut h = Host::start(&e, &dir);
+    for _ in 0..3 {
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc)], "settle");
+    }
+    let edits = [
+        (
+            "inside a split footnote",
+            doc.replacen(
+                "and ends.",
+                "and ends, with a few more words that add a line to the split.",
+                1,
+            ),
+        ),
+        (
+            "a held float's caption",
+            doc.replacen("Held caption", "Held caption, longer", 1),
+        ),
+        ("a held float's height", doc.replacen("{5cm}", "{7cm}", 1)),
+        (
+            "a mark's text",
+            doc.replacen("the mark", "a changed mark", 1),
+        ),
+        (
+            "a deferred afterpage body",
+            doc.replacen("DEFERRED TEXT", "DEFERRED TEXT, now longer", 1),
+        ),
+        (
+            "one page more at the end",
+            doc.replacen("\\label{last}", "\\clearpage\\null\\label{last}", 1),
+        ),
+    ];
+    for (what, text) in &edits {
+        assert_ne!(text, &doc, "{what}");
+        page_trace(
+            what,
+            &compile_and_check(&e, &mut h, &dir, &[("doc.tex", text)], what),
+        );
+        compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc)],
+            &format!("{what}: revert"),
+        );
+    }
+}
+
+/// AUDIT-PAGES: a compile preempted at a between-page stop point (a held
+/// segment checkpoint materialised mid-page, DESIGN.md §5.2) with floats
+/// held and a footnote split across the page, then a newer edit before or
+/// after that point, or the revert.
+#[test]
+fn a_preemption_mid_page_with_held_floats_equals_scratch_runs() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let long_fn = format!(
+        "A long footnote {}and ends.",
+        "that goes on and on with words ".repeat(30)
+    );
+    let mut at: std::collections::BTreeMap<usize, String> = Default::default();
+    for (i, s) in [
+        (
+            7,
+            "\\begin{figure}[t]\\centering\\rule{4cm}{6cm}\\caption{One}\\end{figure}".to_string(),
+        ),
+        (
+            8,
+            "\\begin{figure}[t]\\centering\\rule{4cm}{8cm}\\caption{Two}\\end{figure}".to_string(),
+        ),
+        (12, format!("Text\\footnote{{{long_fn}}} here.")),
+        (14, "\\marks1{m14}".to_string()),
+        (
+            21,
+            "\\begin{figure}[p]\\centering\\rule{4cm}{15cm}\\caption{Three}\\end{figure}"
+                .to_string(),
+        ),
+    ] {
+        at.entry(i).or_default().push_str(&s);
+    }
+    let body: String = (0..60)
+        .map(|i| {
+            format!(
+                "{}{}",
+                at.get(&i).map_or("", |s| s.as_str()),
+                para(i, "beta")
+            )
+        })
+        .collect();
+    let base = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fancyhdr}}\\pagestyle{{fancy}}\
+         \\fancyhead[C]{{\\topmarks1/\\botmarks1}}\n\\begin{{document}}\n{body}\\end{{document}}\n"
+    );
+    let longer = |t: &str, i: usize| {
+        t.replacen(
+            &format!("Paragraph {i} with"),
+            &format!(
+                "Paragraph {i}, now edited and longer so that it takes a line or two more, with"
+            ),
+            1,
+        )
+    };
+    let early = longer(&base, 3);
+    for (k, (at, second)) in [
+        ("1 1 2", longer(&base, 30)),
+        ("1 1 3", base.clone()),
+        ("1 2 2", longer(&early, 20)),
+        ("1 2 4", longer(&base, 10)),
+        ("1 3 2", longer(&early, 45)),
+    ]
+    .iter()
+    .enumerate()
+    {
+        interrupt_then(&e, &format!("preempt-{k}"), &base, &early, at, second);
+    }
+}
+
+/// `.fls` text without its `PWD` line, with `from` (the reference
+/// directory's path) read as `to`.
+fn fls_text(path: &Path, from: &Path, to: &Path) -> String {
+    let t = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    t.lines()
+        .filter(|l| !l.starts_with("PWD "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace(&*from.to_string_lossy(), &to.to_string_lossy())
+}
+
+/// #2291 (Commander ruling): with `-recorder`, each compile of a resident
+/// host starts a new `.fls` and runs from the format, so the `.fls` is the
+/// one a from-scratch run writes (the last of the scratch chain's runs),
+/// before and after an edit.
+#[test]
+fn recorder_fls_equals_a_scratch_runs() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("recorder");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let args: Vec<&str> = std::iter::once("-recorder")
+        .chain(ARGS.iter().copied())
+        .collect();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_flashtex-host"));
+    c.arg("iserve").arg("--").args(&args).current_dir(&dir);
+    engine_env(&mut c, &e);
+    let mut child = c
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut h = Host {
+        child,
+        stdin,
+        stdout,
+    };
+    let body: String = (0..20).map(|i| para(i, "alpha")).collect();
+    let doc = "\\documentclass{article}\n\\begin{document}\n\\section{One}\\label{one}\n\
+               See page~\\pageref{one}.\n\\input{body}\n\\end{document}\n";
+    let edited = body.replacen(
+        "Paragraph 12 with the word alpha",
+        "Paragraph 12 with the word alphb",
+        1,
+    );
+    assert_ne!(edited, body);
+    for (what, b) in [("first", &body), ("edit", &edited)] {
+        std::fs::write(dir.join("doc.tex"), doc).unwrap();
+        std::fs::write(dir.join("body.tex"), b).unwrap();
+        let reference = dir.with_extension("ref");
+        copy_dir(&dir, &reference);
+        let report = h.cmd("compile");
+        let mut seen = vec![];
+        for _ in 0..5 {
+            seen.push(dir_state(&reference));
+            let mut c = Command::new(e.fmt.join("pdftex"));
+            c.args(&args).current_dir(&reference);
+            engine_env(&mut c, &e);
+            c.env("FLASHTEX_PREVIEW", "1");
+            c.stdin(Stdio::null()).stdout(Stdio::null());
+            c.status().unwrap();
+            if seen.contains(&dir_state(&reference)) {
+                break;
+            }
+        }
+        let x = fls_text(&dir.join("doc.fls"), &reference, &dir);
+        let y = fls_text(&reference.join("doc.fls"), &reference, &dir);
+        assert!(
+            x == y,
+            "{what}: doc.fls differs from a scratch run's\nhost:\n{x}\nscratch:\n{y}\n{report}"
+        );
+        for ext in ["pdf", "aux"] {
+            assert!(
+                std::fs::read(dir.join(format!("doc.{ext}"))).ok()
+                    == std::fs::read(reference.join(format!("doc.{ext}"))).ok(),
+                "{what}: doc.{ext} differs from a scratch run's\n{report}"
+            );
+        }
+    }
+}
+
+/// (lane AUDIT-VF, #2338) pdfTeX makes an expanded font when a line first needs
+/// that ratio (`auto_expand_font`, from `hpack`'s font substitution,
+/// pdftex.web §705), so a call that breaks a paragraph under
+/// `\pdfadjustspacing` makes fonts unless an earlier paragraph made them
+/// first. Such fonts have no control sequence (K3 sees none), and making one
+/// changes no font version, so a call recorded after paragraph X made them
+/// could replay after an edit's restore took X's fonts away: the replay
+/// skips the fonts the normal path makes, and every font made after the call
+/// takes another number (`/F<n>` in the page streams). Here `\measure`
+/// breaks X's text at X's width; it is recorded and replayed while X stays,
+/// then X becomes one line, which needs no expanded font, and `\Large` is
+/// loaded after the call.
+#[test]
+fn a_call_that_makes_expanded_fonts_after_their_maker_is_gone() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("expanded-font-measure");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = "The quick brown fox jumps over the lazy dog while seventeen wizards \
+                quietly box jumping frogs, and lexicographic analysis of typesetting \
+                with expansion and protrusion makes justified paragraphs differently \
+                whenever stretch and shrink meet the tolerance and the badness.";
+    let before: String = (0..14).map(|i| para(i, "alpha")).collect();
+    let after: String = (14..34).map(|i| para(i, "beta")).collect();
+    let doc = |word: &str, x: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newcommand\\measure[1]{{\\begingroup\\setbox0\\vbox{{#1\\par}}\\global\\dimen1=\\ht0 \\endgroup}}\n\
+             \\begin{{document}}\n\\pdffontexpand\\font 50 50 5 autoexpand\n\
+             {before}Some {word} text.\n\n\
+             {{\\hsize=14em \\pdfadjustspacing=2 {x}\\par}}\n\n\
+             A\\relax\\measure{{\\hsize=14em \\pdfadjustspacing=2 {text}}}\\the\\dimen1\\par\n\n\
+             {{\\Large A heading loaded after the call}}\\par\n\n{after}\\end{{document}}\n"
+        )
+    };
+    let stats = dir.with_extension("bmstats");
+    let _ = std::fs::remove_file(&stats);
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[
+            ("FLASHTEX_BOXMEMO", "on"),
+            ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+            ("FLASHTEX_BOXMEMO_STATS", stats.to_str().unwrap()),
+        ],
+    );
+    let first = doc("plain", text);
+    for _ in 0..3 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    // edits just before X: their windows make X's fonts again, then record
+    // the call, then replay it
+    for word in ["plainx", "plain", "plainx", "plain"] {
+        let t = doc(word, text);
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &t)], word);
+    }
+    // X needs no expanded font now: the call makes them itself
+    let short = doc("plain", "Short.");
+    compile_and_check(&e, &mut h, &dir, &[("doc.tex", &short)], "short");
+    if let Ok(s) = std::fs::read_to_string(&stats) {
+        eprintln!("boxmemo stats: {s}");
+    }
+}
+
+/// (lane F-FONTKEY, the note on #2338) `get_expand_font` links an expanded
+/// font into its base font's list, and when `load_expand_font` finds the
+/// font already made for another base font of the same name and size (a
+/// font and its `\pdfcopyfont` copy), `copy_expand_params` hands it over to
+/// this one: its back link and code tables become this font's. No font is
+/// made, so a call that does this was recorded, and a replay skipped the
+/// handing over. Here paragraph X, set in `\fa` (cmss10, which nothing
+/// else on the page uses), makes the ratios it needs; a registered
+/// `\measure` then breaks the same text in the copy `\fb`, which takes X's
+/// fonts over, so that pdfTeX writes X's lines with `\fb`'s PDF font (TeX
+/// Live 2026 on this document: `/F42` with the call, `/F41` without it).
+/// The call is offered again in edits' windows, and the page must be a
+/// scratch run's each time. (`\fb`'s interword glue is made before the
+/// call, in a box that is not shipped: a call that makes it is refused.)
+/// Run with BOX-MEMO off, on and verify.
+#[test]
+fn a_call_that_takes_over_another_fonts_expanded_fonts() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let text = "The quick brown fox jumps over the lazy dog while seventeen wizards \
+                quietly box jumping frogs, and lexicographic analysis of typesetting \
+                with expansion and protrusion makes justified paragraphs differently \
+                whenever stretch and shrink meet the tolerance and the badness.";
+    let before: String = (0..14).map(|i| para(i, "alpha")).collect();
+    let after: String = (14..34).map(|i| para(i, "beta")).collect();
+    let doc = |word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newcommand\\measure[1]{{\\begingroup\\setbox0\\vbox{{#1\\par}}\\global\\dimen1=\\ht0 \\endgroup}}\n\
+             \\font\\fa=cmss10 at 10.5pt \\pdfcopyfont\\fb=\\fa\n\
+             \\pdffontexpand\\fa 50 50 5 autoexpand \\pdffontexpand\\fb 50 50 5 autoexpand\n\
+             \\begin{{document}}\n{before}Some {word} text.\n\n\
+             \\setbox0\\hbox{{\\fb a b}}\n\
+             {{\\hsize=20em \\pdfadjustspacing=2 \\fa {text}\\par}}\n\n\
+             A\\relax\\measure{{\\hsize=20em \\pdfadjustspacing=2 \\fb {text}}}\\the\\dimen1\\par\n\n\
+             {after}\\end{{document}}\n"
+        )
+    };
+    for mode in ["off", "on", "verify"] {
+        let dir = e.dir.join(format!("expanded-font-links-{mode}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                ("FLASHTEX_BOXMEMO", mode),
+                ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+                ("FLASHTEX_BOXMEMO_VERIFY_FAIL", "1"),
+            ],
+        );
+        let first = doc("plain");
+        for _ in 0..3 {
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+            if r.contains("\"mode\":\"unchanged\"") {
+                break;
+            }
+        }
+        // edits just before X: their windows make X's fonts again and offer
+        // the call
+        for word in ["plainx", "plain", "plainx", "plain"] {
+            let t = doc(word);
+            let what = format!("{mode} {word}");
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &t)], &what);
+        }
+    }
+}
+
+/// (lane F-FONTKEY) The other direction of
+/// `a_call_that_takes_over_another_fonts_expanded_fonts`: a paragraph Y in
+/// `\fb`, outside the call, takes X's expanded fonts over first, so the
+/// call finds them in `\fb`'s list and is recorded with nothing to hand
+/// over. Y is then deleted. Making the links changed neither a font
+/// version nor `font_ptr`, so the call was replayed where it must now take
+/// the fonts over itself, and X's lines were written with `\fa`'s PDF font
+/// where pdfTeX writes them with `\fb`'s. Run with BOX-MEMO off, on and
+/// verify.
+#[test]
+fn a_call_recorded_after_a_paragraph_that_took_the_expanded_fonts_over() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let text = "The quick brown fox jumps over the lazy dog while seventeen wizards \
+                quietly box jumping frogs, and lexicographic analysis of typesetting \
+                with expansion and protrusion makes justified paragraphs differently \
+                whenever stretch and shrink meet the tolerance and the badness.";
+    let before: String = (0..14).map(|i| para(i, "alpha")).collect();
+    let after: String = (14..34).map(|i| para(i, "beta")).collect();
+    let doc = |word: &str, y: bool| {
+        // (Y is not shipped either: only X's lines use cmss10 on the page)
+        let y = if y {
+            format!("\\setbox0\\vbox{{\\hsize=20em \\pdfadjustspacing=2 \\fb {text}\\par}}\n")
+        } else {
+            String::new()
+        };
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newcommand\\measure[1]{{\\begingroup\\setbox0\\vbox{{#1\\par}}\\global\\dimen1=\\ht0 \\endgroup}}\n\
+             \\font\\fa=cmss10 at 10.5pt \\pdfcopyfont\\fb=\\fa\n\
+             \\pdffontexpand\\fa 50 50 5 autoexpand \\pdffontexpand\\fb 50 50 5 autoexpand\n\
+             \\begin{{document}}\n{before}Some {word} text.\n\n\
+             \\setbox0\\hbox{{\\fb a b}}\n\
+             {{\\hsize=20em \\pdfadjustspacing=2 \\fa {text}\\par}}\n\n\
+             {y}A\\relax\\measure{{\\hsize=20em \\pdfadjustspacing=2 \\fb {text}}}\\the\\dimen1\\par\n\n\
+             {after}\\end{{document}}\n"
+        )
+    };
+    for mode in ["off", "on", "verify"] {
+        let dir = e.dir.join(format!("expanded-font-links-outside-{mode}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                ("FLASHTEX_BOXMEMO", mode),
+                ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+                ("FLASHTEX_BOXMEMO_VERIFY_FAIL", "1"),
+            ],
+        );
+        let first = doc("plain", true);
+        for _ in 0..3 {
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+            if r.contains("\"mode\":\"unchanged\"") {
+                break;
+            }
+        }
+        // edits before X, with Y there: the call is recorded, then replayed
+        for word in ["plainx", "plain", "plainx", "plain"] {
+            let t = doc(word, true);
+            let what = format!("{mode} {word}");
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &t)], &what);
+        }
+        // Y is gone: the call takes the fonts over itself
+        let t = doc("plain", false);
+        let what = format!("{mode} without Y");
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &t)], &what);
     }
 }

@@ -42,7 +42,7 @@ fn run_in(dir: &Path, mode: &str, names: &str, etex: bool) -> Run {
     run_args(dir, mode, names, args)
 }
 
-/// [`run`] with these arguments (`-etex` for e-TeX's mode).
+/// [`run`] with the command line `args`.
 fn run_args(dir: &Path, mode: &str, names: &str, args: &[&str]) -> Run {
     let pool = Path::new(env!("CARGO_MANIFEST_DIR")).join("pdftex.pool");
     let stats = dir.join(format!("stats-{mode}.txt"));
@@ -86,25 +86,31 @@ fn stat(stats: &str, key: &str) -> u64 {
 /// Run `src` off, on and verify; the logs must agree and the verifier find
 /// nothing. Returns the "on" statistics.
 fn check(tag: &str, src: &str) -> String {
-    check_args(tag, src, &["-ini", "\\input t"])
+    check_with(tag, src, &[], &["-ini", "\\input t"])
 }
 
 /// [`check`] in e-TeX's mode.
 fn check_etex(tag: &str, src: &str) -> String {
-    check_args(tag, src, &["-ini", "-etex", "\\input t"])
+    check_with(tag, src, &[], &["-ini", "-etex", "\\input t"])
 }
 
 /// [`check`], in e-TeX mode with `etex`.
 fn check_in(tag: &str, src: &str, etex: bool) -> String {
-    if etex {
-        check_etex(tag, src)
+    let args: &[&str] = if etex {
+        &["-ini", "-etex", "\\input t"]
     } else {
-        check(tag, src)
-    }
+        &["-ini", "\\input t"]
+    };
+    check_with(tag, src, &[], args)
 }
 
-fn check_args(tag: &str, src: &str, args: &[&str]) -> String {
+/// [`check`] with `files` (name, bytes) next to `t.tex`, and the command
+/// line `args`.
+fn check_with(tag: &str, src: &str, files: &[(&str, &[u8])], args: &[&str]) -> String {
     let d = scratch(tag);
+    for (n, b) in files {
+        std::fs::write(d.join(n), b).unwrap();
+    }
     std::fs::write(d.join("t.tex"), src).unwrap();
     let off = run_args(&d, "off", "hook", args);
     let on = run_args(&d, "on", "hook", args);
@@ -197,6 +203,26 @@ fn tracing_falls_back() {
     assert_eq!(stat(&s, "Tracing"), 1, "{s}");
 }
 
+/// A font identifier's name (`font_id_text`) is no `eqtb` entry, so no
+/// watch record holds it, and `\font` changes it: a `\font` whose file is
+/// not found names the null font's identifier after its own (tex.web
+/// §1257), as `\font\b=cmr10` after `\font\a=cmr10` names that font's `\b`.
+/// A run that prints such a token (`\meaning` of a macro holding what
+/// `\the\font` made) is therefore not recorded. Before, the hook kept
+/// replaying `\nullfont` after the identifier was `\renamed`.
+#[test]
+fn a_printed_font_identifier_is_not_pure() {
+    let s = check(
+        "fontname",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\edef\\x{\\the\\font}\\def\\hook{\\edef\\y{\\meaning\\x}}\n\
+         \\hook\\message{[\\y]}\\hook\\message{[\\y]}\\font\\renamed=nosuchfontfile \\relax\n\
+         \\hook\\message{[\\y]}\\hook\\message{[\\y]}\\end\n",
+    );
+    assert_eq!(stat(&s, "replays"), 0, "{s}");
+    assert!(stat(&s, "Region") >= 1, "{s}");
+}
+
 /// In `error_stop_mode` an error answered with an empty line changes no
 /// count (`error` returns before `incr(error_count)`), `history` is already
 /// `error_message_issued` after an earlier error, and before the log is
@@ -286,6 +312,27 @@ fn a_printed_control_symbol_reads_its_characters_category() {
 }
 
 #[test]
+fn everyeof_read_past_the_run_is_not_the_runs() {
+    // (#2199) `\\count1=5` reads on past the body for more digits; at the
+    // end of `u.tex` e-TeX pushes `\\everyeof` at the input level the body
+    // had, so `7\\relax` looked like the run's own. Once `\\everyeof` is
+    // `8\\relax` the count is 58, not the recorded 57: such a read is past
+    // the run and abandons the recording. (`\\relax` first: a call that is
+    // the first token of an `\\input` file is not offered.)
+    let s = check_with(
+        "everyeof",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\hook{\\global\\count1=5}\\def\\show{\\message{[\\the\\count1]}}\n\
+         \\everyeof{7\\relax}\\input u \\show\\input u \\show\\input u \\show\n\
+         \\everyeof{8\\relax}\\input u \\show\\input u \\show\\end\n",
+        &[("u.tex", &b"\\relax\\hook\n"[..])],
+        &["-ini", "-etex", "\\input t"],
+    );
+    assert_eq!(stat(&s, "replays"), 0, "{s}");
+    assert!(stat(&s, "Level") >= 1, "{s}");
+}
+
+#[test]
 fn register_arithmetic_is_a_dependency() {
     // \advance reads the register: while the count changes from call to
     // call the hook is never replayed; with it reset to the same value it
@@ -342,6 +389,26 @@ fn a_callers_parameter_read_past_the_run_is_not_the_runs() {
     );
     assert_eq!(stat(&s, "replays"), 0, "{s}");
     assert!(stat(&s, "Level") >= 1, "{s}");
+}
+
+/// An e-TeX sparse register (`\countdef` above 255) is a node, and a watch
+/// record compares a meaning's node by its address. Here `\a`'s register
+/// node is freed (`\let\a\relax`) and the next `\countdef\a` makes count302
+/// in the same node, so `\a` held its recorded value again and the hook
+/// kept replaying `\count300` for `\meaning\a`. A sparse register let go
+/// of is never taken back.
+#[test]
+fn a_sparse_register_let_go_of_is_not_taken_back() {
+    let s = check_etex(
+        "sparse",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\scrollmode\\countdef\\b=301 \\countdef\\a=300\n\
+         \\def\\hook{\\edef\\w{\\meaning\\a}}\n\
+         \\hook\\hook\\message{[\\meaning\\w]}\\let\\a\\relax \\countdef\\a=302\n\
+         \\hook\\message{[\\meaning\\w]}\\hook\\message{[\\meaning\\w]}\\end\n",
+    );
+    // calls 2 and 4 replay; call 3 records count302's meaning afresh
+    assert_eq!(stat(&s, "replays"), 2, "{s}");
+    assert_eq!(stat(&s, "Deps"), 1, "{s}");
 }
 
 #[test]
@@ -483,6 +550,50 @@ fn memory_usage_is_pdftex_s_while_replaying() {
         want,
         "the memory lines differ from pdftex's"
     );
+}
+
+#[test]
+fn a_replay_keeps_the_normal_paths_capacity_errors() {
+    // (lane AUDIT-OVERFLOW, #2308) a replay puts nothing in the buffer or
+    // the pool and pushes no input level: a call recorded with room to
+    // spare was replayed where its normal path stops with `TeX capacity
+    // exceeded` (on main: `[survived]`, exit 0), or, for the groups it
+    // makes again, stopped there with the replay's context instead of the
+    // call's
+    let h = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n";
+    let mut cases = common::capacity_cases("hook", "\\global\\count2=1 ", 3000, 6188);
+    // four macro levels, 9993 levels deep (stack_size=10000)
+    cases.push((
+        "! TeX capacity exceeded, sorry [input stack size=10000]",
+        format!(
+            "{h}\\def\\ia{{\\ib\\relax}}\\def\\ib{{\\ic\\relax}}\\def\\ic{{\\id\\relax}}\\def\\id{{\\ie\\relax}}\n\
+             \\def\\ie{{\\if\\relax\\relax\\global\\count2=2 \\fi\\relax}}\n\
+             \\def\\hook{{\\begingroup\\ia\\endgroup}}\n\\hook\\hook\\hook\n\
+             \\def\\s{{\\relax\\hook\\relax}}\
+             \\def\\r{{\\advance\\count1 1 \\ifnum\\count1<9993 \\expandafter\\r\\else\\expandafter\\s\\fi\\relax}}\n\
+             \\r\\message{{[survived]}}\\end\n"
+        ),
+    ));
+    // six groups at level 250 (grouping levels=255)
+    cases.push((
+        "! TeX capacity exceeded, sorry [grouping levels=255]",
+        format!(
+            "{h}\\def\\hook{{\\begingroup\\begingroup\\begingroup\\begingroup\\begingroup\\begingroup\
+             \\global\\count2=2 \\endgroup\\endgroup\\endgroup\\endgroup\\endgroup\\endgroup}}\n\
+             \\hook\\hook\\hook\n\
+             \\def\\nest{{\\begingroup\\advance\\count1 1 \\ifnum\\count1<250 \\expandafter\\nest\\fi}}\n\
+             \\nest\\relax\\hook\\message{{[survived]}}\\end\n"
+        ),
+    ));
+    for (i, (want, src)) in cases.into_iter().enumerate() {
+        let tag = format!("capacity-{i}");
+        let d = scratch(&tag);
+        std::fs::write(d.join("t.tex"), &src).unwrap();
+        let off = run(&d, "off", "hook");
+        assert!(off.log.contains(want), "{tag}: {}", off.log);
+        let s = check(&tag, &src);
+        assert!(stat(&s, "replays") >= 2, "{tag}: {s}");
+    }
 }
 
 /// `\globaldefs<0` turns every global assignment local (tex.web §1214): a

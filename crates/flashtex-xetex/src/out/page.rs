@@ -280,6 +280,21 @@ impl Stream {
         }
     }
 
+    /// Tell the reader the constant alphas of the state before an image
+    /// or a form is drawn: `Do` paints under the graphics state's `ca`
+    /// (an image, and a form's fills) and `CA` (a form's strokes), as
+    /// xdvipdfmx's stream has them where pgf's `/pgf@ca.4 gs` set them.
+    pub fn sync_alpha(&mut self, stroke: bool) {
+        if self.gs.fill_alpha != self.gs.told_fill_alpha {
+            self.push(Item::FillAlpha(self.gs.fill_alpha));
+            self.gs.told_fill_alpha = self.gs.fill_alpha;
+        }
+        if stroke && self.gs.stroke_alpha != self.gs.told_stroke_alpha {
+            self.push(Item::StrokeAlpha(self.gs.stroke_alpha));
+            self.gs.told_stroke_alpha = self.gs.stroke_alpha;
+        }
+    }
+
     pub fn sync_stroke(&mut self) {
         if !self.gs.odd_stroke && self.gs.stroke != self.gs.told_stroke {
             self.push(Item::StrokeColor(Color(self.gs.stroke.0.clone())));
@@ -1522,14 +1537,25 @@ impl<'a, M: Metrics> Builder<'a, M> {
         f.dl.height = clamp_i32((bbox[3] - bbox[1]).to_sp());
         f.form_name = Some(name);
         f.form_origin = (ux, uy);
-        // The PDF's form is written from these items (src/out/pdf.rs), with
-        // no colour at its start: drawn, it starts from the state where it
-        // is drawn, and so does the FORM (spec §4.3, `form-state`).
+        // The PDF's form is written from these items (src/out/pdf.rs). A
+        // FORM inherits what is not told at its start (spec §4.3,
+        // `form-state`), but xdvipdfmx tells the colours: it forces the
+        // colour stack's top at a form's start (pdfdoc.c
+        // `pdf_doc_begin_grabbing`, `pdf_dev_reset_color(1)`), stroke then
+        // fill. TeX Live 2026's form stream begins `0 G 0 g` (`0 0 1 RG 0 0
+        // 1 rg` for one begun in blue), so its ink is black wherever the
+        // form is drawn: a form drawn in red text is not red.
         f.dl.flags |= flags::INHERITS;
-        if let Some((fc, sc)) = self.doc.color_current() {
-            f.gs.fill = fc;
-            f.gs.stroke = sc;
-        }
+        let (fc, sc) = self
+            .doc
+            .color_current()
+            .unwrap_or((Col::black(), Col::black()));
+        f.push(Item::StrokeColor(Color(sc.0.clone())));
+        f.push(Item::FillColor(Color(fc.0.clone())));
+        f.gs.fill = fc.clone();
+        f.gs.stroke = sc.clone();
+        f.gs.told_fill = fc;
+        f.gs.told_stroke = sc;
         self.streams.push(f);
     }
 
@@ -1602,6 +1628,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         }
         let n = s.matrix(m.to_f64());
         s.use_form(id);
+        s.sync_alpha(true);
         s.push(Item::Form { id, matrix: n });
     }
 }
@@ -1951,6 +1978,49 @@ pub(crate) mod tests {
             (4736286.72 + bp(10.0) as f64).round() as i32
         );
         assert!((built.dl.pdf_box[2] - 612.0).abs() < 1e-3);
+    }
+
+    /// xdvipdfmx (TeX Live 2026) starts a form's stream with the colour
+    /// stack's top, stroke then fill: `0 G 0 g` for a form begun in black
+    /// and drawn in red text (its ink stays black), `0 0 1 RG 0 0 1 rg` for
+    /// one begun in blue. The FORM tells the same colours first, so the
+    /// preview does not draw it in the colour where it is used (#2099).
+    #[test]
+    fn a_form_starts_with_the_colour_where_it_is_begun_not_where_it_is_drawn() {
+        let mut doc = Doc::new();
+        let bp = |x: f64| (x * 65781.76).round() as i32;
+        let rule = |b: &mut Vec<u8>| {
+            b.push(137); // put_rule
+            b.extend_from_slice(&bp(5.0).to_be_bytes());
+            b.extend_from_slice(&bp(10.0).to_be_bytes());
+        };
+        let mut body = special("pdf:bxobj @f width 50pt height 10pt depth 0pt");
+        rule(&mut body);
+        body.extend(special("pdf:exobj"));
+        body.extend(special("color push rgb 0 0 1"));
+        body.extend(special("pdf:bxobj @g width 50pt height 10pt depth 0pt"));
+        rule(&mut body);
+        body.extend(special("pdf:exobj"));
+        body.extend(special("color pop"));
+        body.extend(special("color push rgb 1 0 0"));
+        body.extend(special("pdf:uxobj @f"));
+        body.extend(special("pdf:uxobj @g"));
+        body.extend(special("color pop"));
+        Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        assert_eq!(doc.forms.len(), 2);
+        let start = |i: usize| doc.forms[i].dl.items[..3].to_vec();
+        let black = Color(vec![0.0]);
+        let blue = Color(vec![0.0, 0.0, 1.0]);
+        assert_eq!(
+            start(0)[..2],
+            [Item::StrokeColor(black.clone()), Item::FillColor(black)]
+        );
+        assert!(matches!(start(0)[2], Item::Rule { .. }), "{:?}", start(0));
+        assert_eq!(
+            start(1)[..2],
+            [Item::StrokeColor(blue.clone()), Item::FillColor(blue)]
+        );
+        assert!(matches!(start(1)[2], Item::Rule { .. }), "{:?}", start(1));
     }
 
     fn right4(v: i32) -> Vec<u8> {

@@ -644,7 +644,7 @@ const MAC_GLYPH_ORDER: [&[u8]; 258] = [
 /// `tt_read_post_table`'s names: format 1 the standard ones, format 2 its
 /// own; formats 2.5, 3 and 4 none. `None` for a format 2 table xdvipdfmx
 /// refuses (an index past its names).
-fn post_names(post: &[u8]) -> Option<Vec<Option<Vec<u8>>>> {
+pub fn post_names(post: &[u8]) -> Option<Vec<Option<Vec<u8>>>> {
     let ver = rd32(post, 0)?;
     if ver == 0x0001_0000 {
         return Some(MAC_GLYPH_ORDER.iter().map(|n| Some(n.to_vec())).collect());
