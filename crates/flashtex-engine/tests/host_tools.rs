@@ -724,6 +724,66 @@ fn an_output_a_shell_command_removed_keeps_edits_incremental() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A file the old run read with a stream still open at a convergence
+/// point, which had already changed on disk when the compile began and
+/// which one of the new run's commands then rewrote, holds what the
+/// command wrote, not what the compile began with: the old run's later
+/// pages, which read the rest of it, are no longer what it holds (review
+/// on #2715). The edit computed at the start (the change on disk) said the
+/// rest was as the old run read it; the convergence test now compares
+/// the file with the disk at the start (`rewritten_since_read`), and the
+/// rest is typeset live.
+#[test]
+fn a_changed_file_a_command_rewrote_is_not_kept_from_the_old_run() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let host = start_host("rewritten", &[]);
+    let d = scratch("rewritten");
+    // gen.tex: 28 paragraphs, a page break, then a last paragraph with the
+    // word on the command line, which it also writes to said.txt
+    std::fs::write(
+        d.join("mk.sh"),
+        "{ i=1; while [ $i -le 28 ]; do\n\
+         printf 'Paragraph %s: alpha beta gamma delta epsilon zeta eta theta iota kappa \
+         lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega.\\n\\n' $i; i=$((i+1)); done\n\
+         printf '%s\\n' '\\clearpage' \"Last: $1.\" \
+         \"\\\\immediate\\\\openout7=said.txt\\\\immediate\\\\write7{$1}\\\\immediate\\\\closeout7\"\n\
+         } > gen.tex\n",
+    )
+    .unwrap();
+    let doc = "\\documentclass{article}\n\\begin{document}\n\
+               \\immediate\\write18{sh mk.sh one}\n\
+               \\input{gen}\n\\end{document}\n";
+    std::fs::write(d.join("main.tex"), doc).unwrap();
+    let said = || std::fs::read_to_string(d.join("out/said.txt")).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut r = req(1, &d, "auto");
+    r.shell_escape = "on".into();
+    cycle(&mut c, &r);
+    assert_eq!(said().trim(), "one");
+    // Another program changes gen.tex (paragraph 27, the same length).
+    let g = std::fs::read_to_string(d.join("gen.tex")).unwrap();
+    std::fs::write(
+        d.join("gen.tex"),
+        g.replace("Paragraph 27: alpha", "Paragraph 27: ALPHA"),
+    )
+    .unwrap();
+    // The edit changes the command, which rewrites gen.tex.
+    let mut r = req(2, &d, "auto");
+    r.shell_escape = "on".into();
+    r.edits = vec![Edit {
+        path: "main.tex".into(),
+        offset: doc.find("one}").unwrap() as u64,
+        delete: 3,
+        insert: "two".into(),
+    }];
+    cycle(&mut c, &r);
+    assert_eq!(said().trim(), "two");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// The stress document: two tables of contents (LaTeX opens the `.toc`
 /// twice, issue #1294), sections with labels, references and citations
 /// over a dozen pages, and a bibliography bibtex makes.
