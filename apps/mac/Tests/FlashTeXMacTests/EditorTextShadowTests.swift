@@ -143,9 +143,9 @@ final class EditorTextShadowTests: XCTestCase {
     /// and the shadow copied the whole text for at most half of them: the
     /// first keys, and any key whose oldest kept text something still holds
     /// (30 of 30 when no key was in place). Two holders kept texts for a
-    /// time, not a number of keys, so the count followed the runner's speed
-    /// (12 or 13 of 30 on mac-m5pro-kabir; 8, 14 and 18 on CI runners, the
-    /// fastest run the most): the word count's debounce captured the texts
+    /// time, not a number of keys, so the count varied from run to run
+    /// (12 or 13 of 30 on mac-m5pro-kabir; 8, 14, 16 and 18 on CI
+    /// runners): the word count's debounce captured the texts
     /// at every chrome refresh and kept them 300 ms, and the breadcrumb
     /// rescanned a document with no outline items off the main thread at
     /// every chrome refresh. Both now read the text once typing pauses.
