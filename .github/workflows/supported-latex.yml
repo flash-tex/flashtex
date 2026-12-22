@@ -31,7 +31,7 @@ concurrency:
 env:
   # scheme-full, TeX Live 2026, pdfTeX 1.40.29: the same pin as nightly.yml's
   # NIGHTLY_TEXLIVE_IMAGE and p5-scoreboard.yml's hosted route.
-  PROBE_TEXLIVE_IMAGE: texlive/texlive@sha256:a7ae4dfa9d521b5db14446872fa488b839021d1f604d0a3c74461784895f2a67
+  PROBE_TEXLIVE_IMAGE: texlive/texlive@sha256:eab4fd9417b9cbbdf2bc4e74cba339b8430c74efe35232ec95eb648119ca5064
 
 jobs:
   probe:

@@ -332,7 +332,7 @@ extension DL3Renderer {
     public static func clipExact(_ prepared: DL3PreparedPage) -> Bool {
         let p = prepared.page
         guard p.box[0] == 0, p.box[1] == 0, !prepared.needsPDFFallback, finiteRules(prepared) else { return false }
-        return !p.items.contains { switch $0 { case .path, .clip, .image, .form: true; case .textRender(let m): m == 1 || m == 2; default: false } }
+        return !p.items.contains { switch $0 { case .path, .clip, .image, .form, .shading: true; case .textRender(let m): m == 1 || m == 2; default: false } }
     }
 
     /// Whether every RULE_GEOMETRY number of the page is finite (rules
@@ -394,7 +394,7 @@ extension DL3Renderer {
             case .glyph, .save, .restore, .fillColor, .strokeColor, .matrix, .span, .unsupported: continue
             case .rule(let kind, _, _, _, _): if kind != .fill { return false }
             case .textRender(let m): if m == 1 || m == 2 { return false }
-            case .path, .clip, .image, .form: return false
+            case .path, .clip, .image, .form, .shading: return false
             }
         }
         return true
@@ -569,16 +569,14 @@ extension DL3Renderer {
     }
 
     /// A PDF page's tiles in `appearance`: dark is `rasterizeToSurface(pdfPage:
-    /// appearance: .dark)`'s Core Image pass (invert, then rotate hue by half
-    /// a turn), applied tile by tile. Both filters work pixel by pixel, so a
-    /// tile equals the same window of the dark whole page (TileParityTests).
+    /// appearance: .dark)`'s Core Image pass (`DL3Renderer.darkPDF`), applied
+    /// tile by tile. It works pixel by pixel, so a tile equals the same
+    /// window of the dark whole page (TileParityTests).
     public static func pdfTiles(_ light: [IOSurface?], appearance: DL3Appearance) -> [IOSurface?] {
         guard appearance == .dark else { return light }
         return light.map { s in
             guard let s, let out = newSurface(width: s.width, height: s.height) else { return nil }
-            let ci = CIImage(ioSurface: s)
-                .applyingFilter("CIColorInvert")
-                .applyingFilter("CIHueAdjust", parameters: [kCIInputAngleKey: Double.pi])
+            let ci = DL3Renderer.darkPDF(CIImage(ioSurface: s))
             ciContext.render(ci, to: out, bounds: CGRect(x: 0, y: 0, width: s.width, height: s.height),
                              colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
             tag(out)

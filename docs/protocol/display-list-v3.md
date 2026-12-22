@@ -139,6 +139,8 @@ length 0, is a corrupt stream: the reader stops (§7).
   needs them and compiles again with what they made. `TOOL` goes only to a
   client that says `[3, 2]`; a follow-up compile (`"cause": "tools"`) only
   happens for a `COMPILE` that allowed tools, which a 3.1 client never sends.
+- **`shading`** (2026-12-12, lane ph-deck): the SHADING item (§4.8),
+  sent only to a client that accepts it, so it needs no minor number.
 - **`progress-v1`** (2026-10-03): the `PROGRESS` heartbeat (§6.8),
   capability-gated like `diag-v1`, so it needs no minor number: a client
   that does not accept it sees nothing new.
@@ -188,7 +190,8 @@ u32     index        PAGE: 0-based index of the page in the document: the
                      `total_pages`), which is the ship-out index of a
                      full run
                      FORM: the form's id (pdfTeX's `/Fm<n>` number)
-u32     flags        bit 0 INCOMPLETE, bit 1 NO_GEOMETRY (§4.7)
+u32     flags        bit 0 INCOMPLETE, bit 1 NO_GEOMETRY, bit 2 INHERITS,
+                     bit 3 FORM_STATE (§4.7)
 i32     width        PAGE: TeX's page width (sp);  FORM: box width (sp)
 i32     height       PAGE: TeX's page height (sp); FORM: height + depth (sp)
 i32[10] counts       \count0 .. \count9 at ship-out (FORM: zeros)
@@ -293,6 +296,7 @@ executes them in order; the state they set is sticky:
 | `0x11` | FILL_ALPHA | `f64 a` | 3.3 (`color-spaces`): constant fill alpha, the PDF's `ca` (§11.3) |
 | `0x12` | STROKE_ALPHA | `f64 a` | 3.3 (`color-spaces`): constant stroke alpha, the PDF's `CA` |
 | `0x13` | LINE_STATE | `f64 width, u8 cap, u8 join, f64 miter, u16 k, f64[k] dash, f64 phase` | 3.3 (`accept` `line-state`): the line state stroked glyphs use (text render modes 1 and 2; §11.4) |
+| `0x14` | SHADING | `u32 matrix, u32 len, u8[len] dict` | (`accept` `shading`) paint the clip with a PDF shading, as `sh` does (§4.8) |
 
 The state at the start of every page and form: fill and stroke colour
 DeviceGray 0 (black), text render mode 0, glyph matrix unset, span 0, the
@@ -301,6 +305,21 @@ PDF graphics state (width 1, butt caps, miter joins, miter limit 10, no
 dash). SAVE/RESTORE scope the colours, the text render mode and the clip,
 as PDF's `q`/`Q` do, and in 3.3 the alphas and the line state; the glyph
 matrix and the span are not graphics state and are not restored.
+
+**Forms (`form-state`, adopted 2026-11-01, lane RENDER-AUDIT).** A PDF form
+starts from the graphics state where it is drawn (`Do`), and pdfTeX writes
+no colour at a form's start. A FORM flagged **INHERITS** does the same: it
+starts from the fill and stroke colour and the text render mode in force
+where the FORM item is drawn (the clip, the glyph matrix and the span as
+above), and every colour and mode the form sets itself is an item, black
+included. Both hosts flag every FORM so. A stream that draws a form in a
+fill or stroke colour or a text render mode other than a new page's is
+flagged **FORM_STATE**. A client lists `form-state` in `HELLO.accept` to
+draw such streams; to a client that does not, the host sends a FORM_STATE
+stream with INCOMPLETE (only the flags change; the hash does not cover
+them), and that client starts every FORM from a new page's state. A form
+drawn with a pen, text state (`Tc`, `Tw`, `Tz`, `TL`, `Ts`), alpha or
+line state other than a new page's is INCOMPLETE for every client.
 
 ### 4.4 Glyphs, rules, paths
 
@@ -426,13 +445,56 @@ keys it with the forms' hashes too.
 
 - **INCOMPLETE**: the stream used something v3 cannot express; the
   `UNSUPPORTED` section says what (`gs` — transparency or other extended
-  graphics state, `sh` — shading, `inline image`, a pattern or separation
+  graphics state, `sh` — a shading SHADING does not carry or a client did
+  not accept (§4.8), `inline image`, a pattern or separation
   colour space, `Tr 4–7` — text clipping, an XObject that is not pdfTeX's
-  `/Im` or `/Fm`, an unknown operator), and an `UNSUPPORTED` item marks
+  `/Im` or `/Fm`, optional content — `/OC … BDC`, whose visibility is the
+  catalog's, an unknown operator), and an `UNSUPPORTED` item marks
   where. The other items are still exact. A client that needs the page
   pixel-identical renders the PDF page instead (`DONE.pdf`).
 - **NO_GEOMETRY**: the page was shipped in `\pdfdraftmode` (no content
   stream exists): the header is valid, there are no items.
+- **INHERITS** (FORM): the form starts from the state where it is drawn
+  (§4.3, `form-state`).
+- **FORM_STATE**: the stream draws a form in a colour or text render mode
+  other than a new page's (§4.3); INCOMPLETE is added for a client that
+  does not accept `form-state`.
+
+### 4.8 Shadings: `SHADING` (`shading`)
+
+pgf (TikZ's `shade`, beamer's shaded titles, blocks and balls) draws a
+shading as a form whose stream is `/Sh sh`, the shading written in the
+form's `\pdfxform resources`. A SHADING item is that `sh`:
+
+```
+u32 matrix         the CTM at `sh` (MATRICES): it maps the shading's space
+                   to stream space
+u32 len; u8[len]   the shading dictionary, `<< … >>`, byte for byte as the
+                   PDF has it in the stream's resources
+```
+
+The client paints the current clip with the shading, as PDF 32000-1
+§8.7.4.2 `sh` does: the reference client draws a one-page PDF whose content
+is `/Sh sh` and whose resources hold the dictionary, under the matrix, so
+Core Graphics evaluates the shading as it does in the PDF.
+
+The LaTeX host sends a SHADING for a `sh` whose shading the stream's
+resources (a form's `\pdfxform resources`, a page's `\pdfpageresources`)
+hold as a dictionary, not by reference, of ShadingType 2 (axial) or 3
+(radial), in DeviceGray, DeviceRGB or DeviceCMYK, whose `/Function` is a
+Type 2 (exponential) function or a Type 3 (stitching) one of Type 2
+functions, all of them written in place, with no keys but `ShadingType`,
+`ColorSpace`, `Coords`, `Domain`, `Function`, `Extend` (no `Background`,
+`BBox` or `AntiAlias`). Any other `sh` is UNSUPPORTED `sh`.
+
+**Negotiation.** The host lists `shading` in its `capabilities`; a client
+that draws SHADING lists it in its `HELLO` `accept`, like the other
+capability-gated features (`exact-geometry`, `progress-v1`), so it takes no
+minor number. A client that does not list it never receives the opcode: in
+the streams it is sent each SHADING is an UNSUPPORTED item for `sh` and the
+stream is INCOMPLETE, as before; the header's `hash` is the full stream's
+(a function of it). A display-list file (`FLASHTEX_DISPLAY_LIST`) carries
+SHADING unless `FLASHTEX_DISPLAY_LIST_ACCEPT` is set and does not list it.
 
 ## 5. Resources
 
@@ -524,12 +586,13 @@ JSON, before the first `PAGE` that draws it:
 | key | meaning |
 |---|---|
 | `id` | the IMAGE item's id (pdfTeX's `/Im<n>` number) |
-| `key` | hex; changes when the file (path, size, mtime) or the selection changes |
+| `key` | hex; changes when the file (path, size, mtime, ctime, inode, device: a rewrite in place that keeps size and mtime changes the ctime, #2444) or the selection changes |
 | `type` | `png`, `jpeg`, `jbig2`, `pdf` |
 | `file` | absolute path of the image file the engine read |
 | `width`, `height` | pixels (PDF: the box, in bp) |
 | `rotate`, `x_res`, `y_res` | as pdfTeX read them |
 | `page`, `page_box`, `orig_x`, `orig_y` | PDF only: the page included, the box (`media`, `crop`, `bleed`, `trim`, `art`) and its origin |
+| `group` | optional, PDF only: `true` when pdfTeX's Form XObject has a `/Group`, from `\pdfximage`'s `attr` (LaTeX's `pdftex.def` gives every included page `/Group <</S/Transparency/K false/I false>>`) or the page's own; absent otherwise. A viewer paints such a form through a transparency group (Core Graphics: a transparency layer) |
 | `color_space` | optional, PNG and JPEG: the colour space the host's PDF gives the samples when it is not their Device space (below) |
 
 `color_space` (optional; absent: DeviceGray, DeviceRGB or DeviceCMYK by the
@@ -718,7 +781,8 @@ The host answers with its own `HELLO`, or with `ERROR` `{"code":
 
 A client may add `"accept": [...]` to its `HELLO`: the optional message
 families it wants, of those the host lists in `capabilities` (`diag-v1`,
-§6.7; `progress-v1`, §6.8; `span-shift-v1`, §5.3.1; 3.3's features, §11.7). The host ignores names
+§6.7; `progress-v1`, §6.8; `span-shift-v1`, §5.3.1; `shading`, §4.8; 3.3's
+features, §11.7). The host ignores names
 it does not know.
 
 `texmf.texlive` is null when no TeX Live was found (the resolver is then
@@ -1469,10 +1533,9 @@ SAVE/RESTORE to `saveGState`/`restoreGState` and CLIP to `addPath` + `clip`.
   separation colour spaces, inline images and text clipping are flagged
   INCOMPLETE, not expressed (2 of the 82 parity fixtures use `gs`).
 - The LaTeX host also flags INCOMPLETE (lane RENDER-AUDIT,
-  `fixtures/preview-probes`): a form drawn in a graphics state other than
-  a new page's (a PDF form inherits the colour, text render mode and pen it
-  is drawn in, a `FORM` starts from §4.3's state; pdfTeX writes no colour
-  at a form's start); stroked text (modes 1, 2) whose pen is not a new
+  `fixtures/preview-probes`): a form drawn with a pen or text state other
+  than a new page's, and for a client without `form-state` a form drawn in
+  another colour or text render mode (§4.3); stroked text (modes 1, 2) whose pen is not a new
   graphics state's or whose CTM scales or turns it, for a client without
   `line-state` (§11.4); and a glyph a `\pdfliteral` shows in a code TeX has
   not typeset in that font (it is not in the PDF's font subset, and past

@@ -21,6 +21,32 @@ pub mod flags {
     pub const INCOMPLETE: u32 = 1;
     /// No geometry (\pdfdraftmode, or DVI mode): the items are empty.
     pub const NO_GEOMETRY: u32 = 2;
+    /// FORM (`form-state`, spec §4.3): the form starts from the fill and
+    /// stroke colour and the text render mode in force where it is drawn,
+    /// as a PDF form does, not from a new page's. A client that does not
+    /// know the bit starts it from a new page's state; the host then marks
+    /// every stream that relies on the difference ([`FORM_STATE`]).
+    pub const INHERITS: u32 = 4;
+    /// PAGE or FORM: the stream draws a form in a fill or stroke colour or
+    /// a text render mode other than a new page's. Exact for a client that
+    /// takes `form-state`; to one that does not, the host sends the stream
+    /// with INCOMPLETE ([`without_form_state`]).
+    pub const FORM_STATE: u32 = 8;
+}
+
+/// The body of a PAGE or FORM as a host sends it to a client that does not
+/// accept `form-state` (spec §4.3): INCOMPLETE added when the stream draws
+/// a form in a state other than a new page's ([`flags::FORM_STATE`]), else
+/// `None` (send the body as it is). Only the header's flags change: the
+/// content hash does not cover them (§4.6).
+pub fn without_form_state(body: &[u8]) -> Option<Vec<u8>> {
+    let f = u32::from_le_bytes(body.get(4..8)?.try_into().ok()?);
+    if f & flags::FORM_STATE == 0 || f & flags::INCOMPLETE != 0 {
+        return None;
+    }
+    let mut out = body.to_vec();
+    out[4..8].copy_from_slice(&(f | flags::INCOMPLETE).to_le_bytes());
+    Some(out)
 }
 
 /// Section tags.
@@ -69,6 +95,8 @@ pub mod op {
     pub const STROKE_ALPHA: u8 = 0x12;
     /// 3.3, sent only to a client that accepts `line-state` (spec §11.4).
     pub const LINE_STATE: u8 = 0x13;
+    /// Sent only to a client that accepts `shading` (spec §4.8).
+    pub const SHADING: u8 = 0x14;
 }
 
 /// Unknown column (the node was not made while reading a file line).
@@ -167,6 +195,13 @@ pub enum Item {
     StrokeAlpha(f64),
     /// 3.3: the line state for stroked glyphs (text render modes 1, 2).
     LineState(Stroke),
+    /// Paint the clip with a PDF shading (`sh`, spec §4.8): `dict` is the
+    /// shading dictionary as the PDF has it, `matrix` the CTM at `sh` (it
+    /// maps the shading's space to stream space).
+    Shading {
+        matrix: u32,
+        dict: Vec<u8>,
+    },
 }
 
 /// Alternate spaces of a Separation (spec §11.3): the Device spaces by
@@ -621,6 +656,12 @@ impl Page {
                     o.put_u8(op::LINE_STATE);
                     enc_stroke(&mut o, s);
                 }
+                Item::Shading { matrix, dict } => {
+                    o.put_u8(op::SHADING);
+                    o.put_u32(*matrix);
+                    o.put_u32(dict.len() as u32);
+                    o.extend_from_slice(dict);
+                }
             }
         }
         o
@@ -1007,12 +1048,45 @@ pub fn item_ops(body: &[u8]) -> Result<u64, String> {
                     let nd = d.u16()? as usize;
                     8 * nd + 8
                 }
+                op::SHADING => {
+                    d.u32()?;
+                    d.u32()? as usize
+                }
                 _ => return Err(format!("unknown item opcode {o:#04x} at byte {}", d.i - 1)),
             };
             d.take(skip)?;
         }
     }
     Ok(ops)
+}
+
+/// The reason a stream gives for a `sh` it does not send (spec §4.7).
+pub const SH_UNSUPPORTED: &str = "sh";
+
+/// `body` (a PAGE or FORM) for a reader that does not accept `shading`
+/// (spec §4.8): each SHADING item becomes an UNSUPPORTED one, `sh`, and the
+/// stream is INCOMPLETE, as for a writer without SHADING. The content hash
+/// stays: it names the full stream, of which this is a function. `None`
+/// when the body has no SHADING (or does not decode: sent as it is).
+pub fn without_shadings(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
+    if item_ops(body).ok()? & (1u64 << op::SHADING) == 0 {
+        return None;
+    }
+    let mut p = Page::decode(kind, body).ok()?;
+    let k = match p.unsupported.iter().position(|u| u == SH_UNSUPPORTED) {
+        Some(k) => k,
+        None => {
+            p.unsupported.push(SH_UNSUPPORTED.to_string());
+            p.unsupported.len() - 1
+        }
+    } as u32;
+    for it in p.items.iter_mut() {
+        if matches!(it, Item::Shading { .. }) {
+            *it = Item::Unsupported(k);
+        }
+    }
+    p.flags |= flags::INCOMPLETE;
+    Some(p.encode())
 }
 
 fn dec_stroke(d: &mut Cursor) -> Result<Stroke, String> {
@@ -1193,6 +1267,14 @@ fn dec_items(d: &mut Cursor) -> Result<Vec<Item>, String> {
             op::FILL_ALPHA => Item::FillAlpha(d.f64()?),
             op::STROKE_ALPHA => Item::StrokeAlpha(d.f64()?),
             op::LINE_STATE => Item::LineState(dec_stroke(d)?),
+            op::SHADING => {
+                let matrix = d.u32()?;
+                let n = d.u32()? as usize;
+                Item::Shading {
+                    matrix,
+                    dict: d.take(n)?.to_vec(),
+                }
+            }
             _ => return Err(format!("unknown item opcode {o:#04x} at byte {}", d.i - 1)),
         });
     }
@@ -1227,8 +1309,49 @@ mod tests {
                     Item::FillAlpha(_) => op::FILL_ALPHA,
                     Item::StrokeAlpha(_) => op::STROKE_ALPHA,
                     Item::LineState(_) => op::LINE_STATE,
+                    Item::Shading { .. } => op::SHADING,
                 }
         })
+    }
+
+    /// SHADING (spec §4.8) round-trips, and a reader without `shading`
+    /// gets it as an UNSUPPORTED `sh` in an INCOMPLETE stream.
+    #[test]
+    fn shadings_and_a_reader_without_them() {
+        let dict = b"<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 1 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>".to_vec();
+        let mut p = Page::new(StreamKind::Form, 7);
+        p.matrices.push([1.0, 0.0, 0.0, 1.0, 5.0, 6.0]);
+        p.unsupported.push("gs".into());
+        p.items = vec![
+            Item::Save,
+            Item::Shading {
+                matrix: 1,
+                dict: dict.clone(),
+            },
+            Item::Restore,
+            Item::Shading { matrix: 1, dict },
+        ];
+        p.hash = [9; 32];
+        let body = p.encode();
+        assert_eq!(Page::decode(StreamKind::Form, &body).unwrap(), p);
+        assert_eq!(item_ops(&body), Ok(ops_of(&p.items)));
+        let plain = without_shadings(StreamKind::Form, &body).unwrap();
+        let q = Page::decode(StreamKind::Form, &plain).unwrap();
+        assert_eq!(q.flags, flags::INCOMPLETE);
+        assert_eq!(q.unsupported, vec!["gs".to_string(), "sh".to_string()]);
+        assert_eq!(
+            q.items,
+            vec![
+                Item::Save,
+                Item::Unsupported(1),
+                Item::Restore,
+                Item::Unsupported(1)
+            ]
+        );
+        assert_eq!(q.hash, p.hash);
+        // Without SHADING, nothing to change.
+        p.items.retain(|i| !matches!(i, Item::Shading { .. }));
+        assert_eq!(without_shadings(StreamKind::Form, &p.encode()), None);
     }
 
     #[test]
@@ -1490,5 +1613,21 @@ mod tests {
             e: 1.0,
         };
         assert!(Page::decode(StreamKind::Page, &s.encode()).is_err());
+    }
+
+    #[test]
+    fn a_form_state_stream_is_incomplete_without_form_state() {
+        let mut p = Page::new(StreamKind::Page, 3);
+        p.items.push(Item::Form { id: 1, matrix: 0 });
+        assert_eq!(without_form_state(&p.encode()), None);
+        p.flags = flags::FORM_STATE;
+        let body = p.encode();
+        let old = without_form_state(&body).expect("patched");
+        let d = Page::decode(StreamKind::Page, &old).unwrap();
+        assert_eq!(d.flags, flags::FORM_STATE | flags::INCOMPLETE);
+        // Only the flags change: same items, same hash.
+        assert_eq!(d.items, p.items);
+        assert_eq!(d.hash, Page::decode(StreamKind::Page, &body).unwrap().hash);
+        assert_eq!(without_form_state(&old), None);
     }
 }

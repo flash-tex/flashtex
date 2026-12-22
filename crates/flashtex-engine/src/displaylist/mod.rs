@@ -41,9 +41,11 @@
 
 pub mod fixed;
 pub mod interp;
+mod pdfdict;
 
 use crate::generated::Globals;
 use crate::resolver::Format;
+use crate::system::StatSig;
 use fixed::{Fx, Mat};
 use flashtex_display_list::frame::write_frame;
 use flashtex_display_list::json::{s as js, Json};
@@ -90,6 +92,7 @@ pub fn enabled() -> bool {
 // `tests::eqtb_locations_match_the_translation` checks that `pdf_ship_out`
 // and `pdf_print_mag_bp` still read them.
 const COUNT_BASE: usize = crate::generated::consts::count_base as usize;
+const PDF_PAGE_RESOURCES_LOC: usize = crate::generated::consts::pdf_page_resources_loc as usize;
 const MAG_LOC: usize =
     (crate::generated::consts::int_base + crate::generated::consts::mag_code) as usize;
 
@@ -153,10 +156,23 @@ enum FontKind {
 
 /// A font file's program, as last read.
 struct Program {
-    len: u64,
-    mtime: Option<std::time::SystemTime>,
+    /// The file's signature, taken before it was read.
+    sig: StatSig,
     data: Arc<Vec<u8>>,
     sha: [u8; 32],
+}
+
+/// A mapped font's key as `dl_font_key` made it, kept across restores and
+/// compiles (`State::font_memo`): the key follows from the font's map
+/// entry, its kind, and the font file the entry names as the lookup found
+/// it and the file then held.
+struct FontMemo {
+    key: [u8; 32],
+    /// The font file's lookup (name, format), what it found, and that
+    /// file's signature taken before its program was read.
+    file: Option<(String, Format, Option<String>, Option<StatSig>)>,
+    /// The compile the key holds in (`State::compile`).
+    compile: u64,
 }
 
 struct State {
@@ -192,6 +208,13 @@ struct State {
     /// Type 3 (PK) fonts' advances: numerators and their denominator.
     advances: HashMap<u32, Advances>,
     font_kinds: HashMap<u32, FontKind>,
+    /// Mapped fonts' keys by their map entry (`font_ident`): they outlive
+    /// restores, and hold in a compile only where `compile_scope` vouched
+    /// for what they were made from, or the compile made them.
+    font_memo: HashMap<Vec<u8>, FontMemo>,
+    /// The compile now (`compile_scope`): every compile, its end, and every
+    /// new job counts one.
+    compile: u64,
     capture: Option<Capture>,
     cwd: Option<std::path::PathBuf>,
     /// The last page or form emitted at each index, with what it was made
@@ -227,6 +250,8 @@ impl State {
             widths: HashMap::new(),
             advances: HashMap::new(),
             font_kinds: HashMap::new(),
+            font_memo: HashMap::new(),
+            compile: 0,
             capture: None,
             cwd: std::env::current_dir().ok(),
             memo: HashMap::new(),
@@ -430,6 +455,18 @@ pub fn init_from_env() {
         font_formats: std::env::var("FLASHTEX_DISPLAY_LIST_FONT_FORMATS")
             .ok()
             .map(|s| parse_font_formats(&s)),
+        // A file's reader is our own: it takes `form-state`, unless
+        // FLASHTEX_DISPLAY_LIST_ACCEPT is set and does not list it (the
+        // socket host's export of a client that does not take it).
+        form_state: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
+            parse_font_formats(&s).contains(flashtex_display_list::accept::FORM_STATE)
+        }),
+        // A file's reader is our own: it takes SHADING, unless
+        // FLASHTEX_DISPLAY_LIST_ACCEPT is set and does not list it (the
+        // socket host's export for a client that does not take it).
+        shading: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
+            parse_font_formats(&s).contains(flashtex_display_list::accept::SHADING)
+        }),
         ..Peer::default()
     };
     init_with_sink(Box::new(StreamSink { w: Some(w), peer }));
@@ -532,6 +569,10 @@ pub struct Peer {
     /// reader takes (`COMPILE.font_formats`); `None`: all (a file or
     /// descriptor sink, whose reader is our own).
     pub font_formats: Option<HashSet<String>>,
+    /// The reader accepts `form-state` (spec §4.3): a FORM flagged INHERITS
+    /// starts from the state where it is drawn. Without it, a stream flagged
+    /// FORM_STATE is sent INCOMPLETE.
+    pub form_state: bool,
     fonts: HashMap<u32, [u8; 32]>,
     images: HashMap<u32, [u8; 32]>,
     spans: HashMap<u32, (u32, u32)>,
@@ -540,6 +581,9 @@ pub struct Peer {
     /// sends it the shifts since the last, and re-declares only the spans
     /// they do not place.
     pub span_shift: bool,
+    /// The reader accepts `shading` (spec §4.8); without it, a stream with
+    /// SHADING items is sent with them UNSUPPORTED, INCOMPLETE.
+    pub shading: bool,
     /// The number of `State::span_shifts` this reader's spans account for.
     shift_seq: u64,
 }
@@ -593,7 +637,22 @@ impl Peer {
                 return false;
             }
         }
-        send(if e.form { kind::FORM } else { kind::PAGE }, &e.body)
+        let (k, sk) = if e.form {
+            (kind::FORM, StreamKind::Form)
+        } else {
+            (kind::PAGE, StreamKind::Page)
+        };
+        // (each capability the reader lacks adapts the body in turn)
+        let body = (!self.shading)
+            .then(|| flashtex_display_list::page::without_shadings(sk, &e.body))
+            .flatten();
+        let body = (!self.form_state)
+            .then(|| {
+                flashtex_display_list::page::without_form_state(body.as_deref().unwrap_or(&e.body))
+            })
+            .flatten()
+            .or(body);
+        send(k, body.as_deref().unwrap_or(&e.body))
     }
 
     /// A `SOURCES` body for the spans (and their files) the reader does not
@@ -1125,6 +1184,112 @@ pub fn engine_reset() {
         return;
     }
     forget_engine_state();
+    // (a new job: what the font keys were made from is vouched for again)
+    with(|st| st.compile += 1);
+}
+
+/// The most mapped fonts' keys kept across restores (`State::font_memo`).
+const FONT_MEMO_MAX: usize = 4096;
+
+/// A compile (`incr::Session::compile`) until the guard is dropped. Made
+/// inside the check the compile starts with (`fswatch::check`): the mapped
+/// fonts' keys kept from before hold in this compile where what they were
+/// made from is as it was -- the font file's lookup finds the same file
+/// (by its proof, `lookupproof`, else made again, as the journal's check
+/// makes the run's lookups) and the file has the signature it had before
+/// its program was read (as the watches vouch for it). Anything else is
+/// made again. Restores within the compile keep them: the compile is taken
+/// as of its check, as the journal's check takes the engine's own reads.
+/// Work between compiles makes its keys again.
+pub fn compile_scope() -> CompileScope {
+    if !enabled() {
+        return CompileScope;
+    }
+    let Some(mut memo) = with(|st| {
+        st.compile += 1;
+        std::mem::take(&mut st.font_memo)
+    }) else {
+        return CompileScope;
+    };
+    if memo.len() > FONT_MEMO_MAX {
+        memo.clear();
+    }
+    let mut verify = crate::lookupproof::Verifier::new();
+    memo.retain(|_, m| {
+        let Some((name, format, found, sig)) = &m.file else {
+            return true;
+        };
+        let l = crate::system::Lookup {
+            name: name.clone(),
+            format: *format,
+            must_exist: None,
+            found: None,
+        };
+        if verify.lookup_again_deps(&l).0 != *found {
+            return false;
+        }
+        // (a racy or missing signature equals nothing)
+        found
+            .as_deref()
+            .is_none_or(|p| sig.is_some() && crate::fswatch::sig(p) == *sig)
+    });
+    with(|st| {
+        for m in memo.values_mut() {
+            m.compile = st.compile;
+        }
+        st.font_memo = memo;
+    });
+    CompileScope
+}
+
+/// [`compile_scope`]'s guard: the compile's end.
+pub struct CompileScope;
+
+impl Drop for CompileScope {
+    fn drop(&mut self) {
+        if enabled() {
+            with(|st| st.compile += 1);
+        }
+    }
+}
+
+/// The parts of a mapped font's map entry (`None`: no entry) that its key
+/// and its description are made from, as the key of `State::font_memo`.
+fn font_ident(fm: Option<&crate::pdftex::mapfile::FmEntry>) -> Vec<u8> {
+    let mut v = Vec::with_capacity(64);
+    let Some(fm) = fm else {
+        return v;
+    };
+    v.push(1);
+    let mut bytes = |b: Option<&[u8]>| match b {
+        None => v.push(0),
+        Some(b) => {
+            v.push(1);
+            v.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            v.extend_from_slice(b);
+        }
+    };
+    bytes(Some(&fm.tfm_name));
+    bytes(fm.ps_name.as_deref());
+    bytes(fm.encname.as_deref());
+    bytes(fm.ff_name.as_deref());
+    match &fm.subfont {
+        None => v.push(0),
+        Some(c) => {
+            v.push(1);
+            v.extend_from_slice(&(c.len() as u32).to_le_bytes());
+            for x in c {
+                v.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+    }
+    for x in [fm.fd_flags, fm.slant, fm.extend] {
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+    v.extend_from_slice(&fm.typ.to_le_bytes());
+    v.extend_from_slice(&fm.pid.to_le_bytes());
+    v.extend_from_slice(&fm.eid.to_le_bytes());
+    v
 }
 
 fn forget_engine_state() {
@@ -1555,6 +1720,7 @@ impl Globals {
             env: WidthEnv {
                 g: self,
                 prefix: prefix.clone(),
+                form: cap.form,
             },
             queries: HashMap::new(),
         };
@@ -1566,12 +1732,14 @@ impl Globals {
                 fonts: vec![],
                 images: vec![],
                 forms: vec![],
+                // (no stream: nothing is known of what it reads)
+                reads: interp::state::ALL,
             }
         } else {
             interp::interpret(&mut env, kind, cap.id, &cap.bytes, bh, ctm, &cap.markers)
         };
         let mut queries: Vec<(Query, Answer)> = env.queries.into_iter().collect();
-        queries.sort_unstable_by_key(|q| q.0);
+        queries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let page = &mut out.page;
         page.width = wsp;
         page.height = hsp;
@@ -1634,6 +1802,7 @@ impl Globals {
                     digest,
                     queries: Arc::new(queries),
                     image_keys: Arc::new(image_keys),
+                    reads: out.reads,
                     emitted: e.clone(),
                 },
             )
@@ -1650,8 +1819,9 @@ impl Globals {
         let mut env = WidthEnv {
             g: self,
             prefix: prefix.to_vec(),
+            form: m.emitted.form,
         };
-        let same = m.queries.iter().all(|(q, a)| q.ask(&mut env) == *a);
+        let same = m.queries.iter().all(|(q, a)| q.clone().ask(&mut env) == *a);
         same && m
             .emitted
             .fonts
@@ -1715,16 +1885,25 @@ struct Memo {
     queries: Arc<Vec<(Query, Answer)>>,
     /// The images the items name, with their keys as `dl_image_key` gave them.
     image_keys: Arc<Vec<(u32, Option<[u8; 32]>)>>,
+    /// Of a form: what it reads of the state where it is drawn
+    /// (`interp::Output::reads`).
+    reads: u16,
     emitted: Emitted,
 }
 
 /// A question the interpreter asks the engine (`interp::Env`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Query {
     Width(u32, u8),
     Advance(u32, u8),
     FontProblem(u32),
     Typeset(u32, u8),
+    /// A shading of the stream's resources, by name: the resources are not
+    /// in the memo's digest (pgf's shadings are forms with the same `/Sh
+    /// sh` stream and different resources).
+    Shading(Vec<u8>),
+    FormReads(u32),
+    ImageIsPdfPage(u32),
 }
 
 #[derive(Clone, PartialEq)]
@@ -1733,6 +1912,9 @@ enum Answer {
     Advance(Option<(i64, i64)>),
     FontProblem(Option<String>),
     Typeset(bool),
+    Shading(Option<Vec<u8>>),
+    FormReads(Option<u16>),
+    ImageIsPdfPage(bool),
 }
 
 impl Query {
@@ -1743,6 +1925,9 @@ impl Query {
             Query::Advance(f, c) => Answer::Advance(env.advance(f, c)),
             Query::FontProblem(f) => Answer::FontProblem(env.font_problem(f)),
             Query::Typeset(f, c) => Answer::Typeset(env.typeset(f, c)),
+            Query::Shading(name) => Answer::Shading(env.shading(&name)),
+            Query::FormReads(n) => Answer::FormReads(env.form_reads(n)),
+            Query::ImageIsPdfPage(n) => Answer::ImageIsPdfPage(env.image_is_pdf_page(n)),
         }
     }
 }
@@ -1790,14 +1975,43 @@ impl interp::Env for Recording<'_> {
         self.queries.insert(q, Answer::Typeset(a));
         a
     }
+    fn image_is_pdf_page(&mut self, image: u32) -> bool {
+        let q = Query::ImageIsPdfPage(image);
+        if let Some(Answer::ImageIsPdfPage(a)) = self.queries.get(&q) {
+            return *a;
+        }
+        let a = self.env.image_is_pdf_page(image);
+        self.queries.insert(q, Answer::ImageIsPdfPage(a));
+        a
+    }
     fn resname_prefix(&self) -> &[u8] {
         self.env.resname_prefix()
+    }
+    fn shading(&mut self, name: &[u8]) -> Option<Vec<u8>> {
+        let q = Query::Shading(name.to_vec());
+        if let Some(Answer::Shading(a)) = self.queries.get(&q) {
+            return a.clone();
+        }
+        let a = self.env.shading(name);
+        self.queries.insert(q, Answer::Shading(a.clone()));
+        a
+    }
+    fn form_reads(&mut self, form: u32) -> Option<u16> {
+        let q = Query::FormReads(form);
+        if let Some(Answer::FormReads(a)) = self.queries.get(&q) {
+            return *a;
+        }
+        let a = self.env.form_reads(form);
+        self.queries.insert(q, Answer::FormReads(a));
+        a
     }
 }
 
 struct WidthEnv<'a> {
     g: &'a mut Globals,
     prefix: Vec<u8>,
+    /// The stream is a form's (`pdf_cur_form`), not a page's.
+    form: bool,
 }
 
 impl interp::Env for WidthEnv<'_> {
@@ -1887,8 +2101,65 @@ impl interp::Env for WidthEnv<'_> {
         (1..=g.font_ptr)
             .any(|k| g.pdf_font_num[k as usize] == -f && g.pdf_char_marked(k, code as i32))
     }
+    fn image_is_pdf_page(&mut self, image: u32) -> bool {
+        // By the IMAGE the display list names it with (`dl_image_info`).
+        let Some(key) = self.g.dl_image_key(image) else {
+            return false;
+        };
+        with(|st| {
+            st.images
+                .get(&key)
+                .is_some_and(|i| i.str_field("type") == Some("pdf"))
+        })
+        .unwrap_or(false)
+    }
     fn resname_prefix(&self) -> &[u8] {
         &self.prefix
+    }
+    /// From the stream's resources as pdfTeX will write them after it
+    /// (`@<Print additional resources@>`): the form's `\pdfxform resources`
+    /// (`obj_xform_resources`) or the page's `\pdfpageresources`.
+    fn shading(&mut self, name: &[u8]) -> Option<Vec<u8>> {
+        let g = &mut *self.g;
+        let toks = if self.form {
+            let k = g.pdf_cur_form;
+            if k <= 0 || k as usize >= g.obj_tab.len() {
+                return None;
+            }
+            let data = g.obj_tab[k as usize].int4;
+            *g.pdf_mem.get((data + 5) as usize)?
+        } else {
+            g.eqtb[PDF_PAGE_RESOURCES_LOC - 1].hh().rh()
+        };
+        if toks == 0 {
+            return None;
+        }
+        pdfdict::shading(&g.dl_tokens(toks), name)
+    }
+    /// What form `/Fm<form>` reads (`interp::Output::reads`): known when
+    /// pdfTeX has written the form (`is_obj_written`; a form written after
+    /// the page that draws it is not), from the display list emitted for it.
+    fn form_reads(&mut self, form: u32) -> Option<u16> {
+        let g = &*self.g;
+        // pdfTeX's list of form objects (`head_tab`, `obj_link`); `obj_info`
+        // is the form's `/Fm` number (as `dl_keep_forms_at` reads it)
+        let head = (crate::generated::consts::obj_type_xform - 1) as usize;
+        let mut k = g.head_tab[head];
+        let mut left = g.obj_ptr.max(0) as usize + 1;
+        let mut written = false;
+        while k > 0 && left > 0 && (k as usize) < g.obj_tab.len() {
+            let o = &g.obj_tab[k as usize];
+            if o.int0 as u32 == form {
+                written = o.int2 > -1;
+                break;
+            }
+            k = o.int1;
+            left -= 1;
+        }
+        if !written {
+            return None;
+        }
+        with(|st| st.memo.get(&(true, form)).map(|m| m.reads)).flatten()
     }
 }
 
@@ -2104,16 +2375,6 @@ impl Globals {
             return k;
         }
         let fi = f as i32;
-        let tex_name = if fi <= self.font_ptr {
-            self.str_bytes(self.font_name[fi as usize])
-        } else {
-            Vec::new()
-        };
-        let tex_size = if fi <= self.font_ptr {
-            self.font_size[fi as usize]
-        } else {
-            0
-        };
         let ptr = if fi <= self.font_ptr {
             self.pdf_font_map[fi as usize]
         } else {
@@ -2139,6 +2400,33 @@ impl Globals {
         } else {
             FontKind::Mapped
         };
+        // (a mapped font's key, as its map entry, the lookup of its file and
+        // the file make it: `compile_scope`)
+        let ident = (kind == FontKind::Mapped).then(|| font_ident(fm.as_ref()));
+        if let Some(id) = &ident {
+            let kept = with(|st| {
+                st.font_memo
+                    .get(id)
+                    .filter(|m| m.compile == st.compile && st.fonts.contains_key(&m.key))
+                    .map(|m| m.key)
+            })
+            .flatten();
+            if let Some(key) = kept {
+                with(|st| st.font_keys.insert(f, key));
+                return key;
+            }
+        }
+        let mut file_dep = None;
+        let tex_name = if fi <= self.font_ptr {
+            self.str_bytes(self.font_name[fi as usize])
+        } else {
+            Vec::new()
+        };
+        let tex_size = if fi <= self.font_ptr {
+            self.font_size[fi as usize]
+        } else {
+            0
+        };
         if let Some(fm) = fm.as_ref().filter(|_| kind == FontKind::Mapped) {
             slant = fm.slant;
             extend = fm.extend;
@@ -2155,14 +2443,18 @@ impl Globals {
             if let (Some((ff_format, name)), true) = (file_format, fm.is_included()) {
                 if let Some(ff) = &fm.ff_name {
                     let ff = String::from_utf8_lossy(ff).into_owned();
-                    if let Some(path) = find_quietly(&ff, ff_format) {
-                        if let Some((data, sha)) = read_program(&path) {
+                    let found = find_quietly(&ff, ff_format);
+                    let mut sig = None;
+                    if let Some(path) = &found {
+                        if let Some((data, sha, s)) = read_program(path) {
                             program = data;
                             program_sha = sha;
                             format = name;
-                            file = Some(path);
+                            file = Some(path.clone());
+                            sig = Some(s);
                         }
                     }
+                    file_dep = Some((ff, ff_format, found, sig));
                 }
             }
             if fm.is_truetype() && format == "none" {
@@ -2302,7 +2594,20 @@ impl Globals {
                 )
             });
         }
-        with(|st| st.font_keys.insert(f, key));
+        with(|st| {
+            st.font_keys.insert(f, key);
+            if let Some(id) = ident {
+                let compile = st.compile;
+                st.font_memo.insert(
+                    id,
+                    FontMemo {
+                        key,
+                        file: file_dep,
+                        compile,
+                    },
+                );
+            }
+        });
         key
     }
 
@@ -2353,7 +2658,7 @@ impl Globals {
             })
             .and_then(|g| {
                 let path = g.path.to_string_lossy().into_owned();
-                let (data, _) = read_program(&path)?;
+                let (data, _, _) = read_program(&path)?;
                 crate::pdftex::writet3::type3_bitmap_program(data.as_ref().clone())
                     .map(|p| (path, p))
             });
@@ -2385,22 +2690,28 @@ impl Globals {
         let img = img?;
         let info = self.dl_image_info(img);
         let file = info.str_field("file").map(str::to_string);
-        let (size, mtime) = file
+        // The file's identity (protocol §5.2): its size, modification and
+        // status-change times, inode and device. A file rewritten in place
+        // with bytes of the same size and its old modification time put
+        // back (`cp -p`) has a new status-change time, which no user call
+        // can set (#2445's review, the #2296 ruling).
+        let stat = file
             .as_deref()
             .and_then(|f| std::fs::metadata(f).ok())
-            .map(|m| {
-                let t = m
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-                (m.len(), t.map(|d| d.as_nanos()).unwrap_or(0))
-            })
-            .unwrap_or((0, 0));
+            .map(|m| crate::os::file_stat(&m));
         let mut h = Sha256::new();
         h.update(b"display-list-v3 image\0");
         h.update(info.to_string().as_bytes());
-        h.update(&size.to_le_bytes());
-        h.update(&mtime.to_le_bytes());
+        match stat {
+            Some(s) => {
+                h.update(&s.size.to_le_bytes());
+                h.update(&s.mtime_ns.to_le_bytes());
+                h.update(&s.ctime_ns.to_le_bytes());
+                h.update(&s.ino.to_le_bytes());
+                h.update(&s.dev.to_le_bytes());
+            }
+            None => h.update(&[0]),
+        }
         let key = h.finish();
         with(|st| {
             st.images.entry(key).or_insert(info);
@@ -2435,7 +2746,7 @@ impl Globals {
                 ImageData::Pdf(p) => (bp(p.box_bp[2]), bp(p.box_bp[3])),
                 _ => (Json::Int(e.width as i64), Json::Int(e.height as i64)),
             };
-            let extra = match &e.data {
+            let mut extra = match &e.data {
                 ImageData::Pdf(p) => vec![
                     ("page".to_string(), Json::Int(p.selected_page as i64)),
                     (
@@ -2454,6 +2765,14 @@ impl Globals {
                 ],
                 _ => vec![],
             };
+            // The form has a /Group (its attr's, or the page's own, which
+            // pdftoepdf copies): sent only then, so that the key of any
+            // other image stays what it was.
+            if let ImageData::Pdf(p) = &e.data {
+                if p.attr_group || e.group_ref != 0 {
+                    extra.push(("group".to_string(), Json::Bool(true)));
+                }
+            }
             let mut kv = vec![
                 ("type".to_string(), js(typ)),
                 (
@@ -2487,19 +2806,20 @@ fn find_quietly(name: &str, format: Format) -> Option<String> {
     })
 }
 
-/// A font program and its SHA-256, read once per change of the file.
-fn read_program(path: &str) -> Option<(Arc<Vec<u8>>, [u8; 32])> {
-    let m = std::fs::metadata(path).ok()?;
-    let (len, mtime) = (m.len(), m.modified().ok());
+/// A font program, its SHA-256 and the file's signature taken before it
+/// was read: read once per change of the file (a racy signature equals
+/// nothing: the file is read again).
+fn read_program(path: &str) -> Option<(Arc<Vec<u8>>, [u8; 32], StatSig)> {
+    let sig = StatSig::of(path)?;
     if let Some(hit) = with(|st| {
         st.programs
             .get(path)
-            .filter(|p| p.len == len && p.mtime == mtime)
+            .filter(|p| p.sig == sig)
             .map(|p| (p.data.clone(), p.sha))
     })
     .flatten()
     {
-        return Some(hit);
+        return Some((hit.0, hit.1, sig));
     }
     let data = Arc::new(std::fs::read(path).ok()?);
     let sha = sha256(&data);
@@ -2507,14 +2827,13 @@ fn read_program(path: &str) -> Option<(Arc<Vec<u8>>, [u8; 32])> {
         st.programs.insert(
             path.to_string(),
             Program {
-                len,
-                mtime,
+                sig,
                 data: data.clone(),
                 sha,
             },
         )
     });
-    Some((data, sha))
+    Some((data, sha, sig))
 }
 
 /// The `/FontMatrix` pdfTeX writes into the embedded font when the map
@@ -2944,6 +3263,42 @@ mod tests {
                     st.span_id(f, l);
                 }
             }
+        }
+    }
+
+    /// `form-state` (spec §4.3): a stream flagged FORM_STATE goes to a
+    /// reader without it INCOMPLETE, to one with it as it is.
+    #[test]
+    fn a_reader_without_form_state_gets_form_state_pages_incomplete() {
+        use flashtex_display_list::page::{flags, Page, StreamKind};
+        let mut p = Page::new(StreamKind::Page, 0);
+        p.flags = flags::FORM_STATE;
+        let e = Emitted {
+            form: false,
+            index: 0,
+            body: Arc::new(p.encode()),
+            hash: [0; 32],
+            fonts: vec![],
+            images: vec![],
+            forms: vec![],
+            spans: vec![],
+        };
+        for (form_state, want) in [
+            (true, flags::FORM_STATE),
+            (false, flags::FORM_STATE | flags::INCOMPLETE),
+        ] {
+            let mut peer = Peer {
+                form_state,
+                ..Peer::default()
+            };
+            let mut sent = vec![];
+            assert!(peer.send(&e, &mut |k, b| {
+                sent.push((k, b.to_vec()));
+                true
+            }));
+            let (k, body) = sent.pop().unwrap();
+            assert_eq!(k, kind::PAGE);
+            assert_eq!(Page::decode(StreamKind::Page, &body).unwrap().flags, want);
         }
     }
 

@@ -636,6 +636,21 @@ pub struct AlphaFile {
 }
 
 impl AlphaFile {
+    /// An output file open at the run's `exit` (`exit_process`), flushed:
+    /// cut to its logical end, as its close would (`cut_to_logical`). C's
+    /// file, truncated at its open, ends at the last byte written; a
+    /// resident run restored from a checkpoint writes over the old run's
+    /// bytes, which only the cut takes off.
+    pub fn cut_at_exit(&mut self) {
+        if self.output.is_some() {
+            if let Some(p) = &self.path {
+                if logical_len(p).is_some() {
+                    cut_to_logical(p);
+                }
+            }
+        }
+    }
+
     /// The file opened, as the run opened it (`crate::lineshift`).
     pub fn opened_path(&self) -> Option<&str> {
         self.path.as_deref()
@@ -1917,6 +1932,13 @@ pub fn texmf_var(var: &str) -> Option<String> {
         .ok()
 }
 
+/// kpathsea's `kpse_out_name_ok_silent` on the run's own kpathsea
+/// instance (texmf.cnf's `openout_any`), for the XeTeX engine, which
+/// prints the refusal under its own `argv[0]` (#2453).
+pub fn out_name_ok_silent(name: &str) -> bool {
+    with_resolver(|r| r.name_ok_silent(name, true))
+}
+
 /// texmf.cnf's yes/no settings as web2c's `texmf_yesno` reads them: true
 /// if the value starts with `1`, `y` or `t`.
 pub fn texmf_yesno(var: &str) -> bool {
@@ -2133,6 +2155,19 @@ pub fn find_input(name: &str) -> Option<String> {
 /// `kpse_find_file(name, format)`, for the C parts (font map files, ...).
 pub fn find_file(name: &str, format: Format) -> Option<String> {
     let p = resolve(name, format);
+    if let Some(p) = &p {
+        read_set_open(p);
+    }
+    p
+}
+
+/// `kpse_find_file(name, format, true)`, as web2c's `open_input` asks for
+/// every file but a TeX input: when the file is not found, kpathsea runs
+/// the format's mktex script (`mktextfm` for a font metric file), takes
+/// what it made, and notes a failure in `missfont.log`. For the XeTeX
+/// port's `open_input` (this engine's own is `Globals::input_path`).
+pub fn find_file_must_exist(name: &str, format: Format) -> Option<String> {
+    let p = resolve_ex(name, format, true);
     if let Some(p) = &p {
         read_set_open(p);
     }
@@ -2389,7 +2424,7 @@ pub fn recorder_record_input(name: &str) {
 /// first lookup of a TFM, PK, GF or OFM file reads every `texfonts.map` on
 /// the font map path (fontmap.c's `read_all_maps`, from tex-file.c's
 /// `target_fontmaps`), once per process.
-fn recorder_fontmaps() {
+pub fn recorder_fontmaps() {
     static LISTED: AtomicBool = AtomicBool::new(false);
     if !fontmaps_due(&LISTED, run().recorder) {
         return;
@@ -2448,6 +2483,18 @@ fn recorder_line(prefix: &str, listed: &str) {
         let _ = writeln!(rec.file, "{prefix} {listed}");
         let _ = rec.file.flush();
     }
+}
+
+/// lib/openclose.c's `recorder_record_output` alone, for the XeTeX port's
+/// `open_output` (which notes the write itself): an `OUTPUT` line.
+pub fn recorder_record_output(name: &str) {
+    recorder_line("OUTPUT", name);
+}
+
+/// `recorder_change_filename(new_name)` for the XeTeX port's `open_log_file`
+/// (the `.fls` takes the job's name; with `-output-directory`, there).
+pub fn recorder_rename(new_name: &str) {
+    recorder_change_filename(new_name)
 }
 
 /// `recorder_change_filename`.
@@ -2553,9 +2600,109 @@ pub struct ExternalEffect {
     pub kind: &'static str,
     /// The command as executed (after restricted-mode quoting).
     pub command: Vec<u8>,
+    /// For a deterministic tool the engine runs itself (makeindex), what
+    /// its result depends on and what it left (`incr`'s barrier test keeps
+    /// the old run's pages past it while all of that holds).
+    pub memo: Option<std::sync::Arc<ToolMemo>>,
+    /// This process's count of effects when it was made: one effect,
+    /// whichever runs' lists hold it (`incr` tells the new run's own
+    /// commands from those it shares with the old run by it).
+    pub seq: u64,
+}
+
+/// What a run of a deterministic in-process tool (`\write18` to
+/// makeindex: `crate::makeindex::run_in_process_memo`) depended on and
+/// left, with every path absolute ([`abs_key`]). The same command on the
+/// same inputs writes the same files: the port reads nothing else (no
+/// clock, no environment it does not get from the process's fixed
+/// configuration) and its standard input is not one of them (a run that
+/// reads it has no memo).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolMemo {
+    /// Each style file looked up (kpathsea), by name, and the answer.
+    pub lookups: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    /// Each file opened for reading, and a hash of its bytes (`None`: it
+    /// did not open).
+    pub reads: Vec<(String, Option<[u64; 2]>)>,
+    /// Each `access(R_OK)`, and its answer.
+    pub access: Vec<(String, bool)>,
+    /// Each file written, and a hash of what the run left in it (`None`:
+    /// not there after the run).
+    pub writes: Vec<(String, Option<[u64; 2]>)>,
+    /// Its exit status.
+    pub status: i32,
+}
+
+/// `p` as an absolute path (against the working directory), in
+/// [`out_key`]'s form: the paths a [`ToolMemo`] keeps.
+pub fn abs_key(p: &Path) -> String {
+    let p = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(p)
+    };
+    out_key(&p.to_string_lossy())
+}
+
+/// One key for each file, however it is named: `p` (absolute, or against
+/// the working directory) with its links resolved where it exists
+/// (`std::fs::canonicalize`), else [`abs_key`]'s.
+pub fn file_key(p: &str) -> String {
+    match std::fs::canonicalize(p) {
+        Ok(c) => out_key(&c.to_string_lossy()),
+        Err(_) => abs_key(Path::new(p)),
+    }
+}
+
+/// Whether the file at `p` answers `access(p, R_OK)` (the in-process
+/// makeindex's check of a name: `ToolMemo::access`).
+pub fn readable(p: &str) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(c) = std::ffi::CString::new(p) else {
+            return false;
+        };
+        // SAFETY: a NUL-terminated path.
+        unsafe { libc::access(c.as_ptr(), libc::R_OK) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::File::open(p).is_ok()
+    }
+}
+
+/// A hash of the file at `p` as the in-process makeindex reads it
+/// (`flashtex_makeindex::read_input`): `Ok(None)` where it does not open,
+/// `Err` for what it refuses (not a regular file, too large), and why.
+pub fn tool_read_hash(p: &str) -> Result<Option<[u64; 2]>, String> {
+    #[cfg(feature = "makeindex")]
+    {
+        match flashtex_makeindex::read_input(Path::new(p)) {
+            None => Ok(None),
+            Some(Ok(d)) => Ok(Some(crate::persist::hash128(&d))),
+            Some(Err(why)) => Err(why),
+        }
+    }
+    #[cfg(not(feature = "makeindex"))]
+    {
+        Err(format!("{p}: no in-process makeindex"))
+    }
+}
+
+/// A hash of what the file at `p` holds now (`None`: it cannot be read).
+pub fn disk_hash(p: &str) -> Option<[u64; 2]> {
+    std::fs::read(p).ok().map(|d| crate::persist::hash128(&d))
+}
+
+/// Keep `memo` with the last external effect recorded (the command just run).
+fn memo_last_effect(memo: ToolMemo) {
+    if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().last_mut() {
+        e.memo = Some(std::sync::Arc::new(memo));
+    }
 }
 
 static EXTERNAL_EFFECTS: Mutex<Vec<ExternalEffect>> = Mutex::new(Vec::new());
+static EFFECT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Every command this run has executed, in order.
 pub fn external_effects() -> Vec<ExternalEffect> {
@@ -2577,6 +2724,8 @@ fn record_effect(kind: &'static str, command: &[u8]) {
     EXTERNAL_EFFECTS.lock().unwrap().push(ExternalEffect {
         kind,
         command: command.to_vec(),
+        memo: None,
+        seq: EFFECT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
     });
     if let Some(p) = std::env::var_os("FLASHTEX_EXTERNAL_EFFECTS") {
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -2637,7 +2786,11 @@ fn in_process_tool(cmd: &[u8], restricted: bool) -> Option<i32> {
     #[cfg(feature = "makeindex")]
     if crate::makeindex::in_process() {
         if let Some(args) = crate::makeindex::command_args(cmd, restricted) {
-            return Some(crate::makeindex::run_in_process(&args));
+            let (status, memo) = crate::makeindex::run_in_process_memo(&args);
+            if let Some(m) = memo {
+                memo_last_effect(m);
+            }
+            return Some(status);
         }
     }
     #[cfg(feature = "bibtex")]
@@ -2717,18 +2870,59 @@ fn run_popen(cmd: &str, read: bool) -> Option<std::process::Child> {
     }
 }
 
+/// `fopen(name, "w")` on a file name's own bytes (Unix); elsewhere, where a
+/// path is not bytes, the name with replacement characters.
+fn create_by_bytes(name: &[u8]) -> Option<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        File::create(std::ffi::OsStr::from_bytes(name)).ok()
+    }
+    #[cfg(not(unix))]
+    {
+        File::create(String::from_utf8_lossy(name).as_ref()).ok()
+    }
+}
+
 impl Globals {
-    /// `name_of_file`, trimmed. `name_length` is authoritative when set, but
-    /// §51 opens the pool file without setting it.
+    /// `name_of_file`. `name_length` is authoritative when set, but §51
+    /// opens the pool file without setting it: then the blank-padded buffer
+    /// is trimmed. A name with its length set keeps its spaces, as the C
+    /// string does: `\openin1={ b}` looks for ` b.tex`, not `b.tex`.
     /// Its bytes are the file system's (UTF-8 names come out as they went
     /// in); a name that is not UTF-8 is read with replacement characters.
+    ///
+    /// This is the name as web2c's C side sees it (`nameoffile + 1`, a C
+    /// string), so it ends at a NUL (`^^@`) in the name: pdfTeX's
+    /// `\input b^^@zz` reads `b.tex`, `\openout1=w^^@x.tex` writes `w`, and
+    /// `\openin1=^^@x` opens what the empty name opens. The string TeX
+    /// itself keeps (and prints, as in `\openout1 = `w^^@x.tex'`) is whole.
     fn raw_file_name(&self) -> String {
         let raw: &[u8] = if self.name_length > 0 {
             &self.name_of_file[..self.name_length as usize]
         } else {
             &self.name_of_file[..]
         };
-        String::from_utf8_lossy(raw).trim().to_string()
+        let raw = raw.split(|&b| b == 0).next().unwrap_or_default();
+        let s = String::from_utf8_lossy(raw);
+        if self.name_length > 0 {
+            s.into_owned()
+        } else {
+            s.trim().to_string()
+        }
+    }
+
+    /// `name_of_file`'s bytes, trimmed as [`Self::raw_file_name`] trims
+    /// them, when they are not UTF-8 (a Latin-1 `^^e9` in `\openout`); None
+    /// for a UTF-8 name.
+    fn non_utf8_file_name(&self) -> Option<Vec<u8>> {
+        let raw: &[u8] = if self.name_length > 0 {
+            &self.name_of_file[..self.name_length as usize]
+        } else {
+            &self.name_of_file[..]
+        };
+        let raw = raw.trim_ascii();
+        std::str::from_utf8(raw).is_err().then(|| raw.to_vec())
     }
 
     /// Split off a `tex.web` device name (§§514, 520: `TeXinputs:`,
@@ -2876,22 +3070,43 @@ impl Globals {
             s.clone()
         };
         let absolute = name.starts_with('/');
+        // A name that is not UTF-8 is opened by its bytes, as web2c's
+        // fopen opens it (#2298): macOS's file systems refuse it (EILSEQ),
+        // so pdfTeX says `I can't write on file', and Linux creates it. The
+        // bookkeeping below names it with replacement characters.
+        let raw = if cfg!(feature = "tex82") {
+            None
+        } else {
+            self.non_utf8_file_name()
+        };
+        let create = |prefix: Option<&str>, fname: &str| match &raw {
+            Some(r) => {
+                let mut b = prefix
+                    .map(|p| format!("{p}/").into_bytes())
+                    .unwrap_or_default();
+                b.extend_from_slice(r);
+                create_by_bytes(&b)
+            }
+            None => File::create(fname).ok(),
+        };
         let mut fname = name.clone();
         let out_dir = run().output_directory;
+        let mut prefix = None;
         if let Some(dir) = &out_dir {
             if !absolute {
                 fname = format!("{dir}/{name}");
+                prefix = Some(dir.as_str());
             }
         }
         file_trace(|| format!("openout {fname} disk {:?}", disk_len(&fname)));
         keep_instance(&fname, &out_key(&fname));
         before_truncate(&fname);
-        let mut f = File::create(&fname).ok();
+        let mut f = create(prefix, &fname);
         if f.is_none() && !absolute {
             // (the hosts: `chapters/one.aux` under the output directory, #1654)
             if let Some(dir) = &out_dir {
                 if make_output_subdir(dir, &name) {
-                    f = File::create(&fname).ok();
+                    f = create(prefix, &fname);
                 }
             }
         }
@@ -2900,7 +3115,7 @@ impl Globals {
                 fname = format!("{out}/{name}");
                 keep_instance(&fname, &out_key(&fname));
                 before_truncate(&fname);
-                f = File::create(&fname).ok();
+                f = create(Some(&out), &fname);
             }
         }
         if f.is_some() {
@@ -3566,11 +3781,8 @@ impl Globals {
             "{BANNER}{WEB2C_VERSION} {}",
             crate::resolver::kpathsea_version()
         );
-        for b in s.bytes() {
-            self.str_pool[self.pool_ptr as usize] = b as _;
-            self.pool_ptr += 1;
-        }
-        self.pdftex_banner = self.make_string();
+        // `pdftexbanner = maketexstring(s)`
+        self.pdftex_banner = self.make_tex_string(s.as_bytes());
     }
 
     /// The TCX file's name, as found, into the log (`fputs` in tex.ch).
@@ -3659,30 +3871,13 @@ impl Globals {
         let full = FULL_NAME_OF_FILE
             .with(|f| f.borrow().clone())
             .unwrap_or_default();
-        if full.is_empty() {
-            let mut s = 256;
-            while s < self.str_ptr && self.str_start[s as usize + 1] != self.str_start[s as usize] {
-                s += 1;
-            }
-            return s;
-        }
-        for b in full.bytes() {
-            self.str_pool[self.pool_ptr as usize] = b as _;
-            self.pool_ptr += 1;
-        }
-        self.make_string()
+        self.make_tex_string(full.as_bytes())
     }
 
     /// texmfmp.c's `getjobname`: `-jobname`, else `s`.
     pub fn get_job_name(&mut self, s: i32) -> i32 {
         match run().job_name {
-            Some(j) => {
-                for b in j.bytes() {
-                    self.str_pool[self.pool_ptr as usize] = b as _;
-                    self.pool_ptr += 1;
-                }
-                self.make_string()
-            }
+            Some(j) => self.make_tex_string(j.as_bytes()),
             None => s,
         }
     }
@@ -3733,22 +3928,31 @@ impl Globals {
         let name: Vec<u8> = (s..s + l)
             .map(|k| self.xchr[self.str_pool[k as usize] as usize])
             .collect();
-        let edit = texmf_var("TEXEDIT").unwrap_or_else(|| "vi +%d '%s'".into());
-        match edit_command(edit.as_bytes(), &name, n) {
-            Ok(cmd) => {
-                let _ = std::io::stdout().flush();
-                record_effect("edit", &cmd);
-                if c_system(&cmd) != 0 {
-                    eprintln!("! Trouble executing `{}'.", String::from_utf8_lossy(&cmd));
-                }
-            }
-            // kpathsea's FATAL: `%s: fatal: ` and `.\n` around the message.
-            Err(twice) => eprintln!(
-                "{}: fatal: call_edit: `%%{twice}' appears twice in editor command.",
-                invocation_name()
-            ),
-        }
+        run_editor(&name, n);
         exit_process(self, 1)
+    }
+}
+
+/// `calledit`'s editor run, shared with the XeTeX port: the command of
+/// `TEXEDIT` (the environment or texmf.cnf, else web2c's default `vi +%d
+/// '%s'`) with `%s` the file name `name` (the bytes `Xchr` gave) and `%d`
+/// the line `n`, run by the shell; `! Trouble executing` on stderr when it
+/// fails. The caller ends the program with status 1 after it.
+pub fn run_editor(name: &[u8], n: i32) {
+    let edit = texmf_var("TEXEDIT").unwrap_or_else(|| "vi +%d '%s'".into());
+    match edit_command(edit.as_bytes(), name, n) {
+        Ok(cmd) => {
+            let _ = std::io::stdout().flush();
+            record_effect("edit", &cmd);
+            if c_system(&cmd) != 0 {
+                eprintln!("! Trouble executing `{}'.", String::from_utf8_lossy(&cmd));
+            }
+        }
+        // kpathsea's FATAL: `%s: fatal: ` and `.\n` around the message.
+        Err(twice) => eprintln!(
+            "{}: fatal: call_edit: `%%{twice}' appears twice in editor command.",
+            invocation_name()
+        ),
     }
 }
 
@@ -3868,6 +4072,13 @@ pub fn exit_process(g: &mut Globals, code: i32) -> ! {
     g.log_file.flush();
     for f in g.write_file.iter_mut() {
         f.flush();
+    }
+    // (an exit closes no file: the log and the `\write` files a restored
+    // run wrote over an old run's end keep that end unless cut here --
+    // `pdftex_fail`'s log after its last line, lane edit-fuzz)
+    g.log_file.cut_at_exit();
+    for f in g.write_file.iter_mut() {
+        f.cut_at_exit();
     }
     g.dvi_file.flush();
     #[cfg(not(feature = "tex82"))]
@@ -5029,9 +5240,43 @@ pub struct ReadLog {
     /// it still holds the entry; an entry it does not know is added again,
     /// which only makes the check stricter).
     dir_at: std::sync::Arc<std::collections::HashMap<String, usize>>,
+    /// The names in the working directory just before the run's first
+    /// external command (`\write18`, a pipe), `None` before one ran (or
+    /// when the directory could not be listed): what [`ReadLog::scratch`]
+    /// tells a command's scratch file by.
+    pub shell_before: Option<std::sync::Arc<std::collections::HashSet<String>>>,
 }
 
 impl ReadLog {
+    /// Whether `path`, which the run read, is a scratch file of the
+    /// external commands it ran (minted's `_<hash>.config.minted`, which
+    /// `latexminted config` writes, the run `\input`s and `latexminted
+    /// cleanconfig` deletes): a file directly in the working directory that
+    /// was not there before the run's first external command, that the run
+    /// never opened for output, and that is gone now. The run found nothing
+    /// there before its commands ran and leaves nothing there: as latexmk
+    /// sees it (a source's state before the run against after it), the file
+    /// did not change, and a run of the same tracked inputs makes and reads
+    /// it again the same way. What it held came from the commands, whose
+    /// inputs are the run's own files (tracked) and what no journal tracks
+    /// for any command (DESIGN.md §4.5: a command is an L3 barrier).
+    pub fn scratch(&self, path: &str) -> bool {
+        let Some(before) = self.shell_before.as_ref() else {
+            return false;
+        };
+        let name = path.strip_prefix("./").unwrap_or(path);
+        if name.is_empty() || name.contains('/') || name.contains(std::path::MAIN_SEPARATOR) {
+            return false;
+        }
+        !before.contains(name)
+            && std::fs::symlink_metadata(name).is_err()
+            && !self
+                .outputs
+                .iter()
+                .any(|o| o.strip_prefix("./").unwrap_or(o) == name)
+            && known_content(path).is_none()
+    }
+
     /// `dir`'s entries, lower-cased (case-folded: `lookupproof::fold`) and
     /// sorted, listed once (a directory listed under the same signature
     /// before, by this run or an earlier one, is not listed again:
@@ -5577,6 +5822,16 @@ fn note_barrier(kind: &str) {
     READS.with(|r| {
         if let Some(log) = r.borrow_mut().as_mut() {
             log.barriers.push(kind.to_string());
+            if log.shell_before.is_none() {
+                // (once a run, before its first command: `ReadLog::scratch`)
+                log.shell_before = std::fs::read_dir(".").ok().map(|d| {
+                    std::sync::Arc::new(
+                        d.filter_map(|e| e.ok())
+                            .map(|e| e.file_name().to_string_lossy().into_owned())
+                            .collect(),
+                    )
+                });
+            }
         }
     })
 }
