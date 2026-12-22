@@ -66,6 +66,21 @@ final class ProjectWindowsTests: XCTestCase {
         XCTAssertFalse(second.engineV3 === first.engineV3, "each window has its own engine session (and host)")
     }
 
+    /// #2794: two projects whose entries are both `main.tex` get windows of
+    /// different titles (the Window menu, merged tabs, Mission Control).
+    func testWindowTitlesNameTheProjectFolder() throws {
+        let a = try write("thesis/main.tex", Self.document("A")), b = try write("crlf3/main.tex", Self.document("B"))
+        let windows = makeWindows()
+        let first = windows.model(for: ProjectWindowID())
+        XCTAssertEqual(first.windowTitle, UntitledDocument.title)
+        XCTAssertEqual(windows.open(a, from: first).result, .openedHere)
+        let second = try XCTUnwrap(windows.open(b, from: first).model)
+        XCTAssertFalse(second === first)
+        XCTAssertEqual(first.windowTitle, "main.tex — thesis")
+        XCTAssertEqual(second.windowTitle, "main.tex — crlf3")
+        XCTAssertEqual(ShellModel.windowTitle(for: URL(fileURLWithPath: "/main.tex")), "main.tex", "no folder to name")
+    }
+
     func testAnEditedUntitledWindowIsNeverReplaced() throws {
         let a = try write("main.tex", Self.document("A"))
         let windows = makeWindows()
