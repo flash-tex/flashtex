@@ -70,10 +70,10 @@ env:
   # a candidate's panic is reported with its frames (latex.py)
   RUST_BACKTRACE: "1"
   # nightly.yml's oracle: texlive/texlive:latest (scheme-full, TeX Live 2026)
-  # of 2026-10-04, the image bundle-publish.yml packs the bundle from.
-  TEXLIVE_IMAGE: texlive/texlive@sha256:a7ae4dfa9d521b5db14446872fa488b839021d1f604d0a3c74461784895f2a67
+  # of 2026-12-06, the image bundle-publish.yml packs the bundle from.
+  TEXLIVE_IMAGE: texlive/texlive@sha256:eab4fd9417b9cbbdf2bc4e74cba339b8430c74efe35232ec95eb648119ca5064
   # ci.yml's scheme-medium pin (Classic's host only needs pdflatex.fmt).
-  TEXLIVE_MEDIUM: texlive/texlive@sha256:961215b30a17099ee677cedbb9163fe755ebca1d7e8b0b9fa73248a2f53bd198
+  TEXLIVE_MEDIUM: texlive/texlive@sha256:30fe2ba10175996c10d72832a65e40efab83e97b622b2dec9a6bd769928b4608
 
 jobs:
   build:
@@ -155,10 +155,10 @@ jobs:
           tl="$(dirname "$(dirname "${{ steps.tl.outputs.bin }}")")"
           # xetex finds fonts by name through fontconfig; the port through its
           # own index (FLASHTEX_FONT_DIRS, then the system's directories).
-          # Both see TeX Live's OpenType and TrueType trees and /usr/share/fonts,
-          # with one file per name (a system copy of a file TeX Live ships is
-          # rejected: fontconfig lists duplicates in hash order, fontconfig.py).
-          # one file per font name in both engines (tools/unicode-m3/fontconfig.py)
+          # Both see the same files: TeX Live's OpenType and TrueType trees and
+          # the system's fonts. None is hidden; where two share a name both
+          # take the first in fontconfig's FcFontList order
+          # (tools/unicode-m3/fontconfig.py, #2545).
           python3 tools/unicode-m3/fontconfig.py --texlive "$tl" --out "$RUNNER_TEMP" >> "$GITHUB_ENV"
           export FONTCONFIG_FILE="$RUNNER_TEMP/fonts.conf"
           FONTCONFIG_FILE="$RUNNER_TEMP/fonts.conf" fc-cache -f >/dev/null 2>&1 || true

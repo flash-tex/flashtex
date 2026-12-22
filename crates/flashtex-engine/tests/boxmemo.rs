@@ -506,6 +506,81 @@ fn the_page_discards_tail_is_dead_once_the_list_is_flushed() {
     assert!(stat(&s, "hits") >= 1, "{s}");
 }
 
+#[test]
+fn a_par_over_waiting_contributions_is_not_the_one_over_none() {
+    // (lane AUDIT-MATH) in the main vertical list a `\\par` builds the page
+    // (tex.web §1091): with nothing waiting on the contribution list that
+    // changes nothing, and a call recorded there was replayed as nothing
+    // after a `\\vskip` that was waiting, which stayed off the page:
+    // `\\pagetotal` after it was 0pt and 10pt where pdfTeX has 10pt and 30pt
+    let s = check(
+        "par-contrib",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\vsize=100pt \\maxdepth=2pt \\output={\\global\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\measure{\\par}\n\
+         \\hbox{}\\measure\\message{[\\the\\pagetotal]}\n\
+         \\hbox{}\\vskip10pt\\relax\\measure\\message{[\\the\\pagetotal]}\n\
+         \\hbox{}\\vskip20pt\\relax\\measure\\message{[\\the\\pagetotal]}\n\
+         \\hbox{}\\measure\\message{[\\the\\pagetotal]}\\end\n",
+    );
+    // the last call, over no contributions again, is the first's
+    assert_eq!(stat(&s, "hits"), 1, "{s}");
+}
+
+#[test]
+fn a_penalty_over_waiting_contributions_is_not_the_one_over_none() {
+    // (REVIEW-4 on #2544) `\\penalty` in the main vertical list builds the
+    // page too (tex.web §1103), as do a box and an insertion: the key follows
+    // `build_page` itself, not `\\par`. A call recorded over nothing waiting
+    // replayed as nothing over a waiting `\\vskip`: on printed [0.0pt]
+    // [0.0pt] [10.0pt] where off and TL2026 `pdftex -ini -etex` print
+    // [0.0pt] [10.0pt] [30.0pt]
+    check(
+        "pen-contrib",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\vsize=100pt \\maxdepth=2pt \\output={\\global\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\measure{\\penalty0 }\n\
+         \\prevdepth=0pt \\measure\\message{[\\the\\pagetotal]}\n\
+         \\hbox{}\\vskip10pt\\relax\\measure\\message{[\\the\\pagetotal]}\n\
+         \\hbox{}\\vskip20pt\\relax\\measure\\message{[\\the\\pagetotal]}\\end\n",
+    );
+}
+
+#[test]
+fn the_page_builder_over_waiting_contributions_is_never_recorded() {
+    // (x-review on #2544) a call that runs the page builder while something
+    // waits on the contribution list is refused, whoever put it there: a
+    // lone waiting `\\kern` stays where it is (tex.web §1000), so the call
+    // seemed to do nothing and replayed as nothing over a `\\kern` and a
+    // `\\vskip` (on [0.0pt], TL2026 `pdftex -ini -etex` [15.0pt]); glue or
+    // a penalty the call adds on an empty page is discarded, and replayed
+    // as nothing on a page with a box (on [0.0pt] [0.0pt], pdfTeX [0.0pt]
+    // [10.0pt]) or after another penalty (`\\lastpenalty` on [50], pdfTeX
+    // [0])
+    let head = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+        \\vsize=100pt \\maxdepth=2pt \\output={\\global\\setbox9\\box255 \\deadcycles=0 }\n";
+    for (tag, def, body) in [
+        (
+            "kern-waits",
+            "\\def\\measure{\\par}",
+            "\\hbox{}\\kern5pt\\relax\\par \\measure \\vskip10pt\\relax \\measure \\message{[\\the\\pagetotal]}",
+        ),
+        (
+            "glue-discarded",
+            "\\def\\measure{\\vskip10pt\\penalty0 }",
+            "\\prevdepth=0pt \\measure\\message{[\\the\\pagetotal]} \\hbox{}\\measure\\message{[\\the\\pagetotal]}",
+        ),
+        (
+            "penalty-discarded",
+            "\\def\\measure{\\penalty0 }",
+            "\\measure \\penalty50 \\measure \\message{[\\the\\lastpenalty]}",
+        ),
+    ] {
+        let s = check(tag, &format!("{head}{def}\n{body}\\end\n"));
+        assert_eq!(stat(&s, "hits"), 0, "{tag}: {s}");
+    }
+}
+
 /// pdfTeX's output in INITEX: pages of rules, a link's object, a form.
 const PDF_PRELUDE: &str = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
     \\pdfoutput=1 \\pdfpagewidth=100pt \\pdfpageheight=100pt \\pdfcompresslevel=0\n";
@@ -2096,4 +2171,27 @@ fn a_call_that_starts_a_paragraph_where_prevgraf_was_zero_never_replays() {
     );
     assert!(log.contains("[0]"), "{log}");
     assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
+fn a_meaning_from_before_the_call_read_after_its_groups_is_in_the_key() {
+    // (x-review on #2064) `\x` is assigned in the call's groups, read as a
+    // token while it holds what it held before the call, then assigned
+    // again; after the outer `\endgroup` the call tests what `\x` held
+    // before it. That meaning was never keyed: the second call, with `\x`
+    // another macro, replayed `[R]` where TeX Live 2026 `pdftex -ini -etex`
+    // prints `[R] [M]`
+    let (s, log) = check_log(
+        "pre-token-read",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure#1{\\begingroup\\def\\x{A}\\begingroup\\let\\x\\relax\\def\\tmp{\\x}\\endgroup\
+         \\def\\x{B}\\endgroup\\ifx\\x\\relax\\gdef\\out{R}\\else\\gdef\\out{M}\\fi\
+         \\begingroup\\setbox0\\hbox{\\vrule width #1}\\global\\dimen1=\\wd0 \\endgroup}\n\
+         \\let\\x\\relax \\measure{1pt}\\message{[\\out]}\\def\\x{Z}\\measure{1pt}\\message{[\\out]}\n\
+         \\let\\x\\relax \\measure{1pt}\\message{[\\out]}\\end\n",
+        &[],
+    );
+    assert!(log.contains("[R] [M] [R]"), "{log}");
+    // the third call, `\x` from before the call `\relax` again, is the first's
+    assert_eq!(stat(&s, "hits"), 1, "{s}");
 }

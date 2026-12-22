@@ -1308,6 +1308,12 @@ normally. `spans_begin_paragraphs` tests a box and the page with a `\parskip` th
 `spans_where_the_page_breaks` fails without the check (logs differ with BOX-MEMO on; verification
 mode reports "normal path not pure").
 
+That run, between the hook's two calls, is exempt from the page-builder rule for calls
+(`flashtex_bm_build_page`, lane AUDIT-MATH #2544: a recording whose `build_page` finds
+contributions waiting is refused), since the paragraph skip it takes is always waiting there and the
+replay runs `build_page` again instead of keeping its result (`SpanRec::in_graf_page`). Any other
+page-builder run in a span gets that rule.
+
 ### 18.4 Source positions and the line-shift journal
 
 Nodes carry display-list source positions (SyncTeX tags and lines): the recording keeps each one

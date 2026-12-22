@@ -609,6 +609,24 @@ struct Entry {
     /// `cur_level` and `cur_group` at the call when the recording read
     /// `\currentgrouplevel` or `\currentgrouptype`.
     group: Option<(i32, i32)>,
+    /// When the call ran the page builder (any caller: `\par`, `\penalty`,
+    /// a box, ...): whether contributions waited at the call. With
+    /// none it did nothing (with some the recording is refused:
+    /// `flashtex_bm_build_page`), so the entry holds only in the same case
+    /// (lane AUDIT-MATH: a replay over waiting ones left them off the page,
+    /// and `\pagetotal` after it was the normal path's of before them).
+    contrib: Option<bool>,
+    /// `font_ptr` at the recording: an offer needs at least as many fonts.
+    /// The first font made at a number leaves the fonts' version alone
+    /// (`flashtex_bm_font_new`), so a state before it and one after it
+    /// share a version, and a call can find a font without reading `eqtb`:
+    /// pdfTeX's expansion finds `cmr10+10` through its parent's
+    /// `pdf_font_elink` (`get_expand_font`). After an edit's restore took
+    /// that font away, the normal path makes it again and the replay did
+    /// not, so the next font made took its number (x-review on #2272). With
+    /// as many fonts or more, every font up to this number is the one the
+    /// recording saw: another font made at one of them is a version change.
+    font_ptr: i32,
     /// Foreign box registers read for their dimensions or kind, and those
     /// moved into the output (the holes, in order): by `box_key`.
     kb: Vec<(i32, Vec<i32>)>,
@@ -874,6 +892,11 @@ struct SpanRec {
     /// `line` at the call, and the line-shift journal's count of entries.
     line0: i32,
     journal: u64,
+    /// Between `new_graf`'s hooks 0 and 1 on the main vertical list
+    /// (`flashtex_bm_new_graf`): the page builder's run there is the
+    /// paragraph's, which [`GrafNote`] notes and the replay runs again
+    /// (§18.3), not one `flashtex_bm_build_page` refuses.
+    in_graf_page: bool,
 }
 
 struct Rec {
@@ -908,6 +931,10 @@ struct Rec {
     /// what the call put there.
     gwritten: HashSet<RegId>,
     line_read: bool,
+    /// The call ran the page builder (`flashtex_bm_build_page`), and
+    /// whether contributions waited at the call (`Entry::contrib`).
+    built_page: bool,
+    contrib_waits: bool,
     group_read: bool,
     /// `cur_level` and `cur_group` at the call.
     group0: (i32, i32),
@@ -1065,6 +1092,19 @@ fn with_config<R>(f: impl FnOnce(&Config) -> R) -> R {
 
 pub fn mode() -> Mode {
     with_config(|c| c.mode)
+}
+
+/// BOX-MEMO off on this thread from now on, whatever the environment says
+/// (`crate::incr`: a compile that read a destination's unset words after a
+/// replay is redone from scratch without it, and the session keeps it off,
+/// so that the next compile does not redo itself again; lane REVIEW).
+pub fn disable() {
+    with_config(|_| ());
+    CONFIG.with(|c| {
+        if let Some(c) = c.borrow_mut().as_mut() {
+            c.mode = Mode::Off;
+        }
+    });
 }
 
 /// Macros BOX-MEMO records anywhere, not only in an edit's window (§6), and
@@ -3156,6 +3196,45 @@ impl Globals {
         }
     }
 
+    /// A recording ran the page builder (changes/boxmemo.ch, at `build_page`'s
+    /// start): every caller, `\\par` (tex.web §1091, §1094), `\\penalty`
+    /// (§1103), a box (§1076), an insertion (§1100), `\\end` (§1054). With
+    /// nothing waiting on the contribution list it does nothing, and the
+    /// entry holds only where nothing waits at the call (`Entry::contrib`;
+    /// REVIEW-4 on #2544: a `\\penalty0` call recorded over none replayed
+    /// as nothing over a waiting `\\vskip`). With something waiting,
+    /// whoever put it there, the recording is refused: what the page builder
+    /// does with it depends on the page so far and on the items after it,
+    /// which no key holds, and it may do nothing visible to the end check
+    /// (x-review on #2544: a lone waiting `\\kern` stays where it is; glue
+    /// or a penalty the call adds is discarded on an empty page, and
+    /// `\\lastpenalty` keeps the discarded one).
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_build_page(&mut self) {
+        // (a span's paragraph begun on the main vertical list: its page
+        // builder's run is the span's own business, §18.3; its replay runs
+        // it again where `bm_page_quiet` proves it fires nothing)
+        if self
+            .bm_with_rec(|r| r.span.as_ref().is_some_and(|s| s.in_graf_page))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        // (first: the refusal's entry is keyed by `contrib` too, so it
+        // does not turn away the same call where nothing waits)
+        self.bm_with_rec(|r| r.built_page = true);
+        if self.bm_contrib_waits() {
+            self.bm_abort("Page");
+        }
+    }
+
+    /// Whether contributions wait on the main vertical list's contribution
+    /// list (`link(contrib_head)`), at whatever level the call runs.
+    fn bm_contrib_waits(&self) -> bool {
+        self.bm_link(CONTRIB_HEAD) != k::null
+    }
+
     /// A recording ended a paragraph (`end_graf` set `error_count` to 0;
     /// changes/boxmemo.ch): its entry is replayed only while the count is 0.
     #[cold]
@@ -3342,6 +3421,12 @@ impl Globals {
         if call == self.ckpt_arm_cs || self.ckpt_arm_level == self.input_ptr {
             return;
         }
+        let m = mode();
+        // (switched off on this thread since the engine started: `disable`;
+        // before a span's offer, which counts and refuses as an offer does)
+        if m == Mode::Off {
+            return;
+        }
         // A span (§18): `\begin` of an environment named, read from a
         // file; its entries are kept under the environment's control
         // sequence.
@@ -3368,7 +3453,6 @@ impl Globals {
                 }
             }
         }
-        let m = mode();
         ST.with(|s| s.borrow_mut().stats.offers += 1);
         // preconditions (K6). `error_count` (BOX-MEMO.md §17, errors): a
         // call that ends a paragraph (a `\parbox`, a `\vbox` of text) sets
@@ -3400,6 +3484,8 @@ impl Globals {
         // the state: an offer that hits builds no key.
         let hash = key_hash(&k1, &ctx, &[], &[]);
         let k4_now = self.bm_k4();
+        // contributions wait in the main vertical list (`Entry::built_page`)
+        let contrib_waits = self.bm_contrib_waits();
         // (the most recent variant whose whole key holds; whether one held
         // up to K3 or K7 but not them)
         ST.with(|s| {
@@ -3441,6 +3527,8 @@ impl Globals {
                     || !e
                         .group
                         .is_none_or(|g| g == (self.cur_level, self.cur_group))
+                    || !e.contrib.is_none_or(|w| w == contrib_waits)
+                    || self.font_ptr < e.font_ptr
                 {
                     continue;
                 }
@@ -3665,6 +3753,7 @@ impl Globals {
                 etex_aux: self.cur_list.eTeX_aux_field,
                 line0: self.line,
                 journal: crate::lineshift::journal_mark().0,
+                in_graf_page: false,
             })
         } else {
             None
@@ -3695,6 +3784,8 @@ impl Globals {
             line_read: false,
             group_read: false,
             group0: (self.cur_level, self.cur_group),
+            built_page: false,
+            contrib_waits: self.bm_contrib_waits(),
             boxes: HashSet::new(),
             box_stack: vec![],
             gboxes: vec![],
@@ -3824,6 +3915,8 @@ impl Globals {
                     voids: rec.voids,
                     line: (rec.line_read && rec.span.is_none()).then_some(self.line),
                     group: rec.group_read.then_some(rec.group0),
+                    contrib: rec.built_page.then_some(rec.contrib_waits),
+                    font_ptr: rec.start.fonts.0,
                     fast: vec![],
                     new_cs: vec![],
                     last_link: None,
@@ -3932,6 +4025,21 @@ impl Globals {
             }
         }
         if token && !token_matters(t) {
+            if d == SEEN_WRITTEN {
+                // what `p` held before the call is back (an `\\endgroup`),
+                // but the call's own value is still saved in a group of it:
+                // `p` stays [`SEEN_WRITTEN`], so a later read finds the
+                // call's values as its own and the one from before by `pre`
+                // (x-review on #2064: made [`SEEN_TOKEN`] here, a later
+                // local write pushed the call's value to `pre`, and the full
+                // read after the outer `\\endgroup` keyed nothing)
+                self.bm_with_rec(|r| {
+                    if !r.k3.contains(&(p, Meaning::Token)) {
+                        r.k3.push((p, Meaning::Token));
+                    }
+                });
+                return;
+            }
             Self::bm_set_seen(p, SEEN_TOKEN);
             self.bm_with_rec(|r| r.k3.push((p, Meaning::Token)));
             return;
@@ -5592,6 +5700,8 @@ impl Globals {
                 voids: rec.voids,
                 line: line_read.then_some(line),
                 group: rec.group_read.then_some(rec.group0),
+                contrib: rec.built_page.then_some(rec.contrib_waits),
+                font_ptr: rec.start.fonts.0,
                 fast,
                 new_cs: rec
                     .ops
@@ -6145,6 +6255,7 @@ impl Globals {
             }
             self.bm_with_rec(|r| {
                 if let Some(s) = r.span.as_mut() {
+                    s.in_graf_page = true;
                     let g = s.graf.get_or_insert(GrafNote {
                         glues: vec![],
                         tail: 0,
@@ -6154,6 +6265,11 @@ impl Globals {
                 }
             });
         } else {
+            self.bm_with_rec(|r| {
+                if let Some(s) = r.span.as_mut() {
+                    s.in_graf_page = false;
+                }
+            });
             // (the page builder took the contributions and fired nothing,
             // and no insertion is on the page: it read no insertion's
             // registers; each run read the same parameters)
@@ -6723,6 +6839,11 @@ impl Globals {
         });
         let (ops, last_badness, rs_locs) = taken?;
         SHARED.with(|s| s.borrow_mut().clear());
+        // (the call's scratch nodes are neither made nor freed: the
+        // variable-size memory may then hold, where the normal path left
+        // them, other words; a destination's unset words show them,
+        // `pdftex::garbage`, lane REVIEW)
+        crate::pdftex::set_garbage(true);
         // the body, used up: as `get_next` pops it
         self.end_token_list();
         // the L5 read-set (DESIGN.md §5.5), as D9's `intr_report_reads`

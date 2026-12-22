@@ -455,6 +455,12 @@ pub fn init_from_env() {
         font_formats: std::env::var("FLASHTEX_DISPLAY_LIST_FONT_FORMATS")
             .ok()
             .map(|s| parse_font_formats(&s)),
+        // A file's reader is our own: it takes `form-state`, unless
+        // FLASHTEX_DISPLAY_LIST_ACCEPT is set and does not list it (the
+        // socket host's export of a client that does not take it).
+        form_state: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
+            parse_font_formats(&s).contains(flashtex_display_list::accept::FORM_STATE)
+        }),
         // A file's reader is our own: it takes SHADING, unless
         // FLASHTEX_DISPLAY_LIST_ACCEPT is set and does not list it (the
         // socket host's export for a client that does not take it).
@@ -563,6 +569,10 @@ pub struct Peer {
     /// reader takes (`COMPILE.font_formats`); `None`: all (a file or
     /// descriptor sink, whose reader is our own).
     pub font_formats: Option<HashSet<String>>,
+    /// The reader accepts `form-state` (spec §4.3): a FORM flagged INHERITS
+    /// starts from the state where it is drawn. Without it, a stream flagged
+    /// FORM_STATE is sent INCOMPLETE.
+    pub form_state: bool,
     fonts: HashMap<u32, [u8; 32]>,
     images: HashMap<u32, [u8; 32]>,
     spans: HashMap<u32, (u32, u32)>,
@@ -632,13 +642,17 @@ impl Peer {
         } else {
             (kind::PAGE, StreamKind::Page)
         };
-        match (!self.shading)
+        // (each capability the reader lacks adapts the body in turn)
+        let body = (!self.shading)
             .then(|| flashtex_display_list::page::without_shadings(sk, &e.body))
+            .flatten();
+        let body = (!self.form_state)
+            .then(|| {
+                flashtex_display_list::page::without_form_state(body.as_deref().unwrap_or(&e.body))
+            })
             .flatten()
-        {
-            Some(body) => send(k, &body),
-            None => send(k, &e.body),
-        }
+            .or(body);
+        send(k, body.as_deref().unwrap_or(&e.body))
     }
 
     /// A `SOURCES` body for the spans (and their files) the reader does not
@@ -1928,6 +1942,7 @@ enum Query {
     /// sh` stream and different resources).
     Shading(Vec<u8>),
     FormReads(u32),
+    ImageIsPdfPage(u32),
 }
 
 #[derive(Clone, PartialEq)]
@@ -1938,6 +1953,7 @@ enum Answer {
     Typeset(bool),
     Shading(Option<Vec<u8>>),
     FormReads(Option<u16>),
+    ImageIsPdfPage(bool),
 }
 
 impl Query {
@@ -1950,6 +1966,7 @@ impl Query {
             Query::Typeset(f, c) => Answer::Typeset(env.typeset(f, c)),
             Query::Shading(name) => Answer::Shading(env.shading(&name)),
             Query::FormReads(n) => Answer::FormReads(env.form_reads(n)),
+            Query::ImageIsPdfPage(n) => Answer::ImageIsPdfPage(env.image_is_pdf_page(n)),
         }
     }
 }
@@ -1995,6 +2012,15 @@ impl interp::Env for Recording<'_> {
         }
         let a = self.env.typeset(font, code);
         self.queries.insert(q, Answer::Typeset(a));
+        a
+    }
+    fn image_is_pdf_page(&mut self, image: u32) -> bool {
+        let q = Query::ImageIsPdfPage(image);
+        if let Some(Answer::ImageIsPdfPage(a)) = self.queries.get(&q) {
+            return *a;
+        }
+        let a = self.env.image_is_pdf_page(image);
+        self.queries.insert(q, Answer::ImageIsPdfPage(a));
         a
     }
     fn resname_prefix(&self) -> &[u8] {
@@ -2113,6 +2139,18 @@ impl interp::Env for WidthEnv<'_> {
         }
         (1..=g.font_ptr)
             .any(|k| g.pdf_font_num[k as usize] == -f && g.pdf_char_marked(k, code as i32))
+    }
+    fn image_is_pdf_page(&mut self, image: u32) -> bool {
+        // By the IMAGE the display list names it with (`dl_image_info`).
+        let Some(key) = self.g.dl_image_key(image) else {
+            return false;
+        };
+        with(|st| {
+            st.images
+                .get(&key)
+                .is_some_and(|i| i.str_field("type") == Some("pdf"))
+        })
+        .unwrap_or(false)
     }
     fn resname_prefix(&self) -> &[u8] {
         &self.prefix
@@ -2747,7 +2785,7 @@ impl Globals {
                 ImageData::Pdf(p) => (bp(p.box_bp[2]), bp(p.box_bp[3])),
                 _ => (Json::Int(e.width as i64), Json::Int(e.height as i64)),
             };
-            let extra = match &e.data {
+            let mut extra = match &e.data {
                 ImageData::Pdf(p) => vec![
                     ("page".to_string(), Json::Int(p.selected_page as i64)),
                     (
@@ -2766,6 +2804,14 @@ impl Globals {
                 ],
                 _ => vec![],
             };
+            // The form has a /Group (its attr's, or the page's own, which
+            // pdftoepdf copies): sent only then, so that the key of any
+            // other image stays what it was.
+            if let ImageData::Pdf(p) = &e.data {
+                if p.attr_group || e.group_ref != 0 {
+                    extra.push(("group".to_string(), Json::Bool(true)));
+                }
+            }
             let mut kv = vec![
                 ("type".to_string(), js(typ)),
                 (
@@ -3256,6 +3302,42 @@ mod tests {
                     st.span_id(f, l);
                 }
             }
+        }
+    }
+
+    /// `form-state` (spec §4.3): a stream flagged FORM_STATE goes to a
+    /// reader without it INCOMPLETE, to one with it as it is.
+    #[test]
+    fn a_reader_without_form_state_gets_form_state_pages_incomplete() {
+        use flashtex_display_list::page::{flags, Page, StreamKind};
+        let mut p = Page::new(StreamKind::Page, 0);
+        p.flags = flags::FORM_STATE;
+        let e = Emitted {
+            form: false,
+            index: 0,
+            body: Arc::new(p.encode()),
+            hash: [0; 32],
+            fonts: vec![],
+            images: vec![],
+            forms: vec![],
+            spans: vec![],
+        };
+        for (form_state, want) in [
+            (true, flags::FORM_STATE),
+            (false, flags::FORM_STATE | flags::INCOMPLETE),
+        ] {
+            let mut peer = Peer {
+                form_state,
+                ..Peer::default()
+            };
+            let mut sent = vec![];
+            assert!(peer.send(&e, &mut |k, b| {
+                sent.push((k, b.to_vec()));
+                true
+            }));
+            let (k, body) = sent.pop().unwrap();
+            assert_eq!(k, kind::PAGE);
+            assert_eq!(Page::decode(StreamKind::Page, &body).unwrap().flags, want);
         }
     }
 
