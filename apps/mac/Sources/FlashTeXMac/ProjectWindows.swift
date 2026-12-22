@@ -244,7 +244,8 @@ final class ProjectWindows {
         // reopen (EngineV3Session.end); while quitting the next launch takes
         // the copies over anyway, and the app's exit ends the hosts.
         if !terminating {
-            entries[i].model.engineV3.end()
+            // Its watchers stop and its session ends for good (#2717).
+            entries[i].model.windowClosed()
             // The user closed it: an untitled buffer's text is discarded, not
             // offered again at the next launch (UntitledDrafts.swift). A quit
             // keeps the quit prompt's decision instead (AppDelegate).

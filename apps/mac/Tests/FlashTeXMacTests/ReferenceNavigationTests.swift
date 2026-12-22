@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import FlashTeXProtocol
 @testable import FlashTeXMac
@@ -55,5 +56,66 @@ final class ReferenceNavigationTests: XCTestCase {
         m.caretUTF16 = (text as NSString).range(of: "nosuch").location + 1
         m.goToDefinition()
         XCTAssertEqual(m.navigationNote, "No entry nosuch in the project's bibliography files.")
+    }
+
+    /// #2741: Go to Definition (and ⌘⇧D) on `\\cref` / `\\ref` whose label
+    /// is in a chapter that is not open: the chapter opens as a tab and the
+    /// label is selected (it said "No \\label{…} in this document").
+    func testAReferenceToALabelInAnUnopenedChapterOpensIt() async throws {
+        _ = NSApplication.shared // opening a tab reaches NSApp (nil in a filtered run)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ref-unopened-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = [
+            "main.tex": "\\documentclass{report}\n\\begin{document}\nSee \\cref{fig:a,sec:4-2}.\n\\include{ch4}\n\\end{document}\n",
+            "ch4.tex": "\\chapter{Four}\nText.\n\\section{Four two}\\label{sec:4-2}\n",
+        ]
+        for (name, text) in files { try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        let m = ShellModel()
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        XCTAssertEqual(m.documents.map(\.path), ["main.tex"], "ch4.tex is not open")
+        m.caretUTF16 = (m.activeText as NSString).range(of: "sec:4-2").location + 2
+        m.goToDefinition()
+        for _ in 0 ..< 200 where m.activePath != "ch4.tex" { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(m.activePath, "ch4.tex")
+        XCTAssertEqual(m.selection?.path, "ch4.tex")
+        XCTAssertEqual(m.selection?.nsRange.location, (m.activeText as NSString).range(of: "\\label{sec:4-2}").location)
+        XCTAssertTrue(m.navigationNote?.hasPrefix("Definition of sec:4-2") == true, m.navigationNote ?? "nil")
+
+        // A key no file holds still says so.
+        m.activePath = "main.tex"
+        m.caretUTF16 = (m.activeText as NSString).range(of: "fig:a").location + 1
+        m.goToMatching()
+        XCTAssertEqual(m.activePath, "main.tex")
+        XCTAssertTrue(m.navigationNote?.contains("fig:a") == true, m.navigationNote ?? "nil")
+    }
+
+    /// #2741: the hover on a `\cref` whose label is in an unopened chapter
+    /// names that label (kind, title, file), not "No \label{…}". The hover
+    /// answers from the unopened-file cache (the review of #2749: it read the
+    /// whole tree on the main thread), so the cache is filled first, as the
+    /// background fill or any earlier lookup fills it;
+    /// `UnopenedTreeCacheTests` covers a cold hover.
+    func testTheHoverOnAReferenceToAnUnopenedChapterNamesTheLabel() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("hover-unopened-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = [
+            "main.tex": "\\documentclass{report}\n\\begin{document}\nSee \\cref{sec:4-2} and \\ref{nowhere}.\n\\include{ch4}\n\\end{document}\n",
+            "ch4.tex": "\\chapter{Four}\nText.\n\\section{Four two}\\label{sec:4-2}\n",
+        ]
+        for (name, text) in files { try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        let m = ShellModel()
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        XCTAssertEqual(m.documents.map(\.path), ["main.tex"], "ch4.tex is not open")
+        let warmed: [String] = await m.unopenedTreeDocumentsOffMain().map(\.path)
+        XCTAssertEqual(warmed, ["ch4.tex"])
+        let text = m.activeText as NSString
+        let info = EditorIntelligence.quickInfo(in: text, at: text.range(of: "sec:4-2").location + 1, context: m.editorHoverContext())
+        let doc = try XCTUnwrap(info?.documentation)
+        XCTAssertFalse(doc.contains("No \\label"), doc)
+        XCTAssertTrue(doc.contains("Four two") && doc.contains("ch4.tex"), doc)
+        let missing = EditorIntelligence.quickInfo(in: text, at: text.range(of: "nowhere").location + 1, context: m.editorHoverContext())
+        XCTAssertTrue(missing?.documentation?.contains("No \\label{nowhere}") == true, missing?.documentation ?? "nil")
     }
 }

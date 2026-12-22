@@ -531,6 +531,12 @@ final class ProjectDocuments {
         func isOpen(_ path: String) -> Bool { texts[path] != nil }
     }
 
+    /// Which project an include closure belongs to: its root and entry
+    /// (`ShellChrome.closureKey`, `UnopenedTreeCache`).
+    nonisolated static func closureKey(root: URL?, entryPath: String) -> String {
+        (root?.path ?? "") + "\u{0}" + entryPath
+    }
+
     func discoveryInputs() -> DiscoveryInputs {
         var texts: [String: String] = [:]
         for doc in model.documents where texts[doc.path] == nil { texts[doc.path] = doc.text }
@@ -720,6 +726,16 @@ final class ProjectDocuments {
         return out
     }
 
+    /// The window closed (#2717): no unopened include, and no image the
+    /// engine read (#2828), is watched any more.
+    func stopWatching() {
+        rearmImplicitWatchers([:])
+        watchGraphics([])
+    }
+
+    /// The unopened includes watched now (tests).
+    var implicitWatcherCount: Int { implicitWatchers.count }
+
     /// Keeps exactly one `DocumentWatcher` per path the last
     /// `implicitClosureDocuments()` pass considered (including one whose read
     /// failed — a symlink or size violation a later edit might fix, or a file
@@ -744,6 +760,39 @@ final class ProjectDocuments {
         guard model.autoCompile, model.canCompile else { return }
         model.implicitFilesChanged()
     }
+
+    // MARK: image files the engine read (#2828)
+
+    @ObservationIgnored private var graphicsWatchers: [String: DocumentWatcher] = [:]
+
+    /// The image files the engine's runs read (project-relative, from its
+    /// IMAGE messages) are watched like unopened includes: an outside change
+    /// (a re-exported plot, written in place or replaced) recompiles. Only
+    /// the include tree was watched, so the preview kept the old layout and
+    /// painted the new pixels into it until ⌘B.
+    func watchGraphics(_ paths: Set<String>) {
+        let root = projectRoot
+        for path in graphicsWatchers.keys where !paths.contains(path) || root == nil {
+            graphicsWatchers.removeValue(forKey: path)?.stop()
+        }
+        guard let root else { return }
+        for path in paths where graphicsWatchers[path] == nil {
+            guard case .file(let url) = Self.rootedFile(path, under: root) else { continue }
+            let watcher = DocumentWatcher()
+            watcher.onChange = { [weak self] in
+                self?.graphicsChanges += 1
+                self?.scheduleImplicitRecompile()
+            }
+            watcher.watch(url)
+            graphicsWatchers[path] = watcher
+        }
+    }
+
+    /// Changes the image watchers delivered (tests).
+    @ObservationIgnored private(set) var graphicsChanges = 0
+
+    /// The image files watched now.
+    var graphicsWatchedSet: Set<String> { Set(graphicsWatchers.keys) }
 
     /// Resolves scanned references like `discoverIncludes` does.
     private func resolve(_ refs: [ProjectIncludes.Reference]) -> [Discovered] {

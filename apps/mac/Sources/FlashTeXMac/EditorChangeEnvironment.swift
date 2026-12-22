@@ -307,9 +307,29 @@ extension SourceEditorView.Coordinator {
     static let lexHazardsFlushUTF16 = 64 * 1024
 
     /// Every character edit, from inside `processEditing`: bookkeeping only.
+    /// An edit that leaves more dirty than a rename may flush (a big paste)
+    /// rebuilds the index off the main thread on the next turn; without
+    /// that, every rename until the document was reopened lexed the buffer.
     func lexHazardsEdited(_ range: NSRange, replacementLength: Int) {
         lexHazards.edit(range, replacementLength: replacementLength)
         lexHazardsLog?.append((range, replacementLength))
+        scheduleLexHazardsRebuildIfNeeded()
+    }
+
+    /// The index has more dirty than a rename may flush and no scan runs:
+    /// one off-main rebuild on the next run-loop turn (not inside `processEditing`).
+    private func scheduleLexHazardsRebuildIfNeeded() {
+        guard lexHazardsLog == nil, !lexHazardsRebuildScheduled, lexHazards.dirtyLength > Self.lexHazardsFlushUTF16 else { return }
+        lexHazardsRebuildScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.lexHazardsRebuildScheduled = false
+                guard self.lexHazardsLog == nil, self.lexHazards.dirtyLength > Self.lexHazardsFlushUTF16, let tv = self.textView else { return }
+                self.lexHazardsRebuilds += 1
+                self.rebuildLexHazards(tv)
+            }
+        }
     }
 
     /// The whole text is new (attach, a reset): scan it for hazards, off the
@@ -336,6 +356,7 @@ extension SourceEditorView.Coordinator {
                     for e in log { hazards.edit(e.range, replacementLength: e.length) }
                     self.lexHazards = hazards
                     self.lexHazardsLog = nil
+                    self.scheduleLexHazardsRebuildIfNeeded() // a big paste while it ran
                 }
             }
         }

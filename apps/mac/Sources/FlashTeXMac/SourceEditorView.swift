@@ -294,10 +294,15 @@ struct SourceEditorView: NSViewRepresentable {
             tv.string = text // drops temporary attributes; repaint marks below; caret at the end
             // Another document starts at its start (a tab switch's remembered
             // caret arrives as `selection` below); the same one keeps its caret (#2660).
-            let caret = documentIdentity == co.documentIdentity
-                ? ProjectDocuments.clamp(kept, to: text) : NSRange(location: 0, length: 0)
+            let another = documentIdentity != co.documentIdentity
+            let caret = another ? NSRange(location: 0, length: 0) : ProjectDocuments.clamp(kept, to: text)
             co.documentIdentity = documentIdentity
             tv.setSelectedRange(caret) // onCaretChange → model.caretUTF16
+            // And at the top: the outgoing document's scroll offset means
+            // nothing in this text. Kept, the painters' visible-window queries
+            // (syntax colours, marks) laid out the new text down to that
+            // offset before the selection scrolled to the caret (#2779).
+            if another { tv.scroll(.zero) }
             co.liveShare.suspended -= 1
             co.programmaticChanges -= 1
             co.lastKnownText = text
@@ -897,6 +902,9 @@ struct SourceEditorView: NSViewRepresentable {
         /// Edits since the running off-main hazard scan's snapshot; nil when none runs.
         var lexHazardsLog: [(range: NSRange, length: Int)]?
         var lexHazardsGeneration = 0
+        var lexHazardsRebuildScheduled = false
+        /// Off-main rebuilds after an edit left too much dirty (tests).
+        var lexHazardsRebuilds = 0
         /// The session after the last rename keystroke rewrote the partner,
         /// for the next keystroke; dropped by any other edit.
         var carriedLinkedSession: EditorChangeEnvironment.LinkedSession?
@@ -1132,9 +1140,11 @@ struct SourceEditorView: NSViewRepresentable {
             let sel = tv.selectedRange()
             guard sel.length == 0 else { return false }
             let text = tv.textStorage?.string as NSString? ?? ""
+            // The shadow when it is in step (no copy made for this key).
+            let native = shadow?.length16 == text.length ? storageText(of: tv) : nil
             let insertion = EditorIntelligence.newline(in: text, caret: sel.location, indentUnit: EditorPreferences.shared.indentString,
                                                        closeEnvironments: parent.autoClosePairs.contains("{"),
-                                                       rules: EditorPreferences.shared.environmentRules)
+                                                       rules: EditorPreferences.shared.environmentRules, native: native)
             // A CRLF document's new lines are CRLF too (#2751: Return and the
             // auto-closed `\end` wrote bare `\n`, mixing line endings).
             let eol = LineBreakStyle.near(sel.location, in: text)
@@ -1153,7 +1163,23 @@ struct SourceEditorView: NSViewRepresentable {
             let old = currentLine
             currentLine = line
             gutter?.currentLine = line
-            for l in [old, line].compactMap({ $0 }) { tv.setNeedsDisplay(currentLineRect(l, in: tv)) }
+            for l in [old, line].compactMap({ $0 }) where isLaidOut(l, in: tv) { tv.setNeedsDisplay(currentLineRect(l, in: tv)) }
+        }
+
+        /// Whether line `line`'s band can be on screen now: layout reaches it.
+        /// Layout is contiguous, so a line past the first unlaid character
+        /// was never drawn and needs no redisplay; when it is laid out and
+        /// drawn, `drawCurrentLine` paints the band then. Asking for its rect
+        /// would type-set every line above it (#2779: after a tab switch the
+        /// reset put the caret at the end of the new text, and the band's
+        /// redisplay laid out the whole document, twice per switch).
+        private func isLaidOut(_ line: Int, in tv: NSTextView) -> Bool {
+            guard let lm = tv.layoutManager, !lm.allowsNonContiguousLayout else { return true }
+            let table = syntax.highlighter
+            guard line < table.lineCount, table.length == (tv.textStorage?.length ?? 0) else { return true }
+            let start = table.lineRange(line).location
+            let unlaid = lm.firstUnlaidCharacterIndex()
+            return start >= table.length || unlaid >= table.length || start < unlaid
         }
 
         /// Gutter disclosure triangles. `rescan` walks foldable regions (not

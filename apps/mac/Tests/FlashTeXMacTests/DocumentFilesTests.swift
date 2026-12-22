@@ -83,6 +83,57 @@ final class DocumentFilesTests: XCTestCase {
 
     // MARK: rooted helper
 
+    /// #2761: a member in a subfolder is served by the helper bound at the
+    /// project root, under its relative path; a file outside the project (or
+    /// reached through a symlinked folder) keeps its own folder.
+    func testTheHelperBindsAtTheProjectRootForMembersInSubfolders() throws {
+        let dir = try tempDir("binding")
+        let sub = dir.appendingPathComponent("book/real-numbers")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        let member = sub.appendingPathComponent("q.tex")
+        XCTAssertEqual(DocumentFilesState.binding(for: member, projectRoot: dir).root.path, dir.path)
+        XCTAssertEqual(DocumentFilesState.binding(for: member, projectRoot: dir).path, "book/real-numbers/q.tex")
+        XCTAssertEqual(DocumentFilesState.binding(for: dir.appendingPathComponent("main.tex"), projectRoot: dir).path, "main.tex")
+        XCTAssertEqual(DocumentFilesState.binding(for: member, projectRoot: nil).root.path, sub.path, "no project: the file's folder")
+        let elsewhere = try tempDir("binding-other").appendingPathComponent("x.tex")
+        XCTAssertEqual(DocumentFilesState.binding(for: elsewhere, projectRoot: dir).path, "x.tex")
+        XCTAssertEqual(DocumentFilesState.binding(for: dir.appendingPathComponent("bookish.tex"), projectRoot: dir.appendingPathComponent("book")).path, "bookish.tex",
+                       "a sibling folder sharing the prefix is not inside")
+        let outside = try tempDir("binding-linked")
+        try FileManager.default.createSymbolicLink(at: dir.appendingPathComponent("linked"), withDestinationURL: outside)
+        let linked = DocumentFilesState.binding(for: dir.appendingPathComponent("linked/y.tex"), projectRoot: dir)
+        XCTAssertEqual(linked.root.path, outside.path, "through a symlinked folder: its own folder, as before")
+        XCTAssertEqual(linked.path, "y.tex")
+    }
+
+    /// #2761 with the real helper: saving members in two subfolders keeps one
+    /// helper at the project root and leaves no `.flashtex` in the subfolders.
+    func testSavingMembersInSubfoldersKeepsOneHelperAtTheRoot() async throws {
+        let helper = try requireRealHelper()
+        let dir = try tempDir("member-root")
+        for f in ["a", "b"] { try FileManager.default.createDirectory(at: dir.appendingPathComponent(f), withIntermediateDirectories: true) }
+        try "\\documentclass{article}\n\\begin{document}\n\\input{a/one}\n\\input{b/two}\n\\end{document}\n"
+            .write(to: dir.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        try "One.\n".write(to: dir.appendingPathComponent("a/one.tex"), atomically: true, encoding: .utf8)
+        try "Two.\n".write(to: dir.appendingPathComponent("b/two.tex"), atomically: true, encoding: .utf8)
+        let model = ShellModel()
+        model.files.policy = .executable(helper, arguments: [])
+        XCTAssertEqual(model.openTex(at: dir.appendingPathComponent("main.tex")), .opened)
+        let p = model.project
+        _ = await p.openDiscoveredIncludes()
+        for (path, text) in [("a/one.tex", "One, edited.\n"), ("b/two.tex", "Two, edited.\n"), ("a/one.tex", "One, again.\n")] {
+            p.switchDocument(to: path)
+            model.updateActiveText(text)
+            guard case .saved = p.saveDocumentNow(path) else { return XCTFail("save \(path): \(p.status)") }
+            XCTAssertEqual(try disk(dir.appendingPathComponent(path)), text)
+        }
+        XCTAssertEqual(model.files.helperRoot?.path, dir.path)
+        XCTAssertEqual(model.files.helperRestarts, 0, "one helper for the project")
+        for f in ["a", "b"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(f)/.flashtex").path), "no lock folder in \(f)/")
+        }
+    }
+
     func testHelperSaveRefusesExternalChangesUntilOverwriteOrReload() throws {
         let helper = try requireRealHelper()
         let dir = try tempDir("conflict")
