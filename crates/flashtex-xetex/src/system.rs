@@ -77,6 +77,10 @@ pub struct AlphaFile {
     skip_next_lf: bool,
     /// C's `ungetc`: one byte pushed back.
     pushback: Option<u8>,
+    /// Bytes a multi-byte converter read and gives back, read before
+    /// `pushback` and the file (always empty between lines: a line is
+    /// read to its end).
+    ahead: std::collections::VecDeque<u8>,
     /// The end of the file was seen (Pascal's `eof`).
     at_eof: bool,
     /// The terminal of a resident engine (`crate::resident`): what is
@@ -99,6 +103,7 @@ impl Default for AlphaFile {
             saved_char: -1,
             skip_next_lf: false,
             pushback: None,
+            ahead: std::collections::VecDeque::new(),
             at_eof: true,
             captured: None,
         }
@@ -157,6 +162,9 @@ impl AlphaFile {
 
     /// C's `getc`: the next byte, or -1 at the end of the file.
     fn getc(&mut self) -> i32 {
+        if let Some(b) = self.ahead.pop_front() {
+            return b as i32;
+        }
         if let Some(b) = self.pushback.take() {
             return b as i32;
         }
@@ -188,6 +196,7 @@ impl AlphaFile {
     fn rewind(&mut self) {
         use std::io::Seek;
         self.pushback = None;
+        self.ahead.clear();
         if let Some(TextIn::File(r)) = self.input.as_mut() {
             let _ = r.seek(std::io::SeekFrom::Start(0));
             self.at_eof = false;
@@ -643,6 +652,9 @@ impl AlphaFile {
         };
         if self.to_stdout {
             return Err("the terminal is the process's standard output".into());
+        }
+        if !self.ahead.is_empty() {
+            return Err("a multi-byte sequence is half read".into());
         }
         let mut s = FileSnap::new(stream);
         s.buf = self.buf as i32;
@@ -1480,8 +1492,8 @@ impl Globals {
             }
             // XeTeX_ext.c's `input_line` reads a line's bytes and converts
             // them with `ucnv_toAlgorithmic`; these converters are stateless
-            // and no sequence holds a LF or CR, so a byte at a time is the
-            // same
+            // and no sequence holds a LF or CR, so a character at a time
+            // (a sequence cut by the line's end replaced) is the same
             ICUMAPPING => match f.cnv {
                 Some(crate::icu_cnv::Cnv::Sbcs(t)) => match f.getc() {
                     -1 => -1,
@@ -1489,6 +1501,14 @@ impl Globals {
                     b => t[b as usize - 0x80] as i32,
                 },
                 Some(crate::icu_cnv::Cnv::Utf8) => icu_utf8(f),
+                Some(crate::icu_cnv::Cnv::Mbcs(m)) => {
+                    let mut back = Vec::new();
+                    let c = m.read(&mut || f.getc(), &mut back);
+                    for &b in back.iter().rev() {
+                        f.ahead.push_front(b);
+                    }
+                    c
+                }
                 None => f.getc(),
             },
             // RAW

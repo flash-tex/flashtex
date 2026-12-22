@@ -1,13 +1,18 @@
 //! The ICU converters `\XeTeXinputencoding` and `\XeTeXdefaultencoding`
 //! name (XeTeX_ext.c's `getencodingmodeandinfo` and `setinputfileencoding`
 //! open them with `ucnv_open`): ICU's matching of converter names, and the
-//! converters TeX documents use, UTF-8 and single-byte ones.
+//! converters TeX documents use: UTF-8, single-byte ones and the
+//! multi-byte ones of [`crate::icu_mbcs`]. The multi-byte aliases are every
+//! alias ICU 78 lists for those converters (`uconv -l`) less three that
+//! open another converter (`ibm-943`, `KSC_5601`, `KS_C_5601-1987`).
 //!
 //! The single-byte tables are the Unicode mapping tables (as Python's
 //! codecs have them), with the bytes those leave undefined mapped to the
 //! C1 control of the same value, as ICU's `ibm-5346`..`ibm-5348` tables do
 //! (measured: TeX Live 2026's xetex reads 0x81 in windows-1252 as U+0081).
 //! Each alias here was checked against that xetex: it opens a converter.
+
+use crate::icu_mbcs;
 
 /// An ICU converter (an index into [`CONVERTERS`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +23,8 @@ pub enum Cnv {
     /// A single-byte converter: bytes 0x80..0xFF as the table says, the
     /// others as themselves (ASCII); 0xFFFD where ICU substitutes.
     Sbcs(&'static [u16; 128]),
+    /// A multi-byte converter ([`crate::icu_mbcs`]).
+    Mbcs(&'static crate::icu_mbcs::Mbcs),
 }
 
 const ISO_8859_1: [u16; 128] = [
@@ -174,6 +181,12 @@ const CONVERTERS: &[Cnv] = &[
     Cnv::Sbcs(&ISO_8859_5),
     Cnv::Sbcs(&ISO_8859_15),
     Cnv::Sbcs(&IBM866),
+    Cnv::Mbcs(&icu_mbcs::GBK),
+    Cnv::Mbcs(&icu_mbcs::GB18030),
+    Cnv::Mbcs(&icu_mbcs::EUC_KR),
+    Cnv::Mbcs(&icu_mbcs::BIG5),
+    Cnv::Mbcs(&icu_mbcs::SHIFT_JIS),
+    Cnv::Mbcs(&icu_mbcs::EUC_JP),
 ];
 
 impl Cnv {
@@ -295,6 +308,61 @@ const ALIASES: &[(&str, Cnv)] = &[
     ("windows28605", Cnv::Sbcs(&ISO_8859_15)),
     ("windows65001", Cnv::Utf8),
     ("xutf8j", Cnv::Utf8),
+    ("5601", Cnv::Mbcs(&icu_mbcs::EUC_KR)),
+    ("970", Cnv::Mbcs(&icu_mbcs::EUC_KR)),
+    ("big5", Cnv::Mbcs(&icu_mbcs::BIG5)),
+    ("cp932", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("cp936", Cnv::Mbcs(&icu_mbcs::GBK)),
+    ("cp943c", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("cp970", Cnv::Mbcs(&icu_mbcs::EUC_KR)),
+    ("csbig5", Cnv::Mbcs(&icu_mbcs::BIG5)),
+    ("cseuckr", Cnv::Mbcs(&icu_mbcs::EUC_KR)),
+    ("cseucpkdfmtjapanese", Cnv::Mbcs(&icu_mbcs::EUC_JP)),
+    ("csshiftjis", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("cswindows31j", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("eucjis", Cnv::Mbcs(&icu_mbcs::EUC_JP)),
+    ("eucjp", Cnv::Mbcs(&icu_mbcs::EUC_JP)),
+    ("eucjp2007", Cnv::Mbcs(&icu_mbcs::EUC_JP)),
+    ("euckr", Cnv::Mbcs(&icu_mbcs::EUC_KR)),
+    (
+        "extendedunixcodepackedformatforjapanese",
+        Cnv::Mbcs(&icu_mbcs::EUC_JP),
+    ),
+    ("gb18030", Cnv::Mbcs(&icu_mbcs::GB18030)),
+    ("gb180302022", Cnv::Mbcs(&icu_mbcs::GB18030)),
+    ("gbk", Cnv::Mbcs(&icu_mbcs::GBK)),
+    ("ibm1392", Cnv::Mbcs(&icu_mbcs::GB18030)),
+    ("ibm943c", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("ibm943p15a2003", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("ibm943vsubvpua", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("ibm970", Cnv::Mbcs(&icu_mbcs::EUC_KR)),
+    ("ibm970p110p1102006u2", Cnv::Mbcs(&icu_mbcs::EUC_KR)),
+    ("ibm970vpua", Cnv::Mbcs(&icu_mbcs::EUC_KR)),
+    ("ibmeuckr", Cnv::Mbcs(&icu_mbcs::EUC_KR)),
+    ("ms932", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("ms936", Cnv::Mbcs(&icu_mbcs::GBK)),
+    ("ms950", Cnv::Mbcs(&icu_mbcs::BIG5)),
+    ("mskanji", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("pck", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("shiftjis", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("sjis", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("ujis", Cnv::Mbcs(&icu_mbcs::EUC_JP)),
+    ("windows31j", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("windows51949", Cnv::Mbcs(&icu_mbcs::EUC_KR)),
+    ("windows54936", Cnv::Mbcs(&icu_mbcs::GB18030)),
+    ("windows932", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("windows936", Cnv::Mbcs(&icu_mbcs::GBK)),
+    ("windows9362000", Cnv::Mbcs(&icu_mbcs::GBK)),
+    ("windows950", Cnv::Mbcs(&icu_mbcs::BIG5)),
+    ("windows9502000", Cnv::Mbcs(&icu_mbcs::BIG5)),
+    ("xbig5", Cnv::Mbcs(&icu_mbcs::BIG5)),
+    ("xeucjp", Cnv::Mbcs(&icu_mbcs::EUC_JP)),
+    ("xibm970", Cnv::Mbcs(&icu_mbcs::EUC_KR)),
+    ("xjisautodetect", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("xms932213", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("xmscp932", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("xsjis", Cnv::Mbcs(&icu_mbcs::SHIFT_JIS)),
+    ("xwindows950", Cnv::Mbcs(&icu_mbcs::BIG5)),
 ];
 
 /// ICU's `ucnv_io_stripASCIIForCompare`: a name with its letters in lower
