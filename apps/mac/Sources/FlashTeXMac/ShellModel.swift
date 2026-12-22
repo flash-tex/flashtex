@@ -216,6 +216,9 @@ final class ShellModel {
     var bridgeCaptures: [BridgeSession.Capture] = []
     var bridgeDestination: TransferV1.Anchor?
     private(set) var bridge: BridgeSession?
+    /// `attachBridge` has started an attach that has not finished yet (the
+    /// session is made in a task): `prepareCaptureInbox` starts no second one.
+    @ObservationIgnored var bridgeAttachPending = false
     /// Deadline for each `capture_status` during restart reconciliation.
     var bridgeStatusTimeout: TimeInterval = 15
 
@@ -719,6 +722,13 @@ final class ShellModel {
         return UntitledDocument.caretUTF16
     }
 
+    /// Which document the editor shows: the entry file and the active tab.
+    /// A reload from disk keeps it (the editor keeps its caret); opening
+    /// another file or switching tabs changes it (SourceEditorView, #2660).
+    var editorDocumentIdentity: String {
+        (documentURL?.standardizedFileURL.path ?? "") + "\u{0}" + activePath
+    }
+
     private func loadUntitledDocument() {
         documents = [.init(path: UntitledDocument.path, text: UntitledDocument.text)]
         activePath = UntitledDocument.path
@@ -1086,6 +1096,23 @@ final class ShellModel {
 
     /// An unopened file the project reads changed on disk (ProjectDocuments'
     /// include watchers): the engine compiles again.
+    /// ⌘W (#2719): detaches the active tab, as its × button does, when it
+    /// is not the entry and other tabs are open; returns whether ⌘W was
+    /// taken (a refusal, such as unsaved edits, is shown, and the window
+    /// stays). False: the entry or the only tab is active, so ⌘W closes
+    /// the window.
+    func closeActiveTab() -> Bool {
+        let path = activePath
+        guard documents.count > 1, path != project.entryPath, documents.contains(where: { $0.path == path }) else { return false }
+        Task { @MainActor in
+            switch await project.detachDocument(path) {
+            case .refused(let why): captureNote = why
+            case .detached(let p): captureNote = "Detached \(p) — " + ProjectDocuments.detachScopeNote
+            }
+        }
+        return true
+    }
+
     func implicitFilesChanged() {
         if engineV3Enabled { engineV3.compileNow(model: self, reason: "files") }
     }

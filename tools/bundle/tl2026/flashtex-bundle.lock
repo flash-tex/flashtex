@@ -3,5 +3,5 @@
 # Contents/Resources/engine/flashtex-bundle.lock (apps/mac/scripts/make-app.sh);
 # nothing is fetched before the user agrees. bundle-publish.yml publishes exactly
 # this digest at this URL, and refuses any other.
-url = "https://github.com/flash-tex/flashtex/releases/download/texbundle-tl2026-5/texlive2026.ttb"
-digest = "9c4e31ad43288ba60dd3a485a9c373da9653ee4cb92333e31d6e2e4a89b4fa83"
+url = "https://github.com/flash-tex/flashtex/releases/download/texbundle-tl2026-6/texlive2026.ttb"
+digest = "3289599e7ff627beccd7ef48b3111b71f3431ab9f7c67aba87be1101d4ac5af5"

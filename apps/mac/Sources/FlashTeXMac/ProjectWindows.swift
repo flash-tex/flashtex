@@ -218,6 +218,14 @@ final class ProjectWindows {
 
     /// Window `id` closed: its model (and so its engine session and host) is
     /// let go. While the app quits the list is kept as it was, for the next launch.
+    /// ⌘W in window `id` (ProjectWindowAccessor's key monitor): closes the
+    /// active tab when it can be closed, as in Xcode, VS Code and TeXstudio
+    /// (#2719: ⌘W always closed the whole window, and a reopen brought back
+    /// only the entry file). False: the window closes as before.
+    func closeActiveTab(_ id: ProjectWindowID) -> Bool {
+        entries.first(where: { $0.id == id })?.model.closeActiveTab() ?? false
+    }
+
     func closed(_ id: ProjectWindowID) {
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
         // Its host ends now and its project copy is released for a later
@@ -566,7 +574,18 @@ struct ProjectWindowAccessor: NSViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError("not coded") }
 
-        deinit { for o in observers { NotificationCenter.default.removeObserver(o) } }
+        private var keyMonitor: Any?
+
+        deinit {
+            for o in observers { NotificationCenter.default.removeObserver(o) }
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        }
+
+        /// ⌘W alone (not ⌘⌥W, ⌘⇧W).
+        static func isCloseKey(_ e: NSEvent) -> Bool {
+            e.type == .keyDown && e.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
+                && e.charactersIgnoringModifiers?.lowercased() == "w"
+        }
 
         /// The close question's delegate in front of SwiftUI's (WindowCloseGuard.swift), kept alive here.
         private var closeGuard: WindowCloseGuard?
@@ -582,7 +601,16 @@ struct ProjectWindowAccessor: NSViewRepresentable {
             super.viewDidMoveToWindow()
             for o in observers { NotificationCenter.default.removeObserver(o) }
             observers = []
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            keyMonitor = nil
             guard let window else { return }
+            // ⌘W closes the active tab first (#2719). Only for this window's
+            // own key events: in a sheet or panel ⌘W still closes that.
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] e in
+                guard let self, let window, e.window === window, Self.isCloseKey(e),
+                      self.windows?.closeActiveTab(self.id) == true else { return e }
+                return nil
+            }
             windows?.attach(window, to: id)
             let id = id
             guardClose(window)
