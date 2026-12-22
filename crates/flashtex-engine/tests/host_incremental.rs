@@ -6574,10 +6574,12 @@ fn spans_follow_a_file_saved_as_a_compile_starts() {
 }
 
 /// [`spans_into_the_engines_own_outputs_do_not_move`] for a file a tool
-/// the run executes writes: imakeidx's `\write18` makeindex, whose `.ind`
-/// beside the sources the host kept as a user's text. The edit fuzz (lane
+/// the run executes writes: a `\write18` makeindex, whose `.ind` beside
+/// the sources the host kept as a user's text. The edit fuzz (lane
 /// fuzz-2) found the index page's span at line 26 of `main.ind` against a
-/// scratch compile's 22.
+/// scratch compile's 22, in a document of imakeidx's. The fixture does by
+/// hand what imakeidx does at `\printindex`, because CI's TeX Live has no
+/// imakeidx; makeindex is the engine's own, in-process.
 #[test]
 fn spans_into_a_tools_output_do_not_move() {
     if find_texlive_bin().is_none() {
@@ -6590,7 +6592,7 @@ fn spans_into_a_tools_output_do_not_move() {
 {"revert":0}
 {"file":"part.tex","at":368,"delete":0,"insert":"m","wire":false}
 "#;
-    let src = manifest.join("tests/fuzz-fixtures/imakeidx-tikz");
+    let src = manifest.join("tests/fuzz-fixtures/makeindex-write18-tikz");
     if let Err(e) = edit_fuzz::replay_interleaved_in_place(&PdftexFuzz, &src, "main.tex", steps) {
         panic!("{e}");
     }

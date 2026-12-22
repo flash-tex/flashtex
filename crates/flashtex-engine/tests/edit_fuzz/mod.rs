@@ -1673,8 +1673,11 @@ fn fuzz_tools(proj: &Path, main: &str) -> bool {
     fuzz_sources(proj, main).iter().any(|f| {
         f.ends_with(".bib")
             || std::fs::read_to_string(proj.join(f)).is_ok_and(|t| {
-                // (imakeidx runs makeindex itself, through `\write18`)
-                t.contains("\\makeindex") && !t.contains("{imakeidx}")
+                // (imakeidx runs makeindex itself, through `\write18`, as
+                // the makeindex-write18-tikz fixture does)
+                t.contains("\\makeindex")
+                    && !t.contains("{imakeidx}")
+                    && !t.contains("\\write18{makeindex")
             })
     })
 }

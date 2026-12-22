@@ -1,5 +1,5 @@
 \documentclass{article}
-\usepackage{imakeidx}
+\usepackage{makeidx}
 \usepackage{tikz}
 \makeindex
 \begin{document}
@@ -38,5 +38,8 @@ Et magna\index{ligature} elit labore eiusmod labore ut\index{kerning} amet magna
 Aliqua ipsum do amet sed dolore ut sit sit\index{badness} dolor do dolore aliqua adipiscing incididunt sed elit lorem lorem magna do labore sed eiusmod elit et dolore elit magna elit lorem ut do ipsum lorem adipiscing et ut dolor sed elit ut tempor elit et ipsum eiusmod ut tempor incididunt adipiscing lorem do dolore dolor\index{penalty!widow} adipiscing et adipiscing do adipiscing elit labore elit sed do sit et consectetur elit et.
 
 See Figure~\ref{fig:a} and Section~\ref{sec:part}.
+\clearpage
+\makeatletter\immediate\closeout\@indexfile\makeatother
+\immediate\write18{makeindex \jobname.idx}
 \printindex
 \end{document}
