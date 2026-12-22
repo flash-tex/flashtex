@@ -1260,121 +1260,121 @@ pub struct Globals {
     pub synctex_node_counter: i32,
     // §1916
     pub synctex_state: i32,
-    // §1922
-    pub error_line: i32,
-    // §1922
-    pub half_error_line: i32,
-    // §1922
-    pub max_print_line: i32,
-    // §1922
-    pub file_line_error_style_p: bool,
-    // §1922
-    pub halt_on_error_p: bool,
-    // §1922
-    pub halting_on_error_p: bool,
-    // §1922
-    pub parse_first_line_p: bool,
-    // §1922
-    pub dump_line: bool,
-    // §1922
-    pub eight_bit_p: bool,
-    // §1922
-    pub translate_filename_p: bool,
-    // §1922
-    pub kpse_make_tex_discard_errors: bool,
-    // §1930
-    pub ckpt_request: i32,
-    // §1930
-    pub ckpt_arm_cs: halfword,
-    // §1930
-    pub ckpt_arm_level: i32,
-    // §1930
-    pub dorm_level: i32,
-    // §1930
-    pub pop_watch: i32,
-    // §1930
-    pub dorm_fired: i32,
-    // §1930
-    pub ckpt_resuming: bool,
-    // §1930
-    pub ckpt_on_shipout: i32,
-    // §1930
-    pub ckpt_on_segment: i32,
-    // §1930
-    pub ckpt_on_arm: i32,
-    // §1932
-    pub rs_on: bool,
-    // §1932
-    pub rs_seen: crate::arena::Arr<bool>,
-    // §1935
-    pub dl_side: crate::arena::Arr<memory_word>,
     // §1936
+    pub error_line: i32,
+    // §1936
+    pub half_error_line: i32,
+    // §1936
+    pub max_print_line: i32,
+    // §1936
+    pub file_line_error_style_p: bool,
+    // §1936
+    pub halt_on_error_p: bool,
+    // §1936
+    pub halting_on_error_p: bool,
+    // §1936
+    pub parse_first_line_p: bool,
+    // §1936
+    pub dump_line: bool,
+    // §1936
+    pub eight_bit_p: bool,
+    // §1936
+    pub translate_filename_p: bool,
+    // §1936
+    pub kpse_make_tex_discard_errors: bool,
+    // §1944
+    pub ckpt_request: i32,
+    // §1944
+    pub ckpt_arm_cs: halfword,
+    // §1944
+    pub ckpt_arm_level: i32,
+    // §1944
+    pub dorm_level: i32,
+    // §1944
+    pub pop_watch: i32,
+    // §1944
+    pub dorm_fired: i32,
+    // §1944
+    pub ckpt_resuming: bool,
+    // §1944
+    pub ckpt_on_shipout: i32,
+    // §1944
+    pub ckpt_on_segment: i32,
+    // §1944
+    pub ckpt_on_arm: i32,
+    // §1946
+    pub rs_on: bool,
+    // §1946
+    pub rs_seen: crate::arena::Arr<bool>,
+    // §1949
+    pub dl_side: crate::arena::Arr<memory_word>,
+    // §1950
     pub macro_prof_on: bool,
-    // §1937
+    // §1951
     pub intr_on: bool,
-    // §1937
+    // §1951
     pub intr_at_switch: bool,
-    // §1937
+    // §1951
     pub intr_rec_on: bool,
-    // §1937
+    // §1951
     pub intr_all: bool,
-    // §1937
+    // §1951
     pub intr_weak: bool,
-    // §1937
+    // §1951
     pub intr_state: crate::arena::Arr<i32>,
-    // §1937
+    // §1951
     pub intr_cand: crate::arena::Arr<i32>,
-    // §1937
+    // §1951
     pub intr_watch: crate::arena::Arr<i32>,
-    // §1937
+    // §1951
     pub intr_seen: crate::arena::Arr<i32>,
-    // §1937
+    // §1951
     pub intr_pre: crate::arena::Arr<memory_word>,
-    // §1937
+    // §1951
     pub intr_data: crate::arena::Arr<i32>,
-    // §1942
+    // §1956
     pub ls_nest_tag: crate::arena::Arr<i32>,
-    // §1942
+    // §1956
     pub ls_grp_tag: crate::arena::Arr<i32>,
-    // §1942
+    // §1956
     pub ls_cond_tag: crate::arena::Arr<i32>,
-    // §1942
+    // §1956
     pub ls_cond_depth: i32,
-    // §1942
+    // §1956
     pub ls_taints: i32,
-    // §1942
+    // §1956
     pub ls_taint_bits: i32,
-    // §1942
+    // §1956
     pub ls_the_def: bool,
-    // §1942
+    // §1956
     pub ls_def_reads: bool,
-    // §1942
+    // §1956
     pub ls_tag_file: crate::arena::Arr<str_number>,
-    // §1946
+    // §1960
     pub bm_on: bool,
-    // §1946
+    // §1960
     pub bm_rec_on: bool,
-    // §1946
+    // §1960
     pub bm_at_switch: bool,
-    // §1946
+    // §1960
     pub bm_cand: crate::arena::Arr<bool>,
-    // §1946
+    // §1960
     pub bm_font_version: i32,
-    // §1946
+    // §1960
     pub bm_hyph_version: i32,
-    // §1949
+    // §1963
     pub seg_stack: crate::arena::Arr<halfword>,
-    // §1949
+    // §1963
     pub seg_ptr: i32,
-    // §1952
+    // §1966
     pub pk_in_stack: i32,
-    // §1952
+    // §1966
     pub pk_nest_stack: i32,
-    // §1952
+    // §1966
     pub pk_param_stack: i32,
-    // §1952
+    // §1966
     pub pk_buf_stack: i32,
-    // §1952
+    // §1966
     pub pk_save_stack: i32,
     /// The word space every `Arr` above lives in (crates/flashtex-engine/src/arena.rs).
     pub arena: crate::arena::Arena,

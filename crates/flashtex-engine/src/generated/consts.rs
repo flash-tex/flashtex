@@ -2123,11 +2123,11 @@ pub const synctex_is_off: i32 = 2i32;
 pub const synctex_on: i32 = 1i32;
 // §1916
 pub const synctex_unknown: i32 = 0i32;
-// §1922
+// §1936
 pub const ssup_error_line: i32 = 255i32;
-// §1942
+// §1956
 pub const ls_cond_size: i32 = 1000i32;
-// §1942
+// §1956
 pub const ls_tag_size: i32 = 65535i32;
-// §1949
+// §1963
 pub const seg_size: i32 = 16383i32;

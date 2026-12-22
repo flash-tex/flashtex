@@ -28,11 +28,11 @@
 //! | `-output-comment=TEXT` | the DVI comment |
 //! | `-recorder` | list every file opened in `JOBNAME.fls` |
 //! | `-version`, `-help` | print and exit |
-//!
 //! | `-mltex`, `-enc` | with `-ini`: ML\TeX's character substitution (`\charsubdef`), encTeX (`\mubyte`, `\xordcode`, ...), in the format made |
+//! | `-synctex=N` | SyncTeX's output (src/synctex.rs): `JOBNAME.synctex.gz` for N>0, `JOBNAME.synctex` for N<0, none and `\synctex` ignored for 0 |
 //!
-//! Options pdfTeX has that this engine does not implement yet (`-synctex`,
-//! `-src-specials`, `-ipc`, `-ipc-start`, `-mktex`,
+//! Options pdfTeX has that this engine does not implement yet
+//! (`-src-specials`, `-ipc`, `-ipc-start`, `-mktex`,
 //! `-no-mktex`, `-kpathsea-debug`, `-debug-format`) are refused with an
 //! error instead of being ignored, so that no run silently differs from
 //! pdfTeX's.
@@ -95,7 +95,6 @@ const NOT_IMPLEMENTED: &[&str] = &[
     "ipc-start",
     "debug-format",
     "src-specials",
-    "synctex",
     "mktex",
     "no-mktex",
 ];
@@ -282,6 +281,8 @@ pub fn parse_as(argv: &[String], p: &Program) -> RunOptions {
             "translate-file" => o.translate_filename = Some(v),
             "default-translate-file" => o.default_translate_filename = Some(v),
             "8bit" => o.eight_bit = true,
+            // texmfmp.c: `synctexoption = (int) strtol(optarg, NULL, 0)`.
+            "synctex" => o.synctex = Some(strtol0(&v)),
             n if p.with.iter().any(|(w, _)| *w == n) => {}
             _ => unreachable!("option table and match disagree on -{name}"),
         }
@@ -289,4 +290,50 @@ pub fn parse_as(argv: &[String], p: &Program) -> RunOptions {
     o.args = argv[i.min(argv.len())..].to_vec();
     o.first_arg = argv.get(1).cloned();
     o
+}
+
+/// C's `strtol(s, NULL, 0)` cast to `int`: leading blanks, a sign, then
+/// `0x` hexadecimal, `0` octal or decimal digits up to the first other
+/// character; 0 when there are none.
+fn strtol0(s: &str) -> i32 {
+    let b = s
+        .trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c'])
+        .as_bytes();
+    let (neg, mut i) = match b.first() {
+        Some(b'-') => (true, 1),
+        Some(b'+') => (false, 1),
+        _ => (false, 0),
+    };
+    let mut radix = 10;
+    if b.get(i) == Some(&b'0') {
+        if matches!(b.get(i + 1), Some(b'x' | b'X'))
+            && b.get(i + 2).is_some_and(|c| c.is_ascii_hexdigit())
+        {
+            radix = 16;
+            i += 2;
+        } else {
+            radix = 8;
+        }
+    }
+    let mut v: i64 = 0;
+    while let Some(d) = b.get(i).and_then(|&c| (c as char).to_digit(radix)) {
+        v = (v * radix as i64 + d as i64).min(i64::MAX / 16);
+        i += 1;
+    }
+    (if neg { -v } else { v }) as i32
+}
+
+#[cfg(test)]
+mod strtol_tests {
+    #[test]
+    fn strtol0_reads_like_c() {
+        use super::strtol0;
+        assert_eq!(strtol0("1"), 1);
+        assert_eq!(strtol0("-1"), -1);
+        assert_eq!(strtol0("0"), 0);
+        assert_eq!(strtol0("0x10"), 16);
+        assert_eq!(strtol0("010"), 8);
+        assert_eq!(strtol0(" 15abc"), 15);
+        assert_eq!(strtol0("abc"), 0);
+    }
 }
