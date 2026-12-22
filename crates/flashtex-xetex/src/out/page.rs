@@ -21,11 +21,12 @@
 //! scaled points for the display list (spec §4.2).
 
 use super::doc::{
-    Annot, Built, Col, ColorWrite, DevGlyph, DevRule, Doc, Paint, Phantom, Raw, Supplement, XtxRun,
+    Annot, Built, Col, ColorWrite, DevFont, DevGlyph, DevRule, Doc, Paint, Phantom, Raw,
+    Supplement, XtxRun,
 };
 use super::fonts::{
-    FontDef, FontRef, NativeDef, TfmDef, VF_NESTING_MAX, XDV_FLAG_COLORED, XDV_FLAG_EMBOLDEN,
-    XDV_FLAG_EXTEND, XDV_FLAG_SLANT, XDV_FLAG_VERTICAL,
+    FontDef, FontRef, Locate, NativeDef, TfmDef, VF_NESTING_MAX, XDV_FLAG_COLORED,
+    XDV_FLAG_EMBOLDEN, XDV_FLAG_EXTEND, XDV_FLAG_SLANT, XDV_FLAG_VERTICAL,
 };
 use super::pdfobj::Obj;
 use super::vf::{is_warning_special, sqxfw, Cmd, Packet};
@@ -845,8 +846,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
                     } else {
                         rd(&mut i, (op - 234) as usize)? as i32
                     };
-                    self.font = Some(FontRef::Dvi(k));
-                    self.doc.fonts.select(k);
+                    self.select_font(k);
                 }
                 239..=242 => {
                     let k = rd(&mut i, (op - 238) as usize)? as usize;
@@ -1229,6 +1229,56 @@ impl<'a, M: Metrics> Builder<'a, M> {
         self.vf_depth.unwrap_or(self.stack.len())
     }
 
+    /// `fnt`: dvi.c's `do_fnt`, which locates a font the first time a
+    /// page selects it ([`Locate`]).
+    fn select_font(&mut self, k: i32) {
+        self.font = Some(FontRef::Dvi(k));
+        self.doc.fonts.select(k);
+        if !self.doc.selected.insert(k) {
+            return;
+        }
+        let Some(l) = self.doc.fonts.get(k) else {
+            return;
+        };
+        match (&l.locate, l.vf) {
+            (Locate::Fatal(m), _) => {
+                let m = m.clone();
+                self.doc.fatal(m);
+            }
+            (Locate::Invalid, _) => {}
+            // a virtual font has no device font: the fonts its file
+            // defines are located (vf.c's `vf_locate_font`)
+            (Locate::Ok, Some(v)) => self.locate_vf_dev(v, 0),
+            (Locate::Ok, None) => {
+                let dev = dev_font(l);
+                self.doc.dev_fonts.insert(dev);
+            }
+        }
+    }
+
+    /// The device fonts of virtual font `v`'s fonts, the first time it is
+    /// located (`depth` stops a file that names itself).
+    fn locate_vf_dev(&mut self, v: usize, depth: usize) {
+        let Some(vf) = self.doc.fonts.vfs.get(v).cloned() else {
+            return;
+        };
+        if depth >= VF_NESTING_MAX {
+            return;
+        }
+        for &(_, id) in &vf.dev {
+            let Some(l) = self.doc.fonts.located.get(id) else {
+                continue;
+            };
+            match l.vf {
+                Some(sub) => self.locate_vf_dev(sub, depth + 1),
+                None => {
+                    let dev = dev_font(l);
+                    self.doc.dev_fonts.insert(dev);
+                }
+            }
+        }
+    }
+
     fn set_glyphs(&mut self, xy: &[(i32, i32)], gids: &[u16]) {
         let Some(k) = self.font else {
             return;
@@ -1239,6 +1289,10 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let FontDef::Native(n) = &l.def else {
             return;
         };
+        if l.locate == Locate::Invalid && !gids.is_empty() {
+            let n = self.doc.dev_fonts.len();
+            self.doc.fatal(format!("Invalid font: -1 ({n})"));
+        }
         if let Some(p) = &l.problem {
             let p = p.clone();
             self.cur().unsupported(p, None);
@@ -2197,6 +2251,22 @@ fn dpx_rounded(c: Col) -> Col {
         .collect())
 }
 
+/// pdfdev.c's device font of a located font ([`DevFont`]).
+fn dev_font(l: &super::fonts::Loaded) -> DevFont {
+    match &l.def {
+        FontDef::Native(n) => DevFont::Native(
+            n.path.clone(),
+            n.index,
+            n.flags & XDV_FLAG_VERTICAL != 0,
+            n.extend.unwrap_or(0x10000),
+            n.slant.unwrap_or(0),
+            n.embolden.unwrap_or(0),
+            n.size,
+        ),
+        FontDef::Tfm(t) => DevFont::Tfm(t.name.clone(), t.size),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
 
@@ -2277,6 +2347,87 @@ pub(crate) mod tests {
         cut.extend_from_slice(&[137, 0, 0]);
         let e = Builder::page(&mut doc, &NoTfm, 1000, 1, &cut).unwrap_err();
         assert!(e.contains("truncated"), "{e}");
+    }
+
+    /// `define_native_font` `k` (`path`, face `index`, `pt` points),
+    /// selected, then one glyph drawn with it.
+    fn native_glyph(k: u8, path: &str, index: u32, pt: i32) -> Vec<u8> {
+        let mut v = vec![252, 0, 0, 0, k];
+        v.extend_from_slice(&(pt << 16).to_be_bytes());
+        v.extend_from_slice(&[0, 0, path.len() as u8]);
+        v.extend_from_slice(path.as_bytes());
+        v.extend_from_slice(&index.to_be_bytes());
+        v.push(171 + k);
+        // set_glyphs: width, one glyph at (0, 0), glyph 3
+        v.extend_from_slice(&[253, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3]);
+        v
+    }
+
+    /// #2545: where TeX Live 2026's xdvipdfmx stops on a font fontconfig
+    /// lists and XeTeX selects, the output does too. Measured on the NixOS
+    /// PC (2026-12-13, `xetex -ini` with `\shipout`s): Gentium-Regular.woff
+    /// selected stops with "Cannot proceed without the font: <path>";
+    /// a named instance of a TrueType font (index 458752) with "Invalid
+    /// font: -1 (n)" at its first glyph, n the fonts located so far
+    /// (FreeSerif at 12 pt twice, at 10 pt, FreeSans at 12 pt: 3); a face
+    /// index past a collection's last face with "Invalid TTC index number".
+    #[test]
+    fn xdvipdfmxs_fatal_font_errors_are_kept() {
+        let dir = std::env::temp_dir().join(format!("flashtex-locate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, head: &[u8]| {
+            let p = dir.join(name);
+            let mut b = head.to_vec();
+            b.resize(64, 0);
+            std::fs::write(&p, b).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let woff = file("a.woff", b"wOFF\0\x01\0\0");
+        let serif = file("serif.otf", b"OTTO");
+        let sans = file("sans.ttf", &[0, 1, 0, 0]);
+        let ttc = file("two.ttc", b"ttcf\0\x01\0\0\0\0\0\x02");
+        let build = |pages: &[Vec<u8>]| {
+            let mut doc = Doc::new();
+            for (n, body) in pages.iter().enumerate() {
+                Builder::page(&mut doc, &NoTfm, 1000, n as u32 + 1, &page_bytes(body)).unwrap();
+            }
+            doc.fatal
+        };
+        let mut one = native_glyph(0, &serif, 0, 12);
+        one.extend(native_glyph(1, &serif, 0, 10));
+        one.extend(native_glyph(2, &serif, 0, 12));
+        let mut two = native_glyph(3, &sans, 0, 12);
+        two.extend(native_glyph(4, &sans, 7 << 16, 9));
+        assert_eq!(build(&[one.clone()]), None);
+        assert_eq!(
+            build(&[one.clone(), two]).as_deref(),
+            Some("Invalid font: -1 (3)")
+        );
+        // the instance selected, no glyph drawn: no error
+        let mut quiet = native_glyph(4, &sans, 7 << 16, 9);
+        quiet.truncate(quiet.len() - 17);
+        assert_eq!(build(&[quiet]), None);
+        assert_eq!(
+            build(&[
+                native_glyph(0, &woff, 0, 12),
+                native_glyph(1, &sans, 1 << 16, 12)
+            ]),
+            Some(format!("Cannot proceed without the font: {woff}"))
+        );
+        assert_eq!(
+            build(&[
+                native_glyph(0, &sans, 1 << 16, 12),
+                native_glyph(1, &woff, 0, 12)
+            ])
+            .as_deref(),
+            Some("Invalid font: -1 (0)")
+        );
+        assert_eq!(build(&[native_glyph(0, &ttc, 1, 12)]), None);
+        assert_eq!(
+            build(&[native_glyph(0, &ttc, 2 | 3 << 16, 12)]).as_deref(),
+            Some("Invalid TTC index number")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

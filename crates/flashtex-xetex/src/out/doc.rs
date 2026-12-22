@@ -522,9 +522,32 @@ pub struct Doc {
     /// `pdf:tounicode`'s CMap and taint keys (spc_pdfm.c's `struct
     /// tounicode`), which last across pages.
     pub tounicode: super::cmap::ToUnicode,
+    /// Where TeX Live's xdvipdfmx would have stopped (its first `ERROR`
+    /// message): no PDF, as xetex writes none (`fonts::Locate`).
+    pub fatal: Option<String>,
+    /// The DVI font numbers pages have selected (dvi.c's `used`).
+    pub selected: std::collections::HashSet<i32>,
+    /// pdfdev.c's device fonts: one per font name and size located.
+    pub dev_fonts: std::collections::HashSet<DevFont>,
+}
+
+/// A pdfdev.c device font: `pdf_dev_locate_font`'s name (a native font's
+/// dvi.c `fontmap_key`: path, face index, direction, `extend`, `slant`,
+/// `embolden`; a TFM font's name) and size.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum DevFont {
+    Native(Vec<u8>, u32, bool, i32, i32, i32, i32),
+    Tfm(Vec<u8>, i32),
 }
 
 impl Doc {
+    /// xdvipdfmx stops with `msg`, unless it has stopped already.
+    pub fn fatal(&mut self, msg: String) {
+        if self.fatal.is_none() {
+            self.fatal = Some(msg);
+        }
+    }
+
     pub fn new() -> Doc {
         Doc {
             version: (1, 7),
