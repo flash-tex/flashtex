@@ -632,6 +632,9 @@ struct Entry {
     /// share the store and, from the same format, the fonts' first version
     /// (lane REVIEW-BOXMEMO, BOX-MEMO.md §20).
     job: Option<Vec<i32>>,
+    /// The names the call printed that a location does not always hold
+    /// (`flashtex_bm_print_cs`): location, name.
+    names: Vec<(i32, Vec<i32>)>,
     /// `cur_level` and `cur_group` at the call when the recording read
     /// `\currentgrouplevel` or `\currentgrouptype`.
     group: Option<(i32, i32)>,
@@ -984,6 +987,8 @@ struct Rec {
     contrib_waits: bool,
     /// The call expanded `\jobname` (`Entry::job`).
     job_read: bool,
+    names: Vec<(i32, Vec<i32>)>,
+    names_seen: HashSet<i32>,
     group_read: bool,
     /// `cur_level` and `cur_group` at the call.
     group0: (i32, i32),
@@ -3942,6 +3947,7 @@ impl Globals {
                     || e.k4 != k4_now
                     || !e.line.is_none_or(|l| l == self.line)
                     || !e.job.as_ref().is_none_or(|j| *j == self.bm_job_name())
+                    || !e.names.iter().all(|(p, t)| self.bm_text_is(*p, t))
                     || !e
                         .group
                         .is_none_or(|g| g == (self.cur_level, self.cur_group))
@@ -4218,6 +4224,8 @@ impl Globals {
             gwritten: HashSet::new(),
             line_read: false,
             job_read: false,
+            names: vec![],
+            names_seen: HashSet::new(),
             group_read: false,
             group0: (self.cur_level, self.cur_group),
             built_page: false,
@@ -4354,6 +4362,7 @@ impl Globals {
                     voids: rec.voids,
                     line: (rec.line_read && rec.span.is_none()).then_some(self.line),
                     job: rec.job_read.then(|| self.bm_job_name()),
+                    names: rec.names,
                     group: rec.group_read.then_some(rec.group0),
                     contrib: rec.built_page.then_some(rec.contrib_waits),
                     font_ptr: rec.start.fonts.0,
@@ -5372,9 +5381,60 @@ impl Globals {
         }
     }
 
-    /// The job name, as `\jobname` prints it (`Entry::job`).
-    fn bm_job_name(&self) -> Vec<i32> {
-        let s = self.job_name;
+    /// `print_cs` or `sprint_cs` prints control sequence `p` during a
+    /// recording (`\string`, `\meaning`, `\detokenize`, `\pdfstrcmp`'s
+    /// operands): its name joins the key. A token is a location, and the
+    /// key compares tokens by location, but the name there is not always
+    /// the same:
+    /// - a name entered after a restore point takes the location its hash
+    ///   and the order of entry give it (tex.web §259-260, web2c's
+    ///   `hash_extra`), so after the restore another new name can be there
+    ///   with the same meaning (`\qqXa` and `\qqaO` hash alike);
+    /// - a font identifier's name (`font_id_text`) is what the last `\font`
+    ///   of that font called it.
+    ///
+    /// A name the format entered is the same in every run from the format
+    /// (no restore goes before it, and the format names the fonts' first
+    /// version), and the call's own new names are `Op::NewCs`'s.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_print_cs(&mut self, p: i32) {
+        if p < k::hash_base
+            || (k::undefined_control_sequence..=k::eqtb_size).contains(&p)
+            || p > k::eqtb_top
+            || (k::prim_eqtb_base..k::frozen_null_font).contains(&p)
+        {
+            return;
+        }
+        let font_id = (k::font_id_base..=k::font_id_base + k::font_max).contains(&p);
+        let t = self.hash[(p - k::hash_base) as usize].rh();
+        if !font_id && (0..self.init_str_ptr).contains(&t) {
+            return;
+        }
+        let name = self.bm_str_key(t);
+        self.bm_with_rec(|r| {
+            if !r.created.contains(&p) && r.names_seen.insert(p) {
+                r.names.push((p, name));
+            }
+        });
+    }
+
+    /// Whether the name at `p` is `want` (`flashtex_bm_print_cs`'s,
+    /// compared in place).
+    fn bm_text_is(&self, p: i32, want: &[i32]) -> bool {
+        let s = self.hash[(p - k::hash_base) as usize].rh();
+        if s < 0 || s >= self.str_ptr {
+            return want == [-1];
+        }
+        let (a, b) = (
+            self.str_start[s as usize] as usize,
+            self.str_start[s as usize + 1] as usize,
+        );
+        self.str_pool[a..b] == *want
+    }
+
+    /// The characters of string `s` (`[-1]` for no string), as a key part.
+    fn bm_str_key(&self, s: i32) -> Vec<i32> {
         if s < 0 || s >= self.str_ptr {
             return vec![-1];
         }
@@ -5383,6 +5443,11 @@ impl Globals {
             self.str_start[s as usize + 1] as usize,
         );
         self.str_pool[a..b].to_vec()
+    }
+
+    /// The job name, as `\jobname` prints it (`Entry::job`).
+    fn bm_job_name(&self) -> Vec<i32> {
+        self.bm_str_key(self.job_name)
     }
 
     /// `scan_something_internal`, during a recording.
@@ -6470,6 +6535,7 @@ impl Globals {
                 voids: rec.voids,
                 line: line_read.then_some(line),
                 job: rec.job_read.then(|| self.bm_job_name()),
+                names: rec.names,
                 group: rec.group_read.then_some(rec.group0),
                 contrib: rec.built_page.then_some(rec.contrib_waits),
                 font_ptr: rec.start.fonts.0,

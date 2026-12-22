@@ -1745,9 +1745,13 @@ item 1 by #2272 (an exact font key, `bm_font_key`; K5 above), item 3 by #2188 (a
   PDF object but a link, `\message`, and an `\openout` whatsit in a fragment (`WhatsitKind`).
 - The string pool and the hash: §4.2's counters and `NewCs`.
 
-**Open, not fixed (belief).** A control sequence's name (`text(p)`) is held only for the names a
-`\csname` looks up (§11.6). A call that prints a token of its body or its arguments (`\string`,
-`\meaning`, `\detokenize`) reads the name at that token's location. After a restore that enters
-names in another order, a location in the hash's overflow (`hash_used`'s descent) can hold another
-name with the same meaning. For a key to match, the body would have to be redefined with the other
-name at the same location. No test reproduces this.
+**A name a recording prints (#2102).** A control sequence's name (`text(p)`) was held only for the
+names a `\csname` looks up (§11.6). A call that prints a token of its body or its arguments
+(`\string`, `\meaning`, `\detokenize`) reads the name at that token's location, and after a restore
+that enters names in another order a location in the hash's overflow (`hash_used`'s descent) can
+hold another name with the same meaning: `\qqXa` and `\qqaO` hash alike (1629 with `hash_prime`
+8501). Now `print_cs` and `sprint_cs` report the names a recording prints
+(`flashtex_bm_print_cs`), and their characters join the key, compared in place (`Entry::names`).
+The format's names, the frozen primitives' and the call's own new names are left out; a font
+identifier's name is always kept. Test: `tests/host_incremental.rs`
+`a_replay_keys_the_names_it_prints`.

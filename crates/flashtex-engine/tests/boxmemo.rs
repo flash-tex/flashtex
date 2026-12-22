@@ -1554,6 +1554,33 @@ fn a_font_identifier_made_by_a_call_never_replays() {
 }
 
 #[test]
+fn a_font_identifiers_name_a_call_prints_is_keyed() {
+    // (x-review's lead on #2188) the reader side of #2184: `\\font\\c=cmr10`
+    // *outside* the call renames the loaded font's identifier
+    // (`font_id_text(f)`) without an `eq_define` the call reads. A call
+    // recorded while the name was `\\a` that prints it must not replay
+    // after the rename: pdfTeX gives `\\c`. K3 already misses there
+    // ("Meanings"), and the printed name is in the key too
+    // (`flashtex_bm_print_cs`, #2102)
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "font-id-read",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\font\\a=cmr10 \\a \\def\\x{}\n\
+         \\def\\measure#1{\\begingroup\\setbox0\\hbox{}\\xdef\\x{\\expandafter\\string\\the\\font}\\endgroup}\n\
+         \\def\\show{\\message{[\\x]}}\\def\\three{\\measure{}\\show\\measure{}\\show\\measure{}\\show}\n\
+         \\three\\font\\c=cmr10 \\three\\end\n",
+        &[("cmr10.tfm", tfm)],
+    );
+    // (off and on print the same names: `check_with`) and the calls on
+    // each side of the rename replay
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
 fn a_callers_parameter_read_past_the_call_is_not_the_calls() {
     // (#2198) `\\count1=5` reads on past the body for more digits. The
     // `#1` after `\\measure` in the caller pushes the caller's argument at
