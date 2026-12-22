@@ -186,8 +186,12 @@ public enum LaTeXEditing {
     /// Inside an environment whose template is a command, Return on a line
     /// that starts with that command and has content after it repeats the
     /// template (the next `\item`); on a bare `\item` line it just breaks.
+    /// `native`, when the caller keeps one, is the same text as a native
+    /// String: the `\begin`/`\end` counts then search its UTF-8 bytes
+    /// (`memmem`, under a millisecond at 3 MB) instead of the storage
+    /// (two 7 ms Foundation searches on a bridged buffer).
     public static func newline(in text: NSString, caret: Int, indentUnit: String, closeEnvironments: Bool,
-                               rules: EnvironmentEditingRules = .conventional) -> NewlineInsertion {
+                               rules: EnvironmentEditingRules = .conventional, native: String? = nil) -> NewlineInsertion {
         let caret = max(0, min(caret, text.length))
         var lineStart = caret
         while lineStart > 0, text.character(at: lineStart - 1) != 0x0A { lineStart -= 1 }
@@ -213,7 +217,7 @@ public enum LaTeXEditing {
         let caretOffset = insertion.utf16.count - template.utf16.count + EnvironmentEditingRules.caretOffset(in: template)
         var closed: String?
         if closeEnvironments, lineIsDone,
-           occurrences(of: "\\begin{\(env)}", in: text) > occurrences(of: "\\end{\(env)}", in: text) {
+           count("\\begin{\(env)}", in: text, native: native) > count("\\end{\(env)}", in: text, native: native) {
             insertion += "\n" + indent + "\\end{\(env)}"
             closed = env
         }
@@ -357,7 +361,38 @@ public enum LaTeXEditing {
         return CommentToggle(range: range, replacement: out, selection: selection)
     }
 
+    /// `occurrences(of: needle, in: text)`, read from `native` (the same
+    /// text) when there is one and `needle` is ASCII. Exact: an ASCII
+    /// needle's matches are runs of ASCII units, the same bytes in UTF-8,
+    /// and both searches take the leftmost match and continue after it.
+    public static func count(_ needle: String, in text: NSString, native: String?) -> Int {
+        guard var native, needle.utf8.allSatisfy({ $0 < 0x80 }) else { return occurrences(of: needle, in: text) }
+        let n = Array(needle.utf8)
+        return native.withUTF8 { (hay: UnsafeBufferPointer<UInt8>) -> Int in
+            count(n, in: hay)
+        }
+    }
+
+    private static func count(_ n: [UInt8], in hay: UnsafeBufferPointer<UInt8>) -> Int {
+        guard let base = hay.baseAddress, !n.isEmpty else { return 0 }
+        return n.withUnsafeBufferPointer { (nb: UnsafeBufferPointer<UInt8>) -> Int in
+            var found = 0
+            var at = 0
+            while at + nb.count <= hay.count {
+                guard let hit = memmem(UnsafeRawPointer(base + at), hay.count - at, UnsafeRawPointer(nb.baseAddress!), nb.count) else { break }
+                found += 1
+                at = UnsafeRawPointer(hit) - UnsafeRawPointer(base) + nb.count
+            }
+            return found
+        }
+    }
+
+    /// Calls of `occurrences(of:in:)`, the Foundation search over the whole
+    /// text (tests: a Return in the editor makes none).
+    nonisolated(unsafe) public static var foundationCounts = 0
+
     public static func occurrences(of needle: String, in text: NSString) -> Int {
+        foundationCounts += 1
         var count = 0
         var search = NSRange(location: 0, length: text.length)
         while true {

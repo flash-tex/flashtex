@@ -1140,9 +1140,11 @@ struct SourceEditorView: NSViewRepresentable {
             let sel = tv.selectedRange()
             guard sel.length == 0 else { return false }
             let text = tv.textStorage?.string as NSString? ?? ""
+            // The shadow when it is in step (no copy made for this key).
+            let native = shadow?.length16 == text.length ? storageText(of: tv) : nil
             let insertion = EditorIntelligence.newline(in: text, caret: sel.location, indentUnit: EditorPreferences.shared.indentString,
                                                        closeEnvironments: parent.autoClosePairs.contains("{"),
-                                                       rules: EditorPreferences.shared.environmentRules)
+                                                       rules: EditorPreferences.shared.environmentRules, native: native)
             // A CRLF document's new lines are CRLF too (#2751: Return and the
             // auto-closed `\end` wrote bare `\n`, mixing line endings).
             let eol = LineBreakStyle.near(sel.location, in: text)
