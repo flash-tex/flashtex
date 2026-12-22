@@ -6,6 +6,8 @@
 //! it led when it was refused for resolving outside the allowed roots.
 //! Without confinement nothing is refused and nothing is written.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -109,9 +111,19 @@ fn without_confinement_nothing_is_refused_or_written() {
 /// name in a directory of the user's `TEXINPUTS` outside the roots is
 /// refused. Without it such a search-path hit stays readable, as for Live
 /// Share, whose roots are the project alone.
+///
+/// It needs a TeX Live: only then does kpathsea search the user's
+/// `TEXINPUTS`. Without one the resolver runs on the bundle's own
+/// texmf.cnf and sets `TEXINPUTS` (and every other search path) to the
+/// bundle's tree, so the TEXINPUTS hit the negative control reads is never
+/// found, confined or not (#2026's CI: the `quick` job has no TeX Live).
 #[cfg(unix)]
 #[test]
 fn search_hits_outside_the_roots_are_refused_when_the_roots_name_the_trees() {
+    if flashtex_engine::resolver::find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
     let (base, job, outside) = setup("search");
     std::fs::write(
         job.join("t.tex"),
