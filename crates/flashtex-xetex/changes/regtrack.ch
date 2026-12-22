@@ -83,30 +83,30 @@ print_char("="); flashtex_reg_read(n); print_scaled(eqtb[n].sc); print("pt");
 @z
 
 @x after changes/intrinsics.ch - a local definition, for the register log (skips, meanings)
-begin if intr_verify_on then flashtex_intr_op(1,p,t,e);
+begin if intr_rec_on then flashtex_intr_op(1,p,t,e);
 @y
-begin if intr_verify_on then flashtex_intr_op(1,p,t,e);
+begin if intr_rec_on then flashtex_intr_op(1,p,t,e);
 if (p<local_base)or(p>eqtb_size) then flashtex_reg_define_ptr(p,t,e,0);
 @z
 
 @x after changes/intrinsics.ch - a local word definition, for the register log
-begin if intr_verify_on then flashtex_intr_op(2,p,w,0);
+begin if intr_rec_on then flashtex_intr_op(2,p,w,0);
 @y
-begin if intr_verify_on then flashtex_intr_op(2,p,w,0);
+begin if intr_rec_on then flashtex_intr_op(2,p,w,0);
 if p>=count_base then flashtex_reg_define(p,w,0);
 @z
 
 @x after changes/intrinsics.ch - a global definition, for the register log (skips, meanings)
-begin if intr_verify_on then flashtex_intr_op(9,p,t,e);
+begin if intr_rec_on then flashtex_intr_op(9,p,t,e);
 @y
-begin if intr_verify_on then flashtex_intr_op(9,p,t,e);
+begin if intr_rec_on then flashtex_intr_op(9,p,t,e);
 if (p<local_base)or(p>eqtb_size) then flashtex_reg_define_ptr(p,t,e,1);
 @z
 
 @x after changes/intrinsics.ch - a global word definition, for the register log
-begin if intr_verify_on then flashtex_intr_op(10,p,w,0);
+begin if intr_rec_on then flashtex_intr_op(10,p,w,0);
 @y
-begin if intr_verify_on then flashtex_intr_op(10,p,w,0);
+begin if intr_rec_on then flashtex_intr_op(10,p,w,0);
 if p>=count_base then flashtex_reg_define(p,w,1);
 @z
 
@@ -128,10 +128,12 @@ if (p>=count_base)or(p<local_base) then flashtex_reg_restore(p);
 if (p<int_base)or(p>eqtb_size) then
 @z
 
-@x xetex.web l.7483 - \.{\\meaning} and \.{\\show} read a macro's text
-begin print_cmd_chr(cur_cmd,cur_chr);
+@x after changes/intrinsics.ch - \.{\\meaning} and \.{\\show} read a macro's text
+begin if intr_rec_on then flashtex_intr_meaning;
+print_cmd_chr(cur_cmd,cur_chr);
 @y
-begin flashtex_cs_read(cur_cs); print_cmd_chr(cur_cmd,cur_chr);
+begin if intr_rec_on then flashtex_intr_meaning;
+flashtex_cs_read(cur_cs); print_cmd_chr(cur_cmd,cur_chr);
 @z
 
 @x xetex.web l.9360 - |macro_call| reads the macro's text
@@ -279,19 +281,19 @@ begin flashtex_sa_read(p); begin_diagnostic; print_char("{"); print(s); print_ch
 
 @x after changes/intrinsics.ch - a sparse word definition, for the register log
 procedure sa_w_def(@!p:pointer;@!w:integer);
-begin if intr_verify_on then flashtex_intr_op(5,0,0,0);
+begin if intr_rec_on then flashtex_intr_abort(3);
 @y
 procedure sa_w_def(@!p:pointer;@!w:integer);
-begin if intr_verify_on then flashtex_intr_op(5,0,0,0);
+begin if intr_rec_on then flashtex_intr_abort(3);
 flashtex_sa_define(p,w,0);
 @z
 
 @x after changes/intrinsics.ch - a global sparse word definition, for the register log
 procedure gsa_w_def(@!p:pointer;@!w:integer); {global |sa_w_def|}
-begin if intr_verify_on then flashtex_intr_op(5,0,0,0);
+begin if intr_rec_on then flashtex_intr_abort(3);
 @y
 procedure gsa_w_def(@!p:pointer;@!w:integer); {global |sa_w_def|}
-begin if intr_verify_on then flashtex_intr_op(5,0,0,0);
+begin if intr_rec_on then flashtex_intr_abort(3);
 flashtex_sa_define(p,w,1);
 @z
 

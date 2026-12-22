@@ -8,13 +8,11 @@
 % XeTeX differences: a character token is t div max_char_val and t mod
 % max_char_val (not @'400); get_next's external-file part has XeTeX's
 % locals (c, lower, d, sup_count) and label not_exp; get_next's exit hook
-% is changes/intrinsics.ch's kind 18 (flashtex_intr_op(18,0,0,0) while
-% intr_verify_on), so the tokens read in place [4]-[7] are read so only
-% while intr_verify_on is false, where the pdfTeX engine's wait for no
-% recording (intr_rec_on); XeTeX has no read-set hook (the pdfTeX engine's
-% changes/readset.ch) and no intr_weak around scan_toks's get_token (the
-% pdfTeX engine's changes/intrinsics.ch), so [7] replaces the plain
-% get_token.
+% is changes/intrinsics.ch's flashtex_intr_next (while intr_rec_on), as in
+% the pdfTeX engine, so the tokens read in place [4]-[7] are read so only
+% while no recording is in progress (intr_rec_on false; a verify check is
+% a recording too); XeTeX has no read-set hook (the pdfTeX engine's
+% changes/readset.ch) and no write_noexpanding.
 %
 % [1] get_next: the external-file part out of line.
 %
@@ -52,7 +50,7 @@
 % sequence cur_cs, loc, cur_cmd, cur_chr; for a character cur_cs:=0, loc,
 % cur_cmd, cur_chr and the align_state step of a brace; the alignment test
 % does not apply (its condition is excluded above); then the exit's
-% intrinsics hook (changes/intrinsics.ch, kind 18). In every other case it
+% intrinsics hook (changes/intrinsics.ch, flashtex_intr_next). In every other case it
 % calls get_next_slow on the unchanged state, which then does exactly what
 % the routine did. So the two compute the same in every case.
 %
@@ -60,7 +58,7 @@
 %
 % pass_text skips the text of a false conditional: for each token it calls
 % get_next and looks at cur_cmd (and at cur_chr for fi_or_else). Here,
-% while intr_verify_on is false, a token of a token list that [3]'s fast
+% while intr_rec_on is false, a token of a token list that [3]'s fast
 % path would take is read in place: loc moves on, a brace steps
 % align_state as in [3], and cur_cs, cur_cmd and cur_chr are not stored. A
 % control sequence whose command is fi_or_else or if_test, and every other
@@ -69,7 +67,7 @@
 % pass_text reads them only right after get_next, and it leaves with the
 % three set by the get_next of the fi_or_else that ends it. Nothing between
 % two tokens reads them: the loop runs no other code, and get_next's exit
-% hook runs only while intr_verify_on, when every token goes through
+% hook runs only while intr_rec_on, when every token goes through
 % get_next. A token not read in place leaves the state as get_next found
 % it.
 %
@@ -85,7 +83,7 @@
 % and not a brace takes the same steps again: the contribution does
 % nothing (s=r), the \par and brace tests fail, `Store the current token'
 % stores it (its space test needs info(r) to be a match token), incr(m),
-% and back to continue. So here, at that point and while intr_verify_on is
+% and back to continue. So here, at that point and while intr_rec_on is
 % false, the following tokens of a token list that [3]'s fast path would
 % take are read in place:
 %   - one that is neither d, par_token nor a brace: loc moves on, and the
@@ -111,7 +109,7 @@
 %
 % The loop that copies a braced argument token by token does, per token,
 % fast_store_new_token, then get_token. A token of a token list that [3]'s
-% fast path would take (and intr_verify_on false) is here read in place,
+% fast path would take (and intr_rec_on false) is here read in place,
 % except par_token, which goes to get_token as before: loc moves on, a
 % brace steps align_state, as in [3]; cur_tok is the token itself, which
 % is what get_token computes from cur_cs (t-cs_token_flag) or from cur_cmd
@@ -130,7 +128,7 @@
 % The same for the body of a definition or a token list that is not
 % expanded: each token get_token returns that is not a brace (cur_tok <
 % right_brace_limit) and whose command is not mac_param is stored
-% (store_new_token(cur_tok)) and the loop goes on. While intr_verify_on is
+% (store_new_token(cur_tok)) and the loop goes on. While intr_rec_on is
 % false, such a token of a token list that [3]'s fast path would take is
 % read in place (loc moves on, fast_store_new_token as in [5]); a brace or
 % a mac_param token (a character, or a control sequence whose eq_type is
@@ -294,10 +292,10 @@ else @<Input from token list, |goto restart| if end of list or
 @z
 
 @x after changes/intrinsics.ch - get_next: a fast path for a token list's next token [3]
-exit: if intr_verify_on then flashtex_intr_op(18,0,0,0);
+exit: if intr_rec_on then flashtex_intr_next;
 end;
 @y
-exit: if intr_verify_on then flashtex_intr_op(18,0,0,0);
+exit: if intr_rec_on then flashtex_intr_next;
 end;
 @#
 procedure get_next; {sets |cur_cmd|, |cur_chr|, |cur_cs| to next token}
@@ -325,7 +323,7 @@ if state=token_list then if loc<>null then
     end;
   end;
 if c<0 then get_next_slow
-else if intr_verify_on then flashtex_intr_op(18,0,0,0);
+else if intr_rec_on then flashtex_intr_next;
 end;
 @z
 
@@ -365,7 +363,7 @@ if info(r)<match_token then goto continue;
 @y
 incr(m);
 if (info(r)>end_match_token)or(info(r)<match_token) then
-  begin if not intr_verify_on then
+  begin if not intr_rec_on then
     begin d:=info(r);
     loop@+  begin if state<>token_list then goto continue;
       if loc=null then goto continue;
@@ -419,7 +417,7 @@ begin unbalance:=1;
 @^inner loop@>
 loop@+  begin fast_store_new_token(cur_tok);
   in_place:=false;
-  if state=token_list then if loc<>null then if not intr_verify_on then
+  if state=token_list then if loc<>null then if not intr_rec_on then
     begin ft:=info(loc);
     if ft>=cs_token_flag then
       begin if ft<>par_token then
@@ -474,10 +472,11 @@ label found,continue,done,done1,done2,done3,found1;
 
 @x xetex.web - scan_toks: a body's tokens, read in place [7]
 loop@+  begin if xpand then @<Expand the next part of the input@>
-  else get_token;
+  else  begin intr_weak:=true; get_token; intr_weak:=false;
+    end;
 @y
 loop@+  begin if xpand then @<Expand the next part of the input@>
-  else begin if not intr_verify_on then
+  else begin if not intr_rec_on then
       loop@+  begin if state<>token_list then goto done3;
         if loc=null then goto done3;
         tt:=info(loc);
@@ -506,7 +505,7 @@ loop@+  begin if xpand then @<Expand the next part of the input@>
           end;
         fast_store_new_token(tt);
         end;
-    done3: get_token;
+    done3: intr_weak:=true; get_token; intr_weak:=false;
     found1: end;
 @z
 
@@ -529,7 +528,7 @@ var l:integer; {level of $\.{\\if}\ldots\.{\\fi}$ nesting}
 begin save_scanner_status:=scanner_status; scanner_status:=skipping; l:=0;
 skip_line:=line;
 loop@+  begin continue:
-  if state=token_list then if loc<>null then if not intr_verify_on then
+  if state=token_list then if loc<>null then if not intr_rec_on then
     begin t:=info(loc);
     if t>=cs_token_flag then
       begin q:=t-cs_token_flag; c:=eq_type(q);

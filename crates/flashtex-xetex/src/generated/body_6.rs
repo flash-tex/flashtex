@@ -5909,8 +5909,8 @@ impl Globals {
                                             self.temp_ptr = self.LR_ptr;
                                             self.LR_ptr = __av_mem[crate::ix::U((self.temp_ptr) as usize)].hh_rh();
                                             {
-                                                if self.intr_verify_on {
-                                                    self.flashtex_intr_cell(self.temp_ptr, 1i32);
+                                                if self.intr_churn {
+                                                    self.flashtex_intr_cell(self.temp_ptr, (1i32).wrapping_neg());
                                                 }
                                                 { let __ix1469 = self.temp_ptr; let __v1470 = self.avail; __av_mem[crate::ix::U((__ix1469) as usize)].set_hh_rh(__v1470); }
                                                 self.avail = self.temp_ptr;
