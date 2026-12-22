@@ -34,7 +34,9 @@ struct SourceEditorView: NSViewRepresentable {
     @Binding var text: String
     var selection: ShellModel.Selection?
     var pendingEdit: ShellModel.PendingEdit?
-    /// The document shown (its project path). Each document has its own undo
+    /// The document shown (ShellModel.editorDocumentIdentity: the entry file
+    /// and the tab, so an Open into the window is another document and a
+    /// reload is the same one). Each document has its own undo
     /// stack (#2745), and a whole-buffer reset of a document's text (a reload
     /// from disk, a revert, an edit made while another tab was shown) is one
     /// undoable step on it (#2744). Nil: the window's one stack, as before.
@@ -70,7 +72,16 @@ struct SourceEditorView: NSViewRepresentable {
     /// `makeNSView`; nil (the default) leaves AppKit's. The untitled document
     /// starts on its empty line under `\section{Introduction}` (ContentView).
     var initialCaretUTF16: () -> Int? = { nil }
+    /// Which document the buffer is (ShellModel.editorDocumentIdentity). A
+    /// whole-buffer reset to another document puts the caret at its start; a
+    /// reset of the same document (a reload from disk, a revert) keeps the
+    /// caret where it was, clamped. NSTextView's `string` setter would leave
+    /// it after the last character either way (#2660).
+    var documentIdentity: String = ""
     var onSelectionChange: (NSRange) -> Void = { _ in }
+    /// The user moved the caret or typed (a selection change no program
+    /// made): one-off status notes about an earlier navigation end (#2710).
+    var onUserCaretMove: () -> Void = {}
     var onEditApplied: (ShellModel.PendingEdit, String) -> Void = { _, _ in }
     /// A pending edit the view could not apply (the buffer moved on since it
     /// was prepared, or its range no longer fits); never reported as applied.
@@ -115,6 +126,8 @@ struct SourceEditorView: NSViewRepresentable {
     /// (`BibScanner.entries(for:)`; `ShellModel.bibliographySources`). Read
     /// once per list request, not per keystroke; nil offers only the helper's keys.
     var bibliographySources: () -> BibScanner.Sources? = { nil }
+    /// The project's other files for `\ref{`/`\cref{` labels (ProjectLabels.swift; `ShellModel.labelSources`).
+    var labelSources: () -> ProjectLabels.Sources? = { nil }
     /// The `\documentclass` of the project's root document
     /// (`ProjectDocuments.entryDocumentClass`): what completion gates
     /// beamer's and letter's commands on in an included file that declares
@@ -172,7 +185,10 @@ struct SourceEditorView: NSViewRepresentable {
         tv.setAccessibilityHelp("LaTeX source editor. Moving the selection announces the line and column, and any diagnostic under the insertion point.")
         tv.string = text
         context.coordinator.lastDocumentID = documentID
-        if let caret = initialCaretUTF16(), caret >= 0, caret <= (tv.string as NSString).length {
+        context.coordinator.documentIdentity = documentIdentity
+        // A file opens at its start, not after the `string` setter's caret at the end (#2660).
+        let caret = initialCaretUTF16() ?? 0
+        if caret >= 0, caret <= (tv.string as NSString).length {
             context.coordinator.programmaticChanges += 1 // placed, not moved: nothing is announced
             tv.setSelectedRange(NSRange(location: caret, length: 0)) // onCaretChange → model.caretUTF16
             context.coordinator.programmaticChanges -= 1
@@ -230,6 +246,7 @@ struct SourceEditorView: NSViewRepresentable {
             hoverContext().otherDocuments.filter { !ProjectManifest.isPackagePath($0.path) }.map(\.text)
         }
         (tv as? CompletingTextView)?.bibliographySources = bibliographySources // `\cite{` from the project's .bib files (BibScanner.swift)
+        (tv as? CompletingTextView)?.labelSources = labelSources // `\ref{` labels from the project's other files (ProjectLabels.swift)
         (tv as? CompletingTextView)?.projectDocumentClass = projectDocumentClass // class-scoped commands in an included file (Completion.swift)
         (tv as? CompletingTextView)?.texpandProject = texpandProject // root file, packages, texpand.toml (TeXpandEditor.swift)
         if let m = projectIndexMetadata { _ = (tv as? CompletingTextView)?.accept(projectIndex: m) }
@@ -272,7 +289,14 @@ struct SourceEditorView: NSViewRepresentable {
             tv.breakUndoCoalescing() // typing coalesced so far stays a step of the text it was typed in
             co.programmaticChanges += 1
             co.liveShare.suspended += 1 // a reset is a document switch or a reload, not typing
-            tv.string = text // drops temporary attributes; repaint marks below
+            let kept = tv.selectedRange()
+            tv.string = text // drops temporary attributes; repaint marks below; caret at the end
+            // Another document starts at its start (a tab switch's remembered
+            // caret arrives as `selection` below); the same one keeps its caret (#2660).
+            let caret = documentIdentity == co.documentIdentity
+                ? ProjectDocuments.clamp(kept, to: text) : NSRange(location: 0, length: 0)
+            co.documentIdentity = documentIdentity
+            tv.setSelectedRange(caret) // onCaretChange → model.caretUTF16
             co.liveShare.suspended -= 1
             co.programmaticChanges -= 1
             co.lastKnownText = text
@@ -435,14 +459,48 @@ struct SourceEditorView: NSViewRepresentable {
         /// Count of passes that painted something (tests and evidence).
         private(set) var paints = 0
 
+        /// What one mark paints, as the layout manager holds it: its range (moved with the edits
+        /// made since), the attributes' kind (gap, warning, error) and tooltip.
+        struct Shown: Hashable {
+            var range: NSRange
+            let kind: Int
+            let toolTip: String
+        }
+        /// The marks painted inside `painted`, in paint order, moved with edits (`noteEdit`).
+        private var shown: [Shown] = []
+        /// Ranges whose attributes an edit left uncertain (inserted text, marks the edit touched).
+        private var unsure: [NSRange] = []
+        /// Passes that repainted only what changed (tests and evidence).
+        private(set) var partialPaints = 0
+
         /// New marks (or a text reset, which drops all temporary attributes).
+        ///
+        /// Only the characters whose marks changed are repainted (#2144): clearing and repainting
+        /// the whole window invalidated the display of everything visible, and every compile's
+        /// rebased marks did that, so the editor redrew its whole surface after each key.
         func update(_ new: [EditorDiagnostics.Mark], in tv: NSTextView, reset: Bool) {
             guard reset || new != marks else { return }
             guard let lm = tv.layoutManager else { return }
+            let length = tv.textStorage?.length ?? 0
+            let whole = NSRange(location: 0, length: length)
+            if !reset, let dirty = changed(new, length: length) {
+                var touched = false
+                for d in dirty {
+                    for range in painted {
+                        let w = NSIntersectionRange(NSIntersectionRange(d, range), whole)
+                        guard w.length > 0 else { continue }
+                        if Self.paint(new, window: w, length: length, layoutManager: lm) { touched = true }
+                    }
+                }
+                if touched { paints += 1; partialPaints += 1 }
+                marks = new
+                unsure = []
+                extend(to: Self.window(for: tv), in: tv, layoutManager: lm)
+                return
+            }
             if !reset {
                 // Clear only what was painted; the layout manager kept these
                 // ranges aligned with edits made since.
-                let whole = NSRange(location: 0, length: tv.textStorage?.length ?? 0)
                 for range in painted {
                     let stale = NSIntersectionRange(range, whole)
                     guard stale.length > 0 else { continue }
@@ -451,7 +509,52 @@ struct SourceEditorView: NSViewRepresentable {
             }
             painted = []
             marks = new
+            unsure = []
             extend(to: Self.window(for: tv), in: tv, layoutManager: lm)
+        }
+
+        /// The ranges to repaint for `new`: where a painted mark went away or a new one appears,
+        /// plus what edits left uncertain. Nil when only a whole repaint is right (nothing painted,
+        /// a mark painted twice, or the unchanged marks painted in another order).
+        private func changed(_ new: [EditorDiagnostics.Mark], length: Int) -> [NSRange]? {
+            guard !painted.isEmpty else { return nil }
+            let next = Self.shown(new, in: painted, length: length)
+            let before = Set(shown), after = Set(next)
+            guard before.count == shown.count, after.count == next.count else { return nil }
+            guard shown.filter(after.contains) == next.filter(before.contains) else { return nil }
+            var dirty = unsure
+            for m in shown where !after.contains(m) { dirty.append(m.range) }
+            for m in next where !before.contains(m) { dirty.append(m.range) }
+            dirty = Self.merged(dirty)
+            // Each paint scans every mark: many scattered changes paint their hull once.
+            if dirty.count > 16, let first = dirty.first, let last = dirty.last {
+                dirty = [NSUnionRange(first, last)]
+            }
+            return dirty
+        }
+
+        /// What `marks` paint inside `painted`, in paint order (`paint`).
+        static func shown(_ marks: [EditorDiagnostics.Mark], in painted: [NSRange], length: Int) -> [Shown] {
+            var out: [Shown] = []
+            for m in marks {
+                let r = m.nsRange
+                guard r.location >= 0, r.length > 0, NSMaxRange(r) <= length,
+                      painted.contains(where: { NSIntersectionRange(r, $0).length > 0 }) else { continue }
+                let kind = m.isGap ? 0 : m.severity == .warning ? 1 : m.severity == .error ? 2 : -1
+                if kind >= 0 { out.append(Shown(range: r, kind: kind, toolTip: m.toolTip)) }
+            }
+            return out
+        }
+
+        /// `range` after replacing `edit` with `replacementLength` units: moved when wholly after
+        /// it, kept when wholly before, else grown to cover the edit's new text.
+        static func moved(_ range: NSRange, by edit: NSRange, replacementLength: Int) -> NSRange {
+            let delta = replacementLength - edit.length
+            if NSMaxRange(range) < edit.location { return range }
+            if range.location > NSMaxRange(edit) { return NSRange(location: range.location + delta, length: range.length) }
+            let start = min(range.location, edit.location)
+            let end = max(NSMaxRange(range) + delta, edit.location + replacementLength, start)
+            return NSRange(location: start, length: end - start)
         }
 
         /// The view scrolled: paint marks over any part of the new window not yet painted.
@@ -472,6 +575,21 @@ struct SourceEditorView: NSViewRepresentable {
                 painted[i].length += growth
             }
             painted = Self.merged(painted)
+            // Marks wholly before or after the edit moved with their characters; the rest, and
+            // the new text (it may have taken a neighbour's attributes), are repainted next update.
+            unsure = unsure.map { Self.moved($0, by: range, replacementLength: replacementLength) }
+            unsure.append(NSRange(location: range.location, length: replacementLength))
+            var kept: [Shown] = []
+            kept.reserveCapacity(shown.count)
+            for var m in shown {
+                let r = Self.moved(m.range, by: range, replacementLength: replacementLength)
+                if r.length == m.range.length, NSMaxRange(m.range) < range.location || m.range.location > NSMaxRange(range) {
+                    m.range = r; kept.append(m)
+                } else {
+                    unsure.append(r)
+                }
+            }
+            shown = kept
         }
 
         /// Parts of `window` not covered by `painted`.
@@ -500,6 +618,7 @@ struct SourceEditorView: NSViewRepresentable {
                 paints += 1
             }
             painted = Self.merged(painted + [window])
+            shown = Self.shown(marks, in: painted, length: length)
         }
 
         /// Sorted union of `ranges` (overlapping or adjacent ranges merged).
@@ -531,8 +650,10 @@ struct SourceEditorView: NSViewRepresentable {
         /// Clears this painter's keys over `window` and paints every mark that
         /// intersects it (clipped to the text). Errors are applied after
         /// warnings so an error wins where they overlap.
-        static func paint(_ marks: [EditorDiagnostics.Mark], window: NSRange, length: Int, layoutManager lm: NSLayoutManager) {
-            guard window.length > 0 else { return }
+        /// Returns whether any mark was painted (not only cleared).
+        @discardableResult
+        static func paint(_ marks: [EditorDiagnostics.Mark], window: NSRange, length: Int, layoutManager lm: NSLayoutManager) -> Bool {
+            guard window.length > 0 else { return false }
             for key in keys { lm.removeTemporaryAttribute(key, forCharacterRange: window) }
             let warningAttrs = attributes(for: .warning), errorAttrs = attributes(for: .error)
             // Gaps (FlashTeX does not implement this) go first so a real
@@ -546,7 +667,7 @@ struct SourceEditorView: NSViewRepresentable {
                 let r = m.nsRange
                 return r.location >= 0 && r.length > 0 && NSMaxRange(r) <= length && NSIntersectionRange(r, window).length > 0
             }
-            guard !inWindow.isEmpty else { return }
+            guard !inWindow.isEmpty else { return false }
             for severity in [RuntimeV1.Severity?.none, .warning, .error] {
                 let base = severity == .error ? errorAttrs : severity == .warning ? warningAttrs : gapAttrs
                 for mark in inWindow where (severity == nil) == mark.isGap && (severity == nil || mark.severity == severity) {
@@ -556,6 +677,7 @@ struct SourceEditorView: NSViewRepresentable {
                     lm.addTemporaryAttributes(attrs, forCharacterRange: clipped)
                 }
             }
+            return true
         }
 
         private static func attributes(for severity: RuntimeV1.Severity) -> [NSAttributedString.Key: Any] {
@@ -617,11 +739,6 @@ struct SourceEditorView: NSViewRepresentable {
             return m
         }
 
-        /// Undo of a reset of the shown document's text: the text before it
-        /// comes back as an ordinary edit (the model and autosave follow), the
-        /// caret kept where it is; the steps below it on the stack were
-        /// recorded against that text. Both directions are this step (the
-        /// replacement itself registers nothing), so redo goes forward again.
         /// The shown text got a new `documentID` without changing (the
         /// untitled buffer saved, Save As): its stack goes with it, unless
         /// the new ID already has one of its own.
@@ -630,6 +747,11 @@ struct SourceEditorView: NSViewRepresentable {
             undoManagers[new] = m
         }
 
+        /// Undo of a reset of the shown document's text: the text before it
+        /// comes back as an ordinary edit (the model and autosave follow), the
+        /// caret kept where it is; the steps below it on the stack were
+        /// recorded against that text. Both directions are this step (the
+        /// replacement itself registers nothing), so redo goes forward again.
         func registerResetUndo(restoring old: String, in tv: NSTextView) {
             guard let undo = tv.undoManager else { return }
             undo.registerUndo(withTarget: tv) { [weak self] tv in
@@ -709,6 +831,8 @@ struct SourceEditorView: NSViewRepresentable {
         /// pending edit, navigation selection); the delegate then neither writes
         /// the binding nor announces.
         var programmaticChanges = 0
+        /// `SourceEditorView.documentIdentity` of the text last put in the view.
+        var documentIdentity = ""
         /// A pending edit was applied to the view but `onEditApplied` has not run yet.
         private(set) var awaitingEditDelivery = false
         /// Monotonic time of the last text change the user made (0 = never).
@@ -1180,7 +1304,16 @@ struct SourceEditorView: NSViewRepresentable {
                     tv.undoManager?.setActionName("Insert Capture")
                     tv.breakUndoCoalescing() // following typing starts a new step
                     let inserted = NSRange(location: ns.location, length: (edit.text as NSString).length)
-                    tv.setSelectedRange(inserted)
+                    // With vim on, a selection is VISUAL mode, where `u` lowercases
+                    // it instead of undoing (#2718: Move to… rewrote
+                    // `\input{MyChapters/part}` and `u` made it `mychapters`). The
+                    // caret goes to the start of the edit; the find indicator
+                    // still shows what changed.
+                    if (tv as? CompletingTextView)?.isVimActive == true {
+                        tv.setSelectedRange(NSRange(location: inserted.location, length: 0))
+                    } else {
+                        tv.setSelectedRange(inserted)
+                    }
                     tv.scrollRangeToVisible(inserted)
                     tv.showFindIndicator(for: inserted)
                     tv.window?.makeFirstResponder(tv)
@@ -1411,6 +1544,7 @@ struct SourceEditorView: NSViewRepresentable {
             let range = tv.selectedRange()
             parent.onCaretChange(range.location)
             parent.onSelectionChange(range)
+            if programmaticChanges == 0 { parent.onUserCaretMove() }
             let previousLine = currentLine
             updateCurrentLine(tv)
             if conceal.isActive { revealConcealed(tv, range: range, lineChanged: previousLine != currentLine) }

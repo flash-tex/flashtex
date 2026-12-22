@@ -72,6 +72,19 @@ final class BridgeSession {
     private var relaunchWork: [Child: DispatchWorkItem] = [:]
     /// `terminate()` was called: no child is relaunched afterwards.
     private(set) var detached = false
+    /// Every session alive in this process (weakly), so that a window can see
+    /// that another already holds the app's one capture store (#2151).
+    private static let live = NSHashTable<BridgeSession>.weakObjects()
+    /// This session runs the bridge on `storeDirectory`, or will relaunch it:
+    /// it is that store's owner in this app.
+    var claimsStore: Bool { !detached && (running || relaunching == .bridge || relaunchWork[.bridge] != nil) }
+    /// Some session of this app claims `storeDirectory` (see `claimsStore`). A
+    /// second bridge on the same store only exits with `store_in_use` and
+    /// goes through the relaunch backoff.
+    static func storeClaimed(_ storeDirectory: URL) -> Bool {
+        let dir = storeDirectory.standardizedFileURL.path
+        return live.allObjects.contains { $0.claimsStore && $0.storeDirectory.standardizedFileURL.path == dir }
+    }
     /// After an automatic relaunch and its reconciliation: which child, and a
     /// one-line summary the shell may show (captures reported uncertain,
     /// destination restored or lost, reconciliation actions).
@@ -131,6 +144,7 @@ final class BridgeSession {
         client = c
         bind(self)
         status = "attached: \(executable.lastPathComponent)"
+        Self.live.add(self)
     }
 
     /// Launches the bridge and returns it with a binder: once bound, its events

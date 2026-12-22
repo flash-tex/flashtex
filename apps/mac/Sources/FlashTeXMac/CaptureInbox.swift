@@ -258,6 +258,8 @@ struct CaptureInboxPanel: View {
         }
         .frame(minWidth: DS.Layout.inspectorMinWidth)
         .onAppear { model.prepareCaptureInbox(nearby: nearby) }
+        // The inspector may build this view while collapsed, so `onAppear` alone does not mean shown (#2151).
+        .onChange(of: model.captureInboxVisible) { _, shown in if shown { model.prepareCaptureInbox(nearby: nearby) } }
         .accessibilityIdentifier("captures.panel")
     }
 

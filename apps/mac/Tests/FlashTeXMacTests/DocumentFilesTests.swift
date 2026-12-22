@@ -585,6 +585,11 @@ final class DocumentFilesTests: XCTestCase {
         let model = ShellModel()
         model.files.policy = fake([])
         model.files.helperTimeout = 0.4 // the restart limit is max(2 x 0.4, 1) = 1 s
+        // The retry stays armed for the test to run by hand, as in the test above. Left at
+        // 0.25 s it fired on its own (`swift test` runs the live timers) 1 s into the new
+        // deferral, which is the restart a helper that never answers is owed, so the
+        // 4 s late receipt was dropped every run.
+        model.autosaveRetryDelay = 600
         XCTAssertEqual(model.openTex(at: url), .opened)
         model.documentWatcher.stop()
         model.files.policy = fake(["--mode", "late", "--delay", "4"])
@@ -901,6 +906,9 @@ final class DocumentFilesTests: XCTestCase {
         model.files.helperTimeout = 20
         XCTAssertEqual(model.openTex(at: url), .opened)
         model.documentWatcher.stop() // the probe under test is the activation's
+        // Unsaved edits, so the external change is a conflict (a clean
+        // buffer would just reload, #2597).
+        model.updateActiveText("mine\n")
         model.files.policy = fake(["--mode", "late", "--delay", "1"])
         try "changed elsewhere\n".write(to: url, atomically: true, encoding: .utf8)
 
@@ -1032,6 +1040,9 @@ final class DocumentFilesTests: XCTestCase {
         model.files.helperTimeout = 20
         XCTAssertEqual(model.openTex(at: url), .opened)
         model.documentWatcher.stop()
+        // Unsaved edits, so the external change is a conflict (a clean
+        // buffer would just reload, #2597).
+        model.updateActiveText("mine\n")
         model.files.policy = fake(["--mode", "late", "--delay", "2"])
 
         // The probe reads the file (unchanged) and answers 2 s later.

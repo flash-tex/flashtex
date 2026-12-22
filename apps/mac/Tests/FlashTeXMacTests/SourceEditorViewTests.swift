@@ -652,6 +652,29 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(model.activeText, afterTail, "no stale binding write after the turn")
     }
 
+    /// #2718: with vim on, a selected rewrite was VISUAL mode, where `u`
+    /// lowercases (`\input{MyChapters/part}` became `mychapters`) instead of
+    /// undoing. The edit leaves a caret at its start, in NORMAL mode.
+    func testAPendingEditLeavesVimInNormalModeWithACaret() async throws {
+        let model = ShellModel()
+        model.replaceProject(entryText: "\\input{chapters/part}\n")
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        let ctv = try XCTUnwrap(tv as? CompletingTextView)
+        ctv.applyVimPreference(true)
+        defer { ctv.applyVimPreference(false) }
+        let at = ("\\input{" as NSString).length
+        let edit = ShellModel.PendingEdit(path: "main.tex", nsRange: NSRange(location: at, length: 8), text: "MyChapters", token: 1)
+        model.pendingEdit = edit
+        try await waitUntil("edit applied in the view") { tv.string.contains("MyChapters") }
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: at, length: 0), "a caret at the edit, not a selection")
+        XCTAssertEqual(ctv.vim.mode, .normal)
+        try await waitUntil("model told once") { probe.editApplied.count == 1 }
+        tv.undoManager?.undo()
+        XCTAssertEqual(tv.string, "\\input{chapters/part}\n", "undo reverts the rewrite")
+    }
+
     /// An edit whose range no longer fits is refused explicitly (never
     /// reported as applied: a capture reported applied but not inserted was
     /// lost for good, as `appliedCaptureIDs` refused its retry as a duplicate).

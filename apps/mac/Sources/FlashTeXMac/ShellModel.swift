@@ -216,6 +216,9 @@ final class ShellModel {
     var bridgeCaptures: [BridgeSession.Capture] = []
     var bridgeDestination: TransferV1.Anchor?
     private(set) var bridge: BridgeSession?
+    /// `attachBridge` has started an attach that has not finished yet (the
+    /// session is made in a task): `prepareCaptureInbox` starts no second one.
+    @ObservationIgnored var bridgeAttachPending = false
     /// Deadline for each `capture_status` during restart reconciliation.
     var bridgeStatusTimeout: TimeInterval = 15
 
@@ -713,19 +716,20 @@ final class ShellModel {
     /// `UntitledDocument.caretUTF16` while the window still shows the untouched
     /// untitled document (the editor view places its caret there when made),
     /// else nil.
-    /// Which document the editor shows: the entry file and the active tab.
-    /// A reload from disk keeps it (its reset is an undo step); opening
-    /// another file into the window or switching tabs changes it (#2744
-    /// review: an Open into the untitled window kept `main.tex` as the key,
-    /// so the template came back with one ⌘Z too many).
-    var editorDocumentIdentity: String {
-        (documentURL?.standardizedFileURL.path ?? "") + "\u{0}" + activePath
-    }
-
     var untitledDocumentCaret: Int? {
         guard documentURL == nil, activePath == UntitledDocument.path,
               activeText.utf8.count == UntitledDocument.text.utf8.count, activeText == UntitledDocument.text else { return nil }
         return UntitledDocument.caretUTF16
+    }
+
+    /// Which document the editor shows: the entry file and the active tab.
+    /// A reload from disk keeps it (the editor keeps its caret, and the reset
+    /// is an undo step); opening another file into the window or switching
+    /// tabs changes it (SourceEditorView, #2660; #2744 review: an Open into the
+    /// untitled window kept `main.tex` as the key, so the template came back
+    /// with one ⌘Z too many).
+    var editorDocumentIdentity: String {
+        (documentURL?.standardizedFileURL.path ?? "") + "\u{0}" + activePath
     }
 
     private func loadUntitledDocument() {
@@ -1095,6 +1099,23 @@ final class ShellModel {
 
     /// An unopened file the project reads changed on disk (ProjectDocuments'
     /// include watchers): the engine compiles again.
+    /// ⌘W (#2719): detaches the active tab, as its × button does, when it
+    /// is not the entry and other tabs are open; returns whether ⌘W was
+    /// taken (a refusal, such as unsaved edits, is shown, and the window
+    /// stays). False: the entry or the only tab is active, so ⌘W closes
+    /// the window.
+    func closeActiveTab() -> Bool {
+        let path = activePath
+        guard documents.count > 1, path != project.entryPath, documents.contains(where: { $0.path == path }) else { return false }
+        Task { @MainActor in
+            switch await project.detachDocument(path) {
+            case .refused(let why): captureNote = why
+            case .detached(let p): captureNote = "Detached \(p) — " + ProjectDocuments.detachScopeNote
+            }
+        }
+        return true
+    }
+
     func implicitFilesChanged() {
         if engineV3Enabled { engineV3.compileNow(model: self, reason: "files") }
     }

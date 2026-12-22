@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -45,6 +46,43 @@ final class DarkAppearanceTests: XCTestCase {
         if let d = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) {
             CGImageDestinationAddImage(d, img, nil); CGImageDestinationFinalize(d)
         }
+    }
+
+    /// #2709: a page drawn from its PDF takes the display-list pages' dark
+    /// colours: white is the dark ground (not black), black ink is light,
+    /// a colour is `darken`'s (not an inversion's).
+    func testPDFFallbackPagesTakeTheDisplayListDarkColours() throws {
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let consumer = try XCTUnwrap(CGDataConsumer(data: data as CFMutableData))
+        let pdf = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &box, nil))
+        pdf.beginPDFPage(nil)
+        pdf.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)); pdf.fill(box)
+        pdf.setFillColor(CGColor(srgbRed: 0.2, green: 0.2, blue: 0.7, alpha: 1)); pdf.fill(CGRect(x: 0, y: 70, width: 100, height: 30)) // beamer's structure blue
+        pdf.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)); pdf.fill(CGRect(x: 0, y: 0, width: 100, height: 20))
+        pdf.endPDFPage(); pdf.closePDF()
+        let page = try XCTUnwrap(CGPDFDocument(try XCTUnwrap(CGDataProvider(data: data)))?.page(at: 1))
+        let surface = try XCTUnwrap(DL3Renderer.rasterizeToSurface(pdfPage: page, scale: 1, appearance: .dark))
+        let image = try XCTUnwrap(DL3Renderer.ciContext.createCGImage(CIImage(ioSurface: surface), from: CGRect(x: 0, y: 0, width: surface.width, height: surface.height),
+                                                                    format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)))
+        let px = rgba(image)
+        func at(_ y: Int) -> [Double] { pixel(px, image, x: 50, y: y).prefix(3).map { Double($0) / 255 } }
+        func expect(_ y: Int, _ want: (Double, Double, Double), _ what: String) {
+            let got = at(y)
+            for (g, w) in zip(got, [want.0, want.1, want.2]) { XCTAssertEqual(g, w, accuracy: 0.02, "\(what): \(got) vs \(want)") }
+        }
+        let ground = DL3Appearance.groundLightness
+        expect(50, (ground, ground, ground), "white is the dark ground")
+        // (whichever way up the surface's rows run: the blue band is the one with more blue than red)
+        let (blueRow, inkRow) = at(10)[2] - at(10)[0] > at(90)[2] - at(90)[0] ? (10, 90) : (90, 10)
+        expect(blueRow, DL3Appearance.darken(r: 0.2, g: 0.2, b: 0.7), "the title bar's blue as display-list pages darken it")
+        expect(inkRow, (1, 1, 1), "black ink is light")
+        // Tiles cut from the light raster agree with the whole dark page.
+        let light = try XCTUnwrap(DL3Renderer.rasterizeToSurface(pdfPage: page, scale: 1))
+        let tile = try XCTUnwrap(DL3Renderer.pdfTiles([light], appearance: .dark).first ?? nil)
+        let tileImage = try XCTUnwrap(DL3Renderer.ciContext.createCGImage(CIImage(ioSurface: tile), from: CGRect(x: 0, y: 0, width: tile.width, height: tile.height),
+                                                                        format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)))
+        XCTAssertEqual(rgba(tileImage), px)
     }
 
     func testDarkPagesAreDarkWithLightInk() throws {
