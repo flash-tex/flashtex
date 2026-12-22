@@ -968,10 +968,10 @@ public enum DL3Renderer {
         /// a FILL_COLOR.
         var fillPattern: (dict: [UInt8], content: [UInt8], color: [CGFloat])?
         /// The fill colour as the stream gives it (as `strokeComponents`),
-        /// and the last LINE_STATE: what an included PDF page starts from
-        /// (`image-state`, spec §5.2).
+        /// and the IMAGE_LINE_STATE (nil: a new graphics state's): what an
+        /// included PDF page starts from (`image-state`, spec §5.2).
         var fillComponents: [Double] = [0]
-        var line: DL3Stroke?
+        var imagePen: DL3Stroke?
     }
 
     /// `c` with the constant alpha `a` (the PDF's range, 0...1).
@@ -1214,7 +1214,7 @@ public enum DL3Renderer {
                     // first (`DL3PageIsland`).
                     var island: DL3ShadingPage?
                     if page.flags & DL3Page.flagImageState != 0 {
-                        let prefix = DL3PageIsland.prefix(fill: gs.fillComponents, stroke: gs.strokeComponents, textRender: gs.textRender, line: gs.line)
+                        let prefix = DL3PageIsland.prefix(fill: gs.fillComponents, stroke: gs.strokeComponents, textRender: gs.textRender, line: gs.imagePen)
                         if !prefix.isEmpty, let p = DL3PageIsland.page(pdfPage, key: img.key, prefix: prefix) {
                             island = p
                             pdfPage = p.page
@@ -1272,7 +1272,7 @@ public enum DL3Renderer {
                 ctx.setStrokeColor(alpha(gs.stroke.copy(alpha: 1) ?? gs.stroke, alphas.stroke)); inText = false
                 // (a FORM inherits the colours and the mode, not the line state)
                 var formState = gs
-                formState.line = nil
+                formState.imagePen = nil
                 drawStream(form, forms: forms, in: ctx, depth: depth + 1, appearance: appearance,
                            inherited: form.page.inherits ? formState : nil, pageSize: pageSize, alphas: alphas)
                 if group { ctx.endTransparencyLayer() }
@@ -1307,7 +1307,8 @@ public enum DL3Renderer {
                 // pen, in user space: the stream's (graphics state, so
                 // RESTORE gives the one before back).
                 setPen(pen, in: ctx)
-                gs.line = pen
+            case .imageLineState(let pen):
+                gs.imagePen = pen
             case .fillPattern(let dict, let content, let c):
                 // An uncoloured pattern's colour as a fill colour would be
                 // drawn (the dark appearance maps it alike).

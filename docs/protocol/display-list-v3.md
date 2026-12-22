@@ -310,19 +310,22 @@ executes them in order; the state they set is sticky:
 | `0x10` | STROKE_COLOR_CS | `u32 cs, u8 n, f64[n]` | 3.3: the same, for stroking |
 | `0x11` | FILL_ALPHA | `f64 a` | 3.3 (`color-spaces` or `alpha`): constant fill alpha, the PDF's `ca` (§11.3, §4.9) |
 | `0x12` | STROKE_ALPHA | `f64 a` | 3.3 (`color-spaces` or `alpha`): constant stroke alpha, the PDF's `CA` |
-| `0x13` | LINE_STATE | `f64 width, u8 cap, u8 join, f64 miter, u16 k, f64[k] dash, f64 phase` | 3.3 (`accept` `line-state`): the line state stroked glyphs use (text render modes 1 and 2; §11.4); with `accept` `image-state`, the line state an included PDF page starts from (§5.2) |
+| `0x13` | LINE_STATE | `f64 width, u8 cap, u8 join, f64 miter, u16 k, f64[k] dash, f64 phase` | 3.3 (`accept` `line-state`): the line state stroked glyphs use (text render modes 1 and 2; §11.4), in stream space |
 | `0x14` | SHADING | `u32 matrix, u32 len, u8[len] dict` | (`accept` `shading`) paint the clip with a PDF shading, as `sh` does (§4.8) |
 | `0x15` | SOFT_MASK | `u32 form, u32 matrix` | (`accept` `soft-mask`) mask what is painted after it by a FORM's luminosity (§4.10) |
 | `0x16` | FILL_PATTERN | `u32 len, u8[len] dict, u32 len, u8[len] content, u8 n, f64[n] color` | (`accept` `pattern`) PATHs fill with a tiling pattern (§4.11) |
+| `0x17` | IMAGE_LINE_STATE | as LINE_STATE | (`accept` `image-state`) the line state an included PDF page drawn after it starts from, in user space (§5.2) |
 
 The state at the start of every page and form: fill and stroke colour
 DeviceGray 0 (black), text render mode 0, glyph matrix unset, span 0, the
 clip the whole box; 3.3: fill and stroke alpha 1 (a FORM drawn by a
 `FORM` item: the alphas where it is drawn, §4.9), the line state of a new
 PDF graphics state (width 1, butt caps, miter joins, miter limit 10, no
-dash). SAVE/RESTORE scope the colours, the text render mode and the clip,
-as PDF's `q`/`Q` do, and in 3.3 the alphas and the line state; the glyph
-matrix and the span are not graphics state and are not restored.
+dash); `image-state`: the IMAGE_LINE_STATE of a new PDF graphics state,
+the same numbers. SAVE/RESTORE scope the colours, the text render mode
+and the clip, as PDF's `q`/`Q` do, and in 3.3 the alphas and the line
+state, and IMAGE_LINE_STATE; the glyph matrix and the span are not
+graphics state and are not restored.
 
 **Forms (`form-state`, adopted 2026-11-01, lane RENDER-AUDIT).** A PDF form
 starts from the graphics state where it is drawn (`Do`), and pdfTeX writes
@@ -501,10 +504,11 @@ keys it with the forms' hashes too.
 - **FORM_STATE**: the stream draws a form in a colour or text render mode
   other than a new page's (§4.3); INCOMPLETE is added for a client that
   does not accept `form-state`.
-- **IMAGE_STATE**: the stream draws an included PDF page in a colour,
-  text render mode or line state other than a new page's (§5.2); a client
-  that does not accept `image-state` gets the stream with INCOMPLETE added
-  and its LINE_STATE items left out.
+- **IMAGE_STATE** (bit 7, adopted 2026-12-13, lane pv-p3): the stream
+  draws an included PDF page in a colour, text render mode or line state
+  other than a new page's, which the page reads (§5.2); a client that does
+  not accept `image-state` gets the stream with INCOMPLETE added (and, as
+  every stream sent to it, without IMAGE_LINE_STATE items).
 
 ### 4.8 Shadings: `SHADING` (`shading`)
 
@@ -854,14 +858,30 @@ pv-p3).** That Form XObject starts from the graphics state of its `Do`: a
 page without colour or line operators drawn in `\color{red}` or after
 `\pdfliteral{4 w}` paints red, with a 4 bp pen. A client that lists
 `image-state` in `HELLO.accept` draws a `pdf` IMAGE from the fill and
-stroke colour, the text render mode and the line state in force at the
-IMAGE item; the LaTeX host tells each of them right before every such
-IMAGE (the line state by a LINE_STATE item, which SAVE/RESTORE scope; a
-FORM starts from a new page's line state), and flags a stream that draws
-one in a state other than a new page's IMAGE_STATE (§4.7). The text state
-(`Tc`, `Tw`, `Tz`, `TL`, `Ts`), a text clipping mode and a colour space
-v3 cannot express are not told: such a page is INCOMPLETE. The Mac client
-draws the page from a one-page copy whose content sets the state first.
+stroke colour, the text render mode and the IMAGE_LINE_STATE in force at
+the IMAGE item; the LaTeX host tells each of them right before every such
+IMAGE, and flags a stream that draws one in a state other than a new
+page's IMAGE_STATE (§4.7). The text state (`Tc`, `Tw`, `Tz`, `TL`, `Ts`),
+a text clipping mode and a colour space v3 cannot express are not told:
+such a page is INCOMPLETE. The Mac client draws the page from a one-page
+copy whose content sets the state first.
+
+**IMAGE_LINE_STATE** (`0x17`, LINE_STATE's operands, adopted 2026-12-22)
+is the PDF's line state as `w`, `J`, `j`, `M` and `d` set it: the content
+stream's own numbers, in user space. The included page is drawn in user
+space under the IMAGE item's matrix, so its content applies those numbers
+exactly as the PDF's form does, under any matrix (a scale, a turn, a
+skew). It is graphics state: SAVE/RESTORE scope it; a page and every FORM
+start from a new graphics state's (width 1, butt caps, miter joins, miter
+limit 10, no dash), a FORM whatever it is drawn in (a form that reads a
+pen other than a new page's is INCOMPLETE, §4.3). It is not LINE_STATE
+(§11.4), the pen stroked glyphs use, which is in stream space (the width
+times the CTM's scale): a stream may carry both, each for its own use,
+and neither stands for the other. A client that does not accept
+`image-state` never receives IMAGE_LINE_STATE: the host leaves the items
+out of every stream it sends it (that client draws an included page from
+a new page's state, which a stream it gets INCOMPLETE says it may not
+be).
 *Note (2026-10-03, lane INFDESC-APP):* `flashtex-host` currently sends
 `width`, `height`, `orig_x` and `orig_y` of a PDF image in scaled points
 (pdfTeX's `bp2int`), not bp; the Mac client reads a box no PDF page can have
@@ -2015,7 +2035,9 @@ multiple of 90°, `[s 0 0 ±s]` or `[0 s ±s 0]`: Core Graphics dashes a
 PDF's stroked text otherwise than a context's stroked glyphs (up to 835 px
 apart in the Mac preview's test), and strokes it under other turns up to 9
 levels apart, so such pages stay INCOMPLETE. A client that does not accept `line-state` gets each
-LINE_STATE as an UNSUPPORTED item, the stream INCOMPLETE, as before. The
+LINE_STATE as an UNSUPPORTED item, the stream INCOMPLETE, as before.
+LINE_STATE is the glyphs' pen only: the line state an included PDF page
+starts from is IMAGE_LINE_STATE (§5.2), in user space. The
 Mac preview strokes with the pen in the stream's space (measured: 0 px
 apart from Core Graphics' rendering of the PDF at 1, 2, 2.86 and 4 px/pt
 for round, bevel and miter pens, mode 1 and 2, upright and a quarter

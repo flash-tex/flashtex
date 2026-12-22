@@ -31,7 +31,8 @@ public enum DL3 {
     /// `HELLO.accept`: FORMs flagged INHERITS start from where they are drawn (spec §4.3).
     public static let formStateAccept = "form-state"
     /// `HELLO.accept`: an included PDF page (IMAGE `pdf`) starts from the
-    /// colours, text render mode and LINE_STATE where it is drawn (spec §5.2).
+    /// colours, text render mode and IMAGE_LINE_STATE where it is drawn
+    /// (spec §5.2).
     public static let imageStateAccept = "image-state"
     /// The `HELLO` `accept` entry for SHADING items (§4.8).
     public static let shadingCapability = "shading"
@@ -203,9 +204,13 @@ public enum DL3Item: Equatable, Sendable {
     /// From here on, glyphs drawn in text render mode 1 or 2 are stroked
     /// with this pen, in stream space (§11.4, `accept` `line-state`);
     /// graphics state. Until one, a new graphics state's pen.
-    /// With `accept` `image-state`, also the line state an included PDF
-    /// page (IMAGE `pdf`) drawn after it starts from (§5.2).
     case lineState(DL3Stroke)
+    /// From here on, an included PDF page (IMAGE `pdf`) starts from this
+    /// line state, as the PDF's `w`, `J`, `j`, `M`, `d` set it: in user
+    /// space, the page's form space under the IMAGE's matrix (§5.2,
+    /// `accept` `image-state`); graphics state. Not LINE_STATE, which is
+    /// the glyphs' pen in stream space. Until one, a new graphics state's.
+    case imageLineState(DL3Stroke)
 }
 
 public struct DL3Stroke: Equatable, Sendable {
@@ -486,6 +491,7 @@ public struct DL3Page: Equatable, Sendable {
                 let n = Int(try d.u32())
                 out.append(.shading(matrix: m, dict: Array(try d.take(n))))
             case 0x13: out.append(.lineState(try decodeStroke(&d)))
+            case 0x17: out.append(.imageLineState(try decodeStroke(&d)))
             case 0x16:
                 let dict = Array(try d.take(Int(try d.u32())))
                 let content = Array(try d.take(Int(try d.u32())))

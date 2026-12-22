@@ -254,6 +254,11 @@ struct GState {
     /// The pen stroked glyphs are drawn with that the client has been told
     /// (LINE_STATE, spec §11.4): a new graphics state's until one is sent.
     told_pen: Stroke,
+    /// The line state an included PDF page starts from that the client has
+    /// been told (IMAGE_LINE_STATE, `image-state`, spec §5.2): in user
+    /// space, not stream space as `told_pen`; a new graphics state's until
+    /// one is sent (a FORM starts from it too, as the client's FORM does).
+    told_image_pen: Stroke,
     /// `ca` and `CA`, and what the client has been told of them.
     fill_alpha: f64,
     stroke_alpha: f64,
@@ -291,6 +296,7 @@ impl GState {
             told_stroke: Col::black(),
             told_tr: 0,
             told_pen: default_pen(),
+            told_image_pen: default_pen(),
             fill_alpha: 1.0,
             stroke_alpha: 1.0,
             told_fill_alpha: 1.0,
@@ -1403,8 +1409,8 @@ impl<'a, E: Env> Interp<'a, E> {
                             // As a form: the PDF draws the included page's
                             // ink in this colour, pen, text state. A client
                             // with `image-state` starts the page from the
-                            // colours, text render mode and LINE_STATE told
-                            // here (IMAGE_STATE, spec §5.2); the text state
+                            // colours, text render mode and IMAGE_LINE_STATE
+                            // told here (IMAGE_STATE, spec §5.2); the text state
                             // it cannot be told. In a form, what is not set
                             // yet comes from where the form is drawn: read
                             // it (`Output::reads`), the drawer checks it.
@@ -1449,20 +1455,14 @@ impl<'a, E: Env> Interp<'a, E> {
                                 self.page.items.push(Item::TextRender(self.gs.tr));
                                 self.gs.told_tr = self.gs.tr;
                             }
-                            let g = &self.gs;
-                            let pen = Stroke {
-                                width: g.line_width.to_f64(),
-                                cap: g.cap,
-                                join: g.join,
-                                miter: g.miter.to_f64(),
-                                dash: g.dash.iter().map(|d| d.to_f64()).collect(),
-                                phase: g.phase.to_f64(),
-                            };
-                            // (no LINE_STATE in a stream that is not IMAGE_STATE:
-                            // only such a stream loses them for an older client)
-                            if !untold && pen != self.gs.told_pen {
-                                self.page.items.push(Item::LineState(pen.clone()));
-                                self.gs.told_pen = pen;
+                            // The pen: the PDF's numbers, in user space (the
+                            // page's form space under the IMAGE's matrix),
+                            // by its own item; LINE_STATE is the glyphs' pen
+                            // in stream space (§11.4), told apart.
+                            let pen = self.image_pen();
+                            if !untold && pen != self.gs.told_image_pen {
+                                self.page.items.push(Item::ImageLineState(pen.clone()));
+                                self.gs.told_image_pen = pen;
                             }
                         }
                         // A raster image is painted with the fill alpha, and
@@ -1702,6 +1702,22 @@ impl<'a, E: Env> Interp<'a, E> {
             phase: g.phase.viewer_f64() * s,
         };
         (pen.width.is_finite() && pen.width > 0.0).then_some(pen)
+    }
+
+    /// The line state as the content stream set it (`w`, `J`, `j`, `M`,
+    /// `d`), in user space: what an included PDF page drawn here starts
+    /// from (IMAGE_LINE_STATE, spec §5.2). The numbers are the decimals'
+    /// nearest doubles, as a viewer reads them.
+    fn image_pen(&self) -> Stroke {
+        let g = &self.gs;
+        Stroke {
+            width: g.line_width.to_f64(),
+            cap: g.cap,
+            join: g.join,
+            miter: g.miter.to_f64(),
+            dash: g.dash.iter().map(|d| d.to_f64()).collect(),
+            phase: g.phase.to_f64(),
+        }
     }
 
     fn plain_pen(&self) -> bool {
@@ -2524,21 +2540,21 @@ mod tests {
             cap: 1,
             ..default_pen()
         };
-        assert!(items[..k].contains(&Item::LineState(pen)), "{items:?}");
-        // A page that cannot be drawn from what is told gets no LINE_STATE.
+        assert!(items[..k].contains(&Item::ImageLineState(pen)), "{items:?}");
+        // A page that cannot be drawn from what is told gets no IMAGE_LINE_STATE.
         let out = run("1 Tc 4 w", 1);
         assert_eq!(out.page.flags & flags::IMAGE_STATE, 0);
         assert!(!out
             .page
             .items
             .iter()
-            .any(|i| matches!(i, Item::LineState(_))));
+            .any(|i| matches!(i, Item::ImageLineState(_))));
         // A new page's pen is not told; after a restore it is told again.
         let items = run("q 4 w /Im1 Do Q /Im1 Do", 1).page.items;
         assert_eq!(
             items
                 .iter()
-                .filter(|i| matches!(i, Item::LineState(_)))
+                .filter(|i| matches!(i, Item::ImageLineState(_)))
                 .count(),
             1,
             "{items:?}"
@@ -2896,6 +2912,86 @@ mod tests {
             run(StreamKind::Form, "0 g /Im1 Do").reads,
             state::FILL_ALPHA
         );
+    }
+
+    /// Image 1 is an included PDF page that may read anything; `/F1` a
+    /// font (TestEnv's widths).
+    struct PageAndFontEnv;
+    impl Env for PageAndFontEnv {
+        fn width(&mut self, font: u32, code: u8) -> Option<i64> {
+            TestEnv.width(font, code)
+        }
+        fn resname_prefix(&self) -> &[u8] {
+            b""
+        }
+        fn image_is_pdf_page(&mut self, image: u32) -> bool {
+            image == 1
+        }
+    }
+
+    #[test]
+    fn an_included_pages_pen_is_not_the_glyphs_pen() {
+        // LINE_STATE is the pen stroked glyphs are drawn with, in stream
+        // space (§11.4); IMAGE_LINE_STATE the line state an included page
+        // starts from, as the PDF set it, in user space (§5.2). Under `2 0
+        // 0 2 0 0 cm` a `3 w` pen is 6 for the glyphs and 3 for the page:
+        // each is told by its own item, and neither is told again for the
+        // other's sake.
+        let pens = |s: &[u8]| {
+            let out = interpret(
+                &mut PageAndFontEnv,
+                StreamKind::Page,
+                0,
+                s,
+                fx("792"),
+                Mat::IDENTITY,
+                &[],
+            );
+            assert!(
+                out.page.unsupported.is_empty(),
+                "{:?}",
+                out.page.unsupported
+            );
+            assert_ne!(out.page.flags & flags::IMAGE_STATE, 0);
+            out.page
+                .items
+                .into_iter()
+                .filter(|i| matches!(i, Item::LineState(_) | Item::ImageLineState(_)))
+                .collect::<Vec<_>>()
+        };
+        let glyphs = Item::LineState(Stroke {
+            width: 6.0,
+            ..default_pen()
+        });
+        let page = Item::ImageLineState(Stroke {
+            width: 3.0,
+            ..default_pen()
+        });
+        let text = "BT /F1 10 Tf 0 0 Td (o) Tj ET";
+        assert_eq!(
+            pens(format!("2 0 0 2 0 0 cm 3 w 1 Tr {text} /Im1 Do {text}").as_bytes()),
+            vec![glyphs.clone(), page.clone()]
+        );
+        assert_eq!(
+            pens(format!("2 0 0 2 0 0 cm 3 w 1 Tr /Im1 Do {text} /Im1 Do").as_bytes()),
+            vec![page, glyphs]
+        );
+        // A stream with stroked glyphs and a page in a new page's pen tells
+        // the page nothing (its told pen is a new graphics state's).
+        let out = interpret(
+            &mut PageAndFontEnv,
+            StreamKind::Page,
+            0,
+            format!("2 0 0 2 0 0 cm 1 Tr {text} /Im1 Do").as_bytes(),
+            fx("792"),
+            Mat::IDENTITY,
+            &[],
+        );
+        assert!(!out
+            .page
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::ImageLineState(_))));
     }
 
     #[test]

@@ -100,4 +100,23 @@ final class LineStateParityTests: XCTestCase {
         var r = DL3Reader(bytes)
         XCTAssertEqual(try DL3Page.decodeItems(&r), [.lineState(DL3Stroke(width: 4.5, cap: 1, join: 2, miter: 10, dash: [2], phase: 0.5))])
     }
+
+    /// IMAGE_LINE_STATE (0x17, `image-state`, spec §5.2) has LINE_STATE's
+    /// operands but is an item of its own: the line state an included PDF
+    /// page starts from, in user space, not the glyphs' stream-space pen.
+    func testImageLineStateItemDecodesApart() throws {
+        var bytes: [UInt8] = []
+        for op: UInt8 in [0x13, 0x17] {
+            bytes.append(op)
+            bytes += withUnsafeBytes(of: 4.5.bitPattern.littleEndian, Array.init)
+            bytes += [1, 2]
+            bytes += withUnsafeBytes(of: 10.0.bitPattern.littleEndian, Array.init)
+            bytes += [1, 0]
+            bytes += withUnsafeBytes(of: 2.0.bitPattern.littleEndian, Array.init)
+            bytes += withUnsafeBytes(of: 0.5.bitPattern.littleEndian, Array.init)
+        }
+        var r = DL3Reader(bytes)
+        let pen = DL3Stroke(width: 4.5, cap: 1, join: 2, miter: 10, dash: [2], phase: 0.5)
+        XCTAssertEqual(try DL3Page.decodeItems(&r), [.lineState(pen), .imageLineState(pen)])
+    }
 }

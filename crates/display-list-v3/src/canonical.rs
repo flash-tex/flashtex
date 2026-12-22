@@ -176,10 +176,15 @@ fn page(o: &mut String, tag: &str, p: &Page) {
             }
             Item::FillAlpha(a) => writeln!(o, "ca {}", b(*a)),
             Item::StrokeAlpha(a) => writeln!(o, "CA {}", b(*a)),
-            Item::LineState(s) => {
+            Item::LineState(s) | Item::ImageLineState(s) => {
+                let name = if matches!(it, Item::LineState(_)) {
+                    "ls"
+                } else {
+                    "ils"
+                };
                 let _ = write!(
                     o,
-                    "ls {} {} {} {} {}",
+                    "{name} {} {} {} {} {}",
                     b(s.width),
                     s.cap,
                     s.join,

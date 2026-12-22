@@ -60,27 +60,38 @@ pub mod flags {
 
     /// PAGE or FORM, bit 7: the stream draws an included PDF page (an IMAGE
     /// of type `pdf`) in a fill or stroke colour, text render mode or line
-    /// state other than a new page's; each is told before the IMAGE (the
-    /// line state by LINE_STATE). Exact for a client that takes
-    /// `image-state`; to one that does not, the host sends the stream with
-    /// INCOMPLETE and without its LINE_STATE items ([`without_image_state`]).
+    /// state other than a new page's, which the page reads; each is told
+    /// before the IMAGE (the line state by IMAGE_LINE_STATE). Exact for a
+    /// client that takes `image-state`; to one that does not, the host
+    /// sends the stream with INCOMPLETE ([`without_image_state`]).
     /// (Bits 4–5 are ROTATE, bit 6 GROUP.)
     pub const IMAGE_STATE: u32 = 0x80;
 }
 
 /// The body of a PAGE or FORM as a host sends it to a client that does not
-/// accept `image-state` (spec §5.2): INCOMPLETE added and the LINE_STATE
-/// items left out when the stream draws an included PDF page in a state
-/// other than a new page's ([`flags::IMAGE_STATE`]), else `None` (send the
-/// body as it is). The content hash stays: it names the full stream.
+/// accept `image-state` (spec §5.2): without its IMAGE_LINE_STATE items
+/// (only an included page reads them, and that client draws one from a
+/// new page's state), and INCOMPLETE when the stream draws an included
+/// PDF page in a state other than a new page's ([`flags::IMAGE_STATE`]);
+/// `None` when neither applies (send the body as it is). LINE_STATE, the
+/// glyphs' pen, stays. The content hash stays: it names the full stream.
 pub fn without_image_state(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
     let f = u32::from_le_bytes(body.get(4..8)?.try_into().ok()?);
-    if f & flags::IMAGE_STATE == 0 {
-        return None;
+    let flagged = f & flags::IMAGE_STATE != 0 && f & flags::INCOMPLETE == 0;
+    if item_ops(body).ok()? & (1u64 << op::IMAGE_LINE_STATE) == 0 {
+        if !flagged {
+            return None;
+        }
+        // (only the header's flags change)
+        let mut out = body.to_vec();
+        out[4..8].copy_from_slice(&(f | flags::INCOMPLETE).to_le_bytes());
+        return Some(out);
     }
     let mut p = Page::decode(kind, body).ok()?;
-    p.items.retain(|it| !matches!(it, Item::LineState(_)));
-    p.flags |= flags::INCOMPLETE;
+    p.items.retain(|it| !matches!(it, Item::ImageLineState(_)));
+    if flagged {
+        p.flags |= flags::INCOMPLETE;
+    }
     Some(p.encode())
 }
 
@@ -151,6 +162,8 @@ pub mod op {
     pub const SOFT_MASK: u8 = 0x15;
     /// Sent only to a client that accepts `pattern` (spec §4.11).
     pub const FILL_PATTERN: u8 = 0x16;
+    /// Sent only to a client that accepts `image-state` (spec §5.2).
+    pub const IMAGE_LINE_STATE: u8 = 0x17;
 }
 
 /// Unknown column (the node was not made while reading a file line).
@@ -247,8 +260,14 @@ pub enum Item {
     FillAlpha(f64),
     /// 3.3: constant stroke alpha (the PDF's `CA`).
     StrokeAlpha(f64),
-    /// 3.3: the line state for stroked glyphs (text render modes 1, 2).
+    /// 3.3: the line state for stroked glyphs (text render modes 1, 2):
+    /// their pen in stream space (spec §11.4).
     LineState(Stroke),
+    /// The line state an included PDF page (an IMAGE of type `pdf`) drawn
+    /// after it starts from, as the PDF's `w`, `J`, `j`, `M`, `d` set it:
+    /// in user space, which the page's form space is under the IMAGE's
+    /// matrix (spec §5.2, `image-state`). Graphics state; not LINE_STATE.
+    ImageLineState(Stroke),
     /// Paint the clip with a PDF shading (`sh`, spec §4.8): `dict` is the
     /// shading dictionary as the PDF has it, `matrix` the CTM at `sh` (it
     /// maps the shading's space to stream space).
@@ -727,6 +746,10 @@ impl Page {
                     o.put_u8(op::LINE_STATE);
                     enc_stroke(&mut o, s);
                 }
+                Item::ImageLineState(s) => {
+                    o.put_u8(op::IMAGE_LINE_STATE);
+                    enc_stroke(&mut o, s);
+                }
                 Item::Shading { matrix, dict } => {
                     o.put_u8(op::SHADING);
                     o.put_u32(*matrix);
@@ -1147,7 +1170,7 @@ pub fn item_ops(body: &[u8]) -> Result<u64, String> {
                     }
                     8 * k as usize
                 }
-                op::LINE_STATE => {
+                op::LINE_STATE | op::IMAGE_LINE_STATE => {
                     // width, cap, join, miter, the dashes, the phase
                     d.take(8 + 1 + 1 + 8)?;
                     let nd = d.u16()? as usize;
@@ -1468,6 +1491,7 @@ fn dec_items(d: &mut Cursor) -> Result<Vec<Item>, String> {
             op::FILL_ALPHA => Item::FillAlpha(d.f64()?),
             op::STROKE_ALPHA => Item::StrokeAlpha(d.f64()?),
             op::LINE_STATE => Item::LineState(dec_stroke(d)?),
+            op::IMAGE_LINE_STATE => Item::ImageLineState(dec_stroke(d)?),
             op::SHADING => {
                 let matrix = d.u32()?;
                 let n = d.u32()? as usize;
@@ -1533,6 +1557,7 @@ mod tests {
                     Item::FillAlpha(_) => op::FILL_ALPHA,
                     Item::StrokeAlpha(_) => op::STROKE_ALPHA,
                     Item::LineState(_) => op::LINE_STATE,
+                    Item::ImageLineState(_) => op::IMAGE_LINE_STATE,
                     Item::Shading { .. } => op::SHADING,
                     Item::SoftMask { .. } => op::SOFT_MASK,
                     Item::FillPattern { .. } => op::FILL_PATTERN,
@@ -2037,16 +2062,58 @@ mod tests {
             dash: vec![],
             phase: 0.0,
         };
-        p.items.push(Item::LineState(pen));
+        // the glyphs' pen (LINE_STATE, stream space) and the included
+        // page's (IMAGE_LINE_STATE, user space): two items, two opcodes
+        let glyphs = Item::LineState(Stroke {
+            width: 8.0,
+            ..pen.clone()
+        });
+        p.items.push(glyphs.clone());
+        p.items.push(Item::ImageLineState(pen.clone()));
         p.items.push(Item::Image { id: 1, matrix: 0 });
-        assert_eq!(without_image_state(StreamKind::Page, &p.encode()), None);
+        let body = p.encode();
+        assert_eq!(
+            Page::decode(StreamKind::Page, &body).unwrap().items,
+            p.items
+        );
+        assert_ne!(item_ops(&body).unwrap() & (1u64 << op::IMAGE_LINE_STATE), 0);
+        assert_eq!(ops_of(&p.items), item_ops(&body).unwrap());
+        // Not flagged: the page pen is left out, nothing else changes.
+        let old = without_image_state(StreamKind::Page, &body).expect("patched");
+        let d = Page::decode(StreamKind::Page, &old).unwrap();
+        assert_eq!(d.flags, 0);
+        assert_eq!(
+            d.items,
+            vec![glyphs.clone(), Item::Image { id: 1, matrix: 0 }]
+        );
         p.flags = flags::IMAGE_STATE;
         let body = p.encode();
         let old = without_image_state(StreamKind::Page, &body).expect("patched");
         let d = Page::decode(StreamKind::Page, &old).unwrap();
         assert_eq!(d.flags, flags::IMAGE_STATE | flags::INCOMPLETE);
-        // (a client without `image-state` does not take LINE_STATE)
-        assert_eq!(d.items, vec![Item::Image { id: 1, matrix: 0 }]);
+        // (a client without `image-state` does not take IMAGE_LINE_STATE;
+        // LINE_STATE, the glyphs' pen, is not the page's and stays)
+        assert_eq!(d.items, vec![glyphs, Item::Image { id: 1, matrix: 0 }]);
         assert_eq!(d.hash, Page::decode(StreamKind::Page, &body).unwrap().hash);
+        // Flagged without a pen: only the header changes.
+        let mut q = Page::new(StreamKind::Page, 3);
+        q.items.push(Item::FillColor(Color(vec![1.0, 0.0, 0.0])));
+        q.items.push(Item::Image { id: 1, matrix: 0 });
+        assert_eq!(without_image_state(StreamKind::Page, &q.encode()), None);
+        q.flags = flags::IMAGE_STATE;
+        let old = without_image_state(StreamKind::Page, &q.encode()).expect("patched");
+        let d = Page::decode(StreamKind::Page, &old).unwrap();
+        assert_eq!(d.flags, flags::IMAGE_STATE | flags::INCOMPLETE);
+        assert_eq!(d.items, q.items);
+        assert_eq!(old[8..], q.encode()[8..]);
+        // A pen alone (no IMAGE_STATE) is not a reason for INCOMPLETE, and
+        // a stream already INCOMPLETE stays so.
+        let mut r = Page::new(StreamKind::Page, 3);
+        r.items.push(Item::ImageLineState(pen));
+        r.flags = flags::IMAGE_STATE | flags::INCOMPLETE;
+        let old = without_image_state(StreamKind::Page, &r.encode()).expect("patched");
+        let d = Page::decode(StreamKind::Page, &old).unwrap();
+        assert_eq!(d.flags, flags::IMAGE_STATE | flags::INCOMPLETE);
+        assert!(d.items.is_empty());
     }
 }

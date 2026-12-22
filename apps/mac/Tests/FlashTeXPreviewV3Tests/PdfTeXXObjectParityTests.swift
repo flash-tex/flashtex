@@ -184,7 +184,7 @@ final class PdfTeXXObjectParityTests: XCTestCase {
         let image = try DL3RenderImage.load(info).get()
         var mine = Self.prepared(image, Self.pagePlacements)
         mine.page.items = [.fillColor([1, 0, 0]), .strokeColor([0, 0, 1]),
-                           .lineState(DL3Stroke(width: 4, cap: 0, join: 0, miter: 10, dash: [], phase: 0))] + mine.page.items
+                           .imageLineState(DL3Stroke(width: 4, cap: 0, join: 0, miter: 10, dash: [], phase: 0))] + mine.page.items
         mine.page.flags = DL3Page.flagImageState
         let d = Self.diffs(mine, reference)
         XCTAssertEqual(d.count, 3)
