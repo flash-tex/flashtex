@@ -2333,3 +2333,21 @@ fn a_display_on_an_empty_paragraph_is_never_left_out() {
         "{log}"
     );
 }
+
+#[test]
+fn a_call_that_starts_a_paragraph_where_prevgraf_was_zero_never_replays() {
+    // (x-review on #2223) the end check compares `prev_graf`, but a call
+    // recorded where it was 0 already (`new_graf` set it to 0 again) was
+    // saved, and replayed where `\prevgraf=1`: on printed [1] where TeX Live
+    // 2026 `pdftex -ini -etex` prints [0]. A call that starts a paragraph at
+    // its own level is refused
+    let (s, log) = check_log(
+        "prevgraf-zero",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure#1{\\begingroup\\noindent\\par\\endgroup}\n\
+         \\setbox2\\vbox{\\measure{}}\\setbox2\\vbox{\\prevgraf=1 \\measure{}\\message{[\\the\\prevgraf]}}\\end\n",
+        &[],
+    );
+    assert!(log.contains("[0]"), "{log}");
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
