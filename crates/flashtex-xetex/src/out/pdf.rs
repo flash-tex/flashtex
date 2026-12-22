@@ -30,7 +30,7 @@
 //! is structural and visual, not byte-level).
 
 use super::agl::Agl;
-use super::doc::{Doc, Named, Outline, Supplement, XtxRun};
+use super::doc::{Doc, Named, Outline, Paint, Supplement, XtxRun};
 use super::fonts::{FaceData, FontRes, ResKind};
 use super::images::Kind;
 use super::num::{fmt_num, push_num, push_uint};
@@ -167,6 +167,34 @@ fn dpx_color(c: &mut Vec<u8>, v: &[f64], stroke: bool) {
         c.extend_from_slice(fmt_g(r).as_bytes());
     }
     c.extend_from_slice(op);
+}
+
+/// `doc_fill_page_background`: `pdf_dev_gsave`, the colour
+/// (`pdf_dev_set_nonstrokingcolor`), `pdf_dev_rectfill` of the page's
+/// MediaBox, `pdf_dev_grestore`; then the newline `pdf_doc_finish_page`
+/// adds.
+fn background_stream(paint: &Paint, [x0, y0, x1, y1]: [f64; 4]) -> Vec<u8> {
+    let mut c = b" q".to_vec();
+    match paint {
+        Paint::Device(v) => dpx_color(&mut c, v, false),
+        Paint::Spot(name, tint) => {
+            c.extend_from_slice(b" /");
+            c.extend_from_slice(name);
+            c.extend_from_slice(b" cs ");
+            let r = (tint / 0.001 + 0.5).floor() * 0.001;
+            c.extend_from_slice(fmt_g(r).as_bytes());
+            c.extend_from_slice(b" sc");
+        }
+    }
+    let _ = writeln!(
+        Bytes(&mut c),
+        " q n {} {} {} {} re f Q Q",
+        n(x0, 3),
+        n(y0, 3),
+        n(x1 - x0, 3),
+        n(y1 - y0, 3)
+    );
+    c
 }
 
 /// C's `%g` (six significant digits, trailing zeros dropped), for the
@@ -721,12 +749,23 @@ impl<'a> Writer<'a> {
             content = between_bop_eop(&content, &b.sup);
             z = self.opts.compress.then(|| self::compress(&content));
         }
+        // `doc_fill_page_background`'s content stream, after the bop's and
+        // before the page's (`pdf_doc_finish_page`)
+        let background = match &b.sup.background {
+            Some((paint, _)) if b.sup.origin.is_some() => {
+                let o = self.alloc();
+                let s = background_stream(paint, b.dl.pdf_box);
+                self.stream(o, b"", &s, true);
+                Some(o)
+            }
+            _ => None,
+        };
         let contents = self.alloc();
         self.stream_as(contents, b"", &content, z.as_deref());
-        let contents = match (bop, eop) {
-            (None, None) => format!("{contents} 0 R"),
+        let contents = match (bop, background, eop) {
+            (None, None, None) => format!("{contents} 0 R"),
             _ => {
-                let refs: Vec<String> = [bop, Some(contents), eop]
+                let refs: Vec<String> = [bop, background, Some(contents), eop]
                     .into_iter()
                     .flatten()
                     .map(|o| format!("{o} 0 R"))
@@ -1108,8 +1147,16 @@ impl<'a> Writer<'a> {
         // (`pdf_doc_begin_grabbing`'s `pdf_dev_reset_color(1)`, stroke then
         // fill), written there whatever is painted.
         let mut lead = !page;
+        // (a page's background is in a content stream of its own)
+        let bg_items = match &sup.background {
+            Some((_, Some(i))) if page => *i..*i + 4,
+            _ => 0..0,
+        };
         let mut items = p.items.iter().enumerate().peekable();
         while let Some((idx, it)) = items.next() {
+            if bg_items.contains(&idx) {
+                continue;
+            }
             dpx_ops!(idx);
             color_writes!(idx);
             if idx < silent_until {

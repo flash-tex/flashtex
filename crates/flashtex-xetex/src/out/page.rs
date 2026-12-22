@@ -21,7 +21,7 @@
 //! scaled points for the display list (spec §4.2).
 
 use super::doc::{
-    Annot, Built, Col, ColorWrite, DevGlyph, DevRule, Doc, Phantom, Raw, Supplement, XtxRun,
+    Annot, Built, Col, ColorWrite, DevGlyph, DevRule, Doc, Paint, Phantom, Raw, Supplement, XtxRun,
 };
 use super::fonts::{
     FontDef, FontRef, NativeDef, TfmDef, VF_NESTING_MAX, XDV_FLAG_COLORED, XDV_FLAG_EMBOLDEN,
@@ -434,6 +434,41 @@ impl Stream {
         }
     }
 
+    /// `doc_fill_page_background`: at the page's end, the background
+    /// colour (if any) fills the page's box under everything else. The
+    /// display list draws it after the page's opening `SAVE`, in a state
+    /// of its own; the PDF writer writes it as dvipdfmx does, in a content
+    /// stream before the page's (see [`Supplement::background`]).
+    pub fn fill_background(&mut self, bg: Option<Paint>) {
+        let Some(bg) = bg else {
+            return;
+        };
+        let mut at = None;
+        if let Paint::Device(c) = &bg {
+            let [x0, y0, x1, y1] = self.dl.pdf_box;
+            self.dl.paths.push(Path {
+                paint: paint::FILL,
+                matrix: 0,
+                stroke: None,
+                segs: rect_segs(x0, y0, x1 - x0, y1 - y0),
+            });
+            let n = self.dl.paths.len() as u32 - 1;
+            let items = [
+                Item::Save,
+                Item::FillColor(Color(c.clone())),
+                Item::Path(n),
+                Item::Restore,
+            ];
+            let i = 1.min(self.dl.items.len());
+            let k = items.len();
+            self.dl.items.splice(i..i, items);
+            // what is noted by item index moves with the items
+            self.sup.shift_items(i, k);
+            at = Some(i);
+        }
+        self.sup.background = Some((bg, at));
+    }
+
     pub fn finish(self) -> Built {
         Built {
             dl: self.dl,
@@ -593,10 +628,6 @@ impl<'a, M: Metrics> Builder<'a, M> {
             cur.tell_colors(Col(f), Col(s));
         }
         b.run(bytes)?;
-        // pdf_doc_end_page: the background in effect, under the page
-        if let Some(c) = b.doc.bgcolor.clone() {
-            b.fill_background(c);
-        }
         // An annotation still open at the end of the page breaks here and
         // continues on the next page.
         b.break_annot();
@@ -605,7 +636,9 @@ impl<'a, M: Metrics> Builder<'a, M> {
             b.doc.diag("pdf:bxobj without pdf:exobj on the page".into());
             b.end_form(None);
         }
-        let page = b.streams.pop().expect("the page");
+        let mut page = b.streams.pop().expect("the page");
+        // pdf_doc_end_page: the background in effect, under the page
+        page.fill_background(b.doc.bgcolor.clone());
         let open_saves = page.stack.len();
         let mut built = page.finish();
         built.sup.open_saves = open_saves;

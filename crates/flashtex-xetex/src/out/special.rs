@@ -12,7 +12,7 @@
 //! ([`Doc::unknown`]) and reported, never silently dropped.
 
 use super::cmap::{reencode, CMap, ToUnicode};
-use super::doc::{Col, Named, Outline, Phantom, Tracking};
+use super::doc::{Col, Named, Outline, Paint, Phantom, Tracking};
 use super::page::{fx, Builder, Metrics};
 use super::pdfobj::{Dict, Obj, Parser};
 use flashtex_display_list::page::{paint, Item, Path};
@@ -406,6 +406,21 @@ pub fn read_color(p: &mut Parser) -> Option<Col> {
     Some(rounded(c))
 }
 
+/// `spot NAME TINT`, a spot colour of a `background` special (spc_util.c's
+/// spc_read_color_color; `NAME` a C identifier, `parse_c_ident`).
+fn read_spot(p: &mut Parser) -> Option<Paint> {
+    if p.word()? != b"spot" {
+        return None;
+    }
+    let name = p.word()?.to_vec();
+    let ident = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    if name.is_empty() || name[0].is_ascii_digit() || !name.iter().all(ident) {
+        return None;
+    }
+    let tint = p.number()?;
+    Some(Paint::Spot(name, tint))
+}
+
 /// A colour of a `pdf:` special (spc_util.c's spc_read_color_pdf): one,
 /// three or four numbers (gray, RGB, CMYK), in `[...]` or not, or a
 /// colour name; `/DeviceGray`, `/DeviceRGB`, `/DeviceCMYK` and their
@@ -680,9 +695,12 @@ impl<M: Metrics> Builder<'_, M> {
             self.color_special(&t[5..]);
         } else if let Some(r) = t.strip_prefix(b"background") {
             let mut p = Parser::new(r);
-            match read_color(&mut p) {
-                Some(c) => self.set_background(c),
-                None => self.doc.diag(format!("bad colour in `{}'", lossy(t))),
+            match read_spot(&mut Parser::new(r)) {
+                Some(spot) => self.set_bgcolor(spot),
+                None => match read_color(&mut p) {
+                    Some(c) => self.set_background(c),
+                    None => self.doc.diag(format!("bad colour in `{}'", lossy(t))),
+                },
             }
         } else if let Some(r) = t.strip_prefix(b"html:") {
             self.html_special(r);
@@ -781,40 +799,14 @@ impl<M: Metrics> Builder<'_, M> {
 
     /// `background SPEC`, `pdf:bgcolor SPEC`, `x:backgroundcolor SPEC`
     /// (pdf_doc_set_bgcolor): the background of this page, filled when it
-    /// ends, and of the pages after it until another; white is none
-    /// (pdf_color_is_white).
+    /// ends ([`super::page::Stream::fill_background`]), and of the pages
+    /// after it until another; white is none (pdf_color_is_white).
     fn set_background(&mut self, c: Col) {
-        let white = match c.0.len() {
-            4 => c.0.iter().all(|&v| v == 0.0),
-            _ => c.0.iter().all(|&v| v == 1.0),
-        };
-        self.doc.bgcolor = (!white).then_some(c);
+        self.set_bgcolor(Paint::Device(c.0));
     }
 
-    /// The page's background, a filled rectangle under everything else
-    /// (doc_fill_page_background, at the end of the page).
-    pub fn fill_background(&mut self, c: Col) {
-        let page = self.streams.first_mut().expect("the page");
-        let [x0, y0, x1, y1] = page.dl.pdf_box;
-        page.dl.paths.push(Path {
-            paint: paint::FILL,
-            matrix: 0,
-            stroke: None,
-            segs: super::page::rect_segs(x0, y0, x1 - x0, y1 - y0),
-        });
-        let n = page.dl.paths.len() as u32 - 1;
-        // After the page's opening SAVE: under everything, in its own state.
-        let items = [
-            Item::Save,
-            Item::FillColor(flashtex_display_list::page::Color(c.0)),
-            Item::Path(n),
-            Item::Restore,
-        ];
-        let at = 1.min(page.dl.items.len());
-        let k = items.len();
-        page.dl.items.splice(at..at, items);
-        // what is noted by item index moves with the items
-        page.sup.shift_items(at, k);
+    fn set_bgcolor(&mut self, p: Paint) {
+        self.doc.bgcolor = if p.is_white() { None } else { Some(p) };
     }
 
     fn x_special(&mut self, r: &[u8]) {
