@@ -436,6 +436,10 @@ pub struct Doc {
     /// holds an empty form until the form is made, under that id; until
     /// then it is placed with no scaling.
     pub reserved_forms: HashMap<Vec<u8>, (u32, u32)>,
+    /// Reserved forms a `pdf:image @name` filled (`pdf_ximage_load_image`
+    /// fills the reserved entry of its name): form id to image id. What
+    /// placed the form draws the image, under the reserved name.
+    pub form_images: HashMap<u32, u32>,
     /// Named objects closed by `pdf:close`.
     pub closed: Vec<Vec<u8>>,
     pub outlines: Vec<Outline>,

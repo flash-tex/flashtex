@@ -2092,6 +2092,22 @@ impl<M: Metrics> Builder<'_, M> {
                 return;
             }
         };
+        // a name a `pdf:uxobj` reserved: the image is that entry, with its
+        // number (`pdf_ximage_load_image`), and what placed it draws it
+        if let Some(n) = &name {
+            if !self.doc.image_names.contains_key(&id) {
+                if let Some((form, x)) = self.doc.reserved_forms.remove(n) {
+                    let pdf = self
+                        .doc
+                        .images
+                        .get(id)
+                        .is_some_and(|i| i.kind == super::images::Kind::Pdf);
+                    let prefix = if pdf { "Fm" } else { "Im" };
+                    self.doc.image_names.insert(id, format!("{prefix}{x}"));
+                    self.doc.form_images.insert(form, id);
+                }
+            }
+        }
         self.name_image(id);
         if let Some(n) = name {
             self.doc.named.insert(n, Named::Image(id));

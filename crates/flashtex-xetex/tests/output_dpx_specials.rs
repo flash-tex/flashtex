@@ -238,6 +238,82 @@ fn a_form_placed_before_it_is_made_is_reserved() {
     assert_eq!(page_contents("reserved", RESERVED_INPUT), RESERVED_EXPECTED);
 }
 
+/// A name a `pdf:uxobj` reserved that a `pdf:image @name` then loads
+/// (review of #2674): `pdf_ximage_load_image` fills the reserved entry, so
+/// the image is that XObject, under the number the reservation took, and
+/// the first page's `/Fm0` draws it. A name reserved and never made is
+/// written as `null` ("Object @never used, but not defined. Replaced by
+/// null."). TeX Live 2023's xetex + xdvipdfmx 20220710 (`-z 0`) for this
+/// input: the streams, `/Fm0` of page 1 and `/Im0` of page 2 one image,
+/// and page 3's `/Fm2` the null.
+const RESERVED_IMAGE_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\shipout\hbox{\special{pdf:uxobj @i}}
+\shipout\hbox{\special{pdf:image @i width 10bp (a.png)}\special{pdf:uxobj @i}%
+\special{pdf:bxobj @f width 5bp height 5bp}\special{pdf:code 0 0 m 1 1 l S}\special{pdf:exobj}\special{pdf:uxobj @f}}
+\shipout\hbox{\special{pdf:uxobj @never}}
+\end
+"#;
+
+const RESERVED_IMAGE_EXPECTED: [&str; 3] = [
+    " q 1 0 0 1 72 720 cm 0 G 0 g q /Fm0 Do Q Q\n",
+    concat!(
+        " q 1 0 0 1 72 720 cm 0 G 0 g q 10 0 0 10 0 0 cm /Im0 Do Q",
+        " q 2 0 0 2 0 0 cm /Im0 Do Q 0 G 0 g q /Fm1 Do Q Q\n",
+    ),
+    " q 1 0 0 1 72 720 cm 0 G 0 g q /Fm2 Do Q Q\n",
+];
+
+#[test]
+fn a_reserved_name_an_image_loads_is_that_image() {
+    let bytes = pdf_bytes("reserved-image", RESERVED_IMAGE_INPUT);
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let pages = pdf.pages().unwrap();
+    let contents: Vec<String> = pages
+        .iter()
+        .map(|&p| String::from_utf8(pdf.page_content(p).unwrap()).unwrap())
+        .collect();
+    assert_eq!(contents, RESERVED_IMAGE_EXPECTED);
+    let xobject = |page: usize, name: &str| {
+        let res = pdf
+            .page_attr(pages[page], "Resources")
+            .and_then(|o| o.as_dict())
+            .expect("resources");
+        let xo = pdf
+            .get(res, "XObject")
+            .and_then(|o| o.as_dict())
+            .expect("XObject");
+        xo.get(name)
+            .unwrap_or_else(|| panic!("no {name} on page {page}"))
+            .clone()
+    };
+    let (fm0, im0) = (xobject(0, "Fm0"), xobject(1, "Im0"));
+    assert_eq!(fm0, im0, "page 1's /Fm0 is page 2's /Im0");
+    let subtype = pdf
+        .resolve(&fm0)
+        .as_dict()
+        .and_then(|d| pdf.get(d, "Subtype"))
+        .and_then(|s| s.as_name());
+    assert_eq!(subtype, Some("Image"));
+}
+
+/// The third page of [`RESERVED_IMAGE_INPUT`]: a name reserved and never
+/// made is written as `null` (review of #2674), not as an empty form.
+#[test]
+fn a_reserved_name_never_made_is_null() {
+    let bytes = pdf_bytes("reserved-null", RESERVED_IMAGE_INPUT);
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let pages = pdf.pages().unwrap();
+    let fm = pdf
+        .page_attr(pages[2], "Resources")
+        .and_then(|o| o.as_dict())
+        .and_then(|r| pdf.get(r, "XObject"))
+        .and_then(|o| o.as_dict())
+        .and_then(|x| x.values().next())
+        .expect("page 3's XObject");
+    assert_eq!(pdf.resolve(fm), &flashtex_pdf::reader::Obj::Null);
+}
+
 /// Forms made only of specials' operators (as pgf's shadings are) are
 /// written as xdvipdfmx writes them: the colour in effect when the form
 /// began, then the operators as on a page, in the page's user space; the

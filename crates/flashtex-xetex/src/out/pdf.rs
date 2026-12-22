@@ -871,6 +871,12 @@ impl<'a> Writer<'a> {
             self.object(num, b"null");
             return Ok(());
         };
+        // reserved by a `pdf:uxobj` and never made: dvipdfmx's "Object
+        // @name used, but not defined. Replaced by null."
+        if doc.reserved_forms.values().any(|&(r, _)| r == id) {
+            self.object(num, b"null");
+            return Ok(());
+        }
         let mut res = Res::default();
         let mut content = self.content(&b.dl, &b.sup, &mut res);
         let resources = self.resources(&res, &b.sup)?;
@@ -952,7 +958,11 @@ impl<'a> Writer<'a> {
             let _ = write!(Bytes(&mut xo), "/{} {o} 0 R", self.image_name(i));
         }
         for &f in &res.forms {
-            let o = self.form_obj(f);
+            // (a reserved form a `pdf:image @name` filled is that image)
+            let o = match self.doc.form_images.get(&f) {
+                Some(&i) => self.image_obj(i),
+                None => self.form_obj(f),
+            };
             let _ = write!(Bytes(&mut xo), "/{} {o} 0 R", self.form_name(f));
         }
         let mut gs = Vec::new();
