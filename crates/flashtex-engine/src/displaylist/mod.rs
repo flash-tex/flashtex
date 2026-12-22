@@ -17,8 +17,8 @@
 //!   ([`Globals::dl_node`]), so each item takes the span of the node that
 //!   drew it.
 //! * **Links and destinations** are read from pdfTeX's own lists
-//!   (`pdf_link_list`, `pdf_dest_list`) at the end of the page, where their
-//!   rectangles are final.
+//!   (`pdf_annot_list`'s link annotations, `pdf_link_list`, `pdf_dest_list`)
+//!   at the end of the page, where their rectangles are final.
 //!
 //! **Where the pages go** ([`Sink`]): with `FLASHTEX_DISPLAY_LIST`
 //! ([`init_from_env`]: `fd:N`, an inherited descriptor; `socket:PATH` or
@@ -2225,8 +2225,40 @@ impl Globals {
                 v
             }
         };
-        let mut k = self.pdf_link_list;
+        // `\pdfannot`s that are link annotations (`/Subtype /Link`), first,
+        // as the page's `/Annots` lists them (§771): a raw action whose
+        // data is the annotation's dictionary as pdfTeX writes it (§781),
+        // its rectangle the node's, with no margin (`do_annot`) (#2589).
+        let mut k = self.pdf_annot_list;
         let mut guard = 0;
+        while k != 0 && guard < 1_000_000 {
+            guard += 1;
+            let objnum = self.m_lh(k);
+            let i = self.obj_tab[objnum as usize].int4; // obj_annot_ptr
+            let data = self.dl_tokens(self.m_lh(i + 5)); // pdf_annot_data
+            if pdfdict::is_link_annot(&data) {
+                let rect = [
+                    scale(self.m_int(i + 1), self),
+                    scale(self.m_int(i + 2), self),
+                    scale(self.m_int(i + 3), self),
+                    scale(self.m_int(i + 4), self),
+                ];
+                let (kind, data) = match uri_of(&data) {
+                    Some(u) => (LinkKind::Uri, u),
+                    None => (LinkKind::Raw, data),
+                };
+                page.links.push(Link {
+                    rect,
+                    span: loc_span(self.side_get(i)),
+                    kind,
+                    file: Vec::new(),
+                    data,
+                });
+            }
+            k = self.m_rh(k);
+        }
+        let mut k = self.pdf_link_list;
+        guard = 0;
         while k != 0 && guard < 1_000_000 {
             guard += 1;
             let objnum = self.m_lh(k);
@@ -3608,6 +3640,7 @@ mod tests {
             g.obj_tab[1].int4 = i; // obj_dest_ptr
             g.pdf_dest_list = k;
             g.pdf_link_list = 0;
+            g.pdf_annot_list = 0;
             let mut page = Page::new(StreamKind::Page, 0);
             g.dl_links(&mut page, 1000);
             assert_eq!(page.dests.len(), 1);
@@ -3632,6 +3665,125 @@ mod tests {
             ([1000, 2000, 0x5a5a + 3, 0x5a5a + 4], 0),
             "fitr"
         );
+    }
+
+    /// A `\pdfannot` whose dictionary is a link annotation (`/Subtype
+    /// /Link`) is a link of the page, before the `\pdfstartlink`s as the
+    /// page's `/Annots` lists them, with the node's rectangle (no margin)
+    /// and its dictionary as the raw action, or its URI; other annotations
+    /// are not links (#2589).
+    #[test]
+    fn a_pdfannot_link_is_a_link() {
+        let mut g = Globals::new();
+        if g.mem.len() < 2000 {
+            g.mem.resize_len(2000);
+        }
+        if g.obj_tab.len() < 8 {
+            g.obj_tab.resize_len(8);
+        }
+        // (one-word nodes, where `show_token_list` reads tokens)
+        g.hi_mem_min = 1000;
+        g.mem_end = 1999;
+        // (the 256 one-character strings `print` takes a character for)
+        g.str_ptr = 256;
+        // A token list of `text`'s characters (category 12) at `at`.
+        let toks = |g: &mut Globals, at: i32, text: &str| -> i32 {
+            g.mem[at as usize].set_hh_lh(0); // the reference count
+            let mut q = at;
+            for (n, c) in text.bytes().enumerate() {
+                let t = at + 1 + n as i32;
+                g.mem[q as usize].set_hh_rh(t);
+                g.mem[t as usize].set_hh_lh(12 * 256 + c as i32);
+                q = t;
+            }
+            g.mem[q as usize].set_hh_rh(0);
+            at
+        };
+        // Annotation `objnum` at node `i`, its data at `data`.
+        let annot = |g: &mut Globals, objnum: usize, i: i32, data: i32| {
+            for (w, v) in [(1, 100), (2, 2000), (3, 3000), (4, 1500)] {
+                g.mem[(i + w) as usize].set_int(v * (objnum as i32));
+            }
+            g.mem[(i + 5) as usize].set_hh_lh(data); // pdf_annot_data
+            g.obj_tab[objnum].int4 = i; // obj_annot_ptr
+        };
+        // The list of objects `objs` at nodes from `at`.
+        let list = |g: &mut Globals, at: i32, objs: &[i32]| -> i32 {
+            for (n, &o) in objs.iter().enumerate() {
+                let k = at + n as i32;
+                g.mem[k as usize].set_hh_lh(o);
+                g.mem[k as usize].set_hh_rh(if n + 1 < objs.len() { k + 1 } else { 0 });
+            }
+            at
+        };
+        let ocg = toks(
+            &mut g,
+            1000,
+            "/Subtype/Link /Border [0 0 0] /A <</S/SetOCGState /State [/Toggle 12 0 R]>>",
+        );
+        let text = toks(&mut g, 1200, "/Subtype/Text /Contents (a note)");
+        let uri = toks(
+            &mut g,
+            1300,
+            "/Subtype /Link /A <</S/URI/URI(http://x.org/)>>",
+        );
+        annot(&mut g, 1, 200, ocg);
+        annot(&mut g, 2, 210, text);
+        annot(&mut g, 3, 220, uri);
+        g.pdf_annot_list = list(&mut g, 100, &[1, 2, 3]);
+        // A \pdfstartlink goto page 7, after them.
+        let (link, action) = (230, 240);
+        for w in 1..5 {
+            g.mem[(link + w) as usize].set_int(4000 + w);
+        }
+        g.mem[(link + 5) as usize].set_hh_rh(action); // pdf_link_action
+        g.mem[action as usize].set_hh_b0(0); // page
+        g.mem[action as usize].set_hh_b1(0);
+        g.mem[action as usize].set_hh_rh(7);
+        g.mem[(action + 1) as usize].set_hh_lh(0); // no file
+        g.mem[(action + 2) as usize].set_hh_lh(0); // no spec
+        g.obj_tab[4].int4 = link;
+        g.pdf_link_list = list(&mut g, 110, &[4]);
+        g.pdf_dest_list = 0;
+        let mut page = Page::new(StreamKind::Page, 0);
+        g.dl_links(&mut page, 1000);
+        let got: Vec<_> = page
+            .links
+            .iter()
+            .map(|l| {
+                (
+                    l.rect,
+                    l.kind.clone(),
+                    String::from_utf8_lossy(&l.data).into_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    [100, 2000, 3000, 1500],
+                    LinkKind::Raw,
+                    "/Subtype/Link /Border [0 0 0] /A <</S/SetOCGState /State [/Toggle 12 0 R]>>"
+                        .to_string()
+                ),
+                (
+                    [300, 6000, 9000, 4500],
+                    LinkKind::Uri,
+                    "http://x.org/".to_string()
+                ),
+                (
+                    [4001, 4002, 4003, 4004],
+                    LinkKind::GotoPage,
+                    "7 ".to_string()
+                ),
+            ]
+        );
+        assert!(page.links.iter().all(|l| l.file.is_empty()));
+        // \mag scales an annotation's rectangle as a link's.
+        let mut page = Page::new(StreamKind::Page, 0);
+        g.dl_links(&mut page, 2000);
+        assert_eq!(page.links[0].rect, [200, 4000, 6000, 3000]);
     }
 
     #[test]
