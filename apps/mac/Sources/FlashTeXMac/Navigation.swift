@@ -26,7 +26,31 @@ enum Navigation {
         let argRange: ByteRange
     }
 
-    static let referenceCommands: Set<String> = ["ref", "eqref", "pageref", "autoref"]
+    /// `\ref`-style commands, cleveref's and varioref's among them (#2756:
+    /// `\cref{thm:4-1}` was "not a \ref-style command"). Their argument may
+    /// be a comma-separated list of keys (`\cref{a,b}`).
+    static let referenceCommands: Set<String> = [
+        "ref", "eqref", "pageref", "autoref", "cref", "Cref", "cpageref", "Cpageref", "crefrange", "Crefrange",
+        "labelcref", "nameref", "vref", "Vref", "vpageref", "fref", "Fref",
+    ]
+
+    /// The keys of a reference's argument (`a, b` → `a`, `b`).
+    static func keys(_ arg: String) -> [String] {
+        arg.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// The key of `use`'s argument list the caret byte is on (the first
+    /// one when the caret is on the command name).
+    static func key(of use: CommandUse, atByte caretByte: Int) -> String {
+        guard caretByte > use.argRange.start, caretByte <= use.argRange.end else { return keys(use.arg).first ?? use.arg }
+        var start = use.argRange.start
+        for part in use.arg.split(separator: ",", omittingEmptySubsequences: false) {
+            let end = start + part.utf8.count
+            if caretByte <= end { return part.trimmingCharacters(in: .whitespaces) }
+            start = end + 1
+        }
+        return keys(use.arg).last ?? use.arg
+    }
     private static let interestingCommands: Set<String> = referenceCommands.union(["begin", "end", "label"])
 
     /// Every `\begin{…}`, `\end{…}`, `\label{…}`, and reference command with a
@@ -134,7 +158,7 @@ enum Navigation {
             for offset in 0..<documents.count {
                 let doc = documents[(active + offset) % documents.count]
                 let docUses = offset == 0 ? uses : commandUses(in: doc.text)
-                for r in docUses where referenceCommands.contains(r.name) && r.arg == use.arg {
+                for r in docUses where referenceCommands.contains(r.name) && keys(r.arg).contains(use.arg) {
                     refs.append((doc.path, r))
                 }
             }
@@ -146,15 +170,16 @@ enum Navigation {
             return .found(path: next.path, next.use.range,
                           note: "Reference \(index) of \(refs.count) to label \(use.arg) at byte \(next.use.range.start)\(place).")
         default:
+            let key = key(of: use, atByte: caretByte)
             for offset in 0..<documents.count {
                 let doc = documents[(active + offset) % documents.count]
                 let docUses = offset == 0 ? uses : commandUses(in: doc.text)
-                if let label = docUses.first(where: { $0.name == "label" && $0.arg == use.arg }) {
+                if let label = docUses.first(where: { $0.name == "label" && $0.arg == key }) {
                     let place = doc.path == activePath ? "" : " in \(doc.path)"
-                    return .found(path: doc.path, label.range, note: "Definition of \(use.arg): \\label at byte \(label.range.start)\(place).")
+                    return .found(path: doc.path, label.range, note: "Definition of \(key): \\label at byte \(label.range.start)\(place).")
                 }
             }
-            return .notFound("No \\label{\(use.arg)} in this document\(elsewhere).")
+            return .notFound("No \\label{\(key)} in this document\(elsewhere).")
         }
     }
 

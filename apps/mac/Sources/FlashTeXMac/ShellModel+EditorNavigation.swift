@@ -259,12 +259,37 @@ extension ShellModel {
             if let hit = definition(ofCommand: name, environment: true) { reveal(hit) }
             else if let hit = packageDefinition(ofCommand: name, environment: true) { goToPackageDefinition(hit) } // ShellModel+PackageNavigation.swift
             else { goToMatching() }
-        case .label?, .citation?: goToMatching()
+        case .label?: goToMatching()
+        case .citation(let key)?: goToCitation(key)
         case .file(let path, _)?:
             Task { @MainActor [weak self] in
                 await self?.openAndSwitch(path, role: .opened) { self?.navigationNote = $0 }
             }
         case nil: navigationNote = "Caret is not on a command, reference or file."
+        }
+    }
+
+    /// ⌃⌘J on a `\cite` key: its entry in the project's bibliography
+    /// (`@article{key,`), the `.bib` opening as a tab (#2756: citations had
+    /// no route at all).
+    func goToCitation(_ key: String) {
+        guard let entry = BibScanner.entries(for: bibliographySources()).first(where: { $0.key == key }) else {
+            navigationNote = "No entry \(key) in the project's bibliography files."
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let opened = await self.openAndSwitch(entry.path, role: .opened) { self.navigationNote = $0 }
+            guard opened, self.activePath == entry.path else { return }
+            let ns = self.activeText as NSString
+            let pattern = "@[A-Za-z]+\\s*[{(]\\s*" + NSRegularExpression.escapedPattern(for: key) + "\\s*,"
+            guard let m = try? NSRegularExpression(pattern: pattern).firstMatch(in: self.activeText, range: NSRange(location: 0, length: ns.length)) else {
+                self.navigationNote = "\(entry.path) no longer has the entry \(key)."
+                return
+            }
+            self.selectInEditor(m.range)
+            let line = SourceEditorView.lineColumn(text: self.activeText, utf16: m.range.location)?.line ?? 0
+            self.navigationNote = "Bibliography entry \(key) at line \(line) in \(entry.path)."
         }
     }
 
