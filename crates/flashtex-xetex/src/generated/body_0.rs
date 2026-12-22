@@ -1503,6 +1503,7 @@ impl Globals {
         let mut s3: i32 = 0; // §86
         let mut s4: i32 = 0; // §86
         'l_exit_f: {
+            self.flashtex_warned(error_message_issued);
             if (self.history < error_message_issued) {
                 self.history = error_message_issued;
             }

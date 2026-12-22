@@ -257,6 +257,7 @@ impl Globals {
                                     }
                                 }
                                 self.print_char(61i32);
+                                self.flashtex_reg_read(n);
                                 self.print_int(self.eqtb[crate::ix::U(((n) - 1) as usize)].int());
                             }
                         } else {
@@ -273,6 +274,7 @@ impl Globals {
                                         }
                                     }
                                     self.print_char(61i32);
+                                    self.flashtex_reg_read(n);
                                     self.print_scaled(self.eqtb[crate::ix::U(((n) - 1) as usize)].int());
                                     self.print(65697i32);
                                 }
@@ -859,6 +861,7 @@ impl Globals {
                 if (self.eqtb[crate::ix::U(((7892329i32) - 1) as usize)].int() > 1i32) {
                     self.show_context();
                 }
+                self.flashtex_warned(warning_issued);
                 if (self.history == spotless) {
                     self.history = warning_issued;
                 }
@@ -912,6 +915,7 @@ impl Globals {
                 if (self.eqtb[crate::ix::U(((7892329i32) - 1) as usize)].int() > 1i32) {
                     self.show_context();
                 }
+                self.flashtex_warned(warning_issued);
                 if (self.history == spotless) {
                     self.history = warning_issued;
                 }
@@ -978,6 +982,7 @@ impl Globals {
         if (self.eqtb[crate::ix::U(((7892329i32) - 1) as usize)].int() > 1i32) {
             self.show_context();
         }
+        self.flashtex_warned(warning_issued);
         if (self.history == spotless) {
             self.history = warning_issued;
         }
@@ -1524,6 +1529,9 @@ impl Globals {
             if self.intr_verify_on {
                 self.flashtex_intr_op(2i32, p, w, 0i32);
             }
+            if (p >= count_base) {
+                self.flashtex_reg_define(p, w, 0i32);
+            }
             if ((self.eTeX_mode == 1i32) && (self.eqtb[crate::ix::U(((p) - 1) as usize)].int() == w)) {
                 {
                     if (self.eqtb[crate::ix::U(((7892325i32) - 1) as usize)].int() > 0i32) {
@@ -1577,6 +1585,9 @@ impl Globals {
     pub fn geq_word_define(&mut self, mut p: halfword, mut w: i32) {
         if self.intr_verify_on {
             self.flashtex_intr_op(10i32, p, w, 0i32);
+        }
+        if (p >= count_base) {
+            self.flashtex_reg_define(p, w, 1i32);
         }
         if (self.eqtb[crate::ix::U(((7892325i32) - 1) as usize)].int() > 0i32) {
             self.restore_trace(p, 65870i32);
@@ -1686,6 +1697,9 @@ impl Globals {
                                             { let __ix191 = self.save_ptr; let __v192 = self.eqtb[crate::ix::U(((undefined_control_sequence) - 1) as usize)]; self.save_stack[crate::ix::U((__ix191) as usize)] = __v192; }
                                         }
                                         // §313
+                                        if (p >= count_base) {
+                                            self.flashtex_reg_restore(p);
+                                        }
                                         if ((p < int_base) || (p > eqtb_size)) {
                                             if (self.eqtb[crate::ix::U(((p) - 1) as usize)].hh_b1() == level_one) {
                                                 {

@@ -60,6 +60,7 @@ pub mod iso;
 pub mod native;
 pub mod out;
 pub mod pic;
+pub mod regtrack;
 pub mod resident;
 pub mod s0file;
 pub mod state;

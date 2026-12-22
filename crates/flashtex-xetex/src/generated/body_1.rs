@@ -2451,6 +2451,7 @@ impl Globals {
                                                     self.print_ln();
                                                     self.print_esc(65618i32);
                                                     t = self.mem[crate::ix::U((r) as usize)].hh_b1();
+                                                    self.flashtex_reg_read((count_base).wrapping_add(t));
                                                     self.print_int(t);
                                                     self.print(66420i32);
                                                     if (self.eqtb[crate::ix::U((((count_base).wrapping_add(t)) - 1) as usize)].int() == 1000i32) {
@@ -2836,6 +2837,7 @@ impl Globals {
         if ((self.eqtb[crate::ix::U(((7892293i32) - 1) as usize)].int() <= 0i32) && (self.selector == term_and_log)) {
             {
                 self.selector = (self.selector).wrapping_sub(1i32);
+                self.flashtex_warned(warning_issued);
                 if (self.history == spotless) {
                     self.history = warning_issued;
                 }
