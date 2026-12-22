@@ -172,8 +172,13 @@ final class VimMode {
 
     /// Re-derives `Status.shared` from the views that still have Vim on;
     /// with none left the status line goes away entirely.
-    static func refreshSharedStatus() {
-        if let mode = liveModes.allObjects.first(where: { $0.isOn }) {
+    /// The key window's editor speaks for it (#2817): the status line is one
+    /// app-wide value, and showed whichever window changed it last.
+    static func refreshSharedStatus(keyWindow: NSWindow? = NSApp?.keyWindow) {
+        let on = liveModes.allObjects.filter { $0.isOn }
+        let inKey = keyWindow.map { w in on.filter { $0.textView?.window === w } } ?? []
+        let pick = inKey.first(where: { $0.textView.map { $0.window?.firstResponder === $0 } ?? false }) ?? inKey.first ?? on.first
+        if let mode = pick {
             mode.publish()
         } else {
             Status.shared.indicator = nil
@@ -242,9 +247,22 @@ final class VimMode {
     /// jumplist adjusted from it.
     private var storageObserver: NSObjectProtocol?
 
+    /// Re-derives the status line from the window that became key (#2817):
+    /// installed with the first editor.
+    private static let keyWindowObserver: NSObjectProtocol = NotificationCenter.default.addObserver(
+        forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+    ) { note in
+        let window = note.object as? NSWindow
+        MainActor.assumeIsolated {
+            guard liveModes.allObjects.contains(where: { $0.isOn && $0.textView?.window === window }) else { return }
+            refreshSharedStatus(keyWindow: window)
+        }
+    }
+
     init(textView: NSTextView) {
         self.textView = textView
         Self.liveModes.add(self)
+        _ = Self.keyWindowObserver
         observeStorage()
     }
 
@@ -399,6 +417,24 @@ final class VimMode {
         return i
     }
 
+    /// End of the line's text: its `\n`, or the `\r` of a `\r\n` (or
+    /// `length` on the last line). A CRLF file's line ends before the CR:
+    /// `A`, `$`, `J` and `o` went between the CR and the LF, leaving bare CRs
+    /// and mixed line endings in the saved file (#2751). `lineEnd` stays the
+    /// `\n` for whole-line ranges, which take the CR with them.
+    private func contentEnd(_ p: Int) -> Int {
+        let e = lineEnd(p)
+        return e < length && e > lineStart(p) && text.character(at: e - 1) == 0x0D ? e - 1 : e
+    }
+
+    /// The line break new lines get: the line's own, or on the last line the
+    /// one before it; `\n` when there is none.
+    private func lineBreak(near p: Int) -> String {
+        if contentEnd(p) < lineEnd(p) { return "\r\n" }
+        let s = lineStart(p)
+        return s >= 2 && text.character(at: s - 2) == 0x0D ? "\r\n" : "\n"
+    }
+
     private func firstNonBlank(fromLineStart s: Int) -> Int {
         var i = s
         while i < length, let c = char(at: i), c == 0x20 || c == 0x09 { i += 1 }
@@ -492,7 +528,7 @@ final class VimMode {
     /// Normal mode never rests past the last character of a non-empty line.
     private func clampNormalCaret() {
         let c = caret
-        if c > 0, c == lineEnd(c), c > lineStart(c) { setCaret(c - 1) }
+        if c > 0, c >= contentEnd(c), c > lineStart(c) { setCaret(max(lineStart(c), contentEnd(c) - 1)) }
         else if c > length { setCaret(length) }
     }
 
@@ -629,7 +665,7 @@ final class VimMode {
         case .yank:
             namedRegisters["0"] = r
         case .delete:
-            if linewise || s.contains("\n") {
+            if linewise || s.utf16.contains(0x0A) {
                 for n in stride(from: 9, through: 2, by: -1) {
                     if let prev = namedRegisters[Character(String(n - 1))] { namedRegisters[Character(String(n))] = prev }
                 }
@@ -643,7 +679,7 @@ final class VimMode {
     private func appendToRegister(_ reg: Character, text: String, linewise: Bool) {
         let combined: Register
         if let existing = namedRegisters[reg] {
-            let sep = existing.linewise && !existing.text.hasSuffix("\n") ? "\n" : ""
+            let sep = existing.linewise && !Self.endsWithLineBreak(existing.text) ? "\n" : ""
             combined = Register(text: existing.text + sep + text, linewise: existing.linewise || linewise)
         } else {
             combined = Register(text: text, linewise: linewise)
@@ -656,7 +692,7 @@ final class VimMode {
         guard let reg = selectedRegister else { return register }
         if reg == "+" || reg == "*" {
             guard let s = NSPasteboard.general.string(forType: .string) else { return nil }
-            return Register(text: s, linewise: s.hasSuffix("\n"))
+            return Register(text: s, linewise: Self.endsWithLineBreak(s))
         }
         // `"A` and `"a` are the same slot — uppercase only selects
         // append-on-write, not a separate register to read from.
@@ -843,9 +879,9 @@ final class VimMode {
 
         switch ch {
         case "i": beginRecording(key); enterInsert()
-        case "a": beginRecording(key); enterInsert(at: caret < lineEnd(caret) ? caret + 1 : caret)
+        case "a": beginRecording(key); enterInsert(at: caret < contentEnd(caret) ? caret + 1 : caret)
         case "I": beginRecording(key); enterInsert(at: firstNonBlank(fromLineStart: lineStart(caret)))
-        case "A": beginRecording(key); enterInsert(at: lineEnd(caret))
+        case "A": beginRecording(key); enterInsert(at: contentEnd(caret))
         case "o": beginRecording(key); openLine(below: true)
         case "O": beginRecording(key); openLine(below: false)
         case "v": mode = .visual; visualAnchor = caret; textView?.setSelectedRange(NSRange(location: caret, length: min(1, length - caret)))
@@ -1010,7 +1046,7 @@ final class VimMode {
                 return true
             }
             let c = n ?? 1
-            guard caret + c <= lineEnd(caret) else { resetPending(); return true }
+            guard caret + c <= contentEnd(caret) else { resetPending(); return true }
             record(key)
             replace(NSRange(location: caret, length: c), with: String(repeating: ch, count: c), actionName: "Replace Character")
             setCaret(caret - 1)
@@ -1244,7 +1280,7 @@ final class VimMode {
         let c = caret
         let range: NSRange
         if forward {
-            let end = min(lineEnd(c), c + count)
+            let end = min(contentEnd(c), c + count)
             guard end > c else { if thenInsert { enterInsert() }; return }
             range = NSRange(location: c, length: end - c)
         } else {
@@ -1264,7 +1300,7 @@ final class VimMode {
         for i in 0..<count { if i > 0, end < length { end += 1 }; end = lineEnd(end) }
         let indent = firstNonBlank(fromLineStart: start)
         store(NSRange(location: start, length: min(length, end + 1) - start), linewise: true)
-        replace(NSRange(location: indent, length: end - indent), with: "", actionName: "Change Line")
+        replace(NSRange(location: indent, length: max(indent, contentEnd(end)) - indent), with: "", actionName: "Change Line")
         pendingOperator = nil
         enterInsert(at: indent)
     }
@@ -1279,29 +1315,38 @@ final class VimMode {
     private func openLine(below: Bool) {
         let c = caret
         let indent = text.substring(with: NSRange(location: lineStart(c), length: firstNonBlank(fromLineStart: lineStart(c)) - lineStart(c)))
+        let eol = lineBreak(near: c)
         if below {
-            let end = lineEnd(c)
-            replace(NSRange(location: end, length: 0), with: "\n" + indent, actionName: "Open Line")
-            enterInsert(at: end + 1 + (indent as NSString).length)
+            let end = contentEnd(c)
+            replace(NSRange(location: end, length: 0), with: eol + indent, actionName: "Open Line")
+            enterInsert(at: end + (eol as NSString).length + (indent as NSString).length)
         } else {
             let start = lineStart(c)
-            replace(NSRange(location: start, length: 0), with: indent + "\n", actionName: "Open Line")
+            replace(NSRange(location: start, length: 0), with: indent + eol, actionName: "Open Line")
             enterInsert(at: start + (indent as NSString).length)
         }
     }
+
+    /// Whether `s` ends with `\n` or `\r\n` (`hasSuffix("\n")` is false for
+    /// `\r\n`: Swift compares whole Characters).
+    static func endsWithLineBreak(_ s: String) -> Bool { s.utf16.last == 0x0A }
 
     private func paste(after: Bool, count: Int) {
         defer { selectedRegister = nil } // `"ap` names a register for this paste only
         guard let reg = registerForPaste(), !reg.text.isEmpty else { return }
         let body = String(repeating: reg.text, count: count)
         if reg.linewise {
+            // The line's own break (#2751: a register holding `…\r\n` does not
+            // `hasSuffix("\n")`, since `\r\n` is one Character, so every
+            // linewise put of a CRLF line added a blank bare-LF line).
+            let eol = lineBreak(near: caret)
             var s = body
-            if !s.hasSuffix("\n") { s += "\n" }
+            if !Self.endsWithLineBreak(s) { s += eol }
             if after {
                 let end = lineEnd(caret)
                 if end == length { // last line: the pasted block goes on a new line below it
-                    let trimmed = String(s.dropLast())
-                    replace(NSRange(location: end, length: 0), with: "\n" + trimmed, actionName: "Paste")
+                    let trimmed = String(s.dropLast()) // the last Character: `\n` or `\r\n`
+                    replace(NSRange(location: end, length: 0), with: eol + trimmed, actionName: "Paste")
                     setCaret(firstNonBlank(fromLineStart: end + 1))
                 } else {
                     replace(NSRange(location: end + 1, length: 0), with: s, actionName: "Paste")
@@ -1313,7 +1358,7 @@ final class VimMode {
                 setCaret(firstNonBlank(fromLineStart: start))
             }
         } else {
-            let at = after && caret < lineEnd(caret) ? caret + 1 : caret
+            let at = after && caret < contentEnd(caret) ? caret + 1 : caret
             replace(NSRange(location: at, length: 0), with: body, actionName: "Paste")
             setCaret(at + (body as NSString).length - 1)
         }
@@ -1327,9 +1372,9 @@ final class VimMode {
         var joinAt = start
         var lastJoin: Int?
         for _ in 1..<count {
-            let end = lineEnd(joinAt)
-            guard end < length else { break }
-            var next = end + 1
+            guard lineEnd(joinAt) < length else { break }
+            let end = contentEnd(joinAt) // the line break joined is `\n` or `\r\n`
+            var next = lineEnd(joinAt) + 1
             var replacement = ""
             if spaces {
                 while next < length, let c = char(at: next), c == 0x20 || c == 0x09 { next += 1 }
@@ -1350,7 +1395,7 @@ final class VimMode {
 
     private func toggleCase(count: Int) {
         let c = caret
-        let end = min(lineEnd(c), c + count)
+        let end = min(contentEnd(c), c + count)
         guard end > c else { return }
         let range = NSRange(location: c, length: end - c)
         let toggled = String(text.substring(with: range).map { ch -> Character in
@@ -1613,7 +1658,7 @@ final class VimMode {
     /// (decimal only, an optional leading `-`), incremented by `delta`;
     /// the caret lands on its last digit. A no-op if the line has none.
     private func incrementNumber(by delta: Int) {
-        let ls = lineStart(caret), le = lineEnd(caret)
+        let ls = lineStart(caret), le = contentEnd(caret)
         guard le > ls else { return }
         let lineNS = text.substring(with: NSRange(location: ls, length: le - ls)) as NSString
         let col = caret - ls
@@ -1673,7 +1718,7 @@ final class VimMode {
         switch m {
         case .left(let n): return Target(position: max(lineStart(c), c - n))
         case .right(let n):
-            let limit = mode == .insert ? lineEnd(c) : max(lineStart(c), lineEnd(c) - 1)
+            let limit = mode == .insert ? contentEnd(c) : max(lineStart(c), contentEnd(c) - 1)
             return Target(position: min(limit, c + n))
         case .down(let n), .up(let n):
             let column = preferredColumn ?? (c - lineStart(c))
@@ -1682,7 +1727,7 @@ final class VimMode {
             if case .down = m { down = true }
             let (s, moved) = lineStart(movingLines: down ? n : -n, from: c)
             if moved == 0 { return nil }
-            let e = lineEnd(s)
+            let e = contentEnd(s)
             let last = mode == .insert ? e : max(s, e - 1)
             var position = min(last, s + column)
             if let tv = textView as? CompletingTextView {
@@ -1735,11 +1780,12 @@ final class VimMode {
         case .lineEnd(let n):
             var e = lineEnd(c)
             for _ in 1..<max(1, n) where e < length { e = lineEnd(e + 1) }
+            e = contentEnd(e)
             return Target(position: mode == .insert ? e : max(lineStart(e), e - 1), inclusive: true)
         case .toLineEnd(let n):
             var e = lineEnd(c)
             for _ in 1..<max(1, n) where e < length { e = lineEnd(e + 1) }
-            return Target(position: e)
+            return Target(position: contentEnd(e))
         case .lineUpToFirstNonBlank(let n), .lineDownToFirstNonBlank(let n):
             var down = false
             if case .lineDownToFirstNonBlank = m { down = true }
@@ -1752,12 +1798,12 @@ final class VimMode {
         case .lastNonBlank(let n):
             var e = lineEnd(c)
             for _ in 1..<max(1, n) where e < length { e = lineEnd(e + 1) }
-            var i = max(lineStart(e), e - 1)
+            var i = max(lineStart(e), contentEnd(e) - 1)
             while i > lineStart(i), let d = char(at: i), d == 0x20 || d == 0x09 { i -= 1 }
             return Target(position: i, inclusive: true)
         case .column(let n):
             let s = lineStart(c)
-            let limit = mode == .insert ? lineEnd(c) : max(s, lineEnd(c) - 1)
+            let limit = mode == .insert ? contentEnd(c) : max(s, contentEnd(c) - 1)
             return Target(position: min(s + max(1, n) - 1, limit))
         case .line(let number):
             let s = lineStart(ofLine: min(max(0, number), lineCount - 1))

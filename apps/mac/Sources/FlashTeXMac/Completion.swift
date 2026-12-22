@@ -775,7 +775,7 @@ enum Completion {
             guard prefix.unicodeScalars.count >= 2 || context != .none else { return [] }
             switch context {
             case .beginEnvironment, .endEnvironment:
-                out = environmentSuggestions(prefix: prefix, tokenStart: token.start, text: text,
+                out = environmentSuggestions(prefix: prefix, tokenStart: token.start, caretUTF16: caretUTF16, text: text,
                                              closing: context == .endEnvironment, metadata: metadata, recent: recentEnvironments,
                                              documentClass: documentClass(in: text) ?? projectClass,
                                              indentUnit: indentUnit, rules: environmentRules,
@@ -1140,7 +1140,7 @@ enum Completion {
     /// gates nothing. The escape hatches match the commands': the name typed
     /// out in full, and an environment the document already opens or
     /// declares, are never hidden.
-    private static func environmentSuggestions(prefix: String, tokenStart: Int, text: String, closing: Bool,
+    private static func environmentSuggestions(prefix: String, tokenStart: Int, caretUTF16: Int? = nil, text: String, closing: Bool,
                                                metadata: Metadata?, recent: [String], documentClass: String?,
                                                indentUnit: String, rules: EnvironmentEditingRules,
                                                packageEnvironments: [PackageDeclaration] = []) -> [Suggestion] {
@@ -1161,7 +1161,7 @@ enum Completion {
         names += known
         names += declared
         names += packageEnvironments.map(\.declaration.name)
-        names += documentEnvironments(in: text)
+        names += documentEnvironments(in: text, excludingArgumentAt: caretUTF16)
         var seen = Set<String>()
         var out: [Suggestion] = []
         // Opening an environment inserts its body skeleton with the caret on
@@ -1734,10 +1734,14 @@ enum Completion {
     }
 
     /// Names of environments appearing in `\begin{…}` anywhere in the document.
-    static func documentEnvironments(in text: String) -> [String] {
+    /// `excludingArgumentAt`: a UTF-16 caret whose own `\begin{…}` argument
+    /// is skipped -- the half-typed name under the caret, which auto-close
+    /// has already braced, is not "seen in this document" (#2807).
+    static func documentEnvironments(in text: String, excludingArgumentAt caret: Int? = nil) -> [String] {
         var out: [String] = []
         for u in EditorNavigation.uses(in: text as NSString) {
             guard u.name == "begin", let arg = u.arg, !arg.isEmpty else { continue }
+            if let caret, let r = u.argRange, r.location <= caret, caret <= NSMaxRange(r) { continue }
             if !out.contains(arg) { out.append(arg) }
         }
         return out
