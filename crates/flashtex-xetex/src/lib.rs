@@ -63,6 +63,7 @@ pub mod state;
 pub mod statediff;
 pub mod synctex;
 pub mod system;
+mod undefined;
 pub mod xetex_ext;
 
 pub use generated::Globals;

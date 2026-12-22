@@ -104,6 +104,12 @@ pub fn dead_cells_enabled() -> bool {
 /// rule errs only on the side of failing a test. The remaining trust is
 /// the walk's own node model: a reached node's pointer fields are followed.
 /// `FLASHTEX_DEAD_CELLS_VERIFY` checks the rule against live runs.
+///
+/// `stop` is asked every [`GARBAGE_STOP_EVERY`] cells or words scanned (two
+/// scans of the whole of `mem` and of every region the walk does not
+/// interpret, a third of a convergence test's time at *Infinite Descent*
+/// x2's late page, which newer work waited for: lane TYPING-50MS); `None`
+/// when it said to stop. The scans read and change nothing else.
 fn garbage<S: Space>(
     regions: &[crate::arena::RegionInfo],
     s: &St<'_, S>,
@@ -111,20 +117,29 @@ fn garbage<S: Space>(
     free: &[u64],
     slots: &[ScalarSlot],
     why_p: Option<i32>,
-) -> Vec<u64> {
+    stop: &mut dyn FnMut() -> bool,
+) -> Option<Vec<u64>> {
+    let mut ticks = 0usize;
+    let mut tick = |stop: &mut dyn FnMut() -> bool| {
+        ticks += 1;
+        ticks.is_multiple_of(GARBAGE_STOP_EVERY) && stop()
+    };
     let words = (MEM_TOP as usize + 64) / 64 + 1;
     let mut unr = vec![0u64; words];
     let (lo_max, hi_min, end) = (s.sc("lo_mem_max"), s.sc("hi_mem_min"), s.sc("mem_end"));
     let in_range = |p: i32| (MEM_BOT..=lo_max).contains(&p) || (hi_min..=end).contains(&p);
     let mut any = false;
     for p in (MEM_BOT..=lo_max.min(MEM_TOP)).chain(hi_min.max(0)..=end.min(MEM_TOP)) {
+        if tick(stop) {
+            return None;
+        }
         if !bit(cov, p) && !bit(free, p) {
             set(&mut unr, p);
             any = true;
         }
     }
     if !any {
-        return unr;
+        return Some(unr);
     }
     let is_unr = |p: i32| in_range(p) && (MEM_BOT..=MEM_TOP).contains(&p) && bit(&unr, p);
     // the unreached cells words outside the walk point at
@@ -158,6 +173,9 @@ fn garbage<S: Space>(
         }
         let mut k = 0;
         while k + 4 <= r.bytes {
+            if tick(stop) {
+                return None;
+            }
             let off = r.off + k;
             let rel = k;
             k += 4;
@@ -188,6 +206,9 @@ fn garbage<S: Space>(
     // point at (both halves; a one-word node's info half is a token or a
     // character, not a pointer)
     while let Some((p, span)) = todo.pop() {
+        if tick(stop) {
+            return None;
+        }
         if span > 1 && p < hi_min && p < MEM_TOP && is_unr(p + 1) {
             mark(
                 p + 1,
@@ -254,8 +275,12 @@ fn garbage<S: Space>(
     for (u, l) in unr.iter_mut().zip(&live) {
         *u &= !l;
     }
-    unr
+    Some(unr)
 }
+
+/// How many cells or words `garbage` scans between two questions to its
+/// `stop` (a question is an atomic load and a lock in the host).
+const GARBAGE_STOP_EVERY: usize = 1 << 16;
 
 /// The most words a node takes (pdfTeX's largest, a `\pdfstartlink` or
 /// `\pdfannot` whatsit, with SyncTeX's two): a pointer into an unreached
@@ -1878,7 +1903,17 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             let (x, y) = w(self, 0);
             self.later("saved cur_align", lh(x), lh(y));
             let (x1, y1) = w(self, 1);
-            self.ptr(K::List, lh(x1), lh(y1)); // the saved preamble
+            if ALIGN_BY_WORDS.with(|c| c.get()) {
+                // an enclosing alignment's preamble, saved while a nested
+                // one runs: tabskip glue and alignrecords, whose `info` is no
+                // node type, as the live one at `align_head` (`roots`), and
+                // compared by its words the same way (lane AUDIT-MATH: a
+                // call in a `\\vbox{\\halign}` in a cell, "unknown node type
+                // 76")
+                self.later("saved preamble", lh(x1), lh(y1));
+            } else {
+                self.ptr(K::List, lh(x1), lh(y1)); // the saved preamble
+            }
             self.later("saved cur_span", rh(x1), rh(y1));
             let (x2, y2) = w(self, 2);
             self.later("saved cur_loop", int(x2), int(y2));
@@ -2067,6 +2102,19 @@ const DEAD_SCALARS: &[&str] = &[
     "def_ref",
     "cur_box",
     "cur_mlist",
+    // `mlist_to_hlist`'s style, size, mu and penalties (tex.web §719,
+    // §726): every caller sets `cur_mlist`, `cur_style` and
+    // `mlist_penalties` right before it (`after_math` §1194, §1196,
+    // §1199; `clean_box` §720; a nucleus's sub-mlist §754, with the running
+    // conversion's own style), which sets `cur_size` and `cur_mu` from
+    // `cur_style` (§703) before anything reads them; all of it within
+    // the one command that ends the formula. Lane AUDIT-MATH: a replayed
+    // call left the last formula's style before it (the full verifier's
+    // `cur_style: 0x0 -> 0x6`)
+    "cur_style",
+    "cur_size",
+    "cur_mu",
+    "mlist_penalties",
     "just_box",
     "passive",
     "printed_node",
@@ -2123,6 +2171,25 @@ const DEAD_SCALARS: &[&str] = &[
     "init_lig",
     "init_lft",
     "hyphen_passed",
+    // the language of the paragraph being broken (#2312). tex.web §816
+    // (pdftex.web l.24229) sets the `init_` three from `prev_graf` as each
+    // `line_break` starts, and §891 (l.26144) reads them only there, in
+    // the same call, copying them to `cur_lang`, `l_hyf` and `r_hyf`
+    // before the hyphenation pass; its language whatsits (§1362, §1363,
+    // l.36007, l.36018) change them only after that. Every other reader
+    // sets `cur_lang` first: `new_hyph_exceptions` (§934, l.26912),
+    // `new_patterns` (§960, l.27382), `new_graf` (§1091, l.29930) and
+    // `resume_after_display` (§1200, l.31412). e-TeX's `hyph_index` is
+    // set by `set_hyph_index` after each (l.26145, l.26914, l.26917,
+    // l.36019) and read only by `set_lc_code` in the same command. A
+    // replayed paragraph leaves them as the previous one left them.
+    "init_cur_lang",
+    "init_l_hyf",
+    "init_r_hyf",
+    "cur_lang",
+    "l_hyf",
+    "r_hyf",
+    "hyph_index",
     "pdf_stream_length",
     // pdfTeX's per-page lists: reset as `pdf_ship_out` begins ("Reset
     // resource lists"), flushed as it ends, not reset then
@@ -2183,6 +2250,27 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             // (plain-100: 33 pages re-typeset per keystroke instead of 2;
             // P6-HYPEROPT).
             if (h == TEMP_HEAD || h == BACKUP_HEAD) && self.scratch_heads_dead {
+                continue;
+            }
+            // The migration heads' links are dead the same way while their
+            // tails are null (#2264). `hpack` writes `link(adjust_tail)` as
+            // it moves material there, and pdftex.web reads `link(adjust_head)`
+            // and `link(pre_adjust_head)` only where the tail is not the head
+            // (tex.web §888 a paragraph's line, §1076 `box_end` after §1085's
+            // `\hbox`, §1205 a display after §1199's `hpack`), in the command
+            // that set the tail to the head; the tail is null again by the
+            // command's end (alignments' `fin_col` uses `cur_tail` and its
+            // own head instead). Each link is left pointing at the
+            // material it last moved (a paragraph's `\vadjust`, freed with
+            // its box since): two paths that freed it at different places
+            // differed there (BOX-MEMO's verifier, a false difference).
+            if (h == ADJUST_HEAD || h == PRE_ADJUST_HEAD)
+                && self.scratch_heads_dead
+                && o.sc("adjust_tail") == NULL
+                && n.sc("adjust_tail") == NULL
+                && o.sc("pre_adjust_tail") == NULL
+                && n.sc("pre_adjust_tail") == NULL
+            {
                 continue;
             }
             // Inside an alignment the preamble (`link(align_head)`) alternates
@@ -2567,7 +2655,15 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                 // for an `\eqno`, and misread the save stack below
                 // (`\label` in `equation`: full-100, sweep budget-d's
                 // verify mode).
-                MATH_GROUP | DISC_GROUP | MATH_CHOICE_GROUP | INSERT_GROUP => 1,
+                MATH_GROUP | DISC_GROUP | MATH_CHOICE_GROUP => 1,
+                // pdfTeX's `begin_insert_or_adjust` saves two words, the
+                // insertion number and `\vadjust pre`'s flag (pdftex.web
+                // `save_ptr := save_ptr + 2`, and `- 2` at the group's end;
+                // `show_save_groups` still reads TeX's one). With one, the
+                // flag was read as the enclosing group's restore entry
+                // (lane AUDIT-MATH: "save entry 5 of type 123" for a call
+                // replayed in a footnote)
+                INSERT_GROUP => 2,
                 VCENTER_GROUP => 2,
                 MATH_SHIFT_GROUP => {
                     let inner_mm =
@@ -3136,8 +3232,13 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
         }
         // Dead cells (INFDESC-883): allocated cells no root reaches and
         // nothing outside the walk points at (`garbage`), computed once per
-        // side when a differing word needs it.
+        // side when a differing word needs it; newer work stops it.
         let dead_rule = dead_cells_enabled() && !ALIGN_BY_WORDS.with(|c| c.get());
+        let mut never = || false;
+        let stop: &mut dyn FnMut() -> bool = match w.stop.take() {
+            Some(s) => s,
+            None => &mut never,
+        };
         // (outer: computed yet; inner: the free lists could be read)
         type Dead = Option<Option<Vec<u64>>>;
         let (mut dead_o, mut dead_n): (Dead, Dead) = (None, None);
@@ -3152,16 +3253,28 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
             let mut ok_n = bit(&w.cov_n, p) || free_n.is_some_and(|f| bit(f, p));
             if !(ok_o && ok_n) && dead_rule {
                 if !ok_o {
-                    let d = dead_o.get_or_insert_with(|| {
-                        free_o.map(|f| garbage(&g.arena.regions, &w.o, &w.cov_o, f, slots, None))
-                    });
-                    ok_o = d.as_ref().is_some_and(|d| bit(d, p));
+                    if dead_o.is_none() {
+                        dead_o = Some(match free_o {
+                            Some(f) => Some(
+                                garbage(&g.arena.regions, &w.o, &w.cov_o, f, slots, None, stop)
+                                    .ok_or_else(|| STOPPED.to_string())?,
+                            ),
+                            None => None,
+                        });
+                    }
+                    ok_o = dead_o.as_ref().unwrap().as_ref().is_some_and(|d| bit(d, p));
                 }
                 if !ok_n {
-                    let d = dead_n.get_or_insert_with(|| {
-                        free_n.map(|f| garbage(&g.arena.regions, &w.n, &w.cov_n, f, slots, None))
-                    });
-                    ok_n = d.as_ref().is_some_and(|d| bit(d, p));
+                    if dead_n.is_none() {
+                        dead_n = Some(match free_n {
+                            Some(f) => Some(
+                                garbage(&g.arena.regions, &w.n, &w.cov_n, f, slots, None, stop)
+                                    .ok_or_else(|| STOPPED.to_string())?,
+                            ),
+                            None => None,
+                        });
+                    }
+                    ok_n = dead_n.as_ref().unwrap().as_ref().is_some_and(|d| bit(d, p));
                 }
                 if ok_o && ok_n {
                     n_dead += 1;
@@ -3171,11 +3284,27 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
                 if dead_rule && std::env::var_os("FLASHTEX_DEAD_CELLS_WHY").is_some() {
                     if let (false, Some(f)) = (ok_o, free_o) {
                         eprint!("[dead-cells] old: ");
-                        garbage(&g.arena.regions, &w.o, &w.cov_o, f, slots, Some(p));
+                        garbage(
+                            &g.arena.regions,
+                            &w.o,
+                            &w.cov_o,
+                            f,
+                            slots,
+                            Some(p),
+                            &mut || false,
+                        );
                     }
                     if let (false, Some(f)) = (ok_n, free_n) {
                         eprint!("[dead-cells] new: ");
-                        garbage(&g.arena.regions, &w.n, &w.cov_n, f, slots, Some(p));
+                        garbage(
+                            &g.arena.regions,
+                            &w.n,
+                            &w.cov_n,
+                            f,
+                            slots,
+                            Some(p),
+                            &mut || false,
+                        );
                     }
                 }
                 return Err(format!(
@@ -3823,7 +3952,7 @@ mod tests {
             l,
             hi_mem_min: HI_MIN,
         };
-        garbage(regions, &s, &cov, &free, &[], None)
+        garbage(regions, &s, &cov, &free, &[], None, &mut || false).expect("never stopped")
     }
 
     /// A line's end TeX leaked (pdfTeX does, for a link broken across lines:

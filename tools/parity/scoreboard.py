@@ -345,6 +345,33 @@ def oracle_mismatch(got, want):
     return None
 
 
+# DESIGN §13 (2026-12-12), the CROSS-ORACLE rule: a v1 one-off cell measured against another
+# TeX Live tree from the board's oracle counts only while the new cell on its row is 100 %
+# (old cannot exceed that); otherwise it reads `missing` until v1 is re-measured on the
+# board's tree. It applies from the LaTeX 2026-11-01 re-pin on: a board whose oracle's
+# latex.ltx is older (or not recorded) only states the cross-oracle comparison, as before.
+CROSS_ORACLE_FROM = "2026-11-01"
+
+
+def cross_oracle_rule_applies(board_oracle):
+    """Whether the board's oracle is on or after the LaTeX re-pin CROSS-ORACLE applies from."""
+    f = board_oracle.get("latex_format") if isinstance(board_oracle, dict) else None
+    m = re.match(r"\d{4}-\d{2}-\d{2}", f.strip()) if isinstance(f, str) else None
+    return m is not None and m.group(0) >= CROSS_ORACLE_FROM
+
+
+def cross_oracle_hold(new):
+    """None when a CROSS-ORACLE v1 cell may stand beside new cell `new` (100 %, of > 0), else
+    why it reads `missing`."""
+    if isinstance(new, dict) and new.get("status") == "measured" and new.get("of") \
+            and new.get("passed") == new["of"] and not new.get("invalid"):
+        return None
+    got = ("%d/%d" % (new["passed"], new["of"]) if isinstance(new, dict) and new.get("status") == "measured"
+           and new.get("of") is not None else "not 100 %")
+    return ("CROSS-ORACLE (DESIGN §13): a v1 cell from another TeX Live tree counts only while "
+            "the new cell is 100 %%; new is %s. Re-measure v1 on the board's tree" % got)
+
+
 def load_nightly(path, sizes=None, tiers_wanted=T4_TIERS):
     """nightly.py's --out directory (summary.json, schema flashtex-nightly/1).
 
@@ -997,10 +1024,12 @@ def t4_v1_cells(t4_v1, tier, new_row, documents_path=None, board_oracle=None):
     # Decision 1 accepts a baseline from another oracle (v1 is frozen and far behind), but
     # the board says so: the comparison is then across two TeX Live snapshots.
     want, got = oracle_key(board_oracle), oracle_key(t4_v1.get("oracle"))
+    cross = False
     if want and got:
         why = oracle_mismatch(got, want)
         if why:
             label += "; CROSS-ORACLE, " + why.replace("another oracle: ", "v1 measured against ")
+            cross = cross_oracle_rule_applies(board_oracle)
     elif want:
         label += "; its oracle is not recorded, so it cannot be tied to this board's"
     partial = None
@@ -1020,7 +1049,10 @@ def t4_v1_cells(t4_v1, tier, new_row, documents_path=None, board_oracle=None):
     out = {}
     for m in new_row:
         v = t4_v1["v1"].get(m)
-        if v is not None:
+        hold = cross_oracle_hold(new_row[m]) if cross and v is not None else None
+        if hold:
+            out[m] = cell("missing", note="%s; %s" % (label, hold))
+        elif v is not None:
             c = cell("baseline", v[0], v[1], note=label, partial=partial, source=t4_v1["source"][0])
             if restricted is not None:
                 c["against"] = {"passed": restricted[m][0], "of": restricted[m][1],
@@ -1151,10 +1183,12 @@ def t3_v1_cells(t3_v1, tier, new_row, documents_path=None, board_oracle=None):
         return {m: cell("missing", note="tier %s is not in the v1 one-off baseline" % tier) for m in new_row}
     label = "v1 one-off (last v1 run, p5-scoreboard %s, %s)" % (t3_v1["run"]["id"], t3_v1["measured_date"])
     want, got = oracle_key(board_oracle), oracle_key(t3_v1.get("oracle"))
+    cross = False
     if want and got:
         why = oracle_mismatch(got, want)
         if why:
             label += "; CROSS-ORACLE, " + why.replace("another oracle: ", "v1 measured against ")
+            cross = cross_oracle_rule_applies(board_oracle)
     ids = [r["id"] for r in t["records"]]
     recs, excluded = parity_records(documents_path, tier) if documents_path else (None, None)
     if recs is None:
@@ -1171,7 +1205,10 @@ def t3_v1_cells(t3_v1, tier, new_row, documents_path=None, board_oracle=None):
     out = {}
     for m in new_row:
         v = t["v1"].get(m)
-        if v is not None:
+        hold = cross_oracle_hold(new_row[m]) if cross and v is not None else None
+        if hold:
+            out[m] = cell("missing", note="%s; %s" % (label, hold))
+        elif v is not None:
             c = cell("baseline", v[0], v[1], note=label, partial=partial, source=t3_v1["source"][0])
             c["against"] = {"passed": restricted[m][0], "of": restricted[m][1],
                             "what": "the baseline's %d IDs" % len(ids)}

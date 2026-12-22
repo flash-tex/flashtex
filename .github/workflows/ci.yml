@@ -10,7 +10,9 @@
 # PC's three runners. Owner, 2026-10-05: "30-60 mins per merge is absolutely
 # unacceptable ... can't we merge more stuff in and test later as needed?"
 #
-#   pr (pull_request, and push to any branch but main)       for reviewers
+#   pr (pull_request)                                          for reviewers
+#     LIGHT since 2026-12-12 (#2020, trimmed): plan, quick, checks and CI
+#     required only; the list below is what a `full-ci` pull request runs.
 #     build, the crates the branch touches (fmt/clippy/tests), the licence
 #     boundary, the bundled inventory and the generated-table gates; trip,
 #     etrip, pdfTeX's regression tests (Linux); the engine's parity
@@ -60,12 +62,14 @@ name: CI
 
 on:
   push:
-    # Every in-repo branch, not just main: an agent gets the fast set from a
-    # push, without needing a pull request, and self-hosted runners only ever
-    # see in-repo code (§9.3). Not the merge queue's own gh-readonly-queue/*
-    # branches: their merge_group run already tests that exact tree, and the
-    # extra push run only queued a second copy of the macOS jobs.
-    branches-ignore: ['gh-readonly-queue/**']
+    # main only (lane CI-FLOW, 2026-12-12, from #2020). Until then every
+    # in-repo branch push ran CI too; a branch with an open pull request then
+    # stood down as a duplicate, but each such run still queued its plan and
+    # `CI required` on GitHub-hosted runners, ~40% of the hosted queue on
+    # 2026-12-12. A branch with a pull request is tested by `pull_request`; a
+    # branch without one that needs CI runs it by hand:
+    #   gh workflow run ci.yml --ref <branch> [-f gate_only=true]
+    branches: [main]
   pull_request:
   merge_group:
   workflow_dispatch:
@@ -161,6 +165,12 @@ jobs:
       # 'true' when the Xcode jobs (Mac app, iPad) run: after the merge, and
       # on a pull request or branch push that touches apps/.
       apple: ${{ steps.p.outputs.apple }}
+      # 'true' on a pull request without the `full-ci` label: the light tier
+      # (plan, quick, checks, CI required; see `light=` in the script).
+      light: ${{ steps.p.outputs.light }}
+      # 'false' on a light pull request: the workspace build runs in the
+      # merge queue and after the merge.
+      build_ws: ${{ steps.p.outputs.build_ws }}
       # 'true' when the engine-v3 host tests run (mac-v3-host): after the
       # merge and on manual runs; on a pull request or branch push only when
       # it touches the app's engine-v3 code or tests, the display-list-v3
@@ -212,8 +222,8 @@ jobs:
           REF: ${{ github.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           THIS_REPO: ${{ github.repository }}
-          OWNER: ${{ github.repository_owner }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
           SHA: ${{ github.sha }}
           MG_BASE: ${{ github.event.merge_group.base_sha }}
           MG_HEAD: ${{ github.event.merge_group.head_sha }}
@@ -261,25 +271,10 @@ jobs:
             [ "$linux_switch" = "1" ] && selfhosted_linux=true
           fi
 
-          # Deduplication. An in-repo branch with an open pull request gets two
-          # events for the same commit (`push` and `pull_request`). The
-          # pull_request run is the one that carries the required checks, so the
-          # push run stands down. A branch with no pull request still gets the
-          # full pr set from its push.
+          # Always true now: `push` fires only for main (see `on:`), so a branch
+          # no longer gets a push run beside its pull_request run to stand down.
+          # Kept as an output so every job's `if:` stays as it is.
           run=true
-          if [ "$EVENT" = "push" ] && [ "$REF" != "refs/heads/main" ]; then
-            branch="${REF#refs/heads/}"
-            # The `head` filter is OWNER:branch, not owner/repo:branch. With the
-            # repository name in there it silently matches nothing, and the
-            # deduplication never fires -- every in-repo pull request would run
-            # the whole fast set twice. Verified against a branch that has an
-            # open pull request (1) and one that does not (0).
-            open=$(gh api "repos/$THIS_REPO/pulls?state=open&head=$OWNER:$branch&per_page=1" \
-                     --jq 'length' 2>/dev/null || echo 0)
-            if [ "${open:-0}" != "0" ]; then
-              run=false
-            fi
-          fi
 
           # The files this run changes, fetched at most once, and only when a
           # path filter below needs them. UNKNOWN (the API failed or hit its
@@ -298,10 +293,15 @@ jobs:
                   files=UNKNOWN
                 fi ;;
               merge_group)
-                # The merge group's own diff: base_sha (main) to head_sha
-                # (main plus every pull request up to and including this one).
+                # Main to head_sha: every pull request up to and including
+                # this one. Not base_sha: for every group but the first it is
+                # the group ahead's head, so a group's diff held its last pull
+                # request alone. Where only the queue's last group runs (lane
+                # QUEUE-KEEPER cancels the rest on the one PC runner), engine
+                # parity then skipped engine changes ahead of it (run
+                # 49057642580: #2064 merged on #2526's diff, 2026-12-13).
                 # The compare API lists at most 300 files; at the cap, UNKNOWN.
-                files=$(gh api "repos/$THIS_REPO/compare/$MG_BASE...$MG_HEAD" \
+                files=$(gh api "repos/$THIS_REPO/compare/main...$MG_HEAD" \
                           --jq 'if (.files | length) >= 300 then "UNKNOWN" else .files[].filename end') \
                   || files=UNKNOWN ;;
               *)
@@ -317,6 +317,23 @@ jobs:
             changed_files
             [ "$files" = UNKNOWN ] || grep -qE "$1" <<<"$files"
           }
+
+          # A LIGHT pull-request tier (lane GATES #2020, trimmed by lane CI-FLOW
+          # 2026-12-12). A pull request runs plan, quick (fmt, clippy and the
+          # tests of the crates it touches), checks (licence boundary,
+          # inventory, generated tables, trip, etrip, pdfTeX regression) and
+          # CI required. The workspace build and engine parity run in the merge
+          # queue (unchanged: CI required guards main there); the app legs (Mac
+          # app, iPad, engine-v3 host tests, real-doc gate) and the macOS parity
+          # fixtures run after the merge (main-red). A pull request labelled
+          # `full-ci` runs the old full set (the label is read from the event
+          # when a run starts: push again after adding it).
+          full_ci=false
+          case " $PR_LABELS " in *" full-ci "*) full_ci=true ;; esac
+          light=false
+          if [ "$tier" = "pr" ] && [ "$full_ci" != "true" ]; then
+            light=true
+          fi
 
           # The new engine's parity gates (DESIGN §8 T1, §1.1 P-T1/P-T2): on
           # every push to main and manual run; in the merge queue, on a pull
@@ -474,6 +491,14 @@ jobs:
               fi ;;
           esac
 
+          # The light pull-request tier (above): none of the heavy jobs.
+          build_ws=true
+          if [ "$light" = "true" ]; then
+            engine=false; engine_nixos=false; engine_hosted=false
+            apple=false; v3_app=false; parity_fixtures=false; realdoc=false
+            build_ws=false
+          fi
+
           # Where the Rust workspace/standalone jobs and trip/etrip/pdftex-
           # regression run: the gate and pull requests run trip and co. on
           # Linux and the Rust jobs not at all (quick covers the touched
@@ -509,6 +534,8 @@ jobs:
             echo "engine_hosted=$engine_hosted"
             echo "parity_fixtures=$parity_fixtures"
             echo "apple=$apple"
+            echo "light=$light"
+            echo "build_ws=$build_ws"
             echo "v3_app=$v3_app"
             echo "realdoc=$realdoc"
             echo "rust_os=$rust_os"
@@ -568,7 +595,7 @@ jobs:
   build:
     name: build (workspace, all targets)
     needs: [plan]
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.gate_route != 'pc'
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.build_ws != 'false' && needs.plan.outputs.gate_route != 'pc'
     # GitHub-hosted on every event since 2026-10-05: on the PC it queued
     # behind the gate's engine-parity shards (30 minutes, measured).
     runs-on: ubuntu-latest
@@ -696,7 +723,9 @@ jobs:
       actions: read
     runs-on: [self-hosted, Linux, X64, flashtex-linux]
     defaults: *pc-scope
-    timeout-minutes: 45
+    # (a merge group of up to 16 PRs touches most crates; on a PC shared with
+    # agent builds quick took 45 min and timed out, run 49105019467)
+    timeout-minutes: 75
     steps: *quick-steps
 
   quick-fallback:
@@ -800,6 +829,8 @@ jobs:
           python3 -m unittest discover -s tools/web2rust -p 'test_*.py'
           python3 -m unittest discover -s tools/font-census -p 'test_*.py'
           python3 -m unittest discover -s tools/rewrite -p 'test_*.py'
+          # the replay fuzzer (its engine tests run in engine-parity.sh's replay step)
+          python3 -m unittest discover -s tools/fuzz-replay -p 'test_*.py'
           scripts/tests/p5-pick-t4.test.sh
       # RQ5: the vocabulary generated from measured package support (pdflatex is the
       # oracle; the probe itself is the supported-latex workflow's), and the two
@@ -998,7 +1029,7 @@ jobs:
       matrix:
         include:
           # Lockstep cases are ~one core each and small: 8 at a time.
-          - {shard: lockstep, id: lockstep, steps: build lockstep, jobs: 8}
+          - {shard: lockstep, id: lockstep, steps: build lockstep replay, jobs: 8}
           # -j 4, not 8: each parity worker holds up to ~2 GB while it
           # compares a \tracingall log, and each runner instance is a systemd
           # service with MemoryHigh=9G. At -j 8 the cgroup sat at its limit
@@ -1061,16 +1092,17 @@ jobs:
           # is split in two (engine-parity.sh --shard K/N). `cache` names the
           # Rust cache the shard shares: the three `build` shards compile the
           # same flashtex-initex.
-          - {shard: lockstep, id: lockstep, steps: build lockstep, jobs: 4, slice: '', cache: build}
+          - {shard: lockstep, id: lockstep, steps: build lockstep replay, jobs: 4, slice: '', cache: build}
           - {shard: P-T fixtures 1/2, id: fixtures-0, steps: build parity, jobs: 4, slice: 0/2, cache: build}
           - {shard: P-T fixtures 2/2, id: fixtures-1, steps: build parity, jobs: 4, slice: 1/2, cache: build}
           - {shard: engine tests 1/2, id: tests-0, steps: tests, jobs: 4, slice: 0/2, cache: tests}
           - {shard: engine tests 2/2, id: tests-1, steps: tests, jobs: 4, slice: 1/2, cache: tests}
     env: &engine-hosted-env
       FLASHTEX_REQUIRE_TEXLIVE: "1"
-      # texlive/texlive:latest-medium as of 2026-09-27 (TeX Live 2026, pdfTeX
-      # 1.40.29). Pinned by digest; see .github/actions/texlive-2026.
-      TEXLIVE_IMAGE: texlive/texlive@sha256:961215b30a17099ee677cedbb9163fe755ebca1d7e8b0b9fa73248a2f53bd198
+      # texlive/texlive:latest-medium as of 2026-12-06 (TeX Live 2026, pdfTeX
+      # 1.40.29; LaTeX 2026-11-01 PL 0, expl3 2026-11-26: the kernel of the board's
+      # scheme-full pin, the same package revisions; before: 961215b3… of 2026-09-27). Pinned by digest; see .github/actions/texlive-2026.
+      TEXLIVE_IMAGE: texlive/texlive@sha256:30fe2ba10175996c10d72832a65e40efab83e97b622b2dec9a6bd769928b4608
     steps: &engine-hosted-steps
       - uses: actions/checkout@v4
       - uses: ./.github/actions/texlive-2026
@@ -1082,12 +1114,24 @@ jobs:
           # BOX-MEMO fixtures framed-tikz-theorems and tikzcd-shaded-notes
           # load framed r77682, ntheorem r79618 and tikz-cd r77682, pinned as
           # in sweeps.yml (without them both fixtures stay below L0).
+          # The engine's tests (FLASHTEX_REQUIRE_TEXLIVE=1: a test that lacks
+          # a file fails, it never passes unrun) read fonts scheme-medium
+          # lacks: ttf_tag_strncmp Arvo-Bold.ttf, pdf_fonts2 the bbm METAFONT
+          # sources, Arvo, Clear Sans, GFS Bodoni and mathdesign's mdgreek
+          # metrics (arvo r78931, bbm r77682, clearsans r78931, gfsbodoni
+          # r79618, mathdesign r31639). Until #2489 a failing engine test
+          # passed its shard, and these never ran here.
           extra: |
             sansmathaccent 62cf97334eb2c1d4056cb7f72ef2e59d99edaef151c3f4870116cc23056394b9
             translations a7766687fd777e7077a68d6d908cb43da0673616e58ebc31741b22108d4af591
             framed 55e43198fa63236b7f97cfa6b70d141dc0be1976dc385cac3d6cad3f1610ff25
             ntheorem 030413280971d17decff54f02ac44749010eb127fa684033e811417e391eb84d
             tikz-cd e225b02dcc2a334508529e27a7d7b3f283939b57507019ab6bcf99ff453ac2cb
+            arvo d552d4f9275cf2d4074ba7466e6a2cebc08fdbe738c0c9cad9e797e976b8e3d3
+            bbm 5684bfe87f5153ad9a05fb6c3df58ea06d6d0a3bee747c07f891b3206398bc66
+            clearsans 7a83f338942a00180c6b335f732b4098749367b9b6e5288be441b961dd2ceaa9
+            gfsbodoni 54d16aa7a88809494370dac77756aa4781cf3eceef3c2706a4a2137d569e5a1b
+            mathdesign 6dca88771e554da97364802f2cfc7827d1e26b7c712752dc8b629a64eb050cef
       - name: qpdf (P-T2 normalises with it; engine-parity.sh checks for it)
         run: command -v qpdf || { sudo apt-get update -qq && sudo apt-get install -y -qq qpdf; }
       - uses: dtolnay/rust-toolchain@stable
@@ -1850,6 +1894,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Every job that ran, passed
+        # always() (REVIEW-C on #2020): in a cancelled run a step's default
+        # success() is false, and a job whose only step was skipped concludes
+        # success -- a skipped required check counts as passed.
+        if: always()
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}

@@ -37,6 +37,14 @@ extension ShellModel {
         return BibScanner.Sources(projectRoot: project.projectRoot, declaredPaths: documentKinds.bibliographyPaths, documents: docs)
     }
 
+    /// What `\ref{`/`\cref{` completion reads labels from (ProjectLabels.swift):
+    /// the project's include tree, entry first, and the other open buffers.
+    func labelSources() -> ProjectLabels.Sources {
+        ProjectLabels.Sources(projectRoot: project.projectRoot, paths: [project.entryPath] + chrome.closure.paths,
+                              documents: documents.filter { $0.path != activePath }.map { .init(path: $0.path, text: $0.text) },
+                              activePath: activePath)
+    }
+
     /// The project's package and class files, as paths: the open members
     /// with a package extension, the manifest's package inputs (the root's
     /// own `.sty`/`.cls` and the `texinputs` directories) and the resolved

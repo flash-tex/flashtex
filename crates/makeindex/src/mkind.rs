@@ -550,7 +550,10 @@ impl<'h> Mk<'h> {
     /// refused with a message (the C program would read `/dev/zero`
     /// without end), and then the open fails as for a missing file.
     pub fn open_in(&mut self, name: &[u8]) -> Option<InFile> {
-        match crate::read_input(&self.path(name))? {
+        let path = self.path(name);
+        let read = crate::read_input(&path);
+        self.host.note_read(&path, read.as_ref());
+        match read? {
             Ok(d) => Some(InFile::new(d)),
             Err(why) => {
                 let mut m = b"makeindex: refusing to read ".to_vec();
@@ -563,15 +566,22 @@ impl<'h> Mk<'h> {
     }
 
     /// `fopen(name, "wb")`.
-    fn open_out(&self, name: &[u8]) -> Option<Out> {
-        std::fs::File::create(self.path(name))
-            .ok()
-            .map(|f| Out::File(f, Vec::new()))
+    fn open_out(&mut self, name: &[u8]) -> Option<Out> {
+        let path = self.path(name);
+        let f = std::fs::File::create(&path).ok();
+        self.host.note_write(&path, f.is_some());
+        f.map(|f| Out::File(f, Vec::new()))
     }
 
     /// `access(name, R_OK) == 0`.
-    fn access_r(&self, name: &[u8]) -> bool {
+    fn access_r(&mut self, name: &[u8]) -> bool {
         let p = self.path(name);
+        let ok = Self::access_path(&p);
+        self.host.note_access(&p, ok);
+        ok
+    }
+
+    fn access_path(p: &std::path::Path) -> bool {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt;

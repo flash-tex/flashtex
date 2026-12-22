@@ -1045,7 +1045,9 @@ impl Engine {
         ps.peer.font_formats = Some(displaylist::parse_font_formats(
             &server::font_formats(&req).join(","),
         ));
+        ps.peer.form_state = conn.form_state;
         ps.peer.span_shift = conn.span_shift;
+        ps.peer.shading = conn.shading;
         // (a save of this S₀ still being written by this process: wait for it)
         // (`FLASHTEX_S1=off`: a reopen never uses a stored S₁, which is
         // still saved)
@@ -1305,7 +1307,16 @@ impl Engine {
         live.pay_forms(&mut t);
         let (status, exit_code, count, mode, mut extra) = match &result {
             Ok(rep) => {
-                let count = rep.pages;
+                // A run that ended without its PDF (pdfTeX's fatal "no
+                // output PDF file produced", `pdftex_fail`: a full disk's
+                // `fwrite() failed`, #2218) keeps the pages the client
+                // shows, as a compile that `failed` does, or more if it
+                // sent more: `pages: 0` would blank the preview.
+                let count = if rep.status != 0 && no_output_pdf(&doc.session.terminal()) {
+                    live.pages.len().max(old_count)
+                } else {
+                    rep.pages
+                };
                 live.pages.truncate(count);
                 live.catch_up(&mut t, count as u32);
                 let mut extra = vec![
@@ -2121,6 +2132,22 @@ fn settle(doc: &mut Doc, conn: &Conn, id: i64, limit: bool) {
     server::send_json(&conn.out, kind::TOOL, &Json::Obj(kv));
 }
 
+/// Whether the run ended in pdfTeX's own fatal error, which removes the
+/// PDF (`pdftex_fail`, utils.c): its terminal has the line " ==> Fatal
+/// error occurred, no output PDF file produced!" by itself.
+///
+/// TeX's fatal errors (an emergency stop, "File ended while scanning use
+/// of \textbf", `history = fatal_error_stop`) end with the same words as
+/// an error message, "!  ==> Fatal error occurred, ...": not this line.
+/// Those runs report the pages TeX shipped before the stop, and the
+/// client keeps the later ones stale (#2233 matched both, so a fatal TeX
+/// error reported every page as current).
+fn no_output_pdf(term: &[u8]) -> bool {
+    const LINE: &[u8] = b" ==> Fatal error occurred, no output PDF file produced!";
+    term.split(|&b| b == b'\n')
+        .any(|l| l.strip_suffix(b"\r").unwrap_or(l) == LINE)
+}
+
 /// Once the engine has been idle for keep-warm + the profile's
 /// `trim_after_ms` (Balanced: 2 s, so the trim runs 4 s after the last
 /// compile, and a request that arrives meanwhile starts the wait again;
@@ -2849,6 +2876,20 @@ fn reading(g: &crate::generated::Globals) -> Option<String> {
 mod tests {
     use super::line_change;
 
+    /// pdfTeX's fatal error (`pdftex_fail`) is the line by itself; TeX's
+    /// fatal error prints the same words after "! " and is not it.
+    #[test]
+    fn only_pdftex_fail_is_a_run_without_its_pdf() {
+        use super::no_output_pdf;
+        let fail = b"[1]\n!pdfTeX error: pdftex (file main.pdf): fwrite() failed\n \
+                     ==> Fatal error occurred, no output PDF file produced!\n";
+        assert!(no_output_pdf(fail));
+        let tex = b"! Emergency stop.\n<*> main.tex\n           \n\
+                    !  ==> Fatal error occurred, no output PDF file produced!\n\
+                    Transcript written on main.log.\n";
+        assert!(!no_output_pdf(tex));
+    }
+
     /// A root given with `..` in it (or through a link) still holds the
     /// files the display list names under the resolved directory.
     #[test]
@@ -2885,7 +2926,12 @@ mod tests {
     /// The next edit applies to the file as it is, not to the stale copy;
     /// and once the tick has passed, the copy is signed again without the
     /// bytes being compared at every edit.
+    // Unix only, like the other tests of `apply_changes`: elsewhere it
+    // refuses every buffer and edit (it writes only through a pinned root
+    // directory, which needs openat; see the test below).
+    #[cfg(unix)]
     #[test]
+    #[cfg(unix)]
     fn an_edit_applies_to_another_program_s_write_within_the_tick() {
         use flashtex_display_list::json::{obj, s as js, Json};
         let dir = std::env::temp_dir().join(format!("ftx-apply-racy-{}", std::process::id()));
@@ -2933,6 +2979,35 @@ mod tests {
         written.insert(path.clone(), (s, std::sync::Arc::new(stale)));
         super::apply_changes(&dir, &edit(16, ">"), &mut written).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"<ONE! TWO THREE\n>");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Off Unix there are no rooted file operations, so `apply_changes`
+    /// fails closed: an edit or a buffer is an error and the file is left
+    /// alone; a request with neither is fine.
+    #[cfg(not(unix))]
+    #[test]
+    fn without_rooted_file_operations_edits_are_refused() {
+        use flashtex_display_list::json::{obj, s as js, Json};
+        let dir = std::env::temp_dir().join(format!("ftx-apply-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.tex");
+        std::fs::write(&path, "one two three\n").unwrap();
+        let edit = obj([(
+            "edits",
+            Json::Arr(vec![obj([
+                ("path", js("m.tex")),
+                ("offset", Json::Int(3)),
+                ("delete", Json::Int(0)),
+                ("insert", js("!")),
+            ])]),
+        )]);
+        let mut written = super::Written::new();
+        assert!(super::apply_changes(&dir, &edit, &mut written).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"one two three\n");
+        let none = obj([("edits", Json::Arr(vec![]))]);
+        assert!(super::apply_changes(&dir, &none, &mut written).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

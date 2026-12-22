@@ -3720,6 +3720,7 @@ impl Globals {
         p = temp_head;
         self.mem[crate::ix::U((p) as usize)].set_hh_rh((268435455i32).wrapping_neg());
         k = b;
+        self.dl_token_begin();
         while (k < self.pool_ptr) {
             {
                 t = self.str_pool[crate::ix::U((k) as usize)];
@@ -3768,6 +3769,7 @@ impl Globals {
                 k = (k).wrapping_add(1i32);
             }
         }
+        self.dl_token_end();
         self.pool_ptr = b;
         str_toks_cat = p;
         str_toks_cat
@@ -3838,6 +3840,7 @@ impl Globals {
                 {
                     p = temp_head;
                     self.mem[crate::ix::U((p) as usize)].set_hh_rh((268435455i32).wrapping_neg());
+                    self.dl_token_begin();
                     if (self.cur_val_level == ident_val) {
                         {
                             q = self.get_avail();
@@ -3878,6 +3881,7 @@ impl Globals {
                             }
                         }
                     }
+                    self.dl_token_end();
                     the_toks = p;
                 }
             } else {
@@ -5314,7 +5318,9 @@ impl Globals {
                     if_cs_code => {
                         // §1578
                         {
+                            self.dl_token_begin();
                             n = self.get_avail();
+                            self.dl_token_end();
                             p = n;
                             e = self.is_in_csname;
                             self.is_in_csname = true;
@@ -5322,10 +5328,14 @@ impl Globals {
                                 self.get_x_token();
                                 if (self.cur_cs == 0i32) {
                                     {
-                                        q = self.get_avail();
-                                        self.mem[crate::ix::U((p) as usize)].set_hh_rh(q);
-                                        { let __v376 = self.cur_tok; self.mem[crate::ix::U((q) as usize)].set_hh_lh(__v376); }
-                                        p = q;
+                                        self.dl_token_begin();
+                                        {
+                                            q = self.get_avail();
+                                            self.mem[crate::ix::U((p) as usize)].set_hh_rh(q);
+                                            { let __v376 = self.cur_tok; self.mem[crate::ix::U((q) as usize)].set_hh_lh(__v376); }
+                                            p = q;
+                                        }
+                                        self.dl_token_end();
                                     }
                                 }
                                 if (self.cur_cs != 0i32) { break; }
