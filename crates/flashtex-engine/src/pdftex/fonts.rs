@@ -55,20 +55,37 @@ thread_local! {
 
 impl Globals {
     /// Run `f` with the font backend's state.
+    ///
+    /// The state goes back also when `f` unwinds: a fatal error inside the
+    /// backend (`pdftex_fail`, e.g. `fwrite() failed` while a font is
+    /// written) ends the run by unwinding to the resident host
+    /// (`system::exit_process`, `EngineExit`), and the run's state as it
+    /// stopped is what a restore keeps of the old run (its `capture_ext`).
+    /// Left out, the backend stayed out: that capture asserted ("checkpoint
+    /// while the font backend is out") and the host's next compile failed.
     pub fn with_fonts<R>(&mut self, f: impl FnOnce(&mut Globals, &mut Fonts) -> R) -> R {
+        /// Puts the font state back into `CState` when dropped (an `Option`,
+        /// so that no `Fonts::default()` is made: `SPARE`).
+        struct Out(Option<Fonts>);
+        impl Drop for Out {
+            fn drop(&mut self) {
+                if let Some(mut st) = self.0.take() {
+                    with_state(|s| {
+                        std::mem::swap(&mut s.fonts, &mut st);
+                        s.fonts_busy = false;
+                    });
+                    SPARE.with(|c| c.set(Some(st)));
+                }
+            }
+        }
         let mut st = SPARE.with(|c| c.take()).unwrap_or_default();
         with_state(|s| {
             assert!(!s.fonts_busy, "pdfTeX's font backend was re-entered");
             s.fonts_busy = true;
             std::mem::swap(&mut s.fonts, &mut st);
         });
-        let r = f(self, &mut st);
-        with_state(|s| {
-            std::mem::swap(&mut s.fonts, &mut st);
-            s.fonts_busy = false;
-        });
-        SPARE.with(|c| c.set(Some(st)));
-        r
+        let mut out = Out(Some(st));
+        f(self, out.0.as_mut().unwrap())
     }
 
     /// `makecstring(s)`: the bytes of string `s` up to its first NUL.
@@ -91,5 +108,36 @@ impl Globals {
             s += 1;
         }
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{shared::Shared, snapshot_state, with_state};
+    use crate::generated::Globals;
+
+    /// A run that ends inside the font backend (`pdftex_fail` unwinds to
+    /// the resident host) leaves the backend's own state in `CState`, not
+    /// the stand-in, and a checkpoint can be taken after it.
+    #[test]
+    fn an_unwind_out_of_the_font_backend_puts_it_back() {
+        let mut g = Globals::new();
+        let enc = with_state(|s| s.fonts.enc.clone());
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            g.with_fonts(|_, _| -> () {
+                std::panic::resume_unwind(Box::new(crate::system::EngineExit(1)))
+            })
+        }));
+        assert!(r.is_err());
+        assert!(
+            !with_state(|s| s.fonts_busy),
+            "the font backend is still out"
+        );
+        assert!(
+            with_state(|s| Shared::ptr_eq(&s.fonts.enc, &enc)),
+            "the font state is the stand-in"
+        );
+        assert!(snapshot_state().is_ok());
+        g.with_fonts(|_, _| ());
     }
 }
