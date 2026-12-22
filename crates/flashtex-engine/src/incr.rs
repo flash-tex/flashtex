@@ -5188,6 +5188,21 @@ impl Session {
         s1: Option<Result<Vec<host::s1::File>, String>>,
         stop_at: Option<usize>,
     ) -> Result<Report, String> {
+        self.open_s1_or(path, s1, None, stop_at)
+    }
+
+    /// [`open_s1`](Self::open_s1) from a stored ladder (`s1`), with the
+    /// single S₁ stored beside it at `fallback`: when no rung holds (or
+    /// none could be read), the reopen goes on from that S₁ if it holds,
+    /// as without a ladder, not from S₀ (review of #2890: an S₁ written
+    /// while the ladder was off, beside stale rungs).
+    pub fn open_s1_or(
+        &mut self,
+        path: &str,
+        s1: Option<Result<Vec<host::s1::File>, String>>,
+        fallback: Option<&std::path::Path>,
+        stop_at: Option<usize>,
+    ) -> Result<Report, String> {
         // #2291 (Commander ruling): with `-recorder` every run is from the
         // format, with a `.fls` of its own; an open of S₀ would list only
         // the body's files, so it is refused and the caller compiles
@@ -5248,30 +5263,29 @@ impl Session {
                 // written, `host::s1::File::journal_reads`)
                 let f = g.record_of(s0.id).and_then(|r0| {
                     let t = Instant::now();
-                    let fs = f?;
-                    if fs.is_empty() {
-                        return Err("no S1".to_string());
-                    }
                     let data = host::s1::s0_data_hash(path)?;
-                    // (a ladder's run goes on from its last rung, wherever
-                    // the viewport is: its fills ship the pages before. A
-                    // rung that does not hold is left out: each holds or
-                    // not by itself, and those kept are still one run's.)
-                    let fs = if fs.len() > 1 {
-                        let mut kept: Vec<host::s1::File> = Vec::with_capacity(fs.len());
-                        let mut first_why = None;
-                        for f in fs {
-                            // (the first over S₀, each later one over the
-                            // one before: a rung left out leaves out those
-                            // stored over it)
-                            let first = || match f.base {
-                                0 => Ok(()),
-                                _ => Err("a rung stored over one left out".to_string()),
-                            };
-                            let ok =
-                                kept.last()
-                                    .map_or_else(first, |p| f.extends(p))
-                                    .and_then(|()| {
+                    let pick = |f: Result<Vec<host::s1::File>, String>| {
+                        let fs = f?;
+                        if fs.is_empty() {
+                            return Err("no S1".to_string());
+                        }
+                        // (a ladder's run goes on from its last rung, wherever
+                        // the viewport is: its fills ship the pages before. A
+                        // rung that does not hold is left out: each holds or
+                        // not by itself, and those kept are still one run's.)
+                        let fs = if fs.len() > 1 {
+                            let mut kept: Vec<host::s1::File> = Vec::with_capacity(fs.len());
+                            let mut first_why = None;
+                            for f in fs {
+                                // (the first over S₀, each later one over the
+                                // one before: a rung left out leaves out those
+                                // stored over it)
+                                let first = || match f.base {
+                                    0 => Ok(()),
+                                    _ => Err("a rung stored over one left out".to_string()),
+                                };
+                                let ok = kept.last().map_or_else(first, |p| f.extends(p)).and_then(
+                                    |()| {
                                         f.check(
                                             &s0.key,
                                             data,
@@ -5280,24 +5294,35 @@ impl Session {
                                             &first_line,
                                             Some(usize::MAX),
                                         )
-                                    });
-                            match ok {
-                                Ok(()) => kept.push(f),
-                                Err(e) => {
-                                    first_why.get_or_insert(e);
+                                    },
+                                );
+                                match ok {
+                                    Ok(()) => kept.push(f),
+                                    Err(e) => {
+                                        first_why.get_or_insert(e);
+                                    }
                                 }
                             }
+                            if kept.is_empty() {
+                                return Err(first_why.unwrap_or_else(|| "no rung".into()));
+                            }
+                            kept
+                        } else {
+                            fs
+                        };
+                        if fs.len() == 1 {
+                            fs[0].check(&s0.key, data, &r0, clock, &first_line, stop_at)?;
                         }
-                        if kept.is_empty() {
-                            return Err(first_why.unwrap_or_else(|| "no rung".into()));
-                        }
-                        kept
-                    } else {
-                        fs
+                        Ok(fs)
                     };
-                    if fs.len() == 1 {
-                        fs[0].check(&s0.key, data, &r0, clock, &first_line, stop_at)?;
-                    }
+                    let fs = match (pick(f), fallback) {
+                        (Ok(fs), _) => fs,
+                        (Err(e), Some(p)) if p.is_file() => {
+                            let one = host::s1::File::read(&p.to_string_lossy()).map(|f| vec![f]);
+                            pick(one).map_err(|e1| format!("{e}; the S1 beside it: {e1}"))?
+                        }
+                        (Err(e), _) => return Err(e),
+                    };
                     s1_ms.push(("check", ms(t)));
                     let t = Instant::now();
                     // (each rung's reads past the one before's)
@@ -5522,6 +5547,18 @@ impl Session {
                 };
                 r.apply_positions(g);
             }
+            // (a ladder's rung: the old run's line journals between the rung
+            // before and it, which its checkpoint's record takes now: the
+            // convergence rules read what the old run read and touched
+            // after a convergence point there, `host::s1::Input::lines`.
+            // Loading put none in: `restore_ext` cleared them)
+            if fs.len() > 1 {
+                let l = &f.head.rec.lines;
+                for r in &l.here {
+                    crate::lineshift::journal_push(r.clone());
+                }
+                crate::lineshift::renote(&l.objs);
+            }
             let mut j = system::record_reads_into(None).ok_or("no journal")?;
             f.extend_journal_after(&mut j, reads, i.checked_sub(1).map(|k| &fs[k]));
             system::record_reads_into(Some(j));
@@ -5584,7 +5621,7 @@ impl Session {
         viewport: usize,
         s0_file: &str,
     ) -> Result<(usize, host::S0Image), String> {
-        self.prepare_s1_over(viewport, s0_file, None)
+        self.prepare_s1_over(viewport, s0_file, None, false)
             .map(|(k, _, img, _)| (k, img))
     }
 
@@ -5596,6 +5633,7 @@ impl Session {
         viewport: usize,
         s0_file: &str,
         base: Option<(CheckpointId, usize, &[u8])>,
+        rung: bool,
     ) -> Result<(usize, CheckpointId, host::S0Image, Vec<u8>), String> {
         if self.paused.is_some() {
             return Err("a run is stopped".into());
@@ -5689,6 +5727,20 @@ impl Session {
                     continue;
                 }
             };
+            // (a ladder's rung: its whole interval's line journals, from
+            // the rung before or S₀, `host::s1::Input::lines`)
+            let lines = match rung {
+                true => match g.lines_between(base.map_or(s0_id, |b| b.0), id) {
+                    Some(l) => Some(l),
+                    None => {
+                        why = format!(
+                            "page {k}'s checkpoint has no line journals since the rung before"
+                        );
+                        continue;
+                    }
+                },
+                false => None,
+            };
             let journal = self.journal.as_ref().ok_or("no journal")?;
             let input = host::s1::Input {
                 s0_id,
@@ -5706,6 +5758,7 @@ impl Session {
                 clock: self.clock,
                 first_line: &self.first_line,
                 base: base.map(|(id, pages, head)| host::s1::RungBase { id, pages, head }),
+                lines,
             };
             // (a refusal holds for every earlier checkpoint too)
             return host::s1::prepare_with_head(g, input).map(|(img, hb)| (k, id, img, hb));
@@ -5766,7 +5819,7 @@ impl Session {
         if base.is_some_and(|(_, b, _)| page <= b) {
             return Err(format!("page {page} is not after the rung before"));
         }
-        self.prepare_s1_over(page + S1_MARGIN, s0_file, base)
+        self.prepare_s1_over(page + S1_MARGIN, s0_file, base, true)
     }
 
     /// Memory accounting (lane P4-MEMORY; DESIGN.md §5.2's budget): the

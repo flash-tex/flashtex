@@ -357,6 +357,14 @@ pub struct Input<'a> {
     /// chunks are those that differ from its, the header a difference from
     /// its.
     pub base: Option<RungBase<'a>>,
+    /// Lane REOPEN: a ladder's rung holds the line journals of its whole
+    /// interval, from the rung before (S₀ for the first) to it
+    /// (`Globals::lines_between`), not only its checkpoint's: a reopen
+    /// loads the rungs as the old run's checkpoints with nothing run
+    /// between them, and the convergence rules that ask what the old run
+    /// read later (`crate::lineshift`'s moved lines, OBJ-RENUMBER's rows,
+    /// `objrows::first_touch`) read them there (`incr::Session::load_s1`).
+    pub lines: Option<crate::lineshift::Rec>,
 }
 
 /// The byte range of the space's region `name`.
@@ -379,6 +387,10 @@ pub fn prepare(g: &mut Globals, i: Input) -> Result<S0Image, String> {
 pub fn prepare_with_head(g: &mut Globals, i: Input) -> Result<(S0Image, Vec<u8>), String> {
     let rec0 = g.record_of(i.s0_id)?;
     let mut rec = g.record_of(i.id)?;
+    if let Some(l) = i.lines {
+        rec.lines.here = l.here;
+        rec.lines.objs = l.objs;
+    }
     if rec.effects_len != 0 {
         return Err("an external command ran before it".into());
     }

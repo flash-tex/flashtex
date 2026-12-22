@@ -1070,6 +1070,9 @@ impl Engine {
             .as_ref()
             .filter(|_| reopen && super::s1::ladder_on())
             .and_then(|p| super::s1::read_ladder(p));
+        // (with a ladder, S₁ beside it is the reopen's fallback when no rung
+        // holds: `incr::Session::open_s1_or`)
+        let s1_fallback = s1_path.clone().filter(|_| ladder.is_some());
         let mut s1_file: Option<Result<Vec<super::s1::File>, String>> = match ladder {
             Some(l) => Some(l),
             None => s1_path
@@ -1266,9 +1269,10 @@ impl Engine {
         let busy_run = crate::busy::enter(crate::busy::Part::Typeset);
         let mut open_error = None;
         let first = if reopen {
-            match doc.session.open_s1(
+            match doc.session.open_s1_or(
                 &s0_path.as_ref().unwrap().to_string_lossy(),
                 s1_file.take(),
+                s1_fallback.as_deref(),
                 stop_at,
             ) {
                 Ok(r) => Ok(r),

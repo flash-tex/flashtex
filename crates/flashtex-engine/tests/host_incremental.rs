@@ -6228,6 +6228,155 @@ fn an_edit_after_a_reopen_from_an_s1_ladder_converges_at_the_next_rung() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane REOPEN: a reopen loads a ladder's rungs as the old run's
+/// checkpoints, with nothing run between them, so each rung must bring the
+/// old run's line journals of its interval (`host::s1::Input::lines`). An
+/// edit that only moves the lines below it (a blank line added) converges
+/// by `crate::lineshift`, which keeps the old run's later pages only up to
+/// where the old run read or printed a moved line. Without the rungs'
+/// journals the intervals between rungs read nothing, and the log kept the
+/// old run's line of a later warning (`detected at line`).
+#[test]
+fn a_line_moved_after_a_reopen_from_an_s1_ladder_is_the_new_runs() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1l-lines");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    // (a warning that prints its line, late in the document)
+    let main = main.replacen(
+        "\\section{Part 8}\n\n",
+        "\\section{Part 8}\n\n\\noindent\\hbox to 1cm{An overfull box, far too wide.}\n\n",
+        1,
+    );
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store_env(&proj, &out, &cache, "s1lm", &[("FLASHTEX_S1_LADDER", "3")]);
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_FILL", "off"),
+        ("FLASHTEX_S1_LADDER", "3"),
+    ];
+    let host = start_host_env("s1ln", &env);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut r = req(1, &proj, &out, "main.tex");
+    r.viewport = Some(S1_VIEW);
+    let o = compile(&mut c, &mut view, &r);
+    assert!(o.done.get("s1_error").is_none(), "{}", o.done);
+    let n = o
+        .done
+        .int_field("s1_pages")
+        .unwrap_or_else(|| panic!("S1 not used: {}", o.done));
+    let at = main.find("\\section{Part 3}").unwrap() + "\\section{Part 3}\n\n".len();
+    let mut r = req(2, &proj, &out, "main.tex");
+    r.viewport = Some(S1_VIEW);
+    r.edits = vec![Edit {
+        path: "main.tex".into(),
+        offset: at as u64,
+        delete: 0,
+        insert: "\n".into(),
+    }];
+    let o = compile(&mut c, &mut view, &r);
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let rp = o.done.int_field("restart_page").unwrap_or(-1);
+    assert!(
+        rp > 0 && rp < n,
+        "restart at page {rp}, last rung {n}: {}",
+        o.done
+    );
+    // (the shift converges with a rung, and the run goes on live before the
+    // warning's page)
+    assert!(
+        o.done.int_field("converged_at").is_some(),
+        "no convergence: {}",
+        o.done
+    );
+    let (pdf, log) = (
+        std::fs::read(out.join("main.pdf")).unwrap(),
+        std::fs::read(out.join("main.log")).unwrap(),
+    );
+    let _ = c.bye();
+    drop(host);
+    let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+    let warn = |l: &[u8]| -> Vec<String> {
+        String::from_utf8_lossy(l)
+            .lines()
+            .filter(|x| x.contains("detected at line"))
+            .map(String::from)
+            .collect()
+    };
+    assert_eq!(warn(&log), warn(&log0), "{}", o.done);
+    assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
+    assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Lane REOPEN (review of #2890): with a ladder stored beside S₁, a reopen
+/// where no rung holds goes on from S₁, not from S₀. Here no rung can be
+/// read at all.
+#[test]
+fn a_reopen_whose_rungs_all_fail_goes_on_from_s1() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1l-fallback");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store_env(&proj, &out, &cache, "s1lf", &[("FLASHTEX_S1_LADDER", "3")]);
+    let mut rungs = 0;
+    for e in std::fs::read_dir(&cache).unwrap().flatten() {
+        if e.file_name().to_string_lossy().contains(".s1r") {
+            std::fs::write(e.path(), b"not a rung").unwrap();
+            rungs += 1;
+        }
+    }
+    assert!(rungs >= 3, "{rungs} rungs stored");
+    assert!(stored(&cache, "s1"), "no S1 stored");
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+    ];
+    let host = start_host_env("s1lg", &env);
+    let scratch = start_host("s1lgs");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut r = req(1, &proj, &out, "main.tex");
+    r.viewport = Some(S1_VIEW);
+    let o = compile(&mut c, &mut view, &r);
+    assert!(o.done.get("s1_error").is_none(), "{}", o.done);
+    assert!(
+        o.done.int_field("s1_pages").is_some(),
+        "S1 not used: {}",
+        o.done
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "g0");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the reopen from S1",
+    );
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane REOPEN: after an edit, the host's next idle save keeps the ladder's
 /// rungs before the edited page (their checkpoints are still the run's) and
 /// writes only those after, over the last that stays; a reopen from that
