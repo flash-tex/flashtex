@@ -2579,6 +2579,13 @@ impl Globals {
                     self.end_diagnostic(true);
                 }
             }
+            if (self.synctex_state == synctex_unknown) {
+                if (__av_eqtb[crate::ix::U(((29390i32) - 1) as usize)].int() == 0i32) {
+                    self.synctex_state = synctex_is_off;
+                } else {
+                    self.synctex_state = synctex_on;
+                }
+            }
             // §669
             if ((((__av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int() > max_dimen) || (__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int() > max_dimen)) || (((__av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int()).wrapping_add(__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int())).wrapping_add(__av_eqtb[crate::ix::U(((29922i32) - 1) as usize)].int()) > max_dimen)) || ((__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int()).wrapping_add(__av_eqtb[crate::ix::U(((29921i32) - 1) as usize)].int()) > max_dimen)) {
                 {

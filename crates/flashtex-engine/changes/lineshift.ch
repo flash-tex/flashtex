@@ -204,12 +204,10 @@ else  begin ls_box_lines; if pack_begin_line<>0 then {it's actually negative}
 
 @x changes/synctex.ch - a file opened: which one its tag is
 begin incr(synctex_tag_counter); synctex_tag:=synctex_tag_counter;
-end
 @y
 begin incr(synctex_tag_counter); synctex_tag:=synctex_tag_counter;
 if synctex_tag<=ls_tag_size then
   ls_tag_file[synctex_tag]:=full_source_filename_stack[in_open];
-end
 @z
 
 @x changes/web2c-run.ch - print_file_line: a file level's line

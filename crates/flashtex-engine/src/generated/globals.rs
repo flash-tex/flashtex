@@ -1190,6 +1190,10 @@ pub struct Globals {
     pub mltex_enabled_p: bool,
     // §1895
     pub synctex_tag_counter: i32,
+    // §1895
+    pub synctex_node_counter: i32,
+    // §1895
+    pub synctex_state: i32,
     // §1901
     pub error_line: i32,
     // §1901
@@ -1782,6 +1786,8 @@ pub const SCALAR_BYTES: usize = 0
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
+    + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
@@ -2596,6 +2602,8 @@ impl Globals {
             mltex_p: false,
             mltex_enabled_p: false,
             synctex_tag_counter: 0,
+            synctex_node_counter: 0,
+            synctex_state: 0,
             error_line: 0,
             half_error_line: 0,
             max_print_line: 0,
@@ -3136,6 +3144,8 @@ impl Globals {
         v.pod(&mut self.mltex_p);
         v.pod(&mut self.mltex_enabled_p);
         v.pod(&mut self.synctex_tag_counter);
+        v.pod(&mut self.synctex_node_counter);
+        v.pod(&mut self.synctex_state);
         v.pod(&mut self.error_line);
         v.pod(&mut self.half_error_line);
         v.pod(&mut self.max_print_line);

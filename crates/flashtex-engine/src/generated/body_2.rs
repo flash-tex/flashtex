@@ -1813,7 +1813,10 @@ impl Globals {
         self.cur_input.state_field = mid_line;
         self.cur_input.name_field = 0i32;
         // §1893
-        self.cur_input.synctex_tag_field = 0i32;
+        {
+            self.cur_input.synctex_tag_field = 0i32;
+            self.cur_input.synctex_node_tag_field = 0i32;
+        }
     }
 
     /// Conversely, the variables must be downdated when such a level of input

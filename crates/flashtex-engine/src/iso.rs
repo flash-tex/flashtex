@@ -2949,6 +2949,11 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             x.synctex_tag_field,
             y.synctex_tag_field,
         );
+        self.eq(
+            "input synctex node tag",
+            x.synctex_node_tag_field,
+            y.synctex_node_tag_field,
+        );
         if x.state_field == TOKEN_LIST {
             let t = x.index_field;
             if t >= MACRO {
