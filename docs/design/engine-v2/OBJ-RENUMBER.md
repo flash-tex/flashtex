@@ -112,6 +112,13 @@ If nothing else differs, the test passes, provided all of these hold:
    differs) and adds it to R instead of failing (`objrows::add_renamed`), with the same type
    rule and the same journal.
 
+   A renumbered row can also be in R for its position or its object stream alone, with the same
+   word (link and string number) in both states. The structural walk leaves R's rows out, so it
+   cannot find that the name's text differs. So the first word of every named row in R goes in,
+   translated, whether or not it differs (`objrows::check`). Left out, the row kept another
+   destination's name, and the next renumbering, which reads a name's old string from that row,
+   gave one destination another's name (`sound-error` on full-100).
+
    **Pool boundaries.** A jump under the strings rule keeps one run's states up to the
    convergence point and another run's states after it. A string number can then name other
    texts on the two sides, and one translation cannot be right for both. Such a jump marks the
@@ -249,6 +256,7 @@ edit is compared with a scratch compile:
 | `Link` | page 20's `goto num 7` looks the destination up (case 2/4) and is re-typeset live | without the `avl` journal: the PDF differs from scratch |
 | `Annot` | page 20's `\pdfannot useobjnum 15` reads a permuted row (case 3) and is re-typeset live; in the other numbering pdfTeX stops there with "invalid object number" | without the row journal: the PDF differs from scratch (the old run's success is kept) |
 | `Named` (with #2851) | named destinations whose names become strings in another order: rows and `dest_names` entries renamed between the pools are put in, translated | without the pool mark: the PDF differs from scratch (the Names tree's names rotated) |
+| `NamedRow` | two named destinations share a row and a string number, one in each numbering, and the row differs only in its object stream | without the name put in: moving back lists one destination twice in the Names tree and drops the other |
 | `Observe` | page 4 keeps `\pdfpageref 3` in a macro: the TeX side holds a changed number | (the test fails on the macro; no page converges) |
 
 Case 5 (a typed row in the window) is refused by `objrows::check`; it has no test yet.
