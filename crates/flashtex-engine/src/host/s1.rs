@@ -46,6 +46,112 @@ use std::collections::HashMap;
 /// (`ExtRecord::errors`).
 pub const MAGIC: &[u8] = b"flashtex S1 v4";
 
+/// Lane REOPEN: a ladder's rung stored over the rung before it: the chunks
+/// that differ from that rung's, and its header as a difference from that
+/// rung's header ([`delta`]). After the magic: the rung before's page count
+/// (`File::base`), [`RUNG_SAME_MAP`]'s flags, the header's hash, the
+/// difference; then the chunk lists, as an S₁ file's.
+pub const RUNG_MAGIC: &[u8] = b"flashtex S1 rung v1";
+
+/// One step of a header stored as a difference ([`delta`]): copy `len`
+/// bytes from `off` in the header before (`lit` empty), or put `lit`.
+pub type DeltaOp = (u64, u64, Vec<u8>);
+
+/// `new` as copies from `base` and literal bytes: blocks of `base` found in
+/// `new` by a rolling hash, each extended both ways as far as the bytes
+/// agree.
+pub fn delta(base: &[u8], new: &[u8]) -> Vec<DeltaOp> {
+    const B: usize = 64;
+    const K: u64 = 0x100000001b3;
+    let mut ops: Vec<DeltaOp> = vec![];
+    if base.len() < B || new.len() < B {
+        return vec![(0, 0, new.to_vec())];
+    }
+    let hash = |w: &[u8]| {
+        w.iter()
+            .fold(0u64, |h, &b| h.wrapping_mul(K).wrapping_add(b as u64 + 1))
+    };
+    let pow = (1..B).fold(1u64, |p, _| p.wrapping_mul(K));
+    let mut at: HashMap<u64, usize> = HashMap::new();
+    for o in (0..=base.len() - B).step_by(B) {
+        at.entry(hash(&base[o..o + B])).or_insert(o);
+    }
+    let (mut i, mut lit) = (0usize, 0usize);
+    let mut h = hash(&new[..B]);
+    while i + B <= new.len() {
+        if let Some(&o0) = at.get(&h).filter(|&&o| base[o..o + B] == new[i..i + B]) {
+            let (mut o, mut j, mut m) = (o0, i, B);
+            while o + m < base.len() && j + m < new.len() && base[o + m] == new[j + m] {
+                m += 1;
+            }
+            while j > lit && o > 0 && base[o - 1] == new[j - 1] {
+                o -= 1;
+                j -= 1;
+                m += 1;
+            }
+            if j > lit {
+                ops.push((0, 0, new[lit..j].to_vec()));
+            }
+            ops.push((o as u64, m as u64, vec![]));
+            i = j + m;
+            lit = i;
+            if i + B <= new.len() {
+                h = hash(&new[i..i + B]);
+            }
+            continue;
+        }
+        if i + B < new.len() {
+            h = h
+                .wrapping_sub((new[i] as u64 + 1).wrapping_mul(pow))
+                .wrapping_mul(K)
+                .wrapping_add(new[i + B] as u64 + 1);
+        }
+        i += 1;
+    }
+    if lit < new.len() {
+        ops.push((0, 0, new[lit..].to_vec()));
+    }
+    ops
+}
+
+/// The bytes [`delta`]'s steps make over `base`.
+pub fn undelta(base: &[u8], ops: &[DeltaOp]) -> Result<Vec<u8>, String> {
+    let mut out = vec![];
+    for (off, len, lit) in ops {
+        if lit.is_empty() {
+            let (a, n) = (*off as usize, *len as usize);
+            out.extend_from_slice(
+                base.get(a..a.checked_add(n).ok_or("a bad header difference")?)
+                    .ok_or("a header difference outside the header before")?,
+            );
+        } else {
+            out.extend_from_slice(lit);
+        }
+    }
+    Ok(out)
+}
+
+/// A ladder's rung before the one being taken (`prepare_with_head`): its
+/// checkpoint, its pages and its header as encoded.
+pub struct RungBase<'a> {
+    pub id: CheckpointId,
+    pub pages: usize,
+    pub head: &'a [u8],
+}
+
+/// A rung's flag: the font map's parsed table (`mapfile::State::fms`, 8 MB
+/// encoded, most of a rung's header) is the rung's before, and left out.
+pub const RUNG_SAME_MAP: u8 = 1;
+
+/// The parsed font map table as encoded (entries and both trees).
+fn fms_bytes(t: &crate::pdftex::fmtable::FmTable) -> Vec<u8> {
+    let mut v = vec![];
+    t.entries().enc(&mut v);
+    t.tfm_tree().enc(&mut v);
+    t.ps_tree().enc(&mut v);
+    v
+}
+
 /// A read of the journal between S₀ and S₁: `system::FileRead` without its
 /// content (path, hash, signature, (closed_at, written_before, stamp, size)).
 pub type Read = (
@@ -247,6 +353,18 @@ pub struct Input<'a> {
     pub reloc: RelocParts,
     pub clock: (i64, i32),
     pub first_line: &'a [u8],
+    /// Lane REOPEN: a ladder's rung before this one, of the same run: the
+    /// chunks are those that differ from its, the header a difference from
+    /// its.
+    pub base: Option<RungBase<'a>>,
+    /// Lane REOPEN: a ladder's rung holds the line journals of its whole
+    /// interval, from the rung before (S₀ for the first) to it
+    /// (`Globals::lines_between`), not only its checkpoint's: a reopen
+    /// loads the rungs as the old run's checkpoints with nothing run
+    /// between them, and the convergence rules that ask what the old run
+    /// read later (`crate::lineshift`'s moved lines, OBJ-RENUMBER's rows,
+    /// `objrows::first_touch`) read them there (`incr::Session::load_s1`).
+    pub lines: Option<crate::lineshift::Rec>,
 }
 
 /// The byte range of the space's region `name`.
@@ -261,8 +379,18 @@ fn region(g: &Globals, name: &str) -> std::ops::Range<usize> {
 /// Take S₁ out of the engine for writing (`super::s0write` writes it), on
 /// the engine's thread. `Err` says why there is none.
 pub fn prepare(g: &mut Globals, i: Input) -> Result<S0Image, String> {
+    prepare_with_head(g, i).map(|(img, _)| img)
+}
+
+/// [`prepare`], with the header as encoded (a ladder's next rung is stored
+/// as a difference from it: `RungBase::head`).
+pub fn prepare_with_head(g: &mut Globals, i: Input) -> Result<(S0Image, Vec<u8>), String> {
     let rec0 = g.record_of(i.s0_id)?;
     let mut rec = g.record_of(i.id)?;
+    if let Some(l) = i.lines {
+        rec.lines.here = l.here;
+        rec.lines.objs = l.objs;
+    }
     if rec.effects_len != 0 {
         return Err("an external command ran before it".into());
     }
@@ -454,6 +582,14 @@ pub fn prepare(g: &mut Globals, i: Input) -> Result<S0Image, String> {
             .collect()
     };
     let view = g.arena.view_at(i.id)?;
+    // (a rung over the one before: its chunks as that rung's file holds
+    // them, the side table blanked)
+    let base_view = match &i.base {
+        Some(b) if b.pages < i.pages => Some(g.arena.view_at(b.id)?),
+        Some(_) => return Err("no page checkpoint after the rung before".into()),
+        None => None,
+    };
+    let mut bbuf = [0u8; CHUNK_BYTES];
     let mut places: Vec<(Vec<u8>, u32, u32)> = vec![];
     let mut place_at: HashMap<(Vec<u8>, u32, u32), u32> = HashMap::new();
     let mut side: Vec<(u64, u32)> = vec![];
@@ -505,7 +641,18 @@ pub fn prepare(g: &mut Globals, i: Input) -> Result<S0Image, String> {
                 w.fill(0);
             }
         }
-        if c < scalar_chunks || !s0.same(c, &buf) {
+        let differs = match &base_view {
+            Some(bv) => {
+                bbuf.copy_from_slice(bv.chunk(c));
+                if hi > side_r.start && lo < side_r.end {
+                    let (a, b) = (side_r.start.max(lo), side_r.end.min(hi));
+                    bbuf[a - lo..b - lo].fill(0);
+                }
+                bbuf != buf
+            }
+            None => !s0.same(c, &buf),
+        };
+        if c < scalar_chunks || differs {
             chunks.push(c as u32);
         }
     }
@@ -526,6 +673,17 @@ pub fn prepare(g: &mut Globals, i: Input) -> Result<S0Image, String> {
         }
     }
     drop(view);
+    drop(base_view);
+    // (a rung over the one before: the font map's table left out when it
+    // is that rung's)
+    let mut flags = 0u8;
+    if let Some(b) = &i.base {
+        let rb = g.record_of(b.id)?;
+        if fms_bytes(&rb.cstate.fonts.map.fms) == fms_bytes(&rec.cstate.fonts.map.fms) {
+            rec.cstate.fonts.map.fms = Default::default();
+            flags |= RUNG_SAME_MAP;
+        }
+    }
     // (as S₀'s: a process that opens S₁ has its own read-set, empty; the
     // run it took from S₀ is another, `Dorm::epoch` 0)
     rec.rs = 0;
@@ -550,16 +708,176 @@ pub fn prepare(g: &mut Globals, i: Input) -> Result<S0Image, String> {
         reloc: i.reloc,
         sizes: (g.arena.len_bytes() as u64, g.arena.scalar_bytes() as u64),
     };
+    let mut hb = vec![];
+    head.enc(&mut hb);
     let mut h = vec![];
-    MAGIC.to_vec().enc(&mut h);
-    head.enc(&mut h);
-    Ok(S0Image {
-        head: h,
-        tail: Box::new(|_| {}),
-        chunks,
-        data,
-        all: true,
-    })
+    match &i.base {
+        Some(b) => {
+            RUNG_MAGIC.to_vec().enc(&mut h);
+            (b.pages as u64).enc(&mut h);
+            flags.enc(&mut h);
+            crate::persist::hash128(&hb).enc(&mut h);
+            self::delta(b.head, &hb).enc(&mut h);
+        }
+        None => {
+            MAGIC.to_vec().enc(&mut h);
+            h.extend_from_slice(&hb);
+        }
+    }
+    if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() {
+        let sz = |f: &dyn Fn(&mut Vec<u8>)| {
+            let mut v = vec![];
+            f(&mut v);
+            v.len()
+        };
+        let (hd, c) = (&head, &head.rec.cstate);
+        eprintln!(
+            "flashtex-host: S1 header parts: key {} rec {} (utils {} vf {} avl {} fonts {} out {} img {}) outputs {} reads {} places {} side {}",
+            sz(&|v| hd.key.enc(v)),
+            sz(&|v| hd.rec.enc(v)),
+            sz(&|v| c.utils.enc(v)),
+            sz(&|v| c.vf.enc(v)),
+            sz(&|v| c.avl.enc(v)),
+            sz(&|v| c.fonts.enc(v)),
+            sz(&|v| c.out.enc(v)),
+            sz(&|v| c.img.enc(v)),
+            sz(&|v| hd.outputs.enc(v)),
+            sz(&|v| hd.reads.enc(v)),
+            sz(&|v| hd.places.enc(v)),
+            sz(&|v| hd.side.enc(v)),
+        );
+        eprintln!(
+            "flashtex-host: S1 at page {}: header {} bytes, {} chunks, over {:?}, flags {flags}",
+            i.pages,
+            h.len(),
+            chunks.len(),
+            i.base.as_ref().map(|b| b.pages)
+        );
+    }
+    Ok((
+        S0Image {
+            head: h,
+            tail: Box::new(|_| {}),
+            chunks,
+            data,
+            all: true,
+        },
+        hb,
+    ))
+}
+
+/// Lane REOPEN: whether the S₁ ladder is stored and opened
+/// (`FLASHTEX_S1_LADDER`: `off` or `0` no, `auto` or a page count yes;
+/// unset: [`LADDER_DEFAULT`], `auto`, which stores none below
+/// [`LADDER_MIN_PAGES`]).
+pub fn ladder_on() -> bool {
+    match std::env::var("FLASHTEX_S1_LADDER").as_deref() {
+        Ok("off") | Ok("0") => false,
+        Ok(_) => true,
+        Err(_) => LADDER_DEFAULT,
+    }
+}
+
+/// The ladder unless `FLASHTEX_S1_LADDER` says otherwise.
+pub const LADDER_DEFAULT: bool = true;
+
+/// `auto`: no ladder for a document shorter than this. A reopen from a
+/// ladder costs more than one from S₁ alone (each rung is read, checked and
+/// loaded) and gains only when an edit would otherwise wait behind the
+/// re-typesetting of many pages: an arXiv paper's 51 pages lost (8.0 G
+/// instructions to open and 0.40 G to the edited page against 3.0 G and
+/// 0.35 G), *Infinite Descent ×2*'s 1,140 won (21 G and 27.5 G against
+/// 2.1 G and a 467 G compile, the edited page 4.6 s after the key against
+/// 55.6 s). Between them it is not measured.
+pub const LADDER_MIN_PAGES: usize = 200;
+
+/// `auto`: about this many rungs, at least [`LADDER_MIN_SPACING`] pages
+/// apart.
+pub const LADDER_RUNGS: usize = 12;
+pub const LADDER_MIN_SPACING: usize = 20;
+
+/// The pages between the ladder's rungs for a document of `total` pages
+/// (`None`: no ladder).
+pub fn ladder_spacing(total: usize) -> Option<usize> {
+    if !ladder_on() {
+        return None;
+    }
+    if let Some(n) = std::env::var("FLASHTEX_S1_LADDER")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+    {
+        return Some(n);
+    }
+    (total >= LADDER_MIN_PAGES).then(|| total.div_ceil(LADDER_RUNGS).max(LADDER_MIN_SPACING))
+}
+
+/// The file of the ladder's rung after `page` pages, beside S₁'s at `s1`.
+pub fn rung_path(s1: &std::path::Path, page: usize) -> std::path::PathBuf {
+    s1.with_extension(format!("s1r{page:06}"))
+}
+
+/// The ladder's files beside S₁'s at `s1`, in page order.
+fn ladder_files(s1: &std::path::Path) -> Vec<(usize, std::path::PathBuf)> {
+    let (Some(dir), Some(stem)) = (s1.parent(), s1.file_stem().and_then(|s| s.to_str())) else {
+        return vec![];
+    };
+    let pre = format!("{stem}.s1r");
+    let mut v: Vec<(usize, std::path::PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let k = name.strip_prefix(&pre)?.parse::<usize>().ok()?;
+            Some((k, e.path()))
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Remove the ladder's rungs after `page` pages (those of a later save are
+/// written over the last that stays).
+pub fn remove_ladder_after(s1: &std::path::Path, page: usize) {
+    for (k, p) in ladder_files(s1) {
+        if k > page {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// The ladder stored beside S₁'s at `s1`, read (`None`: there is none).
+/// A rung whose font map table is its rung before's takes it from there;
+/// one whose rung before is not read ends the ladder (it and those after:
+/// each is stored over the one before).
+pub fn read_ladder(s1: &std::path::Path) -> Option<Result<Vec<File>, String>> {
+    let v = ladder_files(s1);
+    if v.is_empty() {
+        return None;
+    }
+    let mut out: Vec<File> = Vec::with_capacity(v.len());
+    let mut prev: Option<Vec<u8>> = None;
+    for (_, p) in &v {
+        let base = out.last().map(|b| b.head.pages).zip(prev.as_deref());
+        let (mut f, hb) = match File::read_over(&p.to_string_lossy(), base) {
+            Ok(x) => x,
+            Err(e) if out.is_empty() => return Some(Err(e)),
+            Err(_) => break,
+        };
+        prev = Some(hb);
+        if f.map_owed {
+            match out.last().filter(|b| b.head.pages == f.base && !b.map_owed) {
+                Some(b) => {
+                    f.head.rec.cstate.fonts.map.fms = b.head.rec.cstate.fonts.map.fms.clone();
+                    f.map_owed = false;
+                }
+                None => break,
+            }
+        }
+        out.push(f);
+    }
+    Some(Ok(out))
 }
 
 /// An S₁ file, read and mapped.
@@ -568,36 +886,83 @@ pub struct File {
     pub head: Head,
     present: Vec<u32>,
     at: Vec<usize>,
+    /// Lane REOPEN: 0, or a ladder's rung stored over the rung of `base`
+    /// pages before it (`RUNG_MAGIC`).
+    pub base: u64,
+    /// `RUNG_SAME_MAP`: its font map table is still to be taken from the
+    /// rung before (`read_ladder`).
+    map_owed: bool,
 }
 
 impl File {
     pub fn read(path: &str) -> Result<File, String> {
+        Self::read_over(path, None).map(|(f, _)| f)
+    }
+
+    /// [`read`](Self::read), for a ladder (lane REOPEN): `base`, the rung
+    /// before's pages and header as encoded, over which this rung's
+    /// header is stored (`RUNG_MAGIC`; `None`: the first rung, stored
+    /// whole). With this rung's header as encoded, for the next.
+    pub fn read_over(path: &str, base: Option<(u64, &[u8])>) -> Result<(File, Vec<u8>), String> {
         let map = MappedFile::open(path)?;
-        let (head, present, pages, data_off) = {
+        let (head, present, pages, data_off, base, flags, hb) = {
             let bytes = map.bytes();
             let hlen =
                 u64::from_le_bytes(bytes.get(..8).ok_or("not an S1 file")?.try_into().unwrap())
                     as usize;
             let mut r = Reader::new(bytes.get(8..8 + hlen).ok_or("S1 file truncated")?);
-            if Vec::<u8>::dec(&mut r)? != MAGIC {
+            let magic = Vec::<u8>::dec(&mut r)?;
+            let (b, flags, head, hb) = if magic == MAGIC {
+                let start = r.pos;
+                let head = Head::dec(&mut r)?;
+                let hb = match base {
+                    Some(_) => return Err("a ladder's rung stored whole after the first".into()),
+                    None => r.buf[start..r.pos].to_vec(),
+                };
+                (0, 0, head, hb)
+            } else if magic == RUNG_MAGIC {
+                let b = u64::dec(&mut r)?;
+                let flags = u8::dec(&mut r)?;
+                let hash = <[u64; 2]>::dec(&mut r)?;
+                let ops = Vec::<DeltaOp>::dec(&mut r)?;
+                let (bp, bh) = base.ok_or("an S1 rung without the rung before")?;
+                if b == 0 || b != bp {
+                    return Err("an S1 rung over another than the rung before".into());
+                }
+                let hb = undelta(bh, &ops)?;
+                if crate::persist::hash128(&hb) != hash {
+                    return Err("an S1 rung's header does not make up".into());
+                }
+                let mut hr = Reader::new(&hb);
+                let head = Head::dec(&mut hr)?;
+                if hr.pos != hb.len() {
+                    return Err("an S1 rung's header is longer than its record".into());
+                }
+                (b, flags, head, hb)
+            } else {
                 return Err("not an S1 file".into());
-            }
-            let head = Head::dec(&mut r)?;
+            };
+            let base = b;
             let present = Vec::<u32>::dec(&mut r)?;
             let pages = Vec::<u32>::dec(&mut r)?;
             let data_off = (8 + hlen).next_multiple_of(S0_PAGE);
             if bytes.len() < data_off + pages.len() * S0_PAGE {
                 return Err("S1 file truncated".into());
             }
-            (head, present, pages, data_off)
+            (head, present, pages, data_off, base, flags, hb)
         };
         let at = chunk_offsets(&present, &pages, data_off)?;
-        Ok(File {
-            map,
-            head,
-            present,
-            at,
-        })
+        Ok((
+            File {
+                map,
+                head,
+                present,
+                at,
+                base,
+                map_owed: flags & RUNG_SAME_MAP != 0,
+            },
+            hb,
+        ))
     }
 
     /// Whether S₁ is what a full run reaches from S₀ (`s0`, whose key the
@@ -654,6 +1019,41 @@ impl File {
     /// record. The caller applies `head.reloc`, extends the journal and
     /// takes the checkpoint.
     pub fn load_into(&self, g: &mut Globals, s0: CheckpointId) -> Result<(), String> {
+        self.load_into_with(g, s0, true)
+    }
+
+    /// [`load_into`](Self::load_into), the PDF left as it is unless `pdf`
+    /// (a rung of a ladder below its last: the PDF on disk holds the old
+    /// run's bytes past this rung's length, which the last rung's load cuts
+    /// at its own; `check` verified its prefix for every rung).
+    pub fn load_into_with(
+        &self,
+        g: &mut Globals,
+        s0: CheckpointId,
+        pdf: bool,
+    ) -> Result<(), String> {
+        if self.base != 0 || self.map_owed {
+            return Err("an S1 rung stored over another, loaded alone".into());
+        }
+        let bytes = self.map.bytes();
+        let chunks: Vec<(u32, &[u8])> = self
+            .present
+            .iter()
+            .zip(&self.at)
+            .map(|(&c, &o)| (c, &bytes[o..o + CHUNK_BYTES]))
+            .collect();
+        self.load_chunks(g, s0, pdf, &chunks)
+    }
+
+    /// [`load_into_with`](Self::load_into_with) with the space's chunks
+    /// given (each `CHUNK_BYTES`, as over S₀'s file).
+    fn load_chunks(
+        &self,
+        g: &mut Globals,
+        s0: CheckpointId,
+        pdf: bool,
+        chunks: &[(u32, &[u8])],
+    ) -> Result<(), String> {
         let h = &self.head;
         let mut rec = h.rec.clone();
         // The image table, when no image was read between S₀ and S₁: S₀'s
@@ -671,13 +1071,11 @@ impl File {
         if (g.arena.len_bytes() as u64, g.arena.scalar_bytes() as u64) != h.sizes {
             return Err("S1 was saved with another word-space layout".into());
         }
-        if self.present.iter().any(|&c| c as usize >= g.arena.chunks()) {
+        if chunks.iter().any(|&(c, _)| c as usize >= g.arena.chunks()) {
             return Err("S1 file: a chunk outside the space".into());
         }
-        let bytes = self.map.bytes();
-        for (&c, &o) in self.present.iter().zip(&self.at) {
-            g.arena
-                .write_through(c as usize * CHUNK_BYTES, &bytes[o..o + CHUNK_BYTES]);
+        for &(c, d) in chunks {
+            g.arena.write_through(c as usize * CHUNK_BYTES, d);
         }
         for &(off, p) in &h.side {
             let (name, line, col) = h
@@ -694,6 +1092,7 @@ impl File {
         for (p, len, d, _) in &h.outputs {
             match d {
                 Some(d) => std::fs::write(p, d).map_err(|e| format!("{p}: {e}"))?,
+                None if !pdf => continue,
                 None => std::fs::OpenOptions::new()
                     .write(true)
                     .open(p)
@@ -719,6 +1118,79 @@ impl File {
         // (`restore_ext` left placeholders for the opens)
         system::truncate_opens(0);
         system::append_opens(&h.opens);
+        Ok(())
+    }
+
+    /// Lane REOPEN (S₁ ladder): put the state of `chain`'s last rung into
+    /// `g`, which holds S₀ (`s0`) or a rung before it (loaded so and
+    /// checkpointed). `chain` is the ladder up to it, the first stored over
+    /// S₀ and each later one over the one before (`base`): a chunk is the
+    /// newest rung's that holds it, else S₀ file's. Every chunk written
+    /// since S₀ that none holds goes back to S₀'s value first, so that the
+    /// space is what a load of that rung alone over S₀ gives, whatever an
+    /// earlier rung's load and position corrections wrote.
+    pub fn load_chain(
+        chain: &[File],
+        g: &mut Globals,
+        s0: CheckpointId,
+        pdf: bool,
+    ) -> Result<(), String> {
+        let last = chain.last().ok_or("no rung")?;
+        if chain.iter().any(|f| f.map_owed) {
+            return Err("a rung whose font map table was not taken from the one before".into());
+        }
+        if chain[0].base != 0 || chain.windows(2).any(|w| w[1].base != w[0].head.pages) {
+            return Err("a ladder whose rungs are not stored each over the one before".into());
+        }
+        let mut eff: std::collections::BTreeMap<u32, &[u8]> = std::collections::BTreeMap::new();
+        for f in chain {
+            let bytes = f.map.bytes();
+            for (&c, &o) in f.present.iter().zip(&f.at) {
+                eff.insert(c, &bytes[o..o + CHUNK_BYTES]);
+            }
+        }
+        let resets: Vec<(usize, Vec<u8>)> = {
+            let v = g.arena.view_at(s0)?;
+            v.written_since()
+                .iter()
+                .filter(|c| !eff.contains_key(c))
+                .map(|&c| (c as usize, v.chunk(c as usize).to_vec()))
+                .collect()
+        };
+        for (c, d) in resets {
+            g.arena.write_through(c * CHUNK_BYTES, &d);
+        }
+        let chunks: Vec<(u32, &[u8])> = eff.into_iter().collect();
+        last.load_chunks(g, s0, pdf, &chunks)
+    }
+
+    /// Lane REOPEN: whether this rung is a later checkpoint of the same run
+    /// as `prev` (the same S₀ file, page count and history up to `prev`):
+    /// `Err` says why not.
+    pub fn extends(&self, prev: &File) -> Result<(), String> {
+        let (h, p) = (&self.head, &prev.head);
+        if self.base != p.pages {
+            return Err("a rung not stored over the one before".into());
+        }
+        if h.s0_tag != p.s0_tag || h.s0_data != p.s0_data || h.key.build != p.key.build {
+            return Err("a rung over another S0".into());
+        }
+        if h.total != p.total || h.pages <= p.pages {
+            return Err("a rung of another run".into());
+        }
+        if h.frames.get(..p.frames.len()) != Some(&p.frames[..]) {
+            return Err("a rung whose pages differ from the one before".into());
+        }
+        let same_read = |a: &Read, b: &Read| a.0 == b.0 && a.1 == b.1 && a.3 == b.3;
+        let reads_prefix = h.reads.len() >= p.reads.len()
+            && h.reads.iter().zip(&p.reads).all(|(a, b)| same_read(a, b));
+        if !reads_prefix
+            || h.lookups.get(..p.lookups.len()) != Some(&p.lookups[..])
+            || h.outs.get(..p.outs.len()) != Some(&p.outs[..])
+            || h.opens.get(..p.opens.len()) != Some(&p.opens[..])
+        {
+            return Err("a rung whose journal differs from the one before".into());
+        }
         Ok(())
     }
 
@@ -791,12 +1263,20 @@ impl File {
     /// [`journal_reads`](Self::journal_reads)), appended to `j` (S₀'s, as
     /// `incr::Session::open_s0` rebuilds it).
     pub fn extend_journal(&self, j: &mut ReadLog, reads: Vec<FileRead>) {
+        self.extend_journal_after(j, reads, None)
+    }
+
+    /// [`extend_journal`](Self::extend_journal) past `prev`'s entries (a
+    /// ladder's rung before, whose entries `j` holds): `reads` are this
+    /// rung's past `prev`'s.
+    pub fn extend_journal_after(&self, j: &mut ReadLog, reads: Vec<FileRead>, prev: Option<&File>) {
         let h = &self.head;
+        let (nl, no) = prev.map_or((0, 0), |p| (p.head.lookups.len(), p.head.outs.len()));
         for f in reads {
             j.mark_seen(&f.path);
             j.files_mut().push(f);
         }
-        for (name, fmt, must, found) in &h.lookups {
+        for (name, fmt, must, found) in &h.lookups[nl..] {
             j.lookups_mut().push(system::Lookup {
                 name: name.clone(),
                 format: crate::resolver::Format::all()[*fmt as usize],
@@ -804,7 +1284,60 @@ impl File {
                 found: found.clone(),
             });
         }
-        j.outputs.extend(h.outs.iter().cloned());
+        j.outputs.extend(h.outs[no..].iter().cloned());
         j.dirs = h.key.dirs.clone();
+    }
+}
+
+#[cfg(test)]
+mod delta_tests {
+    use super::{delta, undelta};
+
+    /// A header stored as a difference makes up the header again, whatever
+    /// the edits between the two (insertions shift every later byte).
+    #[test]
+    fn a_difference_makes_up_the_header() {
+        let mut x: u64 = 0x9e3779b97f4a7c15;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for case in 0..60 {
+            let n = (rnd() % 20_000) as usize + case;
+            let base: Vec<u8> = (0..n).map(|_| (rnd() % 7) as u8).collect();
+            let mut new = base.clone();
+            for _ in 0..(rnd() % 12) {
+                let at = if new.is_empty() {
+                    0
+                } else {
+                    (rnd() as usize) % new.len()
+                };
+                match rnd() % 3 {
+                    0 => {
+                        let k = (rnd() % 300) as usize;
+                        let ins: Vec<u8> = (0..k).map(|_| rnd() as u8).collect();
+                        new.splice(at..at, ins);
+                    }
+                    1 => {
+                        let k = ((rnd() % 300) as usize).min(new.len() - at);
+                        new.drain(at..at + k);
+                    }
+                    _ if !new.is_empty() => new[at] ^= 0x5a,
+                    _ => {}
+                }
+            }
+            let ops = delta(&base, &new);
+            assert_eq!(undelta(&base, &ops).unwrap(), new, "case {case}");
+            if new == base && n >= 64 {
+                assert!(
+                    ops.iter().all(|o| o.2.is_empty()),
+                    "case {case}: all copies"
+                );
+            }
+        }
+        assert_eq!(undelta(b"", &delta(b"", b"abc")).unwrap(), b"abc");
+        assert_eq!(undelta(b"abc", &delta(b"abc", b"")).unwrap(), b"");
     }
 }

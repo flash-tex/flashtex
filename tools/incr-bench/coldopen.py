@@ -4,7 +4,7 @@ DESIGN.md §1.2 "Opening": the visible page <= 1 s after open, the rest streamin
 initial compile as fast as after it).
 
     coldopen.py ENGINE DOCDIR MAIN OUT.jsonl [--reps N] [--viewport P] [--edit-at-ms MS --edit-line N
-        [--edit-file F] [--edit-viewport]] [--keep-aux] [--keep-s0] [--wait-s1 S] [--host-arg ARG]... [--tag TAG]
+        [--edit-file F] [--edit-viewport] [--edit-from-rep N]] [--keep-aux] [--keep-s0] [--wait-s1 S [--wait-s1-count N]] [--host-arg ARG]... [--tag TAG]
 
 Each rep: a fresh copy of DOCDIR (its output directory empty unless --keep-aux, which keeps the
 previous rep's output as a reopen from the project's last copy would), a fresh host
@@ -51,10 +51,14 @@ def main():
     ap.add_argument('--edit-line', type=int)
     ap.add_argument('--edit-file')
     ap.add_argument('--edit-viewport', action='store_true')
+    ap.add_argument('--edit-from-rep', type=int, default=0,
+                    help="send the keystroke only in this rep and later (with --keep-aux --keep-s0: a reopen, then the edit)")
     ap.add_argument('--keep-aux', action='store_true')
     ap.add_argument('--keep-s0', action='store_true',
                     help="one S0 cache for every rep, as the app's persists across launches: with --keep-aux, "
                          "rep 0 is a cold open and the later reps reopen from the persisted S0")
+    ap.add_argument('--wait-s1-count', type=int, default=1,
+                    help="with --wait-s1: wait for this many S1 saves (2: the save after an edit too)")
     ap.add_argument('--wait-s1', type=float, default=0,
                     help="leave each rep's host idle until it stored S1 (at most this many seconds)")
     ap.add_argument('--external-tools')
@@ -82,7 +86,7 @@ def main():
                    '--main', a.main, '--output-dir', f'{work}/out']
             if a.viewport is not None:
                 cmd += ['--viewport', str(a.viewport)]
-            if a.edit_at_ms is not None:
+            if a.edit_at_ms is not None and rep >= a.edit_from_rep:
                 cmd += ['--edit-at-ms', str(a.edit_at_ms), '--edit-line', str(a.edit_line)]
                 if a.edit_file:
                     cmd += ['--edit-file', a.edit_file]
@@ -93,7 +97,7 @@ def main():
             l0 = load1()
             p = subprocess.run(cmd, capture_output=True, text=True)
             end = time.time() + a.wait_s1
-            while a.wait_s1 and not h.s1 and time.time() < end:
+            while a.wait_s1 and len(h.s1) < a.wait_s1_count and time.time() < end:
                 time.sleep(0.1)
             s1_save = list(h.s1)
             rss = h.stop()
@@ -116,7 +120,8 @@ def main():
                   f"done {r['done_ms']:.0f} ms, passes {r['passes_all']} {r['pass_modes_all']}, s1 {r.get('s1')}, "
                   f"{r['instr_g_all']} G instr"
                   + (f", edit page {r.get('edited_page')} in {r.get('edited_page_ms')} ms (open at page "
-                     f"{r.get('open_pages_then')}, pass {r.get('open_pass_then')})" if a.edit_at_ms is not None else ''),
+                     f"{r.get('open_pages_then')}, pass {r.get('open_pass_then')})"
+                     if a.edit_at_ms is not None and rep >= a.edit_from_rep else ''),
                   flush=True)
             keep = os.path.join(tmp, 'kept-out')
             if os.path.exists(keep):

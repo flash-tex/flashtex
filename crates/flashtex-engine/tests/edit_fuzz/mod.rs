@@ -460,6 +460,45 @@ pub trait FuzzHost {
     /// The scratch compile of the copy (`tools`: it runs the external
     /// tools; its first compile must say `cold`).
     fn scratch(&self, proj: &Path, out: &Path, main: &str, tools: bool) -> CompileRequest;
+    /// Lane REOPEN: a host that stores its S₀/S₁ (and ladder) in `cache`,
+    /// for a fuzz that reopens the document in a new one after the
+    /// baseline compiles (`None`: no reopen).
+    fn start_cached(&self, _tag: &str, _cache: &Path) -> Option<(Box<dyn std::any::Any>, PathBuf)> {
+        None
+    }
+}
+
+/// Lane REOPEN: the step before which a reopen fuzz reopens the document
+/// again.
+const REOPEN_AGAIN_AT: usize = 4;
+
+/// Lane REOPEN: wait (at most 60 s) until the host idle after its compiles
+/// has stored what it stores in `cache`: S₁'s ladder (or S₁) whole, no
+/// writer's file left; or nothing more comes.
+fn wait_stored(cache: &Path) {
+    let t0 = Instant::now();
+    let names = || -> Vec<String> {
+        std::fs::read_dir(cache)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    // (S₁ is saved once the host has been idle for 2 s)
+    std::thread::sleep(Duration::from_millis(2500));
+    let mut last = names();
+    while t0.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(500));
+        let now = names();
+        let writing = now.iter().any(|n| n.ends_with(".tmp"));
+        let stored = now.iter().any(|n| n.contains(".s1"));
+        if !writing && now == last && (stored || t0.elapsed() > Duration::from_secs(10)) {
+            return;
+        }
+        last = now;
+    }
 }
 
 /// A directory of this process's own, `$TMPDIR/<prefix>-<pid>-<nanos>-<n>`.
@@ -1978,7 +2017,14 @@ fn fuzz_replay(
     let (proj, out) = (base.join("a/proj"), base.join(outdir("a")));
     copy_dir(src, &proj);
     std::fs::create_dir_all(&out).unwrap();
-    let host = fh.start(&format!("fz{tag}"), false);
+    let cache = base.join("s0cache");
+    let _ = std::fs::create_dir_all(&cache);
+    let cached = fh.start_cached(&format!("fz{tag}"), &cache);
+    let reopen = cached.is_some();
+    let mut host = match cached {
+        Some(h) => h,
+        None => fh.start(&format!("fz{tag}"), false),
+    };
     let scratch = fh.start(&format!("fzs{tag}"), true);
     let selftest: Option<usize> = std::env::var("FLASHTEX_FUZZ_SELFTEST")
         .ok()
@@ -2022,6 +2068,27 @@ fn fuzz_replay(
             ));
         }
         fuzz_compare(fh, &scratch.1, &view, &base, main, tools).map_err(|e| (0, e))?;
+        // Lane REOPEN: the document reopened in a new host from what the
+        // first stored, as by the app after a restart, before the steps.
+        if reopen {
+            let _ = c.bye();
+            wait_stored(&cache);
+            host = fh.start_cached(&format!("fz{tag}r"), &cache).unwrap();
+            c = Client::connect(&host.1).unwrap();
+            view = View::default();
+            id += 1;
+            let (mode, o, _) = fuzz_cycle(&mut c, &mut view, &request(id), tools);
+            if std::env::var_os("FLASHTEX_FUZZ_TRACE").is_some() {
+                eprintln!(
+                    "edit fuzz:   {tag} reopen: {mode} {} s1 {:?} {:?}",
+                    o.done.str_field("status").unwrap_or("?"),
+                    o.done.int_field("s1_pages"),
+                    o.done.get("s1_error").map(|e| e.to_string())
+                );
+            }
+            fuzz_compare(fh, &scratch.1, &view, &base, main, tools)
+                .map_err(|e| (0, format!("the reopen: {e}")))?;
+        }
         // (rescanned each step: FLASHTEX_FUZZ_REAL adds and removes files)
         let read_all = || -> Vec<(String, String)> {
             fuzz_sources(&proj, main)
@@ -2043,6 +2110,29 @@ fn fuzz_replay(
         // (the first message of a compile in flight, already read)
         let mut started = None;
         for (k, s) in steps.iter().enumerate() {
+            // Lane REOPEN: reopened again before the fifth step, from what
+            // the reopened host stored after its edits (an idle save keeps
+            // the ladder's rungs before the edited pages and writes the
+            // rest over them)
+            if reopen && k == REOPEN_AGAIN_AT && steps.len() > k {
+                let _ = c.bye();
+                wait_stored(&cache);
+                host = fh.start_cached(&format!("fz{tag}m"), &cache).unwrap();
+                c = Client::connect(&host.1).unwrap();
+                view = View::default();
+                id += 1;
+                let (mode, o, _) = fuzz_cycle(&mut c, &mut view, &request(id), tools);
+                if std::env::var_os("FLASHTEX_FUZZ_TRACE").is_some() {
+                    eprintln!(
+                        "edit fuzz:   {tag} reopen again: {mode} {} s1 {:?} {:?}",
+                        o.done.str_field("status").unwrap_or("?"),
+                        o.done.int_field("s1_pages"),
+                        o.done.get("s1_error").map(|e| e.to_string())
+                    );
+                }
+                fuzz_compare(fh, &scratch.1, &view, &base, main, tools)
+                    .map_err(|e| (k, format!("the reopen before step {}: {e}", k + 1)))?;
+            }
             id += 1;
             // (kept for the compile after one in flight: `fuzz_compare`)
             if !in_flight {
