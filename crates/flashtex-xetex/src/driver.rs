@@ -71,7 +71,30 @@ pub fn command(argv: &[String]) -> Command {
 }
 
 /// Run the engine with `argv` (as the process got it) and exit.
+///
+/// The run has a thread of its own with a large stack: TeX's `expand`
+/// recurses up to `expand_depth` (10000) levels before it stops with `TeX
+/// capacity exceeded`, and with the token routines inlined into it
+/// (`web2rust-default.args`) a level needs more than a main thread's 8 MB
+/// allow for 10000 (it overflowed near 7000; `tests/expand_depth.rs`). An
+/// unoptimised build (the tests' debug profile) needs about 60 KB a level,
+/// so 1 GB, which is address space: only the pages a run touches are
+/// memory.
 pub fn run(argv: Vec<String>) -> ! {
+    let engine = std::thread::Builder::new()
+        .name("xetex".into())
+        .stack_size(1 << 30)
+        .spawn(move || run_here(argv))
+        .expect("start the engine thread");
+    // `run_here` ends the process; a panic goes on as the same panic.
+    match engine.join() {
+        Ok(()) => std::process::exit(0),
+        Err(p) => std::panic::resume_unwind(p),
+    }
+}
+
+/// [`run`] on the current thread.
+fn run_here(argv: Vec<String>) -> ! {
     // A child of `flashtex-host-unicode` ends with it (`host::proc`).
     #[cfg(unix)]
     crate::host::proc::watch_lifeline();

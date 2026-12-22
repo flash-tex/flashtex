@@ -30,6 +30,7 @@
 
 pub mod agl;
 pub mod cffcid;
+pub mod cffsimple;
 pub mod cmap;
 pub mod content;
 pub mod doc;
@@ -41,9 +42,12 @@ pub mod num;
 pub mod page;
 pub mod pdf;
 pub mod pdfobj;
+pub mod pkfont;
 pub mod special;
 pub mod t1char;
 pub mod tounicode;
+pub mod ttsimple;
+pub mod ttsubset;
 pub mod type1c;
 pub mod vf;
 

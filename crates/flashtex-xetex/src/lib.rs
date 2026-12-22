@@ -44,6 +44,7 @@ pub use flashtex_xetex_teckit as teckit;
 
 pub mod ckpt;
 pub mod conv;
+pub mod csindex;
 pub mod diag;
 pub mod dlsource;
 pub mod dormant;
@@ -67,6 +68,8 @@ pub mod s0file;
 pub mod state;
 pub mod statediff;
 pub mod system;
+pub mod ucnv;
+mod ucnv_sbcs;
 mod undefined;
 pub mod xetex_ext;
 

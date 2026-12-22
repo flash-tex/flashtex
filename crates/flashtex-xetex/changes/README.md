@@ -42,6 +42,7 @@ In order:
 | `web2c-run.ch` | How a run is set up and reports itself (the pdfTeX engine's `web2c-run.ch`): texmf.cnf values, `-interaction`, file:line:error, `-halt-on-error`, the status lines (a TCX file is "ignored", as xetex.ch says), `%&format`, `-jobname`, `\write18` (the command made UTF-8), `openin_any`/`openout_any`, `-output-comment`, `-no-pdf`; no TCX tables in the format and no pdfTeX banner. |
 | `displaylist.ch` | The display list's source map (the pdfTeX engine's `displaylist.ch`): `dl_new_node` at every node allocation, `dl_copy` for copies and merged native words, `dl_hyph_begin`/`dl_hyph_end` around a hyphenation attempt (native-word preparation included), `dl_token_begin`/`dl_token_end` around allocations that are never shipped, `dl_node` as `hlist_out`/`vlist_out` output each node; bodies in `src/dlsource.rs`. |
 | `undefined.ch` | Inputs on which TeX Live's xetex reads through a null pointer and crashes (undefined behaviour, DESIGN.md section 13): the run stops as a fatal error instead (the line "FlashTeX: internal error avoided (TeX Live xetex crashes here)", then `! Emergency stop.`; the line is printed by `src/undefined.rs` so that no pool string is added). One case so far: `\XeTeXinterwordspaceshaping`'s `width(font_glue[main_f])` before the font has a space glue (#2391). |
+| `throughput.ch` | Faster routines that compute exactly what xetex.web's do (the pdfTeX engine's `throughput.ch` [1] and [3], each with its proof of identity): `get_next`'s external-file part out of line (`get_next_file`), a fast path for a token list's next token, inlined into the callers (`--inline get_next=always`), the rest in `get_next_slow`; tokens of token lists read in place by `pass_text`, `macro_call` and `scan_toks`; and a direct-mapped index in front of `id_lookup`'s chain walk for names of BMP characters (`src/csindex.rs`). |
 | `diagnostics.ch` | The diagnostics side channel (the pdfTeX engine's `diagnostics.ch`, `diag-v1`): `print_err` marks where a message starts in the captured terminal; `error` hands over the message, the input stack (every level, with the column of the bottom file level's split), the help lines or `\errhelp`; the overfull/underfull box reports of `hpack` and `vpackage` (the box's first and last character, from the source map's side table); `\def` (definition sites); `write_out`'s `\write`s to the terminal (LaTeX's warnings). Bodies in `src/diag.rs`; they do nothing unless the terminal is captured (a resident engine's run). XeTeX has no `pdf_warning`. |
 
 ## Not re-specified (phase S0)
@@ -60,10 +61,16 @@ show in a document that uses TFM fonts only and none of the features named;
   texmfmem.h's little-endian `fmemoryword` union; this port's word packing
   differs there, so such a read gives other garbage (a checked index, so at
   worst a panic beyond `font_info`, where C reads out of bounds).
-- ICU: `\XeTeXinputencoding` with a name other than XeTeX's built-in ones
-  (`utf8`, `utf16`, `utf16be`, `utf16le`, `bytes`, `auto`) reads bytes, as
-  TeX Live does for a name ICU does not know; ICU line breaking
-  (`\XeTeXlinebreaklocale`) serves native fonts only (S1).
+- ICU converters (`\XeTeXinputencoding`, `\XeTeXdefaultencoding`; issue
+  #2382): `src/ucnv.rs` has ICU 78.2's name lookup, its single-byte tables
+  and its UTF-8, CESU-8, ISO-8859-1, US-ASCII, UTF-16 and UTF-32
+  converters. A name of one of ICU's multi-byte tables (`Shift_JIS`,
+  `EUC-JP`, `GBK`, `Big5`, `GB18030`, ...), of `gsm-03.38-2009`, or of
+  ICU's UTF-7, IMAP-mailbox-name, SCSU, BOCU-1, ISO-2022, HZ, LMBCS, ISCII
+  or x11-compound-text converter is reported as an unknown encoding and
+  the file read as bytes, as TeX Live does only for a name ICU does not
+  know (S1). ICU line breaking (`\XeTeXlinebreaklocale`) serves native
+  fonts only (S1).
 - Pictures: `\XeTeXpicfile` and `\XeTeXpdffile` find no file (S2).
 - The output driver: `-no-pdf` is the only mode; without it the program
   still writes XDV (phase 3, with the PDF backend).

@@ -356,6 +356,10 @@ pub struct Host {
     /// The side table bytes only checkpoints held, and the side table's
     /// copy count, at the last [`Globals::kept_bytes`].
     pub kept_walk: (usize, usize),
+    /// `id_lookup`'s index (`changes/throughput.ch` [9], `crate::csindex`).
+    /// Every answer is checked against the current state, so a checkpoint
+    /// does not save it.
+    pub csx: crate::csindex::CsIndex,
 }
 
 /// `-no-pdf`, true unless set otherwise.

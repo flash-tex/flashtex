@@ -213,3 +213,25 @@ fn icu_iso2022_converters_read_each_line_from_the_start() {
     assert_eq!(rest, ISO_WANT, "log:\n{log}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A line ended by a bare CR, then an ISO-2022 line that converts to nothing
+/// (only an escape sequence): XeTeX_ext.c's `input_line` tests `skipNextLF`
+/// against the line's first raw byte, so that line is an empty line (a
+/// `\par`), not the LF of a CRLF. The same for such a line at the end of
+/// the file. TeX Live 2026's xetex (MacTeX 2026) logs `a P b c P`.
+#[test]
+fn an_iso2022_line_converting_to_nothing_after_a_cr_is_a_line() {
+    let dir = run_dir("iso2022-cr");
+    let mut b = Vec::new();
+    b.extend_from_slice(b"\\catcode`\\{=1 \\catcode`\\}=2 \\def\\par{\\message{P}}\n");
+    b.extend_from_slice(b"\\XeTeXinputencoding \"ISO-2022-JP\"\n");
+    b.extend_from_slice(b"\\message{a}\r\x1b(B\n\\message{b}\r\x1b$B\x1b(B\n\\message{c}\r\x1b(B");
+    std::fs::write(dir.join("cr.tex"), b).unwrap();
+    let _ = run(&dir, "cr.tex");
+    let log = String::from_utf8_lossy(&std::fs::read(dir.join("cr.log")).unwrap()).into_owned();
+    let (_, rest) = log
+        .split_once("(cr.tex ")
+        .unwrap_or_else(|| panic!("no input line in the log:\n{log}"));
+    assert!(rest.starts_with("a P b c P)"), "log:\n{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
