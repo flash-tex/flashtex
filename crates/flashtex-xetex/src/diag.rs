@@ -1338,7 +1338,7 @@ mod tests {
             assert!(print_cs.contains(c), "print_cs: {c}");
         }
         assert!(print_cs.contains(&format!(
-            "self.eqtb[crate::ix::U(((((cat_code_base).wrapping_add(p)).wrapping_sub({SINGLE_BASE}i32)) - 1) as usize)].hh().rh()"
+            "self.eqtb[crate::ix::U(((((cat_code_base).wrapping_add(p)).wrapping_sub({SINGLE_BASE}i32)) - 1) as usize)].hh_rh()"
         )));
         assert!(body("print_esc").contains(&format!(
             "self.eqtb[crate::ix::U((({ESCAPE_CHAR_LOC}i32) - 1) as usize)].int()"

@@ -374,6 +374,10 @@ pub struct Report {
     /// `continued`, `settled`, `abandoned`), the time and instructions
     /// that took (part of `key_s`, `find_s`), for the latency accounting.
     pub paused_how: &'static str,
+    /// The first pass was provisional (`Session::set_on_provisional`): it
+    /// took the last complete run's own outputs as that run read them,
+    /// and they had changed since, so the passes after it replace its pages.
+    pub provisional: bool,
     pub paused_s: f64,
     pub paused_instr: Option<u64>,
     /// Passes run (DESIGN.md §5.5: a run that changed a file it read, the
@@ -422,7 +426,7 @@ pub const GARBAGE_REDO: &str =
 impl Report {
     pub fn json(&self) -> String {
         format!(
-            "{{\"mode\":\"{}\",\"cold_reason\":{},\"status\":{},\"paused\":{},\"restart_pages\":{},\"cursor\":{},\"restart_mid_page\":{},\"restart_preamble\":{},\"restart_midline\":{},\"revalidated\":{},\"revalidated_at_read\":{},\"arm_revalidated\":{},\"preamble_patched\":{},\"restart_gap\":{},\"converged_at\":{},\"rerun_from\":{},\"dormant\":{},\"rerun_pages\":{},\"pages\":{},\"find_s\":{:.6},\"key_s\":{:.6},\"changes_s\":{:.6},\"restore_s\":{:.6},\"page_s\":{:.6},\"total_s\":{:.6},\"tests\":{},\"test_s\":{:.6},\"log_bytes\":{},\"checkpoints\":{},\"diffs\":{:?},\"page_times\":[{}],\"edited\":{},\"passes\":{},\"pass_modes\":{:?},\"pass_s\":[{}],\"oscillation\":{},\"ck_stats\":{},\"l5\":{:?},\"rs_events\":{},\"preempted\":{},\"deferred\":{},\"dead_cells\":{},\"s1_pages\":{},\"s1_error\":{},\"s1_fill_converged\":{}}}",
+            "{{\"mode\":\"{}\",\"cold_reason\":{},\"status\":{},\"paused\":{},\"restart_pages\":{},\"cursor\":{},\"restart_mid_page\":{},\"restart_preamble\":{},\"restart_midline\":{},\"revalidated\":{},\"revalidated_at_read\":{},\"arm_revalidated\":{},\"preamble_patched\":{},\"restart_gap\":{},\"converged_at\":{},\"rerun_from\":{},\"dormant\":{},\"rerun_pages\":{},\"pages\":{},\"find_s\":{:.6},\"key_s\":{:.6},\"changes_s\":{:.6},\"restore_s\":{:.6},\"page_s\":{:.6},\"total_s\":{:.6},\"tests\":{},\"test_s\":{:.6},\"log_bytes\":{},\"checkpoints\":{},\"diffs\":{:?},\"page_times\":[{}],\"edited\":{},\"passes\":{},\"pass_modes\":{:?},\"pass_s\":[{}],\"oscillation\":{},\"ck_stats\":{},\"l5\":{:?},\"rs_events\":{},\"preempted\":{},\"deferred\":{},\"dead_cells\":{},\"s1_pages\":{},\"s1_error\":{},\"s1_fill_converged\":{},\"provisional\":{}}}",
             self.mode,
             self.cold_reason
                 .as_ref()
@@ -502,6 +506,7 @@ impl Report {
             self.s1_fill_converged
                 .map(|p| p.to_string())
                 .unwrap_or_else(|| "null".into()),
+            self.provisional,
         )
     }
 }
@@ -542,6 +547,16 @@ struct Obs {
     /// barrier test (b') needs every later read, and what each read of a
     /// file the run wrote found there: `FileRead::seen`).
     old_journal_all: std::sync::Arc<Vec<system::FileRead>>,
+    /// The old run's lookups, and how many it had made at its last page
+    /// checkpoint (`old_reads_end`'s count of lookups): the barrier test
+    /// (b'') needs the later ones that found nothing. `None`: no last page
+    /// checkpoint (every later lookup).
+    old_journal_lookups: std::sync::Arc<Vec<system::Lookup>>,
+    old_lookups_end: Option<usize>,
+    /// `Session::fixed_created` when the run started: a lookup of one that
+    /// found nothing is taken as the run it stands for made it (`changes`
+    /// skips it), and (b'') does too.
+    fixed_created: Vec<String>,
     converge: bool,
     stop_at: Option<usize>,
     converged: Option<(usize, CheckpointId)>,
@@ -1249,6 +1264,20 @@ impl Obs {
                         && !reread_same(&o, new, &later[..i], f, &mut now)
                 })
                 .map(|(i, f)| (from + i, f.path.clone()));
+        }
+        // (b'') ... nor a lookup the old run makes later that found nothing,
+        // of a file one of the runs has opened for output: a lookup that
+        // finds nothing journals no read of a file, so (b') cannot see it,
+        // and the compile checked the lookups (`changed_lookup_last`) before
+        // the new run wrote anything. The old run's later pages kept their
+        // "not found" where a run from scratch finds what the new run wrote
+        // there (lane REVIEW-INCR: a write added before an `\IfFileExists`
+        // of the same file, tests/incremental.rs). The run goes on live; a
+        // checkpoint past the lookup can converge.
+        if let Some(name) = self.later_lookup_now_written(&o) {
+            return Err(format!(
+                "the old run looks up {name} later and finds nothing; a run has written it"
+            ));
         }
         let mut rerun_from =
             if barrier_later || written_read.is_some() || line_barrier.is_some() || end_dirty {
@@ -1978,6 +2007,49 @@ impl Obs {
             Some(r) => self.shifts.iter().any(|s| s.dirty(&r.lines)),
             None => true,
         }
+    }
+
+    /// Test (b''): the first lookup the old run makes after its checkpoint
+    /// record `o` (up to its last page checkpoint, as (b)) that found
+    /// nothing and finds a file now that one of the runs opened for output.
+    /// The candidates are matched by file name first (with TeX's `.tex`),
+    /// then made again as `Session::changes` makes the compile's lookups
+    /// again (`lookupproof::Verifier`, from the proof where it holds), and
+    /// one that finds a file of `fixed_created` is passed over as there: the
+    /// two cannot disagree about a lookup.
+    fn later_lookup_now_written(&self, o: &ExtRecord) -> Option<String> {
+        let lookups = &self.old_journal_lookups;
+        let from = o.reads.1.min(lookups.len());
+        let end = self
+            .old_lookups_end
+            .map_or(lookups.len(), |e| e.min(lookups.len()));
+        if from >= end || !lookups[from..end].iter().any(|l| l.found.is_none()) {
+            return None;
+        }
+        let name_of = |p: &str| {
+            std::path::Path::new(p)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        };
+        let written: std::collections::HashSet<String> = system::outputs_since(0)
+            .iter()
+            .chain(self.old_outputs.iter())
+            .filter_map(|p| name_of(p))
+            .collect();
+        let mut verify = crate::lookupproof::Verifier::new();
+        lookups[from..end]
+            .iter()
+            .find(|l| {
+                l.found.is_none()
+                    && name_of(&l.name).is_some_and(|n| {
+                        written.contains(&n) || written.contains(&format!("{n}.tex"))
+                    })
+                    && verify
+                        .lookup_again_deps(l)
+                        .0
+                        .is_some_and(|p| !self.fixed_created.contains(&system::out_key(&p)))
+            })
+            .map(|l| l.name.clone())
     }
 }
 
@@ -4222,6 +4294,30 @@ pub struct Session {
     s1_filling: bool,
     /// The restart point of the pass being run (`None`: from the format).
     pass_restart: Option<CheckpointId>,
+    /// `set_user_edit`: the next compile is the user's (an edit, not the
+    /// tools' follow-up).
+    user_edit: bool,
+    /// `set_on_provisional` (`None`: no provisional pass is run).
+    on_provisional: Option<std::rc::Rc<dyn Fn()>>,
+    /// The compile's first pass is to take the last run's own outputs as
+    /// fixed inputs and is provisional if they changed (`compile`).
+    provisional_due: bool,
+    /// The compile's first pass is provisional.
+    provisional: bool,
+    /// `changes` passed over a fixed input that differs from what the run
+    /// read, or kept a lookup's stale answer (`fixed_created`).
+    fixed_changed: bool,
+    /// `reemit_from` held back from a provisional first pass (which
+    /// restarts at the edit) for the passes after it, which take up the
+    /// changed outputs from before it anyway.
+    reemit_later: Option<CheckpointId>,
+    /// The fixed inputs before `compile` added the last run's own outputs
+    /// for a provisional pass: put back when they turn out unchanged, so
+    /// that a compile after a converged run is as it was.
+    fixed_before: Option<(Vec<String>, Vec<String>)>,
+    /// The pass being run is a user's compile's first (`set_user_edit`),
+    /// not background work (a later pass, the tools' follow-up).
+    pass_user: bool,
     /// The pages before S₁ and in the run it was taken from, when the last
     /// open used it (the host's page count and stale pages).
     pub s1_info: Option<(usize, usize)>,
@@ -4309,6 +4405,14 @@ impl Session {
             pass: 1,
             fixed_inputs: vec![],
             fixed_created: vec![],
+            user_edit: false,
+            on_provisional: None,
+            provisional_due: false,
+            provisional: false,
+            fixed_changed: false,
+            reemit_later: None,
+            fixed_before: None,
+            pass_user: false,
             aux_appeared: false,
             no_tests: false,
             before_pass: None,
@@ -4364,6 +4468,11 @@ impl Session {
         // (PREAMBLE-PATCH: its state lacks meanings a restore puts in)
         if self.defpatch.get(&id).is_some_and(|v| !v.is_empty()) {
             return Err("S0 holds meanings a restore patches in".into());
+        }
+        // (an S₀ opened from disk has no page before it: a document whose
+        // preamble shipped one is not saved)
+        if self.ck_pages.get(&id).is_some_and(|&n| n > 0) {
+            return Err("pages were shipped before S0".into());
         }
         let g = self.g.as_mut().ok_or("no engine")?;
         host::prepare_s0(g, id, &key)
@@ -5058,6 +5167,45 @@ impl Session {
         self.on_continue = c;
     }
 
+    /// The next compile is the user's (an edit), not background work such
+    /// as the tools' follow-up (`set_on_provisional`).
+    pub fn set_user_edit(&mut self, on: bool) {
+        self.user_edit = on;
+    }
+
+    /// Edits before the document has converged (DESIGN.md §5.4,
+    /// "provisional page"): a user's compile (`set_user_edit`) whose last
+    /// complete run's own outputs changed since that run read them (the
+    /// `.aux` of a first open, whose next pass, or the tools' follow-up,
+    /// re-typesets from near the start) runs its first pass on those
+    /// outputs as that run read them (§5.5: the previous run's `.aux` is
+    /// fixed input): it restarts at the edit and ships the edited page at
+    /// once, instead of after every page before it. `c()` is told before
+    /// that pass ships a page: its pages are provisional, and the passes
+    /// after it, which take up the changed outputs, replace them
+    /// (`Report::provisional`). `None` (the default): the first pass takes
+    /// up every change, as before.
+    pub fn set_on_provisional(&mut self, c: Option<std::rc::Rc<dyn Fn()>>) {
+        self.on_provisional = c;
+    }
+
+    /// `a` or `b`, whichever is the earlier retained checkpoint (for
+    /// `reemit_from`: an earlier restart is always sound).
+    fn earlier_ck(&self, a: Option<CheckpointId>, b: Option<CheckpointId>) -> Option<CheckpointId> {
+        let (a, b) = match (a, b) {
+            (Some(a), Some(b)) => (a, b),
+            (a, b) => return a.or(b),
+        };
+        let ids = self.g.as_ref().map(|g| g.checkpoints()).unwrap_or_default();
+        let pos = |id: CheckpointId| ids.iter().position(|&i| i == id);
+        match (pos(a), pos(b)) {
+            (Some(x), Some(y)) => Some(if x <= y { a } else { b }),
+            (Some(_), None) => Some(a),
+            (None, Some(_)) => Some(b),
+            (None, None) => Some(a),
+        }
+    }
+
     /// The pages the paused run has shipped (0: none paused).
     fn paused_pages(&mut self) -> usize {
         self.g
@@ -5276,14 +5424,10 @@ impl Session {
     /// `lazy`, for a compile that restores next, the word space's part of
     /// the reattach waits (`Globals::reattach_pending_lazily`).
     fn abandon_paused(&mut self, lazy: bool) -> Result<(), String> {
-        let g = self.g.as_mut().ok_or("no engine")?;
-        if g.pending_ids().is_empty()
-            || self.before_pass.is_none()
-            || g.reattach_blocked().is_some()
-            || self.before_pass.as_ref().is_some_and(|b| b.s0_retaken)
-        {
+        if !self.can_abandon() {
             return self.settle_paused();
         }
+        let g = self.g.as_mut().ok_or("no engine")?;
         self.paused = None;
         let obs = g
             .layer()
@@ -5350,6 +5494,18 @@ impl Session {
         Ok(())
     }
 
+    /// Whether `abandon_paused` can bring the complete run back (else it
+    /// settles the paused run).
+    fn can_abandon(&mut self) -> bool {
+        let Some(g) = self.g.as_mut() else {
+            return false;
+        };
+        !(g.pending_ids().is_empty()
+            || self.before_pass.is_none()
+            || g.reattach_blocked().is_some()
+            || self.before_pass.as_ref().is_some_and(|b| b.s0_retaken))
+    }
+
     /// Forget what the session keeps of checkpoints the engine no longer
     /// retains (after a reattach: the old run comes back without those of
     /// its checkpoints `Obs::thin_pending` merged away).
@@ -5399,6 +5555,8 @@ impl Session {
         let i0 = crate::os::thread_counts();
         let f0 = crate::os::events();
         let mut paused_how = "";
+        let user = std::mem::take(&mut self.user_edit);
+        let mut settled_provisional = false;
         // A run stopped for this compile (preempted, or at a viewport).
         let ahead = self.paused.as_ref().and_then(|_| system::take_ahead_read());
         if let Some(p) = ahead {
@@ -5423,7 +5581,38 @@ impl Session {
             match vs {
                 // nothing new: it goes on (its pages so far are this
                 // compile's: handed over first, `set_on_continue`)
+                // A background pass (a later pass, the tools' follow-up)
+                // that has not read the edited file yet sees nothing new,
+                // and going on, it reaches the edit only after every page
+                // before it: for a user's edit it is abandoned instead,
+                // for a provisional pass at the edit (`set_on_provisional`)
+                Some(false)
+                    if user
+                        && !self.pass_user
+                        && self.on_provisional.is_some()
+                        && self.can_abandon() =>
+                {
+                    self.abandon_paused(true)?;
+                    paused_how = "abandoned";
+                }
                 Some(false) => {
+                    if self.opts.debug && user && !self.pass_user && self.on_provisional.is_some() {
+                        let b = self.before_pass.as_ref();
+                        let g = self.g.as_mut();
+                        eprintln!(
+                            "[incr] a background pass not abandoned for the edit: before {}, S0 taken again {}, pending {}, reattach blocked {:?}",
+                            b.is_some(),
+                            b.is_some_and(|b| b.s0_retaken),
+                            g.as_ref().is_some_and(|g| !g.pending_ids().is_empty()),
+                            g.and_then(|g| g.reattach_blocked()),
+                        );
+                    }
+                    // (a provisional run's pages stay provisional)
+                    if self.paused.as_ref().is_some_and(|p| p.report.provisional) {
+                        if let Some(c) = self.on_provisional.clone() {
+                            c();
+                        }
+                    }
                     if let Some(c) = self.on_continue.clone() {
                         c(self.paused_pages());
                     }
@@ -5449,6 +5638,10 @@ impl Session {
                     paused_how = "abandoned";
                 }
                 Some(true) => {
+                    // (a provisional run kept: its pages stay provisional
+                    // until the passes after this compile's first)
+                    settled_provisional =
+                        self.paused.as_ref().is_some_and(|p| p.report.provisional);
                     self.settle_paused()?;
                     paused_how = "settled";
                 }
@@ -5472,8 +5665,45 @@ impl Session {
             g.layer().stats = Default::default();
         }
         self.pass = 1;
+        self.pass_user = user;
         self.revalidated_to = None;
+        // A user's edit before the document has converged (DESIGN.md §5.4,
+        // "provisional page", `set_on_provisional`): the first pass takes
+        // the last complete run's own outputs as that run read them (as a
+        // settled or abandoned run's next pass does already), and whether
+        // they changed decides, in `compile_pass_once`, whether its pages
+        // are provisional.
+        self.provisional = false;
+        self.provisional_due = false;
+        if settled_provisional {
+            if let Some(c) = self.on_provisional.clone() {
+                self.provisional = true;
+                c();
+            }
+        }
+        // (After an abandoned run the fixed inputs are already the complete
+        // run's, which `reattach_pending` put back on disk. A settled run's
+        // are its partial output, whose change says nothing: no provisional
+        // pass then.)
+        let complete_run = paused_how.is_empty() || paused_how == "abandoned";
+        if user && complete_run && self.on_provisional.is_some() && self.paused.is_none() {
+            if let Some(j) = self.journal.as_ref() {
+                if paused_how.is_empty() {
+                    self.fixed_before =
+                        Some((self.fixed_inputs.clone(), self.fixed_created.clone()));
+                    self.fixed_inputs = with_carry(own_outputs(j), &self.fixed_inputs);
+                    self.fixed_created = with_carry(created_outputs(j), &self.fixed_created);
+                }
+                self.provisional_due = true;
+            }
+        }
+        if !self.provisional_due {
+            let later = self.reemit_later.take();
+            self.reemit_from = self.earlier_ck(self.reemit_from, later);
+        }
         let r = self.compile_pass(t0, stop_at);
+        self.provisional_due = false;
+        self.fixed_before = None;
         // (a lazy reattach the pass did not restore from: whole again, lane
         // T7-MARGIN; nothing after this compile sees it)
         if let Some(g) = self.g.as_mut() {
@@ -5487,11 +5717,13 @@ impl Session {
             rep.paused_flt = paused_flt;
         }
         rep.passes = 1;
+        rep.provisional = self.provisional;
         rep.pass_modes.push(rep.mode.clone());
         if let Some(pp) = self.paused.as_mut().filter(|_| rep.paused) {
             // the report `finish` goes on from counts this pass too (else
             // the viewport path would allow one pass more than `MAX_PASSES`)
             pp.report.passes = 1;
+            pp.report.provisional = rep.provisional;
             pp.report.pass_modes = rep.pass_modes.clone();
         }
         if !rep.paused {
@@ -5512,7 +5744,13 @@ impl Session {
     /// out before them (`Report::edited`, `page_times`).
     fn more_passes(&mut self, t0: Instant, rep: &mut Report) -> Result<(), String> {
         let mut seen: Vec<Vec<(String, [u64; 2])>> = vec![];
-        while rep.passes < MAX_PASSES {
+        // (what a provisional first pass held back is these passes')
+        let later = self.reemit_later.take();
+        self.reemit_from = self.earlier_ck(self.reemit_from, later);
+        // (a provisional first pass took nothing up: not one of the passes
+        // a document from scratch has)
+        let max = MAX_PASSES + usize::from(rep.provisional);
+        while rep.passes < max {
             let Some(lookup_or_key) = self.dirty() else {
                 break;
             };
@@ -5535,6 +5773,7 @@ impl Session {
                 }
             }
             self.pass = rep.passes + 1;
+            self.pass_user = false;
             let p = self.compile_pass(Instant::now(), None)?;
             rep.passes += 1;
             if p.paused {
@@ -5605,6 +5844,7 @@ impl Session {
         // *Infinite Descent ×2*'s fill -- and is protected from newer work
         // until one ships: `Obs::protect_edit`)
         self.pass = rep.passes.max(1) + 1;
+        self.pass_user = false;
         let p = self.compile_pass(Instant::now(), None);
         self.s1_filling = false;
         let p = p?;
@@ -5858,6 +6098,30 @@ impl Session {
             None => self.changes(),
         };
         self.dirs_checked = self.dirs_seen.clone();
+        // A provisional first pass (`compile`): its fixed inputs changed.
+        // Otherwise what it held back of `reemit_from` is its own again.
+        if self.pass == 1 && std::mem::take(&mut self.provisional_due) {
+            if self.fixed_changed && changes.is_ok() {
+                self.fixed_before = None;
+                self.provisional = true;
+                if self.opts.debug {
+                    eprintln!(
+                        "[incr] provisional: the last run's own outputs changed since it read them"
+                    );
+                }
+                if let Some(c) = self.on_provisional.clone() {
+                    c();
+                }
+            } else {
+                let later = self.reemit_later.take();
+                self.reemit_from = self.earlier_ck(self.reemit_from, later);
+                // (unchanged, they changed nothing `changes` found)
+                if let Some((f, c)) = self.fixed_before.take() {
+                    self.fixed_inputs = f;
+                    self.fixed_created = c;
+                }
+            }
+        }
         // (cleared when this pass has run; a cold run below uses them)
         let fixed = self.fixed_inputs.clone();
         let (edits, changed, bad_lookup) = match changes {
@@ -5916,11 +6180,20 @@ impl Session {
                 (r, None)
             }
         };
+        // A provisional pass with an edit to restart at leaves an earlier
+        // re-send point (an abandoned background pass's, from near the
+        // start) to the passes after it, which re-typeset from there anyway
+        // (`reemit_later`); with nothing else changed it restarts there.
+        let defer_reemit =
+            self.provisional && !(edits.is_empty() && changed.is_empty() && bad_lookup.is_none());
         if let Some(e) = reemit {
             let g = self.g.as_mut().unwrap();
             let ids = g.checkpoints();
             let pos = |id: CheckpointId| ids.iter().position(|&i| i == id);
-            if pos(e) < pos(r) {
+            if pos(e) < pos(r) && defer_reemit {
+                let later = self.reemit_later.take();
+                self.reemit_later = self.earlier_ck(later, Some(e));
+            } else if pos(e) < pos(r) {
                 // (an earlier restart is always sound; one before the end of
                 // the `.aux` read reads the `.aux` itself)
                 let q = g.layer().aux_done.and_then(pos);
@@ -6535,6 +6808,7 @@ impl Session {
         // signature: each of its entries took a `stat`, lane T7-FULL10)
         let mut sig_of: HashMap<String, Option<StatSig>> = HashMap::new();
         let fixed = self.fixed_inputs.clone();
+        let mut fixed_changed = false;
         // Lane BEAMER: a file every read of which the run had opened for
         // output before (beamer's `.vrb`, written and `\input` by each
         // fragile frame) holds what the run itself put there, not an input
@@ -6573,7 +6847,13 @@ impl Session {
             if i < key_files && !key_open.contains(&f.path) {
                 continue;
             }
-            if fixed.contains(&f.path) || own.contains(&f.path) || is_scratch(&f.path) {
+            if own.contains(&f.path) || is_scratch(&f.path) {
+                continue;
+            }
+            let is_fixed = fixed.contains(&f.path);
+            // (a fixed input is taken as the run read it: only whether it
+            // changed since is noted, `fixed_changed`)
+            if is_fixed && fixed_changed {
                 continue;
             }
             if crate::fswatch::sig(&f.path).as_ref() == Some(&f.stat) {
@@ -6601,6 +6881,10 @@ impl Session {
             let moved = f
                 .stamp
                 .is_some_and(|t| system::mtime_secs(&f.path) != Some(t));
+            if is_fixed {
+                fixed_changed |= !same || moved;
+                continue;
+            }
             let mut sig_now = || {
                 *sig_of
                     .entry(f.path.clone())
@@ -6611,6 +6895,10 @@ impl Session {
                     f.stat = s;
                 }
                 continue;
+            }
+            // (the display list's spans follow the text the run reads)
+            if let (Some(_), Some(n)) = (&f.content, &now) {
+                crate::displaylist::catch_up(&f.path, n);
             }
             if !changed.contains(&f.path) {
                 changed.push(f.path.clone());
@@ -6724,6 +7012,12 @@ impl Session {
                 if l.found.is_none() && now.as_deref().is_some_and(|p| p.ends_with(".aux")) {
                     self.aux_appeared = true;
                 }
+                if self.opts.debug && bad.is_none() {
+                    eprintln!(
+                        "[incr] lookup {i} of {:?} changed: {:?} -> {now:?}",
+                        l.name, l.found
+                    );
+                }
                 // the first bounds the restart point; the last, the
                 // convergence (`Obs::test`)
                 bad.get_or_insert(i);
@@ -6762,6 +7056,7 @@ impl Session {
             }
         }
         self.changed_lookup_last = bad_last;
+        self.fixed_changed = fixed_changed || kept_stale;
         self.line_shifts = shifts;
         self.dirs_seen = seen;
         Ok((edits, changed, bad))
@@ -7435,6 +7730,9 @@ impl Session {
             changed: vec![],
             old_journal_files: vec![],
             old_journal_all: Default::default(),
+            old_journal_lookups: Default::default(),
+            old_lookups_end: None,
+            fixed_created: vec![],
             converge: false,
             stop_at,
             converged: None,
@@ -7532,6 +7830,15 @@ impl Session {
         // (a run from the format: its memory is a scratch run's)
         crate::pdftex::set_garbage(false);
         crate::pdftex::set_unset_reads(0);
+        // (a provisional pass not decided yet, `compile`: a run from the
+        // format takes everything up, as before)
+        if let Some((f, c)) = self.fixed_before.take() {
+            self.fixed_inputs = f;
+            self.fixed_created = c;
+            self.provisional_due = false;
+            let later = self.reemit_later.take();
+            self.reemit_from = self.earlier_ck(self.reemit_from, later);
+        }
         // The files a stopped run was rewriting are read as the run this
         // pass stands for read them (`fixed_inputs`): put back for a run
         // from scratch, which reads them all
@@ -7722,9 +8029,12 @@ impl Session {
                         .min()
                 })
         };
-        let old_reads_end = match end {
-            Some(e) => g.record_of(e)?.reads.0,
-            None => 0,
+        let (old_reads_end, old_lookups_end) = match end {
+            Some(e) => {
+                let r = g.record_of(e)?;
+                (r.reads.0, Some(r.reads.1))
+            }
+            None => (0, None),
         };
         // Output files written and closed before `r` are the new run's own
         // too: nothing to put back. Restore, keeping the old future: the
@@ -7746,6 +8056,11 @@ impl Session {
             system::guard_every_output(true);
             g.restore_discard(r)
         } else {
+            // (a READ-REVALIDATE: the restore to `p2` follows, if the
+            // comparison holds)
+            if let Some(p) = &probe {
+                g.arena.restore_via(p.p2);
+            }
             g.restore(r)
         };
         crate::os::phase_mark('r');
@@ -7925,6 +8240,9 @@ impl Session {
         obs.changed = changed;
         obs.old_journal_files = old_files;
         obs.old_journal_all = jr.files.clone();
+        obs.old_journal_lookups = jr.lookups.clone();
+        obs.old_lookups_end = old_lookups_end;
+        obs.fixed_created = self.fixed_created.clone();
         obs.old_outputs = jr
             .outputs
             .iter()
@@ -8532,6 +8850,12 @@ impl Session {
                 let past_s0 = self.g.as_mut().unwrap().layer().s0.is_some();
                 if let Some(j) = system::reads_so_far().filter(|_| past_s0) {
                     self.take_s0(&j)?;
+                    // (and the pages shipped before it: a page of the preamble)
+                    if let Some(id) = self.s0.as_ref().map(|s| s.id) {
+                        if let Some(&(_, n)) = obs.taken.iter().find(|(i, _)| *i == id) {
+                            self.ck_pages.insert(id, n);
+                        }
+                    }
                 }
             }
             let g = self.g.as_mut().unwrap();
@@ -8869,7 +9193,11 @@ impl Session {
         match host::make_key(g, id, &rec, j, self.clock, &self.first_line) {
             Ok(key) => {
                 self.s0 = Some(host::S0 { id, key });
-                self.ck_pages.insert(id, 0);
+                // (the pages shipped before it, as the run counted them at
+                // the anchor: none, unless the preamble shipped a page --
+                // text before `\documentclass` -- which a restart at S₀
+                // keeps)
+                self.ck_pages.entry(id).or_insert(0);
                 let mut open: Vec<String> = rec
                     .files
                     .iter()

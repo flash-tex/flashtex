@@ -69,6 +69,10 @@ pub struct PageCk {
     pub opens: usize,
     /// READ-TRACK's counts and watched level (`crate::dormant`).
     pub dorm: flashtex_engine::dormant::Dorm,
+    /// The register log's length then (`crate::regtrack`).
+    pub regs: usize,
+    /// `Host::warns` then.
+    pub warns: [u64; 2],
 }
 
 /// The run's state outside the word space that a checkpoint keeps besides
@@ -458,6 +462,8 @@ impl Globals {
         // (READ-TRACK: the watch, armed in the state taken)
         self.dorm_arm();
         let dorm = self.dorm_record();
+        let regs = self.host.regs.ev.len();
+        self.host.regs.at_checkpoint();
         let id = self.checkpoint();
         if let Some(r) = self.host.resident.as_mut() {
             let opens = r.opens.len();
@@ -469,6 +475,8 @@ impl Globals {
                 reads,
                 opens,
                 dorm,
+                regs,
+                warns: self.host.warns,
             });
         }
         self.conv_test(pages);
@@ -535,6 +543,10 @@ impl Globals {
             // pages from here on get checkpoints
             res.pages_on |= r.is_ok();
             res.s0 = Some(r);
+        }
+        // (the register log from here on: `crate::regtrack`)
+        if self.host.resident.as_ref().is_some_and(|r| r.pages_on) {
+            self.host.regs.on = crate::regtrack::enabled();
         }
     }
 

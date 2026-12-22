@@ -38,10 +38,10 @@
 @d print_err(#)==begin dg_mark; if interaction=error_stop_mode then wake_up_terminal;
 @z
 
-@x xetex.web l.2125 - error: the diagnostics side channel notes the error
-begin if history<error_message_issued then history:=error_message_issued;
+@x xetex.web l.2125 - error (as history.ch has it): the diagnostics side channel notes the error
+if history<error_message_issued then history:=error_message_issued;
 @y
-begin if history<error_message_issued then history:=error_message_issued;
+if history<error_message_issued then history:=error_message_issued;
 dg_error;
 @z
 

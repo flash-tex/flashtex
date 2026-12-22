@@ -1025,7 +1025,9 @@ fn a_performance_mode_switched_live_changes_no_page() {
     std::fs::create_dir_all(&out).unwrap();
     let mut text = article(12);
     std::fs::write(proj.join("main.tex"), &text).unwrap();
-    let mut c = Client::connect_with(&host.1, &[], Some("balanced")).unwrap();
+    // (High Performance keeps the page cache unpacked: the baseline the
+    // packed cache is measured against below; Balanced packs too)
+    let mut c = Client::connect_with(&host.1, &[], Some("high-performance")).unwrap();
     let caps = c
         .hello
         .get("capabilities")
@@ -1038,7 +1040,12 @@ fn a_performance_mode_switched_live_changes_no_page() {
         c.hello
     );
     let hp = c.hello.get("profile").expect("HELLO.profile");
-    assert_eq!(hp.str_field("mode"), Some("balanced"), "{}", c.hello);
+    assert_eq!(
+        hp.str_field("mode"),
+        Some("high-performance"),
+        "{}",
+        c.hello
+    );
     let mut view = View::default();
     let first = compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
     let cache = |done: &Json| {
@@ -1049,9 +1056,9 @@ fn a_performance_mode_switched_live_changes_no_page() {
     let unpacked = cache(&first.done);
     let mut id = 1;
     for (mode, frac) in [
-        ("high-performance", 0.8),
+        ("balanced", 0.8),
         ("low-memory", 0.3),
-        ("balanced", 0.6),
+        ("high-performance", 0.6),
         ("low-memory", 0.5),
     ] {
         c.set_profile(mode).unwrap();
@@ -6206,6 +6213,118 @@ fn a_fatal_pdftex_error_after_a_restore_leaves_no_old_end_in_the_log() {
 "#;
     let src = manifest.join("../../fixtures/real-world/unicode-accents");
     if let Err(e) = edit_fuzz::replay(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+}
+
+/// A compile stopped by the next one (typing), which is then continued
+/// because the next one's change (a file saved on disk) comes after
+/// everything the stopped run had read, must still equal a scratch
+/// compile. The edit fuzz (`FLASHTEX_FUZZ_INTERLEAVE`, lane edit-fuzz) found
+/// a book with `\includeonly` and inputs in subdirectories where #2633's
+/// deferred mid-run thinning made step 18's continued compile skip chapter
+/// one and keep the old `beta.tex`: page 2 drew a glyph from another font
+/// number, and the log differed. Main passes it.
+#[test]
+fn a_continued_run_after_a_stop_equals_a_scratch_compile() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let steps = r#"
+{"file":"chapters/two.tex","at":10,"delete":0,"insert":"hpw","wire":true}
+{"revert":0}
+{"revert":1}
+{"write":[["fzfile1.tex","\\section{Added 1}\\label{fzadd1}\nA paragraph of an added file, with a reference to Section~\\ref{fzadd1} and some words to wrap.\n"]],"splices":[["chapters/two.tex",17,0,"\\input{fzfile1}\n"]]}
+{"file":"chapters/two.tex","at":10,"delete":2,"insert":"","wire":true}
+{"file":"chapters/two.tex","at":11,"delete":1,"insert":"","wire":false}
+{"file":"main.tex","at":235,"delete":1,"insert":"","wire":true}
+{"file":"main.tex","at":279,"delete":0,"insert":"e","wire":true}
+{"file":"fzfile1.tex","at":32,"delete":0,"insert":"\\InputIfFileExists{fzopt}{}{\\textit{(no option file)}}\n","wire":true}
+{"write":[["fzfile2.tex","\\section{Added 2}\\label{fzadd2}\nA paragraph of an added file, with a reference to Section~\\ref{fzadd1} and some words to wrap.\n"]],"splices":[["fzfile1.tex",87,0,"\\input{fzfile2}\n"]]}
+{"file":"fzfile1.tex","at":87,"delete":0,"insert":"\\section{Fuzz 3}\\label{fz3}\n","wire":true}
+{"file":"main.tex","at":340,"delete":1,"insert":"","wire":true}
+{"file":"main.tex","at":302,"delete":1,"insert":"","wire":true}
+{"write":[["fzfile1.tex",null]],"splices":[["chapters/two.tex",14,16,""]]}
+{"file":"main.tex","at":318,"delete":0,"insert":"t","wire":false}
+{"file":"main.tex","at":187,"delete":1,"insert":" ","wire":false}
+{"file":"main.tex","at":83,"delete":0,"insert":"\\AtBeginDocument{\\small}\n","wire":true}
+{"file":"chapters/sec/beta.tex","at":16,"delete":0,"insert":"x","wire":false}
+"#;
+    let src = manifest.join("tests/fuzz-fixtures/input-tree");
+    if let Err(e) = edit_fuzz::replay_interleaved(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+}
+
+/// A file saved while a compile runs, after that compile read it: S₀'s key
+/// is taken after the run, and must key what the run read, not the disk
+/// then. The edit fuzz (lane edit-fuzz, `atc4`) found article-twocolumn,
+/// where a preamble line typed (step 3) and a line saved right after it
+/// (step 4) while the first compile was still running left the next pass
+/// restarting at S₀ with the old `\begin{document}` line in its lookahead
+/// under a key of the new text: it read `ip}{4pt plus 1pt}` (the rest of
+/// `\setlength{\parskip}...` from the old line's end), "Too many }'s",
+/// and 3 pages against a scratch compile's 2.
+#[test]
+fn a_file_saved_while_a_compile_runs_is_keyed_as_the_run_read_it() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let steps = r#"
+{"write":[["fzfile1.tex","\\section{Added 1}\\label{fzadd1}\nA paragraph of an added file, with a reference to Section~\\ref{fzadd1} and some words to wrap.\n"]],"splices":[["main.tex",1076,0,"\\input{fzfile1}\n"]]}
+{"file":"fzfile1.tex","at":32,"delete":0,"insert":"See~\\ref{fz1} on page~\\pageref{fz1}.\n","wire":false}
+{"file":"main.tex","at":453,"delete":0,"insert":"\\newcommand\\fuzzd{x}\n","wire":true}
+{"file":"main.tex","at":474,"delete":0,"insert":"\\setlength{\\parskip}{4pt plus 1pt}\n","wire":false}
+"#;
+    let src = manifest.join("../../fixtures/real-world/article-twocolumn");
+    if let Err(e) = edit_fuzz::replay_interleaved(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+}
+
+/// A file saved just as a compile starts, after the host moved the spans
+/// to the file as it saw it (`move_spans`) and before the engine compared
+/// the files: the run reads the newer text, and the spans must follow it
+/// (`displaylist::catch_up`), or the next compile's `move_spans` moves the
+/// run's own spans a second time. The edit fuzz (lane edit-fuzz, `it73`)
+/// found it on input-tree: step 19 typed in `chapters/one.tex`, step 20
+/// saved a line inserted above it as step 19's compile began; page 2's span
+/// of the new line said line 4 against a scratch compile's 3.
+#[test]
+fn spans_follow_a_file_saved_as_a_compile_starts() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let steps = r#"
+{"file":"chapters/sec/beta.tex","at":0,"delete":29,"insert":"","wire":false}
+{"write":[["fzfile1.tex","\\section{Added 1}\\label{fzadd1}\nA paragraph of an added file, with a reference to Section~\\ref{fzadd1} and some words to wrap.\n"]],"splices":[["chapters/sec/beta.tex",0,0,"\\input{fzfile1}\n"]]}
+{"file":"chapters/sec/beta.tex","at":72,"delete":0,"insert":"ufs","wire":false}
+{"revert":2}
+{"file":"chapters/sec/beta.tex","at":38,"delete":1,"insert":"","wire":false}
+{"file":"chapters/sec/beta.tex","at":0,"delete":0,"insert":"\\label{fz2}","wire":true}
+{"revert":5}
+{"file":"chapters/sec/beta.tex","at":31,"delete":0,"insert":"gi","wire":false}
+{"file":"fzfile1.tex","at":40,"delete":0,"insert":"fqm","wire":true}
+{"revert":0}
+{"file":"chapters/two.tex","at":13,"delete":0,"insert":"\n","wire":true}
+{"file":"main.tex","at":130,"delete":0,"insert":"\\label{fz3}","wire":true}
+{"file":"main.tex","at":372,"delete":0,"insert":"te","wire":false}
+{"file":"main.tex","at":175,"delete":1,"insert":" ","wire":true}
+{"file":"chapters/three.tex","at":75,"delete":0,"insert":"\n","wire":true}
+{"revert":14}
+{"file":"chapters/three.tex","at":41,"delete":0,"insert":" sed adipiscing lorem amet","wire":false}
+{"file":"chapters/three.tex","at":15,"delete":1,"insert":" ","wire":true}
+{"file":"chapters/one.tex","at":90,"delete":0,"insert":"nue","wire":true}
+{"file":"chapters/one.tex","at":41,"delete":0,"insert":"\\InputIfFileExists{fzopt}{}{\\textit{(no option file)}}\n","wire":false}
+"#;
+    let src = manifest.join("tests/fuzz-fixtures/input-tree");
+    if let Err(e) = edit_fuzz::replay_interleaved(&PdftexFuzz, &src, "main.tex", steps) {
         panic!("{e}");
     }
 }

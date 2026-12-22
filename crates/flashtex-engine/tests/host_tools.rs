@@ -420,6 +420,44 @@ fn makeindex_runs_and_the_index_is_typeset() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// biblatex: the host runs the user's TeX Live biber on the `.bcf` and
+/// compiles again with its `.bbl`. On macOS that biber is a universal
+/// program whose loader needs `lipo -extract_family`, which macOS 26's
+/// `lipo` lacks; the host runs this machine's slice of it instead
+/// (`host::macho`).
+#[test]
+fn biber_runs_and_the_citations_resolve() {
+    if !tex_bin().is_some_and(|b| b.join("biber").is_file()) {
+        eprintln!("skipped: no TeX Live with biber");
+        return;
+    }
+    let host = start_host("biber", &[]);
+    let d = scratch("biber");
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\usepackage[backend=biber]{biblatex}
+\addbibresource{refs.bib}
+\begin{document}
+Knuth wrote \cite{knuth84}.
+\printbibliography
+\end{document}
+",
+    )
+    .unwrap();
+    std::fs::write(d.join("refs.bib"), BIB).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let dones = cy.events("done");
+    assert_eq!(dones.len(), 1, "{cy:?}");
+    assert_eq!(dones[0].str_field("tool"), Some("biber"));
+    assert_eq!(dones[0].str_field("status"), Some("ok"), "{cy:?}");
+    let bbl = String::from_utf8(std::fs::read(d.join("out/main.bbl")).unwrap()).unwrap();
+    assert!(bbl.contains("\\entry{knuth84}{book}"), "{bbl}");
+    assert_eq!(cy.dones.last().unwrap().str_field("cause"), Some("tools"));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// A document's first compile runs a second pass for its `.aux` (DESIGN.md
 /// §5.5), which typesets the pages again with the references resolved:
 /// the client must end up holding those pages, not the first pass's (the
@@ -847,5 +885,200 @@ fn edits_tools_and_preemption_leave_the_output_files_exact() {
         }
         let _ = std::fs::remove_dir_all(&fd);
     }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A book-like document: a table of contents, labelled sections with
+/// references, index entries and the index at the end, over `sections`
+/// sections of five paragraphs; the last section's paragraph starts with
+/// `LATE`.
+fn provisional_doc(sections: usize) -> String {
+    let mut s = String::from(
+        "\\documentclass{article}\n\\usepackage{makeidx}\n\\makeindex\n\\begin{document}\n\\tableofcontents\n\\newpage\n",
+    );
+    let mut x: u64 = 11;
+    let mut word = move || {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        [
+            "lorem", "ipsum", "dolor", "sit", "amet", "magna", "aliqua", "veniam",
+        ][(x >> 33) as usize % 8]
+    };
+    for k in 0..sections {
+        s.push_str(&format!("\\section{{Part {k}}}\\label{{sec:{k}}}\n"));
+        if k + 1 == sections {
+            s.push_str("LATE ");
+        }
+        for p in 0..5 {
+            let words: Vec<&str> = (0..90).map(|_| word()).collect();
+            s.push_str(&format!(
+                "Paragraph {k}.{p}\\index{{word{}}}: {}.\n\n",
+                (k + p) % 7,
+                words.join(" ")
+            ));
+        }
+        s.push_str(&format!(
+            "See Section~\\ref{{sec:{}}} on page~\\pageref{{sec:{}}}.\n\n",
+            (k + 5) % sections,
+            (k + 5) % sections
+        ));
+    }
+    s.push_str("\\printindex\n\\end{document}\n");
+    s
+}
+
+/// Lane COLD-TYPE (DESIGN.md §5.4, "provisional page"): an edit typed right
+/// after a document's first compile, before it has converged. That compile
+/// ran one pass and left its `.aux` and `.toc` for the next pass, after the
+/// tools (`DONE` `deferred`), and the next pass re-typesets from the start.
+/// Taking those changes up in the edit's own pass made the edited page wait
+/// for every page before it (*Infinite Descent ×2*, page 887: 35 s per key,
+/// host level). The edit's first pass now takes the last run's own outputs
+/// as that run read them and restarts at the edit: the edited page is the
+/// compile's first page, sent at once and marked stale (`PAGES`), and the
+/// passes after it replace it. A second key, which stops that compile in its
+/// provisional pass or in the background pass after it (one that has not read
+/// the edited file yet sees nothing new, and went on), gets the same. The end
+/// result equals a fresh host's.
+#[test]
+fn an_edit_before_the_document_converged_gets_its_page_first_marked_provisional() {
+    if tex_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let host = start_host("prov", &[]);
+    let fresh = start_host("prov-fresh", &[]);
+    let d = scratch("prov");
+    let mut text = provisional_doc(24);
+    std::fs::write(d.join("main.tex"), &text).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    // The first compile: its first DONE, the tools due.
+    c.compile(&req(1, &d, "auto")).unwrap();
+    let first = loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Done(j) => break j,
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    };
+    assert_eq!(
+        first.get("deferred").and_then(Json::as_bool),
+        Some(true),
+        "the first compile did not leave its passes to the tools: {first}"
+    );
+    let pages = first.int_field("pages").unwrap_or(0) as u32;
+    assert!(pages > 20, "{first}");
+    // The key at once, in the last section; a second one there as soon as
+    // the first one's page is out and its PAGES came (it stops that compile,
+    // in its provisional pass or in the background pass after it). Not on the
+    // page itself: once a newer compile is queued the host sends the older
+    // one's PAGES no more (`pages_status`), and there was a race for it.
+    let at = text.find("LATE ").unwrap() + 2;
+    let key = |text: &mut String, id: i64, letter: &str| {
+        let edit = Edit {
+            path: "main.tex".into(),
+            offset: at as u64,
+            delete: 0,
+            insert: letter.into(),
+        };
+        apply(text, &edit);
+        let mut r = req(id, &d, "auto");
+        r.edits = vec![edit];
+        r
+    };
+    c.compile(&key(&mut text, 2, "q")).unwrap();
+    // Until the last key's cycle has settled: each key's first page,
+    // whether the PAGES after it marked it stale, its DONEs.
+    let mut first_page: std::collections::HashMap<i64, u32> = Default::default();
+    let mut marked: std::collections::HashMap<i64, bool> = Default::default();
+    let (mut cur, mut dones) = (0i64, vec![]);
+    loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => cur = j.int_field("id").unwrap_or(0),
+            Event::Page(p) if cur >= 2 && !first_page.contains_key(&cur) => {
+                first_page.insert(cur, p.index);
+            }
+            Event::Pages(j) if cur >= 2 && !marked.contains_key(&cur) => {
+                if let Some(&f) = first_page.get(&cur) {
+                    let stale = j
+                        .get("stale")
+                        .and_then(Json::as_array)
+                        .map(<[Json]>::to_vec)
+                        .unwrap_or_default();
+                    marked.insert(
+                        cur,
+                        stale.iter().any(|r| {
+                            let r = r.as_array().map(<[Json]>::to_vec).unwrap_or_default();
+                            let n = |i: usize| r.get(i).and_then(Json::as_i64).unwrap_or(-1);
+                            n(0) <= f as i64 && f as i64 <= n(1)
+                        }),
+                    );
+                    if cur == 2 {
+                        c.compile(&key(&mut text, 3, "z")).unwrap();
+                    }
+                }
+            }
+            Event::Done(j) if j.int_field("id").is_some_and(|i| i >= 2) => dones.push(j),
+            Event::Tool(t)
+                if t.int_field("id") == Some(3) && t.str_field("event") == Some("settled") =>
+            {
+                break
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+    for id in [2, 3] {
+        let f = *first_page
+            .get(&id)
+            .unwrap_or_else(|| panic!("key {id}'s compile sent no page: {dones:?}"));
+        assert!(
+            f + 4 >= pages,
+            "key {id}'s compile sent page {f} of {pages} first, not the edited page \
+             (re-typesetting every page before it): {dones:?}"
+        );
+        assert_eq!(
+            marked.get(&id),
+            Some(&true),
+            "key {id}'s edited page was not sent stale: {dones:?}"
+        );
+    }
+    let done3 = dones
+        .iter()
+        .find(|d| d.int_field("id") == Some(3))
+        .expect("no DONE for the second key");
+    assert_eq!(done3.str_field("status"), Some("ok"), "{done3}");
+    assert_eq!(
+        done3.get("provisional").and_then(Json::as_bool),
+        Some(true),
+        "{done3}"
+    );
+    // Converged: a compile with nothing new changes nothing.
+    let cy = cycle(&mut c, &req(4, &d, "auto"));
+    assert_eq!(cy.dones[0].str_field("mode"), Some("unchanged"), "{cy:?}");
+    // The output equals a fresh host's on a copy of the source.
+    let fd = scratch("prov-copy");
+    std::fs::write(fd.join("main.tex"), &text).unwrap();
+    cycle(
+        &mut Client::connect(&fresh.1).unwrap(),
+        &req(1, &fd, "auto"),
+    );
+    // (pdfTeX's `/ID` hashes the output file's path, which differs)
+    let no_id = |mut b: Vec<u8>| {
+        if let Some(i) = b.windows(6).rposition(|w| w == b"/ID [<") {
+            let end = (i + 76).min(b.len());
+            b[i..end].fill(b'.');
+        }
+        b
+    };
+    for ext in ["pdf", "aux", "toc", "idx", "ind"] {
+        let name = format!("out/main.{ext}");
+        let got = no_id(std::fs::read(d.join(&name)).unwrap_or_default());
+        let want = no_id(std::fs::read(fd.join(&name)).unwrap_or_default());
+        assert!(!want.is_empty(), "the fresh host made no main.{ext}");
+        assert!(got == want, "main.{ext} differs from a fresh host's");
+    }
+    let _ = std::fs::remove_dir_all(&fd);
     let _ = std::fs::remove_dir_all(&d);
 }

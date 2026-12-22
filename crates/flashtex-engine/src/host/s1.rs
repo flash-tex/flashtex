@@ -199,7 +199,7 @@ impl S0Chunks {
             Vec::<(String, Vec<u8>)>::dec(&mut r)?;
             Vec::<u8>::dec(&mut r)?;
             Vec::<crate::diag::Note>::dec(&mut r)?;
-            Vec::<(i32, crate::diag::Site)>::dec(&mut r)?;
+            crate::diag::SitesSnapshot::dec(&mut r)?;
             Vec::<String>::dec(&mut r)?;
             u64::dec(&mut r)?;
             u64::dec(&mut r)?;
