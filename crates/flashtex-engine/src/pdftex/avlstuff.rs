@@ -90,4 +90,34 @@ impl State {
                 .iter()
                 .all(|(t, m)| o.trees.get(t).is_some_and(|n| m.same_as(n)))
     }
+
+    /// The first entry that differs, for a debug message: (type, key, this
+    /// state's object, the other's).
+    pub fn first_difference(&self, o: &State) -> Option<String> {
+        let show = |k: &Key| match k {
+            Key::Num(n) => format!("{n}"),
+            Key::Name(b) => format!("{:?}", String::from_utf8_lossy(b)),
+        };
+        let empty = ShardMap::default();
+        let mut types: Vec<i32> = self.trees.keys().chain(o.trees.keys()).copied().collect();
+        types.sort();
+        types.dedup();
+        for t in types {
+            let (a, b) = (
+                self.trees.get(&t).unwrap_or(&empty),
+                o.trees.get(&t).unwrap_or(&empty),
+            );
+            for (k, v) in a.iter() {
+                if b.get(k) != Some(v) {
+                    return Some(format!("type {t} key {}: {v} vs {:?}", show(k), b.get(k)));
+                }
+            }
+            for (k, v) in b.iter() {
+                if a.get(k).is_none() {
+                    return Some(format!("type {t} key {}: none vs {v}", show(k)));
+                }
+            }
+        }
+        None
+    }
 }
