@@ -897,6 +897,9 @@ struct SourceEditorView: NSViewRepresentable {
         /// Edits since the running off-main hazard scan's snapshot; nil when none runs.
         var lexHazardsLog: [(range: NSRange, length: Int)]?
         var lexHazardsGeneration = 0
+        var lexHazardsRebuildScheduled = false
+        /// Off-main rebuilds after an edit left too much dirty (tests).
+        var lexHazardsRebuilds = 0
         /// The session after the last rename keystroke rewrote the partner,
         /// for the next keystroke; dropped by any other edit.
         var carriedLinkedSession: EditorChangeEnvironment.LinkedSession?
