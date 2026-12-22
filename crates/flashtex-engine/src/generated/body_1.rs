@@ -11,6 +11,54 @@ use super::globals::Globals;
 use super::types::*;
 
 impl Globals {
+    /// The `new_ligature` function creates a ligature node having given
+    /// contents of the `font`, `character`, and `lig_ptr` fields. We also have
+    /// a `new_lig_item` function, which returns a two-word node having a given
+    /// `character` field. Such nodes are used for temporary processing as ligatures
+    /// are being created.
+    // §162
+    pub fn new_lig_item(&mut self, mut c: quarterword) -> halfword {
+        let mut new_lig_item: halfword = 0;
+        let mut p: halfword = 0; // §162
+        #[allow(unused_mut)]
+        let mut __av_mem = self.mem.view::<5000000>();
+        p = self.get_node(small_node_size);
+        __av_mem[crate::ix::U((p) as usize)].set_hh_b1(c);
+        __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_hh_rh(null);
+        new_lig_item = p;
+        new_lig_item
+    }
+
+    /// A `disc_node`, which occurs only in horizontal lists, specifies a
+    /// ``dis\-cretion\-ary'' line break. If such a break occurs at node `p`, the text
+    /// that starts at `pre_break(p)` will precede the break, the text that starts at
+    /// `post_break(p)` will follow the break, and text that appears in the next
+    /// `replace_count(p)` nodes will be ignored. For example, an ordinary
+    /// discretionary hyphen, indicated by `\.{\\-}', yields a `disc_node` with
+    /// `pre_break` pointing to a `char_node` containing a hyphen, `post_break=null`,
+    /// and `replace_count=0`. All three of the discretionary texts must be
+    /// lists that consist entirely of character, kern, box, rule, and ligature nodes.
+    /// If `pre_break(p)=null`, the `ex_hyphen_penalty` will be charged for this
+    /// break.  Otherwise the `hyphen_penalty` will be charged.  The texts will
+    /// actually be substituted into the list by the line-breaking algorithm if it
+    /// decides to make the break, and the discretionary node will disappear at
+    /// that time; thus, the output routine sees only discretionaries that were
+    /// ...
+    // §163
+    pub fn new_disc(&mut self) -> halfword {
+        let mut new_disc: halfword = 0;
+        let mut p: halfword = 0; // §163
+        #[allow(unused_mut)]
+        let mut __av_mem = self.mem.view::<5000000>();
+        p = self.get_node(small_node_size);
+        __av_mem[crate::ix::U((p) as usize)].set_hh_b0(disc_node);
+        __av_mem[crate::ix::U((p) as usize)].set_hh_b1(0i32);
+        __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_hh_lh(null);
+        __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].set_hh_rh(null);
+        new_disc = p;
+        new_disc
+    }
+
     /// A `math_node`, which occurs only in horizontal lists, appears before and
     /// after mathematical formulas. The `subtype` field is `before` before the
     /// formula and `after` after it. There is a `width` field, which represents
@@ -150,7 +198,7 @@ impl Globals {
     /// Basic printing procedures for PDF output are very similar to \TeX\ basic
     /// printing ones but the output is going to PDF buffer. Subroutines with
     /// suffix `_ln` append a new-line character to the PDF output.
-    // §686
+    // §687
     pub fn pdf_error(&mut self, mut t: str_number, mut p: str_number) {
         self.normalize_selector();
         {
@@ -188,7 +236,7 @@ impl Globals {
     /// Basic printing procedures for PDF output are very similar to \TeX\ basic
     /// printing ones but the output is going to PDF buffer. Subroutines with
     /// suffix `_ln` append a new-line character to the PDF output.
-    // §686
+    // §687
     pub fn pdf_warning(&mut self, mut t: str_number, mut p: str_number, mut prepend_nl: bool, mut append_nl: bool) {
         if (self.interaction == error_stop_mode) {
         }
@@ -218,9 +266,9 @@ impl Globals {
     /// Basic printing procedures for PDF output are very similar to \TeX\ basic
     /// printing ones but the output is going to PDF buffer. Subroutines with
     /// suffix `_ln` append a new-line character to the PDF output.
-    // §686
+    // §687
     pub fn pdf_os_get_os_buf(&mut self, mut s: i32) {
-        let mut a: i32 = 0; // §686
+        let mut a: i32 = 0; // §687
         if (s > (sup_pdf_os_buf_size).wrapping_sub(self.pdf_ptr)) {
             self.overflow(1040i32, self.pdf_os_buf_size);
         }
@@ -246,7 +294,7 @@ impl Globals {
     /// Basic printing procedures for PDF output are very similar to \TeX\ basic
     /// printing ones but the output is going to PDF buffer. Subroutines with
     /// suffix `_ln` append a new-line character to the PDF output.
-    // §686
+    // §687
     pub fn remove_last_space(&mut self) {
         if ((self.pdf_ptr > 0i32) && (self.pdf_buf_get((self.pdf_ptr).wrapping_sub(1i32)) == 32i32)) {
             self.pdf_ptr = (self.pdf_ptr).wrapping_sub(1i32);
@@ -256,9 +304,9 @@ impl Globals {
     /// Basic printing procedures for PDF output are very similar to \TeX\ basic
     /// printing ones but the output is going to PDF buffer. Subroutines with
     /// suffix `_ln` append a new-line character to the PDF output.
-    // §686
+    // §687
     pub fn pdf_print_octal(&mut self, mut n: i32) {
-        let mut k: i32 = 0; // §686
+        let mut k: i32 = 0; // §687
         k = 0i32;
         loop {
             self.dig[crate::ix::U((k) as usize)] = (n % 8i32);
@@ -358,7 +406,7 @@ impl Globals {
     /// Basic printing procedures for PDF output are very similar to \TeX\ basic
     /// printing ones but the output is going to PDF buffer. Subroutines with
     /// suffix `_ln` append a new-line character to the PDF output.
-    // §686
+    // §687
     pub fn pdf_print_char(&mut self, mut f: internal_font_number, mut c: i32) {
         self.pdf_mark_char(f, c);
         if (((((c <= 32i32) || (c == 92i32)) || (c == 40i32)) || (c == 41i32)) || (c > 127i32)) {
@@ -410,10 +458,10 @@ impl Globals {
     /// Basic printing procedures for PDF output are very similar to \TeX\ basic
     /// printing ones but the output is going to PDF buffer. Subroutines with
     /// suffix `_ln` append a new-line character to the PDF output.
-    // §686
+    // §687
     pub fn pdf_print(&mut self, mut s: str_number) {
-        let mut j: pool_pointer = 0; // §686
-        let mut c: i32 = 0; // §686
+        let mut j: pool_pointer = 0; // §687
+        let mut c: i32 = 0; // §687
         j = self.str_start[crate::ix::U((s) as usize)];
         while (j < self.str_start[crate::ix::U(((s).wrapping_add(1i32)) as usize)]) {
             {
@@ -445,11 +493,11 @@ impl Globals {
     /// Basic printing procedures for PDF output are very similar to \TeX\ basic
     /// printing ones but the output is going to PDF buffer. Subroutines with
     /// suffix `_ln` append a new-line character to the PDF output.
-    // §686
+    // §687
     pub fn str_in_str(&mut self, mut s: str_number, mut r: str_number, mut i: i32) -> bool {
         let mut str_in_str: bool = false;
-        let mut j: pool_pointer = 0; // §686
-        let mut k: pool_pointer = 0; // §686
+        let mut j: pool_pointer = 0; // §687
+        let mut k: pool_pointer = 0; // §687
         str_in_str = false;
         if ((self.str_start[crate::ix::U(((s).wrapping_add(1i32)) as usize)]).wrapping_sub(self.str_start[crate::ix::U((s) as usize)]) < (i).wrapping_add((self.str_start[crate::ix::U(((r).wrapping_add(1i32)) as usize)]).wrapping_sub(self.str_start[crate::ix::U((r) as usize)]))) {
             return str_in_str;
@@ -472,10 +520,10 @@ impl Globals {
     /// Basic printing procedures for PDF output are very similar to \TeX\ basic
     /// printing ones but the output is going to PDF buffer. Subroutines with
     /// suffix `_ln` append a new-line character to the PDF output.
-    // §686
+    // §687
     pub fn pdf_print_int(&mut self, mut n: longinteger) {
-        let mut k: i32 = 0; // §686
-        let mut m: longinteger = 0; // §686
+        let mut k: i32 = 0; // §687
+        let mut m: longinteger = 0; // §687
         k = 0i32;
         if (n < ((0i32) as i64)) {
             {
@@ -551,7 +599,7 @@ impl Globals {
     /// Basic printing procedures for PDF output are very similar to \TeX\ basic
     /// printing ones but the output is going to PDF buffer. Subroutines with
     /// suffix `_ln` append a new-line character to the PDF output.
-    // §686
+    // §687
     pub fn pdf_print_two(&mut self, mut n: i32) {
         n = (((((n) as i64).abs()) % ((100i32) as i64)) as i32);
         {
@@ -597,7 +645,7 @@ impl Globals {
     /// Basic printing procedures for PDF output are very similar to \TeX\ basic
     /// printing ones but the output is going to PDF buffer. Subroutines with
     /// suffix `_ln` append a new-line character to the PDF output.
-    // §686
+    // §687
     pub fn tokens_to_string(&mut self, mut p: halfword) -> str_number {
         let mut tokens_to_string: str_number = 0;
         #[allow(unused_mut)]
@@ -618,13 +666,13 @@ impl Globals {
     /// The result is $r = (s/m) \times 10^{dd}$, and the remainder after
     /// the division is $s - `scaled_out`$
     /// @<Declare procedures that need to be declared forward for \pdfTeX
-    // §689
+    // §690
     pub fn divide_scaled(&mut self, mut s: scaled, mut m: scaled, mut dd: i32) -> scaled {
         let mut divide_scaled: scaled = 0;
-        let mut q: longinteger = 0; // §689
-        let mut r: longinteger = 0; // §689
-        let mut t: longinteger = 0; // §689
-        let mut sign: i32 = 0; // §689
+        let mut q: longinteger = 0; // §690
+        let mut r: longinteger = 0; // §690
+        let mut t: longinteger = 0; // §690
+        let mut sign: i32 = 0; // §690
         sign = 1i32;
         if (s < 0i32) {
             {
@@ -664,13 +712,13 @@ impl Globals {
     /// The result is $r = (s/m) \times 10^{dd}$, and the remainder after
     /// the division is $s - `scaled_out`$
     /// @<Declare procedures that need to be declared forward for \pdfTeX
-    // §689
+    // §690
     pub fn round_xn_over_d(&mut self, mut x: scaled, mut n: i32, mut d: i32) -> scaled {
         let mut round_xn_over_d: scaled = 0;
-        let mut positive: bool = false; // §689
-        let mut t: nonnegative_integer = 0; // §689
-        let mut u: nonnegative_integer = 0; // §689
-        let mut v: nonnegative_integer = 0; // §689
+        let mut positive: bool = false; // §690
+        let mut t: nonnegative_integer = 0; // §690
+        let mut u: nonnegative_integer = 0; // §690
+        let mut v: nonnegative_integer = 0; // §690
         if (x >= 0i32) {
             positive = true;
         } else {
@@ -703,11 +751,11 @@ impl Globals {
     /// The result is $r = (s/m) \times 10^{dd}$, and the remainder after
     /// the division is $s - `scaled_out`$
     /// @<Declare procedures that need to be declared forward for \pdfTeX
-    // §689
+    // §690
     pub fn is_bit_set(&mut self, mut n: i32, mut s: small_number) -> bool {
         let mut is_bit_set: bool = false;
-        let mut m: i32 = 0; // §689
-        let mut i: i32 = 0; // §689
+        let mut m: i32 = 0; // §690
+        let mut i: i32 = 0; // §690
         m = 1i32;
         {
             let __for_end_2 = (s).wrapping_sub(1i32);
@@ -724,9 +772,9 @@ impl Globals {
     /// Here we implement subroutines for work with objects and related things.
     /// Some of them are used in former parts too, so we need to declare them
     /// forward.
-    // §698
+    // §699
     pub fn append_dest_name(&mut self, mut s: str_number, mut n: i32) {
-        let mut a: i32 = 0; // §698
+        let mut a: i32 = 0; // §699
         if (self.pdf_dest_names_ptr == sup_dest_names_size) {
             self.overflow(1078i32, self.dest_names_size);
         }
@@ -749,11 +797,11 @@ impl Globals {
     /// Here we implement subroutines for work with objects and related things.
     /// Some of them are used in former parts too, so we need to declare them
     /// forward.
-    // §698
+    // §699
     pub fn pdf_create_obj(&mut self, mut t: i32, mut i: i32) {
-        let mut a: i32 = 0; // §698
-        let mut p: i32 = 0; // §698
-        let mut q: i32 = 0; // §698
+        let mut a: i32 = 0; // §699
+        let mut p: i32 = 0; // §699
+        let mut q: i32 = 0; // §699
         if (self.sys_obj_ptr == sup_obj_tab_size) {
             self.overflow(1079i32, self.obj_tab_size);
         }
@@ -816,7 +864,7 @@ impl Globals {
     /// Here we implement subroutines for work with objects and related things.
     /// Some of them are used in former parts too, so we need to declare them
     /// forward.
-    // §698
+    // §699
     pub fn pdf_new_objnum(&mut self) -> i32 {
         let mut pdf_new_objnum: i32 = 0;
         self.pdf_create_obj(obj_type_others, 0i32);
@@ -827,7 +875,7 @@ impl Globals {
     /// Here we implement subroutines for work with objects and related things.
     /// Some of them are used in former parts too, so we need to declare them
     /// forward.
-    // §698
+    // §699
     pub fn pdf_os_switch(&mut self, mut pdf_os: bool) {
         if (pdf_os && self.pdf_os_enable) {
             {
@@ -859,7 +907,7 @@ impl Globals {
     /// Here we implement subroutines for work with objects and related things.
     /// Some of them are used in former parts too, so we need to declare them
     /// forward.
-    // §698
+    // §699
     pub fn pdf_os_prepare_obj(&mut self, mut i: i32, mut pdf_os_level: i32) {
         self.pdf_os_switch(((pdf_os_level > 0i32) && (self.fixed_pdf_objcompresslevel >= pdf_os_level)));
         if self.pdf_os_mode {
@@ -891,7 +939,7 @@ impl Globals {
     /// Here we implement subroutines for work with objects and related things.
     /// Some of them are used in former parts too, so we need to declare them
     /// forward.
-    // §698
+    // §699
     pub fn pdf_begin_obj(&mut self, mut i: i32, mut pdf_os_level: i32) {
         #[allow(unused_mut)]
         let mut __av_eqtb = self.eqtb.view::<630192>();
@@ -958,7 +1006,7 @@ impl Globals {
     /// Here we implement subroutines for work with objects and related things.
     /// Some of them are used in former parts too, so we need to declare them
     /// forward.
-    // §698
+    // §699
     pub fn pdf_new_obj(&mut self, mut t: i32, mut i: i32, mut pdf_os: i32) {
         self.pdf_create_obj(t, i);
         self.pdf_begin_obj(self.obj_ptr, pdf_os);
@@ -967,7 +1015,7 @@ impl Globals {
     /// Here we implement subroutines for work with objects and related things.
     /// Some of them are used in former parts too, so we need to declare them
     /// forward.
-    // §698
+    // §699
     pub fn pdf_end_obj(&mut self) {
         if self.pdf_os_mode {
             {
@@ -1004,7 +1052,7 @@ impl Globals {
     /// Here we implement subroutines for work with objects and related things.
     /// Some of them are used in former parts too, so we need to declare them
     /// forward.
-    // §698
+    // §699
     pub fn pdf_begin_dict(&mut self, mut i: i32, mut pdf_os_level: i32) {
         #[allow(unused_mut)]
         let mut __av_eqtb = self.eqtb.view::<630192>();
@@ -1093,7 +1141,7 @@ impl Globals {
     /// Here we implement subroutines for work with objects and related things.
     /// Some of them are used in former parts too, so we need to declare them
     /// forward.
-    // §698
+    // §699
     pub fn pdf_new_dict(&mut self, mut t: i32, mut i: i32, mut pdf_os: i32) {
         self.pdf_create_obj(t, i);
         self.pdf_begin_dict(self.obj_ptr, pdf_os);
@@ -1102,7 +1150,7 @@ impl Globals {
     /// Here we implement subroutines for work with objects and related things.
     /// Some of them are used in former parts too, so we need to declare them
     /// forward.
-    // §698
+    // §699
     pub fn pdf_end_dict(&mut self) {
         if self.pdf_os_mode {
             {
@@ -1190,12 +1238,12 @@ impl Globals {
     /// copied to the PDF output buffer, where also compression is done.
     /// When calling this procedure, `pdf_os_mode` must be `true`.
     /// @<Declare procedures that need to be declared forward for \pdfTeX
-    // §699
+    // §700
     pub fn pdf_os_write_objstream(&mut self) {
-        let mut i: halfword = 0; // §699
-        let mut j: halfword = 0; // §699
-        let mut p: halfword = 0; // §699
-        let mut q: halfword = 0; // §699
+        let mut i: halfword = 0; // §700
+        let mut j: halfword = 0; // §700
+        let mut p: halfword = 0; // §700
+        let mut q: halfword = 0; // §700
         if (self.pdf_os_cur_objnum == 0i32) {
             return;
         }
@@ -1370,10 +1418,10 @@ impl Globals {
     }
 
     /// @<Declare procedures that need to be declared forward for \pdfTeX
-    // §700
+    // §701
     pub fn append_ptr(&mut self, mut p: halfword, mut i: i32) -> halfword {
         let mut append_ptr: halfword = 0;
-        let mut q: halfword = 0; // §700
+        let mut q: halfword = 0; // §701
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
         append_ptr = p;
@@ -1405,7 +1453,7 @@ impl Globals {
     }
 
     /// @<Declare procedures that need to be declared forward for \pdfTeX
-    // §700
+    // §701
     pub fn pdf_lookup_list(&mut self, mut p: halfword, mut i: i32) -> halfword {
         let mut pdf_lookup_list: halfword = 0;
         #[allow(unused_mut)]
@@ -1427,10 +1475,10 @@ impl Globals {
 
     /// We need to check whether the referenced object exists.
     /// @<Declare procedures that need to be declared forward for \pdfTeX
-    // §1545
+    // §1546
     pub fn prev_rightmost(&mut self, mut s: halfword, mut e: halfword) -> halfword {
         let mut prev_rightmost: halfword = 0;
-        let mut p: halfword = 0; // §1545
+        let mut p: halfword = 0; // §1546
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
         prev_rightmost = null;
@@ -1452,9 +1500,9 @@ impl Globals {
 
     /// We need to check whether the referenced object exists.
     /// @<Declare procedures that need to be declared forward for \pdfTeX
-    // §1545
+    // §1546
     pub fn pdf_check_obj(&mut self, mut t: i32, mut n: i32) {
-        let mut k: i32 = 0; // §1545
+        let mut k: i32 = 0; // §1546
         k = self.head_tab[crate::ix::U(((t) - 1) as usize)];
         while ((k != 0i32) && (k != n)) {
             k = self.obj_tab[crate::ix::U((k) as usize)].int1;
@@ -1472,7 +1520,7 @@ impl Globals {
     /// to declare it together with subroutines needed in `pdf_hlist_out` and
     /// `pdf_vlist_out`.
     /// @<Declare procedures that need to be declared forward for \pdfTeX
-    // §1555
+    // §1556
     pub fn find_obj(&mut self, mut t: i32, mut i: i32, mut byname: bool) -> i32 {
         let mut find_obj: i32 = 0;
         find_obj = self.avl_find_obj(t, i, ((byname) as i32));
@@ -1487,7 +1535,7 @@ impl Globals {
     /// to declare it together with subroutines needed in `pdf_hlist_out` and
     /// `pdf_vlist_out`.
     /// @<Declare procedures that need to be declared forward for \pdfTeX
-    // §1555
+    // §1556
     pub fn flush_str(&mut self, mut s: str_number) {
         if (s == (self.str_ptr).wrapping_sub(1i32)) {
             {
@@ -1505,11 +1553,11 @@ impl Globals {
     /// to declare it together with subroutines needed in `pdf_hlist_out` and
     /// `pdf_vlist_out`.
     /// @<Declare procedures that need to be declared forward for \pdfTeX
-    // §1555
+    // §1556
     pub fn get_obj(&mut self, mut t: i32, mut i: i32, mut byname: bool) -> i32 {
         let mut get_obj: i32 = 0;
-        let mut r: i32 = 0; // §1555
-        let mut s: str_number = 0; // §1555
+        let mut r: i32 = 0; // §1556
+        let mut s: str_number = 0; // §1556
         if (((byname) as i32) > 0i32) {
             {
                 s = self.tokens_to_string(i);
@@ -1552,11 +1600,11 @@ impl Globals {
     /// to declare it together with subroutines needed in `pdf_hlist_out` and
     /// `pdf_vlist_out`.
     /// @<Declare procedures that need to be declared forward for \pdfTeX
-    // §1555
+    // §1556
     pub fn get_microinterval(&mut self) -> i32 {
         let mut get_microinterval: i32 = 0;
-        let mut s: i32 = 0; // §1555
-        let mut m: i32 = 0; // §1555
+        let mut s: i32 = 0; // §1556
+        let mut m: i32 = 0; // §1556
         { let mut __f0 = ::core::mem::take(&mut s); let mut __f1 = ::core::mem::take(&mut m); let __r = self.seconds_and_micros(&mut __f0, &mut __f1); s = __f0; m = __f1; __r };
         if ((s).wrapping_sub(self.epochseconds) > 32767i32) {
             get_microinterval = max_integer;
@@ -1632,7 +1680,7 @@ impl Globals {
                                         self.font_in_short_display = __av_mem[crate::ix::U((p) as usize)].hh_b0();
                                     }
                                 }
-                                self.print((__av_mem[crate::ix::U((p) as usize)].hh_b1()).wrapping_sub(0i32));
+                                self.print(__av_mem[crate::ix::U((p) as usize)].hh_b1());
                             }
                         }
                     }
@@ -1702,7 +1750,7 @@ impl Globals {
                     self.print_font_identifier(__av_mem[crate::ix::U((p) as usize)].hh_b0());
                 }
                 self.print_char(32i32);
-                self.print((__av_mem[crate::ix::U((p) as usize)].hh_b1()).wrapping_sub(0i32));
+                self.print(__av_mem[crate::ix::U((p) as usize)].hh_b1());
             }
         }
     }
@@ -1792,25 +1840,25 @@ impl Globals {
 
     /// Here are some simple routines used in the display of noads.
     /// @<Declare procedures needed for displaying the elements of mlists
-    // §867
+    // §868
     pub fn print_fam_and_char(&mut self, mut p: halfword) {
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
         self.print_esc(485i32);
         self.print_int(((__av_mem[crate::ix::U((p) as usize)].hh_b0()) as i64));
         self.print_char(32i32);
-        self.print((__av_mem[crate::ix::U((p) as usize)].hh_b1()).wrapping_sub(0i32));
+        self.print(__av_mem[crate::ix::U((p) as usize)].hh_b1());
     }
 
     /// Here are some simple routines used in the display of noads.
     /// @<Declare procedures needed for displaying the elements of mlists
-    // §867
+    // §868
     pub fn print_delimiter(&mut self, mut p: halfword) {
-        let mut a: i32 = 0; // §867
+        let mut a: i32 = 0; // §868
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
-        a = (((__av_mem[crate::ix::U((p) as usize)].qqqq_b0()).wrapping_mul(256i32)).wrapping_add(__av_mem[crate::ix::U((p) as usize)].qqqq_b1())).wrapping_sub(0i32);
-        a = ((((a).wrapping_mul(4096i32)).wrapping_add((__av_mem[crate::ix::U((p) as usize)].qqqq_b2()).wrapping_mul(256i32))).wrapping_add(__av_mem[crate::ix::U((p) as usize)].qqqq_b3())).wrapping_sub(0i32);
+        a = ((__av_mem[crate::ix::U((p) as usize)].qqqq_b0()).wrapping_mul(256i32)).wrapping_add(__av_mem[crate::ix::U((p) as usize)].qqqq_b1());
+        a = (((a).wrapping_mul(4096i32)).wrapping_add((__av_mem[crate::ix::U((p) as usize)].qqqq_b2()).wrapping_mul(256i32))).wrapping_add(__av_mem[crate::ix::U((p) as usize)].qqqq_b3());
         if (a < 0i32) {
             self.print_int(((a) as i64));
         } else {
@@ -1824,7 +1872,7 @@ impl Globals {
     /// distinguished from a field with `math_type(p)=empty`, because these are
     /// not equivalent (as explained above).
     /// @<Declare procedures needed for displaying...
-    // §868
+    // §869
     pub fn print_subsidiary_data(&mut self, mut p: halfword, mut c: ASCII_code) {
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
@@ -1872,7 +1920,7 @@ impl Globals {
     }
 
     /// @<Declare procedures needed for displaying...
-    // §870
+    // §871
     pub fn print_style(&mut self, mut c: i32) {
         match (c / 2i32) {
             0 => {
@@ -2082,8 +2130,8 @@ impl Globals {
                                                 }
                                             }
                                             if (self.eTeX_mode == 1i32) {
-                                                // §1704
-                                                if ((__av_mem[crate::ix::U((p) as usize)].hh_b0() == hlist_node) && ((__av_mem[crate::ix::U((p) as usize)].hh_b1()).wrapping_sub(0i32) == dlist)) {
+                                                // §1705
+                                                if ((__av_mem[crate::ix::U((p) as usize)].hh_b0() == hlist_node) && (__av_mem[crate::ix::U((p) as usize)].hh_b1() == dlist)) {
                                                     self.print(2051i32);
                                                 }
                                             }
@@ -2115,7 +2163,7 @@ impl Globals {
                                 // §206
                                 {
                                     self.print_esc(337i32);
-                                    self.print_int((((__av_mem[crate::ix::U((p) as usize)].hh_b1()).wrapping_sub(0i32)) as i64));
+                                    self.print_int(((__av_mem[crate::ix::U((p) as usize)].hh_b1()) as i64));
                                     self.print(338i32);
                                     self.print_scaled(__av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int());
                                     self.print(339i32);
@@ -2135,7 +2183,7 @@ impl Globals {
                                 }
                             }
                             whatsit_node => {
-                                // §1603
+                                // §1604
                                 match __av_mem[crate::ix::U((p) as usize)].hh_b1() {
                                     open_node => {
                                         {
@@ -2156,6 +2204,19 @@ impl Globals {
                                     special_node => {
                                         {
                                             self.print_esc(1746i32);
+                                            if (__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_b0() != mubyte_zero) {
+                                                {
+                                                    self.print_char(60i32);
+                                                    self.print_int((((__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_b0()).wrapping_sub(64i32)) as i64));
+                                                    if (((__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_b0()).wrapping_sub(64i32) == 2i32) || ((__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_b0()).wrapping_sub(64i32) == 3i32)) {
+                                                        {
+                                                            self.print_char(58i32);
+                                                            self.print_int((((__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_b1()).wrapping_sub(64i32)) as i64));
+                                                        }
+                                                    }
+                                                    self.print_char(62i32);
+                                                }
+                                            }
                                             self.print_mark(__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_rh());
                                         }
                                     }
@@ -2286,28 +2347,28 @@ impl Globals {
                                     pdf_annot_node => {
                                         {
                                             self.print_esc(1759i32);
-                                            // §1601
+                                            // §1602
                                             self.print(40i32);
                                             self.print_rule_dimen(__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int());
                                             self.print_char(43i32);
                                             self.print_rule_dimen(__av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int());
                                             self.print(328i32);
                                             self.print_rule_dimen(__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int());
-                                            // §1603
+                                            // §1604
                                             self.print_mark(__av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_lh());
                                         }
                                     }
                                     pdf_start_link_node => {
                                         {
                                             self.print_esc(1760i32);
-                                            // §1601
+                                            // §1602
                                             self.print(40i32);
                                             self.print_rule_dimen(__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int());
                                             self.print_char(43i32);
                                             self.print_rule_dimen(__av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int());
                                             self.print(328i32);
                                             self.print_rule_dimen(__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int());
-                                            // §1603
+                                            // §1604
                                             if (__av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_lh() != null) {
                                                 {
                                                     self.print(1914i32);
@@ -2428,7 +2489,7 @@ impl Globals {
                                                 pdf_dest_fitr => {
                                                     {
                                                         self.print(1872i32);
-                                                        // §1601
+                                                        // §1602
                                                         self.print(40i32);
                                                         self.print_rule_dimen(__av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int());
                                                         self.print_char(43i32);
@@ -2438,7 +2499,7 @@ impl Globals {
                                                     }
                                                 }
                                                 pdf_dest_fit => {
-                                                    // §1603
+                                                    // §1604
                                                     self.print(1873i32);
                                                 }
                                                 _ => {
@@ -2732,11 +2793,11 @@ impl Globals {
                                 }
                             }
                             style_node => {
-                                // §866
+                                // §867
                                 self.print_style(__av_mem[crate::ix::U((p) as usize)].hh_b1());
                             }
                             choice_node => {
-                                // §871
+                                // §872
                                 {
                                     self.print_esc(613i32);
                                     {
@@ -2766,7 +2827,7 @@ impl Globals {
                                 }
                             }
                             ord_noad | op_noad | bin_noad | rel_noad | open_noad | close_noad | punct_noad | inner_noad | radical_noad | over_noad | under_noad | vcenter_noad | accent_noad | left_noad | right_noad => {
-                                // §872
+                                // §873
                                 {
                                     match __av_mem[crate::ix::U((p) as usize)].hh_b0() {
                                         ord_noad => {
@@ -2849,7 +2910,7 @@ impl Globals {
                                 }
                             }
                             fraction_noad => {
-                                // §873
+                                // §874
                                 {
                                     self.print_esc(1303i32);
                                     if (__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int() == default_code) {
@@ -2986,7 +3047,7 @@ impl Globals {
                                     }
                                 }
                                 whatsit_node => {
-                                    // §1605
+                                    // §1606
                                     {
                                         match __av_mem[crate::ix::U((p) as usize)].hh_b1() {
                                             open_node => {
@@ -3198,7 +3259,7 @@ impl Globals {
                                     self.flush_node_list(__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].int());
                                 }
                                 style_node => {
-                                    // §874
+                                    // §875
                                     {
                                         self.free_node(p, style_node_size);
                                         break 'l_done_f;
@@ -3292,7 +3353,7 @@ impl Globals {
                         hlist_node | vlist_node | unset_node => {
                             {
                                 r = self.get_node(box_node_size);
-                                // §1898
+                                // §1919
                                 { let __v83 = __av_mem[crate::ix::U(((p).wrapping_add(7i32)) as usize)].int(); __av_mem[crate::ix::U(((r).wrapping_add(7i32)) as usize)].set_int(__v83); }
                                 { let __v84 = __av_mem[crate::ix::U(((p).wrapping_add(8i32)) as usize)].int(); __av_mem[crate::ix::U(((r).wrapping_add(8i32)) as usize)].set_int(__v84); }
                                 // §224
@@ -3318,7 +3379,7 @@ impl Globals {
                             }
                         }
                         whatsit_node => {
-                            // §1604
+                            // §1605
                             match __av_mem[crate::ix::U((p) as usize)].hh_b1() {
                                 open_node => {
                                     {
@@ -3489,7 +3550,7 @@ impl Globals {
                             {
                                 r = self.get_node(medium_node_size);
                                 { let __ix120 = __av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_lh(); let __v121 = (__av_mem[crate::ix::U((__av_mem[crate::ix::U(((p).wrapping_add(1i32)) as usize)].hh_lh()) as usize)].hh_rh()).wrapping_add(1i32); __av_mem[crate::ix::U((__ix120) as usize)].set_hh_rh(__v121); }
-                                // §1900
+                                // §1921
                                 { let __v122 = __av_mem[crate::ix::U(((p).wrapping_add(2i32)) as usize)].int(); __av_mem[crate::ix::U(((r).wrapping_add(2i32)) as usize)].set_int(__v122); }
                                 { let __v123 = __av_mem[crate::ix::U(((p).wrapping_add(3i32)) as usize)].int(); __av_mem[crate::ix::U(((r).wrapping_add(3i32)) as usize)].set_int(__v123); }
                                 // §224
@@ -3772,7 +3833,7 @@ impl Globals {
                     }
                     if (p == 0i32) {
                         {
-                            // §1163
+                            // §1164
                             if (page_head != self.page_tail) {
                                 {
                                     self.print_nl(1409i32);
@@ -3791,7 +3852,7 @@ impl Globals {
                                                 {
                                                     self.print_ln();
                                                     self.print_esc(337i32);
-                                                    t = (__av_mem[crate::ix::U((r) as usize)].hh_b1()).wrapping_sub(0i32);
+                                                    t = __av_mem[crate::ix::U((r) as usize)].hh_b1();
                                                     self.print_int(((t) as i64));
                                                     self.print(1413i32);
                                                     if (__av_eqtb[crate::ix::U((((count_base).wrapping_add(t)) - 1) as usize)].int() == 1000i32) {
@@ -4194,7 +4255,7 @@ impl Globals {
                 self.print_esc(542i32);
             }
             tracing_assigns_code => {
-                // §1659
+                // §1660
                 self.print_esc(1997i32);
             }
             tracing_groups_code => {
@@ -4225,11 +4286,11 @@ impl Globals {
                 self.print_esc(2006i32);
             }
             112 => {
-                // §1700
+                // §1701
                 self.print_esc(2046i32);
             }
             synctex_code => {
-                // §1891
+                // §1912
                 self.print_esc(2104i32);
             }
             _ => {
@@ -4524,7 +4585,7 @@ impl Globals {
                             self.print_esc(422i32);
                         }
                         every_eof_loc => {
-                            // §1658
+                            // §1659
                             self.print_esc(1996i32);
                         }
                         pdf_pages_attr_loc => {
@@ -4612,7 +4673,11 @@ impl Globals {
                 self.print_esc(600i32);
             }
             end_cs_name => {
-                self.print_esc(590i32);
+                if (chr_code == 10i32) {
+                    self.print_esc(601i32);
+                } else {
+                    self.print_esc(590i32);
+                }
             }
             end_group => {
                 self.print_esc(602i32);
@@ -4624,7 +4689,7 @@ impl Globals {
                 if (chr_code == 0i32) {
                     self.print_esc(603i32);
                 } else {
-                    // §1763
+                    // §1764
                     self.print_esc(940i32);
                 }
             }
@@ -4694,7 +4759,7 @@ impl Globals {
                 if (chr_code == 0i32) {
                     self.print_esc(623i32);
                 } else {
-                    // §1760
+                    // §1761
                     self.print_esc(2061i32);
                 }
             }
@@ -4714,7 +4779,7 @@ impl Globals {
                         self.print_esc(619i32);
                     }
                     inter_line_penalties_loc => {
-                        // §1865
+                        // §1866
                         self.print_esc(2097i32);
                     }
                     club_penalties_loc => {
@@ -4734,7 +4799,7 @@ impl Globals {
                 if (chr_code == 0i32) {
                     self.print_esc(626i32);
                 } else {
-                    // §1687
+                    // §1688
                     if (chr_code == 1i32) {
                         self.print_esc(2036i32);
                     } else {
@@ -4743,7 +4808,7 @@ impl Globals {
                 }
             }
             toks_register => {
-                // §1833
+                // §1834
                 {
                     self.print_esc(428i32);
                     if (chr_code != mem_bot) {
@@ -4759,7 +4824,7 @@ impl Globals {
                 if (chr_code == 0i32) {
                     self.print_esc(627i32);
                 } else {
-                    // §1702
+                    // §1703
                     match chr_code {
                         begin_L_code => {
                             self.print_esc(2047i32);
@@ -4791,21 +4856,21 @@ impl Globals {
                 self.print_esc(691i32);
             }
             input => {
-                // §403
+                // §404
                 if (chr_code == 0i32) {
                     self.print_esc(727i32);
                 } else {
-                    // §1748
+                    // §1749
                     if (chr_code == 2i32) {
                         self.print_esc(2059i32);
                     } else {
-                        // §403
+                        // §404
                         self.print_esc(728i32);
                     }
                 }
             }
             top_bot_mark => {
-                // §411
+                // §412
                 {
                     match (chr_code % marks_code) {
                         first_mark_code => {
@@ -4830,7 +4895,7 @@ impl Globals {
                 }
             }
             register => {
-                // §1832
+                // §1833
                 {
                     if ((chr_code < mem_bot) || (chr_code > lo_mem_stat_max)) {
                         cmd = (__av_mem[crate::ix::U((chr_code) as usize)].hh_b0() / 16i32);
@@ -4859,7 +4924,7 @@ impl Globals {
                 }
             }
             set_aux => {
-                // §443
+                // §444
                 if (chr_code == vmode) {
                     self.print_esc(767i32);
                 } else {
@@ -4870,11 +4935,11 @@ impl Globals {
                 if (chr_code == 0i32) {
                     self.print_esc(768i32);
                 } else {
-                    // §1693
+                    // §1694
                     if (chr_code == 2i32) {
                         self.print_esc(2042i32);
                     } else {
-                        // §443
+                        // §444
                         self.print_esc(769i32);
                     }
                 }
@@ -4905,21 +4970,21 @@ impl Globals {
                         self.print_esc(776i32);
                     }
                     last_node_type_code => {
-                        // §1650
+                        // §1651
                         self.print_esc(1993i32);
                     }
                     eTeX_version_code => {
                         self.print_esc(1994i32);
                     }
                     current_group_level_code => {
-                        // §1664
+                        // §1665
                         self.print_esc(2021i32);
                     }
                     current_group_type_code => {
                         self.print_esc(2022i32);
                     }
                     current_if_level_code => {
-                        // §1667
+                        // §1668
                         self.print_esc(2023i32);
                     }
                     current_if_type_code => {
@@ -4929,7 +4994,7 @@ impl Globals {
                         self.print_esc(2025i32);
                     }
                     font_char_wd_code => {
-                        // §1670
+                        // §1671
                         self.print_esc(2026i32);
                     }
                     font_char_ht_code => {
@@ -4942,7 +5007,7 @@ impl Globals {
                         self.print_esc(2029i32);
                     }
                     par_shape_length_code => {
-                        // §1673
+                        // §1674
                         self.print_esc(2030i32);
                     }
                     par_shape_indent_code => {
@@ -4952,7 +5017,7 @@ impl Globals {
                         self.print_esc(2032i32);
                     }
                     39 => {
-                        // §1779
+                        // §1780
                         self.print_esc(2073i32);
                     }
                     40 => {
@@ -4965,7 +5030,7 @@ impl Globals {
                         self.print_esc(2076i32);
                     }
                     glue_stretch_order_code => {
-                        // §1802
+                        // §1803
                         self.print_esc(2080i32);
                     }
                     glue_shrink_order_code => {
@@ -4978,14 +5043,14 @@ impl Globals {
                         self.print_esc(2083i32);
                     }
                     mu_to_glue_code => {
-                        // §1806
+                        // §1807
                         self.print_esc(2084i32);
                     }
                     glue_to_mu_code => {
                         self.print_esc(2085i32);
                     }
                     pdftex_version_code => {
-                        // §443
+                        // §444
                         self.print_esc(778i32);
                     }
                     pdf_last_obj_code => {
@@ -5033,7 +5098,7 @@ impl Globals {
                 }
             }
             convert => {
-                // §495
+                // §496
                 match chr_code {
                     number_code => {
                         self.print_esc(850i32);
@@ -5140,7 +5205,7 @@ impl Globals {
                 }
             }
             if_test => {
-                // §514
+                // §515
                 {
                     if (chr_code >= unless_code) {
                         self.print_esc(940i32);
@@ -5198,7 +5263,7 @@ impl Globals {
                             self.print_esc(939i32);
                         }
                         if_def_code => {
-                            // §1764
+                            // §1765
                             self.print_esc(2062i32);
                         }
                         if_cs_code => {
@@ -5217,14 +5282,14 @@ impl Globals {
                             self.print_esc(2067i32);
                         }
                         _ => {
-                            // §514
+                            // §515
                             self.print_esc(922i32);
                         }
                     }
                 }
             }
             fi_or_else => {
-                // §518
+                // §519
                 if (chr_code == fi_code) {
                     self.print_esc(941i32);
                 } else {
@@ -5236,7 +5301,7 @@ impl Globals {
                 }
             }
             tab_mark => {
-                // §957
+                // §958
                 if (chr_code == span_code) {
                     self.print_esc(1321i32);
                 } else {
@@ -5254,7 +5319,7 @@ impl Globals {
                 }
             }
             set_page_dimen => {
-                // §1161
+                // §1162
                 match chr_code {
                     0 => {
                         self.print_esc(1399i32);
@@ -5283,7 +5348,7 @@ impl Globals {
                 }
             }
             stop => {
-                // §1231
+                // §1232
                 if (chr_code == 1i32) {
                     self.print_esc(1451i32);
                 } else {
@@ -5291,7 +5356,7 @@ impl Globals {
                 }
             }
             hskip => {
-                // §1237
+                // §1238
                 match chr_code {
                     skip_code => {
                         self.print_esc(1452i32);
@@ -5339,7 +5404,7 @@ impl Globals {
                 self.print_esc(349i32);
             }
             hmove => {
-                // §1250
+                // §1251
                 if (chr_code == 1i32) {
                     self.print_esc(1479i32);
                 } else {
@@ -5394,7 +5459,7 @@ impl Globals {
                 }
             }
             start_par => {
-                // §1267
+                // §1268
                 if (chr_code == 0i32) {
                     self.print_esc(1507i32);
                 } else {
@@ -5406,7 +5471,7 @@ impl Globals {
                 }
             }
             remove_item => {
-                // §1286
+                // §1287
                 if (chr_code == glue_node) {
                     self.print_esc(1520i32);
                 } else {
@@ -5428,21 +5493,21 @@ impl Globals {
                 if (chr_code == copy_code) {
                     self.print_esc(1524i32);
                 } else {
-                    // §1862
+                    // §1863
                     if (chr_code == last_box_code) {
                         self.print_esc(2095i32);
                     } else {
                         if (chr_code == vsplit_code) {
                             self.print_esc(2096i32);
                         } else {
-                            // §1286
+                            // §1287
                             self.print_esc(1523i32);
                         }
                     }
                 }
             }
             discretionary => {
-                // §1293
+                // §1294
                 if (chr_code == 1i32) {
                     self.print_esc(45i32);
                 } else {
@@ -5450,7 +5515,7 @@ impl Globals {
                 }
             }
             eq_no => {
-                // §1321
+                // §1322
                 if (chr_code == 1i32) {
                     self.print_esc(1557i32);
                 } else {
@@ -5458,7 +5523,7 @@ impl Globals {
                 }
             }
             math_comp => {
-                // §1335
+                // §1336
                 match chr_code {
                     ord_noad => {
                         self.print_esc(1288i32);
@@ -5504,11 +5569,11 @@ impl Globals {
                 }
             }
             math_style => {
-                // §1348
+                // §1349
                 self.print_style(chr_code);
             }
             above => {
-                // §1357
+                // §1358
                 match chr_code {
                     over_code => {
                         self.print_esc(1577i32);
@@ -5531,32 +5596,32 @@ impl Globals {
                 }
             }
             left_right => {
-                // §1367
+                // §1368
                 if (chr_code == left_noad) {
                     self.print_esc(1298i32);
                 } else {
-                    // §1698
+                    // §1699
                     if (chr_code == middle_noad) {
                         self.print_esc(1300i32);
                     } else {
-                        // §1367
+                        // §1368
                         self.print_esc(1299i32);
                     }
                 }
             }
             prefix => {
-                // §1387
+                // §1388
                 if (chr_code == 1i32) {
                     self.print_esc(1601i32);
                 } else {
                     if (chr_code == 2i32) {
                         self.print_esc(1602i32);
                     } else {
-                        // §1771
+                        // §1772
                         if (chr_code == 8i32) {
                             self.print_esc(1615i32);
                         } else {
-                            // §1387
+                            // §1388
                             self.print_esc(1603i32);
                         }
                     }
@@ -5578,15 +5643,23 @@ impl Globals {
                 }
             }
             let_ => {
-                // §1398
+                // §1399
                 if (chr_code != normal) {
-                    self.print_esc(1625i32);
+                    if (chr_code == 10i32) {
+                        self.print_esc(1626i32);
+                    } else {
+                        if (chr_code == 11i32) {
+                            self.print_esc(1627i32);
+                        } else {
+                            self.print_esc(1625i32);
+                        }
+                    }
                 } else {
                     self.print_esc(1624i32);
                 }
             }
             shorthand_def => {
-                // §1401
+                // §1402
                 match chr_code {
                     char_def_code => {
                         self.print_esc(1633i32);
@@ -5606,6 +5679,9 @@ impl Globals {
                     mu_skip_def_code => {
                         self.print_esc(1638i32);
                     }
+                    char_sub_def_code => {
+                        self.print_esc(1640i32);
+                    }
                     _ => {
                         self.print_esc(1639i32);
                     }
@@ -5624,23 +5700,35 @@ impl Globals {
                 }
             }
             def_code => {
-                // §1409
-                if (chr_code == cat_code_base) {
-                    self.print_esc(436i32);
+                // §1410
+                if (chr_code == xord_code_base) {
+                    self.print_esc(1645i32);
                 } else {
-                    if (chr_code == math_code_base) {
-                        self.print_esc(440i32);
+                    if (chr_code == xchr_code_base) {
+                        self.print_esc(1646i32);
                     } else {
-                        if (chr_code == lc_code_base) {
-                            self.print_esc(437i32);
+                        if (chr_code == xprn_code_base) {
+                            self.print_esc(1647i32);
                         } else {
-                            if (chr_code == uc_code_base) {
-                                self.print_esc(438i32);
+                            if (chr_code == cat_code_base) {
+                                self.print_esc(436i32);
                             } else {
-                                if (chr_code == sf_code_base) {
-                                    self.print_esc(439i32);
+                                if (chr_code == math_code_base) {
+                                    self.print_esc(440i32);
                                 } else {
-                                    self.print_esc(547i32);
+                                    if (chr_code == lc_code_base) {
+                                        self.print_esc(437i32);
+                                    } else {
+                                        if (chr_code == uc_code_base) {
+                                            self.print_esc(438i32);
+                                        } else {
+                                            if (chr_code == sf_code_base) {
+                                                self.print_esc(439i32);
+                                            } else {
+                                                self.print_esc(547i32);
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -5651,7 +5739,7 @@ impl Globals {
                 self.print_size((chr_code).wrapping_sub(27693i32));
             }
             hyph_data => {
-                // §1429
+                // §1430
                 if (chr_code == 1i32) {
                     self.print_esc(1380i32);
                 } else {
@@ -5659,7 +5747,7 @@ impl Globals {
                 }
             }
             assign_font_int => {
-                // §1433
+                // §1434
                 match chr_code {
                     0 => {
                         self.print_esc(1663i32);
@@ -5701,7 +5789,7 @@ impl Globals {
                 }
             }
             set_font => {
-                // §1439
+                // §1440
                 {
                     self.print(1681i32);
                     self.slow_print(self.font_name[crate::ix::U((chr_code) as usize)]);
@@ -5715,7 +5803,7 @@ impl Globals {
                 }
             }
             set_interaction => {
-                // §1441
+                // §1442
                 match chr_code {
                     batch_mode => {
                         self.print_esc(274i32);
@@ -5732,7 +5820,7 @@ impl Globals {
                 }
             }
             in_stream => {
-                // §1451
+                // §1452
                 if (chr_code == 0i32) {
                     self.print_esc(1684i32);
                 } else {
@@ -5740,7 +5828,7 @@ impl Globals {
                 }
             }
             message => {
-                // §1456
+                // §1457
                 if (chr_code == 0i32) {
                     self.print_esc(1685i32);
                 } else {
@@ -5748,7 +5836,7 @@ impl Globals {
                 }
             }
             case_shift => {
-                // §1465
+                // §1466
                 if (chr_code == lc_code_base) {
                     self.print_esc(1692i32);
                 } else {
@@ -5756,7 +5844,7 @@ impl Globals {
                 }
             }
             xray => {
-                // §1470
+                // §1471
                 match chr_code {
                     show_box_code => {
                         self.print_esc(1695i32);
@@ -5768,25 +5856,25 @@ impl Globals {
                         self.print_esc(1697i32);
                     }
                     show_groups => {
-                        // §1676
+                        // §1677
                         self.print_esc(2033i32);
                     }
                     show_tokens => {
-                        // §1685
+                        // §1686
                         self.print_esc(2035i32);
                     }
                     show_ifs => {
-                        // §1690
+                        // §1691
                         self.print_esc(2038i32);
                     }
                     _ => {
-                        // §1470
+                        // §1471
                         self.print_esc(1694i32);
                     }
                 }
             }
             undefined_cs => {
-                // §1473
+                // §1474
                 self.print(1704i32);
             }
             call | long_call | outer_call | long_outer_call => {
@@ -5814,7 +5902,7 @@ impl Globals {
                 self.print_esc(1706i32);
             }
             extension => {
-                // §1526
+                // §1527
                 match chr_code {
                     open_node => {
                         self.print_esc(1744i32);
@@ -6156,7 +6244,7 @@ impl Globals {
                                                     self.print_esc(440i32);
                                                     self.print_int((((n).wrapping_sub(28765i32)) as i64));
                                                     self.print_char(61i32);
-                                                    self.print_int((((__av_eqtb[crate::ix::U(((n) - 1) as usize)].hh_rh()).wrapping_sub(0i32)) as i64));
+                                                    self.print_int(((__av_eqtb[crate::ix::U(((n) - 1) as usize)].hh_rh()) as i64));
                                                 }
                                             }
                                         }
@@ -6516,96 +6604,6 @@ impl Globals {
         self.show_eqtb(p);
         self.print_char(125i32);
         self.end_diagnostic(false);
-    }
-
-    /// The `print_group` procedure prints the current level of grouping and
-    /// the name corresponding to `cur_group`.
-    /// @<Declare \eTeX\ procedures for tr...
-    // §1661
-    pub fn print_group(&mut self, mut e: bool) {
-        'l_exit_f: {
-            match self.cur_group {
-                bottom_level => {
-                    {
-                        self.print(2007i32);
-                        break 'l_exit_f;
-                    }
-                }
-                simple_group | semi_simple_group => {
-                    {
-                        if (self.cur_group == semi_simple_group) {
-                            self.print(2008i32);
-                        }
-                        self.print(2009i32);
-                    }
-                }
-                hbox_group | adjusted_hbox_group => {
-                    {
-                        if (self.cur_group == adjusted_hbox_group) {
-                            self.print(2010i32);
-                        }
-                        self.print(1486i32);
-                    }
-                }
-                vbox_group => {
-                    self.print(1396i32);
-                }
-                vtop_group => {
-                    self.print(1485i32);
-                }
-                align_group | no_align_group => {
-                    {
-                        if (self.cur_group == no_align_group) {
-                            self.print(2011i32);
-                        }
-                        self.print(2012i32);
-                    }
-                }
-                output_group => {
-                    self.print(415i32);
-                }
-                disc_group => {
-                    self.print(2013i32);
-                }
-                insert_group => {
-                    self.print(337i32);
-                }
-                vcenter_group => {
-                    self.print(628i32);
-                }
-                math_group | math_choice_group | math_shift_group | math_left_group => {
-                    {
-                        self.print(352i32);
-                        if (self.cur_group == math_choice_group) {
-                            self.print(2014i32);
-                        } else {
-                            if (self.cur_group == math_shift_group) {
-                                self.print(2015i32);
-                            } else {
-                                if (self.cur_group == math_left_group) {
-                                    self.print(2016i32);
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-            self.print(2017i32);
-            self.print_int((((self.cur_level).wrapping_sub(0i32)) as i64));
-            self.print_char(41i32);
-            if (self.save_stack[crate::ix::U(((self.save_ptr).wrapping_sub(1i32)) as usize)].int() != 0i32) {
-                {
-                    if e {
-                        self.print(381i32);
-                    } else {
-                        self.print(2018i32);
-                    }
-                    self.ls_print_unknown(self.save_stack[crate::ix::U(((self.save_ptr).wrapping_sub(1i32)) as usize)].int());
-                    self.print_int(((self.save_stack[crate::ix::U(((self.save_ptr).wrapping_sub(1i32)) as usize)].int()) as i64));
-                }
-            }
-        }
     }
 
 }
