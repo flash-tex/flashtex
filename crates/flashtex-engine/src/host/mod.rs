@@ -63,6 +63,14 @@ pub struct Key {
     pub build: [u64; 2],
     /// The pinned clock (seconds, microseconds).
     pub clock: (i64, i32),
+    /// The calendar day `\year`, `\month` and `\day` took from `clock`
+    /// when the key was made, in that process's time zone
+    /// (`pdftex::utils::calendar_day`; `None` where the date does not come
+    /// from the clock). A later process compares it with today in its own
+    /// time zone (`same_day`): `clock` alone, converted with the time zone
+    /// of now, lets another zone's date through (daniel-parent's review of
+    /// #2038).
+    pub day: Option<(i32, i32, i32)>,
     pub source_date_epoch: Option<String>,
     pub force_source_date: Option<String>,
     /// The first line (the command line's file name or TeX code).
@@ -166,6 +174,7 @@ fn env_value(name: &str) -> Option<String> {
 crate::codec_struct!(Key {
     build,
     clock,
+    day,
     source_date_epoch,
     force_source_date,
     first_line,
@@ -189,12 +198,46 @@ fn format_index(f: Format) -> u8 {
 /// process (both binaries), so that runs in different processes seed
 /// `\pdfuniformdeviate` alike (the tests). Returns the pin.
 pub fn pin_clock_from_env() -> Option<(i64, i32)> {
-    let v = std::env::var("FLASHTEX_PIN_CLOCK").ok()?;
-    let (s, m) = v.split_once('.').unwrap_or((&v, "0"));
-    let t = (s.parse().ok()?, format!("{m:0<6}")[..6].parse().ok()?);
+    let t = clock_from_env()?;
     crate::pdftex::utils::pin_clock(Some(t));
     crate::pdftex::utils::arm_pinned_seed();
     Some(t)
+}
+
+/// `FLASHTEX_PIN_CLOCK`'s clock, if set.
+fn clock_from_env() -> Option<(i64, i32)> {
+    let v = std::env::var("FLASHTEX_PIN_CLOCK").ok()?;
+    let (s, m) = v.split_once('.').unwrap_or((&v, "0"));
+    Some((s.parse().ok()?, format!("{m:0<6}")[..6].parse().ok()?))
+}
+
+/// The clock now: the system's, or `FLASHTEX_PIN_CLOCK`'s where the tests
+/// inject one.
+pub fn clock_now() -> (i64, i32) {
+    clock_from_env().unwrap_or_else(|| {
+        let d = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        (d.as_secs() as i64, d.subsec_micros() as i32)
+    })
+}
+
+/// Whether a state whose run took the calendar day `then` (its `Key::day`,
+/// or the session's) may stand for a run at `now` (DESIGN.md §13,
+/// 2026-11-01): only on the same calendar day, `now` in the local time of
+/// now (`pdftex::utils::calendar_day`; always where the date does not come
+/// from the clock). The day is the one the state holds, not its clock
+/// converted again, so a time zone changed in between cannot let another
+/// date through. Every LaTeX run reads `\time`, `\day`, `\month`, `\year`
+/// and the creation date before S₀ (expl3's date constants, at its
+/// `\everyjob`), so a state of another day holds another `\today`; within
+/// the day the preview keeps the state's `\time` and creation date, and an
+/// export, a run of its own, is exact.
+pub fn same_day(then: Option<(i32, i32, i32)>, now: (i64, i32)) -> Result<(), String> {
+    if then != crate::pdftex::utils::calendar_day(now.0) {
+        return Err("S0 was taken on another day".into());
+    }
+    Ok(())
 }
 
 /// The running executable's hash, once per process.
@@ -1062,6 +1105,7 @@ pub fn make_key_from(
             config_files,
             build: engine_build(),
             clock,
+            day: crate::pdftex::utils::calendar_day(clock.0),
             source_date_epoch: std::env::var("SOURCE_DATE_EPOCH").ok(),
             force_source_date: std::env::var("FORCE_SOURCE_DATE").ok(),
             first_line: first_line.to_vec(),
@@ -1111,6 +1155,7 @@ impl Session {
         }
         let mut s: Option<Session> = None;
         let (g, s0, rep) = read_s0(path, &mut |key| {
+            same_day(key.day, clock_now())?;
             // (the signatures a check took once the output directory
             // settled: `settled`)
             settled::apply(&settled::path_for(std::path::Path::new(path)), key);
@@ -1676,8 +1721,9 @@ pub fn read_s0(
 // `displaylist::KeptForm`; v9: the configuration, `Key::config` (#2058);
 // v10: the hash of the chunks, `data_hash`; v11: the definition sites as
 // their table, file names once, `diag::SitesSnapshot`; v12: the records
-// hold the error count, `ExtRecord::errors`)
-const MAGIC: &[u8] = b"flashtex S0 v12";
+// hold the error count, `ExtRecord::errors`; v13: the calendar day the run
+// took, `Key::day`)
+const MAGIC: &[u8] = b"flashtex S0 v13";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).
@@ -1720,6 +1766,23 @@ use crate::os::MappedFile;
 mod key_tests {
     use super::*;
 
+    /// A state stands for a run on its own calendar day only (DESIGN.md
+    /// §13): a minute later yes, a day later no. (Noon UTC, so a minute
+    /// does not cross midnight in any time zone.)
+    #[test]
+    fn a_state_stands_for_a_run_on_its_own_day_only() {
+        if std::env::var("FORCE_SOURCE_DATE").as_deref() == Ok("1")
+            && std::env::var_os("SOURCE_DATE_EPOCH").is_some()
+        {
+            return; // the date does not come from the clock
+        }
+        let t0 = (1_600_000_000, 0);
+        let day = |t: (i64, i32)| crate::pdftex::utils::calendar_day(t.0);
+        assert!(same_day(day(t0), (t0.0 + 60, 0)).is_ok());
+        assert!(same_day(day(t0), (t0.0 + 86_400, 0)).is_err());
+        assert!(same_day(day((t0.0 + 86_400, 0)), t0).is_err());
+    }
+
     /// A directory opened so that its times can be set: a plain open does
     /// on Unix; Windows wants write access and FILE_FLAG_BACKUP_SEMANTICS
     /// (`CreateFileW` opens a directory only with it).
@@ -1759,6 +1822,7 @@ mod key_tests {
         let mut key = Key {
             build: engine_build(),
             clock: (0, 0),
+            day: None,
             source_date_epoch: std::env::var("SOURCE_DATE_EPOCH").ok(),
             force_source_date: std::env::var("FORCE_SOURCE_DATE").ok(),
             first_line: b"main".to_vec(),
@@ -1838,6 +1902,7 @@ mod key_tests {
         let key = |value: Option<&str>, run: String| Key {
             build: engine_build(),
             clock: (0, 0),
+            day: None,
             source_date_epoch: None,
             force_source_date: None,
             first_line: vec![],
