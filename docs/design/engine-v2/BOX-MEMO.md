@@ -1531,8 +1531,11 @@ The copy itself is not kept as nodes: it is `Node::Copy`, made again at the repl
 `copy_node_list` of the register's box as it is then, so its nodes carry that box's SyncTeX tags as
 on the normal path, and then given the words the call left on the copied box node (`box_end`'s
 shift for `\raise`/`\lower`, a dimension assigned). Any other node of a span's output whose SyncTeX
-tag is not the span's file's is refused (`SyncTag`): it came from a box made elsewhere and taken
-apart. A dimension of a foreign box assigned in a span (amsmath's `\resetMathstrut@`,
+tag is not the one `get_node` writes at the span's file level (`synctex_node_tag`) is refused
+(`SyncTag`): it came from a box made elsewhere and taken apart. That tag is not the file's own
+`synctex_tag` once the SyncTeX controller is off (from a first page shipped out with `\synctex` at
+0): a file opened then keeps the node tag of the level that opened it (changes/synctex.ch, #2617).
+Compared with `synctex_tag`, every span in such a file was refused, as in `spans_begin_paragraphs`. A dimension of a foreign box assigned in a span (amsmath's `\resetMathstrut@`,
 `\ht\Mathstrutbox@\ht\z@`) is the operation `BoxDim`, with the box keyed as it was before; a
 `BoxDim` after a copy of the same register is refused.
 

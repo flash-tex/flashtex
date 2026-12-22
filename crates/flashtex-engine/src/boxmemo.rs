@@ -5970,14 +5970,17 @@ impl Globals {
         let mut span_graf = None;
         let mut pos: Positions = vec![];
         let dl = crate::displaylist::enabled();
-        // (a span's `\copy`s of foreign boxes, and the SyncTeX tag of its
-        // file level, which every other node it made carries, §19.6)
+        // (a span's `\copy`s of foreign boxes, and the SyncTeX tag
+        // `get_node` writes at its file level, which every other node it
+        // made carries, §19.6. That is `synctex_node_tag`, not the file's
+        // own `synctex_tag`: once the SyncTeX controller is off, a file
+        // keeps the node tag of the level that opened it, changes/synctex.ch)
         let copied: Vec<i32> = rec.copies.iter().map(|c| c.1).collect();
         let span_tag = rec.span.as_ref().map(|s| {
             if self.input_ptr == s.f {
-                self.cur_input.synctex_tag_field
+                self.cur_input.synctex_node_tag_field
             } else {
-                self.input_stack[s.f as usize].synctex_tag_field
+                self.input_stack[s.f as usize].synctex_node_tag_field
             }
         });
         if graf {
