@@ -409,8 +409,10 @@ pub struct Doc {
     pub ximages: u32,
     pub named: HashMap<Vec<u8>, Named>,
     /// Forms a `pdf:uxobj` used before their `pdf:bxobj` (dvipdfmx's
-    /// `pdf_ximage_reserve`): placed with no scaling, made when defined.
-    pub reserved_forms: std::collections::HashSet<u32>,
+    /// `pdf_ximage_reserve`): name to form id and XObject number. The id
+    /// holds an empty form until the form is made, under that id; until
+    /// then it is placed with no scaling.
+    pub reserved_forms: HashMap<Vec<u8>, (u32, u32)>,
     /// Named objects closed by `pdf:close`.
     pub closed: Vec<Vec<u8>>,
     pub outlines: Vec<Outline>,

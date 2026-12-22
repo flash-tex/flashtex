@@ -1939,7 +1939,7 @@ impl<M: Metrics> Builder<'_, M> {
                 let id = self.reserve_form(name);
                 self.place_form(id, &t);
             }
-            _ => self
+            Some(_) => self
                 .doc
                 .diag(format!("pdf:uxobj: no XObject @{}", lossy(&name))),
         }
@@ -1954,7 +1954,7 @@ impl<M: Metrics> Builder<'_, M> {
             return;
         };
         let ti = t.info();
-        let (m1, v) = if self.doc.reserved_forms.contains(&id) {
+        let (m1, v) = if self.doc.reserved_forms.values().any(|&(r, _)| r == id) {
             // pdf_ximage_scale_image's "maybe reserved" case: no scaling,
             // the user's bbox or the unit square
             let v = if ti.has_bbox {

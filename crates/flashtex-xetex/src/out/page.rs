@@ -1812,11 +1812,17 @@ impl<'a, M: Metrics> Builder<'a, M> {
         f.dl.pdf_box = bbox.map(Fx::to_f64);
         f.dl.width = clamp_i32((bbox[2] - bbox[0]).to_sp());
         f.dl.height = clamp_i32((bbox[3] - bbox[1]).to_sp());
-        f.form_name = Some(name);
         f.form_origin = (ux, uy);
-        // `pdf_doc_begin_grabbing`'s `pdf_ximage_defineresource`
-        f.form_ximage = self.doc.ximages;
-        self.doc.ximages += 1;
+        // `pdf_doc_begin_grabbing`'s `pdf_ximage_defineresource`: a name
+        // `pdf:uxobj` reserved keeps the number it was given then
+        f.form_ximage = match self.doc.reserved_forms.get(&name) {
+            Some(&(_, x)) => x,
+            None => {
+                self.doc.ximages += 1;
+                self.doc.ximages - 1
+            }
+        };
+        f.form_name = Some(name);
         // The PDF's form is written from these items (src/out/pdf.rs). A
         // FORM inherits what is not told at its start (spec §4.3,
         // `form-state`), but xdvipdfmx tells the colours: it forces the
@@ -1852,35 +1858,32 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let name = f.form_name.clone().unwrap_or_default();
         let form_ximage = f.form_ximage;
         let mut built = f.finish();
-        // a form a `pdf:uxobj` reserved is made now, under its id
-        // (pdf_ximage_defineresource)
-        if let Some(super::doc::Named::Form(id)) = self.doc.named.get(&name) {
-            let id = *id;
-            if self.doc.reserved_forms.remove(&id) {
-                built.dl.index = id;
-                self.doc.forms[id as usize - 1] = std::sync::Arc::new(built);
-                return;
-            }
-        }
-        let id = self.doc.forms.len() as u32 + 1;
+        // A reserved form takes the id its placements already use
+        // (pdf_ximage_defineresource).
+        let reserved = self.doc.reserved_forms.remove(&name).map(|(id, _)| id);
+        let id = reserved.unwrap_or(self.doc.forms.len() as u32 + 1);
         built.dl.index = id;
         self.doc.form_names.insert(id, format!("Fm{}", form_ximage));
-        self.doc.forms.push(std::sync::Arc::new(built));
+        match reserved {
+            Some(id) => self.doc.forms[id as usize - 1] = std::sync::Arc::new(built),
+            None => self.doc.forms.push(std::sync::Arc::new(built)),
+        }
         self.doc.named.insert(name, super::doc::Named::Form(id));
     }
 
-    /// `pdf:uxobj @name` before `pdf:bxobj @name` (dvipdfmx's
-    /// `pdf_ximage_reserve`): form `name` is given an id now and made, under
-    /// that id, when its `pdf:exobj` comes. Until then it is empty.
+    /// `pdf:uxobj @name` before `pdf:bxobj @name` (`pdf_ximage_reserve`):
+    /// the form gets its id and XObject number now and is empty until it
+    /// is made. A page sent to the display list before then shows it empty.
     pub fn reserve_form(&mut self, name: Vec<u8>) -> u32 {
-        let mut f = Stream::new(StreamKind::Form, 0, Fx::ZERO, Mat::IDENTITY);
-        f.form_name = Some(name.clone());
-        let mut built = f.finish();
         let id = self.doc.forms.len() as u32 + 1;
-        built.dl.index = id;
-        self.doc.forms.push(std::sync::Arc::new(built));
+        let x = self.doc.ximages;
+        self.doc.ximages += 1;
+        let mut f = Stream::new(StreamKind::Form, 0, Fx::ZERO, Mat::IDENTITY).finish();
+        f.dl.index = id;
+        self.doc.forms.push(std::sync::Arc::new(f));
+        self.doc.form_names.insert(id, format!("Fm{x}"));
+        self.doc.reserved_forms.insert(name.clone(), (id, x));
         self.doc.named.insert(name, super::doc::Named::Form(id));
-        self.doc.reserved_forms.insert(id);
         id
     }
 
