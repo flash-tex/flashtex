@@ -8669,3 +8669,57 @@ fn a_call_kerning_in_a_copy_of_a_font_that_differs_only_in_its_kerns() {
         assert_ne!(one, width(&dir), "{mode}");
     }
 }
+
+/// A page shipped before S₀ (text before `\documentclass`, a `\shipout`
+/// in the preamble) is one of the document's pages. S₀ was recorded with
+/// no page before it, so a compile that restarted at S₀ (an edit of the
+/// body's first line, a pass after an `.aux` change) dropped that page
+/// from the pages the host serves: the edit fuzz's guard (#2655, lane
+/// fuzz-2) saw 8 pages against a scratch compile's 9 when a typed `e`
+/// landed before `\documentclass{book}`. The PDF was right; the page list
+/// (the report's `pages`, the display lists) was one short.
+#[test]
+fn a_page_shipped_in_the_preamble_stays_after_a_restart_at_s0() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("preamble-page");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pre = "\\documentclass{article}\n\\shipout\\hbox{A page of the preamble}\n";
+    let doc = |first: &str| {
+        format!("{pre}\\begin{{document}}\n{first}\n\n")
+            + &(0..30).map(|i| para(i, "alpha")).collect::<String>()
+            + "\\end{document}\n"
+    };
+    // (the pages the PDF says it has, and the pages the report serves)
+    let pdf_pages = |dir: &Path| -> usize {
+        let log = std::fs::read_to_string(dir.join("doc.log")).unwrap();
+        let at = log.rfind(" pages, ").expect("no page count in doc.log");
+        let n = log[..at].rsplit('(').next().unwrap();
+        n.trim().parse().unwrap()
+    };
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("First."))], "settle");
+        assert_eq!(
+            field(&r, "pages"),
+            pdf_pages(&dir).to_string(),
+            "settle: {r}"
+        );
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    for (k, first) in ["Firsts.", "First.", "Firsts."].iter().enumerate() {
+        let what = format!("edit {k}");
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(first))], &what);
+        assert_eq!(field(&r, "mode"), "\"incremental\"", "{what}: {r}");
+        assert_eq!(
+            field(&r, "pages"),
+            pdf_pages(&dir).to_string(),
+            "{what}: {r}"
+        );
+    }
+}

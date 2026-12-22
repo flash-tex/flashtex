@@ -4365,6 +4365,11 @@ impl Session {
         if self.defpatch.get(&id).is_some_and(|v| !v.is_empty()) {
             return Err("S0 holds meanings a restore patches in".into());
         }
+        // (an S₀ opened from disk has no page before it: a document whose
+        // preamble shipped one is not saved)
+        if self.ck_pages.get(&id).is_some_and(|&n| n > 0) {
+            return Err("pages were shipped before S0".into());
+        }
         let g = self.g.as_mut().ok_or("no engine")?;
         host::prepare_s0(g, id, &key)
     }
@@ -8532,6 +8537,12 @@ impl Session {
                 let past_s0 = self.g.as_mut().unwrap().layer().s0.is_some();
                 if let Some(j) = system::reads_so_far().filter(|_| past_s0) {
                     self.take_s0(&j)?;
+                    // (and the pages shipped before it: a page of the preamble)
+                    if let Some(id) = self.s0.as_ref().map(|s| s.id) {
+                        if let Some(&(_, n)) = obs.taken.iter().find(|(i, _)| *i == id) {
+                            self.ck_pages.insert(id, n);
+                        }
+                    }
                 }
             }
             let g = self.g.as_mut().unwrap();
@@ -8869,7 +8880,11 @@ impl Session {
         match host::make_key(g, id, &rec, j, self.clock, &self.first_line) {
             Ok(key) => {
                 self.s0 = Some(host::S0 { id, key });
-                self.ck_pages.insert(id, 0);
+                // (the pages shipped before it, as the run counted them at
+                // the anchor: none, unless the preamble shipped a page --
+                // text before `\documentclass` -- which a restart at S₀
+                // keeps)
+                self.ck_pages.entry(id).or_insert(0);
                 let mut open: Vec<String> = rec
                     .files
                     .iter()
