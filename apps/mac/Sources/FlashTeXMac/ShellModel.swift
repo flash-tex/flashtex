@@ -482,10 +482,15 @@ final class ShellModel {
         guard ProcessInfo.processInfo.environment["FLASHTEX_AUTOSAVE_MS"] == nil else { return false }
         return runningUnderXCTest
     }()
-    /// True under XCTest, whichever of the two variables the runner sets
-    /// (shared with `PreviewHUD.lingerSuppressed` / `ThinSplitViewController`).
+    /// True under XCTest. Xcode sets one of the two variables; `swift test`
+    /// sets neither (its `xctest` runner only loads the bundle), so the
+    /// XCTest class is asked for too, as `ThinSplitViewController.autosaveEnabled`
+    /// does. Without it every autosave timer ran live under `swift test`: a
+    /// deferred pass retried on its own after 2 s and restarted the helper
+    /// under the very save a test was waiting for.
     nonisolated static let runningUnderXCTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         || ProcessInfo.processInfo.environment["XCTestSessionIdentifier"] != nil
+        || NSClassFromString("XCTestCase") != nil
     /// Revision the editor buffer corresponds to. Bumps on every edit so the
     /// UI can say when the preview's source ranges no longer match the buffer.
     private(set) var editorRevision = 1
