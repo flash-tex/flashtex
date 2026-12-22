@@ -1,0 +1,19 @@
+# Temporary: does a job waiting for a runner hold its concurrency group?
+name: concurrency probe
+on:
+  push:
+    branches: [claude/concurrency-probe]
+permissions: {}
+jobs:
+  quick:
+    runs-on: ubuntu-latest
+    steps: [{run: "true"}]
+  probe:
+    strategy:
+      matrix: {os: [none]}
+    concurrency:
+      group: ${{ github.event_name == 'push' && matrix.os == 'none' && 'probe-main' || format('probe-{0}', github.run_id) }}
+      cancel-in-progress: false
+    runs-on: [no-such-runner-flashtex-probe]
+    timeout-minutes: 5
+    steps: [{run: "true"}]
