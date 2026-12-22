@@ -154,6 +154,10 @@ length 0, is a corrupt stream: the reader stops (§7).
 - **`line-state`** from the LaTeX host (2026-12-13, lane pv-cover): the
   3.3 LINE_STATE item (§11.4) for a client that accepts it alone, as
   `alpha` is; no minor number.
+- **`image-state`** (2026-12-13, lane pv-p3; the IMAGE_LINE_STATE item
+  `0x17`, 2026-12-22): the IMAGE_STATE flag and IMAGE_LINE_STATE (§4.7,
+  §5.2), for a client that accepts them; others never receive `0x17`, and
+  get an IMAGE_STATE stream INCOMPLETE. No minor number.
 - **`progress-v1`** (2026-10-03): the `PROGRESS` heartbeat (§6.8),
   capability-gated like `diag-v1`, so it needs no minor number: a client
   that does not accept it sees nothing new.
