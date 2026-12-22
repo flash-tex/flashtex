@@ -1,0 +1,32 @@
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{hyperref}
+\title{Residual Attention for Literate Programs}
+\author{A. Author \and B. Author}
+\date{}
+\begin{document}
+\maketitle
+\begin{abstract}
+We revisit literate programming~\citep{knuth1984} in light of attention
+models~\citep{vaswani2017,he2016}.
+\end{abstract}
+\section{Introduction}\label{sec:intro}
+Since \citet{turing1936}, computation has been studied formally. \citet{knuth1984}
+introduced literate programming; \LaTeX{} itself is documented in
+\citep{lamport1994,goossens2004}. Structured programming followed
+\citet{dijkstra1968}. See Section~\ref{sec:method}.
+\section{Method}\label{sec:method}
+For an input $x$ we compute
+\begin{equation}\label{eq:res}
+  y = F(x) + x,
+\end{equation}
+following \citep[p.~771]{he2016}. Random graphs~\citep{erdos1959} give a baseline;
+algorithms come from \citet{cormen2009}.
+\section{Conclusion}
+This holds in general. The proof is standard. We omit the details here.
+Equation~\eqref{eq:res} is all we need~\citep{vaswani2017}.
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}

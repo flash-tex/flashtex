@@ -1136,7 +1136,9 @@ jobs:
           # lacks: ttf_tag_strncmp Arvo-Bold.ttf, pdf_fonts2 the bbm METAFONT
           # sources, Arvo, Clear Sans, GFS Bodoni and mathdesign's mdgreek
           # metrics (arvo r78931, bbm r77682, clearsans r78931, gfsbodoni
-          # r79618, mathdesign r31639). Until #2489 a failing engine test
+          # r79618, mathdesign r31639), and nomencl r79618 and what pythontex
+          # loads (fvextra r78296, upquote r77682, currfile r77682), checked
+          # against tlnet's signed texlive.tlpdb. Until #2489 a failing engine test
           # passed its shard, and these never ran here.
           extra: |
             sansmathaccent 62cf97334eb2c1d4056cb7f72ef2e59d99edaef151c3f4870116cc23056394b9
@@ -1144,6 +1146,10 @@ jobs:
             framed 55e43198fa63236b7f97cfa6b70d141dc0be1976dc385cac3d6cad3f1610ff25
             ntheorem 030413280971d17decff54f02ac44749010eb127fa684033e811417e391eb84d
             tikz-cd e225b02dcc2a334508529e27a7d7b3f283939b57507019ab6bcf99ff453ac2cb
+            nomencl 240fcd6b697a519378b0d6fa14171bfb1a66e772df7bfb2a9a76e0d8e91a11da
+            fvextra d466fcc7ac073a7d3831523b0d8a954c9d220072572900143d9a75611af3525b
+            upquote f6b51f32fa865d979b1f78c5aebe1d545a55264cb78e484b59d06cabc6dd32dc
+            currfile 81eb6eba59764b6ccb7210f8e1c928eb7b2d8d57d3a59b0411b027dab8d549f4
             arvo d552d4f9275cf2d4074ba7466e6a2cebc08fdbe738c0c9cad9e797e976b8e3d3
             bbm 5684bfe87f5153ad9a05fb6c3df58ea06d6d0a3bee747c07f891b3206398bc66
             clearsans 7a83f338942a00180c6b335f732b4098749367b9b6e5288be441b961dd2ceaa9

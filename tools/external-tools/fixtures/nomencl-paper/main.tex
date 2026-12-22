@@ -1,0 +1,17 @@
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage[intoc]{nomencl}
+\makenomenclature
+\begin{document}
+\section{Model}
+This holds in general. The proof is standard. We omit the details here.
+The flow speed $v$\nomenclature{$v$}{flow speed, \si{m/s}} depends on the density
+$\rho$\nomenclature{$\rho$}{density} and the pressure $p$\nomenclature{$p$}{pressure}:
+\begin{equation}
+  \rho \frac{Dv}{Dt} = -\nabla p + \mu \nabla^2 v .
+\end{equation}
+Here $\mu$\nomenclature{$\mu$}{dynamic viscosity} and $t$\nomenclature{$t$}{time}.
+\newcommand{\si}[1]{#1}
+\printnomenclature
+\end{document}
