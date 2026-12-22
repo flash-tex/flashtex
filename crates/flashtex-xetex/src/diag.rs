@@ -1338,15 +1338,15 @@ mod tests {
             assert!(print_cs.contains(c), "print_cs: {c}");
         }
         assert!(print_cs.contains(&format!(
-            "self.eqtb[crate::ix::U(((((cat_code_base).wrapping_add(p)).wrapping_sub({SINGLE_BASE}i32)) - 1) as usize)].hh_rh()"
+            "__av_eqtb[crate::ix::U(((((cat_code_base).wrapping_add(p)).wrapping_sub({SINGLE_BASE}i32)) - 1) as usize)].hh_rh()"
         )));
         assert!(body("print_esc").contains(&format!(
-            "self.eqtb[crate::ix::U((({ESCAPE_CHAR_LOC}i32) - 1) as usize)].int()"
+            "__av_eqtb[crate::ix::U((({ESCAPE_CHAR_LOC}i32) - 1) as usize)].int()"
         )));
         assert!(body("give_err_help").contains("err_help_loc"));
         let sc = body("show_context");
         assert!(sc.contains(&format!(
-            "self.eqtb[crate::ix::U((({END_LINE_CHAR_LOC}i32) - 1) as usize)].int()"
+            "__av_eqtb[crate::ix::U((({END_LINE_CHAR_LOC}i32) - 1) as usize)].int()"
         )));
         assert!(sc.contains("if ((self.cur_input.name_field > 19i32) || (self.base_ptr == 0i32))"));
         assert!(sc.contains(&format!(
