@@ -3527,6 +3527,12 @@ impl Arena {
 
     /// Drop the newest checkpoint, which `retain` keeps, as if it had never
     /// been taken (the XeTeX intrinsics verifier's checkpoint).
+    ///
+    /// Precondition: the caller owns that checkpoint outright. Never drop
+    /// a page checkpoint, a restart point, S₀, or the base of a detached
+    /// branch (`restore_branch`) that other code still holds: its id would
+    /// name a state that is gone. (`flashtex_xetex`'s `drop_checkpoint`
+    /// asserts that the id is the verifier's own.)
     pub fn drop_newest(&mut self) {
         self.core_mut().drop_newest()
     }
@@ -4589,6 +4595,25 @@ impl<T> Arr<T> {
             flags: self.flags,
             core: self.core,
         }
+    }
+}
+
+impl<T> Arr<T> {
+    /// Element `i` of an array of fixed length `N` for reading (web2rust's
+    /// reads of a fixed-length array that is not viewed, through
+    /// `crate::ix`): checked against the constant `N` when `checked`. `N` is
+    /// the array's length by construction, as for [`Arr::view`].
+    #[inline(always)]
+    pub fn at_n<const N: usize>(&self, i: usize, checked: bool) -> &T {
+        if cfg!(debug_assertions) && self.len != N {
+            view_len_mismatch(self.len, N);
+        }
+        if checked && i >= N {
+            out_of_bounds(i, N);
+        }
+        // SAFETY: in bounds when checked; otherwise only the benchmarking
+        // feature `unchecked-reads` gets here (`crate::ix`).
+        unsafe { &*self.ptr.add(i) }
     }
 }
 
