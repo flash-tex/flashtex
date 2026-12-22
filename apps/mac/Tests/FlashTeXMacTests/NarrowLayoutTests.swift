@@ -51,14 +51,21 @@ final class NarrowLayoutTests: XCTestCase {
     /// #2580: a window too narrow for sidebar, editor and preview goes
     /// narrow while the sidebar shows; hiding the sidebar brings the preview
     /// back beside the editor at once (it stayed narrow until a relaunch).
+    /// The width is one where editor and preview fit side by side only
+    /// without the sidebar: their minimums plus the sidebar's. It was
+    /// `DS.Layout.windowMinWidth` while that was 900 pt; at 640 pt (#2683)
+    /// the two columns do not fit even with the sidebar hidden, so the
+    /// window stays narrow there, as it should.
     func testHidingTheSidebarBringsThePreviewBackBesideTheEditor() {
         let (editor, _) = editorPane()
         let vc = WorkspaceSplitViewController(sidebar: pane(), editor: editor, preview: pane(), problems: pane())
         var reported: [Bool] = []
         vc.editorPreviewVC.onNarrowChange = { reported.append($0) }
-        let window = host(vc, width: DS.Layout.windowMinWidth)
+        let twoColumns = DS.Layout.editorMinWidth + DS.Layout.previewMinWidth + DS.Layout.resizeHandleHeight
+        let width = twoColumns + DS.Layout.sidebarMinWidth
+        let window = host(vc, width: width)
         let preview = vc.editorPreviewVC.previewItem
-        XCTAssertEqual(reported.last, true, "sidebar shown: \(DS.Layout.windowMinWidth) pt is too narrow for three columns")
+        XCTAssertEqual(reported.last, true, "sidebar shown: \(width) pt is too narrow for three columns")
         XCTAssertTrue(preview.isCollapsed)
 
         vc.sidebarItem.isCollapsed = true // the activity bar's Project button
