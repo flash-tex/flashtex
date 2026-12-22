@@ -553,17 +553,37 @@ final class WordCountModel {
 
     /// Schedules a rescan of `documents` after `debounceInterval`, replacing any not-yet-run scan.
     func scheduleUpdate(documents: [RuntimeV1.Document]) {
+        scheduleUpdate(reading: { documents })
+    }
+
+    /// The same, with the texts read when the debounce fires, not now (nil:
+    /// nothing to scan). A superseded schedule holds no text: a cancelled
+    /// `DispatchWorkItem` keeps its closure until its deadline, so a text
+    /// captured here stayed alive for the whole debounce after every chrome
+    /// refresh while typing, and the keystroke that would have reused its
+    /// buffer copied the whole text instead (EditorTextShadow.Spares).
+    func scheduleUpdate(reading documents: @escaping @MainActor () -> [RuntimeV1.Document]?) {
         debounce?.cancel()
         generation += 1
         let gen = generation
-        let snapshot = documents.map { (path: $0.path, text: $0.text) }
-        let item = DispatchWorkItem { [weak self] in self?.recompute(snapshot, generation: gen) }
+        pendingDocuments = documents
+        let item = DispatchWorkItem { [weak self] in self?.startScheduledScan(generation: gen) }
         debounce = item
         if Self.debounceInterval == 0 {
             item.perform()
         } else {
             scheduleDebounce(Self.debounceInterval, item)
         }
+    }
+
+    /// What the next scan reads (`scheduleUpdate(reading:)`); replaced by each schedule.
+    @ObservationIgnored private var pendingDocuments: (@MainActor () -> [RuntimeV1.Document]?)?
+
+    private func startScheduledScan(generation gen: Int) {
+        guard gen == generation, let read = pendingDocuments else { return }
+        pendingDocuments = nil
+        guard let documents = read() else { return }
+        recompute(documents.map { (path: $0.path, text: $0.text) }, generation: gen)
     }
 
     /// Fires on the main actor after every `recompute` cycle reaches its

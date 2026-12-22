@@ -368,4 +368,33 @@ final class WordCountModelTests: XCTestCase {
         await published(model)
         XCTAssertEqual(model.total?.totalWords, 4)
     }
+
+    /// The texts are read when the debounce fires, not when it is scheduled:
+    /// a pending or superseded schedule keeps no keystroke's text alive (a
+    /// cancelled work item keeps its closure until its deadline), which made
+    /// typing copy texts it could have reused (EditorTextShadowTests).
+    func testAScheduledUpdateReadsTheTextsWhenItFires() async throws {
+        try XCTSkipIf(
+            WordCountModel.debounceInterval == 0,
+            "FLASHTEX_WORDCOUNT_DEBOUNCE_MS=0 bypasses scheduleDebounce entirely"
+        )
+        let model = makeModel()
+        var captured: [DispatchWorkItem] = []
+        model.scheduleDebounce = { _, item in captured.append(item) }
+        var text = "One."
+        var reads = 0
+        model.scheduleUpdate(reading: {
+            reads += 1
+            return [RuntimeV1.Document(path: "main.tex", text: text)]
+        })
+        text = "One two three four five."
+        XCTAssertEqual(reads, 0, "nothing is read before the debounce fires")
+        XCTAssertEqual(captured.count, 1)
+        guard let item = captured.first else { return }
+        item.perform()
+        let didPublish = await published(model)
+        XCTAssertTrue(didPublish, "recompute should settle within the timeout")
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(model.total?.totalWords, 5, "the texts as they are when the debounce fires")
+    }
 }

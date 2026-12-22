@@ -28,11 +28,11 @@ struct WordCountStatusItem: View {
         }
         // The debounced/background rescan is scheduled from here, not from
         // ShellModel, so this feature stays confined to this one view.
-        .task(id: model.activePath) { model.wordCount.scheduleUpdate(documents: model.documents) }
+        .task(id: model.activePath) { scheduleCount() }
         // Throttled (ShellChrome; the scan is debounced anyway), and read in a
         // zero-size child so the revision does not re-evaluate this item.
-        .background(IsolatedOnChange(of: { model.chrome.editorRevision }) { _ in model.wordCount.scheduleUpdate(documents: model.documents) })
-        .onChange(of: model.documentCount) { _, _ in model.wordCount.scheduleUpdate(documents: model.documents) }
+        .background(IsolatedOnChange(of: { model.chrome.editorRevision }) { _ in scheduleCount() })
+        .onChange(of: model.documentCount) { _, _ in scheduleCount() }
         // A long selection is counted in the background; read in a zero-size
         // child so a caret move without a selection costs this item nothing.
         .background(IsolatedOnChange(of: { SelectionKey(path: model.activePath, location: model.caretUTF16,
@@ -58,6 +58,14 @@ struct WordCountStatusItem: View {
     }
 
     private struct SelectionKey: Equatable { var path: String; var location: Int; var length: Int; var revision: Int }
+
+    /// The texts are read when the debounce fires, not now: a schedule made
+    /// while typing must not keep a keystroke's text alive for the debounce
+    /// (WordCountModel.scheduleUpdate(reading:)).
+    @MainActor private func scheduleCount() {
+        let model = self.model
+        model.wordCount.scheduleUpdate(reading: { [weak model] in model?.documents })
+    }
 
     private var helpText: String {
         if model.wordCount.total?.totalWords == nil { return "Counting words…" }
