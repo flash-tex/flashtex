@@ -362,6 +362,16 @@ final class VimModeTests: XCTestCase {
         key("X"); type("<Esc>")
         XCTAssertEqual(text, "say X world")
         type("0D"); XCTAssertEqual(text, "")
+        // #2739: `cw` on a one-letter word, or on a word's last letter,
+        // changes to that word's end only (`:help cw`), not the next word's.
+        load("return n if n < 2")
+        type("wcwQ<Esc>"); XCTAssertEqual(text, "return Q if n < 2", "one-letter word")
+        load("return n if n < 2")
+        type("ecwQ<Esc>"); XCTAssertEqual(text, "returQ n if n < 2", "last letter of a word")
+        load("return n if n < 2")
+        type("w2cwQ<Esc>"); XCTAssertEqual(text, "return Q n < 2", "a count goes on to the next words")
+        load("return n if n < 2")
+        type("cwXX<Esc>w."); XCTAssertEqual(text, "XX XX if n < 2", "dot-repeat on a one-letter word")
     }
 
     func testCountsMultiplyAcrossOperatorAndMotion() {

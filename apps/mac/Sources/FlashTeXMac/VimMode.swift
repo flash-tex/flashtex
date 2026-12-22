@@ -1201,8 +1201,11 @@ final class VimMode {
         case "g": pending = .g; count = n; return true
         case "'", "`": pending = .jumpMark(exact: ch == "`"); return true
         case "w" where op == .change:
-            // `cw` behaves like `ce` on a non-blank character (Vim special case).
-            if let c = char(at: caret), !isBlank(c) { finishOperator(op, motion: .wordEnd(count: total, big: false)); return true }
+            // `cw` behaves like `ce` on a non-blank character (Vim special case),
+            // except that the first word end is the current word's, also when
+            // the caret is already on its last character (`:help cw`; #2739:
+            // `cw` on a one-letter word changed the next word too).
+            if let c = char(at: caret), !isBlank(c) { finishOperator(op, motion: .changeWordEnd(count: total, big: false)); return true }
             fallthrough
         default:
             guard let m = motion(for: ch, count: total) else { resetPending(); return true }
@@ -1651,6 +1654,8 @@ final class VimMode {
         case wordStart(count: Int, big: Bool), wordEnd(count: Int, big: Bool), wordBack(count: Int, big: Bool)
         /// `ge`/`gE`: end of the previous word, inclusive.
         case wordEndBack(count: Int, big: Bool)
+        /// `cw` on a non-blank: `ce` whose first end is the current word's.
+        case changeWordEnd(count: Int, big: Bool)
         case lineStart, firstNonBlank, lineEnd(count: Int), toLineEnd(count: Int)
         /// `-` / `+` (and Enter): first non-blank of the line `count` above/below. Linewise.
         case lineUpToFirstNonBlank(count: Int), lineDownToFirstNonBlank(count: Int)
@@ -1873,6 +1878,11 @@ final class VimMode {
             var p = c
             for _ in 0..<n { p = nextWordEnd(from: p, big: big) }
             return Target(position: p, inclusive: true)
+        case .changeWordEnd(let n, let big):
+            // (from the character before: the first end is the caret's word's)
+            var p = c - 1
+            for _ in 0..<n { p = nextWordEnd(from: p, big: big) }
+            return Target(position: max(p, c), inclusive: true)
         case .wordBack(let n, let big):
             var p = c
             for _ in 0..<n { p = previousWordStart(from: p, big: big) }
