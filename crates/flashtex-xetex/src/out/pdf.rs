@@ -393,17 +393,21 @@ impl<'a> Writer<'a> {
             let p = self.alloc();
             self.pages.push(p);
         }
-        // What every font draws, from every page and form.
+        // What every PDF font draws, from every page and form.
         for b in doc.pages.iter().chain(doc.forms.iter()) {
+            let mut g = 0;
             for it in &b.dl.items {
                 if let Item::Glyph { font, code, .. } = it {
-                    self.used.entry(*font).or_default().insert(*code);
+                    let dev = b.sup.glyphs.get(g).map(|d| d.font);
+                    g += 1;
+                    let f = doc.fonts.pdf_font(*font, dev);
+                    self.used.entry(f).or_default().insert(*code);
                 }
             }
         }
         let all_used = std::mem::take(&mut self.used);
         for (&id, used) in &all_used {
-            let Some(r) = doc.fonts.resource(id) else {
+            let Some(r) = doc.fonts.resource(doc.fonts.pdf_base(id)) else {
                 continue;
             };
             let ResKind::Native {
@@ -433,7 +437,7 @@ impl<'a> Writer<'a> {
         self.used = all_used;
         let ids: Vec<u16> = self.used.keys().copied().collect();
         for id in ids {
-            let Some(r) = doc.fonts.resource(id) else {
+            let Some(r) = doc.fonts.resource(doc.fonts.pdf_base(id)) else {
                 continue;
             };
             let ResKind::Type1C {
@@ -1175,16 +1179,18 @@ impl<'a> Writer<'a> {
                 } => {
                     let dg = sup.glyphs.get(glyph_no).copied();
                     glyph_no += 1;
+                    // the PDF font (an alias's, a TrueType variant's own)
+                    let pf = doc.fonts.pdf_font(*font, dg.map(|g| g.font));
                     // (dvipdfmx draws a glyph in the colour the page has)
                     if !dpx_page {
                         sync!(true, matches!(st.want_tr, 1 | 2));
                     }
-                    res.fonts.insert(*font);
+                    res.fonts.insert(pf);
                     let fr = doc.fonts.resource(*font);
                     let two_byte = matches!(fr.map(|r| &r.kind), Some(ResKind::Native { .. }));
                     let code = if two_byte {
                         self.cids
-                            .get(font)
+                            .get(&pf)
                             .and_then(|m| m.get(code))
                             .copied()
                             .unwrap_or(*code)
@@ -1222,7 +1228,7 @@ impl<'a> Writer<'a> {
                             let tr = if g.bold > 0.0 { 2 } else { 0 };
                             (st.want_tr == tr && g.size != 0 && extend != 0.0).then_some(DevFont {
                                 id: g.font,
-                                res: doc.fonts.name(*font),
+                                res: doc.fonts.name(pf),
                                 size: g.size,
                                 extend,
                                 slant,
@@ -1322,14 +1328,14 @@ impl<'a> Writer<'a> {
                     } else {
                         size.push(b'1');
                     }
-                    if !matches!(&cur_font, Some((f, s)) if f == font && *s == size) {
+                    if !matches!(&cur_font, Some((f, s)) if *f == pf && *s == size) {
                         // `/F{font} {size} Tf`
                         c.extend_from_slice(b"/F");
-                        push_uint(&mut c, doc.fonts.name(*font) as u64);
+                        push_uint(&mut c, doc.fonts.name(pf) as u64);
                         c.push(b' ');
                         c.extend_from_slice(&size);
                         c.extend_from_slice(b" Tf\n");
-                        cur_font = Some((*font, size.clone()));
+                        cur_font = Some((pf, size.clone()));
                     }
                     // `a b c d x y Tm`
                     if upright {
@@ -1912,7 +1918,12 @@ impl<'a> Writer<'a> {
     // ---- fonts ----------------------------------------------------------------
 
     fn font(&mut self, id: u16, num: u32) -> Result<(), String> {
-        let Some(r) = self.doc.fonts.resource(id).cloned() else {
+        let Some(r) = self
+            .doc
+            .fonts
+            .resource(self.doc.fonts.pdf_base(id))
+            .cloned()
+        else {
             self.object(num, b"null");
             return Ok(());
         };
@@ -2464,7 +2475,11 @@ impl<'a> Writer<'a> {
         for (id, u) in &self.used {
             // (`pdf_encoding_add_usedchars`: every simple font using it,
             // Type 3 too)
-            let kind = self.doc.fonts.resource(*id).map(|r| &r.kind);
+            let kind = self
+                .doc
+                .fonts
+                .resource(self.doc.fonts.pdf_base(*id))
+                .map(|r| &r.kind);
             if let Some(
                 ResKind::Type1 { enc: Some(e), .. }
                 | ResKind::TrueType { enc: Some(e), .. }
