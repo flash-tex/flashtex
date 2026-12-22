@@ -90,6 +90,10 @@ if [[ -n "$failed" ]]; then
   if [[ -n "$prs" ]]; then
     body="$(printf '%s\n\nMerged by this push (their owners fix forward):\n\n%s\n' "$body" "$prs")"
   fi
+  # (ci.yml's macOS jobs on main skip merges when they come faster than the Macs)
+  if [[ "$event" == "push (CI)" ]] && grep -qiE 'mac|ipad|real-doc' <<<"$failed"; then
+    body="$(printf '%s\n\nA macOS job runs for the newest merge only when merges come faster than the Mac runners (docs/ci-cd.md): the cause may be an earlier merge, since that job last passed.\n' "$body")"
+  fi
   if [[ -n "$open" ]]; then
     gh issue comment "$open" --repo "$repo" --body "$body"
     echo "updated #$open"
