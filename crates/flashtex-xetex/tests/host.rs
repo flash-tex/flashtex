@@ -5161,3 +5161,71 @@ fn a_sparse_register_saved_in_the_new_run_only_stops_convergence() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A font metric file kpathsea cannot make: each lookup runs `mktextfm`,
+/// which appends `mktextfm NAME` to the output directory's `missfont.log`,
+/// as TeX Live's XeTeX does in every run. A compile in the host process
+/// writes the same file as a run of its own: the line is on disk when the
+/// compile is done (kpathsea's stream, which a run of its own flushes at
+/// exit, used to keep it in a buffer), and an edit does not go on from an
+/// S₀ taken after the script ran (the lines of the preamble's lookups
+/// would be missing). The `sweeps-unicode` failure on main (l004's Arial).
+#[test]
+fn a_font_mktextfm_cannot_make_is_noted_as_a_run_of_its_own_notes_it() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    if Command::new("mktextfm").arg("--version").output().is_err() {
+        eprintln!("skipped: no mktextfm");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flashtex-host-missfont-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let doc = "\\documentclass{article}\n\\suppressfontnotfounderror=1\n\
+               \\font\\nofont=nosuchfontzz\n\\begin{document}\nSome text.\n\\end{document}\n";
+    let texts = [
+        doc.to_string(),
+        doc.replace("Some text", "Other text"),
+        doc.to_string(),
+    ];
+    let run = |envs: &[(&str, &str)]| -> Vec<(String, String)> {
+        let sub = dir.join("run");
+        let _ = std::fs::remove_dir_all(&sub);
+        let (proj, out) = project(&sub, doc);
+        std::fs::create_dir_all(sub.join("var")).unwrap();
+        let var = sub.join("var").to_string_lossy().into_owned();
+        let mut e = vec![("FLASHTEX_PIN_CLOCK", "1760000000.5"), ("TEXMFVAR", &var)];
+        e.extend_from_slice(envs);
+        let h = start_with(&sub, &e, &sub.join("host.err"));
+        let mut c = Client::connect(&h.sock).unwrap();
+        let mut outs = vec![];
+        for (i, text) in texts.iter().enumerate() {
+            let id = i as i64 + 1;
+            let mut r = request(id, &proj, &out);
+            r.buffers = vec![("main.tex".into(), text.clone())];
+            c.compile(&r).unwrap();
+            let (_, done) = events(&mut c, id);
+            assert_eq!(done.str_field("status"), Some("ok"), "compile {id}");
+            outs.push((
+                std::fs::read_to_string(Path::new(&out).join("missfont.log")).unwrap_or_default(),
+                std::fs::read_to_string(Path::new(&out).join("main.log")).unwrap(),
+            ));
+        }
+        c.bye().unwrap();
+        drop(h);
+        outs
+    };
+    let own = run(&[("FLASHTEX_UNICODE_INPROCESS", "0")]);
+    assert!(
+        own[0].0.starts_with("mktextfm nosuchfontzz\n"),
+        "a run of its own: {:?}",
+        own[0].0
+    );
+    let got = run(&[]);
+    for (i, (a, b)) in got.iter().zip(&own).enumerate() {
+        assert_eq!(a.0, b.0, "compile {}: missfont.log", i + 1);
+        assert_eq!(a.1, b.1, "compile {}: the log", i + 1);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

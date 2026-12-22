@@ -254,9 +254,13 @@ char *flashtex_kpse_find(void *k, const char *name, int format)
 }
 
 /* kpathsea_find_file with MUST_EXIST, as web2c's open_input calls it,
-   telling whether an mktex script (mktextfm) made the file: the lookup is
-   first made without the script, and only if that finds nothing, with it,
-   which returns what a single lookup would. Malloc'd path, or NULL. */
+   telling whether an mktex script (mktextfm) ran: the lookup is first made
+   without the script, and only if that finds nothing, with it, which
+   returns what a single lookup would. *MADE is 1 when the script made the
+   file, 2 when it ran and made nothing: kpathsea then appended the command
+   to missfont.log (tex-make.c's misstex), which is flushed here, so that a
+   compile in a process that lives on (a resident host) leaves the file as
+   a run of its own leaves it at exit. Malloc'd path, or NULL. */
 char *flashtex_kpse_find_ex(void *k, const char *name, int format, int must_exist,
                             int *made)
 {
@@ -275,8 +279,23 @@ char *flashtex_kpse_find_ex(void *k, const char *name, int format, int must_exis
   if (r)
     return r;
   r = kpathsea_find_file(kpse, name, (kpse_file_format_type) format, must_exist);
-  *made = r != NULL;
+  *made = r != NULL ? 1 : 2;
+  if (kpse->missfont)
+    fflush(kpse->missfont);
   return r;
+}
+
+/* The end of a run, as the process's exit ends kpathsea's in web2c:
+   missfont.log, which misstex opens once per instance and keeps open, is
+   closed, so the next compile opens it again where its own output
+   directory is (TEXMF_OUTPUT_DIRECTORY). K may be NULL (not started). */
+void flashtex_kpse_close_missfont(void *k)
+{
+  kpathsea kpse = (kpathsea) k;
+  if (kpse && kpse->missfont) {
+    fclose(kpse->missfont);
+    kpse->missfont = NULL;
+  }
 }
 
 /* Malloc'd value of a texmf.cnf variable after expansion, or NULL. */

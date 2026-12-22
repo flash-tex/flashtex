@@ -1483,6 +1483,9 @@ pub fn configure(mut o: RunOptions) {
         ..Run::default()
     });
     reset_resolver(&program_name, o.cnf_lines.is_empty());
+    if let Some(r) = RESOLVER.lock().unwrap().as_mut() {
+        r.run_starts();
+    }
 
     // get_input_file_name: a plain file name as the first argument.
     let mut main_input_file = None;
