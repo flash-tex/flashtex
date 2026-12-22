@@ -1783,7 +1783,7 @@ fn fuzz_replay(
                     } else {
                         let mut t = text.clone();
                         t.replace_range(at..end, insert);
-                        std::fs::write(proj.join(file), t).unwrap();
+                        save(&proj.join(file), &t);
                     }
                 }
                 FuzzStep::Revert { to } => {
@@ -1794,13 +1794,13 @@ fn fuzz_replay(
                         }
                     }
                     for (f, t) in snap {
-                        std::fs::write(proj.join(f), t).unwrap();
+                        save(&proj.join(f), t);
                     }
                 }
                 FuzzStep::Files { write, splices } => {
                     for (f, t) in write {
                         match t {
-                            Some(t) => std::fs::write(proj.join(f), t).unwrap(),
+                            Some(t) => save(&proj.join(f), t),
                             None => {
                                 let _ = std::fs::remove_file(proj.join(f));
                             }
@@ -1818,7 +1818,7 @@ fn fuzz_replay(
                         }
                         let mut t = text.clone();
                         t.replace_range(at..end, ins);
-                        std::fs::write(proj.join(f), t).unwrap();
+                        save(&proj.join(f), &t);
                     }
                 }
             }
@@ -2018,6 +2018,18 @@ pub fn replay(fh: &dyn FuzzHost, src: &Path, main: &str, steps: &str) -> Result<
     fuzz_replay(fh, src, main, &parse_steps(steps), "replay")
         .map(|_| ())
         .map_err(|(at, why)| format!("step {at}: {why}"))
+}
+
+/// Saves `text` as editors do, a new file renamed over the old: an
+/// interleaved step saves a file while the host may be applying the edit
+/// before it to that file, and `fs::write` empties the file first (the host,
+/// reading it then, refused the edit as outside the file).
+fn save(path: &Path, text: &str) {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".saving");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, text).unwrap();
+    std::fs::rename(&tmp, path).unwrap();
 }
 
 thread_local! {
