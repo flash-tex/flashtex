@@ -10895,6 +10895,16 @@ fn a_call_recorded_after_a_paragraph_that_took_the_expanded_fonts_over() {
 /// one run is named `d7` in the other under the same string number: the
 /// rule puts such a row in under the old run's string for its new name.
 ///
+/// `NamedRow`: the named destination `d7` moves alone, and the three
+/// annotations before it move to page 4, so that `d7` in one numbering and
+/// `p3` in the other have the same row and the same string number. The
+/// objects are in object streams (page 5's annotations fill one), so that row
+/// is put in for its place in a stream while its name's word is equal: the
+/// name must go in all the same. Without that, moving back read `d7`'s name
+/// there as `p3`'s, and the Names tree had `d7` twice and no `p3`
+/// (sweeps.yml's sound-error on full-100: a footnote's link went to an
+/// equation).
+///
 /// `Observe`: page 4 keeps page 3's object number in a macro
 /// (`\pdfpageref`): the TeX side holds a number that differs between the
 /// runs, so no page converges.
@@ -10904,25 +10914,39 @@ enum Later {
     Link,
     Annot,
     Named,
+    NamedRow,
     Observe,
 }
 
 fn renumber_doc(on_page_3: bool, later: Later) -> String {
-    let dest = if later == Later::Named {
-        "\\pdfdest name{d7} xyz\\pdfdest name{d9} xyz\n"
-    } else {
-        "\\pdfdest num 7 xyz\\pdfdest num 9 xyz\n"
+    let row = later == Later::NamedRow;
+    let dest = match later {
+        Later::Named => "\\pdfdest name{d7} xyz\\pdfdest name{d9} xyz\n",
+        Later::NamedRow => "\\pdfdest name{d7} xyz\n",
+        _ => "\\pdfdest num 7 xyz\\pdfdest num 9 xyz\n",
     };
-    let mut s =
-        String::from("\\pdfobjcompresslevel=0\n\\documentclass{article}\n\\begin{document}\n");
+    let annots = |n: usize| {
+        "\\pdfannot width 1pt height 1pt depth 0pt {/Subtype /Text /Contents (x)}%\n".repeat(n)
+    };
+    let mut s = String::from(if row { "" } else { "\\pdfobjcompresslevel=0\n" });
+    s.push_str("\\documentclass{article}\n\\begin{document}\n");
     for p in 1..=40 {
-        if p == 3 && later == Later::Named {
+        if p == 1 && row {
+            s.push_str("\\pdfdest name{p1} xyz\n");
+        }
+        if p == 4 && row && on_page_3 {
+            s.push_str(&annots(3));
+        }
+        if p == 5 && row {
+            s.push_str(&annots(121));
+        }
+        if p == 3 && (row || later == Later::Named) {
             s.push_str("\\pdfdest name{p3} xyz\n");
         }
         if p == 3 && on_page_3 {
             s.push_str(dest);
         }
-        if p == 4 {
+        if p == if row { 5 } else { 4 } {
             s.push_str("\\pdfdest num 8 xyz\n");
             if later == Later::Observe {
                 s.push_str("\\xdef\\pagethree{\\pdfpageref 3}\n");
@@ -10931,7 +10955,7 @@ fn renumber_doc(on_page_3: bool, later: Later) -> String {
         s.push_str(&para(p, "lorem"));
         if p == 20 {
             match later {
-                Later::Nothing | Later::Named | Later::Observe => {}
+                Later::Nothing | Later::Named | Later::NamedRow | Later::Observe => {}
                 Later::Link => s.push_str("A \\pdfstartlink goto num 7 link\\pdfendlink.\n\n"),
                 Later::Annot => s.push_str(
                     "A \\pdfannot useobjnum 15 width 1pt height 1pt depth 0pt \
@@ -10940,6 +10964,9 @@ fn renumber_doc(on_page_3: bool, later: Later) -> String {
             }
         }
         if p == 2 && !on_page_3 {
+            if row {
+                s.push_str(&annots(3));
+            }
             s.push_str(dest);
         }
         s.push_str("\\newpage\n");
@@ -10959,6 +10986,7 @@ fn renumbered_objects_converge() {
         Later::Link,
         Later::Annot,
         Later::Named,
+        Later::NamedRow,
         Later::Observe,
     ] {
         let dir = e.dir.join(format!("renumber-{later:?}"));
@@ -10991,9 +11019,11 @@ fn renumbered_objects_converge() {
             let at: usize = conv
                 .parse()
                 .unwrap_or_else(|_| panic!("{what}: no convergence: {r}"));
-            assert!(at <= 8, "{what}: converged late: {r}");
+            // (moving back stops at the pools' boundary, past page 6's test)
+            let by = if later == Later::NamedRow { 10 } else { 8 };
+            assert!(at <= by, "{what}: converged late: {r}");
             let kept = field(&r, "rerun_from");
-            if matches!(later, Later::Nothing | Later::Named) {
+            if matches!(later, Later::Nothing | Later::Named | Later::NamedRow) {
                 assert_eq!(kept, "null", "{what}: {r}");
             } else if on3 || later == Later::Link {
                 // (moving back after the run that stopped at page 20 has no
