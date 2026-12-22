@@ -372,7 +372,7 @@ fn run(
             .filter_map(|e| match e {
                 Event::Page(p) => {
                     let mut p = p.clone();
-                    let h = std::mem::replace(&mut p.hash, [0; 32]);
+                    let h = std::mem::take(&mut p.hash);
                     Some((p.encode(), h))
                 }
                 _ => None,
