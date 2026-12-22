@@ -46,7 +46,10 @@ struct WordCountStatusItem: View {
         })
     }
 
-    private func scheduleCount() { model.wordCount.scheduleUpdate(project: model.project.discoveryInputs()) }
+    /// The texts are read when the debounce fires, not now (`WordCountModel.schedule`).
+    private func scheduleCount() {
+        model.wordCount.scheduleUpdate(project: { [weak model] in model?.project.discoveryInputs() })
+    }
 
     /// The selection's count: a short selection counted here, a long one
     /// counted off the main thread (`WordCountModel.scheduleSelectionCount`).

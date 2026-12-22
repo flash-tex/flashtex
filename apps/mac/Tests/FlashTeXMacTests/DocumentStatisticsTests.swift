@@ -406,7 +406,7 @@ final class WordCountProjectTests: XCTestCase {
         model.recomputeExecutor = { work in work() }
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             model.onRecomputeSettled = { model.onRecomputeSettled = nil; continuation.resume() }
-            model.scheduleUpdate(project: inputs)
+            model.scheduleUpdate(project: { inputs })
         }
         return model
     }

@@ -556,23 +556,42 @@ final class WordCountModel {
 
     /// Schedules a rescan of `documents` after `debounceInterval`, replacing any not-yet-run scan.
     func scheduleUpdate(documents: [RuntimeV1.Document]) {
-        let snapshot = documents.map { (path: $0.path, text: $0.text) }
-        schedule { snapshot }
+        schedule {
+            let snapshot = documents.map { (path: $0.path, text: $0.text) }
+            return { snapshot }
+        }
     }
 
-    /// Schedules a rescan of the project `inputs` describe: the entry and its
-    /// whole include closure (`ProjectDocuments.closureTexts`), so the count
-    /// is the compiled document's and does not depend on which tabs are open.
-    /// The closure is found and unopened files are read in the background scan.
-    func scheduleUpdate(project inputs: ProjectDocuments.DiscoveryInputs) {
-        schedule { ProjectDocuments.closureTexts(inputs) }
+    /// Schedules a rescan of the project `inputs` describes when the debounce
+    /// fires (nil: nothing to scan): the entry and its whole include closure
+    /// (`ProjectDocuments.closureTexts`), so the count is the compiled
+    /// document's and does not depend on which tabs are open. The closure is
+    /// found and unopened files are read in the background scan.
+    func scheduleUpdate(project inputs: @escaping @MainActor () -> ProjectDocuments.DiscoveryInputs?) {
+        schedule {
+            guard let project = inputs() else { return nil }
+            return { ProjectDocuments.closureTexts(project) }
+        }
     }
 
-    private func schedule(_ load: @escaping @Sendable () -> [(path: String, text: String)]) {
+    /// Replaces any not-yet-run scan with one of what `source` gives when the
+    /// debounce fires. The texts are read then, not now: a scheduled scan
+    /// held each text it was given until it ran or was replaced, and the
+    /// dispatch queue keeps a cancelled item until its deadline, so while
+    /// typing every scheduled text stayed alive for 300 ms. The editor reuses
+    /// a text a few keys old as the next one's buffer
+    /// (`EditorTextShadow.Spares`) only if nothing else holds it: each held
+    /// text cost a copy of the whole buffer on a later key.
+    private func schedule(_ source: @escaping @MainActor () -> (@Sendable () -> [(path: String, text: String)])?) {
         debounce?.cancel()
         generation += 1
         let gen = generation
-        let item = DispatchWorkItem { [weak self] in self?.recompute(loading: load, generation: gen) }
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let load = source() else { return }
+                self?.recompute(loading: load, generation: gen)
+            }
+        }
         debounce = item
         if Self.debounceInterval == 0 {
             item.perform()

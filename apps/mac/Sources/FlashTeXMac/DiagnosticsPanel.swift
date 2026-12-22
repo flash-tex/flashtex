@@ -291,6 +291,18 @@ extension ShellModel {
             }
             return
         }
+        // A project file not open in a tab (#2819): open it, then select.
+        if let source, !documents.contains(where: { $0.path == source.path }), let root = project.projectRoot,
+           case .file = ProjectDocuments.rootedFile(source.path, under: root) {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let opened = await self.openAndSwitch(source.path, role: .included(from: self.project.entryPath)) { self.navigationNote = $0 }
+                guard opened else { return }
+                self.navigate(to: source)
+                self.noteOccurrence(k, of: group, in: diags, index: index)
+            }
+            return
+        }
         navigate(to: source)
         noteOccurrence(k, of: group, in: diags, index: index)
     }

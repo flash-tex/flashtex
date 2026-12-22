@@ -118,7 +118,9 @@ enum ProjectFilesV1 {
         struct Packages: Decodable, Equatable, Sendable { var source: String; var fetch: String; var pin: [String: String]; var path: [String: String] }
         struct Library: Decodable, Equatable, Sendable { var name: String }
         struct Body: Decodable, Equatable, Sendable { var project: Project; var fonts: Fonts; var packages: Packages; var library: Library? }
-        struct Note: Decodable, Equatable, Sendable { var key: String; var message: String }
+        /// A warning or diagnostic; `line`: the manifest line of the key
+        /// (warnings, from a helper that reports it).
+        struct Note: Decodable, Equatable, Sendable { var key: String; var message: String; var line: Int? = nil }
         /// One `[project] texinputs` entry: `inside` (`dir` under the root),
         /// `outside` (`dir` is the virtual `texinputs/<i>` mount, `path` the
         /// real directory) or `invalid` (`reason`).
@@ -166,7 +168,9 @@ enum ProjectFilesV1 {
     /// asks again with `consent: true` once the user said yes.
     struct ResolvePackages: Decodable, Equatable, Sendable {
         struct Policy: Decodable, Equatable, Sendable { var source: String; var fetch: String }
-        struct Note: Decodable, Equatable, Sendable { var key: String; var message: String }
+        /// A warning or diagnostic; `line`: the manifest line of the key
+        /// (warnings, from a helper that reports it).
+        struct Note: Decodable, Equatable, Sendable { var key: String; var message: String; var line: Int? = nil }
         /// One delivered file, at its document-set path `packages/<name>/<file>`.
         struct File: Decodable, Equatable, Sendable { var path: String; var text: String; var sha256: String; var bytes: Int }
         enum Status: String, Decodable, Equatable, Sendable {
