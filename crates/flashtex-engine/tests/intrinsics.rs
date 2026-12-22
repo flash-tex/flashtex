@@ -29,7 +29,17 @@ struct Run {
 
 /// Run `\input t` in INITEX with the intrinsics in `mode`.
 fn run(dir: &Path, mode: &str, names: &str) -> Run {
-    run_args(dir, mode, names, &["-ini", "\\input t"])
+    run_in(dir, mode, names, false)
+}
+
+/// [`run`], in e-TeX mode with `etex`.
+fn run_in(dir: &Path, mode: &str, names: &str, etex: bool) -> Run {
+    let args: &[&str] = if etex {
+        &["-ini", "-etex", "\\input t"]
+    } else {
+        &["-ini", "\\input t"]
+    };
+    run_args(dir, mode, names, args)
 }
 
 /// [`run`] with these arguments (`-etex` for e-TeX's mode).
