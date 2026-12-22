@@ -1,0 +1,17 @@
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{imakeidx}
+\makeindex[intoc]
+\makeindex[name=persons,title=Index of Names,columns=3]
+\begin{document}
+\tableofcontents
+\section{History}
+Euler\index[persons]{Euler, Leonhard} studied graphs\index{graph}. Gauss\index[persons]{Gauss, Carl F.}
+studied numbers\index{number!prime}\index{number!complex}.
+\newpage
+\section{Today}
+Erd\H{o}s\index[persons]{Erdos@Erd\H{o}s, Paul} studied random graphs\index{graph!random}.
+Knuth\index[persons]{Knuth, Donald} wrote \TeX\index{TeX@\TeX}.
+\printindex
+\printindex[persons]
+\end{document}

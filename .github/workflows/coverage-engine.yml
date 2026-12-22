@@ -48,6 +48,17 @@ jobs:
             framed 55e43198fa63236b7f97cfa6b70d141dc0be1976dc385cac3d6cad3f1610ff25
             ntheorem 030413280971d17decff54f02ac44749010eb127fa684033e811417e391eb84d
             tikz-cd e225b02dcc2a334508529e27a7d7b3f283939b57507019ab6bcf99ff453ac2cb
+            tcolorbox a678761fb371f4781e3ff3fec890d7a7d6274bfe5af7148ec4b65a864ba32cfb
+            environ 118cb6c01de217db1599e90695b7ca9abc56a389f0666bdb355e93ec6f14a5aa
+            trimspaces af765bcc71425599cb202f8a72218994ac715393a813021b3c4434a27ea69e39
+            pdfcol 91006383de0aa2244953c9d1aca8213316119c8359b836a47a0fc0cbb0b46188
+            tikzfill c737dbdbe3c135d40720b739d3d470efdafca19bdc73f16185b07ed7fdbd0e7b
+            ifoddpage dcd4f6969d9e91597a5fa65ff8a60c173b602a86c4dcfab449faa1937c066a97
+            relsize eb3b2753e30aac4f233d8cb14ebf15cb027abb4c5ff549f3eda437f2978366a6
+            nomencl 240fcd6b697a519378b0d6fa14171bfb1a66e772df7bfb2a9a76e0d8e91a11da
+            fvextra d466fcc7ac073a7d3831523b0d8a954c9d220072572900143d9a75611af3525b
+            upquote f6b51f32fa865d979b1f78c5aebe1d545a55264cb78e484b59d06cabc6dd32dc
+            currfile 81eb6eba59764b6ccb7210f8e1c928eb7b2d8d57d3a59b0411b027dab8d549f4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview

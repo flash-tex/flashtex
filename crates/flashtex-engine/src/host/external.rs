@@ -1,5 +1,6 @@
 //! External tools for the engine host (lane P5-EXTERNAL-TOOLS, owner
-//! decision 2026-09-30 "4A"): bibtex, biber and makeindex, run for a
+//! decision 2026-09-30 "4A"): bibtex, biber and makeindex (and nomencl's
+//! makeindex and makeglossaries), run for a
 //! compile when latexmk would run them, and folded into the incremental
 //! compile (DESIGN.md §4.4, §4.5, §5.5). bibtex and makeindex are the
 //! engine's own ports, run in-process (lane RUST-TOOLS: `crate::bibtex`,
@@ -20,6 +21,15 @@
 //!   (`\citation`, `\bibdata`, `\bibstyle`, `\@input`) count: bibtex ignores
 //!   the rest, so its `.bbl` is a function of them and of the files.
 //! * **makeindex** for each `.idx` the run wrote: `makeindex -o X.ind X.idx`.
+//! * **nomencl and glossaries**, as the custom rules latexmk ships for them
+//!   (TeX Live 2026 `example_rcfiles/nomenclature_latexmkrc`,
+//!   `glossaries_latexmkrc`): for each `X.nls` the run read or looked for
+//!   whose `X.nlo` it wrote, `makeindex X.nlo -s nomencl.ist -o X.nls -t
+//!   X.nlg`; for each `X.gls` or `X.acr` whose `X.glo` or `X.acn` it wrote,
+//!   TeX Live's `makeglossaries X`, which makes every glossary the `.aux`
+//!   names (`\@newglossary`) with makeindex. makeglossaries puts what the
+//!   `.aux` says into a shell command, so it gets a rebuilt one, of checked
+//!   names only (`glossary_aux`); xindy's styles are programs, and refused.
 //!
 //! A rule runs when its sources' state differs from the state of its last
 //! run (latexmk compares checksums the same way), or its output is missing
@@ -102,6 +112,13 @@ pub enum Tool {
     Bibtex,
     Biber,
     Makeindex,
+    /// makeindex on nomencl's `X.nlo` with `nomencl.ist`.
+    Nomencl,
+    /// TeX Live's `makeglossaries` on the glossaries package's files.
+    Makeglossaries,
+    /// pythontex's `X.pytxcode`: never run (it executes the document's
+    /// code, which restricted shell escape refuses too), only reported.
+    Pythontex,
 }
 
 impl Tool {
@@ -109,15 +126,22 @@ impl Tool {
         match self {
             Tool::Bibtex => "bibtex",
             Tool::Biber => "biber",
-            Tool::Makeindex => "makeindex",
+            Tool::Makeindex | Tool::Nomencl => "makeindex",
+            Tool::Makeglossaries => "makeglossaries",
+            Tool::Pythontex => "pythontex",
         }
     }
 
-    /// The extension of the file the rule makes, and of its log.
+    /// The extension of the file the rule makes, and of its log (for
+    /// makeglossaries, those of the main glossary; a rule's
+    /// [`Rule::outputs`] lists every file it makes).
     fn outputs(self) -> (&'static str, &'static str) {
         match self {
             Tool::Bibtex | Tool::Biber => ("bbl", "blg"),
             Tool::Makeindex => ("ind", "ilg"),
+            Tool::Nomencl => ("nls", "nlg"),
+            Tool::Makeglossaries => ("gls", "glg"),
+            Tool::Pythontex => ("pytxmcr", "plg"),
         }
     }
 }
@@ -131,6 +155,7 @@ pub struct Programs {
     pub bibtex: Option<PathBuf>,
     pub biber: Option<PathBuf>,
     pub makeindex: Option<PathBuf>,
+    pub makeglossaries: Option<PathBuf>,
     pub kpsewhich: Option<PathBuf>,
 }
 
@@ -144,6 +169,7 @@ impl Programs {
             bibtex: get("bibtex"),
             biber: get("biber"),
             makeindex: get("makeindex"),
+            makeglossaries: get("makeglossaries"),
             kpsewhich: get("kpsewhich"),
             bin: Some(bin),
         }
@@ -153,7 +179,9 @@ impl Programs {
         match t {
             Tool::Bibtex => self.bibtex.as_ref(),
             Tool::Biber => self.biber.as_ref(),
-            Tool::Makeindex => self.makeindex.as_ref(),
+            Tool::Makeindex | Tool::Nomencl => self.makeindex.as_ref(),
+            Tool::Makeglossaries => self.makeglossaries.as_ref(),
+            Tool::Pythontex => None,
         }
     }
 
@@ -163,7 +191,7 @@ impl Programs {
     fn in_process(t: Tool) -> bool {
         match t {
             #[cfg(feature = "makeindex")]
-            Tool::Makeindex => crate::makeindex::in_process(),
+            Tool::Makeindex | Tool::Nomencl => crate::makeindex::in_process(),
             #[cfg(feature = "bibtex")]
             Tool::Bibtex => crate::bibtex::in_process(),
             _ => false,
@@ -205,7 +233,14 @@ impl Programs {
                          TeX Live's program (install TeX Live to use biblatex with biber)"
                     }
                     Tool::Bibtex => "FLASHTEX_BIBTEX=external asks for TeX Live's bibtex",
-                    Tool::Makeindex => "FLASHTEX_MAKEINDEX=external asks for TeX Live's makeindex",
+                    Tool::Makeindex | Tool::Nomencl => {
+                        "FLASHTEX_MAKEINDEX=external asks for TeX Live's makeindex"
+                    }
+                    Tool::Makeglossaries => {
+                        "makeglossaries is TeX Live's program (install TeX Live to \
+                         make glossaries with it)"
+                    }
+                    Tool::Pythontex => PYTHONTEX_REFUSED,
                 };
                 format!(
                     "{} is not available: no TeX Live is installed, and {why}",
@@ -230,6 +265,10 @@ impl Programs {
             ("bibtex", p(Tool::Bibtex, &self.bibtex)),
             ("biber", p(Tool::Biber, &self.biber)),
             ("makeindex", p(Tool::Makeindex, &self.makeindex)),
+            (
+                "makeglossaries",
+                p(Tool::Makeglossaries, &self.makeglossaries),
+            ),
         ])
     }
 }
@@ -271,6 +310,9 @@ impl RuleKey {
             Tool::Bibtex => "aux",
             Tool::Biber => "bcf",
             Tool::Makeindex => "idx",
+            Tool::Nomencl => "nlo",
+            Tool::Makeglossaries => "glo",
+            Tool::Pythontex => "pytxcode",
         };
         format!("{}.{ext}", self.base)
     }
@@ -290,6 +332,36 @@ struct Rule {
     /// (`\bibdata`, `bcf:datasource`), and the style (`\bibstyle`).
     bib: Vec<String>,
     bst: Option<String>,
+    /// The files the tool makes, relative to the output directory: the
+    /// ones the document reads first (`.bbl`, `.ind`, each glossary's
+    /// output), then the logs.
+    made: Vec<String>,
+    logs: Vec<String>,
+    /// Why the host never runs this rule (`TOOL` `skip`): pythontex, or a
+    /// glossary makeglossaries cannot be trusted with ([`glossary_aux`]).
+    refused: Option<String>,
+}
+
+impl Rule {
+    /// A rule of a tool that makes one file and its log
+    /// ([`Tool::outputs`]).
+    fn single(key: RuleKey, relevant: Vec<u8>, files: Vec<(String, Vec<u8>)>) -> Rule {
+        let (ext, log) = key.tool.outputs();
+        let (made, logs) = (
+            vec![format!("{}.{ext}", key.base)],
+            vec![format!("{}.{log}", key.base)],
+        );
+        Rule {
+            key,
+            relevant,
+            files,
+            bib: vec![],
+            bst: None,
+            made,
+            logs,
+            refused: None,
+        }
+    }
 }
 
 /// What a compile left for the tools (taken on the engine thread).
@@ -480,15 +552,13 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
     if written.contains(&bcf) {
         if let Some(d) = read(&out.join(&bcf)) {
             let bib = bcf_sources(&d);
+            let key = RuleKey {
+                tool: Tool::Biber,
+                base: jobname.to_string(),
+            };
             rules.push(Rule {
-                key: RuleKey {
-                    tool: Tool::Biber,
-                    base: jobname.to_string(),
-                },
-                relevant: d.clone(),
-                files: vec![(bcf, d)],
                 bib,
-                bst: None,
+                ..Rule::single(key, d.clone(), vec![(bcf, d)])
             });
         }
     } else {
@@ -524,15 +594,14 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
             if bib.is_empty() {
                 continue; // no \bibdata: nothing for bibtex
             }
+            let key = RuleKey {
+                tool: Tool::Bibtex,
+                base,
+            };
             rules.push(Rule {
-                key: RuleKey {
-                    tool: Tool::Bibtex,
-                    base,
-                },
-                relevant,
-                files,
                 bib,
                 bst,
+                ..Rule::single(key, relevant, files)
             });
         }
     }
@@ -541,15 +610,92 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
             continue;
         };
         if let Some(d) = read(&out.join(w)) {
-            rules.push(Rule {
-                key: RuleKey {
-                    tool: Tool::Makeindex,
+            let key = RuleKey {
+                tool: Tool::Makeindex,
+                base: base.to_string(),
+            };
+            rules.push(Rule::single(key, d.clone(), vec![(w.clone(), d)]));
+        }
+    }
+    // latexmk's custom dependencies for nomencl and glossaries
+    // (`example_rcfiles/nomenclature_latexmkrc`, `glossaries_latexmkrc`,
+    // TeX Live 2026): a rule for each `X.nls`, `X.gls` or `X.acr` the run
+    // read or looked for whose source (`X.nlo`, `X.glo`, `X.acn`) it wrote.
+    let looked: Vec<String> = j
+        .lookups
+        .iter()
+        .map(|l| l.name.as_str())
+        .chain(j.files.iter().map(|f| f.path.as_str()))
+        .filter_map(|n| {
+            let n = n.strip_prefix("./").unwrap_or(n);
+            match rel_to(root, &out, n) {
+                Some(r) => Some(r),
+                None if !Path::new(n).is_absolute() => Some(n.to_string()),
+                None => None,
+            }
+        })
+        .collect();
+    let mut glossary_bases: Vec<String> = vec![];
+    for n in &looked {
+        let (base, src_ext, tool) = if let Some(b) = n.strip_suffix(".nls") {
+            (b, "nlo", Tool::Nomencl)
+        } else if let Some(b) = n.strip_suffix(".gls") {
+            (b, "glo", Tool::Makeglossaries)
+        } else if let Some(b) = n.strip_suffix(".acr") {
+            (b, "acn", Tool::Makeglossaries)
+        } else {
+            continue;
+        };
+        let src = format!("{base}.{src_ext}");
+        if !written.contains(&src) {
+            continue;
+        }
+        if tool == Tool::Nomencl {
+            if rules
+                .iter()
+                .any(|r| r.key.tool == tool && r.key.base == base)
+            {
+                continue;
+            }
+            if let Some(d) = read(&out.join(&src)) {
+                let key = RuleKey {
+                    tool,
                     base: base.to_string(),
-                },
-                relevant: d.clone(),
-                files: vec![(w.clone(), d)],
-                bib: vec![],
-                bst: None,
+                };
+                rules.push(Rule::single(key, d.clone(), vec![(src, d)]));
+            }
+        } else if !glossary_bases.iter().any(|b| b == base) {
+            glossary_bases.push(base.to_string());
+        }
+    }
+    for base in glossary_bases {
+        if let Some(r) = glossaries_rule(root, &out, &base) {
+            // A glossary whose files are nomencl's or makeindex's names
+            // (glossaries.sty's `numbers` glossary is X.nlo -> X.nls, its
+            // `index` X.idx -> X.ind) is makeglossaries' to make: makeindex
+            // with nomencl.ist (or the default style) accepts none of its
+            // `\glossaryentry` lines and writes an empty file, and the two
+            // rules would overwrite each other's output every round.
+            rules.retain(|x| {
+                !(matches!(x.key.tool, Tool::Nomencl | Tool::Makeindex)
+                    && x.made.iter().any(|m| r.made.contains(m)))
+            });
+            rules.push(r);
+        }
+    }
+    // pythontex: said, never run
+    for w in &written {
+        let Some(base) = w.strip_suffix(".pytxcode") else {
+            continue;
+        };
+        if let Some(d) = read(&out.join(w)) {
+            let key = RuleKey {
+                tool: Tool::Pythontex,
+                base: base.to_string(),
+            };
+            rules.push(Rule {
+                refused: Some(PYTHONTEX_REFUSED.to_string()),
+                ..Rule::single(key, d.clone(), vec![(w.clone(), d)])
             });
         }
     }
@@ -558,6 +704,198 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
         out,
         rules,
     }
+}
+
+/// A name makeglossaries may be given: it puts names between double quotes
+/// in a shell command (`run_app`, "$appname $args 2>&1 |") and opens files
+/// with Perl's two-argument `open`, so nothing a shell or Perl reads as
+/// more than a file's name, and no directory (makeglossaries runs in a
+/// scratch directory, whose files it may rewrite).
+fn plain_name(n: &str) -> bool {
+    n.chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '@' | ' '))
+        && n.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+        && !n.ends_with(' ')
+}
+
+/// The arguments `{a}{b}...` that follow `head` on an `.aux` line, exactly
+/// `n` of them and nothing after.
+fn aux_args<'a>(line: &'a str, head: &str, n: usize) -> Option<Vec<&'a str>> {
+    let mut rest = line.strip_prefix(head)?.trim();
+    let mut args = vec![];
+    while let Some(r) = rest.strip_prefix('{') {
+        let (a, after) = r.split_once('}')?;
+        if a.contains('{') {
+            return None;
+        }
+        args.push(a);
+        rest = after;
+    }
+    (rest.is_empty() && args.len() == n).then_some(args)
+}
+
+/// What makeglossaries reads of an `.aux` ([`glossary_aux`]).
+#[derive(Default, Debug, PartialEq)]
+struct GlossaryAux {
+    /// The `.aux` to give makeglossaries: those lines alone, written again
+    /// from their checked arguments.
+    aux: String,
+    /// Each glossary's transcript, output and input extension.
+    exts: Vec<[String; 3]>,
+    /// The style the run wrote.
+    style: Option<String>,
+}
+
+/// The lines of an `.aux` makeglossaries 4.7 acts on (`scan_aux`), or why
+/// it is not to run on this document. The `.aux` is the document's to
+/// write, and makeglossaries pastes these arguments into a shell command
+/// unquoted (`\@gls@extramakeindexopts`) or between double quotes, which
+/// do not stop `$(...)`: a document could run any command, though TeX runs
+/// with restricted shell escape. So every name must be a [`plain_name`] and
+/// every option one of makeindex's that take no file. xindy is refused too:
+/// its style (`.xdy`), which the document writes, is a program.
+fn glossary_aux(aux: &[u8]) -> Result<GlossaryAux, String> {
+    let mut g = GlossaryAux::default();
+    for line in aux.split(|&c| c == b'\n') {
+        const HEADS: [(&str, usize); 5] = [
+            ("\\@newglossary", 4),
+            ("\\@istfilename", 1),
+            ("\\@glsorder", 1),
+            ("\\@gls@extramakeindexopts", 1),
+            ("\\glsxtr@makeglossaries", 1),
+        ];
+        let line = String::from_utf8_lossy(line);
+        let line = line.trim_end();
+        let Some((head, n)) = HEADS.into_iter().find(|(h, _)| {
+            line.strip_prefix(h)
+                .is_some_and(|r| r.trim_start().starts_with('{'))
+        }) else {
+            continue;
+        };
+        let refuse =
+            || format!("FlashTeX does not run makeglossaries on `{line}` in the .aux file");
+        let args = aux_args(line, head, n).ok_or_else(refuse)?;
+        let ok = match head {
+            "\\@newglossary" => {
+                // {type}{log}{out}{in}
+                g.exts.push([args[1], args[2], args[3]].map(String::from));
+                args.iter().all(|a| plain_name(a))
+            }
+            "\\@istfilename" => {
+                // (pdfTeX quotes a jobname with a space: `"my doc".ist`;
+                // makeglossaries takes the quotes out too)
+                let name = match args[0].strip_prefix('"').and_then(|a| a.split_once('"')) {
+                    Some((base, ext)) => format!("{base}{ext}"),
+                    None => args[0].to_string(),
+                };
+                if name.ends_with(".xdy") {
+                    return Err(XINDY_REFUSED.to_string());
+                }
+                let ok = plain_name(&name);
+                g.aux.push_str(&format!("{head}{{{name}}}\n"));
+                g.style = Some(name);
+                if ok {
+                    continue;
+                }
+                false
+            }
+            "\\@glsorder" => matches!(args[0], "word" | "letter"),
+            "\\@gls@extramakeindexopts" => args[0].split_whitespace().all(|o| {
+                o.strip_prefix('-').is_some_and(|f| {
+                    !f.is_empty() && f.chars().all(|c| matches!(c, 'c' | 'g' | 'l' | 'q' | 'r'))
+                })
+            }),
+            // a list of types
+            _ => args[0].split(',').all(plain_name),
+        };
+        if !ok {
+            return Err(refuse());
+        }
+        g.aux.push_str(head);
+        for a in args {
+            g.aux.push_str(&format!("{{{a}}}"));
+        }
+        g.aux.push('\n');
+    }
+    Ok(g)
+}
+
+/// makeglossaries' rule for `base` (`base.aux` names the glossaries, as
+/// the glossaries package writes it): what makeglossaries reads of the
+/// `.aux` ([`glossary_aux`]), each glossary's input file and the style (the
+/// one the run wrote, else the project's own); it makes each glossary's
+/// output and transcript.
+fn glossaries_rule(root: &Path, out: &Path, base: &str) -> Option<Rule> {
+    let aux_rel = format!("{base}.aux");
+    let aux = read(&out.join(&aux_rel))?;
+    let key = RuleKey {
+        tool: Tool::Makeglossaries,
+        base: base.to_string(),
+    };
+    let g = match glossary_aux(&aux) {
+        Ok(g) if plain_name(base) => g,
+        Ok(_) => {
+            let why = format!("FlashTeX does not run makeglossaries on a file named `{base}`");
+            return Some(Rule {
+                refused: Some(why),
+                ..Rule::single(key, aux, vec![])
+            });
+        }
+        Err(why) => {
+            return Some(Rule {
+                refused: Some(why),
+                ..Rule::single(key, aux, vec![])
+            })
+        }
+    };
+    if g.exts.is_empty() {
+        return None;
+    }
+    let mut relevant = g.aux.clone().into_bytes();
+    let mut files = vec![(aux_rel, g.aux.into_bytes())];
+    let (mut made, mut logs) = (vec![], vec![]);
+    let mut add = |rel: String, d: Option<Vec<u8>>| {
+        if let Some(d) = d.filter(|_| files.iter().all(|(r, _)| *r != rel)) {
+            relevant.extend_from_slice(rel.as_bytes());
+            relevant.push(0);
+            relevant.extend_from_slice(&d);
+            files.push((rel, d));
+        }
+    };
+    for [log, output, input] in g.exts {
+        let rel = format!("{base}.{input}");
+        let d = read(&out.join(&rel));
+        add(rel, d);
+        made.push(format!("{base}.{output}"));
+        logs.push(format!("{base}.{log}"));
+    }
+    if let Some(s) = g.style {
+        // (`\noist` with `\setStyleFile`: the project's own style)
+        let d = read(&out.join(&s)).or_else(|| read(&root.join(&s)));
+        add(s, d);
+    }
+    Some(Rule {
+        made,
+        logs,
+        ..Rule::single(key, relevant, files)
+    })
+}
+
+/// The hash of what a rule made, or `None` when it made none of its files.
+fn made_hash(out: &Path, r: &Rule) -> Option<[u64; 2]> {
+    let mut h = vec![];
+    let mut any = false;
+    for m in &r.made {
+        h.extend_from_slice(m.as_bytes());
+        h.push(0);
+        if let Some(d) = read(&out.join(m)) {
+            any = true;
+            h.extend_from_slice(&hash128(&d)[0].to_le_bytes());
+            h.extend_from_slice(&hash128(&d)[1].to_le_bytes());
+        }
+        h.push(1);
+    }
+    any.then(|| hash128(&h))
 }
 
 /// What the host remembers of a document's tool runs (shared by the engine
@@ -709,9 +1047,8 @@ impl Job {
     /// Why rule `r` is to run (latexmk's `rdb_rerun_needed`), given the
     /// state of its sources: `None` when it is up to date.
     fn reason(&self, r: &Rule, state: [u64; 2]) -> Option<String> {
-        let (ext, _) = r.key.tool.outputs();
-        let out_file = self.snap.out.join(format!("{}.{ext}", r.key.base));
-        let have = read(&out_file).map(|d| hash128(&d));
+        let out_file = self.snap.out.join(&r.made[0]);
+        let have = made_hash(&self.snap.out, r);
         let last = self
             .memory
             .lock()
@@ -751,8 +1088,6 @@ impl Job {
 
         for r in &self.snap.rules {
             let (state, missing) = self.state(r);
-            let (ext, _) = r.key.tool.outputs();
-            let out_file = self.snap.out.join(format!("{}.{ext}", r.key.base));
             let Some(reason) = self.reason(r, state) else {
                 continue; // up to date
             };
@@ -773,6 +1108,15 @@ impl Job {
                     ("reason", js(why)),
                 ]);
             };
+            if let Some(why) = &r.refused {
+                skip(why.clone());
+                self.memory
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .last
+                    .insert(r.key.clone(), (state, None));
+                continue;
+            }
             if self.policy == Policy::Off {
                 skip(format!(
                     "{} would run ({reason}), but external tools are off for this project",
@@ -811,7 +1155,7 @@ impl Job {
                 ("reason", js(reason)),
             ]);
             let o = self.run_one(r, &prog);
-            let made = read(&out_file).map(|d| hash128(&d));
+            let made = made_hash(&self.snap.out, r);
             self.memory
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -859,7 +1203,6 @@ impl Job {
         scratch: &Path,
         problem: Option<String>,
     ) -> (Result<Option<i32>, String>, String) {
-        let (ext, _) = r.key.tool.outputs();
         let base = &r.key.base;
         let scratch = scratch.to_path_buf();
         // TeX Live's universal biber cannot unpack itself on macOS 26
@@ -888,10 +1231,19 @@ impl Job {
                     .arg(&scratch)
                     .arg(scratch.join(r.key.source()));
             }
-            Tool::Makeindex => {
-                cmd.arg("-o")
-                    .arg(format!("{base}.{ext}"))
-                    .arg(format!("{base}.idx"));
+            Tool::Makeindex | Tool::Nomencl => {
+                cmd.args(makeindex_args(r.key.tool, base));
+            }
+            Tool::Pythontex => {} // never run (`PYTHONTEX_REFUSED`)
+            Tool::Makeglossaries => {
+                // as latexmk's glossaries_latexmkrc runs it, in the
+                // directory of the .aux; a style in the project is found
+                // through INDEXSTYLE (makeindex) as bibtex's .bst is
+                cmd.arg(base);
+                let root = self.snap.root.display().to_string();
+                let out = self.snap.out.display().to_string();
+                let old = std::env::var("INDEXSTYLE").unwrap_or_default();
+                cmd.env("INDEXSTYLE", format!("{root}:{out}:{old}"));
             }
         }
         if let Some(bin) = &self.cfg.programs.bin {
@@ -929,24 +1281,28 @@ impl Job {
         status: &str,
         exit_code: Option<i32>,
     ) -> Outcome {
-        let (ext, log_ext) = r.key.tool.outputs();
-        let base = &r.key.base;
         // Install what it made (not after a timeout: it may be partial).
         let mut changed = false;
-        let log_path = self.snap.out.join(format!("{base}.{log_ext}"));
+        let log_path = self.snap.out.join(&r.logs[0]);
         let mut log_text = String::new();
         if status != "timeout" {
-            for e in [ext, log_ext] {
-                let made = scratch.join(format!("{base}.{e}"));
-                let Some(d) = read(&made) else { continue };
-                if e == log_ext {
-                    log_text = String::from_utf8_lossy(&d).into_owned();
+            for (rel, is_log) in r
+                .made
+                .iter()
+                .map(|m| (m, false))
+                .chain(r.logs.iter().map(|l| (l, true)))
+            {
+                let Some(d) = read(&scratch.join(rel)) else {
+                    continue;
+                };
+                if is_log {
+                    log_text.push_str(&String::from_utf8_lossy(&d));
                 }
-                let dest = self.snap.out.join(format!("{base}.{e}"));
+                let dest = self.snap.out.join(rel);
                 if read(&dest).as_deref() == Some(&d[..]) {
                     continue;
                 }
-                if install(&dest, &d).is_ok() && e == ext {
+                if install(&dest, &d).is_ok() && !is_log {
                     changed = true;
                 }
             }
@@ -955,7 +1311,9 @@ impl Job {
         let diags = match r.key.tool {
             Tool::Bibtex => bibtex_messages(&log_text),
             Tool::Biber => biber_messages(&log_text),
-            Tool::Makeindex => makeindex_messages(&log_text),
+            Tool::Makeindex | Tool::Nomencl | Tool::Makeglossaries | Tool::Pythontex => {
+                makeindex_messages(&log_text)
+            }
         };
         let (mut warnings, mut errors) = (0, 0);
         for d in &diags {
@@ -1130,13 +1488,11 @@ impl Job {
         let base = &r.key.base;
         match r.key.tool {
             #[cfg(feature = "makeindex")]
-            Tool::Makeindex => {
-                let (ext, _) = r.key.tool.outputs();
-                let args: Vec<Vec<u8>> = vec![
-                    b"-o".to_vec(),
-                    format!("{base}.{ext}").into_bytes(),
-                    format!("{base}.idx").into_bytes(),
-                ];
+            Tool::Makeindex | Tool::Nomencl => {
+                let args: Vec<Vec<u8>> = makeindex_args(r.key.tool, base)
+                    .into_iter()
+                    .map(String::into_bytes)
+                    .collect();
                 // One buffer for both streams, as the program's share one file.
                 let term = std::cell::RefCell::new(Vec::new());
                 struct Shared<'a>(&'a std::cell::RefCell<Vec<u8>>);
@@ -1193,6 +1549,35 @@ impl Job {
             }
             t => (Err(format!("{} is not built in", t.name())), String::new()),
         }
+    }
+}
+
+/// Why pythontex is not run (a `TOOL` `skip`).
+const PYTHONTEX_REFUSED: &str = "FlashTeX does not run pythontex: it executes the \
+     document's Python code, which pdflatex's restricted shell escape refuses as well, \
+     so the pythontex output stays missing (??)";
+
+/// Why a glossary made with xindy is not (a `TOOL` `skip`).
+const XINDY_REFUSED: &str = "FlashTeX does not run xindy for a glossary: its style file, \
+     which the document writes, is a program, and pdflatex's restricted shell escape \
+     does not allow xindy either (without the package's xindy option, makeindex makes \
+     the glossary)";
+
+/// makeindex's arguments for a rule on `base`: `-o X.ind X.idx` as latexmk
+/// runs it, or nomencl's `X.nlo -s nomencl.ist -o X.nls -t X.nlg`
+/// (latexmk's `nomenclature_latexmkrc`).
+fn makeindex_args(tool: Tool, base: &str) -> Vec<String> {
+    match tool {
+        Tool::Nomencl => vec![
+            format!("{base}.nlo"),
+            "-s".into(),
+            "nomencl.ist".into(),
+            "-o".into(),
+            format!("{base}.nls"),
+            "-t".into(),
+            format!("{base}.nlg"),
+        ],
+        _ => vec!["-o".into(), format!("{base}.ind"), format!("{base}.idx")],
     }
 }
 
@@ -1394,6 +1779,59 @@ pub fn makeindex_messages(log: &str) -> Vec<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lines glossaries.sty writes pass, written again as they were;
+    /// anything a shell, Perl's `open` or xindy could run is refused.
+    #[test]
+    fn makeglossaries_gets_checked_names_only() {
+        let doc = "\\relax \n\
+            \\providecommand\\@newglossary[4]{}\n\
+            \\@newglossary{main}{glg}{gls}{glo}\n\
+            \\@newglossary{acronym}{alg}{acr}{acn}\n\
+            \\providecommand\\@glsorder[1]{}\n\
+            \\@istfilename{\"my doc\".ist}\n\
+            \\@glsorder{word}\n\
+            \\@gls@extramakeindexopts{-g -l}\n\
+            x\\@gls@extramakeindexopts{; touch ran}\n\
+            \\@input{other.aux}\n\
+            \\gdef \\@abspage@last{1}\n";
+        let g = glossary_aux(doc.as_bytes()).unwrap();
+        assert_eq!(
+            g.aux,
+            "\\@newglossary{main}{glg}{gls}{glo}\n\
+             \\@newglossary{acronym}{alg}{acr}{acn}\n\
+             \\@istfilename{my doc.ist}\n\
+             \\@glsorder{word}\n\
+             \\@gls@extramakeindexopts{-g -l}\n"
+        );
+        assert_eq!(g.style.as_deref(), Some("my doc.ist"));
+        assert_eq!(g.exts.len(), 2);
+        assert_eq!(g.exts[1], ["alg", "acr", "acn"]);
+        for bad in [
+            r"\@gls@extramakeindexopts{; touch ran}",
+            r"\@gls@extramakeindexopts{-s /etc/passwd}",
+            r"\@gls@extramakeindexopts{-o x}",
+            r"\@gls@extramakeindexopts {-g $(touch ran)}",
+            r"\@istfilename{$(touch ran).ist}",
+            r"\@istfilename{`touch ran`.ist}",
+            r"\@istfilename{touch ran |}",
+            r"\@istfilename{>main.tex}",
+            r"\@istfilename{../main.ist}",
+            r"\@istfilename{/tmp/main.ist}",
+            r"\@istfilename{-x.ist}",
+            r#"\@istfilename{"a";"touch ran}"#,
+            r"\@istfilename{main.ist}{x}",
+            r"\@istfilename{main.xdy}",
+            r"\@newglossary{main}{glg}{gls}{glo; touch ran}",
+            r"\@newglossary{main}{glg}{../gls}{glo}",
+            r"\@newglossary{main}{glg}{gls}",
+            r"\@newglossary{main}{g{l}g}{gls}{glo}",
+            r"\@glsorder{$(touch ran)}",
+            r"\glsxtr@makeglossaries{main,$(touch ran)}",
+        ] {
+            assert!(glossary_aux(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn aux_lines_and_inputs() {

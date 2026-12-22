@@ -27,6 +27,10 @@ sys.path.insert(0, HERE)
 
 import gen  # noqa: E402
 
+# --grammar align: tools/fuzz-parity/gen_align.py, alignments and output
+# routines inside \measure (shared with the parity fuzzer).
+_AL = os.path.join(os.path.dirname(HERE), "fuzz-parity")
+
 REPO = os.path.dirname(os.path.dirname(HERE))
 DEFAULT_POOL = os.path.join(REPO, "crates", "flashtex-engine", "pdftex.pool")
 TIMEOUT = 10
@@ -227,12 +231,12 @@ def write_case(d, files, tfms=()):
         shutil.copy(t, d)
 
 
-def find_tfms():
+def find_tfms(names=("cmr10.tfm", "cmr7.tfm")):
     """cmr10.tfm and cmr7.tfm from kpsewhich, or () when TeX Live is absent
     (the generator then makes no font items). Data only: the engine under
     test reads them from the case directory."""
     paths = []
-    for n in ("cmr10.tfm", "cmr7.tfm"):
+    for n in names:
         try:
             p = subprocess.run(["kpsewhich", n], capture_output=True, text=True,
                                timeout=10).stdout.strip()
@@ -244,8 +248,37 @@ def find_tfms():
     return tuple(paths)
 
 
-def fuzz_seed(engine, pool, seed, fonts, tfms, work):
-    files = gen.generate(seed, fonts=fonts)
+_ALIGN = []
+
+
+def load_align():
+    """fuzz-parity's gen_align, loaded once (before any worker thread): it
+    imports fuzz-parity's own gen.py, which shares this gen.py's name."""
+    if not _ALIGN:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("gen_align", os.path.join(_AL, "gen_align.py"))
+        mod = importlib.util.module_from_spec(spec)
+        saved = sys.modules.pop("gen")
+        sys.path.insert(0, _AL)
+        try:
+            spec.loader.exec_module(mod)
+        finally:
+            sys.path.remove(_AL)
+            sys.modules["gen"] = saved
+        _ALIGN.append(mod)
+    return _ALIGN[0]
+
+
+def generate(seed, fonts, grammar="default"):
+    if grammar == "align":
+        return load_align().generate_replay(seed, fonts=fonts)
+    if grammar == "align-plain":
+        return load_align().generate_replay_plain(seed)
+    return gen.generate(seed, fonts=fonts)
+
+
+def fuzz_seed(engine, pool, seed, fonts, tfms, work, grammar="default"):
+    files = generate(seed, fonts, grammar)
     d = tempfile.mkdtemp(prefix=f"s{seed}-", dir=work)
     try:
         write_case(d, files, tfms if fonts else ())
@@ -273,6 +306,12 @@ def cmd_run(a):
         except OSError:  # already at the lowest priority, or not permitted
             pass
     tfms = find_tfms() if a.fonts else ()
+    if a.grammar in ("align", "align-plain"):
+        load_align()
+    if a.grammar == "align-plain":
+        # plain.tex, hyphen.tex and its fonts' TFMs, copied like the TFMs
+        tfms = find_tfms(load_align().PLAIN_FILES)
+        a.fonts = True
     fonts = bool(tfms)
     os.makedirs(a.out, exist_ok=True)
     work = tempfile.mkdtemp(prefix="fr-work-", dir=a.work or None)
@@ -282,7 +321,7 @@ def cmd_run(a):
               "invalid": 0}
     try:
         with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
-            futs = [ex.submit(fuzz_seed, a.engine, a.pool, s, fonts, tfms, work)
+            futs = [ex.submit(fuzz_seed, a.engine, a.pool, s, fonts, tfms, work, a.grammar)
                     for s in seeds]
             for fu in concurrent.futures.as_completed(futs):
                 seed, files, res = fu.result()
@@ -356,6 +395,9 @@ def main(argv=None):
     r.add_argument("--fonts", action="store_true",
                    help="copy cmr10/cmr7 from kpsewhich and generate font items")
     r.add_argument("--nice", action="store_true")
+    r.add_argument("--grammar", choices=("default", "align", "align-plain"), default="default",
+                   help="align: tools/fuzz-parity/gen_align.py's replay cases; align-plain: "
+                        "its plain.tex documents, which fuzz-parity's fuzz.py also runs")
     r.add_argument("--quiet", action="store_true")
     c = sp.add_parser("check")
     c.add_argument("--engine", required=True)

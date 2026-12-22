@@ -1,0 +1,14 @@
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{minted}
+\begin{document}
+\section{Code}
+\begin{minted}{python}
+def fib(n):
+    a, b = 0, 1
+    for _ in range(n):
+        a, b = b, a + b
+    return a
+\end{minted}
+Inline: \mintinline{c}{int main(void) { return 0; }}.
+\end{document}

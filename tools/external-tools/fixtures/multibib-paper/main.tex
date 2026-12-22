@@ -1,0 +1,17 @@
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage{multibib}
+\newcites{own}{Own Publications}
+\newcites{sw}{Software}
+\begin{document}
+\section*{CV}
+This holds in general. The proof is standard. We omit the details here.
+Our work: \citeown{knuth1984,lamport1994}. Tools: \citesw{goossens2004}.
+Related: \cite{vaswani2017,he2016,turing1936}.
+\bibliographystyleown{plain}
+\bibliographyown{refs}
+\bibliographystylesw{unsrt}
+\bibliographysw{refs}
+\bibliographystyle{alpha}
+\bibliography{refs}
+\end{document}

@@ -130,6 +130,26 @@ pub trait FileResolver: Send {
     ) -> (Option<PathBuf>, bool) {
         (self.find(name, format), false)
     }
+    /// The lookup of `find_ex(name, format, must_exist)` on the search path
+    /// `raw` (a `texmf.cnf` value, unexpanded; `None` for kpathsea's
+    /// compile-time path) in place of the format's own, with no mktex script
+    /// and nothing remembered: what a process whose environment does not
+    /// override that path finds (`formats::PATH_ENVS`). `None`: this
+    /// resolver cannot search another path.
+    fn find_on_path(
+        &mut self,
+        _name: &str,
+        _format: Format,
+        _must_exist: bool,
+        _raw: Option<&str>,
+    ) -> Option<Option<PathBuf>> {
+        None
+    }
+    /// `var`'s value in the `texmf.cnf` files alone, unexpanded
+    /// (`VAR.progname` before `VAR`), whatever the environment says.
+    fn cnf_value(&mut self, _var: &str) -> Option<String> {
+        None
+    }
     /// `kpsewhich -all NAME`: every match in search order (fmtutil reads
     /// every `fmtutil.cnf` this way). By default, the one `find` returns.
     fn find_all(&mut self, name: &str, format: Format) -> Vec<PathBuf> {
@@ -578,6 +598,31 @@ pub fn find_texlive_bin() -> Option<PathBuf> {
 #[cfg(feature = "kpathsea")]
 pub use kpse::KpathseaResolver;
 
+/// The variables a [`KpathseaResolver`] put in this process's environment
+/// to configure kpathsea (`kpathsea_xputenv` is `putenv`), each with the
+/// value it put last. They are the resolver's search paths, not a user's
+/// override of them (`formats::env_overrides_path`, #2316).
+static RESOLVER_ENV: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg_attr(not(feature = "kpathsea"), allow(dead_code))]
+fn record_resolver_env(env: &[(String, String)]) {
+    let mut m = RESOLVER_ENV.lock().unwrap_or_else(|p| p.into_inner());
+    let m = m.get_or_insert_with(std::collections::HashMap::new);
+    for (k, v) in env {
+        m.insert(k.clone(), v.clone());
+    }
+}
+
+/// Is the environment's `var` the value a resolver of this process put
+/// there itself, rather than one it inherited?
+pub fn env_set_by_resolver(var: &str) -> bool {
+    let m = RESOLVER_ENV.lock().unwrap_or_else(|p| p.into_inner());
+    m.as_ref()
+        .and_then(|m| m.get(var))
+        .is_some_and(|v| std::env::var_os(var).is_some_and(|e| e == v.as_str()))
+}
+
 /// The `kpse_make_tex_discard_errors` (tex.ch [49.1265]) that every
 /// kpathsea instance started from now on begins with, whether or not a
 /// resolver exists yet; [`FileResolver::set_make_tex_discard_errors`] also
@@ -712,6 +757,14 @@ mod kpse {
         ) -> c_int;
         fn flashtex_kpse_name_ok_silent(k: *mut c_void, name: *const c_char, write: c_int)
             -> c_int;
+        fn flashtex_kpse_find_on_path(
+            k: *mut c_void,
+            name: *const c_char,
+            format: c_int,
+            must_exist: c_int,
+            raw: *const c_char,
+        ) -> *mut c_char;
+        fn flashtex_kpse_cnf_value(k: *mut c_void, var: *const c_char) -> *mut c_char;
         fn flashtex_kpse_find_all(
             k: *mut c_void,
             name: *const c_char,
@@ -1258,6 +1311,7 @@ mod kpse {
             let mut ptrs: Vec<*const c_char> = kv.iter().map(|c| c.as_ptr()).collect();
             ptrs.push(std::ptr::null());
             set_lsr_cache();
+            super::record_resolver_env(env);
             let k = unsafe {
                 flashtex_kpse_new(
                     a.as_ptr(),
@@ -1725,6 +1779,33 @@ mod kpse {
                 });
                 (p.map(PathBuf::from), made != 0)
             })
+        }
+        fn find_on_path(
+            &mut self,
+            name: &str,
+            format: Format,
+            must_exist: bool,
+            raw: Option<&str>,
+        ) -> Option<Option<PathBuf>> {
+            let f = *self.formats.get(&format)?;
+            let n = CString::new(name).ok()?;
+            let raw = match raw {
+                Some(r) => Some(CString::new(r).ok()?),
+                None => None,
+            };
+            let p = raw.as_ref().map_or(std::ptr::null(), |r| r.as_ptr());
+            // SAFETY: `self.k` is the live kpathsea instance; the strings
+            // are NUL-terminated (or null, which the shim checks) and
+            // outlive the call, which restores the instance's own path.
+            let found = take(unsafe {
+                flashtex_kpse_find_on_path(self.k, n.as_ptr(), f, must_exist as c_int, p)
+            });
+            Some(found.map(PathBuf::from))
+        }
+        fn cnf_value(&mut self, var: &str) -> Option<String> {
+            let v = CString::new(var).ok()?;
+            // SAFETY: as above.
+            take(unsafe { flashtex_kpse_cnf_value(self.k, v.as_ptr()) })
         }
         fn run_starts(&mut self) {
             // SAFETY: the live instance or null, which the shim checks.
