@@ -1675,8 +1675,9 @@ pub fn read_s0(
 // `crate::dormant::Dorm`; v8: the forms the preamble wrote,
 // `displaylist::KeptForm`; v9: the configuration, `Key::config` (#2058);
 // v10: the hash of the chunks, `data_hash`; v11: the definition sites as
-// their table, file names once, `diag::SitesSnapshot`)
-const MAGIC: &[u8] = b"flashtex S0 v11";
+// their table, file names once, `diag::SitesSnapshot`; v12: the records
+// hold the error count, `ExtRecord::errors`)
+const MAGIC: &[u8] = b"flashtex S0 v12";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).

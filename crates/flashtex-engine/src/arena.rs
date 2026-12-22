@@ -3086,8 +3086,10 @@ impl Arena {
 
     /// Put `f` of each copy of the 8-byte word at `off` in its place, in
     /// the state at checkpoint `from`, at every later checkpoint of the live
-    /// chain and in the live state, as `or_from` adds bits (a level that
-    /// only rises, raised from `from` on). Returns how many copies changed.
+    /// chain and in the live state, as `set_from` puts a value and `or_from`
+    /// adds bits (a scalar of a convergence's, `history`: a level that only
+    /// rises, raised from `from` on; `f` rewrites its slot and keeps its
+    /// padding). Returns how many copies changed.
     pub fn map_from(
         &mut self,
         from: CheckpointId,

@@ -62,6 +62,10 @@ pub struct ExtRecord {
     pub lines: crate::lineshift::Rec,
     /// READ-TRACK's counts and watched level (`crate::dormant`).
     pub dorm: crate::dormant::Dorm,
+    /// How many errors the run had issued (`crate::diag::errors`): whether
+    /// an old run issued one between two of its checkpoints, which its
+    /// `history` cannot tell once an earlier error set it.
+    pub errors: u64,
 }
 
 crate::codec_struct!(ExtRecord {
@@ -79,7 +83,8 @@ crate::codec_struct!(ExtRecord {
     notes,
     opens,
     lines,
-    dorm
+    dorm,
+    errors
 });
 
 /// Where an output position `x` of the old run goes when a convergence
@@ -1071,6 +1076,7 @@ impl Globals {
             opens: system::opens_len(),
             lines: crate::lineshift::record(self),
             dorm: self.dorm_record(),
+            errors: crate::diag::errors(),
         })
     }
 
@@ -1088,6 +1094,7 @@ impl Globals {
         crate::pdftex::restore_state(rec.cstate.clone());
         system::truncate_terminal(rec.terminal_len);
         crate::diag::truncate(rec.notes);
+        crate::diag::set_errors(rec.errors);
         system::truncate_external_effects(rec.effects_len);
         system::set_tex_input_type_flag(rec.tex_input_type);
         system::truncate_opens(rec.opens);
@@ -1901,6 +1908,7 @@ impl Globals {
         );
         let rs_delta = now.rs as i64 - at_id.rs as i64;
         let notes_delta = now.notes as i64 - at_id.notes as i64;
+        let errors_delta = now.errors as i64 - at_id.errors as i64;
         // The old run's output opens after `id` (opens_tail starts at the
         // restore target's count, which `id`'s is not below).
         let old_opens_after = |upto: usize| -> &[String] {
@@ -1937,6 +1945,7 @@ impl Globals {
             );
             r.rs = (r.rs as i64 + rs_delta) as usize;
             r.notes = (r.notes as i64 + notes_delta) as usize;
+            r.errors = (r.errors as i64 + errors_delta) as u64;
             r
         };
         // The read-set: the new run's up to here, then the old run's after
