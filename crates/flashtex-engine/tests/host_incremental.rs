@@ -3804,7 +3804,8 @@ fn a_pgf_transparency_group_is_a_group_form() {
     )
     .unwrap();
     let host = start_host("tgroup");
-    let mut c = Client::connect_accepting(&host.1, &[flashtex_display_list::accept::ALPHA]).unwrap();
+    let mut c =
+        Client::connect_accepting(&host.1, &[flashtex_display_list::accept::ALPHA]).unwrap();
     let mut view = View::default();
     let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
     assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
@@ -3815,7 +3816,10 @@ fn a_pgf_transparency_group_is_a_group_form() {
         .values()
         .map(|f| f.flags & flags::GROUP != 0)
         .collect();
-    assert!(groups.contains(&true) && groups.contains(&false), "{groups:?}");
+    assert!(
+        groups.contains(&true) && groups.contains(&false),
+        "{groups:?}"
+    );
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -3865,21 +3869,35 @@ fn a_kept_page_follows_its_ext_gstate_object_written_again() {
     };
     std::fs::write(proj.join(main), doc("0.2")).unwrap();
     let host = start_host("gsobj");
-    let mut c = Client::connect_accepting(&host.1, &[flashtex_display_list::accept::ALPHA]).unwrap();
+    let mut c =
+        Client::connect_accepting(&host.1, &[flashtex_display_list::accept::ALPHA]).unwrap();
     let mut view = View::default();
     let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
     assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
-    assert_eq!(fill_alpha(&view.pages[&0]), vec![0.2], "{:?}", view.pages[&0].unsupported);
+    assert_eq!(
+        fill_alpha(&view.pages[&0]),
+        vec![0.2],
+        "{:?}",
+        view.pages[&0].unsupported
+    );
     std::fs::write(proj.join(main), doc("0.9")).unwrap();
     let o = compile(&mut c, &mut view, &req(2, &proj, &out, main));
     assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
     assert_eq!(o.done.str_field("mode"), Some("incremental"), "{}", o.done);
     // (page 2 kept too: the run resumed past page 1; page 1 arrives again
     // only as the object is written)
-    assert!(!o.order.contains(&1), "page 2 was shipped again: {:?}", o.order);
+    assert!(
+        !o.order.contains(&1),
+        "page 2 was shipped again: {:?}",
+        o.order
+    );
     let p = &view.pages[&0];
     assert!(p.unsupported.is_empty(), "{:?}", p.unsupported);
-    assert_eq!(fill_alpha(p), vec![0.9], "page 1 kept the object's old bytes");
+    assert_eq!(
+        fill_alpha(p),
+        vec![0.9],
+        "page 1 kept the object's old bytes"
+    );
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }

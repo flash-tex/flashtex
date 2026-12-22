@@ -2856,20 +2856,20 @@ impl WidthEnv<'_> {
     /// The dictionary the stream's resources give for `key` (`ColorSpace`,
     /// `Pattern`): its bytes, and the object it is, if by reference
     /// (`replay`: that object, whatever the resources now say), with
-    /// whether pdfTeX has written it in this run.
-    fn res_dict(
-        &mut self,
-        key: &[u8],
-        replay: Option<u32>,
-    ) -> (Option<u32>, Option<[u64; 2]>, bool, Option<Vec<u8>>) {
+    /// whether pdfTeX has written it in this run (as an [`ObjAnswer`]).
+    fn res_dict(&mut self, key: &[u8], replay: Option<u32>) -> ObjAnswer<Option<Vec<u8>>> {
+        let direct = |value| ObjAnswer {
+            obj: None,
+            hash: None,
+            written: true,
+            value,
+        };
         let at = match replay {
             Some(n) => Some(pdfdict::Entry::Ref(n)),
             None => {
                 let res = self.resources().unwrap_or_default();
                 match pdfdict::entry(&res, key) {
-                    Some(pdfdict::Entry::Direct(r)) => {
-                        return (None, None, true, Some(res[r].to_vec()))
-                    }
+                    Some(pdfdict::Entry::Direct(r)) => return direct(Some(res[r].to_vec())),
                     e => e,
                 }
             }
@@ -2877,10 +2877,14 @@ impl WidthEnv<'_> {
         match at {
             Some(pdfdict::Entry::Ref(n)) => {
                 let (written, b) = self.obj_bytes(n);
-                let hash = b.as_ref().map(|b| crate::persist::hash128(b));
-                (Some(n), hash, written, b.map(|b| b.to_vec()))
+                ObjAnswer {
+                    obj: Some(n),
+                    hash: b.as_ref().map(|b| crate::persist::hash128(b)),
+                    written,
+                    value: b.map(|b| b.to_vec()),
+                }
             }
-            _ => (None, None, true, None),
+            _ => direct(None),
         }
     }
 
@@ -2896,7 +2900,12 @@ impl WidthEnv<'_> {
     /// Colour space `/<name>` of the stream's resources as a pattern space
     /// (`interp::Env::pattern_space`).
     fn pattern_space_answer(&mut self, name: &[u8], replay: Option<u32>) -> ObjAnswer<Option<u8>> {
-        let (obj, hash, written, dict) = self.res_dict(b"ColorSpace", replay);
+        let ObjAnswer {
+            obj,
+            hash,
+            written,
+            value: dict,
+        } = self.res_dict(b"ColorSpace", replay);
         ObjAnswer {
             obj,
             hash,
@@ -2915,7 +2924,12 @@ impl WidthEnv<'_> {
         name: &[u8],
         replay: Option<u32>,
     ) -> ObjAnswer<Result<Arc<interp::Pattern>, String>> {
-        let (obj, hash, written, dict) = self.res_dict(b"Pattern", replay);
+        let ObjAnswer {
+            obj,
+            hash,
+            written,
+            value: dict,
+        } = self.res_dict(b"Pattern", replay);
         let value = (|| {
             let m = pdfdict::pattern_ref(&dict?, name)?;
             if let Some((attr, data)) = with(|st| st.streams.get(&m).cloned()).flatten() {
