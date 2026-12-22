@@ -60,11 +60,13 @@ final class LinkedRenameLargeDocumentTests: XCTestCase {
         let tv = try XCTUnwrap(found)
         let co = try XCTUnwrap(tv.delegate as? SourceEditorView.Coordinator)
         try await waitFor(10) { tv.textStorage?.length == ns.length && co.syntax.highlighter.length == ns.length }
+        try await waitFor(10) { co.lexHazardsReady } // the document's one off-main hazard scan
+        XCTAssertTrue(co.lexHazardsReady)
 
         // The end of the `theorem` name of a pair in the middle of the book.
         let begin = ns.range(of: "\\begin{theorem}", range: NSRange(location: ns.length / 2, length: ns.length / 2))
         tv.setSelectedRange(NSRange(location: NSMaxRange(begin) - 1, length: 0))
-        let scans = co.linkedPairScans
+        let scans = co.linkedPairScans, fullScans = co.linkedFullScans
         var costs: [Double] = []
         for ch in "lemma" {
             let c0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
@@ -77,6 +79,9 @@ final class LinkedRenameLargeDocumentTests: XCTestCase {
         let end = storage.range(of: "\\end{", range: NSRange(location: begin.location, length: storage.length - begin.location))
         XCTAssertEqual(storage.substring(with: NSRange(location: end.location, length: 18)), "\\end{theoremlemma}", "the partner follows every keystroke")
         XCTAssertEqual(co.linkedPairScans - scans, 1, "one pair scan for the whole rename")
+        XCTAssertEqual(co.linkedFullScans - fullScans, 0, "the pair is found near the caret, not by lexing the buffer")
+        XCTAssertLessThan(LinkedEnvironmentEditing.lastLocalWork.lexed + LinkedEnvironmentEditing.lastLocalWork.searched, 20_000,
+                          "the first keystroke reads near the pair, not 3 M units")
 
         let first = costs.first ?? 0, rest = costs.dropFirst().max() ?? 0
         print(String(format: "linked rename on %d K UTF-16 (main-thread CPU): first keystroke %.2f ms, worst later keystroke %.2f ms",
@@ -84,6 +89,49 @@ final class LinkedRenameLargeDocumentTests: XCTestCase {
         TimingBudget.assertWithin(first, 16, "first keystroke of a linked rename, 3 MB buffer (main-thread CPU)")
         TimingBudget.assertWithin(rest, 16, "later keystroke of a linked rename, 3 MB buffer (main-thread CPU)")
         XCTAssertLessThan(rest, 30, "a keystroke inside a linked name must not rescan the whole buffer")
+    }
+
+    /// After a big paste (more than a rename may rescan on the main thread)
+    /// the hazard index is rebuilt off the main thread, and renames find
+    /// their partner near the caret again. Before, it stayed dirty, and every
+    /// rename lexed the whole buffer until the document was reopened.
+    func testARenameAfterABigPasteIsLocalAgain() async throws {
+        let text = Self.book(bytes: 1_000_000)
+        let ns = text as NSString
+        let probe = Probe(text: text)
+        HostedWindowSupport.prepare()
+        let window = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled])
+        var hosting: NSHostingView<Host>? = NSHostingView(rootView: Host(probe: probe))
+        window.contentView = hosting
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil); window.contentView = nil; hosting = nil }
+        var found: NSTextView?
+        try await waitFor(10) { found = TypingBenchDriver.findTextView(in: [window.contentView!]); return found != nil }
+        let tv = try XCTUnwrap(found)
+        let co = try XCTUnwrap(tv.delegate as? SourceEditorView.Coordinator)
+        try await waitFor(10) { tv.textStorage?.length == ns.length && co.syntax.highlighter.length == ns.length }
+        try await waitFor(10) { co.lexHazardsReady }
+        XCTAssertTrue(co.lexHazardsReady)
+
+        // Paste 200 KB of the book (with its verbatim-free environments) near the start.
+        let chunk = ns.substring(with: NSRange(location: 1000, length: 200_000))
+        let at = ns.range(of: "\n\n", range: NSRange(location: 500, length: 10_000)).location + 1
+        tv.insertText(chunk, replacementRange: NSRange(location: at, length: 0))
+        let rebuilds = co.lexHazardsRebuilds
+        try await waitFor(10) { co.lexHazardsRebuilds > rebuilds && co.lexHazardsReady }
+        XCTAssertEqual(co.lexHazardsRebuilds - rebuilds, 1, "one rebuild after the paste")
+        XCTAssertTrue(co.lexHazardsReady && co.lexHazards.dirty.isEmpty, "the index is clean again")
+
+        // A rename after the paste, past it: found near the caret.
+        let storage = try XCTUnwrap(tv.textStorage?.mutableString)
+        let begin = storage.range(of: "\\begin{theorem}", range: NSRange(location: storage.length / 2, length: storage.length / 2))
+        tv.setSelectedRange(NSRange(location: NSMaxRange(begin) - 1, length: 0))
+        let fullScans = co.linkedFullScans, scans = co.linkedPairScans
+        for ch in "lemma" { tv.insertText(String(ch), replacementRange: tv.selectedRange()) }
+        let end = storage.range(of: "\\end{", range: NSRange(location: begin.location, length: storage.length - begin.location))
+        XCTAssertEqual(storage.substring(with: NSRange(location: end.location, length: 18)), "\\end{theoremlemma}", "the partner follows")
+        XCTAssertEqual(co.linkedPairScans - scans, 1)
+        XCTAssertEqual(co.linkedFullScans - fullScans, 0, "the rename after the paste lexed the whole buffer")
     }
 
     /// Typing a new environment's name (no `\end` for it yet) never lexes

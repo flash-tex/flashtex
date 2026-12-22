@@ -6,6 +6,33 @@ import FlashTeXProtocol
 /// of floats and theorem-like environments, `\newtheorem` names, and the
 /// follow-caret current item.
 final class OutlineStructureTests: XCTestCase {
+    /// #2720: a beamer frame's row shows its title, from the
+    /// `\begin{frame}` argument (after overlay and options) or the first
+    /// `\frametitle`; a deck's outline was sixty rows reading "frame".
+    func testBeamerFramesCarryTheirTitles() {
+        let text = """
+        \\section{Graphs}
+        \\begin{frame}{Graph 58}
+          \\begin{columns}\\end{columns}
+        \\end{frame}
+        \\begin{frame}[fragile]{Code \\& more}
+        \\end{frame}
+        \\begin{frame}<2->[t]
+          \\frametitle<2>[Short]{The  long
+          title}
+        \\end{frame}
+        \\begin{frame}
+          No title here.
+        \\end{frame}
+        \\begin{frame}
+          \\frametitle{Late}
+        \\end{frame}
+        """
+        let frames = DocumentOutline.scan(text).filter { $0.kind == .environment && $0.title == "frame" }
+        XCTAssertEqual(frames.map(\.caption), ["Graph 58", "Code \\& more", "The long title", nil, "Late"])
+        XCTAssertEqual(frames.first?.displayTitle, "frame: Graph 58")
+    }
+
     func testFloatsAndTheoremsCarryCaptions() {
         let text = """
         \\newtheorem{claim}{Claim}

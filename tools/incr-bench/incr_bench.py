@@ -231,6 +231,19 @@ out = open(a.out, 'a') if a.out else None
 
 # DESIGN.md 5.5: the reference is from-scratch runs repeated like the host's passes
 MAX_PASSES = 5
+# pdfTeX's last words after a fatal error (pdftex.web §1513)
+FATAL = b' ==> Fatal error occurred, no output PDF file produced!'
+
+
+def fatal_log(path):
+    """Whether the run that wrote the log at `path` stopped on a fatal error."""
+    try:
+        with open(path, 'rb') as f:
+            return FATAL in f.read()
+    except OSError:
+        return False
+
+
 SKIP = ('.pdf', '.log', '.synctex', '.synctex.gz', '.fls')
 
 
@@ -274,10 +287,13 @@ def run_cli(pre, content, tag, times):
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=900)
         runs += 1
         after = state(d)
-        if runs >= MAX_PASSES or after in seen:
+        # (a run that stopped on a fatal error ends the chain, as it ends the host's compile, #2815;
+        # in batchmode the terminal is silent, so the log says so)
+        if runs >= MAX_PASSES or after in seen or fatal_log(os.path.join(d, f'{a.doc}.log')):
             break
     res = snapshot(d)
     res['<stdout>'] = p.stdout
+    res['<status>'] = p.returncode
     res['<runs>'] = runs
     shutil.rmtree(d)
     return res
@@ -295,11 +311,13 @@ def drain(block=False, keep=0):
         PENDING.pop(0)[1]()
 
 
-def compare_start(tag, pre, content):
-    """What the comparison needs from the host, taken now; the reference, started."""
+def compare_start(tag, pre, content, status=None):
+    """What the comparison needs from the host, taken now (and the compile's exit status); the
+    reference, started."""
     if not a.verify:
         return None
     got = snapshot(work)
+    got['<status>'] = status
     term = cmd('terminal')['terminal'].encode('utf-8', 'surrogateescape')
     times = ref_times(pre)
     if POOL is None:
@@ -337,6 +355,10 @@ def compare(tag, started):
                         open(f'{BASE}/mm/{a.doc}.{safe}.{k}.{ext}', 'wb').write(v)
     if term.decode('utf-8', 'replace') != ref['<stdout>'].decode('utf-8', 'replace'):
         bad.append('terminal')
+    # the exit status: pdfTeX's `history` at the end (an error since the restart, or one the kept
+    # pages of an old run issued, #2821)
+    if got.get('<status>') is not None and got['<status>'] != ref['<status>']:
+        bad.append(f'status ({got["<status>"]} vs {ref["<status>"]})')
     return bad
 
 
@@ -361,7 +383,8 @@ def one(content, tag, interrupt=None, pre=None):
     if r.get('paused'):
         rec = dict(tag=tag, mode=r['mode'], interrupted=True, interrupt=interrupt, mismatch=None,
                    pass_modes=r.get('pass_modes'), pages=r['pages'], restart_pages=r['restart_pages'],
-                   edited_page_s=None, edited_page_cpu=None, converged_at=None, passes=r.get('passes'))
+                   edited_page_s=None, edited_page_cpu=None, converged_at=None, passes=r.get('passes'),
+                   provisional=r.get('provisional'))
 
         def finish_paused():
             results.append(rec)
@@ -386,7 +409,7 @@ def one(content, tag, interrupt=None, pre=None):
         edited_page = first
         edited_s = pt.get(first) if first else None
         edited_cpu = pc.get(first) if first else None
-    started = compare_start(tag, pre, content)
+    started = compare_start(tag, pre, content, r.get('status'))
 
     def finish():
         """The record and the log line, once the reference is done."""
@@ -399,6 +422,7 @@ def one(content, tag, interrupt=None, pre=None):
                    diffs=r['diffs'][:3], mismatch=bad, cold_reason=r['cold_reason'],
                    accounting_only=tag in ACCT, changed_pages=changed_pages,
                    passes=r.get('passes', 1), pass_modes=r.get('pass_modes'), pass_s=r.get('pass_s'),
+                   provisional=r.get('provisional'),
                    oscillation=r.get('oscillation'), ref_runs=REFRUNS.get(tag),
                    restart_mid_page=r.get('restart_mid_page'), restart_gap=r.get('restart_gap'),
                    restart_preamble=r.get('restart_preamble'), restart_midline=r.get('restart_midline'), revalidated=r.get('revalidated'),

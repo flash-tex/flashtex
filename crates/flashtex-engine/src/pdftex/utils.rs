@@ -312,10 +312,30 @@ pub(super) fn start_time_str() -> Vec<u8> {
     })
 }
 
+/// The calendar day (year, month, day of month) that `\year`, `\month` and
+/// `\day` take from the clock at `t` (seconds since the epoch), as
+/// `date_and_time` takes them: `None` when they do not depend on the clock
+/// (`FORCE_SOURCE_DATE=1` with `SOURCE_DATE_EPOCH`).
+pub fn calendar_day(t: i64) -> Option<(i32, i32, i32)> {
+    if force_source_date() {
+        return None;
+    }
+    let utc = std::env::var("FORCE_SOURCE_DATE").map(|v| v == "1") == Ok(true);
+    let tm = broken_down(t, utc);
+    Some((tm.tm_year, tm.tm_mon, tm.tm_mday))
+}
+
 /// Whether `FORCE_SOURCE_DATE` and `SOURCE_DATE_EPOCH` are both set.
 fn force_source_date() -> bool {
     std::env::var("FORCE_SOURCE_DATE").map(|v| v == "1") == Ok(true)
         && std::env::var_os("SOURCE_DATE_EPOCH").is_some()
+}
+
+/// `colorstackused` (utils.c) without its initialisation: the number it
+/// would answer, leaving the state as it is (BOX-MEMO's key reads it at
+/// every offer; making stack 0 there would change the C part's state).
+pub fn color_stacks_used() -> i32 {
+    with_state(|s| s.utils.colstacks.len().max(1) as i32)
 }
 
 impl Globals {
@@ -1041,6 +1061,18 @@ impl Globals {
         used
     }
 
+    /// `matrixused` where `do_dest` asks it (changes/checkpoint.ch): when a
+    /// matrix is in effect, `set_rect_dimens` reads the destination's
+    /// width, height and depth, which `\pdfdest` sets for `fitr` only
+    /// (`super::note_unset_read`).
+    pub fn flashtex_dest_matrixused(&mut self) -> bool {
+        let used = self.matrixused();
+        if used {
+            super::note_unset_read();
+        }
+        used
+    }
+
     /// `matrixtransformrect` (utils.c).
     pub fn matrixtransformrect(&mut self, llx: i32, lly: i32, urx: i32, ury: i32) {
         with_state(|st| {
@@ -1102,13 +1134,21 @@ impl Globals {
     /// `pdftex_fail` (utils.c): the same layout as pdftex.web's `pdf_error`,
     /// then the run ends.
     pub fn pdftex_fail(&mut self, msg: &str) -> ! {
+        self.pdftex_fail_bytes(msg.as_bytes())
+    }
+
+    /// [`Globals::pdftex_fail`] of a message that need not be UTF-8 (font
+    /// lines, glyph and file names are bytes).
+    pub fn pdftex_fail_bytes(&mut self, msg: &[u8]) -> ! {
         if super::images::probing() {
-            super::images::probe_fail(msg.to_string());
+            super::images::probe_fail(String::from_utf8_lossy(msg).into_owned());
         }
-        // safe_print: `print` of each character code
+        // safe_print: `print(*c)` of each `const char`, which is signed on
+        // macOS and x86-64 Linux, so a byte from 0x80 up is a negative
+        // character code and tex.web's `print` writes "???" for it
         fn safe_print(g: &mut Globals, s: &[u8]) {
             for &c in s {
-                g.print(c as i32);
+                g.print(c as std::ffi::c_char as i32);
             }
         }
         self.print_ln();
@@ -1121,7 +1161,7 @@ impl Globals {
             safe_print(self, b")");
         }
         safe_print(self, b": ");
-        safe_print(self, super::output::printf_cut(msg.as_bytes()));
+        safe_print(self, super::output::printf_cut(msg));
         self.print_ln();
         self.remove_pdffile();
         safe_print(

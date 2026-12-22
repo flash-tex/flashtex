@@ -74,8 +74,9 @@ Live's own `LICENSE.TL` and `LICENSE.CTAN`.
   `tlpkg/`, binaries (`bundle/build.rs`).
 
 The tree is the official `texlive/texlive` image (scheme-full, TeX Live 2026; LaTeX
-2026-06-01, patch level 0) pinned by digest in `bundle-publish.yml` (owner decision,
-2026-10-04), laid out by `tools/bundle/fetch_image.py`, which verifies every byte against that
+2026-11-01, patch level 0, expl3 2026-11-26; the image of 2026-12-06) pinned by digest in
+`bundle-publish.yml` (owner decision, 2026-10-04; re-pinned for LaTeX 2026-11-01 on
+2026-12-12, before which it was the image of 2026-10-04 with LaTeX 2026-06-01), laid out by `tools/bundle/fetch_image.py`, which verifies every byte against that
 digest, refuses any member, symlink or hard link that would leave the tree, and needs no
 container runtime. The parity job's scheme-medium image lacks 258 of the 464 packages, 35 of
 them fonts whose maps updmap must merge; adding them from TeX Live's network pinned by archive

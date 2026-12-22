@@ -146,6 +146,9 @@ struct EngineV3ScrollView: NSViewRepresentable {
         // A scroll by hand stops following until the next edit (CaretFollow.swift).
         NotificationCenter.default.addObserver(pages, selector: #selector(EngineV3PagesView.userScrolled),
                                                name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        // Settings ▸ "Highlight the caret's line in the preview" (EngineV3CaretMark.swift).
+        NotificationCenter.default.addObserver(pages, selector: #selector(EngineV3PagesView.caretHighlightPreferenceChanged),
+                                               name: EngineV3CaretMark.preferenceChanged, object: nil)
         session.view = pages
         session.scheduleCaretMark() // the caret on the page (EngineV3CaretMark.swift): not a SwiftUI input
         return scroll
@@ -208,6 +211,15 @@ final class EngineV3LayerTarget: @unchecked Sendable {
     /// commit time (after `CATransaction.commit()` + `flush()`), or nil.
     func install(_ contents: AnyObject, ticket: UInt64) -> UInt64? { install(contents, ticket: ticket, stored: false) }
 
+    /// On main: installs `contents` and runs `alongside` (the caret mark
+    /// worked out from the new page) in the same transaction, so both
+    /// reach the screen in one commit. `alongside` does not run when a
+    /// newer raster already installed.
+    @MainActor
+    func install(_ contents: AnyObject, ticket: UInt64, alongside: () -> Void) -> UInt64? {
+        install(contents, ticket: ticket, stored: false, alongside: alongside)
+    }
+
     /// A stored page's bitmap (instant reopen): never over a compile's.
     func installStored(_ contents: AnyObject, ticket: UInt64) -> UInt64? { install(contents, ticket: ticket, stored: true) }
 
@@ -221,7 +233,7 @@ final class EngineV3LayerTarget: @unchecked Sendable {
         CATransaction.commit()
     }
 
-    private func install(_ contents: AnyObject, ticket: UInt64, stored: Bool) -> UInt64? {
+    private func install(_ contents: AnyObject, ticket: UInt64, stored: Bool, alongside: () -> Void = {}) -> UInt64? {
         lock.lock()
         guard ticket > installed, !(stored && hasReal) else { lock.unlock(); return nil }
         installed = ticket
@@ -231,6 +243,7 @@ final class EngineV3LayerTarget: @unchecked Sendable {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.contents = contents
+        alongside()
         var pair: EngineV3PresentPair?
         if let probe, let onPresented {
             let p = EngineV3PresentPair(onPresented)
@@ -276,9 +289,11 @@ final class EngineV3PageView: NSView {
         l.addSublayer(tiles.container)
         // Tiles are framed for the page layer's flip on screen, as the label is.
         tiles.pageShownFlipped = { [weak self] in self?.layerShownFlipped ?? true }
-        // "page N" at the bottom right, over the page (the v2 pane's label, gap C17).
-        label.fontSize = 11
-        label.font = NSFont.systemFont(ofSize: 11)
+        // "page N" at the bottom right, under the page in the gap before the
+        // next one (the v2 pane's label, gap C17): over the page it covered
+        // the document's own corner, a beamer frame number (#2678).
+        label.fontSize = Self.labelFontSize
+        label.font = NSFont.systemFont(ofSize: Self.labelFontSize)
         label.alignmentMode = .right
         label.zPosition = 5
         l.addSublayer(label)
@@ -296,10 +311,16 @@ final class EngineV3PageView: NSView {
         placeLabel()
     }
 
-    /// The label's place in this (flipped) view: the bottom right, inset 4 pt (DS.Space.xs).
+    /// The label's size: it fits in the gap between pages (`EngineV3PagesView.gap`, 12 pt).
+    static let labelFontSize: CGFloat = 9
+    static let labelHeight: CGFloat = 11
+
+    /// The label's place in this (flipped) view: right-aligned under the
+    /// page's bottom edge, inset 4 pt (DS.Space.xs) from its right; never
+    /// over the page, whose corner holds the document's own footer (#2678).
     var labelFrameInView: CGRect {
-        let h: CGFloat = 14, pad: CGFloat = 4
-        return CGRect(x: pad, y: bounds.height - h - pad, width: max(0, bounds.width - 2 * pad), height: h)
+        let pad: CGFloat = 4
+        return CGRect(x: pad, y: bounds.height + 0.5, width: max(0, bounds.width - 2 * pad), height: Self.labelHeight)
     }
 
     /// The label's place depends on the superview it is shown in: placed
@@ -438,7 +459,10 @@ final class EngineV3PagesView: NSView {
     /// drains the worker thread's pool.
     private static let rasterQueue = DispatchQueue(label: "flashtex.engine-v3.raster", qos: .userInteractive, attributes: .concurrent,
                                                    autoreleaseFrequency: .workItem)
-    private let margin: CGFloat = 16, gap: CGFloat = 12
+    private let margin: CGFloat = 16
+    /// Between pages; holds each page's "page N" label (EngineV3PageView.labelFrameInView).
+    static let gap: CGFloat = 12
+    private var gap: CGFloat { Self.gap }
     override var isFlipped: Bool { true }
 
     init(session: EngineV3Session) {
@@ -467,9 +491,32 @@ final class EngineV3PagesView: NSView {
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); relayout() }
     override func viewDidEndLiveResize() { relayout() }
     override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize) }
+    /// The pane is shown again (the narrow layout's Show preview: a
+    /// collapsed split column is hidden). While hidden its visible rect is
+    /// empty and `updateVisible` changes nothing (the pages held stay held),
+    /// so what a compile or a resize changed meanwhile is brought up to date
+    /// now, not at the next scroll (#2579).
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        if abs(available - (laidOut?.width ?? -1)) > 0.5 { relayout() } else { updateVisible() }
+    }
 
     @objc func scrolled() { updateVisible() }
     @objc func userScrolled() { session?.model?.caretFollow.userDidScrollPreview() }
+
+    /// A mouse wheel's scroll (#2814): a classic wheel's events have no
+    /// phase, and AppKit posts no live-scroll notification for them, so the
+    /// preview went on following the caret -- the next recompile (an outside
+    /// change on disk) put it back at the caret's page. Any wheel event with
+    /// a delta is the reader's scroll; only the first stops following (the
+    /// controller notes where the caret was, a walk of the buffer).
+    override func scrollWheel(with event: NSEvent) {
+        if event.scrollingDeltaY != 0 || event.scrollingDeltaX != 0,
+           let follow = session?.model?.caretFollow, follow.isArmed {
+            follow.userDidScrollPreview()
+        }
+        super.scrollWheel(with: event)
+    }
 
     // MARK: forward search (source → preview)
 
@@ -485,27 +532,22 @@ final class EngineV3PagesView: NSView {
         reveal(r.target, explicit: r.reason == .explicit)
     }
 
-    /// Scrolls `target` into the comfort band when it is outside it, and
-    /// flashes it when `explicit` (forward search, a link's destination).
+    /// Scrolls `target` into the comfort band when it is outside it (when
+    /// `explicit`, its whole page when the pane can hold it:
+    /// `CaretFollow.revealTop`), and flashes it when `explicit` (forward
+    /// search, a link's destination).
     func reveal(_ target: CaretFollow.Target, explicit: Bool) {
         guard target.page >= 0, target.page < frames.count, let scroll = enclosingScrollView else { return }
-        let f = frames[target.page]
-        let rect = CGRect(x: f.minX + target.rect.minX * scale, y: f.minY + target.rect.minY * scale,
-                          width: max(target.rect.width * scale, 2), height: max(target.rect.height * scale, 2))
+        var rect = viewRect(page: target.page, target.rect)
+        rect.size = CGSize(width: max(rect.width, 2), height: max(rect.height, 2))
         let visible = scroll.contentView.bounds
-        let inset = min(CaretFollow.visibleMargin, max(0, visible.height / 2 - 1))
         // Zoomed in, a page is wider than the pane: the target must be in
         // view horizontally too (centred when it is outside the margin).
         let insetX = min(CaretFollow.visibleMargin, max(0, visible.width / 2 - 1))
         let offX = rect.minX < visible.minX + insetX || rect.maxX > visible.maxX - insetX
-        let offY = rect.minY < visible.minY + inset || rect.maxY > visible.maxY - inset
-        if offX || offY {
-            var y = visible.minY
-            if offY {
-                let room = CaretFollow.revealInset(viewportHeight: visible.height, targetHeight: rect.height)
-                y = rect.minY < visible.minY + inset ? rect.minY - room : rect.maxY + room - visible.height
-                y = min(max(y, 0), max(0, bounds.height - visible.height))
-            }
+        let top = CaretFollow.revealTop(rect: rect, page: frames[target.page], visible: visible, contentHeight: bounds.height, explicit: explicit)
+        if offX || top != nil {
+            let y = top ?? visible.minY
             var x = visible.minX
             if offX {
                 x = rect.width >= visible.width - 2 * insetX ? rect.minX - insetX : rect.midX - visible.width / 2
@@ -556,8 +598,7 @@ final class EngineV3PagesView: NSView {
         }
         let p = convert(event.locationInWindow, from: nil)
         guard let session, let i = frames.firstIndex(where: { $0.contains(p) }) else { return super.mouseDown(with: event) }
-        let f = frames[i]
-        let pagePoint = CGPoint(x: (p.x - f.minX) / scale, y: (p.y - f.minY) / scale)
+        let pagePoint = self.pagePoint(i, view: p)
         // A hyperref link takes the click (as on the v2 pane); elsewhere it reverse-searches.
         if let link = session.pages[i].flatMap({ EngineV3Links.hit($0.page, at: pagePoint) }) {
             activate(link)
@@ -568,7 +609,7 @@ final class EngineV3PagesView: NSView {
             return
         }
         if let g = session.sourceIndex(page: i)?.hit(pagePoint) {
-            flash(CGRect(x: f.minX + g.cell.minX * scale, y: f.minY + g.cell.minY * scale, width: g.cell.width * scale, height: g.cell.height * scale))
+            flash(viewRect(page: i, g.cell))
         }
         session.model?.navigateEngineV3(path: src.path, line: src.line, col: src.col)
     }
@@ -580,7 +621,7 @@ final class EngineV3PagesView: NSView {
     @discardableResult
     func activate(_ link: DL3Link) -> EngineV3Links.Action? {
         guard let session, let model = session.model else { return nil }
-        let action = model.activateEngineV3Link(link, pages: session.pages.mapValues(\.page))
+        let action = model.activateEngineV3Link(link, pages: session.pages.mapValues(\.page), pageCount: session.pageCount)
         if case .reveal(let target) = action { reveal(target, explicit: true) }
         return action
     }
@@ -588,14 +629,30 @@ final class EngineV3PagesView: NSView {
     /// The link under a point of this view (document coordinates).
     func link(at p: CGPoint) -> DL3Link? {
         guard let session, let i = frames.firstIndex(where: { $0.contains(p) }), let page = session.pages[i] else { return nil }
-        let f = frames[i]
-        return EngineV3Links.hit(page.page, at: CGPoint(x: (p.x - f.minX) / scale, y: (p.y - f.minY) / scale))
+        return EngineV3Links.hit(page.page, at: pagePoint(i, view: p))
     }
 
     /// A point of this view at page point `pagePoint` of page `i` (tests, VoiceOver).
     func viewPoint(page i: Int, _ pagePoint: CGPoint) -> CGPoint? {
         guard i >= 0, i < frames.count else { return nil }
-        return CGPoint(x: frames[i].minX + pagePoint.x * scale, y: frames[i].minY + pagePoint.y * scale)
+        let shown = session?.pages[i].map { pagePoint.applying($0.shownTurn) } ?? pagePoint
+        return CGPoint(x: frames[i].minX + shown.x * scale, y: frames[i].minY + shown.y * scale)
+    }
+
+    /// The page point (bp from the unturned page's top-left, y down: links,
+    /// glyph cells, sources) under view point `p` on page `i`, back through
+    /// the page's `/Rotate` (`DL3PreparedPage.shownTurn`, as its image is drawn).
+    func pagePoint(_ i: Int, view p: CGPoint) -> CGPoint {
+        let f = frames[i]
+        let shown = CGPoint(x: (p.x - f.minX) / scale, y: (p.y - f.minY) / scale)
+        return session?.pages[i]?.pagePoint(shown: shown) ?? shown
+    }
+
+    /// Where page rectangle `r` (page points, unturned, y down) of page `i` is in this view.
+    func viewRect(page i: Int, _ r: CGRect) -> CGRect {
+        let f = frames[i]
+        let s = session?.pages[i]?.shownRect(r) ?? r
+        return CGRect(x: f.minX + s.minX * scale, y: f.minY + s.minY * scale, width: s.width * scale, height: s.height * scale)
     }
 
     private var linkTracking: NSTrackingArea?
@@ -631,8 +688,7 @@ final class EngineV3PagesView: NSView {
     /// "main.tex, line 3, column 7" for the glyph under a point of this view, or nil.
     func sourceTooltip(at p: CGPoint) -> String? {
         guard let session, let i = frames.firstIndex(where: { $0.contains(p) }) else { return nil }
-        let f = frames[i]
-        guard let src = session.source(page: i, at: CGPoint(x: (p.x - f.minX) / scale, y: (p.y - f.minY) / scale)) else { return nil }
+        guard let src = session.source(page: i, at: pagePoint(i, view: p)) else { return nil }
         return "\(src.path), line \(src.line)" + (src.col.map { ", column \($0 + 1)" } ?? "") + " (click to go there)"
     }
 
@@ -733,14 +789,33 @@ final class EngineV3PagesView: NSView {
     var caretKey: CaretKey?
     var caretMark: EngineV3CaretMark?
     lazy var caretMarkLayer = EngineV3CaretMarkLayer()
+    /// The page of the last mark (the caret's page for the raster plan, EngineV3CaretMark.swift).
+    var caretPage: Int?
+    /// Tests: each draw of the mark (when it was drawn, and what), when non-nil.
+    var caretDrawLog: [(ns: UInt64, mark: EngineV3CaretMark?)]?
     /// The pages the pane holds a view for (near the visible area).
     var heldPageIndexes: [Int] { pageViews.keys.sorted() }
 
     /// Page `i`'s view, when the pane holds one (near the visible area).
     func heldPageView(_ i: Int) -> EngineV3PageView? { pageViews[i] }
 
+    /// The clip view's frame changed. Same width: no new layout, but the
+    /// pages under the visible rect are held again (#2598). While the pane
+    /// was collapsed (the narrow layout, a window squeezed under the
+    /// minimum, a sidebar toggle) its visible rect was empty and every page
+    /// view was let go; it came back at the width it had, so nothing laid
+    /// it out again and it stayed blank until a scroll, a zoom or an edit
+    /// moved it. A compile at the same page sizes did not repaint it either.
     @objc func resized() {
-        if abs(available - (laidOut?.width ?? -1)) > 0.5 { relayout() } else { publishFitPage() }
+        if abs(available - (laidOut?.width ?? -1)) > 0.5 { relayout() } else { updateVisible(); publishFitPage() }
+    }
+
+    /// Whether a page under the visible rect has no view (the pane came
+    /// back from collapsed and nothing has held its pages yet).
+    var missesVisiblePages: Bool {
+        let r = visibleRect
+        guard !r.isEmpty else { return false }
+        return frames.indices.contains { frames[$0].intersects(r) && pageViews[$0] == nil }
     }
 
     /// Fit Page (⌘⇧9, gap C2): the zoom at which the tallest page fills the
@@ -795,7 +870,10 @@ final class EngineV3PagesView: NSView {
     /// Lays out again only when its inputs changed (SwiftUI's updateNSView).
     func update(revision: Int, zoom newZoom: CGFloat) {
         let z = PreviewZoom.clamped(newZoom)
-        if let l = laidOut, l.revision == revision, l.zoom == z, abs(l.width - available) <= 0.5 { return }
+        if let l = laidOut, l.revision == revision, l.zoom == z, abs(l.width - available) <= 0.5 {
+            if missesVisiblePages { updateVisible() } // (#2598: any SwiftUI update repaints a pane left blank)
+            return
+        }
         zoom = z
         relayout(revision: revision)
     }
@@ -942,6 +1020,12 @@ final class EngineV3PagesView: NSView {
 
     private func updateVisible() {
         guard let session else { return }
+        // Nothing of the pane shows (its column collapsed or hidden, the
+        // window gone): the pages held stay held, bitmaps and all, for when
+        // it shows again. Letting them go left it blank (#2598): coming back
+        // at the same size runs no layout, and a one-page document has no
+        // scroll that would bring its page back.
+        guard !visibleRect.isEmpty else { return }
         let visible = visibleIndexes()
         let strictly = frames.indices.filter { frames[$0].intersects(visibleRect) }
         if let first = strictly.first {
@@ -1000,7 +1084,7 @@ final class EngineV3PagesView: NSView {
         if pdf != nil {
             // Its raster is light in both appearances: identified without it
             // (but with the font smoothing it was drawn with).
-            source.pdfIdentity = [0xFF] + prepared.page.hash + (session.smoothFonts ? [1] : [])
+            source.pdfIdentity = [0xFF] + prepared.page.shownHash + (session.smoothFonts ? [1] : [])
         }
         v.tiles.pinching = pinching
         v.tiles.show(source, visible: v.visibleRect, compileID: compileID)
@@ -1041,8 +1125,8 @@ final class EngineV3PagesView: NSView {
     private func currentHash(_ i: Int) -> [UInt8]? {
         guard let session else { return nil }
         let smooth = session.smoothFonts
-        if session.pdfFallback[i] != nil { return [0xFF] + Self.contentKey(session.pages[i]?.page.hash ?? [], pageAppearance, smoothFonts: smooth) }
-        return session.pages[i].map { Self.contentKey($0.page.hash, pageAppearance, smoothFonts: smooth) }
+        if session.pdfFallback[i] != nil { return [0xFF] + Self.contentKey(session.pages[i]?.page.shownHash ?? [], pageAppearance, smoothFonts: smooth) }
+        return session.pages[i].map { Self.contentKey($0.page.shownHash, pageAppearance, smoothFonts: smooth) }
     }
 
     /// What a page bitmap shows: the page's content hash, the appearance and
@@ -1106,13 +1190,25 @@ final class EngineV3PagesView: NSView {
         let smooth = session.smoothFonts
         // Replacing a stored bitmap: it stays dimmed until this one is committed.
         let replacesStored = v.showsStored, generation = v.generation
+        // A compile's new content for the caret's page: installed on main
+        // with the caret mark worked out from it (as `pageArrived` does).
+        let withCaret = compileID != nil && session.rasterPlan.defersInstall(i)
         Self.rasterQueue.async { [weak self] in
             let t0 = MonotonicClock.nowNs()
             let image: AnyObject? = fallback.flatMap { DL3Renderer.rasterizeToSurface(pdfPage: $0, scale: ppp, appearance: look, smoothFonts: smooth) }
                 ?? DL3Renderer.rasterizeToSurface(prepared, forms: forms, scale: ppp, appearance: look, smoothFonts: smooth)
+            guard let image else { return }
+            if withCaret {
+                EngineV3Session.onMain { [weak self] in
+                    guard let self, let committed = target.install(image, ticket: ticket, alongside: { self.markCaretWithPage() }) else { return }
+                    if replacesStored, let v = self.pageViews[i], v.generation == generation { v.showsStored = false }
+                    if let compileID { self.recordCommit(compileID: compileID, page: i, installNs: t0, commitNs: committed) }
+                }
+                return
+            }
             // Installed from this queue (the target is thread-safe); the main
             // thread only records it.
-            guard let image, let committed = target.install(image, ticket: ticket) else { return }
+            guard let committed = target.install(image, ticket: ticket) else { return }
             if replacesStored {
                 EngineV3Session.onMain { [weak self] in
                     if let v = self?.pageViews[i], v.generation == generation { v.showsStored = false }
@@ -1179,7 +1275,9 @@ final class EngineV3PagesView: NSView {
             v.hashKey = image.hash
             let compile = pendingCompile.removeValue(forKey: i)
             let t0 = MonotonicClock.nowNs()
-            let committed = image.committedNs ?? v.target.install(image.image, ticket: image.ticket)
+            // Left to main (the caret's page): the mark is worked out from
+            // the page and committed with its bitmap.
+            let committed = image.committedNs ?? v.target.install(image.image, ticket: image.ticket, alongside: { markCaretWithPage() })
             // The compile's bitmap is on the layer now (or a newer one is): undim after it, never before.
             v.showsStored = false
             v.setStale(false)
@@ -1218,6 +1316,7 @@ final class EngineV3PagesView: NSView {
     /// The layout the drain's pages need, once; a changed page that turned
     /// out off screen is reported so (its keystroke sample is not waited for).
     func flushLayout() {
+        if !layoutPending, missesVisiblePages { updateVisible() } // a compile repaints a pane left blank (#2598)
         guard layoutPending else { return }
         layoutPending = false
         relayout()
@@ -1225,9 +1324,12 @@ final class EngineV3PagesView: NSView {
         arrivedBeforeLayout = [:]
         for (i, compile) in arrived {
             if pageViews[i] == nil { pendingCompile[i] = nil }
-            if !(i < frames.count && frames[i].intersects(visibleRect)) { session?.latency.offscreen(compile: compile) }
+            if !isOnScreen(page: i) { session?.latency.offscreen(compile: compile, retracted: true) }
         }
     }
+
+    /// Whether page `i` is laid out and intersects the visible rect.
+    func isOnScreen(page i: Int) -> Bool { i >= 0 && i < frames.count && frames[i].intersects(visibleRect) }
 
     func formArrived(_ id: UInt32) {
         guard let session else { return }

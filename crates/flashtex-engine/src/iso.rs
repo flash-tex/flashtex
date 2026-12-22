@@ -57,9 +57,18 @@ thread_local! {
     static ALIGN_BY_WORDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// `with_dormant`: the dormant input level (-1: none).
     static DORMANT: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) };
+    /// OBJ-RENUMBER (`crate::objrows`): `obj_tab` rows the comparison
+    /// leaves out of the object lists (sorted): the convergence puts the
+    /// new run's rows in (`Run::with_skipped_rows`).
+    static SKIP_ROWS: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
+    static RENUMBER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static RENAMED: std::cell::RefCell<Renamed> = std::cell::RefCell::new(Renamed::default());
     /// The differing mem words the last `Iso::check` found only in dead
     /// cells (`garbage`).
     static DEAD_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// `restricted`: the walk leaves out the `eqtb` entries in chunks
+    /// neither state wrote (BOX-MEMO's full-state verifier).
+    static RESTRICTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The differing mem words the last successful `Iso::check` accepted only
@@ -115,27 +124,42 @@ fn garbage<S: Space>(
     s: &St<'_, S>,
     cov: &[u64],
     free: &[u64],
-    slots: &[ScalarSlot],
     why_p: Option<i32>,
     stop: &mut dyn FnMut() -> bool,
 ) -> Option<Vec<u64>> {
+    // (`n` more cells or words scanned)
     let mut ticks = 0usize;
-    let mut tick = |stop: &mut dyn FnMut() -> bool| {
-        ticks += 1;
-        ticks.is_multiple_of(GARBAGE_STOP_EVERY) && stop()
+    let mut tick = |stop: &mut dyn FnMut() -> bool, n: usize| {
+        ticks += n;
+        if ticks < GARBAGE_STOP_EVERY {
+            return false;
+        }
+        ticks = 0;
+        stop()
     };
     let words = (MEM_TOP as usize + 64) / 64 + 1;
     let mut unr = vec![0u64; words];
     let (lo_max, hi_min, end) = (s.sc("lo_mem_max"), s.sc("hi_mem_min"), s.sc("mem_end"));
     let in_range = |p: i32| (MEM_BOT..=lo_max).contains(&p) || (hi_min..=end).contains(&p);
+    // (the allocated cells neither reached nor free: 64 at a time)
     let mut any = false;
-    for p in (MEM_BOT..=lo_max.min(MEM_TOP)).chain(hi_min.max(0)..=end.min(MEM_TOP)) {
-        if tick(stop) {
-            return None;
+    for (a, b) in [
+        (MEM_BOT, lo_max.min(MEM_TOP)),
+        (hi_min.max(0), end.min(MEM_TOP)),
+    ] {
+        if a > b {
+            continue;
         }
-        if !bit(cov, p) && !bit(free, p) {
-            set(&mut unr, p);
-            any = true;
+        let (a, b) = (a as usize, b as usize);
+        for w in a >> 6..=b >> 6 {
+            if tick(stop, 64) {
+                return None;
+            }
+            let lo = if w == a >> 6 { a & 63 } else { 0 };
+            let hi = if w == b >> 6 { b & 63 } else { 63 };
+            let u = !(cov[w] | free[w]) & (u64::MAX >> (63 - hi)) & (u64::MAX << lo);
+            unr[w] |= u;
+            any |= u != 0;
         }
     }
     if !any {
@@ -171,34 +195,74 @@ fn garbage<S: Space>(
         if r.name == "mem" || r.name == "(scalars)" || walked_region(r.name) || plain_data(r.name) {
             continue;
         }
-        let mut k = 0;
-        while k + 4 <= r.bytes {
-            if tick(stop) {
-                return None;
-            }
-            let off = r.off + k;
-            let rel = k;
-            k += 4;
-            let w = s.sp.word(off & !7);
-            let v = (w >> ((off & 7) * 8)) as u32 as i32;
+        let end = scanned_bytes(r, s);
+        if end < r.bytes && is_unr(0) {
+            // (the zeros past the scanned part, as a word-by-word scan of
+            // them would mark them)
+            mark(
+                0,
+                NODE_SPAN,
+                -1,
+                &|| format!("{}+zeros", r.name),
+                &mut live,
+                &mut todo,
+                &mut parent,
+            );
+        }
+        // (an element of the region at byte `rel` holding `v`)
+        let mut hit = |rel: usize, v: i32, live: &mut Vec<u64>, todo: &mut Vec<(i32, i32)>| {
             if is_unr(v) {
                 let what = || {
-                    if r.name == "(scalars)" {
-                        slots
-                            .iter()
-                            .rev()
-                            .find(|x| x.off <= rel)
-                            .map_or(String::new(), |x| x.name.to_string())
-                    } else {
-                        format!(
-                            "{}[{}]+{}",
-                            r.name,
-                            rel / r.elem.max(1),
-                            rel % r.elem.max(1)
-                        )
-                    }
+                    format!(
+                        "{}[{}]+{}",
+                        r.name,
+                        rel / r.elem.max(1),
+                        rel % r.elem.max(1)
+                    )
                 };
-                mark(v, NODE_SPAN, -1, &what, &mut live, &mut todo, &mut parent);
+                mark(v, NODE_SPAN, -1, &what, live, todo, &mut parent);
+            }
+        };
+        if r.off & 7 == 0 {
+            // (8 bytes at a time, as two 4-byte elements in their order;
+            // a zero word is two zeros)
+            // (in batches, `stop` asked before each)
+            let zero = is_unr(0);
+            let n = end / 8;
+            let mut at = 0;
+            while at < n {
+                let m = (n - at).min(GARBAGE_STOP_EVERY / 2);
+                if tick(stop, 2 * m) {
+                    return None;
+                }
+                s.sp.for_words(r.off + at * 8, m, |i, w| {
+                    let rel = (at + i) * 8;
+                    if w != 0 || zero {
+                        hit(rel, w as u32 as i32, &mut live, &mut todo);
+                        hit(rel + 4, (w >> 32) as u32 as i32, &mut live, &mut todo);
+                    }
+                });
+                at += m;
+            }
+            if end - n * 8 >= 4 {
+                let w = s.sp.word(r.off + n * 8);
+                hit(n * 8, w as u32 as i32, &mut live, &mut todo);
+            }
+        } else {
+            let mut k = 0;
+            while k + 4 <= end {
+                if tick(stop, 1) {
+                    return None;
+                }
+                let off = r.off + k;
+                let w = s.sp.word(off & !7);
+                hit(
+                    k,
+                    (w >> ((off & 7) * 8)) as u32 as i32,
+                    &mut live,
+                    &mut todo,
+                );
+                k += 4;
             }
         }
     }
@@ -206,7 +270,7 @@ fn garbage<S: Space>(
     // point at (both halves; a one-word node's info half is a token or a
     // character, not a pointer)
     while let Some((p, span)) = todo.pop() {
-        if tick(stop) {
+        if tick(stop, 1) {
             return None;
         }
         if span > 1 && p < hi_min && p < MEM_TOP && is_unr(p + 1) {
@@ -281,6 +345,48 @@ fn garbage<S: Space>(
 /// How many cells or words `garbage` scans between two questions to its
 /// `stop` (a question is an atomic load and a lock in the host).
 const GARBAGE_STOP_EVERY: usize = 1 << 16;
+
+/// How much of region `r` `garbage` scans word by word: all of it but
+/// `pdf_mem` past `pdf_mem_ptr`, which holds only zeros.
+///
+/// `pdf_mem` (pdftex.web §675) is 10 M words, of which *Infinite Descent*
+/// x2 uses 16, and scanning it whole was 40 MB of each dead-cell pass, ~9 of
+/// its ~13 ms there (two passes a keystroke on that book's late pages). Its words
+/// past `pdf_mem_ptr` are zeros in every state the engine reaches:
+/// `pdf_get_mem` is the only allocation and only moves `pdf_mem_ptr` up,
+/// every write is into a block it returned (below `pdf_mem_ptr`), the
+/// format's undump writes only `pdf_mem[1..pdf_mem_ptr)`, the region
+/// starts zeroed, and a restore or a convergence jump puts back a state the
+/// run had, with its own `pdf_mem_ptr`. Zeros mark nothing but cell 0, and
+/// the caller marks that when the scan stops short. A space without the
+/// scalar (the unit tests') is scanned whole. With
+/// `FLASHTEX_DEAD_CELLS_VERIFY` the rest is read and checked.
+fn scanned_bytes<S: Space>(r: &crate::arena::RegionInfo, s: &St<'_, S>) -> usize {
+    if r.name != "pdf_mem" || !s.l.scalars.contains_key("pdf_mem_ptr") {
+        return r.bytes;
+    }
+    let end = (s.sc("pdf_mem_ptr").max(0) as usize)
+        .saturating_mul(r.elem.max(1))
+        .min(r.bytes);
+    if dead_cells_verify() {
+        let mut k = end & !7;
+        while k + 8 <= r.bytes {
+            let w = s.sp.word(r.off + k);
+            let w = if k < end { w >> ((end - k) * 8) } else { w };
+            assert!(
+                w == 0,
+                "FLASHTEX_DEAD_CELLS_VERIFY: pdf_mem holds {w:#x} at byte {k}, past pdf_mem_ptr's {end}"
+            );
+            k += 8;
+        }
+    }
+    end
+}
+
+fn dead_cells_verify() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("FLASHTEX_DEAD_CELLS_VERIFY").is_some())
+}
 
 /// The most words a node takes (pdfTeX's largest, a `\pdfstartlink` or
 /// `\pdfannot` whatsit, with SyncTeX's two): a pointer into an unreached
@@ -412,6 +518,38 @@ fn plain_data(name: &str) -> bool {
         )
 }
 
+/// What the walk found renamed under OBJ-RENUMBER (`with_renumber`): rows
+/// (and their types) and `dest_names` entries whose words are equal but
+/// whose name, a string number, names another text in each pool.
+#[derive(Clone, Debug, Default)]
+pub struct Renamed {
+    pub rows: Vec<(i32, i32)>,
+    pub entries: Vec<usize>,
+}
+
+/// Run `f` under OBJ-RENUMBER (`crate::objrows`): the `obj_tab` rows `rows`
+/// (sorted, the rows the jump puts in) are left out of the object lists'
+/// walk, the `dest_names` entries whose words differ (all put in) are not
+/// compared, and a named row or entry whose name's text differs is
+/// collected (`Renamed`) for the jump to put in, not a difference.
+pub(crate) fn with_renumber<R>(rows: &[i32], f: impl FnOnce() -> R) -> (R, Renamed) {
+    SKIP_ROWS.with(|c| *c.borrow_mut() = rows.to_vec());
+    RENUMBER.with(|c| c.set(true));
+    RENAMED.with(|c| *c.borrow_mut() = Renamed::default());
+    let r = f();
+    RENUMBER.with(|c| c.set(false));
+    SKIP_ROWS.with(|c| c.borrow_mut().clear());
+    (r, RENAMED.with(|c| std::mem::take(&mut *c.borrow_mut())))
+}
+
+fn skipped_row(k: i32) -> bool {
+    SKIP_ROWS.with(|c| c.borrow().binary_search(&k).is_ok())
+}
+
+fn renumbering() -> bool {
+    RENUMBER.with(|c| c.get())
+}
+
 /// Run `f` with input level `j`'s `limit`, and the stale `limit`s of the
 /// token lists above it other than macros', left out of the comparison
 /// (READ-TRACK, `crate::dormant`: the test of a dormant line).
@@ -422,8 +560,51 @@ pub(crate) fn with_dormant<R>(j: i32, f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// Run `f` with the walk *restricted* (BOX-MEMO's full-state verifier,
+/// `incr::same_state`). Both states come from one state C (the call's
+/// admission point), so a chunk neither path wrote since C holds the same
+/// words in both, and C's: an `eqtb` entry there is the same in both, and
+/// so is the structure it reaches, but for words some path wrote, each of
+/// which is in the differing words the walk must explain (`bad_mem`). The
+/// restricted walk leaves those entries out (on beamer-polish their macro
+/// bodies were 99 % of the walk: 770 k cells a call, of 3 k elsewhere). It
+/// can only conclude "the same" when the full walk would:
+///
+/// * a differing word in a structure left out is reached in both states
+///   only through what the walk compares; reached nowhere, it is
+///   unexplained and the walk fails (`check`'s `bad_mem`);
+/// * reached, it is a node at the same address in both states (the path to
+///   it from the left-out entry is words neither path wrote): the walk
+///   pairs it with itself, and compares it and what follows it as the full
+///   walk does from there; a node paired with another address that lies in
+///   a chunk neither state wrote (a node of C, which the full walk pairs
+///   with itself through its own entry), or that a left-out entry points at
+///   (a shared structure's first node, `left_out_heads`), is a conflict
+///   (`pair`). Only entries whose structure is shared through its first
+///   node alone are left out: a macro's or token register's list, a glue
+///   specification, a shape. A box register is walked wherever it lies: a
+///   box's nodes point at shared structures (glue specifications, mark and
+///   write lists) that other roots reach without passing through the box;
+/// * every other root (the static heads, the page, the save, nest and
+///   input stacks, the arrays, the scalars) is walked in full.
+///
+/// A restricted walk that fails is not a verdict: the caller runs the full
+/// walk then (`incr::same_state`).
+pub(crate) fn restricted<R>(f: impl FnOnce() -> R) -> R {
+    RESTRICTED.with(|c| c.set(true));
+    let r = f();
+    RESTRICTED.with(|c| c.set(false));
+    r
+}
+
 /// Run `f` with the alignment preamble compared by its words rather than
 /// walked (BOX-MEMO's full-state verifier, `incr::same_state`; see `roots`).
+/// Whether the walk compares by words (`align_by_words`: BOX-MEMO's
+/// verifier), where the strings rule is off.
+pub(crate) fn by_words() -> bool {
+    ALIGN_BY_WORDS.with(|c| c.get())
+}
+
 pub(crate) fn align_by_words<R>(f: impl FnOnce() -> R) -> R {
     ALIGN_BY_WORDS.with(|c| c.set(true));
     let r = f();
@@ -591,6 +772,99 @@ fn int(w: u64) -> i32 {
     w as u32 as i32
 }
 
+/// A print of the page builder's two lists (the contribution list and the
+/// current page) and of every box in `eqtb` (the box registers), at a
+/// checkpoint: each node's type and subtype and the fields the structural
+/// comparison compares exactly (`Iso::node`: a box's dimensions, glue order
+/// and sign and glue set, a rule's dimensions, a kern's, math node's or
+/// penalty's value, a glue node's spec, a character node's font and
+/// character), the boxes' lists followed, in list order, without
+/// addresses. The comparison walks all of them (`roots`): two states whose
+/// prints differ differ there, and their comparison fails. A print that
+/// differs where the comparison would hold only costs a test (the run goes
+/// on to the next page); `FLASHTEX_VERIFY_LISTS` checks for one. `None`
+/// when a link leaves the variable-size memory or the lists hold more than
+/// 2^14 nodes (the comparison decides then; the print costs at most
+/// some 16,000 nodes' walk a page).
+pub fn page_lists_print(g: &Globals) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    struct W<'a> {
+        g: &'a Globals,
+        h: std::collections::hash_map::DefaultHasher,
+        budget: u32,
+    }
+    impl W<'_> {
+        fn word(&self, p: i32) -> Option<u64> {
+            ((MEM_BOT..=MEM_TOP).contains(&p) && (p as usize) < self.g.mem.len())
+                .then(|| self.g.mem[p as usize].to_bits())
+        }
+        fn list(&mut self, mut p: i32, depth: u32) -> Option<()> {
+            if depth > 64 {
+                return None;
+            }
+            let mut n = 0u32;
+            while p != NULL {
+                n += 1;
+                self.budget = self.budget.checked_sub(1)?;
+                let w0 = self.word(p)?;
+                if p >= self.g.hi_mem_min {
+                    (0u8, lh(w0)).hash(&mut self.h);
+                } else {
+                    let (t, st) = (b0(w0), b1(w0));
+                    (1u8, t, st).hash(&mut self.h);
+                    match t {
+                        HLIST | VLIST | UNSET => {
+                            for k in 1..=4 {
+                                int(self.word(p + k)?).hash(&mut self.h);
+                            }
+                            let w5 = self.word(p + 5)?;
+                            lh(w5).hash(&mut self.h);
+                            let gs = self.word(p + 6)?;
+                            if t == UNSET { int(gs) as u64 } else { gs }.hash(&mut self.h);
+                            self.list(rh(w5), depth + 1)?;
+                        }
+                        RULE => {
+                            for k in 1..=3 {
+                                int(self.word(p + k)?).hash(&mut self.h);
+                            }
+                        }
+                        MATH | KERN | PENALTY => int(self.word(p + 1)?).hash(&mut self.h),
+                        GLUE => {
+                            let q = lh(self.word(p + 1)?);
+                            lh(self.word(q)?).hash(&mut self.h);
+                            for k in 1..=3 {
+                                int(self.word(q + k)?).hash(&mut self.h);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                p = rh(w0);
+            }
+            (2u8, n).hash(&mut self.h);
+            Some(())
+        }
+    }
+    let mut w = W {
+        g,
+        h: std::collections::hash_map::DefaultHasher::new(),
+        budget: 1 << 14,
+    };
+    for head in [CONTRIB_HEAD, PAGE_HEAD] {
+        let p = rh(w.word(head)?);
+        w.list(p, 0)?;
+    }
+    // the box registers (and any other eqtb entry holding a box)
+    for p in LOCAL_BASE..INT_BASE {
+        let x = g.eqtb[(p - 1) as usize].to_bits();
+        if b0(x) == BOX_REF {
+            (3u8, p).hash(&mut w.h);
+            w.list(rh(x), 0)?;
+        }
+    }
+    Some(w.h.finish())
+}
+
 // ---------------------------------------------------------------------------
 // Reading the two states
 // ---------------------------------------------------------------------------
@@ -598,6 +872,12 @@ fn int(w: u64) -> i32 {
 /// A state's word space, read by byte offset.
 pub trait Space {
     fn word(&self, off: usize) -> u64;
+    /// `f(i, word)` for the `n` words from byte `off` (8-aligned), in order.
+    fn for_words(&self, off: usize, n: usize, mut f: impl FnMut(usize, u64)) {
+        for i in 0..n {
+            f(i, self.word(off + i * 8));
+        }
+    }
 }
 
 /// The live space.
@@ -609,6 +889,16 @@ impl Space for Live<'_> {
     #[inline]
     fn word(&self, off: usize) -> u64 {
         u64::from_le_bytes(self.bytes[off..off + 8].try_into().unwrap())
+    }
+    fn for_words(&self, off: usize, n: usize, mut f: impl FnMut(usize, u64)) {
+        for (i, b) in self.bytes[off..off + n * 8]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            f(i, u64::from_le_bytes(*b));
+        }
     }
 }
 
@@ -628,6 +918,29 @@ impl Space for Old<'_> {
             // valid while the arena and the branch are unchanged.
             Some(&p) if !p.is_null() => unsafe { *p.add((off & (CHUNK_BYTES - 1)) >> 3) },
             _ => self.d.old_word(&self.g.arena, off),
+        }
+    }
+    fn for_words(&self, off: usize, n: usize, mut f: impl FnMut(usize, u64)) {
+        let mut i = 0;
+        while i < n {
+            let o = off + i * 8;
+            let at = (o & (CHUNK_BYTES - 1)) >> 3;
+            let m = (CHUNK_BYTES / 8 - at).min(n - i);
+            match self.table.get(o >> CHUNK_SHIFT) {
+                Some(&p) if !p.is_null() => {
+                    // SAFETY: as in `word`; `at + m` <= the chunk's words.
+                    let ws = unsafe { std::slice::from_raw_parts(p.add(at), m) };
+                    for (j, &w) in ws.iter().enumerate() {
+                        f(i + j, w);
+                    }
+                }
+                _ => {
+                    for j in 0..m {
+                        f(i + j, self.d.old_word(&self.g.arena, o + j * 8));
+                    }
+                }
+            }
+            i += m;
         }
     }
 }
@@ -658,6 +971,14 @@ struct Layout {
     ls_nest_tag: usize,
     ls_grp_tag: usize,
     ls_cond_tag: usize,
+    // the string pool, the control sequences' names and the named
+    // destinations (`Strs`)
+    str_pool: usize,
+    str_start: usize,
+    hash: usize,
+    dest_names: usize,
+    /// Every array by name: (byte offset, bytes).
+    regions: HashMap<&'static str, (usize, usize)>,
     /// The display list's side table (`crate::displaylist`): its offset
     /// and element count, `usize::MAX`/0 without one.
     dl_side: (usize, usize),
@@ -705,6 +1026,16 @@ impl Layout {
             ls_nest_tag: off("ls_nest_tag"),
             ls_grp_tag: off("ls_grp_tag"),
             ls_cond_tag: off("ls_cond_tag"),
+            str_pool: off("str_pool"),
+            str_start: off("str_start"),
+            hash: off("hash"),
+            dest_names: off("dest_names"),
+            regions: g
+                .arena
+                .regions
+                .iter()
+                .map(|r| (r.name, (r.off, r.bytes)))
+                .collect(),
             dl_side: g
                 .arena
                 .regions
@@ -793,6 +1124,47 @@ impl<S: Space> St<'_, S> {
     }
     fn is_char(&self, p: i32) -> bool {
         p >= self.hi_mem_min
+    }
+    /// The string being built: `str_pool[str_start[str_ptr]..pool_ptr]`.
+    fn building(&self) -> Vec<i32> {
+        let a = self.i32_at(self.l.str_start, self.sc("str_ptr") as usize);
+        (a..self.sc("pool_ptr").max(a))
+            .map(|k| self.i32_at(self.l.str_pool, k as usize))
+            .collect()
+    }
+    /// The text of string `s` (`None`: no such string).
+    fn str_text(&self, s: i32) -> Option<Vec<u8>> {
+        if s < 0 || s >= self.sc("str_ptr") {
+            return None;
+        }
+        let a = self.i32_at(self.l.str_start, s as usize);
+        let b = self.i32_at(self.l.str_start, s as usize + 1);
+        if a < 0 || b < a {
+            return None;
+        }
+        Some(
+            (a..b)
+                .map(|k| self.i32_at(self.l.str_pool, k as usize) as u8)
+                .collect(),
+        )
+    }
+    /// The string pool position `q` is in: the last string (up to
+    /// `str_ptr`, the one being built) that starts at or before it.
+    fn str_at(&self, q: i32) -> i32 {
+        let (mut lo, mut hi) = (0, self.sc("str_ptr"));
+        while lo < hi {
+            let mid = lo + (hi - lo + 1) / 2;
+            if self.i32_at(self.l.str_start, mid as usize) <= q {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        lo
+    }
+    /// `hash[p]` (`next` in the high half, `text` in the low).
+    fn hash_word(&self, p: i32) -> u64 {
+        self.sp.word(self.l.hash + (p - HASH_BASE) as usize * 8)
     }
 }
 
@@ -886,7 +1258,89 @@ pub struct Iso<'a, O: Space, N: Space> {
     /// the same address in both states is paired without a cover
     /// (`chain_from`), since only differing words are looked up in it.
     equal_tokens: bool,
+    /// The restricted walk (`restricted`): the chunks either state wrote
+    /// since the restore target, by chunk.
+    written: Option<Vec<u64>>,
+    /// The restricted walk: the nodes the `eqtb` entries it leaves out
+    /// point at (the same in both states), by `mem` address.
+    left_out: Option<Vec<u64>>,
+    /// The restricted walk: the box registers in chunks neither state
+    /// wrote, which it walks all the same (`left_out_heads`).
+    boxes_in: Vec<i32>,
+    /// The strings rule (`strings`): `None` while both states hold the
+    /// same strings and names.
+    strs: Option<Strs>,
 }
+
+/// The convergence test's strings rule (#2835): where the two states'
+/// string pools or control-sequence names differ.
+struct Strs {
+    /// Every string before this one is the same in both states (the same
+    /// text at the same number); from it on a string number is compared by
+    /// its text.
+    from: i32,
+    /// The control-sequence positions whose name differs between the
+    /// states (one may have none): each is undefined in both, and nothing
+    /// in either state may name it.
+    dead: std::collections::HashSet<i32>,
+}
+
+/// What the byte comparison found different in the string pool and the
+/// hash ([`Iso::check`]'s strings rule): element indices of the
+/// `str_start` and `str_pool` words, and the control-sequence positions of
+/// the `hash` words.
+#[derive(Default)]
+pub struct StrDiff {
+    pub start: Vec<usize>,
+    pub pool: Vec<usize>,
+    pub slots: Vec<i32>,
+}
+
+/// Under the strings rule: whether a differing word is a string number
+/// `strings_after` compares by its text (`STR_SCALARS`, `STR_ARRAYS`).
+pub(crate) fn str_word(scalar: Option<&str>, region: &str) -> bool {
+    match scalar {
+        Some(n) => STR_SCALARS.contains(&n),
+        None => STR_ARRAYS.contains(&region),
+    }
+}
+
+/// The `str_number` globals of pdftex.web, tex.ch and changes/ that the
+/// walk does not otherwise read (`hyph_word` it does), and that may name a
+/// string made after an edit: under the strings rule each is compared by
+/// its text. `strings_globals_are_listed` checks this list against the
+/// generated declarations.
+const STR_SCALARS: &[&str] = &[
+    "cur_name",
+    "cur_area",
+    "cur_ext",
+    "job_name",
+    "output_file_name",
+    "log_name",
+    "pdf_resname_prefix",
+    "last_tokens_string",
+    "pdftex_banner",
+    "format_ident",
+    "pdf_space_font_name",
+    "max_reg_help_line",
+];
+const STR_ARRAYS: &[&str] = &[
+    "mubyte_write",
+    "help_line",
+    "full_source_filename_stack",
+    "font_name",
+    "font_area",
+    "pdf_font_attr",
+    "ls_tag_file",
+];
+/// The other `str_number` globals: the string counts (where the next
+/// string goes), and `hyph_word`, which the walk compares by text.
+#[cfg(test)]
+const STR_COUNTS: &[&str] = &["str_ptr", "init_str_ptr", "hyph_word"];
+
+const HASH_BASE: i32 = crate::generated::consts::hash_base;
+const CS_TOKEN_FLAG: i32 = crate::generated::consts::cs_token_flag;
+use crate::readset::UNDEFINED_CONTROL_SEQUENCE;
 
 /// The hasher of the relocation map (`Iso::fwd`, keyed by `mem` address,
 /// looked up for every node the walk pairs again): a multiplicative hash
@@ -969,7 +1423,273 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             steps: 0,
             toks_later: None,
             equal_tokens: false,
+            written: None,
+            left_out: None,
+            boxes_in: Vec::new(),
+            strs: None,
         }
+    }
+
+    /// Whether control-sequence position `p` is one whose name differs
+    /// between the states (`Strs::dead`).
+    #[inline]
+    fn dead_cs(&self, p: i32) -> bool {
+        self.strs
+            .as_ref()
+            .is_some_and(|s| !s.dead.is_empty() && s.dead.contains(&p))
+    }
+
+    /// Whether token `t` is a control sequence of `dead_cs`.
+    #[inline]
+    fn dead_tok(&self, t: i32) -> bool {
+        t >= CS_TOKEN_FLAG && self.dead_cs(t - CS_TOKEN_FLAG)
+    }
+
+    /// Two string numbers, O's `a` and N's `b`, that must name the same
+    /// string: the same number before `Strs::from`, else the same text.
+    fn same_str(&mut self, what: &str, a: i32, b: i32) {
+        let Some(from) = self.strs.as_ref().map(|s| s.from) else {
+            return self.eq(what, a, b);
+        };
+        if !self.same_text(a, b, from) {
+            fail!(self, "{what} differs (string {a} vs {b})");
+        }
+    }
+
+    /// Whether O's string `a` and N's string `b` name the same text (`same_str`
+    /// without failing): without the strings rule, the same number.
+    fn same_name(&self, a: i32, b: i32) -> bool {
+        match self.strs.as_ref().map(|s| s.from) {
+            Some(from) => self.same_text(a, b, from),
+            None => a == b,
+        }
+    }
+
+    /// Whether O's string `a` and N's string `b` are the same string: the
+    /// same number before `from`; a single character (below 256) only as
+    /// itself, since `print` prints one as the character and a longer
+    /// string with the same text (`^^A`, pdftex.web §48) as that text
+    /// (§59); else the same text. A number past both pools is a string
+    /// flushed in both, which nothing reads again.
+    fn same_text(&self, a: i32, b: i32, from: i32) -> bool {
+        if a == b && a < from {
+            return true;
+        }
+        if a < 256 || b < 256 {
+            return a == b;
+        }
+        match (self.o.str_text(a), self.n.str_text(b)) {
+            (Some(x), Some(y)) => x == y,
+            (None, None) => a == b,
+            _ => false,
+        }
+    }
+
+    /// The strings rule (#2835), before the walk. TeX never shows a string's
+    /// number, only its text, and a control sequence whose meaning is
+    /// undefined acts the same whether or not its name is in the hash: a
+    /// later `\csname` or `\ifcsname` of it finds it undefined either way
+    /// (pdftex.web's `id_lookup` makes the entry, `eq_define` gives it
+    /// `\relax`, and the group's end makes it undefined again). A
+    /// `tikzpicture` whose node sits at a new angle looks up
+    /// `\tikz@polar@dir@70` that way, inside its group: the new run's pool
+    /// then holds five more strings, every later string (beamer's
+    /// destination names) has another number, and no later state was the
+    /// old run's, so every later page was typeset again.
+    ///
+    /// So where the pools differ the states are the same when: (a) every
+    /// control-sequence position holds the same name in both, or is
+    /// undefined in both (`Strs::dead`: its name differs, or one state has
+    /// none); (b) nothing in
+    /// either state names such a position (the walk's tokens, the save
+    /// stack, the scalars: `dead_tok`, `strings_after`); and (c) every
+    /// string number held anywhere names the same text in both
+    /// (`same_str`: the walk's, `strings_after`'s). Whatever O's future
+    /// does then, N's would do the same: the names and strings it reaches
+    /// are the same, and the dead names only change where a new name goes.
+    /// Only the end-of-run accounting (string and control-sequence counts)
+    /// can differ from a run from scratch, which DESIGN §1.1's ruling N2
+    /// reports and does not gate.
+    fn strings(&mut self, d: &StrDiff) {
+        let (spo, spn) = (self.o.sc("str_ptr"), self.n.sc("str_ptr"));
+        let mut from = spo.min(spn);
+        for &e in &d.start {
+            from = from.min(e as i32 - 1);
+        }
+        for &q in &d.pool {
+            from = from
+                .min(self.o.str_at(q as i32))
+                .min(self.n.str_at(q as i32));
+        }
+        let from = from.max(0);
+        // the string being built: empty between commands, and only
+        // `\csname` and file names expand while they build one
+        if self.o.building() != self.n.building() {
+            fail!(self, "the string being built differs");
+        }
+        self.strs = Some(Strs {
+            from,
+            dead: Default::default(),
+        });
+        let (undef_o, undef_n) = (
+            self.o.eqtb(UNDEFINED_CONTROL_SEQUENCE),
+            self.n.eqtb(UNDEFINED_CONTROL_SEQUENCE),
+        );
+        let high = self.o.sc("hash_high").max(self.n.sc("hash_high"));
+        let top = HASH_BASE + (self.o.l.regions.get("hash").map_or(0, |r| r.1) / 8) as i32;
+        let mut slots: Vec<i32> = d.slots.clone();
+        for p in (HASH_BASE..UNDEFINED_CONTROL_SEQUENCE).chain(EQTB_SIZE + 1..=EQTB_SIZE + high) {
+            if p >= top {
+                break;
+            }
+            if rh(self.n.hash_word(p)) >= from || rh(self.o.hash_word(p)) >= from {
+                slots.push(p);
+            }
+        }
+        slots.sort_unstable();
+        slots.dedup();
+        let mut dead = std::collections::HashSet::new();
+        for p in slots {
+            if p < HASH_BASE || p >= top {
+                fail!(self, "a hash word outside the names ({p})");
+            }
+            let (to, tn) = (rh(self.o.hash_word(p)), rh(self.n.hash_word(p)));
+            if to == tn && to < from {
+                continue;
+            }
+            if (to != 0 && self.o.str_text(to).is_none())
+                || (tn != 0 && self.n.str_text(tn).is_none())
+            {
+                fail!(
+                    self,
+                    "control sequence {p}: its name is no string ({to}, {tn})"
+                );
+            }
+            if (to == 0) == (tn == 0) && (to == 0 || self.same_text(to, tn, from)) {
+                continue;
+            }
+            if self.o.eqtb(p) != undef_o || self.n.eqtb(p) != undef_n {
+                let name = |t: Option<Vec<u8>>| {
+                    String::from_utf8_lossy(&t.unwrap_or_default()).into_owned()
+                };
+                fail!(
+                    self,
+                    "control sequence {p}: its name differs ({:?} vs {:?}) and it has a meaning",
+                    name(self.o.str_text(to)),
+                    name(self.n.str_text(tn))
+                );
+            }
+            dead.insert(p);
+        }
+        if let Some(s) = self.strs.as_mut() {
+            s.dead = dead;
+        }
+    }
+
+    /// The strings rule after the walk: the string numbers and control
+    /// sequences the walk does not read (`strings`).
+    fn strings_after(&mut self) {
+        let Some(from) = self.strs.as_ref().map(|s| s.from) else {
+            return;
+        };
+        let l = self.o.l;
+        for &n in STR_SCALARS {
+            // (one set before every read: `DEAD_SCALARS`)
+            if l.scalars.contains_key(n) && !dead_scalar(n) {
+                let (a, b) = (self.o.sc(n), self.n.sc(n));
+                self.same_str(n, a, b);
+            }
+        }
+        for &n in STR_ARRAYS {
+            let Some(&(off, bytes)) = l.regions.get(n) else {
+                continue;
+            };
+            for k in 0..bytes / 4 {
+                let (a, b) = (self.o.i32_at(off, k), self.n.i32_at(off, k));
+                if a == b && a < from {
+                    continue;
+                }
+                self.same_str(n, a, b);
+                if self.err.is_some() {
+                    return;
+                }
+            }
+        }
+        // pdfTeX's named destinations, `dest_names[0..pdf_dest_names_ptr)`
+        if l.dest_names != usize::MAX {
+            let ptr = self.o.sc("pdf_dest_names_ptr");
+            self.eq("pdf_dest_names_ptr", ptr, self.n.sc("pdf_dest_names_ptr"));
+            use crate::generated::types::dest_name_entry;
+            let size = std::mem::size_of::<dest_name_entry>();
+            for k in 0..ptr.max(0) as usize {
+                let x: dest_name_entry = rec_from(&self.o.bytes_at(l.dest_names + k * size, size));
+                let y: dest_name_entry = rec_from(&self.n.bytes_at(l.dest_names + k * size, size));
+                if renumbering() {
+                    // OBJ-RENUMBER: a differing entry is put in; an equal
+                    // one whose name is another text in each pool is too
+                    if (x.objnum, x.objname) == (y.objnum, y.objname)
+                        && !self.same_name(x.objname, y.objname)
+                    {
+                        RENAMED.with(|c| c.borrow_mut().entries.push(k));
+                    }
+                    continue;
+                }
+                self.eq("destination object", x.objnum, y.objnum);
+                self.same_str("destination name", x.objname, y.objname);
+                if self.err.is_some() {
+                    return;
+                }
+            }
+        }
+        if self.strs.as_ref().is_some_and(|s| s.dead.is_empty()) {
+            return;
+        }
+        // no scalar, and no word of the intrinsics' bookkeeping (plain
+        // values the byte comparison compares; their recordings' live
+        // values `intrinsics` checks), may name a dead control sequence:
+        // such a number may be one (`cur_cs`, `warning_index`,
+        // `after_token`), and a stray equal integer only fails the test
+        let mut names: Vec<(&'static str, usize)> = l
+            .scalars
+            .iter()
+            .filter(|(_, &(_, size))| size == 4)
+            .map(|(&n, &(off, _))| (n, off))
+            .collect();
+        names.sort_unstable();
+        for (n, off) in names {
+            for v in [self.o.i32_at(off, 0), self.n.i32_at(off, 0)] {
+                if self.dead_cs(v) || self.dead_tok(v) {
+                    fail!(
+                        self,
+                        "{n} may name a control sequence whose name differs ({v})"
+                    );
+                }
+            }
+        }
+        for r in ["intr_state"] {
+            let Some(&(off, bytes)) = l.regions.get(r) else {
+                continue;
+            };
+            for k in 0..bytes / 4 {
+                for v in [self.o.i32_at(off, k), self.n.i32_at(off, k)] {
+                    if self.dead_cs(v) || self.dead_tok(v) {
+                        fail!(
+                            self,
+                            "{r}[{k}] may name a control sequence whose name differs ({v})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether either state wrote the chunk of byte offset `off` (always,
+    /// outside the restricted walk).
+    fn written_at(&self, off: usize) -> bool {
+        self.written.as_ref().is_none_or(|w| {
+            let c = off >> CHUNK_SHIFT;
+            w.get(c >> 6).is_some_and(|x| x >> (c & 63) & 1 == 1)
+        })
     }
 
     fn in_mem(p: i32) -> bool {
@@ -996,6 +1716,21 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
         if bit(&self.head_n, b) {
             return None;
         }
+        // (the restricted walk: a node of a chunk neither state wrote is a
+        // node of the admission point, which the full walk pairs with
+        // itself where a left-out entry reaches it; so is a node a left-out
+        // entry points at, wherever it lies)
+        if a != b
+            && self.written.is_some()
+            && (!(self.written_at(self.o.l.mem + a as usize * 8)
+                && self.written_at(self.n.l.mem + b as usize * 8))
+                || self
+                    .left_out
+                    .as_ref()
+                    .is_some_and(|h| bit(h, a) || bit(h, b)))
+        {
+            return None;
+        }
         set(&mut self.head_o, a);
         set(&mut self.head_n, b);
         if a != b {
@@ -1014,10 +1749,10 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
     /// (changes/synctex.ch): the `int` halves of its last two words, the
     /// file tag and the line that `get_node` or a copy wrote there. The
     /// tag is compared. The line is not: only `get_node` writes it and only
-    /// `copy_node_list` reads it, into another node's line, since the
-    /// `.synctex` file is not written. So it is dead like a free cell's
-    /// words, which it becomes when the node is freed. An edit that adds a
-    /// line break moves the lines of every node made after it (DESIGN.md
+    /// `copy_node_list` reads it, into another node's line, since a
+    /// resident run writes no `.synctex` file (src/synctex.rs). So it is
+    /// dead like a free cell's words, which it becomes when the node is
+    /// freed. An edit that adds a line break moves the lines of every node made after it (DESIGN.md
     /// §5.3 rule (c), `crate::lineshift`).
     fn sync_fields(&mut self, a: i32, b: i32, size: i32) {
         let t = size - SYNCTEX_FIELD_SIZE;
@@ -1400,7 +2135,17 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
         match st {
             OPEN_NODE => {
                 self.cover(a, b, 3);
-                data(self, 1, 2);
+                if self.strs.is_some() {
+                    // write_stream; open_name, open_area, open_ext: strings
+                    let (x1, y1) = w(self, 1);
+                    let (x2, y2) = w(self, 2);
+                    self.eq("open stream", lh(x1), lh(y1));
+                    self.same_str("open name", rh(x1), rh(y1));
+                    self.same_str("open area", lh(x2), lh(y2));
+                    self.same_str("open ext", rh(x2), rh(y2));
+                } else {
+                    data(self, 1, 2);
+                }
             }
             WRITE_NODE | SPECIAL_NODE | LATESPECIAL_NODE => {
                 self.cover(a, b, 2);
@@ -1593,6 +2338,9 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             if self.equal_tokens && a == b && self.watch != a && Self::in_mem(a) {
                 let x = self.o.mem(a);
                 if x == self.n.mem(a) {
+                    if self.dead_tok(lh(x)) {
+                        fail!(self, "a token names a control sequence whose name differs");
+                    }
                     if bit(&self.head_o, a) {
                         if self.fwd.contains_key(&a) {
                             fail!(self, "token {a}/{b} paired inconsistently");
@@ -1618,6 +2366,9 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             self.cover(a, b, 1);
             let (x, y) = (self.o.mem(a), self.n.mem(b));
             self.eq("token", lh(x), lh(y));
+            if self.dead_tok(lh(x)) {
+                fail!(self, "a token names a control sequence whose name differs");
+            }
             a = rh(x);
             b = rh(y);
         }
@@ -2081,6 +2832,16 @@ const DEAD_SCALARS: &[&str] = &[
     // tex.web §494: set by `pass_text` when skipping begins, read only by
     // the "Incomplete \if" message of that skip
     "skip_line",
+    // the file name just scanned (tex.web §512): every reader runs after a
+    // `scan_file_name` or an explicit setting in the same command
+    // (`start_input`, `new_font`, `\openin`, `\openout` and `write_out`,
+    // `prompt_file_name` with filenames.ch's saved copies, pdfTeX's file
+    // objects). `new_font` reusing a loaded font sets `cur_name` to that
+    // font's name, which a replayed BOX-MEMO call (LaTeX's `\pickup@font`)
+    // does not (lane AUDIT-MATH)
+    "cur_name",
+    "cur_area",
+    "cur_ext",
     // §305, §389, §473: set by `macro_call` and `scan_toks` before the scan
     // whose runaway message prints it
     "warning_index",
@@ -2121,6 +2882,26 @@ const DEAD_SCALARS: &[&str] = &[
     // tex.web §864: zeroed with `printed_node` before each pass's first
     // `try_break`, its only reader
     "pass_number",
+    // `line_break`'s pass state (#2447): it sets each before it reads it,
+    // in every call, and the only other readers (`try_break`,
+    // `finite_shrink`) run only inside it. `no_shrink_error_yet` (tex.web
+    // §816) and e-TeX's `do_last_line_fit`/`active_node_size` are set
+    // unconditionally at its start, `threshold`, `second_pass` and
+    // `final_pass` on either branch of its `\pretolerance` test (§863),
+    // `auto_breaking` before the first pass (§863)
+    "no_shrink_error_yet",
+    "do_last_line_fit",
+    "active_node_size",
+    "threshold",
+    "second_pass",
+    "final_pass",
+    "auto_breaking",
+    // read only by `short_display` (tex.web §174), whose every outermost
+    // caller sets it first: `hpack`'s box report (§663) and `line_break`
+    // (§864, unconditionally, with `pass_number`) to `null_font`, a
+    // ligature in `show_box` to the ligature's font, and pdfTeX's
+    // `short_display_n` to `null_font` (#2447)
+    "font_in_short_display",
     "prev_p",
     "first_p",
     "prev_char_p",
@@ -2531,7 +3312,13 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             let ao = |s: &Self, i: usize| s.o.i32_at(l.intr_data, i);
             let an = |s: &Self, i: usize| s.n.i32_at(l.intr_data, i);
             match w {
-                LiveWord::Value(i) => self.eq("intrinsics word", ao(self, i), an(self, i)),
+                LiveWord::Value(i) => {
+                    let v = ao(self, i);
+                    self.eq("intrinsics word", v, an(self, i));
+                    if self.dead_cs(v) || self.dead_tok(v) {
+                        fail!(self, "an intrinsics word may name a control sequence whose name differs ({v})");
+                    }
+                }
                 LiveWord::Equiv { ty, at: i } => {
                     let t = ao(self, ty);
                     self.eq("intrinsics eq_type", t, an(self, ty));
@@ -2547,9 +3334,44 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
     fn eqtb(&mut self) {
         // regions 1 to 4, and tex.ch's control sequences above `eqtb_size`
         let (ho, hn) = (self.o.sc("hash_high"), self.n.sc("hash_high"));
-        self.eq("hash_high", ho, hn);
+        // (under the strings rule the names past the lower one are dead in
+        // both, `strings`: undefined, as is every slot never used)
+        if self.strs.is_none() {
+            self.eq("hash_high", ho, hn);
+        }
         let high = EQTB_SIZE + 1..=EQTB_SIZE + ho.max(hn);
-        for p in (1..INT_BASE).chain(high) {
+        // (the restricted walk: only the entries in chunks either state
+        // wrote, `restricted`)
+        let ps: Vec<i32> = match &self.written {
+            None => (1..INT_BASE).chain(high).collect(),
+            Some(w) => {
+                let base = self.o.l.eqtb;
+                // (entries are whole words inside a chunk: the region and
+                // the chunks are 8-aligned)
+                debug_assert!(base.is_multiple_of(8) && CHUNK_BYTES.is_multiple_of(8));
+                let mut ps = vec![];
+                for (i, &x) in w.iter().enumerate() {
+                    let mut x = x;
+                    while x != 0 {
+                        let c = i * 64 + x.trailing_zeros() as usize;
+                        x &= x - 1;
+                        let (lo, hi) = (c << CHUNK_SHIFT, (c + 1) << CHUNK_SHIFT);
+                        if hi <= base {
+                            continue;
+                        }
+                        let first = (lo.max(base) - base).div_ceil(8) as i32 + 1;
+                        let last = ((hi - base) / 8) as i32;
+                        ps.extend(
+                            (first..=last)
+                                .filter(|p| (1..INT_BASE).contains(p) || high.contains(p)),
+                        );
+                    }
+                }
+                ps.extend_from_slice(&self.boxes_in);
+                ps
+            }
+        };
+        for p in ps {
             let (x, y) = (self.o.eqtb(p), self.n.eqtb(p));
             if x == y {
                 let t = b0(x);
@@ -2566,6 +3388,51 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             }
         }
         let _ = (GLUE_BASE, LOCAL_BASE);
+    }
+
+    /// The restricted walk: the nodes the `eqtb` entries it leaves out (in
+    /// chunks `written` lacks, the same word in both states) point at, by
+    /// `mem` address. A structure is shared through its first node (a
+    /// token list's reference count, a glue specification's, a shape's), so
+    /// a node the full walk would pair with itself through such an entry
+    /// and the restricted walk might pair with another address through
+    /// another root is one of these (review of #2211, REVIEW-C2 M1: a
+    /// replay that swaps which of two macros shares a third's list).
+    ///
+    /// A box register there is not left out but listed for the walk
+    /// (`boxes_in`): what a box reaches is not shared through the box node
+    /// alone (a glue node's specification, a mark's or a write's list are
+    /// shared with other lists and registers), so the full walk's pairing
+    /// of those with themselves through the box is kept only by walking it.
+    fn left_out_heads(&self, written: &[u64]) -> (Vec<u64>, Vec<i32>) {
+        let words = (MEM_TOP as usize + 64) / 64 + 1;
+        let mut h = vec![0u64; words];
+        let mut boxes = vec![];
+        let ho = self.o.sc("hash_high").max(self.n.sc("hash_high"));
+        let base = self.o.l.eqtb;
+        for p in (1..INT_BASE).chain(EQTB_SIZE + 1..=EQTB_SIZE + ho) {
+            let off = base + (p as usize - 1) * 8;
+            let c = off >> CHUNK_SHIFT;
+            if written.get(c >> 6).is_some_and(|x| x >> (c & 63) & 1 == 1) {
+                continue;
+            }
+            let x = self.o.eqtb(p);
+            let t = b0(x);
+            let q = rh(x);
+            if t == BOX_REF {
+                if q != NULL {
+                    boxes.push(p);
+                }
+                continue;
+            }
+            let pointer = matches!(t, CALL..=LONG_OUTER_CALL | GLUE_REF | SHAPE_REF)
+                || (matches!(t, TOKS_REGISTER | REGISTER)
+                    && !(MEM_BOT..=LO_MEM_STAT_MAX).contains(&q));
+            if pointer && Self::in_mem(q) {
+                set(&mut h, q);
+            }
+        }
+        (h, boxes)
     }
 
     /// The save stack, group by group as `show_save_groups` reads it:
@@ -2717,6 +3584,12 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                 RESTORE_OLD_VALUE => {
                     self.eq("saved position", rh(x), rh(y));
                     let pos = rh(x);
+                    if self.dead_cs(pos) {
+                        fail!(
+                            self,
+                            "a group restores a control sequence whose name differs"
+                        );
+                    }
                     let (sx, sy) = (self.o.save(t - 1), self.n.save(t - 1));
                     if !(INT_BASE..=EQTB_SIZE).contains(&pos) {
                         self.eqtb_word(sx, sy);
@@ -2727,6 +3600,15 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                 }
                 RESTORE_ZERO | INSERT_TOKEN => {
                     self.eq("save index", rh(x), rh(y));
+                    let v = rh(x);
+                    if (ty == RESTORE_ZERO && self.dead_cs(v))
+                        || (ty == INSERT_TOKEN && self.dead_tok(v))
+                    {
+                        fail!(
+                            self,
+                            "a group's entry names a control sequence whose name differs"
+                        );
+                    }
                     t -= 1;
                 }
                 RESTORE_SA => {
@@ -2797,11 +3679,35 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
         let skip_limit = dormant >= 0 && k >= dormant;
         self.eq("input state", x.state_field, y.state_field);
         self.eq("input index", x.index_field, y.index_field);
-        self.eq("input name", x.name_field, y.name_field);
+        if x.state_field != TOKEN_LIST && x.name_field > 19 && y.name_field > 19 {
+            // a file level's name: its file name's string (pdftex.web §303:
+            // 0 the terminal, up to 17 a `\read`, 18 and 19 `\scantokens`)
+            self.same_str("input name", x.name_field, y.name_field);
+        } else if x.state_field == TOKEN_LIST && x.index_field != MACRO {
+            // (not a macro's token list: `begin_token_list` never sets
+            // `name`, which keeps the level below's, and TeX reads it only
+            // for a macro's, pdftex.web §314. A file's below, opened after
+            // the edit, has another string number in each run when their
+            // string counts differ: review lane x-review-6)
+        } else {
+            // (a token list's: the control sequence of the macro it runs)
+            self.eq("input name", x.name_field, y.name_field);
+            if x.state_field == TOKEN_LIST && self.dead_cs(x.name_field) {
+                fail!(
+                    self,
+                    "an input level names a control sequence whose name differs"
+                );
+            }
+        }
         self.eq(
             "input synctex tag",
             x.synctex_tag_field,
             y.synctex_tag_field,
+        );
+        self.eq(
+            "input synctex node tag",
+            x.synctex_node_tag_field,
+            y.synctex_node_tag_field,
         );
         if x.state_field == TOKEN_LIST {
             let t = x.index_field;
@@ -2914,7 +3820,11 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             // a list only where the slot holds a word (hyph_word 0: empty,
             // its list pointer stale)
             let (wo, wn) = (self.o.i32_at(l.hyph_word, k), self.n.i32_at(l.hyph_word, k));
-            self.eq("hyph_word", wo, wn);
+            if wo == 0 || wn == 0 {
+                self.eq("hyph_word", wo, wn);
+            } else {
+                self.same_str("hyph_word", wo, wn);
+            }
             if wo == 0 {
                 continue;
             }
@@ -2956,13 +3866,37 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                 self.n.i32_at(l.head_tab, t as usize - 1),
             );
             let mut steps = 0;
-            while ko != 0 || kn != 0 {
+            loop {
+                // OBJ-RENUMBER: rows the convergence puts in are left out
+                // (`crate::objrows::check` compared the lists without them)
+                while ko != 0 && skipped_row(ko) && steps <= 1 << 24 {
+                    steps += 1;
+                    ko = self.o.obj(ko).int1;
+                }
+                while kn != 0 && skipped_row(kn) && steps <= 1 << 24 {
+                    steps += 1;
+                    kn = self.n.obj(kn).int1;
+                }
+                if ko == 0 && kn == 0 {
+                    break;
+                }
                 steps += 1;
                 if ko != kn || steps > 1 << 24 {
                     fail!(self, "object lists of type {t} differ");
                 }
                 let (eo, en) = (self.o.obj(ko), self.n.obj(kn));
-                self.eq("obj_info", eo.int0, en.int0);
+                if eo.int0 < 0 && en.int0 < 0 && renumbering() {
+                    // OBJ-RENUMBER: a row named another text in each pool
+                    // is put in, under the old pool's string for the text
+                    if !self.same_name(-eo.int0, -en.int0) {
+                        RENAMED.with(|c| c.borrow_mut().rows.push((ko, t)));
+                    }
+                } else if eo.int0 < 0 && en.int0 < 0 {
+                    // a named object: minus its name's string number
+                    self.same_str("obj_info", -eo.int0, -en.int0);
+                } else {
+                    self.eq("obj_info", eo.int0, en.int0);
+                }
                 self.eq("obj_os_idx", eo.int3, en.int3);
                 self.object(t, &eo, &en);
                 if self.err.is_some() {
@@ -3139,6 +4073,7 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
         side: Option<SideOld<'a>>,
         hyph_len: usize,
         dest_dims_dead: bool,
+        strs: Option<&StrDiff>,
         stop: &'a mut dyn FnMut() -> bool,
     ) -> Result<usize, String> {
         DEAD_CELLS.with(|c| c.set(0));
@@ -3190,6 +4125,22 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
         // lists first (`roots`), the outcome does not depend on the order:
         // the pairs are those both states reach from the same places, and a
         // token list's walk reads and pairs only its own tokens.
+        if RESTRICTED.with(|c| c.get()) {
+            let mut v = vec![0u64; g.arena.chunks().div_ceil(64)];
+            for c in d.written() {
+                v[c as usize >> 6] |= 1 << (c & 63);
+            }
+            let (heads, boxes) = w.left_out_heads(&v);
+            w.left_out = Some(heads);
+            w.boxes_in = boxes;
+            w.written = Some(v);
+        }
+        if let Some(sd) = strs {
+            w.strings(sd);
+            if let Some(e) = w.err {
+                return Err(e);
+            }
+        }
         w.toks_later = Some(Vec::new());
         w.roots();
         if w.err.is_none() {
@@ -3227,6 +4178,7 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
         let toks = w.toks_later.take().unwrap_or_default();
         w.todo.extend(toks);
         w.finish();
+        w.strings_after();
         if let Some(e) = w.err {
             return Err(e);
         }
@@ -3256,7 +4208,7 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
                     if dead_o.is_none() {
                         dead_o = Some(match free_o {
                             Some(f) => Some(
-                                garbage(&g.arena.regions, &w.o, &w.cov_o, f, slots, None, stop)
+                                garbage(&g.arena.regions, &w.o, &w.cov_o, f, None, stop)
                                     .ok_or_else(|| STOPPED.to_string())?,
                             ),
                             None => None,
@@ -3268,7 +4220,7 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
                     if dead_n.is_none() {
                         dead_n = Some(match free_n {
                             Some(f) => Some(
-                                garbage(&g.arena.regions, &w.n, &w.cov_n, f, slots, None, stop)
+                                garbage(&g.arena.regions, &w.n, &w.cov_n, f, None, stop)
                                     .ok_or_else(|| STOPPED.to_string())?,
                             ),
                             None => None,
@@ -3284,27 +4236,11 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
                 if dead_rule && std::env::var_os("FLASHTEX_DEAD_CELLS_WHY").is_some() {
                     if let (false, Some(f)) = (ok_o, free_o) {
                         eprint!("[dead-cells] old: ");
-                        garbage(
-                            &g.arena.regions,
-                            &w.o,
-                            &w.cov_o,
-                            f,
-                            slots,
-                            Some(p),
-                            &mut || false,
-                        );
+                        garbage(&g.arena.regions, &w.o, &w.cov_o, f, Some(p), &mut || false);
                     }
                     if let (false, Some(f)) = (ok_n, free_n) {
                         eprint!("[dead-cells] new: ");
-                        garbage(
-                            &g.arena.regions,
-                            &w.n,
-                            &w.cov_n,
-                            f,
-                            slots,
-                            Some(p),
-                            &mut || false,
-                        );
+                        garbage(&g.arena.regions, &w.n, &w.cov_n, f, Some(p), &mut || false);
                     }
                 }
                 return Err(format!(
@@ -3622,6 +4558,36 @@ pub fn who_points(g: &Globals, slots: &[ScalarSlot], targets: &[i32], max: usize
 mod tests {
     use super::*;
 
+    /// The strings rule (#2835) compares every `str_number` global by its
+    /// text: each one the generated declarations name is in its lists.
+    #[test]
+    fn strings_globals_are_listed() {
+        let src = include_str!("generated/globals.rs");
+        let mut missing = vec![];
+        for line in src.lines() {
+            let t = line.trim();
+            let Some(rest) = t.strip_prefix("pub ") else {
+                continue;
+            };
+            let Some((name, ty)) = rest.split_once(": ") else {
+                continue;
+            };
+            let ty = ty.trim_end_matches(',');
+            if ty == "str_number" || ty == "crate::arena::Arr<str_number>" {
+                let listed = STR_SCALARS.contains(&name)
+                    || STR_ARRAYS.contains(&name)
+                    || STR_COUNTS.contains(&name);
+                if !listed {
+                    missing.push(name.to_string());
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "str_number globals not listed: {missing:?}"
+        );
+    }
+
     const INSERTING: i32 = crate::generated::consts::inserting;
 
     /// A word space holding only the words a test puts in `mem` (every
@@ -3675,6 +4641,11 @@ mod tests {
             ls_nest_tag: none,
             ls_grp_tag: none,
             ls_cond_tag: none,
+            str_pool: none,
+            str_start: none,
+            hash: none,
+            dest_names: none,
+            regions: HashMap::new(),
             dl_side: (none, 0),
             scalars: HashMap::new(),
         }
@@ -3952,7 +4923,7 @@ mod tests {
             l,
             hi_mem_min: HI_MIN,
         };
-        garbage(regions, &s, &cov, &free, &[], None, &mut || false).expect("never stopped")
+        garbage(regions, &s, &cov, &free, None, &mut || false).expect("never stopped")
     }
 
     /// A line's end TeX leaked (pdfTeX does, for a link broken across lines:
@@ -3992,5 +4963,131 @@ mod tests {
             assert!(!bit(&dead, p), "cell {p} is live (pdf_mem -> 9500 -> 3000)");
         }
         assert!(bit(&dead, 4000), "the unrelated node is still dead");
+    }
+
+    /// `pdf_mem` is scanned up to `pdf_mem_ptr` only (`scanned_bytes`): a
+    /// word below it still keeps what it points at live, and the region
+    /// past it (zeros in every state the engine reaches; a word put there
+    /// here only shows that it is not read) does not.
+    #[test]
+    fn pdf_mem_is_scanned_up_to_its_pointer() {
+        let (mut w, mut l, regions) = dead_space();
+        // pdf_mem_ptr = 2: elements 0 and 1 are the used part
+        l.scalars.insert("pdf_mem_ptr", (SCALARS + 3 * 8, 4));
+        w.0.insert(SCALARS + 3 * 8, 2);
+        w.put(3000, hh(10, 9, NULL));
+        w.put(3001, halves(NULL, 0));
+        w.put(4000, hh(10, 9, NULL));
+        w.put(4001, halves(NULL, 0));
+        // pdf_mem[1] = 3000 (used); pdf_mem[2] = 4000 (past the pointer)
+        w.0.insert(STACK, 3000u64 << 32);
+        w.0.insert(STACK + 8, 4000);
+        let dead = dead_of(&w, &l, &regions, &[3000, 3001, 4000, 4001]);
+        assert!(!bit(&dead, 3000), "pdf_mem[1] keeps 3000 live");
+        assert!(
+            bit(&dead, 4000),
+            "pdf_mem[2], past pdf_mem_ptr, is not read"
+        );
+    }
+
+    /// The region scan, which reads 8 bytes at a time in batches, still
+    /// asks `stop` every `GARBAGE_STOP_EVERY` elements, and gives up when
+    /// it says to (as the cell-by-cell scan it replaced did).
+    #[test]
+    fn the_region_scan_asks_stop_in_batches() {
+        let (mut w, l, mut regions) = dead_space();
+        // an unreached cell, so that the scans run
+        w.put(3000, hh(10, 9, NULL));
+        w.put(3001, halves(NULL, 0));
+        let elems = 4 * GARBAGE_STOP_EVERY;
+        regions[1].bytes = elems * 4;
+        let words = (MEM_TOP as usize + 64) / 64 + 1;
+        let (cov, mut free) = (vec![0u64; words], vec![0u64; words]);
+        for p in (MEM_BOT..=LO_MAX).chain(HI_MIN..=MEM_END) {
+            if p != 3000 && p != 3001 {
+                set(&mut free, p);
+            }
+        }
+        let s = St {
+            sp: &w,
+            l: &l,
+            hi_mem_min: HI_MIN,
+        };
+        let mut asked = 0;
+        let dead = garbage(&regions, &s, &cov, &free, None, &mut || {
+            asked += 1;
+            false
+        })
+        .expect("never stopped");
+        assert!(bit(&dead, 3000));
+        assert!(
+            asked >= elems / GARBAGE_STOP_EVERY,
+            "asked {asked} times over {elems} elements"
+        );
+        assert!(garbage(&regions, &s, &cov, &free, None, &mut || true).is_none());
+    }
+
+    /// `garbage` over a `mem` of `lo_max + 1` low cells and 10,001 high
+    /// cells (no root reaches any: every cell but 3000's node is free),
+    /// with `stop` asked as it goes. Returns what it found and how many
+    /// times it asked.
+    fn scan_big(lo_max: i32, mut stop: impl FnMut(usize) -> bool) -> (Option<Vec<u64>>, usize) {
+        let (hi_min, end) = (lo_max + 50_000, lo_max + 60_000);
+        let (mut w, l, regions) = dead_space();
+        for (k, v) in [lo_max, hi_min, end].into_iter().enumerate() {
+            w.0.insert(SCALARS + k * 8, v as u32 as u64);
+        }
+        w.put(3000, hh(10, 9, NULL));
+        w.put(3001, halves(NULL, 0));
+        let words = (MEM_TOP as usize + 64) / 64 + 1;
+        let (cov, mut free) = (vec![0u64; words], vec![0u64; words]);
+        for p in (MEM_BOT..=lo_max).chain(hi_min..=end) {
+            if p != 3000 && p != 3001 {
+                set(&mut free, p);
+            }
+        }
+        let s = St {
+            sp: &w,
+            l: &l,
+            hi_mem_min: hi_min,
+        };
+        let mut asked = 0;
+        let r = garbage(&regions, &s, &cov, &free, None, &mut || {
+            asked += 1;
+            stop(asked)
+        });
+        (r, asked)
+    }
+
+    /// Newer work stops the dead-cells scan (#2001, lane TYPING-50MS): over
+    /// more than [`GARBAGE_STOP_EVERY`] cells `garbage` asks its `stop`,
+    /// and when it says so returns `None` (which `Iso::check` turns into
+    /// [`STOPPED`]), never a partial set a test could take as converged.
+    #[test]
+    fn newer_work_stops_the_dead_cells_scan() {
+        // 100,001 + 10,001 cells: asked once in the first scan
+        let (r, asked) = scan_big(100_000, |_| true);
+        assert!(r.is_none(), "a stopped scan returns no dead cells");
+        assert_eq!(
+            asked, 1,
+            "asked at the {GARBAGE_STOP_EVERY}th cell, then stopped"
+        );
+        // not stopped: the same scan ends with the leaked node dead, asked
+        // once per GARBAGE_STOP_EVERY cells or words
+        let (r, asked) = scan_big(100_000, |_| false);
+        let dead = r.expect("not stopped");
+        assert!(
+            bit(&dead, 3000) && bit(&dead, 3001),
+            "the leaked node is dead"
+        );
+        assert!(asked >= 110_002 / GARBAGE_STOP_EVERY, "asked {asked} times");
+        // a stop that comes later in the scan stops it there
+        let (r, asked) = scan_big(300_000, |n| n == 3);
+        assert!(r.is_none());
+        assert_eq!(asked, 3);
+        // a scan of fewer cells never asks (the question costs a lock)
+        let (r, asked) = scan_big(40_000, |_| true);
+        assert!(r.is_some_and(|d| bit(&d, 3000)));
+        assert_eq!(asked, 0, "{} cells: never asked", 40_001 + 10_001);
     }
 }

@@ -6,8 +6,9 @@
 % group boundaries the real path makes are reported to |flashtex_intr_op|
 % (kinds: 1 |eq_define|, 2 |eq_word_define|, plus 8 when global; 3
 % |new_save_level|, 4 |unsave|; 5 a sparse-array definition, 6 a box
-% dimension, 7 |out_what|, which a recording cannot hold; 16 |read_toks|
-% and |open_or_close_in|, whose input files a check does not compare; 17
+% dimension, 7 |out_what|, which a recording cannot hold; 16 |read_toks|,
+% |open_or_close_in| and \.{\\XeTeXinputencoding}, whose input files a check does
+% not compare (the files' positions and encodings); 17
 % |save_for_after| at level |p|; 18 the end of |get_next|, which reads past
 % the call when the token comes from below its body's input level), and
 % |big_switch| asks |flashtex_intr_switch|
@@ -152,6 +153,14 @@ exit: if intr_verify_on then flashtex_intr_op(18,0,0,0);
 end;
 @z
 
+@x xetex.web - a body used up inside |big_switch|'s |get_x_token| ends its recording (#2210)
+  end_token_list; goto restart; {resume previous level}
+@y
+  end_token_list;
+  if intr_verify_on then if intr_in_switch then flashtex_intr_popped;
+  goto restart; {resume previous level}
+@z
+
 @x xetex.web - expansion other than big_switch's direct macro
 reswitch:
 if cur_cmd<call then @<Expand a nonmacro@>
@@ -185,7 +194,8 @@ get_x_token;@/
 @y
 big_switch: flashtex_poll; if ckpt_request<>0 then flashtex_checkpoint_hook;
 if intr_verify_on then flashtex_intr_switch;
-intr_at_switch:=intr_verify_on; get_x_token; intr_at_switch:=false;@/
+intr_at_switch:=intr_verify_on; intr_in_switch:=intr_verify_on;
+get_x_token; intr_at_switch:=false; intr_in_switch:=false;@/
 @z
 
 @x xetex.web - \wd, \ht, \dp write |mem|: not replayable (kind 6)
@@ -211,6 +221,16 @@ begin case subtype(p) of
     @!old_setting:0..max_selector;
 begin if intr_verify_on then flashtex_intr_op(7,0,0,0);
 case subtype(p) of
+@z
+
+@x xetex.web - \.{\\XeTeXinputencoding} changes how the current input file is read: not replayable (kind 16)
+@ @<Implement \.{\\XeTeXinputencoding}@>=
+begin
+    scan_and_pack_name; {scan a filename-like arg for the input encoding}
+@y
+@ @<Implement \.{\\XeTeXinputencoding}@>=
+begin if intr_verify_on then flashtex_intr_op(16,0,0,0);
+    scan_and_pack_name; {scan a filename-like arg for the input encoding}
 @z
 
 @x xetex.web - a sparse-array definition ends a recording's replayability
@@ -258,10 +278,12 @@ add_sa_ref(p);
 @<Glob...@>=
 @!intr_verify_on:boolean; {verify/report mode; output stays the real path's}
 @!intr_at_switch:boolean; {this macro came directly from |big_switch|}
+@!intr_in_switch:boolean; {|big_switch|'s |get_x_token| is running}
 
 @ @<Declare the routines of \XeTeX's C parts@>=
 procedure flashtex_intr_observe; external;
 procedure flashtex_intr_switch; external;
+procedure flashtex_intr_popped; external;
 procedure flashtex_intr_op(@!k,@!p,@!t,@!e:integer); external;
 procedure flashtex_intr_cell(@!p,@!s:integer); external;
 procedure flashtex_intr_flush(@!p:integer); external;

@@ -65,6 +65,7 @@ final class SourceEditorViewTests: XCTestCase {
                 }),
                 selection: model.selection,
                 pendingEdit: model.pendingEdit,
+                documentID: model.editorDocumentIdentity, // as ContentView
                 marks: model.editorMarks,
                 onCaretChange: { model.caretUTF16 = $0 },
                 onSelectionChange: { model.caretLengthUTF16 = $0.length },
@@ -465,6 +466,124 @@ final class SourceEditorViewTests: XCTestCase {
 
     // MARK: capture insertion undo
 
+    /// Review of #2744: the untitled window's buffer is `main.tex` too, so
+    /// an Open of a project's `main.tex` into it kept the document key and
+    /// went on the stack as a reload: one ⌘Z too many brought back the blank
+    /// template over the opened file (and autosave wrote it). An open is
+    /// another document: no step, a stack of its own.
+    func testAnOpenIntoTheUntitledWindowLeavesNoWayBackToTheTemplate() async throws {
+        let model = ShellModel(startup: .untitledDocument, launchHooks: false)
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("open-undo-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("main.tex")
+        let mine = "\\documentclass{article}\n\\begin{document}\nMine.\n\\end{document}\n"
+        try mine.write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertEqual(model.openTex(at: url), .opened)
+        try await waitUntil("the opened file in the view") { tv.string == mine }
+        try await turn()
+        XCTAssertFalse(tv.undoManager?.canUndo ?? false, "nothing to undo: the template was another document")
+    }
+
+    /// #2744: the document reloaded from disk (an outside change, no unsaved
+    /// edits) puts the reload on the undo stack as one step, so `u` first
+    /// brings back the text before it, and the steps below it apply to the
+    /// text they were recorded on. `u` used to replay the old typing at stale
+    /// offsets, deleting characters of the new text.
+    func testUndoAfterAReloadRestoresTheTextBeforeItThenTheTypingBelow() async throws {
+        let model = ShellModel()
+        model.replaceProject(entryText: "\\title{A Short Book}\none wedding held mid-river.\n")
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        let undo = try XCTUnwrap(tv.undoManager)
+        let typed = "\\title{A Short Book}\none wedding held mid-river. MINE\n"
+        let at = ("\\title{A Short Book}\none wedding held mid-river." as NSString).length
+        tv.setSelectedRange(NSRange(location: at, length: 0))
+        tv.insertText(" MINE", replacementRange: NSRange(location: at, length: 0))
+        XCTAssertEqual(model.activeText, typed)
+        try await turn()
+
+        // The file changed on disk and is reloaded into the model (`reloadCleanEntry`).
+        let disk = "\\title{THEIRS A Short Book}\none wedding held mid-river. MINE\n"
+        model.updateActiveText(disk)
+        try await waitUntil("the reload in the view") { tv.string == disk }
+        try await turn()
+        XCTAssertEqual(undo.undoActionName, "Reload from Disk")
+
+        undo.undo()
+        XCTAssertEqual(tv.string, typed, "the first undo brings back the text before the reload, nothing else")
+        try await waitUntil("the model follows") { model.activeText == typed }
+        try await turn()
+        undo.undo()
+        XCTAssertEqual(tv.string, "\\title{A Short Book}\none wedding held mid-river.\n", "then the typing, at the offsets it was typed at")
+        try await waitUntil("the model follows the typing undo") { model.activeText == tv.string }
+        undo.redo()
+        undo.redo()
+        XCTAssertEqual(tv.string, disk, "redo goes forward to the reloaded text")
+        try await waitUntil("the model follows the redo") { model.activeText == disk }
+        undo.undo()
+        XCTAssertEqual(tv.string, typed, "and undo goes back again")
+        undo.redo()
+        XCTAssertEqual(tv.string, disk)
+
+        // A document switch is not a reload: nothing goes on the stack.
+        try await turn()
+        model.documents.append(.init(path: "b.tex", text: "other document\n"))
+        model.activePath = "b.tex"
+        try await waitUntil("the switch in the view") { tv.string == "other document\n" }
+        XCTAssertFalse(tv.undoManager?.canUndo ?? true, "b.tex has its own, empty, stack")
+    }
+
+    /// #2745: each document has its own undo stack. With one stack for every
+    /// tab, `u` after a switch replayed the other file's last edit at the
+    /// same offsets in this one, deleting unrelated text. An edit made to a
+    /// document while another was shown is one step on its stack (#2744).
+    func testEachDocumentUndoesItsOwnEdits() async throws {
+        let model = ShellModel()
+        model.replaceProject(entryText: "% main\n\\input{ch1}\n")
+        model.documents.append(.init(path: "ch1.tex", text: "\\chapter{Paragraphs}\\label{ch:par}\nText.\n"))
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        func type(_ s: String, at: Int) async throws {
+            tv.setSelectedRange(NSRange(location: at, length: 0))
+            tv.insertText(s, replacementRange: NSRange(location: at, length: 0))
+            try await turn()
+        }
+        func show(_ path: String) async throws {
+            model.activePath = path
+            try await waitUntil("\(path) shown") { tv.string == model.activeText }
+            try await turn()
+        }
+        try await show("ch1.tex")
+        try await type(" C1", at: ("\\chapter{Paragraphs}\\label{ch:par}\nText." as NSString).length)
+        try await show("main.tex")
+        try await type(" %M1", at: ("% main" as NSString).length)
+        XCTAssertEqual(model.activeText, "% main %M1\n\\input{ch1}\n")
+        try await show("ch1.tex")
+        tv.undoManager?.undo()
+        XCTAssertEqual(tv.string, "\\chapter{Paragraphs}\\label{ch:par}\nText.\n", "ch1's own edit is undone, nothing else")
+        try await waitUntil("the model follows") { model.activeText == tv.string }
+        XCTAssertEqual(model.documents.first { $0.path == "main.tex" }?.text, "% main %M1\n\\input{ch1}\n")
+        try await show("main.tex")
+        tv.undoManager?.undo()
+        XCTAssertEqual(tv.string, "% main\n\\input{ch1}\n")
+
+        // ch1 changed while main was shown (a rename in another buffer): back
+        // in ch1, the first undo brings back the text it had when left.
+        try await waitUntil("main's undo reaches the model") { model.activeText == tv.string }
+        let i = try XCTUnwrap(model.documents.firstIndex { $0.path == "ch1.tex" })
+        model.documents[i].text = "\\chapter{Paragraphs}\\label{ch:para}\nText.\n"
+        try await show("ch1.tex")
+        XCTAssertEqual(tv.undoManager?.undoActionName, "Reload from Disk")
+        tv.undoManager?.undo()
+        XCTAssertEqual(tv.string, "\\chapter{Paragraphs}\\label{ch:par}\nText.\n")
+    }
+
     func testCaptureInsertionIsOneUndoStepDeliveredToTheModelOnce() async throws {
         let model = ShellModel()
         model.replaceProject(entryText: "\\begin{document}\n\\end{document}\n")
@@ -531,6 +650,78 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(probe.editApplied.count, 1)
         try await turn()
         XCTAssertEqual(model.activeText, afterTail, "no stale binding write after the turn")
+    }
+
+    /// #2718: with vim on, a selected rewrite was VISUAL mode, where `u`
+    /// lowercases (`\input{MyChapters/part}` became `mychapters`) instead of
+    /// undoing. The edit leaves a caret at its start, in NORMAL mode.
+    func testAPendingEditLeavesVimInNormalModeWithACaret() async throws {
+        let model = ShellModel()
+        model.replaceProject(entryText: "\\input{chapters/part}\n")
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        let ctv = try XCTUnwrap(tv as? CompletingTextView)
+        ctv.applyVimPreference(true)
+        defer { ctv.applyVimPreference(false) }
+        let at = ("\\input{" as NSString).length
+        let edit = ShellModel.PendingEdit(path: "main.tex", nsRange: NSRange(location: at, length: 8), text: "MyChapters", token: 1)
+        model.pendingEdit = edit
+        try await waitUntil("edit applied in the view") { tv.string.contains("MyChapters") }
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: at, length: 0), "a caret at the edit, not a selection")
+        XCTAssertEqual(ctv.vim.mode, .normal)
+        try await waitUntil("model told once") { probe.editApplied.count == 1 }
+        tv.undoManager?.undo()
+        XCTAssertEqual(tv.string, "\\input{chapters/part}\n", "undo reverts the rewrite")
+    }
+
+    /// #2726: Rename Symbol's edit spans its first to its last occurrence;
+    /// selecting all it wrote left thousands of characters selected. With
+    /// `caretAfter` the editor leaves a collapsed caret there instead.
+    func testAPendingEditWithACaretLeavesNoSelection() async throws {
+        let model = ShellModel()
+        model.replaceProject(entryText: "\\ref{a} and \\ref{a}\n")
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        let edit = ShellModel.PendingEdit(path: "main.tex", nsRange: NSRange(location: 5, length: 13), text: "bb} and \\ref{bb", token: 1, caretAfter: 6)
+        model.pendingEdit = edit
+        try await waitUntil("edit applied in the view") { tv.string.contains("{bb}") }
+        XCTAssertEqual(tv.string, "\\ref{bb} and \\ref{bb}\n")
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 6, length: 0))
+    }
+
+    /// #2718: a jump (Next Diagnostic, an outline row, reverse sync, a
+    /// restored tab, Change Environment) with vim on leaves a caret at the
+    /// range's start in NORMAL mode, so `u` undoes instead of lowercasing a
+    /// VISUAL selection. Select Environment still selects.
+    func testAJumpLeavesVimInNormalModeAndSelectEnvironmentStillSelects() async throws {
+        let model = ShellModel()
+        let text = "See \\ref{BadKey}.\n\\begin{center}\nx\n\\end{center}\n"
+        model.replaceProject(entryText: text)
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        let ctv = try XCTUnwrap(tv as? CompletingTextView)
+        ctv.applyVimPreference(true)
+        defer { ctv.applyVimPreference(false) }
+        let ref = NSRange(location: 4, length: ("\\ref{BadKey}" as NSString).length)
+        model.selectInEditor(ref)
+        try await waitUntil("jump applied") { tv.selectedRange().location == 4 }
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 4, length: 0), "a caret, not a selection")
+        XCTAssertEqual(ctv.vim.mode, .normal)
+
+        let inner = ("See \\ref{BadKey}.\n\\begin{center}\n" as NSString).length
+        model.caretUTF16 = inner; model.caretLengthUTF16 = 0
+        model.selectEnvironment()
+        try await waitUntil("environment selected") { tv.selectedRange().length > 0 }
+        XCTAssertEqual(tv.selectedRange().location, ("See \\ref{BadKey}.\n" as NSString).length)
+        XCTAssertEqual(ctv.vim.mode, .visual, "Select Environment is a selection")
+
+        // Without vim a jump selects, as before.
+        ctv.applyVimPreference(false)
+        model.selectInEditor(ref)
+        try await waitUntil("jump applied without vim") { tv.selectedRange() == ref }
     }
 
     /// An edit whose range no longer fits is refused explicitly (never

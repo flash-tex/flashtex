@@ -49,7 +49,7 @@ pub mod proc;
 pub mod spare;
 pub mod tools;
 
-use compile::{send_json, Accept, Job, Out, Running};
+use compile::{send_json, Accept, Held, Job, Out, Running};
 use flashtex_display_list::frame::read_frame;
 use flashtex_display_list::json::{obj, s as js, Json};
 use flashtex_display_list::{kind, PROTOCOL, VERSION_MAJOR};
@@ -495,6 +495,7 @@ fn connection(host: &Arc<Host>, conn: UnixStream, n: u64) {
         "export",
         "external-tools",
         "halt-on-error",
+        "incremental",
         "buffers",
         "edits",
         flashtex_display_list::PROFILE_CAPABILITY,
@@ -617,6 +618,10 @@ fn connection(host: &Arc<Host>, conn: UnixStream, n: u64) {
     drop(tx);
     let _ = worker.join();
     let _ = std::fs::remove_dir_all(&scratch);
+    // (an export of a job with no `output_dir` ran in `<scratch>.export`)
+    let mut staged = scratch.into_os_string();
+    staged.push(".export");
+    let _ = std::fs::remove_dir_all(PathBuf::from(staged));
 }
 
 /// Stop the running compile, if any: its engine or tool, with everything
@@ -643,6 +648,8 @@ fn compile_thread(
     mut spares: spare::Spares,
 ) {
     let mut memory = tools::Memory::default();
+    // what an incremental client holds of this connection's compiles
+    let mut held = Held::default();
     // the pages the client was last told each document has (`done`)
     let mut shown = Shown::new();
     loop {
@@ -681,7 +688,7 @@ fn compile_thread(
         if superseded {
             let _ = job.apply_files();
             let o = compile::Outcome::none("cancelled");
-            done(out, &job, &o, t0, None, &mut shown);
+            done(out, &job, &o, t0, None, held.keeps(&job), &mut shown);
             continue;
         }
         run_job(
@@ -694,6 +701,7 @@ fn compile_thread(
             t0,
             &mut memory,
             &mut spares,
+            &mut held,
             &mut shown,
         );
         running.lock().unwrap().job = None;
@@ -711,6 +719,7 @@ fn run_job(
     t0: Instant,
     memory: &mut tools::Memory,
     spares: &mut spare::Spares,
+    held: &mut Held,
     shown: &mut Shown,
 ) {
     if let Err(e) = job.apply_files() {
@@ -723,9 +732,42 @@ fn run_job(
                 ("message", js(e)),
             ]),
         );
-        done(out, job, &compile::Outcome::none("failed"), t0, None, shown);
+        let o = compile::Outcome::none("failed");
+        done(out, job, &o, t0, None, held.keeps(job), shown);
         return;
     }
+    // An export runs in `<out>.export`, a copy of the output directory, as
+    // the Classic host's (#2700, `flashtex_engine::host::export_stage`): in
+    // the output directory it wrote the session's `.aux` and log again, and
+    // the resident engine refused its page checkpoints ("changed by another
+    // program"), so the next keystroke ran from S₀. DONE's `pdf` and `log`
+    // name the export's. An output directory that is the project itself
+    // is not copied: that export runs in place, as before.
+    let staged;
+    let job = match export_staging(job) {
+        Ok(None) => job,
+        Ok(Some(dir)) => {
+            staged = Job {
+                output_dir: dir,
+                ..job.clone()
+            };
+            &staged
+        }
+        Err(e) => {
+            send_json(
+                out,
+                kind::ERROR,
+                &obj([
+                    ("id", Json::Int(job.id)),
+                    ("code", js("request")),
+                    ("message", js(e)),
+                ]),
+            );
+            let o = compile::Outcome::none("failed");
+            done(out, job, &o, t0, None, held.keeps(job), shown);
+            return;
+        }
+    };
     let fmt_dir = match host.format_dir(&job.format) {
         Ok(d) => d,
         Err(e) => {
@@ -738,7 +780,8 @@ fn run_job(
                     ("message", js(e)),
                 ]),
             );
-            done(out, job, &compile::Outcome::none("failed"), t0, None, shown);
+            let o = compile::Outcome::none("failed");
+            done(out, job, &o, t0, None, held.keeps(job), shown);
             return;
         }
     };
@@ -791,7 +834,8 @@ fn run_job(
     let mut rounds = 0;
     let mut ran_any = false;
     loop {
-        started(out, job, &host.exe);
+        let keep = held.begin(job);
+        started(out, job, &host.exe, keep);
         for (sev, m) in notes.drain(..) {
             send_json(
                 out,
@@ -816,8 +860,9 @@ fn run_job(
             &host.children,
             spares,
             host.engine.as_ref(),
+            held,
         );
-        done(out, job, &o, t0, cause, shown);
+        done(out, job, &o, t0, cause, keep, shown);
         if o.fatal {
             // The engine thread died (`inproc::FATAL_EXIT`): its engine is
             // in no known state, and no later compile could run. The DONE
@@ -864,7 +909,25 @@ fn run_job(
     }
 }
 
-fn started(out: &Out, job: &Job, exe: &Path) {
+/// For an export, its output directory: `<out>.export` made a copy of the
+/// output directory (`flashtex_engine::host::export_stage`); None for a
+/// preview compile, or an export whose output directory is the project.
+fn export_staging(job: &Job) -> Result<Option<PathBuf>, String> {
+    use flashtex_engine::host::export_stage;
+    if !job.export {
+        return Ok(None);
+    }
+    let Some(dir) = export_stage::staging_dir(&job.root, &job.output_dir) else {
+        return Ok(None);
+    };
+    let out = export_stage::absolute_out_dir(&job.root, &job.output_dir);
+    std::fs::create_dir_all(&out)
+        .and_then(|()| export_stage::stage(&out, &dir, &job.jobname))
+        .map_err(|e| format!("cannot prepare the export directory {}: {e}", dir.display()))?;
+    Ok(Some(dir))
+}
+
+fn started(out: &Out, job: &Job, exe: &Path, keep: bool) {
     let mut argv = job.argv();
     argv[0] = exe.to_string_lossy().into_owned();
     send_json(
@@ -879,8 +942,8 @@ fn started(out: &Out, job: &Job, exe: &Path) {
                 js(job.output_dir.to_string_lossy().into_owned()),
             ),
             ("mode", js(if job.export { "export" } else { "resident" })),
-            ("keep", Json::Bool(false)),
-            ("incremental", Json::Bool(false)),
+            ("keep", Json::Bool(keep)),
+            ("incremental", Json::Bool(job.incremental && !job.export)),
         ]),
     );
 }
@@ -898,12 +961,14 @@ fn started(out: &Out, job: &Job, exe: &Path) {
 /// connection (`done`).
 type Shown = HashMap<(PathBuf, PathBuf), u32>;
 
+#[allow(clippy::too_many_arguments)]
 fn done(
     out: &Out,
     job: &Job,
     o: &compile::Outcome,
     t0: Instant,
     cause: Option<&str>,
+    keep: bool,
     shown: &mut Shown,
 ) {
     let key = || (job.root.clone(), job.output_dir.join(&job.jobname));
@@ -967,7 +1032,7 @@ fn done(
         ),
         ("passes".to_string(), Json::Int(passes as i64)),
         ("typeset_pages".to_string(), Json::Int(o.pages as i64)),
-        ("keep".to_string(), Json::Bool(false)),
+        ("keep".to_string(), Json::Bool(keep)),
     ];
     if let Some(c) = cause {
         f.push(("cause".into(), js(c)));

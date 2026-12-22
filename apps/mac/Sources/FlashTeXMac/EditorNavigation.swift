@@ -78,14 +78,18 @@ enum EditorNavigation {
         }
         var lineEnd = end
         while lineEnd < text.length, text.character(at: lineEnd) != 0x0A { lineEnd += 1 }
+        // A CRLF file's lines end before the `\r`, and the new lines get its
+        // `\r\n` (#2751: `\begin` and `\end` were written with bare `\n`).
+        let eol = LineBreakStyle.near(lineStart, in: text)
+        if eol == "\r\n", lineEnd < text.length, lineEnd > lineStart, text.character(at: lineEnd - 1) == 0x0D { lineEnd -= 1 }
         let block = NSRange(location: lineStart, length: lineEnd - lineStart)
-        var lines = text.substring(with: block).components(separatedBy: "\n")
+        var lines = text.substring(with: block).components(separatedBy: eol)
         let indent = String((lines.first ?? "").prefix(while: blank)) // the block's own indentation
         let unit = rules.indentsBody(of: env) ? indentUnit : ""
         if sel.length == 0, lines.allSatisfy({ $0.allSatisfy(blank) }) { lines = [indent] } // a blank line becomes the (indented) body line
-        let body = lines.map { $0.allSatisfy(blank) && sel.length > 0 ? "" : unit + $0 }.joined(separator: "\n")
-        let head = indent + begin + "\n"
-        let out = head + body + "\n" + indent + close
+        let body = lines.map { $0.allSatisfy(blank) && sel.length > 0 ? "" : unit + $0 }.joined(separator: eol)
+        let head = indent + begin + eol
+        let out = head + body + eol + indent + close
         let firstIndent = (lines.first ?? "").prefix(while: blank).utf16.count
         let caret = lineStart + head.utf16.count + unit.utf16.count + firstIndent
         return Wrap(range: block, replacement: out, selection: NSRange(location: caret, length: 0))
@@ -207,6 +211,20 @@ enum EditorNavigation {
             }
             return (span, out)
         }
+        /// `caret` (UTF-16, before the edit) after the renames: moved by the
+        /// length change of each occurrence before it; inside an occurrence,
+        /// at the same offset in its new name (clamped).
+        func caretAfter(_ caret: Int) -> Int {
+            let delta = (replacement as NSString).length
+            var shift = 0
+            for r in ranges {
+                if caret < r.location { break }
+                if caret < NSMaxRange(r) { return r.location + shift + min(caret - r.location, delta) }
+                shift += delta - r.length
+            }
+            return caret + shift
+        }
+
         func applied(to text: NSString) -> String? {
             guard let g = grouped(in: text) else { return nil }
             return text.replacingCharacters(in: g.range, with: g.text)
@@ -217,6 +235,10 @@ enum EditorNavigation {
         var symbol: Symbol
         var newName: String
         var documents: [DocumentEdits]
+        /// The planned files that were not open (read from disk), in plan
+        /// order, and the text each was planned on (#2696).
+        var unopened: [String] = []
+        var diskTexts: [String: String] = [:]
         var count: Int { documents.reduce(0) { $0 + $1.ranges.count } }
         var summary: String {
             "\(count) occurrence\(count == 1 ? "" : "s") in \(documents.count) file\(documents.count == 1 ? "" : "s")"

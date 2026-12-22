@@ -121,6 +121,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for model in windows.models { Task { @MainActor in await model.refreshDiskStatus() } }
     }
 
+    /// Files opened from outside before the first window appeared (a
+    /// launch by a double-click in Finder): `launch` opens them into it.
+    private(set) var pendingOpen: [URL] = []
+
+    /// The files waiting for the first window, handed over once.
+    func takePendingOpen() -> [URL] { defer { pendingOpen = [] }; return pendingOpen }
+
+    /// Takes the open-documents Apple event (Finder, Open With, the Dock,
+    /// `open -a`) before NSApplication does: answered by SwiftUI, it opened
+    /// an empty window of its own and never the file (#2578).
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleOpenDocuments(_:withReplyEvent:)),
+                                                     forEventClass: AEEventClass(kCoreEventClass), andEventID: AEEventID(kAEOpenDocuments))
+    }
+
+    @objc func handleOpenDocuments(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
+        openFromOutside(ExternalOpen.fileURLs(in: event))
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) { openFromOutside(urls.filter(\.isFileURL)) }
+
+    /// Opens files from outside the app (ExternalOpen.swift); held until the
+    /// first window is up when the app is still launching.
+    func openFromOutside(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        guard launched else { pendingOpen += urls; return }
+        MainActor.assumeIsolated { _ = windows.openExternal(urls) }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         liveActivity = ProcessInfo.processInfo.beginActivity(
@@ -194,7 +223,7 @@ struct FlashTeXMacApp: App {
         WindowGroup("FlashTeX", for: ProjectWindowID.self) { $id in
             ProjectWindowRoot(id: id, windows: windows)
                 .environmentObject(nearby) // Captures inspector: status pill, pairing code (CaptureInbox.swift)
-                .frame(minWidth: DS.Layout.windowMinWidth, minHeight: DS.Layout.windowMinHeight) // usable from ~900pt: below three columns the preview collapses to a toggle
+                .frame(minWidth: DS.Layout.windowMinWidth, minHeight: DS.Layout.windowMinHeight) // usable from 640pt (half of a 1280pt screen): below three columns the preview collapses to a toggle
                 .onAppear { if !appDelegate.launched { appDelegate.launched = true; launch(model: windows.model(for: id)) } }
         } defaultValue: { ProjectWindowID() }
         .defaultSize(width: 1440, height: 900) // VS Code's DEFAULT_WORKSPACE_WINDOW_SIZE (brief §4); the saved frame wins afterwards
@@ -234,7 +263,12 @@ struct FlashTeXMacApp: App {
         // The windows the last run had open (ProjectWindows.restore), unless
         // this launch was told what to open.
         if windows.showWindow == nil { windows.showWindow = { [openWindow] in openWindow(value: $0) } }
-        if ProjectWindows.restoresWindows() { windows.restore(windows.savedRestorable(), first: model) }
+        // Files the app was launched to open (a double-click in Finder):
+        // the first fills this window; then nothing else is reopened, as
+        // for FLASHTEX_OPEN, so the file you opened is the window in front.
+        let external = appDelegate.takePendingOpen()
+        if !external.isEmpty { windows.openExternal(external) }
+        else if ProjectWindows.restoresWindows() { windows.restore(windows.savedRestorable(), first: model) }
         // A paired iPad reconnects at launch without opening any window (mac-capture-fluid).
         if CaptureInboxFeature.autoAdvertise(pairs: nearby.pairs.count) { nearby.startAdvertising() }
         // Automation: open a secondary window at launch for evidence captures.
@@ -359,8 +393,8 @@ struct ProjectCommands: Commands {
             Button("Submit Sample Capture…") { model.submitSampleCapturePanel() }
                 .keyboardShortcut("u", modifiers: [.command, .shift])
                 .disabled(!model.bridgeAttached)
-            Button("Convert Capture") { model.convertLatestCapture() }
-                .keyboardShortcut("g", modifiers: [.command, .shift])
+            Button("Convert Capture") { model.convertLatestCapture() } // ⌘G / ⌘⇧G are Find Next / Previous (EditorFind.swift)
+                .keyboardShortcut("g", modifiers: [.command, .option])
                 .disabled(model.latestConvertibleCapture == nil)
             Button("Retry Bridge Receipt") { model.retryBridgeReceipt() }
                 .disabled(model.bridge?.pendingTransaction == nil)
@@ -397,7 +431,7 @@ struct ProjectCommands: Commands {
             Button("Save") { model.saveTexInteractive() }
                 .keyboardShortcut("s")
             Button("Resolve On-Disk Conflict…") { model.resolveConflictPanel() }
-                .disabled(model.files.conflict == nil)
+                .disabled(!model.canResolveDiskConflict) // the entry's conflict or the active member's
             Button("Reload From Disk…") { model.reloadFromDiskInteractive() }
                 .disabled(model.documentURL == nil)
             Button("Restore Unsaved Snapshot…") { model.restoreDirtySnapshotsInteractive() } // DirtySnapshots.swift
@@ -420,6 +454,8 @@ struct ProjectCommands: Commands {
             Button("Stop Compile") { model.engineV3.stopCompile() } // engine v3: end a compile that runs too long (EngineV3Session)
                 .keyboardShortcut(".")
                 .disabled(!model.engineV3Enabled || !model.engineV3.compiling)
+            Button("Clear Auxiliary Files and Recompile") { model.engineV3.clearAuxiliaryFilesAndRecompile(model: model) } // .aux/.toc/… a bad run left (#2793)
+                .disabled(!model.engineV3Enabled)
             Button("Show TeX Log") { model.engineV3.showTeXLog() } // engine v3: the last compile's .log (gap A21)
                 .disabled(!model.engineV3Enabled)
         }

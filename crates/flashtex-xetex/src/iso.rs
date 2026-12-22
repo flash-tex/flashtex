@@ -252,11 +252,42 @@ pub struct Old<'a> {
     table: Vec<*const u64>,
     d: &'a ChunkDiff,
     g: &'a Globals,
+    /// Words read otherwise than the old run has them ([`HostSide::overlay`]).
+    overlay: Option<&'a Overlay>,
+}
+
+/// Words of the old state replaced for the comparison (`crate::conv`'s
+/// skip registers: the old state with a register holding the new run's
+/// value), by byte offset; the chunks they lie in, for a quick miss.
+#[derive(Clone, Debug, Default)]
+pub struct Overlay {
+    pub words: HashMap<usize, u64>,
+    pub chunks: Vec<usize>,
+}
+
+impl Overlay {
+    pub fn put(&mut self, off: usize, w: u64) {
+        self.words.insert(off, w);
+        let c = off >> CHUNK_SHIFT;
+        if !self.chunks.contains(&c) {
+            self.chunks.push(c);
+        }
+    }
+    #[inline]
+    pub fn get(&self, off: usize) -> Option<u64> {
+        if !self.chunks.contains(&(off >> CHUNK_SHIFT)) {
+            return None;
+        }
+        self.words.get(&off).copied()
+    }
 }
 
 impl Space for Old<'_> {
     #[inline]
     fn word(&self, off: usize) -> u64 {
+        if let Some(w) = self.overlay.and_then(|o| o.get(off)) {
+            return w;
+        }
         let c = off >> CHUNK_SHIFT;
         match self.table.get(c) {
             // SAFETY: the table holds chunk pointers of CHUNK_BYTES each,
@@ -497,6 +528,9 @@ pub struct Iso<'a, O: Space, N: Space> {
     side_written: Option<&'a [u64]>,
     side_later: Vec<(i32, u64)>,
     steps: usize,
+    /// The save stack's saved `eqtb` words below `int_base` (or above
+    /// `eqtb_size`) as the walk met them: (position, location).
+    saved: Vec<(i32, i32)>,
     cur_task: Option<(K, i32, i32)>,
     /// The convergence test (`check`): a token whose word is the same at
     /// the same address in both states is paired without a cover
@@ -587,6 +621,7 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             side_written: None,
             side_later: Vec::new(),
             steps: 0,
+            saved: Vec::new(),
         }
     }
 
@@ -632,8 +667,8 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
     /// (changes/synctex.ch): the `int` halves of its last two words, the
     /// file tag and the line that `get_node` or a copy wrote there. The
     /// tag is compared. The line is not: only `get_node` writes it and only
-    /// `copy_node_list` reads it, into another node's line, since the
-    /// `.synctex` file is not written. So it is dead like a free cell's
+    /// `copy_node_list` reads it, into another node's line, since a
+    /// resident run writes no `.synctex` file (src/synctex.rs). So it is dead like a free cell's
     /// words, which it becomes when the node is freed. An edit that adds a
     /// line break moves the lines of every node made after it (DESIGN.md
     /// §5.3 rule (c), `crate::lineshift`).
@@ -1861,6 +1896,21 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
         // target) the target's pointer entries
         let base = self.o.l.eqtb;
         let chunk_of = |p: i32| ((base + (p as usize - 1) * 8) >> CHUNK_SHIFT) as u32;
+        // The target's pointer entries are queued first and the entries in
+        // the written chunks after them, so that the walk, which takes the
+        // newest task first, compares the entries either run wrote (where
+        // runs that have not converged differ: a box register, a macro
+        // defined since) before the thousands of macro bodies the two
+        // states share. Whether it succeeds does not depend on its order
+        // (`roots`).
+        for &p in scan.pointers {
+            if in_range(p) && !bit(scan.written_bits, chunk_of(p) as i32) {
+                self.eqtb_at(p);
+                if self.err.is_some() {
+                    return;
+                }
+            }
+        }
         for &c in scan.written {
             let lo = (c as usize) << CHUNK_SHIFT;
             let hi = lo + CHUNK_BYTES;
@@ -1882,14 +1932,6 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                     if self.err.is_some() {
                         return;
                     }
-                }
-            }
-        }
-        for &p in scan.pointers {
-            if in_range(p) && !bit(scan.written_bits, chunk_of(p) as i32) {
-                self.eqtb_at(p);
-                if self.err.is_some() {
-                    return;
                 }
             }
         }
@@ -2054,6 +2096,7 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                     let pos = rh(x);
                     let (sx, sy) = (self.o.save(t - 1), self.n.save(t - 1));
                     if !(INT_BASE..=EQTB_SIZE).contains(&pos) {
+                        self.saved.push((t - 1, pos));
                         self.eqtb_word(sx, sy);
                     } else {
                         self.eq("saved value", int(sx), int(sy));
@@ -2365,6 +2408,9 @@ pub struct HostSide<'a> {
     pub eqtb_scan: Option<EqtbScan<'a>>,
     /// READ-TRACK (`crate::dormant`): the dormant input level, or -1.
     pub dormant: i32,
+    /// The old state's words read as these instead (`crate::conv`'s skip
+    /// registers).
+    pub overlay: Option<&'a Overlay>,
 }
 
 /// The display list's side table for [`Iso::check`]: the chunks of it either
@@ -2405,6 +2451,7 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
             table: d.table(&g.arena),
             d,
             g,
+            overlay: host.overlay,
         };
         let o = St {
             sp: &old,
@@ -2697,6 +2744,28 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
             eprintln!("[checkmem]   {} ranges: {}", ranges.len(), lo.join(" "));
         }
         Ok((w.nodes, missed, count))
+    }
+}
+
+/// The live state's saved `eqtb` words below `int_base` or above
+/// `eqtb_size` (a meaning, a skip register's glue: a word with a pointer
+/// type a group's end puts back): (save stack position, `eqtb` location),
+/// read as the structural comparison reads the save stack.
+pub fn saved_words(g: &Globals, slots: &[ScalarSlot]) -> Result<Vec<(i32, i32)>, String> {
+    let l = Layout::new(g, slots);
+    let live = Live {
+        bytes: g.arena.bytes(),
+    };
+    let st = || St {
+        sp: &live,
+        l: &l,
+        hi_mem_min: g.hi_mem_min,
+    };
+    let mut w = Iso::new(st(), st());
+    w.save_stack();
+    match w.err {
+        Some(e) => Err(e),
+        None => Ok(w.saved),
     }
 }
 

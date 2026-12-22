@@ -1125,14 +1125,18 @@ impl Job {
     /// directory and writes its absolute path as `/PTEX.FileName`, where a
     /// plain run writes `./fig.pdf`: P-T2 differs).
     fn out_is_root(&self) -> bool {
-        let canon = |p: &Path| std::fs::canonicalize(p).ok();
-        let out = if self.out_dir.is_absolute() {
-            self.out_dir.clone()
-        } else {
-            self.root.join(&self.out_dir)
-        };
-        let out = canon(&out);
-        out.is_some() && out == canon(&self.root)
+        super::export_stage::out_is_root(&self.root, &self.out_dir)
+    }
+
+    /// The output directory, absolute.
+    fn absolute_out_dir(&self) -> PathBuf {
+        super::export_stage::absolute_out_dir(&self.root, &self.out_dir)
+    }
+
+    /// Where an export runs: `<out>.export`, or None when the output
+    /// directory is the project itself (`super::export_stage`).
+    fn export_staging(&self) -> Option<PathBuf> {
+        super::export_stage::staging_dir(&self.root, &self.out_dir)
     }
 
     /// pdflatex's command line for the job (without argv[0]).
@@ -1509,7 +1513,18 @@ fn start_export(
     form_state: bool,
 ) -> Result<Running, String> {
     let id = req.int_field("id").ok_or("COMPILE needs an integer id")?;
-    let job = Job::parse(req, conn)?;
+    let mut job = Job::parse(req, conn)?;
+    if let Some(staging) = job.export_staging() {
+        super::export_stage::stage(&job.absolute_out_dir(), &staging, &job.jobname).map_err(
+            |e| {
+                format!(
+                    "cannot prepare the export directory {}: {e}",
+                    staging.display()
+                )
+            },
+        )?;
+        job.out_dir = staging;
+    }
     let have_fonts = have_fonts(req);
     let font_formats = font_formats(req);
     let argv = job.argv();

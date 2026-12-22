@@ -12,6 +12,18 @@
 //!   the entry's `.enc` file or with the program's built-in encoding; the
 //!   resource is Classic's `type1` resource (spec §5.1), with the same key.
 //!
+//!   A map entry naming a TrueType file (`.ttf`) makes a `truetype`
+//!   resource drawn by that file with the entry's `.enc` names (or, with
+//!   none, the file's Mac Roman `cmap`), written as xdvipdfmx writes it
+//!   ([`super::ttsimple`]). One naming an OpenType (CFF) file makes an
+//!   `opentype` resource with the encoding's names, written as xdvipdfmx's
+//!   `Type1C` font ([`super::cffsimple`]).
+//!
+//!   A TFM font with no Type 1 program (no map entry and no VF file, or
+//!   the program not found) is drawn from its PK bitmaps as a Type 3 font,
+//!   as xdvipdfmx draws it ([`super::pkfont`]); its resource is Classic's
+//!   `type3` one.
+//!
 //! * A **virtual font** is a TFM font with no map entry and a VF file
 //!   ([`super::vf`], dvipdfm-x's `vf.c`). It has no resource of its own:
 //!   each of its characters is a packet of DVI commands in the fonts its
@@ -20,9 +32,9 @@
 //!   virtual fonts again.
 //!
 //! A font that cannot be drawn this way (a TFM font without a map entry,
-//! program or VF file, a VF file that cannot be read, a native font file
-//! that cannot be read) gets a resource with a `problem` (spec §5.1), and
-//! the pages using it are flagged INCOMPLETE.
+//! program, VF file or PK file, a VF file that cannot be read, a native
+//! font file that cannot be read) gets a resource with a `problem` (spec
+//! §5.1), and the pages using it are flagged INCOMPLETE.
 
 use super::agl::Agl;
 use super::fontmap::{enc_name, parse_enc, FontMap, MapIndex};
@@ -94,6 +106,10 @@ pub fn face_key(sha: &[u8; 32], index: u32) -> [u8; 32] {
 
 /// A font file's signature when read, its bytes and their SHA-256.
 type Program = (StatSig, Arc<Vec<u8>>, [u8; 32]);
+
+/// A map entry's `.enc` file: its glyph names, and its file name and
+/// `/Name` (as [`ResKind::Type1`]'s `enc`).
+type MapEncoding = (Vec<Vec<u8>>, Arc<(Vec<u8>, Vec<u8>)>);
 
 impl FontCache {
     /// The index of the map file at `path`.
@@ -264,7 +280,9 @@ pub struct Loaded {
     pub vf: Option<usize>,
     /// A font a virtual font names: its TFM file's fix words, which its
     /// characters advance by (the engine has the metrics of the XDV
-    /// stream's own fonts only).
+    /// stream's own fonts only). A TFM font of the XDV stream: its TFM
+    /// file too, whose widths dvi.c's `dvi_set` scales by `sqxfw` to move
+    /// dvipdfmx's `h` (which can differ from TeX's scaling by a unit).
     pub tfm: Option<Arc<Tfm>>,
     /// Why its glyphs cannot be drawn, if they cannot.
     pub problem: Option<String>,
@@ -338,6 +356,48 @@ pub enum ResKind {
         extend: i32,
         tfm: Vec<u8>,
     },
+    /// A TFM font drawn from its PK bitmaps as a Type 3 font
+    /// ([`super::pkfont`]); the resource's program is the display list's
+    /// Type 3 bitmap program.
+    Pk {
+        /// The PK file.
+        pk: Arc<Vec<u8>>,
+        /// The size in big points (xdvipdfmx's `font_scale`).
+        point_size: f64,
+        /// The map's `.enc` file's glyph names (xdvipdfmx names the glyph
+        /// procedures with them).
+        encoding: Option<Arc<Vec<Vec<u8>>>>,
+        /// The `.enc` file as the map names it and its `/Name`, as for
+        /// [`ResKind::Type1`]'s `enc`: `pdf_close_fonts` gives the Type 3
+        /// font that file's shared `/Encoding` and ToUnicode.
+        enc: Option<Arc<(Vec<u8>, Vec<u8>)>>,
+    },
+    /// A TrueType program for a TFM font (xdvipdfmx's simple `TrueType`
+    /// font, [`super::ttsimple`]).
+    TrueType {
+        path: String,
+        /// The font's own PostScript name (`tt_get_ps_fontname`).
+        ps_name: String,
+        /// The map's `.enc` file's names (`None`: the font's Mac Roman
+        /// `cmap`), and the file and its `/Name` as for `Type1`.
+        encoding: Option<Arc<Vec<Vec<u8>>>>,
+        enc: Option<Arc<(Vec<u8>, Vec<u8>)>>,
+        slant: i32,
+        extend: i32,
+    },
+    /// An OpenType (CFF) program for a TFM font (xdvipdfmx's `Type1C`
+    /// font, [`super::cffsimple`]).
+    Type1C {
+        path: String,
+        /// The CFF's font name (its Name INDEX).
+        ps_name: String,
+        /// The map's `.enc` names, else the CFF's own encoding's.
+        encoding: Arc<Vec<Vec<u8>>>,
+        /// For an `.enc` file, as for `Type1`.
+        enc: Option<Arc<(Vec<u8>, Vec<u8>)>>,
+        slant: i32,
+        extend: i32,
+    },
     /// Not drawable (see `problem` in its JSON).
     Missing,
 }
@@ -372,6 +432,32 @@ pub struct Fonts {
     faces: HashMap<[u8; 32], Arc<FaceData>>,
     /// How many virtual fonts are being read, each for the one before.
     vf_loading: usize,
+    /// xdvipdfmx's resource names (`F{n}`) by resource, see
+    /// [`Fonts::select`].
+    names: HashMap<u16, u32>,
+    dpx_selected: std::collections::HashSet<i32>,
+    /// dvipdfmx's `loaded_fonts` index of each DVI font selected.
+    dpx_loaded: HashMap<i32, u32>,
+    dpx_idents: std::collections::HashSet<Vec<u8>>,
+    /// dvipdfmx's device font of each DVI font, numbered by font map key.
+    dev_idents: HashMap<Vec<u8>, u32>,
+    dev_font: HashMap<i32, u32>,
+    dpx_count: u32,
+    /// How many fonts dvipdfmx's `loaded_fonts` has.
+    dpx_loaded_n: u32,
+    /// The virtual fonts located ([`Fonts::vfs`] places), and the device
+    /// fonts of their own fonts, by place in [`Fonts::located`].
+    dpx_vfs: HashSet<usize>,
+    dev_located: HashMap<usize, u32>,
+    /// PDF fonts that are not one resource each (see [`Fonts::pdf_font`]):
+    /// a resource drawn as another's font (a simple font of the same
+    /// program and encoding, `create_font_alias`), ...
+    pdf_alias: HashMap<u16, u16>,
+    /// ... and the TrueType fonts of one resource's other font map keys,
+    /// by device font: id [`VARIANT`]` | i` is `variants[i]`, its resource
+    /// and its name's number.
+    dev_variant: HashMap<u32, u16>,
+    variants: Vec<(u16, u32)>,
 }
 
 /// dvi.c's `VF_NESTING_MAX`: how deep a virtual font's character may be
@@ -389,6 +475,10 @@ fn find_suffixed(name: &str, suffix: &str, format: Format) -> Option<String> {
     flashtex_engine::system::find_file(name, format)
 }
 
+/// The bit of a PDF font id ([`Fonts::pdf_font`]) that is not a resource:
+/// a TrueType font map key's own font of a resource.
+pub const VARIANT: u16 = 0x8000;
+
 impl Fonts {
     /// Define DVI font `k`; a redefinition with the same parameters keeps
     /// the existing entry.
@@ -396,12 +486,260 @@ impl Fonts {
         if self.defined.get(&k).is_some_and(|l| l.def == def) {
             return;
         }
-        let loaded = match &def {
+        let mut loaded = match &def {
             FontDef::Native(n) => self.load_native(n),
             FontDef::Tfm(t) => self.load_tfm(t),
         };
+        if let (FontDef::Tfm(t), None) = (&def, &loaded.tfm) {
+            loaded.tfm = self.tfm_file(&t.name).ok();
+        }
         let loaded = Loaded { def, ..loaded };
         self.defined.insert(k, loaded);
+    }
+
+    /// Font `k`'s device font (`pdf_dev_locate_font`'s, by font map key):
+    /// DVI fonts of two TFMs aliasing one resource are two.
+    pub fn dev_font(&self, k: FontRef) -> u32 {
+        match k {
+            FontRef::Dvi(k) => self
+                .dev_font
+                .get(&k)
+                .copied()
+                .unwrap_or(u32::MAX - k as u32),
+            FontRef::Located(i) => self
+                .dev_located
+                .get(&i)
+                .copied()
+                .unwrap_or((u32::MAX / 2).wrapping_sub(i as u32)),
+        }
+    }
+
+    /// Font `k`'s index in dvipdfmx's `loaded_fonts` (the order in which
+    /// fonts were located: a DVI font when it is first selected, a virtual
+    /// font's own fonts right after it).
+    pub fn loaded_index(&self, k: FontRef) -> Option<u32> {
+        match k {
+            FontRef::Dvi(k) => self.dpx_loaded.get(&k).copied(),
+            FontRef::Located(_) => None,
+        }
+    }
+
+    /// DVI font `k` is selected (`fnt`). xdvipdfmx loads a font when it is
+    /// first selected (dvi.c's `do_fnt`) and names it by its place in its
+    /// font cache (`pdf_font_resource_name`): a Type 0 font takes two
+    /// places, its CIDFont's and its own, a simple font one, and a simple
+    /// font another identifier finds already loaded (another TFM of the
+    /// same program and encoding) one place for its alias, keeping the
+    /// first's name. A virtual font's own fonts are located when it is
+    /// (vf.c's `read_a_font_def`), after its own place in `loaded_fonts`.
+    pub fn select(&mut self, k: i32) {
+        if !self.dpx_selected.insert(k) {
+            return;
+        }
+        self.dpx_loaded.insert(k, self.dpx_loaded_n);
+        self.dpx_loaded_n += 1;
+        let Some(l) = self.defined.get(&k) else {
+            return;
+        };
+        if l.problem.is_some() {
+            return;
+        }
+        if let Some(v) = l.vf {
+            self.select_vf(v);
+            return;
+        }
+        self.locate_dev(FontRef::Dvi(k));
+    }
+
+    /// vf.c's `vf_locate_font` the first time virtual font `v` is located
+    /// (at its size): `dvi_locate_font` for each font its file defines.
+    fn select_vf(&mut self, v: usize) {
+        if !self.dpx_vfs.insert(v) {
+            return;
+        }
+        let Some(vf) = self.vfs.get(v).cloned() else {
+            return;
+        };
+        for &(_, id) in &vf.dev {
+            // its own place in `loaded_fonts`
+            self.dpx_loaded_n += 1;
+            let Some(l) = self.located.get(id) else {
+                continue;
+            };
+            if l.problem.is_some() {
+                continue;
+            }
+            match l.vf {
+                Some(sub) => self.select_vf(sub),
+                None => self.locate_dev(FontRef::Located(id)),
+            }
+        }
+    }
+
+    /// `pdf_dev_locate_font` (or `dvi_locate_native_font`) for font `k`:
+    /// its device font, and its name's number the first time its
+    /// identifier is located.
+    fn locate_dev(&mut self, k: FontRef) {
+        let Some(l) = self.font(k) else {
+            return;
+        };
+        let res = l.res;
+        // `dvi_locate_native_font`'s font map key, or the TFM's name (a
+        // PK font's at its size: `pdf_dev_locate_font` looks a bitmap font
+        // up again at another size)
+        let (ident, composite) = match &l.def {
+            FontDef::Native(n) => {
+                let mut id = n.path.clone();
+                let v = n.flags & XDV_FLAG_VERTICAL != 0;
+                id.extend_from_slice(
+                    format!(
+                        "/{}/{}/{}/{}/{}",
+                        n.index,
+                        if v { 'V' } else { 'H' },
+                        n.extend.unwrap_or(0x10000),
+                        n.slant.unwrap_or(0),
+                        n.embolden.unwrap_or(0)
+                    )
+                    .as_bytes(),
+                );
+                (id, true)
+            }
+            FontDef::Tfm(t) => {
+                let mut id = t.name.clone();
+                let pk = self
+                    .resource(res)
+                    .is_some_and(|r| matches!(r.kind, ResKind::Pk { .. }));
+                if pk {
+                    id.extend_from_slice(format!("@{}", t.size).as_bytes());
+                }
+                (id, false)
+            }
+        };
+        let cff = match &l.def {
+            FontDef::Native(n) => {
+                composite && self.names.contains_key(&res) && is_cff(&n.path, n.index)
+            }
+            FontDef::Tfm(_) => false,
+        };
+        // `pdf_dev_locate_font`'s font: one per font map key (and size)
+        let n = self.dev_idents.len() as u32;
+        let dev = *self.dev_idents.entry(ident.clone()).or_insert(n);
+        match k {
+            FontRef::Dvi(k) => self.dev_font.insert(k, dev),
+            FontRef::Located(i) => self.dev_located.insert(i, dev),
+        };
+        if !self.dpx_idents.insert(ident) {
+            return;
+        }
+        if cff {
+            // A CFF font differing in `extend`, `slant` or `embolden`:
+            // `pdf_font_cidfont_lookup_cache` finds its CIDFont (it only
+            // tells TrueType ones apart), so the Type 0 font is an alias
+            // (one place, the first's name).
+            self.dpx_count += 1;
+        } else if composite {
+            // A new CIDFont and its Type 0 font. A TrueType font differing
+            // in `extend`, `slant` or `embolden` is a font of its own (its
+            // CIDFont is never found again with an Identity CMap), drawn
+            // by this device font.
+            if self.names.contains_key(&res)
+                && res & VARIANT == 0
+                && self.variants.len() < VARIANT as usize
+            {
+                let id = VARIANT | self.variants.len() as u16;
+                self.variants.push((res, self.dpx_count + 1));
+                self.dev_variant.insert(dev, id);
+            } else {
+                self.names.insert(res, self.dpx_count + 1);
+            }
+            self.dpx_count += 2;
+        } else if self.names.contains_key(&res) {
+            // `create_font_alias`
+            self.dpx_count += 1;
+        } else if let Some(first) = self.simple_font_of(res) {
+            // the same program and encoding as a font loaded before (a
+            // slanted or extended TFM of an upright one):
+            // `pdf_font_load_font` finds that font and makes an alias,
+            // which draws with the first's font and name
+            self.pdf_alias.insert(res, first);
+            self.dpx_count += 1;
+        } else {
+            self.names.insert(res, self.dpx_count);
+            self.dpx_count += 1;
+        }
+    }
+
+    /// A simple font resource with a name whose program and encoding are
+    /// resource `res`'s (`pdf_font_load_font` compares the font file and
+    /// the encoding of a Type 1, Type1C or TrueType font, not `slant` or
+    /// `extend`).
+    fn simple_font_of(&self, res: u16) -> Option<u16> {
+        type Key<'a> = (
+            u8,
+            &'a String,
+            Option<&'a Arc<Vec<Vec<u8>>>>,
+            Option<&'a Arc<(Vec<u8>, Vec<u8>)>>,
+        );
+        let key = |r: u16| -> Option<Key<'_>> {
+            match &self.resource(r)?.kind {
+                ResKind::Type1 {
+                    path,
+                    encoding,
+                    enc,
+                    ..
+                } => Some((0, path, Some(encoding), enc.as_ref())),
+                ResKind::Type1C {
+                    path,
+                    encoding,
+                    enc,
+                    ..
+                } => Some((1, path, Some(encoding), enc.as_ref())),
+                ResKind::TrueType {
+                    path,
+                    encoding,
+                    enc,
+                    ..
+                } => Some((2, path, encoding.as_ref(), enc.as_ref())),
+                _ => None,
+            }
+        };
+        let want = key(res)?;
+        let mut named: Vec<u16> = self.names.keys().copied().collect();
+        named.sort_unstable_by_key(|r| self.names[r]);
+        named.into_iter().find(|&r| key(r) == Some(want))
+    }
+
+    /// The PDF font that draws a glyph of resource `res` through device
+    /// font `dev` ([`super::doc::DevGlyph::font`]): usually `res` itself;
+    /// another resource whose font it is an alias of; or, for a TrueType
+    /// font map key other than the resource's first, its own font
+    /// ([`VARIANT`]).
+    pub fn pdf_font(&self, res: u16, dev: Option<u32>) -> u16 {
+        if let Some(&v) = dev.and_then(|d| self.dev_variant.get(&d)) {
+            return v;
+        }
+        self.pdf_alias.get(&res).copied().unwrap_or(res)
+    }
+
+    /// The resource whose program and kind PDF font `id` has.
+    pub fn pdf_base(&self, id: u16) -> u16 {
+        if id & VARIANT != 0 {
+            if let Some(&(r, _)) = self.variants.get((id & !VARIANT) as usize) {
+                return r;
+            }
+        }
+        id
+    }
+
+    /// The number in resource `id`'s name (`/F{n}`): xdvipdfmx's (its own
+    /// id for a resource no page selected).
+    pub fn name(&self, id: u16) -> u32 {
+        if id & VARIANT != 0 {
+            if let Some(&(_, n)) = self.variants.get((id & !VARIANT) as usize) {
+                return n;
+            }
+        }
+        self.names.get(&id).copied().unwrap_or(id as u32)
     }
 
     pub fn get(&self, k: i32) -> Option<&Loaded> {
@@ -622,7 +960,12 @@ impl Fonts {
                     descent: 0,
                     advances: Arc::new(Vec::new()),
                 },
-                Ok(None) => self.missing(&tfm, format!("TFM font {tfm}: no font map entry")),
+                // pdf_font_findresource's last resort for a font with no
+                // map entry: its PK bitmaps (pdffont.c)
+                Ok(None) => {
+                    let why = format!("TFM font {tfm}: no font map entry");
+                    self.load_pk(t, &tfm, &tfm, None, why)
+                }
                 Err(e) => self.missing(&tfm, format!("TFM font {tfm}: its virtual font: {e}")),
             };
         }
@@ -745,7 +1088,8 @@ impl Fonts {
     fn load_physical(&mut self, t: &TfmDef) -> Loaded {
         let tfm = String::from_utf8_lossy(&t.name).into_owned();
         let Some(e) = self.font_map().get(&t.name) else {
-            return self.missing(&tfm, format!("TFM font {tfm}: no font map entry"));
+            let why = format!("TFM font {tfm}: no font map entry");
+            return self.load_pk(t, &tfm, &tfm, None, why);
         };
         let Some(ff) = e
             .font_file
@@ -759,34 +1103,20 @@ impl Fonts {
         };
         let is_t1 = ff.ends_with(".pfb") || ff.ends_with(".pfa") || !ff.contains('.');
         if !is_t1 {
-            return self.missing(&tfm, format!("TFM font {tfm}: {ff} is not a Type 1 font"));
+            return self.load_truetype(t, &tfm, &e, &ff);
         }
         let Some(path) = flashtex_engine::system::find_file(&ff, Format::Type1) else {
-            return self.missing(&tfm, format!("TFM font {tfm}: cannot find {ff}"));
+            let names = map_encoding(&e).ok().flatten();
+            let why = format!("TFM font {tfm}: cannot find {ff}");
+            return self.load_pk(t, &tfm, &ff, names, why);
         };
         let Some((program, sha)) = self.read_program(&path) else {
             return self.missing(&tfm, format!("TFM font {tfm}: cannot read {path}"));
         };
-        let (names, enc): (Vec<Vec<u8>>, _) = match &e.enc_file {
-            Some(file) => {
-                let enc = String::from_utf8_lossy(file).into_owned();
-                let data = flashtex_engine::system::find_file(&enc, Format::Enc)
-                    .and_then(|p| std::fs::read(p).ok());
-                match data.as_deref().and_then(parse_enc) {
-                    Some(n) => {
-                        // (no `/Name`: a NULL xdvipdfmx would crash on; the file's)
-                        let name = data
-                            .as_deref()
-                            .and_then(enc_name)
-                            .unwrap_or_else(|| file.clone());
-                        (n, Some(Arc::new((file.clone(), name))))
-                    }
-                    None => {
-                        return self.missing(&tfm, format!("TFM font {tfm}: cannot read {enc}"))
-                    }
-                }
-            }
-            None => (builtin_encoding(&program), None),
+        let (names, enc): (Vec<Vec<u8>>, _) = match map_encoding(&e) {
+            Ok(Some((n, enc))) => (n, Some(enc)),
+            Ok(None) => (builtin_encoding(&program), None),
+            Err(enc) => return self.missing(&tfm, format!("TFM font {tfm}: cannot read {enc}")),
         };
         let mut h = Sha256::new();
         h.update(b"display-list-v3 font\0");
@@ -861,6 +1191,351 @@ impl Fonts {
             advances: Arc::new(Vec::new()),
         }
     }
+}
+
+/// The map entry's `.enc` file: its 256 glyph names, and the file as the
+/// map names it with the encoding's `/Name` (`ResKind::Type1`'s `enc`);
+/// `Ok(None)` for none, `Err(file)` for one that cannot be read.
+#[allow(clippy::type_complexity)]
+fn map_encoding(
+    e: &super::fontmap::MapEntry,
+) -> Result<Option<(Vec<Vec<u8>>, Arc<(Vec<u8>, Vec<u8>)>)>, String> {
+    let Some(file) = &e.enc_file else {
+        return Ok(None);
+    };
+    let enc = String::from_utf8_lossy(file).into_owned();
+    let data =
+        flashtex_engine::system::find_file(&enc, Format::Enc).and_then(|p| std::fs::read(p).ok());
+    let names = data.as_deref().and_then(parse_enc).ok_or(enc)?;
+    // (no `/Name`: a NULL xdvipdfmx would crash on; the file's)
+    let name = data
+        .as_deref()
+        .and_then(enc_name)
+        .unwrap_or_else(|| file.clone());
+    Ok(Some((names, Arc::new((file.clone(), name)))))
+}
+
+impl Fonts {
+    /// A TFM font whose map entry names a font file that is not Type 1:
+    /// pdffont.c's next tries for a simple font. An OpenType (CFF) file
+    /// is a `Type1C` font ([`super::cffsimple`]), a TrueType file
+    /// (`pdf_font_open_truetype`, [`super::ttsimple`]) a `TrueType` one;
+    /// anything else falls to the PK bitmaps.
+    fn load_truetype(
+        &mut self,
+        t: &TfmDef,
+        tfm: &str,
+        e: &super::fontmap::MapEntry,
+        ff: &str,
+    ) -> Loaded {
+        // pdf_font_open_type1c: the file as an OpenType font, else as a
+        // TrueType one, if it is a CFF font
+        let otf = flashtex_engine::system::find_file(ff, Format::OpenType)
+            .or_else(|| flashtex_engine::system::find_file(ff, Format::TrueType))
+            .and_then(|path| Some((self.read_program(&path)?, path)))
+            .filter(|((program, _), _)| super::cffsimple::open(program, 0).is_some());
+        if let Some(((program, sha), path)) = otf {
+            return self.load_type1c(t, tfm, e, program, sha, path);
+        }
+        let found = flashtex_engine::system::find_file(ff, Format::TrueType)
+            .and_then(|path| Some((self.read_program(&path)?, path)))
+            .filter(|((program, _), _)| super::ttsimple::is_truetype(program, 0));
+        let Some(((program, sha), path)) = found else {
+            let names = map_encoding(e).ok().flatten();
+            let why = format!("TFM font {tfm}: cannot find {ff} as a TrueType font");
+            return self.load_pk(t, tfm, ff, names, why);
+        };
+        let (names, enc) = match map_encoding(e) {
+            Ok(Some((n, enc))) => (Some(Arc::new(n)), Some(enc)),
+            Ok(None) => (None, None),
+            Err(enc) => return self.missing(tfm, format!("TFM font {tfm}: cannot read {enc}")),
+        };
+        let ps_name = super::ttsimple::ps_font_name(&program, 0).map_or_else(
+            || ff.to_string(),
+            |n| String::from_utf8_lossy(&n).into_owned(),
+        );
+        let mut h = Sha256::new();
+        h.update(b"display-list-v3 font\0");
+        h.update(b"truetype");
+        h.update(&[0]);
+        h.update(&sha);
+        for g in names.iter().flat_map(|n| n.iter()) {
+            h.update(g);
+            h.update(&[0]);
+        }
+        h.update(&e.slant.to_le_bytes());
+        h.update(&e.extend.to_le_bytes());
+        let key = h.finish();
+        let lossy = |b: &[u8]| Json::Str(String::from_utf8_lossy(b).into_owned());
+        let info = Json::Obj(vec![
+            ("tex_name".into(), Json::Str(tfm.to_string())),
+            ("tex_size".into(), Json::Int(t.size as i64)),
+            ("ps_name".into(), Json::Str(ps_name.clone())),
+            ("format".into(), Json::Str("truetype".into())),
+            ("file".into(), Json::Str(path.clone())),
+            ("program_sha256".into(), Json::Str(hex(&sha))),
+            ("program_bytes".into(), Json::Int(program.len() as i64)),
+            ("slant".into(), Json::Int(e.slant as i64)),
+            ("extend".into(), Json::Int(e.extend as i64)),
+            (
+                "encoding".into(),
+                names.as_ref().map_or(Json::Null, |n| {
+                    Json::Arr(n.iter().map(|g| lossy(g)).collect())
+                }),
+            ),
+        ]);
+        let res = self.add(
+            key,
+            info,
+            program,
+            ResKind::TrueType {
+                path,
+                ps_name,
+                encoding: names,
+                enc,
+                slant: e.slant,
+                extend: e.extend,
+            },
+        );
+        Loaded {
+            def: FontDef::Tfm(t.clone()),
+            res,
+            vf: None,
+            tfm: None,
+            problem: None,
+            upm: 1000,
+            ascent: 0,
+            descent: 0,
+            advances: Arc::new(Vec::new()),
+        }
+    }
+
+    /// An OpenType (CFF) file for a TFM font: `Type1C`, drawn with the
+    /// map's `.enc` names, else the CFF's own encoding (which xdvipdfmx
+    /// cannot read when it is a predefined one: no font then).
+    fn load_type1c(
+        &mut self,
+        t: &TfmDef,
+        tfm: &str,
+        e: &super::fontmap::MapEntry,
+        program: Arc<Vec<u8>>,
+        sha: [u8; 32],
+        path: String,
+    ) -> Loaded {
+        let Some((cff, name)) = super::cffsimple::open(&program, 0) else {
+            return self.missing(tfm, format!("TFM font {tfm}: {path} is not a CFF font"));
+        };
+        let (names, enc) = match map_encoding(e) {
+            Ok(Some((n, enc))) => (n, Some(enc)),
+            Ok(None) => match super::cffsimple::builtin_encoding(cff) {
+                Some(n) => (n, None),
+                None => {
+                    return self.missing(
+                        tfm,
+                        format!("TFM font {tfm}: {path} has a predefined CFF encoding"),
+                    )
+                }
+            },
+            Err(enc) => return self.missing(tfm, format!("TFM font {tfm}: cannot read {enc}")),
+        };
+        let ps_name = String::from_utf8_lossy(&name).into_owned();
+        let mut h = Sha256::new();
+        h.update(b"display-list-v3 font\0");
+        h.update(b"opentype");
+        h.update(&[0]);
+        h.update(&sha);
+        for g in &names {
+            h.update(g);
+            h.update(&[0]);
+        }
+        h.update(&e.slant.to_le_bytes());
+        h.update(&e.extend.to_le_bytes());
+        let key = h.finish();
+        let lossy = |b: &[u8]| Json::Str(String::from_utf8_lossy(b).into_owned());
+        let info = Json::Obj(vec![
+            ("tex_name".into(), Json::Str(tfm.to_string())),
+            ("tex_size".into(), Json::Int(t.size as i64)),
+            ("ps_name".into(), Json::Str(ps_name.clone())),
+            ("format".into(), Json::Str("opentype".into())),
+            ("file".into(), Json::Str(path.clone())),
+            ("program_sha256".into(), Json::Str(hex(&sha))),
+            ("program_bytes".into(), Json::Int(program.len() as i64)),
+            ("slant".into(), Json::Int(e.slant as i64)),
+            ("extend".into(), Json::Int(e.extend as i64)),
+            (
+                "encoding".into(),
+                Json::Arr(names.iter().map(|g| lossy(g)).collect()),
+            ),
+        ]);
+        let res = self.add(
+            key,
+            info,
+            program,
+            ResKind::Type1C {
+                path,
+                ps_name,
+                encoding: Arc::new(names),
+                enc,
+                slant: e.slant,
+                extend: e.extend,
+            },
+        );
+        Loaded {
+            def: FontDef::Tfm(t.clone()),
+            res,
+            vf: None,
+            tfm: None,
+            problem: None,
+            upm: 1000,
+            ascent: 0,
+            descent: 0,
+            advances: Arc::new(Vec::new()),
+        }
+    }
+
+    /// pdffont.c's last resort for a simple font, `pdf_font_open_pkfont`:
+    /// the PK file of `ident` (the map's font file, or the TFM name) at
+    /// pkfont.c's `truedpi`, found as `kpse_find_glyph` finds it (mktexpk
+    /// may make it); `problem` if there is none.
+    fn load_pk(
+        &mut self,
+        t: &TfmDef,
+        tfm: &str,
+        ident: &str,
+        encoding: Option<MapEncoding>,
+        problem: String,
+    ) -> Loaded {
+        let (encoding, enc) = match encoding {
+            Some((names, enc)) => (Some(names), Some(enc)),
+            None => (None, None),
+        };
+        // dvi.c's `font_scale`: the size in big points (XeTeX's num/den)
+        let dvi2pts = 25_400_000.0 / 473_628_672.0 * (72.0 / 254_000.0);
+        let point_size = t.size as f64 * dvi2pts;
+        if point_size <= 0.0 {
+            return self.missing(tfm, problem);
+        }
+        let design = flashtex_engine::system::find_file(ident, Format::Tfm)
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|d| super::pkfont::tfm_design_size(&d));
+        let dpi = design.map_or(super::pkfont::BASE_DPI, |d| {
+            super::pkfont::true_dpi(point_size, d)
+        });
+        // (`dpx_open_pk_font_at` drops a `.pfb` suffix)
+        let name = match ident.len().checked_sub(4) {
+            Some(k) if ident.is_char_boundary(k) && ident[k..].eq_ignore_ascii_case(".pfb") => {
+                &ident[..k]
+            }
+            _ => ident,
+        };
+        flashtex_engine::system::pk_init(super::pkfont::BASE_DPI, None);
+        let Some(g) = flashtex_engine::system::find_pk(name, dpi) else {
+            return self.missing(tfm, problem);
+        };
+        let path = g.path.to_string_lossy().into_owned();
+        let Some((pk, sha)) = self.read_program(&path) else {
+            return self.missing(tfm, problem);
+        };
+        // the display list's Type 3 bitmap program (§5.1.1), as the pdfTeX
+        // engine's resource has it
+        let Some(program) =
+            flashtex_engine::pdftex::writet3::type3_bitmap_program(pk.as_ref().clone())
+        else {
+            return self.missing(tfm, format!("TFM font {tfm}: {path} is not a PK file"));
+        };
+        let scale = 0.001 * (72.0 * 1000.0 / super::pkfont::BASE_DPI as f64 / point_size);
+        let matrix = format!(
+            "{} 0 0 {} 0 0",
+            super::num::fmt_num(scale, 8),
+            super::num::fmt_num(scale, 8)
+        );
+        let mut h = Sha256::new();
+        h.update(b"display-list-v3 font\0");
+        h.update(b"type3");
+        h.update(&[0]);
+        h.update(&sha);
+        for g in encoding.iter().flatten() {
+            h.update(g);
+            h.update(&[0]);
+        }
+        h.update(b"\0matrix\0");
+        h.update(matrix.as_bytes());
+        let key = h.finish();
+        let lossy = |b: &[u8]| Json::Str(String::from_utf8_lossy(b).into_owned());
+        let info = Json::Obj(vec![
+            ("tex_name".into(), Json::Str(tfm.to_string())),
+            ("tex_size".into(), Json::Int(t.size as i64)),
+            ("ps_name".into(), Json::Str(String::new())),
+            ("format".into(), Json::Str("type3".into())),
+            ("file".into(), Json::Str(path.clone())),
+            ("program_sha256".into(), Json::Str(hex(&sha256(&program)))),
+            ("program_bytes".into(), Json::Int(program.len() as i64)),
+            ("slant".into(), Json::Int(0)),
+            ("extend".into(), Json::Int(0)),
+            ("font_matrix".into(), Json::Str(matrix)),
+            (
+                "encoding".into(),
+                encoding
+                    .as_ref()
+                    .map(|n| Json::Arr(n.iter().map(|g| lossy(g)).collect()))
+                    .unwrap_or(Json::Null),
+            ),
+            ("dpi".into(), Json::Int(g.dpi as i64)),
+        ]);
+        let res = self.add(
+            key,
+            info,
+            Arc::new(program),
+            ResKind::Pk {
+                pk,
+                point_size,
+                encoding: encoding.map(Arc::new),
+                enc,
+            },
+        );
+        Loaded {
+            def: FontDef::Tfm(t.clone()),
+            res,
+            vf: None,
+            tfm: None,
+            problem: None,
+            upm: 1000,
+            ascent: 0,
+            descent: 0,
+            advances: Arc::new(Vec::new()),
+        }
+    }
+}
+
+/// Whether the font `path` (face `index` of a collection) has CFF outlines
+/// (an `OTTO` sfnt).
+fn is_cff(path: &[u8], index: u32) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(p) = std::str::from_utf8(path) else {
+        return false;
+    };
+    let Ok(mut f) = std::fs::File::open(p) else {
+        return false;
+    };
+    let mut tag = [0u8; 4];
+    if f.read_exact(&mut tag).is_err() {
+        return false;
+    }
+    if &tag == b"ttcf" {
+        let mut off = [0u8; 4];
+        if f.seek(SeekFrom::Start(12 + 4 * index as u64)).is_err()
+            || f.read_exact(&mut off).is_err()
+        {
+            return false;
+        }
+        if f.seek(SeekFrom::Start(u32::from_be_bytes(off) as u64))
+            .is_err()
+            || f.read_exact(&mut tag).is_err()
+        {
+            return false;
+        }
+    }
+    &tag == b"OTTO"
 }
 
 /// A Type 1 program's built-in encoding (its clear-text `/Encoding`), as

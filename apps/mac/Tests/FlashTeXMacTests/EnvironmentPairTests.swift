@@ -134,6 +134,29 @@ final class EnvironmentPairTests: XCTestCase {
         XCTAssertEqual(model.navigationNote, "“no way” is not an environment name.")
     }
 
+    /// #2751: Wrap in Environment on a CRLF file writes CRLF lines.
+    func testWrapInEnvironmentKeepsACRLFFileCRLF() {
+        let text = "one\r\ntwo\r\nthree\r\n" as NSString
+        let wrap = EditorNavigation.wrap(selection: NSRange(location: 0, length: ("one\r\ntwo\r\n" as NSString).length), in: text,
+                                         environment: "center", indentUnit: "  ")
+        let out = text.replacingCharacters(in: wrap.range, with: wrap.replacement)
+        XCTAssertEqual(Self.bareLineFeeds(out), 0, out.debugDescription)
+        XCTAssertTrue(out.hasPrefix("\\begin{center}\r\n"), out.debugDescription)
+        XCTAssertTrue(out.hasSuffix("\\end{center}\r\nthree\r\n"), out.debugDescription)
+        XCTAssertEqual((out as NSString).substring(with: NSRange(location: wrap.selection.location, length: 3)), "one")
+        // An empty selection on a CRLF line, and an LF file unchanged.
+        let empty = EditorNavigation.wrap(selection: NSRange(location: 5, length: 0), in: text, environment: "center", indentUnit: "  ")
+        XCTAssertEqual(Self.bareLineFeeds(text.replacingCharacters(in: empty.range, with: empty.replacement)), 0)
+        let lf = EditorNavigation.wrap(selection: NSRange(location: 0, length: 8), in: "one\ntwo\nthree\n", environment: "center", indentUnit: "")
+        XCTAssertFalse(lf.replacement.contains("\r"))
+    }
+
+    static func bareLineFeeds(_ s: String) -> Int {
+        var n = 0, previous: UInt16 = 0
+        for u in s.utf16 { if u == 0x0A, previous != 0x0D { n += 1 }; previous = u }
+        return n
+    }
+
     // MARK: hosted editor
 
     final class Probe { var coordinator: SourceEditorView.Coordinator? }
@@ -192,6 +215,30 @@ final class EnvironmentPairTests: XCTestCase {
         XCTAssertNil(tv.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: 27, effectiveRange: nil))
     }
 
+    /// #2751: Return and the auto-closed `\end` on a CRLF file write CRLF;
+    /// Return at a line's end used to split its `\r\n` off onto the new line.
+    func testReturnOnACRLFFileWritesCRLF() async throws {
+        let model = ShellModel()
+        let doc = "\\begin{document}\r\nBeta line.\r\n\\end{document}\r\n"
+        model.updateActiveText(doc)
+        let (window, tv, co) = try await host(model)
+        defer { window.orderOut(nil) }
+        let endOfBeta = ("\\begin{document}\r\nBeta line." as NSString).length
+        tv.setSelectedRange(NSRange(location: endOfBeta, length: 0))
+        XCTAssertTrue(co.insertNewline(in: tv), "a plain Return on a CRLF line is written as CRLF, not left to AppKit's \\n")
+        tv.insertText("Gamma line.", replacementRange: tv.selectedRange())
+        XCTAssertTrue(co.insertNewline(in: tv))
+        tv.insertText("\\begin{itemize}", replacementRange: tv.selectedRange())
+        XCTAssertTrue(co.insertNewline(in: tv))
+        XCTAssertEqual(Self.bareLineFeeds(tv.string), 0, tv.string.debugDescription)
+        XCTAssertTrue(tv.string.hasPrefix("\\begin{document}\r\nBeta line.\r\nGamma line.\r\n\\begin{itemize}\r\n"), tv.string.debugDescription)
+        // An LF file still gets AppKit's plain Return.
+        model.updateActiveText("a\nb\n")
+        try await Task.sleep(nanoseconds: 50_000_000)
+        tv.setSelectedRange(NSRange(location: 1, length: 0))
+        XCTAssertFalse(co.insertNewline(in: tv))
+    }
+
     func testWrapThroughTheEditorIsOneUndoStepWithTheCaretAtTheBody() async throws {
         let model = ShellModel()
         model.updateActiveText("one\ntwo\n")
@@ -223,7 +270,7 @@ final class EnvironmentPairTests: XCTestCase {
         XCTAssertEqual(AccessibilityCommand.selectEnvironment.entry.shortcuts, ["⌘⇧A"])
         XCTAssertEqual(AccessibilityCommand.wrapInEnvironment.entry.shortcuts, ["⌘⇧W"])
         XCTAssertEqual(AccessibilityCommand.changeEnvironment.entry.shortcuts, ["⌃⌘E"])
-        XCTAssertEqual(AccessibilityCommand.renameSymbol.entry.shortcuts, ["⌥⇧R"])
+        XCTAssertEqual(AccessibilityCommand.renameSymbol.entry.shortcuts, ["⌘⇧R"])
         XCTAssertEqual(CommandPaletteModel.rows(matching: "wrap").first?.id, .wrapInEnvironment)
         XCTAssertEqual(CommandPaletteModel.rows(matching: "change environment").first?.id, .changeEnvironment)
         XCTAssertEqual(CommandPaletteModel.rows(matching: "rename symbol").first?.id, .renameSymbol)

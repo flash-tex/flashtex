@@ -33,7 +33,7 @@ use crate::statediff::{ScalarSlot, WordDiff};
 use crate::system::Stream;
 use flashtex_engine::arena::{Branch, CheckpointId, ChunkDiff, CHUNK_BYTES};
 use flashtex_engine::system::ReadLog;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -49,6 +49,12 @@ pub struct OldPage {
     pub reads: (usize, usize, usize),
     /// READ-TRACK (`crate::dormant`): its record of the counts.
     pub dorm: flashtex_engine::dormant::Dorm,
+    /// The register log's length then (`PageCk::regs`).
+    pub regs: usize,
+    /// `PageCk::warns`.
+    pub warns: [u64; 2],
+    /// `PageCk::fix`.
+    pub fix: Arc<Vec<crate::regtrack::Fix>>,
 }
 
 /// An edit of a user's file: bytes `prefix..old_end` of the old text
@@ -97,6 +103,9 @@ pub struct Old {
     /// its page checkpoints), and its terminal.
     pub old_files: std::collections::HashMap<String, Arc<Vec<u8>>>,
     pub old_terminal: Arc<Vec<u8>>,
+    /// The old run's diagnostics notes (`crate::diag`), at their offsets
+    /// in `old_terminal`.
+    pub old_notes: Arc<Vec<Arc<flashtex_engine::diag::Note>>>,
     /// Where the jump went: (the claim's page, the page it went on from).
     pub jumped: Option<(usize, usize)>,
     /// Why the claim's jump was not made, if it was not.
@@ -123,6 +132,68 @@ pub struct Old {
     /// READ-TRACK (`crate::dormant`): the claim's test passed but for a
     /// dormant line; what the jump puts in, and where it goes on from.
     pub dormant: Option<crate::dormant::Jump>,
+    /// The old run's register log (`crate::regtrack`).
+    pub regs: Arc<crate::regtrack::Log>,
+    /// Its length at the restore target (where the live run's begins).
+    pub regs_from: usize,
+    /// The claim's test passed but for registers the old run does not read
+    /// (`crate::regtrack`): their new words, and where the jump goes on
+    /// from (an index into `pages`).
+    pub reg_jump: Option<(Vec<(usize, u64)>, usize)>,
+    /// Likewise for pointer values: skip registers, macros ([`PtrJump`]).
+    pub glue_jump: Option<PtrJump>,
+    /// The claim's test passed but for `history`, higher in the new run
+    /// ([`Raise`]).
+    pub raise: Option<Raise>,
+}
+
+/// `history` (xetex.web §76) only rises during a run (`begin_diagnostic`
+/// and `error` raise it to a level, and nothing reads it before the run's
+/// end but `confusion` and the fatal stops, which end the run). Where it is
+/// all that differs at the comparison point, each of the old run's later
+/// states is the new run's with its `history` at the larger of the new
+/// run's and the levels the old run raised it to since: the new run's
+/// where that is higher than the old run's (the old run's later raises are
+/// in both), else counted (`changes/history.ch`, `PageCk::warns`). The
+/// jump puts it there (`Arena::map_from`).
+#[derive(Clone, Copy, Debug)]
+pub struct Raise {
+    /// The word holding `history`, and the bit where it starts.
+    pub off: usize,
+    pub shift: u32,
+    /// The new run's level.
+    pub level: i32,
+    /// Lower than the old run's.
+    pub lower: bool,
+}
+
+impl Raise {
+    /// Word `v` with its `history` `f` of what it is.
+    fn with(&self, v: u64, f: impl Fn(i32) -> i32) -> u64 {
+        let h = f((v >> self.shift) as u32 as i32);
+        v & !(0xffff_ffffu64 << self.shift) | (h as u32 as u64) << self.shift
+    }
+
+    /// The level the old run raised `history` to between two page
+    /// checkpoints (`PageCk::warns` there).
+    pub fn raised(a: [u64; 2], b: [u64; 2]) -> i32 {
+        if b[1] != a[1] {
+            2
+        } else if b[0] != a[0] {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+impl Globals {
+    /// `history` is raised to at least `l` here (`changes/history.ch`).
+    #[inline(never)]
+    pub fn flashtex_warned(&mut self, l: i32) {
+        let k = usize::from(l >= 2);
+        self.host.warns[k] = self.host.warns[k].wrapping_add(1);
+    }
 }
 
 impl Old {
@@ -143,9 +214,17 @@ impl Old {
     /// Where the jump from old page checkpoint `i` goes on from: [`target`](Self::target),
     /// or before the old run reads a dormant line (`crate::dormant`).
     pub fn jump_target(&self, i: usize) -> usize {
-        match &self.dormant {
+        let t = match &self.dormant {
             Some(d) => self.target(i).min(d.to),
             None => self.target(i),
+        };
+        let t = match &self.reg_jump {
+            Some((_, to)) => t.min(*to),
+            None => t,
+        };
+        match &self.glue_jump {
+            Some(g) => t.min(g.to),
+            None => t,
         }
     }
 
@@ -216,7 +295,17 @@ impl Globals {
             if let Some(i) = c.pages.iter().position(|p| p.pages == pages) {
                 let t = Instant::now();
                 let mut dormant = None;
-                let r = self.conv_check(&c, i, &mut dormant);
+                let mut reg_jump = None;
+                let mut raise = None;
+                let mut glue_jump = None;
+                let r = self.conv_check(
+                    &c,
+                    i,
+                    &mut dormant,
+                    &mut reg_jump,
+                    &mut raise,
+                    &mut glue_jump,
+                );
                 let ms = t.elapsed().as_secs_f64() * 1e3;
                 if on() {
                     eprintln!("[conv] page {pages}: {r:?} ({ms:.2} ms)");
@@ -227,12 +316,32 @@ impl Globals {
                             c.pages[d.to].pages
                         );
                     }
+                    if let Some(h) = &raise {
+                        eprintln!("[conv]   history: {} from here on", h.level);
+                    }
+                    if let Some(g) = &glue_jump {
+                        eprintln!(
+                            "[conv]   {} pointer values the old run does not read: kept to page {}",
+                            g.keys.len(),
+                            c.pages[g.to].pages
+                        );
+                    }
+                    if let Some((w, to)) = &reg_jump {
+                        eprintln!(
+                            "[conv]   {} registers the old run does not read: kept to page {}",
+                            w.len(),
+                            c.pages[*to].pages
+                        );
+                    }
                 }
                 let ok = r.is_ok();
                 c.tests.push((pages, r, ms));
                 if ok {
                     c.claim = Some((pages, i));
                     c.dormant = dormant;
+                    c.reg_jump = reg_jump;
+                    c.glue_jump = glue_jump;
+                    c.raise = raise;
                     if jumps() {
                         let t = Instant::now();
                         match self.conv_jump(&mut c, i) {
@@ -358,6 +467,8 @@ impl Globals {
         let r = self.host.resident.as_ref().ok_or("not resident")?;
         let new_ck = r.pages.last().ok_or("no page checkpoint")?;
         let (new_rec, new_reads, new_opens) = (new_ck.rec.clone(), new_ck.reads, new_ck.opens);
+        let new_regs = new_ck.regs;
+        let new_warns = new_ck.warns;
         let out = self.host.out.as_ref().ok_or("no output")?;
         if out.doc.pages.len() != k || new_ck.pages != k {
             return Err("the document's pages are not the run's".into());
@@ -420,6 +531,7 @@ impl Globals {
             contents.push((p.clone(), v));
         }
         let term_delta = new_rec.terminal_len as i64 - op.rec.terminal_len as i64;
+        let notes_delta = new_rec.notes_len as i64 - op.rec.notes_len as i64;
         let reads_delta = (
             new_reads.0 as i64 - op.reads.0 as i64,
             new_reads.1 as i64 - op.reads.1 as i64,
@@ -451,11 +563,12 @@ impl Globals {
                 }
             }
             r.terminal_len = (r.terminal_len as i64 + term_delta) as usize;
+            r.notes_len = (r.notes_len as i64 + notes_delta) as usize;
             Ok(r)
         };
         let shift = |n: usize, d: i64| (n as i64 + d) as usize;
         let mut carried = vec![];
-        for p in &c.pages[i + 1..=j] {
+        for (n, p) in c.pages[i + 1..=j].iter().enumerate() {
             let rec = remap(&p.rec)?;
             carried.push(crate::ckpt::PageCk {
                 id: p.id,
@@ -469,14 +582,39 @@ impl Globals {
                 ),
                 opens: shift(p.opens, opens_delta),
                 dorm: p.dorm,
+                regs: p.regs - op.regs + new_regs,
+                warns: [0, 1].map(|k| {
+                    p.warns[k]
+                        .wrapping_sub(op.warns[k])
+                        .wrapping_add(new_warns[k])
+                }),
+                // (the pointer values the old run does not read: this
+                // run's values, `crate::regtrack::Fix`)
+                fix: match &c.glue_jump {
+                    Some(g) => Arc::new(crate::regtrack::merge_fixes(
+                        &p.fix,
+                        &g.keys,
+                        g.per.get(n).map_or(&[][..], |v| &v[..]),
+                    )),
+                    None => p.fix.clone(),
+                },
             });
         }
         let op_dorm = op.dorm;
-        let dormant_words: Vec<(usize, u64)> = c
+        let mut dormant_words: Vec<(usize, u64)> = c
             .dormant
             .as_ref()
             .map(|d| d.words.clone())
             .unwrap_or_default();
+        // (and the registers the old run does not read: `crate::regtrack`)
+        if let Some((w, _)) = &c.reg_jump {
+            dormant_words.extend_from_slice(w);
+        }
+        if self.host.regs.ev.len() != new_regs {
+            return Err("the register log is not as the records say".into());
+        }
+        let carried_warns = carried.last().map(|p| p.warns);
+        let l_fix = carried.last().map(|p| p.fix.clone()).unwrap_or_default();
         let l_rec = carried
             .last()
             .map(|p| p.rec.clone())
@@ -489,6 +627,19 @@ impl Globals {
             return Err("the terminal is not as the records say".into());
         }
         term.extend_from_slice(&c.old_terminal[op.rec.terminal_len..]);
+        // the notes likewise: this run's so far, then the old run's from the
+        // convergence point on, moved as the terminal is
+        if self.host.diag.len() != new_rec.notes_len
+            || c.old_notes.len() < op.rec.notes_len
+            || c.old_notes.len() < l.rec.notes_len
+        {
+            return Err("the notes are not as the records say".into());
+        }
+        let mut notes = self.host.diag.notes_from(0);
+        notes.extend(crate::diag::shifted(
+            &c.old_notes[op.rec.notes_len..],
+            term_delta,
+        ));
         let jo = c.journal.as_ref().ok_or("no journal of the old run")?;
         if flashtex_engine::system::reads_len() != new_reads
             || jo.files.len() < l.reads.0
@@ -514,6 +665,11 @@ impl Globals {
         drop(d);
         let (op_id, l_id) = (op.id, l.id);
         let (op_reads, l_reads) = (op.reads, l.reads);
+        let (op_regs, l_regs) = (op.regs, l.regs);
+        let raise = c.raise;
+        let op_warns = op.warns;
+        let raises: Vec<(CheckpointId, [u64; 2])> =
+            c.pages[i + 1..=j].iter().map(|p| (p.id, p.warns)).collect();
         let branch = c.branch.take().expect("checked");
 
         // ---- from here on the state changes: a failure ends the run ----
@@ -528,8 +684,31 @@ impl Globals {
         }
         // READ-TRACK (`crate::dormant`): the dormant line's new words in every
         // kept state from the convergence point on, before the restore of `L`
+        // (and the unread registers' new values, `crate::regtrack`)
         if let Err(e) = self.arena.set_from(op_id, &dormant_words) {
             fail("the dormant line", e);
+        }
+        // (and `history`: [`Raise`])
+        if let Some(r) = raise {
+            let mut put = |id, f: &dyn Fn(i32) -> i32| {
+                if let Err(e) = self.arena.map_from(id, r.off, &|v| r.with(v, f)) {
+                    fail("history", e);
+                }
+            };
+            if r.lower {
+                // the new run's level, then the old run's raises since
+                put(op_id, &|_| r.level);
+                let mut at = r.level;
+                for (id, warns) in &raises {
+                    let l = Raise::raised(op_warns, *warns);
+                    if l > at {
+                        at = l;
+                        put(*id, &|h| h.max(l));
+                    }
+                }
+            } else {
+                put(op_id, &|h| h.max(r.level));
+            }
         }
         for (p, v) in contents {
             if let Err(e) = std::fs::write(&p, v) {
@@ -540,7 +719,11 @@ impl Globals {
         if let Err(e) = self.restore(l_id) {
             fail("restore", e);
         }
-        if let Err(e) = self.restore_record(&l_rec, Some(&term)) {
+        // (`L`'s pointer values as this run has them: `crate::regtrack`)
+        if !l_fix.is_empty() {
+            self.put_fixes(&l_fix);
+        }
+        if let Err(e) = self.restore_record(&l_rec, Some(&term), Some(&notes)) {
             fail("restore the files", e);
         }
         let mut jn = flashtex_engine::system::record_reads_into(None).unwrap_or_default();
@@ -553,6 +736,22 @@ impl Globals {
         jn.outputs
             .extend_from_slice(&jo.outputs[op_reads.2..l_reads.2]);
         flashtex_engine::system::record_reads_into(Some(jn));
+        // the register log likewise (`crate::regtrack`; where either log
+        // stopped, this run's stops here)
+        if self.host.regs.full_at.is_none() && c.regs.whole(op_regs, l_regs) {
+            self.host
+                .regs
+                .ev
+                .extend_from_slice(&c.regs.ev[op_regs..l_regs]);
+        } else {
+            self.host.regs.full_at.get_or_insert(new_regs);
+        }
+        self.host.regs.at_checkpoint();
+        // (and the raises of `history`, counted as the carried checkpoints
+        // count them)
+        if let Some(last) = carried_warns {
+            self.host.warns = last;
+        }
         // the old run's pages, taken over or built again into this run's
         // document
         let t_state = t_jump.elapsed();
@@ -616,6 +815,9 @@ impl Globals {
         c: &Old,
         i: usize,
         dormant: &mut Option<crate::dormant::Jump>,
+        reg_jump: &mut Option<(Vec<(usize, u64)>, usize)>,
+        raise: &mut Option<Raise>,
+        glue_jump: &mut Option<PtrJump>,
     ) -> Result<usize, String> {
         let op = &c.pages[i];
         let new = &self
@@ -782,6 +984,67 @@ impl Globals {
             Some(l) => left.into_iter().partition(|w| l.set_aside(g, &layout, w)),
             None => (vec![], left),
         };
+        // (registers 0..255 whose value the old run does not read from
+        // here on, set aside: `crate::regtrack`)
+        // (and e-TeX's sparse count and dimen registers likewise: the value
+        // word of an element at the same place in both states, [`sa_words`])
+        let regtrack = crate::regtrack::enabled();
+        let sa = if regtrack && left.iter().any(|w| w.region == "mem") {
+            sa_words(g, &d)
+        } else {
+            HashMap::new()
+        };
+        let reg_key = |w: &WordDiff| -> Option<u32> {
+            match w.region {
+                "eqtb" => crate::regtrack::key_of(w.index as i32 + 1)
+                    .filter(|&k| crate::regtrack::is_word(k)),
+                "mem" => sa.get(&w.index).copied(),
+                _ => None,
+            }
+        };
+        let (regs, mut left): (Vec<WordDiff>, Vec<WordDiff>) = left
+            .into_iter()
+            .partition(|w| regtrack && reg_key(w).is_some());
+        // (skip registers 0..255 and macros whose value the old run does
+        // not read from here on: compared with the old state as it would be
+        // with the new run's values in them, [`ptr_fixes`])
+        if !regtrack && !op.fix.is_empty() {
+            return Err("pointer values held fixed, and the register log is off".into());
+        }
+        let (mut overlay, glue) = if regtrack {
+            ptr_fixes(g, &d, &layout, c, op, &mut left)?
+        } else {
+            (crate::iso::Overlay::default(), vec![])
+        };
+        // (the walk compares a sparse register's value: the old state's as
+        // the jump makes it)
+        for w in regs.iter().filter(|w| w.region == "mem") {
+            overlay.put(w.off, w.new);
+        }
+        // (`history`: [`Raise`])
+        if let Some(h) = layout.iter().find(|s| s.name == "history") {
+            let at = left.iter().position(|w| {
+                w.scalar.is_some()
+                    && h.size == 4
+                    && h.off >= w.index
+                    && h.off + 4 <= w.index + 8
+                    && flashtex_engine::dormant::bytes_within(w.old ^ w.new, w.index, &[(h.off, 4)])
+            });
+            if let Some(k) = at {
+                let w = left.remove(k);
+                let shift = 8 * (h.off - w.index) as u32;
+                let (old, new) = (
+                    (w.old >> shift) as u32 as i32,
+                    (w.new >> shift) as u32 as i32,
+                );
+                *raise = Some(Raise {
+                    off: w.off,
+                    shift,
+                    level: new,
+                    lower: new < old,
+                });
+            }
+        }
         // (past a dormant line no state is equal, so an `eqtb` entry whose
         // type or level differs -- the structural comparison compares both
         // exactly -- ends the test before the walk)
@@ -852,6 +1115,7 @@ impl Globals {
                 pointers: &c.eqtb_pointers,
             }),
             dormant: level.map_or(-1, |l| l.j),
+            overlay: (!overlay.words.is_empty()).then_some(&overlay),
         };
         let mut never = || false;
         let t1 = Instant::now();
@@ -942,8 +1206,682 @@ impl Globals {
             }
             (r, _) => r,
         };
-        r
+        // the registers: the old run's pages are the new run's up to its
+        // last page checkpoint before it reads one (`crate::regtrack`)
+        // (followed only where nothing else differs: the log is long)
+        let r = match r {
+            Ok(n) if !regs.is_empty() => {
+                let to = reach(
+                    c,
+                    i,
+                    regs.iter().map(|w| {
+                        let reg = reg_key(w).expect("a register");
+                        // (the register's value: `int` of its word)
+                        let v = crate::generated::types::memory_word::from_bits(w.new).int();
+                        (reg, Some(v))
+                    }),
+                )?;
+                let t = c
+                    .target(i)
+                    .min(to)
+                    .min(dormant.as_ref().map_or(usize::MAX, |d| d.to));
+                if t == i
+                    || !flashtex_engine::dormant::worth(
+                        c.pages[i].pages,
+                        c.pages[t].pages,
+                        c.doc_pages.len(),
+                    )
+                {
+                    return Err(format!(
+                        "{} registers differ, which the old run reads before page {}",
+                        regs.len(),
+                        c.pages[to].pages + 1
+                    ));
+                }
+                *reg_jump = Some((regs.iter().map(|w| (w.off, w.new)).collect(), to));
+                Ok(n)
+            }
+            r => r,
+        };
+        // the pointer values likewise (`crate::regtrack::Fix`)
+        match r {
+            Ok(n) if !glue.is_empty() => {
+                let (to, per) = trace_fixes(c, i, &glue)?;
+                let t = c
+                    .target(i)
+                    .min(to)
+                    .min(dormant.as_ref().map_or(usize::MAX, |d| d.to))
+                    .min(reg_jump.as_ref().map_or(usize::MAX, |r| r.1));
+                if t == i
+                    || !flashtex_engine::dormant::worth(
+                        c.pages[i].pages,
+                        c.pages[t].pages,
+                        c.doc_pages.len(),
+                    )
+                {
+                    return Err(format!(
+                        "{} pointer values differ, which the old run reads before page {}",
+                        glue.len(),
+                        c.pages[to].pages + 1
+                    ));
+                }
+                *glue_jump = Some(PtrJump {
+                    keys: glue.iter().map(|x| x.key).collect(),
+                    per,
+                    to,
+                });
+                Ok(n)
+            }
+            r => r,
+        }
     }
+}
+
+/// The claim's test passed but for pointer values -- skip registers,
+/// macros -- the old run does not read (`crate::regtrack::Fix`): their
+/// locations, the fixes of each old page checkpoint after the claim's (the
+/// new run's values where each checkpoint holds them, up to where the old
+/// run drops them), and where the jump goes on from (an index into
+/// `Old::pages`). The old run's page checkpoints the jump takes over keep
+/// the old run's values in their word space, with these as their fixes
+/// (`PageCk::fix`); a restore of one puts them in.
+#[derive(Clone, Debug)]
+pub struct PtrJump {
+    pub keys: Vec<u32>,
+    pub per: Vec<Vec<crate::regtrack::Fix>>,
+    pub to: usize,
+}
+
+/// A pointer value that differs (`ptr_fixes`): its location, where it is
+/// at the comparison point, the new value for `regtrack::trace` and the
+/// fixes.
+#[derive(Clone, Debug)]
+pub struct PtrItem {
+    pub key: u32,
+    pub start: crate::regtrack::Loc,
+    pub v_new: Option<i32>,
+    pub val: crate::regtrack::Val,
+}
+
+/// XeTeX's `null` (`min_halfword`): a glue specification's or a token
+/// list's reference count when one pointer holds it.
+const NULL: i32 = crate::regtrack::NULL;
+
+/// The longest token list [`ptr_fixes`] puts in another state.
+const MAX_TOKS: usize = 1 << 16;
+
+/// The pointer values that differ between the old state at `op` and the
+/// live one, or that `op` holds fixed (`PageCk::fix`): skip registers
+/// 0..255 in `eqtb`, and macro meanings in `eqtb` or saved on the save stack
+/// (`iso::saved_words`), where each state's value is one the location alone
+/// holds (a static glue specification, or a specification or token list
+/// whose reference count is `null`: `regtrack::Val`) and the type and level
+/// are the same. Returns the old state's words as they would be with each
+/// location holding the new run's value instead (an
+/// [`crate::iso::Overlay`] for the structural comparison: the old value's
+/// reference dropped -- a static specification's count lowered, an own
+/// specification's or token list's words dead, `iso::DEAD_NODE_WORD` -- and
+/// the new value's taken -- a static specification's count raised, or its
+/// words put in cells above `lo_mem_max`, which no state reads), with `left`
+/// amended to the words that then differ; and each value for
+/// `regtrack::trace`. A value that differs otherwise is left in `left` (the
+/// comparison reads it as it is); one `op` holds fixed must be followed:
+/// `Err` where it cannot.
+#[allow(clippy::type_complexity)]
+fn ptr_fixes(
+    g: &Globals,
+    d: &ChunkDiff,
+    layout: &[ScalarSlot],
+    c: &Old,
+    op: &OldPage,
+    left: &mut Vec<WordDiff>,
+) -> Result<(crate::iso::Overlay, Vec<PtrItem>), String> {
+    use crate::generated::consts::{call, long_outer_call};
+    use crate::regtrack::{
+        hh, is_cs, is_glue, key_of, lh_of, name_of, rh_of, static_glue, with_rh, At, GlueVal, Loc,
+        Val,
+    };
+    let mut ov = crate::iso::Overlay::default();
+    let mut out = vec![];
+    let off_of = |n: &str| g.arena.regions.iter().find(|r| r.name == n).map(|r| r.off);
+    let (Some(mem_off), Some(eqtb_off), Some(save_off)) =
+        (off_of("mem"), off_of("eqtb"), off_of("save_stack"))
+    else {
+        return Ok((ov, out));
+    };
+    // the save stack's saved meanings (read only where one differs)
+    let saved = crate::iso::saved_words(g, layout)?;
+    let saved_at = |s: i32| -> Result<Option<i32>, String> {
+        Ok(saved.iter().find(|x| x.0 == s).map(|x| x.1))
+    };
+    // (key, where, forced)
+    let mut locs: Vec<(u32, At)> = vec![];
+    for w in left.iter() {
+        match w.region {
+            "eqtb" => {
+                let p = w.index as i32 + 1;
+                if let Some(k) = key_of(p).filter(|&k| is_glue(k) || is_cs(k)) {
+                    locs.push((k, At::Eqtb(p)));
+                }
+            }
+            "save_stack" => {
+                let s = w.index as i32;
+                if let Some(p) = saved_at(s)? {
+                    if let Some(k) = key_of(p).filter(|&k| is_cs(k)) {
+                        locs.push((k, At::Save(s)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for f in op.fix.iter() {
+        if !locs.iter().any(|l| l.1 == f.at) {
+            locs.push((f.key, f.at));
+        }
+    }
+    let old_word = |off: usize| d.old_word(&g.arena, off);
+    let live_word =
+        |off: usize| u64::from_le_bytes(g.arena.read(off, 8).try_into().expect("8 bytes"));
+    let old_scalar = |name: &str| -> Option<i32> {
+        let s = layout.iter().find(|s| s.name == name)?;
+        let w = old_word(s.off & !7);
+        Some(((w >> ((s.off & 7) * 8)) & 0xFFFF_FFFF) as u32 as i32)
+    };
+    let mem = |p: i32| mem_off + p as usize * 8;
+    let in_mem =
+        |p: i32| p > crate::generated::consts::lo_mem_stat_max && (p as usize) < g.mem.len();
+    // a pointer's value in a state, `None` where another pointer shares it
+    let glue_value = |word: &dyn Fn(usize) -> u64, p: i32| -> Option<GlueVal> {
+        if static_glue(p) {
+            return Some(GlueVal::Static(p));
+        }
+        if !in_mem(p) {
+            return None;
+        }
+        let w = [0, 1, 2, 3].map(|k| word(mem(p) + k * 8));
+        (rh_of(w[0]) == NULL).then_some(GlueVal::Spec(w))
+    };
+    // a token list's tokens and cells, and whether one pointer holds it
+    let toks = |word: &dyn Fn(usize) -> u64, p: i32| -> Option<(Vec<i32>, Vec<i32>, bool)> {
+        if !in_mem(p) {
+            return None;
+        }
+        let sole = lh_of(word(mem(p))) == NULL;
+        let (mut ts, mut cells) = (vec![], vec![p]);
+        let mut q = rh_of(word(mem(p)));
+        while q != NULL {
+            if !in_mem(q) || ts.len() >= MAX_TOKS {
+                return None;
+            }
+            let w = word(mem(q));
+            ts.push(lh_of(w));
+            cells.push(q);
+            q = rh_of(w);
+        }
+        Some((ts, cells, sole))
+    };
+    // (orders and the three dimensions: what a specification means)
+    let same_glue = |a: &GlueVal, b: &GlueVal| match (a, b) {
+        (GlueVal::Static(x), GlueVal::Static(y)) => x == y,
+        (GlueVal::Spec(x), GlueVal::Spec(y)) => {
+            x[0] >> 32 == y[0] >> 32 && (1..4).all(|k| x[k] as u32 == y[k] as u32)
+        }
+        _ => false,
+    };
+    // (and a macro whose list is at the same place in both states, its
+    // tokens not: one defined or restored since the restore target in either
+    // run, from the logs, or saved on the save stack)
+    let macro_word = |w: u64| (call..=long_outer_call).contains(&((w >> 48) as u16 as i32));
+    let differs_in_place = |off: usize| {
+        let (xo, xn) = (old_word(off), live_word(off));
+        xo == xn
+            && macro_word(xo)
+            && match (toks(&old_word, rh_of(xo)), toks(&live_word, rh_of(xn))) {
+                (Some(a), Some(b)) => a.0 != b.0,
+                _ => false,
+            }
+    };
+    let mut cands: HashSet<u32> = HashSet::new();
+    let (a, b) = (c.regs_from, op.regs);
+    let logs = [
+        c.regs.ev.get(a..b.min(c.regs.ev.len())),
+        g.host.regs.ev.get(a..),
+    ];
+    for e in logs.into_iter().flatten().flatten() {
+        if e.kind & (crate::regtrack::DEFINE | crate::regtrack::RESTORE) != 0 && is_cs(e.key) {
+            cands.insert(e.key);
+        }
+    }
+    for k in cands {
+        let at = At::Eqtb(k as i32);
+        if !locs.iter().any(|l| l.1 == at) && differs_in_place(eqtb_off + (k as usize - 1) * 8) {
+            locs.push((k, at));
+        }
+    }
+    for &(s, p) in &saved {
+        let at = At::Save(s);
+        if let Some(k) = key_of(p).filter(|&k| is_cs(k)) {
+            if !locs.iter().any(|l| l.1 == at) && differs_in_place(save_off + s as usize * 8) {
+                locs.push((k, at));
+            }
+        }
+    }
+    let (Some(lo), Some(hi)) = (old_scalar("lo_mem_max"), old_scalar("hi_mem_min")) else {
+        return Err("pointer values: no memory bounds".into());
+    };
+    let mut gap = lo + 1;
+    struct Macro {
+        key: u32,
+        at: At,
+        start: Loc,
+        wo: usize,
+        xo: u64,
+        po: i32,
+        pn: i32,
+        tn: Vec<i32>,
+        forced: bool,
+    }
+    let mut macros: Vec<Macro> = vec![];
+    for (key, at) in locs {
+        let forced = op.fix.iter().any(|f| f.at == at);
+        let skip = |why: &str| -> Result<(), String> {
+            if forced {
+                Err(format!("{} (held fixed): {why}", name_of(key)))
+            } else {
+                Ok(())
+            }
+        };
+        let (wo, start) = match at {
+            At::Eqtb(p) => (eqtb_off + (p as usize - 1) * 8, Loc::Eqtb),
+            At::Save(s) => {
+                // (the same entry above it in both states: the position's
+                // restore, `iso::saved_words` read it in the live one)
+                let e = save_off + (s as usize + 1) * 8;
+                if old_word(e) != live_word(e) || saved_at(s)? != Some(key as i32) {
+                    skip("its save entry differs")?;
+                    continue;
+                }
+                (save_off + s as usize * 8, Loc::Slot(s as u32))
+            }
+        };
+        let (xo, xn) = (ov.get(wo).unwrap_or_else(|| old_word(wo)), live_word(wo));
+        if xo >> 32 != xn >> 32 {
+            skip("its type or level differs")?;
+            continue;
+        }
+        let (po, pn) = (rh_of(xo), rh_of(xn));
+        if is_glue(key) {
+            let (Some(vo), Some(vn)) = (glue_value(&old_word, po), glue_value(&live_word, pn))
+            else {
+                skip("a shared specification")?;
+                continue;
+            };
+            if !forced && same_glue(&vo, &vn) {
+                continue;
+            }
+            let adj = |ov: &mut crate::iso::Overlay, s: i32, by: i32| {
+                let off = mem(s);
+                let w = ov.get(off).unwrap_or_else(|| old_word(off));
+                ov.put(off, with_rh(w, rh_of(w).wrapping_add(by)));
+            };
+            // the new value's reference
+            let to = match (&vo, &vn) {
+                (_, GlueVal::Static(s)) => {
+                    adj(&mut ov, *s, 1);
+                    *s
+                }
+                (GlueVal::Spec(_), GlueVal::Spec(w)) => {
+                    for (k, &b) in w.iter().enumerate() {
+                        ov.put(mem(po) + k * 8, b);
+                    }
+                    po
+                }
+                (GlueVal::Static(_), GlueVal::Spec(w)) => {
+                    if gap + 4 >= hi {
+                        skip("no room above lo_mem_max")?;
+                        continue;
+                    }
+                    let a = gap;
+                    gap += 4;
+                    for (k, &b) in w.iter().enumerate() {
+                        ov.put(mem(a) + k * 8, b);
+                    }
+                    a
+                }
+            };
+            // the old value's
+            match (&vo, &vn) {
+                (GlueVal::Static(s), _) => adj(&mut ov, *s, -1),
+                (GlueVal::Spec(_), GlueVal::Static(_)) => {
+                    for k in 0..4 {
+                        ov.put(mem(po) + k * 8, crate::iso::DEAD_NODE_WORD);
+                    }
+                }
+                (GlueVal::Spec(_), GlueVal::Spec(_)) => {}
+            }
+            ov.put(wo, with_rh(xo, to));
+            if on() {
+                eprintln!(
+                    "[conv]   {}: {vo:?} -> {vn:?}{}",
+                    name_of(key),
+                    if forced { " (held fixed)" } else { "" }
+                );
+            }
+            let v_new = match vn {
+                GlueVal::Static(s) => Some(s),
+                GlueVal::Spec(_) => None,
+            };
+            out.push(PtrItem {
+                key,
+                start,
+                v_new,
+                val: Val::Glue(vn),
+            });
+        } else {
+            // a macro's meaning (`call` .. `long_outer_call`): decided
+            // below, with the others that share its lists
+            let t = (xo >> 48) as u16 as i32;
+            if !(call..=long_outer_call).contains(&t) {
+                skip("not a macro")?;
+                continue;
+            }
+            let (Some((to_, _, _)), Some((tn, _, _))) = (toks(&old_word, po), toks(&live_word, pn))
+            else {
+                skip("not a token list")?;
+                continue;
+            };
+            if !forced && to_ == tn {
+                continue;
+            }
+            if on() {
+                eprintln!(
+                    "[conv]   {} at {at:?}: {} tokens -> {}{}",
+                    name_of(key),
+                    to_.len(),
+                    tn.len(),
+                    if forced { " (held fixed)" } else { "" }
+                );
+            }
+            macros.push(Macro {
+                key,
+                at,
+                start,
+                wo,
+                xo,
+                po,
+                pn,
+                tn,
+                forced,
+            });
+        }
+    }
+    // The macros' new values: a list only they hold (each reference to it
+    // in the live state is one of theirs) is put above `lo_mem_max`, with
+    // its reference count; a list others hold too must be in the old state
+    // at the same place (their references to it there), and gains theirs.
+    let count = |ov: &mut crate::iso::Overlay, q: i32, by: i32| {
+        let w = ov.get(mem(q)).unwrap_or_else(|| old_word(mem(q)));
+        ov.put(mem(q), hh(lh_of(w).wrapping_add(by), rh_of(w)));
+    };
+    let mut news: Vec<i32> = macros.iter().map(|m| m.pn).collect();
+    news.sort_unstable();
+    news.dedup();
+    let mut to_of: HashMap<i32, (i32, Option<i32>)> = HashMap::new();
+    for pn in news {
+        let k = macros.iter().filter(|m| m.pn == pn).count() as i32;
+        let refs = lh_of(live_word(mem(pn))).wrapping_sub(NULL) + 1;
+        let tn = &macros.iter().find(|m| m.pn == pn).expect("one").tn;
+        if on() {
+            eprintln!("[conv]   new list {pn}: {k} of its {refs} references differ");
+        }
+        if k == refs {
+            let len = tn.len() as i32 + 1;
+            if gap + len >= hi {
+                continue;
+            }
+            let a = gap;
+            gap += len;
+            for j in 0..len {
+                let next = if j + 1 < len { a + j + 1 } else { NULL };
+                let info = if j == 0 {
+                    lh_of(live_word(mem(pn)))
+                } else {
+                    tn[j as usize - 1]
+                };
+                ov.put(mem(a + j), hh(info, next));
+            }
+            to_of.insert(pn, (a, None));
+        } else {
+            // (the old state's list the comparison pairs with it: at the
+            // same place, or where another location that differs only in
+            // the list's place points)
+            let same = |q: i32| {
+                q != NULL
+                    && !macros.iter().any(|m| m.po == q)
+                    && toks(&old_word, q).is_some_and(|(t, _, _)| t == *tn)
+            };
+            let q = if same(pn) {
+                Some(pn)
+            } else {
+                left.iter()
+                    .filter(|w| {
+                        matches!(w.region, "eqtb" | "save_stack")
+                            && rh_of(w.new) == pn
+                            && w.old >> 32 == w.new >> 32
+                    })
+                    .map(|w| rh_of(w.old))
+                    .find(|&q| same(q))
+            };
+            if let Some(q) = q {
+                count(&mut ov, q, k);
+                to_of.insert(pn, (q, Some(pn)));
+            }
+        }
+    }
+    let mut olds: HashMap<i32, i32> = HashMap::new();
+    for m in macros {
+        let Some(&(a, v_new)) = to_of.get(&m.pn) else {
+            if m.forced {
+                return Err(format!(
+                    "{} (held fixed): a token list others hold",
+                    name_of(m.key)
+                ));
+            }
+            continue;
+        };
+        *olds.entry(m.po).or_default() += 1;
+        ov.put(m.wo, with_rh(m.xo, a));
+        let _ = m.at;
+        out.push(PtrItem {
+            key: m.key,
+            start: m.start,
+            v_new,
+            val: Val::Toks(m.tn),
+        });
+    }
+    // and their old values' references dropped: a list only they held is
+    // dead
+    for (po, drops) in olds {
+        let w = ov.get(mem(po)).unwrap_or_else(|| old_word(mem(po)));
+        let refs = lh_of(w).wrapping_sub(NULL) + 1;
+        if drops >= refs {
+            if let Some((_, cells, _)) = toks(&old_word, po) {
+                for q in cells {
+                    ov.put(mem(q), crate::iso::DEAD_NODE_WORD);
+                }
+            }
+        } else {
+            count(&mut ov, po, -drops);
+        }
+    }
+    // `left`: the words that differ with the overlay's in the old state
+    for (&off, &v) in &ov.words {
+        let live = live_word(off);
+        match left.iter().position(|w| w.off == off) {
+            Some(k) if v == live => {
+                left.remove(k);
+            }
+            Some(k) => left[k].old = v,
+            None if v != live => {
+                let (r, rel) = g.arena.region_at(off);
+                left.push(WordDiff {
+                    off,
+                    old: v,
+                    new: live,
+                    region: r.name,
+                    index: rel / r.elem.max(1),
+                    scalar: None,
+                });
+            }
+            None => {}
+        }
+    }
+    Ok((ov, out))
+}
+
+/// e-TeX's sparse count and dimen registers (`sa_root[int_val]`,
+/// `sa_root[dimen_val]`): the live state's elements, by their value word
+/// (`sa_int`, the element's third), each with its key
+/// (`regtrack::sa_key`), where the old state has the element's first two
+/// words (its index, level and link; its reference count and number) as
+/// the live one has them.
+fn sa_words(g: &Globals, d: &ChunkDiff) -> HashMap<usize, u32> {
+    use crate::generated::consts::{dimen_val, index_node_size, int_val};
+    let mut out = HashMap::new();
+    let Some(mem_off) = g
+        .arena
+        .regions
+        .iter()
+        .find(|r| r.name == "mem")
+        .map(|r| r.off)
+    else {
+        return out;
+    };
+    let ok = |p: i32| p > crate::generated::consts::lo_mem_stat_max && (p as usize) < g.mem.len();
+    let mut todo: Vec<(i32, u8)> = [int_val, dimen_val]
+        .iter()
+        .map(|&t| (g.sa_root[t as usize], 1u8))
+        .collect();
+    while let Some((q, level)) = todo.pop() {
+        if q == NULL || !ok(q) {
+            continue;
+        }
+        if level > 4 {
+            let same = (0..2).all(|k| {
+                d.old_word(&g.arena, mem_off + (q as usize + k) * 8)
+                    == g.mem[q as usize + k].to_bits()
+            });
+            if same && ok(q + 2) {
+                out.insert(q as usize + 2, crate::regtrack::sa_key(q));
+            }
+            continue;
+        }
+        for j in 1..index_node_size {
+            let w = g.mem[(q + j) as usize].to_bits();
+            todo.push((crate::regtrack::lh_of(w), level + 1));
+            todo.push((crate::regtrack::rh_of(w), level + 1));
+        }
+    }
+    out
+}
+
+/// How far the old run's page checkpoints after `c.pages[i]` hold the
+/// differing pointer values `items` unread (`crate::regtrack::trace`, each
+/// through the old run's register log), and where each checkpoint holds
+/// them: the last such checkpoint (an index into `c.pages`), and the fixes
+/// of each checkpoint after `c.pages[i]` up to there. A value the old run
+/// drops needs no fix after that, and does not bound the jump. `Err` where
+/// the old run's log is not whole.
+fn trace_fixes(
+    c: &Old,
+    i: usize,
+    items: &[PtrItem],
+) -> Result<(usize, Vec<Vec<crate::regtrack::Fix>>), String> {
+    use crate::regtrack::{name_of, trace, At, Fix, Loc, Stop};
+    let t = c.target(i);
+    let (a, b) = (c.pages[i].regs, c.pages[t].regs);
+    if !c.regs.whole(a, b) {
+        return Err(format!(
+            "{} pointer values differ, and the old run's register log is not whole",
+            items.len()
+        ));
+    }
+    let bounds: Vec<usize> = c.pages[i + 1..=t].iter().map(|p| p.regs - a).collect();
+    let ev = &c.regs.ev[a..b];
+    let mut to = t;
+    let mut per: Vec<Vec<Fix>> = vec![vec![]; t - i];
+    for it in items {
+        let (locs, stop) = trace(ev, &bounds, it.key, it.v_new, it.start);
+        if on() {
+            eprintln!(
+                "[conv]   {}: unread to page {} ({stop:?})",
+                name_of(it.key),
+                c.pages[i + locs.len()].pages
+            );
+        }
+        if stop != Stop::Killed {
+            to = to.min(i + locs.len());
+        }
+        for (k, l) in locs.iter().enumerate() {
+            let at = match *l {
+                Loc::Eqtb => At::Eqtb(it.key as i32),
+                Loc::Slot(s) => At::Save(s as i32),
+                Loc::Gone | Loc::NewSlot(_) | Loc::OldSlot(_) => {
+                    unreachable!("trace stops where a checkpoint holds no value of its own")
+                }
+            };
+            per[k].push(Fix {
+                key: it.key,
+                at,
+                val: it.val.clone(),
+            });
+        }
+    }
+    per.truncate(to - i);
+    Ok((to, per))
+}
+
+/// How far the old run's page checkpoints after `c.pages[i]` hold the
+/// differing registers `regs` unread, in their registers only
+/// (`crate::regtrack::follow`, each through the old run's register log):
+/// the last such checkpoint, an index into `c.pages`. `Err` where the old
+/// run drops a value later (from there the runs can compare equal: no jump
+/// now), or its log is not whole.
+fn reach(
+    c: &Old,
+    i: usize,
+    regs: impl Iterator<Item = (u32, Option<i32>)> + Clone,
+) -> Result<usize, String> {
+    let n_regs = regs.clone().count();
+    let t = c.target(i);
+    let (a, b) = (c.pages[i].regs, c.pages[t].regs);
+    if !c.regs.whole(a, b) {
+        return Err(format!(
+            "{n_regs} registers differ, and the old run's register log is not whole"
+        ));
+    }
+    let bounds: Vec<usize> = c.pages[i + 1..=t].iter().map(|p| p.regs - a).collect();
+    let ev = &c.regs.ev[a..b];
+    let mut to = t;
+    for (reg, v_new) in regs {
+        let (n, stop) = crate::regtrack::follow(ev, &bounds, reg, v_new);
+        let name = crate::regtrack::name_of(reg);
+        if on() {
+            eprintln!(
+                "[conv]   register {name}: new {v_new:?}, unread to page {} ({stop:?})",
+                c.pages[i + n].pages
+            );
+        }
+        if stop == crate::regtrack::Stop::Killed {
+            return Err(format!(
+                "\\{name} differs, which the old run sets again after page {}",
+                c.pages[i + n].pages
+            ));
+        }
+        to = to.min(i + n);
+    }
+    Ok(to)
 }
 
 /// What the structural comparison reads outside the word space, for a state
@@ -1051,6 +1989,18 @@ fn dead_word(g: &Globals, w: &WordDiff) -> bool {
             "init_l_hyf" | "init_r_hyf" | "init_cur_lang" | "threshold" | "second_pass"
             | "final_pass" | "l_hyf" | "r_hyf" | "disc_width" | "trick_count" | "first_count",
         ) => return true,
+        // xetex.web: the box display's limits, read only by `show_node_list`
+        // and `print_subsidiary_data` (within it), whose every entry sets
+        // them first (`show_box`, `short_display_n`, `show_eqtb`'s and
+        // `show_sa`'s box registers); `short_display`'s font, read only by
+        // `short_display`, set by each caller before it (`hpack`'s box
+        // report, `line_break`'s pass before any `try_break` prints, a
+        // ligature's display); `ship_out`'s glue specification `g` (§619),
+        // set (`round_glue`, `g:=glue_ptr(..)`) before each read in
+        // `hlist_out`, `vlist_out` and `reverse`. A new box report, or a
+        // body's glue specification at another address, left them
+        // different for the rest of the document.
+        Some("depth_threshold" | "breadth_max" | "font_in_short_display" | "g") => return true,
         Some(_) => return false,
         None => {}
     }

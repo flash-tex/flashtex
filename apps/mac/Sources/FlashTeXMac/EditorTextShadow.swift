@@ -61,14 +61,19 @@ struct EditorTextShadow {
         let length = storage.length
         guard r.location != NSNotFound, r.location >= 0, NSMaxRange(r) <= length, length16 == length - delta,
               r.length - delta >= 0 else { return false }
-        let (prefix, delete, total, a) = EngineV3Edits.fastSplice(text: storage, edited: r, delta: delta, base: bytes, anchors: anchors)
+        // The replaced text is in this shadow: its byte length is read here
+        // instead of counting the storage from the edit to an anchor (or to
+        // the end: a linked rename's partner, far from the last anchor).
+        var old = text
+        let (prefix, delete, total, a) = EngineV3Edits.fastSplice(text: storage, edited: r, delta: delta, base: bytes, anchors: anchors) { prefix, units in
+            old.withUTF8 { Self.utf8Length(of: units, from: prefix, in: $0) }
+        }
         guard prefix >= 0, delete >= 0, prefix + delete <= bytes else { return false }
         var insert = storage.substring(with: r)
         let insertBytes = insert.withUTF8 { $0.count }
         let tail = bytes - prefix - delete
         guard prefix + insertBytes + tail == total else { return false }
         let edit = Spares.Edit(at: prefix, delete: delete, insert: insert)
-        let old = text
         let new: String
         if let reused = spares.next(after: old, edit: edit, total: total) {
             new = reused
@@ -97,6 +102,21 @@ struct EditorTextShadow {
         length16 = length
         anchors = a
         return true
+    }
+
+    /// Bytes of the `units` UTF-16 units of `utf8` that start at byte
+    /// `from` (a scalar boundary); nil when the text ends first or `from`
+    /// is inside a scalar.
+    static func utf8Length(of units: Int, from: Int, in utf8: UnsafeBufferPointer<UInt8>) -> Int? {
+        var i = from, k = 0
+        guard from >= 0, from <= utf8.count, from == utf8.count || utf8[from] & 0xC0 != 0x80 else { return nil }
+        while k < units, i < utf8.count {
+            let b = utf8[i]
+            let n = b < 0x80 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4
+            i += n
+            k += n == 4 ? 2 : 1
+        }
+        return k == units && i <= utf8.count ? i - from : nil
     }
 }
 
@@ -143,9 +163,8 @@ extension EditorTextShadow {
             var edits = spare.pending
             Self.append(edit, to: &edits)
             for e in edits {
-                let u = spare.text.utf8
-                let a = u.index(u.startIndex, offsetBy: e.at), b = u.index(a, offsetBy: e.delete)
-                moved += u.count - e.at - e.delete + e.insert.utf8.count
+                let (a, b, count) = Self.range(of: e, in: spare.text)
+                moved += count - e.at - e.delete + e.insert.utf8.count
                 spare.text.replaceSubrange(a ..< b, with: e.insert)
             }
             guard spare.text.utf8.count == total else { clear(); return nil }
@@ -156,6 +175,19 @@ extension EditorTextShadow {
                 Self.copiedBytes &+= total // still shared: the standard library copied it
             }
             return spare.text
+        }
+
+        /// The string indices of `e`'s bytes in `s`, and `s`'s UTF-8 length.
+        /// A function of its own: a `utf8` view still alive at
+        /// `replaceSubrange` is a second reference to the buffer, which is
+        /// then copied, not edited in place. An unoptimised build (`swift
+        /// test`, CI's `mac app` job) keeps a local alive to the end of its
+        /// scope, so there no keystroke was ever in place (3 MB, 43 keys:
+        /// 0 reused at -Onone, 38 at -O; with this function 38 at both).
+        private static func range(of e: Edit, in s: String) -> (String.Index, String.Index, Int) {
+            let u = s.utf8
+            let a = u.index(u.startIndex, offsetBy: e.at)
+            return (a, u.index(a, offsetBy: e.delete), u.count)
         }
 
         /// `old` became `new` by `edit`: every kept text now lacks `edit` too.

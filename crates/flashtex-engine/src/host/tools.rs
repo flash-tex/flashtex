@@ -244,6 +244,14 @@ fn iserve_on_this_thread(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
     opts.preview = !ho.no_preview;
     opts.converge = !ho.no_converge;
     let mut s = Session::new(o, None, opts);
+    // `FLASHTEX_PROVISIONAL=1`: every compile is a user's edit that may run
+    // a provisional first pass, as the socket host's do (DESIGN.md §5.4;
+    // `Session::set_on_provisional`), so that the soundness sweeps check
+    // that path's final output against scratch.
+    let provisional = std::env::var("FLASHTEX_PROVISIONAL").as_deref() == Ok("1");
+    if provisional {
+        s.set_on_provisional(Some(std::rc::Rc::new(|| {})));
+    }
     let mut reason = "end of input";
     // (a sweep's stopped preparations: below)
     let stop_prepare: Option<usize> = std::env::var("FLASHTEX_SWEEP_STOP_PREPARE")
@@ -261,6 +269,7 @@ fn iserve_on_this_thread(o: crate::system::RunOptions, ho: &HostOpts) -> i32 {
         };
         let line = line.trim();
         super::crash::serving(line);
+        s.set_user_edit(provisional);
         let out = if line == "quit" {
             reason = "quit";
             break;

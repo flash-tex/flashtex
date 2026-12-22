@@ -47,9 +47,9 @@ extension ShellModel {
 
     /// Selects `ns` in the active document (the same `Selection` token the
     /// preview click uses, so the editor scrolls to it and keeps the keyboard).
-    func selectInEditor(_ ns: NSRange, path: String? = nil) {
+    func selectInEditor(_ ns: NSRange, path: String? = nil, selects: Bool = false) {
         if let path, path != activePath, case .refused(let why) = project.switchDocument(to: path) { navigationNote = why; return }
-        selection = .init(path: activePath, nsRange: ns, token: (selection?.token ?? 0) + 1)
+        selection = .init(path: activePath, nsRange: ns, token: (selection?.token ?? 0) + 1, selects: selects)
         caretUTF16 = ns.location
         caretLengthUTF16 = ns.length
     }
@@ -65,7 +65,7 @@ extension ShellModel {
             return
         }
         let whole = pair.whole(limit: text.length)
-        selectInEditor(whole)
+        selectInEditor(whole, selects: true)
         let lines = SourceEditorView.lineColumn(text: activeText, utf16: whole.location)?.line ?? 0
         let end = SourceEditorView.lineColumn(text: activeText, utf16: max(whole.location, NSMaxRange(whole) - 1))?.line ?? lines
         navigationNote = "Selected \\begin{\(pair.name)}…\\end{\(pair.name)}" + (pair.end == nil ? " (unclosed)" : "") + " (lines \(lines)–\(end))."
@@ -132,7 +132,7 @@ extension ShellModel {
 
     // MARK: rename symbol
 
-    /// ⌥⇧R: the symbol under the caret becomes the rename sheet's subject.
+    /// ⌘⇧R: the symbol under the caret becomes the rename sheet's subject.
     func presentRenameSymbol() {
         let text = activeText as NSString
         guard let symbol = EditorNavigation.symbol(at: min(caretUTF16, text.length), in: text) else {
@@ -154,7 +154,29 @@ extension ShellModel {
         return active + documents.filter { $0.path != activePath }.map { ($0.path, $0.text) }
     }
 
-    /// Plans the rename over the open documents (nothing is changed).
+    /// What a rename covers (#2696): the open documents (`renameDocuments`),
+    /// then the files of the `\input`/`\include` tree that are not open,
+    /// read from disk. Renaming the open tabs alone left every `\ref` in an
+    /// unopened chapter pointing at a label that no longer exists.
+    private func renameScope() -> (documents: [(path: String, text: String)], unopened: Set<String>) {
+        let open = renameDocuments
+        guard let root = project.projectRoot else { return (open, []) }
+        let openPaths = Set(open.map(\.path))
+        var out = open
+        var unopened = Set<String>()
+        for path in project.discoverClosure().paths where !openPaths.contains(path) && !unopened.contains(path) {
+            guard case .file(let url) = ProjectDocuments.rootedFile(path, under: root),
+                  let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  (attrs[.size] as? Int ?? 0) <= ProjectIncludes.maxDocumentBytes,
+                  let data = try? Data(contentsOf: url), let text = String(exactUTF8: data) else { continue }
+            out.append((path, text))
+            unopened.insert(path)
+        }
+        return (out, unopened)
+    }
+
+    /// Plans the rename over the open documents and the rest of the
+    /// include tree (nothing is changed).
     func planRenameSymbol() {
         guard let symbol = editorNavigation.renameSymbol else { return }
         let newName = editorNavigation.renameNewName.trimmingCharacters(in: .whitespaces)
@@ -163,13 +185,17 @@ extension ShellModel {
         let unchanged: Bool = { if case .command(let n) = symbol { return n == normalized }; if case .label(let k) = symbol { return k == normalized }; return false }()
         if unchanged { editorNavigation.renameStatus = "The new name is the current name."; editorNavigation.renamePlan = nil; return }
         let target: EditorNavigation.Symbol = { if case .label = symbol { return .label(normalized) } else { return .command(normalized) } }()
-        let collision = renameDocuments.contains { !EditorNavigation.occurrences(of: target, in: $0.text as NSString).isEmpty }
+        let scope = renameScope()
+        let collision = scope.documents.contains { !EditorNavigation.occurrences(of: target, in: $0.text as NSString).isEmpty }
         if collision { editorNavigation.renameStatus = "Refused: \(target.displayName) already exists in the project."; editorNavigation.renamePlan = nil; return }
-        guard let plan = EditorNavigation.renamePlan(symbol, to: normalized, in: renameDocuments) else {
-            editorNavigation.renameStatus = "No occurrence of \(symbol.displayName) in the open documents."; editorNavigation.renamePlan = nil; return
+        guard var plan = EditorNavigation.renamePlan(symbol, to: normalized, in: scope.documents) else {
+            editorNavigation.renameStatus = "No occurrence of \(symbol.displayName) in the project."; editorNavigation.renamePlan = nil; return
         }
+        plan.unopened = plan.documents.compactMap { scope.unopened.contains($0.path) ? $0.path : nil }
+        plan.diskTexts = Dictionary(uniqueKeysWithValues: scope.documents.filter { plan.unopened.contains($0.path) }.map { ($0.path, $0.text) })
         editorNavigation.renamePlan = plan
-        editorNavigation.renameStatus = "Proposal: \(plan.summary) — one undoable edit per open document. Nothing is changed until you click Apply."
+        let opens = plan.unopened.isEmpty ? "" : "; \(plan.unopened.count) of the files \(plan.unopened.count == 1 ? "is" : "are") not open and will open as tabs (\(plan.unopened.joined(separator: ", ")))"
+        editorNavigation.renameStatus = "Proposal: \(plan.summary) — one undoable edit per open document\(opens). Nothing is changed until you click Apply."
     }
 
     /// Apply after review: one grouped undoable edit in the active buffer
@@ -178,12 +204,24 @@ extension ShellModel {
         guard let plan = editorNavigation.renamePlan else { return }
         let label = "Rename \(plan.symbol.displayName) to \(plan.newName)"
         var applied = 0
+        var changedOnDisk: [String] = []
         for doc in plan.documents {
+            if let planned = plan.diskTexts[doc.path], !documents.contains(where: { $0.path == doc.path }) {
+                // A file of the include tree that was not open: it opens as
+                // a tab, and the rename goes into its buffer (saved like any
+                // edit) only if the file still holds the text planned on.
+                _ = await project.openDocument(doc.path, role: .included(from: project.entryPath))
+                guard let i = documents.firstIndex(where: { $0.path == doc.path }) else { continue }
+                if documents[i].text != planned { changedOnDisk.append(doc.path); continue }
+            }
             guard let i = documents.firstIndex(where: { $0.path == doc.path }) else { continue }
             let text = documents[i].text as NSString
             if doc.path == activePath {
                 guard let g = doc.grouped(in: text), pendingEdit == nil else { continue }
-                pendingEdit = .init(path: activePath, nsRange: g.range, text: g.text, token: nextEditToken(), revision: editorRevision)
+                // The caret stays where it was, moved by the renames before it
+                // (#2726: the edit's whole span was left selected).
+                pendingEdit = .init(path: activePath, nsRange: g.range, text: g.text, token: nextEditToken(), revision: editorRevision,
+                                    caretAfter: doc.caretAfter(caretUTF16))
                 applied += 1
             } else if let new = doc.applied(to: text) {
                 documents[i].text = new // an open non-active buffer (the next compile sends it)
@@ -191,7 +229,8 @@ extension ShellModel {
                 applied += 1
             }
         }
-        editorNavigation.renameStatus = "\(label): \(applied) of \(plan.documents.count) buffer\(plan.documents.count == 1 ? "" : "s") applied (⌘Z undoes the active document's edit)."
+        let skipped = changedOnDisk.isEmpty ? "" : " Not renamed in \(changedOnDisk.joined(separator: ", ")): changed on disk since the plan; plan again."
+        editorNavigation.renameStatus = "\(label): \(applied) of \(plan.documents.count) buffer\(plan.documents.count == 1 ? "" : "s") applied (⌘Z undoes the active document's edit).\(skipped)"
         editorNavigation.renamesApplied.append("\(label): \(plan.count)")
         editorNavigation.renamePlan = nil
         editorNavigation.renameShown = false
@@ -218,9 +257,11 @@ extension ShellModel {
         case .command(let name)?: goToDefinition(ofCommand: name)
         case .environment(let name)?:
             if let hit = definition(ofCommand: name, environment: true) { reveal(hit) }
+            else if let far = unopenedDefinition(ofCommand: name, environment: true) { revealUnopened(far, name: name, environment: true) }
             else if let hit = packageDefinition(ofCommand: name, environment: true) { goToPackageDefinition(hit) } // ShellModel+PackageNavigation.swift
             else { goToMatching() }
-        case .label?, .citation?: goToMatching()
+        case .label?: goToMatching()
+        case .citation(let key)?: goToCitation(key)
         case .file(let path, _)?:
             Task { @MainActor [weak self] in
                 await self?.openAndSwitch(path, role: .opened) { self?.navigationNote = $0 }
@@ -229,15 +270,61 @@ extension ShellModel {
         }
     }
 
+    /// ⌃⌘J on a `\cite` key: its entry in the project's bibliography
+    /// (`@article{key,`), the `.bib` opening as a tab (#2756: citations had
+    /// no route at all).
+    func goToCitation(_ key: String) {
+        guard let entry = BibScanner.entries(for: bibliographySources()).first(where: { $0.key == key }) else {
+            navigationNote = "No entry \(key) in the project's bibliography files."
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let opened = await self.openAndSwitch(entry.path, role: .opened) { self.navigationNote = $0 }
+            guard opened, self.activePath == entry.path else { return }
+            let ns = self.activeText as NSString
+            let pattern = "@[A-Za-z]+\\s*[{(]\\s*" + NSRegularExpression.escapedPattern(for: key) + "\\s*,"
+            guard let m = try? NSRegularExpression(pattern: pattern).firstMatch(in: self.activeText, range: NSRange(location: 0, length: ns.length)) else {
+                self.navigationNote = "\(entry.path) no longer has the entry \(key)."
+                return
+            }
+            self.selectInEditor(m.range)
+            let line = SourceEditorView.lineColumn(text: self.activeText, utf16: m.range.location)?.line ?? 0
+            self.navigationNote = "Bibliography entry \(key) at line \(line) in \(entry.path)."
+        }
+    }
+
     func goToDefinition(ofCommand name: String) {
         guard let hit = definition(ofCommand: name) else {
-            // Not in an open document: a package or class file of the project
-            // may define it (ShellModel+PackageNavigation.swift).
+            // Not in an open document: a file of the include tree that is not
+            // open (#2741), then a package or class file of the project
+            // (ShellModel+PackageNavigation.swift).
+            if let far = unopenedDefinition(ofCommand: name) { revealUnopened(far, name: name, environment: false); return }
             if let packageHit = packageDefinition(ofCommand: name) { goToPackageDefinition(packageHit); return }
-            navigationNote = "\\\(name) has no \\newcommand/\\def/\\DeclareMathOperator definition in the open documents or the project's packages" + (EditorIntelligence.CommandDocs.documentation(for: name) != nil ? " (a standard command)." : ".")
+            navigationNote = "\\\(name) has no \\newcommand/\\def/\\DeclareMathOperator definition in the project's files or packages" + (EditorIntelligence.CommandDocs.documentation(for: name) != nil ? " (a standard command)." : ".")
             return
         }
         reveal(hit)
+    }
+
+    /// The first definition of `\name` in a file of the include tree that is not open.
+    func unopenedDefinition(ofCommand name: String, environment: Bool = false) -> (path: String, definition: EditorNavigation.Definition)? {
+        for doc in unopenedTreeDocuments() {
+            if let d = EditorNavigation.definition(of: name, in: doc.text as NSString, environment: environment) { return (doc.path, d) }
+        }
+        return nil
+    }
+
+    /// Opens the definition's file as a tab, then selects the definition in
+    /// the text as opened (a buffer kept from an earlier session may differ
+    /// from the disk).
+    private func revealUnopened(_ hit: (path: String, definition: EditorNavigation.Definition), name: String, environment: Bool) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let opened = await self.openAndSwitch(hit.path, role: .included(from: self.project.entryPath)) { self.navigationNote = $0 }
+            guard opened, self.activePath == hit.path else { return }
+            if let d = EditorNavigation.definition(of: name, in: self.activeText as NSString, environment: environment) { self.reveal((hit.path, d)) }
+        }
     }
 
     private func reveal(_ hit: (path: String, definition: EditorNavigation.Definition)) {
@@ -247,10 +334,11 @@ extension ShellModel {
 
     // MARK: go to symbol
 
-    /// Outline items of every open document ranked by `query` (all of them,
-    /// in document order, for the empty query).
+    /// Outline items of every open document, then of the include tree's
+    /// unopened files (#2741), ranked by `query` (all of them, in document
+    /// order, for the empty query).
     func symbolPickerEntries(query: String) -> [SymbolPickerEntry] {
-        Self.symbolPickerEntries(query: query, outlines: renameDocuments.map { SymbolOutline(path: $0.path, items: DocumentOutline.scan($0.text)) })
+        Self.symbolPickerEntries(query: query, outlines: (renameDocuments + unopenedTreeDocuments()).map { SymbolOutline(path: $0.path, items: DocumentOutline.scan($0.text)) })
     }
 
     /// One open document's outline, what Go to Symbol ranks.
@@ -263,9 +351,18 @@ extension ShellModel {
     /// main thread once when Go to Symbol opens. The sheet used to scan every
     /// document on each body evaluation: each typed letter and each arrow
     /// key, 240 ms per scan of a 1.9 MB book (debug build).
+    /// The include tree's unopened files come after them, walked (until the
+    /// chrome has a closure), stat'ed and read off the main thread too
+    /// (ShellModel+UnopenedTree.swift; the review of #2749).
     func symbolPickerOutlinesOffMain() async -> [SymbolOutline] {
+        let open: [(path: String, text: String)] = renameDocuments
+        let far: [UnopenedTreeCache.Document] = await unopenedTreeDocumentsOffMain()
+        let openPaths: Set<String> = Set(open.map(\.path))
         var out: [SymbolOutline] = []
-        for doc in renameDocuments {
+        for doc in open {
+            out.append(SymbolOutline(path: doc.path, items: await DocumentOutline.scanOffMain(doc.text)))
+        }
+        for doc in far where !openPaths.contains(doc.path) {
             out.append(SymbolOutline(path: doc.path, items: await DocumentOutline.scanOffMain(doc.text)))
         }
         return out
@@ -286,7 +383,17 @@ extension ShellModel {
 
     func goToSymbol(_ entry: SymbolPickerEntry) {
         editorNavigation.symbolPickerShown = false
-        reveal(outlineItem: entry.item, in: entry.path)
+        guard !documents.contains(where: { $0.path == entry.path }) else { reveal(outlineItem: entry.item, in: entry.path); return }
+        // A file of the include tree that is not open: it opens as a tab,
+        // and the item is found again in the text as opened.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let opened = await self.openAndSwitch(entry.path, role: .included(from: self.project.entryPath)) { self.navigationNote = $0 }
+            guard opened, self.activePath == entry.path else { return }
+            let same = DocumentOutline.scan(self.activeText).filter { $0.kind == entry.item.kind && $0.command == entry.item.command && $0.title == entry.item.title }
+            let item = same.min { abs($0.line - entry.item.line) < abs($1.line - entry.item.line) } ?? entry.item
+            self.reveal(outlineItem: item, in: entry.path)
+        }
     }
 
     // MARK: go to line
@@ -525,7 +632,8 @@ struct WrapNameSheet: View {
     }
 }
 
-/// Go to Symbol: fuzzy picker over every heading, environment and label of the open documents.
+/// Go to Symbol: fuzzy picker over every heading, environment and label of
+/// the open documents and the include tree's other files.
 struct SymbolPickerSheet: View {
     @Environment(ShellModel.self) var model
     @Environment(\.dismiss) private var dismiss

@@ -109,6 +109,10 @@ GATES = {
                     allow_no_trials=True)],
     'sound-first': [S('first', 10, ('refs-30', 'full-100'), kinds='replace,insert,sentence,section,label,ref',
                       interleave=True, first_open=True)],
+    # #2821: recoverable errors (an undefined control sequence) put in and taken out, among letters
+    'sound-error': [S('error', 12, BIG + REFS + BOOK, fixtures=False, kinds='undefined_cs,replace,sentence'),
+                    S('error-d', 8, REFS, fixtures=False, kinds='undefined_cs,replace,sentence,label',
+                      interleave=True)],
 }
 
 # Seconds per unit with no measurement in sweeps-costs.json (a new fixture or run): per trial (an
@@ -250,6 +254,11 @@ def env():
         e['FLASHTEX_BOXMEMO'] = bm
         if bm == 'verify':
             e['FLASHTEX_BOXMEMO_VERIFY_FAIL'] = '1'
+    # FLASHTEX_SWEEP_BOXMEMO_SPANS=tikzpicture,tikzcd offers those environments as spans
+    # (BOX-MEMO.md §19; sweeps.yml's `boxmemo_spans` input); unset, the product's default (none)
+    spans = os.environ.get('FLASHTEX_SWEEP_BOXMEMO_SPANS', '')
+    if spans:
+        e['FLASHTEX_BOXMEMO_SPANS'] = spans
     return e
 
 

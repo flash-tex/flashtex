@@ -100,6 +100,37 @@ final class EngineV3EditsTests: XCTestCase {
         }
     }
 
+    /// A linked `\begin`/`\end` rename edits two places on every key: the
+    /// name typed into, then the partner's name rewritten. With one anchor
+    /// (the last edit's) each splice at the other place counted the text
+    /// from it to the end; the points kept for both places bound every
+    /// splice to a few hundred units, and the splices still equal counted ones.
+    func testEditsAlternatingBetweenTwoPlacesCountOnlyNearThem() {
+        var text = String(repeating: "Prose with a café — and more prose.\n", count: 30_000) as NSString
+        let b = text.length / 3, e = 2 * text.length / 3
+        var anchors: EngineV3Edits.Anchors?
+        var name = ""
+        for (k, ch) in "lemmatheorem".enumerated() {
+            for (at, length, insert) in [(b + name.utf16.count, 0, String(ch)), (e + k + 1, name.utf16.count, name + String(ch))] {
+                let base = (text as String).utf8.count
+                let new = text.replacingCharacters(in: NSRange(location: at, length: length), with: insert) as NSString
+                let edited = NSRange(location: at, length: (insert as NSString).length)
+                let delta = edited.length - length
+                let counted = EngineV3Edits.unitsCounted
+                let got = EngineV3Edits.fastSplice(text: new, edited: edited, delta: delta, base: base, anchors: anchors)
+                let work = EngineV3Edits.unitsCounted - counted
+                let full = EngineV3Edits.fastSplice(text: new, edited: edited, delta: delta, base: base, anchors: nil)
+                XCTAssertEqual(got.prefix, full.prefix)
+                XCTAssertEqual(got.delete, full.delete)
+                XCTAssertEqual(got.total, full.total)
+                if k > 0 { XCTAssertLessThan(work, 1_000, "key \(k) at \(at): units counted") }
+                anchors = got.anchors
+                text = new
+            }
+            name += String(ch)
+        }
+    }
+
     /// The slow path's byte check of the fast path's last splice.
     func testFastCheckHolds() {
         let text = "naïve 😀 café"

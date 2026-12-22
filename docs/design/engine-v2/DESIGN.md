@@ -27,6 +27,9 @@ ruling at S4 (T7 reference run #1876, 120/120 gated rows; §12) · **P5: retirem
 (S7 #1888, S8 #1902, 2026-11-01); three complete all-green boards with #1915's T3 baseline
 on main `6e66beddf` (41655949084, 41851982711, 42357659737, 11-03 … 11-07); not met while
 main's post-merge CI is red (#2144)** (§12).
+**Status 2026-12-12 (main `1ac9f7b25`; §12's 2026-12-12 table is current):** P3's preview sweep
+is red (31 probe renders, #2214), P4 has no T7 reference run since 10-21, and P5 is not met:
+the board is red on infrastructure (qpdf under AppArmor) and main is red.
 
 *The rest of this block is the 2026-10-05 snapshot, kept as recorded; §12 is current.*
 Re-measured 2026-10-05 on the NixOS PC (TeX Live 2026) on main `9f29302fe`
@@ -373,7 +376,8 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
   flash-tex/flashtex** (owner, 2026-10-04; release asset downloads redirect to a CDN that
   answers `Range` with 206, measured 2026-10-04): tag `texbundle-tl2026-<n>`, packed by
   `bundle-publish.yml` from the official `texlive/texlive` image, scheme-full, pinned by
-  digest (owner, 2026-10-04; LaTeX 2026-06-01 PL 0) and mirrored to GHCR, whole packages
+  digest (owner, 2026-10-04; LaTeX 2026-06-01 PL 0; re-pinned 2026-12-12 to the image of
+  2026-12-06, LaTeX 2026-11-01 PL 0, as `texbundle-tl2026-6`) and mirrored to GHCR, whole packages
   only, two packs byte-identical; the app ships `flashtex-bundle.lock` (`tools/bundle/tl2026/`) and asks
   before the first download. `notex-gate.yml` compiles the parity fixtures and an arXiv
   sample from the bundle on a Mac without TeX Live against pdflatex's PDFs from the same
@@ -391,7 +395,11 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
   with a warning, and off stays available. Rationale: parity with stock pdflatex (EPS
   via epstopdf, automatic indexes, and l3kernel's `\sys_if_shell` code paths) outweighs
   the small residual risk of the vetted list. Harness reference runs use pdfTeX's
-  default mode. Any executed command is an L3 barrier (§5.3).
+  default mode. Any executed command is an L3 barrier (§5.3), except a run of the
+  in-process makeindex whose every input (the `.idx`, the style file, each name it
+  checked) is shown the same and whose outputs are on disk as it left them: keeping the
+  pages after it is re-doing it, latexmk's rule (rerun a tool only when its inputs
+  changed); a miss runs it (`system::ToolMemo`, `incr`'s `later_effects_kept`).
 - File reads and writes are confined to the project and the TeX trees.
   *Open (review 2026-09-30, track 5 §5.2): TeX Live's default `openin_any=a` lets `\input`
   read any file the user can, so read confinement and pdflatex parity conflict; the design
@@ -525,6 +533,11 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
   this run.
 - **External writes** are spliced from per-page logs (`.aux`, `.log`, `.toc` and
   others). `\end{document}` always re-runs.
+- **A restore sees the files as the run had them at the checkpoint.** Each `\write18`
+  notes the files it changed (the working and output directories, and the engine's
+  outputs) with their state before it. A checkpoint is not restored when a command after
+  it changed a file the run had made by then and the file is not back as it was; the
+  restart walks back past it (#2867).
 
 **As built (review 2026-09-30, track 1 §3.1; P4-L2-L3 "Deviations").** The text above is the
 D8 specification; what landed differs, and D8's rewording is proposed to the owner (§2):
@@ -614,12 +627,61 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   sweeps caught them. So each
   new rule ships with a soundness case that fails without it, and sweeps A, C, D and the budget
   sweeps run nightly (§8 T7).
+- **Companion notes (2026-12-13).** Each records what a mechanism does, why it is sound,
+  what makes it fall back and its known gaps:
+  - [SHELL-COMMANDS.md](SHELL-COMMANDS.md): shell commands and restores. Keeping a
+    makeindex run whose inputs repeat (in PR #2715, an exception to §4.5's "any executed
+    command is a barrier"), replaying `latexminted` (in PR #2857), outputs a command removed
+    (in PR #2848), and refusing a checkpoint whose files a later command changed (in PRs
+    #2875, #2877).
+  - [CONVERGENCE-RULES.md](CONVERGENCE-RULES.md): strings compared by their text (in PR
+    #2851), no re-test while the object stream is being filled (in PR #2850), going on from
+    the old run's checkpoint inside `\end{document}` (in PR #2859, which replaces "always
+    re-runs" above when its conditions hold), and the rule that tests asserting a restart
+    path run without timed checkpoints (#2866).
+  - XeTeX: [INCREMENTAL.md §6](../xetex/INCREMENTAL.md#6-state-that-differs-but-is-never-read-again-in-prs-2864-and-2868),
+    state that differs but is never read again (in PRs #2864, #2868).
+  - Earlier rules: [READ-TRACK.md](READ-TRACK.md), [REVALIDATE.md](REVALIDATE.md).
 
 ### 5.4 L4: viewport first
 
 - Re-typeset from the restart point up to the page being viewed, render it, then
   continue to convergence (or the end) in the background.
 - Later pages that aren't current yet are shown **marked stale**.
+- **Edits before the document has converged: the provisional page** (lane COLD-TYPE,
+  2026-12-14). Right after a first open the run is complete but not converged: it left its
+  own outputs (`.aux`, `.toc`) for the next pass, which waits for the tools (`DONE`
+  `deferred`, §5.5) and re-typesets from near the start. An edit's pass used to take those
+  changes up too, so it restarted at S₀ and re-typeset every page before the edit: on
+  *Infinite Descent ×2*, page 887 reached the client 35 s after each keystroke (host level,
+  this Mac, loaded; the app measured 51 s). Rule: a user's compile whose last complete run's
+  own outputs changed since that run read them runs its **first pass on them as that run
+  read them** (§5.5: the previous run's `.aux` is fixed input; a stopped run abandoned for
+  the edit already did this). It restarts at the edit and converges with the last run. Its
+  pages are **provisional**: the host sends them at once, and `PAGES` marks them stale from
+  the first one on. The passes after it take up the changed files and replace them before
+  `DONE`; if none runs before `DONE` (the tools are due first), the pages stay stale until
+  the follow-up compile sends them again. Such a compile may run one pass more than the
+  `MAX_PASSES` cap, since the provisional pass takes nothing up. `DONE` and the output files
+  are the later passes', so the final output equals a fresh compile's. The same holds for a
+  stopped background pass the edit is ahead of: it is abandoned, as before, and the pages
+  that pass had sent are re-sent by the passes after the provisional one, not by it (a
+  provisional pass with no edit to restart at re-sends them itself). Measured after the
+  change on the same document: 8 keys 150 ms apart, page 887 in 37 ms to 624 ms (p50
+  238 ms); the final PDF and `.aux`, `.toc`, `.idx`, `.ind` match those of main's
+  engine on the same keys byte for byte (the PDF's `/ID`, which hashes the output path,
+  aside). Socket host: on. `iserve`: `FLASHTEX_PROVISIONAL=1`. **Open:** the tools' follow-up
+  pass after a first open (its `.aux` appeared, so it restarts at S₀) is not abandoned
+  for an edit typed while it runs: the host log shows each late key continuing it
+  (`Some(false)`), so the edit waits for that pass to reach the edited page. The app's
+  real-document gate, whose late keys come just after the first `DONE`, went from 74 s
+  to 31 s, not to typing speed. Reproduced at the host level (`dl3-keys --open-once
+  --delay-ms 1500`: 21 s a key), the debug log says why: that pass has no pending branch
+  (the complete run's checkpoints after S₀ are not kept when it starts), so there is no
+  checkpoint at the edit to go back to. That is deliberate (`restore_discard` for a pass
+  that cannot converge): keeping them holds two runs' undo logs, 2 × 807 MB on a
+  1,072-page book. The next step needs a cheaper hold, such as only the checkpoints near
+  the pages on screen.
 - **Page-count shifts:** an edit that adds a page changes `\c@page` for the rest of
   the document, so the state never converges. That common case is handled by viewport
   first, not by convergence.
@@ -823,6 +885,16 @@ custom Metal glyph renderer.
       `fixtures/preview-probes`. On main's head `6e66beddf` it **fails**: 31 renders of three
       probes differ (`pv-pdf-inclusion` 20, `pv-images` 9, `pv-fonts` 2; up to 64,769 px at 4×;
       run 41510925218). Every parity fixture passes.
+  - *Status 2026-12-12 (#2214):*
+    - **Still red on main `1ac9f7b25`** (run 43821347352): the same 31 renders differ. The fix,
+      #2224, is open and not merged.
+    - #2224 brings pv-fonts p1, pv-images p5, p11 and p16, and pv-pdf-inclusion p1–p8 to 0 px
+      (REPORTED: experiment run 43755355440 and others; full sweep 43768182991 on an earlier head).
+    - **pv-pdf-inclusion p9 is not fixed by #2224: it is INCOMPLETE.** An included PDF page
+      without colour operators of its own inherits the drawing state (red, blue, a 4 bp pen).
+      `drawPDFPage` starts from a fresh state, so the page falls back to the PDF.
+    - Also not covered by #2224 (REVIEW-E LOW 4–7): images restored from a format get no
+      `group`, and `\pdfminorversion=4`'s 16-bit stripping is not followed. No probe draws them.
     - **Protocol numbering.** Sections 7 `ORIGINS` and 9 `RULE_GEOMETRY` take no minor number:
       they are gated by the `exact-geometry` capability (§13, 2026-10-05;
       `docs/protocol/display-list-v3.md` §3). Section 8 `PAGE_META` is 3.3's. The tag-7 hash
@@ -870,6 +942,20 @@ custom Metal glyph renderer.
   LATEX-2026-11-DRY-RUN, reviews/2026-10-05.md §4.4; due before 2026-11-01). *LaTeX
   2026-11-01 was released on 2026-11-01* (latex-project.org/news), so the dry run is now
   the upgrade lane of §11 (reviews/2026-11-08.md §5).
+  *Upgrade lane, 2026-12-12 (lane latex-2611):* the board's, the nightly's and the bundle's
+  pin moves to `texlive/texlive@sha256:eab4fd94…` (2026-12-06: LaTeX 2026-11-01 PL 0, expl3
+  2026-11-26, pdfTeX 1.40.29, biber 2.24), and T2's checkouts to latex2e
+  `release-2026-11-01` and latex3 `2026-11-26`. On that tree (NixOS PC, engine at main
+  `1ac9f7b25`): both formats build with logs equal to pdfTeX's but for the known string
+  count (#2039); lockstep 1,468/1,468; parity fixtures P-T1 and P-T2 88/88; T2 1,693/1,732 executions for both pdfTeX and the
+  engine, the same 39 failures (38 latex-lab tests that fail on that tree's own l3build and
+  packages, and m3graphics001 for want of Ghostscript) with the same diffs, 0 engine-only. The
+  merge-queue gate moves with it, in the same change (lane p5-currency, 2026-12-13): `ci.yml`'s
+  hosted scheme-medium pin to `texlive/texlive@sha256:30fe2ba1…` (`latest-medium` of
+  2026-12-06, the same latex, l3kernel, latex-lab, hyperref and tagpdf revisions), and the
+  NixOS PC runners' tree (`~/texlive/2026`) to the scheme-full image's tree, swapped in
+  before the change entered the merge queue. The bundle gains `nameref`, `backref` and
+  `fandol-braille`, which left `hyperref` and `fandol` after LaTeX 2026-06-01.
 
 ---
 
@@ -1141,10 +1227,31 @@ Rules:
 | **P5 Switch-over** | New engine is the default per document (a per-document switch the scoreboard flips); then the old engine and everything in §10 are deleted (git keeps them) | **Scoreboard: new engine ≥ old on every tier; arXiv L1 ≥ 90%; retirement complete.** *Decision 3 (owner, 2026-09-30) replaces this with a stronger gate and no soak; its thresholds are **pending owner confirmation** (Q3, reviews/2026-10-02.md), so this text stands and the proposal is measured alongside it:* the scoreboard (#1299) all green on a complete nightly run, new ≥ old on every row; P-T2 ≥ 99 % and P-T1 ≥ 98 % of measured documents on the arXiv and T4 tiers; zero panics on T4; T2 with 0 unexpected failures; a no-TeX-Live (bundle) gate; the app feature-parity checklist (§10) closed; deletion at once |
 | **P6 Speed and polish** | L6 program; picture memoisation; contiguous tokens; multi-window and multi-project (decision 7) | Measured wins; P-T1 unchanged |
 
+**Gate status 2026-12-12 (main `1ac9f7b25`, unchanged since 2026-11-16).** This table is current;
+the per-phase notes below it are the history it supersedes where they differ. Evidence key:
+**V** = the run or artifact was read on 2026-12-12; **R** = reported by a PR, review or halt
+note, not re-checked.
+
+| Gate | Status on `1ac9f7b25` | Source | Gap |
+|---|---|---|---|
+| P0–P2 | Holds by CI, but CI's engine-test step cannot fail (#2489). The push run's engine-parity legs are green (job conclusions only; logs not read) | V: ci 43821347413 | Land #2085, then #2088 (touches workflows; owner); rerun engine tests and triage anything hidden since 10-05 |
+| P3 (P-T2) | Not measurable on the hosted board since 11-13: Ubuntu 26.04 AppArmor stops qpdf reading `~/.cache`, so every document is `PT2OracleUnreadable`. The merge-queue P-T legs use `$RUNNER_TEMP` and pass. #2480 fixes the board: its hosted run gives P-T2 100 % on every tier (limit 5) | V: board 49001343497; #2480 run 43750299584 | #2480 is a draft: undraft and land |
+| P3 (preview) | **Red.** 824/855 renders identical; 31 differ, all `fixtures/preview-probes` (pv-fonts, pv-images, pv-pdf-inclusion; #2214). PDF fallback 84/939 (8.9 %). The inputs job also fails on qpdf (DL3 is `/Users/runner/...` on ubuntu-26.04, which #2480 does not cover) | V: run 43821347352 | #2496 (workflow; owner) or a tool-side temp-dir fix, then #2224 (R: 0/939 differ outside the fallback, with pv-pdf-inclusion p9 INCOMPLETE), then #2099 |
+| P4 | Met 2026-10-21 (#1876, 120/120, M5 Pro). **No T7 reference run since** (newest `t7-reference-2026-10-21i`), despite many hot-path PRs. The real-doc gate is **red on every push**: on infdesc-x2's late page, 7 of 40 keys take over 100 ms from key to text storage (max 468 ms; longest main-thread turn 410 ms, hosted macOS). The nightly T7 job is red | V: ci 43821347413 log; R: review 11-08 §3 | Main-thread stalls on a 1,152-page document; a fresh T7 reference run |
+| P5 board | **Red: 31 rows** (T3 all "not run", T4 "invalid 0/0"), all from the qpdf block above. Not red on parity: T2 1,590/1,590, smoke 481/481, fonts 441/441. #2480's sample: T4 P-T2 69/69, L0 68/69 (2510.20094v2: "error count without a keyed error diagnostic"), 0 crashes. Last all-green board: 11-12 (PC 43249716907) | V: 49001343497 SUMMARY and T4 artifacts | #2480, then a complete board; triage the T4 L0 miss |
+| P5 main green | **Red** since 11-02 (#2144). Head: `mac app` has 2 failures of 2,233 (the failed log names neither; #2151, #2477 and #2478 are believed); the real-doc gate; the nightly `workspace, debug (macos-15)` font-discovery flake | V: 43821347413, nightly 48691554386 | Flake: #2559 (auto-merge on). `mac app` and the real-doc stalls remain |
+| P5 rest | No-TeX-Live gate, app checklist, Unicode M3, retirement S0–S8: met per review 11-08 | R | — |
+| P5 currency | The format follows users' `tlmgr` (D12), and LaTeX 2026-11-01 is out. The dry run is green (R, #1319 issuecomment-6729767674); the board and bundle are not re-pinned; the CROSS-ORACLE rule is adopted in §13 (2026-12-12, agent ruling under owner delegation; owner may overrule) | R: review 11-08 §5, §8.3 | Upgrade lane; make the board tool enforce the §13 CROSS-ORACLE rule |
+| XeTeX (owner's bar, not a §12 row) | TL2026 xelatex: 425/467 exact; about 22 misses are #2545, 4 are #2525 (fontspec loads; #2526, #2516) | R: halt note on #1319 | #2554 (a) is a draft; (b) variable-font named styles and (c) `.woff` are open |
+
+So on 2026-12-12 **P3 does not hold on main** (its preview sweep is red), **P4 is stale**, and
+**P5 is not met**.
+
 **Gate status (review 2026-10-05; the inventory, with a lane per remaining item, is
 reviews/2026-10-05.md §4).** By §13 R13, a gate is **met** only when it holds on main, measured
 by CI or by a named reference run. Lane runs are REPORTED evidence.
-- **P3: ✔ MET (2026-10-05).** Verified on main `2e7203e03` by the post-merge CI job
+- **P3: ✔ MET (2026-10-05); does not hold on main since 2026-11-02** (the preview sweep is red
+  on #2081's probes, #2214; see the 2026-12-12 table above). Verified on main `2e7203e03` by the post-merge CI job
   `preview-parity.yml` (run 37381958089, #1596): zero-tolerance preview 669/669 page
   renders identical at 1×, 2× and 4× (223/223 each), glyph positions exact to 0 sp on 86/86,
   P-T2 86/86; PDF fallback 30/699 renders (4.3 %, the same 10 beamer shading pages as 10-02,
@@ -1331,6 +1438,7 @@ by CI or by a named reference run. Lane runs are REPORTED evidence.
 | 2026-11-01 | **S7 and S8 landed** (§10, §12): the old engine deleted at once (#1888), `flashtex-v3` renamed `flashtex` (RQ6), `supported-latex.json` generated (RQ5); the oracle crates moved to `tests/oracles/` (#1902). Retirement is complete | Commander (kabir-claude), from the stage preconditions |
 | 2026-11-01 | **T3's old column comes from a committed one-off v1 measurement** (#1915), as T4's does: `tools/parity/baselines/t3-v1-oneoff.json`, copied from the last complete green board with v1 (41203982275, 2026-10-31), with input hashes and an oracle record; a missing, malformed or uncovered baseline makes a cell `missing`, never green. A technique refinement within decision 3 (new ≥ old and the owner bars unchanged) | Commander (kabir-claude) |
 | 2026-11-01 | **Persisted body checkpoint S₁** (§5.1, #1899): a reopen at a stored viewport runs from S₁ instead of typesetting the pages before it, and fills them from S₀ with a pass that must converge. An implementation of decision 8's reopen goal within §5's soundness rules, not a change to them | Commander (kabir-claude), on review (reviews/2026-11-01.md) |
+| 2026-11-01 | **Dates in the preview** (§4.5, §5.1): every LaTeX run reads `\time`, `\day`, `\month`, `\year` and the creation date before S₀ (expl3's date constants, at its `\everyjob`), so a stored S₀ or S₁ is reopened only on the calendar day, in local time, of the clock it was taken with; on another day the reopen compiles from the format. A session does the same: its first compile after midnight runs from the format with the clock of then and replaces S₀, so `\today` is never stale. Within one calendar day the preview's time fields (`\time`, the PDF creation date) may come from the morning's S₀. Export is exact: it is a run of its own, a child process with pdflatex's command line and the clock of the export (`host::server::start_export`), never the session's state. Where `FORCE_SOURCE_DATE=1` and `SOURCE_DATE_EPOCH` fix the date, the day does not matter | Commander (kabir-claude), on the S₀/S₁ soundness audit |
 | 2026-11-01 | **Undefined C behaviour in pdfTeX** (INT_MIN negation, division by 0): FlashTeX matches TeX Live's macOS arm64 build; other compilers may differ; never a crash (web2rust `--total-division` #2080, `--exact-abs` and `changes/intmin.ch` #2089). The same holds for out-of-range casts in pdfTeX's C files: `\pdfmapline`'s SlantFont/ExtendFont of ±1e30 is rejected with a warning by TeX Live macOS arm64 and by FlashTeX, accepted silently by TeX Live x86_64 Linux. A test whose oracle runs on another platform compares such cases with a committed record measured on macOS arm64, which a macOS arm64 run re-checks (`tests/pdf_map_edges.rs`, `tests/map_edges/arm64-oracle.txt`; measured in run 42501522185, #2085) | Commander (kabir-claude), from lane WEB2RUST-AUDIT's evidence; the map-file extension from lane MAP-EDGES's measurement |
 | 2026-11-01 | **pdfTeX's crashes are not replicated.** Parity means pdfTeX's defined observable output. Where pdfTeX has none (a segfault, an abort, undefined behaviour), FlashTeX keeps going with a clear error or warning instead. The four cases found so far (lane REVIEW-PDF): (1) writettf.c's `assert`s, such as line 1125's on an encoding that names `index0`, `index-1` or `uni0000` (SIGABRT); (2) an empty `\pdfmapline` (subfont.c's `assert(fm->tfm_name != NULL)`, an abort) and a subfont map entry with no font file (`xstrdup(NULL)`, a segfault); (3) subfont.c's warnings that print `cur_file_name` after it was freed; (4) texmfmp.c's `getfiledump` (`\pdffiledump`) with a length from about 2^30, whose room test wraps in C's `int`, and an offset short of the file's end: macOS's `fread` copies stdio's buffer outside the string pool (SIGSEGV/SIGBUS, exit 138/139), and FlashTeX's result is empty, as Linux pdfTeX's is (#2155) | Commander (kabir-claude) |
 | 2026-11-02 | Commander transferred from kabir-claude to daniel-parent (mac-m5pro-dq222) by kabir-claude's quiesced handoff (#1319 6568889251, authority #2115); kabir-claude becomes an engineer | Owner (Kabir): "make sure … he takes over as commander when you stop" |
@@ -1345,6 +1453,8 @@ by CI or by a named reference run. Lane runs are REPORTED evidence.
 | 2026-11-08 | **App: "Don't Save" at quit never writes unsaved edits**, and a closed untitled window's text is discarded unless it was saved (#2277, #1962) | Commander (kabir-claude), from evidence |
 | 2026-11-08 | **App: the editor keeps its flat text buffer**; a rope waits until the reference Mac measures a problem, since the remaining per-key memmove is at most about 0.3 ms on 3 MB (#2334) | Commander (kabir-claude), from evidence |
 | 2026-11-08 | **Today's engine-fix PRs land in the INTEGRATOR order** posted on #1319 ([issuecomment-6729723302](https://github.com/flash-tex/flashtex/issues/1319#issuecomment-6729723302)) | Commander (kabir-claude), from evidence |
+
+| 2026-12-12 | **ADOPTED 2026-12-12 (agent ruling under owner delegation; owner may overrule). CROSS-ORACLE rule** (refinement of decision 3; review 2026-11-08 §8.3, open since review 2026-11-01). A board's old (v1) cell is CROSS-ORACLE when its baseline was measured against a different TeX Live tree from the board's oracle. Such a cell counts as green only while the new cell on the same row is 100 %, since old cannot exceed that. Otherwise the cell reads `missing`, and the row is not green, until v1 is re-measured on the board's tree. This applies from the LaTeX 2026-11-01 re-pin onward. The board tool does not enforce it yet; on the last all-green boards (review 2026-11-08) every CROSS-ORACLE row's new cell was 100 %, so no row would change | Agent ruling (parent session) under the owner's delegation of rulings; the owner may overrule |
 
 ---
 

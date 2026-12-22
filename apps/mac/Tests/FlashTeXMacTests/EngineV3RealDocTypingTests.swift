@@ -79,6 +79,9 @@ struct RealDocStallLimits {
 ///   - `late`: once it has settled, at the late page, where each key starts the long compile;
 ///     timing goes on until that compile has settled again (or 120 s), since a freeze may come
 ///     when its results arrive.
+/// Each phase also reports keystroke to pixels (`EngineV3Latency`: key to the commit of the first
+/// changed page on screen, DESIGN.md §1.2's gated quantity; the hosted window is off any screen, so
+/// no vsync or presented time); the late phase must time every key it typed.
 /// It fails when, in either phase, any main run-loop turn is longer than one frame
 /// (`MainThreadStall.frameMs`, 16 ms), or any key is not in the editor's text storage within that
 /// of being posted, or a key is never handled. `FLASHTEX_REALDOC_STALL_MS` (100 in the PR CI's
@@ -90,6 +93,15 @@ struct RealDocStallLimits {
 /// 883) and the line `FLASHTEX_REALDOC_LINE` (default 112, a prose line on page 887 of the oracle's
 /// 1,152). Without the document the test skips; `FLASHTEX_REQUIRE_REALDOC=1` (ci.yml's
 /// `real-doc gate` job) makes that a failure. `scripts/realdoc-gate.sh` runs it locally.
+///
+/// Profiling the late phase locally (lane app-stall, 2026-12-12): `FLASHTEX_REALDOC_PROBE=1`
+/// prints main's named sections over it (`MainThreadProbe`: count, total, longest);
+/// `FLASHTEX_REALDOC_GO_FILE=<path>` writes `<path>.ready` (the test's pid) before the late phase
+/// and waits for `<path>` (up to 120 s), so a profiler can attach first (`xctrace record
+/// --template 'Time Profiler' --attach <pid>`); `FLASHTEX_REALDOC_SKIP_COLD=1` skips the cold
+/// phase, so the first compile settles as on the hosted VM (a slower first compile is over
+/// before typing changes it: 1,152 pages after the `.aux` rerun, where this Mac's faster
+/// one typed into can settle elsewhere).
 @MainActor
 final class EngineV3RealDocTypingTests: XCTestCase {
     private var env = EnvironmentOverride()
@@ -124,9 +136,16 @@ final class EngineV3RealDocTypingTests: XCTestCase {
         var keys: [ClockTypist.Key]
         var report: MainThreadStallMonitor.Report
         var wanted: Int
+        /// Keystroke to pixels (`EngineV3Latency`): the phase's keys painted on screen, the ones
+        /// whose compile changed no page on screen, no page at all, or had not painted when the
+        /// phase ended.
+        var pixels: [EngineV3Latency.Sample] = []
+        var offscreen = 0, unchanged = 0, pending = 0
         var summary: [String: Any] {
             ["keys": keys.count, "wanted": wanted, "key_to_storage_ms": MainThreadStall.stats(keys.map(\.ms)),
-             "not_in_storage": keys.filter { !$0.inStorage }.count, "main": report.summary]
+             "not_in_storage": keys.filter { !$0.inStorage }.count, "main": report.summary,
+             "key_to_commit_ms": MainThreadStall.stats(pixels.map(\.ms)),
+             "offscreen": offscreen, "unchanged": unchanged, "pending": pending]
         }
     }
 
@@ -134,14 +153,33 @@ final class EngineV3RealDocTypingTests: XCTestCase {
     /// main, still monitored) before the monitor stops.
     private func typePhase(_ name: String, _ count: Int, into tv: NSTextView, session: EngineV3Session,
                            settle: (() async throws -> Void)? = nil) async throws -> Phase {
+        let env = ProcessInfo.processInfo.environment
+        let bodies = env["FLASHTEX_REALDOC_BODIES"] == "1"
+        if bodies { ViewBodyProbe.start() }
+        defer { if bodies { ViewBodyProbe.stop(); print("RealDocTyping \(name) bodies: \(ViewBodyProbe.counts.sorted { $0.key < $1.key })") } }
+        let l = session.latency
+        let (samples0, offscreen0, unchanged0) = (l.samples.count, l.offscreenCount, l.unchanged)
         let monitor = MainThreadStallMonitor()
-        monitor.start()
+        print("RealDocTyping \(name): main's QoS class \(qos_class_self().rawValue), host pid \(session.hostPID.map { String($0) } ?? "-")")
+        // The hosted job (`FLASHTEX_REALDOC_STALL_MS`) samples main from half its soft budget, so a
+        // turn over the budget comes with its stacks in the log; `FLASHTEX_REALDOC_SAMPLE_MS` sets
+        // the threshold anywhere (0: every turn).
+        let hosted = env["FLASHTEX_REALDOC_STALL_MS"].flatMap(Double.init) != nil
+        monitor.start(sampleAfterMs: env["FLASHTEX_REALDOC_SAMPLE_MS"].flatMap(Double.init) ?? (hosted ? budgetMs / 2 : nil))
         let keys = await ClockTypist().type(count, into: tv, timeout: Double(count) * 0.05 + 120) { [weak session] ns in
             session?.nextKeystrokeNs = ns
         }
         try await Task.sleep(nanoseconds: 200_000_000)
         try? await settle?()
-        let phase = Phase(name: name, keys: keys, report: monitor.stop(), wanted: count)
+        var phase = Phase(name: name, keys: keys, report: monitor.stop(), wanted: count)
+        let firstKey = keys.map(\.postedNs).min() ?? 0
+        phase.pixels = l.samples.dropFirst(min(samples0, l.samples.count)).filter { $0.keyNs >= firstKey }
+        (phase.offscreen, phase.unchanged, phase.pending) = (l.offscreenCount - offscreen0, l.unchanged - unchanged0, l.pendingCount)
+        // What main did in the turns over the budget (`FLASHTEX_REALDOC_SAMPLE_REPORT_MS` overrides).
+        if let sampler = monitor.sampler {
+            let report = env["FLASHTEX_REALDOC_SAMPLE_REPORT_MS"].flatMap(Double.init) ?? (env["FLASHTEX_REALDOC_SAMPLE_MS"] == nil ? budgetMs : sampler.thresholdMs)
+            sampler.report(prefix: "RealDocTyping \(name) sample", reportMs: report)
+        }
         if let d = try? JSONSerialization.data(withJSONObject: phase.summary, options: [.sortedKeys]) {
             print("RealDocTyping \(name): " + String(decoding: d, as: UTF8.self))
         }
@@ -268,12 +306,36 @@ final class EngineV3RealDocTypingTests: XCTestCase {
 
         // cold: typing while the first compile is still running.
         let coldRunning = s.compiling
-        let cold = try await typePhase("cold", keys, into: tv, session: s)
+        let cold = e["FLASHTEX_REALDOC_SKIP_COLD"] == "1" ? Phase(name: "cold", keys: [], report: .init(), wanted: 0)
+            : try await typePhase("cold", keys, into: tv, session: s)
         try await waitUntil("the first compile settled", timeout: 1800) { !s.compiling && s.pageCount > 0 }
         try await Task.sleep(nanoseconds: 500_000_000)
+        print("RealDocTyping after the first compile: pages \(s.pageCount), status \(s.statusNote)")
 
-        // late: typing at the late page, each key a compile there; timed until it settles.
+        // late: typing at the late page, each key a compile there; timed until it settles. The
+        // preview shows the caret's page, as when the user types where they look (caret follow
+        // does it too, but only after a recompile and a debounce): keystroke to pixels is
+        // measured for every key, to the commit of the first changed page on screen.
         try placeCaret()
+        if let go = e["FLASHTEX_REALDOC_GO_FILE"] {
+            FileManager.default.createFile(atPath: go + ".ready", contents: Data("\(getpid())".utf8))
+            let until = Date().addingTimeInterval(120)
+            while !FileManager.default.fileExists(atPath: go), Date() < until { try await Task.sleep(nanoseconds: 100_000_000) }
+        }
+        let probe = e["FLASHTEX_REALDOC_PROBE"] == "1"
+        if probe { MainThreadProbe.start() }
+        defer {
+            if probe {
+                MainThreadProbe.stop()
+                for (k, b) in MainThreadProbe.buckets.sorted(by: { $0.value.maxNs > $1.value.maxNs }).prefix(12) {
+                    print(String(format: "RealDocTyping late section %@: n %d, total %.1f ms, longest %.1f ms", k, b.count, Double(b.totalNs) / 1e6, Double(b.maxNs) / 1e6))
+                }
+            }
+        }
+        model.revealCaretInPreview()
+        try await waitUntil("the caret's page on screen in the preview", timeout: 30) {
+            model.engineV3CaretTarget().map { s.view?.isOnScreen(page: $0.page) == true } ?? false
+        }
         let late = try await typePhase("late", keys, into: tv, session: s) {
             let deadline = Date().addingTimeInterval(120)
             while s.compiling, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
@@ -281,5 +343,8 @@ final class EngineV3RealDocTypingTests: XCTestCase {
         print("RealDocTyping env: pages \(s.pageCount), status \(s.statusNote), cold phase began during the first compile: \(coldRunning)")
         gate(cold)
         gate(late)
+        // The late keys' page is on screen: each key is painted, and timed to its pixels.
+        XCTAssertEqual(late.offscreen, 0, "late: keys whose compile painted no page on screen")
+        XCTAssertEqual(late.pixels.count, late.keys.count - late.unchanged, "late: keys without a keystroke-to-pixels time")
     }
 }

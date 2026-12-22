@@ -27,9 +27,16 @@
 #   4. PATH for every job: TeX Live 2026 first (~/texlive/2026/bin/x86_64-linux;
 #      the Nix profile carries an older TeX Live whose pdftex must not win),
 #      then the Nix profile (qpdf, git, python3, gh), then the system.
-#   5. Registers the instance against this repository, unless <root>/.runner
+#   5. NIX_LD_LIBRARY_PATH for every job: nix-ld's system libraries plus three
+#      that TeX Live's prebuilt (non-Nix) binaries load and nix-ld lacks:
+#      fontconfig and freetype (xetex and its font lookup) and libcrypt.so.1
+#      (the Perl inside biber; without it biber stops with "libcrypt.so.1:
+#      cannot open shared object file", #2639). Each is built with
+#      `nix build --out-link` into ~/.cache/flashtex-agents/pc-libs/, so the
+#      link is a GC root and the library survives `nix-collect-garbage`.
+#   6. Registers the instance against this repository, unless <root>/.runner
 #      already exists (then it only rewrites hooks, environment and unit).
-#   6. Writes ~/.config/systemd/user/<service>.service, enables and (re)starts it.
+#   7. Writes ~/.config/systemd/user/<service>.service, enables and (re)starts it.
 #      Lingering must be on (`loginctl enable-linger`, set once by the owner)
 #      so the services run without a login session. No root anywhere.
 #
@@ -115,6 +122,18 @@ HOOKS_DIR="$BASE/hooks"
 TOOLS="$HOME/.cache/flashtex-actions-runner/$(basename "$BASE")"
 UNIT="$HOME/.config/systemd/user/$SERVICE.service"
 JOB_PATH="$TOOLS/cargo/bin:$TEXLIVE_BIN:/run/wrappers/bin:$NIX_BIN:/etc/profiles/per-user/$USER/bin:/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin"
+# The libraries TeX Live's binaries need beyond nix-ld's own (header, step 5):
+# "--out-link base, flake output, the link nix makes". One output each, so no
+# extra links (-man, ...); nix appends "-<output>" to the link of any output
+# but `out`, so fontconfig^lib built as `fontconfig` lands at fontconfig-lib.
+LIBS="$HOME/.cache/flashtex-agents/pc-libs"
+LIB_BUILDS=(
+  "fontconfig nixpkgs#fontconfig^lib fontconfig-lib"
+  "freetype nixpkgs#freetype^out freetype"
+  "libxcrypt-legacy nixpkgs#libxcrypt-legacy^out libxcrypt-legacy"
+)
+JOB_NIX_LD="/run/current-system/sw/share/nix-ld/lib"
+for b in "${LIB_BUILDS[@]}"; do JOB_NIX_LD+=":$LIBS/${b##* }/lib"; done
 
 # ---------------------------------------------------------------------------
 # --uninstall
@@ -140,6 +159,7 @@ fi
 
 [[ -x "$TEXLIVE_BIN/pdftex" ]] || die "no TeX Live at $TEXLIVE_BIN (pass --texlive DIR)"
 [[ -x "$NIX_BIN/qpdf" ]] || die "qpdf is missing: nix profile install nixpkgs#qpdf"
+command -v nix >/dev/null || die "nix is required (it builds the libraries in $LIBS)"
 
 registered=0
 [[ -f "$BASE/.runner" ]] && registered=1
@@ -154,6 +174,7 @@ cat <<EOF
   rustup:   $TOOLS/rustup
   TeX:      $("$TEXLIVE_BIN/pdftex" --version | head -1)
   qpdf:     $("$NIX_BIN/qpdf" --version | head -1)
+  nix-ld:   $JOB_NIX_LD
   service:  $UNIT
 EOF
 if (( DRY_RUN )); then
@@ -218,6 +239,14 @@ chmod +x "$HOOKS_DIR/job-started.sh" "$HOOKS_DIR/job-completed.sh"
 # ---------------------------------------------------------------------------
 # Environment: .env (the runner's environment) and .path (every job's PATH)
 # ---------------------------------------------------------------------------
+say "Building the libraries for NIX_LD_LIBRARY_PATH in $LIBS"
+mkdir -p "$LIBS"
+for b in "${LIB_BUILDS[@]}"; do
+  read -r base attr link <<<"$b"
+  nix --extra-experimental-features "nix-command flakes" build "$attr" --out-link "$LIBS/$base"
+  [[ -d "$LIBS/$link/lib" ]] || die "nix build $attr left no $LIBS/$link/lib"
+done
+
 # CARGO_TARGET_DIR is deliberately not set (see the Mac installer): build
 # caching across jobs is Swatinem/rust-cache's job.
 say "Writing $BASE/.env and $BASE/.path"
@@ -230,6 +259,7 @@ CARGO_TERM_COLOR=always
 CARGO_INCREMENTAL=0
 LANG=en_US.UTF-8
 PATH=$JOB_PATH
+NIX_LD_LIBRARY_PATH=$JOB_NIX_LD
 ENV
 printf '%s\n' "$JOB_PATH" > "$BASE/.path"
 

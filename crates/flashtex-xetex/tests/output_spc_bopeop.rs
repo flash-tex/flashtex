@@ -168,12 +168,20 @@ fn the_page_between_bop_and_eop_keeps_its_own_colours() {
             _ => d,
         });
         assert_eq!(depth, 0, "page {}: the page's q left open: {s}", i + 1);
-        // the colours of the page's start, right after its `q`
+        // the colours of the page's start, right after its `q` and origin
+        // (` q 1 0 0 1 72 769.89 cm`, as xdvipdfmx 20220710 writes it)
+        assert_eq!(
+            &toks[1..7],
+            ["1", "0", "0", "1", "72", "769.89"],
+            "page {}: {s}",
+            i + 1
+        );
+        assert_eq!(toks.get(7), Some(&"cm"), "page {}: {s}", i + 1);
         let start: &[&str] = match i {
             0 | 1 => &["0", "G", "0", "g"],
             _ => &["0", "1", "0", "RG", "0", "1", "0", "rg"],
         };
-        assert_eq!(&toks[1..1 + start.len()], start, "page {}: {s}", i + 1);
+        assert_eq!(&toks[8..8 + start.len()], start, "page {}: {s}", i + 1);
         let mut fill = None;
         for (k, t) in toks.iter().enumerate() {
             match *t {

@@ -79,8 +79,38 @@ pub trait Fonts: Send {
     /// The catalog for a lookup by name.
     fn catalog(&mut self) -> Arc<FontCatalog>;
     /// The state of what a catalog made now is made from (the font
-    /// directories): the same value, the same catalog.
+    /// directories, and the font files [`Fonts::watch`] was given): the
+    /// same value, the same catalog.
     fn dirs(&mut self) -> [u64; 2];
+    /// A lookup by name was answered with the font file at `path`: a
+    /// change to it (rewritten in place, #2296) is a change to what
+    /// lookups find, from now on.
+    fn watch(&mut self, _path: &Path) {}
+    /// The files [`Fonts::watch`] was given.
+    fn watched(&self) -> Vec<PathBuf> {
+        vec![]
+    }
+    /// Whether [`Fonts::watch`] was given `path`.
+    fn is_watched(&self, _path: &Path) -> bool {
+        false
+    }
+    /// The catalog is stale (a file it answered with changed since it read
+    /// its names, #2504): the next [`Fonts::catalog`] and [`Fonts::dirs`]
+    /// are of a new walk.
+    fn stale(&mut self) {}
+    /// [`FontCatalog::stamps_hash`] of the catalog a lookup made now would
+    /// search, made again first if one of its files changed: what a lookup
+    /// that found nothing depends on (#2504). `None`: not known.
+    fn catalog_state(&mut self) -> Option<[u64; 2]> {
+        None
+    }
+    /// [`Fonts::dirs`] with only `files` of the watched files: the state
+    /// S0's lookups by name depend on (the files watched when it was
+    /// taken, [`S0::font_files`]), which a file found later in the body
+    /// leaves as it was.
+    fn dirs_of(&mut self, _files: &[PathBuf]) -> [u64; 2] {
+        self.dirs()
+    }
 }
 
 /// The catalog made at every lookup, from the font directories as they are.
@@ -137,6 +167,12 @@ pub struct Resident {
     /// The state of the font directories ([`Fonts::dirs`]) the catalog this
     /// run made for a lookup by name was made from, if it made one.
     pub(crate) catalog_dirs: Option<[u64; 2]>,
+    /// This run checked its catalog's files after a lookup that found
+    /// nothing (once a run, `crate::native`).
+    pub(crate) catalog_checked: bool,
+    /// The [`FontCatalog::stamps_hash`] of the catalog of this run's last
+    /// lookup by name that found nothing, if one did (#2504).
+    pub(crate) miss_catalog: Option<[u64; 2]>,
     /// The native fonts' faces and mappings the engine's runs share
     /// (`crate::native::cache`); none for a run that is not the engine's.
     pub(crate) loads: Option<Arc<std::sync::Mutex<crate::native::cache::LoadCache>>>,
@@ -172,9 +208,47 @@ impl Resident {
         c
     }
 
-    /// The font directories' state now (`Fonts::dirs`).
-    pub(crate) fn font_dirs(&mut self) -> [u64; 2] {
-        self.fonts.dirs()
+    /// [`Resident::font_catalog`] after the kept catalog was found stale
+    /// (#2504): made anew.
+    pub(crate) fn font_catalog_again(&mut self) -> Arc<FontCatalog> {
+        self.fonts.stale();
+        self.font_catalog()
+    }
+
+    /// A lookup by name found the font file at `path` ([`Fonts::watch`]).
+    /// When nothing changed since this run's catalog was made, the state
+    /// recorded for it ([`Resident::catalog_dirs`]) becomes the one with
+    /// the file watched: else the next run would find the state changed
+    /// and not restore S0 or a page for nothing.
+    pub(crate) fn font_found(&mut self, path: &Path) {
+        // (a file already watched changes nothing: no check)
+        if self.fonts.is_watched(path) {
+            return;
+        }
+        let before = self.fonts.dirs();
+        self.fonts.watch(path);
+        if self.catalog_dirs == Some(before) {
+            self.catalog_dirs = Some(self.fonts.dirs());
+        }
+    }
+
+    /// What S0 taken now keeps of the fonts ([`S0::font_dirs`],
+    /// [`S0::font_files`]): the font files watched now, and the state of
+    /// the directories and of those files; but the state this run's
+    /// catalog was made from when something changed since (the catalog's
+    /// lookups were made from that).
+    pub(crate) fn s0_fonts(&mut self) -> ([u64; 2], Vec<String>, Option<[u64; 2]>) {
+        let files = self.fonts.watched();
+        let now = self.fonts.dirs();
+        let d = match self.catalog_dirs {
+            Some(c) if c != now => c,
+            _ => self.fonts.dirs_of(&files),
+        };
+        let files = files
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        (d, files, self.miss_catalog)
     }
 }
 
@@ -366,6 +440,9 @@ pub struct Spec {
     /// The document's persisted S₀ (`crate::s0file`): a run with no kept
     /// state for its command starts from it when it holds.
     pub s0_file: Option<PathBuf>,
+    /// What an incremental client holds (`crate::out::FrameDigests`): the
+    /// run sends only the page and form frames it does not.
+    pub held: Option<crate::out::HeldFrames>,
 }
 
 /// Where a run started.
@@ -413,6 +490,12 @@ pub struct Report {
     pub fatal: bool,
     /// What the run wrote to its terminal.
     pub terminal: Vec<u8>,
+    /// The diagnostics side channel's notes of the run (`crate::diag`),
+    /// at their offsets in `terminal`.
+    pub notes: Vec<Arc<flashtex_engine::diag::Note>>,
+    /// The places (file, line) of the source map's spans that `notes`
+    /// name (a box's first and last character).
+    pub note_spans: HashMap<u32, (String, u32)>,
     /// The output's reports (`FlashTeX output: ...`).
     pub reports: Vec<String>,
     /// Where the run started.
@@ -438,12 +521,17 @@ pub struct Engine {
     /// The last run's read journal (its prefix up to where the run
     /// started is the earlier runs'), with the user's files' contents.
     journal: Option<ReadLog>,
+    /// The last run's register log (`crate::regtrack`), as `journal`: the
+    /// page checkpoints' `regs` count into it.
+    regs: Arc<crate::regtrack::Log>,
     /// The output files the runs opened, in order (as `journal`).
     opens: Vec<String>,
     /// The user's input files as the last run read them.
     texts: HashMap<String, Arc<Vec<u8>>>,
     /// The last run's terminal: a page checkpoint keeps its length only.
     terminal: Vec<u8>,
+    /// The last run's notes (`crate::diag`), as `terminal`.
+    notes: Vec<Arc<flashtex_engine::diag::Note>>,
     /// The session's clock (DESIGN.md §4.5).
     pub clock: (i64, i32),
     fonts: Option<Box<dyn Fonts>>,
@@ -491,6 +579,10 @@ pub struct Engine {
     /// or removed since changes what those lookups find, so no page
     /// checkpoint is restored then, and a run from S₀ looks them up again.
     named_dirs: Option<[u64; 2]>,
+    /// The catalog a page checkpoint's lookup by name that found nothing
+    /// was made from (`Resident::miss_catalog`), when one was made after
+    /// S0: a font file changed since changes what it would find (#2504).
+    named_catalog: Option<[u64; 2]>,
 }
 
 /// A save of S₀ asked for after a compile's DONE: what it writes, taken
@@ -592,9 +684,11 @@ impl Engine {
             s0: None,
             pages: vec![],
             journal: None,
+            regs: Arc::default(),
             opens: vec![],
             texts: HashMap::new(),
             terminal: vec![],
+            notes: vec![],
             clock,
             fonts,
             keep_point: env_on("FLASHTEX_UNICODE_FORMAT_POINT"),
@@ -612,6 +706,7 @@ impl Engine {
             lean_save: false,
             pending_save: None,
             named_dirs: None,
+            named_catalog: None,
         }
     }
 
@@ -632,9 +727,11 @@ impl Engine {
         self.opened = None;
         self.s0_saved = None;
         self.journal = None;
+        self.regs = Arc::default();
         self.opens.clear();
         self.g = None;
         self.named_dirs = None;
+        self.named_catalog = None;
     }
 
     /// Open the document's persisted S₀ at `path` (`crate::s0file`) for a
@@ -653,12 +750,22 @@ impl Engine {
     ) -> Result<String, String> {
         let t = std::time::Instant::now();
         let pinned = flashtex_engine::host::pin_clock_from_env();
-        let mut fonts = self.fonts.take();
-        let dirs_now = fonts.as_mut().map(|f| f.dirs());
+        let fonts = std::cell::RefCell::new(self.fonts.take());
         let mut found = None;
         let r = crate::s0file::open(
             &path.to_string_lossy(),
             &mut |m| {
+                // (the font files S0's lookups by name were answered with
+                // are watched from now on, whether S0 is taken or not: one
+                // rewritten while the document was closed changes the
+                // state, and a run that does not take S0 and no longer
+                // finds the font keeps the file in its own S0, #2296)
+                let files: Vec<PathBuf> = m.font_files.iter().map(PathBuf::from).collect();
+                if let Some(f) = fonts.borrow_mut().as_mut() {
+                    for p in &files {
+                        f.watch(p);
+                    }
+                }
                 let (k, f) = PointKey::dec(&m.point)?;
                 if k != *key {
                     return Err("it is for another command line or directory".into());
@@ -680,8 +787,16 @@ impl Engine {
                 m.key.check(m.key.clock, line)?;
                 m.key.check_arm()?;
                 if let Some(d) = m.font_dirs {
-                    match dirs_now {
-                        Some(now) if now == d => {}
+                    let now = fonts.borrow_mut().as_mut().map(|f| f.dirs_of(&files));
+                    match now {
+                        Some(now) if now == d => {
+                            if let Some(h) = m.font_catalog {
+                                let c = fonts.borrow_mut().as_mut().and_then(|f| f.catalog_state());
+                                if c != Some(h) {
+                                    return Err("a font file changed".into());
+                                }
+                            }
+                        }
                         Some(_) => return Err("the font directories changed".into()),
                         None => return Err("the font directories are not watched".into()),
                     }
@@ -689,12 +804,12 @@ impl Engine {
                 found = Some((k, f));
                 Ok(())
             },
-            &mut || match fonts.as_mut() {
+            &mut || match fonts.borrow_mut().as_mut() {
                 Some(f) => f.catalog(),
                 None => Arc::new(FontCatalog::system_cached(None)),
             },
         );
-        self.fonts = fonts;
+        self.fonts = fonts.into_inner();
         let o = r?;
         let (mapped_pages, base_pages) = (o.mapped_pages, o.base_pages);
         if let Some(b) = &o.base {
@@ -713,6 +828,8 @@ impl Engine {
             rec: m.rec,
             key: m.key,
             font_dirs: m.font_dirs,
+            font_files: m.font_files,
+            font_catalog: m.font_catalog,
             reads: (0, 0, 0),
             opens: self.opens.len(),
             dl_on: m.dl_on,
@@ -791,6 +908,8 @@ impl Engine {
             point: k.enc(&f),
             key: s0.key.clone(),
             font_dirs: s0.font_dirs,
+            font_files: s0.font_files.clone(),
+            font_catalog: s0.font_catalog,
             dl_on: s0.dl_on,
             rec: s0.rec.clone(),
             opens: self.opens[..s0.opens.min(self.opens.len())].to_vec(),
@@ -1003,8 +1122,15 @@ impl Engine {
             }
             Ok(()) => match s0.font_dirs {
                 None => None,
-                Some(d) => match self.fonts.as_mut().map(|f| f.dirs()) {
-                    Some(now) if now == d => None,
+                Some(d) => match self.fonts.as_mut().map(|f| f.dirs_of(&s0.font_paths())) {
+                    Some(now) if now == d => match s0.font_catalog {
+                        Some(h)
+                            if self.fonts.as_mut().and_then(|f| f.catalog_state()) != Some(h) =>
+                        {
+                            Some("a font file changed".to_string())
+                        }
+                        _ => None,
+                    },
                     Some(_) => Some("the font directories changed".to_string()),
                     None => Some("the font directories are not watched".to_string()),
                 },
@@ -1022,6 +1148,12 @@ impl Engine {
             if self.fonts.as_mut().map(|f| f.dirs()) != Some(d) {
                 self.pages.clear();
                 self.named_dirs = None;
+            }
+        }
+        if let Some(h) = self.named_catalog {
+            if self.fonts.as_mut().and_then(|f| f.catalog_state()) != Some(h) {
+                self.pages.clear();
+                self.named_catalog = None;
             }
         }
         match now.and_then(|now| self.restart_page(now)) {
@@ -1098,13 +1230,25 @@ impl Engine {
         // the first lookup since S₀ that finds something else now (of
         // those before the newest page checkpoint: the later ones are
         // made again whatever the restart)
+        // A lookup the journal lists more than once is made again once, as
+        // the pdfTeX engine's `changes` does: what it finds now is one
+        // answer, compared with what each listing found. (fontspec asks
+        // for `FONT.fontspec` at every font selection: a polyglossia
+        // document's keystroke made the same failed search hundreds of
+        // times, a fifth of its compile.)
         let upto = self.pages.iter().map(|c| c.reads.1).max().unwrap_or(0);
+        let mut again: HashMap<(&str, Format, Option<bool>), Option<String>> = HashMap::new();
         let lookup = j.lookups[s0.reads.1.min(j.lookups.len())
             ..upto
                 .min(j.lookups.len())
                 .max(s0.reads.1.min(j.lookups.len()))]
             .iter()
-            .position(|l| flashtex_engine::system::lookup_again(l) != l.found)
+            .position(|l| {
+                let now = again
+                    .entry((l.name.as_str(), l.format, l.must_exist))
+                    .or_insert_with(|| flashtex_engine::system::lookup_again(l));
+                *now != l.found
+            })
             .map(|i| s0.reads.1 + i);
         Some(Changes { files, lookup })
     }
@@ -1130,17 +1274,34 @@ impl Engine {
                     .iter()
                     .filter(|f| f.path == *p)
                     .collect();
-                if reads.is_empty() {
+                // A file open at a persisted S₀ (the main file) was opened
+                // in the process that saved it: this journal, which starts
+                // at S₀ (`open_s0`: `reads` (0, 0, 0)), does not list that
+                // read. It is read all the same (#2705: taken as unread, an
+                // edit after the first paragraph left the last page valid,
+                // and the edit never reached the PDF).
+                let unlisted = self.s0.as_ref().is_some_and(|s0| {
+                    s0.reads.0 == 0
+                        && s0.rec.files.iter().any(|f| {
+                            matches!(&f.stream, crate::system::Stream::In { path, .. } if path == p)
+                        })
+                });
+                if reads.is_empty() && !unlisted {
                     continue;
                 }
                 let open = ck.rec.files.iter().find_map(|f| match &f.stream {
                     crate::system::Stream::In { path, offset } if path == p => Some(*offset),
                     _ => None,
                 });
+                // read once, by the reader open there (the unlisted one: no
+                // other read since S₀), and only up to before the change
+                let once = if unlisted {
+                    reads.is_empty()
+                } else {
+                    reads.len() == 1 && reads[0].closed_at.is_none()
+                };
                 let ok = match (open, first) {
-                    (Some(off), Some(d)) => {
-                        off <= *d && reads.len() == 1 && reads[0].closed_at.is_none()
-                    }
+                    (Some(off), Some(d)) => off <= *d && once,
                     _ => false,
                 };
                 if !ok {
@@ -1186,6 +1347,11 @@ impl Engine {
                 ..Report::default()
             };
         }
+        // The working directory stays this one for the whole run (the host
+        // changes it only between runs), so the lookups ask the system for
+        // it once, as the pdfTeX engine's compiles do (`os::cwd_scope`):
+        // `std::env::current_dir` was a `getcwd` per lookup check.
+        let _cwd = flashtex_engine::os::cwd_scope();
         let c = crate::driver::command(&spec.argv);
         flashtex_engine::system::configure(c.options);
         // a directory made since the last run is searched (#1493)
@@ -1267,6 +1433,8 @@ impl Engine {
             thinning: None,
             fonts: Box::new(Unkept),
             catalog_dirs: None,
+            catalog_checked: false,
+            miss_catalog: None,
             loads: None,
         };
         if start.in_body() {
@@ -1292,6 +1460,13 @@ impl Engine {
             Start::Page(i) => (self.pages[i].pages, self.pages.last().map(|c| c.pages)),
             _ => (0, self.pages.last().map(|c| c.pages)),
         };
+        if crate::conv::on() {
+            eprintln!(
+                "[conv] start {}: page {from}, last run's checkpoints to page {}",
+                start.name(),
+                newest.unwrap_or(0)
+            );
+        }
         let measure = crate::conv::enabled()
             && start.in_body()
             && !c.no_pdf
@@ -1329,6 +1504,8 @@ impl Engine {
                     g.restore(p.id).map(|()| {
                         g.visit_files(&mut CloseFiles);
                         p.state.put(g);
+                        // (no note and no definition site yet there)
+                        g.host.diag.clear();
                     })
                 }
                 Start::Page(_) | Start::S0 | Start::Fresh => {
@@ -1350,6 +1527,7 @@ impl Engine {
                             (s0.id, &s0.rec, None, &self.pages[..])
                         }
                     };
+                    let notes_base = base.map(|_| &self.notes[..]);
                     match conv_changes.take() {
                         Some((edits, changed, lookup)) => {
                             let old: Vec<crate::conv::OldPage> = later
@@ -1362,6 +1540,9 @@ impl Engine {
                                     out: c.out.clone(),
                                     reads: c.reads,
                                     dorm: c.dorm,
+                                    regs: c.regs,
+                                    warns: c.warns,
+                                    fix: c.fix.clone(),
                                 })
                                 .collect();
                             let tables = g.host.dl.tables();
@@ -1406,6 +1587,7 @@ impl Engine {
                                         doc_keys,
                                         old_files,
                                         old_terminal: Arc::new(self.terminal.clone()),
+                                        old_notes: Arc::new(self.notes.clone()),
                                         jumped: None,
                                         refused: None,
                                         from_reads,
@@ -1419,21 +1601,44 @@ impl Engine {
                                         claim: None,
                                         tests: vec![],
                                         dormant: None,
+                                        regs: self.regs.clone(),
+                                        regs_from: match start {
+                                            Start::Page(i) => self.pages[i].regs,
+                                            _ => 0,
+                                        },
+                                        reg_jump: None,
+                                        raise: None,
+                                        glue_jump: None,
                                     });
                                     g.term_out = AlphaFile::captured_terminal();
-                                    g.restore_record(rec, base)
+                                    g.restore_record(rec, base, notes_base)
                                 }
                             }
                         }
                         None => g.restore(id).and_then(|()| {
                             g.term_out = AlphaFile::captured_terminal();
-                            g.restore_record(rec, base)
+                            g.restore_record(rec, base, notes_base)
                         }),
                     }
                 }
             };
             match restored {
                 Ok(()) => {
+                    // (a page checkpoint a convergence jump took over: its
+                    // skip registers as this run has them, `crate::regtrack`)
+                    if let Start::Page(i) = start {
+                        let fix = self.pages[i].fix.clone();
+                        if !fix.is_empty() {
+                            g.put_fixes(&fix);
+                            if crate::conv::on() {
+                                eprintln!(
+                                    "[conv] restored page {} with {} pointer value fixes",
+                                    self.pages[i].pages,
+                                    fix.len()
+                                );
+                            }
+                        }
+                    }
                     // the checkpoints after the one restored are gone
                     match start {
                         Start::Page(i) => self.pages.truncate(i + 1),
@@ -1520,6 +1725,8 @@ impl Engine {
             thinning,
             fonts: self.fonts.take().unwrap_or_else(|| Box::new(Unkept)),
             catalog_dirs: None,
+            catalog_checked: false,
+            miss_catalog: None,
             loads: Some(self.loads.clone()),
         });
         let mut out = (!c.no_pdf).then(|| {
@@ -1527,6 +1734,7 @@ impl Engine {
                 spec.dl,
                 spec.font_formats,
                 Some(self.font_cache.clone()),
+                spec.held,
             );
             o.compress = !spec.preview;
             Box::new(o)
@@ -1548,10 +1756,23 @@ impl Engine {
         g.host.seed_pending = start == Start::Fresh;
         g.host.resident = Some(resident);
         g.host.out = out;
+        // the register log up to where the run starts (`crate::regtrack`):
+        // logging from S₀ on (`ckpt`'s `take_s0`), or from here
+        g.host.regs = match start {
+            Start::Page(i) => self.regs.prefix(self.pages[i].regs),
+            _ => crate::regtrack::Log::default(),
+        };
+        g.host.regs.on = want_pages && start.in_body() && crate::regtrack::enabled();
+        g.host.warns = match start {
+            Start::Page(i) => self.pages[i].warns,
+            _ => [0, 0],
+        };
         // the source map, when the display list is made (a restored state
         // made it alike: `start_for`)
         let mem_len = g.mem.len();
         g.host.dl.set_on(dl_on, mem_len);
+        // the diagnostics side channel: the terminal is captured
+        g.host.diag.on = true;
         system::set_no_pdf(g, c.no_pdf);
         // (after the restore above: S₀ holds the mode of the run that took it)
         g.set_intrinsics_verify(crate::intrinsics::enabled());
@@ -1602,6 +1823,10 @@ impl Engine {
         } else {
             None
         };
+        let mut g_regs = std::mem::take(&mut g.host.regs);
+        if crate::conv::on() {
+            eprintln!("[conv] end: history {}", g.history);
+        }
         let mut rep = Report {
             start,
             s0_note,
@@ -1630,6 +1855,8 @@ impl Engine {
             }
         }
         rep.terminal = g.term_out.take_captured();
+        rep.notes = g.host.diag.notes_from(0);
+        rep.note_spans = crate::diag::note_spans(g, &rep.notes);
         let mut final_pages = None;
         if let Some(o) = g.host.out.take() {
             final_pages = Some(o.doc.pages.clone());
@@ -1646,9 +1873,11 @@ impl Engine {
         let mut opens = vec![];
         let mut restored_files = vec![];
         let mut catalog_dirs = None;
+        let mut miss_catalog = None;
         if let Some(r) = g.host.resident.take() {
             self.fonts = Some(r.fonts);
             catalog_dirs = r.catalog_dirs;
+            miss_catalog = r.miss_catalog;
             self.loads
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1658,13 +1887,20 @@ impl Engine {
             new_pages = r.pages;
             opens = r.opens;
             if let Some(c) = r.conv {
+                // (the verdict only with the measurement's notes on: only
+                // then are the last run's pages kept to check a claim
+                // against, and without them every claim read "UNSOUND")
                 if !rep.cancelled && rep.failure.is_none() {
-                    let t = crate::conv::truth(
-                        &c,
-                        final_pages.as_deref().unwrap_or(&[]),
-                        &self.last_pages,
-                    );
-                    eprintln!("[conv] run: {}; {}", c.summary(), t);
+                    if crate::conv::on() {
+                        let t = crate::conv::truth(
+                            &c,
+                            final_pages.as_deref().unwrap_or(&[]),
+                            &self.last_pages,
+                        );
+                        eprintln!("[conv] run: {}; {}", c.summary(), t);
+                    } else {
+                        eprintln!("[conv] run: {}", c.summary());
+                    }
                 }
                 if let Some(b) = c.branch {
                     g.arena.drop_branch(b);
@@ -1695,6 +1931,11 @@ impl Engine {
             // were made from: this run's catalog's, else (a run that went
             // on from a checkpoint holding a catalog) those checked at its
             // start
+            self.named_catalog = match (miss_catalog, catalog_dirs) {
+                (Some(h), _) => Some(h),
+                (None, None) if g.host.font_mgr.is_some() => self.named_catalog,
+                _ => None,
+            };
             self.named_dirs = match catalog_dirs {
                 Some(d) => Some(d),
                 None if g.host.font_mgr.is_some() => self.named_dirs,
@@ -1732,6 +1973,7 @@ impl Engine {
         // run's terminal)
         if !(rep.cancelled && start.in_body()) {
             self.terminal = rep.terminal.clone();
+            self.notes = rep.notes.clone();
         }
         if let Some((id, state, format)) = kept {
             self.point = Some(Point {
@@ -1756,6 +1998,8 @@ impl Engine {
                         rec: t.rec,
                         key: k,
                         font_dirs: t.font_dirs,
+                        font_files: t.font_files,
+                        font_catalog: t.font_catalog,
                         reads,
                         opens: t.opens,
                         dl_on,
@@ -1773,6 +2017,7 @@ impl Engine {
             self.pages.extend(new_pages);
             if !(rep.cancelled && start.in_body()) {
                 self.journal = journal;
+                self.regs = Arc::new(std::mem::take(&mut g_regs));
             }
             // the user's files this run read for the first time
             if let Some(j) = &self.journal {
@@ -1787,6 +2032,7 @@ impl Engine {
         } else {
             self.pages.clear();
             self.journal = None;
+            self.regs = Arc::default();
         }
         self.retain(retention);
         if start == Start::Fresh {

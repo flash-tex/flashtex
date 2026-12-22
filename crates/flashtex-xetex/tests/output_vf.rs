@@ -199,8 +199,9 @@ fn virtual_fonts_are_drawn_as_xdvipdfmx_draws_them() {
         // expected.json has the matrix per 1000 units (a glyph-space unit
         // of the Type 1 font), to four decimals
         let wm = nums(w.get("m").unwrap());
-        for k in 0..4 {
-            assert!((g.m[k] * 1000.0 - wm[k]).abs() <= 0.11, "{what}");
+        assert!(wm.len() >= 4, "{what}: a matrix of four numbers");
+        for (gm, wk) in g.m.iter().zip(&wm) {
+            assert!((gm * 1000.0 - wk).abs() <= 0.11, "{what}");
         }
         let em = g.m[0].abs();
         let tol = 0.01 + 0.005 * em;
@@ -274,7 +275,11 @@ fn the_pdf_has_the_fonts_the_virtual_fonts_name() {
     let pages = pdf.pages().unwrap();
     assert_eq!(pages.len(), 1);
     let fonts = pdf.page_fonts(pages[0]);
-    assert_eq!(fonts.len(), 2, "the upright and the slanted font");
+    // the upright and the slanted map entry of one program and encoding
+    // are one PDF font (pdf_font_findresource compares the font file and
+    // the encoding, not `SlantFont`): xdvipdfmx 20220710 writes `/F0`
+    // alone for vf.xdv, slanting with the text matrix
+    assert_eq!(fonts.len(), 1, "one font for the upright and the slanted");
     for f in fonts.values() {
         let base = f.get("BaseFont").and_then(Obj::as_name).unwrap();
         assert!(base.ends_with("FxVfBase"), "{base}");

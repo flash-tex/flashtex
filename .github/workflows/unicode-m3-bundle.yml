@@ -42,8 +42,8 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   # bundle-publish.yml's BUNDLE_IMAGE (texlive/texlive:latest, scheme-full,
-  # TeX Live 2026, 2026-10-04) and its GHCR mirror
-  BUNDLE_IMAGE: texlive/texlive@sha256:a7ae4dfa9d521b5db14446872fa488b839021d1f604d0a3c74461784895f2a67
+  # TeX Live 2026, 2026-12-06) and its GHCR mirror
+  BUNDLE_IMAGE: texlive/texlive@sha256:eab4fd9417b9cbbdf2bc4e74cba339b8430c74efe35232ec95eb648119ca5064
   MIRROR: ghcr.io/flash-tex/texlive
 
 jobs:
@@ -83,7 +83,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq fontconfig qpdf
           python3 -m pip install -q fonttools pillow
-          # one file per font name in both engines (tools/unicode-m3/fontconfig.py)
+          # the same font files in both engines, none hidden (tools/unicode-m3/fontconfig.py)
           python3 tools/unicode-m3/fontconfig.py --texlive "$TL" --out "$RUNNER_TEMP" >> "$GITHUB_ENV"
           export FONTCONFIG_FILE="$RUNNER_TEMP/fonts.conf"
           FONTCONFIG_FILE="$RUNNER_TEMP/fonts.conf" fc-cache -f >/dev/null 2>&1 || true
@@ -143,7 +143,7 @@ jobs:
           set -o pipefail
           python3 tools/unicode-m3/notex_corpus.py --mode texlive \
             --host crates/flashtex-xetex/target/release/flashtex-host-unicode --client target/release/dl3-client \
-            --cases-dir "$OUT/corpus" --out "$OUT/texlive" --json "$OUT/host-texlive.json" 2>&1 | tee "$OUT/host-texlive.txt" || true  # known red: R1 metric counts xelatex-error cases (see PR body)
+            --cases-dir "$OUT/corpus" --out "$OUT/texlive" --json "$OUT/host-texlive.json" 2>&1 | tee "$OUT/host-texlive.txt" || "$GITHUB_WORKSPACE/scripts/ci/report-only.sh" host-texlive $? "known red: R1 metric counts xelatex-error cases (see PR body)"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -214,7 +214,7 @@ jobs:
             --url "file://$RUNNER_TEMP/ttb/bundle.ttb" --digest "$DIGEST" \
             --host crates/flashtex-xetex/target/release/flashtex-host-unicode --client target/release/dl3-client \
             --cases-dir "$OUT/corpus" --out "$OUT/notex" --compare-with "$RUNNER_TEMP/linux/texlive/pdf" \
-            --json "$OUT/notex.json" 2>&1 | tee "$OUT/notex.txt" || true  # known red: R1 metric counts xelatex-error cases (see PR body)
+            --json "$OUT/notex.json" 2>&1 | tee "$OUT/notex.txt" || "$GITHUB_WORKSPACE/scripts/ci/report-only.sh" notex $? "known red: R1 metric counts xelatex-error cases (see PR body)"
           { echo '## no TeX Live'; echo '```'; cat "$OUT/notex.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()

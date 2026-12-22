@@ -32,13 +32,7 @@ fn run(args: &[&str]) -> (Option<i32>, String, Vec<String>) {
 /// replace the last line (the address for bug reports).
 fn expected_help() -> String {
     let tl = include_str!("cli-xetex-help.txt");
-    let refused = [
-        "-kpathsea-debug",
-        "[-no]-mktex",
-        "-mltex",
-        "-src-specials",
-        "-synctex",
-    ];
+    let refused = ["-kpathsea-debug", "[-no]-mktex", "-mltex", "-src-specials"];
     let mut out = String::new();
     let mut skipping = false;
     for line in tl.lines() {
@@ -55,7 +49,7 @@ fn expected_help() -> String {
     }
     out.push_str(
         "Not implemented by this engine yet: -kpathsea-debug, -mktex, -no-mktex,\n\
-         -mltex, -src-specials, -synctex.\n",
+         -mltex, -src-specials.\n",
     );
     out
 }

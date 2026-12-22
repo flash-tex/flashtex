@@ -11,7 +11,7 @@ use super::with_state;
 use crate::generated::Globals;
 use std::collections::HashMap;
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Key {
     Num(i32),
     Name(Vec<u8>),
@@ -62,6 +62,7 @@ impl Globals {
     /// `avlputobj`.
     pub fn avl_put_obj(&mut self, objptr: i32, t: i32) {
         let key = self.avl_key(self.obj_tab[objptr as usize].int0);
+        crate::lineshift::note_avl_key(key_hash(t, &key));
         with_state(|s| {
             s.avl.trees.entry(t).or_default().get_or_insert(key, objptr);
         });
@@ -70,6 +71,7 @@ impl Globals {
     /// `avlfindobj`: the object of type `t` with number or name `i`, or 0.
     pub fn avl_find_obj(&mut self, t: i32, i: i32, byname: i32) -> i32 {
         let key = self.avl_key(if byname > 0 { -i } else { i });
+        crate::lineshift::note_avl_key(key_hash(t, &key));
         with_state(|s| {
             s.avl
                 .trees
@@ -81,7 +83,104 @@ impl Globals {
     }
 }
 
+/// OBJ-RENUMBER: the hash of an object's (type, key), as the line journal
+/// notes a lookup or an insertion of it (`crate::lineshift::note_avl_key`).
+/// A collision can only make a later lookup look like one of a differing
+/// key: a barrier too many, never one too few.
+fn key_hash(t: i32, k: &Key) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    t.hash(&mut h);
+    k.hash(&mut h);
+    h.finish() & !(1 << 63)
+}
+
+/// OBJ-RENUMBER: one `avl` entry that differs between two states: its type
+/// and key, and the object each state maps it to (0: none).
+#[derive(Clone, Debug)]
+pub struct KeyDiff {
+    pub t: i32,
+    key: Key,
+    pub this: i32,
+    pub other: i32,
+}
+
+impl KeyDiff {
+    /// Its note in the line journal (`crate::lineshift::avl_note`).
+    pub fn note(&self) -> u64 {
+        crate::lineshift::avl_note(key_hash(self.t, &self.key))
+    }
+
+    /// The key as text, for messages.
+    pub fn show(&self) -> String {
+        match &self.key {
+            Key::Num(n) => format!("type {} key {n}", self.t),
+            Key::Name(b) => format!("type {} key {:?}", self.t, String::from_utf8_lossy(b)),
+        }
+    }
+}
+
 impl State {
+    /// Every entry that differs between this state and `o`.
+    pub fn differences(&self, o: &State) -> Vec<KeyDiff> {
+        let empty = ShardMap::default();
+        let mut types: Vec<i32> = self.trees.keys().chain(o.trees.keys()).copied().collect();
+        types.sort_unstable();
+        types.dedup();
+        let mut out = vec![];
+        for t in types {
+            let (a, b) = (
+                self.trees.get(&t).unwrap_or(&empty),
+                o.trees.get(&t).unwrap_or(&empty),
+            );
+            if a.same_as(b) {
+                continue;
+            }
+            for (k, v) in a.iter() {
+                let w = b.get(k).copied().unwrap_or(0);
+                if w != *v {
+                    out.push(KeyDiff {
+                        t,
+                        key: k.clone(),
+                        this: *v,
+                        other: w,
+                    });
+                }
+            }
+            for (k, w) in b.iter() {
+                if a.get(k).is_none() {
+                    out.push(KeyDiff {
+                        t,
+                        key: k.clone(),
+                        this: 0,
+                        other: *w,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Put `o`'s entries for the keys of `diffs` (taken as
+    /// `o.differences(self)` would give them: `this` is `o`'s) into this
+    /// state.
+    pub fn put(&mut self, diffs: &[KeyDiff]) {
+        for d in diffs {
+            let m = self.trees.entry(d.t).or_default();
+            if d.this == 0 {
+                m.remove(&d.key);
+            } else {
+                m.insert(d.key.clone(), d.this);
+            }
+        }
+    }
+
+    /// The object of type `t` named `name`, if any (OBJ-RENUMBER: a name's
+    /// string number in another state, `crate::objrows::translate`).
+    pub fn find_name(&self, t: i32, name: &[u8]) -> Option<i32> {
+        self.trees.get(&t)?.get(&Key::Name(name.to_vec())).copied()
+    }
+
     /// The same objects under the same keys (`CState::same_as`).
     pub fn same_as(&self, o: &State) -> bool {
         self.trees.len() == o.trees.len()
@@ -89,5 +188,35 @@ impl State {
                 .trees
                 .iter()
                 .all(|(t, m)| o.trees.get(t).is_some_and(|n| m.same_as(n)))
+    }
+
+    /// The first entry that differs, for a debug message: (type, key, this
+    /// state's object, the other's).
+    pub fn first_difference(&self, o: &State) -> Option<String> {
+        let show = |k: &Key| match k {
+            Key::Num(n) => format!("{n}"),
+            Key::Name(b) => format!("{:?}", String::from_utf8_lossy(b)),
+        };
+        let empty = ShardMap::default();
+        let mut types: Vec<i32> = self.trees.keys().chain(o.trees.keys()).copied().collect();
+        types.sort();
+        types.dedup();
+        for t in types {
+            let (a, b) = (
+                self.trees.get(&t).unwrap_or(&empty),
+                o.trees.get(&t).unwrap_or(&empty),
+            );
+            for (k, v) in a.iter() {
+                if b.get(k) != Some(v) {
+                    return Some(format!("type {t} key {}: {v} vs {:?}", show(k), b.get(k)));
+                }
+            }
+            for (k, v) in b.iter() {
+                if a.get(k).is_none() {
+                    return Some(format!("type {t} key {}: none vs {v}", show(k)));
+                }
+            }
+        }
+        None
     }
 }

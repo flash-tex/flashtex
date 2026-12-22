@@ -20,7 +20,9 @@
 //! it. Positions are exact decimals ([`Fx`], 10⁻¹² bp), rounded once to
 //! scaled points for the display list (spec §4.2).
 
-use super::doc::{Annot, Built, Col, Doc, Phantom, Raw, Supplement};
+use super::doc::{
+    Annot, Built, Col, ColorWrite, DevGlyph, DevRule, Doc, Paint, Phantom, Raw, Supplement, XtxRun,
+};
 use super::fonts::{
     FontDef, FontRef, NativeDef, TfmDef, VF_NESTING_MAX, XDV_FLAG_COLORED, XDV_FLAG_EMBOLDEN,
     XDV_FLAG_EXTEND, XDV_FLAG_SLANT, XDV_FLAG_VERTICAL,
@@ -70,6 +72,10 @@ pub struct GState {
     pub miter: f64,
     pub dash: Vec<f64>,
     pub phase: f64,
+    /// The text rendering mode PDF operators set outside a text object
+    /// (`1 Tr`): dvipdfmx writes them as they are and its glyphs follow
+    /// it, stroked when it says so.
+    pub tr: u8,
     /// A fill or stroke colour the display list cannot express (a pattern,
     /// a separation) is in effect.
     pub odd_fill: bool,
@@ -100,6 +106,7 @@ impl GState {
             miter: 10.0,
             dash: Vec::new(),
             phase: 0.0,
+            tr: 0,
             odd_fill: false,
             odd_stroke: false,
             told_fill: Col::black(),
@@ -132,6 +139,12 @@ pub struct Stream {
     pub stack: Vec<GState>,
     /// `pdf:bcontent`'s coordinate stack (dvipdfmx user space, bp).
     pub coords: Vec<(Fx, Fx)>,
+    /// dvipdfmx's own graphics-state stack (`pdf_dev_gsave`), the
+    /// [`GState::dev_ctm`] of each: pushed by `pdf:bcontent`, `pdf:btrans`
+    /// and `x:gsave`, popped by their ends. A literal `q`/`Q` never
+    /// touches it, so pgf's `pdf:bcontent` ... `q` ... `pdf:econtent`
+    /// (whose `Q` ends the literal `q`) still ends the `bcontent`.
+    pub dev_stack: Vec<Mat>,
     /// The box height in bp: page-space y is `height − Y` (spec §4.2).
     pub height: Fx,
     /// The glyph matrix the reader has (`u32::MAX`: none yet, spec §4.3).
@@ -151,6 +164,15 @@ pub struct Stream {
     /// Forms: the name, and the user-space point the form's origin is at.
     pub form_name: Option<Vec<u8>>,
     pub form_origin: (Fx, Fx),
+    /// A form: the colour stack's top when it began (fill, stroke).
+    pub form_colors: (Vec<f64>, Vec<f64>),
+    /// A form: dvipdfmx's reference point when it began
+    /// (`pdf_doc_begin_grabbing`'s `ref_x`, `ref_y`: the current point
+    /// less the coordinate stack's top, which is the page's `pdf:bcontent`
+    /// for a form begun inside one), bp.
+    pub form_ref: (f64, f64),
+    /// A form's number in dvipdfmx's image cache.
+    pub form_ximage: u32,
 }
 
 impl Stream {
@@ -162,6 +184,7 @@ impl Stream {
             gs: GState::new(ctm),
             stack: Vec::new(),
             coords: Vec::new(),
+            dev_stack: Vec::new(),
             height,
             told_matrix: u32::MAX,
             glyph_matrix_memo: None,
@@ -173,6 +196,9 @@ impl Stream {
             pending_clip: None,
             form_name: None,
             form_origin: (Fx::ZERO, Fx::ZERO),
+            form_colors: (Vec::new(), Vec::new()),
+            form_ref: (0.0, 0.0),
+            form_ximage: 0,
         }
     }
 
@@ -200,6 +226,33 @@ impl Stream {
         self.push(Item::Save);
     }
 
+    /// dvipdfmx's `pdf_dev_gsave` with the stream's `q`.
+    pub fn dev_save(&mut self) {
+        self.dev_stack.push(self.gs.dev_ctm);
+        self.save();
+    }
+
+    /// dvipdfmx's `pdf_dev_grestore` with the stream's `Q`: its own CTM is
+    /// the one of its last gsave, whatever literal `q`/`Q` came between
+    /// (with nothing saved it warns and keeps its state).
+    pub fn dev_restore(&mut self) -> bool {
+        let dev = self.dev_stack.pop();
+        let ok = self.restore();
+        if let Some(d) = dev {
+            self.gs.dev_ctm = d;
+        }
+        ok
+    }
+
+    /// A literal `Q`: the stream's state is restored; dvipdfmx's own is
+    /// not (it writes literal PDF code without reading it).
+    pub fn literal_restore(&mut self) -> bool {
+        let dev = self.gs.dev_ctm;
+        let ok = self.restore();
+        self.gs.dev_ctm = dev;
+        ok
+    }
+
     /// `Q`: false (and nothing done) when there is nothing to restore.
     pub fn restore(&mut self) -> bool {
         match self.stack.pop() {
@@ -225,8 +278,12 @@ impl Stream {
     /// Tell the reader the fill colour and alpha `fill`/`alpha` (those of
     /// the state unless given) before something is painted with them.
     pub fn sync_fill(&mut self, fill: Option<&Col>, alpha: Option<f64>) {
+        // a pattern or separation colour set by PDF operators is in effect:
+        // what the operators set is drawn with, as in dvipdfmx (which writes
+        // a colour only at a colour special)
+        let keep = fill.is_none() && self.gs.odd_fill;
         let want = fill.cloned().unwrap_or_else(|| self.gs.fill.clone());
-        if want != self.gs.told_fill {
+        if !keep && want != self.gs.told_fill {
             self.push(Item::FillColor(Color(want.0.clone())));
             self.gs.told_fill = want;
         }
@@ -237,8 +294,32 @@ impl Stream {
         }
     }
 
+    /// Tell the reader the constant alphas of the state before an image
+    /// or a form is drawn: `Do` paints under the graphics state's `ca`
+    /// (an image, and a form's fills) and `CA` (a form's strokes), as
+    /// xdvipdfmx's stream has them where pgf's `/pgf@ca.4 gs` set them.
+    pub fn sync_alpha(&mut self, stroke: bool) {
+        if self.gs.fill_alpha != self.gs.told_fill_alpha {
+            self.push(Item::FillAlpha(self.gs.fill_alpha));
+            self.gs.told_fill_alpha = self.gs.fill_alpha;
+        }
+        if stroke && self.gs.stroke_alpha != self.gs.told_stroke_alpha {
+            self.push(Item::StrokeAlpha(self.gs.stroke_alpha));
+            self.gs.told_stroke_alpha = self.gs.stroke_alpha;
+        }
+    }
+
+    /// The stroke colour `c` in place of the graphics state's (a coloured
+    /// font's run).
+    pub fn sync_stroke_color(&mut self, c: &Col) {
+        if *c != self.gs.told_stroke {
+            self.push(Item::StrokeColor(Color(c.0.clone())));
+            self.gs.told_stroke = c.clone();
+        }
+    }
+
     pub fn sync_stroke(&mut self) {
-        if self.gs.stroke != self.gs.told_stroke {
+        if !self.gs.odd_stroke && self.gs.stroke != self.gs.told_stroke {
             self.push(Item::StrokeColor(Color(self.gs.stroke.0.clone())));
             self.gs.told_stroke = self.gs.stroke.clone();
         }
@@ -248,11 +329,66 @@ impl Stream {
         }
     }
 
+    /// Tell the reader the fill and stroke colours `f` and `s` now, as
+    /// the writer takes them from a colour write or a page's start.
+    fn tell_colors(&mut self, f: Col, s: Col) {
+        if f != self.gs.told_fill {
+            self.push(Item::FillColor(Color(f.0.clone())));
+            self.gs.told_fill = f;
+        }
+        if s != self.gs.told_stroke {
+            self.push(Item::StrokeColor(Color(s.0.clone())));
+            self.gs.told_stroke = s;
+        }
+    }
+
     fn sync_text_render(&mut self, mode: u8) {
         if mode != self.gs.told_tr {
             self.push(Item::TextRender(mode));
             self.gs.told_tr = mode;
         }
+    }
+
+    /// Tell the reader how glyphs are painted: xdvipdfmx's `2 Tr` with
+    /// the width of `bold` (an `embolden` font), else the mode PDF
+    /// operators set; a mode that strokes (1, 2, 5, 6) brings the stroke
+    /// colour and the line state, in stream space (spec §11.4). A coloured
+    /// font's run strokes in its `color`, which `do_glyphs` pushes as the
+    /// stroke colour too.
+    pub fn sync_glyph_paint(&mut self, bold: Option<&Stroke>, color: Option<&Col>) {
+        let mode = if bold.is_some() {
+            // dvipdfmx ends its fake-bold `2 Tr` with `0 Tr`, at the next
+            // font that is not bold and at `ET` (`dev_set_font`,
+            // `pdf_dev_graphics_mode`): a mode PDF operators set before is
+            // gone from then on, until a `Q` restores it
+            self.gs.tr = 0;
+            2
+        } else {
+            self.gs.tr
+        };
+        if matches!(mode, 1 | 2 | 5 | 6) {
+            match color {
+                Some(c) => self.sync_stroke_color(c),
+                None => self.sync_stroke(),
+            }
+            let st = match bold {
+                Some(st) => st.clone(),
+                None => {
+                    let [a, b, _, _, _, _] = self.gs.ctm.to_f64();
+                    let k = (a * a + b * b).sqrt();
+                    let mut st = self.gs.stroke_params();
+                    st.width *= k;
+                    st.dash.iter_mut().for_each(|d| *d *= k);
+                    st.phase *= k;
+                    st
+                }
+            };
+            if self.gs.told_line.as_ref() != Some(&st) {
+                self.push(Item::LineState(st.clone()));
+                self.gs.told_line = Some(st);
+            }
+        }
+        self.sync_text_render(mode);
     }
 
     /// The source map: what follows is at `span` (spec §4.3 `SPAN`).
@@ -307,6 +443,43 @@ impl Stream {
         }
     }
 
+    /// `doc_fill_page_background`: at the page's end, the background
+    /// colour (if any) fills the page's box under everything else. The
+    /// display list draws it after the page's opening `SAVE`, in a state
+    /// of its own; the PDF writer writes it as dvipdfmx does, in a content
+    /// stream before the page's (see [`Supplement::background`]).
+    pub fn fill_background(&mut self, bg: Option<Paint>) {
+        let Some(bg) = bg else {
+            return;
+        };
+        let mut at = None;
+        if let Paint::Device(c) | Paint::Typed(c) = &bg {
+            // (the display list's colour, rounded as dvipdfmx writes it)
+            let c = dpx_rounded(Col(c.clone())).0;
+            let [x0, y0, x1, y1] = self.dl.pdf_box;
+            self.dl.paths.push(Path {
+                paint: paint::FILL,
+                matrix: 0,
+                stroke: None,
+                segs: rect_segs(x0, y0, x1 - x0, y1 - y0),
+            });
+            let n = self.dl.paths.len() as u32 - 1;
+            let items = [
+                Item::Save,
+                Item::FillColor(Color(c)),
+                Item::Path(n),
+                Item::Restore,
+            ];
+            let i = 1.min(self.dl.items.len());
+            let k = items.len();
+            self.dl.items.splice(i..i, items);
+            // what is noted by item index moves with the items
+            self.sup.shift_items(i, k);
+            at = Some(i);
+        }
+        self.sup.background = Some((bg, at));
+    }
+
     pub fn finish(self) -> Built {
         Built {
             dl: self.dl,
@@ -315,6 +488,7 @@ impl Stream {
             images: self.images,
             forms: self.forms,
             frame: std::sync::OnceLock::new(),
+            digest: std::sync::OnceLock::new(),
             forms_at: 0,
             replay: None,
         }
@@ -364,6 +538,19 @@ pub struct Builder<'a, M: Metrics> {
     marks: Vec<(u32, u32, u16)>,
     mark_next: usize,
     here: (u32, u16),
+    /// The columns of the next glyph string's glyphs, when its marker
+    /// gave each its own (`crate::dlsource::NEXT_GLYPH`), else empty.
+    here_glyphs: Vec<u16>,
+    /// The page's own CTM (dvipdfmx's origin), and whether a special came
+    /// since the last glyph (see [`DevGlyph`]).
+    page_ctm: Mat,
+    after_special: bool,
+    /// The page content the special being carried out writes, as
+    /// dvipdfmx writes it (`Some` while one runs on a page at `\mag`
+    /// 1000, see [`super::doc::DpxOut`]), and whether it wrote any.
+    pub dpx_buf: Option<Vec<u8>>,
+    /// The special resets dvipdfmx's fonts after its bytes.
+    pub dpx_reset_fonts: bool,
 }
 
 /// dvipdfmx's default page origin: one inch from the left and from the
@@ -391,9 +578,11 @@ impl<'a, M: Metrics> Builder<'a, M> {
         bytes: &[u8],
         marks: Vec<(u32, u32, u16)>,
     ) -> Result<Built, String> {
-        let (w, h) = page_size(doc, bytes);
+        let (w, h) = page_size(doc, bytes, page_no);
         if page_no == 1 {
-            doc.check_gotos = config_flags(bytes) & 0x10 == 0;
+            let (flags, grow) = first_page_config(bytes);
+            doc.check_gotos = flags & 0x10 == 0;
+            doc.annot_grow = grow;
         }
         let mut b = Builder {
             doc,
@@ -411,6 +600,11 @@ impl<'a, M: Metrics> Builder<'a, M> {
             marks,
             mark_next: 0,
             here: (0, NO_COLUMN),
+            here_glyphs: Vec::new(),
+            page_ctm: Mat::IDENTITY,
+            after_special: false,
+            dpx_buf: None,
+            dpx_reset_fonts: false,
         };
         // dvipdfmx's MediaBox is the size to 0.01 bp; its content starts
         // with `q 1 0 0 1 72 H-72 cm`, H the size itself (measured).
@@ -419,7 +613,17 @@ impl<'a, M: Metrics> Builder<'a, M> {
         page.save();
         page.gs.ctm = Mat::translate(Fx(ORIGIN), h - Fx(ORIGIN));
         page.gs.dev_ctm = page.gs.ctm;
+        b.page_ctm = page.gs.ctm;
+        if b.mag == 1000 {
+            page.sup.origin = Some((72.0, (h - Fx(ORIGIN)).to_f64()));
+            let (f, s) = b
+                .doc
+                .color_current()
+                .unwrap_or((Col::black(), Col::black()));
+            page.sup.bop_colors = Some((dpx_rounded(f).0, dpx_rounded(s).0));
+        }
         page.dl.pdf_box = [0.0, 0.0, bw.to_f64(), bh.to_f64()];
+        page.sup.media = [0.0, 0.0, w.to_f64(), h.to_f64()];
         page.dl.width = clamp_i32(w.to_sp());
         page.dl.height = clamp_i32(h.to_sp());
         b.streams.push(page);
@@ -429,11 +633,13 @@ impl<'a, M: Metrics> Builder<'a, M> {
         if let Some((f, s)) = start {
             b.set_colors(Some(f), Some(s));
         }
-        b.run(bytes)?;
-        // pdf_doc_end_page: the background in effect, under the page
-        if let Some(c) = b.doc.bgcolor.clone() {
-            b.fill_background(c);
+        // The writer starts a \mag 1000 page in the colour stack's top
+        // (`pdf_dev_bop`, pdf.rs): so is the reader told.
+        let cur = b.cur();
+        if let Some((f, s)) = cur.sup.bop_colors.clone() {
+            cur.tell_colors(Col(f), Col(s));
         }
+        b.run(bytes)?;
         // An annotation still open at the end of the page breaks here and
         // continues on the next page.
         b.break_annot();
@@ -442,7 +648,9 @@ impl<'a, M: Metrics> Builder<'a, M> {
             b.doc.diag("pdf:bxobj without pdf:exobj on the page".into());
             b.end_form(None);
         }
-        let page = b.streams.pop().expect("the page");
+        let mut page = b.streams.pop().expect("the page");
+        // pdf_doc_end_page: the background in effect, under the page
+        page.fill_background(b.doc.bgcolor.clone());
         let open_saves = page.stack.len();
         let mut built = page.finish();
         built.sup.open_saves = open_saves;
@@ -450,6 +658,36 @@ impl<'a, M: Metrics> Builder<'a, M> {
         built.sup.bop = b.doc.bop.clone();
         built.sup.eop = b.doc.eop.clone();
         Ok(built)
+    }
+
+    /// For a glyph at DVI position (h, v): dvipdfmx's position (less
+    /// `pdf:bcontent`'s origin) and its CTM relative to its origin, on a
+    /// page at `\mag` 1000.
+    fn dev_place(&self, h: i32, v: i32) -> (i32, i32, Option<[f64; 6]>) {
+        let s = self.cur_ref();
+        let d = super::pdfdev::dvi2pts();
+        let (cx, cy) = match s.coords.last() {
+            Some(&(x, y)) => (
+                (x.to_f64() / d).round() as i32,
+                (y.to_f64() / d).round() as i32,
+            ),
+            None => (0, 0),
+        };
+        let (xpos, ypos) = (h.wrapping_sub(cx), v.wrapping_neg().wrapping_sub(cy));
+        if self.streams.len() != 1 || self.mag != 1000 {
+            return (xpos, ypos, None);
+        }
+        let [a, b, c, dd, e, f] = s.gs.ctm.0;
+        let [_, _, _, _, pe, pf] = self.page_ctm.0;
+        let m = [
+            a.to_f64(),
+            b.to_f64(),
+            c.to_f64(),
+            dd.to_f64(),
+            (e - pe).to_f64(),
+            (f - pf).to_f64(),
+        ];
+        (xpos, ypos, Some(m))
     }
 
     pub fn cur(&mut self) -> &mut Stream {
@@ -462,8 +700,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
 
     /// DVI units to bp (exact to 10⁻¹² bp).
     pub fn dvi_to_bp(&self, d: i32) -> Fx {
-        let n = d as i128 * ONE * 100 * self.mag as i128;
-        Fx(super::div_round(n, 6_578_176 * 1000))
+        dvi_to_bp(d, self.mag)
     }
 
     /// The current point in dvipdfmx's user space (bp, relative to the
@@ -527,7 +764,15 @@ impl<'a, M: Metrics> Builder<'a, M> {
         while i < b.len() {
             while self.mark_next < self.marks.len() && self.marks[self.mark_next].0 as usize <= i {
                 let m = self.marks[self.mark_next];
-                self.here = (m.1, m.2);
+                if m.1 & crate::dlsource::NEXT_GLYPH != 0 {
+                    if self.here_glyphs.is_empty() {
+                        self.here_glyphs.push(self.here.1);
+                    }
+                    self.here_glyphs.push(m.2);
+                } else {
+                    self.here = (m.1, m.2);
+                    self.here_glyphs.clear();
+                }
                 self.mark_next += 1;
             }
             let op = b[i];
@@ -594,14 +839,20 @@ impl<'a, M: Metrics> Builder<'a, M> {
                     self.r.z = rds(&mut i, (op - 166) as usize)?;
                     self.r.v = self.r.v.wrapping_add(self.r.z);
                 }
-                171..=234 => self.font = Some(FontRef::Dvi((op - 171) as i32)),
-                235..=238 => {
-                    self.font = Some(FontRef::Dvi(rd(&mut i, (op - 234) as usize)? as i32))
+                171..=238 => {
+                    let k = if op <= 234 {
+                        (op - 171) as i32
+                    } else {
+                        rd(&mut i, (op - 234) as usize)? as i32
+                    };
+                    self.font = Some(FontRef::Dvi(k));
+                    self.doc.fonts.select(k);
                 }
                 239..=242 => {
                     let k = rd(&mut i, (op - 238) as usize)? as usize;
                     let s = b.get(i..i + k).ok_or("XDV special truncated")?;
                     i += k;
+                    self.after_special = true;
                     self.special(s);
                 }
                 243..=246 => {
@@ -696,7 +947,11 @@ impl<'a, M: Metrics> Builder<'a, M> {
                     for _ in 0..n {
                         gids.push(rd(&mut i, 2)? as u16);
                     }
+                    // `pdf_dev_begin_actualtext` and its end leave the
+                    // text object
+                    self.after_special |= op == 254;
                     self.set_glyphs(&xy, &gids);
+                    self.after_special |= op == 254;
                     // dvi.c's `do_glyphs`: `dvi_right(width)`
                     self.right(w);
                 }
@@ -722,13 +977,12 @@ impl<'a, M: Metrics> Builder<'a, M> {
     /// current font, which is a font program's glyph or a virtual font's
     /// packet.
     ///
-    /// The width it advances by has two rules, each its side's own, and
-    /// both are meant. A font of the XDV stream, virtual or not, advances
-    /// by the engine's width of the character: TeX's arithmetic, which
-    /// every later position of the stream assumes (the rule here for every
-    /// TFM font). A font a VF file names advances by `sqxfw(size, fix
-    /// word)` of its TFM file, xdvipdfmx's rule for every character: TeX
-    /// knows nothing of the inside of a packet. The two can differ by 1 sp.
+    /// The width it advances by is xdvipdfmx's for every character, of a
+    /// font of the XDV stream (virtual or not) as of a font a VF file
+    /// names: `sqxfw(size, fix word)` of its TFM file (`dvi_set`), which
+    /// can differ from the engine's width, TeX's arithmetic, by 1 sp; the
+    /// stream's positions then drift from TeX's as xdvipdfmx's do. A font
+    /// of the XDV stream keeps the engine's dimensions otherwise.
     fn set_char(&mut self, c: u32, advance: bool) {
         let Some(k) = self.font else {
             if self.vf_nest > 0 {
@@ -772,6 +1026,12 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 return;
             }
         };
+        // dvi_set's width, which moves dvipdfmx's h: the TFM's fix_word
+        // scaled by `sqxfw`, which can differ from TeX's scaling by a unit
+        let dw = match (k, &l.tfm) {
+            (FontRef::Dvi(_), Some(m)) => m.fw_width(c as i32).map_or(wd, |w| sqxfw(tsize, w)),
+            _ => wd,
+        };
         if let (None, Some(v)) = (&problem, vf) {
             // the packet draws what there is to draw, and its characters
             // widen a link, not this one's box
@@ -779,7 +1039,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             if advance {
                 // dvi.c's `dvi_set`: `dvi_right(width)`, with the virtual
                 // font the current one again
-                self.right(wd);
+                self.right(dw);
             }
             return;
         }
@@ -802,7 +1062,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             let here = self.here;
             let s = self.cur();
             s.sync_fill(None, None);
-            s.sync_text_render(0);
+            s.sync_glyph_paint(None, None);
             s.sync_glyph_matrix(m);
             s.use_font(res);
             s.sync_span(here.0);
@@ -814,11 +1074,25 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 y: py,
                 col: here.1,
             });
+            let (xpos, ypos, ctm) = self.dev_place(self.r.h, self.r.v);
+            let g = DevGlyph {
+                font: self.doc.fonts.dev_font(k),
+                xpos,
+                ypos,
+                width: dw,
+                size: tsize,
+                extend: 1.0,
+                slant: 0.0,
+                bold: 0.0,
+                ctm,
+                after_special: std::mem::take(&mut self.after_special),
+            };
+            self.cur().sup.glyphs.push(g);
         }
-        self.track(0, wd, ht, dp);
+        self.track(0, dw, ht, dp);
         if advance {
             // dvi.c's `dvi_set`: `dvi_right(width)`
-            self.right(wd);
+            self.right(dw);
         }
     }
 
@@ -922,6 +1196,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
                         // vf_xxx
                         Cmd::Special(s) => {
                             if !is_warning_special(s) {
+                                self.after_special = true;
                                 self.special(s);
                             }
                         }
@@ -1005,7 +1280,32 @@ impl<'a, M: Metrics> Builder<'a, M> {
             (Col(vec![rgb(24), rgb(16), rgb(8)]), ch(0))
         });
         let upm = l.upm.max(1) as f64;
-        for (&(dx, dy), &g) in xy.iter().zip(gids) {
+        // A coloured font's run (do_glyphs): `pdf_color_push`, which leaves
+        // the text object, then `q` and the opacity's `gs`; after it `Q`
+        // and `pdf_color_pop`.
+        let mut xtx_begun = false;
+        if let Some((c, a)) = &color {
+            self.after_special = true;
+            let font = self.doc.fonts.loaded_index(k);
+            let s = self.cur();
+            if let Some(font) = font {
+                let at = s.dl.items.len();
+                s.sup.xtx.insert(
+                    at,
+                    XtxRun::Begin {
+                        rgb: c.0.clone(),
+                        alpha: *a,
+                        font,
+                    },
+                );
+                xtx_begun = true;
+            }
+            s.save();
+        }
+        // each glyph's own column, when the marker gave them (once)
+        let cols = std::mem::take(&mut self.here_glyphs);
+        let cols = (cols.len() == gids.len()).then_some(cols);
+        for (gi, (&(dx, dy), &g)) in xy.iter().zip(gids).enumerate() {
             let (ux, uy) = (
                 self.dvi_to_bp(self.r.h.wrapping_add(dx)),
                 -self.dvi_to_bp(self.r.v.wrapping_add(dy)),
@@ -1018,17 +1318,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 Some((c, a)) => s.sync_fill(Some(c), Some(*a)),
                 None => s.sync_fill(None, None),
             }
-            match &bold {
-                Some(st) => {
-                    s.sync_stroke();
-                    if s.gs.told_line.as_ref() != Some(st) {
-                        s.push(Item::LineState(st.clone()));
-                        s.gs.told_line = Some(st.clone());
-                    }
-                    s.sync_text_render(2);
-                }
-                None => s.sync_text_render(0),
-            }
+            s.sync_glyph_paint(bold.as_ref(), color.as_ref().map(|(c, _)| c));
             s.sync_glyph_matrix(m);
             s.use_font(l.res);
             s.sync_span(here.0);
@@ -1038,8 +1328,28 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 code: g,
                 x: px,
                 y: py,
-                col: here.1,
+                col: cols.as_ref().map_or(here.1, |c| c[gi]),
             });
+            // dvi_locate_native_font's advance: 0 past the last glyph
+            let width = match l.advances.get(g as usize) {
+                Some(&a) => (n.size as f64 * (a as f64 / upm) * extend) as i32,
+                None => 0,
+            };
+            let (xpos, ypos, ctm) =
+                self.dev_place(self.r.h.wrapping_add(dx), self.r.v.wrapping_add(dy));
+            let dg = DevGlyph {
+                font: self.doc.fonts.dev_font(k),
+                xpos,
+                ypos,
+                width,
+                size: n.size,
+                extend,
+                slant,
+                bold: embolden,
+                ctm,
+                after_special: std::mem::take(&mut self.after_special),
+            };
+            self.cur().sup.glyphs.push(dg);
             if self.doc.tracking.is_some() {
                 // dvipdfmx's box for a native glyph: its advance, and the
                 // font's ascent and descent (`hhea`).
@@ -1055,6 +1365,27 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 self.expand_annot(r);
             }
         }
+        if color.is_some() {
+            let (fill, stroke) = self
+                .doc
+                .color_current()
+                .map_or((Col::black(), Col::black()), |(f, s)| {
+                    (dpx_rounded(f), dpx_rounded(s))
+                });
+            let s = self.cur();
+            let at = s.dl.items.len();
+            if xtx_begun {
+                s.sup.xtx.insert(
+                    at,
+                    XtxRun::End {
+                        fill: fill.0,
+                        stroke: stroke.0,
+                    },
+                );
+            }
+            s.restore();
+            self.after_special = true;
+        }
     }
 
     /// A rule of height `a` and width `w` (DVI units) at the current point.
@@ -1065,7 +1396,9 @@ impl<'a, M: Metrics> Builder<'a, M> {
         let (ux, uy) = self.user_point();
         let (x0, y0) = self.rel(ux, uy);
         let (wb, hb) = (self.dvi_to_bp(w), self.dvi_to_bp(a));
+        let (xpos, ypos, dev_ctm) = self.dev_place(self.r.h, self.r.v);
         let ctm = self.cur_ref().gs.ctm;
+        let dvi_w = w;
         // A rule does not widen a link: dvipdfmx's `dvi_rule` draws it and
         // never calls `pdf_doc_expand_box` (measured, TeX Live 2026: a link
         // around a rule alone has no annotation).
@@ -1091,6 +1424,13 @@ impl<'a, M: Metrics> Builder<'a, M> {
             let (lx, by) = ctm.apply(x0, y0);
             let (l, b) = s.to_page(lx, by);
             let (r, t) = s.to_page(lx + wb, by + hb);
+            s.sup.rules.push(DevRule {
+                xpos,
+                ypos,
+                width: w,
+                height: a,
+                ctm: dev_ctm,
+            });
             s.push(Item::Rule {
                 kind,
                 x: l,
@@ -1138,6 +1478,20 @@ impl<'a, M: Metrics> Builder<'a, M> {
             s.dl.paths.push(path);
             let n = s.dl.paths.len() as u32 - 1;
             s.push(Item::Path(n));
+            // (on a page, dvipdfmx's rule in its user space)
+            if dev_ctm.is_some() {
+                let i = s.dl.items.len() - 1;
+                s.sup.path_rules.insert(
+                    i,
+                    DevRule {
+                        xpos,
+                        ypos,
+                        width: dvi_w,
+                        height: a,
+                        ctm: dev_ctm,
+                    },
+                );
+            }
         }
     }
 
@@ -1295,7 +1649,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         } else {
             self.doc.tracking.as_ref().and_then(|t| t.goto.clone())
         };
-        // pdf_doc_break_annot: grown by `dvipdfmx:config g`
+        // pdf_doc_break_annot: grown by `dvipdfmx:config g` (or `-g`)
         let (gx, gy) = self.doc.annot_grow;
         let r = [r[0] - gx, r[1] - gy, r[2] + gx, r[3] + gy];
         self.add_annot(dict, r, name, goto);
@@ -1399,8 +1753,14 @@ impl<'a, M: Metrics> Builder<'a, M> {
 
     // ---- colours -------------------------------------------------------------
 
-    /// Set the PDF fill and/or stroke colour (dvipdfmx's `pdf_dev_set_color`).
+    /// Set the fill and/or stroke colour as dvipdfmx's `pdf_dev_set_color`
+    /// writes it: each value rounded to 0.001 (`pdf_color_to_string`).
     pub fn set_colors(&mut self, fill: Option<Col>, stroke: Option<Col>) {
+        self.set_literal_colors(fill.map(dpx_rounded), stroke.map(dpx_rounded));
+    }
+
+    /// Set the fill and/or stroke colour as a literal's operators give it.
+    pub fn set_literal_colors(&mut self, fill: Option<Col>, stroke: Option<Col>) {
         let s = self.cur();
         if let Some(f) = fill {
             s.gs.fill = f;
@@ -1412,14 +1772,44 @@ impl<'a, M: Metrics> Builder<'a, M> {
         }
     }
 
-    /// After dvipdfmx's own `Q`: the colour stack's top is set again
-    /// (`pdf_dev_reset_color`).
-    pub fn reset_color(&mut self) {
+    /// The colour stack's top is set again (`pdf_dev_reset_color`): after
+    /// dvipdfmx's own `Q`, or `force`d by a colour stack's push or pop.
+    pub fn reset_color(&mut self, force: bool) {
         let (f, s) = self
             .doc
             .color_current()
             .unwrap_or((Col::black(), Col::black()));
         self.set_colors(Some(f), Some(s));
+        // after dvipdfmx's own `Q` (`x:grestore`, `pdf:econtent`, ...),
+        // before the colour items the write may add
+        let st = self.cur();
+        if !force && matches!(st.dl.items.last(), Some(Item::Restore)) {
+            let at = st.dl.items.len() - 1;
+            st.sup.dpx_restores.insert(at);
+        }
+        self.note_color_write();
+    }
+
+    /// Where dvipdfmx writes the colour stack's top (`pdf_dev_reset_color`).
+    pub fn note_color_write(&mut self) {
+        let (f, s) = self
+            .doc
+            .color_current()
+            .unwrap_or((Col::black(), Col::black()));
+        let (f, s) = (dpx_rounded(f), dpx_rounded(s));
+        let st = self.cur();
+        let at = st.dl.items.len();
+        st.sup.color_writes.push(ColorWrite {
+            at,
+            fill: f.0.clone(),
+            stroke: s.0.clone(),
+        });
+        // The writer's display-list colour is the written one from here
+        // (pdf.rs `color_writes!`): tell the reader too, so that what it
+        // was told and the writer agree. Else a paint in the colour told
+        // before the write gets no FILL_COLOR, and the writer, holding the
+        // written colour, writes that one in its place.
+        st.tell_colors(f, s);
     }
 
     // ---- forms (pdf:bxobj ... pdf:exobj) ------------------------------------
@@ -1433,16 +1823,38 @@ impl<'a, M: Metrics> Builder<'a, M> {
         f.dl.pdf_box = bbox.map(Fx::to_f64);
         f.dl.width = clamp_i32((bbox[2] - bbox[0]).to_sp());
         f.dl.height = clamp_i32((bbox[3] - bbox[1]).to_sp());
-        f.form_name = Some(name);
         f.form_origin = (ux, uy);
-        // The PDF's form is written from these items (src/out/pdf.rs), with
-        // no colour at its start: drawn, it starts from the state where it
-        // is drawn, and so does the FORM (spec §4.3, `form-state`).
+        f.form_ref = self.dpx_point().1;
+        // `pdf_doc_begin_grabbing`'s `pdf_ximage_defineresource`: a name
+        // `pdf:uxobj` reserved keeps the number it was given then
+        f.form_ximage = match self.doc.reserved_forms.get(&name) {
+            Some(&(_, x)) => x,
+            None => {
+                self.doc.ximages += 1;
+                self.doc.ximages - 1
+            }
+        };
+        f.form_name = Some(name);
+        // The PDF's form is written from these items (src/out/pdf.rs). A
+        // FORM inherits what is not told at its start (spec §4.3,
+        // `form-state`), but xdvipdfmx tells the colours: it forces the
+        // colour stack's top at a form's start (pdfdoc.c
+        // `pdf_doc_begin_grabbing`, `pdf_dev_reset_color(1)`), stroke then
+        // fill. TeX Live 2026's form stream begins `0 G 0 g` (`0 0 1 RG 0 0
+        // 1 rg` for one begun in blue), so its ink is black wherever the
+        // form is drawn: a form drawn in red text is not red.
         f.dl.flags |= flags::INHERITS;
-        if let Some((fc, sc)) = self.doc.color_current() {
-            f.gs.fill = fc;
-            f.gs.stroke = sc;
-        }
+        let (fc, sc) = self
+            .doc
+            .color_current()
+            .unwrap_or((Col::black(), Col::black()));
+        f.form_colors = (dpx_rounded(fc.clone()).0, dpx_rounded(sc.clone()).0);
+        f.push(Item::StrokeColor(Color(sc.0.clone())));
+        f.push(Item::FillColor(Color(fc.0.clone())));
+        f.gs.fill = fc.clone();
+        f.gs.stroke = sc.clone();
+        f.gs.told_fill = fc;
+        f.gs.told_stroke = sc;
         self.streams.push(f);
     }
 
@@ -1456,12 +1868,64 @@ impl<'a, M: Metrics> Builder<'a, M> {
         if let Some(d) = dict {
             f.sup.form_dict.merge(&d);
         }
+        // Made only of specials' operators: written as dvipdfmx writes it
+        // (else as the display list reads it, without those bytes).
+        // (after the colours forced at its start, `begin_form`, which
+        // `dpx_form` writes too)
+        let n = f.dl.items.len();
+        let mut covered = 2;
+        for d in &f.sup.dpx {
+            if d.start > covered {
+                break;
+            }
+            covered = covered.max(d.end);
+        }
+        if self.mag == 1000
+            && covered >= n
+            && !f.sup.dpx.is_empty()
+            && f.sup.color_writes.is_empty()
+        {
+            let (fill, stroke) = f.form_colors.clone();
+            f.sup.dpx_form = Some(super::doc::DpxForm {
+                fill,
+                stroke,
+                origin: f.form_ref,
+            });
+        } else {
+            f.sup.dpx.clear();
+            f.sup.dpx_saves.clear();
+            f.sup.dpx_restores.clear();
+        }
         let name = f.form_name.clone().unwrap_or_default();
+        let form_ximage = f.form_ximage;
         let mut built = f.finish();
-        let id = self.doc.forms.len() as u32 + 1;
+        // A reserved form takes the id its placements already use
+        // (pdf_ximage_defineresource).
+        let reserved = self.doc.reserved_forms.remove(&name).map(|(id, _)| id);
+        let id = reserved.unwrap_or(self.doc.forms.len() as u32 + 1);
         built.dl.index = id;
-        self.doc.forms.push(std::sync::Arc::new(built));
+        self.doc.form_names.insert(id, format!("Fm{}", form_ximage));
+        match reserved {
+            Some(id) => self.doc.forms[id as usize - 1] = std::sync::Arc::new(built),
+            None => self.doc.forms.push(std::sync::Arc::new(built)),
+        }
         self.doc.named.insert(name, super::doc::Named::Form(id));
+    }
+
+    /// `pdf:uxobj @name` before `pdf:bxobj @name` (`pdf_ximage_reserve`):
+    /// the form gets its id and XObject number now and is empty until it
+    /// is made. A page sent to the display list before then shows it empty.
+    pub fn reserve_form(&mut self, name: Vec<u8>) -> u32 {
+        let id = self.doc.forms.len() as u32 + 1;
+        let x = self.doc.ximages;
+        self.doc.ximages += 1;
+        let mut f = Stream::new(StreamKind::Form, 0, Fx::ZERO, Mat::IDENTITY).finish();
+        f.dl.index = id;
+        self.doc.forms.push(std::sync::Arc::new(f));
+        self.doc.form_names.insert(id, format!("Fm{x}"));
+        self.doc.reserved_forms.insert(name.clone(), (id, x));
+        self.doc.named.insert(name, super::doc::Named::Form(id));
+        id
     }
 
     /// Draw form `id` (its origin) at the current point.
@@ -1490,6 +1954,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         }
         let n = s.matrix(m.to_f64());
         s.use_form(id);
+        s.sync_alpha(true);
         s.push(Item::Form { id, matrix: n });
     }
 }
@@ -1557,13 +2022,15 @@ fn link_action(d: &super::pdfobj::Dict) -> (LinkKind, Vec<u8>, Vec<u8>) {
     }
 }
 
-/// The `-C` flags the `dvipdfmx:config C …` specials of a page give, from
-/// TeX Live's default 0 (`dvipdfmx.cfg` has no `C`): dvipdfmx.c's
-/// `read_config_special` as its command line, `strtol(…, 0)`, a negative
-/// value replacing the flags and another or-ed in. dvipdfmx reads the first
-/// page's before it opens the document, so they decide `check_gotos`.
-fn config_flags(bytes: &[u8]) -> i64 {
+/// The first page's `dvipdfmx:config` specials as dvipdfmx's
+/// `read_config_special` reads them (dvipdfmx.c, before it opens the
+/// document): the `C` flags, a negative value replacing them and another
+/// or-ed in (they decide `check_gotos`), and `g`, the annotation grow
+/// amount (`-g x[,y]`, `dpx_util_read_length`, bp; y is x when not
+/// given), the last one given.
+fn first_page_config(bytes: &[u8]) -> (i64, (f64, f64)) {
     let mut flags: i64 = 0;
+    let mut grow = (0.0, 0.0);
     for s in super::special::scan_specials(bytes) {
         let mut p = super::pdfobj::Parser::new(&s);
         let Some(w) = p.word() else { continue };
@@ -1573,19 +2040,60 @@ fn config_flags(bytes: &[u8]) -> i64 {
             _ => continue,
         };
         let mut q = super::pdfobj::Parser::new(rest);
-        if q.word() != Some(b"C") {
-            continue;
-        }
-        let Some(v) = q.word().and_then(strtol0) else {
-            continue;
-        };
-        if v < 0 {
-            flags = -v;
-        } else {
-            flags |= v;
+        match q.word() {
+            Some(b"C") => {
+                let Some(v) = q.word().and_then(strtol0) else {
+                    continue;
+                };
+                if v < 0 {
+                    flags = -v;
+                } else {
+                    flags |= v;
+                }
+            }
+            Some(b"g") => {
+                let Some(arg) = q.word() else { continue };
+                let arg = String::from_utf8_lossy(arg).into_owned();
+                let g = match arg.split_once(',') {
+                    Some((x, y)) => read_length(x).zip(read_length(y)),
+                    None => read_length(&arg).map(|x| (x, x)),
+                };
+                if let Some(g) = g {
+                    grow = g;
+                }
+            }
+            _ => {}
         }
     }
-    flags
+    (flags, grow)
+}
+
+/// dpxutil.c's `dpx_util_read_length` with no magnification: a decimal
+/// number and an optional unit (`true` allowed before it), in bp; `None`
+/// for no number or an unknown unit.
+fn read_length(s: &str) -> Option<f64> {
+    let s = s.trim_start();
+    let n = s
+        .char_indices()
+        .take_while(|&(i, c)| c.is_ascii_digit() || c == '.' || (i == 0 && (c == '-' || c == '+')))
+        .count();
+    let v: f64 = s[..n].parse().ok()?;
+    let unit = s[n..].trim();
+    let unit = unit.strip_prefix("true").map_or(unit, str::trim_start);
+    let u = match unit {
+        "" => 1.0,
+        "pt" => 72.0 / 72.27,
+        "in" => 72.0,
+        "cm" => 72.0 / 2.54,
+        "mm" => 72.0 / 25.4,
+        "bp" => 1.0,
+        "pc" => 12.0 * 72.0 / 72.27,
+        "dd" => 1238.0 / 1157.0 * 72.0 / 72.27,
+        "cc" => 12.0 * 1238.0 / 1157.0 * 72.0 / 72.27,
+        "sp" => 72.0 / (72.27 * 65536.0),
+        _ => return None,
+    };
+    Some(v * u)
 }
 
 /// C's `strtol(s, NULL, 0)` of a whole word: an optional sign, then `0x`
@@ -1614,28 +2122,47 @@ fn strtol0(w: &[u8]) -> Option<i64> {
     Some(if neg { -v } else { v })
 }
 
-/// The page's size: the last `pdf:pagesize`/`papersize` special of the
-/// page (dvipdfmx scans a page's specials for it before the page), else
-/// the size an earlier page set, else the default paper.
-fn page_size(doc: &mut Doc, bytes: &[u8]) -> (Fx, Fx) {
-    let first = !doc.config_read;
-    doc.config_read = true;
-    for s in super::special::scan_specials(bytes) {
-        if first {
-            if let Some(g) = super::special::config_grow(&s) {
-                doc.annot_grow = g;
-            }
-        }
-        if let Some(sz) = super::special::paper_of(&s) {
-            match sz {
-                Some(sz) => doc.paper = Some(sz),
-                None => doc.paper = None,
+/// The page's size, as dvipdfmx.c's `do_dvi_pages` and dvi.c's
+/// `scan_special` find it before the page: the paper's, changed by the
+/// page's `pdf:pagesize` specials (XeTeX's own `pdf:pagesize default`
+/// starts every page without `\pdfpagewidth`), where a `papersize`
+/// special also sets the paper for the pages after it. The first page is
+/// scanned once more before the document, with its `pdf:pagesize`
+/// setting the paper itself.
+fn page_size(doc: &mut Doc, bytes: &[u8], page_no: u32) -> (Fx, Fx) {
+    use super::special::{paper_of, PaperOp};
+    let ops: Vec<PaperOp> = super::special::scan_specials(bytes)
+        .iter()
+        .flat_map(|s| paper_of(s))
+        .collect();
+    let mut paper = doc
+        .paper
+        .or(doc.default_paper)
+        .unwrap_or((Fx(612 * ONE), Fx(792 * ONE)));
+    if page_no == 1 {
+        for op in &ops {
+            match *op {
+                PaperOp::Width(w) => paper.0 = w,
+                PaperOp::Height(h) => paper.1 = h,
+                PaperOp::Default => {}
+                PaperOp::Paper(w, h) => paper = (w, h),
             }
         }
     }
-    doc.paper
-        .or(doc.default_paper)
-        .unwrap_or((Fx(612 * ONE), Fx(792 * ONE)))
+    let mut size = paper;
+    for op in ops {
+        match op {
+            PaperOp::Width(w) => size.0 = w,
+            PaperOp::Height(h) => size.1 = h,
+            PaperOp::Default => size = paper,
+            PaperOp::Paper(w, h) => {
+                paper = (w, h);
+                size = paper;
+            }
+        }
+    }
+    doc.paper = Some(paper);
+    size
 }
 
 /// The corners of a box `w` wide from `x` and from `y0` up to `y1` (bp
@@ -1644,8 +2171,76 @@ pub fn rect_corners(x: f64, y0: f64, w: f64, y1: f64) -> [(f64, f64); 4] {
     [(x, y0), (x + w, y0), (x + w, y1), (x, y1)]
 }
 
+/// DVI units at magnification `mag` to bp (exact to 10⁻¹² bp):
+/// `d·10¹⁴·mag / 6578176000`, rounded half away from zero.
+fn dvi_to_bp(d: i32, mag: i32) -> Fx {
+    // The same rational in lowest terms, `d·mag·5¹¹ / 3212` (6578176000 =
+    // 2¹⁶·5³·803, 10¹⁴ = 2¹⁴·5¹⁴), so the same rounding: in 64 bits where
+    // the product fits, as a page's coordinates do at any usual
+    // magnification (a 128-bit division is a library call, at every glyph).
+    if let Some(n) = (i64::from(d) * i64::from(mag)).checked_mul(48_828_125) {
+        const D: i64 = 3212;
+        let (q, r) = (n / D, n % D);
+        return Fx((if 2 * r.abs() >= D { q + n.signum() } else { q }) as i128);
+    }
+    let n = d as i128 * ONE * 100 * mag as i128;
+    Fx(super::div_round(n, 6_578_176 * 1000))
+}
+
+/// A colour as dvipdfmx writes it: each value rounded to 0.001
+/// (pdfcolor.c's `ROUND(v, 0.001)`, as `special::rounded` has it).
+fn dpx_rounded(c: Col) -> Col {
+    Col(c
+        .0
+        .into_iter()
+        .map(|v| (v / 0.001 + 0.5).floor() / 1000.0)
+        .collect())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
+
+    /// The 64-bit form of `dvi_to_bp` is the 128-bit rational's rounding,
+    /// halves and the ends of the range included.
+    #[test]
+    fn dvi_to_bp_in_64_bits_is_the_exact_rounding() {
+        let exact = |d: i32, mag: i32| {
+            let n = d as i128 * ONE * 100 * mag as i128;
+            Fx(super::super::div_round(n, 6_578_176 * 1000))
+        };
+        let mut ds: Vec<i32> = vec![
+            0,
+            1,
+            -1,
+            2,
+            -2,
+            803,
+            -803,
+            1606,
+            3212,
+            -3212,
+            i32::MAX,
+            i32::MIN,
+        ];
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..200_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            ds.push(x as i32);
+            ds.push((x as i32) >> (x % 31));
+        }
+        for mag in [1, 500, 999, 1000, 1001, 1200, 2000, 32768, i32::MAX] {
+            for &d in &ds {
+                assert_eq!(dvi_to_bp(d, mag).0, exact(d, mag).0, "d {d} mag {mag}");
+            }
+        }
+        // (ties: 3212 / 2 = 1606 over the reduced denominator)
+        for d in -5000..5000 {
+            assert_eq!(dvi_to_bp(d, 1000).0, exact(d, 1000).0, "d {d}");
+        }
+    }
+
     use super::*;
 
     pub struct NoTfm;
@@ -1721,6 +2316,49 @@ pub(crate) mod tests {
         assert!((built.dl.pdf_box[2] - 612.0).abs() < 1e-3);
     }
 
+    /// xdvipdfmx (TeX Live 2026) starts a form's stream with the colour
+    /// stack's top, stroke then fill: `0 G 0 g` for a form begun in black
+    /// and drawn in red text (its ink stays black), `0 0 1 RG 0 0 1 rg` for
+    /// one begun in blue. The FORM tells the same colours first, so the
+    /// preview does not draw it in the colour where it is used (#2099).
+    #[test]
+    fn a_form_starts_with_the_colour_where_it_is_begun_not_where_it_is_drawn() {
+        let mut doc = Doc::new();
+        let bp = |x: f64| (x * 65781.76).round() as i32;
+        let rule = |b: &mut Vec<u8>| {
+            b.push(137); // put_rule
+            b.extend_from_slice(&bp(5.0).to_be_bytes());
+            b.extend_from_slice(&bp(10.0).to_be_bytes());
+        };
+        let mut body = special("pdf:bxobj @f width 50pt height 10pt depth 0pt");
+        rule(&mut body);
+        body.extend(special("pdf:exobj"));
+        body.extend(special("color push rgb 0 0 1"));
+        body.extend(special("pdf:bxobj @g width 50pt height 10pt depth 0pt"));
+        rule(&mut body);
+        body.extend(special("pdf:exobj"));
+        body.extend(special("color pop"));
+        body.extend(special("color push rgb 1 0 0"));
+        body.extend(special("pdf:uxobj @f"));
+        body.extend(special("pdf:uxobj @g"));
+        body.extend(special("color pop"));
+        Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        assert_eq!(doc.forms.len(), 2);
+        let start = |i: usize| doc.forms[i].dl.items[..3].to_vec();
+        let black = Color(vec![0.0]);
+        let blue = Color(vec![0.0, 0.0, 1.0]);
+        assert_eq!(
+            start(0)[..2],
+            [Item::StrokeColor(black.clone()), Item::FillColor(black)]
+        );
+        assert!(matches!(start(0)[2], Item::Rule { .. }), "{:?}", start(0));
+        assert_eq!(
+            start(1)[..2],
+            [Item::StrokeColor(blue.clone()), Item::FillColor(blue)]
+        );
+        assert!(matches!(start(1)[2], Item::Rule { .. }), "{:?}", start(1));
+    }
+
     fn right4(v: i32) -> Vec<u8> {
         let mut b = vec![146];
         b.extend_from_slice(&v.to_be_bytes());
@@ -1750,6 +2388,78 @@ pub(crate) mod tests {
                 (uri, a.rect)
             })
             .collect()
+    }
+
+    /// `dvipdfmx:config g 1.0pt` on the first page grows every tracked
+    /// link by 1 pt on each side (dvipdfmx's `-g`, pdf_doc_break_annot), as
+    /// on page 2; `g 2pt,3pt` gives the two sides their own amounts. TL's
+    /// hvextern manual sets it: xdvipdfmx's links were 1 pt larger all
+    /// round than the port's.
+    #[test]
+    fn links_grow_by_the_first_pages_config_g() {
+        let pt = |x: f64| (x * 65536.0).round() as i32;
+        let bp = 72.0 / 72.27;
+        let close = |a: f64, b: f64| (a - b).abs() < 2e-5;
+        let page = |config: &str| {
+            let mut body = special(config);
+            body.extend(special(
+                "dvipdfmx:catch_phantom true height 8pt depth 1.5pt",
+            ));
+            body.extend(link("a"));
+            body.extend(right4(pt(20.0)));
+            body.extend(special("pdf:eann"));
+            body
+        };
+        let mut doc = Doc::new();
+        let plain = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&page("x:none"))).unwrap();
+        let r0 = links(&plain)[0].1;
+        let mut doc = Doc::new();
+        let b1 = Builder::page(
+            &mut doc,
+            &NoTfm,
+            1000,
+            1,
+            &page_bytes(&page("dvipdfmx:config g 1.0pt")),
+        )
+        .unwrap();
+        let b2 = Builder::page(&mut doc, &NoTfm, 1000, 2, &page_bytes(&page("x:none"))).unwrap();
+        for b in [&b1, &b2] {
+            let r = links(b)[0].1;
+            for i in 0..4 {
+                let d = if i < 2 { -bp } else { bp };
+                assert!(close(r[i], r0[i] + d), "{r:?} {r0:?}");
+            }
+        }
+        let mut doc = Doc::new();
+        let b = Builder::page(
+            &mut doc,
+            &NoTfm,
+            1000,
+            1,
+            &page_bytes(&page("dvipdfmx:config g 2pt,3pt")),
+        )
+        .unwrap();
+        let r = links(&b)[0].1;
+        assert!(
+            close(r[0], r0[0] - 2.0 * bp) && close(r[1], r0[1] - 3.0 * bp),
+            "{r:?}"
+        );
+        assert!(
+            close(r[2], r0[2] + 2.0 * bp) && close(r[3], r0[3] + 3.0 * bp),
+            "{r:?}"
+        );
+        // config specials after the first page change nothing
+        let mut doc = Doc::new();
+        let _ = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&page("x:none"))).unwrap();
+        let b = Builder::page(
+            &mut doc,
+            &NoTfm,
+            1000,
+            2,
+            &page_bytes(&page("dvipdfmx:config g 1pt")),
+        )
+        .unwrap();
+        assert_eq!(links(&b)[0].1, r0);
     }
 
     /// `dvipdfmx:catch_phantom`, rules and `pdf:nolink` inside

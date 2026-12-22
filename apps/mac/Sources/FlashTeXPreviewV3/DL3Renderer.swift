@@ -269,7 +269,11 @@ public final class DL3RenderImage: @unchecked Sendable {
     /// `box` is its /BBox, the selected page box in the page's own
     /// coordinates (bp), and `matrix` its /Matrix (identity unless the page
     /// has /Rotate 90, 180 or 270).
-    public enum Payload { case raster(CGImage), pdf(CGPDFPage, box: CGRect, matrix: CGAffineTransform) }
+    ///
+    /// `.image`: pdfTeX's Image XObject itself, the only content of a
+    /// one-page PDF (`/I Do` in the unit square), drawn by Core Graphics'
+    /// PDF image path as the engine's PDF draws it (a JPEG, `jpegPDF`).
+    public enum Payload { case raster(CGImage), pdf(CGPDFPage, box: CGRect, matrix: CGAffineTransform), image(CGPDFPage) }
     public let key: String
     public let payload: Payload
     /// What holding it costs (decoded samples, or the PDF file's size), for
@@ -284,8 +288,21 @@ public final class DL3RenderImage: @unchecked Sendable {
     /// false/I false>>`), which Core Graphics paints through a transparency
     /// layer.
     let group: Bool
-    init(key: String, payload: Payload, document: CGPDFDocument? = nil, cost: Int = 0, group: Bool = false) {
+    /// The interpolation quality Core Graphics draws the PDF's image with
+    /// (raster only): `.default` for an image without `/Interpolate`, but
+    /// `.high` for one of 1 bit per sample (pdfTeX copies a 1-bit grey or
+    /// palette PNG as it is: `/BitsPerComponent 1`), which Core Graphics
+    /// scales with its high-quality filter and draws with antialiased
+    /// edges even when axis-aligned (measured on pv-images' 1-bit grey
+    /// page and a 1-bit palette photo at 1, 2 and 4 px/pt: 0 px apart
+    /// that way, 521 and 31,255 px at `.default` without antialiasing;
+    /// pv-images p5 and p16, runs 43750699156 and 43755355440: `.high` for
+    /// every image put p11's 16-bit image 120 px apart).
+    let interpolation: CGInterpolationQuality
+    init(key: String, payload: Payload, document: CGPDFDocument? = nil, cost: Int = 0, group: Bool = false,
+         interpolation: CGInterpolationQuality = .default) {
         self.key = key; self.payload = payload; self.document = document; self.cost = cost; self.group = group
+        self.interpolation = interpolation
     }
 
     static func load(_ info: DL3JSON) -> Result<DL3RenderImage, DL3Error> {
@@ -298,7 +315,30 @@ public final class DL3RenderImage: @unchecked Sendable {
                   let img = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCache: true] as CFDictionary) else {
                 return .failure(DL3Error("\(file): cannot decode"))
             }
+            // `/Interpolate true` (graphicx's `interpolate=true`): Core Graphics
+            // draws such an XObject smoothed where it shrinks it, as a context
+            // draws a CGImage made to interpolate at `.default` quality.
+            let interpolate = info["interpolate"]?.bool == true
+            // A JPEG pdfTeX writes as it is (its Device space): the XObject
+            // pdfTeX writes, drawn through Core Graphics' PDF image path. That
+            // path decodes a DCTDecode stream at a reduced size (the DCT's own
+            // scaling) chosen from the whole device transform, which a
+            // CGImage drawn directly does not match for a rotated image (a
+            // 2 cm JPEG turned 30° at 2 px/pt: 2,818 px apart, max Δ 87).
+            if type != "png", info["color_space"] == nil, let data = try? Data(contentsOf: url),
+               let pdf = jpegPDF(data, interpolate: interpolate), let doc = DL3Renderer.openPDF(data: pdf), let page = DL3Renderer.page(of: doc, at: 1) {
+                return .success(DL3RenderImage(key: key, payload: .image(page), document: doc, cost: img.bytesPerRow * img.height))
+            }
             var samples = info["color_space"].flatMap { pdfColored(img, $0) } ?? deviceSamples(img)
+            // 1 bit per sample, as the PNG has it or as pdfTeX writes it
+            // (`pngSamplesAsPDFTeXWrites`): see `interpolation`. Made before
+            // the `/Interpolate` copy below, which keeps these samples (a
+            // conversion after it would make the image point-sampled again).
+            var bilevel = samples.bitsPerComponent == 1
+            if type == "png", let header = pngHeader(url) {
+                samples = pngSamplesAsPDFTeXWrites(samples, header)
+                bilevel = header.depth == 1 || samples.bitsPerComponent == 1
+            }
             // A JPEG in the PDF is a DCTDecode stream, which Core Graphics
             // reads through its JPEG data provider; drawn small, that one
             // decodes at a reduced size (the DCT's own scaling) where
@@ -306,13 +346,19 @@ public final class DL3RenderImage: @unchecked Sendable {
             // came out black in the preview, grey in the PDF). So the same
             // provider here, in the space chosen above.
             if type != "png", let provider = CGDataProvider(url: url as CFURL), let space = samples.colorSpace,
-               let jpeg = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: false, intent: samples.renderingIntent),
+               let jpeg = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: interpolate, intent: samples.renderingIntent),
                jpeg.width == samples.width, jpeg.height == samples.height,
                jpeg.colorSpace?.numberOfComponents == space.numberOfComponents, let recolored = jpeg.copy(colorSpace: space) {
                 samples = recolored
+            } else if interpolate, let provider = samples.dataProvider, let space = samples.colorSpace,
+                      let smooth = CGImage(width: samples.width, height: samples.height, bitsPerComponent: samples.bitsPerComponent,
+                                           bitsPerPixel: samples.bitsPerPixel, bytesPerRow: samples.bytesPerRow, space: space,
+                                           bitmapInfo: samples.bitmapInfo, provider: provider, decode: samples.decode,
+                                           shouldInterpolate: true, intent: samples.renderingIntent) {
+                samples = smooth
             }
-            if type == "png", let header = pngHeader(url) { samples = pngSamplesAsPDFTeXWrites(samples, header) }
-            return .success(DL3RenderImage(key: key, payload: .raster(samples), cost: img.bytesPerRow * img.height))
+            return .success(DL3RenderImage(key: key, payload: .raster(samples), cost: img.bytesPerRow * img.height,
+                                           interpolation: bilevel ? .high : .default))
         case "pdf":
             guard let doc = DL3Renderer.openPDF(url), let page = DL3Renderer.page(of: doc, at: Int(info["page"]?.int ?? 1)) else {
                 return .failure(DL3Error("\(file): cannot open page \(info["page"]?.int ?? 1)"))
@@ -370,6 +416,59 @@ public final class DL3RenderImage: @unchecked Sendable {
             return true
         }, nil)
         return found
+    }
+
+    /// A one-page PDF whose page draws only pdfTeX's Image XObject for the
+    /// JPEG `data` (writejpg.c `write_jpg`: the frame's size, precision and
+    /// components; DeviceGray, DeviceRGB, or DeviceCMYK with
+    /// `/Decode [1 0 1 0 1 0 1 0]`; the file as the `/DCTDecode` stream),
+    /// in the unit square: `/I Do`, as the PDF's own `cm` then `Do`. Nil
+    /// for data pdfTeX would not take (no frame header, other components).
+    static func jpegPDF(_ data: Data, interpolate: Bool = false) -> Data? {
+        let b = [UInt8](data)
+        guard b.count > 4, b[0] == 0xFF, b[1] == 0xD8 else { return nil }
+        var i = 2
+        var frame: (bpc: Int, h: Int, w: Int, n: Int)?
+        while i + 3 < b.count {
+            guard b[i] == 0xFF else { return nil }
+            let m = b[i + 1]
+            if m == 0xFF { i += 1; continue }  // fill byte
+            if m == 0xD8 || m == 0x01 || (0xD0...0xD7).contains(m) { i += 2; continue }
+            if m == 0xD9 || m == 0xDA { break }
+            let len = Int(b[i + 2]) << 8 | Int(b[i + 3])
+            // SOF0–SOF15 but DHT (C4), JPG (C8) and DAC (CC): pdfTeX's read_jpg_info
+            if (0xC0...0xCF).contains(m), m != 0xC4, m != 0xC8, m != 0xCC {
+                guard i + 9 < b.count else { return nil }
+                frame = (Int(b[i + 4]), Int(b[i + 5]) << 8 | Int(b[i + 6]), Int(b[i + 7]) << 8 | Int(b[i + 8]), Int(b[i + 9]))
+                break
+            }
+            guard len >= 2 else { return nil }
+            i += 2 + len
+        }
+        guard let f = frame, f.w > 0, f.h > 0 else { return nil }
+        let space: String
+        switch f.n {
+        case 1: space = "/DeviceGray"
+        case 3: space = "/DeviceRGB"
+        case 4: space = "/DeviceCMYK\n/Decode [1 0 1 0 1 0 1 0]"
+        default: return nil
+        }
+        var out = Data("%PDF-1.4\n".utf8)
+        var offsets: [Int] = []
+        func obj(_ body: Data) { offsets.append(out.count); out.append(Data("\(offsets.count) 0 obj\n".utf8)); out.append(body); out.append(Data("\nendobj\n".utf8)) }
+        obj(Data("<< /Type /Catalog /Pages 2 0 R >>".utf8))
+        obj(Data("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".utf8))
+        obj(Data("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Resources << /XObject << /I 4 0 R >> >> /Contents 5 0 R >>".utf8))
+        var image = Data("<<\n/Type /XObject\n/Subtype /Image\n\(interpolate ? "/Interpolate true\n" : "")/Width \(f.w)\n/Height \(f.h)\n/BitsPerComponent \(f.bpc)\n/Length \(data.count)\n/ColorSpace \(space)\n/Filter /DCTDecode\n>>\nstream\n".utf8)
+        image.append(data); image.append(Data("\nendstream".utf8))
+        obj(image)
+        obj(Data("<< /Length 5 >>\nstream\n/I Do\nendstream".utf8))
+        let xref = out.count
+        var table = "xref\n0 \(offsets.count + 1)\n0000000000 65535 f \n"
+        for o in offsets { table += String(format: "%010d 00000 n \n", o) }
+        table += "trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        out.append(Data(table.utf8))
+        return out
     }
 
     /// pdfTeX's form /Matrix for a page with /Rotate (pdftoepdf.c
@@ -611,8 +710,18 @@ public struct DL3PreparedPage: @unchecked Sendable {
         (formIDs, glyphSpans) = Self.summary(page)
     }
 
-    public var widthPt: Double { page.boxWidth }
-    public var heightPt: Double { page.boxHeight }
+    /// The page as a viewer shows it: turned by its `/Rotate` (spec §4.7).
+    public var widthPt: Double { page.quarterTurns % 2 == 0 ? page.boxWidth : page.boxHeight }
+    public var heightPt: Double { page.quarterTurns % 2 == 0 ? page.boxHeight : page.boxWidth }
+    /// From the page's own points (bp from its unturned top-left, y down:
+    /// links, glyph cells, sources) to the shown page's (`DL3Renderer.shownTurn`).
+    public var shownTurn: CGAffineTransform {
+        DL3Renderer.shownTurn(width: page.boxWidth, height: page.boxHeight, quarterTurns: page.quarterTurns)
+    }
+    /// The page point (bp, unturned, y down) shown at `p` (bp from the shown page's top-left, y down).
+    public func pagePoint(shown p: CGPoint) -> CGPoint { p.applying(shownTurn.inverted()) }
+    /// Where a page rectangle (bp, unturned, y down) is shown on the page.
+    public func shownRect(_ r: CGRect) -> CGRect { r.isNull ? r : r.applying(shownTurn) }
     /// Needs the exported PDF to be pixel-exact: the engine could not
     /// express something (INCOMPLETE), or a resource did not resolve.
     public var needsPDFFallback: Bool { page.incomplete || !problems.isEmpty }
@@ -847,6 +956,9 @@ public enum DL3Renderer {
         var fill: CGColor; var stroke: CGColor; var textRender: UInt8
         /// Dark appearance: the fill colour for text, kept readable on the ground.
         var textFill: CGColor?
+        /// The stroke colour as the stream gives it (DeviceGray, RGB or CMYK
+        /// components), for a hairline drawn as the PDF draws it.
+        var strokeComponents: [Double] = [0]
     }
 
     /// Draws `prepared` into `ctx`, whose user space is the page's PDF user
@@ -863,6 +975,7 @@ public enum DL3Renderer {
     static func draw(_ prepared: DL3PreparedPage, forms: [UInt32: DL3PreparedPage] = [:], in ctx: CGContext,
                      appearance: DL3Appearance = .light, cull: [CGRect]) {
         ctx.saveGState()
+        ctx.concatenate(turn(width: prepared.page.boxWidth, height: prepared.page.boxHeight, quarterTurns: prepared.page.quarterTurns))
         ctx.translateBy(x: -prepared.page.box[0], y: -prepared.page.box[1])
         drawStream(prepared, forms: forms, in: ctx, depth: 0, appearance: appearance, cull: cull)
         ctx.restoreGState()
@@ -990,7 +1103,17 @@ public enum DL3Renderer {
                 }
             case .path(let n):
                 if inText { ctx.setFillColor(gs.fill); inText = false }
-                paint(page.paths[Int(n)], page: page, in: ctx)
+                let p = page.paths[Int(n)]
+                if let pen = p.stroke, pen.width == 0, p.paint & DL3Path.Paint.stroke != 0 {
+                    // A PDF's `0 w`: the thinnest line the device draws, which a
+                    // context's line width of 0 does not draw at all.
+                    var f = p
+                    f.paint &= ~DL3Path.Paint.stroke
+                    paint(f, page: page, in: ctx)
+                    hairline(p, page: page, components: gs.strokeComponents, appearance: appearance, in: ctx)
+                    continue
+                }
+                paint(p, page: page, in: ctx)
             case .clip(let n):
                 let p = page.paths[Int(n)]
                 var t = affine(page.matrix(p.matrix))
@@ -1007,10 +1130,14 @@ public enum DL3Renderer {
                 switch img.payload {
                 case .raster: if Self.outsideClip(CGRect(x: 0, y: 0, width: 1, height: 1), in: ctx) { ctx.restoreGState(); continue }
                 case .pdf(_, let box, let matrix): if Self.outsideClip(box.applying(matrix), in: ctx) { ctx.restoreGState(); continue }
+                case .image: if Self.outsideClip(CGRect(x: 0, y: 0, width: 1, height: 1), in: ctx) { ctx.restoreGState(); continue }
                 }
                 switch img.payload {
+                case .image(let pdfPage):
+                    // The XObject in the unit square, as the PDF's `cm` then `Do`.
+                    DL3Renderer.drawPDFPage(pdfPage, in: ctx)
                 case .raster(let cgImage):
-                    ctx.interpolationQuality = .default // what Core Graphics uses for a PDF image without /Interpolate (measured: .none and .medium/.high differ)
+                    ctx.interpolationQuality = img.interpolation // what Core Graphics uses for this PDF image (see `interpolation`)
                     // Core Graphics draws a PDF's image XObject whose device
                     // transform is axis-aligned (0/90/180/270°) without edge
                     // antialiasing: an edge pixel the image only partly covers
@@ -1018,20 +1145,8 @@ public enum DL3Renderer {
                     // apart that way at 1–4.25 px/pt, ~1,500 edge pixels apart
                     // antialiased at the pane's 2.86 px/pt; lane BEAMER-V3).
                     // A rotated image keeps its antialiased edges, as there.
-                    // So does a 1-bit image (pdfTeX's `/BitsPerComponent 1`
-                    // for 1-bit grey PNG, which the loader keeps at 1 bit):
-                    // Core Graphics antialiases its edges also when upright
-                    // (pv-images p5 and p16: up to 1,703 px apart, Δ 252,
-                    // with hard edges; run 43750699156), and samples it at
-                    // high interpolation quality: minified (p5's 0.35cm
-                    // copy at 1x) `.default` was 117 px apart, `.high` 0 px
-                    // at 1x, 2x and 4x (run 43755355440; `.high` for every
-                    // image put p11's 16-bit image 120 px apart).
-                    if cgImage.bitsPerComponent == 1 {
-                        ctx.interpolationQuality = .high
-                    } else if Self.axisAligned(ctx.ctm) {
-                        ctx.setShouldAntialias(false)
-                    }
+                    // A 1-bit image keeps them (measured; see `interpolation`).
+                    if Self.axisAligned(ctx.ctm), img.interpolation != .high { ctx.setShouldAntialias(false) }
                     ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
                 case .pdf(let pdfPage, let box, let matrix):
                     // pdfTeX includes a PDF page as a Form XObject: its space
@@ -1091,7 +1206,7 @@ public enum DL3Renderer {
                 gs.fill = color(c, appearance); ctx.setFillColor(gs.fill); inText = false
                 if appearance == .dark { gs.textFill = color(c, appearance, text: true) }
             case .strokeColor(let c):
-                gs.stroke = color(c, appearance); ctx.setStrokeColor(gs.stroke)
+                gs.stroke = color(c, appearance); ctx.setStrokeColor(gs.stroke); gs.strokeComponents = c
             case .matrix(let n):
                 let m = page.matrix(n)
                 glyphMatrix = CGAffineTransform(a: m.a, b: m.b, c: m.c, d: m.d, tx: 0, ty: 0)
@@ -1121,6 +1236,75 @@ public enum DL3Renderer {
     /// `dict` as `/Sh` (§4.8), opened with `openPDF` (so `drawPDFPage` draws
     /// it from this thread's own document). Its MediaBox is the largest PDF
     /// readers take: the shading paints the clip the page is drawn into.
+    private static let hairlinePages = NSCache<NSData, DL3ShadingPage>()
+
+    /// Strokes `p`, whose pen has width 0 (a PDF's `0 w`, PDF 8.4.3.2: the
+    /// thinnest line the device can render), as Core Graphics strokes it in
+    /// the PDF: a one-page PDF of the stroke (`q <colour> <matrix> cm <pen>
+    /// 0 w <path> S Q`) drawn in the stream's current space, its colour the
+    /// stream's DeviceGray, DeviceRGB or DeviceCMYK one. In the dark
+    /// appearance (colours remapped), a stroke one device pixel wide.
+    static func hairline(_ p: DL3Path, page: DL3Page, components c: [Double], appearance: DL3Appearance, in ctx: CGContext) {
+        guard let pen = p.stroke else { return }
+        let m = affine(page.matrix(p.matrix))
+        if appearance != .light || ![1, 3, 4].contains(c.count) {
+            let t = m.concatenating(ctx.ctm)
+            let det = abs(t.a * t.d - t.b * t.c)
+            guard det > 0 else { return }
+            var q = p
+            q.paint = DL3Path.Paint.stroke
+            q.stroke?.width = 1 / det.squareRoot()
+            paint(q, page: page, in: ctx)
+            return
+        }
+        func n(_ v: Double) -> String { num(v) }
+        var s = "q " + c.map(n).joined(separator: " ") + [" ", " G ", "", " RG ", " K "][c.count]
+        s += [m.a, m.b, m.c, m.d, m.tx, m.ty].map { n(Double($0)) }.joined(separator: " ") + " cm "
+        s += "[" + pen.dash.map(n).joined(separator: " ") + "] \(n(pen.phase)) d \(pen.cap) J \(pen.join) j \(n(pen.miter)) M 0 w\n"
+        for g in p.segs {
+            switch g {
+            case .move(let x, let y): s += "\(n(x)) \(n(y)) m\n"
+            case .line(let x, let y): s += "\(n(x)) \(n(y)) l\n"
+            case .curve(let a, let b, let d, let e, let f, let h): s += [a, b, d, e, f, h].map(n).joined(separator: " ") + " c\n"
+            case .close: s += "h\n"
+            }
+        }
+        s += "S Q"
+        let content = Data(s.utf8)
+        let key = content as NSData
+        let island: DL3ShadingPage
+        if let held = hairlinePages.object(forKey: key) { island = held } else {
+            var out = Data("%PDF-1.4\n".utf8)
+            var offsets: [Int] = []
+            func object(_ body: Data) {
+                offsets.append(out.count)
+                out += Data("\(offsets.count) 0 obj\n".utf8) + body + Data("\nendobj\n".utf8)
+            }
+            object(Data("<< /Type /Catalog /Pages 2 0 R >>".utf8))
+            object(Data("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".utf8))
+            object(Data("<< /Type /Page /Parent 2 0 R /MediaBox [-32000 -32000 32000 32000] /Resources << >> /Contents 4 0 R >>".utf8))
+            object(Data("<< /Length \(content.count) >>\nstream\n".utf8) + content + Data("\nendstream".utf8))
+            let xref = out.count
+            var tail = "xref\n0 \(offsets.count + 1)\n0000000000 65535 f \n"
+            for o in offsets { tail += String(format: "%010d 00000 n \n", o) }
+            tail += "trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+            out += Data(tail.utf8)
+            guard let doc = openPDF(data: out), let pg = Self.page(of: doc, at: 1) else { return }
+            island = DL3ShadingPage(doc, pg)
+            hairlinePages.setObject(island, forKey: key)
+        }
+        _ = drawPDFPage(island.page, in: ctx)
+    }
+
+    /// A number as a PDF content stream writes it (no exponent).
+    static func num(_ v: Double) -> String {
+        guard v.isFinite, abs(v) >= 1e-12 else { return "0" }
+        var s = String(format: "%.12f", v)
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+        return s == "-0" ? "0" : s
+    }
+
     static func shadingPage(_ dict: [UInt8]) -> DL3ShadingPage? {
         let key = Data(dict) as NSData
         if let p = shadingPages.object(forKey: key) { return p }
@@ -1258,6 +1442,52 @@ public enum DL3Renderer {
     /// (no rotation, or a quarter turn; flips included).
     static func axisAligned(_ m: CGAffineTransform) -> Bool { (m.b == 0 && m.c == 0) || (m.a == 0 && m.d == 0) }
 
+    /// A page's `/Rotate` as a viewer applies it (PDF 32000-1 §7.7.3.3: the
+    /// page turned clockwise for display): from the unturned page's space
+    /// (bp, y up, its box's corner at the origin) to the shown page's, whose
+    /// size is `width × height` turned. One transform for the display list
+    /// and for every rendering of the PDF page (the parity reference, the
+    /// fallback), so the two stay pixel-comparable.
+    public static func turn(width w: Double, height h: Double, quarterTurns q: Int) -> CGAffineTransform {
+        switch ((q % 4) + 4) % 4 {
+        case 1: CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: w)
+        case 2: CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: w, ty: h)
+        case 3: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: h, ty: 0)
+        default: .identity
+        }
+    }
+
+    /// `turn` in the preview's page coordinates (bp from the top-left
+    /// corner, y down), which links, glyph cells and sources use: from the
+    /// unturned page (`width × height`) to the shown one. The image, a
+    /// click (its inverse) and a highlight all go through `turn`, so they
+    /// cannot disagree.
+    public static func shownTurn(width w: Double, height h: Double, quarterTurns q: Int) -> CGAffineTransform {
+        let sideways = (((q % 4) + 4) % 4) % 2 == 1
+        let upFromDown = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: h)
+        let downFromUp = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: sideways ? w : h)
+        return upFromDown.concatenating(turn(width: w, height: h, quarterTurns: q)).concatenating(downFromUp)
+    }
+
+    /// A PDF page's `/Rotate` in quarter turns clockwise.
+    public static func quarterTurns(_ page: CGPDFPage) -> Int { ((Int(page.rotationAngle) / 90) % 4 + 4) % 4 }
+
+    /// The size a PDF page is shown at: its media box, turned by `/Rotate`.
+    public static func shownSize(_ page: CGPDFPage) -> CGSize {
+        let box = page.getBoxRect(.mediaBox)
+        return quarterTurns(page) % 2 == 0 ? box.size : CGSize(width: box.height, height: box.width)
+    }
+
+    /// Draws `page` as it is shown (turned by `/Rotate`) into `ctx`, whose
+    /// user space is the shown page's (bp, y up).
+    @discardableResult
+    static func drawShown(_ page: CGPDFPage, in ctx: CGContext) -> Bool {
+        let box = page.getBoxRect(.mediaBox)
+        ctx.concatenate(turn(width: box.width, height: box.height, quarterTurns: quarterTurns(page)))
+        ctx.translateBy(x: -box.minX, y: -box.minY)
+        return drawPDFPage(page, in: ctx)
+    }
+
     /// A position rounded to sp is within 7.6e-6 bp of the PDF's. pdfTeX
     /// writes positions with three decimals, so a value that close to the
     /// 0.001 grid is the PDF's exact number: restoring it keeps a glyph that
@@ -1379,20 +1609,16 @@ public enum DL3Renderer {
     }
 
     /// A PDF page (the fallback for pages the display list cannot express).
-    /// Dark: the light rendering with lightness inverted and hue kept
-    /// (invert, then rotate hue by half a turn) — images included, as the
+    /// Dark: the light rendering through `darkPDF`, images included, as the
     /// PDF's pixels cannot be told apart from its ink.
     public static func rasterizeToSurface(pdfPage: CGPDFPage, scale: Double, appearance: DL3Appearance = .light,
                                           smoothFonts: Bool = false) -> IOSurface? {
-        let box = pdfPage.getBoxRect(.mediaBox)
+        let box = shownSize(pdfPage)
         let s = surface(widthPt: box.width, heightPt: box.height, scale: scale, smoothFonts: smoothFonts) { ctx in
-            ctx.translateBy(x: -box.minX, y: -box.minY)
-            DL3Renderer.drawPDFPage(pdfPage, in: ctx)
+            DL3Renderer.drawShown(pdfPage, in: ctx)
         }
         guard appearance == .dark, let s else { return s }
-        let ci = CIImage(ioSurface: s)
-            .applyingFilter("CIColorInvert")
-            .applyingFilter("CIHueAdjust", parameters: [kCIInputAngleKey: Double.pi])
+        let ci = darkPDF(CIImage(ioSurface: s))
         let out = surface(widthPt: box.width, heightPt: box.height, scale: scale) { _ in }
         if let out {
             Self.ciContext.render(ci, to: out, bounds: CGRect(x: 0, y: 0, width: s.width, height: s.height),
@@ -1402,6 +1628,38 @@ public enum DL3Renderer {
     }
 
     static let ciContext = CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!])
+
+    /// A PDF page's pixels in the dark appearance: every colour through
+    /// `DL3Appearance.darken`, the mapping display-list pages draw their
+    /// colours with, as a colour cube. White becomes the dark ground (0.125)
+    /// and black ink light. It was an inversion with the hue turned back
+    /// (#2709): white went to pure black and colours came out lighter than
+    /// on display-list pages, so a beamer frame drawn from its PDF (a block)
+    /// flashed black with a pale title bar between dark-grey frames.
+    static func darkPDF(_ image: CIImage) -> CIImage {
+        image.applyingFilter("CIColorCubeWithColorSpace", parameters: [
+            "inputCubeDimension": darkCube.dimension,
+            "inputCubeData": darkCube.data,
+            "inputColorSpace": CGColorSpace(name: CGColorSpace.sRGB)!,
+        ])
+    }
+
+    /// `darkPDF`'s cube: `DL3Appearance.darken` sampled on a 32³ grid (red
+    /// fastest), opaque.
+    static let darkCube: (dimension: Int, data: Data) = {
+        let n = 32
+        var values = [Float]()
+        values.reserveCapacity(n * n * n * 4)
+        for b in 0..<n {
+            for g in 0..<n {
+                for r in 0..<n {
+                    let d = DL3Appearance.darken(r: Double(r) / Double(n - 1), g: Double(g) / Double(n - 1), b: Double(b) / Double(n - 1))
+                    values += [Float(d.0), Float(d.1), Float(d.2), 1]
+                }
+            }
+        }
+        return (n, values.withUnsafeBufferPointer { Data(buffer: $0) })
+    }()
 
     static func surface(widthPt: Double, heightPt: Double, scale: Double, background: CGColor = CGColor(gray: 1, alpha: 1),
                         smoothFonts: Bool = false, _ body: (CGContext) -> Void) -> IOSurface? {
@@ -1438,11 +1696,10 @@ public enum DL3Renderer {
     /// A page of a PDF rendered the same way (the fallback for INCOMPLETE
     /// pages, and the parity reference).
     public static func rasterize(pdfPage: CGPDFPage, scale: Double, layout: Layout = .rgba, smoothFonts: Bool = false) -> CGImage? {
-        let box = pdfPage.getBoxRect(.mediaBox)
+        let box = shownSize(pdfPage)
         guard let ctx = bitmapContext(widthPt: box.width, heightPt: box.height, scale: scale, layout: layout,
                                       smoothFonts: smoothFonts) else { return nil }
-        ctx.translateBy(x: -box.minX, y: -box.minY)
-        DL3Renderer.drawPDFPage(pdfPage, in: ctx)
+        DL3Renderer.drawShown(pdfPage, in: ctx)
         return ctx.makeImage()
     }
 }

@@ -78,7 +78,13 @@ value for `source`/`fetch` — is a **warning** naming the key
 (`fonts.serif: unknown key; ignored`), never an error: a manifest written
 for a newer FlashTeX still builds on an older one. Only a file that is not
 valid TOML stops the build, because nothing past a syntax error can be
-trusted.
+trusted; the error names the line and column where the parser stopped.
+
+In the Mac app, the warnings and a syntax error are rows in the Problems
+panel at their line of `flashtex.toml`. While the file is not valid TOML,
+the app keeps the settings it last read from it (the defaults, if it never
+read a valid one) and the error row says so; it does not fall back to
+Classic and the defaults behind your back.
 
 ## Packages
 

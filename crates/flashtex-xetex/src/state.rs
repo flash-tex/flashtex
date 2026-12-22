@@ -284,6 +284,12 @@ pub struct Host {
     pub brk_locale_str_num: i32,
     /// READ-TRACK (`crate::dormant`): the run's counts, never restored.
     pub dorm: flashtex_engine::dormant::Counts,
+    /// The register log (`crate::regtrack`), never restored.
+    pub regs: crate::regtrack::Log,
+    /// How many times the run raised `history` to `warning_issued` and to
+    /// `error_message_issued` (`changes/history.ch`, `crate::conv::Raise`),
+    /// counted from the run's start or the checkpoint it went on from.
+    pub warns: [u64; 2],
     /// Verification-only macro observations; never affects TeX execution.
     pub intrinsics: crate::intrinsics::Report,
     /// The iterator's text, as the boundaries `ubrk_next` returns for it, and
@@ -323,6 +329,10 @@ pub struct Host {
     /// The display list's source map (`crate::dlsource`): node positions,
     /// spans and the markers of the page being shipped.
     pub dl: crate::dlsource::DlSource,
+    /// The diagnostics side channel (`crate::diag`): the run's notes and
+    /// the definition sites. A checkpoint's record keeps the notes' count
+    /// (`crate::ckpt::Record`).
+    pub diag: crate::diag::DiagState,
     /// A hot spare's go-ahead (`crate::host::spare`): the descriptor the
     /// run waits on after the format is loaded, taken at that wait. `None`
     /// for every other run.
@@ -346,6 +356,10 @@ pub struct Host {
     /// The side table bytes only checkpoints held, and the side table's
     /// copy count, at the last [`Globals::kept_bytes`].
     pub kept_walk: (usize, usize),
+    /// `id_lookup`'s index (`changes/throughput.ch` [9], `crate::csindex`).
+    /// Every answer is checked against the current state, so a checkpoint
+    /// does not save it.
+    pub csx: crate::csindex::CsIndex,
 }
 
 /// `-no-pdf`, true unless set otherwise.

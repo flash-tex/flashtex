@@ -34,6 +34,18 @@ impl<'a> Reader<'a> {
 pub trait Codec: Sized {
     fn enc(&self, w: &mut Vec<u8>);
     fn dec(r: &mut Reader) -> Result<Self, String>;
+    /// A `Vec`'s elements, `enc` of each in turn; a fixed-width type
+    /// writes them in one go (the same bytes).
+    fn enc_all(v: &[Self], w: &mut Vec<u8>) {
+        for x in v {
+            x.enc(w);
+        }
+    }
+    /// `n` elements written by [`enc_all`](Self::enc_all), `dec` of each
+    /// in turn; a fixed-width type reads them in one go.
+    fn dec_all(r: &mut Reader, n: usize) -> Result<Vec<Self>, String> {
+        (0..n).map(|_| Self::dec(r)).collect()
+    }
 }
 
 macro_rules! codec_int {
@@ -46,10 +58,39 @@ macro_rules! codec_int {
                 let b = r.take(std::mem::size_of::<$t>())?;
                 Ok(<$t>::from_le_bytes(b.try_into().unwrap()))
             }
+            fn enc_all(v: &[Self], w: &mut Vec<u8>) {
+                w.reserve(std::mem::size_of_val(v));
+                for x in v {
+                    w.extend_from_slice(&x.to_le_bytes());
+                }
+            }
+            fn dec_all(r: &mut Reader, n: usize) -> Result<Vec<Self>, String> {
+                const W: usize = std::mem::size_of::<$t>();
+                let b = r.take(n.checked_mul(W).ok_or("persisted state: bad length")?)?;
+                Ok(b.as_chunks::<W>().0.iter().map(|c| <$t>::from_le_bytes(*c)).collect())
+            }
         }
     )*};
 }
-codec_int!(u8, i8, u16, i16, u32, i32, u64, i64, f64);
+codec_int!(i8, u16, i16, u32, i32, u64, i64, f64);
+
+// (bytes: file paths, contents and names, most of what a persisted state's
+// host record holds; one at a time they were most of the time a reopen spent
+// reading S0's diagnostics sites)
+impl Codec for u8 {
+    fn enc(&self, w: &mut Vec<u8>) {
+        w.push(*self);
+    }
+    fn dec(r: &mut Reader) -> Result<Self, String> {
+        Ok(r.take(1)?[0])
+    }
+    fn enc_all(v: &[Self], w: &mut Vec<u8>) {
+        w.extend_from_slice(v);
+    }
+    fn dec_all(r: &mut Reader, n: usize) -> Result<Vec<Self>, String> {
+        Ok(r.take(n)?.to_vec())
+    }
+}
 
 impl Codec for usize {
     fn enc(&self, w: &mut Vec<u8>) {
@@ -71,7 +112,8 @@ impl Codec for bool {
 
 impl Codec for String {
     fn enc(&self, w: &mut Vec<u8>) {
-        self.as_bytes().to_vec().enc(w)
+        self.len().enc(w);
+        u8::enc_all(self.as_bytes(), w);
     }
     fn dec(r: &mut Reader) -> Result<Self, String> {
         String::from_utf8(Vec::<u8>::dec(r)?).map_err(|e| e.to_string())
@@ -81,16 +123,14 @@ impl Codec for String {
 impl<T: Codec> Codec for Vec<T> {
     fn enc(&self, w: &mut Vec<u8>) {
         self.len().enc(w);
-        for x in self {
-            x.enc(w);
-        }
+        T::enc_all(self, w);
     }
     fn dec(r: &mut Reader) -> Result<Self, String> {
         let n = usize::dec(r)?;
         if n > r.buf.len() {
             return Err("persisted state: bad length".into());
         }
-        (0..n).map(|_| T::dec(r)).collect()
+        T::dec_all(r, n)
     }
 }
 
@@ -443,6 +483,41 @@ mod tests {
         v.enc(&mut w);
         let back = Sample::dec(&mut Reader::new(&w)).unwrap();
         assert_eq!(v, back);
+    }
+
+    /// A `Vec` is its length (u64) and then each element as `enc` writes
+    /// it, whichever way (`enc_all`, `dec_all`) a type reads and writes
+    /// them; a short buffer is an error, not a panic.
+    #[test]
+    fn a_vec_is_its_length_then_its_elements() {
+        fn each<T: Codec>(v: &[T]) -> Vec<u8> {
+            let mut w = vec![];
+            v.len().enc(&mut w);
+            for x in v {
+                x.enc(&mut w);
+            }
+            w
+        }
+        fn check<T: Codec + PartialEq + std::fmt::Debug + Clone>(v: Vec<T>) {
+            let mut w = vec![];
+            v.enc(&mut w);
+            assert_eq!(w, each(&v));
+            assert_eq!(Vec::<T>::dec(&mut Reader::new(&w)).unwrap(), v);
+            if w.len() > 8 {
+                assert!(Vec::<T>::dec(&mut Reader::new(&w[..w.len() - 1])).is_err());
+            }
+        }
+        check(b"path/to/file.tex".to_vec());
+        check(Vec::<u8>::new());
+        check(vec![-1i32, 0, 7, i32::MAX]);
+        check(vec![u64::MAX, 3]);
+        check(vec![1.5f64, -0.0]);
+        check(vec![vec![1u16, 2], vec![]]);
+        let s = "caf\u{e9}.tex".to_string();
+        let mut w = vec![];
+        s.enc(&mut w);
+        assert_eq!(w, each(s.as_bytes()));
+        assert_eq!(String::dec(&mut Reader::new(&w)).unwrap(), s);
     }
 
     #[test]

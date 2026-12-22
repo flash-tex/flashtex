@@ -16,6 +16,27 @@ final class DocumentStatisticsTests: XCTestCase {
         XCTAssertEqual(r.counts.totalWords, 9)
     }
 
+    /// #2701: Chinese, Japanese and Korean count per character, as
+    /// texcount does; the expected numbers are TeX Live 2026's
+    /// `texcount -utf8` on the same text.
+    func testCJKCountsEachCharacterLikeTexcount() {
+        let japanese = DocumentStatistics.analyze(doc("""
+        \\section{日本語}
+        吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。
+        何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。
+        \\textsf{ゴシック体のテキスト}。カタカナ、ひらがな、漢字。
+        """))
+        XCTAssertEqual(japanese.counts.bodyWords, 93, "texcount: 93+3 (c04-xecjk-japanese)")
+        XCTAssertEqual(japanese.counts.headerWords, 3)
+        let cases: [(String, Int)] = [
+            ("한국어 문장", 5), ("「猫」", 3), ("a　b", 2), ("ａ！ｂ", 2), ("猫！猫", 2), ("猫abc猫", 3),
+            ("abc。def", 3), ("ｱｲｳ", 3), ("ＡＢＣ", 1), ("1２３", 1), ("〜〇・ー", 4), ("café naïve", 2),
+        ]
+        for (text, words) in cases {
+            XCTAssertEqual(DocumentStatistics.analyze(doc(text)).counts.bodyWords, words, text)
+        }
+    }
+
     func testHyphenatedAndApostropheWordsCountAsOne() {
         let r = DocumentStatistics.analyze(doc("A well-known result: don't panic."))
         // "A", "well-known", "result", "don't", "panic" = 5
@@ -346,5 +367,81 @@ final class WordCountModelTests: XCTestCase {
         captured[1].perform()
         await published(model)
         XCTAssertEqual(model.total?.totalWords, 4)
+    }
+}
+
+/// #2797: the status-bar count is the compiled document's — the entry plus
+/// every file of its include closure, open or not, in reading order — and
+/// does not change with which tabs happen to be open.
+@MainActor
+final class WordCountProjectTests: XCTestCase {
+    private var root: URL!
+
+    /// main.tex (3 words) \include{ch1} (4) \input{ch2} (3), which \input{sub} (4): 14 words.
+    static let mainText = "\\documentclass{book}\n\\begin{document}\nMain words here.\n\\include{ch1}\n\\input{ch2}\n\\end{document}\n"
+    static let files = [
+        "main.tex": mainText,
+        "ch1.tex": "\\chapter{One}\nAlpha beta gamma.\n",
+        "ch2.tex": "\\section{Two}\nDelta epsilon.\n\\input{sub}\n",
+        "sub.tex": "Zeta eta theta iota.\n",
+        "stray.tex": "Not included by the entry, so never counted.\n",
+    ]
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("wordcount-project-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for (name, text) in Self.files { try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+    }
+
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: root) }
+
+    private func inputs(open: [String: String]) -> ProjectDocuments.DiscoveryInputs {
+        ProjectDocuments.DiscoveryInputs(entryPath: "main.tex", texts: open, root: root)
+    }
+
+    private func count(_ inputs: ProjectDocuments.DiscoveryInputs) async -> WordCountModel {
+        let model = WordCountModel()
+        model.scheduleDebounce = { _, item in item.perform() }
+        model.recomputeExecutor = { work in work() }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            model.onRecomputeSettled = { model.onRecomputeSettled = nil; continuation.resume() }
+            model.scheduleUpdate(project: { inputs })
+        }
+        return model
+    }
+
+    func testTheClosureIsReadInReadingOrderWhetherOpenOrNot() {
+        let texts = ProjectDocuments.closureTexts(inputs(open: ["main.tex": Self.mainText]))
+        XCTAssertEqual(texts.map(\.path), ["main.tex", "ch1.tex", "ch2.tex", "sub.tex"], "entry first, then depth-first in source order; stray.tex is not included")
+        XCTAssertEqual(texts.last?.text, Self.files["sub.tex"], "an unopened include is read from disk")
+    }
+
+    func testTheCountDoesNotDependOnWhichTabsAreOpen() async {
+        let onlyEntry = await count(inputs(open: ["main.tex": Self.mainText]))
+        XCTAssertEqual(onlyEntry.total?.totalWords, 14)
+        XCTAssertEqual(onlyEntry.documentCount, 4)
+        XCTAssertEqual(onlyEntry.sections.map(\.title), ["One", "Two"], "sections in reading order")
+        XCTAssertEqual(onlyEntry.sections.map(\.documentPath), ["ch1.tex", "ch2.tex"])
+
+        // Opening the chapters (and an unrelated file) as tabs changes nothing.
+        var open = Self.files
+        open["main.tex"] = Self.mainText
+        let allOpen = await count(inputs(open: open))
+        XCTAssertEqual(allOpen.total, onlyEntry.total)
+        XCTAssertEqual(allOpen.sections, onlyEntry.sections)
+    }
+
+    func testAnOpenIncludeCountsItsUnsavedBuffer() async {
+        let edited = await count(inputs(open: ["main.tex": Self.mainText, "sub.tex": "Zeta.\n"]))
+        XCTAssertEqual(edited.total?.totalWords, 11, "sub.tex's buffer (1 word), not its file (4)")
+    }
+
+    func testTheShellModelsProjectSeedsTheCount() async throws {
+        let model = ShellModel()
+        XCTAssertEqual(model.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        XCTAssertEqual(model.documents.map(\.path), ["main.tex"], "no chapter is open")
+        let words = await count(model.project.discoveryInputs())
+        XCTAssertEqual(words.total?.totalWords, 14)
     }
 }

@@ -1879,7 +1879,9 @@ fn destination_renaming_survives_a_page_checkpoint() {
     let para = "Words and more words that fill the page, again and again, until the \
                 paragraph is long enough to break into several lines of text. ";
     let link = |d: &str, text: &str| {
-        format!("\\special{{pdf:bann <</Subtype/Link/A<</S/GoTo/D({d})>>>>}}{text}\\special{{pdf:eann}}")
+        format!(
+            "\\special{{pdf:bann <</Subtype/Link/A<</S/GoTo/D({d})>>>>}}{text}\\special{{pdf:eann}}"
+        )
     };
     let mut body = String::from("\\special{pdf:obj @act <</S/GoTo/D(sec.1)>>}%\n");
     for i in 1..=6 {
@@ -1976,12 +1978,16 @@ fn destination_renaming_survives_a_page_checkpoint() {
 }
 
 /// An export (Export PDF…, Print…) between two keystrokes is a run of its
-/// own, in a process of its own (spec §6.3): it leaves the resident engine's
-/// S₀, so the keystroke after it goes on from S₀ or a page, not from the
-/// format (run by the resident engine, the export replaced S₀ and the page
-/// checkpoints with its own, made without the display list's source map),
-/// and every compile writes what the same compiles in processes of their
-/// own write (`FLASHTEX_UNICODE_INPROCESS=0`, the oracle).
+/// own, in a process of its own (spec §6.3) and in a copy of the output
+/// directory, `<out>.export` (#2700, as the Classic host's): it leaves the
+/// resident engine's S₀ and writes none of the session's files, so the
+/// keystroke after it goes on from a page, not from S₀ or the format (run
+/// by the resident engine, the export replaced S₀ and the page checkpoints
+/// with its own, made without the display list's source map; in the output
+/// directory, it wrote the `.aux` and log again, and the resident engine
+/// refused its page checkpoints), and every compile, the export too, writes
+/// what the same compiles in processes of their own write
+/// (`FLASHTEX_UNICODE_INPROCESS=0`, the oracle).
 #[test]
 fn an_export_leaves_the_next_keystroke_incremental() {
     if !texlive() {
@@ -2026,8 +2032,42 @@ fn an_export_leaves_the_next_keystroke_incremental() {
             let mut r = request(id, &proj, &out);
             r.buffers = vec![("main.tex".into(), text.to_string())];
             r.export = *export;
+            // the session's files, name and bytes (none before the first
+            // compile)
+            let session = || -> Vec<(String, Vec<u8>)> {
+                let Ok(d) = std::fs::read_dir(&out) else {
+                    return vec![];
+                };
+                let mut f: Vec<_> = d
+                    .flatten()
+                    .filter(|e| e.path().is_file())
+                    .map(|e| {
+                        let n = e.file_name().to_string_lossy().into_owned();
+                        (n, std::fs::read(e.path()).unwrap())
+                    })
+                    .collect();
+                f.sort();
+                f
+            };
+            let before = session();
             c.compile(&r).unwrap();
             let (ev, done) = events(&mut c, id);
+            let pdf = PathBuf::from(done.str_field("pdf").unwrap_or_default());
+            if *export {
+                let staged = PathBuf::from(format!("{out}.export"));
+                assert_eq!(pdf, staged.join("main.pdf"), "{tag}: {done}");
+                assert_eq!(
+                    done.str_field("log"),
+                    staged.join("main.log").to_str(),
+                    "{tag}: {done}"
+                );
+                assert!(
+                    before == session(),
+                    "{tag}: the export wrote in the session's directory"
+                );
+            } else {
+                assert_eq!(pdf, Path::new(&out).join("main.pdf"), "{tag}: {done}");
+            }
             let starts = done
                 .get("starts")
                 .and_then(Json::as_array)
@@ -2048,7 +2088,7 @@ fn an_export_leaves_the_next_keystroke_incremental() {
             outs.push((
                 starts,
                 done.str_field("status").map(String::from),
-                std::fs::read(Path::new(&out).join("main.pdf")).unwrap_or_default(),
+                std::fs::read(&pdf).unwrap_or_default(),
                 pages,
             ));
         }
@@ -2060,8 +2100,127 @@ fn an_export_leaves_the_next_keystroke_incremental() {
     let got = run("resident", &[]);
     // (the compile before the export went on from a page: the premise)
     assert!(got[1].0.starts_with("page"), "{:?}", got[1].0);
+    // (from a page: the export wrote none of the session's files, which
+    // the page checkpoints after its opening hold)
     assert!(
-        got[3].0.starts_with("s0") || got[3].0.starts_with("page"),
+        got[3].0.starts_with("page"),
+        "the keystroke after the export: {:?}",
+        got[3].0
+    );
+    for (i, (a, b)) in got.iter().zip(&own).enumerate() {
+        assert_eq!(a.1.as_deref(), Some("ok"), "compile {}", i + 1);
+        assert_eq!(a.1, b.1, "compile {}: the status ({})", i + 1, a.0);
+        assert!(a.2 == b.2, "compile {}: the PDFs differ ({})", i + 1, a.0);
+        assert!(a.3 == b.3, "compile {}: the pages differ ({})", i + 1, a.0);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An export of a document whose output directory is the project itself
+/// runs in place, as the Classic host's (#2700: a copy of the output
+/// directory would copy the project): DONE's `pdf` and `log` are the
+/// project's, nothing is made beside it, and the export writes the `.aux`
+/// and log the resident engine's page checkpoints hold, so the keystroke
+/// after it cannot go on from a page; it goes on from S₀ (whose key holds
+/// the `.aux`'s content, which the export wrote alike), not from the format.
+/// Every compile writes what the same compiles in processes of their own
+/// write (`FLASHTEX_UNICODE_INPROCESS=0`).
+#[test]
+fn an_export_in_the_project_directory_runs_in_place() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("export-in-place");
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let mut body = String::new();
+    for i in 1..=4 {
+        body.push_str(&format!("\\section{{Part {i}}}\\label{{p{i}}}\n"));
+        for _ in 0..8 {
+            body.push_str(&para.repeat(3));
+            body.push_str("\n\n");
+        }
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\begin{{document}}\n{body}See~\\ref{{p2}}.\n\\end{{document}}\n"
+    );
+    let first = doc.replace("See~", "Look at~");
+    let second = doc.replace("See~", "Look here at~");
+    // (text, export)
+    let steps = [
+        (&doc, false),
+        (&first, false),
+        (&first, true),
+        (&second, false),
+    ];
+    type Out = (String, Option<String>, Vec<u8>, Vec<Vec<u8>>);
+    let run = |tag: &str, envs: &[(&str, &str)]| -> Vec<Out> {
+        let sub = dir.join(tag);
+        let (proj, _) = project(&sub, &doc);
+        let out = proj.to_string_lossy().into_owned();
+        let mut e = vec![("FLASHTEX_PIN_CLOCK", "1760000000.5")];
+        e.extend_from_slice(envs);
+        let h = start_with(&sub, &e, &sub.join("host.err"));
+        let mut c = Client::connect(&h.sock).unwrap();
+        let mut outs = vec![];
+        for (i, (text, export)) in steps.iter().enumerate() {
+            let id = i as i64 + 1;
+            let mut r = request(id, &proj, &out);
+            r.buffers = vec![("main.tex".into(), text.to_string())];
+            r.export = *export;
+            c.compile(&r).unwrap();
+            let (ev, done) = events(&mut c, id);
+            let pdf = PathBuf::from(done.str_field("pdf").unwrap_or_default());
+            assert_eq!(pdf, proj.join("main.pdf"), "{tag}: {done}");
+            assert_eq!(
+                done.str_field("log"),
+                proj.join("main.log").to_str(),
+                "{tag}: {done}"
+            );
+            let starts = done
+                .get("starts")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default();
+            let pages = ev
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Page(p) => Some(p.encode()),
+                    _ => None,
+                })
+                .collect();
+            outs.push((
+                starts,
+                done.str_field("status").map(String::from),
+                std::fs::read(&pdf).unwrap_or_default(),
+                pages,
+            ));
+        }
+        c.bye().unwrap();
+        drop(h);
+        // (no copy of the project beside it)
+        let mut names: Vec<_> = std::fs::read_dir(&sub)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains("export"))
+            .collect();
+        names.sort();
+        assert!(names.is_empty(), "{tag}: {names:?}");
+        outs
+    };
+    let own = run("own", &[("FLASHTEX_UNICODE_INPROCESS", "0")]);
+    let got = run("resident", &[]);
+    // (the compile before the export went on from a page: the premise)
+    assert!(got[1].0.starts_with("page"), "{:?}", got[1].0);
+    assert!(
+        got[3].0.starts_with("s0"),
         "the keystroke after the export: {:?}",
         got[3].0
     );
@@ -2259,17 +2418,11 @@ fn an_edit_saved_while_a_cancelled_compile_runs_is_seen() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Convergence, measurement only (`crate::conv`, step 1): an edit early in
-/// a long document; the restarted run finds a page after which its state
-/// is the last complete run's, and every page after it is the old run's
-/// (the measurement checks its claim against the run's own pages).
-#[test]
-fn the_convergence_measurement_finds_a_point_that_holds() {
-    if !texlive() {
-        eprintln!("skipped: no TeX Live");
-        return;
-    }
-    let dir = scratch("conv");
+/// The host's log of three compiles of a long document, the last an edit
+/// early in it (the convergence tests below): `debug` sets
+/// `FLASHTEX_UNICODE_CONV_DEBUG`.
+fn convergence_session_log(tag: &str, debug: bool) -> String {
+    let dir = scratch(tag);
     let para = "Words and more words that fill the page, again and again, until the \
                 paragraph is long enough to break into several lines of text. ";
     let mut body = String::new();
@@ -2287,14 +2440,11 @@ fn the_convergence_measurement_finds_a_point_that_holds() {
     let sub = dir.join("run");
     let (proj, out) = project(&sub, &doc);
     let err = sub.join("host.err");
-    let h = start_with(
-        &sub,
-        &[
-            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
-            ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
-        ],
-        &err,
-    );
+    let mut env = vec![("FLASHTEX_PIN_CLOCK", "1760000000.5")];
+    if debug {
+        env.push(("FLASHTEX_UNICODE_CONV_DEBUG", "1"));
+    }
+    let h = start_with(&sub, &env, &err);
     let mut c = Client::connect(&h.sock).unwrap();
     for (id, text) in [(1, &doc), (2, &doc), (3, &edited)] {
         let mut r = request(id, &proj, &out);
@@ -2305,6 +2455,21 @@ fn the_convergence_measurement_finds_a_point_that_holds() {
     c.bye().unwrap();
     drop(h);
     let log = std::fs::read_to_string(&err).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    log
+}
+
+/// Convergence, measurement only (`crate::conv`, step 1): an edit early in
+/// a long document; the restarted run finds a page after which its state
+/// is the last complete run's, and every page after it is the old run's
+/// (the measurement checks its claim against the run's own pages).
+#[test]
+fn the_convergence_measurement_finds_a_point_that_holds() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let log = convergence_session_log("conv", true);
     let runs: Vec<&str> = log
         .lines()
         .filter(|l| l.starts_with("[conv] run:"))
@@ -2314,7 +2479,28 @@ fn the_convergence_measurement_finds_a_point_that_holds() {
         runs.iter().any(|l| l.contains("holds")),
         "no claim that holds: {runs:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Without `FLASHTEX_UNICODE_CONV_DEBUG` the host keeps no old pages to
+/// check a claim against, so its log gives the measurement's summary and
+/// no verdict: it used to call every claim "UNSOUND" (the old run's 0
+/// pages) in the log of every converged keystroke.
+#[test]
+fn without_the_debug_switch_a_claim_gets_no_verdict() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let log = convergence_session_log("conv-nodebug", false);
+    let runs: Vec<&str> = log
+        .lines()
+        .filter(|l| l.starts_with("[conv] run:"))
+        .collect();
+    assert!(
+        runs.iter().any(|l| l.contains("claim Some")),
+        "no claim: {log}"
+    );
+    assert!(!log.contains("UNSOUND"), "{log}");
 }
 
 /// The convergence jump (`crate::conv`): an edit early in a long document
@@ -2400,6 +2586,177 @@ fn a_converged_run_writes_what_a_run_of_its_own_writes() {
         assert!(got.0 == want.0, "the PDFs differ ({done:?})");
         assert_eq!(got.1, want.1);
         assert_eq!(got.2, want.2);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The pages and their content hashes an incremental client holds after a
+/// compile, as the host's frames make them (spec §6.3, §6.4): `STARTED`
+/// `keep: false` drops them, each `PAGE` replaces its index, the last
+/// `PAGES` (complete) drops those at or past its count.
+struct HeldPages {
+    pages: Vec<Option<[u8; 32]>>,
+}
+
+impl HeldPages {
+    /// Apply one compile's events: (its `STARTED.keep`, `PAGE`s sent, the
+    /// index of the first `PAGE`).
+    fn apply(&mut self, ev: &[Event], done: &Json) -> (bool, usize, Option<u32>) {
+        let mut keep = None;
+        let mut sent = 0;
+        let mut first = None;
+        let mut complete = None;
+        for e in ev {
+            match e {
+                Event::Started(j) => {
+                    let k = j.get("keep").and_then(Json::as_bool).unwrap_or(false);
+                    if !k {
+                        self.pages.clear();
+                    }
+                    keep.get_or_insert(k);
+                }
+                Event::Page(p) => {
+                    let i = p.index as usize;
+                    if self.pages.len() <= i {
+                        self.pages.resize(i + 1, None);
+                    }
+                    self.pages[i] = Some(p.hash);
+                    sent += 1;
+                    first.get_or_insert(p.index);
+                }
+                Event::Pages(j) if j.get("complete").and_then(Json::as_bool) == Some(true) => {
+                    complete = j.int_field("count");
+                }
+                _ => {}
+            }
+        }
+        let n = complete.expect("no complete PAGES before DONE") as usize;
+        assert_eq!(Some(n as i64), done.int_field("pages"), "{done:?}");
+        self.pages.truncate(n);
+        (keep.expect("no STARTED"), sent, first)
+    }
+}
+
+/// Protocol 3.1 for the Unicode host (docs/design/xetex/INCREMENTAL.md
+/// step 6): a client that asks `"incremental": true` keeps its pages across
+/// compiles; the host sends only the pages whose frames changed (an
+/// unchanged compile none, an edit the pages from it on that differ) and
+/// says with `PAGES` which are current. After every compile the client's
+/// pages are those of a compile from scratch of the same text by a client
+/// that is not incremental (their content hashes: what each page draws,
+/// with its fonts' and images' keys).
+#[test]
+fn an_incremental_client_is_sent_only_the_pages_that_changed() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flashtex-host-keep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let mut body = String::new();
+    for i in 1..=16 {
+        body.push_str(&format!("\\section{{Part {i}}}\\label{{p{i}}}\n"));
+        for _ in 0..3 {
+            body.push_str(&para.repeat(3));
+            body.push_str("\n\n");
+        }
+        body.push_str(&format!(
+            "See~\\ref{{p{}}} on page~\\pageref{{p{}}}.\n\n",
+            17 - i,
+            17 - i
+        ));
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\begin{{document}}\n{body}\\end{{document}}\n"
+    );
+    let at = doc.find("\\section{Part 12}").unwrap();
+    let at = at + doc[at..].find("Words and more").unwrap() + "Words and".len();
+    let edited = format!("{} many{}", &doc[..at], &doc[at..]);
+    // (the engine in the host's process, which compares its frames with
+    // the client's itself, and in processes of their own, whose frames the
+    // host compares as they arrive)
+    for inproc in ["1", "0"] {
+        let sub = dir.join(format!("run{inproc}"));
+        let (proj, out) = project(&sub, &doc);
+        let env = [
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_INPROCESS", inproc),
+        ];
+        let h = start_with(&sub, &env, &sub.join("host.err"));
+        let mut c = Client::connect(&h.sock).unwrap();
+        let mut held = HeldPages { pages: vec![] };
+        let mut results = vec![];
+        for (id, text) in [(1, &doc), (2, &doc), (3, &edited), (4, &doc)] {
+            let mut r = request(id, &proj, &out);
+            r.incremental = true;
+            r.buffers = vec![("main.tex".into(), text.to_string())];
+            c.compile(&r).unwrap();
+            let (ev, done) = events(&mut c, id);
+            assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+            let (keep, sent, first) = held.apply(&ev, &done);
+            results.push((keep, sent, first, held.pages.clone(), text.to_string()));
+        }
+        c.bye().unwrap();
+        drop(h);
+        let n = results[0].3.len();
+        assert!(n >= 6, "{n} pages");
+        assert!(!results[0].0, "the first compile keeps nothing");
+        assert!(results[0].1 >= n, "the first compile sends every page");
+        for (k, (keep, sent, first, _, _)) in results.iter().enumerate().skip(1) {
+            assert!(keep, "{inproc}: compile {} keeps the client's pages", k + 1);
+            if k == 1 {
+                assert_eq!(*sent, 0, "{inproc}: an unchanged compile sends no page");
+            } else {
+                assert!(
+                    *sent < n / 2 && first.is_some_and(|f| f as usize >= n / 2),
+                    "{inproc}: compile {}: {sent} of {n} pages sent, the first {first:?}",
+                    k + 1
+                );
+            }
+        }
+        // the client's pages after each compile: a compile from scratch's
+        for (k, (_, _, _, pages, text)) in results.iter().enumerate() {
+            let fresh = sub.join(format!("fresh{k}"));
+            let (proj2, out2) = project(&fresh, text);
+            let h = start_with(
+                &fresh,
+                &[
+                    ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+                    ("FLASHTEX_UNICODE_INPROCESS", "0"),
+                ],
+                &fresh.join("host.err"),
+            );
+            let mut c = Client::connect(&h.sock).unwrap();
+            let mut want = HeldPages { pages: vec![] };
+            // (twice: the reference's .aux settles as the measured run's did)
+            for id in [1, 2] {
+                let r = request(id, &proj2, &out2);
+                c.compile(&r).unwrap();
+                let (ev, done) = events(&mut c, id);
+                want.pages.clear();
+                for e in &ev {
+                    if let Event::Page(p) = e {
+                        let i = p.index as usize;
+                        if want.pages.len() <= i {
+                            want.pages.resize(i + 1, None);
+                        }
+                        want.pages[i] = Some(p.hash);
+                    }
+                }
+                want.pages
+                    .truncate(done.int_field("pages").unwrap() as usize);
+            }
+            c.bye().unwrap();
+            drop(h);
+            assert_eq!(
+                pages,
+                &want.pages,
+                "{inproc}: compile {}: the client's pages",
+                k + 1
+            );
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2589,6 +2946,727 @@ fn a_unicode_math_document_converges_past_its_dead_script_glyphs() {
     assert!(got.0 == want.0, "the PDFs differ ({done:?})");
     assert_eq!(got.1, want.1);
     assert_eq!(got.2, want.2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The convergence jump past a box report: an edit that makes an overfull
+/// box sets `show_box`'s `depth_threshold` and `breadth_max`, and
+/// `hpack`'s `font_in_short_display`, which the old run never set; glue
+/// specifications made in the body leave `ship_out`'s `g` at another
+/// address. xetex.web sets each of them before it reads it (`show_box`,
+/// `show_eqtb`, `show_sa`, `short_display_n`; `hpack`, `line_break`, a
+/// ligature's display; `round_glue` and `g:=glue_ptr(..)`), so between
+/// commands they are dead: the run converges a few pages on, and its PDF,
+/// `.aux` and log are a run of its own's. (Before, every test failed on
+/// `words differ outside what the structural comparison reads` and the
+/// rest of the document was typeset again.)
+#[test]
+fn a_new_box_report_does_not_stop_convergence() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("boxrep");
+    let para = "Words and more words that fill the page,\\hskip 0pt plus 1pt again and \
+                again,\\hskip 0pt plus 2pt until the paragraph is long enough to break \
+                into several lines of text. ";
+    let mut body = String::new();
+    for i in 1..=24 {
+        // (each part's line on the terminal and in the log puts both runs
+        // at the start of a line again after the report)
+        body.push_str(&format!(
+            "\\typeout{{Part {i}}}\\section{{Part {i}}}\\label{{p{i}}}\n"
+        ));
+        for _ in 0..4 {
+            body.push_str(&para.repeat(3));
+            body.push_str("\n\n");
+        }
+        body.push_str(&format!("See~\\ref{{p{}}}.\n\n", 25 - i));
+    }
+    // (a lost character reported to the log alone, on the first page: both
+    // runs' `history` is `warning_issued` before the edit)
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\begin{{document}}\n\
+         {{\\tracingonline=0 \\tracinglostchars=1 \\char\"2603}}\n{body}\\end{{document}}\n"
+    );
+    // An unbreakable box wider than the line, typed in the middle of the
+    // document: an `Overfull \hbox` report, the first of the run.
+    let at = doc.find("\\section{Part 10}").unwrap();
+    let at = at + doc[at..].find("Words and more").unwrap() + "Words and".len();
+    let edited = format!(
+        "{} \\hbox to 1.2\\textwidth{{a box wider than the line\\hfil}}{}",
+        &doc[..at],
+        &doc[at..]
+    );
+    let sub = dir.join("run");
+    let (proj, out) = project(&sub, &doc);
+    let err = sub.join("host.err");
+    let o = Path::new(&out);
+    let outputs = || {
+        (
+            std::fs::read(o.join("main.pdf")).unwrap(),
+            std::fs::read_to_string(o.join("main.aux")).unwrap(),
+            std::fs::read_to_string(o.join("main.log")).unwrap(),
+        )
+    };
+    let compile = |c: &mut Client, id: i64, text: &str| {
+        let mut r = request(id, &proj, &out);
+        r.buffers = vec![("main.tex".into(), text.to_string())];
+        c.compile(&r).unwrap();
+        events(c, id).1
+    };
+    let h = start_with(
+        &sub,
+        &[
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+        ],
+        &err,
+    );
+    let mut c = Client::connect(&h.sock).unwrap();
+    compile(&mut c, 1, &doc);
+    compile(&mut c, 2, &doc);
+    let base = outputs();
+    assert!(!base.2.contains("Overfull"), "{}", base.2);
+    assert!(base.2.contains("Missing character"), "{}", base.2);
+    let done = compile(&mut c, 3, &edited);
+    let got = outputs();
+    c.bye().unwrap();
+    drop(h);
+    assert!(got.2.contains("Overfull \\hbox"), "{}", got.2);
+    let log = std::fs::read_to_string(&err).unwrap();
+    assert!(log.contains("[conv] jumped"), "no jump: {log}");
+    assert!(!log.contains("UNSOUND"), "{log}");
+    let h = start_with(
+        &sub,
+        &[
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_INPROCESS", "0"),
+        ],
+        &sub.join("host2.err"),
+    );
+    let mut c = Client::connect(&h.sock).unwrap();
+    // (twice: the reference's .aux settles as the measured run's did)
+    compile(&mut c, 1, &edited);
+    compile(&mut c, 2, &edited);
+    let want = outputs();
+    c.bye().unwrap();
+    drop(h);
+    assert!(got.0 == want.0, "the PDFs differ ({done:?})");
+    assert_eq!(got.1, want.1);
+    // (the log but its `stack positions` line: the end-of-run statistics are
+    // accounting, DESIGN.md §1.1 P-T1, and a jump keeps the old run's
+    // maxima, `max_buf_stack` of a longer line typed before it among them)
+    let pt1 = |log: &str| -> String {
+        log.lines()
+            .filter(|l| !l.contains(" stack positions out of "))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(pt1(&got.2), pt1(&want.2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `history` (`crate::conv::Raise`): an `Overfull \hbox` typed in the
+/// middle of a document is its first warning, and taking it out again
+/// leaves none before the old run's later one (or none at all). Where the
+/// new run's `history` differs from the old run's and nothing else does,
+/// the run jumps to the old run's last pages with `history` at the new
+/// run's level and the old run's later raises; nothing before the run's end
+/// reads it. Every compile's PDF, `.aux` and log are a run of its own's,
+/// and so is `history` at the end (the terminal's last line and the exit
+/// status read it).
+#[test]
+fn a_first_warning_does_not_stop_convergence() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("history");
+    let para = "Words and more words that fill the page,\\hskip 0pt plus 1pt again and \
+                again,\\hskip 0pt plus 2pt until the paragraph is long enough to break \
+                into several lines of text. ";
+    let wide = " \\hbox to 1.2\\textwidth{a box wider than the line\\hfil}";
+    for (case, later) in [("alone", false), ("later", true)] {
+        let mut body = String::new();
+        for i in 1..=24 {
+            // (each part's line on the terminal and in the log puts both
+            // runs at the start of a line again after the report)
+            body.push_str(&format!(
+                "\\typeout{{Part {i}}}\\section{{Part {i}}}\\label{{p{i}}}\n"
+            ));
+            // (on a page after the convergence point, which is page 11:
+            // the jump that takes the warning out carries the old run's
+            // raise of `history` through `changes/history.ch`'s counts)
+            if later && i == 22 {
+                body.push_str(&format!("Words{wide}\n\n"));
+            }
+            for _ in 0..4 {
+                body.push_str(&para.repeat(3));
+                body.push_str("\n\n");
+            }
+            body.push_str(&format!("See~\\ref{{p{}}}.\n\n", 25 - i));
+        }
+        let doc = format!(
+            "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\begin{{document}}\n{body}\\end{{document}}\n"
+        );
+        let at = doc.find("\\section{Part 10}").unwrap();
+        let at = at + doc[at..].find("Words and more").unwrap() + "Words and".len();
+        let edited = format!("{}{wide}{}", &doc[..at], &doc[at..]);
+        let sub = dir.join(case);
+        let (proj, out) = project(&sub, &doc);
+        let err = sub.join("host.err");
+        let o = Path::new(&out);
+        let outputs = || {
+            (
+                std::fs::read(o.join("main.pdf")).unwrap(),
+                std::fs::read_to_string(o.join("main.aux")).unwrap(),
+                std::fs::read_to_string(o.join("main.log")).unwrap(),
+            )
+        };
+        let compile = |c: &mut Client, id: i64, text: &str| {
+            let mut r = request(id, &proj, &out);
+            r.buffers = vec![("main.tex".into(), text.to_string())];
+            c.compile(&r).unwrap();
+            events(c, id).1
+        };
+        // (the end-of-run statistics are accounting, DESIGN.md §1.1 P-T1)
+        let pt1 = |log: &str| -> String {
+            log.lines()
+                .filter(|l| !l.contains(" stack positions out of "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        // each text's outputs as a run of its own makes them
+        let reference = |text: &str, name: &str| {
+            let h = start_with(
+                &sub,
+                &[
+                    ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+                    ("FLASHTEX_UNICODE_INPROCESS", "0"),
+                ],
+                &sub.join(name),
+            );
+            let mut c = Client::connect(&h.sock).unwrap();
+            // (twice: the reference's .aux settles as the measured run's did)
+            compile(&mut c, 1, text);
+            compile(&mut c, 2, text);
+            let want = outputs();
+            c.bye().unwrap();
+            want
+        };
+        let h = start_with(
+            &sub,
+            &[
+                ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+                ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+            ],
+            &err,
+        );
+        let mut c = Client::connect(&h.sock).unwrap();
+        compile(&mut c, 1, &doc);
+        compile(&mut c, 2, &doc);
+        let base = outputs();
+        assert_eq!(base.2.contains("Overfull"), later, "{case}: {}", base.2);
+        let added = compile(&mut c, 3, &edited);
+        let got_added = outputs();
+        let removed = compile(&mut c, 4, &doc);
+        let got_removed = outputs();
+        c.bye().unwrap();
+        drop(h);
+        let log = std::fs::read_to_string(&err).unwrap();
+        assert!(!log.contains("UNSOUND"), "{case}: {log}");
+        // the new run's level from its restart on, each time
+        // (the second compile of the text unchanged went on from its last
+        // page: the edits' runs are the last two)
+        let runs: Vec<&str> = log.split("[conv] start page").skip(2).collect();
+        assert_eq!(runs.len(), 2, "{case}: {log}");
+        for (k, (run, level)) in runs.iter().zip([1, 0]).enumerate() {
+            // (the test that holds is the one that set `history` aside: a
+            // failed test prints the same line)
+            let note = format!("[conv]   history: {level} from here on");
+            let lines: Vec<&str> = run.lines().collect();
+            assert!(
+                lines
+                    .windows(2)
+                    .any(|w| w[0].contains(": Ok(") && w[1] == note),
+                "{case} {k}: no claim with history {level}: {run}"
+            );
+            assert!(run.contains("[conv] jumped"), "{case} {k}: no jump: {run}");
+            // (a run that ends with the old run's warning at its end)
+            let end = if later { 1 } else { level };
+            assert!(
+                run.contains(&format!("[conv] end: history {end}")),
+                "{case} {k}: {run}"
+            );
+        }
+        for (got, text, done, name) in [
+            (got_added, &edited, added, "added"),
+            (got_removed, &doc, removed, "removed"),
+        ] {
+            let want = reference(text, &format!("{name}.err"));
+            assert!(got.0 == want.0, "{case} {name}: the PDFs differ ({done:?})");
+            assert_eq!(got.1, want.1, "{case} {name}");
+            assert_eq!(pt1(&got.2), pt1(&want.2), "{case} {name}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The register log (`crate::regtrack`): an edit changes the values a
+/// `\count` and a `\dimen` register keep at the outer level, as xeCJK's
+/// punctuation does its last kern and bound. Later parts set both only
+/// inside groups, which save and restore the outer values. Where the old
+/// run never reads them again the run jumps to its last pages with the new
+/// values put in; where it reads them on its last page (`\the`), the jump
+/// goes on before that page. Every compile's PDF, `.aux` and log are a run
+/// of its own's.
+#[test]
+fn registers_the_old_run_does_not_read_do_not_stop_convergence() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("regs");
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    for (case, read_at_end) in [("unread", false), ("read", true)] {
+        let mut body = String::new();
+        for i in 1..=24 {
+            body.push_str(&format!("\\section{{Part {i}}}\\label{{p{i}}}\n"));
+            if i == 10 {
+                body.push_str("\\keptdim=3pt \\keptcount=7 ");
+            }
+            if i > 10 {
+                body.push_str("{\\keptdim=1pt \\keptcount=2 }");
+            }
+            for _ in 0..4 {
+                body.push_str(&para.repeat(3));
+                body.push_str("\n\n");
+            }
+            body.push_str(&format!("See~\\ref{{p{}}}.\n\n", 25 - i));
+        }
+        if read_at_end {
+            body.push_str("Kept: \\the\\keptdim, \\the\\keptcount.\n");
+        }
+        let doc = format!(
+            "\\documentclass{{article}}\n\\dimendef\\keptdim=200 \\countdef\\keptcount=200\n\
+             \\begin{{document}}\n{body}\\end{{document}}\n"
+        );
+        let edited = doc.replace(
+            "\\keptdim=3pt \\keptcount=7 ",
+            "\\keptdim=4pt \\keptcount=8 ",
+        );
+        let sub = dir.join(case);
+        let (proj, out) = project(&sub, &doc);
+        let err = sub.join("host.err");
+        let o = Path::new(&out);
+        let outputs = || {
+            (
+                std::fs::read(o.join("main.pdf")).unwrap(),
+                std::fs::read_to_string(o.join("main.aux")).unwrap(),
+                std::fs::read_to_string(o.join("main.log")).unwrap(),
+            )
+        };
+        let compile = |c: &mut Client, id: i64, text: &str| {
+            let mut r = request(id, &proj, &out);
+            r.buffers = vec![("main.tex".into(), text.to_string())];
+            c.compile(&r).unwrap();
+            events(c, id).1
+        };
+        let h = start_with(
+            &sub,
+            &[
+                ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+                ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+            ],
+            &err,
+        );
+        let mut c = Client::connect(&h.sock).unwrap();
+        compile(&mut c, 1, &doc);
+        compile(&mut c, 2, &doc);
+        let done = compile(&mut c, 3, &edited);
+        let got = outputs();
+        c.bye().unwrap();
+        drop(h);
+        let log = std::fs::read_to_string(&err).unwrap();
+        assert!(!log.contains("UNSOUND"), "{case}: {log}");
+        assert!(
+            log.contains("2 registers the old run does not read: kept to page"),
+            "{case}: {log}"
+        );
+        assert!(log.contains("[conv] jumped"), "{case}: no jump: {log}");
+        if read_at_end {
+            assert!(log.contains("(Read)"), "{case}: {log}");
+        }
+        let h = start_with(
+            &sub,
+            &[
+                ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+                ("FLASHTEX_UNICODE_INPROCESS", "0"),
+            ],
+            &sub.join("host2.err"),
+        );
+        let mut c = Client::connect(&h.sock).unwrap();
+        // (twice: the reference's .aux settles as the measured run's did)
+        compile(&mut c, 1, &edited);
+        compile(&mut c, 2, &edited);
+        let want = outputs();
+        c.bye().unwrap();
+        drop(h);
+        assert!(got.0 == want.0, "{case}: the PDFs differ ({done:?})");
+        assert_eq!(got.1, want.1, "{case}");
+        // (the log but its `stack positions` line: end-of-run statistics
+        // are accounting, DESIGN.md §1.1 P-T1)
+        let pt1 = |log: &str| -> String {
+            log.lines()
+                .filter(|l| !l.contains(" stack positions out of "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(pt1(&got.2), pt1(&want.2), "{case}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The register log's skip registers (`crate::regtrack::Fix`): an edit
+/// changes the glue a `\skip` register keeps at the outer level, as a CJK
+/// character typed at a paragraph's start changes xeCJK's
+/// `\l__xeCJK_last_skip`: a static specification becomes one of the run's
+/// own, one of its own another, and back. Later parts set it only inside
+/// groups. Where the old run never reads it again the run jumps to its last
+/// pages, whose checkpoints keep the old run's value with the new one as
+/// their fix; where it reads it on its last page (`\the`), the jump goes on
+/// before that page with the new value put in, and an edit after the
+/// convergence point restarts from a fixed checkpoint, which must put the
+/// value in again. Every compile's PDF, `.aux` and log are a run of its
+/// own's. (Before, the skip register stopped every test: the rest of the
+/// document was typeset again.)
+#[test]
+fn a_skip_register_the_old_run_does_not_read_does_not_stop_convergence() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("skipreg");
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    for (case, read_at_end) in [("unread", false), ("read", true)] {
+        let mut body = String::new();
+        for i in 1..=24 {
+            body.push_str(&format!("\\section{{Part {i}}}\\label{{p{i}}}\n"));
+            if i == 10 {
+                body.push_str("\\keptskip=\\keptzero ");
+            }
+            if i > 10 {
+                body.push_str("{\\keptskip=1pt }");
+            }
+            if i == 20 {
+                body.push_str("Late. ");
+            }
+            for _ in 0..4 {
+                body.push_str(&para.repeat(3));
+                body.push_str("\n\n");
+            }
+            body.push_str(&format!("See~\\ref{{p{}}}.\n\n", 25 - i));
+        }
+        if read_at_end {
+            body.push_str("Kept: \\the\\keptskip.\n");
+        }
+        let doc = format!(
+            "\\documentclass{{article}}\n\\skipdef\\keptskip=200 \\skipdef\\keptzero=201\n\
+             \\begin{{document}}\n{body}\\end{{document}}\n"
+        );
+        // a static specification (the untouched `\skip201`'s `zero_glue`)
+        // becomes the run's own, then another, then static again; and a
+        // word typed after the convergence point
+        let own = doc.replace("\\keptskip=\\keptzero ", "\\keptskip=3pt plus 1fil ");
+        let own_late = own.replace("Late. ", "Later. ");
+        let other = own.replace("\\keptskip=3pt plus 1fil ", "\\keptskip=5pt minus 2pt ");
+        let sub = dir.join(case);
+        let (proj, out) = project(&sub, &doc);
+        let err = sub.join("host.err");
+        let o = Path::new(&out);
+        let outputs = || {
+            (
+                std::fs::read(o.join("main.pdf")).unwrap(),
+                std::fs::read_to_string(o.join("main.aux")).unwrap(),
+                std::fs::read_to_string(o.join("main.log")).unwrap(),
+            )
+        };
+        let compile = |c: &mut Client, id: i64, text: &str| {
+            let mut r = request(id, &proj, &out);
+            r.buffers = vec![("main.tex".into(), text.to_string())];
+            c.compile(&r).unwrap();
+            events(c, id).1
+        };
+        // (the log but its `stack positions` line: end-of-run statistics
+        // are accounting, DESIGN.md §1.1 P-T1)
+        let pt1 = |log: &str| -> String {
+            log.lines()
+                .filter(|l| !l.contains(" stack positions out of "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let h = start_with(
+            &sub,
+            &[
+                ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+                ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+            ],
+            &err,
+        );
+        let mut c = Client::connect(&h.sock).unwrap();
+        compile(&mut c, 1, &doc);
+        compile(&mut c, 2, &doc);
+        let mut got = vec![];
+        for (k, text) in [&own, &own_late, &other, &doc].into_iter().enumerate() {
+            let done = compile(&mut c, 3 + k as i64, text);
+            got.push((text.clone(), outputs(), done));
+        }
+        c.bye().unwrap();
+        drop(h);
+        let log = std::fs::read_to_string(&err).unwrap();
+        assert!(!log.contains("UNSOUND"), "{case}: {log}");
+        // (the second compile of the text unchanged went on from its last
+        // page: the edits' runs are the last four)
+        let runs: Vec<&str> = log.split("[conv] start page").skip(2).collect();
+        assert_eq!(runs.len(), 4, "{case}: {log}");
+        for (k, run) in runs.iter().enumerate() {
+            if k == 1 {
+                // (the late word: nothing but the text after it differs)
+                continue;
+            }
+            assert!(
+                run.contains("1 pointer values the old run does not read: kept to page"),
+                "{case} {k}: {run}"
+            );
+            assert!(run.contains("[conv] jumped"), "{case} {k}: no jump: {run}");
+        }
+        // (the late word's run restarts from a checkpoint the jump took over)
+        assert!(
+            runs[1].contains("with 1 pointer value fixes"),
+            "{case}: {}",
+            runs[1]
+        );
+        if read_at_end {
+            assert!(log.contains("(Read)"), "{case}: {log}");
+        }
+        for (n, (text, got, done)) in got.into_iter().enumerate() {
+            let h = start_with(
+                &sub,
+                &[
+                    ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+                    ("FLASHTEX_UNICODE_INPROCESS", "0"),
+                ],
+                &sub.join(format!("ref{n}.err")),
+            );
+            let mut c = Client::connect(&h.sock).unwrap();
+            // (twice: the reference's .aux settles as the measured run's did)
+            compile(&mut c, 1, &text);
+            compile(&mut c, 2, &text);
+            let want = outputs();
+            c.bye().unwrap();
+            drop(h);
+            assert!(got.0 == want.0, "{case} {n}: the PDFs differ ({done:?})");
+            assert_eq!(got.1, want.1, "{case} {n}");
+            assert_eq!(pt1(&got.2), pt1(&want.2), "{case} {n}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The register log's macros and sparse registers (lane xe-incr-2): an edit
+/// changes a value the document keeps at the outer level, as a CJK
+/// character typed at a paragraph's start changes xeCJK's and expl3's
+/// scratch macros and xeCJK's last penalty (`\l__xeCJK_last_penalty_int`,
+/// a register above 255):
+/// * `saved`: a macro, then defined again in a group that spans many pages,
+///   so that their checkpoints hold the edited value on the save stack;
+/// * `let`: a macro `\let` to one of two others, and set to the first again
+///   in later groups, which e-TeX does not save where it has that value (the
+///   old run) and saves where it has the other (the new run);
+/// * `sparse`: `\count300`, set again only inside later groups.
+///
+/// Where the old run never reads the value again the run jumps to its last
+/// pages (and, with `\the` or the macro on the last page, stops before
+/// it); an edit after the convergence point restarts from a checkpoint the
+/// jump took over. Every compile's PDF, `.aux` and log are a run of its
+/// own's. (Before, each stopped every test: the rest of the document was
+/// typeset again.)
+#[test]
+fn macros_and_sparse_registers_the_old_run_does_not_read_do_not_stop_convergence() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("keptvals");
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    // (name, preamble, at part 10, after part 10, at part 22, at the end
+    // when read, the edits' texts at part 10, what the jump reports)
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        [&'a str; 2],
+        &'a str,
+    );
+    let cases: [Case; 4] = [
+        (
+            "saved",
+            "\\def\\keptmac{A}",
+            "\\def\\keptmac{A}\\begingroup\\def\\keptmac{inner}",
+            "",
+            "\\endgroup ",
+            "",
+            ["\\def\\keptmac{B}", "\\def\\keptmac{CC}"],
+            "pointer values the old run does not read: kept to page",
+        ),
+        (
+            "saved-read",
+            "\\def\\keptmac{A}",
+            "\\def\\keptmac{A}\\begingroup\\def\\keptmac{inner}",
+            "",
+            "\\endgroup ",
+            "Kept: \\keptmac.\n",
+            ["\\def\\keptmac{B}", "\\def\\keptmac{CC}"],
+            "pointer values the old run does not read: kept to page",
+        ),
+        (
+            "let",
+            "\\def\\keptA{A}\\def\\keptB{B}\\def\\keptC{C}",
+            "\\let\\keptmac\\keptA ",
+            "{\\let\\keptmac\\keptA}",
+            "",
+            "",
+            ["\\let\\keptmac\\keptB ", "\\let\\keptmac\\keptC "],
+            "pointer values the old run does not read: kept to page",
+        ),
+        (
+            "sparse",
+            "\\countdef\\keptcount=300",
+            "\\keptcount=5 ",
+            "{\\keptcount=1 }",
+            "",
+            "",
+            ["\\keptcount=7 ", "\\keptcount=9 "],
+            "registers the old run does not read: kept to page",
+        ),
+    ];
+    for (case, pre, at10, after10, at22, end, edits, note) in cases {
+        let mut body = String::new();
+        for i in 1..=24 {
+            body.push_str(&format!("\\section{{Part {i}}}\\label{{p{i}}}\n"));
+            if i == 10 {
+                body.push_str(at10);
+            }
+            if i > 10 {
+                body.push_str(after10);
+            }
+            if i == 22 {
+                body.push_str(at22);
+            }
+            if i == 20 {
+                body.push_str("Late. ");
+            }
+            for _ in 0..4 {
+                body.push_str(&para.repeat(3));
+                body.push_str("\n\n");
+            }
+            body.push_str(&format!("See~\\ref{{p{}}}.\n\n", 25 - i));
+        }
+        body.push_str(end);
+        let doc = format!(
+            "\\documentclass{{article}}\n{pre}\n\\begin{{document}}\n{body}\\end{{document}}\n"
+        );
+        let first = at10.replacen(at10.split("\\begingroup").next().unwrap(), edits[0], 1);
+        let second = at10.replacen(at10.split("\\begingroup").next().unwrap(), edits[1], 1);
+        let own = doc.replacen(at10, &first, 1);
+        let own_late = own.replace("Late. ", "Later. ");
+        let other = own.replacen(&first, &second, 1);
+        let sub = dir.join(case);
+        let (proj, out) = project(&sub, &doc);
+        let err = sub.join("host.err");
+        let o = Path::new(&out);
+        let outputs = || {
+            (
+                std::fs::read(o.join("main.pdf")).unwrap(),
+                std::fs::read_to_string(o.join("main.aux")).unwrap(),
+                std::fs::read_to_string(o.join("main.log")).unwrap(),
+            )
+        };
+        let compile = |c: &mut Client, id: i64, text: &str| {
+            let mut r = request(id, &proj, &out);
+            r.buffers = vec![("main.tex".into(), text.to_string())];
+            c.compile(&r).unwrap();
+            events(c, id).1
+        };
+        // (the log but its `stack positions` line: end-of-run statistics
+        // are accounting, DESIGN.md §1.1 P-T1)
+        let pt1 = |log: &str| -> String {
+            log.lines()
+                .filter(|l| !l.contains(" stack positions out of "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let h = start_with(
+            &sub,
+            &[
+                ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+                ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+            ],
+            &err,
+        );
+        let mut c = Client::connect(&h.sock).unwrap();
+        compile(&mut c, 1, &doc);
+        compile(&mut c, 2, &doc);
+        let mut got = vec![];
+        for (k, text) in [&own, &own_late, &other, &doc].into_iter().enumerate() {
+            let done = compile(&mut c, 3 + k as i64, text);
+            got.push((text.clone(), outputs(), done));
+        }
+        c.bye().unwrap();
+        drop(h);
+        let log = std::fs::read_to_string(&err).unwrap();
+        assert!(!log.contains("UNSOUND"), "{case}: {log}");
+        let runs: Vec<&str> = log.split("[conv] start page").skip(2).collect();
+        assert_eq!(runs.len(), 4, "{case}: {log}");
+        for (k, run) in runs.iter().enumerate() {
+            if k == 1 {
+                // (the late word: nothing but the text after it differs)
+                continue;
+            }
+            assert!(run.contains(note), "{case} {k}: {run}");
+            assert!(run.contains("[conv] jumped"), "{case} {k}: no jump: {run}");
+        }
+        if !end.is_empty() {
+            assert!(log.contains("(Read)"), "{case}: {log}");
+        }
+        for (n, (text, got, done)) in got.into_iter().enumerate() {
+            let h = start_with(
+                &sub,
+                &[
+                    ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+                    ("FLASHTEX_UNICODE_INPROCESS", "0"),
+                ],
+                &sub.join(format!("ref{n}.err")),
+            );
+            let mut c = Client::connect(&h.sock).unwrap();
+            // (twice: the reference's .aux settles as the measured run's did)
+            compile(&mut c, 1, &text);
+            compile(&mut c, 2, &text);
+            let want = outputs();
+            c.bye().unwrap();
+            drop(h);
+            assert!(got.0 == want.0, "{case} {n}: the PDFs differ ({done:?})");
+            assert_eq!(got.1, want.1, "{case} {n}");
+            assert_eq!(pt1(&got.2), pt1(&want.2), "{case} {n}");
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3117,6 +4195,328 @@ fn an_include_in_a_subdirectory_writes_its_aux_under_the_output_directory() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `diag-v1` from the engine's own record (`crate::diag`, the pdfTeX
+/// engine's side channel ported): an error's `DIAG` is exact, with the
+/// column of TeX's split, the macro chain TeX's context leaves out under
+/// LaTeX (`\errorcontextlines=-1`) and the macro's definition site; an
+/// overfull box's is placed at its first character; and an incremental
+/// compile (from a page checkpoint, from S₀) sends exactly the `DIAG`s a
+/// compile from scratch of the same text sends.
+#[test]
+fn diags_come_from_the_engine_and_hold_across_edits() {
+    use flashtex_display_list::diag::{Diag, CAPABILITY};
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flashtex-host-diag-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let mut body = String::new();
+    for i in 1..=6 {
+        body.push_str(&format!("\\section{{Part {i}}}\\label{{p{i}}}\n"));
+        for k in 0..8 {
+            body.push_str(&para.repeat(3));
+            if i == 3 && k == 2 {
+                body.push_str("\n\\wrap{café x}\n");
+            }
+            if i == 5 && k == 1 {
+                body.push_str("\n\\hbox to 1em{overfull naïve box}\n");
+            }
+            body.push_str("\n\n");
+        }
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\
+         \\newcommand{{\\inner}}[1]{{\\undefinedmacro #1}}\n\
+         \\newcommand{{\\wrap}}[1]{{\\inner{{#1}}.}}\n\
+         \\begin{{document}}\n{body}See~\\ref{{p2}} and~\\ref{{nowhere}}.\n\\end{{document}}\n"
+    );
+    let texts = [
+        doc.clone(),
+        doc.replace("See~", "Look at~"),
+        doc.replacen("Words and more", "Wards and more", 1),
+        doc.clone(),
+    ];
+    // (paths in the project's directory, which differs between the hosts,
+    // made relative to it)
+    fn rel(p: &mut Option<String>, root: &str) {
+        if let Some(s) = p {
+            *s = s.replace(root, "<proj>");
+        }
+    }
+    let compile = |c: &mut Client, id: i64, proj: &Path, out: &str, text: &str| {
+        let root = proj.to_str().unwrap().to_string();
+        let mut r = request(id, proj, out);
+        r.buffers = vec![("main.tex".into(), text.to_string())];
+        c.compile(&r).unwrap();
+        let (ev, done) = events(c, id);
+        let diags: Vec<Diag> = ev
+            .iter()
+            .filter_map(|e| match e {
+                Event::Diag(d) => {
+                    let mut d = d.clone();
+                    d.id = 0;
+                    rel(&mut d.file, &root);
+                    if let Some(e) = d.end.as_mut() {
+                        rel(&mut e.file, &root);
+                    }
+                    for f in d.trace.iter_mut() {
+                        if let Some(l) = f.loc.as_mut() {
+                            rel(&mut l.file, &root);
+                        }
+                        if let Some(l) = f.def.as_mut() {
+                            rel(&mut l.file, &root);
+                        }
+                    }
+                    Some(d)
+                }
+                _ => None,
+            })
+            .collect();
+        let starts = done
+            .get("starts")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default();
+        (starts, diags)
+    };
+    // one host, a compile per text: incremental after the first
+    let sub = dir.join("run");
+    let (proj, out) = project(&sub, &doc);
+    let envs = [("FLASHTEX_PIN_CLOCK", "1760000000.5")];
+    let h = start_with(&sub, &envs, &sub.join("host.err"));
+    let mut c = Client::connect_accepting(&h.sock, &[CAPABILITY]).unwrap();
+    let got: Vec<(String, Vec<Diag>)> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| compile(&mut c, i as i64 + 1, &proj, &out, t))
+        .collect();
+    c.bye().unwrap();
+    drop(h);
+    let starts: Vec<&str> = got.iter().map(|g| g.0.as_str()).collect();
+    assert!(starts[1].starts_with("page"), "{starts:?}");
+    assert!(starts[2].starts_with("s0"), "{starts:?}");
+
+    // what the first compile says
+    let d = &got[0].1;
+    let err = d
+        .iter()
+        .find(|x| x.code == "tex/undefined-control-sequence")
+        .unwrap_or_else(|| panic!("no undefined control sequence: {d:#?}"));
+    assert!(err.exact, "{err:#?}");
+    let line = doc.lines().position(|l| l.starts_with("\\wrap{")).unwrap() as i64 + 1;
+    assert_eq!(err.line, Some(line), "{err:#?}");
+    // TeX has read the whole call `\wrap{café x}` (a column in UTF-8 bytes)
+    assert_eq!(err.col, Some("\\wrap{café x}".len() as i64), "{err:#?}");
+    assert_eq!(
+        err.range,
+        Some((0, "\\wrap{café x}".len() as i64)),
+        "{err:#?}"
+    );
+    let names: Vec<&str> = err.trace.iter().filter_map(|f| f.name.as_deref()).collect();
+    assert!(
+        names.contains(&"\\inner") && names.contains(&"\\wrap"),
+        "{err:#?}"
+    );
+    let inner = err
+        .trace
+        .iter()
+        .find(|f| f.name.as_deref() == Some("\\inner"))
+        .unwrap();
+    let def_line = doc.lines().position(|l| l.contains("{\\inner}")).unwrap() as i64 + 1;
+    assert_eq!(
+        inner.def.as_ref().and_then(|l| l.line),
+        Some(def_line),
+        "{inner:#?}"
+    );
+    assert!(!err.help.is_empty(), "{err:#?}");
+    let bx = d
+        .iter()
+        .find(|x| x.code == "tex/overfull-hbox")
+        .unwrap_or_else(|| panic!("no overfull box: {d:#?}"));
+    let bline = doc
+        .lines()
+        .position(|l| l.starts_with("\\hbox to 1em"))
+        .unwrap() as i64
+        + 1;
+    assert_eq!(bx.line, Some(bline), "{bx:#?}");
+    assert!(bx.col.is_some() && bx.end.is_some(), "{bx:#?}");
+    assert!(
+        d.iter()
+            .any(|x| x.message.contains("Reference `nowhere' on page")),
+        "{d:#?}"
+    );
+
+    // each text from scratch, in a host of its own
+    for (i, text) in texts.iter().enumerate() {
+        let sub = dir.join(format!("fresh{i}"));
+        let (proj, out) = project(&sub, text);
+        let h = start_with(&sub, &envs, &sub.join("host.err"));
+        let mut c = Client::connect_accepting(&h.sock, &[CAPABILITY]).unwrap();
+        let (_, want) = compile(&mut c, 1, &proj, &out, text);
+        c.bye().unwrap();
+        drop(h);
+        assert_eq!(
+            got[i].1.len(),
+            want.len(),
+            "compile {} ({}): {:#?}\nvs {:#?}",
+            i + 1,
+            got[i].0,
+            got[i].1,
+            want
+        );
+        for (a, b) in got[i].1.iter().zip(&want) {
+            assert_eq!(a, b, "compile {} ({})", i + 1, got[i].0);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P-T1 with the diagnostics side channel recording (`changes/diagnostics.ch`,
+/// `crate::diag`): its hooks run only in a resident engine's run (the
+/// terminal is captured), which the lockstep gate against TeX Live's xetex
+/// never makes. So compiles in the host's process, for a client that
+/// accepts `diag-v1`, of a document that reaches every hook (errors with
+/// help and `\errhelp`, `\show`, overfull and underfull `\hbox`es and an
+/// overfull `\vbox`, `\def`s, LaTeX's and a package's warnings written to
+/// the terminal, `\write`s to the log and the terminal, undefined references), over a body
+/// edit (from S₀) and a late edit (from a page), write the log and the PDF
+/// byte for byte as the same compiles in processes of their own (the
+/// `flashtex-xetex` program run as xelatex, `FLASHTEX_UNICODE_INPROCESS=0`,
+/// whose terminal is not captured: no hook records there).
+#[test]
+fn the_diagnostics_hooks_change_neither_the_log_nor_the_pdf() {
+    use flashtex_display_list::diag::CAPABILITY;
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flashtex-host-dgpt1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let mut body = String::new();
+    for i in 1..=5 {
+        body.push_str(&format!("\\section{{Part {i}}}\\label{{p{i}}}\n"));
+        for k in 0..6 {
+            body.push_str(&para.repeat(3));
+            match (i, k) {
+                (1, 1) => body.push_str("\n\\wrap{café}\n"),
+                (2, 2) => body.push_str("\n\\hbox to 1em{overfull naïve box}\n"),
+                (2, 3) => body.push_str("\n\\hbox to 30em{under}\n"),
+                (3, 1) => body.push_str("\n\\setbox0\\vbox to 1pt{\\hrule height 5pt}\n"),
+                (3, 4) => body.push_str("\n\\show\\wrap\n"),
+                (4, 0) => body.push_str("\n\\PackageWarning{mine}{Something odd}\n"),
+                (4, 2) => body.push_str("\n\\errhelp{Help of my own.}\\errmessage{My own error}\n"),
+                (4, 5) => body.push_str(
+                    "\n\\immediate\\write-1{to the log only}\\typeout{to the terminal}\n",
+                ),
+                (5, 3) => body.push_str("\n\\textbf{bold} \\ref{nowhere}\n"),
+                _ => {}
+            }
+            body.push_str("\n\n");
+        }
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\
+         \\newcommand{{\\inner}}[1]{{\\undefinedmacro #1}}\n\
+         \\newcommand{{\\wrap}}[1]{{\\inner{{#1}}.}}\n\
+         \\def\\other#1{{(#1)}}\n\
+         \\begin{{document}}\n{body}See~\\ref{{p2}}.\n\\end{{document}}\n"
+    );
+    let texts = [
+        doc.clone(),
+        doc.replacen("Words and more", "Wards and more", 1),
+        doc.replace("See~", "Look at~"),
+    ];
+    type Outs = Vec<(String, Vec<u8>, String, usize, String)>;
+    let run = |inproc: &str| -> Outs {
+        // the same paths every time: the log names them
+        let sub = dir.join("run");
+        let _ = std::fs::remove_dir_all(&sub);
+        let (proj, out) = project(&sub, &doc);
+        let envs = [
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_INPROCESS", inproc),
+        ];
+        let h = start_with(&sub, &envs, &sub.join("host.err"));
+        let mut c = Client::connect_accepting(&h.sock, &[CAPABILITY]).unwrap();
+        let mut outs = vec![];
+        for (i, text) in texts.iter().enumerate() {
+            let id = i as i64 + 1;
+            let mut r = request(id, &proj, &out);
+            r.buffers = vec![("main.tex".into(), text.clone())];
+            c.compile(&r).unwrap();
+            let (ev, done) = events(&mut c, id);
+            let exact = ev
+                .iter()
+                .filter(|e| matches!(e, Event::Diag(d) if d.exact))
+                .count();
+            let o = Path::new(&out);
+            outs.push((
+                done.str_field("status").unwrap_or("").to_string(),
+                std::fs::read(o.join("main.pdf")).unwrap_or_default(),
+                std::fs::read_to_string(o.join("main.log")).unwrap(),
+                exact,
+                done.get("starts")
+                    .and_then(Json::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|s| s.as_str())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .unwrap_or_default(),
+            ));
+        }
+        c.bye().unwrap();
+        drop(h);
+        outs
+    };
+    let own = run("0");
+    let got = run("1");
+    let starts: Vec<&str> = got.iter().map(|o| o.4.as_str()).collect();
+    // (both edits go on from kept state: S₀, or a page checkpoint where
+    // one is taken; `diags_come_from_the_engine_and_hold_across_edits`
+    // has both)
+    assert!(
+        starts[1..]
+            .iter()
+            .all(|s| s.starts_with("s0") || s.starts_with("page")),
+        "{starts:?}"
+    );
+    for (i, (a, b)) in got.iter().zip(&own).enumerate() {
+        // the hooks recorded (exact DIAGs) in the host's process only
+        assert!(a.3 >= 6, "compile {}: {} exact DIAGs", i + 1, a.3);
+        assert_eq!(b.3, 0, "compile {}: a process of its own records", i + 1);
+        assert_eq!(a.0, b.0, "compile {}: the status", i + 1);
+        assert!(!a.1.is_empty(), "compile {}: no PDF", i + 1);
+        assert!(a.1 == b.1, "compile {}: the PDFs differ", i + 1);
+        assert_eq!(a.2, b.2, "compile {}: the logs differ", i + 1);
+    }
+    // every hook's report is in the log
+    for want in [
+        "Undefined control sequence",
+        "Overfull \\hbox",
+        "Underfull \\hbox",
+        "Overfull \\vbox",
+        "> \\wrap=",
+        "Package mine Warning: Something odd",
+        "My own error",
+        "Reference `nowhere' on page",
+    ] {
+        assert!(got[0].2.contains(want), "the log has no {want:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Pictures replaced in place between compiles (#2444): the resident
 /// host's every compile sends what a compile in a process of its own sends
 /// (`FLASHTEX_UNICODE_INPROCESS=0`, the oracle, a second host on the same
@@ -3288,6 +4688,701 @@ fn a_picture_replaced_in_place_is_sent_again() {
         }
         assert_eq!(g.1, w.1, "compile {} ({}): the IMAGE messages", i + 1, g.0);
         assert!(g.2 == w.2, "compile {} ({}): the pages differ", i + 1, g.0);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The (status, fonts, pages, start) of a compile.
+type FontOut = (Option<String>, Vec<String>, Vec<Vec<u8>>, String);
+
+/// A font step: the main file's text, and font files written in
+/// `FLASHTEX_FONT_DIRS` before the compile (name, bytes, `true`: the file's
+/// old modification time put back, as `cp -p`).
+type FontStep<'a> = (String, Vec<(&'a str, &'a [u8], bool)>);
+
+/// Runs `steps` in `dir/tag` resident (`reopen`: the document closed and
+/// reopened from its persisted S0 before every compile after the first) or
+/// as the oracle (`resident` false: `FLASHTEX_UNICODE_INPROCESS=0`, a host
+/// and a name cache of its own each compile).
+fn font_steps(
+    dir: &Path,
+    tag: &str,
+    resident: bool,
+    reopen: bool,
+    steps: &[FontStep],
+) -> Vec<FontOut> {
+    let sub = dir.join(tag);
+    let fonts = sub.join("fonts");
+    std::fs::create_dir_all(&fonts).unwrap();
+    let (proj, out) = project(&sub, &steps[0].0);
+    let s0 = sub.join("s0").to_string_lossy().into_owned();
+    let fonts_s = fonts.to_string_lossy().into_owned();
+    let mut host: Option<(Host, Client)> = None;
+    let mut outs = vec![];
+    for (i, (text, writes)) in steps.iter().enumerate() {
+        for (name, bytes, keep_time) in writes {
+            let font = fonts.join(name);
+            let t = if *keep_time {
+                // (past the file system's timestamp granularity: Linux
+                // takes the status-change time from a coarse clock)
+                std::thread::sleep(Duration::from_millis(50));
+                std::fs::metadata(&font).unwrap().modified().unwrap()
+            } else {
+                std::time::SystemTime::UNIX_EPOCH
+                    + Duration::from_secs(1_700_000_000 + 60 * i as u64)
+            };
+            std::fs::write(&font, bytes).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&font)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
+        // a new host: the oracle's every compile, the resident's at a
+        // reopen (after the old one ended, its S0 written)
+        if !resident || reopen {
+            if let Some((mut h, mut c)) = host.take() {
+                c.bye().unwrap();
+                let t = Instant::now();
+                while h.child.try_wait().unwrap().is_none() {
+                    assert!(
+                        t.elapsed() < Duration::from_secs(120),
+                        "the host did not end"
+                    );
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+        if host.is_none() {
+            let cache = sub.join(format!("cache{}", if resident { 0 } else { i }));
+            let cache = cache.to_string_lossy().into_owned();
+            let mut e = vec![
+                ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+                ("FLASHTEX_FONT_DIRS", fonts_s.as_str()),
+                ("FLASHTEX_CACHE_DIR", cache.as_str()),
+            ];
+            if resident {
+                e.push(("FLASHTEX_S0_CACHE", s0.as_str()));
+            } else {
+                e.push(("FLASHTEX_UNICODE_INPROCESS", "0"));
+                e.push(("FLASHTEX_UNICODE_SPARES", "0"));
+            }
+            let h = start_with(&sub, &e, &sub.join(format!("host{i}.err")));
+            // (the socket file exists from `bind`, a moment before `listen`)
+            let t = Instant::now();
+            let c = loop {
+                match Client::connect(&h.sock) {
+                    Ok(c) => break c,
+                    Err(e) if t.elapsed() < Duration::from_secs(10) => {
+                        let _ = e;
+                        std::thread::sleep(Duration::from_millis(20))
+                    }
+                    Err(e) => panic!("connect: {e}"),
+                }
+            };
+            host = Some((h, c));
+        }
+        let (_, c) = host.as_mut().unwrap();
+        let id = i as i64 + 1;
+        let mut r = request(id, &proj, &out);
+        r.buffers = vec![("main.tex".into(), text.clone())];
+        c.compile(&r).unwrap();
+        let (ev, done) = events(c, id);
+        let starts = done
+            .get("starts")
+            .and_then(Json::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default();
+        let pages = ev
+            .iter()
+            .filter_map(|e| match e {
+                Event::Page(p) => Some(p.encode()),
+                _ => None,
+            })
+            .collect();
+        let fonts = ev
+            .iter()
+            .filter_map(|e| match e {
+                Event::Font(f) => Some(f.info.str_field("ps_name").unwrap_or("").to_string()),
+                _ => None,
+            })
+            .collect();
+        outs.push((
+            done.str_field("status").map(String::from),
+            fonts,
+            pages,
+            starts,
+        ));
+    }
+    if let Some((_, mut c)) = host.take() {
+        c.bye().unwrap();
+    }
+    outs
+}
+
+/// Runs `steps` as the oracle and resident, checks the oracle's statuses
+/// (`ok`: whether each compile is `ok`), and compares every compile.
+fn font_case(name: &str, reopen: bool, steps: &[FontStep], ok: &[bool]) {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!(
+        "flashtex-host-{name}-{}-{}",
+        if reopen { "reopen" } else { "open" },
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let own = font_steps(&dir, "own", false, reopen, steps);
+    let got = font_steps(&dir, "resident", true, reopen, steps);
+    let said: Vec<bool> = own.iter().map(|o| o.0.as_deref() == Some("ok")).collect();
+    assert_eq!(
+        said,
+        ok,
+        "the oracle's statuses: {:?}",
+        own.iter().map(|o| &o.0).collect::<Vec<_>>()
+    );
+    for (i, (a, b)) in got.iter().zip(&own).enumerate() {
+        assert_eq!(a.0, b.0, "compile {}: the status ({})", i + 1, a.3);
+        assert_eq!(a.1, b.1, "compile {}: the fonts ({})", i + 1, a.3);
+        assert!(a.2 == b.2, "compile {}: the pages differ ({})", i + 1, a.3);
+    }
+    eprintln!(
+        "started from: {:?}",
+        got.iter().map(|o| &o.3).collect::<Vec<_>>()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A document whose main font is `family`, with a body long enough for
+/// several pages; `tail` ends it.
+fn font_doc(family: &str, tail: &str) -> String {
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let mut body = String::new();
+    for i in 1..=3 {
+        body.push_str(&format!("\\section{{Part {i}}}\n"));
+        for _ in 0..6 {
+            body.push_str(&para.repeat(3));
+            body.push_str("\n\n");
+        }
+    }
+    format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\setmainfont{{TeX Gyre {family}}}\n\\begin{{document}}\n{body}{tail}\n\\end{{document}}\n"
+    )
+}
+
+/// TeX Gyre Cursor (the app's bundled copy) renamed `TeX Gyre <family>`.
+fn cursor_as(family: &str) -> Vec<u8> {
+    let cursor = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/mac/Fonts/texgyrecursor-regular.otf"),
+    )
+    .unwrap();
+    renamed_font(&cursor, "Cursor", family)
+}
+
+/// A font file rewritten in place with a font of another family (#2296):
+/// the directory's listing and identity are unchanged, so the resident
+/// host's catalog and S0's key, both kept while the font directories are,
+/// answered as before the change, where a compile in a process of its own
+/// reads the file's names again. The file is then written back with the
+/// size and modification time it had (`cp -p`), so only its status-change
+/// time says it changed.
+fn a_font_file_rewritten_in_place(reopen: bool) {
+    let (x, y) = (cursor_as("Prob3x"), cursor_as("Prob3y"));
+    let steps: Vec<FontStep> = vec![
+        (
+            font_doc("Prob3x", "See this."),
+            vec![("prob3x.otf", x.as_slice(), false)],
+        ),
+        (
+            font_doc("Prob3x", "See this."),
+            vec![("prob3x.otf", y.as_slice(), false)],
+        ),
+        (font_doc("Prob3x", "See that."), vec![]),
+        (
+            font_doc("Prob3x", "See that."),
+            vec![("prob3x.otf", x.as_slice(), true)],
+        ),
+        (font_doc("Prob3x", "See this."), vec![]),
+    ];
+    font_case("inplace", reopen, &steps, &[true, false, false, true, true]);
+}
+
+#[test]
+fn a_font_file_rewritten_in_place_with_another_family_is_seen() {
+    a_font_file_rewritten_in_place(false);
+}
+
+#[test]
+fn a_font_file_rewritten_in_place_while_closed_is_seen() {
+    a_font_file_rewritten_in_place(true);
+}
+
+/// A font file no lookup has used yet, rewritten in place with a font of
+/// another family, then asked for by its old family (#2504): the kept
+/// catalog, made before the change, still lists the old family in that
+/// file, where a fresh run reads the file's names again and finds nothing.
+/// Then the file is written back with its old modification time
+/// (`cp -p`): found again.
+fn an_unused_font_file_rewritten_in_place(reopen: bool) {
+    let (x, q, z) = (
+        cursor_as("Prob3x"),
+        cursor_as("Prob3q"),
+        cursor_as("Prob3z"),
+    );
+    let steps: Vec<FontStep> = vec![
+        (
+            font_doc("Prob3x", "See this."),
+            vec![
+                ("prob3x.otf", x.as_slice(), false),
+                ("prob3q.otf", q.as_slice(), false),
+            ],
+        ),
+        (
+            font_doc("Prob3q", "See this."),
+            vec![("prob3q.otf", z.as_slice(), false)],
+        ),
+        (font_doc("Prob3q", "See that."), vec![]),
+        (
+            font_doc("Prob3q", "See that."),
+            vec![("prob3q.otf", q.as_slice(), true)],
+        ),
+        (font_doc("Prob3q", "See this."), vec![]),
+    ];
+    font_case("unused", reopen, &steps, &[true, false, false, true, true]);
+}
+
+#[test]
+fn an_unused_font_file_rewritten_in_place_is_not_found_by_its_old_family() {
+    an_unused_font_file_rewritten_in_place(false);
+}
+
+#[test]
+fn an_unused_font_file_rewritten_in_place_while_closed_is_not_found_by_its_old_family() {
+    an_unused_font_file_rewritten_in_place(true);
+}
+
+/// A `\label` added in an `\include`d part changes that part's `.aux`
+/// alone (`main.aux` only names it): the compile makes another pass, as
+/// latexmk does, so that a `\ref` to the label resolves at once -- as in a
+/// compile of the same files from scratch (lane edit-fuzz: cjk-thesis, the
+/// Unicode host's pass rule looked at `main.aux`, `main.toc`, ... only).
+#[test]
+fn a_label_added_in_an_included_part_resolves_in_the_same_compile() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flashtex-host-incl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (proj, out) = project(
+        &dir,
+        "\\documentclass{article}\n\\begin{document}\n\\include{a}\n\\include{b}\n\\end{document}\n",
+    );
+    std::fs::write(proj.join("a.tex"), "See section~\\ref{x}.\n").unwrap();
+    std::fs::write(proj.join("b.tex"), "\\section{Bee}\n").unwrap();
+    let h = start(&dir);
+    let alarm = deadline(h.child.id(), 600);
+    let mut c = Client::connect(&h.sock).unwrap();
+    c.compile(&request(1, &proj, &out)).unwrap();
+    let (_, done) = events(&mut c, 1);
+    assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+    let undefined = || {
+        std::fs::read_to_string(Path::new(&out).join("main.log"))
+            .unwrap()
+            .contains("Reference `x' on page")
+    };
+    assert!(undefined(), "x has no label yet");
+    std::fs::write(proj.join("b.tex"), "\\section{Bee}\\label{x}\n").unwrap();
+    c.compile(&request(2, &proj, &out)).unwrap();
+    let (_, done) = events(&mut c, 2);
+    assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+    assert!(
+        !undefined(),
+        "the label b.aux now has did not resolve the \\ref ({} passes)",
+        done.int_field("passes").unwrap_or(0)
+    );
+    drop(alarm);
+    c.bye().unwrap();
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #2705: a document reopened from its persisted S₀ stopped following
+/// edits after the first paragraph. Each compile said `ok` and typeset a
+/// page, but the PDF kept the old text; an edit in the first paragraph
+/// (which S₀'s key covers: a run from the start) brought everything back.
+/// Here a host with the cache compiles; a second host goes on from S₀,
+/// then compiles an edit to the second paragraph, whose PDF must be a
+/// from-scratch compile's of the edited text, not the one before.
+#[test]
+fn a_reopened_document_follows_edits_after_its_first_paragraph() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("reopen-edits");
+    let doc = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\nHello world from a fontspec document. ZZZ\n\nSecond paragraph here.\n\\end{document}\n";
+    let edited = doc.replace("Second paragraph here.", "Second paragraph here. RR");
+    let (proj, out) = project(&dir, doc);
+    let cache = dir.join("cache");
+    let cache_s = cache.to_string_lossy().into_owned();
+    let with_cache = [
+        ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+        ("FLASHTEX_S0_CACHE", cache_s.as_str()),
+    ];
+    let pdf = || std::fs::read(Path::new(&out).join("main.pdf")).unwrap_or_default();
+    // one host's compiles of `texts` in the editor's buffer; (DONE `starts`
+    // of each, the PDF after each)
+    let session = |envs: &[(&str, &str)], texts: &[&str], tag: &str| -> Vec<(String, Vec<u8>)> {
+        let h = start_with(&dir, envs, &dir.join(format!("{tag}.err")));
+        let mut c = Client::connect(&h.sock).unwrap();
+        let mut got = vec![];
+        for (i, t) in texts.iter().enumerate() {
+            let id = i as i64 + 1;
+            let mut r = request(id, &proj, &out);
+            r.buffers = vec![("main.tex".into(), t.to_string())];
+            c.compile(&r).unwrap();
+            let (_, done) = events(&mut c, id);
+            assert_eq!(done.str_field("status"), Some("ok"), "{tag}: compile {id}");
+            let start = done
+                .get("starts")
+                .and_then(Json::as_array)
+                .and_then(|a| a.first())
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            got.push((start, pdf()));
+        }
+        c.bye().unwrap();
+        let mut h = h;
+        let t = Instant::now();
+        while h.child.try_wait().unwrap().is_none() {
+            assert!(
+                t.elapsed() < Duration::from_secs(120),
+                "{tag}: the host did not end"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        got
+    };
+    session(&with_cache, &[doc], "first");
+    let reopened = session(&with_cache, &[doc, &edited], "reopened");
+    assert_eq!(reopened[0].0, "s0", "the reopen goes on from S0");
+    let _ = std::fs::remove_dir_all(&out);
+    let scratch_env = [
+        ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+        ("FLASHTEX_UNICODE_INPROCESS", "0"),
+    ];
+    let want = session(&scratch_env, &[&edited], "scratch");
+    // the control: the same two compiles in one host, without a persisted S₀
+    let _ = std::fs::remove_dir_all(&out);
+    let fresh_cache = dir.join("cache2").to_string_lossy().into_owned();
+    let control = session(
+        &[
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_S0_CACHE", fresh_cache.as_str()),
+        ],
+        &[doc, &edited],
+        "control",
+    );
+    assert!(
+        control[1].1 != control[0].1 && control[1].1 == want[0].1,
+        "control: one host follows the edit"
+    );
+    assert!(
+        reopened[1].1 != reopened[0].1,
+        "the edit changed the PDF (it kept the text before the edit)"
+    );
+    assert!(
+        reopened[1].1 == want[0].1,
+        "the edited PDF is a from-scratch compile's"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The register log's read filter (`regtrack::Log::read`) and a group's end
+/// (`regtrack::Loc::NewSlot`): an edit changes the value `\count200` keeps
+/// at the outer level. On a later page a group sets it to the old run's
+/// value, which e-TeX does not save in the old run (it has that value) and
+/// saves in the new run; the group reads it, and the text after the group
+/// prints it: the new run's value is back there, the old run's is not. The
+/// read after the group is the location's second read in a row in the log
+/// (the group's end is logged under no location), so it must not be
+/// filtered out: the compile after the edit must print the new value, as a
+/// run of its own does.
+#[test]
+fn a_read_after_a_group_that_gives_the_new_run_s_value_back_stops_convergence() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("groupend-read");
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let mut body = String::new();
+    for i in 1..=24 {
+        body.push_str(&format!("\\section{{Part {i}}}\\label{{p{i}}}\n"));
+        if i == 10 {
+            body.push_str("\\keptcount=5 ");
+        }
+        if i == 22 {
+            body.push_str("{\\keptcount=5 \\count201=\\keptcount}Kept: \\the\\keptcount. ");
+        }
+        for _ in 0..4 {
+            body.push_str(&para.repeat(3));
+            body.push_str("\n\n");
+        }
+        body.push_str(&format!("See~\\ref{{p{}}}.\n\n", 25 - i));
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\countdef\\keptcount=200\n\
+         \\begin{{document}}\n{body}\\end{{document}}\n"
+    );
+    let edited = doc.replacen("\\keptcount=5 ", "\\keptcount=7 ", 1);
+    let (proj, out) = project(&dir, &doc);
+    let err = dir.join("host.err");
+    let o = Path::new(&out);
+    let outputs = || {
+        (
+            std::fs::read(o.join("main.pdf")).unwrap(),
+            std::fs::read_to_string(o.join("main.aux")).unwrap(),
+        )
+    };
+    let compile = |c: &mut Client, id: i64, text: &str| {
+        let mut r = request(id, &proj, &out);
+        r.buffers = vec![("main.tex".into(), text.to_string())];
+        c.compile(&r).unwrap();
+        events(c, id).1
+    };
+    let h = start_with(
+        &dir,
+        &[
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+        ],
+        &err,
+    );
+    let mut c = Client::connect(&h.sock).unwrap();
+    compile(&mut c, 1, &doc);
+    compile(&mut c, 2, &doc);
+    let done = compile(&mut c, 3, &edited);
+    let got = outputs();
+    c.bye().unwrap();
+    drop(h);
+    let log = std::fs::read_to_string(&err).unwrap();
+    assert!(!log.contains("UNSOUND"), "{log}");
+    let h = start_with(
+        &dir,
+        &[
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_INPROCESS", "0"),
+        ],
+        &dir.join("ref.err"),
+    );
+    let mut c = Client::connect(&h.sock).unwrap();
+    compile(&mut c, 1, &edited);
+    compile(&mut c, 2, &edited);
+    let want = outputs();
+    c.bye().unwrap();
+    drop(h);
+    let conv: Vec<&str> = log.lines().filter(|l| l.starts_with("[conv]")).collect();
+    assert!(
+        got.0 == want.0,
+        "the PDFs differ ({done:?}); the conv log:\n{}",
+        conv.join("\n")
+    );
+    assert_eq!(got.1, want.1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sparse register's save is a node in `mem` (e-TeX's `sa_save`), not a
+/// save stack entry (lane fuzz-xe, found by the XeTeX edit fuzz): an edit
+/// changes the value `\count300` keeps at the outer level, and later groups,
+/// each alone on its line, set it to the old run's value. e-TeX does not
+/// save that definition in the old run (the register has the value) and
+/// saves it in the new run, whose save node is made on the group's line: the
+/// display list names that line's span there, and the spans after it are
+/// numbered one higher than in the old run. Nothing reads the register
+/// again, so the value comes back at each group's end, but the old run's
+/// later pages are not the new run's: their source map numbers the spans
+/// as the old run did. Every compile's PDF, log and source map (the
+/// `SOURCES` and `PAGE` messages) must be a run of its own's.
+#[test]
+fn a_sparse_register_saved_in_the_new_run_only_stops_convergence() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("sparse-newslot");
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let mut body = String::new();
+    for i in 1..=24 {
+        body.push_str(&format!("\\section{{Part {i}}}\\label{{p{i}}}\n"));
+        if i == 10 {
+            body.push_str("\\keptcount=0 ");
+        }
+        if i > 12 {
+            body.push_str("\\begingroup \\keptcount=0 \\endgroup\n");
+        }
+        for _ in 0..4 {
+            body.push_str(&para.repeat(3));
+            body.push_str("\n\n");
+        }
+        body.push_str(&format!("See~\\ref{{p{}}}.\n\n", 25 - i));
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\countdef\\keptcount=300\n\
+         \\begin{{document}}\n{body}\\end{{document}}\n"
+    );
+    let edited = doc.replacen("\\keptcount=0 ", "\\keptcount=7 ", 1);
+    let (proj, out) = project(&dir, &doc);
+    let err = dir.join("host.err");
+    let o = Path::new(&out);
+    let outputs = || {
+        (
+            std::fs::read(o.join("main.pdf")).unwrap(),
+            std::fs::read_to_string(o.join("main.log")).unwrap(),
+        )
+    };
+    // (the source map and the pages, in the order the host sent them)
+    let compile = |c: &mut Client, id: i64, text: &str| {
+        let mut r = request(id, &proj, &out);
+        r.buffers = vec![("main.tex".into(), text.to_string())];
+        c.compile(&r).unwrap();
+        events(c, id)
+            .0
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Sources(s) => Some(format!("{s:?}").into_bytes()),
+                Event::Page(p) => Some(p.encode()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let h = start_with(
+        &dir,
+        &[
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_CONV_DEBUG", "1"),
+        ],
+        &err,
+    );
+    let mut c = Client::connect(&h.sock).unwrap();
+    compile(&mut c, 1, &doc);
+    compile(&mut c, 2, &doc);
+    let got_dl = compile(&mut c, 3, &edited);
+    let got = outputs();
+    c.bye().unwrap();
+    drop(h);
+    let log = std::fs::read_to_string(&err).unwrap();
+    assert!(!log.contains("UNSOUND"), "{log}");
+    let h = start_with(
+        &dir,
+        &[
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_INPROCESS", "0"),
+        ],
+        &dir.join("ref.err"),
+    );
+    let mut c = Client::connect(&h.sock).unwrap();
+    compile(&mut c, 1, &edited);
+    let want_dl = compile(&mut c, 2, &edited);
+    let want = outputs();
+    c.bye().unwrap();
+    drop(h);
+    let conv: Vec<&str> = log.lines().filter(|l| l.starts_with("[conv]")).collect();
+    assert!(
+        got.0 == want.0,
+        "the PDFs differ; the conv log:\n{}",
+        conv.join("\n")
+    );
+    assert_eq!(got.1, want.1);
+    assert_eq!(got_dl.len(), want_dl.len());
+    if let Some(k) = (0..got_dl.len()).find(|&k| got_dl[k] != want_dl[k]) {
+        panic!(
+            "message {k} of the source map and pages differs:\n  got  {}\n  want {}\nthe conv log:\n{}",
+            String::from_utf8_lossy(&got_dl[k][..got_dl[k].len().min(300)]),
+            String::from_utf8_lossy(&want_dl[k][..want_dl[k].len().min(300)]),
+            conv.join("\n")
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A font metric file kpathsea cannot make: each lookup runs `mktextfm`,
+/// which appends `mktextfm NAME` to the output directory's `missfont.log`,
+/// as TeX Live's XeTeX does in every run. A compile in the host process
+/// writes the same file as a run of its own: the line is on disk when the
+/// compile is done (kpathsea's stream, which a run of its own flushes at
+/// exit, used to keep it in a buffer), and an edit does not go on from an
+/// S₀ taken after the script ran (the lines of the preamble's lookups
+/// would be missing). The `sweeps-unicode` failure on main (l004's Arial).
+#[test]
+fn a_font_mktextfm_cannot_make_is_noted_as_a_run_of_its_own_notes_it() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    if Command::new("mktextfm").arg("--version").output().is_err() {
+        eprintln!("skipped: no mktextfm");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flashtex-host-missfont-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let doc = "\\documentclass{article}\n\\suppressfontnotfounderror=1\n\
+               \\font\\nofont=nosuchfontzz\n\\begin{document}\nSome text.\n\\end{document}\n";
+    let texts = [
+        doc.to_string(),
+        doc.replace("Some text", "Other text"),
+        doc.to_string(),
+    ];
+    let run = |envs: &[(&str, &str)]| -> Vec<(String, String)> {
+        let sub = dir.join("run");
+        let _ = std::fs::remove_dir_all(&sub);
+        let (proj, out) = project(&sub, doc);
+        std::fs::create_dir_all(sub.join("var")).unwrap();
+        let var = sub.join("var").to_string_lossy().into_owned();
+        let mut e = vec![("FLASHTEX_PIN_CLOCK", "1760000000.5"), ("TEXMFVAR", &var)];
+        e.extend_from_slice(envs);
+        let h = start_with(&sub, &e, &sub.join("host.err"));
+        let mut c = Client::connect(&h.sock).unwrap();
+        let mut outs = vec![];
+        for (i, text) in texts.iter().enumerate() {
+            let id = i as i64 + 1;
+            let mut r = request(id, &proj, &out);
+            r.buffers = vec![("main.tex".into(), text.clone())];
+            c.compile(&r).unwrap();
+            let (_, done) = events(&mut c, id);
+            assert_eq!(done.str_field("status"), Some("ok"), "compile {id}");
+            outs.push((
+                std::fs::read_to_string(Path::new(&out).join("missfont.log")).unwrap_or_default(),
+                std::fs::read_to_string(Path::new(&out).join("main.log")).unwrap(),
+            ));
+        }
+        c.bye().unwrap();
+        drop(h);
+        outs
+    };
+    let own = run(&[("FLASHTEX_UNICODE_INPROCESS", "0")]);
+    assert!(
+        own[0].0.starts_with("mktextfm nosuchfontzz\n"),
+        "a run of its own: {:?}",
+        own[0].0
+    );
+    let got = run(&[]);
+    for (i, (a, b)) in got.iter().zip(&own).enumerate() {
+        assert_eq!(a.0, b.0, "compile {}: missfont.log", i + 1);
+        assert_eq!(a.1, b.1, "compile {}: the log", i + 1);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

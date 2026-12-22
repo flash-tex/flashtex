@@ -529,6 +529,9 @@ night covers a few legs, not everything. The label replaces `main-macos-red`
   sort out between them whose it is, from the failed job's log.
 * **Otherwise the Commander reverts the merge** (a revert pull request through
   the queue), and the owner re-lands the change with its fix.
+* A macOS job can skip merges when they come faster than the Macs, so its
+  failure may be an earlier merge's: look back to the job's last pass
+  ([below](#mains-macos-jobs-one-at-a-time-then-the-newest)).
 * The 2 hours run from the issue's comment for that run. A pull request that
   touches `apps/` already ran the Mac app and the iPad before the merge, so a
   red Mac app on `main` is most often a crate change underneath it.
@@ -961,6 +964,32 @@ shellcheck scripts/gate.sh scripts/check-license-boundary.sh
 `runs-on: [self-hosted, …]` is reported as an unknown label and the real findings
 are lost in the noise.
 
+### `main`'s macOS jobs: one at a time, then the newest
+
+Each macOS job of a push to `main` (`mac app`, its engine-v3 host tests, the
+iPad companion, the real-doc gate, the parity fixtures, and the macOS legs of
+the T0 checks, the Rust workspace and `flashtex-xetex`) has a concurrency group
+of its own, `main-<job>`. A job that has its turn keeps it until it finishes,
+also while it waits for a runner. Behind it only the newest commit's job waits;
+a newer merge takes that place, and the one passed over ends `cancelled`.
+Checked with a probe workflow on 2026-12-22: of three pushes whose jobs had no
+runner, the first kept its turn, the second was cancelled, the third waited.
+
+Why: hosted runners give the organisation 5 Macs at a time, and every merge
+asked for 8 Mac jobs. On 2026-12-22, 11 merges had 84 Mac jobs waiting, against
+about 22 for pull requests, whose Mac jobs waited over an hour.
+
+What it costs:
+
+* A failure may come from any merge since that job last finished, not only from
+  the push whose run reports it. `main-red` says so when a macOS job fails.
+* A commit whose macOS job was passed over shows `CI required` as failed, with
+  that job `cancelled`: it has no Mac result, and must not look as if it had
+  one. `main-red` ignores cancelled jobs, and only a run in which every job
+  passed closes the issue.
+
+The Linux jobs still run for every merge, and the merge queue is unchanged.
+
 ### Why a main run must never be superseded
 
 A run on `main` gets a concurrency group of its own (the key includes
@@ -985,13 +1014,15 @@ The full list, so nobody has to re-derive it:
    across 19 test cases that had been invisible.
 2. **Truncated logs.** What the step prints is filtered and tailed to 400
    lines, so a failure could scroll out of the visible log entirely. The whole
-   output is the `mac-swift-test-log` artifact; read that, not the step.
+   output is the `mac-swift-test-log` artifact. When the job fails, its "What
+   failed" step names the failed tests, errors and crashes from the whole log
+   (`scripts/ci/xctest-failures.sh`), in the job's log and its summary.
 3. **Cancelled runs.** The above — most runs on main never reported at all.
 
 The cost of the fix is real: runs on main no longer supersede each other, so a
 burst of merges means a burst of concurrent macOS jobs on a pool that has
 already been starved once (76 queued runs stalled a release for an hour). If
-the pool becomes the binding constraint, the lever to reach for is the macOS
+the pool becomes the binding constraint, the next lever (after the section above) is the macOS
 Rust jobs — they duplicate the `ubuntu-latest` ones — not restoring the cancellation, which buys
 runner time by discarding the signal. (Before the workspace, each run
 asked for 12 per-crate macOS Rust jobs. Now it asks for 3.)

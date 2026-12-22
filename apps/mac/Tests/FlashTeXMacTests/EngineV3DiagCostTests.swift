@@ -53,8 +53,49 @@ final class EngineV3DiagCostTests: XCTestCase {
         // Before: every error recounted all so far, about n²/10 = 10,000,000 visits.
         XCTAssertLessThan(visits, 50 * n, String(format: "%d visits, %.0f ms", visits, ms))
         s.handle(.done(.object(["id": .int(1), "status": .string("ok"), "pages": .int(1)]), compileID: 1))
+        settle(s)
         XCTAssertEqual(s.errorCount, 0, "recovered errors are warnings in best effort")
         XCTAssertEqual(s.warningCount, n)
+    }
+
+    /// Runs main until the DONE's counts made off main are applied.
+    private func settle(_ s: EngineV3Session) {
+        let deadline = Date().addingTimeInterval(30)
+        while !s.countsSettled, Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
+        XCTAssertTrue(s.countsSettled, "the DONE's counts never came back")
+    }
+
+    /// Typing in a long book answers every key with a DONE over the run's
+    /// thousands of warnings (each run sends them again): the DONE counts
+    /// them off main (lane app-stall: on infdesc-x2's late page these walks
+    /// were half of main's longest turns). The counts, the first error and
+    /// the status line's "recovered" are exact once they are back.
+    func testADoneCountsALongListOffMain() throws {
+        let model = ShellModel()
+        model.autoCompile = false
+        model.replaceProject(entryText: "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n", named: "main.tex")
+        model.engineV3Enabled = true
+        defer { model.engineV3Enabled = false }
+        let s = model.engineV3
+        let n = 3_000
+        s.handle(.started(.object(["id": .int(1)])))
+        for k in 0 ..< n { s.handle(.diag(try diag(id: 1, seq: k, error: k % 100 == 99, line: k + 1))) }
+        let visits0 = s.recountVisits
+        s.handle(.done(.object(["id": .int(1), "status": .string("error"), "pages": .int(1), "mode": .string("continued")]), compileID: 1))
+        XCTAssertEqual(s.recountVisits - visits0, 0, "the DONE walked the diagnostics on main")
+        settle(s)
+        XCTAssertEqual(s.errorCount, 0, "recovered errors are warnings in best effort")
+        XCTAssertEqual(s.warningCount, n)
+        XCTAssertNil(s.firstError)
+        XCTAssertTrue(s.statusNote.hasPrefix("recovered · continued"), s.statusNote)
+
+        // Counts on their way when the next run starts are the last run's: not applied.
+        s.handle(.started(.object(["id": .int(2)])))
+        for k in 0 ..< n { s.handle(.diag(try diag(id: 2, seq: k, error: false, line: k + 1))) }
+        s.handle(.done(.object(["id": .int(2), "status": .string("ok"), "pages": .int(1)]), compileID: 2))
+        s.handle(.started(.object(["id": .int(3)])))
+        settle(s)
+        XCTAssertEqual(s.warningCount, 0, "a superseded run's counts were applied")
     }
 
     /// A few DIAGs (a document's usual handful): each error is counted at

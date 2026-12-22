@@ -40,7 +40,7 @@ PINNED_PDFTEX = "1.40.29"
 DEFAULT_ORACLE = "/Library/TeX/texbin/pdftex"
 FMT = "pdflatex"
 PASSES = 6
-PASS_TIMEOUT = 300
+PASS_TIMEOUT = 300  # CPU seconds (harness.cpu_preexec)
 # --compress-streams=y: qpdf still decodes every stream it can (Flate, LZW, predictors) and
 # normalises the content streams, then writes them compressed again with its own Flate, so
 # the qdf copy stays about the size of the PDF; Graph decodes one stream at a time, and an
@@ -148,7 +148,57 @@ def qpdf_version():
 # running a TeX engine to convergence, then one traced pass
 
 
-def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=False, timeout=None):
+# When a run has converged (every engine, every tier: run_tex, and parity.py's
+# L-level reference). A pass has converged when its PDF is the previous
+# pass's and its log asks for no rerun, or when it is a fixed point: the PDF
+# and every other file the runs have written (all but the log) are, byte for
+# byte, what the previous pass left. The next pass then reads exactly the
+# input this one read, so a rerun request that every pass repeats can never
+# be satisfied: natbib's `Citation(s) may have changed.` over a .bbl that no
+# pass changes, or a listing whose text contains `Rerun to get` (LaTeX's own
+# \enddocument printed by a package manual). Such documents were left out
+# as not converging (engines.py class e). A file counts as written once its
+# time is not older than the second before a pass started.
+CONVERGE_V = 2
+
+
+class Settle:
+    """The convergence test of one run, called around each pass."""
+
+    def __init__(self, work, log_path):
+        self.work, self.log = work, os.path.abspath(log_path)
+        self.written, self.state, self.pdf, self.fixed_point = set(), None, None, False
+        self.t0 = 0
+
+    def start(self):
+        self.t0 = (time.time_ns() // 10**9 - 1) * 10**9
+
+    def done(self, pdf, log_text):
+        """Whether the pass that just ended (its PDF `pdf`, its log text) converged."""
+        for root, _, files in os.walk(self.work):
+            for name in files:
+                path = os.path.join(root, name)
+                try:
+                    if os.stat(path).st_mtime_ns >= self.t0:
+                        self.written.add(os.path.relpath(path, self.work))
+                except OSError:
+                    continue
+        state = {}
+        for rel in sorted(self.written):
+            path = os.path.join(self.work, rel)
+            if os.path.abspath(path) != self.log and os.path.isfile(path):
+                state[rel] = pharness.sha256_file(path)
+        cur = pharness.sha256_file(pdf)
+        same_pdf, fixed = cur == self.pdf, state == self.state
+        self.pdf, self.state = cur, state
+        if same_pdf and "Rerun to get" not in log_text:
+            return True
+        self.fixed_point = same_pdf and fixed
+        return self.fixed_point
+
+
+def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=False, timeout=None,
+            times=None):
     """Copy the source tree to `workdir`, run `engine -fmt=pdflatex` until the
     PDF stops changing and the log asks for no rerun (at most PASSES), then,
     with `trace`, one more pass through `capture.capture`. Every pass runs as
@@ -157,7 +207,10 @@ def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=
     ({relative path: file}) is copied into the tree first, times kept: the
     oracle's conversions (GENERATED). `stream` and `timeout` go to the
     capture (the traced pass's log as a named pipe; its time limit, default
-    capture.TIMEOUT). Returns (meta, Capture or None, pdf path or None)."""
+    capture.TIMEOUT). Before the traced pass, the times of the files the
+    converged run wrote are recorded in `meta["written_mtimes"]`, and those
+    that `times` (the oracle's record) also names are given the oracle's
+    times (`pin_written`). Returns (meta, Capture or None, pdf path or None)."""
     shutil.rmtree(workdir, ignore_errors=True)
     shutil.copytree(doc["dir"], workdir)
     for rel, src in sorted((seed or {}).items()):
@@ -168,11 +221,12 @@ def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=
     stem = os.path.splitext(os.path.basename(entry))[0]
     pdf, logp = os.path.join(workdir, stem + ".pdf"), os.path.join(workdir, stem + ".log")
     args = pcapture.interaction_args() + [f"-jobname={stem}", pcapture.first_line(entry)]
-    meta = {"ok": False, "passes": 0, "traced": bool(trace)}
+    meta = {"ok": False, "passes": 0, "traced": bool(trace), "limit": pcapture.LIMIT_KIND}
     t0 = time.time()
-    previous = None
+    settle = Settle(workdir, logp)
     for _ in range(PASSES):
         pcapture.drop_stale_pdf(pdf)
+        settle.start()
         code, timed_out = pcapture.run_engine(engine, FMT, args, workdir, extra_env, timeout=PASS_TIMEOUT)
         meta["passes"] += 1
         if timed_out or not pcapture.compiled_exit(code) or not os.path.isfile(pdf):
@@ -182,23 +236,27 @@ def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=
             meta["why"] = (f"exit {code}" + (" (timeout)" if timed_out else "") + (f": {m.group(1)[:160]}" if m else ""))
             meta["seconds"] = round(time.time() - t0, 2)
             return meta, None, None
-        cur = pharness.sha256_file(pdf)
         txt = pharness.read_text(logp)
         # the last pass's exit status (1 with --no-halt-on-error after an error) and its errors
         meta["exit"], meta["errors"] = code, pcapture.error_count(txt, code)
-        if cur == previous and "Rerun to get" not in txt:
+        if settle.done(pdf, txt):
             meta["ok"] = True
+            if settle.fixed_point:
+                meta["fixed_point"] = True
             break
-        previous = cur
     else:
         meta["why"] = f"did not converge in {PASSES} passes"
+    meta["converge_v"] = CONVERGE_V
     cap = None
     if trace and meta["ok"]:
+        meta["written_mtimes"] = written_mtimes(doc["dir"], workdir)
+        if times:
+            pin_written(workdir, meta["written_mtimes"], times)
         converged = pdf + ".converged"
         shutil.copyfile(pdf, converged)
         t1 = time.time()
         limit = timeout or pcapture.TIMEOUT
-        meta["trace_timeout"] = limit
+        meta["trace_timeout"], meta["trace_limit"] = limit, pcapture.LIMIT_KIND
         harness = None
         try:
             cap = pcapture.capture(os.path.join(workdir, entry), engine, workdir, fmt=FMT, extra_env=extra_env,
@@ -226,6 +284,52 @@ def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=
                 meta["why"] = "the traced pass wrote no PDF"
     meta["seconds"] = round(time.time() - t0, 2)
     return meta, cap, (pdf if meta["ok"] else None)
+
+
+# A file the run writes carries the time it was written, and a document can
+# read that time back: \pdffilemoddate (l3pdffile's and embedfile's embedded
+# files, written by `filecontents` in pass 1 and embedded with their /ModDate)
+# prints it in the log and puts it in the PDF. The oracle's entry is made once,
+# the candidate runs later, so the two traced passes would read different
+# times for no typesetting reason. `run_tex` therefore records, after the
+# converged passes and before the traced one, the time of every file the run
+# wrote (`written_mtimes`: not in the source tree, or not with its time
+# there), and gives each such file of the candidate's tree that the oracle's
+# record names the oracle's time (`pin_written`). Its contents are the
+# candidate's own; a file the traced pass writes again gets that pass's time
+# on both sides. An entry made before this rule has no record and pins nothing.
+def written_mtimes(src, work):
+    """{relative path: st_mtime_ns} of the files in `work` that the run wrote:
+    absent from the source tree `src`, or there with another time."""
+    out = {}
+    for root, _, files in os.walk(work):
+        for name in files:
+            path = os.path.join(root, name)
+            rel = os.path.relpath(path, work)
+            try:
+                t = os.stat(path).st_mtime_ns
+            except OSError:
+                continue
+            shipped = os.path.join(src, rel)
+            try:
+                if os.stat(shipped).st_mtime_ns == t:
+                    continue
+            except OSError:
+                pass
+            out[rel] = t
+    return out
+
+
+def pin_written(work, written, times):
+    """Give each file of `written` (this run's) that `times` (the oracle's
+    record) also names the oracle's time; returns the paths pinned."""
+    pinned = []
+    for rel in sorted(written):
+        t = times.get(rel)
+        if t is not None:
+            os.utime(os.path.join(work, rel), ns=(t, t))
+            pinned.append(rel)
+    return pinned
 
 
 def trace_complete(log):
@@ -346,8 +450,8 @@ def embeds_type3(pdf):
         return True
     try:
         with qpdf_readable(pdf) as src:
-            p = subprocess.run([q, "--object-streams=disable", "--stream-data=preserve", src, "-"],
-                               capture_output=True, timeout=300)
+            p = subprocess.run([q, "--object-streams=disable", "--stream-data=preserve", src, "-"], capture_output=True,
+                               timeout=pcapture.WALL_FACTOR * 300, preexec_fn=pcapture.cpu_preexec(300))
     except (OSError, subprocess.SubprocessError):
         return True
     return p.returncode not in (0, 3) or re.search(rb"/Subtype\s*/Type3\b", p.stdout) is not None
@@ -358,10 +462,13 @@ def stale_entry(meta, odir, src=None):
     the budget but has no fingerprint (cached before streaming) or one of
     another pt1stream.V (a v1 one whose PDF embeds no Type3 font is kept and
     made v2: see pt1stream.V), a traced pass stopped by a shorter time limit
-    than today's (`oracle_pt1_timeout`), or conversions kept under an older
+    than today's (`oracle_pt1_timeout`) or by a limit of another kind than
+    capture.LIMIT_KIND (wall-clock seconds), or conversions kept under an older
     keep_generated rule from a tree (`src`) that ships one."""
     if meta.get("ok") and meta.get("generated_v") != GENERATED_V and src and ships_conversion(src):
         return True
+    if not meta.get("ok") and "did not converge" in (meta.get("why") or "") and meta.get("converge_v") != CONVERGE_V:
+        return True  # a fixed point may converge now (Settle)
     if meta.get("log_unread"):
         fpp = os.path.join(odir, FINGERPRINT)
         try:
@@ -374,8 +481,11 @@ def stale_entry(meta, odir, src=None):
             write_json(fpp, fp)
         if fp.get("v") != pt1stream.V:
             return True
+    if "(timeout)" in (meta.get("why") or "") and meta.get("limit") != pcapture.LIMIT_KIND:
+        return True  # a pass stopped by a wall-clock limit (capture.LIMIT_KIND)
     stopped = meta.get("trace_timed_out") or "did not finish in the capture's" in (meta.get("trace_incomplete") or "")
-    return bool(stopped and meta.get("trace_timeout", 600) < oracle_pt1_timeout())
+    return bool(stopped and (meta.get("trace_timeout", 600) < oracle_pt1_timeout()
+                             or meta.get("trace_limit") != pcapture.LIMIT_KIND))
 
 
 def oracle(doc, pdftex, cache, trace, tree_hash, load_log=True):
@@ -510,6 +620,11 @@ def keep_generated(src, work, dest):
                     shutil.copy2(os.path.join(work, r), os.path.join(dest, r))
                     out.append(r)
     return sorted(set(out))
+
+
+def oracle_times(meta):
+    """The oracle's `written_mtimes`, for `run_tex(times=)` ({} for an entry made before them)."""
+    return dict(meta.get("written_mtimes") or {}) if meta.get("ok") else {}
 
 
 def oracle_seed(meta, cache):
@@ -843,9 +958,24 @@ def normalise_pdf(pdf, out):
         import resource
         resource.setrlimit(resource.RLIMIT_FSIZE, (cap + 1, cap + 1))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    # 300 CPU seconds (harness.cpu_preexec), with the wall-clock backstop
+    def run(src, dst):
+        return subprocess.run([q] + QPDF_ARGS + [src, dst], capture_output=True, timeout=pcapture.WALL_FACTOR * 300,
+                              preexec_fn=pcapture.cpu_preexec(300, limit if cap > 0 else None))
     with qpdf_readable(pdf, beside=out) as src:  # `pdf` may be where qpdf is not let in (the cache)
-        p = subprocess.run([q] + QPDF_ARGS + [src, out], capture_output=True, timeout=300,
-                           preexec_fn=limit if cap > 0 else None)
+        p = run(src, out)
+    if p.returncode == 2 and b"Permission denied" in p.stderr:
+        # Nor may qpdf write everywhere: its AppArmor profile lets it in under $HOME and /tmp
+        # only, and the preview sweep's work tree is /Users/runner/work/_temp/dl3 on the Linux
+        # runner too (preview-parity.yml: the path the macOS runner reads the images from).
+        # There every P-T2 was "qpdf exit 2: qpdf: open .../pt2/oracle.qdf.pdf: Permission
+        # denied" (preview parity 43821347352). Both ends then go through a new directory
+        # under tempfile.gettempdir(), and the result is moved to `out`.
+        with qpdf_readable(pdf) as src:
+            tmp = os.path.join(os.path.dirname(src), "out.pdf")
+            p = run(src, tmp)
+            if os.path.isfile(tmp):
+                shutil.move(tmp, out)
     size = os.path.getsize(out) if os.path.isfile(out) else 0
     if cap > 0 and (p.returncode == -25 or size > cap):  # -25: SIGXFSZ
         try:

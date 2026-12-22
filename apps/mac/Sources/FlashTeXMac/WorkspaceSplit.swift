@@ -57,6 +57,19 @@ class ThinSplitViewController: NSSplitViewController {
         guard splitViewItems.count > 1 else { return false }
         return super.splitView(splitView, shouldHideDividerAt: dividerIndex)
     }
+
+    /// Points the divider's grab zone reaches past its drawn line on each
+    /// side. The line stays a hairline; a press within this distance drags
+    /// it instead of starting a selection in the pane beside it (#2680:
+    /// only a press within ~1 pt grabbed it, 3 of 8 aimed presses).
+    static let dividerGrabOutset: CGFloat = 3
+
+    override func splitView(_ splitView: NSSplitView, effectiveRect proposedEffectiveRect: NSRect,
+                            forDrawnRect drawnRect: NSRect, ofDividerAt dividerIndex: Int) -> NSRect {
+        let proposed = super.splitView(splitView, effectiveRect: proposedEffectiveRect, forDrawnRect: drawnRect, ofDividerAt: dividerIndex)
+        let o = Self.dividerGrabOutset
+        return proposed.union(splitView.isVertical ? drawnRect.insetBy(dx: -o, dy: 0) : drawnRect.insetBy(dx: 0, dy: -o))
+    }
 }
 
 // MARK: - editor | preview
@@ -72,7 +85,32 @@ final class EditorPreviewSplitViewController: ThinSplitViewController {
     private var narrow = false
     /// Which column shows while narrow (`ShellModel.narrowPreviewShown`),
     /// pushed by the representable and re-applied on every layout pass.
-    var previewShownWhileNarrow = false { didSet { applyNarrow() } }
+    /// Back to the editor (the preview's back button, the tab bar's toggle)
+    /// gives the editor the keyboard again: hiding its column had taken it
+    /// away, and typing went nowhere until a click (#2579).
+    var previewShownWhileNarrow = false {
+        didSet {
+            applyNarrow()
+            if narrow, oldValue, !previewShownWhileNarrow { focusEditor() }
+        }
+    }
+
+    /// Makes the editor's text view the window's first responder.
+    func focusEditor() {
+        let pane = editorItem.viewController.view
+        guard let window = view.window,
+              let tv = TypingBenchDriver.findTextView(in: [pane]) ?? Self.textView(in: pane) else { return }
+        if window.firstResponder !== tv { window.makeFirstResponder(tv) }
+    }
+
+    /// The first text view under `view` that takes the keyboard (the source
+    /// editor's is found by its label first: `TypingBenchDriver.findTextView`).
+    static func textView(in view: NSView) -> NSTextView? {
+        if view.isHidden { return nil }
+        if let tv = view as? NSTextView, tv.isEditable, tv.acceptsFirstResponder { return tv }
+        for sub in view.subviews { if let tv = textView(in: sub) { return tv } }
+        return nil
+    }
 
     init(editor: NSViewController, preview: NSViewController) {
         editorItem = NSSplitViewItem(viewController: editor)
@@ -201,10 +239,20 @@ final class WorkspaceSplitViewController: ThinSplitViewController {
         reportNarrow()
     }
 
+    /// A column collapsed or expanded. Hiding the sidebar changes no frame
+    /// of this view and runs no `viewDidLayout` (showing it does), so the
+    /// narrow decision is also made here: before, the editor kept the whole
+    /// width after the sidebar was hidden, the preview only behind its
+    /// toggle until a relaunch (#2580).
+    override func splitViewDidResizeSubviews(_ notification: Notification) {
+        super.splitViewDidResizeSubviews(notification)
+        reportNarrow()
+    }
+
     /// The narrow decision (design-principles §4): what the editor+preview
     /// columns would get — window width minus the sidebar as it stands —
     /// measured here because it does not move when a column collapses.
-    private func reportNarrow() {
+    func reportNarrow() {
         let sidebarWidth = sidebarItem.isCollapsed ? 0 : sidebarItem.viewController.view.frame.width
         let available = view.bounds.width - sidebarWidth - splitView.dividerThickness
         let narrow = available < DS.Layout.editorMinWidth + DS.Layout.previewMinWidth + DS.Layout.resizeHandleHeight
@@ -249,6 +297,17 @@ struct WorkspaceSplitPane: NSViewControllerRepresentable {
             }
         }
         return vc
+    }
+
+    /// The split tree takes what it is offered, as the editor, preview and Problems panes inside
+    /// it do. Without this SwiftUI measured the split view controller's view by Auto Layout
+    /// (`measureMin:max:ideal:`, the whole tree's constraints with every hosted pane in them) on
+    /// each of the window's layout passes: a status-line change at every key and compile reply,
+    /// 375 times and 68 ms of main thread in the real-doc gate's late phase on an M5 Pro, about
+    /// ten times that on the hosted VM (#2144). The window's minimum is ContentView's frame
+    /// (`DS.Layout.windowMinWidth`), above the split's own (`WorkspaceSplitViewController`).
+    func sizeThatFits(_ proposal: ProposedViewSize, nsViewController: WorkspaceSplitViewController, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 400, height: proposal.height ?? 400)
     }
 
     func updateNSViewController(_ vc: WorkspaceSplitViewController, context: Context) {

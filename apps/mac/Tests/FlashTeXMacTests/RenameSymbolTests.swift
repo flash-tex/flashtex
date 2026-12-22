@@ -119,6 +119,9 @@ final class RenameSymbolTests: XCTestCase {
         let edit = try! XCTUnwrap(m.pendingEdit)
         XCTAssertEqual(edit.nsRange, NSRange(location: 12, length: 19))
         XCTAssertEqual(edit.text, "\\Reals}{\\mathbb{R}}\n$\\Reals")
+        XCTAssertEqual(edit.caretAfter, 34, "#2726: the caret stays in the renamed \\R (offset 1 of \\Reals), not a selection of the span")
+        let doc = EditorNavigation.DocumentEdits(path: "x", ranges: [NSRange(location: 2, length: 2), NSRange(location: 10, length: 2)], replacement: "abcdef")
+        XCTAssertEqual([0, 2, 3, 4, 6, 10, 11, 12, 20].map(doc.caretAfter), [0, 2, 3, 8, 10, 14, 15, 20, 28])
         XCTAssertEqual(m.documents[1].text, "\\Reals and \\Rn")
         XCTAssertFalse(m.editorNavigation.renameShown)
         XCTAssertEqual(m.editorNavigation.renamesApplied, ["Rename \\R to Reals: 3"])
@@ -146,6 +149,94 @@ final class RenameSymbolTests: XCTestCase {
         XCTAssertEqual(m.navigationNote, "\\section has no \\newcommand/\\def definition in the project; only user-defined commands are renamed.")
     }
 
+    /// #2696: a label renamed with only some chapters open renames the
+    /// unopened chapters' `\ref`s too (they open as tabs); renaming the
+    /// open tabs alone left every other `\ref` undefined.
+    func testRenameLabelCoversUnopenedFilesOfTheIncludeTree() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rename-tree-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = [
+            "main.tex": "\\documentclass{book}\n\\begin{document}\n\\include{ch1}\n\\include{ch2}\n\\include{ch3}\n\\end{document}\n",
+            "ch1.tex": "\\chapter{Intro}\nChapter~\\ref{ch:pages}.\n",
+            "ch2.tex": "\\chapter{Pages}\\label{ch:pages}\nText.\n",
+            "ch3.tex": "\\chapter{End}\nSee Chapter~\\ref{ch:pages} and \\ref{ch:other}.\n",
+        ]
+        for (name, text) in files { try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        let m = ShellModel()
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        _ = await m.project.openDocument("ch2.tex")
+        m.activePath = "ch2.tex"
+        XCTAssertEqual(Set(m.documents.map(\.path)), ["main.tex", "ch2.tex"])
+        m.caretUTF16 = (m.activeText as NSString).range(of: "ch:pages").location + 3
+        m.presentRenameSymbol()
+        XCTAssertEqual(m.editorNavigation.renameSymbol, .label("ch:pages"))
+        m.editorNavigation.renameNewName = "ch:other"
+        m.planRenameSymbol()
+        XCTAssertEqual(m.editorNavigation.renameStatus, "Refused: ch:other already exists in the project.", "an unopened file's key collides too")
+        m.editorNavigation.renameNewName = "ch:paging"
+        m.planRenameSymbol()
+        let plan = try XCTUnwrap(m.editorNavigation.renamePlan)
+        XCTAssertEqual(plan.summary, "3 occurrences in 3 files")
+        XCTAssertEqual(plan.unopened, ["ch1.tex", "ch3.tex"])
+        XCTAssertTrue(m.editorNavigation.renameStatus.contains("2 of the files are not open and will open as tabs (ch1.tex, ch3.tex)"), m.editorNavigation.renameStatus)
+        await m.applyRenameSymbol()
+        XCTAssertEqual(m.pendingEdit?.text, "ch:paging")
+        let text = { (p: String) in m.documents.first { $0.path == p }?.text }
+        XCTAssertEqual(text("ch1.tex"), "\\chapter{Intro}\nChapter~\\ref{ch:paging}.\n")
+        XCTAssertEqual(text("ch3.tex"), "\\chapter{End}\nSee Chapter~\\ref{ch:paging} and \\ref{ch:other}.\n")
+        XCTAssertEqual(m.activePath, "ch2.tex", "the edited document stays active")
+        XCTAssertEqual(m.navigationNote, "Rename ch:pages to ch:paging: 3 of 3 buffers applied (⌘Z undoes the active document's edit).")
+    }
+
+    /// #2741: Go to Definition and Go to Symbol search the include tree's
+    /// files that are not open (a macro in `macros.tex`, a label in an
+    /// unopened chapter) and open the file as a tab.
+    func testGoToDefinitionAndSymbolFindUnopenedFilesOfTheIncludeTree() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("goto-tree-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("book"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = [
+            "main.tex": "\\documentclass{book}\n\\input{book/includes}\n\\begin{document}\n\\include{book/q}\n\\include{book/sets}\n\\end{document}\n",
+            "book/includes.tex": "\\input{book/theorems}\n",
+            "book/theorems.tex": "% theorems\n\\newcommand{\\hint}[2]{#2}\n\\newenvironment{cq}{}{}\n",
+            "book/q.tex": "\\chapter{Q}\n\\hint{x}{y} \\begin{cq}z\\end{cq}\n",
+            "book/sets.tex": "\\chapter{Sets}\nText.\n\\label{defIntersection}\n",
+        ]
+        for (name, text) in files { try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        let m = ShellModel()
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        _ = await m.project.openDocument("book/q.tex")
+        m.activePath = "book/q.tex"
+        XCTAssertEqual(Set(m.documents.map(\.path)), ["main.tex", "book/q.tex"])
+        func settle(_ what: String, _ cond: () -> Bool) async {
+            for _ in 0 ..< 200 where !cond() { try? await Task.sleep(nanoseconds: 10_000_000) }
+            XCTAssertTrue(cond(), what)
+        }
+
+        m.caretUTF16 = (m.activeText as NSString).range(of: "\\hint").location + 2
+        m.goToDefinition()
+        await settle("theorems.tex opened") { m.activePath == "book/theorems.tex" }
+        let def = (m.activeText as NSString).range(of: "\\newcommand{\\hint}")
+        XCTAssertEqual(m.selection?.path, "book/theorems.tex")
+        XCTAssertEqual(m.selection?.nsRange.location, def.location)
+        XCTAssertEqual(m.navigationNote, "Definition: \\newcommand{\\hint}{#2} at line 2.")
+
+        m.activePath = "book/q.tex"
+        m.caretUTF16 = (m.activeText as NSString).range(of: "{cq}").location + 2
+        m.goToDefinition()
+        await settle("the environment's definition") { m.activePath == "book/theorems.tex" && m.selection?.nsRange.location == (m.activeText as NSString).range(of: "\\newenvironment{cq}").location }
+
+        let hits = m.symbolPickerEntries(query: "defIntersection")
+        XCTAssertEqual(hits.first?.path, "book/sets.tex")
+        let scanned = await m.symbolPickerOutlinesOffMain().map(\.path)
+        XCTAssertEqual(scanned.count, 5)
+        XCTAssertEqual(Set(scanned), ["main.tex", "book/includes.tex", "book/theorems.tex", "book/q.tex", "book/sets.tex"], "the open documents and the rest of the tree, once each")
+        m.goToSymbol(try XCTUnwrap(hits.first))
+        await settle("sets.tex opened") { m.activePath == "book/sets.tex" }
+        XCTAssertEqual(m.selection?.nsRange.location, (m.activeText as NSString).range(of: "\\label{defIntersection}").location)
+    }
+
     func testGoToDefinitionSelectsAcrossOpenDocuments() {
         let m = model(main: "\\input{ch}\n$\\R$ \\begin{thm}x\\end{thm}", ch: "\\newcommand{\\R}{\\mathbb{R}}\n\\newenvironment{thm}{}{}")
         m.caretUTF16 = 13 // on \R
@@ -163,7 +254,7 @@ final class RenameSymbolTests: XCTestCase {
         m.activePath = "main.tex"; m.caretUTF16 = 2
         XCTAssertEqual(EditorIntelligence.definitionTarget(in: m.activeText as NSString, at: 2), .command(name: "input"))
         m.goToDefinition(ofCommand: "section")
-        XCTAssertEqual(m.navigationNote, "\\section has no \\newcommand/\\def/\\DeclareMathOperator definition in the open documents or the project's packages (a standard command).")
+        XCTAssertEqual(m.navigationNote, "\\section has no \\newcommand/\\def/\\DeclareMathOperator definition in the project's files or packages (a standard command).")
         // Hover peek.
         XCTAssertEqual(m.definitionSummary(forCommand: "R"), "\\newcommand{\\R}{\\mathbb{R}} (line 1 in ch.tex)")
         XCTAssertNil(m.definitionSummary(forCommand: "section"))

@@ -230,6 +230,24 @@ final class EngineV3PreviewNavTests: XCTestCase {
         }
     }
 
+    /// #2579: the narrow layout's Show preview un-hides a collapsed column.
+    /// While hidden the pane's visible rect is empty, and a compile's layout
+    /// let every page view go: the pane stayed grey until a scroll. The
+    /// pages held stay held through that layout now (#2598), and shown
+    /// again the visible ones are drawn at once.
+    func testShowingAHiddenPaneDrawsItsPagesAtOnce() async throws {
+        let (model, pages, _, window) = try await pane(Self.document(height: 600))
+        defer { model.engineV3.stop(); window.contentView = nil }
+        let scroll = try XCTUnwrap(pages.enclosingScrollView)
+        XCTAssertNotNil(pages.heldPageView(0), "shown: the first page is held")
+        scroll.isHidden = true // the column collapses (NSSplitViewItem hides its view)
+        pages.relayout() // a compile's layout while hidden
+        XCTAssertNotNil(pages.heldPageView(0), "hidden: the pages held stay held (#2598)")
+        scroll.isHidden = false // Show preview
+        XCTAssertNotNil(pages.heldPageView(0), "shown again: the visible pages are back without a scroll")
+        try await waitUntil("page 1 drawn") { pages.installedImage(0) != nil }
+    }
+
     /// Zooming keeps the page point at the top centre of the view where it
     /// is (gap C7), also when the zoom brings legacy scrollers (above fit: a
     /// horizontal one; `contentSize` changes under the anchor) and takes

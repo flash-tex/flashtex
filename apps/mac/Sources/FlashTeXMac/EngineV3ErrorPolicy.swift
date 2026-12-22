@@ -42,9 +42,12 @@ enum EngineV3ErrorPolicy {
     ]
 
     static func isFatal(message: String) -> Bool {
-        let m = message.hasPrefix("!") ? String(message.drop(while: { $0 == "!" || $0 == " " })) : message
+        let m = message.hasPrefix("!") ? message.drop(while: { $0 == "!" || $0 == " " }) : Substring(message)
+        // (every DIAG of a run asks: most are warnings no prefix starts like)
+        guard let first = m.utf8.first, fatalFirstBytes.contains(first) else { return false }
         return fatalPrefixes.contains { m.hasPrefix($0) }
     }
+    private static let fatalFirstBytes = Set(fatalPrefixes.compactMap { $0.utf8.first })
 
     static func isFatal(_ d: DL3Diag) -> Bool { d.fatal || isFatal(message: d.message) }
 

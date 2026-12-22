@@ -38,7 +38,7 @@ pub const UTF8: i32 = 1;
 pub const UTF16BE: i32 = 2;
 pub const UTF16LE: i32 = 3;
 pub const RAW: i32 = 4;
-/// An ICU converter; not available in phase S0 (see `set_input_file_encoding`).
+/// An ICU converter (`crate::ucnv`): the file's `icu`.
 pub const ICUMAPPING: i32 = 5;
 
 // ---------------------------------------------------------------------------
@@ -50,6 +50,56 @@ enum TextIn {
     File(BufReader<File>),
     /// `\input|command` (texmfmp.c's `open_in_or_pipe`).
     Pipe(BufReader<std::process::ChildStdout>),
+}
+
+/// A file's ICU converter (`UFILE.conversionData`): [`crate::ucnv`]'s,
+/// which resolves every name through ICU's alias table and has the
+/// single-byte and Unicode converters; or, for a name that ICU opens and
+/// [`crate::ucnv`] does not port, one of [`crate::icu_cnv`]'s multi-byte
+/// and ISO-2022 converters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputCnv {
+    Ucnv(crate::ucnv::Converter),
+    Cnv(crate::icu_cnv::Cnv),
+}
+
+/// The bit of [`InputCnv::to_id`] that marks a [`crate::icu_cnv`] converter
+/// ([`crate::ucnv::Converter::to_id`] stays below it).
+const ICU_CNV_ID: i32 = 1 << 30;
+
+impl InputCnv {
+    /// `ucnv_open(name)`: the converter, or ICU's error code.
+    pub fn open(name: &[u8]) -> Result<InputCnv, i32> {
+        match crate::ucnv::open(name) {
+            crate::ucnv::Opened::Converter(c) => Ok(InputCnv::Ucnv(c)),
+            crate::ucnv::Opened::Failed(e) => Err(e),
+            crate::ucnv::Opened::Unported => match crate::icu_cnv::open(name) {
+                Some(c @ (crate::icu_cnv::Cnv::Mbcs(_) | crate::icu_cnv::Cnv::Iso2022(_))) => {
+                    Ok(InputCnv::Cnv(c))
+                }
+                _ => Err(crate::ucnv::U_FILE_ACCESS_ERROR),
+            },
+        }
+    }
+
+    /// The converter as one number, for a checkpoint (`FileSnap`).
+    pub fn to_id(self) -> i32 {
+        match self {
+            InputCnv::Ucnv(c) => c.to_id(),
+            InputCnv::Cnv(c) => ICU_CNV_ID | c.id(),
+        }
+    }
+
+    /// The converter [`InputCnv::to_id`] gave `id`.
+    pub fn from_id(id: i32) -> Option<InputCnv> {
+        if id < 0 {
+            None
+        } else if id & ICU_CNV_ID != 0 {
+            crate::icu_cnv::Cnv::from_id(id & !ICU_CNV_ID).map(InputCnv::Cnv)
+        } else {
+            crate::ucnv::Converter::from_id(id).map(InputCnv::Ucnv)
+        }
+    }
 }
 
 /// `packed file of char`, and XeTeX's `unicode_file` (a `UFILE`): text
@@ -69,12 +119,21 @@ pub struct AlphaFile {
     path: Option<String>,
     /// `UFILE.encodingMode`.
     pub encoding_mode: i32,
+    /// `UFILE.conversionData`: the ICU converter of `ICUMAPPING`.
+    cnv: Option<InputCnv>,
     /// `UFILE.savedChar`: a UTF-16 low half read too early, or -1.
     saved_char: i32,
     /// `UFILE.skipNextLF`: the last line ended with a CR.
     skip_next_lf: bool,
     /// C's `ungetc`: one byte pushed back.
     pushback: Option<u8>,
+    /// Bytes a multi-byte converter read and gives back, read before
+    /// `pushback` and the file (always empty between lines: a line is
+    /// read to its end).
+    ahead: std::collections::VecDeque<u8>,
+    /// The characters of the line an ISO-2022 converter read, and the LF or
+    /// CR that ended it (always empty between lines).
+    decoded: std::collections::VecDeque<i32>,
     /// The end of the file was seen (Pascal's `eof`).
     at_eof: bool,
     /// The terminal of a resident engine (`crate::resident`): what is
@@ -93,9 +152,12 @@ impl Default for AlphaFile {
             err: 0,
             path: None,
             encoding_mode: UTF8,
+            cnv: None,
             saved_char: -1,
             skip_next_lf: false,
             pushback: None,
+            ahead: std::collections::VecDeque::new(),
+            decoded: std::collections::VecDeque::new(),
             at_eof: true,
             captured: None,
         }
@@ -154,6 +216,9 @@ impl AlphaFile {
 
     /// C's `getc`: the next byte, or -1 at the end of the file.
     fn getc(&mut self) -> i32 {
+        if let Some(b) = self.ahead.pop_front() {
+            return b as i32;
+        }
         if let Some(b) = self.pushback.take() {
             return b as i32;
         }
@@ -185,6 +250,8 @@ impl AlphaFile {
     fn rewind(&mut self) {
         use std::io::Seek;
         self.pushback = None;
+        self.ahead.clear();
+        self.decoded.clear();
         if let Some(TextIn::File(r)) = self.input.as_mut() {
             let _ = r.seek(std::io::SeekFrom::Start(0));
             self.at_eof = false;
@@ -296,6 +363,7 @@ impl PasFile for AlphaFile {
         self.at_eof = true;
         if let Some(mut c) = self.child.take() {
             let _ = c.wait();
+            flashtex_engine::system::pipe_waited(&c);
         }
     }
 }
@@ -522,6 +590,8 @@ pub struct FileSnap {
     err: i32,
     at_eof: bool,
     encoding_mode: i32,
+    /// The ICU converter ([`InputCnv::to_id`]), or -1.
+    cnv: i32,
     saved_char: i32,
     skip_next_lf: bool,
     pushback: Option<u8>,
@@ -539,6 +609,7 @@ impl FileSnap {
             err: 0,
             at_eof: true,
             encoding_mode: UTF8,
+            cnv: -1,
             saved_char: -1,
             skip_next_lf: false,
             pushback: None,
@@ -638,11 +709,15 @@ impl AlphaFile {
         if self.to_stdout {
             return Err("the terminal is the process's standard output".into());
         }
+        if !self.ahead.is_empty() || !self.decoded.is_empty() {
+            return Err("a multi-byte sequence is half read".into());
+        }
         let mut s = FileSnap::new(stream);
         s.buf = self.buf as i32;
         s.err = self.err;
         s.at_eof = self.at_eof;
         s.encoding_mode = self.encoding_mode;
+        s.cnv = self.cnv.map_or(-1, InputCnv::to_id);
         s.saved_char = self.saved_char;
         s.skip_next_lf = self.skip_next_lf;
         s.pushback = self.pushback;
@@ -671,6 +746,7 @@ impl AlphaFile {
         self.err = s.err;
         self.at_eof = s.at_eof;
         self.encoding_mode = s.encoding_mode;
+        self.cnv = InputCnv::from_id(s.cnv);
         self.saved_char = s.saved_char;
         self.skip_next_lf = s.skip_next_lf;
         self.pushback = s.pushback;
@@ -734,6 +810,7 @@ flashtex_engine::codec_struct!(FileSnap {
     err,
     at_eof,
     encoding_mode,
+    cnv,
     saved_char,
     skip_next_lf,
     pushback,
@@ -759,6 +836,7 @@ impl FileSnap {
             self.err,
             self.at_eof,
             self.encoding_mode,
+            self.cnv,
             self.saved_char,
             self.skip_next_lf,
             self.pushback,
@@ -768,6 +846,7 @@ impl FileSnap {
             o.err,
             o.at_eof,
             o.encoding_mode,
+            o.cnv,
             o.saved_char,
             o.skip_next_lf,
             o.pushback,
@@ -915,13 +994,15 @@ pub const HELP: &str = r#"Usage: xetex [OPTION]... [TEXNAME[.tex]] [COMMANDS]
 -recorder               enable filename recorder
 [-no]-shell-escape      disable/enable \write18{SHELL COMMAND}
 -shell-restricted       enable restricted \write18
+-synctex=NUMBER         generate SyncTeX data for previewers according to
+                          bits of NUMBER (`man synctex' for details)
 -translate-file=TCXNAME (ignored)
 -8bit                   make all characters printable, don't use ^^X sequences
 -help                   display this help and exit
 -version                output version information and exit
 
 Not implemented by this engine yet: -kpathsea-debug, -mktex, -no-mktex,
--mltex, -src-specials, -synctex.
+-mltex, -src-specials.
 "#;
 
 /// XeTeX's command line for the pdfTeX engine's parser
@@ -1127,6 +1208,10 @@ impl Globals {
     fn input_path(&mut self, format: Format, must_exist: bool) -> Option<String> {
         self.host.full_name_of_file = None;
         let s = self.raw_file_name();
+        if format == Format::Tfm {
+            // kpathsea's own reads at the first TFM lookup (`-recorder`)
+            flashtex_engine::system::recorder_fontmaps();
+        }
         let mut found = None;
         // The output-directory shortcut is confined as the pdfTeX engine's
         // `find_input` confines it (FLASHTEX_CONFINE_READS: the name's rule,
@@ -1161,6 +1246,8 @@ impl Globals {
             Some(rest) if searched && !rest.is_empty() && !s.starts_with("./") => rest,
             _ => found.as_str(),
         };
+        // (openclose.c: `recorder_record_input (nameoffile + 1)`)
+        flashtex_engine::system::recorder_record_input(shown);
         let shown = shown.as_bytes().to_vec();
         self.set_name_of_file(&shown);
         Some(found)
@@ -1170,6 +1257,14 @@ impl Globals {
     /// `-output-directory`; if it cannot be created there, into texmf.cnf's
     /// `TEXMFOUTPUT`. The name opened is written back into `name_of_file`.
     fn open_output_file(&mut self) -> Option<File> {
+        self.open_output_file_noted(true)
+    }
+
+    /// `open_output_file`; `record` false for the PDF-mode output, which
+    /// TeX Live's XeTeX never opens itself (XeTeX_ext.c's `open_dvi_output`
+    /// pipes to xdvipdfmx and calls `open_output`, the recorder's
+    /// `OUTPUT` line, only with `-no-pdf`).
+    fn open_output_file_noted(&mut self, record: bool) -> Option<File> {
         let name = self.raw_file_name();
         let absolute = name.starts_with('/');
         let mut fname = name.clone();
@@ -1205,6 +1300,10 @@ impl Globals {
         }
         if f.is_some() {
             flashtex_engine::system::note_output(&fname);
+            // (openclose.c: `recorder_record_output (fname)`)
+            if record {
+                flashtex_engine::system::recorder_record_output(&fname);
+            }
             // a resident run's output opens, in order (`crate::ckpt`: a
             // file opened again after a checkpoint cannot be cut back to it)
             if let Some(r) = self.host.resident.as_mut() {
@@ -1449,7 +1548,53 @@ impl Globals {
                 }
                 rval
             }
-            // RAW, and (never in S0) ICUMAPPING
+            // XeTeX_ext.c's `input_line` reads a line's bytes and converts
+            // them with `ucnv_toAlgorithmic` (`input_ln_icu` does so for
+            // `crate::ucnv`'s converters); the multi-byte converters are
+            // stateless and no sequence holds a LF or CR, so a character at
+            // a time (a sequence cut by the line's end replaced) is the same
+            ICUMAPPING => match f.cnv {
+                Some(InputCnv::Cnv(crate::icu_cnv::Cnv::Mbcs(m))) => {
+                    let mut back = Vec::new();
+                    let c = m.read(&mut || f.getc(), &mut back);
+                    for &b in back.iter().rev() {
+                        f.ahead.push_front(b);
+                    }
+                    c
+                }
+                Some(InputCnv::Cnv(crate::icu_cnv::Cnv::Iso2022(m))) => {
+                    if f.decoded.is_empty() {
+                        // the line, converted from the initial state, then
+                        // its LF or CR (a LF for a last line without one:
+                        // input_ln ends the line the same way)
+                        let mut line = Vec::new();
+                        let end = loop {
+                            match f.getc() {
+                                c if c < 0 || c == b'\n' as i32 || c == b'\r' as i32 => break c,
+                                c => line.push(c as u8),
+                            }
+                        };
+                        if end < 0 && line.is_empty() {
+                            return -1;
+                        }
+                        // input_line tests skipNextLF against the raw
+                        // line's first byte: a line that converts to
+                        // nothing (an escape sequence alone) after a CR is
+                        // a line, not the LF of a CRLF
+                        if f.skip_next_lf && !(line.is_empty() && end == b'\n' as i32) {
+                            f.skip_next_lf = false;
+                        }
+                        f.decoded
+                            .extend(m.decode(&line).into_iter().map(|c| c as i32));
+                        f.decoded
+                            .push_back(if end < 0 { b'\n' as i32 } else { end });
+                    }
+                    f.decoded.pop_front().unwrap_or(-1)
+                }
+                // `input_ln_icu` reads these; `icu_cnv` gives only the two above
+                _ => f.getc(),
+            },
+            // RAW
             _ => f.getc(),
         }
     }
@@ -1463,6 +1608,11 @@ impl Globals {
         self.resident_poll();
         let buf_size = crate::generated::consts::buf_size;
         self.last = self.first;
+        if f.encoding_mode == ICUMAPPING {
+            if let Some(InputCnv::Ucnv(cnv)) = f.cnv {
+                return self.input_ln_icu(f, cnv);
+            }
+        }
         let mut i = self.get_uni_c(f);
         if f.skip_next_lf {
             f.skip_next_lf = false;
@@ -1530,6 +1680,106 @@ impl Globals {
         while self.last > self.first {
             let c = self.buffer[(self.last - 1) as usize];
             if c == b' ' as i32 || c == b'\r' as i32 || c == b'\n' as i32 {
+                self.last -= 1;
+            } else {
+                break;
+            }
+        }
+        true
+    }
+
+    /// `input_line`'s `ICUMAPPING` branch: the line's bytes, up to a LF or
+    /// a CR (a LF right after a CR belongs to the line before), converted
+    /// by the file's ICU converter (`ucnv_toAlgorithmic` into UTF-32,
+    /// `crate::ucnv::to_unicode`). ICU reports a result that fills its room
+    /// exactly, or overflows it, as an error: `conversion_error` reports it
+    /// and the line is the end of the file.
+    fn input_ln_icu(&mut self, f: &mut AlphaFile, cnv: crate::ucnv::Converter) -> bool {
+        let buf_size = crate::generated::consts::buf_size;
+        let (lf, cr) = (b'\n' as i32, b'\r' as i32);
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut i = f.getc();
+        if f.skip_next_lf {
+            f.skip_next_lf = false;
+            if i == lf {
+                i = f.getc();
+            }
+        }
+        if i != -1 && i != lf && i != cr {
+            bytes.push(i as u8);
+            while (bytes.len() as i64) < buf_size as i64 {
+                i = f.getc();
+                if i == -1 || i == lf || i == cr {
+                    break;
+                }
+                bytes.push(i as u8);
+            }
+        }
+        if i == -1 && bytes.is_empty() {
+            return false;
+        }
+        if i != -1 && i != lf && i != cr {
+            eprintln!("! Unable to read an entire line---bufsize={buf_size}.");
+            eprintln!("Please increase buf_size in texmf.cnf.");
+            exit_process(self, 1);
+        }
+        let mut chars = Vec::with_capacity(bytes.len());
+        crate::ucnv::to_unicode(cnv, &bytes, &mut chars);
+        let norm = self.get_input_normalization_state();
+        // the room `ucnv_toAlgorithmic` is given, in characters: `utf32Buf`
+        // (`bufsize`) to normalize, else `buffer[first..bufsize-1]`
+        let room = if norm == 1 || norm == 2 {
+            buf_size.max(0) as usize
+        } else {
+            (buf_size - self.first).max(0) as usize
+        };
+        // (no input: `ucnv_convertAlgorithmic` returns at once)
+        if !bytes.is_empty() && chars.len() >= room {
+            let err = if chars.len() > room {
+                crate::ucnv::U_BUFFER_OVERFLOW_ERROR
+            } else {
+                crate::ucnv::U_STRING_NOT_TERMINATED_WARNING
+            };
+            // XeTeX_ext.c's `conversion_error`
+            self.begin_diagnostic();
+            self.print_nl(b'U' as i32);
+            self.print_c_bytes(b"nicode conversion failed (ICU error code = ");
+            self.print_int(err);
+            self.print_c_bytes(b") discarding any remaining text");
+            self.end_diagnostic(true);
+            return false;
+        }
+        if norm == 1 || norm == 2 {
+            let room = (buf_size - self.first).max(0) as usize;
+            match self.normalize_utf32(&chars, norm == 2, room) {
+                Some(out) => {
+                    for (k, c) in out.iter().enumerate() {
+                        self.buffer[self.first as usize + k] = *c as i32;
+                    }
+                    self.last = self.first + out.len() as i32;
+                }
+                None => {
+                    eprintln!("! Unable to read an entire line---bufsize={buf_size}.");
+                    eprintln!("Please increase buf_size in texmf.cnf.");
+                    exit_process(self, 1);
+                }
+            }
+        } else {
+            for (k, c) in chars.iter().enumerate() {
+                self.buffer[self.first as usize + k] = *c as i32;
+            }
+            self.last = self.first + chars.len() as i32;
+        }
+        if i == cr {
+            f.skip_next_lf = true;
+        }
+        self.buffer[self.last as usize] = b' ' as i32;
+        if self.last >= self.max_buf_stack {
+            self.max_buf_stack = self.last;
+        }
+        while self.last > self.first {
+            let c = self.buffer[(self.last - 1) as usize];
+            if c == b' ' as i32 || c == cr || c == lf {
                 self.last -= 1;
             } else {
                 break;
@@ -1631,6 +1881,8 @@ impl Globals {
                 return false;
             }
             self.host.full_name_of_file = Some(s.clone());
+            // (texmfmp.c: `recorder_record_input (fname + 1)`)
+            flashtex_engine::system::recorder_record_input(cmd);
             // texmfmp.c's `runpopen`, as the pdfTeX engine runs it: in
             // restricted mode (`-shell-restricted`, or texmf.cnf's
             // `shell_escape = p`) only a command in `shell_escape_commands`
@@ -1698,51 +1950,80 @@ impl Globals {
         f.close();
     }
 
-    /// `setinputfileencoding`. An ICU converter (`ICUMAPPING`) is not
-    /// available in phase S0: `get_encoding_mode_and_info` never returns
-    /// it.
-    pub fn set_input_file_encoding(&mut self, f: &mut AlphaFile, in_mode: i32, _data: i32) {
+    /// `setinputfileencoding`: for `ICUMAPPING`, the ICU converter named by
+    /// string `data` ([`InputCnv::open`]); one that does not open is
+    /// reported and the file read as bytes.
+    pub fn set_input_file_encoding(&mut self, f: &mut AlphaFile, in_mode: i32, data: i32) {
+        f.cnv = None;
         match in_mode {
             UTF8 | UTF16BE | UTF16LE | RAW => f.encoding_mode = in_mode,
-            _ => f.encoding_mode = RAW,
+            ICUMAPPING => {
+                let name = tex_string_utf8(self, data);
+                let err = match InputCnv::open(&name) {
+                    Ok(c) => {
+                        f.encoding_mode = ICUMAPPING;
+                        f.cnv = Some(c);
+                        return;
+                    }
+                    Err(e) => e,
+                };
+                self.begin_diagnostic();
+                self.print_nl(b'E' as i32);
+                self.print_c_bytes(b"rror ");
+                self.print_int(err);
+                self.print_c_bytes(b" creating Unicode converter for `");
+                self.print_c_bytes(&name);
+                self.print_c_bytes(b"'; reading as raw bytes");
+                self.end_diagnostic(true);
+                f.encoding_mode = RAW;
+            }
+            // C leaves the mode alone (AUTO is resolved before)
+            _ => {}
+        }
+    }
+
+    /// XeTeX_ext.c's `printcstring`: each byte by `print_char`.
+    fn print_c_bytes(&mut self, s: &[u8]) {
+        for &b in s {
+            self.print_char(b as i32);
         }
     }
 
     /// `getencodingmodeandinfo`: the encoding named in `name_of_file`
-    /// (`\XeTeXinputencoding`, `\XeTeXdefaultencoding`). Names other than
-    /// XeTeX's built-in ones are ICU converters in TeX Live; phase S0 has
-    /// none, and reports such a name as TeX Live does a name ICU does not
-    /// know.
+    /// (`\XeTeXinputencoding`, `\XeTeXdefaultencoding`). A name other than
+    /// XeTeX's built-in ones is an ICU converter ([`InputCnv::open`]),
+    /// whose name becomes a new string (`enc_info`); a name ICU does not
+    /// know is reported and read as bytes. A converter ICU has and this
+    /// port does not is reported as unknown too (S1).
     pub fn get_encoding_mode_and_info(&mut self, enc_info: &mut i32) -> i32 {
         *enc_info = 0;
-        let name = self.raw_file_name();
-        let n = name.to_ascii_lowercase();
-        match n.as_str() {
-            "auto" => return AUTO,
-            "utf8" => return UTF8,
-            "utf16" => {
+        let raw = self.raw_name_bytes();
+        let raw = &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())];
+        let n = raw.to_ascii_lowercase();
+        match &n[..] {
+            b"auto" => return AUTO,
+            b"utf8" => return UTF8,
+            b"utf16" => {
                 return if cfg!(target_endian = "big") {
                     UTF16BE
                 } else {
                     UTF16LE
                 }
             }
-            "utf16be" => return UTF16BE,
-            "utf16le" => return UTF16LE,
-            "bytes" => return RAW,
+            b"utf16be" => return UTF16BE,
+            b"utf16le" => return UTF16LE,
+            b"bytes" => return RAW,
             _ => {}
+        }
+        if InputCnv::open(raw).is_ok() {
+            *enc_info = self.make_string_utf8(raw);
+            return ICUMAPPING;
         }
         self.begin_diagnostic();
         self.print_nl(b'U' as i32);
-        for b in "nknown encoding `".bytes() {
-            self.print_char(b as i32);
-        }
-        for b in name.bytes() {
-            self.print_char(b as i32);
-        }
-        for b in "'; reading as raw bytes".bytes() {
-            self.print_char(b as i32);
-        }
+        self.print_c_bytes(b"nknown encoding `");
+        self.print_c_bytes(raw);
+        self.print_c_bytes(b"'; reading as raw bytes");
         self.end_diagnostic(true);
         RAW
     }
@@ -1817,7 +2098,7 @@ impl Globals {
             return self.b_open_out(f);
         }
         *f = ByteFile::default();
-        match self.open_output_file() {
+        match self.open_output_file_noted(false) {
             Some(h) => {
                 let name = self.raw_file_name();
                 if let Some(out) = self.host.out.as_mut() {
@@ -2058,8 +2339,13 @@ impl Globals {
             None => s,
         }
     }
-    /// `recorder_change_filename`: `-recorder` is not supported in phase S0.
-    pub fn recorder_change_filename(&mut self) {}
+    /// `recorder_change_filename(name_of_file)`: with `-recorder`, the
+    /// `.fls` the first file opened started (`xetex<pid>.fls`) takes the
+    /// job's name when the log file opens.
+    pub fn recorder_change_filename(&mut self) {
+        let n = self.raw_file_name();
+        flashtex_engine::system::recorder_rename(&n);
+    }
     /// tex.ch's `tex_input_type`.
     pub fn set_tex_input_type(&mut self, input: bool) {
         self.host.tex_input_type = input;

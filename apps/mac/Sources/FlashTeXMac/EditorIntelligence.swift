@@ -256,8 +256,8 @@ enum EditorIntelligence {
 
     /// The Return-key insertion at `caret`; see `LaTeXEditing.newline`.
     static func newline(in text: NSString, caret: Int, indentUnit: String, closeEnvironments: Bool,
-                        rules: EnvironmentEditingRules = .conventional) -> NewlineInsertion {
-        LaTeXEditing.newline(in: text, caret: caret, indentUnit: indentUnit, closeEnvironments: closeEnvironments, rules: rules)
+                        rules: EnvironmentEditingRules = .conventional, native: String? = nil) -> NewlineInsertion {
+        LaTeXEditing.newline(in: text, caret: caret, indentUnit: indentUnit, closeEnvironments: closeEnvironments, rules: rules, native: native)
     }
 
     static func templateContinuation(in text: NSString, caret: Int, linePrefix prefix: String,
@@ -594,14 +594,51 @@ final class LineNumberGutter: NSRulerView {
     /// Redraws after an edit that moved lines (SourceEditorView's
     /// textDidChange, CompletingTextView's edit tail); counted for tests.
     private(set) var editRedraws = 0
+    /// Lines (or runs of lines) not labelled because they are folded (tests).
+    private(set) var labelsSkippedAsFolded = 0
+    /// Labels drawn by the last `drawHashMarksAndLabels` (tests).
+    private(set) var labelsDrawn = 0
     func redrawAfterEdit() {
         editRedraws += 1
         needsDisplay = true
     }
 
+    /// The text view's width when last seen: the layout re-wraps when it
+    /// changes, so every number moves (#2753).
+    private var clientWidth: CGFloat?
+    /// Redraws after the text view's width changed (tests, evidence).
+    private(set) var resizeRedraws = 0
+
+    /// A wider or narrower text view re-wraps its lines, so the numbers move
+    /// to other rows. Nothing else redrew the gutter then: after a window
+    /// grow it kept the old wrapping (numbers next to the wrong rows, past
+    /// the last line) until the caret moved; scrolling copies the ruler's
+    /// old pixels and redraws only the exposed strip (#2753).
+    override var clientView: NSView? {
+        didSet { if clientView !== oldValue { observe(clientView, instead: oldValue) } }
+    }
+
+    private func observe(_ view: NSView?, instead old: NSView?) {
+        let center = NotificationCenter.default
+        if let old { center.removeObserver(self, name: NSView.frameDidChangeNotification, object: old) }
+        clientWidth = view?.frame.width
+        guard let view else { return }
+        view.postsFrameChangedNotifications = true
+        center.removeObserver(self, name: NSView.frameDidChangeNotification, object: view) // once, however it was set
+        center.addObserver(self, selector: #selector(clientFrameChanged(_:)), name: NSView.frameDidChangeNotification, object: view)
+    }
+
+    @objc private func clientFrameChanged(_ note: Notification) {
+        guard let width = clientView?.frame.width, width != clientWidth else { return }
+        clientWidth = width
+        resizeRedraws += 1
+        setNeedsRedraw()
+    }
+
     init(scrollView: NSScrollView) {
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = scrollView.documentView
+        observe(clientView, instead: nil) // (property observers may not run from init)
         ruleThickness = 40
         // macOS 14+ defaults `clipsToBounds` to false, and the ruler's
         // full-bounds background/hairline fill can paint outside the scroll
@@ -680,11 +717,25 @@ final class LineNumberGutter: NSRulerView {
         let numberAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: SyntaxTheme.gutterText]
         let currentAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: SyntaxTheme.gutterCurrentText]
         var line = table.line(at: chars.location)
+        labelsDrawn = 0
         let numberRight = bounds.maxX - 6
         let inset = tv.textContainerInset
+        let folds = (tv as? CompletingTextView)?.folds
         while line < table.lineCount {
             let start = table.lineStarts[line]
             if start > NSMaxRange(chars) || (start == length && length > 0 && line > 0 && tv.textStorage?.string.hasSuffix("\n") == false) { break }
+            // A folded line has no row of its own: its glyphs are null, and
+            // the fragment it maps to is the next shown line's, so its number
+            // was drawn over that line's (#2766). Skip to the first line
+            // after the hidden text.
+            if let folds, !folds.isEmpty, start < length, let end = folds.hiddenEnd(containing: start) {
+                labelsSkippedAsFolded += 1
+                guard end < length else { break }
+                var next = table.line(at: end)
+                if table.lineStarts[next] < end { next += 1 } // its start is hidden too: shown on the header's row
+                line = max(next, line + 1)
+                continue
+            }
             let fragment: NSRect
             if start < length {
                 let g = lm.glyphIndexForCharacter(at: start)
@@ -705,6 +756,7 @@ final class LineNumberGutter: NSRulerView {
             let size = label.size(withAttributes: attrs)
             let baselineAdjust = (fragment.height - size.height) / 2
             label.draw(at: NSPoint(x: numberRight - size.width, y: inRuler.minY + baselineAdjust), withAttributes: attrs)
+            labelsDrawn += 1
             if foldableLines.contains(line) {
                 drawFoldMark(folded: foldedLines.contains(line), midY: inRuler.midY)
             }
@@ -841,7 +893,7 @@ final class HoverController: NSResponder {
     }
 
     func present(_ info: EditorIntelligence.QuickInfo, in tv: NSTextView) {
-        presentContent(NSHostingController(rootView: QuickInfoView(info: info)), range: info.range, in: tv)
+        presentContent(Self.fittedHost(QuickInfoView(info: info)), range: info.range, in: tv)
         presented.append(info)
         if presented.count > 32 { presented.removeFirst(presented.count - 32) }
     }
@@ -850,18 +902,50 @@ final class HoverController: NSResponder {
     /// is open — the one hover-popover slot every hover surface shares (a
     /// math preview and quick info never show at once).
     func presentContent(_ controller: NSViewController, range: NSRange, in tv: NSTextView) {
-        guard let lm = tv.layoutManager, let container = tv.textContainer else { return }
+        guard tv.layoutManager != nil, tv.textContainer != nil else { return }
         dismiss()
-        let glyphs = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-        var anchor = lm.boundingRect(forGlyphRange: glyphs, in: container)
-        anchor = anchor.offsetBy(dx: tv.textContainerInset.width, dy: tv.textContainerInset.height)
+        let anchor = Self.anchorRect(for: range, in: tv, near: lastPoint)
         let p = NSPopover()
         p.behavior = .applicationDefined
         p.animates = false
         p.contentViewController = controller
+        // The final size before `show` (#2802): placed for one size and then
+        // resized, the popover kept a position meant for a taller one (up
+        // to ~300 pt above the token in the editor's lower half).
+        if controller.preferredContentSize.width > 0, controller.preferredContentSize.height > 0 {
+            p.contentSize = controller.preferredContentSize
+        }
         popover = p
         shownRange = range
         p.show(relativeTo: anchor, of: tv, preferredEdge: .maxY)
+    }
+
+    /// Popover content at its fitted size, fixed (#2802): a hosting
+    /// controller's default sizing updates the popover's size after it is
+    /// shown, and the popover then keeps the origin it chose for the first size.
+    static func fittedHost<V: View>(_ view: V) -> NSHostingController<V> {
+        let host = NSHostingController(rootView: view)
+        host.sizingOptions = []
+        let size = host.sizeThatFits(in: CGSize(width: 10_000, height: 10_000))
+        host.preferredContentSize = NSSize(width: ceil(size.width), height: ceil(size.height))
+        return host
+    }
+
+    /// Where the popover points (text-view coordinates): the line fragment
+    /// of `range` under `point` (#2802). A token that wraps has a bounding
+    /// box two lines tall and as wide as the text; the popover centred on
+    /// that pointed away from the line the pointer is on.
+    static func anchorRect(for range: NSRange, in tv: NSTextView, near point: NSPoint) -> NSRect {
+        guard let lm = tv.layoutManager, let container = tv.textContainer else { return .zero }
+        let origin = tv.textContainerOrigin
+        let glyphs = lm.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        var rects: [NSRect] = []
+        lm.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                                   in: container) { r, _ in rects.append(r.offsetBy(dx: origin.x, dy: origin.y)) }
+        guard let first = rects.first else {
+            return lm.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: origin.x, dy: origin.y)
+        }
+        return rects.first(where: { point.y >= $0.minY && point.y < $0.maxY }) ?? first
     }
 
     /// Records a presented math preview for `presentedMathPreviews` (evidence

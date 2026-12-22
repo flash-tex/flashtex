@@ -12,8 +12,8 @@ DIR/out, as the app lays a project out):
 2. Each scenario then starts a new host with the same cache and compiles:
    * `same`: nothing changed while closed: the compile must start from S0;
    * `body`: a sentence added in the body while closed: from S0;
-   * `preamble`: a command defined in the preamble, on the line after
-     `\\documentclass`, while closed: S0 refused;
+   * `preamble`: another command defined in the preamble, on the line
+     after `\\documentclass`, while closed: S0 refused;
    * `preamble_end`: the same, on the line before `\\begin{document}`: S0
      refused, or taken where it holds (an S0 whose read prefix of
      main.tex ends before that line goes on to read the new line itself;
@@ -21,6 +21,9 @@ DIR/out, as the app lays a project out):
      compile equals a from-scratch one;
    * `font` (when DIR/src has a font file the document loads by file name):
      the font file changed while closed: S0 refused.
+   A document whose preamble runs an external command (mktextfm for a font
+   that is not installed, which notes it in missfont.log) has no S0: only
+   `same` is run, and must not start from S0.
    Every such compile is compared with a from-scratch compile of the same
    directory by a host whose runs are processes of their own
    (`FLASHTEX_UNICODE_INPROCESS=0`): every output file byte for byte (a
@@ -306,9 +309,21 @@ def main():
         # 1. the cold compile, which saves S0
         h = Host(env(cache), 'c')
         _, d, t = h.compile(work)
-        saved = wait_saved(cache, h)
+        # (no S0 to save: the preamble ran an external command, such as
+        # mktextfm for a font that is not installed, whose effect, a line in
+        # missfont.log, a run from S0 would leave out)
+        barrier = [l for l in h.stderr().splitlines() if 'no S0: the preamble ran an external command' in l]
+        saved = not barrier and wait_saved(cache, h)
         h.close()
         print(json.dumps(dict(tag='cold', saved=saved, starts=d.get('starts'), **t)), flush=True)
+        if barrier:
+            # every reopen is a compile from scratch, compared as one
+            print('   no S0, as it must be:', barrier[-1].split(': ', 1)[-1], flush=True)
+            r = verify(work, env(cache), 'same', out, bad)
+            if (r['starts'] or [None])[0] == 's0':
+                print('   UNEXPECTED: a document without S0 started from S0', flush=True)
+                bad[0] += 1
+            continue
         if not saved:
             print('   no S0 saved:', [l for l in h.stderr().splitlines() if 'S0' in l][-3:], flush=True)
             bad[0] += 1
@@ -355,10 +370,14 @@ def main():
         pre_end = body.replace(b'\\begin{document}', b'\\newcommand\\addedwhileclosed{x}\n\\begin{document}', 1)
         open(main_tex, 'wb').write(pre_end)
         verify(work, env(cache), 'preamble_end', out, bad)
-        # (the line after `\documentclass`: read before any S0)
+        # (the line after `\documentclass`: read before any S0. Another
+        # definition than preamble_end's: where `\begin{document}` follows
+        # `\documentclass` (d06-beamer-nav, d12-dvipdfmx-gotos-colors) the
+        # same one made the same text, whose S0 preamble_end's compile had
+        # just saved, and starting from it was right)
         dc = body.find(b'\\documentclass')
         nl = body.find(b'\n', dc) + 1 if dc >= 0 else 0
-        pre = body[:nl] + b'\\newcommand\\addedwhileclosed{x}\n' + body[nl:]
+        pre = body[:nl] + b'\\newcommand\\addedafterclass{y}\n' + body[nl:]
         open(main_tex, 'wb').write(pre)
         r = verify(work, env(cache), 'preamble', out, bad)
         if (r['starts'] or [None])[0] == 's0':

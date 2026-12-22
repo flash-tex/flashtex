@@ -276,7 +276,7 @@ const HALF_SHIFT: [u32; 4] = [0, 24, 16, 0];
 const HALF_MASK: [u32; 4] = [0, u32::MAX, u32::MAX, u32::MAX];
 
 /// The half at `b[p..]` with tag `t`.
-#[inline]
+#[inline(always)]
 fn get_half(b: &[u8], p: usize, t: usize) -> u32 {
     match b.get(p..p + 4) {
         // one load and two shifts, whatever the width
@@ -285,35 +285,70 @@ fn get_half(b: &[u8], p: usize, t: usize) -> u32 {
             let s = HALF_SHIFT[t];
             (((raw << s) as i32 >> s) as u32) & HALF_MASK[t]
         }
-        // the last bytes of the log
-        None => match t {
-            0 => 0,
-            1 => b[p] as i8 as i32 as u32,
-            2 => i16::from_le_bytes([b[p], b[p + 1]]) as i32 as u32,
-            _ => u32::from_le_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]]),
-        },
+        None => get_half_at_end(b, p, t),
+    }
+}
+
+/// `get_half` in the last bytes of the log.
+#[cold]
+#[inline(never)]
+fn get_half_at_end(b: &[u8], p: usize, t: usize) -> u32 {
+    match t {
+        0 => 0,
+        1 => b[p] as i8 as i32 as u32,
+        2 => i16::from_le_bytes([b[p], b[p + 1]]) as i32 as u32,
+        _ => u32::from_le_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]]),
     }
 }
 
 /// Append `vals`, packed, to `out`.
+///
+/// Each half is stored as all 4 of its bytes, of which its width keeps the
+/// low ones; the next half's store, or the end of the packed bytes, covers
+/// the rest. The stores go to the vector's spare capacity, without zeroing
+/// it first, and each tag byte is written whole (two words' nibbles): every
+/// byte up to the new length is written once, so the bytes are those of the
+/// bounds-checked version (`packed_words_round_trip`), at a fraction of its
+/// cost (lane BEAMER: the checkpoint at each page's shipout seals its log
+/// with this, on an edit's path to the edited page).
 fn pack_words(vals: &[u64], out: &mut Vec<u8>) {
     let t0 = out.len();
     let n = vals.len();
-    let mut p = t0 + n.div_ceil(2);
-    // Room for every half at its widest plus 4 bytes: each half is stored
-    // as all 4 of its bytes, of which its width keeps the low ones; the
-    // next half's store, or the truncation, covers the rest.
-    out.resize(p + n * 8 + 4, 0);
-    for (i, &x) in vals.iter().enumerate() {
-        let (lo, hi) = (x as u32, (x >> 32) as u32);
-        let (tl, th) = (half_tag(lo), half_tag(hi));
-        out[t0 + i / 2] |= ((tl | th << 2) as u8) << ((i & 1) * 4);
-        out[p..p + 4].copy_from_slice(&lo.to_le_bytes());
-        p += HALF_LEN[tl];
-        out[p..p + 4].copy_from_slice(&hi.to_le_bytes());
-        p += HALF_LEN[th];
+    let tags = n.div_ceil(2);
+    // every half at its widest, plus the 4 bytes the last store may write
+    // past the end
+    out.reserve(tags + n * 8 + 4);
+    // SAFETY: `out` has room for `tags + n * 8 + 4` more bytes. The tag
+    // stores write `tags` bytes from `t0`; the half stores write 4 bytes at
+    // `q`, which advances at most 8 bytes a word from `t0 + tags`, so the
+    // last ends at most `t0 + tags + n * 8 + 4`. Every byte of
+    // `t0..t0 + len` is written (a tag byte, or the low bytes of the half
+    // store at or before it) before `set_len`.
+    unsafe {
+        let base = out.as_mut_ptr().add(t0);
+        let mut q = base.add(tags);
+        let half = |q: &mut *mut u8, h: u32| -> usize {
+            let t = half_tag(h);
+            std::ptr::write_unaligned(*q as *mut [u8; 4], h.to_le_bytes());
+            *q = q.add(HALF_LEN[t]);
+            t
+        };
+        let mut i = 0;
+        while i < n {
+            let x = *vals.get_unchecked(i);
+            let tl = half(&mut q, x as u32);
+            let th = half(&mut q, (x >> 32) as u32);
+            let mut tag = (tl | th << 2) as u8;
+            if let Some(&y) = vals.get(i + 1) {
+                let tl = half(&mut q, y as u32);
+                let th = half(&mut q, (y >> 32) as u32);
+                tag |= ((tl | th << 2) as u8) << 4;
+            }
+            *base.add(i / 2) = tag;
+            i += 2;
+        }
+        out.set_len(t0 + q.offset_from(base) as usize);
     }
-    out.truncate(p);
 }
 
 /// The word at byte `p` of `b` with nibble `t`.
@@ -368,44 +403,60 @@ impl Delta {
     /// them to `done`. Applied from the oldest log on, this leaves each word
     /// at its value at the oldest log's checkpoint.
     ///
+    /// Most deltas a rewind meets hold no word not done yet (a chunk
+    /// written on every page: its oldest log gave every word the later ones
+    /// hold), and `done` holds their mask already: that test is inlined into
+    /// the callers' loops, the walk (`apply_needed`) is not.
+    ///
     /// # Safety
     /// `dst` points at CHUNK_WORDS writable words.
-    #[inline]
+    #[inline(always)]
     unsafe fn apply_under(&self, bytes: &[u8], dst: *mut u64, done: &mut [u64; MASK_WORDS]) {
         let need = [self.mask[0] & !done[0], self.mask[1] & !done[1]];
         if need[0] | need[1] != 0 {
-            // Walk the words in order up to the last one needed, decoding
-            // only those (the others' sizes come from their nibbles).
-            let n = self.len();
-            let tags = self.at as usize;
-            let mut p = tags + n.div_ceil(2);
-            let mut i = 0usize;
-            for mw in 0..MASK_WORDS {
-                let mut m = self.mask[mw];
-                let mut left = need[mw];
-                while left != 0 {
-                    let b = m.trailing_zeros();
-                    let t = (bytes[tags + i / 2] >> ((i & 1) * 4)) as usize & 15;
-                    if left >> b & 1 == 1 {
-                        *dst.add(mw * 64 + b as usize) = get_word(bytes, p, t);
-                        left &= left - 1;
-                    }
-                    p += NIBBLE_LEN[t];
-                    i += 1;
-                    m &= m - 1;
+            // SAFETY: the caller's.
+            unsafe { self.apply_needed(bytes, dst, need) };
+            done[0] |= self.mask[0];
+            done[1] |= self.mask[1];
+        }
+    }
+
+    /// `apply_under`'s writes: the words `need` (some of the mask's) into
+    /// `dst`.
+    ///
+    /// # Safety
+    /// `dst` points at CHUNK_WORDS writable words.
+    #[inline(never)]
+    unsafe fn apply_needed(&self, bytes: &[u8], dst: *mut u64, need: [u64; MASK_WORDS]) {
+        // Walk the words in order up to the last one needed, decoding
+        // only those (the others' sizes come from their nibbles).
+        let n = self.len();
+        let tags = self.at as usize;
+        let mut p = tags + n.div_ceil(2);
+        let mut i = 0usize;
+        for mw in 0..MASK_WORDS {
+            let mut m = self.mask[mw];
+            let mut left = need[mw];
+            while left != 0 {
+                let b = m.trailing_zeros();
+                let t = (bytes[tags + i / 2] >> ((i & 1) * 4)) as usize & 15;
+                if left >> b & 1 == 1 {
+                    *dst.add(mw * 64 + b as usize) = get_word(bytes, p, t);
+                    left &= left - 1;
                 }
-                i += m.count_ones() as usize;
-                if mw + 1 < MASK_WORDS && need[mw + 1] != 0 {
-                    // the skipped rest of this mask word: their sizes
-                    let skip = m.count_ones() as usize;
-                    for k in i - skip..i {
-                        p += NIBBLE_LEN[(bytes[tags + k / 2] >> ((k & 1) * 4)) as usize & 15];
-                    }
+                p += NIBBLE_LEN[t];
+                i += 1;
+                m &= m - 1;
+            }
+            i += m.count_ones() as usize;
+            if mw + 1 < MASK_WORDS && need[mw + 1] != 0 {
+                // the skipped rest of this mask word: their sizes
+                let skip = m.count_ones() as usize;
+                for k in i - skip..i {
+                    p += NIBBLE_LEN[(bytes[tags + k / 2] >> ((k & 1) * 4)) as usize & 15];
                 }
             }
         }
-        done[0] |= self.mask[0];
-        done[1] |= self.mask[1];
     }
 }
 
@@ -580,40 +631,56 @@ fn rewound_until(
         let src = unsafe { std::slice::from_raw_parts(start(c), CHUNK_WORDS) };
         buf[i * CHUNK_WORDS..(i + 1) * CHUNK_WORDS].copy_from_slice(src);
     }
-    // the wanted chunks' bits (a test per entry), and each one's index in
-    // `cs` (a lookup per match, not a binary search)
-    let mut want = vec![0u64; nchunks.div_ceil(64)];
+    // each wanted chunk's index in `cs` plus one, 0 for the others (a
+    // lookup per entry, not a binary search)
     let mut slot = vec![0u32; nchunks];
     for (i, &c) in cs.iter().enumerate() {
-        set_bit(&mut want, c as usize);
-        slot[c as usize] = i as u32;
+        slot[c as usize] = i as u32 + 1;
     }
     let mut done = vec![[0u64; MASK_WORDS]; cs.len()];
+    // a sealed log's deltas with a word not done yet: (delta, index in `cs`)
+    let mut need: Vec<(u32, u32)> = Vec::new();
     for (k, log) in logs.iter().enumerate() {
         if k % STOP_LOGS == STOP_LOGS - 1 && stop() {
             return None;
         }
         for &(c, p) in &log.entries {
-            if bit(&want, c as usize) {
-                let i = slot[c as usize] as usize;
+            let s = slot[c as usize] as usize;
+            if s != 0 {
+                let i = s - 1;
                 // SAFETY: a slab chunk; a chunk of `buf`.
                 unsafe {
                     apply_whole_under(p, buf.as_mut_ptr().add(i * CHUNK_WORDS), &mut done[i])
                 };
             }
         }
-        for d in &log.deltas {
-            if bit(&want, d.c as usize) {
-                let i = slot[d.c as usize] as usize;
-                // SAFETY: a chunk of `buf`.
-                unsafe {
-                    d.apply_under(
-                        &log.bytes,
-                        buf.as_mut_ptr().add(i * CHUNK_WORDS),
-                        &mut done[i],
-                    )
-                };
+        // Most deltas of wanted chunks hold no word not done yet
+        // (`Delta::apply_under`): the scan only notes the others, and a
+        // second loop applies them, so that the scan's loop makes no call.
+        // A log holds each chunk once: no delta the scan meets changes what
+        // another one of the log needs. (On Infinite Descent x2's late page
+        // a convergence test meets 1.1 M deltas, 700,000 of wanted chunks,
+        // 35,000 of them with a word to write.)
+        need.clear();
+        for (j, d) in log.deltas.iter().enumerate() {
+            let s = slot[d.c as usize] as usize;
+            if s != 0 {
+                let dn = &done[s - 1];
+                if d.mask[0] & !dn[0] | d.mask[1] & !dn[1] != 0 {
+                    need.push((j as u32, s as u32 - 1));
+                }
             }
+        }
+        for &(j, i) in &need {
+            let (d, i) = (&log.deltas[j as usize], i as usize);
+            // SAFETY: a chunk of `buf`.
+            unsafe {
+                d.apply_under(
+                    &log.bytes,
+                    buf.as_mut_ptr().add(i * CHUNK_WORDS),
+                    &mut done[i],
+                )
+            };
         }
     }
     Some(buf)
@@ -789,6 +856,15 @@ pub(crate) struct Core {
     also: Option<Prepared>,
     /// `prepare_go_on` makes no redo ahead (`prepare_also`).
     no_pre: bool,
+    /// The next `restore_branch`'s second target (`Arena::restore_via`):
+    /// a READ-REVALIDATE compile restores to `P0`, then to `P2`.
+    via: Option<CheckpointId>,
+    /// The newest checkpoint, when `checkpoint_nested` took it: the log
+    /// before it is still open.
+    nested: Option<CheckpointId>,
+    /// Logs `prepare_go_on` has rewound through, over the core's life (a
+    /// count the tests read).
+    prep_logs: u64,
 }
 
 /// A reattach whose last step waits (`Core::reattach_lazy`, lane T7-MARGIN):
@@ -863,6 +939,25 @@ struct PartPrep {
     rewound: usize,
     /// `Prepared::pre`, as far as it got.
     pre: Vec<ChunkPtr>,
+    /// A second target later in the chain (`prepare_restores`), and how
+    /// many logs from the first target lie before it (0: none). The logs
+    /// are then looked through and rewound from the second target's on
+    /// first, which gives the second restore's chunks (`also`), and then
+    /// the logs before it, each word's done bits cleared, which gives the
+    /// first's: one pass through the logs after the second target instead
+    /// of two (lane speed-3: 2 x 28 ms after every key on *Infinite
+    /// Descent* x2).
+    second: Option<CheckpointId>,
+    split: usize,
+    /// The chunks the logs from the second target on hold: how many of
+    /// `cs` were found in them (before `cs` is sorted), then those, sorted.
+    n2: usize,
+    cs2: Vec<u32>,
+    /// The second restore's chunks, rewound (once the logs from the second
+    /// target on are).
+    buf2: Option<Vec<u64>>,
+    /// Each chunk's index in `cs` (once sorted), for the rewind's entries.
+    slot: Vec<u32>,
 }
 
 #[inline(always)]
@@ -918,6 +1013,7 @@ impl Core {
     }
 
     fn checkpoint(&mut self) -> CheckpointId {
+        self.unnest();
         if let Some(i) = self.logs.len().checked_sub(1) {
             self.seal(i);
         }
@@ -929,9 +1025,66 @@ impl Core {
         id
     }
 
+    /// A checkpoint its taker drops again soon (`drop_newest`), within one
+    /// stretch of the run: the intrinsics verifier's, one per check. It
+    /// leaves the open log open (`nested`), where `checkpoint` seals it:
+    /// the drop then puts the new log's pre-images of chunks the old one
+    /// lacks into it, instead of making the old one open again from its
+    /// seal (#2141: on a resident run each check sealed, and rewound, every
+    /// chunk written since the last page's checkpoint). Any other change to
+    /// the checkpoints first seals it as `checkpoint` would have
+    /// (`unnest`); in between, every rewind and view reads an open log as
+    /// it reads a sealed one (both rewind a chunk to its value at the
+    /// log's checkpoint).
+    fn checkpoint_nested(&mut self) -> CheckpointId {
+        self.unnest();
+        if self.logs.is_empty() {
+            return self.checkpoint();
+        }
+        let id = self.checkpoint_unsealed();
+        self.nested = Some(id);
+        id
+    }
+
+    /// `checkpoint` without sealing the open log.
+    fn checkpoint_unsealed(&mut self) -> CheckpointId {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.ids.push(id);
+        self.logs.push(Log::default());
+        self.clear_saved();
+        id
+    }
+
+    /// Seal the log a nested checkpoint left open (`checkpoint_nested`)
+    /// against the state at that checkpoint, as `checkpoint` would have.
+    fn unnest(&mut self) {
+        let Some(id) = self.nested.take() else {
+            return;
+        };
+        let k = self.index_of(id).expect("a nested checkpoint is retained");
+        debug_assert!(k > 0 && k + 1 == self.ids.len(), "nested is the newest");
+        let i = k - 1;
+        if self.logs[i].entries.is_empty() {
+            return;
+        }
+        self.logs[i].entries.sort_unstable_by_key(|e| e.0);
+        let cs: Vec<u32> = self.logs[i].entries.iter().map(|e| e.0).collect();
+        let live = |c: u32| self.chunk_ptr(c as usize) as *const u64;
+        let at = rewound(self.nchunks, &cs, &live, &self.logs[k..]);
+        self.seal_against(i, Some(&at));
+    }
+
     /// Seal open log `i` against the live space, which is the state at the
     /// next checkpoint: each whole pre-image becomes the words that differ.
     fn seal(&mut self, i: usize) {
+        self.seal_against(i, None)
+    }
+
+    /// [`seal`](Self::seal) against `at` (the state at the next checkpoint
+    /// of each chunk of the log, in chunk order, CHUNK_WORDS words each)
+    /// instead of the live space.
+    fn seal_against(&mut self, i: usize, at: Option<&[u64]>) {
         let _m = crate::memstat::scope(crate::memstat::tag::LOG);
         let mut entries = std::mem::take(&mut self.logs[i].entries);
         if entries.is_empty() {
@@ -949,7 +1102,9 @@ impl Core {
         let prefetch = |k: usize| {
             if let Some(&(c, p)) = entries.get(k) {
                 prefetch_chunk(p as usize);
-                prefetch_chunk(base + ((c as usize) << CHUNK_SHIFT));
+                if at.is_none() {
+                    prefetch_chunk(base + ((c as usize) << CHUNK_SHIFT));
+                }
             }
         };
         prefetch(0);
@@ -960,10 +1115,13 @@ impl Core {
             let (old, now) = unsafe {
                 (
                     std::slice::from_raw_parts(p as *const u64, CHUNK_WORDS),
-                    std::slice::from_raw_parts(
-                        self.chunk_ptr(c as usize) as *const u64,
-                        CHUNK_WORDS,
-                    ),
+                    match at {
+                        Some(b) => &b[k * CHUNK_WORDS..(k + 1) * CHUNK_WORDS],
+                        None => std::slice::from_raw_parts(
+                            self.chunk_ptr(c as usize) as *const u64,
+                            CHUNK_WORDS,
+                        ),
+                    },
                 )
             };
             // Blocks of 8 words: most are unchanged, and the test for that
@@ -1156,15 +1314,43 @@ impl Core {
     /// the next call for the same target, or the restore, goes on from
     /// there.
     fn prepare_restore(&mut self, id: CheckpointId, stop: &mut dyn FnMut() -> bool) -> bool {
+        self.prepare_restore_then(id, None, stop)
+    }
+
+    /// `prepare_restore(id)`, and with `second` (a checkpoint after `id` in
+    /// the live chain) `prepare_also(second)` in the same pass
+    /// (`PartPrep::second`): true when the first is prepared, the second
+    /// then too.
+    fn prepare_restore_then(
+        &mut self,
+        id: CheckpointId,
+        second: Option<CheckpointId>,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        self.unnest();
         let _m = crate::memstat::scope(crate::memstat::tag::PREPARE);
         self.set_prepared(None);
-        let part = self.take_part(id);
+        let part = match self.take_part(id) {
+            Some(p) if p.second != second => {
+                self.give_pre(p.pre);
+                None
+            }
+            p => p,
+        };
         let Some(k) = self.index_of(id) else {
             if let Some(p) = part {
                 self.give_pre(p.pre);
             }
             return false;
         };
+        let split = match second.and_then(|s| self.index_of(s)) {
+            Some(k2) if k2 > k => k2 - k,
+            _ => 0,
+        };
+        let second = second.filter(|_| split > 0);
+        if second.is_some() {
+            self.set_also(None);
+        }
         let mut p = part.unwrap_or_else(|| PartPrep {
             id,
             ids: self.ids.clone(),
@@ -1178,20 +1364,55 @@ impl Core {
             done: Vec::new(),
             rewound: 0,
             pre: Vec::new(),
+            second,
+            split,
+            n2: 0,
+            cs2: Vec::new(),
+            buf2: None,
+            slot: Vec::new(),
         });
         if self.prepare_go_on(&mut p, k, stop) {
-            self.prepared = Some(Prepared {
-                id,
-                ids: p.ids,
-                history_gen: p.history_gen,
-                cs: p.cs,
-                buf: p.buf,
-                pre: p.pre,
-            });
+            self.finish_part(p);
             true
         } else {
             self.part = Some(p);
             false
+        }
+    }
+
+    /// A `PartPrep` whose `prepare_go_on` is done: the prepared restore,
+    /// and the second one if it has one (`also`).
+    fn finish_part(&mut self, p: PartPrep) {
+        if let (Some(second), Some(buf2)) = (p.second, p.buf2) {
+            self.set_also(Some(Prepared {
+                id: second,
+                ids: p.ids.clone(),
+                history_gen: p.history_gen,
+                cs: p.cs2,
+                buf: buf2,
+                pre: Vec::new(),
+            }));
+        }
+        self.prepared = Some(Prepared {
+            id: p.id,
+            ids: p.ids,
+            history_gen: p.history_gen,
+            cs: p.cs,
+            buf: p.buf,
+            pre: p.pre,
+        });
+    }
+
+    /// The logs in the order `prepare_go_on` goes through them: the `j`th
+    /// of the `n` from index `k` on (`PartPrep::split`: the second target's
+    /// on first, then those before it).
+    fn prep_order(k: usize, n: usize, split: usize, j: usize) -> usize {
+        if split == 0 {
+            k + j
+        } else if j < n - split {
+            k + split + j
+        } else {
+            k + j - (n - split)
         }
     }
 
@@ -1239,22 +1460,36 @@ impl Core {
     ) -> bool {
         // the chunks the logs from the target's on hold
         let n = self.logs.len() - k;
+        let split = p.split;
         while p.collected < n {
             if p.collected % STOP_LOGS == STOP_LOGS - 1 && stop() {
                 return false;
             }
-            for c in self.logs[k + p.collected].chunk_ids() {
+            for c in self.logs[Self::prep_order(k, n, split, p.collected)].chunk_ids() {
                 if !bit(&p.seen, c as usize) {
                     set_bit(&mut p.seen, c as usize);
                     p.cs.push(c);
                 }
             }
             p.collected += 1;
+            if split > 0 && p.collected == n - split {
+                p.n2 = p.cs.len();
+            }
         }
         if !p.sorted {
+            if split > 0 {
+                p.cs2 = p.cs[..p.n2].to_vec();
+                p.cs2.sort_unstable();
+            }
             p.cs.sort_unstable();
             p.buf = vec![0u64; p.cs.len() * CHUNK_WORDS];
             p.done = vec![[0u64; MASK_WORDS]; p.cs.len()];
+            // (a lookup per entry below, not a binary search; zeroed pages
+            // the kernel maps lazily: only those the chunks touch)
+            p.slot = vec![0u32; self.nchunks];
+            for (i, &c) in p.cs.iter().enumerate() {
+                p.slot[c as usize] = i as u32;
+            }
             p.sorted = true;
         }
         // their live copies
@@ -1274,13 +1509,27 @@ impl Core {
         // rewound through the logs, oldest first, each word once (as
         // `rewound_until`; the open log last, whole, as it is now)
         while p.rewound < n {
+            if split > 0 && p.rewound == n - split && p.buf2.is_none() {
+                // the logs from the second target on rewound: its chunks
+                // as they were there; then the logs before it, from the
+                // start (each word's oldest pre-image among them wins)
+                let mut b2 = vec![0u64; p.cs2.len() * CHUNK_WORDS];
+                for (j, &c) in p.cs2.iter().enumerate() {
+                    let i = p.slot[c as usize] as usize;
+                    b2[j * CHUNK_WORDS..(j + 1) * CHUNK_WORDS]
+                        .copy_from_slice(&p.buf[i * CHUNK_WORDS..(i + 1) * CHUNK_WORDS]);
+                }
+                p.buf2 = Some(b2);
+                p.done.fill([0u64; MASK_WORDS]);
+            }
             if p.rewound % STOP_LOGS == STOP_LOGS - 1 && stop() {
                 return false;
             }
-            let log = &self.logs[k + p.rewound];
+            self.prep_logs += 1;
+            let log = &self.logs[Self::prep_order(k, n, split, p.rewound)];
             for &(c, q) in &log.entries {
                 if bit(&p.seen, c as usize) {
-                    let i = p.cs.binary_search(&c).unwrap();
+                    let i = p.slot[c as usize] as usize;
                     // SAFETY: a slab chunk; a chunk of `buf`.
                     unsafe {
                         apply_whole_under(
@@ -1293,7 +1542,7 @@ impl Core {
             }
             for d in &log.deltas {
                 if bit(&p.seen, d.c as usize) {
-                    let i = p.cs.binary_search(&d.c).unwrap();
+                    let i = p.slot[d.c as usize] as usize;
                     // SAFETY: a chunk of `buf`.
                     unsafe {
                         d.apply_under(
@@ -1318,6 +1567,7 @@ impl Core {
         }
         p.done = Vec::new();
         p.seen = Vec::new();
+        p.slot = Vec::new();
         true
     }
 
@@ -1349,6 +1599,7 @@ impl Core {
     /// and a stopped preparation left as they are; no redo made ahead. A
     /// preparation `stop` ends is dropped (false).
     fn prepare_also(&mut self, id: CheckpointId, stop: &mut dyn FnMut() -> bool) -> bool {
+        self.unnest();
         let keep = (self.prepared.take(), self.part.take());
         self.no_pre = true;
         let ok = self.prepare_restore(id, stop);
@@ -1465,11 +1716,16 @@ impl Core {
 
     /// Restore to `id` and discard every later checkpoint (the plain restart).
     fn restore_discard(&mut self, id: CheckpointId) -> Result<(), String> {
+        self.via = None;
         self.drop_part();
         self.set_also(None);
         let k = self
             .index_of(id)
             .ok_or_else(|| format!("checkpoint {id} is not retained"))?;
+        if self.nested.is_some_and(|n| n != id) {
+            // an older checkpoint: the log left open goes with the later ones
+            self.nested = None;
+        }
         let later = self.logs.split_off(k);
         self.ids.truncate(k + 1);
         self.rewind(&later, false);
@@ -1484,10 +1740,21 @@ impl Core {
     /// Restore to `id`, keeping the old run's later checkpoints and a redo
     /// log so that `converge` can jump back to the old run's latest state.
     fn restore_branch(&mut self, id: CheckpointId) -> Result<Branch, String> {
+        let via = self.via.take();
+        self.unnest();
         if self.lazy.as_ref().is_some_and(|l| l.target == id) {
             return self.restore_lazy();
         }
+        if let Some(b) = self.restore_before_lazy(id) {
+            return b;
+        }
+        if let Some(b) = self.restore_after_lazy(id) {
+            return b;
+        }
         self.materialize();
+        if let Some(b) = self.restore_by_way_of(id, via) {
+            return b;
+        }
         let k = self
             .index_of(id)
             .ok_or_else(|| format!("checkpoint {id} is not retained"))?;
@@ -1526,14 +1793,9 @@ impl Core {
                     );
                 }
                 if self.prepare_go_on(&mut p, k, &mut || false) {
-                    prepared = Some(Prepared {
-                        id,
-                        ids: p.ids,
-                        history_gen: p.history_gen,
-                        cs: p.cs,
-                        buf: p.buf,
-                        pre: p.pre,
-                    });
+                    // (and the second restore's, if it has one: `also`)
+                    self.finish_part(p);
+                    prepared = self.prepared.take();
                 } else {
                     // (not reached: nothing asks it to stop)
                     self.give_pre(p.pre);
@@ -1654,11 +1916,296 @@ impl Core {
         })
     }
 
+    /// `restore_branch` to `id`, a checkpoint before a lazy reattach's
+    /// target (`Lazy`), without making the reattach whole: `None` when there
+    /// is no lazy reattach or `id` is not before its target. The live space
+    /// is the target's state, so the state at `id` is the logs from `id` to
+    /// the target rewound (a few, against the hundreds to the document's end
+    /// that `materialize` and a plain restore copy in and rewind again), and
+    /// the branch's redo is the lazy redo (the old run's latest value of
+    /// each chunk the logs from the target on hold) and, for the chunks only
+    /// the logs before the target hold, their live values: the old run's
+    /// latest too, since nothing after the target wrote them. Typing
+    /// (lane SPEED, 2026-12-12): a key that came while the last compile
+    /// still ran abandons it lazily at that compile's last restore, `P2` of
+    /// a READ-REVALIDATE; this compile restores to `P0` first, before it
+    /// (on Infinite Descent x2's late page 3 logs before it, 300 after).
+    /// The target's state is a prepared restore there for free, kept for
+    /// the compile's second restore (`also`), as `materialize` would have
+    /// left it in `prepared` (where the restore to `P0` dropped it).
+    fn restore_before_lazy(&mut self, id: CheckpointId) -> Option<Result<Branch, String>> {
+        let target = self.lazy.as_ref()?.target;
+        let k = self.index_of(id)?;
+        let kt = self.index_of(target)?;
+        if k >= kt {
+            return None;
+        }
+        let Lazy { target, redo } = self.lazy.take()?;
+        let t0 = std::time::Instant::now();
+        self.drop_part();
+        self.set_prepared(None);
+        // (the second restore's: no redo made ahead, as `prepare_also`'s)
+        let also = (self.prepare_on_reattach && self.also.as_ref().is_none_or(|a| a.id != target))
+            .then(|| {
+                let mut cs: Vec<u32> = redo.iter().map(|&(c, _)| c).collect();
+                cs.sort_unstable();
+                let mut buf = Vec::with_capacity(cs.len() * CHUNK_WORDS);
+                for &c in &cs {
+                    // SAFETY: a live chunk of CHUNK_WORDS words.
+                    let src = unsafe {
+                        std::slice::from_raw_parts(self.chunk_ptr(c as usize), CHUNK_WORDS)
+                    };
+                    buf.extend_from_slice(src);
+                }
+                Prepared {
+                    id: target,
+                    ids: self.ids.clone(),
+                    history_gen: self.history_gen,
+                    cs,
+                    buf,
+                    pre: Vec::new(),
+                }
+            });
+        let old_logs = self.logs.split_off(k);
+        let old_ids = self.ids.split_off(k);
+        let before = self.rewind(&old_logs[..kt - k], true);
+        let n_before = before.len();
+        let mut mark = std::mem::take(&mut self.mark);
+        mark.fill(0);
+        for &(c, _) in &redo {
+            set_bit(&mut mark, c as usize);
+        }
+        let mut all = redo;
+        for (c, p) in before {
+            if bit(&mark, c as usize) {
+                self.slab.give(p);
+            } else {
+                all.push((c, p));
+            }
+        }
+        self.mark = mark;
+        all.sort_unstable_by_key(|&(c, _)| c);
+        self.ids.push(old_ids[0]);
+        self.logs.push(Log::default());
+        self.clear_saved();
+        if also.is_some() {
+            self.set_also(also);
+        }
+        if std::env::var_os("FLASHTEX_INCR_DEBUG").is_some() {
+            eprintln!(
+                "[arena] restore to {id} before the lazy reattach's target {target}: {} logs rewound \
+                 ({n_before} chunks), redo {} chunks, {:.2} ms",
+                kt - k,
+                all.len(),
+                t0.elapsed().as_secs_f64() * 1e3
+            );
+        }
+        Some(Ok(Branch {
+            ids: old_ids,
+            logs: old_logs,
+            redo: all,
+        }))
+    }
+
+    /// `restore_branch` to `id` when a second restore, to the later `via`,
+    /// will follow and neither is prepared: to `via` first, its branch
+    /// reattached lazily, then to `id` before it (`restore_before_lazy`),
+    /// which leaves the state at `via` as the second prepared restore
+    /// (`also`). The logs are rewound once, as the plain restore to `id`
+    /// does, and the second restore copies the state in
+    /// (`restore_after_lazy`) instead of making the reattach between them
+    /// whole and rewinding the logs from `via` to the document's end again.
+    /// Typing 150 ms apart on Infinite Descent x2's late page (lane SPEED,
+    /// 2026-12-12): each key comes before the last compile's background
+    /// work ends, so nothing is prepared, and the second restore's undo was
+    /// 2.8 ms.
+    fn restore_by_way_of(
+        &mut self,
+        id: CheckpointId,
+        via: Option<CheckpointId>,
+    ) -> Option<Result<Branch, String>> {
+        let h = via?;
+        if !self.prepare_on_reattach
+            || self.prepared.as_ref().is_some_and(|p| self.holds(p, id))
+            || self
+                .also
+                .as_ref()
+                .is_some_and(|p| self.holds(p, id) || self.holds(p, h))
+        {
+            return None;
+        }
+        if self.index_of(id)? >= self.index_of(h)? {
+            return None;
+        }
+        let b = match self.restore_branch(h) {
+            Ok(b) => b,
+            Err(e) => return Some(Err(e)),
+        };
+        if let Err(e) = self.reattach_lazy(b) {
+            return Some(Err(e));
+        }
+        Some(match self.restore_before_lazy(id) {
+            Some(r) => r,
+            // (not reached: `id` is before the lazy target `h`)
+            None => {
+                self.materialize();
+                Err(format!("restore to {id} by way of {h}: no lazy reattach"))
+            }
+        })
+    }
+
+    /// Whether `p` is a valid prepared restore to `id` (`Prepared`).
+    fn holds(&self, p: &Prepared, id: CheckpointId) -> bool {
+        p.id == id && p.history_gen == self.history_gen && p.ids == self.ids
+    }
+
+    /// Whether `restore_branch(id)` keeps a lazy reattach lazy until it
+    /// restores: to its target (`restore_lazy`), to a checkpoint before it
+    /// (`restore_before_lazy`) or to one after it that a valid preparation
+    /// covers (`restore_after_lazy`, which may still find it cannot and
+    /// make the reattach whole itself).
+    fn restores_lazily(&self, id: CheckpointId) -> bool {
+        let Some(l) = &self.lazy else {
+            return false;
+        };
+        if l.target == id {
+            return true;
+        }
+        let (Some(k), Some(kt)) = (self.index_of(id), self.index_of(l.target)) else {
+            return false;
+        };
+        k < kt
+            || self.also.as_ref().is_some_and(|p| self.holds(p, id))
+            || self.prepared.as_ref().is_some_and(|p| self.holds(p, id))
+    }
+
+    /// `restore_branch` to `id`, a checkpoint after a lazy reattach's target
+    /// (`Lazy`), from a prepared restore to `id` (`also`, else `prepared`),
+    /// without making the reattach whole: `None` when there is no lazy
+    /// reattach, `id` is not after its target, or no valid preparation for
+    /// `id` holds what it needs. The live space is the target's state and the
+    /// lazy redo the old run's latest value of each chunk the logs from the
+    /// target on hold, which include the logs from `id` on: the state at `id`
+    /// is the preparation's chunks (with the open log's pre-images of chunks
+    /// it took since, as `rewind_prepared`), the lazy redo's other chunks (no
+    /// log from `id` on holds them: nothing wrote them after `id`) and the
+    /// live space's elsewhere; the branch's redo is the lazy redo's part for
+    /// the logs from `id` on. Typing (lane SPEED, 2026-12-12): a
+    /// READ-REVALIDATE compile's second restore, to `P2`, comes after the
+    /// comparison held and the old run was reattached lazily at `P0`; making
+    /// that whole copied in the old run's latest state (9,400 chunks on
+    /// Infinite Descent x2's late page), prepared a restore to `P0` from it
+    /// and made the restore's redo again, all to be copied over at once.
+    fn restore_after_lazy(&mut self, id: CheckpointId) -> Option<Result<Branch, String>> {
+        let target = self.lazy.as_ref()?.target;
+        let k = self.index_of(id)?;
+        let kt = self.index_of(target)?;
+        if k <= kt {
+            return None;
+        }
+        let from_also = self.also.as_ref().is_some_and(|p| self.holds(p, id));
+        if !from_also && !self.prepared.as_ref().is_some_and(|p| self.holds(p, id)) {
+            return None;
+        }
+        let t0 = std::time::Instant::now();
+        let p = if from_also {
+            self.also.as_ref()?
+        } else {
+            self.prepared.as_ref()?
+        };
+        // the open log's chunks the preparation lacks (taken since)
+        let open = self.logs.last()?;
+        let extra: Vec<(u32, ChunkPtr)> = open
+            .entries
+            .iter()
+            .filter(|&&(c, _)| p.cs.binary_search(&c).is_err())
+            .copied()
+            .collect();
+        let mut lr: Vec<(u32, ChunkPtr)> = std::mem::take(&mut self.lazy.as_mut()?.redo);
+        lr.sort_unstable_by_key(|&(c, _)| c);
+        let at = |c: u32| lr.binary_search_by_key(&c, |&(x, _)| x).ok();
+        // (every chunk of the logs from `id` on has its latest value in the
+        // lazy redo; one that does not is left to the plain restore)
+        if p.cs
+            .iter()
+            .chain(extra.iter().map(|(c, _)| c))
+            .any(|&c| at(c).is_none())
+        {
+            self.lazy.as_mut()?.redo = lr;
+            return None;
+        }
+        let mut p = if from_also {
+            self.also.take()?
+        } else {
+            self.prepared.take()?
+        };
+        self.lazy = None;
+        self.drop_part();
+        if from_also {
+            self.set_prepared(None);
+        }
+        // (its redo made ahead is the live chunks' at the preparation: the
+        // lazy redo is the branch's)
+        self.give_pre(std::mem::take(&mut p.pre));
+        let at = |c: u32| at(c).expect("every chunk was looked up above");
+        let mut in_branch = vec![false; lr.len()];
+        let mut redo: Vec<(u32, ChunkPtr)> = Vec::with_capacity(p.cs.len() + extra.len());
+        let mut copies: Vec<(u32, ChunkPtr)> = Vec::with_capacity(lr.len() + extra.len());
+        for (i, &c) in p.cs.iter().enumerate() {
+            let j = at(c);
+            in_branch[j] = true;
+            redo.push(lr[j]);
+            copies.push((c, p.buf[i * CHUNK_WORDS..].as_ptr() as *mut u64));
+        }
+        for &(c, q) in &extra {
+            let j = at(c);
+            in_branch[j] = true;
+            redo.push(lr[j]);
+            copies.push((c, q));
+        }
+        let mut free = vec![];
+        for (j, &(c, q)) in lr.iter().enumerate() {
+            if !in_branch[j] {
+                copies.push((c, q));
+                free.push(q);
+            }
+        }
+        self.copy_in(&copies);
+        for q in free {
+            self.slab.give(q);
+        }
+        let n_copies = copies.len();
+        drop(copies);
+        if p.buf.capacity() * 8 <= SPARE_MAX && p.buf.capacity() > self.spare.capacity() {
+            self.spare = p.buf;
+        }
+        let old_logs = self.logs.split_off(k);
+        let old_ids = self.ids.split_off(k);
+        self.ids.push(old_ids[0]);
+        self.logs.push(Log::default());
+        self.clear_saved();
+        if std::env::var_os("FLASHTEX_INCR_DEBUG").is_some() {
+            eprintln!(
+                "[arena] restore to {id} after the lazy reattach's target {target}: prepared ({}), \
+                 {n_copies} chunks in, redo {} chunks, {:.2} ms",
+                if from_also { "also" } else { "first" },
+                redo.len(),
+                t0.elapsed().as_secs_f64() * 1e3
+            );
+        }
+        Some(Ok(Branch {
+            ids: old_ids,
+            logs: old_logs,
+            redo,
+        }))
+    }
+
     /// The convergence jump (DESIGN.md §5.3): the live state equals the old
     /// run's state at `old`, and the newest checkpoint was taken there with
     /// nothing written since. Jump to the old run's latest state and keep its
     /// checkpoints from `old` on.
     fn converge(&mut self, branch: Branch, old: CheckpointId) -> Result<(), String> {
+        self.unnest();
         self.drop_part();
         self.set_also(None);
         let Some(j) = branch.ids.iter().position(|&x| x == old) else {
@@ -1733,6 +2280,7 @@ impl Core {
     /// run's latest state (the redo log) and its checkpoints back -- as if
     /// the restore had not happened.
     fn reattach(&mut self, branch: Branch) -> Result<(), String> {
+        self.unnest();
         self.reattach_lazy(branch)?;
         self.materialize();
         Ok(())
@@ -1743,6 +2291,7 @@ impl Core {
     /// `materialize`, or a `restore_branch` to the target takes the redo
     /// back.
     fn reattach_lazy(&mut self, branch: Branch) -> Result<(), String> {
+        self.unnest();
         self.materialize();
         self.drop_part();
         let t0 = std::time::Instant::now();
@@ -1958,6 +2507,7 @@ impl Core {
     /// its parts'), and `reattach`, which puts back a chain with fewer
     /// checkpoints.
     fn retain_branch(&mut self, b: &mut Branch, keep: &dyn Fn(CheckpointId) -> bool) {
+        self.unnest();
         let _m = crate::memstat::scope(crate::memstat::tag::LOG);
         let n = b.ids.len();
         let ids = std::mem::take(&mut b.ids);
@@ -1991,6 +2541,10 @@ impl Core {
         let _m = crate::memstat::scope(crate::memstat::tag::LOG);
         self.drop_part();
         self.set_also(None);
+        if self.nested.is_some() && self.nested == self.ids.last().copied() {
+            return self.drop_nested();
+        }
+        self.unnest();
         if self.ids.pop().is_none() {
             return;
         }
@@ -2023,18 +2577,61 @@ impl Core {
         self.logs.push(log);
     }
 
+    /// `drop_newest` of a nested checkpoint (`checkpoint_nested`): the log
+    /// before it is still open, holding the pre-image at its checkpoint of
+    /// every chunk written up to the nested one; the nested one's log holds
+    /// the pre-images at the nested checkpoint of the chunks written since,
+    /// which for a chunk the older log lacks are its pre-images at the older
+    /// checkpoint too. Those join the older log; the others go. The
+    /// barrier's flags become the older log's again.
+    fn drop_nested(&mut self) {
+        self.nested = None;
+        self.ids.pop();
+        let open = self.logs.pop().expect("a log per checkpoint");
+        self.clear_saved();
+        let mut prev = self
+            .logs
+            .pop()
+            .expect("a nested checkpoint has one before it");
+        debug_assert!(
+            prev.deltas.is_empty(),
+            "the log before a nested checkpoint is open"
+        );
+        for &(c, _) in &prev.entries {
+            self.saved()[c as usize] = 1;
+        }
+        for (c, p) in open.entries {
+            if self.saved()[c as usize] != 0 {
+                self.slab.give(p);
+            } else {
+                self.saved()[c as usize] = 1;
+                prev.entries.push((c, p));
+            }
+        }
+        self.logs.push(prev);
+    }
+
     /// Drop every checkpoint `keep` rejects, except the newest, merging each
     /// dropped log into its predecessor (the older value of a word wins).
-    fn retain(&mut self, keep: &dyn Fn(CheckpointId) -> bool) {
+    /// `retain`, which stops early, between two merges, where `stop` says
+    /// so (asked after each merge): every checkpoint not yet looked at
+    /// stays, as if `keep` had kept it. Whether it went through.
+    fn retain(
+        &mut self,
+        keep: &dyn Fn(CheckpointId) -> bool,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> bool {
         let _m = crate::memstat::scope(crate::memstat::tag::LOG);
+        self.unnest();
         let n = self.ids.len();
         let ids = std::mem::take(&mut self.ids);
         let logs = std::mem::take(&mut self.logs);
         let mut out_ids = Vec::with_capacity(n);
         let mut out_logs: Vec<Log> = Vec::with_capacity(n);
+        let mut stopped = false;
         for (i, (id, log)) in ids.into_iter().zip(logs).enumerate() {
             let sealed = |l: &Log| l.entries.is_empty();
-            if i + 1 == n || keep(id) {
+            if stopped || i + 1 == n || keep(id) {
                 out_ids.push(id);
                 out_logs.push(log);
             } else if let Some(dst) = out_logs.last_mut() {
@@ -2048,6 +2645,7 @@ impl Core {
                 self.sealed_bytes += merged.sealed_bytes();
                 self.sealed_bytes -= dst.sealed_bytes() + log.sealed_bytes();
                 *dst = merged;
+                stopped = stop();
             } else {
                 // the oldest checkpoint goes: its log with it
                 self.free_log(log);
@@ -2055,6 +2653,7 @@ impl Core {
         }
         self.ids = out_ids;
         self.logs = out_logs;
+        !stopped
     }
 }
 
@@ -2289,6 +2888,9 @@ impl Arena {
             lazy: None,
             also: None,
             no_pre: false,
+            via: None,
+            nested: None,
+            prep_logs: 0,
         });
         Arena {
             core: Box::into_raw(core),
@@ -2357,6 +2959,13 @@ impl Arena {
     /// Whether a lazy reattach waits, and its target.
     pub fn lazy_target(&self) -> Option<CheckpointId> {
         self.core().lazy.as_ref().map(|l| l.target)
+    }
+
+    /// Whether a lazy reattach waits and `restore_branch(id)` takes it as
+    /// it is (`Core::restores_lazily`): the target or a checkpoint before
+    /// it, or one after it that a prepared restore covers.
+    pub fn restores_lazily(&self, id: CheckpointId) -> bool {
+        self.core().restores_lazily(id)
     }
 
     /// Make a lazy reattach whole, if one waits.
@@ -2613,6 +3222,21 @@ impl Arena {
         self.rewrite_from(from, &offs, &|i, _| words[i].1, "set_from")
     }
 
+    /// Put `f` of each copy of the 8-byte word at `off` in its place, in
+    /// the state at checkpoint `from`, at every later checkpoint of the live
+    /// chain and in the live state, as `set_from` puts a value and `or_from`
+    /// adds bits (a scalar of a convergence's, `history`: a level that only
+    /// rises, raised from `from` on; `f` rewrites its slot and keeps its
+    /// padding). Returns how many copies changed.
+    pub fn map_from(
+        &mut self,
+        from: CheckpointId,
+        off: usize,
+        f: &dyn Fn(u64) -> u64,
+    ) -> Result<usize, String> {
+        self.rewrite_from(from, &[off], &|_, v| f(v), "map_from")
+    }
+
     /// `or_from` and `set_from`: every copy of word `offs[i]` from `from`
     /// on, and the live word, becomes `f(i, itself)`.
     fn rewrite_from(
@@ -2623,6 +3247,8 @@ impl Arena {
         what: &str,
     ) -> Result<usize, String> {
         let core = self.core_mut();
+        // (a nested checkpoint's open log is sealed first: `Core::unnest`)
+        core.unnest();
         for (i, &off) in offs.iter().enumerate() {
             if !off.is_multiple_of(8) || off + 8 > core.bytes {
                 return Err(format!("{what}: word {off} outside the space"));
@@ -2791,12 +3417,24 @@ impl Arena {
         self.core_mut().checkpoint()
     }
 
+    /// A checkpoint to be dropped again soon (`drop_newest`): see
+    /// `Core::checkpoint_nested`.
+    pub fn checkpoint_nested(&mut self) -> CheckpointId {
+        self.core_mut().checkpoint_nested()
+    }
+
     pub fn checkpoint_ids(&self) -> &[CheckpointId] {
         &self.core().ids
     }
 
     pub fn restore_discard(&mut self, id: CheckpointId) -> Result<(), String> {
         self.core_mut().restore_discard(id)
+    }
+
+    /// The next `restore_branch` will be followed by one to `h` (a
+    /// READ-REVALIDATE compile's `P2`): `Core::restore_by_way_of`.
+    pub fn restore_via(&mut self, h: CheckpointId) {
+        self.core_lazy().via = Some(h);
     }
 
     pub fn restore_branch(&mut self, id: CheckpointId) -> Result<Branch, String> {
@@ -2814,6 +3452,32 @@ impl Arena {
     /// restore after the one `prepare_restore` prepares.
     pub fn prepare_also(&mut self, id: CheckpointId, stop: &mut dyn FnMut() -> bool) -> bool {
         self.core_mut().prepare_also(id, stop)
+    }
+
+    /// `prepare_restore(id)` and `prepare_also(then)`, in one pass through
+    /// the logs when `then` is after `id` in the chain (`PartPrep::second`);
+    /// whether each was prepared.
+    pub fn prepare_restores(
+        &mut self,
+        id: CheckpointId,
+        then: CheckpointId,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> (bool, bool) {
+        let c = self.core_mut();
+        match (c.index_of(id), c.index_of(then)) {
+            (Some(k), Some(k2)) if k2 > k => {
+                let ok = c.prepare_restore_then(id, Some(then), stop);
+                (ok, ok && c.also.as_ref().is_some_and(|a| a.id == then))
+            }
+            _ => {
+                let ok = c.prepare_restore(id, stop);
+                let also = ok && c.prepare_also(then, stop);
+                if !ok {
+                    c.set_also(None);
+                }
+                (ok, also)
+            }
+        }
     }
 
     /// Drop the second prepared restore, if any.
@@ -2838,7 +3502,18 @@ impl Arena {
     }
 
     pub fn retain(&mut self, keep: &dyn Fn(CheckpointId) -> bool) {
-        self.core_mut().retain(keep)
+        self.core_mut().retain(keep, &mut || false);
+    }
+
+    /// [`Arena::retain`], stopped between two merges where `stop` says so
+    /// (asked after each): the checkpoints not yet looked at all stay.
+    /// Whether it went through.
+    pub fn retain_until(
+        &mut self,
+        keep: &dyn Fn(CheckpointId) -> bool,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        self.core_mut().retain(keep, stop)
     }
 
     /// Drop the newest checkpoint, which `retain` keeps, as if it had never
@@ -2882,6 +3557,7 @@ impl Arena {
     pub fn forget_checkpoints(&mut self) {
         self.old_cache.borrow_mut().at.clear();
         let core = self.core_mut();
+        core.nested = None;
         let logs = std::mem::take(&mut core.logs);
         for log in logs {
             core.free_log(log);
@@ -3431,6 +4107,8 @@ impl Arena {
                     + p.seen.capacity() * 8
                     + p.done.capacity() * MASK_WORDS * 8
                     + p.pre.iter().filter(|d| !d.is_null()).count() * CHUNK_BYTES
+                    + p.cs2.capacity() * 4
+                    + p.buf2.as_ref().map_or(0, |b| b.capacity() * 8)
             });
         vec![
             ("space_reserved", c.bytes as i64),
@@ -4134,7 +4812,7 @@ mod tests {
                 out.extend_from_slice(&hi.to_le_bytes()[..HALF_LEN[th]]);
             }
         };
-        for n in [0usize, 1, 2, 3, 127, 128] {
+        for n in [0usize, 1, 2, 3, 4, 5, 63, 64, 65, 127, 128] {
             for start in [0usize, 5, 333] {
                 let chunk = &vals[start..start + n];
                 let mut bytes = vec![9u8; 3];
@@ -4166,6 +4844,15 @@ mod tests {
                     assert_eq!(dst[k], want, "n {n} start {start} word {k}");
                 }
             }
+        }
+        // every length up to 300, appended one after another to one vector
+        // (spare capacity left by the one before: lane BEAMER's unzeroed stores)
+        let (mut bytes, mut want) = (vec![], vec![]);
+        for n in 0..300usize {
+            let chunk = &vals[n * 7..n * 7 + n];
+            pack_words(chunk, &mut bytes);
+            reference(chunk, &mut want);
+            assert_eq!(bytes, want, "appended n {n}");
         }
         // scattered masks, both mask words, only the second needed
         let mask = [0x8000_0000_0000_0011u64, 0x0100_0000_0000_8001];
@@ -4567,6 +5254,89 @@ mod tests {
         assert_eq!(a.core().slab.live, live0, "a stopped one holds nothing");
     }
 
+    /// `prepare_restores`: both restores of a revalidation worked out in
+    /// one pass through the logs after the second target (lane speed-3),
+    /// each exactly what rewinding gives, each restore equal to a plain one;
+    /// stopped at each question in turn and gone on with, the same; a
+    /// second target before the first is prepared on its own, as before.
+    #[test]
+    fn a_revalidations_two_restores_are_prepared_in_one_pass() {
+        let (mut a, mut arr) = space(400_000);
+        scribble(&mut arr, 3, 20_000);
+        let mut ids = vec![];
+        let mut copies = vec![];
+        for k in 0..150u64 {
+            ids.push(a.checkpoint());
+            copies.push(arr.to_vec());
+            scribble(&mut arr, 300 + k, 400);
+        }
+        let n = ids.len();
+        let after = |m: usize| {
+            let mut k = 0usize;
+            move || {
+                k += 1;
+                k > m
+            }
+        };
+        for (round, (p0, p2, stops)) in [
+            (4usize, 6usize, 0usize),
+            (4, 140, 0),
+            (10, 75, 0),
+            (0, 149, 0),
+            (20, 90, 1),
+            (20, 90, 2),
+            (20, 90, 3),
+            (20, 90, 5),
+            (20, 90, 9),
+            (60, 61, 4),
+            (90, 20, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let logs0 = a.core().prep_logs;
+            // stopped `stops` times (at a later question each time), then
+            // gone on with to the end
+            let mut done = (false, false);
+            for m in 0..=stops {
+                let mut stop = after(if m == stops { usize::MAX } else { m });
+                done = a.prepare_restores(ids[p0], ids[p2], &mut stop);
+                if m < stops && done.0 {
+                    break;
+                }
+            }
+            assert_eq!(done, (true, true), "prepared ({p0}, {p2}, {stops})");
+            if p2 > p0 && stops == 0 {
+                assert_eq!(
+                    a.core().prep_logs - logs0,
+                    (n - p0) as u64,
+                    "one pass through the logs from {p0} on"
+                );
+            }
+            let k0 = a.core().index_of(ids[p0]).unwrap();
+            a.core().verify_prepared().unwrap();
+            let also = a.core().also.as_ref().unwrap();
+            assert!(also.pre.is_empty());
+            a.core()
+                .verify_prepared_use(also, a.core().index_of(ids[p2]).unwrap())
+                .unwrap();
+            let p = a.core().prepared.as_ref().unwrap();
+            a.core().verify_prepared_use(p, k0).unwrap();
+            // (written after the preparations: the open log grows)
+            scribble(&mut arr, 700 + round as u64, 200);
+            let end = arr.to_vec();
+            let br = a.restore_branch(ids[p0]).unwrap();
+            assert!(arr[..] == copies[p0][..], "restore to {p0}");
+            scribble(&mut arr, 800 + round as u64, 1000);
+            a.reattach(br).unwrap();
+            assert!(arr[..] == end[..], "reattached");
+            let br = a.restore_branch(ids[p2]).unwrap();
+            assert!(arr[..] == copies[p2][..], "second restore to {p2}");
+            a.converge(br, ids[p2]).unwrap();
+            assert!(arr[..] == end[..], "jump back from {p2}");
+        }
+    }
+
     /// `or_from`: the bits are in the word at the checkpoint named and at
     /// every later one, and in the live state, and nowhere before.
     #[test]
@@ -4788,6 +5558,127 @@ mod tests {
         }
     }
 
+    /// A restore to a checkpoint before a lazy reattach's target
+    /// (`restore_before_lazy`, typing's READ-REVALIDATE `P0` after a compile
+    /// abandoned at `P2`) leaves what the plain restore leaves: that state,
+    /// its checkpoints, a branch whose redo reattaches and converges to the
+    /// old run's end; and the target's state kept as the second prepared
+    /// restore, which the restore there after the reattach uses.
+    #[test]
+    fn a_restore_before_a_lazy_target_is_a_restore() {
+        let (mut a, mut arr) = space(200_000);
+        scribble(&mut arr, 1, 5000);
+        let mut ids = vec![];
+        let mut copies = vec![];
+        for k in 0..12 {
+            ids.push(a.checkpoint());
+            copies.push(arr.to_vec());
+            scribble(&mut arr, 100 + k, 3000);
+            a.write_through(0, &[k as u8 + 1; 64]);
+        }
+        let end = arr.to_vec();
+        let new_run = |a: &mut Arena, arr: &mut Arr<u64>, s: u64| {
+            scribble(arr, 900 + s, 4000);
+            a.checkpoint();
+            scribble(arr, 950 + s, 4000);
+            a.checkpoint();
+            scribble(arr, 990 + s, 100);
+        };
+        for (p0, p2, whole) in [
+            (0usize, 1usize, false),
+            (4, 7, false),
+            (8, 11, true),
+            (0, 11, false),
+            (4, 7, true),
+        ] {
+            // the compile that came first: restored to P2, abandoned lazily
+            let br = a.restore_branch(ids[p2]).unwrap();
+            new_run(&mut a, &mut arr, p2 as u64);
+            a.reattach_lazy(br).unwrap();
+            assert_eq!(a.lazy_target(), Some(ids[p2]));
+            // this one: P0, without making the reattach whole
+            let br = a.restore_branch(ids[p0]).unwrap();
+            assert_eq!(a.lazy_target(), None);
+            assert!(arr[..] == copies[p0][..], "restored to {p0} before {p2}");
+            assert_eq!(a.checkpoint_ids(), &ids[..=p0]);
+            assert!(a
+                .core()
+                .also
+                .as_ref()
+                .is_some_and(|p| p.id == ids[p2] && p.pre.is_empty()));
+            new_run(&mut a, &mut arr, 20 + p0 as u64);
+            // the comparison held: back to the old run, and on to P2, from
+            // the lazy reattach (`restore_after_lazy`) or made whole first
+            a.reattach_lazy(br).unwrap();
+            assert_eq!(a.checkpoint_ids(), &ids[..]);
+            if whole {
+                a.materialize();
+                assert!(
+                    arr[..] == end[..],
+                    "the branch reattaches to the end from {p0}"
+                );
+                let also = a.core().also.as_ref().unwrap();
+                a.core().verify_prepared_use(also, p2).unwrap();
+            }
+            let br = a.restore_branch(ids[p2]).unwrap();
+            assert_eq!(a.lazy_target(), None);
+            assert_eq!(a.checkpoint_ids(), &ids[..=p2]);
+            assert!(a.core().also.is_none(), "the second restore took it");
+            assert!(arr[..] == copies[p2][..], "the second restore, to {p2}");
+            new_run(&mut a, &mut arr, 40 + p2 as u64);
+            a.reattach(br).unwrap();
+            assert!(arr[..] == end[..]);
+            // the second restore's branch converges to the old run's end
+            let br = a.restore_branch(ids[p2]).unwrap();
+            new_run(&mut a, &mut arr, 50 + p2 as u64);
+            a.reattach_lazy(br).unwrap();
+            let br = a.restore_branch(ids[p0]).unwrap();
+            new_run(&mut a, &mut arr, 55 + p0 as u64);
+            a.reattach_lazy(br).unwrap();
+            let br = a.restore_branch(ids[p2]).unwrap();
+            assert!(
+                arr[..] == copies[p2][..],
+                "the second restore, to {p2}, again"
+            );
+            a.converge(br, ids[p2]).unwrap();
+            assert!(arr[..] == end[..], "converged at {p2} to the end");
+            assert_eq!(a.checkpoint_ids(), &ids[..]);
+            // a branch made so converges to the old run's end
+            let br = a.restore_branch(ids[p2]).unwrap();
+            new_run(&mut a, &mut arr, 60 + p2 as u64);
+            a.reattach_lazy(br).unwrap();
+            let br = a.restore_branch(ids[p0]).unwrap();
+            assert!(arr[..] == copies[p0][..]);
+            a.converge(br, ids[p0]).unwrap();
+            assert!(arr[..] == end[..], "converged at {p0} to the end");
+            assert_eq!(a.checkpoint_ids(), &ids[..]);
+            assert_eq!(a.read(0, 64), vec![12u8; 64], "the old run's scalars");
+            // nothing prepared, the second target named (`restore_via`):
+            // by way of P2, which the second restore then copies in
+            a.core_mut().set_prepared(None);
+            a.restore_via(ids[p2]);
+            let br = a.restore_branch(ids[p0]).unwrap();
+            assert!(arr[..] == copies[p0][..], "restored to {p0} by way of {p2}");
+            assert_eq!(a.checkpoint_ids(), &ids[..=p0]);
+            assert!(a.core().also.as_ref().is_some_and(|p| p.id == ids[p2]));
+            new_run(&mut a, &mut arr, 70 + p0 as u64);
+            a.reattach_lazy(br).unwrap();
+            let br = a.restore_branch(ids[p2]).unwrap();
+            assert!(a.core().also.is_none(), "the second restore took it");
+            assert!(
+                arr[..] == copies[p2][..],
+                "the second restore, to {p2}, by way of"
+            );
+            new_run(&mut a, &mut arr, 80 + p2 as u64);
+            a.reattach(br).unwrap();
+            assert!(arr[..] == end[..]);
+        }
+        for (i, &id) in ids.iter().enumerate().rev() {
+            a.restore_discard(id).unwrap();
+            assert!(arr[..] == copies[i][..], "restore {i} afterwards");
+        }
+    }
+
     #[test]
     fn straddling_elements_are_saved_whole() {
         #[derive(Clone, Copy, PartialEq, Debug)]
@@ -4865,6 +5756,50 @@ mod tests {
         }
     }
 
+    /// A retention stopped after a few merges keeps every checkpoint it had
+    /// not looked at yet, each of which (and each kept) restores exactly;
+    /// going on later finishes what one whole retention does.
+    #[test]
+    fn a_stopped_retain_keeps_the_rest_exact() {
+        let (mut a, mut arr) = space(100_000);
+        let mut ids = vec![];
+        let mut copies = vec![];
+        for k in 0..12 {
+            ids.push(a.checkpoint());
+            copies.push(arr.to_vec());
+            scribble(&mut arr, 7 + k, 2000);
+        }
+        let keep = |id: CheckpointId| id.is_multiple_of(3);
+        let mut merges = 0;
+        assert!(!a.retain_until(&keep, &mut || {
+            merges += 1;
+            merges == 2
+        }));
+        // the first two dropped ones merged, all after them still there
+        let dropped: Vec<_> = ids.iter().copied().filter(|&id| !keep(id)).collect();
+        let gone = &dropped[..2];
+        let have = a.checkpoint_ids().to_vec();
+        for &id in &ids {
+            assert_eq!(have.contains(&id), !gone.contains(&id), "{id}");
+        }
+        for (i, &id) in ids.iter().enumerate() {
+            if have.contains(&id) {
+                let br = a.restore_branch(id).unwrap();
+                assert!(arr[..] == copies[i][..], "kept {id}");
+                a.converge(br, id).unwrap();
+            }
+        }
+        assert!(a.retain_until(&keep, &mut || false));
+        let last = *ids.last().unwrap();
+        for &id in &ids {
+            assert_eq!(
+                a.checkpoint_ids().contains(&id),
+                keep(id) || id == last,
+                "{id}"
+            );
+        }
+    }
+
     #[test]
     fn sealed_logs_hold_only_changed_words() {
         let (mut a, mut arr) = space(100_000);
@@ -4907,6 +5842,168 @@ mod tests {
         // the last one: plain memory again
         a.drop_newest();
         assert!(a.checkpoint_ids().is_empty());
+    }
+
+    /// The intrinsics verifier's checks (#2141): a nested checkpoint, the
+    /// normal path, a restore to it, the replay, a view of it, its drop.
+    /// The older checkpoint stays exact, its log open, and a nested drop
+    /// leaves the state a plain checkpoint's drop leaves at every point.
+    #[test]
+    fn nested_checkpoints_drop_as_plain_ones() {
+        let (mut a, mut arr) = space(100_000);
+        let (mut b, mut brr) = space(100_000);
+        scribble(&mut arr, 3, 20_000);
+        scribble(&mut brr, 3, 20_000);
+        let p = a.checkpoint();
+        let q = b.checkpoint();
+        let at_p = arr.to_vec();
+        for k in 0..6 {
+            scribble(&mut arr, 10 + k, 1500);
+            scribble(&mut brr, 10 + k, 1500);
+            let c = a.checkpoint_nested();
+            let d = b.checkpoint();
+            let at_c = arr.to_vec();
+            scribble(&mut arr, 100 + k, 800);
+            scribble(&mut brr, 100 + k, 800);
+            a.restore_discard(c).unwrap();
+            b.restore_discard(d).unwrap();
+            assert!(arr[..] == at_c[..], "check {k}: restored to the nested one");
+            scribble(&mut arr, 200 + k, 300);
+            scribble(&mut brr, 200 + k, 300);
+            // views of either checkpoint, the older one's log still open
+            for (id, want) in [(c, &at_c), (p, &at_p)] {
+                let v = a.view_at(id).unwrap();
+                let start = arr.as_ptr() as usize - a.bytes().as_ptr() as usize;
+                for e in (0..arr.len()).step_by(61) {
+                    let off = start + e * 8;
+                    let w = &v.chunk(off >> CHUNK_SHIFT)[off & (CHUNK_BYTES - 1)..][..8];
+                    assert_eq!(u64::from_le_bytes(w.try_into().unwrap()), want[e]);
+                }
+            }
+            a.drop_newest();
+            b.drop_newest();
+            assert_eq!(a.checkpoint_ids(), &[p]);
+            assert_eq!(b.checkpoint_ids(), &[q]);
+            // the plain drop's log leaves out the chunks the seal found
+            // unchanged; the nested one keeps their (equal) pre-images
+            let x: std::collections::BTreeSet<u32> = a.open_log_chunks().into_iter().collect();
+            let y: std::collections::BTreeSet<u32> = b.open_log_chunks().into_iter().collect();
+            assert!(
+                x.is_superset(&y),
+                "check {k}: the chunks the open log holds"
+            );
+            let (va, vb) = (a.view_at(p).unwrap(), b.view_at(q).unwrap());
+            for c in 0..a.chunks() {
+                assert!(
+                    va.chunk(c) == vb.chunk(c),
+                    "check {k}: chunk {c} at the older checkpoint"
+                );
+            }
+        }
+        assert!(arr[..] == brr[..]);
+        a.restore_discard(p).unwrap();
+        b.restore_discard(q).unwrap();
+        assert!(arr[..] == at_p[..]);
+        assert!(brr[..] == at_p[..]);
+    }
+
+    /// A nested checkpoint, then anything else that changes the
+    /// checkpoints: the open log it left is sealed first, as a plain
+    /// checkpoint would have, and every state stays restorable.
+    #[test]
+    fn a_nested_checkpoint_seals_when_others_follow() {
+        let (mut a, mut arr) = space(100_000);
+        scribble(&mut arr, 7, 20_000);
+        let p = a.checkpoint();
+        let at_p = arr.to_vec();
+        scribble(&mut arr, 8, 2000);
+        let c = a.checkpoint_nested();
+        let at_c = arr.to_vec();
+        scribble(&mut arr, 9, 2000);
+        // a page checkpoint in the middle of a check
+        let e = a.checkpoint();
+        let at_e = arr.to_vec();
+        scribble(&mut arr, 10, 2000);
+        a.restore_discard(e).unwrap();
+        assert!(arr[..] == at_e[..]);
+        a.restore_discard(c).unwrap();
+        assert!(arr[..] == at_c[..]);
+        scribble(&mut arr, 11, 500);
+        a.drop_newest();
+        assert_eq!(a.checkpoint_ids(), &[p]);
+        a.restore_discard(p).unwrap();
+        assert!(arr[..] == at_p[..]);
+        // retain, a restore to an older one, and a branch, while nested
+        scribble(&mut arr, 12, 2000);
+        let q = a.checkpoint();
+        let at_q = arr.to_vec();
+        scribble(&mut arr, 13, 2000);
+        let c = a.checkpoint_nested();
+        scribble(&mut arr, 14, 2000);
+        a.retain(&|id| id != q);
+        assert_eq!(a.checkpoint_ids(), &[p, c]);
+        a.restore_discard(p).unwrap();
+        assert!(arr[..] == at_p[..]);
+        scribble(&mut arr, 15, 2000);
+        let c = a.checkpoint_nested();
+        let at_c = arr.to_vec();
+        scribble(&mut arr, 16, 2000);
+        let br = a.restore_branch(p).unwrap();
+        assert!(arr[..] == at_p[..]);
+        a.reattach(br).unwrap();
+        a.restore_discard(c).unwrap();
+        assert!(arr[..] == at_c[..]);
+        let _ = at_q;
+    }
+
+    /// The flags a nested drop leaves (REVIEW-A on #2181): a restore
+    /// prepared before a check and used after it, and a plain checkpoint
+    /// (a seal) after it, each against a twin whose checks take plain
+    /// checkpoints. Both spaces restore exactly, to every checkpoint.
+    #[test]
+    fn a_nested_drop_leaves_the_flags_a_plain_one_does() {
+        let (mut a, mut arr) = space(100_000);
+        let (mut b, mut brr) = space(100_000);
+        let check = |a: &mut Arena, arr: &mut Arr<u64>, nested: bool, k: u64| {
+            let c = if nested {
+                a.checkpoint_nested()
+            } else {
+                a.checkpoint()
+            };
+            let at_c = arr.to_vec();
+            scribble(arr, 300 + k, 700);
+            a.restore_discard(c).unwrap();
+            assert!(arr[..] == at_c[..], "check {k}");
+            scribble(arr, 400 + k, 300);
+            a.drop_newest();
+        };
+        for (s, v, nested) in [(&mut a, &mut arr, true), (&mut b, &mut brr, false)] {
+            scribble(v, 3, 20_000);
+            let p = s.checkpoint();
+            let at_p = v.to_vec();
+            scribble(v, 4, 2000);
+            // a restore to p worked out ahead, then checks, then the restore
+            assert!(s.prepare_restore(p, &mut || false));
+            for k in 0..3 {
+                check(s, v, nested, k);
+                scribble(v, 20 + k, 500);
+            }
+            let br = s.restore_branch(p).unwrap();
+            assert!(v[..] == at_p[..], "nested {nested}: the prepared restore");
+            s.reattach(br).unwrap();
+            // a seal right after a check
+            check(s, v, nested, 10);
+            let q = s.checkpoint();
+            let at_q = v.to_vec();
+            scribble(v, 30, 2000);
+            check(s, v, nested, 11);
+            scribble(v, 31, 2000);
+            s.restore_discard(q).unwrap();
+            assert!(v[..] == at_q[..], "nested {nested}: the seal after a check");
+            s.restore_discard(p).unwrap();
+            assert!(v[..] == at_p[..], "nested {nested}: back to p");
+        }
+        assert!(arr[..] == brr[..]);
     }
 
     #[test]

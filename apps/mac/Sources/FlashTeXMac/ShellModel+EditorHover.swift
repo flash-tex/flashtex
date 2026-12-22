@@ -17,11 +17,19 @@ extension ShellModel {
         guard let root = project.projectRoot else {
             return EditorIntelligence.HoverContext(otherDocuments: others, canProbeFiles: false)
         }
-        return EditorIntelligence.HoverContext(otherDocuments: others, canProbeFiles: true) { path in
+        var context = EditorIntelligence.HoverContext(otherDocuments: others, canProbeFiles: true) { path in
             guard case .file(let url) = ProjectDocuments.rootedFile(path, under: root) else { return false }
             var isDirectory: ObjCBool = false
             return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && !isDirectory.boolValue
         }
+        // Asked only on a miss in the open documents (#2741), and answered
+        // from the cache: a stat per file, never a read of the whole tree on
+        // the main thread; a cold cache is filled in the background for the
+        // next hover (ShellModel+UnopenedTree.swift).
+        context.unopenedDocuments = { [weak self] in
+            self?.unopenedTreeDocuments(coldReads: false).map { EditorIntelligence.HoverContext.Document(path: $0.path, text: $0.text) } ?? []
+        }
+        return context
     }
 
     /// What `\cite{` completion reads `.bib` records from without the helper
@@ -35,6 +43,14 @@ extension ShellModel {
         var docs = [BibScanner.Sources.Document(path: activePath, text: activeText)]
         docs += documents.filter { $0.path != activePath }.map { BibScanner.Sources.Document(path: $0.path, text: $0.text) }
         return BibScanner.Sources(projectRoot: project.projectRoot, declaredPaths: documentKinds.bibliographyPaths, documents: docs)
+    }
+
+    /// What `\ref{`/`\cref{` completion reads labels from (ProjectLabels.swift):
+    /// the project's include tree, entry first, and the other open buffers.
+    func labelSources() -> ProjectLabels.Sources {
+        ProjectLabels.Sources(projectRoot: project.projectRoot, paths: [project.entryPath] + chrome.closure.paths,
+                              documents: documents.filter { $0.path != activePath }.map { .init(path: $0.path, text: $0.text) },
+                              activePath: activePath)
     }
 
     /// The project's package and class files, as paths: the open members

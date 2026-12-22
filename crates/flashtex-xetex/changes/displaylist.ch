@@ -20,7 +20,14 @@
 %   position, not that of the paragraph's end.
 % * |dl_token_begin| and |dl_token_end| around the allocations that never
 %   become part of a list TeX ships (|back_input|'s token, the condition
-%   stack's node).
+%   stack's node, the characters of a \csname or \ifcsname name, the token
+%   lists |str_toks_cat| and |the_toks| make). A token's cell becomes a
+%   node only by being freed and allocated again, which notes it then, so
+%   its entry is never read (nothing reads a token's entry: |dl_copy|,
+%   |dl_hyph_begin| and |dl_node| read nodes' entries).
+% * |dl_native_char| as the main loop collects a character of a native
+%   word: whether it was read from the file's line itself, and where (a
+%   native word's characters are then given their own columns).
 % * |dl_node(p)| as |hlist_out| and |vlist_out| output node |p|: the
 %   writer notes where the XDV stream is at that moment, so that what is
 %   drawn from there on is attributed to |p|.
@@ -72,6 +79,57 @@ if cur_tok<right_brace_limit then
 @y
 dl_token_begin; p:=get_avail; dl_token_end; info(p):=cur_tok;
 if cur_tok<right_brace_limit then
+@z
+
+@x xetex.web l.9124 - \csname: the name's characters are not nodes to note
+begin r:=get_avail; p:=r; {head of the list of characters}
+b:=is_in_csname; is_in_csname:=true;
+repeat get_x_token;
+if cur_cs=0 then store_new_token(cur_tok);
+@y
+begin dl_token_begin; r:=get_avail; dl_token_end;
+p:=r; {head of the list of characters}
+b:=is_in_csname; is_in_csname:=true;
+repeat get_x_token;
+if cur_cs=0 then
+  begin dl_token_begin; store_new_token(cur_tok); dl_token_end;
+  end;
+@z
+
+@x xetex.web l.10917 - str_toks_cat: the tokens of a string are not nodes to note
+p:=temp_head; link(p):=null; k:=b;
+while k<pool_ptr do
+@y
+p:=temp_head; link(p):=null; k:=b; dl_token_begin;
+while k<pool_ptr do
+@z
+
+@x xetex.web l.10934 - str_toks_cat: the tokens of a string are not nodes to note
+pool_ptr:=b; str_toks_cat:=p;
+@y
+dl_token_end; pool_ptr:=b; str_toks_cat:=p;
+@z
+
+@x xetex.web l.10971 - the_toks: a copied token list is not a node to note
+begin p:=temp_head; link(p):=null;
+if cur_val_level=ident_val then store_new_token(cs_token_flag+cur_val)
+else if cur_val<>null then
+  begin r:=link(cur_val); {do not copy the reference count}
+  while r<>null do
+    begin fast_store_new_token(info(r)); r:=link(r);
+    end;
+  end;
+the_toks:=p;
+@y
+begin p:=temp_head; link(p):=null; dl_token_begin;
+if cur_val_level=ident_val then store_new_token(cs_token_flag+cur_val)
+else if cur_val<>null then
+  begin r:=link(cur_val); {do not copy the reference count}
+  while r<>null do
+    begin fast_store_new_token(info(r)); r:=link(r);
+    end;
+  end;
+dl_token_end; the_toks:=p;
 @z
 
 @x xetex.web l.11817 - the condition stack's node is not a node to note
@@ -133,11 +191,34 @@ done1: end
 done1: dl_hyph_end; end
 @z
 
+@x xetex.web l.24400 - main_control: a native word's character read
+collect_native:
+  adjust_space_factor;
+@y
+collect_native:
+  dl_native_char; adjust_space_factor;
+@z
+
 @x xetex.web l.30087 - hpack: a merged native word keeps the first fragment's place
       pp:=new_native_word_node(native_font(p), total_chars); { make new node for merged word }
 @y
       pp:=new_native_word_node(native_font(p), total_chars); { make new node for merged word }
       dl_copy(pp,p);
+@z
+
+@x xetex.web l.32796 - \ifcsname: the name's characters are not nodes to note
+if_cs_code:begin n:=get_avail; p:=n; {head of the list of characters}
+  e:=is_in_csname; is_in_csname:=true;
+  repeat get_x_token;
+  if cur_cs=0 then store_new_token(cur_tok);
+@y
+if_cs_code:begin dl_token_begin; n:=get_avail; dl_token_end;
+  p:=n; {head of the list of characters}
+  e:=is_in_csname; is_in_csname:=true;
+  repeat get_x_token;
+  if cur_cs=0 then
+    begin dl_token_begin; store_new_token(cur_tok); dl_token_end;
+    end;
 @z
 
 @x xetex.web l.34414 - new sections at the end of part 54
@@ -154,6 +235,7 @@ procedure dl_hyph_begin(@!p:pointer); external;
 procedure dl_hyph_end; external;
 procedure dl_token_begin; external;
 procedure dl_token_end; external;
+procedure dl_native_char; external;
 
 @* \[55] Index.
 @z

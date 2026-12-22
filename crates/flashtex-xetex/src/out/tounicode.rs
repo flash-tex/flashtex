@@ -644,7 +644,7 @@ const MAC_GLYPH_ORDER: [&[u8]; 258] = [
 /// `tt_read_post_table`'s names: format 1 the standard ones, format 2 its
 /// own; formats 2.5, 3 and 4 none. `None` for a format 2 table xdvipdfmx
 /// refuses (an index past its names).
-fn post_names(post: &[u8]) -> Option<Vec<Option<Vec<u8>>>> {
+pub fn post_names(post: &[u8]) -> Option<Vec<Option<Vec<u8>>>> {
     let ver = rd32(post, 0)?;
     if ver == 0x0001_0000 {
         return Some(MAC_GLYPH_ORDER.iter().map(|n| Some(n.to_vec())).collect());
@@ -965,13 +965,18 @@ pub fn cmap_stream(name: &[u8], map: &BTreeMap<u16, Vec<char>>, two_byte: bool) 
         "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
     });
     if two_byte {
-        // the top table: a second-level table for each high byte in use
-        for hi in 0..256u16 {
-            let tbl: Vec<Option<&Vec<u8>>> =
-                (0..256u16).map(|lo| vals.get(&(hi << 8 | lo))).collect();
-            if tbl.iter().any(Option::is_some) {
-                w.write_map(&tbl, Some(hi as u8));
+        // the top table: a second-level table for each high byte in use,
+        // in order. (cmap_write.c also checks for a flush after each high
+        // byte not in use; nothing was written since the last check, so
+        // that check never flushes.)
+        let mut his: Vec<u16> = vals.keys().map(|&code| code >> 8).collect();
+        his.dedup();
+        for hi in his {
+            let mut tbl: Vec<Option<&Vec<u8>>> = vec![None; 256];
+            for (&code, v) in vals.range(hi << 8..=(hi << 8 | 0xFF)) {
+                tbl[(code & 0xFF) as usize] = Some(v);
             }
+            w.write_map(&tbl, Some(hi as u8));
             w.flush_if_full();
         }
     } else {

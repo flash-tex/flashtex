@@ -256,6 +256,24 @@ final class ProjectScaffoldTests: XCTestCase {
         return root
     }
 
+    /// #2718: a caret inside a word or an argument (vim's block caret on the
+    /// `t` of `\input{chapters/part}`) split it; the reference now goes to
+    /// the end of that line.
+    func testNewFileInsertsAtALineBoundaryNeverInsideAWord() async throws {
+        let m = model()
+        _ = try openProject(m)
+        let text = m.activeText
+        let inside = (text as NSString).range(of: "Main.").location + 2 // "Ma|in."
+        m.caretUTF16 = inside
+        _ = await m.project.newFile("sections/extra", insertReference: true)
+        let edit = try XCTUnwrap(m.pendingEdit)
+        XCTAssertEqual(edit.nsRange, NSRange(location: (text as NSString).range(of: "Main.").upperBound, length: 0), "the end of the caret's line")
+        XCTAssertEqual((m.activeText as NSString).replacingCharacters(in: edit.nsRange, with: edit.text),
+                       "\\begin{document}\nMain.\n\\input{sections/extra}\n\\end{document}\n")
+        let t = "ab\ncd\n"
+        XCTAssertEqual([0, 1, 2, 3, 4, 5, 6].map { NewFilePath.lineBoundary(in: t, atByte: $0) }, [0, 2, 2, 3, 5, 5, 6])
+    }
+
     func testNewFileWritesOpensAndInsertsInputAtTheCaret() async throws {
         let m = model()
         let root = try openProject(m)
@@ -339,6 +357,7 @@ final class ProjectScaffoldTests: XCTestCase {
         await expect(m.project.createMissingInclude("chapters/two", from: "main.tex"), .created(path: "chapters/two.tex"))
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("chapters/two.tex"), encoding: .utf8), "")
         XCTAssertEqual(m.documents.map(\.path), ["main.tex", "chapters/two.tex"])
+        XCTAssertEqual(m.activePath, "chapters/two.tex", "#2714: the created file is the active tab")
         guard m.project.listing.count > 1 else { return XCTFail("expected more than one listing entry, got \(m.project.listing.count)") }
         XCTAssertEqual(m.project.listing[1].role, .included(from: "main.tex"))
         XCTAssertEqual(m.project.discoverClosure().nodes.map(\.state), [.open])

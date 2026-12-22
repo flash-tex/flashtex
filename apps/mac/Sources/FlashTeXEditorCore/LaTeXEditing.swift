@@ -50,6 +50,109 @@ public enum LaTeXEditing {
         return stack
     }
 
+    /// Units lexed and searched by the last `innermostOpenEnvironment` (tests: bounded work).
+    nonisolated(unsafe) public private(set) static var lastInnermostWork = (lexed: 0, searched: 0)
+
+    /// `openEnvironments(in:beforeByte:).last?.name` at UTF-16 `caret`
+    /// (`utf8Offset`'s byte), read backwards from the caret only as far as
+    /// that environment's `\begin`, not from the start of the document (the
+    /// Return key on an `\item` line of a 3 MB book transcoded and scanned
+    /// all of it: 70 ms). The scan has no state across lines (no comments,
+    /// no verbatim; every token ends on its line), so each line lexes alone,
+    /// and per name the stack's last open `\begin` is the last one before
+    /// the caret where the same-name uses after it do not close it: counting
+    /// `\end`s backwards, the first `\begin` reached with none left over.
+    /// Only lines holding `\begin{` or `\end{` are lexed (literal searches
+    /// in windows growing backwards).
+    public static func innermostOpenEnvironment(in text: NSString, beforeUTF16 caret: Int) -> String? {
+        let n = text.length
+        let caret = min(max(caret, 0), n)
+        if caret > 0, caret < n, UTF16.isLeadSurrogate(text.character(at: caret - 1)), UTF16.isTrailSurrogate(text.character(at: caret)) {
+            let string = text as String // `utf8Offset` has no byte inside a pair: as the whole-buffer scan answers
+            return utf8Offset(of: caret, in: string).flatMap { openEnvironments(in: string, beforeByte: $0).last?.name }
+        }
+        var lexed = 0, searched = 0
+        defer { lastInnermostWork = (lexed, searched) }
+        let newline = CharacterSet(charactersIn: "\n")
+        func lineStart(_ p: Int) -> Int {
+            guard p > 0 else { return 0 }
+            let r = text.rangeOfCharacter(from: newline, options: .backwards, range: NSRange(location: 0, length: p))
+            return r.location == NSNotFound ? 0 : r.location + 1
+        }
+        func lineEnd(_ p: Int) -> Int {
+            guard p < n else { return n }
+            let r = text.rangeOfCharacter(from: newline, range: NSRange(location: p, length: n - p))
+            return r.location == NSNotFound ? n : r.location
+        }
+        /// `openEnvironments`' tokens that start in `from..<limit` (a line or
+        /// its part before the caret), in order.
+        func uses(from: Int, limit: Int) -> [(isBegin: Bool, name: String)] {
+            let end = lineEnd(from)
+            guard end > from else { return [] }
+            var buffer = [unichar](repeating: 0, count: end - from)
+            buffer.withUnsafeMutableBufferPointer { text.getCharacters($0.baseAddress!, range: NSRange(location: from, length: end - from)) }
+            lexed += end - from
+            func at(_ i: Int) -> unichar { i < end ? buffer[i - from] : 0x0A }
+            func isLetter(_ c: unichar) -> Bool { (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A) }
+            var out: [(Bool, String)] = []
+            var i = from
+            while i < limit {
+                guard at(i) == 0x5C else { i += 1; continue }
+                let nameStart = i + 1
+                var j = nameStart
+                while j < end, isLetter(at(j)) { j += 1 }
+                guard j > nameStart else { i = j + 1; continue } // control symbol: the unit after `\` is skipped
+                let isBegin = j - nameStart == 5 && at(nameStart) == 0x62 && at(nameStart + 1) == 0x65 && at(nameStart + 2) == 0x67
+                    && at(nameStart + 3) == 0x69 && at(nameStart + 4) == 0x6E
+                let isEnd = j - nameStart == 3 && at(nameStart) == 0x65 && at(nameStart + 1) == 0x6E && at(nameStart + 2) == 0x64
+                if isBegin || isEnd, j < end, at(j) == 0x7B {
+                    var k = j + 1
+                    while k < end, at(k) != 0x7D, at(k) != 0x7B, at(k) != 0x5C { k += 1 }
+                    if k < end, at(k) == 0x7D {
+                        out.append((isBegin, text.substring(with: NSRange(location: j + 1, length: k - j - 1))))
+                        j = k + 1
+                    }
+                }
+                i = j
+            }
+            return out
+        }
+        var unclosed: [String: Int] = [:] // `\end`s after the reading point not yet matched, per name
+        func visit(_ line: [(isBegin: Bool, name: String)]) -> String? {
+            for u in line.reversed() {
+                if !u.isBegin { unclosed[u.name, default: 0] += 1; continue }
+                let c = unclosed[u.name, default: 0]
+                if c == 0 { return u.name }
+                unclosed[u.name] = c - 1
+            }
+            return nil
+        }
+        let first = lineStart(caret)
+        if let name = visit(uses(from: first, limit: caret)) { return name }
+        var hi = first
+        var width = 4096
+        while hi > 0 {
+            let lo = lineStart(max(0, hi - width))
+            var starts = Set<Int>()
+            for literal in ["\\begin{", "\\end{"] {
+                var from = lo
+                while from < hi {
+                    let r = text.range(of: literal, options: .literal, range: NSRange(location: from, length: hi - from))
+                    searched += (r.location == NSNotFound ? hi : NSMaxRange(r)) - from
+                    guard r.location != NSNotFound else { break }
+                    starts.insert(lineStart(r.location))
+                    from = NSMaxRange(r)
+                }
+            }
+            for s in starts.sorted(by: >) {
+                if let name = visit(uses(from: s, limit: lineEnd(s) + 1)) { return name }
+            }
+            hi = lo
+            width *= 2
+        }
+        return nil
+    }
+
     @inline(__always) static func isAsciiLetter(_ c: UInt8) -> Bool { (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A) }
 
     /// UTF-8 offset of a UTF-16 caret, or nil when out of range or inside a
@@ -83,8 +186,12 @@ public enum LaTeXEditing {
     /// Inside an environment whose template is a command, Return on a line
     /// that starts with that command and has content after it repeats the
     /// template (the next `\item`); on a bare `\item` line it just breaks.
+    /// `native`, when the caller keeps one, is the same text as a native
+    /// String: the `\begin`/`\end` counts then search its UTF-8 bytes
+    /// (`memmem`, under a millisecond at 3 MB) instead of the storage
+    /// (two 7 ms Foundation searches on a bridged buffer).
     public static func newline(in text: NSString, caret: Int, indentUnit: String, closeEnvironments: Bool,
-                               rules: EnvironmentEditingRules = .conventional) -> NewlineInsertion {
+                               rules: EnvironmentEditingRules = .conventional, native: String? = nil) -> NewlineInsertion {
         let caret = max(0, min(caret, text.length))
         var lineStart = caret
         while lineStart > 0, text.character(at: lineStart - 1) != 0x0A { lineStart -= 1 }
@@ -110,7 +217,7 @@ public enum LaTeXEditing {
         let caretOffset = insertion.utf16.count - template.utf16.count + EnvironmentEditingRules.caretOffset(in: template)
         var closed: String?
         if closeEnvironments, lineIsDone,
-           occurrences(of: "\\begin{\(env)}", in: text) > occurrences(of: "\\end{\(env)}", in: text) {
+           count("\\begin{\(env)}", in: text, native: native) > count("\\end{\(env)}", in: text, native: native) {
             insertion += "\n" + indent + "\\end{\(env)}"
             closed = env
         }
@@ -128,9 +235,13 @@ public enum LaTeXEditing {
                                             rules: EnvironmentEditingRules) -> String? {
         let body = prefix.drop { $0 == " " || $0 == "\t" }
         guard body.hasPrefix("\\") else { return nil }
-        let string = text as String
-        let enclosing = utf8Offset(of: caret, in: string)
-            .flatMap { openEnvironments(in: string, beforeByte: $0).last?.name }
+        // Only a line that starts with `\item` or with a rule's template
+        // command can continue; any other (`\section{…}`) never needs the
+        // enclosing environment, a scan back through the document.
+        guard body.hasPrefix("\\item") || rules.rules.contains(where: { rule in EnvironmentEditingRules.command(of: rule.newLine).map { body.hasPrefix($0) } ?? false }) else {
+            return nil
+        }
+        let enclosing = innermostOpenEnvironment(in: text, beforeUTF16: caret)
         let template = enclosing.map(rules.newLineText(in:)) ?? ""
         if let command = EnvironmentEditingRules.command(of: template), hasContent(after: command, in: body) {
             // The optional-argument form (`\item[term] text`) continues as
@@ -250,7 +361,38 @@ public enum LaTeXEditing {
         return CommentToggle(range: range, replacement: out, selection: selection)
     }
 
+    /// `occurrences(of: needle, in: text)`, read from `native` (the same
+    /// text) when there is one and `needle` is ASCII. Exact: an ASCII
+    /// needle's matches are runs of ASCII units, the same bytes in UTF-8,
+    /// and both searches take the leftmost match and continue after it.
+    public static func count(_ needle: String, in text: NSString, native: String?) -> Int {
+        guard var native, needle.utf8.allSatisfy({ $0 < 0x80 }) else { return occurrences(of: needle, in: text) }
+        let n = Array(needle.utf8)
+        return native.withUTF8 { (hay: UnsafeBufferPointer<UInt8>) -> Int in
+            count(n, in: hay)
+        }
+    }
+
+    private static func count(_ n: [UInt8], in hay: UnsafeBufferPointer<UInt8>) -> Int {
+        guard let base = hay.baseAddress, !n.isEmpty else { return 0 }
+        return n.withUnsafeBufferPointer { (nb: UnsafeBufferPointer<UInt8>) -> Int in
+            var found = 0
+            var at = 0
+            while at + nb.count <= hay.count {
+                guard let hit = memmem(UnsafeRawPointer(base + at), hay.count - at, UnsafeRawPointer(nb.baseAddress!), nb.count) else { break }
+                found += 1
+                at = UnsafeRawPointer(hit) - UnsafeRawPointer(base) + nb.count
+            }
+            return found
+        }
+    }
+
+    /// Calls of `occurrences(of:in:)`, the Foundation search over the whole
+    /// text (tests: a Return in the editor makes none).
+    nonisolated(unsafe) public static var foundationCounts = 0
+
     public static func occurrences(of needle: String, in text: NSString) -> Int {
+        foundationCounts += 1
         var count = 0
         var search = NSRange(location: 0, length: text.length)
         while true {

@@ -59,7 +59,9 @@ extension EngineV3Session {
               view.pageShowsCurrent(page),
               let size = pageSize(page), let image = view.installedImage(page), size.width > 0 else { return nil }
         let pad = MathPreviewView.cropPadding
-        let rect = box.insetBy(dx: -pad, dy: -pad).intersection(CGRect(origin: .zero, size: size))
+        // The bitmap shows the page turned by its `/Rotate`: so does the crop.
+        let shown = pages[page]?.shownRect(box) ?? box
+        let rect = shown.insetBy(dx: -pad, dy: -pad).intersection(CGRect(origin: .zero, size: size))
         let ppp = Double(image.width) / Double(size.width)
         let pixel = CGRect(x: rect.minX * ppp, y: rect.minY * ppp, width: rect.width * ppp, height: rect.height * ppp).integral
             .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
@@ -94,7 +96,7 @@ extension HoverController {
     /// hover popover is ever on screen. Call in place of `present(_:in:)`
     /// when the position is inside an inline formula.
     func presentMathPreview(_ image: CGImage, range: NSRange, in tv: NSTextView) {
-        presentContent(NSHostingController(rootView: MathPreviewView(image: image)), range: range, in: tv)
+        presentContent(Self.fittedHost(MathPreviewView(image: image)), range: range, in: tv)
         recordMathPreview(range)
     }
 }

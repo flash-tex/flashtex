@@ -63,14 +63,16 @@ extension EngineV3Session {
     }
 
     /// Forward search for a line's spans: the first page with a glyph of
-    /// them. Only pages whose glyphs carry one of the spans are indexed
-    /// (caret follow runs this after every recompile).
+    /// them, and the box of those it draws on the page (a covered beamer
+    /// overlay's are drawn off it: `DL3SourceIndex.onPage`). Only pages
+    /// whose glyphs carry one of the spans are indexed (caret follow runs
+    /// this after every recompile).
     func place(spans: Set<UInt32>, col: Int?) -> EngineV3Place? {
         guard !spans.isEmpty else { return nil }
         for i in 0 ..< pageCount where pageMayShow(i, spans: spans) {
             guard let ix = sourceIndex(page: i) else { continue }
             let gs = ix.glyphs(of: spans, col: col)
-            if let box = DL3SourceIndex.box(gs) { return EngineV3Place(page: i, rect: box) }
+            if let box = ix.target(gs) { return EngineV3Place(page: i, rect: box) }
         }
         return nil
     }
@@ -79,6 +81,30 @@ extension EngineV3Session {
     func place(path: String, byte: Int, in text: String) -> EngineV3Place? {
         let (line, col) = Self.lineAndColumn(byte: byte, in: text)
         return place(path: path, line: line, col: col)
+    }
+
+    /// Forward search as SyncTeX answers it (`synctex view`, what Skim and
+    /// TeXShop show): the caret's line and column when the line has glyphs;
+    /// else the nearest line of the same file that has, the next line before
+    /// the previous one at the same distance (no column then). A beamer
+    /// frame's body is read as a macro argument, so every glyph of the frame
+    /// is recorded against its `\end{frame}` line: a caret in the body maps
+    /// to that line's slide, as SyncTeX's does (#2599). Reveal Caret and
+    /// caret follow; `place(path:line:col:)` stays exact.
+    func forwardSearch(path: String, byte: Int, in text: String) -> EngineV3Place? {
+        let (line, col) = Self.lineAndColumn(byte: byte, in: text)
+        let ids = sourceMap.fileIDs { self.projectPath(ofEngineFile: $0) == path }
+        guard !ids.isEmpty else { return nil }
+        if let p = place(spans: sourceMap.spans(line: line, files: ids), col: col) { return p }
+        let last = EditorDiagnostics.newlines(before: text.utf8.count, in: text).0 + 1
+        var d = 1
+        while line + d <= last || line - d >= 1 {
+            for l in [line + d, line - d] where l >= 1 && l <= last {
+                if let p = place(spans: sourceMap.spans(line: l, files: ids), col: nil) { return p }
+            }
+            d += 1
+        }
+        return nil
     }
 
     /// Reverse search: the source of the glyph under `point` (page points) of page `i`.
@@ -100,7 +126,7 @@ extension ShellModel {
     /// The caret in the engine-v3 preview (CaretFollow's target): the glyph
     /// at the caret's column on the first page that shows its line.
     func engineV3CaretTarget() -> CaretFollow.Target? {
-        guard let byte = caretByte, let place = engineV3.place(path: activePath, byte: byte, in: activeText) else { return nil }
+        guard let byte = caretByte, let place = engineV3.forwardSearch(path: activePath, byte: byte, in: activeText) else { return nil }
         return CaretFollow.Target(page: place.page, rect: place.rect)
     }
 

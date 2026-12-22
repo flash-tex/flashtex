@@ -35,9 +35,13 @@ text says so.
   Compile, the command palette, *Focus Preview on This Chapter*, the *Dark
   preview* switch, Fit Width, Fit Page, the zoom buttons, Export PDF and the
   Captures toggle.
+- Each project has its own window, named for its entry file and project
+  folder (`main.tex — thesis`) in the *Window* menu, the tab bar of merged
+  windows, Mission Control and ⌘\` cycling.
 - **Problems panel** (bottom, ⌘⇧M) and the **status bar** (where the caret
-  is, the last note, a live word count — click it for a per-section
-  breakdown popover, "M of N words" while there is a selection — the
+  is, the last note, a live word count of the whole document — the entry
+  file and every file it includes, open in a tab or not — click it for a
+  per-section breakdown popover, "M of N words" while there is a selection — the
   keystroke-to-page latency, the mode item (Classic or Unicode; see
   *Compiling*), and problem counts — click the counts to toggle the panel;
   *View › Show Preview Debug Status* adds the editor revision).
@@ -259,8 +263,9 @@ without leaving the app, or open an existing `.tex` file.
   auto-indents and closes `\begin{env}` with the matching `\end{env}`.
 - **Find** (⌘F / ⌘⌥F): AppKit's native find bar in the source editor —
   incremental search as you type, with a Replace row (⌘⌥F) whose replacements
-  are one undoable edit. Find Next/Previous have no key equivalent (Return /
-  Shift-Return in the find bar's own field do the same); **⌘E** sets the
+  are one undoable edit. **⌘G** / **⌘⇧G** find the next / previous match,
+  from the find bar's field or from the text (Return / Shift-Return in the
+  find bar's own field do the same); **⌘E** sets the
   current selection as the search string, **⌘J** re-centers it in view. The
   find bar searches the active file only.
 - **Environments**: a caret on `\begin{X}` or `\end{X}` highlights both ends
@@ -285,11 +290,13 @@ without leaving the app, or open an existing `.tex` file.
 - **Go to definition** (⌘-click a `\foo`, or ⌃⌘J): selects the
   `\newcommand`/`\renewcommand`/`\def`/`\let`/`\DeclareMathOperator`/
   `\NewDocumentCommand` (for `\begin{X}`: `\newenvironment`/`\newtheorem`)
-  definition in whichever open document holds it. Hovering a user command
+  definition in whichever open document holds it, else in a file the
+  document includes (`\input`/`\include`), which opens as a tab. Hovering a user command
   peeks its definition body under the standard documentation.
 - **Go to symbol** (⌘⇧T): a fuzzy picker over every heading, environment and
-  label of the open documents; Return goes there.
-- **Rename symbol** (⌥⇧R, *Navigate › Rename Symbol…*): with the caret on a
+  label of the open documents and the files they include (an unopened one
+  opens as a tab); Return goes there.
+- **Rename symbol** (⌘⇧R, *Navigate › Rename Symbol…*): with the caret on a
   `\label{key}` or any `\ref`/`\eqref`/`\pageref`/`\autoref`/`\cref` use of it,
   or on a command defined by `\newcommand`/`\def`, *Plan Rename* lists the
   occurrences per open document (word-boundary aware — `\foo` never touches
@@ -569,6 +576,7 @@ you trust.
 | Show completion list (off disables both automatic-while-typing and explicit ⌃Space / Esc completion) | on |
 | Vim keybindings (also View › Toggle Vim Keybindings, ⌃⌘V) | off |
 | Preview follows the caret while you edit | on |
+| Highlight the caret's line in the preview | on |
 | Environments tab: indent inside environments the table does not name; per environment, whether the body is indented and what each new line starts with (add your own rows; *Conventional Rules* restores the shipped set) | everything indented except `document`; `\item ` in lists |
 | Capture conversion: provider (None / xAI), key in Keychain, model | xAI (no-op until a key is added) |
 | Check for updates automatically (once a day after launch; only speaks up when a newer release exists) | off |
@@ -598,16 +606,17 @@ you trust.
 | Tab / ⇧Tab | Otherwise: indent / outdent the touched line(s) |
 | ⌘⇧Space | Signature help for the command whose argument the caret is in |
 | ⌘F / ⌘⌥F | Find… / Find and Replace… (native find bar in the editor) |
+| ⌘G / ⌘⇧G | Find next / previous match of the find bar's search |
 | ⌘E / ⌘J | Use selection for Find / jump to (center) the current selection |
 | ⌘/ | Comment or uncomment the selected lines |
 | ⌘-click / ⌘⇧D | Go to matching `\label`↔`\ref`, `\begin`↔`\end`, open `\input` file |
 | ⌘-click / ⌃⌘J | Go to definition of a `\newcommand`/`\def`/`\DeclareMathOperator`/`\newenvironment` symbol |
-| ⌘⇧T | Go to symbol… (fuzzy picker over headings, environments and labels of the open documents) |
+| ⌘⇧T | Go to symbol… (fuzzy picker over headings, environments and labels of the open and included documents) |
 | ⌘⇧A | Select environment (innermost `\begin`…`\end` around the caret; again widens) |
 | ⌘⇧W | Wrap selection in environment… |
 | ⌘⇧B / ⌘I / ⌘U | Bold / emphasize / underline: wrap the selection in `\textbf{}` / `\emph{}` / `\underline{}` (`\mathbf` / `\mathit` in math mode) |
 | ⌘⌥W | Wrap selection in command… |
-| ⌥⇧R | Rename symbol (`\label` key or user command, across the open documents) |
+| ⌘⇧R | Rename symbol (`\label` key or user command, across the open documents) |
 | ⌘⇧] / ⌘⇧[ | Next / previous diagnostic |
 | ⌘⌥] / ⌘⌥[ | Next / previous occurrence within the selected Problems group |
 | ⌘⇧M | Toggle Problems panel |
@@ -622,7 +631,7 @@ you trust.
 | Edit › Open Capture Proposal… | Open a capture proposal file (review sheet; Return approves) |
 | ⌘⇧I | Toggle the Captures inspector (iPad captures, proposals, Insert at caret) |
 | ⌘⇧U | Submit sample capture… (PNG/JPEG through the bridge) |
-| ⌘⇧G | Convert the latest received capture |
+| ⌘⌥G | Convert the latest received capture |
 | Edit › Restore Discarded Buffer | Bring back text discarded when opening another file |
 | File › Resolve On-Disk Conflict… / Reload From Disk… / Restore Unsaved Snapshot… | File-state recovery (see *Projects*) |
 | View › Show Preview Debug Status | Status word and display-list identity in the preview header |

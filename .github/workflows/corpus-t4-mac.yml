@@ -4,7 +4,7 @@
 #
 # WHY A WORKFLOW OF ITS OWN. A board names one oracle (DESIGN §8). The NixOS
 # PC's T4 (nightly.yml, corpus-t4) is measured against another TeX Live
-# snapshot (LaTeX 2026-06-01), so a Mac board cannot use it, and
+# snapshot (LaTeX 2026-11-01 since the re-pin), so a Mac board cannot use it, and
 # scoreboard.py now marks any T4 run whose texlive.tlpdb or pdftex binary is
 # not the board's own INVALID. This job measures the same corpus, the same way
 # (tools/parity/nightly.py, 50 shards), on the board's Mac.
@@ -262,3 +262,16 @@ jobs:
               echo "pruning $d/$x"; rm -rf "${d:?}/$x"
             done
           done
+
+  # The job above needs a self-hosted runner. Without one it is skipped, and
+  # a run that measured nothing would end green; this job says so (#2116).
+  corpus-t4-mac-not-run:
+    name: "T4 nightly-5k not run (no self-hosted Mac)"
+    if: ${{ vars.FLASHTEX_SELFHOSTED_MAC != '1' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: say that nothing ran
+        run: |
+          echo "::warning::T4 nightly-5k on the heavy Mac did not run: FLASHTEX_SELFHOSTED_MAC is not 1, so no runner can take it; nothing was measured"
+          echo "T4 nightly-5k on the heavy Mac did not run: FLASHTEX_SELFHOSTED_MAC is not 1, so no runner can take it; nothing was measured." >> "$GITHUB_STEP_SUMMARY"

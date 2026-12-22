@@ -150,7 +150,9 @@ enum DocumentStatistics {
     /// One pass over `text`'s UTF-8 bytes. ASCII structural characters
     /// (`\ % $ { }`) are matched a byte at a time; everything else (including
     /// multibyte UTF-8 continuation/lead bytes) is treated as ordinary word
-    /// content, so accented/CJK text is counted without decoding scalars.
+    /// content, so accented text is counted without decoding scalars. Only
+    /// three- and four-byte sequences are decoded, to count Chinese and
+    /// Japanese per character (`wordsIn`).
     private final class Scanner {
         private struct Scope { var restoreBucket: Bucket; var endsTitleCapture: Bool; var level: Int? = nil }
 
@@ -203,12 +205,63 @@ enum DocumentStatistics {
 
         private func wordsIn(_ range: Range<Int>) -> Int {
             var count = 0, inWord = false
-            for k in range {
-                let w = isWordByte(bytes[k])
+            var k = range.lowerBound
+            while k < range.upperBound {
+                let b = bytes[k]
+                // A three- or four-byte sequence may be Chinese, Japanese
+                // or Korean: each ideograph, kana, hangul letter and CJK
+                // punctuation mark is a word, as texcount counts them
+                // (#2701), since Chinese and Japanese are written without
+                // spaces.
+                if b >= 0xE0, let (scalar, length) = scalar(at: k, before: range.upperBound) {
+                    k += length
+                    switch Self.cjkClass(scalar) {
+                    case .character: count += 1; inWord = false
+                    case .punctuation: inWord = false
+                    case nil: if !inWord { count += 1 }; inWord = true
+                    }
+                    continue
+                }
+                let w = isWordByte(b)
                 if w, !inWord { count += 1 }
                 inWord = w
+                k += 1
             }
             return count
+        }
+
+        /// The scalar a three- or four-byte UTF-8 sequence at `k` encodes.
+        private func scalar(at k: Int, before end: Int) -> (UInt32, Int)? {
+            let b = bytes[k]
+            let length = b >= 0xF0 ? 4 : 3
+            guard b < 0xF8, k + length <= end else { return nil }
+            var value = UInt32(b) & (length == 4 ? 0x07 : 0x0F)
+            for j in 1..<length {
+                let c = bytes[k + j]
+                guard c & 0xC0 == 0x80 else { return nil }
+                value = value << 6 | UInt32(c & 0x3F)
+            }
+            return (value, length)
+        }
+
+        private enum CJKClass { case character, punctuation }
+
+        /// texcount's classes (`texcount -utf8`, checked against TeX Live
+        /// 2026's texcount): Han, kana, hangul and the CJK symbols block
+        /// count one word each; the ideographic space and full-width ASCII
+        /// punctuation (`！`, `（`) separate words without counting.
+        private static func cjkClass(_ v: UInt32) -> CJKClass? {
+            switch v {
+            case 0x3000, 0xFF01...0xFF0F, 0xFF1A...0xFF20, 0xFF3B...0xFF40, 0xFF5B...0xFF65:
+                return .punctuation
+            case 0x1100...0x11FF, 0x3130...0x318F, 0xA960...0xA97F, 0xAC00...0xD7FF, // hangul jamo and syllables
+                 0x3001...0x303F, // CJK symbols and punctuation (、。「」〜〇)
+                 0x3040...0x30FF, 0x31F0...0x31FF, 0xFF66...0xFF9F, // hiragana, katakana, half-width katakana
+                 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x3FFFF: // Han ideographs
+                return .character
+            default:
+                return nil
+            }
         }
 
         // MARK: counting
@@ -394,7 +447,8 @@ enum DocumentStatistics {
 
 // MARK: - ShellModel integration (debounced, off-main-thread)
 
-/// Owns the last computed `DocumentStatistics` for the open document set and
+/// Owns the last computed `DocumentStatistics` for the project — the entry
+/// document and every file it includes, open or not (#2797) — and
 /// recomputes it in the background, coalescing bursts of edits with a
 /// debounce: a keystroke calls `scheduleUpdate`, which cancels
 /// any pending timer and starts a new one; only the timer that survives
@@ -405,6 +459,8 @@ enum DocumentStatistics {
 final class WordCountModel {
     private(set) var total: DocumentStatistics.Counts?
     private(set) var sections: [DocumentStatistics.SectionBreakdown] = []
+    /// How many files the last published count covers (the entry plus its includes).
+    private(set) var documentCount: Int?
     /// Wall time of the last background scan, in milliseconds (perf evidence / manual QA only).
     private(set) var lastScanMs: Double?
 
@@ -500,11 +556,42 @@ final class WordCountModel {
 
     /// Schedules a rescan of `documents` after `debounceInterval`, replacing any not-yet-run scan.
     func scheduleUpdate(documents: [RuntimeV1.Document]) {
+        schedule {
+            let snapshot = documents.map { (path: $0.path, text: $0.text) }
+            return { snapshot }
+        }
+    }
+
+    /// Schedules a rescan of the project `inputs` describes when the debounce
+    /// fires (nil: nothing to scan): the entry and its whole include closure
+    /// (`ProjectDocuments.closureTexts`), so the count is the compiled
+    /// document's and does not depend on which tabs are open. The closure is
+    /// found and unopened files are read in the background scan.
+    func scheduleUpdate(project inputs: @escaping @MainActor () -> ProjectDocuments.DiscoveryInputs?) {
+        schedule {
+            guard let project = inputs() else { return nil }
+            return { ProjectDocuments.closureTexts(project) }
+        }
+    }
+
+    /// Replaces any not-yet-run scan with one of what `source` gives when the
+    /// debounce fires. The texts are read then, not now: a scheduled scan
+    /// held each text it was given until it ran or was replaced, and the
+    /// dispatch queue keeps a cancelled item until its deadline, so while
+    /// typing every scheduled text stayed alive for 300 ms. The editor reuses
+    /// a text a few keys old as the next one's buffer
+    /// (`EditorTextShadow.Spares`) only if nothing else holds it: each held
+    /// text cost a copy of the whole buffer on a later key.
+    private func schedule(_ source: @escaping @MainActor () -> (@Sendable () -> [(path: String, text: String)])?) {
         debounce?.cancel()
         generation += 1
         let gen = generation
-        let snapshot = documents.map { (path: $0.path, text: $0.text) }
-        let item = DispatchWorkItem { [weak self] in self?.recompute(snapshot, generation: gen) }
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let load = source() else { return }
+                self?.recompute(loading: load, generation: gen)
+            }
+        }
         debounce = item
         if Self.debounceInterval == 0 {
             item.perform()
@@ -526,15 +613,20 @@ final class WordCountModel {
     /// going through `DispatchWorkItem`, whose `cancel()`/`perform()` would
     /// otherwise make a superseded call a no-op before it ever gets here.
     func recompute(_ documents: [(path: String, text: String)], generation gen: Int) {
+        recompute(loading: { documents }, generation: gen)
+    }
+
+    func recompute(loading load: @escaping @Sendable () -> [(path: String, text: String)], generation gen: Int) {
         recomputeExecutor { [weak self] in
             let start = DispatchTime.now()
-            let result = DocumentStatistics.analyze(documents: documents)
+            let result = DocumentStatistics.analyze(documents: load())
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
             Task { @MainActor [weak self] in
                 defer { self?.onRecomputeSettled?() }
                 guard let self, gen == self.generation else { return } // superseded by a later edit
                 self.total = result.total
                 self.sections = result.sections
+                if self.documentCount != result.documentCount { self.documentCount = result.documentCount }
                 self.lastScanMs = ms
             }
         }

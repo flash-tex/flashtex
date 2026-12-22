@@ -42,6 +42,17 @@ extern "C" {
         version: *const c_char,
         size: c_int,
     ) -> c_int;
+    #[allow(clippy::too_many_arguments)]
+    fn z_deflateInit2_(
+        strm: *mut ZStream,
+        level: c_int,
+        method: c_int,
+        window_bits: c_int,
+        mem_level: c_int,
+        strategy: c_int,
+        version: *const c_char,
+        size: c_int,
+    ) -> c_int;
     fn z_deflate(strm: *mut ZStream, flush: c_int) -> c_int;
     fn z_deflateReset(strm: *mut ZStream) -> c_int;
     fn z_deflateEnd(strm: *mut ZStream) -> c_int;
@@ -59,6 +70,19 @@ mod unlinked {
         panic!("TeX Live's zlib is not linked into this build (see build.rs)")
     }
     pub unsafe fn z_deflateInit_(_: *mut ZStream, _: c_int, _: *const c_char, _: c_int) -> c_int {
+        missing()
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn z_deflateInit2_(
+        _: *mut ZStream,
+        _: c_int,
+        _: c_int,
+        _: c_int,
+        _: c_int,
+        _: c_int,
+        _: *const c_char,
+        _: c_int,
+    ) -> c_int {
         missing()
     }
     pub unsafe fn z_deflate(_: *mut ZStream, _: c_int) -> c_int {
@@ -110,6 +134,28 @@ impl ZStream {
             z_deflateInit_(
                 self,
                 level,
+                ZLIB_VERSION.as_ptr(),
+                std::mem::size_of::<ZStream>() as c_int,
+            )
+        }
+    }
+
+    /// `deflateInit2(strm, level, Z_DEFLATED, 15 + 16, 8,
+    /// Z_DEFAULT_STRATEGY)`: a gzip stream (RFC 1952), as zlib's `gzopen`
+    /// writes one (synctex.c's `.synctex.gz`).
+    pub fn deflate_init_gzip(&mut self, level: i32) -> c_int {
+        self.zalloc = std::ptr::null();
+        self.zfree = std::ptr::null();
+        self.opaque = std::ptr::null_mut();
+        // SAFETY: as `deflate_init`.
+        unsafe {
+            z_deflateInit2_(
+                self,
+                level,
+                8,
+                15 + 16,
+                8,
+                0,
                 ZLIB_VERSION.as_ptr(),
                 std::mem::size_of::<ZStream>() as c_int,
             )

@@ -8,15 +8,19 @@
 // with the change file crates/flashtex-engine/changes/filenames.ch
 // with the change file crates/flashtex-engine/changes/virtex.ch
 // with the change file crates/flashtex-engine/changes/web2c-hooks.ch
+// with the change file crates/flashtex-engine/changes/tex-mltex.ch
 // with the change file third_party/pdftex/web2c/tracingstacklevels.ch
 // with the change file third_party/pdftex/web2c/partoken-102.ch
 // with the change file third_party/pdftex/web2c/partoken.ch
 // with the change file third_party/pdftex/web2c/locnull-optimize.ch
 // with the change file third_party/pdftex/web2c/showstream.ch
-// with the change file crates/flashtex-engine/changes/enctex.ch
-// with the change file crates/flashtex-engine/changes/pool.ch
+// with the change file crates/flashtex-engine/changes/enctex1.ch
+// with the change file crates/flashtex-engine/changes/enctex-pdftex.ch
+// with the change file crates/flashtex-engine/changes/enctex2.ch
+// with the change file crates/flashtex-engine/changes/enctex-goto.ch
 // with the change file third_party/pdftex/web2c/unbalanced-braces.ch
 // with the change file crates/flashtex-engine/changes/synctex.ch
+// with the change file crates/flashtex-engine/changes/pdftex-mltex.ch
 // with the change file third_party/pdftex/web2c/char-warning-pdftex.ch
 // with the change file crates/flashtex-engine/changes/web2c-run.ch
 // with the change file crates/flashtex-engine/changes/checkpoint.ch
@@ -27,7 +31,9 @@
 // with the change file crates/flashtex-engine/changes/throughput.ch
 // with the change file crates/flashtex-engine/changes/lineshift.ch
 // with the change file crates/flashtex-engine/changes/fmtimage.ch
-// with the change file crates/flashtex-engine/changes/boxmemo.ch.
+// with the change file crates/flashtex-engine/changes/boxmemo.ch
+// with the change file crates/flashtex-engine/changes/lazyflush.ch
+// with the change file crates/flashtex-engine/changes/stackpeak.ch.
 // Regenerate with the command in tools/web2rust/README.md.
 #![allow(non_snake_case, non_camel_case_types, non_upper_case_globals)]
 #![allow(unused_parens, unused_mut, unused_variables, unused_assignments)]

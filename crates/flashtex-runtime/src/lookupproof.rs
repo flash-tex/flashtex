@@ -74,6 +74,9 @@ struct Proof {
     tries: Vec<String>,
     /// The directories kpathsea searches on disk, in order.
     listed: Vec<String>,
+    /// Directories an ls-R lists under a name tried (`LookupDirs::db_dirs`),
+    /// each to stay unreadable.
+    db_dirs: Vec<String>,
     /// kpathsea's answer.
     found: Option<String>,
     /// The answer's directory among `listed` (none: found in an `ls-R`
@@ -205,6 +208,7 @@ fn note_in(
             && p.found_in == found_in
             && p.tries == tries
             && p.listed == d.listed
+            && p.db_dirs == d.db_dirs
     }) {
         return;
     }
@@ -215,6 +219,7 @@ fn note_in(
             output_directory: output_directory.map(str::to_string),
             tries,
             listed: d.listed.clone(),
+            db_dirs: d.db_dirs.clone(),
             found: found.map(str::to_string),
             found_in,
         }),
@@ -389,6 +394,14 @@ impl Verifier {
             }
             deps.push((d.clone(), sig));
         }
+        for e in &p.db_dirs {
+            let entry = readable_dep(e);
+            let sig = dep_sig(&entry)?;
+            if sig.len != 0 {
+                return None;
+            }
+            deps.push((entry, sig));
+        }
         if let (Some(f), Some(_)) = (&p.found, &p.found_in) {
             let entry = readable_dep(f);
             let sig = dep_sig(&entry)?;
@@ -469,7 +482,7 @@ fn list(dir: &str) -> Option<Listing> {
 /// characters whose Unicode case folding gives ASCII letters folded too
 /// (a case-insensitive file system, APFS's, finds `\u{212A}` for `k`).
 /// Folding more than a file system does only makes a check fail.
-pub(crate) fn fold(name: &str) -> String {
+pub fn fold(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for c in name.chars() {
         match c {

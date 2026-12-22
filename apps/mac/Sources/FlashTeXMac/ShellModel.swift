@@ -15,6 +15,11 @@ final class ShellModel {
         var path: String
         var nsRange: NSRange
         var token = 0 // bump so the same range re-applies
+        /// A command whose purpose is the selection (Select Environment).
+        /// Every other one is a jump (a diagnostic, an outline row, reverse
+        /// sync, a restored tab): with vim on it leaves a caret at its start
+        /// in NORMAL mode, not a VISUAL selection that `u` would lowercase (#2718).
+        var selects = false
     }
 
     var documents: [RuntimeV1.Document] = [] {
@@ -91,6 +96,8 @@ final class ShellModel {
         }
     }
     @ObservationIgnored let engineV3 = EngineV3Session()
+    /// The include tree's unopened files, kept for the lookups (ShellModel+UnopenedTree.swift).
+    @ObservationIgnored let unopenedTree = UnopenedTreeCache()
     /// Where the `engine:` line goes each time a document opens (FLASHTEX_LOG;
     /// tests replace it): the label the attribution tools read (old-engine
     /// retirement plan #1236, stage S3r).
@@ -167,6 +174,11 @@ final class ShellModel {
         /// editor then tracks like an auto-inserted closer so typing `}` steps
         /// over it (SourceEditorView.applyPendingEdit → pendingClosers).
         var trackedCloser: Int? = nil
+        /// A collapsed caret here (post-edit UTF-16) instead of selecting
+        /// what the edit wrote: Rename Symbol's one edit spans its first to
+        /// its last occurrence, and selecting that left thousands of
+        /// characters selected (VISUAL in vim, #2726).
+        var caretAfter: Int? = nil
     }
     struct CaptureRefund: Equatable { var proposal: RuntimeV1.CaptureProposal; var anchorBefore: InsertionAnchor }
     var caretUTF16: Int = 0 {
@@ -216,6 +228,9 @@ final class ShellModel {
     var bridgeCaptures: [BridgeSession.Capture] = []
     var bridgeDestination: TransferV1.Anchor?
     private(set) var bridge: BridgeSession?
+    /// `attachBridge` has started an attach that has not finished yet (the
+    /// session is made in a task): `prepareCaptureInbox` starts no second one.
+    @ObservationIgnored var bridgeAttachPending = false
     /// Deadline for each `capture_status` during restart reconciliation.
     var bridgeStatusTimeout: TimeInterval = 15
 
@@ -307,6 +322,10 @@ final class ShellModel {
             MainActor.assumeIsolated { self?.scheduleChromeRefresh() }
         }
         if again { scheduleChromeRefresh() }
+        if chrome.onClosurePublished == nil {
+            chrome.onClosurePublished = { [weak self] in self?.keepUnopenedTreeWarm() }
+        }
+        keepUnopenedTreeWarm() // a closure made in this refresh (ShellModel+UnopenedTree.swift)
     }
 
     private func scheduleChromeRefresh() {
@@ -474,10 +493,15 @@ final class ShellModel {
         guard ProcessInfo.processInfo.environment["FLASHTEX_AUTOSAVE_MS"] == nil else { return false }
         return runningUnderXCTest
     }()
-    /// True under XCTest, whichever of the two variables the runner sets
-    /// (shared with `PreviewHUD.lingerSuppressed` / `ThinSplitViewController`).
+    /// True under XCTest. Xcode sets one of the two variables; `swift test`
+    /// sets neither (its `xctest` runner only loads the bundle), so the
+    /// XCTest class is asked for too, as `ThinSplitViewController.autosaveEnabled`
+    /// does. Without it every autosave timer ran live under `swift test`: a
+    /// deferred pass retried on its own after 2 s and restarted the helper
+    /// under the very save a test was waiting for.
     nonisolated static let runningUnderXCTest = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         || ProcessInfo.processInfo.environment["XCTestSessionIdentifier"] != nil
+        || NSClassFromString("XCTestCase") != nil
     /// Revision the editor buffer corresponds to. Bumps on every edit so the
     /// UI can say when the preview's source ranges no longer match the buffer.
     private(set) var editorRevision = 1
@@ -541,9 +565,18 @@ final class ShellModel {
     /// reports its rows, so there is nothing to carry over.
     func diagnosticReport(for path: String, currentText: String) -> EditorDiagnostics.Report {
         guard let source = markSource else { return .empty }
+        // What of the rows a report for `path` reads, once per result and
+        // path: at each key only that is rebased, not every row of the
+        // result (a long book's thousands: lane app-stall, 2026-12-12).
+        let plan: EditorDiagnostics.PathPlan
+        if let c = markPlanCache, c.revision == engineV3MarksRevision, c.path == path { plan = c.plan } else {
+            plan = EditorDiagnostics.plan(for: source.result, path: path)
+            markPlanCache = (engineV3MarksRevision, path, plan)
+        }
         return EditorDiagnostics.report(for: source.result, resultID: source.id, path: path,
-                                        compiledText: compiledDocuments[path], currentText: currentText)
+                                        compiledText: compiledDocuments[path], currentText: currentText, plan: plan)
     }
+    @ObservationIgnored private var markPlanCache: (revision: Int, path: String, plan: EditorDiagnostics.PathPlan)?
     @ObservationIgnored private var editorMarksCache: (key: EditorMarksKey, report: EditorDiagnostics.Report)?
     /// Identity of the mark last reached by ⌘⇧]/⌘⇧[, so marks sharing a
     /// start offset are each visited once (Navigation.swift).
@@ -717,6 +750,16 @@ final class ShellModel {
         guard documentURL == nil, activePath == UntitledDocument.path,
               activeText.utf8.count == UntitledDocument.text.utf8.count, activeText == UntitledDocument.text else { return nil }
         return UntitledDocument.caretUTF16
+    }
+
+    /// Which document the editor shows: the entry file and the active tab.
+    /// A reload from disk keeps it (the editor keeps its caret, and the reset
+    /// is an undo step); opening another file into the window or switching
+    /// tabs changes it (SourceEditorView, #2660; #2744 review: an Open into the
+    /// untitled window kept `main.tex` as the key, so the template came back
+    /// with one ⌘Z too many).
+    var editorDocumentIdentity: String {
+        (documentURL?.standardizedFileURL.path ?? "") + "\u{0}" + activePath
     }
 
     private func loadUntitledDocument() {
@@ -980,7 +1023,7 @@ final class ShellModel {
             }
             CFRunLoopWakeUp(CFRunLoopGetMain())
         }
-        let started = path == entry ? saveEntryTexInBackground(completion: next) : project.saveDocumentInBackground(path, completion: next)
+        let started = path == entry ? saveEntryTexInBackground(completion: next) : project.saveDocumentInBackground(path, completion: { _ in next() })
         if !started { autosaveInBackground(rest, entry: entry, generation: generation) }
     }
 
@@ -1083,6 +1126,33 @@ final class ShellModel {
 
     /// Whether Export PDF… and Print… are enabled: the engine's export.
     var exportAvailable: Bool { engineV3Enabled && engineV3.exportAvailable }
+
+    /// ⌘W (#2719): detaches the active tab, as its × button does, when it
+    /// is not the entry and other tabs are open; returns whether ⌘W was
+    /// taken (a refusal, such as unsaved edits, is shown, and the window
+    /// stays). False: the entry or the only tab is active, so ⌘W closes
+    /// the window.
+    func closeActiveTab() -> Bool {
+        let path = activePath
+        guard documents.count > 1, path != project.entryPath, documents.contains(where: { $0.path == path }) else { return false }
+        Task { @MainActor in
+            switch await project.detachDocument(path) {
+            case .refused(let why): captureNote = why
+            case .detached(let p): captureNote = "Detached \(p) — " + ProjectDocuments.detachScopeNote
+            }
+        }
+        return true
+    }
+
+    /// Its window closed (ProjectWindows.closed, #2717): the watchers stop
+    /// and the engine session ends for good, so an outside edit of an
+    /// included file no longer starts a host and a whole-document compile
+    /// for a window that is gone.
+    func windowClosed() {
+        project.stopWatching()
+        manifest.stopWatching()
+        engineV3.end()
+    }
 
     /// An unopened file the project reads changed on disk (ProjectDocuments'
     /// include watchers): the engine compiles again.

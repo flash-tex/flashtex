@@ -191,7 +191,7 @@ u32     index        PAGE: 0-based index of the page in the document: the
                      full run
                      FORM: the form's id (pdfTeX's `/Fm<n>` number)
 u32     flags        bit 0 INCOMPLETE, bit 1 NO_GEOMETRY, bit 2 INHERITS,
-                     bit 3 FORM_STATE (§4.7)
+                     bit 3 FORM_STATE, bits 4–5 ROTATE (§4.7)
 i32     width        PAGE: TeX's page width (sp);  FORM: box width (sp)
 i32     height       PAGE: TeX's page height (sp); FORM: height + depth (sp)
 i32[10] counts       \count0 .. \count9 at ship-out (FORM: zeros)
@@ -396,7 +396,7 @@ as it will write them, with their final rectangles:
 
 ```
 i32[4] rect     left, top, right, bottom (page space, sp; includes the link margin)
-u32    span     source span of the \pdfstartlink
+u32    span     source span of the \pdfstartlink (or \pdfannot)
 u8     kind     1 goto name, 2 goto num, 3 goto page, 4 URI, 5 raw action, 6 thread
 u32 fl; u8[fl]  file (`goto file(...)`), or empty
 u32 dl; u8[dl]  data: the name (1), the number in decimal (2),
@@ -416,6 +416,17 @@ i32[4] rect     left, top, right, bottom (page space, sp): the ones pdfTeX
                 fitbv left; fitr all four), the others 0
 i32    zoom     xyz zoom in thousandths, 0 = keep; 0 for the other kinds
 ```
+
+A `\pdfannot` whose own dictionary has `/Subtype /Link` (ocgx2's
+`\toggleocgs`, l3pdf's `\pdfannot_link:nnn`, pdfcomment, a hand-written
+link) is a link too: kind 4 when its dictionary holds a `/URI(...)`, as for
+`\pdfstartlink`, else kind 5 with the annotation's dictionary as pdfTeX
+writes it as the data, and an empty file. Its rectangle is the annotation's,
+which pdfTeX writes with no margin. These come first, in the order the
+page's `/Annots` lists them (the `\pdfannot`s, then the `\pdfstartlink`s).
+Other `\pdfannot`s (text notes, widgets) are not links. (Before
+2026-12-22 the host sent `\pdfstartlink`s only, #2589; a client reads
+both the same way.)
 
 A `goto name` link resolves to the page whose `DESTS` hold that name.
 
@@ -448,13 +459,26 @@ keys it with the forms' hashes too.
   graphics state, `sh` — a shading SHADING does not carry or a client did
   not accept (§4.8), `inline image`, a pattern or separation
   colour space, `Tr 4–7` — text clipping, an XObject that is not pdfTeX's
-  `/Im` or `/Fm`, an unknown operator), and an `UNSUPPORTED` item marks
+  `/Im` or `/Fm`, optional content — `/OC … BDC`, whose visibility is the
+  catalog's, an unknown operator), and an `UNSUPPORTED` item marks
   where. The other items are still exact. A client that needs the page
   pixel-identical renders the PDF page instead (`DONE.pdf`).
 - **NO_GEOMETRY**: the page was shipped in `\pdfdraftmode` (no content
   stream exists): the header is valid, there are no items.
 - **INHERITS** (FORM): the form starts from the state where it is drawn
   (§4.3, `form-state`).
+- **ROTATE** (PAGE, bits 4–5, adopted 2026-11-01, lane RENDER-AUDIT): the
+  page's `/Rotate` in quarter turns clockwise, 0–3: the last `/Rotate n`
+  of `\pdfpageattr` at ship-out, else of `\pdfpagesattr` (the `/Pages`
+  node the page inherits it from), n a multiple of 90 (another value is
+  0). pdflscape's landscape pages carry 90. The items stay in the unturned
+  page's space; a client shows the page turned as a viewer does
+  (PDF 32000-1 §7.7.3.3): for q quarter turns of a `w × h` box, the shown
+  page is `h × w` for odd q, and a point (x, y) of the unturned page (y up,
+  the box's corner at the origin) is shown at (y, w − x), (w − x, h − y)
+  or (h − y, x) for q = 1, 2, 3. The flags are not in the hash (§4.6): a
+  raster of the unturned page stays valid. A client before this bit shows
+  the page unturned.
 - **FORM_STATE**: the stream draws a form in a colour or text render mode
   other than a new page's (§4.3); INCOMPLETE is added for a client that
   does not accept `form-state`.
@@ -593,6 +617,7 @@ JSON, before the first `PAGE` that draws it:
 | `page`, `page_box`, `orig_x`, `orig_y` | PDF only: the page included, the box (`media`, `crop`, `bleed`, `trim`, `art`) and its origin |
 | `group` | optional, PDF only: `true` when pdfTeX's Form XObject has a `/Group`, from `\pdfximage`'s `attr` (LaTeX's `pdftex.def` gives every included page `/Group <</S/Transparency/K false/I false>>`) or the page's own; absent otherwise. A viewer paints such a form through a transparency group (Core Graphics: a transparency layer) |
 | `color_space` | optional, PNG and JPEG: the colour space the host's PDF gives the samples when it is not their Device space (below) |
+| `interpolate` | optional, PNG, JPEG and JBIG2: `true` when the host's PDF gives the image `/Interpolate true` (graphicx's `interpolate=true`) |
 
 `color_space` (optional; absent: DeviceGray, DeviceRGB or DeviceCMYK by the
 samples, as pdfTeX writes PNG and JPEG data, so older clients are unaffected)
@@ -608,6 +633,14 @@ the black point is zero). `intent`, when present, is the image's `/Intent`
 (a PNG's `sRGB` or `gAMA`/`cHRM` as `CalGray`/`CalRGB`, embedded profiles as
 `ICCBased`), and a client that drew those samples as Device colours showed
 every such image lighter or darker than the PDF.
+
+`interpolate` (optional; absent: false, so older clients are unaffected)
+says the PDF asks a viewer to smooth the image (PDF 8.9.5.3). Core Graphics
+does so where it draws the image smaller than its samples, and point-samples
+without it: a client drawing for parity with the PDF smooths exactly when the
+key is true (drawn small, TeX Live's images probe was 17,271 px apart at
+1 px/pt without it). The LaTeX host reads it from `\pdfximage`'s
+`attr {…}`, as pdfTeX writes it into the XObject.
 
 The IMAGE item's matrix is exactly the PDF's `cm` before `/Im Do`. For a
 PNG, JPEG or JBIG2 image (an Image XObject) it maps the unit square to stream
@@ -908,7 +941,14 @@ finds nothing new against a run newer work stopped and continues that run
 as its own (fast typing: a letter typed, deleted and typed again): the
 pages the stopped run had shipped are this compile's at once, so the host
 sends those the client lacks from its cache and then `PAGES` with them
-current, before the run ships its next page.
+current, before the run ships its next page. A **provisional** first pass
+(an edit before the document has converged, DESIGN.md §5.4: it ran on the
+last run's `.aux` and other outputs as that run read them, and they have
+changed since) sends its pages at once but lists them, from its first page
+on, as `stale`; the passes after it send them again. When no later pass
+runs before `DONE` (the tools are due first), the last `PAGES` keeps them
+stale (`complete: false`) and `DONE` says `"provisional": true`; the
+tools' follow-up compile sends them again.
 
 `DIAGNOSTIC`: `{"id", "severity": "error"|"warning", "message", "file"?, "line"?}`
 (3.3 adds `column` and `hints`, §11.7)

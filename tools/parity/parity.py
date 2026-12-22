@@ -94,7 +94,10 @@ POS_TOL = 0.5          # bp, per axis (L3)
 RASTER_DELTA = 64      # grey levels (L4)
 RASTER_FRACTION = 2e-4  # of a page's pixels (L4): 388 px on a 144 dpi US-letter page
 ORACLE_PASSES = 6
-ORACLE_TIMEOUT = 300
+ORACLE_TIMEOUT = 300  # CPU seconds of a pdflatex pass (harness.cpu_preexec)
+# The reference passes run in capture.TRACE_ENV (max_print_line 10000, as the
+# candidate's): a cached entry without this mark that counted errors is made again.
+LOG_ENV = "trace-env-1"
 CANDIDATE_TIMEOUT = 180
 FIXTURE_ROOTS = ("fixtures/real-world", "fixtures/divergence-probes")
 # The engine under test defaults to the new engine, flashtex-initex
@@ -329,23 +332,35 @@ def oracle_reference(doc, texbin, cache, log):
     if os.path.isfile(meta_path):
         with open(meta_path, encoding="utf-8") as f:
             meta = json.load(f)
-        meta["cached"] = True
-        pdf = os.path.join(odir, "reference.pdf")
-        return (pdf if meta.get("ok") and os.path.isfile(pdf) else None), meta
+        # made again: one that did not converge under the old rule (tiers.Settle), a pass stopped by a
+        # wall-clock limit (before capture.LIMIT_KIND), and an entry with errors counted at
+        # max_print_line 79 (before LOG_ENV; a wrapped line can start with `!`)
+        unsettled = not (meta.get("ok") or "did not converge" not in (meta.get("why") or "")
+                         or meta.get("converge_v") == ptiers.CONVERGE_V)
+        timeout = "(timeout)" in (meta.get("why") or "") and meta.get("limit") != ptiers.pcapture.LIMIT_KIND
+        if not unsettled and not timeout and not (meta.get("errors") and meta.get("log_env") != LOG_ENV):
+            meta["cached"] = True
+            pdf = os.path.join(odir, "reference.pdf")
+            return (pdf if meta.get("ok") and os.path.isfile(pdf) else None), meta
     work = os.path.join(odir, "work")
     shutil.rmtree(work, ignore_errors=True)
     shutil.copytree(doc["dir"], work)
-    env = dict(os.environ, SOURCE_DATE_EPOCH="0", FORCE_SOURCE_DATE="1")
+    # the candidate's environment (capture.TRACE_ENV): its dates, and its log's line lengths, so
+    # both logs' errors are counted in the same lines (at pdflatex's max_print_line of 79, an
+    # overfull box's wrapped line can begin with `! `: arXiv 1604.05044v1, PARITY-ROOT 2026-11-08)
+    env = dict(os.environ, **ptiers.pcapture.TRACE_ENV)
     stem = os.path.splitext(doc["entry"])[0]
     produced = os.path.join(work, stem + ".pdf")
     logpath = os.path.join(work, stem + ".log")
-    meta = {"ok": False, "key": key, "pdflatex": version, "argv": ["SOURCE_DATE_EPOCH=0", "FORCE_SOURCE_DATE=1",
-            "pdflatex"] + argv[1:], "passes": 0, "seconds": 0.0}
-    previous = None
+    meta = {"ok": False, "key": key, "pdflatex": version,
+            "argv": [f"{k}={v}" for k, v in sorted(ptiers.pcapture.TRACE_ENV.items())] + ["pdflatex"] + argv[1:],
+            "passes": 0, "seconds": 0.0, "limit": ptiers.pcapture.LIMIT_KIND, "log_env": LOG_ENV}
+    settle = ptiers.Settle(work, logpath)
     t0 = time.time()
     for _ in range(ORACLE_PASSES):
         ptiers.pcapture.drop_stale_pdf(produced)
-        code, _, _, _, timed_out = harness.run(argv, env=env, timeout=ORACLE_TIMEOUT, cwd=work)
+        settle.start()
+        code, _, _, _, timed_out = harness.run(argv, env=env, timeout=ORACLE_TIMEOUT, cwd=work, cpu=True)
         meta["passes"] += 1
         if timed_out or not ptiers.pcapture.compiled_exit(code) or not os.path.isfile(produced):
             txt = harness.read_text(logpath) if os.path.isfile(logpath) else ""
@@ -353,15 +368,16 @@ def oracle_reference(doc, texbin, cache, log):
             meta["why"] = (f"pdflatex exit {code}" + (" (timeout)" if timed_out else "")
                            + (f": {m.group(1)[:160]}" if m else ""))
             break
-        cur = harness.sha256_file(produced)
         txt = harness.read_text(logpath)
         meta["exit"], meta["errors"] = code, ptiers.pcapture.error_count(txt, code)
-        if cur == previous and "Rerun to get" not in txt:
+        if settle.done(produced, txt):
             meta["ok"] = True
+            if settle.fixed_point:
+                meta["fixed_point"] = True
             break
-        previous = cur
     else:
         meta["why"] = f"did not converge in {ORACLE_PASSES} passes"
+    meta["converge_v"] = ptiers.CONVERGE_V
     meta["seconds"] = round(time.time() - t0, 2)
     os.makedirs(odir, exist_ok=True)
     pdf = os.path.join(odir, "reference.pdf")
@@ -377,14 +393,16 @@ def oracle_reference(doc, texbin, cache, log):
     return (pdf if meta["ok"] else None), meta
 
 
-def run_tex_candidate(doc, engine, out_dir, trace, extra_env=None, seed=None, stream=False, timeout=None):
+def run_tex_candidate(doc, engine, out_dir, trace, extra_env=None, seed=None, stream=False, timeout=None,
+                      times=None):
     """A pdfTeX-compatible engine on a copy of the tree, run to convergence
     like the oracle; with `trace`, its last pass is the P-T1 capture
     (`stream`, `timeout`: see `pt1_plan`). `extra_env` (--engine-env)
     reaches this engine only, never the oracle; `seed` is the oracle's
-    converted figures (`tiers.GENERATED`)."""
+    converted figures (`tiers.GENERATED`), `times` the times of the files
+    the oracle's run wrote (`tiers.written_mtimes`)."""
     meta, cap, pdf = ptiers.run_tex(doc, engine, os.path.join(out_dir, "src"), trace=trace, extra_env=extra_env,
-                                    seed=seed, stream=stream, timeout=timeout)
+                                    seed=seed, stream=stream, timeout=timeout, times=times)
     # a run that compiled has its log's error count; one that stopped counts as one error at least
     errors = meta["errors"] if meta.get("ok") and "errors" in meta else (0 if meta.get("exit") == 0 else 1)
     rec = {"exit": meta.get("exit"), "timed_out": "(timeout)" in (meta.get("why") or ""),
@@ -494,12 +512,16 @@ def pt_oracle_trace(cfg, skip):
 
 def oracle_seed(doc, cfg, skip):
     """The P-T oracle's converted figures for a TeX candidate (see
-    `tiers.GENERATED`), so both engines include byte-identical files."""
+    `tiers.GENERATED`), so both engines include byte-identical files, and
+    the times of the files its run wrote (`tiers.written_mtimes`), so both
+    traced passes read the same ones: (seed or None, times)."""
     if cfg["pt"] == "off" or not cfg.get("oracle_pdftex"):
-        return None
+        return None, {}
     meta, _, _ = ptiers.oracle(doc, cfg["oracle_pdftex"], cfg["cache"], pt_oracle_trace(cfg, skip),
                                tree_hash(doc["dir"]), load_log=False)
-    return ptiers.oracle_seed(meta, cfg["cache"]) if meta.get("ok") else None
+    if not meta.get("ok"):
+        return None, {}
+    return ptiers.oracle_seed(meta, cfg["cache"]), ptiers.oracle_times(meta)
 
 
 def seeded_conversions(seed):
@@ -556,6 +578,11 @@ def score_pt(doc, cfg, cand, out_dir):
                                         + (cand.get("stderr_tail") or "")[:160]}
         if cand.get("trace_harness_error"):  # a harness limit, never a pass: failed, and counted as a harness error
             pt["pt1"]["harness_error"] = cand["trace_harness_error"]
+    elif not same_errors(cand, meta):
+        # as P-T2: a P-T1 pass needs the oracle's run, so its exit status and error count
+        pt["P-T1"], pt["pt1"] = False, {"ok": False, "why": f"error count {cand.get('errors')} (exit "
+                                        f"{cand.get('exit')}), pdfTeX's {meta.get('errors', 0)} "
+                                        f"(exit {meta.get('exit', 0)})"}
     elif ref_cap is not None:
         pt1 = ptiers.compare_pt1(ref_cap, cand_cap)
         pt["P-T1"], pt["pt1"] = pt1["ok"], pt1
@@ -837,6 +864,10 @@ def causes_for(result, texts):
         for d in diags:
             if d.get("code") in FONT_NOTE_CODES:
                 keys.add(f"fonts: {d.get('code')}")
+        raster = result.get("raster") or {}
+        if raster.get("available") is False:
+            # the rasteriser did not run (a timeout, a crash): L4 was not measured, nothing differs
+            return [f"harness: raster not run ({(raster.get('why') or '?')[:80]})"]
         if not keys:
             keys.add("raster: ink differs with every glyph origin in place (rules, images, outlines)")
         return sorted(keys)
@@ -962,9 +993,9 @@ def same_errors(cand, ref_meta):
 def score_run(doc, cfg, res, ref, out_dir, t0):
     skip = pt1_skip_reason(doc, cfg)
     stream, timeout = pt1_plan(doc, cfg, skip)
-    seed = oracle_seed(doc, cfg, skip)
+    seed, times = oracle_seed(doc, cfg, skip)
     cand = run_tex_candidate(doc, cfg["flashtex"], out_dir, trace=cfg["pt"] == "on" and not skip,
-                             extra_env=cfg["engine_env"], seed=seed, stream=stream, timeout=timeout)
+                             extra_env=cfg["engine_env"], seed=seed, stream=stream, timeout=timeout, times=times)
     cand["pt1_skipped"] = skip
     cand["seeded_conversions"] = seeded_conversions(seed)
     res["candidate"] = {k: v for k, v in cand.items() if k not in ("pdf", "capture")}

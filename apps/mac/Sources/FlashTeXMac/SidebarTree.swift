@@ -130,7 +130,8 @@ struct SidebarTree: NSViewRepresentable {
             co.expansionScope = expansionScope
             co.expanded = expandedIDs(expansionScope)
         }
-        if co.rows != rows || scopeChanged { co.reload(rows) }
+        if scopeChanged { co.reload(rows) }
+        else if co.rows != rows { co.update(rows) }
         co.syncSelection(to: selectedID)
     }
 
@@ -141,7 +142,7 @@ struct SidebarTree: NSViewRepresentable {
         /// An outline item: one row, its child items (folders), its parent.
         /// Reference identity is what `NSOutlineView` tracks items by.
         final class Node: NSObject {
-            let row: Row
+            fileprivate(set) var row: Row
             private(set) var children: [Node] = []
             private(set) weak var parent: Node?
             var isFolder: Bool { row.children != nil }
@@ -175,8 +176,59 @@ struct SidebarTree: NSViewRepresentable {
 
         init(_ parent: SidebarTree) { self.parent = parent }
 
+        /// Rows that differ only in what a row shows (a label, the modified
+        /// dot, the active file's spoken label), not in which rows there are:
+        /// the changed rows are redrawn in place. A tab switch changed one
+        /// row's accessibility label and reloaded and re-expanded the whole
+        /// tree (#2779: 15-20 ms of every 180-280 ms switch on a large
+        /// project). Any change of ids or nesting reloads.
+        func update(_ newRows: [Row]) {
+            guard outline != nil, Self.sameShape(rows, newRows) else { return reload(newRows) }
+            rows = newRows
+            var changed: [Node] = []
+            func walk(_ nodes: [Node], _ rows: [Row]) {
+                for (node, row) in zip(nodes, rows) {
+                    if node.row != row {
+                        var shown = row; shown.children = nil
+                        var before = node.row; before.children = nil
+                        node.row = row
+                        if shown != before { changed.append(node) }
+                    }
+                    walk(node.children, row.children ?? [])
+                }
+            }
+            walk(roots, newRows)
+            inPlaceUpdates += 1
+            for node in changed { outline?.reloadItem(node, reloadChildren: false) }
+        }
+
+        /// Updates that redrew rows in place instead of reloading (tests).
+        private(set) var inPlaceUpdates = 0
+        /// Full reloads (tests).
+        private(set) var reloads = 0
+
+        /// The same ids in the same nesting.
+        static func sameShape(_ a: [Row], _ b: [Row]) -> Bool {
+            guard a.count == b.count else { return false }
+            for (x, y) in zip(a, b) {
+                guard x.id == y.id, (x.children == nil) == (y.children == nil) else { return false }
+                if let xc = x.children, let yc = y.children, !sameShape(xc, yc) { return false }
+            }
+            return true
+        }
+
         func reload(_ newRows: [Row]) {
+            reloads += 1
             guard let outline else { return }
+            // `reloadData` collapses every folder (the nodes are new
+            // objects) and the clip view clamps to the top of the shrunken
+            // tree; re-expanding does not scroll back. Opening a file
+            // changes its row (open, active), so each open from a long tree
+            // jumped the sidebar to the top (#2684): the scroll position is
+            // put back once the folders are open again.
+            let clip = outline.enclosingScrollView?.contentView
+            let keptOrigin = clip?.bounds.origin
+            defer { if let clip, let keptOrigin { restoreScroll(clip, to: keptOrigin) } }
             let keptFolder = (outline.selectedRow >= 0 ? outline.item(atRow: outline.selectedRow) as? Node : nil)
                 .flatMap { $0.isFolder ? $0.row.id : nil }
             let wasHierarchical = hierarchical
@@ -199,6 +251,14 @@ struct SidebarTree: NSViewRepresentable {
                     suppressSelectionCallback = false
                 }
             }
+        }
+
+        private func restoreScroll(_ clip: NSClipView, to origin: NSPoint) {
+            guard let outline, clip.bounds.origin != origin else { return }
+            let content = outline.numberOfRows > 0 ? outline.rect(ofRow: outline.numberOfRows - 1).maxY : 0
+            let y = min(origin.y, max(0, content - clip.bounds.height))
+            clip.scroll(to: NSPoint(x: origin.x, y: y))
+            outline.enclosingScrollView?.reflectScrolledClipView(clip)
         }
 
         /// Re-expands `node` (and, under it, the folders that were expanded
@@ -323,10 +383,22 @@ struct SidebarTree: NSViewRepresentable {
         /// Keyboard selection (arrows, type-select) activates too; a folder
         /// only takes the selection (Right/Left arrows expand/collapse it).
         func outlineViewSelectionDidChange(_ notification: Notification) {
+            // A mouse click activates through `rowClicked` (the action, on
+            // mouse-up); activating here too ran every click twice. For a
+            // "missing, create" row the second run reported "cannot create
+            // ch7.tex: it is already open" (#2714).
+            if Self.isMouseEvent(NSApp.currentEvent?.type) { return }
             guard !suppressSelectionCallback, let outline,
                   outline.selectedRow >= 0,
                   let node = outline.item(atRow: outline.selectedRow) as? Node, !node.isFolder else { return }
             if node.row.id != parent.selectedID { parent.onSelect(node.row.id) }
+        }
+
+        static func isMouseEvent(_ type: NSEvent.EventType?) -> Bool {
+            switch type {
+            case .leftMouseDown, .leftMouseUp, .leftMouseDragged, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp: true
+            default: false
+            }
         }
 
         func syncSelection(to id: String?) {

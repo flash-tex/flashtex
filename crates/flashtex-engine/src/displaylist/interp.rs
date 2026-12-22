@@ -1296,11 +1296,24 @@ impl<'a, E: Env> Interp<'a, E> {
                 }
             }
             b"d0" | b"d1" => {}
-            b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP" | b"BX" | b"EX" => {}
-            _ => {
-                let what = format!("operator {}", String::from_utf8_lossy(op));
-                self.unsupported(&what);
+            // Optional content (`/OC /name BDC`, ocgx2, ocg-p, animate's
+            // layers): whether it shows depends on the catalog's
+            // /OCProperties, which the display list does not carry, and a
+            // viewer that hides it also skips its `cm`s, so what follows
+            // moves (Core Graphics; ocgx2's toggled layer).
+            b"BDC" if matches!(ops.first(), Some(Obj::Name(n)) if n == b"OC") => {
+                self.set_span(at);
+                self.unsupported("optional content (BDC /OC)");
             }
+            b"BMC" | b"BDC" | b"EMC" | b"MP" | b"DP" | b"BX" | b"EX" => {}
+            // Every operator PDF defines is above (`ID`/`EI` are read with
+            // `BI`). Anything else is not PDF: a viewer skips it with its
+            // operands, and so does Core Graphics (it logs an error and
+            // goes on with the next operator). pdfTeX writes such words
+            // when a dvipdfmx `\special{pdf:put @resources ...}` (pgf's
+            // colour spaces under the dvipdfmx driver) reaches it as a
+            // `pdf:` literal.
+            _ => {}
         }
     }
 
@@ -1862,6 +1875,33 @@ mod tests {
             .map(|v| fx(v).to_sp() as i32)
             .collect();
         assert_eq!(x, want);
+    }
+
+    /// Optional content makes the page INCOMPLETE; other marked content
+    /// (tagging's `/P <<...>> BDC`, `/Artifact BMC`) is drawn as before.
+    #[test]
+    fn optional_content_is_unsupported() {
+        let page = |s: &[u8]| {
+            interpret(
+                &mut TestEnv,
+                StreamKind::Page,
+                0,
+                s,
+                fx("792"),
+                Mat::IDENTITY,
+                &[],
+            )
+            .page
+        };
+        let oc = page(b"/OC/rm@oc1 BDC 1 0 0 1 74.5 14.2 cm 0 0 1 rg 0 0 10 10 re f EMC");
+        assert_ne!(oc.flags & flags::INCOMPLETE, 0);
+        assert_eq!(
+            oc.unsupported,
+            vec!["optional content (BDC /OC)".to_string()]
+        );
+        let tagged = page(b"/P <</MCID 0>> BDC /Artifact BMC 0 0 10 10 re f EMC EMC");
+        assert_eq!(tagged.flags & flags::INCOMPLETE, 0);
+        assert!(tagged.unsupported.is_empty());
     }
 
     #[test]
@@ -2517,6 +2557,35 @@ mod tests {
         assert_eq!(
             incomplete(s("xyz").as_bytes(), &mut Marked),
             vec!["a glyph TeX did not typeset in its font".to_string()]
+        );
+    }
+
+    #[test]
+    fn words_that_are_not_pdf_operators_are_skipped() {
+        // pgf's dvipdfmx driver under pdfTeX: `\special{pdf:put @resources
+        // << /ColorSpace @pgfcolorspaces >>}` reaches the page as a literal
+        // (arXiv 2207.11649, every page). Core Graphics skips the words and
+        // their operands and draws the rest (measured: `0 0 1 put` then
+        // `40 40 20 20 re f` fills the square in the colour before).
+        let junk = b"put @resources << /ColorSpace @pgfcolorspaces >> 0 0 1 rg 0 0 5 5 re f";
+        assert!(incomplete(junk, &mut TestEnv).is_empty());
+        let items = |s: &[u8]| {
+            interpret(
+                &mut TestEnv,
+                StreamKind::Page,
+                0,
+                s,
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+            .page
+            .items
+        };
+        assert_eq!(items(junk), items(b"0 0 1 rg 0 0 5 5 re f"));
+        assert_eq!(
+            items(b"1 0 0 rg 0 0 1 put 0 0 5 5 re f"),
+            items(b"1 0 0 rg 0 0 5 5 re f")
         );
     }
 

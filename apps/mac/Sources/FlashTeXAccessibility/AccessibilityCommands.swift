@@ -137,7 +137,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          requires: "an attached capture bridge",
                          menuItem: "Submit Sample Capture…")
         case .convertCapture:
-            return Entry(command: self, title: "Convert capture", shortcuts: ["⌘⇧G"], menu: "Edit",
+            return Entry(command: self, title: "Convert capture", shortcuts: ["⌘⌥G"], menu: "Edit",
                          description: "Sends capture_convert for the latest received capture; the proposal opens for review.",
                          requires: "a received capture",
                          menuItem: "Convert Capture")
@@ -275,7 +275,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Go to Definition")
         case .goToSymbol:
             return Entry(command: self, title: "Go to symbol", shortcuts: ["⌘⇧T"], menu: "Navigate",
-                         description: "Opens the symbol picker: fuzzy search over every heading, environment and label of the open documents; ↑/↓ choose, Return goes there, Esc closes.",
+                         description: "Opens the symbol picker: fuzzy search over every heading, environment and label of the project (the open documents and the files they include); ↑/↓ choose, Return goes there, Esc closes.",
                          menuItem: "Go to Symbol…")
         case .goToLine:
             return Entry(command: self, title: "Go to line", shortcuts: ["⌘L"], menu: "Navigate",
@@ -314,7 +314,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Inside a matrix, tabular, cases or align environment, toggles TeXpand's grid editor over it; elsewhere opens the abbreviation prompt at the caret (type enum3 or fig>img+cap and press Return). With a selection the prompt wraps it; a bare * makes one item per selected line. Needs TeXpand on in Settings › Abbreviations.",
                          menuItem: "Expand Abbreviation or Edit Structure…")
         case .renameSymbol:
-            return Entry(command: self, title: "Rename symbol", shortcuts: ["⌥⇧R"], menu: "Navigate",
+            return Entry(command: self, title: "Rename symbol", shortcuts: ["⌘⇧R"], menu: "Navigate",
                          description: "Renames the \\label key (every \\ref/\\eqref/\\pageref/\\autoref/\\cref use) or the user command (every \\foo, word-boundary aware, comments and verbatim skipped) under the caret across the open documents: Plan shows the per-file counts, Apply is one undoable edit per document.",
                          menuItem: "Rename Symbol…")
         case .nextDiagnostic:
@@ -376,12 +376,12 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Opens the find bar already showing its Replace row; a replacement goes through the editor's normal undoable edit path, so ⌘Z undoes it and the preview recompiles.",
                          menuItem: "Find and Replace…")
         case .findNext:
-            return Entry(command: self, title: "Find Next", shortcuts: ["Edit > Find Next"], menu: "Edit",
-                         description: "Selects the next find-bar match in the focused editor. No key equivalent: ⇧⌘G is Convert Capture, so Return in the find bar's search field is the keyboard way to find next.",
+            return Entry(command: self, title: "Find Next", shortcuts: ["⌘G"], menu: "Edit",
+                         description: "Selects the next find-bar match in the focused editor, from the text or from the find bar's search field (where Return does the same).",
                          menuItem: "Find Next")
         case .findPrevious:
-            return Entry(command: self, title: "Find Previous", shortcuts: ["Edit > Find Previous"], menu: "Edit",
-                         description: "Selects the previous find-bar match in the focused editor. No key equivalent, for the same reason as Find Next: Shift-Return in the find bar's search field is the keyboard way to find previous.",
+            return Entry(command: self, title: "Find Previous", shortcuts: ["⌘⇧G"], menu: "Edit",
+                         description: "Selects the previous find-bar match in the focused editor, from the text or from the find bar's search field (where Shift-Return does the same).",
                          menuItem: "Find Previous")
         case .useSelectionForFind:
             return Entry(command: self, title: "Use Selection for Find", shortcuts: ["⌘E"], menu: "Edit",
@@ -540,6 +540,7 @@ public enum PanelFocusOrder {
                 Control(name: "Relative line numbers", sourceMarker: "Toggle(\"Relative line numbers\""),
                 Control(name: "Vim keybindings", sourceMarker: "Toggle(\"Vim keybindings\""),
                 Control(name: "Preview follows the caret", sourceMarker: "Toggle(\"Preview follows the caret\""),
+                Control(name: "Highlight the caret's line in the preview", sourceMarker: "Toggle(\"Highlight the caret's line in the preview\""),
                 Control(name: "Autosave", sourceMarker: "Toggle(\"Autosave\""),
                 Control(name: "Check for updates automatically", sourceMarker: "Toggle(\"Check for updates automatically\""),
                 Control(name: "Restore Defaults", sourceMarker: "Button(\"Restore Defaults\""),

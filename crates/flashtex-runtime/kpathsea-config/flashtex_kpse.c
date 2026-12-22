@@ -254,9 +254,13 @@ char *flashtex_kpse_find(void *k, const char *name, int format)
 }
 
 /* kpathsea_find_file with MUST_EXIST, as web2c's open_input calls it,
-   telling whether an mktex script (mktextfm) made the file: the lookup is
-   first made without the script, and only if that finds nothing, with it,
-   which returns what a single lookup would. Malloc'd path, or NULL. */
+   telling whether an mktex script (mktextfm) ran: the lookup is first made
+   without the script, and only if that finds nothing, with it, which
+   returns what a single lookup would. *MADE is 1 when the script made the
+   file, 2 when it ran and made nothing: kpathsea then appended the command
+   to missfont.log (tex-make.c's misstex), which is flushed here, so that a
+   compile in a process that lives on (a resident host) leaves the file as
+   a run of its own leaves it at exit. Malloc'd path, or NULL. */
 char *flashtex_kpse_find_ex(void *k, const char *name, int format, int must_exist,
                             int *made)
 {
@@ -275,8 +279,23 @@ char *flashtex_kpse_find_ex(void *k, const char *name, int format, int must_exis
   if (r)
     return r;
   r = kpathsea_find_file(kpse, name, (kpse_file_format_type) format, must_exist);
-  *made = r != NULL;
+  *made = r != NULL ? 1 : 2;
+  if (kpse->missfont)
+    fflush(kpse->missfont);
   return r;
+}
+
+/* The end of a run, as the process's exit ends kpathsea's in web2c:
+   missfont.log, which misstex opens once per instance and keeps open, is
+   closed, so the next compile opens it again where its own output
+   directory is (TEXMF_OUTPUT_DIRECTORY). K may be NULL (not started). */
+void flashtex_kpse_close_missfont(void *k)
+{
+  kpathsea kpse = (kpathsea) k;
+  if (kpse && kpse->missfont) {
+    fclose(kpse->missfont);
+    kpse->missfont = NULL;
+  }
 }
 
 /* Malloc'd value of a texmf.cnf variable after expansion, or NULL. */
@@ -548,14 +567,26 @@ char **flashtex_kpse_search_dirs(void *k, int format, const char *found)
    an entry, and finds the file once it is there, with no directory of the
    search changing), or has an alias for one of them: then the memo does not
    keep the lookup (resolver.rs, `Memo`). Every entry counts, whatever tree
-   it is in (the conservative answer). */
-int flashtex_kpse_db_hazard(void *k, int format, const char *name)
+   it is in (the conservative answer).
+
+   With DIRS, a directory is not a hazard but goes into *DIRS, a list (NULL
+   for none; flashtex_kpse_free_list): ls-R lists a package's directory
+   under the package's name (tex/latex/xkeyval/ as `xkeyval`), which
+   kpathsea passes over for `\input xkeyval`, and the caller watches each
+   for becoming a readable file (resolver.rs, `LookupDirs::db_dirs`). Lane
+   speed-3: beamer's `xkeyval` and `ccicons` made every check of a
+   session's lookups make them all again. */
+int flashtex_kpse_db_hazard(void *k, int format, const char *name, char ***dirs_out)
 {
   kpathsea kpse = (kpathsea) k;
   kpse_format_info_type *f;
   const_string *lists[2];
   const_string *ext;
   int l, hazard = 0;
+  size_t nd = 0, capd = 0;
+  char **dl = NULL;
+  if (dirs_out)
+    *dirs_out = NULL;
   if (kpse->db.buckets == NULL)
     return 0;
   if (!kpse->format_info[format].type)
@@ -573,9 +604,19 @@ int flashtex_kpse_db_hazard(void *k, int format, const char *name)
       const_string *d;
       for (d = dirs; d && *d && !hazard; d++) {
         string file = concat(*d, n);
-        if (!kpathsea_readable_file(kpse, file))
+        if (kpathsea_readable_file(kpse, file)) {
+          free(file);
+        } else if (dirs_out && kpathsea_dir_p(kpse, file)) {
+          if (nd + 2 > capd) {
+            capd = capd ? 2 * capd : 4;
+            dl = (char **) xrealloc(dl, capd * sizeof(char *));
+          }
+          dl[nd++] = file;
+          dl[nd] = NULL;
+        } else {
           hazard = 1;
-        free(file);
+          free(file);
+        }
       }
       free((void *) dirs);
       if (!hazard && kpse->alias_db.buckets) {
@@ -588,17 +629,17 @@ int flashtex_kpse_db_hazard(void *k, int format, const char *name)
         break;
     }
   }
+  if (hazard && dl) {
+    flashtex_kpse_free_list(dl);
+    dl = NULL;
+  }
+  if (dirs_out)
+    *dirs_out = dl;
+  else if (dl)
+    flashtex_kpse_free_list(dl);
   return hazard;
 }
 
-/* The names kpathsea_find_file_generic tries for NAME of FORMAT, in any
-   order: NAME (where the format allows a name without its suffix, or NAME
-   has one), and NAME with each of the format's suffixes appended (where it
-   has none), as tex-file.c's target_asis_name and target_suffixed_names
-   build them (fontmap aliases aside: flashtex_kpse_has_alias). A malloc'd
-   NULL-terminated list (flashtex_kpse_free_list). The incremental journal
-   checks the directories a lookup searched for entries under these names
-   that kpathsea passes over (system.rs, `note_lookup`; #1562). */
 char **flashtex_kpse_try_names(void *k, int format, const char *name)
 {
   kpathsea kpse = (kpathsea) k;

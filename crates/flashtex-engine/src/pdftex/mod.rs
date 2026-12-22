@@ -101,6 +101,57 @@ thread_local! {
     static PREVIEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LAST_BYTE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static MATRIX_USES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static GARBAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static UNSET_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static GARBAGE_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this run's memory may hold, in words pdfTeX leaves unset, values
+/// a run from scratch would not (lane REVIEW): a comparison that let the
+/// variable-size memory differ (dead words, free cells, nodes at other
+/// addresses, a destination's unset words: `crate::incr`) kept the old
+/// run's, or a BOX-MEMO replay left out its call's scratch nodes. Of such
+/// words pdfTeX reads only a destination's, under a `\pdfsetmatrix`
+/// (`note_unset_read`). Part of every checkpoint's host record.
+pub fn garbage() -> bool {
+    GARBAGE.with(|c| c.get())
+}
+
+pub fn set_garbage(on: bool) {
+    GARBAGE.with(|c| c.set(on));
+}
+
+/// How many times this run has read a destination's unset words (a
+/// `\pdfdest` other than `fitr` shipped under a `\pdfsetmatrix`:
+/// `do_dest`'s `set_rect_dimens`). Part of every checkpoint's host record:
+/// the comparisons' evidence that the old run's pages they keep read none.
+pub fn unset_reads() -> u64 {
+    UNSET_READS.with(|c| c.get())
+}
+
+pub fn set_unset_reads(n: u64) {
+    UNSET_READS.with(|c| c.set(n));
+}
+
+/// `do_dest` reads a destination's unset words: counted, and when the
+/// memory may differ from a scratch run's there (`garbage`), what it read
+/// may too: the compile is redone from scratch (`take_garbage_read`).
+pub fn note_unset_read() {
+    UNSET_READS.with(|c| c.set(c.get() + 1));
+    if garbage() {
+        GARBAGE_READ.with(|c| c.set(true));
+    }
+}
+
+/// Whether a read `note_unset_read` flagged is pending (`take_garbage_read`
+/// has not taken it).
+pub fn garbage_read_pending() -> bool {
+    GARBAGE_READ.with(|c| c.get())
+}
+
+/// Whether a read `note_unset_read` flagged happened since the last call.
+pub fn take_garbage_read() -> bool {
+    GARBAGE_READ.with(|c| c.replace(false))
 }
 
 /// How many times this run has found a `\pdfsetmatrix` in effect
@@ -161,6 +212,7 @@ pub fn reset_state() {
     STATE.with(|s| *s.borrow_mut() = CState::default());
     crate::displaylist::engine_reset();
     crate::lineshift::reset();
+    crate::incr::reset_full_walks();
 }
 
 crate::codec_struct!(CState {
@@ -197,18 +249,50 @@ impl CState {
     /// field; maps in key order), the named-object maps by content, the
     /// image table by what each image is. A `false` only costs a missed
     /// convergence, so a part with no exact comparison compares unequal.
+    /// `same_as` but for the `avl` maps (OBJ-RENUMBER: their differences
+    /// are `avl.differences`).
+    pub fn same_but_avl(&self, o: &CState) -> bool {
+        let mut a = self.clone();
+        a.avl = o.avl.clone();
+        a.same_as(o)
+    }
+
     pub fn same_as(&self, o: &CState) -> bool {
+        self.first_difference(o).is_none()
+    }
+
+    /// The first part `same_as` finds different (`None`: the same).
+    pub fn first_difference(&self, o: &CState) -> Option<&'static str> {
         let (f, g) = (&self.fonts, &o.fonts);
-        same_enc(&self.utils, &o.utils)
-            && (shared::Shared::ptr_eq(&self.vf, &o.vf) || self.vf.same_as(&o.vf))
-            && self.avl.same_as(&o.avl)
-            && self.fonts_busy == o.fonts_busy
-            && same_enc(&self.out, &o.out)
-            && f.map.same_as(&g.map)
-            && same_shared(&f.enc, &g.enc)
-            && same_shared(&f.wf, &g.wf)
-            && same_shared(&f.tu, &g.tu)
-            && (shared::Shared::ptr_eq(&self.img, &o.img) || self.img.same_as(&o.img))
+        let parts: [(&'static str, &dyn Fn() -> bool); 10] = [
+            ("utils", &|| same_enc(&self.utils, &o.utils)),
+            ("vf", &|| {
+                shared::Shared::ptr_eq(&self.vf, &o.vf) || self.vf.same_as(&o.vf)
+            }),
+            ("avl", &|| self.avl.same_as(&o.avl)),
+            ("fonts_busy", &|| self.fonts_busy == o.fonts_busy),
+            ("out", &|| same_enc(&self.out, &o.out)),
+            ("map", &|| f.map.same_as(&g.map)),
+            ("enc", &|| same_shared(&f.enc, &g.enc)),
+            ("wf", &|| same_shared(&f.wf, &g.wf)),
+            ("tu", &|| same_shared(&f.tu, &g.tu)),
+            ("img", &|| {
+                shared::Shared::ptr_eq(&self.img, &o.img) || self.img.same_as(&o.img)
+            }),
+        ];
+        parts.iter().find(|(_, same)| !same()).map(|(n, _)| *n)
+    }
+
+    /// `first_difference` with the AVL maps' first differing entry.
+    pub fn difference_detail(&self, o: &CState) -> Option<String> {
+        let part = self.first_difference(o)?;
+        Some(match part {
+            "avl" => format!(
+                "avl: {}",
+                self.avl.first_difference(&o.avl).unwrap_or_default()
+            ),
+            p => p.to_string(),
+        })
     }
 }
 
