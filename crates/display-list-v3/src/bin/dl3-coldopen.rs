@@ -276,7 +276,7 @@ fn main() {
         ("done_id".into(), Json::Int(last_id)),
         ("page_frames".into(), Json::Int(frames as i64)),
         // every DONE: (id, ms, cause, passes, pass_modes, engine-thread
-        // instructions in thousands)
+        // instructions in thousands, and those to its edited page)
         (
             "dones".into(),
             Json::Arr(
@@ -291,6 +291,10 @@ fn main() {
                             d.get("pass_modes").cloned().unwrap_or(Json::Null),
                             d.get("stages")
                                 .and_then(|s| s.get("instr_k"))
+                                .cloned()
+                                .unwrap_or(Json::Null),
+                            d.get("stages")
+                                .and_then(|s| s.get("to_edited_instr_k"))
                                 .cloned()
                                 .unwrap_or(Json::Null),
                         ])
