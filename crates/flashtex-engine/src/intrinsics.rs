@@ -1897,7 +1897,13 @@ impl Globals {
         let mut push = crate::stackpeak::NO_PEAKS;
         push[0] = 0;
         self.peaks_raise([b0, 0, 0, 0, 0], push);
-        let peaks = self.intr_peaks(slot);
+        // Not the save stack's: the `eq_define`s and `new_save_level`s below
+        // test and raise that mark themselves, as the normal path's do. How
+        // much a local assignment saves depends on its location's level now
+        // (two words, one or none: tex.web §276-§277, §283), so the recorded
+        // peak can lie above the normal path's here (#2451).
+        let mut peaks = self.intr_peaks(slot);
+        peaks[4] = crate::stackpeak::NONE;
         self.peaks_raise(levels, peaks);
         if self.rs_on && fault() != Fault::NoReadset {
             self.intr_report_reads(slot);
