@@ -609,6 +609,20 @@ final class ProjectDocuments {
         return closure
     }
 
+    /// The texts of the document the compile reads, in reading order: the
+    /// entry, then every file of its include closure (`discoverClosure`,
+    /// depth-first in source order) whether open or not — an open buffer as
+    /// edited, an unopened file as on disk. Open documents outside the
+    /// closure are not part of it. On any thread (it reads from disk).
+    nonisolated static func closureTexts(_ inputs: DiscoveryInputs) -> [(path: String, text: String)] {
+        var out: [(path: String, text: String)] = []
+        if let entry = inputs.texts[inputs.entryPath] { out.append((inputs.entryPath, entry)) }
+        for path in discoverClosure(inputs).paths {
+            if let text = discoveryText(for: path, inputs) { out.append((path, text)) }
+        }
+        return out
+    }
+
     // MARK: implicit include-closure documents
 
     /// One document in the include closure that is not an open project

@@ -36,8 +36,9 @@ text says so.
   preview* switch, Fit Width, Fit Page, the zoom buttons, Export PDF and the
   Captures toggle.
 - **Problems panel** (bottom, ⌘⇧M) and the **status bar** (where the caret
-  is, the last note, a live word count — click it for a per-section
-  breakdown popover, "M of N words" while there is a selection — the
+  is, the last note, a live word count of the whole document — the entry
+  file and every file it includes, open in a tab or not — click it for a
+  per-section breakdown popover, "M of N words" while there is a selection — the
   keystroke-to-page latency, the mode item (Classic or Unicode; see
   *Compiling*), and problem counts — click the counts to toggle the panel;
   *View › Show Preview Debug Status* adds the editor revision).
