@@ -455,11 +455,6 @@ pub fn reset() {
     AT.with(|a| a.borrow_mut().clear());
 }
 
-/// The definition sites, for S₀.
-pub fn sites() -> Vec<(i32, Site)> {
-    sites_snapshot().sites()
-}
-
 /// The definition sites as the table holds them: each file name once, and
 /// each definition with its file's number. Taking it is cheap; making the
 /// [`Site`]s (a file name each, a beamer preamble's tens of thousands) can
@@ -506,7 +501,7 @@ pub fn sites_at(id: u64) -> SitesSnapshot {
     .unwrap_or_else(sites_snapshot)
 }
 
-/// [`sites`], to be made later ([`SitesSnapshot::sites`]).
+/// The definition sites as they are now.
 pub fn sites_snapshot() -> SitesSnapshot {
     with(|s| SitesSnapshot {
         files: s.files.clone(),
@@ -514,42 +509,65 @@ pub fn sites_snapshot() -> SitesSnapshot {
     })
 }
 
-impl SitesSnapshot {
-    /// The sites, by token list.
-    pub fn sites(mut self) -> Vec<(i32, Site)> {
-        self.defs.sort_unstable_by_key(|x| x.0);
-        self.defs
-            .iter()
-            .map(|(k, d)| {
-                let site = Site {
-                    file: self.files[d.file as usize].clone(),
-                    line: d.line,
-                    col: d.col,
-                    print: d.print,
-                };
-                (*k, site)
-            })
-            .collect()
+/// A persisted S₀'s definition sites (`host::prepare_s0`, `S0Chunks`) as
+/// the table holds them: the file names once, then each definition, by
+/// token list, with its file's number. (As one `Site` each, a file name
+/// apiece, a beamer preamble's were 5.6 MB, and reading them back was a
+/// tenth of a reopen's first page.)
+impl crate::persist::Codec for SitesSnapshot {
+    fn enc(&self, w: &mut Vec<u8>) {
+        self.files.enc(w);
+        let mut defs: Vec<&(i32, Def)> = self.defs.iter().collect();
+        defs.sort_unstable_by_key(|x| x.0);
+        defs.len().enc(w);
+        for (k, d) in defs {
+            (*k, d.file, d.line, d.col).enc(w);
+            d.print.enc(w);
+        }
+    }
+    fn dec(r: &mut crate::persist::Reader) -> Result<Self, String> {
+        let files = Vec::<Vec<u8>>::dec(r)?;
+        let n = usize::dec(r)?;
+        if n > r.buf.len() {
+            return Err("persisted state: bad length".into());
+        }
+        let mut defs = Vec::with_capacity(n);
+        for _ in 0..n {
+            let (k, file, line, col) = <(i32, u32, i32, i32)>::dec(r)?;
+            let print = u64::dec(r)?;
+            if file as usize >= files.len() {
+                return Err("persisted state: a definition site's file is not in the table".into());
+            }
+            let gen = 0;
+            defs.push((
+                k,
+                Def {
+                    file,
+                    line,
+                    col,
+                    print,
+                    gen,
+                },
+            ));
+        }
+        Ok(SitesSnapshot { files, defs })
     }
 }
 
-/// Put definition sites back (opening S₀).
-pub fn set_sites(v: Vec<(i32, Site)>) {
+/// Put definition sites back (opening S₀), in the run now going: the table
+/// as it would be had each been made in turn, by token list (the files
+/// numbered in that order).
+pub fn set_sites(snap: SitesSnapshot) {
+    let SitesSnapshot { files, mut defs } = snap;
+    defs.sort_unstable_by_key(|x| x.0);
     with(|s| {
         s.defs.clear();
-        for (k, site) in v {
-            let id = s.file_id(&site.file);
+        let mut ids: Vec<Option<u32>> = vec![None; files.len()];
+        for (k, d) in defs {
+            let id =
+                *ids[d.file as usize].get_or_insert_with(|| s.file_id(&files[d.file as usize]));
             let gen = s.gen;
-            s.defs.insert(
-                k,
-                Def {
-                    file: id,
-                    line: site.line,
-                    col: site.col,
-                    print: site.print,
-                    gen,
-                },
-            );
+            s.defs.insert(k, Def { gen, file: id, ..d });
         }
     })
 }
@@ -1529,6 +1547,61 @@ fn strip_error_prefix(text: &mut Vec<u8>, max_print_line: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A persisted S₀'s sites come back as the table had them (each
+    /// definition's file, line, column and fingerprint, in the run now
+    /// going), the files numbered by first use in token-list order; a
+    /// definition naming a file not in the table is refused.
+    #[test]
+    fn persisted_sites_come_back_as_they_were() {
+        use crate::persist::{Codec, Reader};
+        reset();
+        let made = [
+            (30, &b"b.sty"[..], 7, 2, 11u64),
+            (10, b"a.cls", 1, 0, 12),
+            (20, b"b.sty", 9, 4, 13),
+        ];
+        with(|s| {
+            for &(k, f, line, col, print) in &made {
+                let file = s.file_id(f);
+                s.defs.insert(
+                    k,
+                    Def {
+                        file,
+                        line,
+                        col,
+                        print,
+                        gen: 0,
+                    },
+                );
+            }
+            s.gen = 3;
+        });
+        let mut w = vec![];
+        sites_snapshot().enc(&mut w);
+        reset();
+        with(|s| s.gen = 5);
+        set_sites(SitesSnapshot::dec(&mut Reader::new(&w)).unwrap());
+        with(|s| {
+            assert_eq!(s.files, vec![b"a.cls".to_vec(), b"b.sty".to_vec()]);
+            assert_eq!(s.defs.len(), made.len());
+            for &(k, f, line, col, print) in &made {
+                let d = s.defs[&k];
+                assert_eq!(
+                    (&s.files[d.file as usize][..], d.line, d.col, d.print, d.gen),
+                    (f, line, col, print, 5)
+                );
+            }
+        });
+        // a definition in file 2 of a table of two
+        let mut bad = vec![];
+        vec![b"a.cls".to_vec(), b"b.sty".to_vec()].enc(&mut bad);
+        1usize.enc(&mut bad);
+        (10i32, 2u32, 1i32, 0i32).enc(&mut bad);
+        12u64.enc(&mut bad);
+        assert!(SitesSnapshot::dec(&mut Reader::new(&bad)).is_err());
+        reset();
+    }
 
     /// The locations above are the translation's: `print_cs`, `print_esc`,
     /// `give_err_help`, `show_context` read them.
