@@ -2224,7 +2224,7 @@ final class EngineV3Session {
             // Another page may now show the caret's line (installed by the
             // reader thread, or still rastering): marked again on the next turn.
             if changed { scheduleCaretMark() }
-            if changed, !onScreen { latency.offscreen(compile: compileID) }
+            if changed { if onScreen { latency.headedOnScreen(compile: compileID) } else { latency.offscreen(compile: compileID) } }
             if logDone { log("PAGE \(index) compile \(compileID) changed \(changed) onScreen \(onScreen) image \(image.map { "\(type(of: $0.image)) \($0.pixelsPerPoint)" } ?? "nil") view \(view != nil)") }
         case .sources(let src):
             changeSourceMap(.apply(src))
