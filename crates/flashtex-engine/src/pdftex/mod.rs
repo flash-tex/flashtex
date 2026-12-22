@@ -249,6 +249,14 @@ impl CState {
     /// field; maps in key order), the named-object maps by content, the
     /// image table by what each image is. A `false` only costs a missed
     /// convergence, so a part with no exact comparison compares unequal.
+    /// `same_as` but for the `avl` maps (OBJ-RENUMBER: their differences
+    /// are `avl.differences`).
+    pub fn same_but_avl(&self, o: &CState) -> bool {
+        let mut a = self.clone();
+        a.avl = o.avl.clone();
+        a.same_as(o)
+    }
+
     pub fn same_as(&self, o: &CState) -> bool {
         self.first_difference(o).is_none()
     }

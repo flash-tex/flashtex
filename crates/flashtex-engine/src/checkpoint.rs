@@ -2020,14 +2020,14 @@ impl Globals {
             let dorm = at_id.dorm;
             let mut at_id = now.clone();
             at_id.dorm = dorm;
-            let mut here = vec![];
+            let mut carried = crate::lineshift::Rec::default();
             for (i, r) in layer.records.iter_mut() {
                 if !keep.contains(i) || *i == id {
-                    here.append(&mut r.lines.here);
+                    carried.here.append(&mut r.lines.here);
+                    carried.objs.append(&mut r.lines.objs);
                 }
             }
-            here.append(&mut at_id.lines.here);
-            at_id.lines.here = here;
+            at_id.lines.take_journals_before(&mut carried);
             layer.records.retain(|(i, _)| keep.contains(i) && *i != id);
             layer.records.push((id, at_id));
             for (i, r) in records {
@@ -2196,17 +2196,15 @@ impl Globals {
             .enumerate()
             .map(|(k, (i, _))| (*i, k))
             .collect();
-        let mut carry = vec![];
+        let mut carry = crate::lineshift::Rec::default();
         for id in order {
             let Some(&k) = at.get(&id) else { continue };
-            let here = &mut records[k].1.lines.here;
+            let lines = &mut records[k].1.lines;
             if ids.contains(&id) {
-                if !carry.is_empty() {
-                    carry.append(here);
-                    *here = std::mem::take(&mut carry);
-                }
+                lines.take_journals_before(&mut carry);
             } else {
-                carry.append(here);
+                carry.here.append(&mut lines.here);
+                carry.objs.append(&mut lines.objs);
             }
         }
         records.retain(|(i, _)| ids.contains(i));
@@ -2234,7 +2232,7 @@ impl Globals {
         let records = &mut self.layer().records;
         if let Some(k) = records.iter().rposition(|(i, _)| *i == id) {
             let (_, r) = records.remove(k);
-            crate::lineshift::unrecord(r.lines.here);
+            crate::lineshift::unrecord(r.lines.here, r.lines.objs);
         }
     }
 
@@ -2260,17 +2258,15 @@ impl Globals {
             .enumerate()
             .map(|(k, (i, _))| (*i, k))
             .collect();
-        let mut carry = vec![];
+        let mut carry = crate::lineshift::Rec::default();
         for id in order {
             let Some(&k) = at.get(&id) else { continue };
-            let here = &mut p.records[k].1.lines.here;
+            let lines = &mut p.records[k].1.lines;
             if ids.contains(&id) {
-                if !carry.is_empty() {
-                    carry.append(here);
-                    *here = std::mem::take(&mut carry);
-                }
+                lines.take_journals_before(&mut carry);
             } else {
-                carry.append(here);
+                carry.here.append(&mut lines.here);
+                carry.objs.append(&mut lines.objs);
             }
         }
         p.records.retain(|(i, _)| ids.contains(i));

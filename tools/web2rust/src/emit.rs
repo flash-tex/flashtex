@@ -44,6 +44,12 @@ const RUST_KEYWORDS: &[&str] = &[
     "override", "priv", "try", "typeof", "unsized", "virtual", "yield", "gen",
 ];
 
+/// An array global whose element accesses are noted (OBJ-RENUMBER,
+/// `crate::objrows::Watched` in the engine crate): pdfTeX's object table.
+fn watched(name: &str) -> bool {
+    name == "obj_tab"
+}
+
 fn rid(n: &str) -> String {
     if RUST_KEYWORDS.contains(&n) {
         format!("{n}_")
@@ -2107,6 +2113,11 @@ pub fn emit(
     for (g, k) in p.globals.iter().zip(&kinds) {
         let _ = writeln!(s, "    // §{}", g.sec);
         let ty = match k {
+            // OBJ-RENUMBER (docs/design/engine-v2/OBJ-RENUMBER.md): pdfTeX's
+            // object table notes the rows the run touches
+            GKind::Arr { elem, .. } if watched(&g.name) => {
+                format!("crate::objrows::Watched<{}>", e.rust_ty(elem))
+            }
             GKind::Arr { elem, .. } => format!("crate::arena::Arr<{}>", e.rust_ty(elem)),
             _ => e.rust_ty(&g.ty),
         };
@@ -2166,6 +2177,10 @@ pub fn emit(
     let _ = writeln!(s, "        Box::new(Globals {{");
     for (g, k) in p.globals.iter().zip(&kinds) {
         let init = match k {
+            GKind::Arr { len, .. } if watched(&g.name) => format!(
+                "crate::objrows::Watched::new(__arena.arr(__r_{}, {len}))",
+                g.name
+            ),
             GKind::Arr { len, .. } => format!("__arena.arr(__r_{}, {len})", g.name),
             _ => e.default_of(&g.ty),
         };

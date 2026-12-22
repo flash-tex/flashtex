@@ -57,6 +57,10 @@ thread_local! {
     static ALIGN_BY_WORDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// `with_dormant`: the dormant input level (-1: none).
     static DORMANT: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) };
+    /// OBJ-RENUMBER (`crate::objrows`): `obj_tab` rows the comparison
+    /// leaves out of the object lists (sorted): the convergence puts the
+    /// new run's rows in (`Run::with_skipped_rows`).
+    static SKIP_ROWS: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The differing mem words the last `Iso::check` found only in dead
     /// cells (`garbage`).
     static DEAD_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -510,6 +514,19 @@ fn plain_data(name: &str) -> bool {
             | "hash"
             | "prim"
         )
+}
+
+/// Run `f` with the `obj_tab` rows `rows` (sorted) left out of the object
+/// lists' walk (OBJ-RENUMBER, `crate::objrows`: rows the jump puts in).
+pub(crate) fn with_skipped_rows<R>(rows: &[i32], f: impl FnOnce() -> R) -> R {
+    SKIP_ROWS.with(|c| *c.borrow_mut() = rows.to_vec());
+    let r = f();
+    SKIP_ROWS.with(|c| c.borrow_mut().clear());
+    r
+}
+
+fn skipped_row(k: i32) -> bool {
+    SKIP_ROWS.with(|c| c.borrow().binary_search(&k).is_ok())
 }
 
 /// Run `f` with input level `j`'s `limit`, and the stale `limit`s of the
@@ -3809,7 +3826,20 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                 self.n.i32_at(l.head_tab, t as usize - 1),
             );
             let mut steps = 0;
-            while ko != 0 || kn != 0 {
+            loop {
+                // OBJ-RENUMBER: rows the convergence puts in are left out
+                // (`crate::objrows::check` compared the lists without them)
+                while ko != 0 && skipped_row(ko) && steps <= 1 << 24 {
+                    steps += 1;
+                    ko = self.o.obj(ko).int1;
+                }
+                while kn != 0 && skipped_row(kn) && steps <= 1 << 24 {
+                    steps += 1;
+                    kn = self.n.obj(kn).int1;
+                }
+                if ko == 0 && kn == 0 {
+                    break;
+                }
                 steps += 1;
                 if ko != kn || steps > 1 << 24 {
                     fail!(self, "object lists of type {t} differ");

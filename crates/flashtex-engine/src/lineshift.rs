@@ -83,17 +83,41 @@ crate::codec_struct!(Taint { head, first, reads });
 /// interval each, so that it follows the checkpoints through every restore,
 /// jump, pass and thinning (`Globals::retain_checkpoints` hands a dropped
 /// checkpoint's entries to the next one kept).
+///
+/// `objs` is OBJ-RENUMBER's journal for the same interval
+/// (`crate::objrows`): the `obj_tab` rows older than the checkpoint before
+/// that the run read or wrote, and the hashes of the `avl` keys it looked
+/// up or inserted (top bit set), sorted, without repeats. It lives here so
+/// that it follows the checkpoints exactly as the line journal does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rec {
     pub here: Vec<LineRead>,
     pub marks: i32,
     pub taints: Vec<Taint>,
+    pub objs: Vec<u64>,
 }
 crate::codec_struct!(Rec {
     here,
     marks,
-    taints
+    taints,
+    objs
 });
+
+impl Rec {
+    /// Move `other`'s interval journals in front of this record's: the
+    /// checkpoint that held them was dropped, and this one, the next kept,
+    /// now holds the whole interval.
+    pub fn take_journals_before(&mut self, other: &mut Rec) {
+        let mut here = std::mem::take(&mut other.here);
+        here.append(&mut self.here);
+        self.here = here;
+        let mut objs = std::mem::take(&mut other.objs);
+        objs.append(&mut self.objs);
+        objs.sort_unstable();
+        objs.dedup();
+        self.objs = objs;
+    }
+}
 
 #[derive(Default)]
 struct St {
@@ -107,6 +131,65 @@ struct St {
     /// The entries `record` has taken from `events` so far (BOX-MEMO's
     /// count of entries made, `journal_mark`).
     taken: u64,
+    /// OBJ-RENUMBER's notes since the last checkpoint (`Rec::objs`).
+    objs: Vec<u64>,
+}
+
+thread_local! {
+    /// `obj_tab` rows below this existed at the last checkpoint: an access
+    /// to one is noted (`note_obj_row`). 0: nothing is noted.
+    static OBJ_BELOW: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// OBJ-RENUMBER (`crate::objrows`): the engine read or wrote `obj_tab` row
+/// `k`. A row that existed at the last checkpoint goes into the journal.
+#[inline(always)]
+pub fn note_obj_row(k: usize) {
+    if k < OBJ_BELOW.with(|b| b.get()) {
+        note_obj_row_cold(k);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn note_obj_row_cold(k: usize) {
+    with(|s| s.objs.push(k as u64));
+}
+
+/// OBJ-RENUMBER: the engine looked up or inserted the `avl` key whose hash
+/// is `h`.
+pub fn note_avl_key(h: u64) {
+    with(|s| s.objs.push(h | 1 << 63));
+}
+
+/// For BOX-MEMO: how many object notes the journal holds since the last
+/// checkpoint (`objs_since`).
+pub fn objs_len() -> usize {
+    with(|s| s.objs.len())
+}
+
+/// For BOX-MEMO: the object notes made since there were `n` (a recorded
+/// call's), or `None` when a checkpoint took them meanwhile.
+pub fn objs_since(n: usize) -> Option<Vec<u64>> {
+    with(|s| s.objs.get(n..).map(|v| v.to_vec()))
+}
+
+/// For BOX-MEMO: a replay notes what its recorded call noted, as if the
+/// call had run (OBJ-RENUMBER's journal of the rows and keys it touched).
+pub fn renote(notes: &[u64]) {
+    if !notes.is_empty() {
+        with(|s| s.objs.extend_from_slice(notes));
+    }
+}
+
+/// OBJ-RENUMBER's note for an `avl` key `h` (as `note_avl_key` stores it).
+pub fn avl_note(h: u64) -> u64 {
+    h | 1 << 63
+}
+
+fn set_obj_below(g: &Globals) {
+    let n = g.sys_obj_ptr.max(g.obj_ptr).max(0) as usize + 1;
+    OBJ_BELOW.with(|b| b.set(n));
 }
 
 thread_local! {
@@ -120,6 +203,7 @@ fn with<R>(f: impl FnOnce(&mut St) -> R) -> R {
 /// A new job in this thread (`crate::pdftex::reset_state`).
 pub fn reset() {
     with(|s| *s = St::default());
+    OBJ_BELOW.with(|b| b.set(0));
 }
 
 /// This state's line record, for a checkpoint (or the record of a run's
@@ -127,6 +211,7 @@ pub fn reset() {
 /// the journal's entries since the last checkpoint go into it.
 pub fn record(g: &Globals) -> Rec {
     let marks = marks(g);
+    set_obj_below(g);
     with(|s| Rec {
         here: {
             s.taken += s.events.len() as u64;
@@ -134,17 +219,27 @@ pub fn record(g: &Globals) -> Rec {
         },
         marks,
         taints: s.taints.clone(),
+        objs: {
+            s.taken += s.objs.len() as u64;
+            let mut v = std::mem::take(&mut s.objs);
+            v.sort_unstable();
+            v.dedup();
+            v
+        },
     })
 }
 
 /// The newest checkpoint was dropped as if never taken
 /// (`Globals::drop_checkpoint`): the journal entries `record` took for it
 /// go back in front of those made since.
-pub fn unrecord(mut here: Vec<LineRead>) {
+pub fn unrecord(mut here: Vec<LineRead>, mut objs: Vec<u64>) {
     with(|s| {
         s.taken -= here.len() as u64;
         here.append(&mut s.events);
         s.events = here;
+        s.taken -= objs.len() as u64;
+        objs.append(&mut s.objs);
+        s.objs = objs;
     })
 }
 
@@ -164,8 +259,10 @@ pub fn journal_mark() -> (u64, Vec<(i32, i32)>, bool) {
 
 /// Put a checkpoint's line record back: nothing has been read since it.
 pub fn restore(g: &mut Globals, r: &Rec) {
+    set_obj_below(g);
     with(|s| {
         s.events.clear();
+        s.objs.clear();
         s.taints = r.taints.clone();
         s.confine = false;
         s.def_reads.clear();

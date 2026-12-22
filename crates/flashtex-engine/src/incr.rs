@@ -648,6 +648,9 @@ struct Obs {
     /// A test past a dormant line found another difference: no more in this
     /// run.
     dormant_off: bool,
+    /// OBJ-RENUMBER (`crate::objrows`): the renumbered objects' rows and
+    /// `avl` entries the jump puts in.
+    obj_jump: Option<crate::objrows::Jump>,
     /// READ-REVALIDATE (`crate::revalidate`): the comparison this run makes
     /// at a page, and its outcome (`Ok`: the restart point it allows).
     probe: Option<Box<crate::revalidate::Probe>>,
@@ -1327,10 +1330,17 @@ impl Obs {
                 line_barrier.as_ref().map(|b| b.0)
             );
         }
-        // the C parts
+        // the C parts (OBJ-RENUMBER, `crate::objrows`: but for `avl`
+        // entries of renumbered objects, put in by the jump)
+        self.obj_jump = None;
+        let mut avl_diffs = vec![];
         if let Some(part) = new.cstate.difference_detail(&o.cstate) {
-            return Err(format!("pdfTeX's C-part state differs ({part})"));
+            if !crate::objrows::enabled() || !new.cstate.same_but_avl(&o.cstate) {
+                return Err(format!("pdfTeX's C-part state differs ({part})"));
+            }
+            avl_diffs = new.cstate.avl.differences(&o.cstate.avl);
         }
+        let written_idx = written_read.as_ref().map(|r| r.0);
         // the word space
         let last_byte_dead = self.old_last_byte_reads_after(&o);
         // The old run from here on never had a `\pdfsetmatrix` in effect:
@@ -1363,6 +1373,7 @@ impl Obs {
             level,
             words: vec![],
         });
+        let mut objs: Option<crate::objrows::Aside> = None;
         let r = crate::lineshift::with_active(active, || {
             same_words(
                 g,
@@ -1374,6 +1385,7 @@ impl Obs {
                 stop,
                 &mut char_or,
                 aside.as_mut(),
+                Some(&mut objs),
             )
         });
         // READ-TRACK: equal but for a dormant line: the old run's pages are
@@ -1449,9 +1461,79 @@ impl Obs {
             }
             (r, _) => r,
         };
+        // OBJ-RENUMBER (`crate::objrows`, OBJ-RENUMBER.md §3 item 5): equal
+        // but for renumbered objects' rows and `avl` entries. The old run's
+        // pages are the new run's up to its last page checkpoint before it
+        // first touches one of them, where the run goes on live with the
+        // new run's rows and entries put in.
+        let r = match r {
+            Ok(n) if objs.is_some() || !avl_diffs.is_empty() => {
+                let rows = objs.as_ref().map(|a| a.rows.clone()).unwrap_or_default();
+                let mut keys: Vec<u64> = avl_diffs.iter().map(|d| d.note()).collect();
+                keys.sort_unstable();
+                keys.dedup();
+                let recs = g.pending_lines();
+                match recs.iter().position(|(i, _)| *i == old) {
+                    _ if self.dormant.is_some() => {
+                        Err("renumbered objects past a dormant line".to_string())
+                    }
+                    None => Err("renumbered objects: no record of the old checkpoint".to_string()),
+                    Some(at) => {
+                        let touch = crate::objrows::first_touch(&recs, at, &rows, &keys);
+                        let ok = match touch {
+                            None => Ok(()),
+                            Some(k) => {
+                                let lines = Some(line_barrier.as_ref().map_or(k, |b| b.0.min(k)));
+                                match self.rerun_point(g, old, o.effects_len, written_idx, lines) {
+                                    Some(m) => {
+                                        rerun_from = Some(m);
+                                        Ok(())
+                                    }
+                                    None => Err(format!(
+                                        "renumbered objects ({} rows, {} keys): the old run \
+                                         touches one before its next page",
+                                        rows.len(),
+                                        keys.len()
+                                    )),
+                                }
+                            }
+                        };
+                        let words = match objs.as_ref() {
+                            Some(a) => crate::objrows::translate(g, a, &o.cstate.avl),
+                            None => Ok(vec![]),
+                        };
+                        ok.and(words).map(|words| {
+                            if self.debug {
+                                eprintln!(
+                                    "[incr] page {}: renumbered objects: rows {rows:?}, {} avl \
+                                     entries ({}), first touched in the old run at {touch:?}",
+                                    self.pages_so_far(),
+                                    avl_diffs.len(),
+                                    avl_diffs
+                                        .iter()
+                                        .take(4)
+                                        .map(|d| d.show())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                );
+                            }
+                            self.obj_jump = Some(crate::objrows::Jump {
+                                words,
+                                avl: std::mem::take(&mut avl_diffs),
+                            });
+                            n
+                        })
+                    }
+                }
+            }
+            r => r,
+        };
         // (the old run's pages from here to its end are kept, and its
         // states are this run's: lane REVIEW)
         let r = r.and_then(|n| carry_garbage(g, &o, self.old_unset_reads_end).map(|()| n));
+        if r.is_err() {
+            self.obj_jump = None;
+        }
         if r.is_ok() {
             let n = crate::iso::last_dead_cells();
             if n > 0 && dead_verify_mode() {
@@ -1711,6 +1793,7 @@ impl Obs {
                 self.debug,
                 Box::new(|| false),
                 &mut char_or,
+                None,
                 None,
             )
         });
@@ -2123,6 +2206,7 @@ fn same_words(
     stop: Box<dyn FnMut() -> bool + '_>,
     char_or: &mut Vec<(usize, u64)>,
     dorm: Option<&mut crate::dormant::Aside>,
+    objs: Option<&mut Option<crate::objrows::Aside>>,
 ) -> Result<usize, String> {
     LO_DIFF.with(|c| c.set(false));
     LO_DIFFERED.with(|c| c.set(false));
@@ -2136,6 +2220,7 @@ fn same_words(
         stop,
         char_or,
         dorm,
+        objs,
     );
     if r.is_ok() {
         LO_DIFFERED.with(|c| c.set(LO_DIFF.with(|d| d.get())));
@@ -2154,6 +2239,7 @@ fn same_words_inner(
     mut stop: Box<dyn FnMut() -> bool + '_>,
     char_or: &mut Vec<(usize, u64)>,
     mut dorm: Option<&mut crate::dormant::Aside>,
+    objs: Option<&mut Option<crate::objrows::Aside>>,
 ) -> Result<usize, String> {
     let t = Instant::now();
     let Some(d) = g.diff_pending_until(old, &mut *stop)? else {
@@ -2181,6 +2267,16 @@ fn same_words_inner(
         return Err(PREEMPTED.into());
     }
     let words = crate::statediff::words(g, &d);
+    // OBJ-RENUMBER (`crate::objrows::check`): the old values of every
+    // differing `obj_tab` word
+    let obj_old: HashMap<usize, u64> = match objs {
+        Some(_) => words
+            .iter()
+            .filter(|w| w.region == "obj_tab")
+            .map(|w| (w.off, w.old))
+            .collect(),
+        None => HashMap::new(),
+    };
     let hi = g.hi_mem_min.max(0) as usize;
     if words.iter().any(|w| {
         (w.region == "mem" && w.index < hi)
@@ -2212,7 +2308,7 @@ fn same_words_inner(
             }
         })
         .collect();
-    let (_pos, left): (Vec<_>, Vec<_>) = words
+    let (pos, left): (Vec<_>, Vec<_>) = words
         .into_iter()
         .filter(|w| !dead_word(g, w))
         // line numbers moved by the edit (DESIGN.md §5.3 rule (c))
@@ -2233,6 +2329,25 @@ fn same_words_inner(
             rest
         }
         None => left,
+    };
+    // OBJ-RENUMBER (`crate::objrows`): renumbered objects' rows and
+    // `dest_names` entries, set aside for the caller (who checks that the
+    // old run never touches them later), the object lists compared without
+    // those rows
+    let (left, skip_rows) = match objs {
+        Some(out) if crate::objrows::enabled() => {
+            let (aside, rest) = crate::objrows::split(g, left);
+            if aside.is_empty() {
+                (rest, vec![])
+            } else {
+                let mut a = crate::objrows::check(g, &aside, &obj_old)?;
+                crate::objrows::take_positions(g, &mut a, &pos);
+                let rows = a.rows.clone();
+                *out = Some(a);
+                (rest, rows)
+            }
+        }
+        _ => (left, vec![]),
     };
     let dormant = dorm.as_ref().map_or(-1, |a| a.level.j);
     // (past a dormant line no state is equal, so an `eqtb` entry whose type
@@ -2384,11 +2499,13 @@ fn same_words_inner(
                 &mut *stop,
             )
         };
-        let r = if dormant >= 0 {
-            crate::iso::with_dormant(dormant, check)
-        } else {
-            check()
-        };
+        let r = crate::iso::with_skipped_rows(&skip_rows, || {
+            if dormant >= 0 {
+                crate::iso::with_dormant(dormant, check)
+            } else {
+                check()
+            }
+        });
         if debug {
             eprintln!(
                 "[incr] iso: {} words to explain, {:.2} ms",
@@ -2459,6 +2576,7 @@ pub(crate) fn same_state(g: &mut Globals, n: CheckpointId) -> Result<usize, Stri
                 debug,
                 Box::new(|| false),
                 char_or,
+                None,
                 None,
             )
         })
@@ -2825,7 +2943,7 @@ fn pdf_mem_field(g: &Globals, idx: usize) -> PdfMemField {
         let mut k = g.head_tab[crate::ix::U((t - 1) as usize)];
         let mut steps = 0usize;
         while k > 0 && steps <= g.obj_ptr as usize {
-            let e = &g.obj_tab[crate::ix::U(k as usize)];
+            let e = &g.obj_tab.raw()[crate::ix::U(k as usize)];
             let b = e.int4 as usize;
             if e.int4 > 0 && (b..b + size as usize).contains(&idx) {
                 let written = e.int2 > -1;
@@ -2865,7 +2983,7 @@ fn pdf_mem_owner(g: &Globals, idx: usize) -> String {
         let mut k = g.head_tab[crate::ix::U((t - 1) as usize)];
         let mut steps = 0usize;
         while k > 0 && steps <= g.obj_ptr as usize {
-            let e = &g.obj_tab[crate::ix::U(k as usize)];
+            let e = &g.obj_tab.raw()[crate::ix::U(k as usize)];
             let b = e.int4 as usize;
             if e.int4 > 0 && b <= idx + 1 && idx < b + 8 {
                 return format!(
@@ -6956,6 +7074,7 @@ impl Session {
                 Box::new(|| false),
                 &mut char_or,
                 None,
+                None,
             )
             .and_then(|n| {
                 // (no jump here to carry extra characters into the old
@@ -7977,6 +8096,7 @@ impl Session {
             rerun_from: None,
             dormant: None,
             dormant_off: false,
+            obj_jump: None,
             probe: None,
             probe_result: None,
             probe_shifts: vec![],
@@ -9135,7 +9255,15 @@ impl Session {
             let step = Step {
                 threshold: pdf_len(&rec_old) as i64,
                 delta: pdf_len(&g.record_of(new_id)?) as i64 - pdf_len(&rec_old) as i64,
-                overrides: obs.positions.clone(),
+                // (OBJ-RENUMBER: the offsets the jump puts in, last, so
+                // that they win over earlier overrides of the same words)
+                overrides: {
+                    let mut o = obs.positions.clone();
+                    if let Some(oj) = &obs.obj_jump {
+                        o.extend(crate::objrows::offset_words(g, &oj.words));
+                    }
+                    o
+                },
                 lines: obs.shifts.clone(),
             };
             let notes_new = g.record_of(new_id)?.notes;
@@ -9146,6 +9274,15 @@ impl Session {
             if let Some(dj) = &obs.dormant {
                 crate::dormant::apply(g, old, dj)?;
                 rep.dormant = true;
+            }
+            // OBJ-RENUMBER (`crate::objrows`): the renumbered objects' rows
+            // and `avl` entries, as the new run has them, in every kept state
+            // from the convergence point on, before the restore below
+            if let Some(oj) = &obs.obj_jump {
+                g.arena.set_from(old, &oj.words)?;
+                let avl = oj.avl.clone();
+                g.patch_records_after(old, &mut |r| r.cstate.avl.put(&avl));
+                crate::pdftex::with_state(|s| s.avl.put(&avl));
             }
             // (the new run's checkpoint at the convergence point is that
             // point too: its counts are the old run's there, so that a later
@@ -9909,8 +10046,8 @@ fn new_positions(g: &Globals, from: u64) -> Vec<(usize, u64)> {
     let at = std::mem::offset_of!(crate::generated::types::obj_entry, int2);
     let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
     (1..=n)
-        .filter(|&k| g.obj_tab[k].int3 == -1 && g.obj_tab[k].int2 >= from as i64)
-        .map(|k| (r.off + k * size + at, g.obj_tab[k].int2 as u64))
+        .filter(|&k| g.obj_tab.raw()[k].int3 == -1 && g.obj_tab.raw()[k].int2 >= from as i64)
+        .map(|k| (r.off + k * size + at, g.obj_tab.raw()[k].int2 as u64))
         .collect()
 }
 
@@ -9947,9 +10084,9 @@ impl Step {
             }
             let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
             for k in 1..=n {
-                let e = g.obj_tab[k];
+                let e = g.obj_tab.raw()[k];
                 if e.int3 == -1 && e.int2 >= t {
-                    g.obj_tab[k].int2 = e.int2 + d;
+                    g.obj_tab.raw_mut()[k].int2 = e.int2 + d;
                 }
             }
         }
@@ -10205,11 +10342,11 @@ impl Reloc {
             }
             let n = (g.obj_ptr.max(0) as usize).min(g.obj_tab.len().saturating_sub(1));
             for k in 1..=n {
-                let e = g.obj_tab[k];
+                let e = g.obj_tab.raw()[k];
                 if e.int3 == -1 {
                     let y = self.moved(e.int2);
                     if y != e.int2 {
-                        g.obj_tab[k].int2 = y;
+                        g.obj_tab.raw_mut()[k].int2 = y;
                     }
                 }
             }
@@ -10233,7 +10370,7 @@ impl Reloc {
                 .and_then(|r| off.checked_sub(r + at))
                 .filter(|x| x % size == 0)
                 .map(|x| x / size);
-            let shifts = k.is_some_and(|k| (1..=n).contains(&k) && g.obj_tab[k].int3 == -1);
+            let shifts = k.is_some_and(|k| (1..=n).contains(&k) && g.obj_tab.raw()[k].int3 == -1);
             let v = if shifts { shifted } else { raw };
             g.arena.write_through(off, &v.to_le_bytes());
         }
@@ -10282,7 +10419,7 @@ fn reloc_words(g: &Globals) -> RelocWords {
     RelocWords {
         scalars: [g.pdf_gone, g.pdf_save_offset, g.pdf_stream_length_offset],
         objs: (0..=n)
-            .map(|k| (g.obj_tab[k].int2, g.obj_tab[k].int3))
+            .map(|k| (g.obj_tab.raw()[k].int2, g.obj_tab.raw()[k].int3))
             .collect(),
         words: vec![],
         tab: g
@@ -10425,8 +10562,8 @@ mod tests {
                 pos += 1 + (rnd(400) as i64);
                 let int3 = if rnd(6) == 0 { rnd(3) as i32 } else { -1 };
                 for g in [&mut a, &mut b] {
-                    g.obj_tab[k].int2 = pos;
-                    g.obj_tab[k].int3 = int3;
+                    g.obj_tab.raw_mut()[k].int2 = pos;
+                    g.obj_tab.raw_mut()[k].int3 = int3;
                 }
             }
             let (gone, save, slen) = (
