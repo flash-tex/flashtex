@@ -723,8 +723,11 @@ final class ShellModel {
     }
 
     /// Which document the editor shows: the entry file and the active tab.
-    /// A reload from disk keeps it (the editor keeps its caret); opening
-    /// another file or switching tabs changes it (SourceEditorView, #2660).
+    /// A reload from disk keeps it (the editor keeps its caret, and the reset
+    /// is an undo step); opening another file into the window or switching
+    /// tabs changes it (SourceEditorView, #2660; #2744 review: an Open into the
+    /// untitled window kept `main.tex` as the key, so the template came back
+    /// with one ⌘Z too many).
     var editorDocumentIdentity: String {
         (documentURL?.standardizedFileURL.path ?? "") + "\u{0}" + activePath
     }
