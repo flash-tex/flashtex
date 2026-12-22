@@ -594,6 +594,10 @@ final class LineNumberGutter: NSRulerView {
     /// Redraws after an edit that moved lines (SourceEditorView's
     /// textDidChange, CompletingTextView's edit tail); counted for tests.
     private(set) var editRedraws = 0
+    /// Lines (or runs of lines) not labelled because they are folded (tests).
+    private(set) var labelsSkippedAsFolded = 0
+    /// Labels drawn by the last `drawHashMarksAndLabels` (tests).
+    private(set) var labelsDrawn = 0
     func redrawAfterEdit() {
         editRedraws += 1
         needsDisplay = true
@@ -713,11 +717,25 @@ final class LineNumberGutter: NSRulerView {
         let numberAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: SyntaxTheme.gutterText]
         let currentAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: SyntaxTheme.gutterCurrentText]
         var line = table.line(at: chars.location)
+        labelsDrawn = 0
         let numberRight = bounds.maxX - 6
         let inset = tv.textContainerInset
+        let folds = (tv as? CompletingTextView)?.folds
         while line < table.lineCount {
             let start = table.lineStarts[line]
             if start > NSMaxRange(chars) || (start == length && length > 0 && line > 0 && tv.textStorage?.string.hasSuffix("\n") == false) { break }
+            // A folded line has no row of its own: its glyphs are null, and
+            // the fragment it maps to is the next shown line's, so its number
+            // was drawn over that line's (#2766). Skip to the first line
+            // after the hidden text.
+            if let folds, !folds.isEmpty, start < length, let end = folds.hiddenEnd(containing: start) {
+                labelsSkippedAsFolded += 1
+                guard end < length else { break }
+                var next = table.line(at: end)
+                if table.lineStarts[next] < end { next += 1 } // its start is hidden too: shown on the header's row
+                line = max(next, line + 1)
+                continue
+            }
             let fragment: NSRect
             if start < length {
                 let g = lm.glyphIndexForCharacter(at: start)
@@ -738,6 +756,7 @@ final class LineNumberGutter: NSRulerView {
             let size = label.size(withAttributes: attrs)
             let baselineAdjust = (fragment.height - size.height) / 2
             label.draw(at: NSPoint(x: numberRight - size.width, y: inRuler.minY + baselineAdjust), withAttributes: attrs)
+            labelsDrawn += 1
             if foldableLines.contains(line) {
                 drawFoldMark(folded: foldedLines.contains(line), midY: inRuler.midY)
             }
