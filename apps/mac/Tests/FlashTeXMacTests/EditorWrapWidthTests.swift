@@ -16,6 +16,9 @@ final class EditorWrapWidthTests: XCTestCase {
         defer { window.orderOut(nil) }
         let scroll = CompletingTextView.scrollable()
         scroll.frame = NSRect(x: 0, y: 0, width: 581, height: 300)
+        // (whatever the Mac: without a trackpad, as the CI's, scrollers are
+        // legacy ones, which take 17 pt beside the text)
+        scroll.scrollerStyle = .overlay
         window.contentView = scroll
         let tv = try XCTUnwrap(scroll.documentView as? CompletingTextView)
         let gutter = LineNumberGutter(scrollView: scroll)

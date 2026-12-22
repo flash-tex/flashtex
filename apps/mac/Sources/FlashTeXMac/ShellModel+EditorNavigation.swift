@@ -132,7 +132,7 @@ extension ShellModel {
 
     // MARK: rename symbol
 
-    /// ⇧⌘R: the symbol under the caret becomes the rename sheet's subject.
+    /// ⌘⇧R: the symbol under the caret becomes the rename sheet's subject.
     func presentRenameSymbol() {
         let text = activeText as NSString
         guard let symbol = EditorNavigation.symbol(at: min(caretUTF16, text.length), in: text) else {
