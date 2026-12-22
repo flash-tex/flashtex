@@ -88,9 +88,22 @@ pub struct PdfFile {
     pub features: Features,
 }
 
+/// How a name's raw bytes 0x80-0xFF (not written `#XX`) are read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HighNameBytes {
+    /// Kept, as pdfTeX keeps them.
+    #[default]
+    Keep,
+    /// Dropped, as dvipdfmx's `parse_pdf_name` drops them: its `pn_getc`
+    /// returns such a byte as a negative `char`, an "Invalid char in PDF
+    /// name object" that it ignores. A `#XX` escape is kept.
+    Drop,
+}
+
 struct Lexer<'a> {
     b: &'a [u8],
     pos: usize,
+    high: HighNameBytes,
 }
 
 fn is_ws(c: u8) -> bool {
@@ -152,7 +165,7 @@ impl<'a> Lexer<'a> {
             b'/' => {
                 self.pos += 1;
                 let w = self.word();
-                Ok(Obj::Name(decode_name(w)))
+                Ok(Obj::Name(decode_name(w, self.high)))
             }
             b'(' => {
                 let (s, next) = literal(self.b, self.pos)?;
@@ -173,7 +186,7 @@ impl<'a> Lexer<'a> {
                             return Err(format!("dictionary key expected at byte {}", self.pos));
                         }
                         self.pos += 1;
-                        let key = decode_name(self.word());
+                        let key = decode_name(self.word(), self.high);
                         let value = self.object(depth + 1)?;
                         d.insert(key, value);
                     }
@@ -271,7 +284,7 @@ fn hexv(c: u8) -> Result<u8, String> {
     }
 }
 
-fn decode_name(raw: &[u8]) -> String {
+fn decode_name(raw: &[u8], high: HighNameBytes) -> String {
     let mut s = String::with_capacity(raw.len());
     let mut i = 0;
     while i < raw.len() {
@@ -283,7 +296,9 @@ fn decode_name(raw: &[u8]) -> String {
             i += 3;
             continue;
         }
-        s.push(raw[i] as char);
+        if raw[i] < 0x80 || high == HighNameBytes::Keep {
+            s.push(raw[i] as char);
+        }
         i += 1;
     }
     s
@@ -359,6 +374,11 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
 
 impl PdfFile {
     pub fn parse(bytes: &[u8]) -> Result<PdfFile, String> {
+        PdfFile::parse_with(bytes, HighNameBytes::Keep)
+    }
+
+    /// [`PdfFile::parse`], with names' raw high bytes read as `high` says.
+    pub fn parse_with(bytes: &[u8], high: HighNameBytes) -> Result<PdfFile, String> {
         let version = if bytes.starts_with(b"%PDF-") {
             String::from_utf8_lossy(&bytes[5..bytes.len().min(8)]).to_string()
         } else {
@@ -387,6 +407,7 @@ impl PdfFile {
             let mut lx = Lexer {
                 b: bytes,
                 pos: at + 3,
+                high,
             };
             let obj = match lx.object(0) {
                 Ok(o) => o,
@@ -461,6 +482,7 @@ impl PdfFile {
             let mut lx = Lexer {
                 b: bytes,
                 pos: t + 7,
+                high,
             };
             if let Ok(Obj::Dict(d)) = lx.object(0) {
                 trailer = d;
@@ -517,7 +539,11 @@ impl PdfFile {
             for i in 0..count {
                 let onum = nums[2 * i] as u32;
                 let off = first + nums[2 * i + 1];
-                let mut lx = Lexer { b: &data, pos: off };
+                let mut lx = Lexer {
+                    b: &data,
+                    pos: off,
+                    high,
+                };
                 let o = lx
                     .object(0)
                     .map_err(|e| format!("ObjStm object {onum}: {e}"))?;
@@ -787,6 +813,7 @@ mod tests {
         let mut lx = Lexer {
             b: b"[1 2 3]",
             pos: 0,
+            high: HighNameBytes::Keep,
         };
         assert_eq!(
             lx.object(0).unwrap(),
@@ -799,6 +826,7 @@ mod tests {
         let mut lx = Lexer {
             b: b"[1 2 R 3]",
             pos: 0,
+            high: HighNameBytes::Keep,
         };
         assert_eq!(
             lx.object(0).unwrap(),

@@ -1,6 +1,7 @@
 import AppKit
 import QuartzCore
 import FlashTeXPreviewV3
+import FlashTeXEditorCore
 
 /// The caret on the page in the engine-v3 preview (DESIGN §10 app parity,
 /// gap C12): the v2 pane's "you are here", always shown (unless Settings
@@ -200,12 +201,18 @@ enum EngineV3CaretPlace {
         }
     }
 
+    /// UTF-16 units `place` and `place(_:in:window:lines:)` read (tests:
+    /// a caret mark costs nothing that grows with the caret's offset).
+    nonisolated(unsafe) static var unitsRead = 0
+
     /// The 1-based line and the byte column of UTF-16 offset `u` of `t`, by
-    /// a scan up to `u` (as `LineTable.place`, without a table: the text
-    /// of a compile in flight is mapped once per caret place, not per compile).
+    /// a scan up to `u` (as `LineTable.place`, without a table). The
+    /// fallback when the editor's line index or the edit window is not
+    /// usable: `place(_:in:window:lines:)` is used otherwise.
     static func place(_ u: Int, in t: NSString) -> (line: Int, col: Int) {
         var u = min(max(0, u), t.length)
         if u > 0, u < t.length, UTF16.isTrailSurrogate(t.character(at: u)) { u -= 1 }
+        unitsRead += u
         var line = 1, start = 0
         let buf = UnsafeMutablePointer<unichar>.allocate(capacity: chunk)
         defer { buf.deallocate() }
@@ -218,6 +225,56 @@ enum EngineV3CaretPlace {
         }
         let col = u > start ? t.substring(with: NSRange(location: start, length: u - start)).utf8.count : 0
         return (line, col)
+    }
+
+    /// The editor's line index of its current text (the syntax model's,
+    /// kept per edit): `line(u)` is the 0-based line of UTF-16 offset `u`
+    /// (the `\n`s before it), `start(i)` where line `i` starts.
+    struct EditorLines {
+        let line: (Int) -> Int
+        let start: (Int) -> Int
+    }
+
+    /// `place(u, in: compiled)` from the editor's line index of its current
+    /// text and `window`, the edits between the two (narrowed, valid for
+    /// the editor's text now): before the window the texts are the same;
+    /// inside it the compiled part is read; after it the lines are the
+    /// editor's, shifted by the window's. Reads the window's compiled part
+    /// and the caret's line up to the caret, nothing that grows with `u`.
+    static func place(_ u: Int, in t: NSString, window w: Window, lines: EditorLines) -> (line: Int, col: Int) {
+        var u = min(max(0, u), t.length)
+        if u > 0, u < t.length, UTF16.isTrailSurrogate(t.character(at: u)) { u -= 1 }
+        let line: Int, start: Int
+        if w.empty || u <= w.start {
+            line = lines.line(u)
+            start = lines.start(line)
+        } else {
+            let before = lines.line(w.start) // the same lines in both texts
+            // The window's compiled part up to the caret: its `\n`s and the last one.
+            let end = min(u, w.endCompiled)
+            var newlines = 0, last = -1
+            if end > w.start {
+                let n = end - w.start
+                let buf = UnsafeMutablePointer<unichar>.allocate(capacity: n)
+                defer { buf.deallocate() }
+                t.getCharacters(buf, range: NSRange(location: w.start, length: n))
+                for k in 0..<n where buf[k] == 0x0A { newlines += 1; last = w.start + k }
+                unitsRead += n
+            }
+            let inside = last >= 0 ? last + 1 : lines.start(before)
+            if u <= w.endCompiled {
+                (line, start) = (before + newlines, inside)
+            } else {
+                // After the window: the editor's lines, at the shifted offset.
+                let c = u - w.endCompiled + w.endCurrent
+                let lc = lines.line(c), le = lines.line(w.endCurrent)
+                line = before + newlines + (lc - le)
+                start = lc > le ? lines.start(lc) - w.endCurrent + w.endCompiled : inside
+            }
+        }
+        unitsRead += u - start
+        let col = u > start ? t.substring(with: NSRange(location: start, length: u - start)).utf8.count : 0
+        return (line + 1, col)
     }
 
     /// The line starts of a text (UTF-16 offsets; a line ends at `\n`, as
@@ -267,22 +324,21 @@ extension EngineV3Session {
         let line: Int, col: Int
         if let basis = caretInFlightBasis(path: path) {
             let comp = basis.text as NSString
-            let at = mapCaret(caret, path: path, current: current, compiled: comp, compiledLength: comp.length, window: &caretWindows[basis.id])
+            let (at, w) = mapCaret(caret, path: path, current: current, compiled: comp, compiledLength: comp.length, window: &caretWindows[basis.id])
             if let p = caretBasisPlace, p.id == basis.id, p.path == path, p.at == at { (line, col) = (p.line, p.col) } else {
-                (line, col) = EngineV3CaretPlace.place(at, in: comp)
+                (line, col) = place(at, in: comp, window: w)
                 caretBasisPlace = (basis.id, path, at, line, col)
             }
         } else {
             let comp = compiled as NSString
             // The compiled text's line table (built off main after the DONE,
-            // `prepareCaretLines`); until it lands, a scan to the caret,
-            // cheaper than building the table here on the next turn after the DONE.
+            // `prepareCaretLines`); until it lands, the editor's line index.
             if let c = caretLines, c.path == path, c.stamp == compiledStamp {
-                let at = mapCaret(caret, path: path, current: current, compiled: comp, compiledLength: c.length, window: &caretWindow)
+                let at = mapCaret(caret, path: path, current: current, compiled: comp, compiledLength: c.length, window: &caretWindow).at
                 (line, col) = c.table.place(at, in: comp)
             } else {
-                let at = mapCaret(caret, path: path, current: current, compiled: comp, compiledLength: comp.length, window: &caretWindow)
-                (line, col) = EngineV3CaretPlace.place(at, in: comp)
+                let (at, w) = mapCaret(caret, path: path, current: current, compiled: comp, compiledLength: comp.length, window: &caretWindow)
+                (line, col) = place(at, in: comp, window: w)
             }
         }
         let spans = sourceMap.spans(line: line) { self.projectPath(ofEngineFile: $0) == path }
@@ -299,18 +355,35 @@ extension EngineV3Session {
     /// The caret moved into `compiled` by `window` (the edits since that
     /// text was sent: the texts are compared only inside them), or, with no
     /// usable edit record (a reopen, another document, an editor not on
-    /// screen), by comparing the texts.
+    /// screen), by comparing the texts. The window it was mapped by, if any.
     private func mapCaret(_ caret: Int, path: String, current: String, compiled comp: NSString, compiledLength: Int,
-                          window: inout EngineV3CaretPlace.Window?) -> Int {
+                          window: inout EngineV3CaretPlace.Window?) -> (at: Int, window: EngineV3CaretPlace.Window?) {
         if var w = window, !w.invalid, w.path == path, let storage = caretStorage,
            storage.length == w.expectedLength(compiled: compiledLength) {
             w.narrow(current: storage.mutableString, compiled: comp)
             if w.empty { w.currentLength = 0 }
             window = w
             caretMapsByWindow &+= 1
-            return w.map(caret)
+            return (w.map(caret), w)
         }
-        return EngineV3CaretPlace.map(caret: caret, current: current as NSString, compiled: comp)
+        return (EngineV3CaretPlace.map(caret: caret, current: current as NSString, compiled: comp), nil)
+    }
+
+    /// The line and byte column of `at` in `comp`: from the editor's line
+    /// index and the window the caret was mapped by (nothing read that grows
+    /// with the caret's offset), else by a scan from the start.
+    private func place(_ at: Int, in comp: NSString, window: EngineV3CaretPlace.Window?) -> (line: Int, col: Int) {
+        if let w = window, let lines = editorLines() { return EngineV3CaretPlace.place(at, in: comp, window: w, lines: lines) }
+        return EngineV3CaretPlace.place(at, in: comp)
+    }
+
+    /// The line index of the editor whose edits the windows follow (its
+    /// syntax model's, kept per edit), when it describes the storage now.
+    private func editorLines() -> EngineV3CaretPlace.EditorLines? {
+        guard let storage = caretStorage, let tv = storage.layoutManagers.first?.textContainers.first?.textView,
+              let co = tv.delegate as? SourceEditorView.Coordinator, co.syntax.inSync(with: storage.mutableString) else { return nil }
+        let h = co.syntax.highlighter
+        return .init(line: { h.line(at: $0) }, start: { h.lineRange($0).location })
     }
 
     /// The compiled text's line table, built off the main thread after a

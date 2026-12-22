@@ -1188,10 +1188,12 @@ impl<'a> Writer<'a> {
             Kind::Jpeg => flashtex_pdf::images::from_jpeg(&data),
             // xdvipdfmx's box (`set_bounding_box`); the placement
             // (special.rs `place_image`) makes up for /Matrix's convention
+            // names' raw high bytes dropped, as dvipdfmx's parser drops them
             Kind::Pdf => flashtex_pdf::images::from_pdf_page_box(
                 &data,
                 img.page.max(1) as u32,
                 Some(img.bbox),
+                flashtex_pdf::reader::HighNameBytes::Drop,
             ),
             Kind::Bmp => unreachable!("BMP images are written above"),
         };

@@ -586,6 +586,10 @@ struct Obs {
     /// Convergence tests missed, and the next page to test.
     fails: usize,
     next_test: usize,
+    /// The last test failed on the object stream being filled alone
+    /// (`OS_PENDING`): `pdf_os_cntr` then. No test passes before that
+    /// stream is written, so the next is at the first page after.
+    os_wait: Option<i32>,
     /// A test was skipped at a page shipped before the edited page.
     skipped_unchanged: bool,
     /// The old run's `last_byte_reads` at its end.
@@ -985,6 +989,7 @@ impl Obs {
         let t = Instant::now();
         let i0 = crate::os::thread_counts();
         self.tests += 1;
+        self.os_wait = None;
         let r = self.test(g, new, old);
         self.test_s += t.elapsed().as_secs_f64();
         if let (Some(a), Some(b)) = (i0, crate::os::thread_counts()) {
@@ -999,6 +1004,9 @@ impl Obs {
             Err(why) => {
                 if self.debug {
                     eprintln!("[incr] page {}: {why}", self.pages_so_far());
+                }
+                if why.starts_with(OS_PENDING) {
+                    self.os_wait = Some(g.pdf_os_cntr);
                 }
                 if self.diffs.len() < 8 {
                     self.diffs
@@ -2202,6 +2210,13 @@ fn same_words_inner(
     if (!left.is_empty() || side_any) && relabel {
         // Nodes allocated in other places: compare the structures.
         if let Some(w) = left.iter().find(|w| w.region != "mem" && !iso_covers(g, w)) {
+            if left
+                .iter()
+                .filter(|w| w.region != "mem" && !iso_covers(g, w))
+                .all(|w| os_pending_word(g, w))
+            {
+                return Err(format!("{OS_PENDING}: {w}"));
+            }
             if debug && w.region == "pdf_mem" {
                 eprintln!("[incr] {}", pdf_mem_owner(g, w.index));
             }
@@ -2405,13 +2420,57 @@ fn live_len(g: &Globals, region: &str) -> Option<usize> {
         "pdf_os_buf" => {
             if g.pdf_os_mode {
                 g.pdf_ptr
+            } else if os_stream_done(g) {
+                0
             } else {
                 g.pdf_os_ptr
+            }
+        }
+        // pdftex.web `pdf_os_prepare_obj` and `pdf_os_write_objstream`:
+        // the object numbers and offsets of the object stream being filled
+        // are its entries `0..=pdf_os_objidx` (each set as its object
+        // begins, read only when the stream is written); none once it is
+        // written (`os_stream_done`). The written stream's entries stay
+        // behind, and differ after an edit that changed an object's length
+        // in it (a link's `/Rect`): the test failed on them until the next
+        // stream had as many objects.
+        "pdf_os_objnum" | "pdf_os_objoff" => {
+            if os_stream_done(g) {
+                0
+            } else {
+                g.pdf_os_objidx + 1
             }
         }
         _ => return None,
     };
     Some(n.max(0) as usize)
+}
+
+/// A test's failure on the object stream being filled alone: its buffer,
+/// its entries, its length (`pdf_ptr` while in object stream mode,
+/// `pdf_os_ptr` out of it) differ (`os_pending_word`). The stream only grows
+/// until `pdf_os_write_objstream` writes it, so no later test passes before
+/// then; the run tests again at the first page after (`Obs::os_wait`). An
+/// edit that moves a link on its line changes the link's `/Rect` in the
+/// stream: on *Infinite Descent* x2's page 60 the run typeset 33 pages,
+/// testing at 1, 2, 4, 8 and 16 pages on.
+const OS_PENDING: &str = "the object stream being filled differs";
+
+fn os_pending_word(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
+    matches!(w.region, "pdf_os_buf" | "pdf_os_objoff" | "pdf_os_objnum")
+        || w.scalar == Some("pdf_os_ptr")
+        || (w.scalar == Some("pdf_ptr") && g.pdf_os_mode)
+}
+
+/// No object stream is being filled: pdftex.web's `pdf_os_write_objstream`
+/// wrote the last one (`pdf_os_cur_objnum := 0`, out of object stream
+/// mode), and the next object stream object starts afresh
+/// (`pdf_os_prepare_obj`: `pdf_os_objidx := 0`, `pdf_ptr := 0` right after
+/// `pdf_os_switch` loaded `pdf_os_ptr`). Until then nothing reads the
+/// stream's buffer, its entries or `pdf_os_ptr` (the end's
+/// `pdf_os_switch(true)` and `pdf_os_write_objstream` return at once).
+fn os_stream_done(g: &Globals) -> bool {
+    g.pdf_os_cur_objnum == 0 && !g.pdf_os_mode
 }
 
 /// Whether a differing word lies wholly in the dead part of its array
@@ -2505,6 +2564,11 @@ fn dead_word(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
             "pdf_h" | "pdf_v" | "pdf_tj_start_h" | "pdf_f" | "pdf_last_f" | "pdf_last_fs"
             | "pdf_cur_Tm_a",
         ) => return !g.pdf_doing_text,
+        // pdftex.web `pdf_os_switch`: where the object stream's `pdf_ptr`
+        // waits while out of object stream mode, read only on the way in;
+        // in the mode `pdf_ptr` is it (the way out sets it again), and once
+        // the stream is written (`os_stream_done`) the next one starts at 0
+        Some("pdf_os_ptr") => return g.pdf_os_mode || os_stream_done(g),
         Some(_) => return false,
         None => {}
     }
@@ -3840,7 +3904,12 @@ impl Observer for Obs {
         if skip {
             self.skipped_unchanged = true;
         }
-        if self.converge && j >= self.next_test && !skip {
+        // (an object stream's difference stays until the stream is written)
+        let due = match self.os_wait {
+            Some(c) => g.pdf_os_cntr != c || os_stream_done(g),
+            None => j >= self.next_test,
+        };
+        if self.converge && due && !skip {
             if let Some(old) = self
                 .old_pages
                 .get(j - self.base - 1)
@@ -3877,12 +3946,14 @@ impl Observer for Obs {
                 }
                 // Back off after three misses (an edit that reflows the
                 // rest never converges): test at 1, 2, 4, ... pages on.
-                self.fails += 1;
-                self.next_test = j + if self.fails < 3 {
-                    1
-                } else {
-                    1 << (self.fails - 2).min(6)
-                };
+                if self.os_wait.is_none() {
+                    self.fails += 1;
+                    self.next_test = j + if self.fails < 3 {
+                        1
+                    } else {
+                        1 << (self.fails - 2).min(6)
+                    };
+                }
             }
         }
         if self.stop_at == Some(j) {
@@ -5755,6 +5826,13 @@ impl Session {
         // preamble's checkpoints before running cold)
         let mut pre: Option<(CheckpointId, Vec<Edit>, Vec<String>)> = None;
         let s0_check = s0.key.check_refresh(clock, &first_line);
+        // (tests: a save that lands just after the check,
+        // `FLASHTEX_TEST_SAVE_AFTER_KEY`: its `.next` file renamed over it)
+        if let Some(p) = std::env::var_os("FLASHTEX_TEST_SAVE_AFTER_KEY") {
+            let mut next = p.clone();
+            next.push(".next");
+            let _ = std::fs::rename(next, p);
+        }
         if let Err(why) = s0_check.and_then(|()| self.written_before_s0_changed_outside()) {
             // (S₁ opened from disk: no checkpoint before S₀, and no history
             // before S₁ to converge with)
@@ -5787,6 +5865,17 @@ impl Session {
             Err(why) => return self.cold(t0, stop_at, Some(why)),
         };
         let changes_s = t0.elapsed().as_secs_f64() - key_s;
+        // S₀'s key was checked before `changes` looked again: a file open
+        // at S₀ saved in between (an editor's save racing the compile) has
+        // an edit S₀ consumed, which no restart at or after S₀ undoes, and
+        // `changes` took the new text in, so the next key check finds it
+        // too late (edit fuzz, lane fuzz-2: a `\usepackage` saved as a
+        // beamer document's compile began, read at the old offsets)
+        if pre_r.is_none() {
+            if let Some(why) = self.s0_consumed_an_edit(&edits) {
+                return self.cold(t0, stop_at, Some(why));
+            }
+        }
         // pages an abandoned run shipped are to be shipped again (from a
         // retained restart point of this engine at or after S₀, which has a
         // page count)
@@ -6709,6 +6798,39 @@ impl Session {
         Ok(())
     }
 
+    /// An edit of a file still open at S₀ (only its prefix is keyed,
+    /// `key_cover`) that S₀ had read past: the key passed on the text as
+    /// it was before the edit. `Some`: why the pass runs cold.
+    fn s0_consumed_an_edit(&mut self, edits: &[Edit]) -> Option<String> {
+        let (_, open) = &self.key_cover;
+        let edits: Vec<&Edit> = edits.iter().filter(|e| open.contains(&e.path)).collect();
+        if edits.is_empty() {
+            return None;
+        }
+        let s0 = self.s0.as_ref()?.id;
+        let j = self.journal.as_ref()?;
+        let rec = self.g.as_mut()?.record_of(s0).ok()?;
+        for e in edits {
+            let now = j
+                .files
+                .iter()
+                .find(|f| f.path == e.path && f.content.is_some())
+                .and_then(|f| f.content.as_deref())
+                .map(|v| v.as_slice());
+            for f in &rec.files {
+                if let Stream::In { path, offset } = &f.stream {
+                    if *path == e.path && read_through(*offset, e, now) > e.prefix {
+                        return Some(format!(
+                            "{} changed at {} after S0's key was checked (S0 read it to {offset})",
+                            e.path, e.prefix
+                        ));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// PREAMBLE-FAST: S₀'s key failed. If the run, its clock and its
     /// first line are the same and only the content of files the run read
     /// changed (an edit in the preamble), the newest retained checkpoint
@@ -7344,6 +7466,7 @@ impl Session {
             fails: 0,
             skipped_unchanged: false,
             next_test: 0,
+            os_wait: None,
             old_last_byte_reads_end: None,
             old_matrix_uses_end: None,
             old_unset_reads_end: None,
@@ -7486,7 +7609,11 @@ impl Session {
         obs.painted = self.painted.clone();
         obs.preempt_after_s0 = true;
         g.layer().observer = Some(Box::new(obs));
+        // (its new lookups remembered after it, off the first page's path:
+        // `resolver::Memo`, "Deferred")
+        system::defer_lookup_memo(true);
         let status = g.run_to_end();
+        system::defer_lookup_memo(false);
         self.g = Some(g);
         let status = status.inspect_err(|_| {
             system::record_reads_into(None);
