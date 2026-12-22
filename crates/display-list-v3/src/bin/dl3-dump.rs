@@ -119,6 +119,7 @@ fn page_json(tag: &str, p: &Page, summary: bool) -> Json {
                 Item::FillAlpha(a) => Json::Arr(vec![s("ca"), Json::Num(*a)]),
                 Item::StrokeAlpha(a) => Json::Arr(vec![s("CA"), Json::Num(*a)]),
                 Item::LineState(st) => Json::Arr(vec![s("ls"), Json::Num(st.width)]),
+                Item::ImageLineState(st) => Json::Arr(vec![s("ils"), Json::Num(st.width)]),
                 Item::Shading { matrix, dict } => Json::Arr(vec![
                     s("sh"),
                     Json::Int(*matrix as i64),
