@@ -827,6 +827,9 @@ pub(crate) struct Core {
     also: Option<Prepared>,
     /// `prepare_go_on` makes no redo ahead (`prepare_also`).
     no_pre: bool,
+    /// The next `restore_branch`'s second target (`Arena::restore_via`):
+    /// a READ-REVALIDATE compile restores to `P0`, then to `P2`.
+    via: Option<CheckpointId>,
 }
 
 /// A reattach whose last step waits (`Core::reattach_lazy`, lane T7-MARGIN):
@@ -1503,6 +1506,7 @@ impl Core {
 
     /// Restore to `id` and discard every later checkpoint (the plain restart).
     fn restore_discard(&mut self, id: CheckpointId) -> Result<(), String> {
+        self.via = None;
         self.drop_part();
         self.set_also(None);
         let k = self
@@ -1522,6 +1526,7 @@ impl Core {
     /// Restore to `id`, keeping the old run's later checkpoints and a redo
     /// log so that `converge` can jump back to the old run's latest state.
     fn restore_branch(&mut self, id: CheckpointId) -> Result<Branch, String> {
+        let via = self.via.take();
         if self.lazy.as_ref().is_some_and(|l| l.target == id) {
             return self.restore_lazy();
         }
@@ -1532,6 +1537,9 @@ impl Core {
             return b;
         }
         self.materialize();
+        if let Some(b) = self.restore_by_way_of(id, via) {
+            return b;
+        }
         let k = self
             .index_of(id)
             .ok_or_else(|| format!("checkpoint {id} is not retained"))?;
@@ -1787,6 +1795,53 @@ impl Core {
             logs: old_logs,
             redo: all,
         }))
+    }
+
+    /// `restore_branch` to `id` when a second restore, to the later `via`,
+    /// will follow and neither is prepared: to `via` first, its branch
+    /// reattached lazily, then to `id` before it (`restore_before_lazy`),
+    /// which leaves the state at `via` as the second prepared restore
+    /// (`also`). The logs are rewound once, as the plain restore to `id`
+    /// does, and the second restore copies the state in
+    /// (`restore_after_lazy`) instead of making the reattach between them
+    /// whole and rewinding the logs from `via` to the document's end again.
+    /// Typing 150 ms apart on Infinite Descent x2's late page (lane SPEED,
+    /// 2026-12-12): each key comes before the last compile's background
+    /// work ends, so nothing is prepared, and the second restore's undo was
+    /// 2.8 ms.
+    fn restore_by_way_of(
+        &mut self,
+        id: CheckpointId,
+        via: Option<CheckpointId>,
+    ) -> Option<Result<Branch, String>> {
+        let h = via?;
+        if !self.prepare_on_reattach
+            || self.prepared.as_ref().is_some_and(|p| self.holds(p, id))
+            || self
+                .also
+                .as_ref()
+                .is_some_and(|p| self.holds(p, id) || self.holds(p, h))
+        {
+            return None;
+        }
+        if self.index_of(id)? >= self.index_of(h)? {
+            return None;
+        }
+        let b = match self.restore_branch(h) {
+            Ok(b) => b,
+            Err(e) => return Some(Err(e)),
+        };
+        if let Err(e) = self.reattach_lazy(b) {
+            return Some(Err(e));
+        }
+        Some(match self.restore_before_lazy(id) {
+            Some(r) => r,
+            // (not reached: `id` is before the lazy target `h`)
+            None => {
+                self.materialize();
+                Err(format!("restore to {id} by way of {h}: no lazy reattach"))
+            }
+        })
     }
 
     /// Whether `p` is a valid prepared restore to `id` (`Prepared`).
@@ -2580,6 +2635,7 @@ impl Arena {
             lazy: None,
             also: None,
             no_pre: false,
+            via: None,
         });
         Arena {
             core: Box::into_raw(core),
@@ -2911,6 +2967,19 @@ impl Arena {
         self.rewrite_from(from, &offs, &|i, _| words[i].1, "set_from")
     }
 
+    /// Put `f` of each copy of the 8-byte word at `off` in its place, in
+    /// the state at checkpoint `from`, at every later checkpoint of the live
+    /// chain and in the live state, as `or_from` adds bits (a level that
+    /// only rises, raised from `from` on). Returns how many copies changed.
+    pub fn map_from(
+        &mut self,
+        from: CheckpointId,
+        off: usize,
+        f: &dyn Fn(u64) -> u64,
+    ) -> Result<usize, String> {
+        self.rewrite_from(from, &[off], &|_, v| f(v), "map_from")
+    }
+
     /// `or_from` and `set_from`: every copy of word `offs[i]` from `from`
     /// on, and the live word, becomes `f(i, itself)`.
     fn rewrite_from(
@@ -3095,6 +3164,12 @@ impl Arena {
 
     pub fn restore_discard(&mut self, id: CheckpointId) -> Result<(), String> {
         self.core_mut().restore_discard(id)
+    }
+
+    /// The next `restore_branch` will be followed by one to `h` (a
+    /// READ-REVALIDATE compile's `P2`): `Core::restore_by_way_of`.
+    pub fn restore_via(&mut self, h: CheckpointId) {
+        self.core_lazy().via = Some(h);
     }
 
     pub fn restore_branch(&mut self, id: CheckpointId) -> Result<Branch, String> {
@@ -5192,6 +5267,25 @@ mod tests {
             assert!(arr[..] == end[..], "converged at {p0} to the end");
             assert_eq!(a.checkpoint_ids(), &ids[..]);
             assert_eq!(a.read(0, 64), vec![12u8; 64], "the old run's scalars");
+            // nothing prepared, the second target named (`restore_via`):
+            // by way of P2, which the second restore then copies in
+            a.core_mut().set_prepared(None);
+            a.restore_via(ids[p2]);
+            let br = a.restore_branch(ids[p0]).unwrap();
+            assert!(arr[..] == copies[p0][..], "restored to {p0} by way of {p2}");
+            assert_eq!(a.checkpoint_ids(), &ids[..=p0]);
+            assert!(a.core().also.as_ref().is_some_and(|p| p.id == ids[p2]));
+            new_run(&mut a, &mut arr, 70 + p0 as u64);
+            a.reattach_lazy(br).unwrap();
+            let br = a.restore_branch(ids[p2]).unwrap();
+            assert!(a.core().also.is_none(), "the second restore took it");
+            assert!(
+                arr[..] == copies[p2][..],
+                "the second restore, to {p2}, by way of"
+            );
+            new_run(&mut a, &mut arr, 80 + p2 as u64);
+            a.reattach(br).unwrap();
+            assert!(arr[..] == end[..]);
         }
         for (i, &id) in ids.iter().enumerate().rev() {
             a.restore_discard(id).unwrap();

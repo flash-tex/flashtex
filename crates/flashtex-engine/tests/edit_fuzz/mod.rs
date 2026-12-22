@@ -299,6 +299,48 @@ pub fn resolve(view: &View, i: u32, root: &Path, out: &Path) -> Resolved {
     }
     fonts.sort();
     fonts.dedup();
+    // An image's key holds its file's identity (inode, device, ctime:
+    // 97d5c47273), which differs between the host's directory and the
+    // scratch copy, so the page's own hash does too: hash the page again
+    // with each image keyed by its IMAGE message without the key, its file
+    // by its place, and the file's bytes.
+    if page.items.iter().any(|it| matches!(it, Item::Image { .. })) {
+        let image_key = |id: u32| -> [u8; 32] {
+            let mut h = flashtex_display_list::sha256::Sha256::new();
+            let msg = view
+                .images
+                .iter()
+                .rev()
+                .find(|j| j.int_field("id") == Some(id as i64));
+            if let Some(Json::Obj(kv)) = msg {
+                for (k, v) in kv.iter().filter(|(k, _)| k != "key") {
+                    h.update(k.as_bytes());
+                    match (k.as_str(), v.as_str()) {
+                        ("file", Some(f)) => {
+                            let place = prefixes
+                                .iter()
+                                .find_map(|(pre, tag)| {
+                                    f.strip_prefix(pre.as_str()).map(|r| format!("{tag}{r}"))
+                                })
+                                .unwrap_or_else(|| f.to_string());
+                            h.update(place.as_bytes());
+                            h.update(&std::fs::read(f).unwrap_or_default());
+                        }
+                        _ => h.update(v.to_string().as_bytes()),
+                    }
+                }
+            }
+            h.finish()
+        };
+        let font_key = |f: u16| -> [u8; 32] {
+            bound
+                .get(&f)
+                .or_else(|| view.fonts.get(&f))
+                .copied()
+                .unwrap_or([0; 32])
+        };
+        page.hash = page.content_hash(&font_key, &image_key);
+    }
     Resolved {
         hash: page.hash,
         page,
@@ -311,8 +353,22 @@ pub fn resolve(view: &View, i: u32, root: &Path, out: &Path) -> Resolved {
 /// What differs between two resolved pages (the first difference).
 pub fn describe_difference(a: &Resolved, b: &Resolved) -> String {
     if a.hash != b.hash {
+        // (the first item that differs, when one does)
+        let at = a
+            .page
+            .items
+            .iter()
+            .zip(&b.page.items)
+            .position(|(x, y)| x != y);
+        let item = match at {
+            Some(k) => format!(": item {k} {:?} vs {:?}", a.page.items[k], b.page.items[k]),
+            None if a.page.items.len() != b.page.items.len() => {
+                format!(": {} items vs {}", a.page.items.len(), b.page.items.len())
+            }
+            None => String::new(),
+        };
         return format!(
-            "content hash {:02x?}.. vs {:02x?}..",
+            "content hash {:02x?}.. vs {:02x?}..{item}",
             &a.hash[..4],
             &b.hash[..4]
         );
@@ -395,12 +451,18 @@ pub trait FuzzHost {
     fn scratch(&self, proj: &Path, out: &Path, main: &str, tools: bool) -> CompileRequest;
 }
 
-/// A directory of this process's own, `$TMPDIR/<prefix>-<pid>-<nanos>`.
+/// A directory of this process's own, `$TMPDIR/<prefix>-<pid>-<nanos>-<n>`.
+/// (`n` counts the calls: two replay tests on parallel threads asked in
+/// the same microsecond, macOS's clock resolution, got the same directory,
+/// and the second one's `remove_dir_all` took the first's files: "step 1:
+/// 7 pages, a scratch compile 0")
 fn fresh_dir(prefix: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()))
+    std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{n}", std::process::id()))
 }
 
 /// xorshift64*: the sequences are the seed's, on every machine.
@@ -1485,8 +1547,12 @@ fn fuzz_compare(
     let (proj, out) = (proj.as_path(), out.as_path());
     // (`b` and `c` by turns: the scratch host holds one document, so a
     // directory other than the last one's compiles cold)
-    static TURN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let copy = if TURN.fetch_xor(true, std::sync::atomic::Ordering::Relaxed) {
+    // (by thread: replays on parallel threads each have their own scratch
+    // host)
+    thread_local! {
+        static TURN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let copy = if TURN.with(|t| t.replace(!t.get())) {
         "c"
     } else {
         "b"
@@ -1679,7 +1745,9 @@ fn fuzz_replay(
         // pages), as fast typing sends them: the first is stopped or runs
         // out, and only the second is compared (not with tools: a cycle's
         // follow-up compiles would interleave too)
-        let interleave = std::env::var_os("FLASHTEX_FUZZ_INTERLEAVE").is_some() && !tools;
+        let interleave = (std::env::var_os("FLASHTEX_FUZZ_INTERLEAVE").is_some()
+            || INTERLEAVE.with(|c| c.get()))
+            && !tools;
         let wire_at = |k: usize| matches!(steps.get(k), Some(FuzzStep::Splice { wire: true, .. }));
         let mut in_flight = false;
         for (k, s) in steps.iter().enumerate() {
@@ -1715,7 +1783,7 @@ fn fuzz_replay(
                     } else {
                         let mut t = text.clone();
                         t.replace_range(at..end, insert);
-                        std::fs::write(proj.join(file), t).unwrap();
+                        save(&proj.join(file), &t);
                     }
                 }
                 FuzzStep::Revert { to } => {
@@ -1726,13 +1794,13 @@ fn fuzz_replay(
                         }
                     }
                     for (f, t) in snap {
-                        std::fs::write(proj.join(f), t).unwrap();
+                        save(&proj.join(f), t);
                     }
                 }
                 FuzzStep::Files { write, splices } => {
                     for (f, t) in write {
                         match t {
-                            Some(t) => std::fs::write(proj.join(f), t).unwrap(),
+                            Some(t) => save(&proj.join(f), t),
                             None => {
                                 let _ = std::fs::remove_file(proj.join(f));
                             }
@@ -1750,11 +1818,18 @@ fn fuzz_replay(
                         }
                         let mut t = text.clone();
                         t.replace_range(at..end, ins);
-                        std::fs::write(proj.join(f), t).unwrap();
+                        save(&proj.join(f), &t);
                     }
                 }
             }
-            if interleave && !in_flight && wire_at(k) && wire_at(k + 1) && k % 5 != 4 {
+            // (the next may be a change on disk, as a file saved while a
+            // compile runs: the stopped run's inputs, #2611)
+            let next_ok = match steps.get(k + 1) {
+                Some(FuzzStep::Splice { wire: true, .. }) => true,
+                Some(FuzzStep::Splice { .. } | FuzzStep::Files { .. }) => k % 2 == 0,
+                _ => false,
+            };
+            if interleave && !in_flight && wire_at(k) && next_ok && k % 5 != 4 {
                 c.compile(&r).unwrap();
                 // (0-2 of its pages, or its DONE, before the next is sent)
                 let n = k % 3;
@@ -1889,8 +1964,41 @@ fn parse_steps(text: &str) -> Vec<FuzzStep> {
         .filter(|l| !l.trim().is_empty())
         .map(|l| {
             let j = Json::parse(l).unwrap();
+            let arr = |k: &str| match j.get(k) {
+                Some(Json::Arr(v)) => v.clone(),
+                _ => vec![],
+            };
             match j.int_field("revert") {
                 Some(to) => FuzzStep::Revert { to: to as usize },
+                // {"write":[[name, text or null]..],"splices":[[file,at,delete,insert]..]}
+                None if j.get("write").is_some() || j.get("splices").is_some() => {
+                    let item = |v: &Json, i: usize| match v {
+                        Json::Arr(a) => a.get(i).cloned(),
+                        _ => None,
+                    };
+                    FuzzStep::Files {
+                        write: arr("write")
+                            .iter()
+                            .map(|w| {
+                                (
+                                    item(w, 0).unwrap().as_str().unwrap().to_string(),
+                                    item(w, 1).and_then(|t| t.as_str().map(str::to_string)),
+                                )
+                            })
+                            .collect(),
+                        splices: arr("splices")
+                            .iter()
+                            .map(|w| {
+                                (
+                                    item(w, 0).unwrap().as_str().unwrap().to_string(),
+                                    item(w, 1).unwrap().as_i64().unwrap() as usize,
+                                    item(w, 2).unwrap().as_i64().unwrap() as usize,
+                                    item(w, 3).unwrap().as_str().unwrap().to_string(),
+                                )
+                            })
+                            .collect(),
+                    }
+                }
                 None => FuzzStep::Splice {
                     file: j.str_field("file").unwrap().to_string(),
                     at: j.int_field("at").unwrap() as usize,
@@ -1910,6 +2018,39 @@ pub fn replay(fh: &dyn FuzzHost, src: &Path, main: &str, steps: &str) -> Result<
     fuzz_replay(fh, src, main, &parse_steps(steps), "replay")
         .map(|_| ())
         .map_err(|(at, why)| format!("step {at}: {why}"))
+}
+
+/// Saves `text` as editors do, a new file renamed over the old: an
+/// interleaved step saves a file while the host may be applying the edit
+/// before it to that file, and `fs::write` empties the file first (the host,
+/// reading it then, refused the edit as outside the file).
+fn save(path: &Path, text: &str) {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".saving");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, text).unwrap();
+    std::fs::rename(&tmp, path).unwrap();
+}
+
+thread_local! {
+    /// FLASHTEX_FUZZ_INTERLEAVE for this thread's replays ([`replay_interleaved`]).
+    static INTERLEAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`replay`] as FLASHTEX_FUZZ_INTERLEAVE replays: most COMPILEs followed
+/// by another sent before their DONE.
+pub fn replay_interleaved(
+    fh: &dyn FuzzHost,
+    src: &Path,
+    main: &str,
+    steps: &str,
+) -> Result<(), String> {
+    INTERLEAVE.with(|c| c.set(true));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        replay(fh, src, main, steps)
+    }));
+    INTERLEAVE.with(|c| c.set(false));
+    r.unwrap_or_else(|e| std::panic::resume_unwind(e))
 }
 
 /// The fuzz on `fh`: the documents of FLASHTEX_FUZZ_DOCS (or `defaults`),

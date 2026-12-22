@@ -842,6 +842,7 @@ jobs:
           python3 -m unittest discover -s tools/rewrite -p 'test_*.py'
           # CI steps that would pass without testing or skip silently (#2116)
           python3 -m unittest discover -s tools/ci-guards -p 'test_*.py'
+          python3 -m unittest discover -s tools/fuzz-parity -p 'test_*.py'
           # the replay fuzzer (its engine tests run in engine-parity.sh's replay step)
           python3 -m unittest discover -s tools/fuzz-replay -p 'test_*.py'
           scripts/tests/p5-pick-t4.test.sh

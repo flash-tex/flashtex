@@ -77,6 +77,13 @@ pub struct AlphaFile {
     skip_next_lf: bool,
     /// C's `ungetc`: one byte pushed back.
     pushback: Option<u8>,
+    /// Bytes a multi-byte converter read and gives back, read before
+    /// `pushback` and the file (always empty between lines: a line is
+    /// read to its end).
+    ahead: std::collections::VecDeque<u8>,
+    /// The characters of the line an ISO-2022 converter read, and the LF or
+    /// CR that ended it (always empty between lines).
+    decoded: std::collections::VecDeque<i32>,
     /// The end of the file was seen (Pascal's `eof`).
     at_eof: bool,
     /// The terminal of a resident engine (`crate::resident`): what is
@@ -99,6 +106,8 @@ impl Default for AlphaFile {
             saved_char: -1,
             skip_next_lf: false,
             pushback: None,
+            ahead: std::collections::VecDeque::new(),
+            decoded: std::collections::VecDeque::new(),
             at_eof: true,
             captured: None,
         }
@@ -157,6 +166,9 @@ impl AlphaFile {
 
     /// C's `getc`: the next byte, or -1 at the end of the file.
     fn getc(&mut self) -> i32 {
+        if let Some(b) = self.ahead.pop_front() {
+            return b as i32;
+        }
         if let Some(b) = self.pushback.take() {
             return b as i32;
         }
@@ -188,6 +200,8 @@ impl AlphaFile {
     fn rewind(&mut self) {
         use std::io::Seek;
         self.pushback = None;
+        self.ahead.clear();
+        self.decoded.clear();
         if let Some(TextIn::File(r)) = self.input.as_mut() {
             let _ = r.seek(std::io::SeekFrom::Start(0));
             self.at_eof = false;
@@ -643,6 +657,9 @@ impl AlphaFile {
         };
         if self.to_stdout {
             return Err("the terminal is the process's standard output".into());
+        }
+        if !self.ahead.is_empty() || !self.decoded.is_empty() {
+            return Err("a multi-byte sequence is half read".into());
         }
         let mut s = FileSnap::new(stream);
         s.buf = self.buf as i32;
@@ -1479,8 +1496,9 @@ impl Globals {
                 rval
             }
             // XeTeX_ext.c's `input_line` reads a line's bytes and converts
-            // them with `ucnv_toAlgorithmic`; these converters are stateless
-            // and no sequence holds a LF or CR, so a byte at a time is the
+            // them with `ucnv_toAlgorithmic`; all but the ISO-2022 converters
+            // are stateless and no sequence holds a LF or CR, so a character
+            // at a time (a sequence cut by the line's end replaced) is the
             // same
             ICUMAPPING => match f.cnv {
                 Some(crate::icu_cnv::Cnv::Sbcs(t)) => match f.getc() {
@@ -1489,6 +1507,36 @@ impl Globals {
                     b => t[b as usize - 0x80] as i32,
                 },
                 Some(crate::icu_cnv::Cnv::Utf8) => icu_utf8(f),
+                Some(crate::icu_cnv::Cnv::Mbcs(m)) => {
+                    let mut back = Vec::new();
+                    let c = m.read(&mut || f.getc(), &mut back);
+                    for &b in back.iter().rev() {
+                        f.ahead.push_front(b);
+                    }
+                    c
+                }
+                Some(crate::icu_cnv::Cnv::Iso2022(m)) => {
+                    if f.decoded.is_empty() {
+                        // the line, converted from the initial state, then
+                        // its LF or CR (a LF for a last line without one:
+                        // input_ln ends the line the same way)
+                        let mut line = Vec::new();
+                        let end = loop {
+                            match f.getc() {
+                                c if c < 0 || c == b'\n' as i32 || c == b'\r' as i32 => break c,
+                                c => line.push(c as u8),
+                            }
+                        };
+                        if end < 0 && line.is_empty() {
+                            return -1;
+                        }
+                        f.decoded
+                            .extend(m.decode(&line).into_iter().map(|c| c as i32));
+                        f.decoded
+                            .push_back(if end < 0 { b'\n' as i32 } else { end });
+                    }
+                    f.decoded.pop_front().unwrap_or(-1)
+                }
                 None => f.getc(),
             },
             // RAW

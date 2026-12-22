@@ -17,8 +17,8 @@
 //!   ([`Globals::dl_node`]), so each item takes the span of the node that
 //!   drew it.
 //! * **Links and destinations** are read from pdfTeX's own lists
-//!   (`pdf_link_list`, `pdf_dest_list`) at the end of the page, where their
-//!   rectangles are final.
+//!   (`pdf_annot_list`'s link annotations, `pdf_link_list`, `pdf_dest_list`)
+//!   at the end of the page, where their rectangles are final.
 //!
 //! **Where the pages go** ([`Sink`]): with `FLASHTEX_DISPLAY_LIST`
 //! ([`init_from_env`]: `fd:N`, an inherited descriptor; `socket:PATH` or
@@ -219,6 +219,9 @@ struct State {
     compile: u64,
     capture: Option<Capture>,
     cwd: Option<std::path::PathBuf>,
+    /// The text each user file's spans are numbered in (`set_span_text`,
+    /// `catch_up`), by the path `file_paths` names it by.
+    span_texts: HashMap<String, std::sync::Arc<Vec<u8>>>,
     /// The last page or form emitted at each index, with what it was made
     /// from (`Memo`): a stream shipped again from the same inputs -- a
     /// document's next `.aux` pass, the unchanged pages a restart re-runs --
@@ -256,6 +259,7 @@ impl State {
             compile: 0,
             capture: None,
             cwd: std::env::current_dir().ok(),
+            span_texts: HashMap::new(),
             memo: HashMap::new(),
             kept_pending: Vec::new(),
         }
@@ -379,6 +383,149 @@ impl SpanIndex {
 // ---------------------------------------------------------------------------
 // set-up, sinks and peers
 
+/// A page's or form's encoded body (`PAGE`/`FORM`), shared by the writer's
+/// memo (`State::memo`) and the host's page cache, which hold the same one.
+/// It may be gzip-packed in place (`set_packed`, the host's packer: lane
+/// MEMORY), which both holders then see; it always reads back as the bytes
+/// it was made with (`bytes`).
+pub struct Body {
+    len: usize,
+    state: std::sync::Mutex<BodyState>,
+}
+
+enum BodyState {
+    Plain(Arc<Vec<u8>>),
+    /// The gzip of the bytes, and their SHA-256 (to compare without
+    /// unpacking).
+    Packed {
+        z: Vec<u8>,
+        sha: [u8; 32],
+    },
+}
+
+impl std::fmt::Debug for Body {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Body({} bytes{})",
+            self.len,
+            if self.is_packed() { ", packed" } else { "" }
+        )
+    }
+}
+
+impl Body {
+    pub fn new(bytes: Vec<u8>) -> Body {
+        Body {
+            len: bytes.len(),
+            state: std::sync::Mutex::new(BodyState::Plain(Arc::new(bytes))),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, BodyState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Bytes unpacked.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn is_packed(&self) -> bool {
+        matches!(*self.state(), BodyState::Packed { .. })
+    }
+
+    /// The bytes as made (unpacked, into a copy of their own, if packed).
+    pub fn bytes(&self) -> Arc<Vec<u8>> {
+        match &*self.state() {
+            BodyState::Plain(b) => b.clone(),
+            BodyState::Packed { z, .. } => Arc::new(unpack(z, self.len)),
+        }
+    }
+
+    /// The bytes while they are not packed (what a packer packs).
+    pub fn plain(&self) -> Option<Arc<Vec<u8>>> {
+        match &*self.state() {
+            BodyState::Plain(b) => Some(b.clone()),
+            BodyState::Packed { .. } => None,
+        }
+    }
+
+    /// Hold `z`, the gzip of the bytes, and `sha`, their SHA-256, instead
+    /// of the bytes (unless packed already).
+    pub fn set_packed(&self, mut z: Vec<u8>, sha: [u8; 32]) {
+        // (kept until the page changes: no slack)
+        z.shrink_to_fit();
+        let mut s = self.state();
+        if matches!(*s, BodyState::Plain(_)) {
+            *s = BodyState::Packed { z, sha };
+        }
+    }
+
+    /// Whether `other` holds the same bytes (packed: by SHA-256).
+    pub fn same(&self, other: &Body) -> bool {
+        if std::ptr::eq(self, other) {
+            return true;
+        }
+        if self.len != other.len {
+            return false;
+        }
+        let (a, b) = (self.digest_or_plain(), other.digest_or_plain());
+        match (a, b) {
+            (Err(x), Err(y)) => x == y,
+            (Ok(x), Ok(y)) => x == y,
+            (Ok(x), Err(y)) | (Err(y), Ok(x)) => x == body_digest(y.as_slice()),
+        }
+    }
+
+    /// The SHA-256 if packed, else the bytes.
+    fn digest_or_plain(&self) -> Result<[u8; 32], Arc<Vec<u8>>> {
+        match &*self.state() {
+            BodyState::Plain(b) => Err(b.clone()),
+            BodyState::Packed { sha, .. } => Ok(*sha),
+        }
+    }
+
+    /// Heap bytes it holds.
+    pub fn heap_bytes(&self) -> usize {
+        match &*self.state() {
+            BodyState::Plain(b) => b.capacity(),
+            BodyState::Packed { z, .. } => z.capacity(),
+        }
+    }
+}
+
+/// The SHA-256 of a body's bytes (`Body::set_packed`'s `sha`): the
+/// distribution's accelerated one where it is built in, else the display
+/// list's own (the same digest).
+pub fn body_digest(b: &[u8]) -> [u8; 32] {
+    #[cfg(feature = "distribution")]
+    {
+        use sha2::Digest;
+        sha2::Sha256::digest(b).into()
+    }
+    #[cfg(not(feature = "distribution"))]
+    {
+        sha256(b)
+    }
+}
+
+fn unpack(z: &[u8], len: usize) -> Vec<u8> {
+    #[cfg(feature = "distribution")]
+    {
+        crate::bundle::gz::gunzip(z, len).expect("a body the host packed itself unpacks")
+    }
+    #[cfg(not(feature = "distribution"))]
+    {
+        let _ = (z, len);
+        unreachable!("bodies are packed only with the distribution feature")
+    }
+}
+
 /// One page or form the writer produced: the encoded `PAGE`/`FORM` body and
 /// what a reader needs before it.
 #[derive(Clone, Debug)]
@@ -387,7 +534,7 @@ pub struct Emitted {
     /// Page: its 0-based index in the document (pdfTeX's `total_pages` at
     /// ship-out, which a checkpoint restores). Form: its `/Fm` number.
     pub index: u32,
-    pub body: Arc<Vec<u8>>,
+    pub body: Arc<Body>,
     /// The content hash the body carries (spec §4.6).
     pub hash: [u8; 32],
     /// Font and image ids the items use, with their keys, in order of
@@ -644,17 +791,19 @@ impl Peer {
         } else {
             (kind::PAGE, StreamKind::Page)
         };
-        // (each capability the reader lacks adapts the body in turn)
+        // (the bytes as made, unpacked if the host packed them; then each
+        // capability the reader lacks adapts the body in turn)
+        let plain = e.body.bytes();
         let body = (!self.shading)
-            .then(|| flashtex_display_list::page::without_shadings(sk, &e.body))
+            .then(|| flashtex_display_list::page::without_shadings(sk, &plain))
             .flatten();
         let body = (!self.form_state)
             .then(|| {
-                flashtex_display_list::page::without_form_state(body.as_deref().unwrap_or(&e.body))
+                flashtex_display_list::page::without_form_state(body.as_deref().unwrap_or(&plain))
             })
             .flatten()
             .or(body);
-        send(k, body.as_deref().unwrap_or(&e.body))
+        send(k, body.as_deref().unwrap_or(&plain))
     }
 
     /// A `SOURCES` body for the spans (and their files) the reader does not
@@ -954,7 +1103,7 @@ impl Globals {
                         .collect();
                     Some(KeptForm {
                         index: n,
-                        body: e.body.as_ref().clone(),
+                        body: e.body.bytes().as_ref().clone(),
                         hash: e.hash,
                         fonts: e.fonts.clone(),
                         images: e.images.clone(),
@@ -1019,7 +1168,7 @@ impl Globals {
             let e = Emitted {
                 form: true,
                 index: kf.index,
-                body: Arc::new(body),
+                body: Arc::new(Body::new(body)),
                 hash: kf.hash,
                 fonts: kf.fonts,
                 images: kf.images,
@@ -1097,6 +1246,54 @@ pub fn files() -> Vec<(u32, String)> {
             .collect()
     })
     .unwrap_or_default()
+}
+
+/// The text the spans of the file at `path` (absolute, as [`files`] names
+/// it) are numbered in now: the host's, after it moved them
+/// (`host::resident`'s `move_spans`), or the engine's (`catch_up`).
+pub fn set_span_text(path: &str, text: std::sync::Arc<Vec<u8>>) {
+    with(|st| {
+        st.span_texts.insert(path.to_string(), text);
+    });
+}
+
+/// [`set_span_text`]'s text for `path`, if one was set.
+pub fn span_text(path: &str) -> Option<std::sync::Arc<Vec<u8>>> {
+    with(|st| st.span_texts.get(path).cloned()).flatten()
+}
+
+/// The run is about to read the user's file `name` (a journal path, as the
+/// engine opened it) as `now`: if its spans are numbered in another text
+/// (the host moved them at the compile's start to the file as it was then,
+/// and it was saved again before the engine looked: lane edit-fuzz `it73`),
+/// they move to `now`'s lines first (`line_change`), so that the spans the
+/// run makes from `now` and the old run's moved ones agree. Without it the
+/// next compile's `move_spans` moved both, the new ones a second time.
+pub fn catch_up(name: &str, now: &std::sync::Arc<Vec<u8>>) {
+    let Some(path) = with(|st| {
+        if name.starts_with('/') {
+            Some(name.to_string())
+        } else {
+            let cwd = st.cwd.as_ref()?;
+            Some(
+                cwd.join(name.trim_start_matches("./"))
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        }
+    })
+    .flatten() else {
+        return;
+    };
+    let Some(had) = span_text(&path) else {
+        return;
+    };
+    if std::sync::Arc::ptr_eq(&had, now) || had.as_slice() == now.as_slice() {
+        return;
+    }
+    let (from, old_end, new_end) = crate::host::line_change(&had, now);
+    move_lines(&path, from, old_end, new_end);
+    set_span_text(&path, now.clone());
 }
 
 /// Lines of the file at `path` (absolute) changed: its old lines
@@ -1792,7 +1989,7 @@ impl Globals {
         let e = Emitted {
             form: cap.form,
             index: cap.id,
-            body: Arc::new(body),
+            body: Arc::new(Body::new(body)),
             hash: out.page.hash,
             fonts,
             images,
@@ -2225,8 +2422,40 @@ impl Globals {
                 v
             }
         };
-        let mut k = self.pdf_link_list;
+        // `\pdfannot`s that are link annotations (`/Subtype /Link`), first,
+        // as the page's `/Annots` lists them (§771): a raw action whose
+        // data is the annotation's dictionary as pdfTeX writes it (§781),
+        // its rectangle the node's, with no margin (`do_annot`) (#2589).
+        let mut k = self.pdf_annot_list;
         let mut guard = 0;
+        while k != 0 && guard < 1_000_000 {
+            guard += 1;
+            let objnum = self.m_lh(k);
+            let i = self.obj_tab[objnum as usize].int4; // obj_annot_ptr
+            let data = self.dl_tokens(self.m_lh(i + 5)); // pdf_annot_data
+            if pdfdict::is_link_annot(&data) {
+                let rect = [
+                    scale(self.m_int(i + 1), self),
+                    scale(self.m_int(i + 2), self),
+                    scale(self.m_int(i + 3), self),
+                    scale(self.m_int(i + 4), self),
+                ];
+                let (kind, data) = match uri_of(&data) {
+                    Some(u) => (LinkKind::Uri, u),
+                    None => (LinkKind::Raw, data),
+                };
+                page.links.push(Link {
+                    rect,
+                    span: loc_span(self.side_get(i)),
+                    kind,
+                    file: Vec::new(),
+                    data,
+                });
+            }
+            k = self.m_rh(k);
+        }
+        let mut k = self.pdf_link_list;
+        guard = 0;
         while k != 0 && guard < 1_000_000 {
             guard += 1;
             let objnum = self.m_lh(k);
@@ -3365,7 +3594,7 @@ mod tests {
         let e = Emitted {
             form: false,
             index: 0,
-            body: Arc::new(p.encode()),
+            body: Arc::new(Body::new(p.encode())),
             hash: [0; 32],
             fonts: vec![],
             images: vec![],
@@ -3608,6 +3837,7 @@ mod tests {
             g.obj_tab[1].int4 = i; // obj_dest_ptr
             g.pdf_dest_list = k;
             g.pdf_link_list = 0;
+            g.pdf_annot_list = 0;
             let mut page = Page::new(StreamKind::Page, 0);
             g.dl_links(&mut page, 1000);
             assert_eq!(page.dests.len(), 1);
@@ -3632,6 +3862,125 @@ mod tests {
             ([1000, 2000, 0x5a5a + 3, 0x5a5a + 4], 0),
             "fitr"
         );
+    }
+
+    /// A `\pdfannot` whose dictionary is a link annotation (`/Subtype
+    /// /Link`) is a link of the page, before the `\pdfstartlink`s as the
+    /// page's `/Annots` lists them, with the node's rectangle (no margin)
+    /// and its dictionary as the raw action, or its URI; other annotations
+    /// are not links (#2589).
+    #[test]
+    fn a_pdfannot_link_is_a_link() {
+        let mut g = Globals::new();
+        if g.mem.len() < 2000 {
+            g.mem.resize_len(2000);
+        }
+        if g.obj_tab.len() < 8 {
+            g.obj_tab.resize_len(8);
+        }
+        // (one-word nodes, where `show_token_list` reads tokens)
+        g.hi_mem_min = 1000;
+        g.mem_end = 1999;
+        // (the 256 one-character strings `print` takes a character for)
+        g.str_ptr = 256;
+        // A token list of `text`'s characters (category 12) at `at`.
+        let toks = |g: &mut Globals, at: i32, text: &str| -> i32 {
+            g.mem[at as usize].set_hh_lh(0); // the reference count
+            let mut q = at;
+            for (n, c) in text.bytes().enumerate() {
+                let t = at + 1 + n as i32;
+                g.mem[q as usize].set_hh_rh(t);
+                g.mem[t as usize].set_hh_lh(12 * 256 + c as i32);
+                q = t;
+            }
+            g.mem[q as usize].set_hh_rh(0);
+            at
+        };
+        // Annotation `objnum` at node `i`, its data at `data`.
+        let annot = |g: &mut Globals, objnum: usize, i: i32, data: i32| {
+            for (w, v) in [(1, 100), (2, 2000), (3, 3000), (4, 1500)] {
+                g.mem[(i + w) as usize].set_int(v * (objnum as i32));
+            }
+            g.mem[(i + 5) as usize].set_hh_lh(data); // pdf_annot_data
+            g.obj_tab[objnum].int4 = i; // obj_annot_ptr
+        };
+        // The list of objects `objs` at nodes from `at`.
+        let list = |g: &mut Globals, at: i32, objs: &[i32]| -> i32 {
+            for (n, &o) in objs.iter().enumerate() {
+                let k = at + n as i32;
+                g.mem[k as usize].set_hh_lh(o);
+                g.mem[k as usize].set_hh_rh(if n + 1 < objs.len() { k + 1 } else { 0 });
+            }
+            at
+        };
+        let ocg = toks(
+            &mut g,
+            1000,
+            "/Subtype/Link /Border [0 0 0] /A <</S/SetOCGState /State [/Toggle 12 0 R]>>",
+        );
+        let text = toks(&mut g, 1200, "/Subtype/Text /Contents (a note)");
+        let uri = toks(
+            &mut g,
+            1300,
+            "/Subtype /Link /A <</S/URI/URI(http://x.org/)>>",
+        );
+        annot(&mut g, 1, 200, ocg);
+        annot(&mut g, 2, 210, text);
+        annot(&mut g, 3, 220, uri);
+        g.pdf_annot_list = list(&mut g, 100, &[1, 2, 3]);
+        // A \pdfstartlink goto page 7, after them.
+        let (link, action) = (230, 240);
+        for w in 1..5 {
+            g.mem[(link + w) as usize].set_int(4000 + w);
+        }
+        g.mem[(link + 5) as usize].set_hh_rh(action); // pdf_link_action
+        g.mem[action as usize].set_hh_b0(0); // page
+        g.mem[action as usize].set_hh_b1(0);
+        g.mem[action as usize].set_hh_rh(7);
+        g.mem[(action + 1) as usize].set_hh_lh(0); // no file
+        g.mem[(action + 2) as usize].set_hh_lh(0); // no spec
+        g.obj_tab[4].int4 = link;
+        g.pdf_link_list = list(&mut g, 110, &[4]);
+        g.pdf_dest_list = 0;
+        let mut page = Page::new(StreamKind::Page, 0);
+        g.dl_links(&mut page, 1000);
+        let got: Vec<_> = page
+            .links
+            .iter()
+            .map(|l| {
+                (
+                    l.rect,
+                    l.kind.clone(),
+                    String::from_utf8_lossy(&l.data).into_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    [100, 2000, 3000, 1500],
+                    LinkKind::Raw,
+                    "/Subtype/Link /Border [0 0 0] /A <</S/SetOCGState /State [/Toggle 12 0 R]>>"
+                        .to_string()
+                ),
+                (
+                    [300, 6000, 9000, 4500],
+                    LinkKind::Uri,
+                    "http://x.org/".to_string()
+                ),
+                (
+                    [4001, 4002, 4003, 4004],
+                    LinkKind::GotoPage,
+                    "7 ".to_string()
+                ),
+            ]
+        );
+        assert!(page.links.iter().all(|l| l.file.is_empty()));
+        // \mag scales an annotation's rectangle as a link's.
+        let mut page = Page::new(StreamKind::Page, 0);
+        g.dl_links(&mut page, 2000);
+        assert_eq!(page.links[0].rect, [200, 4000, 6000, 3000]);
     }
 
     #[test]
@@ -3711,5 +4060,87 @@ mod tests {
         assert_eq!(e[2], b"uni6302");
         assert_eq!(e[7], b"uni6307");
         assert_eq!(e[0], b".notdef");
+    }
+}
+
+/// A body packed in place reads back as the bytes it was made with, and
+/// compares equal to them packed or not (lane MEMORY).
+#[cfg(all(test, feature = "distribution"))]
+mod body_tests {
+    use super::*;
+
+    fn pack(b: &Body) {
+        let plain = b.plain().expect("plain");
+        let z = crate::bundle::gz::gzip(&plain, 1);
+        b.set_packed(z, body_digest(&plain));
+    }
+
+    /// A packed page is sent as its bytes, and a reader without a
+    /// capability still gets it adapted (the INCOMPLETE flag of
+    /// `form-state`), as a page that is not packed.
+    #[test]
+    fn a_packed_page_is_sent_unpacked_and_adapted() {
+        use flashtex_display_list::page::{flags, Page, StreamKind};
+        let mut p = Page::new(StreamKind::Page, 0);
+        p.flags = flags::FORM_STATE;
+        let bytes = p.encode();
+        let body = Arc::new(Body::new(bytes.clone()));
+        pack(&body);
+        assert!(body.is_packed());
+        let e = Emitted {
+            form: false,
+            index: 0,
+            body,
+            hash: [0; 32],
+            fonts: vec![],
+            images: vec![],
+            forms: vec![],
+            spans: vec![],
+        };
+        for (form_state, want) in [
+            (true, flags::FORM_STATE),
+            (false, flags::FORM_STATE | flags::INCOMPLETE),
+        ] {
+            let mut peer = Peer {
+                form_state,
+                ..Peer::default()
+            };
+            let mut sent = vec![];
+            assert!(peer.send(&e, &mut |k, b| {
+                sent.push((k, b.to_vec()));
+                true
+            }));
+            let (k, got) = sent.pop().unwrap();
+            assert_eq!(k, kind::PAGE);
+            if form_state {
+                assert_eq!(got, bytes);
+            }
+            assert_eq!(Page::decode(StreamKind::Page, &got).unwrap().flags, want);
+        }
+    }
+
+    #[test]
+    fn a_packed_body_reads_back_and_compares_by_its_bytes() {
+        let bytes: Vec<u8> = (0..100_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let (a, b) = (Body::new(bytes.clone()), Body::new(bytes.clone()));
+        let mut other = bytes.clone();
+        other[50_000] ^= 1;
+        let c = Body::new(other.clone());
+        assert!(a.same(&b) && !a.same(&c));
+        let plain_heap = a.heap_bytes();
+        pack(&a);
+        assert!(a.is_packed() && a.plain().is_none());
+        assert!(a.heap_bytes() < plain_heap / 2);
+        assert_eq!(*a.bytes(), bytes);
+        assert_eq!(a.len(), bytes.len());
+        assert!(a.same(&b) && b.same(&a) && !a.same(&c) && !c.same(&a));
+        pack(&b);
+        pack(&c);
+        assert!(a.same(&b) && !a.same(&c));
+        assert_eq!(*c.bytes(), other);
+        // packing again changes nothing
+        a.set_packed(vec![], [0; 32]);
+        assert_eq!(*a.bytes(), bytes);
+        assert!(!a.same(&Body::new(bytes[..10].to_vec())));
     }
 }

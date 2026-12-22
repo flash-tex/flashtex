@@ -1,0 +1,15 @@
+\documentclass{book}
+\usepackage{hyperref}
+\includeonly{chapters/one,chapters/two}
+\begin{document}
+\frontmatter
+\tableofcontents
+\mainmatter
+\include{chapters/one}
+\include{chapters/two}
+\include{chapters/three}
+\backmatter
+\chapter{Index of labels}
+See \ref{s:alpha}, \ref{s:beta}, \ref{s:gamma} on pages \pageref{s:alpha},
+\pageref{s:beta} and \pageref{s:gamma}.
+\end{document}

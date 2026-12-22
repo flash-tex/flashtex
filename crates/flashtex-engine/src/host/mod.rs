@@ -35,6 +35,7 @@ pub mod diag;
 pub mod external;
 pub mod macho;
 mod resident;
+pub(crate) use resident::line_change;
 pub mod s0cache;
 pub mod s0write;
 pub mod s1;
@@ -261,6 +262,20 @@ fn peek(path: &str, offset: u64) -> Result<Peek, String> {
         Some(b'\r') => Peek::Byte,
         _ => Peek::Nothing,
     })
+}
+
+/// [`peek`] on the bytes the run read (`FileRead::content`).
+fn peek_in(c: &[u8], offset: u64) -> Peek {
+    let len = c.len() as u64;
+    let before = offset
+        .checked_sub(1)
+        .filter(|&i| i < len)
+        .map(|i| c[i as usize]);
+    match before {
+        _ if offset >= len && before != Some(b'\n') => Peek::End,
+        Some(b'\r') => Peek::Byte,
+        _ => Peek::Nothing,
+    }
 }
 
 fn hash_prefix(path: &str, len: u64) -> Result<[u64; 2], String> {
@@ -841,6 +856,25 @@ pub fn make_key_from(
         let mut open_paths = vec![];
         // (a stream that has looked at the end of its file: keyed whole)
         let mut at_end: Vec<(String, [u64; 2], StatSig)> = vec![];
+        // The read of each file open at the checkpoint, as the journal has
+        // it: its content and signature when the run opened it. The key
+        // is taken after the run (`incr::Session::take_s0`), and the file
+        // may have changed on disk since the run read it (saved while a
+        // compile ran, lane edit-fuzz `atc4`): keyed by the disk then, S₀
+        // held the old text's lookahead line under a key of the new text,
+        // and the next pass restarted there and read the new text from the
+        // old line's end (`\setlength{\parsk` lost).
+        let n_reads = if rec.reads == (0, 0, 0) {
+            reads.files.len()
+        } else {
+            rec.reads.0.min(reads.files.len())
+        };
+        let open_read = |path: &str| {
+            reads.files[..n_reads]
+                .iter()
+                .rev()
+                .find(|f| f.path == path && f.closed_at.is_none())
+        };
         for f in &rec.files {
             if let Stream::In { path, offset } = &f.stream {
                 // A reader at `offset` has seen one byte more where the line
@@ -850,26 +884,38 @@ pub fn make_key_from(
                 // line, or adds one, which the prefix alone does not show
                 // (lane REVIEW-INCR, `tests/incremental.rs`). Keyed by one
                 // byte more, or, at the end, by the whole file.
-                let len = match peek(path, *offset)? {
+                let read = open_read(path);
+                let content = read.and_then(|r| r.content.clone());
+                let (peeked, stat) = match (&content, read) {
+                    (Some(c), Some(r)) => (peek_in(c, *offset), r.stat),
+                    _ => (peek(path, *offset)?, StatSig::of(path).unwrap_or_default()),
+                };
+                let len = match peeked {
                     Peek::Nothing => *offset,
                     Peek::Byte => *offset + 1,
                     Peek::End => {
-                        at_end.push((
-                            path.clone(),
-                            crate::persist::hash128_file(path, None)
-                                .map_err(|e| format!("{path}: {e}"))?
-                                .0,
-                            StatSig::of(path).unwrap_or_default(),
-                        ));
+                        let whole = match &content {
+                            Some(c) => crate::persist::hash128(c),
+                            None => {
+                                crate::persist::hash128_file(path, None)
+                                    .map_err(|e| format!("{path}: {e}"))?
+                                    .0
+                            }
+                        };
+                        at_end.push((path.clone(), whole, stat));
                         *offset
                     }
                 };
-                prefixes.push((
-                    path.clone(),
-                    len,
-                    hash_prefix(path, len)?,
-                    StatSig::of(path).unwrap_or_default(),
-                ));
+                let hash = match &content {
+                    Some(c) => {
+                        let c = c.get(..len as usize).ok_or_else(|| {
+                            format!("{path} is shorter than the {len} bytes read")
+                        })?;
+                        crate::persist::hash128(c)
+                    }
+                    None => hash_prefix(path, len)?,
+                };
+                prefixes.push((path.clone(), len, hash, stat));
                 open_paths.push(path.clone());
             }
         }
@@ -1271,7 +1317,7 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
     // draw (`displaylist::KeptForm`).
     let forms = crate::displaylist::kept_forms_at(id);
     let tail: Encode = Box::new(move |head: &mut Vec<u8>| {
-        sites.sites().enc(head);
+        sites.enc(head);
         opens.enc(head);
         sizes.0.enc(head);
         sizes.1.enc(head);
@@ -1512,7 +1558,7 @@ pub fn read_s0(
         let outputs = Vec::<(String, Vec<u8>)>::dec(&mut r)?;
         let terminal = Vec::<u8>::dec(&mut r)?;
         let notes = Vec::<crate::diag::Note>::dec(&mut r)?;
-        let sites = Vec::<(i32, crate::diag::Site)>::dec(&mut r)?;
+        let sites = crate::diag::SitesSnapshot::dec(&mut r)?;
         let opens = Vec::<String>::dec(&mut r)?;
         if opens.len() != rec.opens {
             return Err("S0 file: its output opens do not match its record".into());
@@ -1624,8 +1670,9 @@ pub fn read_s0(
 // time, `StatSig::ctime_ns`; v7: the records hold READ-TRACK's counts,
 // `crate::dormant::Dorm`; v8: the forms the preamble wrote,
 // `displaylist::KeptForm`; v9: the configuration, `Key::config` (#2058);
-// v10: the hash of the chunks, `data_hash`)
-const MAGIC: &[u8] = b"flashtex S0 v10";
+// v10: the hash of the chunks, `data_hash`; v11: the definition sites as
+// their table, file names once, `diag::SitesSnapshot`)
+const MAGIC: &[u8] = b"flashtex S0 v11";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).
