@@ -12,12 +12,17 @@ import HostedWindows
 @MainActor
 final class WindowClosePromptTests: XCTestCase {
     private var dir: URL!
+    private var originalAutosave = true
 
     override func setUp() {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("close-prompt-\(UUID().uuidString)")
+        originalAutosave = EditorPreferences.shared.autosave
     }
 
-    override func tearDown() { try? FileManager.default.removeItem(at: dir) }
+    override func tearDown() {
+        EditorPreferences.shared.autosave = originalAutosave
+        try? FileManager.default.removeItem(at: dir)
+    }
 
     /// SwiftUI's delegate, as far as the guard can tell.
     final class Recorder: NSObject, NSWindowDelegate {
@@ -68,9 +73,9 @@ final class WindowClosePromptTests: XCTestCase {
         let id = windows.newWindow()
         let model = try XCTUnwrap(windows.entries.first { $0.id == id }?.model)
         var asked = 0
-        // The real question asks only when there is unsaved text (AppDelegate.quitNeedsAsking).
-        XCTAssertTrue(windows.shouldClose(id) { m in asked += 1; return AppDelegate.quitNeedsAsking(m) ? .cancel : .goOn },
+        XCTAssertTrue(windows.shouldClose(id) { _ in asked += 1; return .cancel },
                       "an untouched untitled document closes without a question")
+        XCTAssertEqual(asked, 0, "nothing unsaved: not asked")
 
         model.updateActiveText(UntitledDocument.text + "Typed, never saved.\n")
         model.flushPendingAutosave()
@@ -80,18 +85,51 @@ final class WindowClosePromptTests: XCTestCase {
 
         XCTAssertTrue(windows.shouldClose(id) { _ in .discard }, "Don't Save closes it")
         XCTAssertNil(model.untitledDrafts.read(model.untitledDraftID), "its text discarded on purpose")
-        XCTAssertEqual(asked, 1)
     }
 
-    func testANamedDocumentClosesWithoutAQuestion() throws {
+    /// A named file's edits reach disk by autosave: the pending pass runs at
+    /// the close (its timer holds the model weakly and would never fire
+    /// once the window is gone), and nothing is asked.
+    func testANamedDocumentSavesItsPendingEditsAndClosesWithoutAQuestion() throws {
+        EditorPreferences.shared.autosave = true
+        let (windows, id, model, url) = try namedWindow()
+        let edited = "\\documentclass{article}\n\\begin{document}\nEdited.\n\\end{document}\n"
+        model.updateActiveText(edited)
+        XCTAssertTrue(windows.shouldClose(id) { _ in XCTFail("asked about a file whose edits were saved"); return .cancel })
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), edited, "the pending autosave ran before the close")
+        XCTAssertFalse(model.project.anyDirty)
+    }
+
+    /// Review of #2812: with autosave off (or paused by a disk conflict) a
+    /// named file's unsaved edits never reach disk, and closing its window
+    /// dropped them as silently as an untitled buffer's. It asks too; Don't
+    /// Save keeps the text as a dirty snapshot, as quitting does.
+    func testANamedDocumentWithEditsAutosaveDidNotWriteAsksBeforeItsWindowCloses() throws {
+        EditorPreferences.shared.autosave = false
+        let (windows, id, model, url) = try namedWindow()
+        let original = try String(contentsOf: url, encoding: .utf8)
+        let edited = "\\documentclass{article}\n\\begin{document}\nEdited, autosave off.\n\\end{document}\n"
+        model.updateActiveText(edited)
+        var asked = 0
+        XCTAssertFalse(windows.shouldClose(id) { _ in asked += 1; return .cancel }, "Cancel keeps the window")
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(model.activeText, edited)
+        XCTAssertTrue(windows.shouldClose(id) { _ in asked += 1; return .discard }, "Don't Save closes it")
+        XCTAssertEqual(asked, 2)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), original, "nothing written to the file")
+        XCTAssertEqual(model.dirtySnapshots.all().map(\.text), [edited], "the discarded edits stay restorable")
+    }
+
+    private func namedWindow() throws -> (ProjectWindows, ProjectWindowID, ShellModel, URL) {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("main.tex")
         try "\\documentclass{article}\n\\begin{document}\nHi.\n\\end{document}\n".write(to: url, atomically: true, encoding: .utf8)
         let windows = windows()
         let id = windows.newWindow()
         let model = try XCTUnwrap(windows.entries.first { $0.id == id }?.model)
+        model.files.policy = .disabled(reason: "test: direct")
+        model.dirtySnapshots.directory = dir.appendingPathComponent("snapshots", isDirectory: true)
         XCTAssertEqual(model.openTex(at: url, dirty: .discard), .opened)
-        model.updateActiveText("\\documentclass{article}\n\\begin{document}\nEdited.\n\\end{document}\n")
-        XCTAssertTrue(windows.shouldClose(id) { _ in XCTFail("asked about a named file"); return .cancel })
+        return (windows, id, model, url)
     }
 }

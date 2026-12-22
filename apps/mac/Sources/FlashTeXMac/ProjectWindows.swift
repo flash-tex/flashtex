@@ -200,24 +200,34 @@ final class ProjectWindows {
     }
 
     /// Whether window `id` may close (#2812; ⌘W on the last tab, the close
-    /// button): an untitled buffer with unsaved text asks Save / Don't Save
-    /// / Cancel first, as quitting does (`AppDelegate.askBeforeQuitting`).
-    /// Named files need no question: their edits reach disk. Closing asked
-    /// nothing before, and the typed text was gone.
+    /// button): unsaved text asks Save / Don't Save / Cancel first, as
+    /// quitting does (`AppDelegate.askBeforeQuitting`). Closing asked
+    /// nothing before, and an untitled buffer's typed text was gone.
+    ///
+    /// A named file's edits reach disk by autosave, so a pending pass runs
+    /// now, before the window and its model (and the pass's timer, which
+    /// holds the model weakly) go; with nothing left unsaved nothing is
+    /// asked. What autosave could not write (autosave off, a disk conflict
+    /// pausing it, a refused save) is asked about like an untitled buffer's
+    /// text; Don't Save keeps it as a dirty snapshot, as quitting does.
     func shouldClose(_ id: ProjectWindowID, ask: (ShellModel) -> AppDelegate.QuitAnswer = AppDelegate.askBeforeQuitting) -> Bool {
-        guard !terminating, let model = entries.first(where: { $0.id == id })?.model, model.documentURL == nil else { return true }
+        guard !terminating, let model = entries.first(where: { $0.id == id })?.model else { return true }
+        if model.documentURL != nil { model.flushPendingAutosave() }
+        guard AppDelegate.quitNeedsAsking(model) else { return true }
         switch ask(model) {
         case .goOn: return true
         case .discard:
             model.cancelPendingAutosave()
-            model.discardUntitledDraft() // on purpose: nothing offers it again
+            if model.documentURL == nil {
+                model.discardUntitledDraft() // on purpose: nothing offers it again
+            } else {
+                model.preserveDirtyBuffers(reason: "window closed without saving") // File › Restore Unsaved Snapshot…
+            }
             return true
         case .cancel: return false
         }
     }
 
-    /// Window `id` closed: its model (and so its engine session and host) is
-    /// let go. While the app quits the list is kept as it was, for the next launch.
     /// ⌘W in window `id` (ProjectWindowAccessor's key monitor): closes the
     /// active tab when it can be closed, as in Xcode, VS Code and TeXstudio
     /// (#2719: ⌘W always closed the whole window, and a reopen brought back
@@ -226,6 +236,8 @@ final class ProjectWindows {
         entries.first(where: { $0.id == id })?.model.closeActiveTab() ?? false
     }
 
+    /// Window `id` closed: its model (and so its engine session and host) is
+    /// let go. While the app quits the list is kept as it was, for the next launch.
     func closed(_ id: ProjectWindowID) {
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
         // Its host ends now and its project copy is released for a later
