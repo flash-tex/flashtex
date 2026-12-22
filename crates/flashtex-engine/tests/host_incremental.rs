@@ -1696,7 +1696,10 @@ fn an_undo_during_a_long_run_leaves_none_of_its_pages() {
     let end = text.rfind("\\end{document}").unwrap();
     let old = &text[from..end];
     let new = old.replace("lorem", "LOREMQ");
-    assert!(new.matches("LOREMQ").count() > 40, "the word is on every page");
+    assert!(
+        new.matches("LOREMQ").count() > 40,
+        "the word is on every page"
+    );
     let (id1, id2) = (id + 1, id + 2);
     let mut r1 = req(id1, &proj, &out, main);
     r1.edits = vec![Edit {
@@ -1771,7 +1774,16 @@ fn an_undo_during_a_long_run_leaves_none_of_its_pages() {
     view.count = count;
     view.pages.retain(|&i, _| (i as usize) < count);
     let (p2, o2) = snapshot(&base, &proj, &out, "undo");
-    compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, "after the undo");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        main,
+        "after the undo",
+    );
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }
