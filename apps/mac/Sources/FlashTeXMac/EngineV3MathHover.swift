@@ -94,7 +94,7 @@ extension HoverController {
     /// hover popover is ever on screen. Call in place of `present(_:in:)`
     /// when the position is inside an inline formula.
     func presentMathPreview(_ image: CGImage, range: NSRange, in tv: NSTextView) {
-        presentContent(NSHostingController(rootView: MathPreviewView(image: image)), range: range, in: tv)
+        presentContent(Self.fittedHost(MathPreviewView(image: image)), range: range, in: tv)
         recordMathPreview(range)
     }
 }

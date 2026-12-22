@@ -4879,6 +4879,85 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane speed-3: a reopen, nothing changed since the host stored S₀, makes
+/// none of S₀'s lookups again. S₀'s file keeps the signatures its run took
+/// while it wrote the output directory the lookups depend on, so every
+/// reopen made them all again (beamer: 26 ms of a 151 ms first page); the
+/// host, idle, checks S₀'s key again until its signatures are settled and
+/// stores them beside S₀ (`host::settled`), and the reopen's check of S₀'s
+/// key passes by signature. A preamble changed since is still seen.
+#[test]
+fn a_reopen_makes_none_of_s0s_lookups_again() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s0l");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store(&proj, &out, &cache, "s0l");
+    // (the signatures, stored once a check finds them settled)
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !stored(&cache, "sigs") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(stored(&cache, "sigs"), "no signatures were stored");
+    let trace = base.join("trace");
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_FILE_TRACE", trace.to_str().unwrap()),
+    ];
+    let reopen = |name: &str| {
+        let host = start_host_env(name, &env);
+        // (the host's warm-up made its own lookups: only the reopen's count)
+        let _ = std::fs::remove_file(&trace);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let o = compile(&mut c, &mut view, &r);
+        let _ = c.bye();
+        drop(host);
+        o
+    };
+    let o = reopen("s0lb");
+    assert_eq!(o.done.str_field("mode"), Some("open"), "{}", o.done);
+    assert!(o.done.int_field("s1_pages").is_some(), "{}", o.done);
+    // (the check of S₀'s key: between its two marks)
+    let t = std::fs::read_to_string(&trace).unwrap_or_default();
+    let key: Vec<&str> = t
+        .lines()
+        .skip_while(|l| *l != "S0 key: check")
+        .take_while(|l| *l != "S0 key: checked")
+        .collect();
+    assert!(!key.is_empty(), "no check of S0's key in the trace:\n{t}");
+    let made: Vec<&&str> = key
+        .iter()
+        .filter(|l| l.starts_with("lookups checked:") && !l.ends_with(" 0 made again"))
+        .collect();
+    assert!(
+        made.is_empty(),
+        "S0's lookups made again at the reopen: {made:?}\n{t}"
+    );
+    // the preamble, which S₀ read, changed with no host running (a line
+    // end made a space: the same length, the same output): the reopen
+    // checks it by content and does not open S₀
+    let pre = main.find("\\begin{document}").unwrap();
+    let k = main[..pre].find("}\n\\").unwrap() + 1;
+    let mut b = main.clone().into_bytes();
+    b[k] = b' ';
+    std::fs::write(proj.join("main.tex"), &b).unwrap();
+    let o = reopen("s0lc");
+    assert_ne!(o.done.str_field("mode"), Some("open"), "{}", o.done);
+    let _ = side;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane COLD-OPEN: BOX-MEMO records only in an edit's window, in a session
 /// reopened from S₁ too. Its open from S₀ left the window unset, which
 /// records every registered call, and its fill ran as an edit's first pass,
@@ -6149,6 +6228,100 @@ fn random_edit_sequences_equal_scratch_compiles() {
             "index-include",
         ],
     );
+}
+
+/// A replayed call's color stack must exist where it is replayed (BOX-MEMO).
+/// `\pdfcolorstack <n>` checks `n` against the stacks `\pdfcolorstackinit`
+/// made, which no key held: a draw call recorded while stack 1 existed was
+/// replayed by the compile after an edit that took the stack away, which
+/// pdfTeX answers with "Unknown color stack number 1" and stack 0; the
+/// replay rebuilt the whatsit for stack 1, which the shipout then used.
+#[test]
+fn a_replayed_call_needs_its_color_stack() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-colstack");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let init = "\\pdfcolorstackinit page direct{0 g}";
+    let text = format!(
+        "\\documentclass{{article}}\n\
+         \\edef\\stk{{{init}}}\n\
+         \\def\\mk{{\\pdfcolorstack 1 push{{1 0 0 rg}}\\vrule width 2pt height 2pt\\pdfcolorstack 1 pop}}\n\
+         \\begin{{document}}\n\
+         Words before the calls. \\mbox{{\\mk}} and \\mbox{{\\mk}} then.\n\
+         \\end{{document}}\n"
+    );
+    std::fs::write(proj.join(main), &text).unwrap();
+    let env = [("FLASHTEX_BOXMEMO", "on"), ("FLASHTEX_BOXMEMO_NAMES", "mk")];
+    let host = start_host_env("cs", &env);
+    let scratch = start_host_env("css", &env);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let hits = |o: &Outcome| -> i64 {
+        o.done
+            .get("stages")
+            .and_then(|s| s.get("boxmemo"))
+            .and_then(|a| a.as_array())
+            .and_then(|a| a.get(1).and_then(|n| n.as_i64()))
+            .unwrap_or(0)
+    };
+    // edits on the calls' page: recorded in the first edit's window, then
+    // replayed
+    let at = text.find("before").unwrap() as u64;
+    let mut replayed = 0;
+    for k in 0..4 {
+        id += 1;
+        let mut r = req(id, &proj, &out, main);
+        r.edits = vec![Edit {
+            path: main.into(),
+            offset: at,
+            delete: if k % 2 == 0 { 0 } else { 1 },
+            insert: if k % 2 == 0 {
+                "x".into()
+            } else {
+                String::new()
+            },
+        }];
+        let o = compile(&mut c, &mut view, &r);
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+        replayed += hits(&o);
+    }
+    assert!(replayed > 0, "the calls were never replayed");
+    // the stack goes: `\stk` keeps its meaning (`1`), so only the stack
+    // count tells the states apart
+    id += 1;
+    let mut r = req(id, &proj, &out, main);
+    r.edits = vec![Edit {
+        path: main.into(),
+        offset: text.find(init).unwrap() as u64,
+        delete: init.len() as u64,
+        insert: "1".into(),
+    }];
+    let o = compile(&mut c, &mut view, &r);
+    assert!(o.done.str_field("status").is_some(), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "cs");
+    compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, "stack gone");
+    let log = std::fs::read_to_string(out.join("main.log")).unwrap_or_default();
+    assert!(
+        log.contains("Unknown color stack number 1"),
+        "the normal path's error is missing: {log}"
+    );
+    let _ = c.bye();
 }
 
 /// A run that ends without its PDF (a full disk: pdfTeX's `fwrite()

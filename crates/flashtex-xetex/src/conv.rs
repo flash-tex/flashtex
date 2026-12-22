@@ -1051,6 +1051,18 @@ fn dead_word(g: &Globals, w: &WordDiff) -> bool {
             "init_l_hyf" | "init_r_hyf" | "init_cur_lang" | "threshold" | "second_pass"
             | "final_pass" | "l_hyf" | "r_hyf" | "disc_width" | "trick_count" | "first_count",
         ) => return true,
+        // xetex.web: the box display's limits, read only by `show_node_list`
+        // and `print_subsidiary_data` (within it), whose every entry sets
+        // them first (`show_box`, `short_display_n`, `show_eqtb`'s and
+        // `show_sa`'s box registers); `short_display`'s font, read only by
+        // `short_display`, set by each caller before it (`hpack`'s box
+        // report, `line_break`'s pass before any `try_break` prints, a
+        // ligature's display); `ship_out`'s glue specification `g` (§619),
+        // set (`round_glue`, `g:=glue_ptr(..)`) before each read in
+        // `hlist_out`, `vlist_out` and `reverse`. A new box report, or a
+        // body's glue specification at another address, left them
+        // different for the rest of the document.
+        Some("depth_threshold" | "breadth_max" | "font_in_short_display" | "g") => return true,
         Some(_) => return false,
         None => {}
     }

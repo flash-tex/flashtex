@@ -13,10 +13,21 @@ compiles in its own process by default) and compiles DOC.tex once (cold).
 
 * `--keys N`: N keystrokes, each one letter typed at the same place (`--at`:
   before `\\end{document}`, the middle of the body, or a fraction of it), as
-  a user types.
+  a user types: `x`, or the characters of `--key-text` in turn (a CJK or
+  Arabic letter, as an input method commits it).
 * `--trials N`: N random edits of `--kinds` at prose positions (tools/incr-bench
   edits.py's kinds, as `incr_bench.py` makes them), each followed by its
-  revert.
+  revert. A non-ASCII letter of a line that starts with one (CJK, Arabic,
+  Hebrew, Greek, Cyrillic prose) is a position too, replaced, deleted or
+  preceded by a letter of its script as a whole character.
+
+`--app`: each compile asks as the app does (`incremental`: the host sends
+only the pages that changed); the edited page is then the first one sent.
+With the host's convergence notes (`--host-env
+FLASHTEX_UNICODE_CONV_DEBUG=1`) each compile's line has `restart` (the page
+its run went on after), `jumped` (the page it converged at, or null) and
+`typeset` (the pages it typeset: from the restart to the jump, else to the
+end).
 
 Every compile is timed on the client: the first page received, the edited
 page (the first page whose `PAGE` frame differs from the previous compile's
@@ -75,6 +86,9 @@ ap.add_argument('srcdir')
 ap.add_argument('--doc', default='main')
 ap.add_argument('--trials', type=int, default=0)
 ap.add_argument('--keys', type=int, default=0)
+ap.add_argument('--key-text', default='x',
+                help='the characters --keys types, in turn (a CJK or Arabic letter: as an input method '
+                     'commits it)')
 ap.add_argument('--at', default='end', help='end, mid, a fraction of the body, or a marker word in the text')
 ap.add_argument('--seed', type=int, default=1)
 ap.add_argument('--kinds', default='replace,insert,delete')
@@ -91,6 +105,9 @@ ap.add_argument('--callgrind', metavar='DIR', help='count the measured host\'s i
 ap.add_argument('--callgrind-keep', action='store_true',
                 help='keep each compile\'s callgrind dumps (their paths in `cg_dumps`) for callgrind_annotate')
 ap.add_argument('--reopen', action='store_true', help='then a new host compiles the document once more')
+ap.add_argument('--app', action='store_true',
+                help='ask as the app does (`incremental`: the host sends only the pages that changed); '
+                     'the edited page is then the first page sent, and `sent` counts the pages sent')
 ap.add_argument('--no-s0-wait', action='store_true',
                 help='with an S0 cache: the next compile does not wait for the S0 save a compile asked for '
                      '(the first keystroke right after a cold compile, as a user types it)')
@@ -213,8 +230,9 @@ class Callgrind:
 
 
 class Host:
-    def __init__(self, exe, env, tag, cg=None, from_start=False):
+    def __init__(self, exe, env, tag, cg=None, from_start=False, app=False):
         self.cg = cg
+        self.app = app
         self.from_start = from_start
         self.sock = os.path.join(tempfile.gettempdir(), 'fxu-%d-%s.sock' % (os.getpid(), tag))
         try:
@@ -263,7 +281,11 @@ class Host:
         self.n += 1
         req = {'id': self.n, 'root': os.path.join(root, 'src'), 'main': main, 'format': 'xelatex',
                'shell_escape': 'default', 'output_dir': os.path.join(root, 'out')}
+        if self.app:
+            req['incremental'] = True
         i0 = instructions(self.p.pid)
+        self.err.flush()
+        err0 = os.path.getsize(self.err_path)
         if self.cg:
             if self.from_start and self.n == 1:
                 self.cg.from_start()
@@ -309,6 +331,7 @@ class Host:
         if self.s0_cache and not a.no_s0_wait and (d.get('starts') or [None])[0] in ('fresh', 'format'):
             self.wait_s0_saved()
         return frames, d, dict(first=first, done=done, page_times=page_times, instructions=ins,
+                               conv=conv_notes(self.err_path, err0),
                                edited_instructions=edited_ins, first_instructions=first_ins,
                                footprint=footprint(self.p.pid),
                                cg_dumps=list(self.cg.kept) if self.cg else [])
@@ -370,6 +393,26 @@ class Host:
             os.unlink(self.sock)
         except OSError:
             pass
+
+
+def conv_notes(path, at):
+    """What the host's convergence notes (FLASHTEX_UNICODE_CONV_DEBUG=1,
+    crates/flashtex-xetex/src/conv.rs) say of the compile whose standard
+    error starts at byte `at`: the page its run restarted after, the page it
+    jumped from (convergence) and the pages it typeset (from the restart to
+    the jump, else to the end), or None without notes."""
+    try:
+        with open(path, 'rb') as f:
+            f.seek(at)
+            t = f.read().decode(errors='replace')
+    except OSError:
+        return None
+    m = re.search(r'\[conv\] start (\w+): page (\d+)', t)
+    if not m:
+        return None
+    j = re.search(r'\[conv\] jumped at page (\d+) to page (\d+)', t)
+    tests = len(re.findall(r'^\[conv\] page \d+:', t, re.M))
+    return dict(start=m.group(1), restart=int(m.group(2)), jumped=int(j.group(1)) if j else None, tests=tests)
 
 
 class Snapshot(dict):
@@ -458,9 +501,60 @@ def done_fields(d):
     return {k: d.get(k) for k in ('status', 'exit_code', 'pages', 'passes')}
 
 
+def letter_at(src, p):
+    """The non-ASCII letter whose UTF-8 bytes start at p, or None."""
+    if src[p] < 0x80:
+        return None
+    for n in (2, 3, 4):
+        try:
+            c = src[p:p + n].decode()
+        except UnicodeDecodeError:
+            continue
+        return c if c.isalpha() else None
+    return None
+
+
+# letters of the same script, for edits of a non-ASCII letter
+SCRIPTS = [
+    ('\u4e00', '\u9fff', '\u6587\u5b57\u6392\u7248\u7cfb\u7edf\u8bbe\u8ba1'),  # CJK ideographs
+    ('\u0600', '\u06ff', '\u0628\u062a\u062b\u062c\u062d\u062f\u0631\u0633'),  # Arabic
+    ('\u0590', '\u05ff', '\u05d0\u05d1\u05d2\u05d3\u05d4\u05d5\u05d6\u05d7'),  # Hebrew
+    ('\u0370', '\u03ff', '\u03b1\u03b2\u03b3\u03b4\u03b5\u03b6\u03b7\u03b8'),  # Greek
+    ('\u0400', '\u04ff', '\u0430\u0431\u0432\u0433\u0434\u0435\u0436\u0437'),  # Cyrillic
+]
+
+
+def same_script(c, rng):
+    for lo, hi, pool in SCRIPTS:
+        if lo <= c <= hi:
+            return rng.choice([x for x in pool if x != c])
+    return rng.choice('abcdefghijklmnopqrstuvwxyz')
+
+
 def prose_positions(src):
     """Letters inside prose words (not commands, not math) of the body
-    (incr_bench.py's rule)."""
+    (incr_bench.py's rule), and the first byte of each non-ASCII letter of a
+    body line that starts with one (CJK, Arabic, ... prose)."""
+    cands = []
+    body_start = src.find(b'\\begin{document}')
+    for m in re.finditer(rb'[^\n]*\n', src):
+        ls = m.start()
+        if ls < body_start or letter_at(src, ls) is None:
+            continue
+        line = m.group(0)
+        k = 0
+        while k < len(line):
+            c = letter_at(line, k)
+            if c is not None:
+                cands.append(ls + k)
+                k += len(c.encode())
+            else:
+                k += 1
+    cands += ascii_prose_positions(src)
+    return sorted(cands)
+
+
+def ascii_prose_positions(src):
     cands = []
     body_start = src.find(b'\\begin{document}')
     for m in re.finditer(rb'[^\n]*\n', src):
@@ -530,6 +624,15 @@ def structural(kind, src, p, i, rng):
 
 
 def make_edit(kind, src, p, rng, i=0):
+    c = letter_at(src, p)
+    if c is not None and kind in ('replace', 'insert', 'delete'):
+        # a non-ASCII letter: edited as a whole character
+        n = len(c.encode())
+        if kind == 'replace':
+            return src[:p] + same_script(c, rng).encode() + src[p + n:]
+        if kind == 'insert':
+            return src[:p] + same_script(c, rng).encode() + src[p:]
+        return src[:p] + src[p + n:]
     if kind == 'replace':
         c = src[p]
         return src[:p] + bytes([rng.choice([x for x in b'abcdefghijklmnopqrstuvwxyz' if x != c])]) + src[p + 1:]
@@ -566,7 +669,10 @@ def main():
         k, v = kv.split('=', 1)
         henv[k] = v
     cg = (lambda tag: Callgrind(a.callgrind, tag)) if a.callgrind else (lambda tag: None)
-    host = Host(a.host, henv, 'm', cg('m'))
+    if a.app and a.verify:
+        sys.exit('--app sends only the pages that changed: not with --verify')
+    app = a.app
+    host = Host(a.host, henv, 'm', cg('m'), app=app)
     refhost = None
     if a.verify:
         renv = dict(env, FLASHTEX_UNICODE_INPROCESS='0', FLASHTEX_UNICODE_SPARES='0')
@@ -589,7 +695,9 @@ def main():
         # pages from the first, so page `idx` of the stream is page
         # `idx mod n` of its pass)
         edited = None
-        for idx, b in enumerate(pages):
+        if app and pages and tag != 'cold':
+            edited = t['page_times'][0]
+        for idx, b in enumerate(pages if edited is None else []):
             if prev_pages.get(idx % max(n, 1)) != hashlib.sha256(b).hexdigest():
                 edited = t['page_times'][idx]
                 break
@@ -607,7 +715,15 @@ def main():
                  cg_dumps=t.get('cg_dumps') or None,
                  mode=d.get('mode'), starts=d.get('starts'),
                  footprint_mb=(t['footprint'] or (None, None))[0], peak_mb=(t['footprint'] or (None, None))[1],
-                 sources=sum(1 for k, _ in frames if k == SOURCES))
+                 sources=sum(1 for k, _ in frames if k == SOURCES), sent=len(pages))
+        c = t.get('conv')
+        if c is not None:
+            # the pages this compile typeset: from its restart to where it
+            # converged, else to the end (all of them, for a run from S0
+            # or the start)
+            r['restart'] = c['restart']
+            r['jumped'] = c['jumped']
+            r['typeset'] = (c['jumped'] if c['jumped'] is not None else n) - c['restart']
         if refhost is not None:
             got = snapshot(work)
             restore(ref, pre)
@@ -665,8 +781,11 @@ def main():
             begin = src.index(b'\\begin{document}') + len(b'\\begin{document}')
             anchor = src.index(b'\n', begin + int((end - begin) * frac)) + 1
         cur = src
+        at = anchor
         for i in range(a.keys):
-            cur = cur[:anchor + i] + b'x' + cur[anchor + i:]
+            ch = a.key_text[i % len(a.key_text)].encode()
+            cur = cur[:at] + ch + cur[at:]
+            at += len(ch)
             one(cur, 'key%d' % (i + 1))
         src = cur
     if a.trials:
@@ -701,7 +820,7 @@ def main():
             one(src, '%d:revert' % i)
     if a.reopen:
         host.close()
-        host = Host(a.host, henv, 'm2', cg('m2'), from_start=True)
+        host = Host(a.host, henv, 'm2', cg('m2'), from_start=True, app=a.app)
         one(src, 'reopen')
     host.close()
     if refhost is not None:

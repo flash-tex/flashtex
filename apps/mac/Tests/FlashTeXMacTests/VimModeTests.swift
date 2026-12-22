@@ -1470,4 +1470,28 @@ final class VimModeTests: XCTestCase {
         type("dit")
         XCTAssertEqual(text, "<b>bold <i></i> more</b>")
     }
+
+    /// #2817: the status line is one app-wide value; a window that becomes
+    /// key shows its own editor's mode, not the last window's.
+    func testTheWindowThatBecomesKeyShowsItsOwnVimMode() throws {
+        load("alpha beta\n")
+        key("v")
+        XCTAssertEqual(VimMode.Status.shared.indicator, "-- VISUAL --")
+        let other = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        defer { other.orderOut(nil) }
+        let scroll = CompletingTextView.scrollable()
+        scroll.frame = other.contentView!.bounds
+        other.contentView!.addSubview(scroll)
+        let tv2 = try XCTUnwrap(scroll.documentView as? CompletingTextView)
+        other.orderFrontRegardless()
+        other.makeFirstResponder(tv2)
+        tv2.vimEnabledOverride = true
+        defer { tv2.vimEnabledOverride = false }
+        tv2.string = "gamma\n"
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: other)
+        XCTAssertEqual(VimMode.Status.shared.indicator, "-- NORMAL --", "the other window is in normal mode")
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        XCTAssertEqual(VimMode.Status.shared.indicator, "-- VISUAL --", "back: this window's visual mode")
+        key("\u{1b}", code: 53)
+    }
 }
