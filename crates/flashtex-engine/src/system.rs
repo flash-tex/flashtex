@@ -5361,14 +5361,6 @@ fn ambiguous(mtime: std::time::SystemTime, now: std::time::SystemTime) -> bool {
     now.duration_since(mtime).map_or(true, |d| d <= grain)
 }
 
-/// A hash of the bytes the file holds on disk, for `Scene::hashes`;
-/// `None` if it cannot be read.
-fn disk_hash(path: &str) -> Option<[u64; 2]> {
-    std::fs::read(path)
-        .ok()
-        .map(|d| crate::persist::hash128(&d))
-}
-
 /// `command_scene` lists at most this many entries: past it the scene is
 /// incomplete and a command's changes unknown (`FsChange::unknown`).
 const SCENE_MAX: usize = 20_000;
