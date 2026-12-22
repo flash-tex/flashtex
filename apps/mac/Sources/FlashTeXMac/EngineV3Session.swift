@@ -415,7 +415,7 @@ final class EngineV3Session {
     /// Bumped by every host launch and by `stop()`: an event or a HELLO
     /// exchange started for an earlier host (replaced, or stopped) carries
     /// an older number and is dropped (`hostEvent`, `connect`).
-    @ObservationIgnored private var hostGeneration = 0
+    @ObservationIgnored private(set) var hostGeneration = 0
     /// `FLASHTEX_V3_FAST_EDITS=0` turns the text-storage fast path off (A/B).
     @ObservationIgnored let fastEdits = ProcessInfo.processInfo.environment["FLASHTEX_V3_FAST_EDITS"] != "0"
     @ObservationIgnored let logDone = ProcessInfo.processInfo.environment["FLASHTEX_V3_LOG_DONE"] == "1"
@@ -818,6 +818,7 @@ final class EngineV3Session {
     var explicitCompileOut: Bool { explicitID.map { $0 > lastDoneID } ?? false }
 
     func checkStall(nowNs: UInt64 = MonotonicClock.nowNs()) {
+        checkUserStop(nowNs: nowNs)
         let long = compiling && unanswered.values.min().map { Double(nowNs &- $0) / 1e9 > 2 } == true
         if compileRunningLong != long { compileRunningLong = long }
         guard connection != nil else { return }
@@ -831,11 +832,53 @@ final class EngineV3Session {
                            firstError: "TeX did not finish: no output for \(s) (an endless loop?). The compile was stopped; ⌘B compiles again with a \(EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))) limit.")
     }
 
-    /// Stop Compile (the pane's button, Compile ▸ Stop Compile, ⌘.): the user ends a compile that runs too long.
+    static let userStoppedNote = "stopped · ⌘B to compile again"
+    /// The newest compile a Stop Compile cancelled, while its `DONE` is out.
+    @ObservationIgnored private var userStoppedID: Int?
+
+    /// Stop Compile (the pane's button, Compile ▸ Stop Compile, ⌘.): the user
+    /// ends a compile that runs too long. It is cancelled in the host, which
+    /// keeps its checkpoints, so the next edit is incremental again (#2755:
+    /// stopping the host made the next edit of a 1,152-page book a cold
+    /// double run, 44.5 s instead of 16 s). The preview shows it stopped at
+    /// once. A cancelled run finishes its page first; one that stays silent
+    /// (no page, no heartbeat) for `stopSilenceSeconds`, such as an endless
+    /// loop, stops the host as before (`checkStall`).
     func stopCompile() {
         guard compiling else { return }
         log("compile stopped by the user")
-        stopRunningCompile(statusNote: "stopped · ⌘B to compile again", firstError: nil)
+        guard let c = connection, let newest = unanswered.keys.max() else {
+            stopRunningCompile(statusNote: Self.userStoppedNote, firstError: nil)
+            return
+        }
+        let ids = unanswered.keys.sorted()
+        Self.sendQueue.async { for id in ids { try? c.cancel(id: id) } } // after the COMPILEs queued before
+        userStoppedID = newest
+        compiling = false
+        compileRunningLong = false
+        explicitID = nil
+        statusNote = Self.userStoppedNote
+        firstError = nil
+        heldDuringExport = false
+        finishExport(.failure(.failed("the compile was stopped"))) // an export waiting for this compile must not hang
+    }
+
+    /// How long a stopped compile may stay silent before the host is stopped.
+    static var stopSilenceSeconds: Double { EngineV3StallBound.override.map { $0 * 2 } ?? 3 }
+
+    /// A Stop Compile still waiting for its cancelled run: done when its
+    /// `DONE` came; the host stopped when the run is silent too long.
+    private func checkUserStop(nowNs: UInt64) {
+        guard let stopped = userStoppedID else { return }
+        if !unanswered.keys.contains(where: { $0 <= stopped }) { userStoppedID = nil; return }
+        guard Double(nowNs &- lastHostActivityNs) / 1e9 > Self.stopSilenceSeconds else { return }
+        userStoppedID = nil
+        let silent = EngineV3StallBound.describe(Self.stopSilenceSeconds)
+        log("the stopped compile sent nothing for \(silent): stopping the host")
+        // A compile sent since (an edit) runs on a fresh host; else the host
+        // is stopped as Stop Compile did before, and its texts wait for ⌘B.
+        if compiling { restart("the stopped compile sent nothing for \(silent)") }
+        else { stopRunningCompile(statusNote: Self.userStoppedNote, firstError: nil) }
     }
 
     /// Ends the running compile by stopping the host (TeX cannot be
@@ -1547,6 +1590,7 @@ final class EngineV3Session {
             lastSentID = req.id
             if req.externalTools == "auto" { lastToolsAutoID = req.id }
             if !compiling { compiling = true }
+            if statusNote == Self.userStoppedNote { statusNote = "" } // compiling again, not stopped (#2755)
             if keystrokeNs != nil { view?.keystroke() }
             if let keystrokeNs { latency.sent(compile: req.id, keystrokeNs: keystrokeNs, editNs: editNs, path: path, at: MonotonicClock.nowNs()) }
         }
