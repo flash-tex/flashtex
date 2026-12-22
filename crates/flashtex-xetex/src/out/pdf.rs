@@ -5888,11 +5888,18 @@ mod tests {
         let text = String::from_utf8_lossy(&bytes);
         let at = text.find("/P1 scn").expect("the pattern colour");
         let rest = &text[at..];
-        // `q 1 0 0 1 72 720 cm 0 0 m ... h f Q`, the pattern still in effect
-        let first = rest.find(" f Q").expect("the pattern-filled path");
+        // the pattern still in effect at the first fill
+        let first = rest.find(" re f").expect("the pattern-filled path");
         assert!(!rest[..first].contains(" rg"), "{rest}");
-        let second = rest[first + 4..].find(" f Q").expect("the blue path") + first + 4;
-        assert!(rest[first..second].contains("\n0 0 1 rg\n"), "{rest}");
+        // the literals as they are: the page stream of xetex + xdvipdfmx
+        // 20220710 for this input
+        assert!(
+            text.contains(
+                " q 1 0 0 1 72 720 cm 0 G 0 g 1 0 0 RG 1 0 0 rg q /Pattern cs /P1 scn \
+                 0 0 10 10 re f 0 0 1 rg 0 0 5 5 re f Q 0 G 0 g Q\n"
+            ),
+            "{text}"
+        );
     }
 
     /// A form that only a named object refers to is written: pgf's soft
@@ -5984,11 +5991,15 @@ mod tests {
         };
         let bytes = write(&doc, &opts).unwrap().0;
         let text = String::from_utf8_lossy(&bytes);
+        // the literal in the page's stream as it is, under the page's
+        // `cm`: xetex + xdvipdfmx 20220710 write this stream
         let at = text.find("/pgfsmask5 gs").expect("the gs");
         let line = &text[text[..at].rfind('\n').unwrap() + 1..];
         let line = &line[..line.find('\n').unwrap()];
         assert_eq!(
-            line, "1 0 0 1 82 740 cm /pgfsmask5 gs 1 0 0 1 -82 -740 cm",
+            line,
+            " q 1 0 0 1 72 720 cm 0 G 0 g 0 G 0 g q 1 0 0 1 10 20 cm /pgfsmask5 gs \
+             1 0 0 1 -10 -20 cm 0 0 5 5 re f Q Q",
             "{text}"
         );
     }
@@ -6363,23 +6374,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let text = String::from_utf8_lossy(&bytes);
         let content = &text[..text.find("endstream").unwrap()];
-        let ops: Vec<&str> = content
-            .lines()
-            .filter(|l| l.ends_with(" gs") || l.ends_with(" Do Q") || *l == "q" || *l == "Q")
-            .collect();
-        assert_eq!(
-            ops,
-            [
-                "q",
-                "q",
-                "/Gsf0_4 gs",
-                "q 9.9626401 0 0 9.9626401 72 720 cm /Im1 Do Q",
-                "Q",
-                "q",
-                "/Gsf0_4 gs",
-                "q 1 0 0 1 72 720 cm /Fm1 Do Q",
-                "Q"
-            ],
+        // each drawn inside the literals' `q /pgf@ca.4 gs ... Q`: the page
+        // stream of xetex + xdvipdfmx 20220710 for this input
+        assert!(
+            content.contains(
+                " q 1 0 0 1 72 720 cm 0 G 0 g 0 G 0 g q /pgf@ca.4 gs \
+                 q 9.96264 0 0 9.96264 0 0 cm /Im1 Do Q Q q /pgf@ca.4 gs q /Fm0 Do Q Q Q\n"
+            ),
             "{content}"
         );
     }
@@ -6441,13 +6442,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let text = String::from_utf8_lossy(&bytes);
         let content = &text[..text.find("endstream").unwrap()];
-        let ops: Vec<&str> = content
-            .lines()
-            .filter(|l| l.ends_with(" gs") || l.contains(" Do"))
-            .collect();
-        assert_eq!(ops.len(), 2, "{content}");
-        assert_eq!(ops[0], "/Gss0_4 gs", "{content}");
-        assert!(ops[1].ends_with(" Do Q"), "{content}");
+        // drawn inside the literal's `q /pgf@CA.4 gs ... Q`: the page
+        // stream of xetex + xdvipdfmx 20220710 for this input
+        assert!(
+            content.contains(
+                " q 1 0 0 1 72 720 cm 0 G 0 g q /pgf@CA.4 gs \
+                 q .99626 0 0 .99626 0 0 cm /Fm0 Do Q Q Q\n"
+            ),
+            "{content}"
+        );
     }
 
     /// A PNG's chunks, each with its CRC (png_passthrough does not check
@@ -6764,10 +6767,15 @@ mod tests {
         };
         let bytes = write(&doc, &opts).unwrap().0;
         let text = String::from_utf8_lossy(&bytes);
-        // page 1 places it unscaled at the origin (72, H - 72)
-        assert!(text.contains("q 1 0 0 1 72 720 cm /Fm1 Do Q"), "{text}");
+        // page 1 places it unscaled at the origin (72, H - 72), under the
+        // XObject number its reservation took: xetex + xdvipdfmx 20220710
+        // write ` q 1 0 0 1 72 720 cm 0 G 0 g q /Fm0 Do Q Q`
+        assert!(
+            text.contains(" q 1 0 0 1 72 720 cm 0 G 0 g q /Fm0 Do Q Q\n"),
+            "{text}"
+        );
         // page 2 too: the form's own box is 20 pt by 10 pt
-        assert_eq!(text.matches("cm /Fm1 Do Q").count(), 2, "{text}");
+        assert_eq!(text.matches(" q /Fm0 Do Q").count(), 2, "{text}");
         let bbox = text.find("/BBox").expect("the form");
         assert!(
             text[bbox..].starts_with("/BBox [0 0 19.92528 9.96264]"),
