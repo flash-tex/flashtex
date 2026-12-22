@@ -32,6 +32,75 @@ final class DarkAppearanceTests: XCTestCase {
         XCTAssertEqual(d.0, d.1, accuracy: 1e-9)
     }
 
+    /// #2806: light text on a dark area stays readable in the dark
+    /// appearance, whichever way the area is drawn. metropolis' frame-title
+    /// bar and standout slide (#23373B, as wide as the page) keep their
+    /// colour, and so does the near-white title; a black box and a narrow
+    /// dark one are inverted like ink, and so is the white text on them. (Before,
+    /// all three were pale under light-grey text.) The fixture is
+    /// `dark-surfaces.tex` beside it, 200 bp square, compiled by the engine.
+    func testLightTextOnADarkAreaStaysReadable() throws {
+        let dir = Self.repoRoot.appendingPathComponent("apps/mac/Tests/FlashTeXDisplayListV3Tests/Fixtures")
+        let doc = try DL3Document(frames: Array(try Data(contentsOf: dir.appendingPathComponent("dark-surfaces.dl3"))))
+        let page = try XCTUnwrap(doc.orderedPages.first)
+        let scale = 2.0
+        let image = try XCTUnwrap(DL3Renderer.rasterize(page, forms: doc.forms, scale: scale, appearance: .dark))
+        save(image, "dark-surfaces-dark")
+        let px = rgba(image)
+        func at(_ x: Double, _ y: Double) -> [UInt8] { Array(pixel(px, image, x: Int(x * scale), y: Int(y * scale)).prefix(3)) }
+        /// The lightest and darkest pixel (mean of RGB) of `rect`, bp from the top left.
+        func range(_ rect: CGRect) -> (low: Int, high: Int) {
+            var low = 255, high = 0
+            for y in Int(rect.minY * scale) ..< Int(rect.maxY * scale) {
+                for x in Int(rect.minX * scale) ..< Int(rect.maxX * scale) {
+                    let v = pixel(px, image, x: x, y: y).prefix(3).map { Int($0) }.reduce(0, +) / 3
+                    low = min(low, v); high = max(high, v)
+                }
+            }
+            return (low, high)
+        }
+        let bar = at(190, 15), black = at(95, 55), narrow = at(185, 55), pale = at(95, 95), ground = at(190, 190)
+        XCTAssertTrue(zip(bar, [35, 55, 59] as [UInt8]).allSatisfy { abs(Int($0) - Int($1)) <= 2 }, "the title bar keeps its colour: \(bar)")
+        XCTAssertGreaterThan(black.map { Int($0) }.min() ?? 0, 240, "a black box is inverted: \(black)")
+        XCTAssertGreaterThan(narrow.map { Int($0) }.min() ?? 0, 150, "a narrow dark box is inverted: \(narrow)")
+        XCTAssertLessThan(pale.map { Int($0) }.max() ?? 255, 70, "a pale box is dark: \(pale)")
+        XCTAssertLessThan(ground.map { Int($0) }.max() ?? 255, 40, "the ground is dark: \(ground)")
+        for (name, rect, lightText) in [("title bar", CGRect(x: 2, y: 4, width: 190, height: 22), true),
+                                        ("black box", CGRect(x: 12, y: 44, width: 86, height: 22), false),
+                                        ("narrow dark box", CGRect(x: 112, y: 44, width: 76, height: 22), false),
+                                        ("pale box", CGRect(x: 12, y: 84, width: 86, height: 22), true),
+                                        ("page", CGRect(x: 4, y: 130, width: 90, height: 24), true)] {
+            let r = range(rect)
+            XCTAssertGreaterThan(r.high - r.low, 130, "\(name): text and what it is on are apart: \(r)")
+            if lightText { XCTAssertGreaterThan(r.high, 235, "\(name): the text is light: \(r)") } else { XCTAssertLessThan(r.low, 60, "\(name): the text is dark: \(r)") }
+        }
+    }
+
+    /// What decides it (#2806), by lightness, size and place.
+    func testWhatADarkSurfaceIs() {
+        let s = DL3Renderer.DarkSurfaces(pageWidth: 100, ctm: CGAffineTransform(scaleX: 2, y: 2))
+        let ctm = CGAffineTransform(scaleX: 2, y: 2)
+        func fill(_ c: [Double], _ box: CGRect, alpha: CGFloat = 1) -> Bool { s.fill(box, color: c, alpha: alpha, ctm: ctm) }
+        func ink(_ l: Double, _ x: Double, _ y: Double) -> DL3Renderer.DarkSurfaces.Ink { s.ink(lightness: l, at: CGPoint(x: x, y: y).applying(ctm)) }
+        let teal: [Double] = [35.0 / 255, 55.0 / 255, 59.0 / 255]
+        XCTAssertEqual(ink(1, 50, 50), .onGround, "nothing drawn yet")
+        XCTAssertTrue(fill(teal, CGRect(x: 0, y: 80, width: 100, height: 20)), "a title bar")
+        XCTAssertFalse(fill(teal, CGRect(x: 0, y: 40, width: 30, height: 20)), "a chart's bar")
+        XCTAssertFalse(fill([0], CGRect(x: 0, y: 0, width: 100, height: 20)), "black")
+        XCTAssertFalse(fill([0.9], CGRect(x: 40, y: 40, width: 60, height: 20)), "a pale box")
+        XCTAssertFalse(fill(teal, CGRect(x: 0, y: 30, width: 100, height: 5)), "a rule")
+        XCTAssertFalse(fill(teal, CGRect(x: 0, y: 60, width: 100, height: 20), alpha: 0.2), "a tint")
+        XCTAssertEqual(s.areas.count, 4, "a rule and a tint are no areas")
+        XCTAssertEqual(ink(0.98, 10, 90), .kept)
+        XCTAssertEqual(ink(0.98, 10, 50), .inverted)
+        XCTAssertEqual(ink(1, 10, 10), .inverted)
+        XCTAssertEqual(ink(1, 50, 50), .onGround, "white on a pale box: as on the ground")
+        XCTAssertEqual(ink(0, 10, 90), .onGround, "dark text")
+        XCTAssertEqual(ink(1, 10, 70), .onGround, "beside the areas")
+        XCTAssertFalse(fill([1], CGRect(x: 0, y: 0, width: 100, height: 100)), "a white page over them")
+        XCTAssertEqual(ink(1, 10, 10), .onGround, "the last area drawn counts")
+    }
+
     func rgba(_ img: CGImage) -> [UInt8] { DL3Parity.rgba(img) }
 
     func pixel(_ px: [UInt8], _ img: CGImage, x: Int, y: Int) -> [UInt8] {
