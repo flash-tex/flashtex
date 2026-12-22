@@ -7,6 +7,7 @@
 // with the change file crates/flashtex-xetex/changes/filenames.ch
 // with the change file crates/flashtex-xetex/changes/virtex.ch
 // with the change file crates/flashtex-xetex/changes/web2c-hooks.ch
+// with the change file crates/flashtex-xetex/changes/pool.ch
 // with the change file third_party/pdftex/web2c/tracingstacklevels.ch
 // with the change file third_party/pdftex/web2c/partoken-102.ch
 // with the change file third_party/pdftex/web2c/partoken.ch
@@ -22,8 +23,12 @@
 // with the change file crates/flashtex-xetex/changes/resident.ch
 // with the change file crates/flashtex-xetex/changes/checkpoint.ch
 // with the change file crates/flashtex-xetex/changes/intrinsics.ch
+// with the change file crates/flashtex-xetex/changes/regtrack.ch
+// with the change file crates/flashtex-xetex/changes/history.ch
 // with the change file crates/flashtex-xetex/changes/undefined.ch
-// with the change file crates/flashtex-xetex/changes/synctex-rec.ch.
+// with the change file crates/flashtex-xetex/changes/synctex-rec.ch
+// with the change file crates/flashtex-xetex/changes/throughput.ch
+// with the change file crates/flashtex-xetex/changes/diagnostics.ch.
 // Regenerate with the command in tools/web2rust/README.md.
 #![allow(non_snake_case, non_camel_case_types, non_upper_case_globals)]
 #![allow(unused_parens, unused_mut, unused_variables, unused_assignments)]

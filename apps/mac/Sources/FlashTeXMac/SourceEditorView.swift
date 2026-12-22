@@ -34,6 +34,13 @@ struct SourceEditorView: NSViewRepresentable {
     @Binding var text: String
     var selection: ShellModel.Selection?
     var pendingEdit: ShellModel.PendingEdit?
+    /// The document shown (ShellModel.editorDocumentIdentity: the entry file
+    /// and the tab, so an Open into the window is another document and a
+    /// reload is the same one). Each document has its own undo
+    /// stack (#2745), and a whole-buffer reset of a document's text (a reload
+    /// from disk, a revert, an edit made while another tab was shown) is one
+    /// undoable step on it (#2744). Nil: the window's one stack, as before.
+    var documentID: String? = nil
     var marks: [EditorDiagnostics.Mark] = []
     /// Editor revision the buffer is at; completion metadata binds to it.
     var editorRevision: Int?
@@ -177,6 +184,7 @@ struct SourceEditorView: NSViewRepresentable {
         tv.setAccessibilityLabel("LaTeX source") // FlashTeXAccessibility: VoiceOver names the editor
         tv.setAccessibilityHelp("LaTeX source editor. Moving the selection announces the line and column, and any diagnostic under the insertion point.")
         tv.string = text
+        context.coordinator.lastDocumentID = documentID
         context.coordinator.documentIdentity = documentIdentity
         // A file opens at its start, not after the `string` setter's caret at the end (#2660).
         let caret = initialCaretUTF16() ?? 0
@@ -191,6 +199,7 @@ struct SourceEditorView: NSViewRepresentable {
             coordinator?.environmentPairsEdited(range, replacementLength: length)
         }
         context.coordinator.syntax.attach(tv) // follows the storage from here on; paints the visible window
+        context.coordinator.rebuildLexHazards(tv)
         context.coordinator.attach(scroll)
         context.coordinator.spelling.attach(tv) // LaTeX-aware spell checking (LaTeXSpellCheck.swift)
         context.coordinator.installIntelligence(on: scroll, lineNumbers: showLineNumbers)
@@ -264,6 +273,21 @@ struct SourceEditorView: NSViewRepresentable {
         // still holds that instance the comparison is a pointer check.
         var textReset = false
         if text != co.lastKnownText {
+            // A document's undo stack holds ranges into the text it was
+            // recorded on. When that text was replaced (a reload after an
+            // outside change, or an edit while another tab was shown), the
+            // replacement goes on the stack as one step, so `u` first brings
+            // the text back (#2744: `u` after a reload replayed the old steps
+            // at stale offsets, deleting characters of the new text, and
+            // autosave wrote the damage). A switch makes the next document's
+            // own stack current (`undoManager(for:)`; #2745: one stack for
+            // every tab replayed one file's edit in another).
+            let previous = co.lastDocumentID
+            if let previous, previous != documentID { co.shownTexts[previous] = co.lastKnownText }
+            let before: String? = documentID == nil || !tv.allowsUndo ? nil
+                : documentID == previous ? co.lastKnownText : co.shownTexts[documentID!]
+            co.lastDocumentID = documentID
+            tv.breakUndoCoalescing() // typing coalesced so far stays a step of the text it was typed in
             co.programmaticChanges += 1
             co.liveShare.suspended += 1 // a reset is a document switch or a reload, not typing
             let kept = tv.selectedRange()
@@ -279,8 +303,14 @@ struct SourceEditorView: NSViewRepresentable {
             co.lastKnownText = text
             co.textResets += 1
             co.textWasReset()
+            co.rebuildLexHazards(tv)
             textReset = true
+            if let before, before != text { co.registerResetUndo(restoring: before, in: tv) }
         }
+        if !textReset, let previous = co.lastDocumentID, let documentID, previous != documentID {
+            co.carryUndoStack(from: previous, to: documentID) // a first Save / Save As renames the same text: its history stays
+        }
+        co.lastDocumentID = documentID
         if liveShare != nil || co.liveShare.link != nil { co.syncLiveShare(liveShare, in: tv, textReset: textReset) }
         co.marks.update(marks, in: tv, reset: textReset)
         co.gutter?.update(marks: marks)
@@ -693,6 +723,54 @@ struct SourceEditorView: NSViewRepresentable {
         private(set) var currentLine: Int?
         /// Definition targets routed to the owner (evidence for tests).
         private(set) var definitionRequests: [EditorIntelligence.DefinitionTarget] = []
+        /// `SourceEditorView.documentID` at the last update.
+        var lastDocumentID: String?
+        /// Each document's undo stack (#2745), by `documentID`.
+        private(set) var undoManagers: [String: UndoManager] = [:]
+        /// Each document's text when another was shown in its place: a
+        /// different text on its return was changed meanwhile (#2744).
+        var shownTexts: [String: String] = [:]
+
+        /// The shown document's own undo stack; without a `documentID`, the
+        /// window's (the text view's default).
+        func undoManager(for view: NSTextView) -> UndoManager? {
+            guard let id = lastDocumentID else { return view.window?.undoManager }
+            if let m = undoManagers[id] { return m }
+            let m = UndoManager()
+            undoManagers[id] = m
+            return m
+        }
+
+        /// The shown text got a new `documentID` without changing (the
+        /// untitled buffer saved, Save As): its stack goes with it, unless
+        /// the new ID already has one of its own.
+        func carryUndoStack(from old: String, to new: String) {
+            guard undoManagers[new] == nil, let m = undoManagers.removeValue(forKey: old) else { return }
+            undoManagers[new] = m
+        }
+
+        /// Undo of a reset of the shown document's text: the text before it
+        /// comes back as an ordinary edit (the model and autosave follow), the
+        /// caret kept where it is; the steps below it on the stack were
+        /// recorded against that text. Both directions are this step (the
+        /// replacement itself registers nothing), so redo goes forward again.
+        func registerResetUndo(restoring old: String, in tv: NSTextView) {
+            guard let undo = tv.undoManager else { return }
+            undo.registerUndo(withTarget: tv) { [weak self] tv in
+                let now = tv.string
+                let caret = tv.selectedRange().location
+                let full = NSRange(location: 0, length: (now as NSString).length)
+                tv.breakUndoCoalescing()
+                tv.undoManager?.disableUndoRegistration()
+                tv.insertText(old, replacementRange: full)
+                tv.undoManager?.enableUndoRegistration()
+                tv.breakUndoCoalescing()
+                tv.setSelectedRange(NSRange(location: min(caret, (tv.string as NSString).length), length: 0))
+                self?.registerResetUndo(restoring: now, in: tv) // the way back (redo while undoing)
+            }
+            undo.setActionName("Reload from Disk")
+        }
+
         /// The String instance last set on, or read from, the text view.
         /// It is the storage's text when set: the shadow starts again from it.
         var lastKnownText: String {
@@ -728,9 +806,14 @@ struct SourceEditorView: NSViewRepresentable {
                 guard let storage = note.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    // A whole-text reset or a programmatic edit ends by setting
-                    // `lastKnownText` from the storage, which restarts the shadow.
-                    guard self.programmaticChanges == 0, var s = self.shadow else { self.shadow = nil; return }
+                    // A whole-text reset or a large programmatic edit ends by
+                    // setting `lastKnownText` from the storage, which restarts
+                    // the shadow. A small one (a linked rename's partner name,
+                    // on every key) is followed like typing: dropping it cost a
+                    // whole-buffer transcode per key.
+                    let r = storage.editedRange
+                    let small = r.length <= 4096 && r.length - storage.changeInLength <= 4096
+                    guard self.programmaticChanges == 0 || small, var s = self.shadow else { self.shadow = nil; return }
                     self.shadow = s.apply(storage: storage.mutableString, edited: storage.editedRange, delta: storage.changeInLength) ? s : nil
                 }
             }
@@ -806,6 +889,14 @@ struct SourceEditorView: NSViewRepresentable {
         var linkedSession: EditorChangeEnvironment.LinkedSession?
         /// Whole-buffer pair scans for linked rename (tests: one per rename, not per keystroke).
         var linkedPairScans = 0
+        /// Of those, the ones that lexed the whole buffer (the local lookup was unsure).
+        var linkedFullScans = 0
+        /// Where the lexer can carry state across lines, kept per edit, so a
+        /// rename finds its partner near the caret (EditorChangeEnvironment.swift).
+        var lexHazards = LaTeXLexHazards(unknownLength: 0)
+        /// Edits since the running off-main hazard scan's snapshot; nil when none runs.
+        var lexHazardsLog: [(range: NSRange, length: Int)]?
+        var lexHazardsGeneration = 0
         /// The session after the last rename keystroke rewrote the partner,
         /// for the next keystroke; dropped by any other edit.
         var carriedLinkedSession: EditorChangeEnvironment.LinkedSession?
@@ -1044,9 +1135,13 @@ struct SourceEditorView: NSViewRepresentable {
             let insertion = EditorIntelligence.newline(in: text, caret: sel.location, indentUnit: EditorPreferences.shared.indentString,
                                                        closeEnvironments: parent.autoClosePairs.contains("{"),
                                                        rules: EditorPreferences.shared.environmentRules)
-            guard insertion.text != "\n" else { return false } // plain Return: AppKit's own path
-            tv.insertText(insertion.text, replacementRange: sel)
-            tv.setSelectedRange(NSRange(location: sel.location + insertion.caretOffset, length: 0))
+            // A CRLF document's new lines are CRLF too (#2751: Return and the
+            // auto-closed `\end` wrote bare `\n`, mixing line endings).
+            let eol = LineBreakStyle.near(sel.location, in: text)
+            guard insertion.text != "\n" || eol != "\n" else { return false } // plain Return: AppKit's own path
+            tv.insertText(LineBreakStyle.adapt(insertion.text, to: eol), replacementRange: sel)
+            let caret = LineBreakStyle.offset(insertion.caretOffset, in: insertion.text, eol: eol)
+            tv.setSelectedRange(NSRange(location: sel.location + caret, length: 0))
             return true
         }
 
@@ -1233,7 +1328,10 @@ struct SourceEditorView: NSViewRepresentable {
                     // `\input{MyChapters/part}` and `u` made it `mychapters`). The
                     // caret goes to the start of the edit; the find indicator
                     // still shows what changed.
-                    if (tv as? CompletingTextView)?.isVimActive == true {
+                    if let caret = edit.caretAfter {
+                        let len = tv.textStorage?.length ?? 0
+                        tv.setSelectedRange(NSRange(location: min(max(caret, 0), len), length: 0))
+                    } else if (tv as? CompletingTextView)?.isVimActive == true {
                         tv.setSelectedRange(NSRange(location: inserted.location, length: 0))
                     } else {
                         tv.setSelectedRange(inserted)
@@ -1282,7 +1380,11 @@ struct SourceEditorView: NSViewRepresentable {
             deferredTimer?.invalidate()
             (tv as? CompletingTextView)?.folds.unfoldCovering(range) // Find / go-to-definition / diagnostics / preview reveal
             programmaticChanges += 1
-            tv.setSelectedRange(range)
+            // A jump with vim on lands in NORMAL mode at the range's start;
+            // the find indicator still shows the range (#2718: Next
+            // Diagnostic left `\ref{BadKey}` in VISUAL and `u` lowercased it).
+            let vimJump = !selection.selects && (tv as? CompletingTextView)?.isVimActive == true
+            tv.setSelectedRange(vimJump ? NSRange(location: range.location, length: 0) : range)
             tv.scrollRangeToVisible(range) // scrolls only when the range is off screen
             tv.showFindIndicator(for: range)
             tv.window?.makeFirstResponder(tv)
@@ -1674,6 +1776,7 @@ struct SourceEditorView: NSViewRepresentable {
         /// Every character edit (`SyntaxPainter.onCharacterEdit`, inside
         /// `processEditing`): log it for the cache and a running scan.
         func environmentPairsEdited(_ range: NSRange, replacementLength: Int) {
+            lexHazardsEdited(range, replacementLength: replacementLength)
             if pairCache != nil {
                 if pairCache!.edits.count >= EnvironmentPairCache.maxEdits { pairCache = nil } else { pairCache!.edits.append((range, replacementLength)) }
             }

@@ -393,8 +393,8 @@ struct ProjectCommands: Commands {
             Button("Submit Sample Capture…") { model.submitSampleCapturePanel() }
                 .keyboardShortcut("u", modifiers: [.command, .shift])
                 .disabled(!model.bridgeAttached)
-            Button("Convert Capture") { model.convertLatestCapture() }
-                .keyboardShortcut("g", modifiers: [.command, .shift])
+            Button("Convert Capture") { model.convertLatestCapture() } // ⌘G / ⌘⇧G are Find Next / Previous (EditorFind.swift)
+                .keyboardShortcut("g", modifiers: [.command, .option])
                 .disabled(model.latestConvertibleCapture == nil)
             Button("Retry Bridge Receipt") { model.retryBridgeReceipt() }
                 .disabled(model.bridge?.pendingTransaction == nil)
@@ -431,7 +431,7 @@ struct ProjectCommands: Commands {
             Button("Save") { model.saveTexInteractive() }
                 .keyboardShortcut("s")
             Button("Resolve On-Disk Conflict…") { model.resolveConflictPanel() }
-                .disabled(model.files.conflict == nil)
+                .disabled(!model.canResolveDiskConflict) // the entry's conflict or the active member's
             Button("Reload From Disk…") { model.reloadFromDiskInteractive() }
                 .disabled(model.documentURL == nil)
             Button("Restore Unsaved Snapshot…") { model.restoreDirtySnapshotsInteractive() } // DirtySnapshots.swift
@@ -454,6 +454,8 @@ struct ProjectCommands: Commands {
             Button("Stop Compile") { model.engineV3.stopCompile() } // engine v3: end a compile that runs too long (EngineV3Session)
                 .keyboardShortcut(".")
                 .disabled(!model.engineV3Enabled || !model.engineV3.compiling)
+            Button("Clear Auxiliary Files and Recompile") { model.engineV3.clearAuxiliaryFilesAndRecompile(model: model) } // .aux/.toc/… a bad run left (#2793)
+                .disabled(!model.engineV3Enabled)
             Button("Show TeX Log") { model.engineV3.showTeXLog() } // engine v3: the last compile's .log (gap A21)
                 .disabled(!model.engineV3Enabled)
         }

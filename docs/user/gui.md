@@ -35,9 +35,13 @@ text says so.
   Compile, the command palette, *Focus Preview on This Chapter*, the *Dark
   preview* switch, Fit Width, Fit Page, the zoom buttons, Export PDF and the
   Captures toggle.
+- Each project has its own window, named for its entry file and project
+  folder (`main.tex — thesis`) in the *Window* menu, the tab bar of merged
+  windows, Mission Control and ⌘\` cycling.
 - **Problems panel** (bottom, ⌘⇧M) and the **status bar** (where the caret
-  is, the last note, a live word count — click it for a per-section
-  breakdown popover, "M of N words" while there is a selection — the
+  is, the last note, a live word count of the whole document — the entry
+  file and every file it includes, open in a tab or not — click it for a
+  per-section breakdown popover, "M of N words" while there is a selection — the
   keystroke-to-page latency, the mode item (Classic or Unicode; see
   *Compiling*), and problem counts — click the counts to toggle the panel;
   *View › Show Preview Debug Status* adds the editor revision).
@@ -259,8 +263,9 @@ without leaving the app, or open an existing `.tex` file.
   auto-indents and closes `\begin{env}` with the matching `\end{env}`.
 - **Find** (⌘F / ⌘⌥F): AppKit's native find bar in the source editor —
   incremental search as you type, with a Replace row (⌘⌥F) whose replacements
-  are one undoable edit. Find Next/Previous have no key equivalent (Return /
-  Shift-Return in the find bar's own field do the same); **⌘E** sets the
+  are one undoable edit. **⌘G** / **⌘⇧G** find the next / previous match,
+  from the find bar's field or from the text (Return / Shift-Return in the
+  find bar's own field do the same); **⌘E** sets the
   current selection as the search string, **⌘J** re-centers it in view. The
   find bar searches the active file only.
 - **Environments**: a caret on `\begin{X}` or `\end{X}` highlights both ends
@@ -289,7 +294,7 @@ without leaving the app, or open an existing `.tex` file.
   peeks its definition body under the standard documentation.
 - **Go to symbol** (⌘⇧T): a fuzzy picker over every heading, environment and
   label of the open documents; Return goes there.
-- **Rename symbol** (⌥⇧R, *Navigate › Rename Symbol…*): with the caret on a
+- **Rename symbol** (⌘⇧R, *Navigate › Rename Symbol…*): with the caret on a
   `\label{key}` or any `\ref`/`\eqref`/`\pageref`/`\autoref`/`\cref` use of it,
   or on a command defined by `\newcommand`/`\def`, *Plan Rename* lists the
   occurrences per open document (word-boundary aware — `\foo` never touches
@@ -599,6 +604,7 @@ you trust.
 | Tab / ⇧Tab | Otherwise: indent / outdent the touched line(s) |
 | ⌘⇧Space | Signature help for the command whose argument the caret is in |
 | ⌘F / ⌘⌥F | Find… / Find and Replace… (native find bar in the editor) |
+| ⌘G / ⌘⇧G | Find next / previous match of the find bar's search |
 | ⌘E / ⌘J | Use selection for Find / jump to (center) the current selection |
 | ⌘/ | Comment or uncomment the selected lines |
 | ⌘-click / ⌘⇧D | Go to matching `\label`↔`\ref`, `\begin`↔`\end`, open `\input` file |
@@ -608,7 +614,7 @@ you trust.
 | ⌘⇧W | Wrap selection in environment… |
 | ⌘⇧B / ⌘I / ⌘U | Bold / emphasize / underline: wrap the selection in `\textbf{}` / `\emph{}` / `\underline{}` (`\mathbf` / `\mathit` in math mode) |
 | ⌘⌥W | Wrap selection in command… |
-| ⌥⇧R | Rename symbol (`\label` key or user command, across the open documents) |
+| ⌘⇧R | Rename symbol (`\label` key or user command, across the open documents) |
 | ⌘⇧] / ⌘⇧[ | Next / previous diagnostic |
 | ⌘⌥] / ⌘⌥[ | Next / previous occurrence within the selected Problems group |
 | ⌘⇧M | Toggle Problems panel |
@@ -623,7 +629,7 @@ you trust.
 | Edit › Open Capture Proposal… | Open a capture proposal file (review sheet; Return approves) |
 | ⌘⇧I | Toggle the Captures inspector (iPad captures, proposals, Insert at caret) |
 | ⌘⇧U | Submit sample capture… (PNG/JPEG through the bridge) |
-| ⌘⇧G | Convert the latest received capture |
+| ⌘⌥G | Convert the latest received capture |
 | Edit › Restore Discarded Buffer | Bring back text discarded when opening another file |
 | File › Resolve On-Disk Conflict… / Reload From Disk… / Restore Unsaved Snapshot… | File-state recovery (see *Projects*) |
 | View › Show Preview Debug Status | Status word and display-list identity in the preview header |

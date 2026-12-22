@@ -33,11 +33,14 @@
 pub mod crash;
 pub mod diag;
 pub mod external;
+pub mod macho;
 mod resident;
+pub(crate) use resident::line_change;
 pub mod s0cache;
 pub mod s0write;
 pub mod s1;
 pub mod server;
+pub mod settled;
 pub mod tools;
 
 use crate::arena::{CheckpointId, CHUNK_BYTES};
@@ -60,6 +63,14 @@ pub struct Key {
     pub build: [u64; 2],
     /// The pinned clock (seconds, microseconds).
     pub clock: (i64, i32),
+    /// The calendar day `\year`, `\month` and `\day` took from `clock`
+    /// when the key was made, in that process's time zone
+    /// (`pdftex::utils::calendar_day`; `None` where the date does not come
+    /// from the clock). A later process compares it with today in its own
+    /// time zone (`same_day`): `clock` alone, converted with the time zone
+    /// of now, lets another zone's date through (daniel-parent's review of
+    /// #2038).
+    pub day: Option<(i32, i32, i32)>,
     pub source_date_epoch: Option<String>,
     pub force_source_date: Option<String>,
     /// The first line (the command line's file name or TeX code).
@@ -163,6 +174,7 @@ fn env_value(name: &str) -> Option<String> {
 crate::codec_struct!(Key {
     build,
     clock,
+    day,
     source_date_epoch,
     force_source_date,
     first_line,
@@ -186,12 +198,46 @@ fn format_index(f: Format) -> u8 {
 /// process (both binaries), so that runs in different processes seed
 /// `\pdfuniformdeviate` alike (the tests). Returns the pin.
 pub fn pin_clock_from_env() -> Option<(i64, i32)> {
-    let v = std::env::var("FLASHTEX_PIN_CLOCK").ok()?;
-    let (s, m) = v.split_once('.').unwrap_or((&v, "0"));
-    let t = (s.parse().ok()?, format!("{m:0<6}")[..6].parse().ok()?);
+    let t = clock_from_env()?;
     crate::pdftex::utils::pin_clock(Some(t));
     crate::pdftex::utils::arm_pinned_seed();
     Some(t)
+}
+
+/// `FLASHTEX_PIN_CLOCK`'s clock, if set.
+fn clock_from_env() -> Option<(i64, i32)> {
+    let v = std::env::var("FLASHTEX_PIN_CLOCK").ok()?;
+    let (s, m) = v.split_once('.').unwrap_or((&v, "0"));
+    Some((s.parse().ok()?, format!("{m:0<6}")[..6].parse().ok()?))
+}
+
+/// The clock now: the system's, or `FLASHTEX_PIN_CLOCK`'s where the tests
+/// inject one.
+pub fn clock_now() -> (i64, i32) {
+    clock_from_env().unwrap_or_else(|| {
+        let d = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        (d.as_secs() as i64, d.subsec_micros() as i32)
+    })
+}
+
+/// Whether a state whose run took the calendar day `then` (its `Key::day`,
+/// or the session's) may stand for a run at `now` (DESIGN.md §13,
+/// 2026-11-01): only on the same calendar day, `now` in the local time of
+/// now (`pdftex::utils::calendar_day`; always where the date does not come
+/// from the clock). The day is the one the state holds, not its clock
+/// converted again, so a time zone changed in between cannot let another
+/// date through. Every LaTeX run reads `\time`, `\day`, `\month`, `\year`
+/// and the creation date before S₀ (expl3's date constants, at its
+/// `\everyjob`), so a state of another day holds another `\today`; within
+/// the day the preview keeps the state's `\time` and creation date, and an
+/// export, a run of its own, is exact.
+pub fn same_day(then: Option<(i32, i32, i32)>, now: (i64, i32)) -> Result<(), String> {
+    if then != crate::pdftex::utils::calendar_day(now.0) {
+        return Err("S0 was taken on another day".into());
+    }
+    Ok(())
 }
 
 /// The running executable's hash, once per process.
@@ -259,6 +305,20 @@ fn peek(path: &str, offset: u64) -> Result<Peek, String> {
         Some(b'\r') => Peek::Byte,
         _ => Peek::Nothing,
     })
+}
+
+/// [`peek`] on the bytes the run read (`FileRead::content`).
+fn peek_in(c: &[u8], offset: u64) -> Peek {
+    let len = c.len() as u64;
+    let before = offset
+        .checked_sub(1)
+        .filter(|&i| i < len)
+        .map(|i| c[i as usize]);
+    match before {
+        _ if offset >= len && before != Some(b'\n') => Peek::End,
+        Some(b'\r') => Peek::Byte,
+        _ => Peek::Nothing,
+    }
 }
 
 fn hash_prefix(path: &str, len: u64) -> Result<[u64; 2], String> {
@@ -489,9 +549,18 @@ impl Key {
             if again != *found {
                 return Err(format!("looking up {name} finds another file now"));
             }
-            covered &= deps
+            let uncovered = deps
                 .iter()
-                .all(|(d, _)| self.dirs.iter().any(|(x, _)| x == d));
+                .find(|(d, _)| !self.dirs.iter().any(|(x, _)| x == d));
+            // (the first only: the signatures stay from then on)
+            if let (true, Some((d, _))) = (covered, uncovered) {
+                if std::env::var_os("FLASHTEX_FSWATCH_DEBUG").is_some() {
+                    eprintln!(
+                        "[fswatch] key lookup {name} depends on {d:?}, which the key does not watch"
+                    );
+                }
+            }
+            covered &= uncovered.is_none();
         }
         if !dirs_same && covered && now.iter().all(Option::is_some) {
             fresh.dirs = Some(now.into_iter().flatten().collect());
@@ -830,6 +899,25 @@ pub fn make_key_from(
         let mut open_paths = vec![];
         // (a stream that has looked at the end of its file: keyed whole)
         let mut at_end: Vec<(String, [u64; 2], StatSig)> = vec![];
+        // The read of each file open at the checkpoint, as the journal has
+        // it: its content and signature when the run opened it. The key
+        // is taken after the run (`incr::Session::take_s0`), and the file
+        // may have changed on disk since the run read it (saved while a
+        // compile ran, lane edit-fuzz `atc4`): keyed by the disk then, S₀
+        // held the old text's lookahead line under a key of the new text,
+        // and the next pass restarted there and read the new text from the
+        // old line's end (`\setlength{\parsk` lost).
+        let n_reads = if rec.reads == (0, 0, 0) {
+            reads.files.len()
+        } else {
+            rec.reads.0.min(reads.files.len())
+        };
+        let open_read = |path: &str| {
+            reads.files[..n_reads]
+                .iter()
+                .rev()
+                .find(|f| f.path == path && f.closed_at.is_none())
+        };
         for f in &rec.files {
             if let Stream::In { path, offset } = &f.stream {
                 // A reader at `offset` has seen one byte more where the line
@@ -839,26 +927,38 @@ pub fn make_key_from(
                 // line, or adds one, which the prefix alone does not show
                 // (lane REVIEW-INCR, `tests/incremental.rs`). Keyed by one
                 // byte more, or, at the end, by the whole file.
-                let len = match peek(path, *offset)? {
+                let read = open_read(path);
+                let content = read.and_then(|r| r.content.clone());
+                let (peeked, stat) = match (&content, read) {
+                    (Some(c), Some(r)) => (peek_in(c, *offset), r.stat),
+                    _ => (peek(path, *offset)?, StatSig::of(path).unwrap_or_default()),
+                };
+                let len = match peeked {
                     Peek::Nothing => *offset,
                     Peek::Byte => *offset + 1,
                     Peek::End => {
-                        at_end.push((
-                            path.clone(),
-                            crate::persist::hash128_file(path, None)
-                                .map_err(|e| format!("{path}: {e}"))?
-                                .0,
-                            StatSig::of(path).unwrap_or_default(),
-                        ));
+                        let whole = match &content {
+                            Some(c) => crate::persist::hash128(c),
+                            None => {
+                                crate::persist::hash128_file(path, None)
+                                    .map_err(|e| format!("{path}: {e}"))?
+                                    .0
+                            }
+                        };
+                        at_end.push((path.clone(), whole, stat));
                         *offset
                     }
                 };
-                prefixes.push((
-                    path.clone(),
-                    len,
-                    hash_prefix(path, len)?,
-                    StatSig::of(path).unwrap_or_default(),
-                ));
+                let hash = match &content {
+                    Some(c) => {
+                        let c = c.get(..len as usize).ok_or_else(|| {
+                            format!("{path} is shorter than the {len} bytes read")
+                        })?;
+                        crate::persist::hash128(c)
+                    }
+                    None => hash_prefix(path, len)?,
+                };
+                prefixes.push((path.clone(), len, hash, stat));
                 open_paths.push(path.clone());
             }
         }
@@ -1005,6 +1105,7 @@ pub fn make_key_from(
             config_files,
             build: engine_build(),
             clock,
+            day: crate::pdftex::utils::calendar_day(clock.0),
             source_date_epoch: std::env::var("SOURCE_DATE_EPOCH").ok(),
             force_source_date: std::env::var("FORCE_SOURCE_DATE").ok(),
             first_line: first_line.to_vec(),
@@ -1048,8 +1149,16 @@ impl Session {
     /// or another process). `Err` if the file does not fit this engine or
     /// S₀'s key no longer holds; the caller then starts with `cold`.
     pub fn open_s0(o: RunOptions, path: &str) -> Result<(Session, OpenReport), String> {
+        // (`-recorder`: every run is cold, #2291; `incr::Session::open_s1`)
+        if o.recorder {
+            return Err("-recorder: S0 is not opened, every run is cold (#2291)".into());
+        }
         let mut s: Option<Session> = None;
         let (g, s0, rep) = read_s0(path, &mut |key| {
+            same_day(key.day, clock_now())?;
+            // (the signatures a check took once the output directory
+            // settled: `settled`)
+            settled::apply(&settled::path_for(std::path::Path::new(path)), key);
             let t = Session::new(o.clone(), Some(key.clock));
             // (first: the cheapest, and it names what changed)
             key.check_config()?;
@@ -1257,7 +1366,7 @@ pub fn prepare_s0(g: &mut Globals, id: CheckpointId, key: &Key) -> Result<S0Imag
     // draw (`displaylist::KeptForm`).
     let forms = crate::displaylist::kept_forms_at(id);
     let tail: Encode = Box::new(move |head: &mut Vec<u8>| {
-        sites.sites().enc(head);
+        sites.enc(head);
         opens.enc(head);
         sizes.0.enc(head);
         sizes.1.enc(head);
@@ -1477,7 +1586,7 @@ pub(crate) fn remove_dead_tmps(path: &str) {
 /// report's `config_s` and `validate_s`.
 pub fn read_s0(
     path: &str,
-    prepare: &mut dyn FnMut(&Key) -> Result<(), String>,
+    prepare: &mut dyn FnMut(&mut Key) -> Result<(), String>,
 ) -> Result<(Box<Globals>, S0, OpenReport), String> {
     {
         let t0 = Instant::now();
@@ -1490,7 +1599,7 @@ pub fn read_s0(
         if Vec::<u8>::dec(&mut r)? != MAGIC {
             return Err("not an S0 file".into());
         }
-        let key = Key::dec(&mut r)?;
+        let mut key = Key::dec(&mut r)?;
         if key.build != engine_build() {
             return Err("S0 was saved by another engine build".into());
         }
@@ -1498,7 +1607,7 @@ pub fn read_s0(
         let outputs = Vec::<(String, Vec<u8>)>::dec(&mut r)?;
         let terminal = Vec::<u8>::dec(&mut r)?;
         let notes = Vec::<crate::diag::Note>::dec(&mut r)?;
-        let sites = Vec::<(i32, crate::diag::Site)>::dec(&mut r)?;
+        let sites = crate::diag::SitesSnapshot::dec(&mut r)?;
         let opens = Vec::<String>::dec(&mut r)?;
         if opens.len() != rec.opens {
             return Err("S0 file: its output opens do not match its record".into());
@@ -1532,7 +1641,7 @@ pub fn read_s0(
         let t_header = t0.elapsed().as_secs_f64();
 
         let tc = Instant::now();
-        prepare(&key)?;
+        prepare(&mut key)?;
         let config_s = tc.elapsed().as_secs_f64();
         let validate_s = 0.0;
 
@@ -1610,8 +1719,11 @@ pub fn read_s0(
 // time, `StatSig::ctime_ns`; v7: the records hold READ-TRACK's counts,
 // `crate::dormant::Dorm`; v8: the forms the preamble wrote,
 // `displaylist::KeptForm`; v9: the configuration, `Key::config` (#2058);
-// v10: the hash of the chunks, `data_hash`)
-const MAGIC: &[u8] = b"flashtex S0 v10";
+// v10: the hash of the chunks, `data_hash`; v11: the definition sites as
+// their table, file names once, `diag::SitesSnapshot`; v12: the records
+// hold the error count, `ExtRecord::errors`; v13: the calendar day the run
+// took, `Key::day`)
+const MAGIC: &[u8] = b"flashtex S0 v13";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).
@@ -1654,6 +1766,23 @@ use crate::os::MappedFile;
 mod key_tests {
     use super::*;
 
+    /// A state stands for a run on its own calendar day only (DESIGN.md
+    /// §13): a minute later yes, a day later no. (Noon UTC, so a minute
+    /// does not cross midnight in any time zone.)
+    #[test]
+    fn a_state_stands_for_a_run_on_its_own_day_only() {
+        if std::env::var("FORCE_SOURCE_DATE").as_deref() == Ok("1")
+            && std::env::var_os("SOURCE_DATE_EPOCH").is_some()
+        {
+            return; // the date does not come from the clock
+        }
+        let t0 = (1_600_000_000, 0);
+        let day = |t: (i64, i32)| crate::pdftex::utils::calendar_day(t.0);
+        assert!(same_day(day(t0), (t0.0 + 60, 0)).is_ok());
+        assert!(same_day(day(t0), (t0.0 + 86_400, 0)).is_err());
+        assert!(same_day(day((t0.0 + 86_400, 0)), t0).is_err());
+    }
+
     /// A directory opened so that its times can be set: a plain open does
     /// on Unix; Windows wants write access and FILE_FLAG_BACKUP_SEMANTICS
     /// (`CreateFileW` opens a directory only with it).
@@ -1693,6 +1822,7 @@ mod key_tests {
         let mut key = Key {
             build: engine_build(),
             clock: (0, 0),
+            day: None,
             source_date_epoch: std::env::var("SOURCE_DATE_EPOCH").ok(),
             force_source_date: std::env::var("FORCE_SOURCE_DATE").ok(),
             first_line: b"main".to_vec(),
@@ -1772,6 +1902,7 @@ mod key_tests {
         let key = |value: Option<&str>, run: String| Key {
             build: engine_build(),
             clock: (0, 0),
+            day: None,
             source_date_epoch: None,
             force_source_date: None,
             first_line: vec![],

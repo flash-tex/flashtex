@@ -38,6 +38,8 @@ pub mod bibtex;
 pub mod boxfrag;
 #[cfg(not(feature = "tex82"))]
 pub mod boxmemo;
+#[cfg(not(feature = "tex82"))]
+pub mod capacity;
 #[cfg(all(feature = "distribution", not(feature = "tex82")))]
 pub use flashtex_runtime::bundle;
 #[cfg(not(feature = "tex82"))]
@@ -72,6 +74,8 @@ pub mod iso;
 #[cfg(not(feature = "tex82"))]
 pub mod ix;
 #[cfg(not(feature = "tex82"))]
+pub mod lazyflush;
+#[cfg(not(feature = "tex82"))]
 pub mod lineshift;
 pub mod lookupproof;
 #[cfg(not(feature = "tex82"))]
@@ -81,6 +85,8 @@ pub mod makeindex;
 #[cfg(not(feature = "tex82"))]
 pub mod midline;
 #[cfg(not(feature = "tex82"))]
+pub mod objrows;
+#[cfg(not(feature = "tex82"))]
 pub mod pdftex;
 #[cfg(not(feature = "tex82"))]
 pub mod profile;
@@ -89,6 +95,9 @@ pub mod readset;
 pub use flashtex_runtime::resolver;
 #[cfg(not(feature = "tex82"))]
 pub mod revalidate;
+pub mod shellmemo;
+#[cfg(not(feature = "tex82"))]
+pub mod stackpeak;
 #[cfg(not(feature = "tex82"))]
 pub mod statediff;
 #[cfg(not(feature = "tex82"))]

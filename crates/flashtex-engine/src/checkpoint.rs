@@ -62,6 +62,10 @@ pub struct ExtRecord {
     pub lines: crate::lineshift::Rec,
     /// READ-TRACK's counts and watched level (`crate::dormant`).
     pub dorm: crate::dormant::Dorm,
+    /// How many errors the run had issued (`crate::diag::errors`): whether
+    /// an old run issued one between two of its checkpoints, which its
+    /// `history` cannot tell once an earlier error set it.
+    pub errors: u64,
 }
 
 crate::codec_struct!(ExtRecord {
@@ -79,7 +83,8 @@ crate::codec_struct!(ExtRecord {
     notes,
     opens,
     lines,
-    dorm
+    dorm,
+    errors
 });
 
 /// Where an output position `x` of the old run goes when a convergence
@@ -117,6 +122,21 @@ fn rewritten_since(rec: &ExtRecord) -> Result<system::PutBack, String> {
     system::instances_at(rec.opens, &open_outputs(rec))
 }
 
+/// Why restoring `rec` cannot give the files the run had there: one
+/// `rewritten_since` cannot put back, or one a shell command after `rec`
+/// changed (`system::changed_by_command_since`, #2867). One rule for the
+/// restart point's walk-back (`Globals::restorable`) and the restores'
+/// refusal.
+fn unrestorable(rec: &ExtRecord) -> Result<system::PutBack, String> {
+    let put = rewritten_since(rec).map_err(|p| {
+        format!("{p} was opened for output again since the checkpoint (and before it), its instance there not kept")
+    })?;
+    match system::changed_by_command_since(rec.effects_len, rec.opens) {
+        Some(why) => Err(why),
+        None => Ok(put),
+    }
+}
+
 /// The files open for output at `rec`, by `system::out_key`.
 fn open_outputs(rec: &ExtRecord) -> Vec<String> {
     rec.files
@@ -143,8 +163,11 @@ fn changed_outside(rec: &ExtRecord, also: &[String]) -> Option<String> {
     };
     // a fatal run's PDF, set aside (`system::remove_output`), is back for it
     system::revive_removed(open());
+    // (a file the old run closed and one of its own commands removed, as
+    // `latexminted` deletes minted's `.data.minted`, is as the run left it:
+    // the restore's tail of it is that, `TailBytes::Absent`)
     open()
-        .chain(also.iter())
+        .chain(also.iter().filter(|p| !system::removed_by_command(p)))
         .find_map(|p| system::outside_change(p))
 }
 
@@ -348,6 +371,11 @@ enum TailBytes {
     /// Kept by the file itself past its logical end (`system::keep_tail`):
     /// a tail from the file's length at the restore target on.
     Kept(String),
+    /// No file: the old run closed it and one of its own commands removed
+    /// it (`system::removed_by_command`; minted's `.data.minted`, which
+    /// `latexminted` deletes). Putting the old run's state back removes
+    /// the file; its bytes are not kept.
+    Absent,
 }
 
 impl TailBytes {
@@ -383,8 +411,22 @@ impl TailBytes {
             TailBytes::Read(b, _) => Ok(b.get(skip as usize..).unwrap_or(&[]).to_vec()),
             TailBytes::Clone(p) => read_tail(p, base + skip),
             TailBytes::Kept(p) => system::kept_tail(p, base, skip),
+            TailBytes::Absent => Err("the old run left no file".into()),
         }
     }
+}
+
+/// Put back the state of `path` an absent tail stands for (`TailBytes::Absent`):
+/// no file, as one of the old run's commands left it.
+fn put_back_absent(path: &str) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{path}: {e}")),
+    }
+    system::file_trace(|| format!("absent {path}"));
+    system::mark_removed_by_command(path);
+    Ok(())
 }
 
 impl Drop for TailBytes {
@@ -394,6 +436,7 @@ impl Drop for TailBytes {
                 let _ = std::fs::remove_file(p);
             }
             TailBytes::Kept(p) => system::drop_kept_tail(p),
+            TailBytes::Absent => {}
             // keep the buffer for the next restore's tail of the same file,
             // while the spares fit in SPARE_TAILS_MAX
             TailBytes::Read(b, path) => SPARE_TAILS.with(|s| {
@@ -963,8 +1006,12 @@ impl Globals {
     }
 
     /// Copy the scalar globals into the word space's scalar region, through
-    /// the barrier.
+    /// the barrier. Every reading of the word space starts here, so the free
+    /// list of one-word nodes is first made one chain again
+    /// (`changes/lazyflush.ch` (3)): from here on every word is the one
+    /// pdftex.web's walking `flush_list` would have left.
     pub fn spill_scalars(&mut self) {
+        self.flashtex_merge_free();
         let mut sp = Spill {
             buf: Vec::with_capacity(SCALAR_BYTES),
         };
@@ -1044,6 +1091,7 @@ impl Globals {
             opens: system::opens_len(),
             lines: crate::lineshift::record(self),
             dorm: self.dorm_record(),
+            errors: crate::diag::errors(),
         })
     }
 
@@ -1061,6 +1109,7 @@ impl Globals {
         crate::pdftex::restore_state(rec.cstate.clone());
         system::truncate_terminal(rec.terminal_len);
         crate::diag::truncate(rec.notes);
+        crate::diag::set_errors(rec.errors);
         system::truncate_external_effects(rec.effects_len);
         system::set_tex_input_type_flag(rec.tex_input_type);
         system::truncate_opens(rec.opens);
@@ -1094,23 +1143,36 @@ impl Globals {
             .iter()
             .rev()
             .find(|(i, _)| *i == id)
-            .is_some_and(|(_, r)| rewritten_since(r).is_ok())
+            .is_some_and(|(_, r)| unrestorable(r).is_ok())
     }
 
     /// Why [`restorable`](Self::restorable) says no (`None`: it does not):
-    /// the file reopened since whose instance there is not kept.
+    /// the file reopened since whose instance there is not kept, or one a
+    /// later shell command changed.
     pub fn unrestorable_why(&mut self, id: CheckpointId) -> Option<String> {
         match self.layer().records.iter().rev().find(|(i, _)| *i == id) {
             None => Some("no record".into()),
-            Some((_, r)) => rewritten_since(r).err().map(|k| {
-                format!("{k} was opened for output again since, its instance there not kept")
-            }),
+            Some((_, r)) => unrestorable(r).err(),
         }
     }
 
     /// Take a checkpoint now. The engine must be between commands (before
     /// or after a run, or inside `flashtex_checkpoint_hook`).
     pub fn checkpoint(&mut self) -> Result<CheckpointId, String> {
+        self.checkpoint_as(false)
+    }
+
+    /// [`checkpoint`](Self::checkpoint) for one its taker drops again soon
+    /// with [`drop_checkpoint`](Self::drop_checkpoint), within a stretch of
+    /// the run (the intrinsics verifier's, one per check): the word space's
+    /// open log is not sealed (`Arena::checkpoint_nested`), so the check
+    /// costs the chunks it writes, not every chunk written since the last
+    /// page's checkpoint (#2141).
+    pub fn checkpoint_nested(&mut self) -> Result<CheckpointId, String> {
+        self.checkpoint_as(true)
+    }
+
+    fn checkpoint_as(&mut self, nested: bool) -> Result<CheckpointId, String> {
         let cpu0 = crate::incr::thread_cpu_s();
         // (READ-TRACK: the watch, armed in the state taken)
         self.dorm_arm();
@@ -1129,7 +1191,11 @@ impl Globals {
         } else {
             self.arena.open_log_by_region()
         };
-        let id = self.arena.checkpoint();
+        let id = if nested {
+            self.arena.checkpoint_nested()
+        } else {
+            self.arena.checkpoint()
+        };
         let l = self.layer();
         l.stats.seal_s += t.elapsed().as_secs_f64();
         let cpu1 = crate::incr::thread_cpu_s();
@@ -1168,7 +1234,7 @@ impl Globals {
                 .iter()
                 .map(|t| match &t.bytes {
                     TailBytes::Read(b, _) => b.capacity(),
-                    TailBytes::Clone(_) | TailBytes::Kept(_) => 0,
+                    TailBytes::Clone(_) | TailBytes::Kept(_) | TailBytes::Absent => 0,
                 })
                 .sum();
             v.push(("pending_tails_read", tails as i64));
@@ -1232,9 +1298,7 @@ impl Globals {
     pub fn restore_discard(&mut self, id: CheckpointId) -> Result<(), String> {
         system::file_trace(|| format!("restore_discard {id}"));
         let rec = self.record_of(id)?;
-        let put = rewritten_since(&rec).map_err(|p| {
-            format!("{p} was opened for output again since checkpoint {id} (and before it)")
-        })?;
+        let put = unrestorable(&rec).map_err(|why| format!("checkpoint {id}: {why}"))?;
         if let Some(why) = changed_outside(&rec, &[]) {
             return Err(why);
         }
@@ -1268,9 +1332,7 @@ impl Globals {
         }
         system::file_trace(|| format!("restore {id}"));
         let rec = self.record_of(id)?;
-        let put = rewritten_since(&rec).map_err(|p| {
-            format!("{p} was opened for output again since checkpoint {id} (and before it)")
-        })?;
+        let put = unrestorable(&rec).map_err(|why| format!("checkpoint {id}: {why}"))?;
         let mut read_back = system::opens_since(rec.opens);
         read_back.extend(system::outputs_since(rec.reads.2));
         if let Some(why) = changed_outside(&rec, &read_back) {
@@ -1331,9 +1393,16 @@ impl Globals {
         // closed since.
         let mut closed = later.clone();
         closed.extend(system::outputs_since(rec.reads.2));
+        // One that a command of the old run removed after it closed it is
+        // put back as that: no file (`TailBytes::Absent`).
         for path in closed {
             if !have(&tails, &path) {
-                if let Ok(bytes) = TailBytes::take(&path, 0) {
+                let bytes = if system::removed_by_command(&path) {
+                    Some(TailBytes::Absent)
+                } else {
+                    TailBytes::take(&path, 0).ok()
+                };
+                if let Some(bytes) = bytes {
                     tails.push(Tail {
                         path,
                         base: 0,
@@ -1550,6 +1619,10 @@ impl Globals {
         // buffers unwritten: the files are the old run's again.
         for t in &tails {
             use std::io::{Seek, Write};
+            if matches!(t.bytes, TailBytes::Absent) {
+                put_back_absent(&t.path)?;
+                continue;
+            }
             // The first `base` bytes are on disk unless the abandoned run
             // opened the file for output again (`guard_outputs` kept them).
             let (from, head) = match system::guarded(&t.path) {
@@ -1652,6 +1725,19 @@ impl Globals {
         Some((t.base, t.bytes.get(t.base, 0).ok()?))
     }
 
+    /// Whether the old run left no output file `path`, one of its own
+    /// commands having removed it after the restore target
+    /// (`TailBytes::Absent`).
+    pub fn pending_old_absent(&self, path: &str) -> bool {
+        let Some(p) = self.layer_ref().and_then(|l| l.pending.as_ref()) else {
+            return false;
+        };
+        let k = system::out_key(path);
+        p.tails
+            .iter()
+            .any(|t| system::out_key(&t.path) == k && matches!(t.bytes, TailBytes::Absent))
+    }
+
     /// Where the old run's kept bytes of output file `path` begin (its
     /// length at the restore target; 0 when it was not open there or the
     /// old run opened it again after it), from the branch the last
@@ -1662,7 +1748,7 @@ impl Globals {
         let k = system::out_key(path);
         p.tails
             .iter()
-            .find(|t| system::out_key(&t.path) == k)
+            .find(|t| system::out_key(&t.path) == k && !matches!(t.bytes, TailBytes::Absent))
             .map(|t| t.base)
     }
 
@@ -1832,6 +1918,7 @@ impl Globals {
         );
         let rs_delta = now.rs as i64 - at_id.rs as i64;
         let notes_delta = now.notes as i64 - at_id.notes as i64;
+        let errors_delta = now.errors as i64 - at_id.errors as i64;
         // The old run's output opens after `id` (opens_tail starts at the
         // restore target's count, which `id`'s is not below).
         let old_opens_after = |upto: usize| -> &[String] {
@@ -1868,6 +1955,7 @@ impl Globals {
             );
             r.rs = (r.rs as i64 + rs_delta) as usize;
             r.notes = (r.notes as i64 + notes_delta) as usize;
+            r.errors = (r.errors as i64 + errors_delta) as u64;
             r
         };
         // The read-set: the new run's up to here, then the old run's after
@@ -1951,14 +2039,14 @@ impl Globals {
             let dorm = at_id.dorm;
             let mut at_id = now.clone();
             at_id.dorm = dorm;
-            let mut here = vec![];
+            let mut carried = crate::lineshift::Rec::default();
             for (i, r) in layer.records.iter_mut() {
                 if !keep.contains(i) || *i == id {
-                    here.append(&mut r.lines.here);
+                    carried.here.append(&mut r.lines.here);
+                    carried.objs.append(&mut r.lines.objs);
                 }
             }
-            here.append(&mut at_id.lines.here);
-            at_id.lines.here = here;
+            at_id.lines.take_journals_before(&mut carried);
             layer.records.retain(|(i, _)| keep.contains(i) && *i != id);
             layer.records.push((id, at_id));
             for (i, r) in records {
@@ -1981,6 +2069,24 @@ impl Globals {
         // old run did not write it after `id`).
         let reopened = old_opens_after(live.opens);
         for t in &tails {
+            if matches!(t.bytes, TailBytes::Absent) {
+                let k = system::out_key(&t.path);
+                // (open at `id`, its later bytes are not kept: the
+                // convergence test has no such point, the command that
+                // removed the file being a barrier after it)
+                if out_delta.iter().any(|x| x.0 == k) {
+                    return Err(format!(
+                        "redo_to: {} is open at {id}, and the old run left no file",
+                        t.path
+                    ));
+                }
+                // (the old run opened it after `id` and one of its commands
+                // removed it: no file, as it left it)
+                if reopened.contains(&k) {
+                    put_back_absent(&t.path)?;
+                }
+                continue;
+            }
             let (from, skip) = if reopened.contains(&system::out_key(&t.path)) {
                 if t.base != 0 {
                     return Err(format!(
@@ -2051,7 +2157,11 @@ impl Globals {
         // after `id` (the convergence test has their counts equal at `id`).
         system::truncate_external_effects(now.effects_len);
         let eskip = at_id.effects_len.saturating_sub(effects_tail.0);
-        system::append_external_effects(effects_tail.1.get(eskip..).unwrap_or(&[]));
+        system::append_external_effects_at(
+            effects_tail.1.get(eskip..).unwrap_or(&[]),
+            at_id.opens,
+            now.opens,
+        );
         system::truncate_terminal(now.terminal_len);
         let skip = at_id.terminal_len.saturating_sub(terminal_tail.0);
         system::append_terminal(terminal_tail.1.get(skip..).unwrap_or(&[]));
@@ -2109,17 +2219,15 @@ impl Globals {
             .enumerate()
             .map(|(k, (i, _))| (*i, k))
             .collect();
-        let mut carry = vec![];
+        let mut carry = crate::lineshift::Rec::default();
         for id in order {
             let Some(&k) = at.get(&id) else { continue };
-            let here = &mut records[k].1.lines.here;
+            let lines = &mut records[k].1.lines;
             if ids.contains(&id) {
-                if !carry.is_empty() {
-                    carry.append(here);
-                    *here = std::mem::take(&mut carry);
-                }
+                lines.take_journals_before(&mut carry);
             } else {
-                carry.append(here);
+                carry.here.append(&mut lines.here);
+                carry.objs.append(&mut lines.objs);
             }
         }
         records.retain(|(i, _)| ids.contains(i));
@@ -2147,7 +2255,7 @@ impl Globals {
         let records = &mut self.layer().records;
         if let Some(k) = records.iter().rposition(|(i, _)| *i == id) {
             let (_, r) = records.remove(k);
-            crate::lineshift::unrecord(r.lines.here);
+            crate::lineshift::unrecord(r.lines.here, r.lines.objs);
         }
     }
 
@@ -2173,17 +2281,15 @@ impl Globals {
             .enumerate()
             .map(|(k, (i, _))| (*i, k))
             .collect();
-        let mut carry = vec![];
+        let mut carry = crate::lineshift::Rec::default();
         for id in order {
             let Some(&k) = at.get(&id) else { continue };
-            let here = &mut p.records[k].1.lines.here;
+            let lines = &mut p.records[k].1.lines;
             if ids.contains(&id) {
-                if !carry.is_empty() {
-                    carry.append(here);
-                    *here = std::mem::take(&mut carry);
-                }
+                lines.take_journals_before(&mut carry);
             } else {
-                carry.append(here);
+                carry.here.append(&mut lines.here);
+                carry.objs.append(&mut lines.objs);
             }
         }
         p.records.retain(|(i, _)| ids.contains(i));

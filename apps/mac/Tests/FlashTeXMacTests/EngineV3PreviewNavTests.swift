@@ -231,9 +231,10 @@ final class EngineV3PreviewNavTests: XCTestCase {
     }
 
     /// #2579: the narrow layout's Show preview un-hides a collapsed column.
-    /// While hidden the pane's visible rect is empty, so a compile's layout
-    /// let every page view go; shown again, the visible pages are drawn at
-    /// once (the pane stayed grey until a scroll).
+    /// While hidden the pane's visible rect is empty, and a compile's layout
+    /// let every page view go: the pane stayed grey until a scroll. The
+    /// pages held stay held through that layout now (#2598), and shown
+    /// again the visible ones are drawn at once.
     func testShowingAHiddenPaneDrawsItsPagesAtOnce() async throws {
         let (model, pages, _, window) = try await pane(Self.document(height: 600))
         defer { model.engineV3.stop(); window.contentView = nil }
@@ -241,7 +242,7 @@ final class EngineV3PreviewNavTests: XCTestCase {
         XCTAssertNotNil(pages.heldPageView(0), "shown: the first page is held")
         scroll.isHidden = true // the column collapses (NSSplitViewItem hides its view)
         pages.relayout() // a compile's layout while hidden
-        XCTAssertNil(pages.heldPageView(0), "hidden: nothing is visible, so nothing is held")
+        XCTAssertNotNil(pages.heldPageView(0), "hidden: the pages held stay held (#2598)")
         scroll.isHidden = false // Show preview
         XCTAssertNotNil(pages.heldPageView(0), "shown again: the visible pages are back without a scroll")
         try await waitUntil("page 1 drawn") { pages.installedImage(0) != nil }

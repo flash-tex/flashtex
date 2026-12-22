@@ -118,4 +118,33 @@ final class EngineV3CompileCommandTests: XCTestCase {
         try "A chapter.\n\\newpage\nNow on two pages.\n".write(to: dir.appendingPathComponent("chap.tex"), atomically: true, encoding: .utf8)
         try await waitUntil("the recompile after the outside change") { s.pageCount == 2 && !s.compiling }
     }
+
+    /// #2738: an input opened as a tab and closed again (its × detaches it)
+    /// is read from disk again: an outside change recompiles and reaches the
+    /// preview. Its file in the project copy had stayed the editor's text.
+    func testOutsideChangeToAClosedTabsFileRecompiles() async throws {
+        let dir = try project([
+            "main.tex": "\\documentclass{article}\n\\begin{document}\n\\input{chap}\n\\end{document}\n",
+            "chap.tex": "A chapter on one page.\n",
+        ])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = try await startedModel(opening: dir.appendingPathComponent("main.tex"))
+        defer { model.engineV3.stop() }
+        let s = model.engineV3
+        XCTAssertEqual(s.pageCount, 1)
+        _ = await model.project.openDocument("chap.tex")
+        XCTAssertTrue(model.documents.contains { $0.path == "chap.tex" })
+        model.compileCommand()
+        try await Task.sleep(nanoseconds: 300_000_000)
+        try await waitUntil("the compile with chap.tex open") { !s.compiling }
+        let copy = try XCTUnwrap(s.projectCopyRoot).appendingPathComponent("chap.tex")
+        XCTAssertNil(try? FileManager.default.destinationOfSymbolicLink(atPath: copy.path), "an open file is the editor's text in the copy")
+
+        let detached = await model.project.detachDocument("chap.tex")
+        XCTAssertEqual(detached, .detached(path: "chap.tex"))
+        try await waitUntil("the relink") { (try? FileManager.default.destinationOfSymbolicLink(atPath: copy.path)) != nil }
+        try await waitUntil("the compile after the close") { !s.compiling }
+        try "A chapter.\n\\newpage\nNow on two pages.\n".write(to: dir.appendingPathComponent("chap.tex"), atomically: true, encoding: .utf8)
+        try await waitUntil("the recompile after the outside change") { s.pageCount == 2 && !s.compiling }
+    }
 }

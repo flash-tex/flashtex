@@ -61,14 +61,19 @@ struct EditorTextShadow {
         let length = storage.length
         guard r.location != NSNotFound, r.location >= 0, NSMaxRange(r) <= length, length16 == length - delta,
               r.length - delta >= 0 else { return false }
-        let (prefix, delete, total, a) = EngineV3Edits.fastSplice(text: storage, edited: r, delta: delta, base: bytes, anchors: anchors)
+        // The replaced text is in this shadow: its byte length is read here
+        // instead of counting the storage from the edit to an anchor (or to
+        // the end: a linked rename's partner, far from the last anchor).
+        var old = text
+        let (prefix, delete, total, a) = EngineV3Edits.fastSplice(text: storage, edited: r, delta: delta, base: bytes, anchors: anchors) { prefix, units in
+            old.withUTF8 { Self.utf8Length(of: units, from: prefix, in: $0) }
+        }
         guard prefix >= 0, delete >= 0, prefix + delete <= bytes else { return false }
         var insert = storage.substring(with: r)
         let insertBytes = insert.withUTF8 { $0.count }
         let tail = bytes - prefix - delete
         guard prefix + insertBytes + tail == total else { return false }
         let edit = Spares.Edit(at: prefix, delete: delete, insert: insert)
-        let old = text
         let new: String
         if let reused = spares.next(after: old, edit: edit, total: total) {
             new = reused
@@ -97,6 +102,21 @@ struct EditorTextShadow {
         length16 = length
         anchors = a
         return true
+    }
+
+    /// Bytes of the `units` UTF-16 units of `utf8` that start at byte
+    /// `from` (a scalar boundary); nil when the text ends first or `from`
+    /// is inside a scalar.
+    static func utf8Length(of units: Int, from: Int, in utf8: UnsafeBufferPointer<UInt8>) -> Int? {
+        var i = from, k = 0
+        guard from >= 0, from <= utf8.count, from == utf8.count || utf8[from] & 0xC0 != 0x80 else { return nil }
+        while k < units, i < utf8.count {
+            let b = utf8[i]
+            let n = b < 0x80 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4
+            i += n
+            k += n == 4 ? 2 : 1
+        }
+        return k == units && i <= utf8.count ? i - from : nil
     }
 }
 

@@ -265,7 +265,9 @@ extension ShellModel {
             .replacingOccurrences(of: "/", with: "-")
         panel.nameFieldStringValue = "\(job.isEmpty ? "document" : job)-\(chapter).pdf"
         panel.message = "Export the focused chapters only: the PDF pdflatex writes with \\includeonly"
+        if let dir = exportDirectory { panel.directoryURL = dir } // this project's last export folder or its own, not another project's (#2829)
         guard panel.runModal() == .OK, let out = panel.url else { return }
+        rememberExportDirectory(of: out)
         engineV3.focus.exportFocused = true
         exportPDFEngineV3(to: .recordingCurrentDisk(out)) { [weak self] _ in self?.engineV3.focus.exportFocused = false }
     }

@@ -28,11 +28,18 @@
 % each run of characters, each kern, math node, rule and glue of an hlist, a
 % form used (|out_form|), and the end of the run. They call the controller,
 % synctex.c, ported as src/synctex.rs; it reads |mem| and writes only
-% \synctex (and, under `-synctex=0`, a file's tag). This file's ``Prepare new
-% file'' section numbers the files \TeX\ opens with |start_input| 1, 2, ...,
-% as synctex.c's |synctexstartinput| does unless SyncTeX is off, and that
-% number is the file's tag (synctex.c gives tag 0 after $2^{32}-1$ files;
-% this counter does not get there).
+% \synctex (and, once it is off for a reason this file does not see, a file's
+% |synctex_node_tag|, its counter and |synctex_state|). This file's ``Prepare
+% new file'' section numbers the files \TeX\ opens with |start_input| 1, 2,
+% ..., as synctex.c's |synctexstartinput| does, and that number is the file's
+% tag (synctex.c gives tag 0 after $2^{32}-1$ files; this counter does not get
+% there). synctex.c stops numbering once SyncTeX is off, which it is from the
+% first page or form shipped out with \synctex=0, or from the start under
+% `-synctex=0`: the files opened after that keep the tag of the level that
+% opens them, and |get_node| writes that tag into the nodes made while they
+% are read (|synctex_node_tag|). The line-shift journal (changes/lineshift.ch)
+% goes on telling the files apart by |synctex_tag|, which keeps numbering them
+% all.
 %
 % GPL-2.0-or-later, like the rest of crates/flashtex-engine.
 
@@ -161,6 +168,7 @@ kern_node,math_node,penalty_node: begin r:=get_node(medium_node_size);
 @y
   @!start_field,@!loc_field, @!limit_field, @!name_field: halfword;
   @!synctex_tag_field: integer; {stack the tag of the current file}
+  @!synctex_node_tag_field: integer; {stack the tag |get_node| writes}
   end;
 @z
 
@@ -169,6 +177,8 @@ kern_node,math_node,penalty_node: begin r:=get_node(medium_node_size);
 @y
 @d name==cur_input.name_field {name of the current file}
 @d synctex_tag==cur_input.synctex_tag_field {{\sl Sync\TeX} tag of the current file}
+@d synctex_node_tag==cur_input.synctex_node_tag_field
+  {synctex.c's tag of the current file, which nodes get}
 @z
 
 @x pdftex.web l.8328 - synctex-rec.ch0: terminal input has tag 0
@@ -268,7 +278,7 @@ end
 @!old_setting:0..max_selector; {saved |selector| setting}
 @y
 @!old_setting:0..max_selector; {saved |selector| setting}
-begin @<Start sheet {\sl Sync\TeX} information record@>;
+begin synctex_note_sheet; @<Start sheet {\sl Sync\TeX} information record@>;
 @z
 
 @x pdftex.web l.15021 - synctex-rec.ch0
@@ -367,6 +377,7 @@ end
 @x pdftex.web l.19144 - synctex-pdf-rec.ch2: a PDF page is a sheet, a form a nested one
 @<(\pdfTeX) Ship box |p| out@>;
 @y
+synctex_note_sheet; {|synctexsheet| or |synctexpdfxform|}
 pdf_output_value:=pdf_output; {{\sl Sync\TeX}: we assume that |pdf_output| is properly set up}
 if shipping_page then synctex_sheet(mag) @+else synctex_pdfxform(p);
 @<(\pdfTeX) Ship box |p| out@>;
@@ -523,7 +534,7 @@ of each of the two words is written.
 @<Initialize bigger nodes with {\sl Sync\TeX} information@>=
 if s>=medium_node_size then
 begin
-  sync_tag(r+s):=synctex_tag;
+  sync_tag(r+s):=synctex_node_tag;
   sync_line(r+s):=line;
 end
 
@@ -531,23 +542,51 @@ end
 \.{\\read} or from a pseudo file has tag 0.
 
 @<Prepare terminal input {\sl Sync\TeX} information@>=
-synctex_tag:=0
+begin synctex_tag:=0; synctex_node_tag:=0;
+end
 
 @ @<Prepare pseudo file {\sl Sync\TeX} information@>=
-synctex_tag:=0
+begin synctex_tag:=0; synctex_node_tag:=0;
+end
 
 @ synctex.c's |synctexstartinput| when no \.{-synctex} option was given:
-every file that |start_input| opens gets the next number.
+every file that |start_input| opens gets the next number while SyncTeX is
+not off. It is off from the first page or form shipped out with
+\.{\\synctex} at 0 (|synctexsheet| or |synctexpdfxform| then fails to open
+the \.{.synctex} file and calls |synctexabort|) to the end of the run; a
+page or form shipped out with \.{\\synctex} not 0 opens the file, and
+SyncTeX stays on. Once it is off |synctexstartinput| returns at once: the
+new input level keeps the tag of the level below it, the one |start_input|
+was called from, and the count stops. That tag, |synctex_node_tag|, is what
+|get_node| writes into the nodes; a node's words hold it after the node is
+freed, and a \.{\\pdfdest} made there reads them under a
+\.{\\pdfsetmatrix} (|set_rect_dimens|). |synctex_tag| numbers every file
+(the line-shift journal tells them apart by it, changes/lineshift.ch); the
+two are the same until SyncTeX is off. Under \.{-synctex=0}, or after a file
+it could not write, the controller is off without this state: at the next file
+it takes the number back and sets |synctex_state| (|synctex_start_input|).
+
+@d synctex_unknown=0 {no page or form shipped out yet}
+@d synctex_on=1 {the first one was shipped out with \.{\\synctex} not 0}
+@d synctex_is_off=2 {the first one was shipped out with \.{\\synctex} at 0}
+@d synctex_note_sheet==if synctex_state=synctex_unknown then
+    if synctex=0 then synctex_state:=synctex_is_off
+    else synctex_state:=synctex_on
 
 @<Glob...@>=
 @!synctex_tag_counter:integer; {the tag of the last file opened}
+@!synctex_node_counter:integer; {synctex.c's: the files it has numbered}
+@!synctex_state:synctex_unknown..synctex_is_off; {whether SyncTeX is off}
 
 @ @<Set init...@>=
-synctex_tag_counter:=0;
+synctex_tag_counter:=0; synctex_node_counter:=0; synctex_state:=synctex_unknown;
 synctex_reset; {a new run: the controller forgets the last one}
 
 @ @<Prepare new file {\sl Sync\TeX} information@>=
 begin incr(synctex_tag_counter); synctex_tag:=synctex_tag_counter;
+if synctex_state<>synctex_is_off then
+  begin incr(synctex_node_counter); synctex_node_tag:=synctex_node_counter;
+  end;
 end
 
 @ synctex-rec.ch0: a copy of a box or of a glue node gets the original's
@@ -574,8 +613,8 @@ out, each box, the point after each run of characters, each kern, math
 node, rule and glue of an hlist, and the end of the run. None of the
 routines changes a variable of \TeX's except |synctex_init_command|, which
 gives \.{\\synctex} the command line's value, and |synctex_start_input|,
-which takes the tag back under \.{-synctex=0} (synctex.c gives no tag
-then).
+which takes |synctex_node_tag| back when the controller is off and
+|synctex_state| does not say so yet (synctex.c gives no tag then).
 
 @<Declare the routines of pdf\TeX's C parts@>=
 {\.{src/synctex.rs}}

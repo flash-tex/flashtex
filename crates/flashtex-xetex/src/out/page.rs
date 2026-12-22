@@ -70,6 +70,10 @@ pub struct GState {
     pub miter: f64,
     pub dash: Vec<f64>,
     pub phase: f64,
+    /// The text rendering mode PDF operators set outside a text object
+    /// (`1 Tr`): dvipdfmx writes them as they are and its glyphs follow
+    /// it, stroked when it says so.
+    pub tr: u8,
     /// A fill or stroke colour the display list cannot express (a pattern,
     /// a separation) is in effect.
     pub odd_fill: bool,
@@ -100,6 +104,7 @@ impl GState {
             miter: 10.0,
             dash: Vec::new(),
             phase: 0.0,
+            tr: 0,
             odd_fill: false,
             odd_stroke: false,
             told_fill: Col::black(),
@@ -259,8 +264,12 @@ impl Stream {
     /// Tell the reader the fill colour and alpha `fill`/`alpha` (those of
     /// the state unless given) before something is painted with them.
     pub fn sync_fill(&mut self, fill: Option<&Col>, alpha: Option<f64>) {
+        // a pattern or separation colour set by PDF operators is in effect:
+        // what the operators set is drawn with, as in dvipdfmx (which writes
+        // a colour only at a colour special)
+        let keep = fill.is_none() && self.gs.odd_fill;
         let want = fill.cloned().unwrap_or_else(|| self.gs.fill.clone());
-        if want != self.gs.told_fill {
+        if !keep && want != self.gs.told_fill {
             self.push(Item::FillColor(Color(want.0.clone())));
             self.gs.told_fill = want;
         }
@@ -271,8 +280,23 @@ impl Stream {
         }
     }
 
+    /// Tell the reader the constant alphas of the state before an image
+    /// or a form is drawn: `Do` paints under the graphics state's `ca`
+    /// (an image, and a form's fills) and `CA` (a form's strokes), as
+    /// xdvipdfmx's stream has them where pgf's `/pgf@ca.4 gs` set them.
+    pub fn sync_alpha(&mut self, stroke: bool) {
+        if self.gs.fill_alpha != self.gs.told_fill_alpha {
+            self.push(Item::FillAlpha(self.gs.fill_alpha));
+            self.gs.told_fill_alpha = self.gs.fill_alpha;
+        }
+        if stroke && self.gs.stroke_alpha != self.gs.told_stroke_alpha {
+            self.push(Item::StrokeAlpha(self.gs.stroke_alpha));
+            self.gs.told_stroke_alpha = self.gs.stroke_alpha;
+        }
+    }
+
     pub fn sync_stroke(&mut self) {
-        if self.gs.stroke != self.gs.told_stroke {
+        if !self.gs.odd_stroke && self.gs.stroke != self.gs.told_stroke {
             self.push(Item::StrokeColor(Color(self.gs.stroke.0.clone())));
             self.gs.told_stroke = self.gs.stroke.clone();
         }
@@ -287,6 +311,43 @@ impl Stream {
             self.push(Item::TextRender(mode));
             self.gs.told_tr = mode;
         }
+    }
+
+    /// Tell the reader how glyphs are painted: xdvipdfmx's `2 Tr` with
+    /// the width of `bold` (an `embolden` font), else the mode PDF
+    /// operators set; a mode that strokes (1, 2, 5, 6) brings the stroke
+    /// colour and the line state, in stream space (spec §11.4).
+    pub fn sync_glyph_paint(&mut self, bold: Option<&Stroke>) {
+        let mode = if bold.is_some() {
+            // dvipdfmx ends its fake-bold `2 Tr` with `0 Tr`, at the next
+            // font that is not bold and at `ET` (`dev_set_font`,
+            // `pdf_dev_graphics_mode`): a mode PDF operators set before is
+            // gone from then on, until a `Q` restores it
+            self.gs.tr = 0;
+            2
+        } else {
+            self.gs.tr
+        };
+        if matches!(mode, 1 | 2 | 5 | 6) {
+            self.sync_stroke();
+            let st = match bold {
+                Some(st) => st.clone(),
+                None => {
+                    let [a, b, _, _, _, _] = self.gs.ctm.to_f64();
+                    let k = (a * a + b * b).sqrt();
+                    let mut st = self.gs.stroke_params();
+                    st.width *= k;
+                    st.dash.iter_mut().for_each(|d| *d *= k);
+                    st.phase *= k;
+                    st
+                }
+            };
+            if self.gs.told_line.as_ref() != Some(&st) {
+                self.push(Item::LineState(st.clone()));
+                self.gs.told_line = Some(st);
+            }
+        }
+        self.sync_text_render(mode);
     }
 
     /// The source map: what follows is at `span` (spec §4.3 `SPAN`).
@@ -399,6 +460,9 @@ pub struct Builder<'a, M: Metrics> {
     marks: Vec<(u32, u32, u16)>,
     mark_next: usize,
     here: (u32, u16),
+    /// The columns of the next glyph string's glyphs, when its marker
+    /// gave each its own (`crate::dlsource::NEXT_GLYPH`), else empty.
+    here_glyphs: Vec<u16>,
 }
 
 /// dvipdfmx's default page origin: one inch from the left and from the
@@ -448,6 +512,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             marks,
             mark_next: 0,
             here: (0, NO_COLUMN),
+            here_glyphs: Vec::new(),
         };
         // dvipdfmx's MediaBox is the size to 0.01 bp; its content starts
         // with `q 1 0 0 1 72 H-72 cm`, H the size itself (measured).
@@ -563,7 +628,15 @@ impl<'a, M: Metrics> Builder<'a, M> {
         while i < b.len() {
             while self.mark_next < self.marks.len() && self.marks[self.mark_next].0 as usize <= i {
                 let m = self.marks[self.mark_next];
-                self.here = (m.1, m.2);
+                if m.1 & crate::dlsource::NEXT_GLYPH != 0 {
+                    if self.here_glyphs.is_empty() {
+                        self.here_glyphs.push(self.here.1);
+                    }
+                    self.here_glyphs.push(m.2);
+                } else {
+                    self.here = (m.1, m.2);
+                    self.here_glyphs.clear();
+                }
                 self.mark_next += 1;
             }
             let op = b[i];
@@ -838,7 +911,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             let here = self.here;
             let s = self.cur();
             s.sync_fill(None, None);
-            s.sync_text_render(0);
+            s.sync_glyph_paint(None);
             s.sync_glyph_matrix(m);
             s.use_font(res);
             s.sync_span(here.0);
@@ -1041,7 +1114,10 @@ impl<'a, M: Metrics> Builder<'a, M> {
             (Col(vec![rgb(24), rgb(16), rgb(8)]), ch(0))
         });
         let upm = l.upm.max(1) as f64;
-        for (&(dx, dy), &g) in xy.iter().zip(gids) {
+        // each glyph's own column, when the marker gave them (once)
+        let cols = std::mem::take(&mut self.here_glyphs);
+        let cols = (cols.len() == gids.len()).then_some(cols);
+        for (k, (&(dx, dy), &g)) in xy.iter().zip(gids).enumerate() {
             let (ux, uy) = (
                 self.dvi_to_bp(self.r.h.wrapping_add(dx)),
                 -self.dvi_to_bp(self.r.v.wrapping_add(dy)),
@@ -1054,17 +1130,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 Some((c, a)) => s.sync_fill(Some(c), Some(*a)),
                 None => s.sync_fill(None, None),
             }
-            match &bold {
-                Some(st) => {
-                    s.sync_stroke();
-                    if s.gs.told_line.as_ref() != Some(st) {
-                        s.push(Item::LineState(st.clone()));
-                        s.gs.told_line = Some(st.clone());
-                    }
-                    s.sync_text_render(2);
-                }
-                None => s.sync_text_render(0),
-            }
+            s.sync_glyph_paint(bold.as_ref());
             s.sync_glyph_matrix(m);
             s.use_font(l.res);
             s.sync_span(here.0);
@@ -1074,7 +1140,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
                 code: g,
                 x: px,
                 y: py,
-                col: here.1,
+                col: cols.as_ref().map_or(here.1, |c| c[k]),
             });
             if self.doc.tracking.is_some() {
                 // dvipdfmx's box for a native glyph: its advance, and the
@@ -1471,14 +1537,25 @@ impl<'a, M: Metrics> Builder<'a, M> {
         f.dl.height = clamp_i32((bbox[3] - bbox[1]).to_sp());
         f.form_name = Some(name);
         f.form_origin = (ux, uy);
-        // The PDF's form is written from these items (src/out/pdf.rs), with
-        // no colour at its start: drawn, it starts from the state where it
-        // is drawn, and so does the FORM (spec §4.3, `form-state`).
+        // The PDF's form is written from these items (src/out/pdf.rs). A
+        // FORM inherits what is not told at its start (spec §4.3,
+        // `form-state`), but xdvipdfmx tells the colours: it forces the
+        // colour stack's top at a form's start (pdfdoc.c
+        // `pdf_doc_begin_grabbing`, `pdf_dev_reset_color(1)`), stroke then
+        // fill. TeX Live 2026's form stream begins `0 G 0 g` (`0 0 1 RG 0 0
+        // 1 rg` for one begun in blue), so its ink is black wherever the
+        // form is drawn: a form drawn in red text is not red.
         f.dl.flags |= flags::INHERITS;
-        if let Some((fc, sc)) = self.doc.color_current() {
-            f.gs.fill = fc;
-            f.gs.stroke = sc;
-        }
+        let (fc, sc) = self
+            .doc
+            .color_current()
+            .unwrap_or((Col::black(), Col::black()));
+        f.push(Item::StrokeColor(Color(sc.0.clone())));
+        f.push(Item::FillColor(Color(fc.0.clone())));
+        f.gs.fill = fc.clone();
+        f.gs.stroke = sc.clone();
+        f.gs.told_fill = fc;
+        f.gs.told_stroke = sc;
         self.streams.push(f);
     }
 
@@ -1551,6 +1628,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         }
         let n = s.matrix(m.to_f64());
         s.use_form(id);
+        s.sync_alpha(true);
         s.push(Item::Form { id, matrix: n });
     }
 }
@@ -1900,6 +1978,49 @@ pub(crate) mod tests {
             (4736286.72 + bp(10.0) as f64).round() as i32
         );
         assert!((built.dl.pdf_box[2] - 612.0).abs() < 1e-3);
+    }
+
+    /// xdvipdfmx (TeX Live 2026) starts a form's stream with the colour
+    /// stack's top, stroke then fill: `0 G 0 g` for a form begun in black
+    /// and drawn in red text (its ink stays black), `0 0 1 RG 0 0 1 rg` for
+    /// one begun in blue. The FORM tells the same colours first, so the
+    /// preview does not draw it in the colour where it is used (#2099).
+    #[test]
+    fn a_form_starts_with_the_colour_where_it_is_begun_not_where_it_is_drawn() {
+        let mut doc = Doc::new();
+        let bp = |x: f64| (x * 65781.76).round() as i32;
+        let rule = |b: &mut Vec<u8>| {
+            b.push(137); // put_rule
+            b.extend_from_slice(&bp(5.0).to_be_bytes());
+            b.extend_from_slice(&bp(10.0).to_be_bytes());
+        };
+        let mut body = special("pdf:bxobj @f width 50pt height 10pt depth 0pt");
+        rule(&mut body);
+        body.extend(special("pdf:exobj"));
+        body.extend(special("color push rgb 0 0 1"));
+        body.extend(special("pdf:bxobj @g width 50pt height 10pt depth 0pt"));
+        rule(&mut body);
+        body.extend(special("pdf:exobj"));
+        body.extend(special("color pop"));
+        body.extend(special("color push rgb 1 0 0"));
+        body.extend(special("pdf:uxobj @f"));
+        body.extend(special("pdf:uxobj @g"));
+        body.extend(special("color pop"));
+        Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        assert_eq!(doc.forms.len(), 2);
+        let start = |i: usize| doc.forms[i].dl.items[..3].to_vec();
+        let black = Color(vec![0.0]);
+        let blue = Color(vec![0.0, 0.0, 1.0]);
+        assert_eq!(
+            start(0)[..2],
+            [Item::StrokeColor(black.clone()), Item::FillColor(black)]
+        );
+        assert!(matches!(start(0)[2], Item::Rule { .. }), "{:?}", start(0));
+        assert_eq!(
+            start(1)[..2],
+            [Item::StrokeColor(blue.clone()), Item::FillColor(blue)]
+        );
+        assert!(matches!(start(1)[2], Item::Rule { .. }), "{:?}", start(1));
     }
 
     fn right4(v: i32) -> Vec<u8> {

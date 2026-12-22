@@ -1,0 +1,161 @@
+//! dvips's `PSfile=` special (graphicx's `xetex.def` writes it for an
+//! `.eps` file): xdvipdfmx converts the EPS file to PDF with
+//! `dvipdfmx.cfg`'s `D` command (Ghostscript) and places the converted
+//! page as the special's `llx lly urx ury rwi` say. TeX Live 2026's xetex +
+//! xdvipdfmx on this input draws the converted page as a form under
+//! `1 0 0 1 72 720 cm` then `2 0 0 2 -20 -40 cm` (measured): the 20 bp
+//! wide box scaled to 40 bp, its corner (10, 20) at the reference point.
+//! The writer had reported the special as unknown and drawn nothing.
+//!
+//! Needs Ghostscript (`gs`); without it the test says so and passes.
+
+use flashtex_pdf::reader::PdfFile;
+use std::process::Command;
+
+const INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\shipout\hbox{\special{PSfile="r.eps" llx=10 lly=20 urx=30 ury=30 rwi=400}}
+\end
+"#;
+
+const EPS: &str = "%!PS-Adobe-3.0 EPSF-3.0
+%%BoundingBox: 10 20 30 30
+%%EndComments
+1 0 0 setrgbcolor
+10 20 20 10 rectfill
+showpage
+%%EOF
+";
+
+/// TeX Live 2026's `dvipdfmx.cfg` `D` line.
+const CFG: &str = "D  \"rungs -q -dSAFER -dNOPAUSE -dBATCH -dEPSCrop -sPAPERSIZE=a0 -sDEVICE=pdfwrite -dCompatibilityLevel=%v -dAutoFilterGrayImages=false -dGrayImageFilter=/FlateEncode -dAutoFilterColorImages=false -dColorImageFilter=/FlateEncode -dAutoRotatePages=/None -sOutputFile='%o' -- '%i'\"\n";
+
+fn have_gs() -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|d| d.join("gs"))
+        .chain(["/usr/local/bin/gs", "/opt/homebrew/bin/gs"].map(std::path::PathBuf::from))
+        .any(|p| p.is_file())
+}
+
+/// The CTM at the content's first `Do`, through `q`, `Q` and `cm`.
+fn ctm_at_do(content: &str) -> Option<[f64; 6]> {
+    let mul = |m: [f64; 6], n: [f64; 6]| {
+        [
+            m[0] * n[0] + m[1] * n[2],
+            m[0] * n[1] + m[1] * n[3],
+            m[2] * n[0] + m[3] * n[2],
+            m[2] * n[1] + m[3] * n[3],
+            m[4] * n[0] + m[5] * n[2] + n[4],
+            m[4] * n[1] + m[5] * n[3] + n[5],
+        ]
+    };
+    let mut ctm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let mut stack = Vec::new();
+    let mut nums: Vec<f64> = Vec::new();
+    for w in content.split_whitespace() {
+        match w {
+            "q" => stack.push(ctm),
+            "Q" => ctm = stack.pop()?,
+            "cm" if nums.len() >= 6 => {
+                let n = &nums[nums.len() - 6..];
+                ctm = mul([n[0], n[1], n[2], n[3], n[4], n[5]], ctm);
+            }
+            "Do" => return Some(ctm),
+            _ => {}
+        }
+        match w.parse::<f64>() {
+            Ok(v) => nums.push(v),
+            Err(_) => nums.clear(),
+        }
+    }
+    None
+}
+
+#[test]
+fn psfile_is_converted_and_placed_as_xdvipdfmx_places_it() {
+    if !have_gs() {
+        eprintln!("skipped: no Ghostscript (gs)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flashtex-xetex-psfile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("cfg/dvipdfmx")).unwrap();
+    std::fs::write(dir.join("t.tex"), INPUT).unwrap();
+    std::fs::write(dir.join("r.eps"), EPS).unwrap();
+    std::fs::write(dir.join("cfg/dvipdfmx/dvipdfmx.cfg"), CFG).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
+        .current_dir(&dir)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .env("FLASHTEX_RESOLVER", "cwd")
+        .env("TEXMFDIST", dir.join("cfg"))
+        .env_remove("TEXMFCONFIG")
+        .env_remove("TEXMFSYSCONFIG")
+        .args(["-ini", "-interaction=nonstopmode", "t.tex"])
+        .output()
+        .expect("run flashtex-xetex");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("unknown special"), "{stdout}");
+    let bytes = std::fs::read(dir.join("t.pdf")).unwrap();
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let pages = pdf.pages().unwrap();
+    let content = String::from_utf8(pdf.page_content(pages[0]).unwrap()).unwrap();
+    let m = ctm_at_do(&content).unwrap_or_else(|| panic!("no form drawn: {content}\n{stdout}"));
+    let want = [2.0, 0.0, 0.0, 2.0, 52.0, 680.0];
+    assert!(
+        m.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3),
+        "{m:?} vs {want:?}: {content}"
+    );
+    assert!(
+        bytes.windows(5).any(|w| w == b"/Form"),
+        "the page is a form"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A MetaPost picture (`.mps`: xetex.def writes `PSfile=` for it too) is
+/// one xdvipdfmx draws itself (pdfximage.c's `check_for_mp`,
+/// `mps_include_page`), in the picture's own coordinates: TeX Live 2026
+/// puts this one's box at (72, 720) under the same `2 0 0 2 -20 -40 cm`,
+/// its form's /BBox `[10 20 30 30]`. Converted by Ghostscript (`-dEPSCrop`
+/// moves it to the origin) it landed at (52, 680). Not supported: not
+/// drawn, reported. (Review lane x-review-6.)
+#[test]
+fn a_metapost_picture_is_not_converted() {
+    if !have_gs() {
+        eprintln!("skipped: no Ghostscript (gs)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flashtex-xetex-mps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("cfg/dvipdfmx")).unwrap();
+    std::fs::write(dir.join("t.tex"), INPUT.replace("r.eps", "r.mps")).unwrap();
+    std::fs::write(
+        dir.join("r.mps"),
+        EPS.replace("%%EndComments", "%%Creator: MetaPost 2.02\n%%EndComments"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("cfg/dvipdfmx/dvipdfmx.cfg"), CFG).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
+        .current_dir(&dir)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .env("FLASHTEX_RESOLVER", "cwd")
+        .env("TEXMFDIST", dir.join("cfg"))
+        .env_remove("TEXMFCONFIG")
+        .env_remove("TEXMFSYSCONFIG")
+        .args(["-ini", "-interaction=nonstopmode", "t.tex"])
+        .output()
+        .expect("run flashtex-xetex");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let bytes = std::fs::read(dir.join("t.pdf")).unwrap();
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let pages = pdf.pages().unwrap();
+    let content = String::from_utf8(pdf.page_content(pages[0]).unwrap()).unwrap();
+    assert!(
+        ctm_at_do(&content).is_none(),
+        "a converted MetaPost picture was drawn: {content}\n{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

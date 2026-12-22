@@ -80,22 +80,26 @@ impl two_halves {
     #[inline(always)]
     pub fn from_bits(v: u64) -> Self { two_halves(v as u64) }
     #[inline(always)]
-    pub fn rh(&self) -> i32 { ((self.0 >> 0) & 4294967295) as u32 as i32 }
+    pub fn rh(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 0 } else { 4 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u32; // SAFETY: the field is bytes k..k+4 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_rh(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 0 } else { 4 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u32; // SAFETY: the field is bytes k..k+4 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u32) } }
     #[inline(always)]
-    pub fn lh(&self) -> i32 { ((self.0 >> 32) & 4294967295) as u32 as i32 }
+    pub fn lh(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 4 } else { 0 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u32; // SAFETY: the field is bytes k..k+4 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_lh(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 4 } else { 0 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u32; // SAFETY: the field is bytes k..k+4 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u32) } }
     #[inline(always)]
-    pub fn b1(&self) -> i32 { ((self.0 >> 32) & 65535) as i32 }
+    pub fn b1(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 4 } else { 2 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u16; // SAFETY: the field is bytes k..k+2 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_b1(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 4 } else { 2 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u16; // SAFETY: the field is bytes k..k+2 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u16) } }
     #[inline(always)]
-    pub fn b0(&self) -> i32 { ((self.0 >> 48) & 65535) as i32 }
+    pub fn b0(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 6 } else { 0 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u16; // SAFETY: the field is bytes k..k+2 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_b0(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 6 } else { 0 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u16; // SAFETY: the field is bytes k..k+2 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u16) } }
@@ -113,22 +117,26 @@ impl four_quarters {
     #[inline(always)]
     pub fn from_bits(v: u64) -> Self { four_quarters(v as u32) }
     #[inline(always)]
-    pub fn b0(&self) -> i32 { ((self.0 >> 0) & 255) as i32 }
+    pub fn b0(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 0 } else { 3 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_b0(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 0 } else { 3 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u8) } }
     #[inline(always)]
-    pub fn b1(&self) -> i32 { ((self.0 >> 8) & 255) as i32 }
+    pub fn b1(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 1 } else { 2 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_b1(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 1 } else { 2 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u8) } }
     #[inline(always)]
-    pub fn b2(&self) -> i32 { ((self.0 >> 16) & 255) as i32 }
+    pub fn b2(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 2 } else { 1 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_b2(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 2 } else { 1 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u8) } }
     #[inline(always)]
-    pub fn b3(&self) -> i32 { ((self.0 >> 24) & 255) as i32 }
+    pub fn b3(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 3 } else { 0 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_b3(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 3 } else { 0 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u8) } }
@@ -154,7 +162,8 @@ impl memory_word {
     #[inline(always)]
     pub fn from_bits(v: u64) -> Self { memory_word(v as u64) }
     #[inline(always)]
-    pub fn int(&self) -> i32 { ((self.0 >> 0) & 4294967295) as u32 as i32 }
+    pub fn int(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 0 } else { 4 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u32; // SAFETY: the field is bytes k..k+4 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_int(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 0 } else { 4 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u32; // SAFETY: the field is bytes k..k+4 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u32) } }
@@ -163,42 +172,50 @@ impl memory_word {
     #[inline(always)]
     pub fn set_gr(&mut self, v: f64) { self.0 = v.to_bits().rotate_right(32) as u64; }
     #[inline(always)]
-    pub fn hh_rh(&self) -> i32 { ((self.0 >> 0) & 4294967295) as u32 as i32 }
+    pub fn hh_rh(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 0 } else { 4 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u32; // SAFETY: the field is bytes k..k+4 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_hh_rh(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 0 } else { 4 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u32; // SAFETY: the field is bytes k..k+4 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u32) } }
     #[inline(always)]
-    pub fn hh_lh(&self) -> i32 { ((self.0 >> 32) & 4294967295) as u32 as i32 }
+    pub fn hh_lh(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 4 } else { 0 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u32; // SAFETY: the field is bytes k..k+4 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_hh_lh(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 4 } else { 0 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u32; // SAFETY: the field is bytes k..k+4 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u32) } }
     #[inline(always)]
-    pub fn hh_b1(&self) -> i32 { ((self.0 >> 32) & 65535) as i32 }
+    pub fn hh_b1(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 4 } else { 2 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u16; // SAFETY: the field is bytes k..k+2 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_hh_b1(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 4 } else { 2 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u16; // SAFETY: the field is bytes k..k+2 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u16) } }
     #[inline(always)]
-    pub fn hh_b0(&self) -> i32 { ((self.0 >> 48) & 65535) as i32 }
+    pub fn hh_b0(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 6 } else { 0 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u16; // SAFETY: the field is bytes k..k+2 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_hh_b0(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 6 } else { 0 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u16; // SAFETY: the field is bytes k..k+2 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u16) } }
     #[inline(always)]
-    pub fn qqqq_b0(&self) -> i32 { ((self.0 >> 0) & 255) as i32 }
+    pub fn qqqq_b0(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 0 } else { 7 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_qqqq_b0(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 0 } else { 7 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u8) } }
     #[inline(always)]
-    pub fn qqqq_b1(&self) -> i32 { ((self.0 >> 8) & 255) as i32 }
+    pub fn qqqq_b1(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 1 } else { 6 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_qqqq_b1(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 1 } else { 6 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u8) } }
     #[inline(always)]
-    pub fn qqqq_b2(&self) -> i32 { ((self.0 >> 16) & 255) as i32 }
+    pub fn qqqq_b2(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 2 } else { 5 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_qqqq_b2(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 2 } else { 5 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u8) } }
     #[inline(always)]
-    pub fn qqqq_b3(&self) -> i32 { ((self.0 >> 24) & 255) as i32 }
+    pub fn qqqq_b3(&self) -> i32 { ({ let k = if cfg!(target_endian = "little") { 3 } else { 4 }; let p = (&self.0 as *const _ as *const u8).wrapping_add(k) as *const u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows.
+        unsafe { p.read_unaligned() } }) as i32 }
     #[inline(always)]
     pub fn set_qqqq_b3(&mut self, v: i32) { let k = if cfg!(target_endian = "little") { 3 } else { 4 }; let p = (&mut self.0 as *mut _ as *mut u8).wrapping_add(k) as *mut u8; // SAFETY: the field is bytes k..k+1 of this record, which `self` borrows mutably.
         unsafe { p.write_unaligned(v as u8) } }
@@ -239,14 +256,15 @@ pub struct in_state_record {
     pub limit_field: halfword,
     pub name_field: halfword,
     pub synctex_tag_field: i32,
+    pub synctex_node_tag_field: i32,
 }
-// §574
+// §575
 pub type internal_font_number = i32;
-// §574
+// §575
 pub type font_index = i32;
-// §621
+// §622
 pub type dvi_index = i32;
-// §694
+// §695
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct obj_entry {
     pub int0: i32,
@@ -255,15 +273,15 @@ pub struct obj_entry {
     pub int3: i32,
     pub int4: i32,
 }
-// §707
+// §708
 pub type char_used_array = [eight_bits; 32];
-// §707
+// §708
 pub type char_map_array = [eight_bits; 33];
-// §707
+// §708
 pub type fm_entry_ptr = i32;
-// §722
+// §723
 pub type vf_stack_index = i32;
-// §722
+// §723
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct vf_stack_record {
     pub stack_h: scaled,
@@ -273,24 +291,24 @@ pub struct vf_stack_record {
     pub stack_y: scaled,
     pub stack_z: scaled,
 }
-// §1097
+// §1098
 pub type trie_pointer = i32;
-// §1102
+// §1103
 pub type hyph_pointer = i32;
-// §1627
+// §1628
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct dest_name_entry {
     pub objname: str_number,
     pub objnum: i32,
 }
-// §1632
+// §1633
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct pdf_link_stack_record {
     pub nesting_level: i32,
     pub link_node: halfword,
     pub ref_link_node: halfword,
 }
-// §1678
+// §1679
 pub type save_pointer = i32;
-// §1877
+// §1887
 pub type longinteger = i64;

@@ -236,6 +236,59 @@ pdfTeX's own, each needing a XeTeX counterpart written against `xetex.web`:
    `changes/checkpoint.ch` fills such a node with `iso::DEAD_NODE_WORD`
    after its last use, and the test reads that word as garbage; the node
    stays allocated, so xetex's allocation and memory statistics are kept.
+   *State that differs and is never read again (lane xe-incr):* two kinds of
+   difference made an edit typeset to the end in real xelatex documents.
+   `history` changes with a document's first warning (an Overfull box
+   typed), or with its only warning taken out. It only rises during a run,
+   and nothing reads it before the end. `conv::Raise` gives the old run's
+   later states the larger of the new run's level and every level the old
+   run raised it to since; `changes/history.ch` counts those raises at each
+   page checkpoint. The second kind is `\count` and `\dimen` registers
+   0..255 that an edit sets at the outer level and later text only sets
+   inside groups, such as xeCJK's last punctuation kern and bound.
+   `changes/regtrack.ch` logs every read, word definition and group-end
+   restore of those registers. `regtrack::follow` takes the differing value
+   through the old run's log: a save moves it to the save stack, the
+   group's end puts it back, and a read stops it. The jump puts the new
+   values in. Skip and muskip registers 0..255 (lane xe-incr-2) hold
+   glue pointers: xeCJK's `\l__xeCJK_last_skip` (`\skip52`) holds
+   `zero_glue` in one run and a specification of its own in the other
+   after a CJK character typed at a paragraph's start. The log records
+   their reads, `eq_define`s (with e-TeX's same-pointer test) and restores
+   too. The test compares the old state as it would be with the new run's
+   value in the register (`iso::Overlay`: the old value's reference
+   dropped, the new one's taken; an own specification is put above
+   `lo_mem_max`, which no state reads) and follows the register as above.
+   The jump cannot put a pointer into every kept state (each would need its
+   own allocation), so each page checkpoint it takes over keeps the old
+   run's value with the new one as its fix (`PageCk::fix`, `regtrack::Fix`):
+   a restore of the checkpoint (the jump's own, a later restart) puts the
+   value in with `get_node` or `get_avail`, and a later test follows a fixed
+   value whatever the words say. Macros get the same treatment: after a CJK
+   keystroke xeCJK's and expl3's scratch token lists (`\l__exp_tmp_tl`,
+   saved on the save stack at level 1, `\l__xeCJK_tmp_tl` and others)
+   differ. The log records a macro's meaning where the program uses its
+   tokens (`macro_call`, `\meaning`, `\ifx`, `\let`, the `\protected`
+   tests), not where it only looks at its type, and the convergence test
+   keeps a macro only where both runs give it the same type and level. A
+   token list that other locations share is matched to the old state's list
+   with the same tokens. The log also records each group's end: e-TeX does
+   not save a definition to the value a location already has, so where the
+   old run made that no-op definition and the new run would save its own
+   value, the value comes back at the group's end (`regtrack::Loc::NewSlot`).
+   e-TeX's sparse `\count` and `\dimen` registers above 255 (xeCJK's last
+   penalty, an `\int`) are words in `mem`; the log knows each by its
+   element's address, and the test sets one aside like a register 0..255
+   where the element sits at the same address in both runs, up to a
+   definition that one run saves and the other not: a sparse register's
+   save is a node in `mem` (`sa_save`), made on the definition's line, so
+   in one run only it moves the source map's span numbers after it (lane
+   fuzz-xe, found by the edit fuzz). Measured with
+   8 CJK keystrokes at a quarter, half and three quarters of the ctex and
+   xecjk documents, each verified against a fresh compile: before, 3.1 to
+   17.2 pages typeset per key (54 to 162 ms); now 2.1 to 3.0 pages (60 to
+   76 ms). Still open: the log's column (`term_offset`, `file_offset`) after a
+   warning's lines.
 6. **L4 viewport first and L5 passes**, as Classic has them.
    *Kept pages (lane UNICODE; protocol 3.1 `incremental`):* the host
    (`host::compile::Held`, per connection) remembers a digest of every page
@@ -249,3 +302,129 @@ pdfTeX's own, each needing a XeTeX counterpart written against `xetex.web`:
    streams every frame to the host (from its cache before the restart point
    and after convergence); not making them, and typesetting the viewport
    first, are still to do.
+
+## 6. State that differs but is never read again (in PRs #2864 and #2868)
+
+Lanes xe-incr and xe-incr-2, 2026-12-12 and 2026-12-13; written up by lane docs-incr on
+2026-12-13 from the PRs' descriptions, reviews and diffs (#2864 at `665c05338f`, #2868 at
+`4d8cb23c13`, stacked on #2864; neither had merged). Item 5 of §5 above gets a short
+paragraph on each from the PRs themselves; this section records why the rules are sound,
+what makes them fall back and what is still open.
+
+### The problem
+
+The convergence test (Classic's DESIGN.md §5.3, item 5 above) asks whether the new run's
+state at a page checkpoint equals the old run's there. In real xelatex documents an edit
+often left a few values different for the rest of the run even though no later page reads
+them. The test failed at every checkpoint, and the run typeset every page to the end:
+
+- **`history`**, the run's worst warning level. Typing a document's first warning (an
+  Overfull box), or removing its only one, changes it.
+- **`\count` and `\dimen` registers 0..255.** xeCJK keeps its last punctuation kern and
+  bound in `\dimen156`/`\dimen157`. A paragraph that starts with full-width punctuation
+  sets them at the outer level; later text sets them only inside groups.
+- **Skip and muskip registers 0..255** (glue pointers): xeCJK's last glue `\skip52` holds
+  `zero_glue` in one run and a specification of its own in the other after a CJK character
+  typed at a paragraph's start.
+- **Macros**: expl3's and xeCJK's scratch token lists (`\l__exp_tmp_tl`, saved on the save
+  stack, `\l__xeCJK_tmp_tl`, `\l__xeCJK_aligni_tl`).
+- **e-TeX's sparse registers above 255**: xeCJK's last penalty
+  (`\l__xeCJK_last_penalty_int`).
+
+No register or control sequence is named in the code; the rules are general.
+
+### The invariant
+
+The old run's later pages are still the new run's as long as the old run never reads the
+value that differs. If the new run's value is put in place of the old one, every later
+state of the old run is what the new run would compute, up to the first event that reads
+the location.
+
+### `history` (#2864)
+
+`history` only rises during a run, and nothing reads it before the run ends: only
+`confusion` and the fatal stops read it, and they end the run. So the jump may take the old
+run's later states with `history` set to the larger of the new run's level and every level
+the old run raised it to since the checkpoint (`conv::Raise`). A new change file,
+`changes/history.ch`, counts those raises at each page checkpoint, so the lower case (a
+warning taken out) also works: the old run's later raises are known. The run's final
+`history` is checked because the terminal's last line and the exit status read it.
+
+### The register log (#2864, extended by #2868)
+
+`changes/regtrack.ch` reports every read of a tracked location, every definition and every
+restore at a group's end (`src/regtrack.rs`). The run's log keeps them in order, and each
+page checkpoint records the log's length (`PageCk::regs`). `regtrack::follow` takes a
+differing value through the old run's events from the comparison point:
+
+- a local definition in a group saves it on the save stack, and the group's end puts it
+  back;
+- a definition at its own level, or a global one, ends it (the new value is gone, so the
+  difference is too);
+- a read stops it.
+
+The jump goes on from the old run's last page checkpoint before the first read, with the
+new values put in (`Arena::set_from`). What counts as a read:
+
+- **Count and dimen registers 0..255** (#2864): every use of the value.
+- **Skip and muskip registers 0..255** (#2868): reads, `eq_define`/`geq_define` (with
+  e-TeX's same-pointer test) and restores. The comparison sees the old state as it would be
+  with the new value in the register (`iso::Overlay`: the old value's reference dropped,
+  the new one's taken, an own specification placed above `lo_mem_max`, which no state
+  reads).
+- **Macro meanings** (#2868, eqtb regions 1 and 2 and control sequences above
+  `eqtb_size`): a read is logged where the program uses the token list (`macro_call`,
+  `print_meaning`, `\ifx`, `\let`/`\futurelet`, the `\protected` checks, `show_eqtb`), not
+  where it only checks the type. A kept macro must have the same type and level in both
+  runs. A token list other locations share is matched to the old state's list with the same
+  tokens.
+- **Sparse count/dimen registers above 255** (#2868): elements in `mem`, known by address.
+  Reads cover the value, the `\countdef` token, `\advance` and its kin, `show_sa` and
+  `delete_sa_ref`'s zero test. A differing element at the same address in both runs is set
+  aside like a register 0..255.
+
+Two details keep this sound:
+
+- **Group ends after a no-op definition** (#2868, `regtrack::Loc::NewSlot`). e-TeX does
+  not save a definition to the value a location already has. Where the old run made such a
+  no-op definition and the new run (with its different value) would save, the new run's
+  value comes back at the group's end. Review found that `Log::read`'s de-duplication (a
+  read right after a read is not logged again) dropped the read after such a group end;
+  the fix (`b724c98a49`) clears the read bits, at each group end, of the locations that got
+  a definition to their old value since the checkpoint.
+- **Pointers cannot be written into every kept state.** A glue or token-list pointer would
+  need its own allocation in each one. So each page checkpoint the jump takes over carries
+  `regtrack::Fix` records (`PageCk::fix`), and any restore of that checkpoint (the jump's
+  own, a later restart) puts the values in with `get_node`/`get_avail` and adjusts
+  reference counts. A later test follows a fixed value whatever the words say.
+
+### What makes it fall back
+
+- Any read of a differing value before the next page checkpoint: the test fails there, as
+  before.
+- The log is capped at 2²³ events per run (`regtrack::CAP`, about 8 million); past the cap
+  the rule refuses.
+- A differing word of any other kind still refuses. #2864's review names box and toks
+  registers among those (and skip and sparse registers, which #2868 then added).
+- `FLASHTEX_REGTRACK=off` turns the log and the rule off.
+
+### Cost and evidence
+
+The register log adds 0.2–1.6 % instructions per keystroke (most on beamer, which uses
+pgf's `\dimen` registers heavily) and about 17 MB of resident memory on a 101-page beamer
+deck (#2864). Pages typeset per key fell from 35 to 2–3 on a `\label` edit in 44- and
+45-page xeCJK and ctex documents (#2864, `tools/incr-bench/unicode.py --verify`), and from
+3.1–17.2 to 2.1–3.0 on 8 CJK keystrokes at a quarter, half and three quarters of the ctex
+and xecjk documents (#2868). Every compile in both measurements was compared with a fresh
+compile: 0 mismatches. The host tests for each rule fail with `FLASHTEX_REGTRACK=off`, and
+the read cases also fail on PDF differences when `follow` ignores reads (the PR's review).
+
+### Still open
+
+- **The log's column after a warning's lines** (`term_offset`, `file_offset`): real log
+  state that can differ for the rest of the run. Those keys still typeset to the end.
+- `\unless` before a macro reads its `\protected` flag through `print_cmd_chr` without the
+  hook. Error path only; the macro is expanded right after, which logs a read (#2868's review,
+  not fixed).
+- For a shared macro list at another old address, `v_new` is compared with old-run
+  pointers; as far as review traced, that only affects save-stack accounting.

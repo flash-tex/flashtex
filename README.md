@@ -27,7 +27,7 @@ This project actually consists of two things:
   documents on a GitHub-hosted M1 VM; see [Benchmarks](#benchmarks)). It pairs with a companion iPad app
   (FlashTeXPad) for inline LaTeX/TiKZ OCR (diagrams included).
 
-![FlashTeX rendering a real homework document: source on the left, live Latin Modern preview on the right, the Problems panel below](docs/images/flashtex-demo-0.1.5.png)
+![FlashTeX editing Clive Newstead's 592-page textbook An Infinite Descent into Pure Mathematics: the project files and outline on the left, the LaTeX source in the middle, the live preview in dark mode on the right, the Problems panel below](docs/images/flashtex-demo.webp)
 
 **An incremental pdfTeX-compatible engine with a command line, and a native
 macOS IDE built on it.**

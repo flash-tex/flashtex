@@ -533,6 +533,11 @@ benchmarks, an adversarial review and preview-renderer measurements, all dated
   this run.
 - **External writes** are spliced from per-page logs (`.aux`, `.log`, `.toc` and
   others). `\end{document}` always re-runs.
+- **A restore sees the files as the run had them at the checkpoint.** Each `\write18`
+  notes the files it changed (the working and output directories, and the engine's
+  outputs) with their state before it. A checkpoint is not restored when a command after
+  it changed a file the run had made by then and the file is not back as it was; the
+  restart walks back past it (#2867).
 
 **As built (review 2026-09-30, track 1 §3.1; P4-L2-L3 "Deviations").** The text above is the
 D8 specification; what landed differs, and D8's rewording is proposed to the owner (§2):
@@ -622,12 +627,61 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   sweeps caught them. So each
   new rule ships with a soundness case that fails without it, and sweeps A, C, D and the budget
   sweeps run nightly (§8 T7).
+- **Companion notes (2026-12-13).** Each records what a mechanism does, why it is sound,
+  what makes it fall back and its known gaps:
+  - [SHELL-COMMANDS.md](SHELL-COMMANDS.md): shell commands and restores. Keeping a
+    makeindex run whose inputs repeat (in PR #2715, an exception to §4.5's "any executed
+    command is a barrier"), replaying `latexminted` (in PR #2857), outputs a command removed
+    (in PR #2848), and refusing a checkpoint whose files a later command changed (in PRs
+    #2875, #2877).
+  - [CONVERGENCE-RULES.md](CONVERGENCE-RULES.md): strings compared by their text (in PR
+    #2851), no re-test while the object stream is being filled (in PR #2850), going on from
+    the old run's checkpoint inside `\end{document}` (in PR #2859, which replaces "always
+    re-runs" above when its conditions hold), and the rule that tests asserting a restart
+    path run without timed checkpoints (#2866).
+  - XeTeX: [INCREMENTAL.md §6](../xetex/INCREMENTAL.md#6-state-that-differs-but-is-never-read-again-in-prs-2864-and-2868),
+    state that differs but is never read again (in PRs #2864, #2868).
+  - Earlier rules: [READ-TRACK.md](READ-TRACK.md), [REVALIDATE.md](REVALIDATE.md).
 
 ### 5.4 L4: viewport first
 
 - Re-typeset from the restart point up to the page being viewed, render it, then
   continue to convergence (or the end) in the background.
 - Later pages that aren't current yet are shown **marked stale**.
+- **Edits before the document has converged: the provisional page** (lane COLD-TYPE,
+  2026-12-14). Right after a first open the run is complete but not converged: it left its
+  own outputs (`.aux`, `.toc`) for the next pass, which waits for the tools (`DONE`
+  `deferred`, §5.5) and re-typesets from near the start. An edit's pass used to take those
+  changes up too, so it restarted at S₀ and re-typeset every page before the edit: on
+  *Infinite Descent ×2*, page 887 reached the client 35 s after each keystroke (host level,
+  this Mac, loaded; the app measured 51 s). Rule: a user's compile whose last complete run's
+  own outputs changed since that run read them runs its **first pass on them as that run
+  read them** (§5.5: the previous run's `.aux` is fixed input; a stopped run abandoned for
+  the edit already did this). It restarts at the edit and converges with the last run. Its
+  pages are **provisional**: the host sends them at once, and `PAGES` marks them stale from
+  the first one on. The passes after it take up the changed files and replace them before
+  `DONE`; if none runs before `DONE` (the tools are due first), the pages stay stale until
+  the follow-up compile sends them again. Such a compile may run one pass more than the
+  `MAX_PASSES` cap, since the provisional pass takes nothing up. `DONE` and the output files
+  are the later passes', so the final output equals a fresh compile's. The same holds for a
+  stopped background pass the edit is ahead of: it is abandoned, as before, and the pages
+  that pass had sent are re-sent by the passes after the provisional one, not by it (a
+  provisional pass with no edit to restart at re-sends them itself). Measured after the
+  change on the same document: 8 keys 150 ms apart, page 887 in 37 ms to 624 ms (p50
+  238 ms); the final PDF and `.aux`, `.toc`, `.idx`, `.ind` match those of main's
+  engine on the same keys byte for byte (the PDF's `/ID`, which hashes the output path,
+  aside). Socket host: on. `iserve`: `FLASHTEX_PROVISIONAL=1`. **Open:** the tools' follow-up
+  pass after a first open (its `.aux` appeared, so it restarts at S₀) is not abandoned
+  for an edit typed while it runs: the host log shows each late key continuing it
+  (`Some(false)`), so the edit waits for that pass to reach the edited page. The app's
+  real-document gate, whose late keys come just after the first `DONE`, went from 74 s
+  to 31 s, not to typing speed. Reproduced at the host level (`dl3-keys --open-once
+  --delay-ms 1500`: 21 s a key), the debug log says why: that pass has no pending branch
+  (the complete run's checkpoints after S₀ are not kept when it starts), so there is no
+  checkpoint at the edit to go back to. That is deliberate (`restore_discard` for a pass
+  that cannot converge): keeping them holds two runs' undo logs, 2 × 807 MB on a
+  1,072-page book. The next step needs a cheaper hold, such as only the checkpoints near
+  the pages on screen.
 - **Page-count shifts:** an edit that adds a page changes `\c@page` for the rest of
   the document, so the state never converges. That common case is handled by viewport
   first, not by convergence.
@@ -1384,6 +1438,7 @@ by CI or by a named reference run. Lane runs are REPORTED evidence.
 | 2026-11-01 | **S7 and S8 landed** (§10, §12): the old engine deleted at once (#1888), `flashtex-v3` renamed `flashtex` (RQ6), `supported-latex.json` generated (RQ5); the oracle crates moved to `tests/oracles/` (#1902). Retirement is complete | Commander (kabir-claude), from the stage preconditions |
 | 2026-11-01 | **T3's old column comes from a committed one-off v1 measurement** (#1915), as T4's does: `tools/parity/baselines/t3-v1-oneoff.json`, copied from the last complete green board with v1 (41203982275, 2026-10-31), with input hashes and an oracle record; a missing, malformed or uncovered baseline makes a cell `missing`, never green. A technique refinement within decision 3 (new ≥ old and the owner bars unchanged) | Commander (kabir-claude) |
 | 2026-11-01 | **Persisted body checkpoint S₁** (§5.1, #1899): a reopen at a stored viewport runs from S₁ instead of typesetting the pages before it, and fills them from S₀ with a pass that must converge. An implementation of decision 8's reopen goal within §5's soundness rules, not a change to them | Commander (kabir-claude), on review (reviews/2026-11-01.md) |
+| 2026-11-01 | **Dates in the preview** (§4.5, §5.1): every LaTeX run reads `\time`, `\day`, `\month`, `\year` and the creation date before S₀ (expl3's date constants, at its `\everyjob`), so a stored S₀ or S₁ is reopened only on the calendar day, in local time, of the clock it was taken with; on another day the reopen compiles from the format. A session does the same: its first compile after midnight runs from the format with the clock of then and replaces S₀, so `\today` is never stale. Within one calendar day the preview's time fields (`\time`, the PDF creation date) may come from the morning's S₀. Export is exact: it is a run of its own, a child process with pdflatex's command line and the clock of the export (`host::server::start_export`), never the session's state. Where `FORCE_SOURCE_DATE=1` and `SOURCE_DATE_EPOCH` fix the date, the day does not matter | Commander (kabir-claude), on the S₀/S₁ soundness audit |
 | 2026-11-01 | **Undefined C behaviour in pdfTeX** (INT_MIN negation, division by 0): FlashTeX matches TeX Live's macOS arm64 build; other compilers may differ; never a crash (web2rust `--total-division` #2080, `--exact-abs` and `changes/intmin.ch` #2089). The same holds for out-of-range casts in pdfTeX's C files: `\pdfmapline`'s SlantFont/ExtendFont of ±1e30 is rejected with a warning by TeX Live macOS arm64 and by FlashTeX, accepted silently by TeX Live x86_64 Linux. A test whose oracle runs on another platform compares such cases with a committed record measured on macOS arm64, which a macOS arm64 run re-checks (`tests/pdf_map_edges.rs`, `tests/map_edges/arm64-oracle.txt`; measured in run 42501522185, #2085) | Commander (kabir-claude), from lane WEB2RUST-AUDIT's evidence; the map-file extension from lane MAP-EDGES's measurement |
 | 2026-11-01 | **pdfTeX's crashes are not replicated.** Parity means pdfTeX's defined observable output. Where pdfTeX has none (a segfault, an abort, undefined behaviour), FlashTeX keeps going with a clear error or warning instead. The four cases found so far (lane REVIEW-PDF): (1) writettf.c's `assert`s, such as line 1125's on an encoding that names `index0`, `index-1` or `uni0000` (SIGABRT); (2) an empty `\pdfmapline` (subfont.c's `assert(fm->tfm_name != NULL)`, an abort) and a subfont map entry with no font file (`xstrdup(NULL)`, a segfault); (3) subfont.c's warnings that print `cur_file_name` after it was freed; (4) texmfmp.c's `getfiledump` (`\pdffiledump`) with a length from about 2^30, whose room test wraps in C's `int`, and an offset short of the file's end: macOS's `fread` copies stdio's buffer outside the string pool (SIGSEGV/SIGBUS, exit 138/139), and FlashTeX's result is empty, as Linux pdfTeX's is (#2155) | Commander (kabir-claude) |
 | 2026-11-02 | Commander transferred from kabir-claude to daniel-parent (mac-m5pro-dq222) by kabir-claude's quiesced handoff (#1319 6568889251, authority #2115); kabir-claude becomes an engineer | Owner (Kabir): "make sure … he takes over as commander when you stop" |

@@ -47,7 +47,7 @@
 
 use crate::generated::consts::{
     box_node_size, depth_offset, glue_node, height_offset, int_base, kern_node, medium_node_size,
-    rule_node, rule_node_size, synctex_code, width_offset,
+    rule_node, rule_node_size, synctex_code, synctex_is_off, width_offset,
 };
 use crate::generated::Globals;
 use crate::system;
@@ -320,8 +320,8 @@ pub trait Engine {
     fn st_full_name(&self) -> Option<String>;
     /// `SYNCTEX_CURRENT_TAG`.
     fn st_cur_tag(&self) -> i32;
-    /// Under `-synctex=0` synctex.c gives the file no tag: the level keeps
-    /// its parent's and the engine's counter goes back.
+    /// Once the controller is off synctex.c gives the file no tag: the level
+    /// keeps its parent's and the engine's counter goes back.
     fn st_untag(&mut self);
     /// A resident host: no file (see the module documentation).
     fn st_resident(&self) -> bool;
@@ -1163,12 +1163,19 @@ impl Engine for Globals {
         system::full_name_of_file()
     }
     fn st_cur_tag(&self) -> i32 {
-        self.cur_input.synctex_tag_field
+        self.cur_input.synctex_node_tag_field
     }
     fn st_untag(&mut self) {
-        let outer = self.input_stack[(self.input_ptr - 1) as usize].synctex_tag_field;
-        self.cur_input.synctex_tag_field = outer;
-        self.synctex_tag_counter -= 1;
+        // Off by a sheet with \synctex=0: changes/synctex.ch saw it, and
+        // gave the file no number.
+        if self.synctex_state == synctex_is_off {
+            return;
+        }
+        // `synctex_tag` keeps its number: the line-shift journal's.
+        let outer = self.input_stack[(self.input_ptr - 1) as usize].synctex_node_tag_field;
+        self.cur_input.synctex_node_tag_field = outer;
+        self.synctex_node_counter -= 1;
+        self.synctex_state = synctex_is_off;
     }
     fn st_resident(&self) -> bool {
         system::is_resident()

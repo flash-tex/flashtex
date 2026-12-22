@@ -180,6 +180,7 @@ struct EditorPane: View {
                 text: Binding(get: { model.activeText }, set: { t in PerfSignposts.interval("modelUpdate") { model.updateActiveText(t) } }),
                 selection: model.selection,
                 pendingEdit: model.pendingEdit,
+                documentID: model.editorDocumentIdentity, // a reload's reset is undoable, a switch's or an open's is not (#2744)
                 marks: model.editorMarks,
                 editorRevision: model.editorRevision,
                 projectIndexMetadata: model.completionMetadata,
@@ -221,7 +222,7 @@ struct EditorPane: View {
                 onExCommand: { command in // Vim `:` commands (VimMode.swift) mapped to the shell's own actions
                     switch command {
                     case .write: model.saveTexInteractive(); return nil
-                    case .writeQuit: model.saveTexInteractive(); return closeActiveDocument(discardingEdits: false)
+                    case .writeQuit: return model.writeQuit() // a member closes once its save landed (off the main thread)
                     case .quit(let force): return closeActiveDocument(discardingEdits: force)
                     case .edit(let path): Task { await model.openAndSwitch(path, role: .opened) { model.navigationNote = $0 } }; return nil
                     case .setNumber(let on): preferences.showLineNumbers = on; return nil
@@ -592,6 +593,9 @@ private struct StatusBreadcrumb: View {
     @Environment(ShellModel.self) var model
     @State private var items: [DocumentOutline.Item] = []
     @State private var chain: [DocumentOutline.Item] = []
+    /// The document a scan was started for (running or done): later
+    /// revisions of it wait for the typing to settle.
+    @State private var scannedPath: String?
 
     var body: some View {
         let _ = ViewBodyProbe.note("StatusBreadcrumb") // KeystrokeInvalidationTests
@@ -621,8 +625,14 @@ private struct StatusBreadcrumb: View {
         // zero-size children (IsolatedTask.swift), so a keystroke re-evaluates
         // those, not the breadcrumb or the status bar around it.
         .background(IsolatedTask(id: { "\(model.activePath)@\(model.chrome.editorRevision)" }) { _ in
-            if !items.isEmpty { try? await Task.sleep(for: .milliseconds(150)) }
+            // Only a document's first scan starts at once. Each scan holds the
+            // text it reads until it ends, and the editor reuses a text a few
+            // keys old as a later one's buffer only when nothing holds it
+            // (EditorTextShadow.Spares): keys typed during a first scan, or in
+            // a document with no sections (no items), each started another.
+            if !items.isEmpty || scannedPath == model.activePath { try? await Task.sleep(for: .milliseconds(150)) }
             guard !Task.isCancelled else { return }
+            scannedPath = model.activePath
             let scanned = await DocumentOutline.scanOffMain(model.activeText)
             guard !Task.isCancelled else { return }
             items = scanned

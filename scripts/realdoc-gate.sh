@@ -39,6 +39,9 @@ export INCR_BENCH_DIR="${INCR_BENCH_DIR:-/tmp/fth-realdoc}"
 # and passes only when N >= 1, nothing was skipped, nothing failed, every one of the N has a
 # "passed" line, and the stall gate itself is among them. Any failure is `failed`; anything else
 # (no summary, a skip, a missing gate test) is `notrun`. `--self-test` checks it on sample logs.
+# XCTest's "Test Case ... passed" line is looked for anywhere in a line, not only at its start:
+# the test's own prints are block-buffered on a pipe and can be cut mid-line around it (main's
+# runs 49408600463 and 49448298155 read a passed gate as "did not run" so).
 GATE_TEST=testTypingOnALatePageOfARealBookNeverStallsTheEditor
 app_verdict() {
   local log="$1" summary n skipped failures passed
@@ -48,9 +51,9 @@ app_verdict() {
   failures="$(sed -E 's/.* ([0-9]+) failures?$/\1/' <<<"$summary")"
   skipped=0
   [[ "$summary" == *skipped* ]] && skipped="$(sed -E 's/.*with ([0-9]+) tests? skipped.*/\1/' <<<"$summary")"
-  passed="$(grep -Ec "^Test Case '.*' passed" "$log" || true)"
+  passed="$({ grep -Eo "Test Case '-\[[^]]*\]' passed" "$log" || true; } | wc -l | tr -d ' ')"
   if (( failures > 0 )); then echo failed
-  elif (( n >= 1 && skipped == 0 && passed == n )) && grep -Eq "^Test Case '.*$GATE_TEST\]' passed" "$log"; then echo passed
+  elif (( n >= 1 && skipped == 0 && passed == n )) && grep -Eq "Test Case '-\[[^]]* $GATE_TEST\]' passed" "$log"; then echo passed
   else echo notrun
   fi
 }
@@ -72,8 +75,15 @@ app_verdict_self_test() {
     "	 Executed 1 test, with 0 failures (0 unexpected) in 0.1 (0.1) seconds"
   write build-error "error: compile command failed due to signal 6"
   write none-run "	 Executed 0 tests, with 0 failures (0 unexpected) in 0.0 (0.0) seconds"
+  # A print cut by XCTest's line (as in main's run 49448298155): the pass still counts.
+  write spliced "$(tc testTheHostedLimitsPassTheMeasuredNoiseAndFailTheFreeze passed)" \
+    "RealDocTyping late sample turn 227.0 ms (36 samples): 1x static FlashTeXMac.Eng$(tc "$GATE_TEST" passed)" \
+    "ineV3Mode.magicComment" "	 Executed 2 tests, with 0 failures (0 unexpected) in 75.1 (75.2) seconds"
+  write spliced-missing "$(tc testTheHostedLimitsPassTheMeasuredNoiseAndFailTheFreeze passed)" \
+    "RealDocTyping late sample turn 227.0 ms (36 samples): 1x static FlashTeXMac.Eng" \
+    "	 Executed 2 tests, with 0 failures (0 unexpected) in 75.1 (75.2) seconds"
   for want in two-pass:passed one-pass:passed gate-failed:failed limits-failed:failed gate-skipped:notrun \
-              gate-missing:notrun build-error:notrun none-run:notrun; do
+              gate-missing:notrun build-error:notrun none-run:notrun spliced:passed spliced-missing:notrun; do
     log="${want%%:*}"
     if [[ "$(app_verdict "$d/$log")" != "${want#*:}" ]]; then
       echo "realdoc-gate: self-test: $log gave $(app_verdict "$d/$log"), want ${want#*:}" >&2; bad=1
@@ -125,7 +135,8 @@ if [[ $APP == 1 ]]; then
     [[ $BUILD == 1 ]] && cargo build --release --locked -p flashtex-engine --bin flashtex-host
     export FLASHTEX_HOST="${CARGO_TARGET_DIR:-$ROOT/target}/release/flashtex-host"
   fi
-  export FLASHTEX_REALDOC_DIR="$INCR_BENCH_DIR/docs/infdesc-x2" FLASHTEX_REQUIRE_REALDOC=1 FLASHTEX_REQUIRE_HOST=1
+  # (PROBE: the late phase's longest main-thread sections in the log, beside its turns)
+  export FLASHTEX_REALDOC_DIR="$INCR_BENCH_DIR/docs/infdesc-x2" FLASHTEX_REQUIRE_REALDOC=1 FLASHTEX_REQUIRE_HOST=1 FLASHTEX_REALDOC_PROBE=1
   export FLASHTEX_V3_CACHE="${FLASHTEX_V3_CACHE:-$INCR_BENCH_DIR/v3-cache}"
   [[ $STRICT == 1 ]] || export FLASHTEX_REALDOC_STALL_MS="${FLASHTEX_REALDOC_STALL_MS:-100}"
   rm -rf "$FLASHTEX_V3_CACHE"; mkdir -p "$FLASHTEX_V3_CACHE"

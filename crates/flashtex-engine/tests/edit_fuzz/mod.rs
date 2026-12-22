@@ -299,6 +299,48 @@ pub fn resolve(view: &View, i: u32, root: &Path, out: &Path) -> Resolved {
     }
     fonts.sort();
     fonts.dedup();
+    // An image's key holds its file's identity (inode, device, ctime:
+    // 97d5c47273), which differs between the host's directory and the
+    // scratch copy, so the page's own hash does too: hash the page again
+    // with each image keyed by its IMAGE message without the key, its file
+    // by its place, and the file's bytes.
+    if page.items.iter().any(|it| matches!(it, Item::Image { .. })) {
+        let image_key = |id: u32| -> [u8; 32] {
+            let mut h = flashtex_display_list::sha256::Sha256::new();
+            let msg = view
+                .images
+                .iter()
+                .rev()
+                .find(|j| j.int_field("id") == Some(id as i64));
+            if let Some(Json::Obj(kv)) = msg {
+                for (k, v) in kv.iter().filter(|(k, _)| k != "key") {
+                    h.update(k.as_bytes());
+                    match (k.as_str(), v.as_str()) {
+                        ("file", Some(f)) => {
+                            let place = prefixes
+                                .iter()
+                                .find_map(|(pre, tag)| {
+                                    f.strip_prefix(pre.as_str()).map(|r| format!("{tag}{r}"))
+                                })
+                                .unwrap_or_else(|| f.to_string());
+                            h.update(place.as_bytes());
+                            h.update(&std::fs::read(f).unwrap_or_default());
+                        }
+                        _ => h.update(v.to_string().as_bytes()),
+                    }
+                }
+            }
+            h.finish()
+        };
+        let font_key = |f: u16| -> [u8; 32] {
+            bound
+                .get(&f)
+                .or_else(|| view.fonts.get(&f))
+                .copied()
+                .unwrap_or([0; 32])
+        };
+        page.hash = page.content_hash(&font_key, &image_key);
+    }
     Resolved {
         hash: page.hash,
         page,
@@ -311,8 +353,22 @@ pub fn resolve(view: &View, i: u32, root: &Path, out: &Path) -> Resolved {
 /// What differs between two resolved pages (the first difference).
 pub fn describe_difference(a: &Resolved, b: &Resolved) -> String {
     if a.hash != b.hash {
+        // (the first item that differs, when one does)
+        let at = a
+            .page
+            .items
+            .iter()
+            .zip(&b.page.items)
+            .position(|(x, y)| x != y);
+        let item = match at {
+            Some(k) => format!(": item {k} {:?} vs {:?}", a.page.items[k], b.page.items[k]),
+            None if a.page.items.len() != b.page.items.len() => {
+                format!(": {} items vs {}", a.page.items.len(), b.page.items.len())
+            }
+            None => String::new(),
+        };
         return format!(
-            "content hash {:02x?}.. vs {:02x?}..",
+            "content hash {:02x?}.. vs {:02x?}..{item}",
             &a.hash[..4],
             &b.hash[..4]
         );
@@ -383,6 +439,17 @@ pub fn describe_difference(a: &Resolved, b: &Resolved) -> String {
 // FLASHTEX_FUZZ_TRACE prints each step with its compile's mode.
 // ---------------------------------------------------------------------------
 
+/// The output directory of side `side` (`a`, `b`, `c`): `<side>/out`, or
+/// with FLASHTEX_FUZZ_INPLACE the project directory itself (a `\write18`
+/// tool, imakeidx's makeindex, finds the `.idx` there).
+fn outdir(side: &str) -> String {
+    if std::env::var_os("FLASHTEX_FUZZ_INPLACE").is_some() || IN_PLACE.with(|c| c.get()) {
+        format!("{side}/proj")
+    } else {
+        format!("{side}/out")
+    }
+}
+
 /// A host under the fuzz.
 pub trait FuzzHost {
     /// A host running (it stops when the box is dropped) and its socket;
@@ -395,12 +462,18 @@ pub trait FuzzHost {
     fn scratch(&self, proj: &Path, out: &Path, main: &str, tools: bool) -> CompileRequest;
 }
 
-/// A directory of this process's own, `$TMPDIR/<prefix>-<pid>-<nanos>`.
+/// A directory of this process's own, `$TMPDIR/<prefix>-<pid>-<nanos>-<n>`.
+/// (`n` counts the calls: two replay tests on parallel threads asked in
+/// the same microsecond, macOS's clock resolution, got the same directory,
+/// and the second one's `remove_dir_all` took the first's files: "step 1:
+/// 7 pages, a scratch compile 0")
 fn fresh_dir(prefix: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()))
+    std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{n}", std::process::id()))
 }
 
 /// xorshift64*: the sequences are the seed's, on every machine.
@@ -992,6 +1065,17 @@ fn fuzz_step(
             return s;
         }
     }
+    // FLASHTEX_FUZZ_BIAS: a third of the steps from the kinds that broke
+    // things lately (recoverable errors, files gone and back, tikz, beamer
+    // overlays, index terms; lane fuzz-2)
+    if std::env::var_os("FLASHTEX_FUZZ_BIAS").is_some() {
+        if let Some(s) = fuzz_bias_step(rng, texts, main, fi, done, labels, wire) {
+            if let FuzzStep::Splice { at, .. } = &s {
+                *last = Some((fi, *at));
+            }
+            return s;
+        }
+    }
     let (file, text) = &texts[fi];
     // the `.bib` keys, for citations
     let keys: Vec<String> = texts
@@ -1224,6 +1308,165 @@ fn fuzz_step(
     s
 }
 
+thread_local! {
+    /// FLASHTEX_FUZZ_BIAS: the last step took a source file away; the next
+    /// puts it back, often (a `git checkout` of another branch and back).
+    static GONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// FLASHTEX_FUZZ_BIAS's steps, a third of the time (`None`: not this time,
+/// or nowhere to make one): a file taken away put back; a recoverable error
+/// typed (an undefined control sequence, a `^` outside math, a stray `}`)
+/// or taken out; a source file taken away; a tikz coordinate changed; a
+/// beamer `\pause`, overlay or frame; an index term changed.
+fn fuzz_bias_step(
+    rng: &mut Rng,
+    texts: &[(String, String)],
+    main: &str,
+    fi: usize,
+    done: usize,
+    labels: &mut usize,
+    wire: bool,
+) -> Option<FuzzStep> {
+    if GONE.with(|g| g.replace(false)) && done >= 2 && rng.chance(70) {
+        return Some(FuzzStep::Revert { to: done - 2 });
+    }
+    // (FLASHTEX_FUZZ_BIAS=<percent>: how often; 35 by default)
+    let pct = std::env::var("FLASHTEX_FUZZ_BIAS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(35);
+    if !rng.chance(pct) {
+        return None;
+    }
+    let (file, text) = &texts[fi];
+    if file.ends_with(".bib") {
+        return None;
+    }
+    let body = if file == main {
+        text.find("\\begin{document}").map_or(0, |i| i + 16)
+    } else {
+        0
+    };
+    let end = text.find("\\end{document}").unwrap_or(text.len());
+    let step = |at: usize, delete: usize, insert: String| FuzzStep::Splice {
+        file: file.clone(),
+        at,
+        delete,
+        insert,
+        wire,
+    };
+    let pick = |rng: &mut Rng, v: &[usize]| -> Option<usize> {
+        (!v.is_empty()).then(|| v[rng.below(v.len())])
+    };
+    let b = text.as_bytes();
+    let word_starts: Vec<usize> = (body.max(1)..end)
+        .filter(|&i| b[i].is_ascii_alphabetic() && b[i - 1] == b' ')
+        .collect();
+    match rng.below(100) {
+        // a recoverable error typed
+        k if k < 25 => {
+            let errs = ["\\fuzzundef ", "^2 ", "}"];
+            let e = errs[rng.below(errs.len())];
+            let at = pick(rng, &word_starts)?;
+            Some(step(at, 0, e.into()))
+        }
+        // one taken out
+        k if k < 38 => {
+            let found: Vec<(usize, usize)> = ["\\fuzzundef ", "^2 "]
+                .iter()
+                .flat_map(|e| text.match_indices(e).map(|(i, m)| (i, m.len())))
+                .collect();
+            let (a, n) = *found.get(rng.below(found.len().max(1)))?;
+            Some(step(a, n, String::new()))
+        }
+        // a source file taken away (the next step puts it back, often)
+        k if k < 52 => {
+            let others: Vec<&String> = texts
+                .iter()
+                .map(|(f, _)| f)
+                .filter(|f| *f != main && f.ends_with(".tex"))
+                .collect();
+            let f = others.get(rng.below(others.len().max(1)))?;
+            GONE.with(|g| g.set(true));
+            Some(FuzzStep::Files {
+                write: vec![((*f).clone(), None)],
+                splices: vec![],
+            })
+        }
+        // a tikz coordinate or number changed
+        k if k < 68 => {
+            let digits: Vec<usize> = text
+                .match_indices("\\begin{tikzpicture}")
+                .flat_map(|(a, _)| {
+                    let e = a + text[a..].find("\\end{tikzpicture}").unwrap_or(0);
+                    (a..e).filter(|&i| b[i].is_ascii_digit())
+                })
+                .collect();
+            let at = pick(rng, &digits)?;
+            Some(step(at, 1, format!("{}", 1 + rng.below(9))))
+        }
+        // beamer: a \pause, an overlay changed, a frame added
+        k if k < 84 => {
+            let frames: Vec<usize> = text
+                .match_indices("\\begin{frame}")
+                .map(|(i, _)| i)
+                .filter(|&i| i >= body && i < end)
+                .collect();
+            if frames.is_empty() {
+                return None;
+            }
+            match rng.below(3) {
+                0 => {
+                    let overlays: Vec<usize> = text
+                        .match_indices("<")
+                        .map(|(i, _)| i + 1)
+                        .filter(|&i| i < end && b.get(i).is_some_and(u8::is_ascii_digit))
+                        .collect();
+                    let at = pick(rng, &overlays)?;
+                    Some(step(at, 1, format!("{}", 1 + rng.below(4))))
+                }
+                1 => {
+                    let at = pick(rng, &word_starts)?;
+                    Some(step(at, 0, "\\pause ".into()))
+                }
+                _ => {
+                    *labels += 1;
+                    let at = pick(rng, &frames)?;
+                    Some(step(
+                        at,
+                        0,
+                        format!(
+                            "\\begin{{frame}}{{Fuzz {n}}}\\label{{fzf{n}}}\nA new frame \\pause with \
+                             two steps.\n\\end{{frame}}\n",
+                            n = *labels
+                        ),
+                    ))
+                }
+            }
+        }
+        // an index term changed, or one added
+        _ => {
+            let terms: Vec<usize> = text
+                .match_indices("\\index{")
+                .map(|(i, _)| i + 7)
+                .filter(|&i| i < end)
+                .collect();
+            let t = pick(rng, &terms)?;
+            if rng.chance(50) {
+                Some(step(
+                    t,
+                    0,
+                    format!("{}", (b'a' + rng.below(26) as u8) as char),
+                ))
+            } else {
+                let at = pick(rng, &word_starts)?;
+                Some(step(at, 0, "\\index{fuzz term}".into()))
+            }
+        }
+    }
+}
+
 /// A fontspec or unicode-math document's own edits: non-ASCII text typed
 /// into a word or after one, a non-ASCII character taken out, a font's
 /// options changed (`\setmainfont{..}[..]` and its kin, in the preamble or
@@ -1422,9 +1665,20 @@ fn fuzz_log(log: &[u8], from: &Path, to: &Path) -> String {
 /// The document runs external tools (a `.bib`, `\makeindex`): its compiles
 /// ask for them (`external_tools: auto`), as the app does.
 fn fuzz_tools(proj: &Path, main: &str) -> bool {
+    // (FLASHTEX_FUZZ_TOOLS=0: none, as for imakeidx, which runs makeindex
+    // itself, so that the steps may interleave)
+    if let Ok(v) = std::env::var("FLASHTEX_FUZZ_TOOLS") {
+        return v != "0";
+    }
     fuzz_sources(proj, main).iter().any(|f| {
         f.ends_with(".bib")
-            || std::fs::read_to_string(proj.join(f)).is_ok_and(|t| t.contains("\\makeindex"))
+            || std::fs::read_to_string(proj.join(f)).is_ok_and(|t| {
+                // (imakeidx runs makeindex itself, through `\write18`, as
+                // the makeindex-write18-tikz fixture does)
+                t.contains("\\makeindex")
+                    && !t.contains("{imakeidx}")
+                    && !t.contains("\\write18{makeindex")
+            })
     })
 }
 
@@ -1481,20 +1735,108 @@ fn fuzz_compare(
     main: &str,
     tools: bool,
 ) -> Result<(), String> {
-    let (proj, out) = (base.join("a/proj"), base.join("a/out"));
+    // (a document whose `.aux` never settles -- tikzmark's positions that
+    // move the picture they mark -- stops its passes where they repeat, so
+    // what it ends with depends on the `.aux` it started from: a scratch
+    // compile from the output directory as the compile found it, `pre`, is
+    // the one to match when the one from its end differs)
+    // (and a compile that stops on a fatal error after one in flight that
+    // read the same text -- the step's file saved while it ran -- and
+    // stopped there too: the second finds the `.aux` the first cut short,
+    // as a scratch run after the first would, not `pre`)
+    let r = fuzz_compare_from(host, sock, view, base, main, tools, StartFrom::Auto);
+    if r.is_err() && base.join("pre").is_dir() {
+        for from in [StartFrom::Pre, StartFrom::End, StartFrom::Mid] {
+            match fuzz_compare_from(host, sock, view, base, main, tools, from) {
+                Ok(()) => return Ok(()),
+                Err(e) if std::env::var_os("FLASHTEX_FUZZ_TRACE").is_some() => {
+                    let e = &e[..e.len().min(300)];
+                    let name = match from {
+                        StartFrom::Pre => "pre",
+                        StartFrom::Mid => "mid",
+                        _ => "the end",
+                    };
+                    eprintln!("edit fuzz:   from {name}: {e}");
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    r
+}
+
+/// The output directory a scratch compile in [`fuzz_compare`] starts from.
+#[derive(Clone, Copy, PartialEq)]
+enum StartFrom {
+    /// `pre` after a fatal error, else as the compile left it.
+    Auto,
+    /// `pre`, the output directory as the compile found it.
+    Pre,
+    /// As the compile left it.
+    End,
+    /// `mid`, as a stopped compile before it left it.
+    Mid,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fuzz_compare_from(
+    host: &dyn FuzzHost,
+    sock: &Path,
+    view: &View,
+    base: &Path,
+    main: &str,
+    tools: bool,
+    from: StartFrom,
+) -> Result<(), String> {
+    let (proj, out) = (base.join("a/proj"), base.join(outdir("a")));
     let (proj, out) = (proj.as_path(), out.as_path());
     // (`b` and `c` by turns: the scratch host holds one document, so a
     // directory other than the last one's compiles cold)
-    static TURN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let copy = if TURN.fetch_xor(true, std::sync::atomic::Ordering::Relaxed) {
+    // (by thread: replays on parallel threads each have their own scratch
+    // host)
+    thread_local! {
+        static TURN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let copy = if TURN.with(|t| t.replace(!t.get())) {
         "c"
     } else {
         "b"
     };
-    let (p2, o2) = (base.join(copy).join("proj"), base.join(copy).join("out"));
+    let (p2, o2) = (base.join(copy).join("proj"), base.join(outdir(copy)));
     let _ = std::fs::remove_dir_all(base.join(copy));
     copy_dir(proj, &p2);
     copy_dir(out, &o2);
+    // (a compile that stopped on a fatal error runs no further pass, as
+    // latexmk stops after a run with errors (#2815): the files it cut short
+    // are not read again, so the scratch compile starts from the output
+    // directory as the compile found it, `pre`)
+    let fatal = std::fs::read(out.join(format!(
+        "{}.log",
+        Path::new(main).file_stem().unwrap().to_string_lossy()
+    )))
+    .is_ok_and(|l| {
+        const LINE: &[u8] = b"==> Fatal error occurred, no output PDF file produced!";
+        l.windows(LINE.len()).any(|w| w == LINE)
+    });
+    let snap = if from == StartFrom::Mid { "mid" } else { "pre" };
+    if ((fatal && from == StartFrom::Auto) || from == StartFrom::Pre || from == StartFrom::Mid)
+        && base.join(snap).is_dir()
+    {
+        let _ = std::fs::remove_dir_all(&o2);
+        copy_dir(&base.join(snap), &o2);
+        // (FLASHTEX_FUZZ_INPLACE: the sources as they are now, and none
+        // that is gone since)
+        if o2 == p2 {
+            for f in fuzz_sources(&p2, main) {
+                if !proj.join(&f).is_file() {
+                    let _ = std::fs::remove_file(p2.join(&f));
+                }
+            }
+            for f in fuzz_sources(proj, main) {
+                let _ = std::fs::copy(proj.join(&f), p2.join(&f));
+            }
+        }
+    }
     let stem = Path::new(main)
         .file_stem()
         .unwrap()
@@ -1535,13 +1877,22 @@ fn fuzz_compare(
             "the scratch compile was not {want} ({mode}): {}",
             so.done
         );
-        if sv.count != view.count {
+        // (a run that stopped on a fatal error has no PDF, and its DONE
+        // keeps the pages the client showed, or the ones it sent if more,
+        // #2218: the pages it sent must be the scratch compile's, and the
+        // old ones after them stay -- a scratch compile has none)
+        let no_pdf = so.done.str_field("status") == Some("error")
+            && std::fs::read(o2.join(format!("{stem}.log"))).is_ok_and(|l| {
+                const LINE: &[u8] = b"==> Fatal error occurred, no output PDF file produced!";
+                l.windows(LINE.len()).any(|w| w == LINE)
+            });
+        if sv.count != view.count && !(no_pdf && view.count > sv.count) {
             return Err(format!(
                 "{} pages, a scratch compile {}",
                 view.count, sv.count
             ));
         }
-        for i in 0..view.count as u32 {
+        for i in 0..sv.count as u32 {
             if !view.pages.contains_key(&i) {
                 return Err(format!("page {i} missing"));
             }
@@ -1564,7 +1915,12 @@ fn fuzz_compare(
                 &base.join("a"),
             ),
         );
-        if mine != theirs {
+        // (main memory exhausted on both sides: where it runs out depends on
+        // where the run's nodes lie, which a convergence need not keep --
+        // free memory is not compared and the node graphs only up to
+        // isomorphism, DESIGN.md §5.3)
+        const FULL: &str = "TeX capacity exceeded, sorry [main memory size=";
+        if mine != theirs && !(mine.contains(FULL) && theirs.contains(FULL)) {
             let k = mine
                 .lines()
                 .zip(theirs.lines())
@@ -1619,7 +1975,7 @@ fn fuzz_replay(
     let _ = std::fs::remove_dir_all(&base);
     // (the host's directories under `a`, the scratch compile's copies under
     // `b`: the same length, so that the logs wrap alike, `fuzz_log`)
-    let (proj, out) = (base.join("a/proj"), base.join("a/out"));
+    let (proj, out) = (base.join("a/proj"), base.join(outdir("a")));
     copy_dir(src, &proj);
     std::fs::create_dir_all(&out).unwrap();
     let host = fh.start(&format!("fz{tag}"), false);
@@ -1679,11 +2035,20 @@ fn fuzz_replay(
         // pages), as fast typing sends them: the first is stopped or runs
         // out, and only the second is compared (not with tools: a cycle's
         // follow-up compiles would interleave too)
-        let interleave = std::env::var_os("FLASHTEX_FUZZ_INTERLEAVE").is_some() && !tools;
+        let interleave = (std::env::var_os("FLASHTEX_FUZZ_INTERLEAVE").is_some()
+            || INTERLEAVE.with(|c| c.get()))
+            && !tools;
         let wire_at = |k: usize| matches!(steps.get(k), Some(FuzzStep::Splice { wire: true, .. }));
         let mut in_flight = false;
+        // (the first message of a compile in flight, already read)
+        let mut started = None;
         for (k, s) in steps.iter().enumerate() {
             id += 1;
+            // (kept for the compile after one in flight: `fuzz_compare`)
+            if !in_flight {
+                let _ = std::fs::remove_dir_all(base.join("pre"));
+                let _ = std::fs::remove_dir_all(base.join("mid"));
+            }
             let mut r = request(id);
             match s {
                 FuzzStep::Splice {
@@ -1715,7 +2080,7 @@ fn fuzz_replay(
                     } else {
                         let mut t = text.clone();
                         t.replace_range(at..end, insert);
-                        std::fs::write(proj.join(file), t).unwrap();
+                        save(&proj.join(file), &t);
                     }
                 }
                 FuzzStep::Revert { to } => {
@@ -1726,13 +2091,13 @@ fn fuzz_replay(
                         }
                     }
                     for (f, t) in snap {
-                        std::fs::write(proj.join(f), t).unwrap();
+                        save(&proj.join(f), t);
                     }
                 }
                 FuzzStep::Files { write, splices } => {
                     for (f, t) in write {
                         match t {
-                            Some(t) => std::fs::write(proj.join(f), t).unwrap(),
+                            Some(t) => save(&proj.join(f), t),
                             None => {
                                 let _ = std::fs::remove_file(proj.join(f));
                             }
@@ -1750,14 +2115,39 @@ fn fuzz_replay(
                         }
                         let mut t = text.clone();
                         t.replace_range(at..end, ins);
-                        std::fs::write(proj.join(f), t).unwrap();
+                        save(&proj.join(f), &t);
                     }
                 }
             }
-            if interleave && !in_flight && wire_at(k) && wire_at(k + 1) && k % 5 != 4 {
+            // (the next may be a change on disk, as a file saved while a
+            // compile runs: the stopped run's inputs, #2611)
+            let next_ok = match steps.get(k + 1) {
+                Some(FuzzStep::Splice { wire: true, .. }) => true,
+                Some(FuzzStep::Splice { .. } | FuzzStep::Files { .. }) => k % 2 == 0,
+                _ => false,
+            };
+            if interleave && !in_flight && wire_at(k) && next_ok && k % 5 != 4 {
+                // (the output directory as the first finds it: the one the
+                // second starts from too, whatever the stopped first wrote,
+                // for a second that stops on a fatal error)
+                copy_dir(&out, &base.join("pre"));
                 c.compile(&r).unwrap();
                 // (0-2 of its pages, or its DONE, before the next is sent)
                 let n = k % 3;
+                // (with none, its first message, STARTED, which the host
+                // sends once it has made the edits: the next step's file
+                // saved before that raced with them, "edit outside the
+                // file")
+                // (a TOOL message the compile before sent after its DONE,
+                // `settled`, may come first: not this one's STARTED)
+                if n == 0 {
+                    started = loop {
+                        match c.next_event().unwrap().expect("host closed the connection") {
+                            Event::Tool(_) => continue,
+                            ev => break Some(ev),
+                        }
+                    };
+                }
                 let done = (n > 0)
                     .then(|| receive_until(&mut c, &mut view, None, Some(n)))
                     .flatten();
@@ -1777,12 +2167,23 @@ fn fuzz_replay(
             let (mode, o, ran) = if std::mem::take(&mut in_flight) {
                 c.compile(&r).unwrap();
                 // the first's messages to its DONE (stopped or not), then this one's
-                let first = receive(&mut c, &mut view, None);
+                let first = receive(&mut c, &mut view, started.take());
+                // (the output directory as the stopped first left it, for a
+                // second that stops on a fatal error: it reads the `.aux`
+                // and `.nav` the first cut short, as a scratch run after an
+                // interrupted one would; taken as the second starts, so
+                // only near that)
+                let _ = std::fs::remove_dir_all(base.join("mid"));
+                copy_dir(&out, &base.join("mid"));
                 let st = first.done.str_field("status").unwrap_or("?").to_string();
                 let o = receive(&mut c, &mut view, None);
                 let mode = format!("{}+after-{st}", o.done.str_field("mode").unwrap_or("?"));
                 (mode, o, 0)
             } else {
+                // (the output directory as this compile finds it, for a
+                // compile that stops on a fatal error: `fuzz_compare`)
+                let _ = std::fs::remove_dir_all(base.join("pre"));
+                copy_dir(&out, &base.join("pre"));
                 fuzz_cycle(&mut c, &mut view, &r, tools)
             };
             // FLASHTEX_FUZZ_TRACE: each step, its compile's mode and status
@@ -1889,8 +2290,41 @@ fn parse_steps(text: &str) -> Vec<FuzzStep> {
         .filter(|l| !l.trim().is_empty())
         .map(|l| {
             let j = Json::parse(l).unwrap();
+            let arr = |k: &str| match j.get(k) {
+                Some(Json::Arr(v)) => v.clone(),
+                _ => vec![],
+            };
             match j.int_field("revert") {
                 Some(to) => FuzzStep::Revert { to: to as usize },
+                // {"write":[[name, text or null]..],"splices":[[file,at,delete,insert]..]}
+                None if j.get("write").is_some() || j.get("splices").is_some() => {
+                    let item = |v: &Json, i: usize| match v {
+                        Json::Arr(a) => a.get(i).cloned(),
+                        _ => None,
+                    };
+                    FuzzStep::Files {
+                        write: arr("write")
+                            .iter()
+                            .map(|w| {
+                                (
+                                    item(w, 0).unwrap().as_str().unwrap().to_string(),
+                                    item(w, 1).and_then(|t| t.as_str().map(str::to_string)),
+                                )
+                            })
+                            .collect(),
+                        splices: arr("splices")
+                            .iter()
+                            .map(|w| {
+                                (
+                                    item(w, 0).unwrap().as_str().unwrap().to_string(),
+                                    item(w, 1).unwrap().as_i64().unwrap() as usize,
+                                    item(w, 2).unwrap().as_i64().unwrap() as usize,
+                                    item(w, 3).unwrap().as_str().unwrap().to_string(),
+                                )
+                            })
+                            .collect(),
+                    }
+                }
                 None => FuzzStep::Splice {
                     file: j.str_field("file").unwrap().to_string(),
                     at: j.int_field("at").unwrap() as usize,
@@ -1910,6 +2344,60 @@ pub fn replay(fh: &dyn FuzzHost, src: &Path, main: &str, steps: &str) -> Result<
     fuzz_replay(fh, src, main, &parse_steps(steps), "replay")
         .map(|_| ())
         .map_err(|(at, why)| format!("step {at}: {why}"))
+}
+
+/// Saves `text` as editors do, a new file renamed over the old: an
+/// interleaved step saves a file while the host may be applying the edit
+/// before it to that file, and `fs::write` empties the file first (the host,
+/// reading it then, refused the edit as outside the file).
+fn save(path: &Path, text: &str) {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".saving");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, text).unwrap();
+    std::fs::rename(&tmp, path).unwrap();
+}
+
+thread_local! {
+    /// FLASHTEX_FUZZ_INTERLEAVE for this thread's replays ([`replay_interleaved`]).
+    static INTERLEAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    /// FLASHTEX_FUZZ_INPLACE for this thread's replays ([`replay_interleaved_in_place`]).
+    static IN_PLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`replay_interleaved`] with the output directory the project's own
+/// (FLASHTEX_FUZZ_INPLACE): the `.aux` and `.toc` beside the sources.
+pub fn replay_interleaved_in_place(
+    fh: &dyn FuzzHost,
+    src: &Path,
+    main: &str,
+    steps: &str,
+) -> Result<(), String> {
+    IN_PLACE.with(|c| c.set(true));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        replay_interleaved(fh, src, main, steps)
+    }));
+    IN_PLACE.with(|c| c.set(false));
+    r.unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
+/// [`replay`] as FLASHTEX_FUZZ_INTERLEAVE replays: most COMPILEs followed
+/// by another sent before their DONE.
+pub fn replay_interleaved(
+    fh: &dyn FuzzHost,
+    src: &Path,
+    main: &str,
+    steps: &str,
+) -> Result<(), String> {
+    INTERLEAVE.with(|c| c.set(true));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        replay(fh, src, main, steps)
+    }));
+    INTERLEAVE.with(|c| c.set(false));
+    r.unwrap_or_else(|e| std::panic::resume_unwind(e))
 }
 
 /// The fuzz on `fh`: the documents of FLASHTEX_FUZZ_DOCS (or `defaults`),

@@ -27,12 +27,16 @@ struct WordCountStatusItem: View {
                 .environment(model)
         }
         // The debounced/background rescan is scheduled from here, not from
-        // ShellModel, so this feature stays confined to this one view.
-        .task(id: model.activePath) { model.wordCount.scheduleUpdate(documents: model.documents) }
+        // ShellModel, so this feature stays confined to this one view. It
+        // counts the entry and every file it includes, open or not (#2797):
+        // the open tabs only seed the scan with their unsaved buffers.
+        .task(id: model.activePath) { scheduleCount() }
         // Throttled (ShellChrome; the scan is debounced anyway), and read in a
         // zero-size child so the revision does not re-evaluate this item.
-        .background(IsolatedOnChange(of: { model.chrome.editorRevision }) { _ in model.wordCount.scheduleUpdate(documents: model.documents) })
-        .onChange(of: model.documentCount) { _, _ in model.wordCount.scheduleUpdate(documents: model.documents) }
+        .background(IsolatedOnChange(of: { model.chrome.editorRevision }) { _ in scheduleCount() })
+        .onChange(of: model.documentCount) { _, _ in scheduleCount() }
+        // The include tree changed (a file was created, moved or included).
+        .background(IsolatedOnChange(of: { model.chrome.closure.paths }) { _ in scheduleCount() })
         // A long selection is counted in the background; read in a zero-size
         // child so a caret move without a selection costs this item nothing.
         .background(IsolatedOnChange(of: { SelectionKey(path: model.activePath, location: model.caretUTF16,
@@ -40,6 +44,11 @@ struct WordCountStatusItem: View {
             model.wordCount.scheduleSelectionCount(text: model.activeText, path: key.path,
                                                    range: NSRange(location: key.location, length: key.length), revision: key.revision)
         })
+    }
+
+    /// The texts are read when the debounce fires, not now (`WordCountModel.schedule`).
+    private func scheduleCount() {
+        model.wordCount.scheduleUpdate(project: { [weak model] in model?.project.discoveryInputs() })
     }
 
     /// The selection's count: a short selection counted here, a long one
@@ -61,14 +70,16 @@ struct WordCountStatusItem: View {
 
     private var helpText: String {
         if model.wordCount.total?.totalWords == nil { return "Counting words…" }
-        return "Word count across \(model.documentCount == 1 ? "this document" : "\(model.documentCount) open documents") — click for the breakdown by section"
+        let files = model.wordCount.documentCount ?? 1
+        return "Word count across \(files <= 1 ? "this document" : "the entry file and the \(files - 1) file\(files == 2 ? "" : "s") it includes") — click for the breakdown by section"
     }
 }
 
 /// The per-section breakdown popover: total counts (body/header/caption
-/// words, math blocks), then one row per heading in document order. A
-/// document-set with more than one open file groups rows under a path
-/// header (`SectionBreakdown.documentPath`); a single document does not.
+/// words, math blocks), then one row per heading in document order: the
+/// entry's, then each included file's in reading order. A project of more
+/// than one file labels rows with their path
+/// (`SectionBreakdown.documentPath`); a single document does not.
 struct WordCountPopover: View {
     @Environment(ShellModel.self) var model
 

@@ -283,6 +283,20 @@ pub fn shading(resources: &[u8], name: &[u8]) -> Option<Vec<u8>> {
     carried(sh).then(|| resources[range.clone()].to_vec())
 }
 
+/// Whether `annot`, an annotation dictionary as `\pdfannot` writes it (the
+/// inside of the dictionary, pdfTeX adding `/Type /Annot` and `/Rect`), is
+/// a link annotation: its own `/Subtype` is `/Link` (ISO 32000-1 §12.5.6.5).
+/// A `/Subtype` in a nested dictionary does not count; nor does a
+/// dictionary this cannot read.
+pub fn is_link_annot(annot: &[u8]) -> bool {
+    let mut p = P { s: annot, i: 0 };
+    let Some(top) = p.entries(0) else {
+        return false;
+    };
+    p.skip();
+    p.i == annot.len() && matches!(get(&top, b"Subtype"), Some(V::Name(n)) if n == b"Link")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,6 +348,36 @@ mod tests {
             "",
         ] {
             assert_eq!(shading(r.as_bytes(), b"Sh"), None, "{r}");
+        }
+    }
+
+    /// `\pdfannot`'s dictionaries: a link is one whose own `/Subtype` is
+    /// `/Link`, however the tokens space it (#2589).
+    #[test]
+    fn a_link_annotation_is_one_whose_subtype_is_link() {
+        for d in [
+            // ocgx2's \toggleocgs, through l3pdf's \pbs_pdfannot:nnnn
+            "/Subtype/Link /Border [0 0 0] /A <</S/SetOCGState /State [/Toggle 12 0 R]>>",
+            "/Subtype /Link /A << /S /URI /URI (http://x.org/a\\)b) >>",
+            "/A<</S/URI/URI(http://x.org)>>/Subtype/Link",
+            "  /Subtype\n/Link /Contents <4C696E6B> % a comment\n",
+        ] {
+            assert!(is_link_annot(d.as_bytes()), "{d}");
+        }
+        for d in [
+            "/Subtype/Text /Contents (a note)",
+            "/Subtype/Widget /FT/Btn /A <</S/JavaScript /JS (x)>>",
+            "/Subtype/LinkX",
+            "/Subtype (Link)",
+            // only a nested dictionary's subtype
+            "/Subtype/Popup /Parent << /Subtype /Link >>",
+            "/MK << /Subtype /Link >>",
+            // what this cannot read
+            "/Subtype/Link >> /Extra",
+            "/Subtype/Link {",
+            "",
+        ] {
+            assert!(!is_link_annot(d.as_bytes()), "{d}");
         }
     }
 }

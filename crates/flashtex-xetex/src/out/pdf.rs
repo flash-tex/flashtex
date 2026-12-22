@@ -116,6 +116,14 @@ struct Writer<'a> {
     /// For a native font with CID-keyed CFF outlines: each glyph id's CID
     /// (the font's charset), which the content stream writes as the code.
     cids: BTreeMap<u16, BTreeMap<u16, u16>>,
+    /// For a `Type1C` font: its subset and `BaseFont`, made before any font
+    /// is written because it drops codes from `used` that the encodings
+    /// the fonts share then leave out (`pdf_close_fonts` loads every font
+    /// before it completes the encodings).
+    /// (With the codes the pages use, for the ToUnicode of the CFF's own
+    /// encoding, made before.)
+    #[allow(clippy::type_complexity)]
+    type1c: BTreeMap<u16, Result<(super::cffsimple::Subset, String, BTreeSet<u16>), String>>,
     /// The Adobe Glyph List, as xdvipdfmx loads it (`agl_init_map`), read
     /// when a font first needs a glyph name's text (a resident engine's
     /// runs share it: `FontCache::agl`).
@@ -165,6 +173,7 @@ impl<'a> Writer<'a> {
             encodings: BTreeMap::new(),
             page_group: Vec::new(),
             cids: BTreeMap::new(),
+            type1c: BTreeMap::new(),
             agl: None,
             faces: HashMap::new(),
             warnings: Vec::new(),
@@ -312,6 +321,41 @@ impl<'a> Writer<'a> {
             }
         }
         self.used = all_used;
+        let ids: Vec<u16> = self.used.keys().copied().collect();
+        for id in ids {
+            let Some(r) = doc.fonts.resource(id) else {
+                continue;
+            };
+            let ResKind::Type1C {
+                ps_name, encoding, ..
+            } = &r.kind
+            else {
+                continue;
+            };
+            let used = self.used.get(&id).cloned().unwrap_or_default();
+            let mut codes = [false; 256];
+            for &c in &used {
+                if let Some(u) = codes.get_mut(c as usize) {
+                    *u = true;
+                }
+            }
+            let base = format!("{}+{ps_name}", subset_tag(ps_name, &used));
+            let made = super::cffsimple::open(&r.program, 0)
+                .ok_or_else(|| format!("{ps_name}: not a CFF font"))
+                .and_then(|(cff, _)| {
+                    super::cffsimple::subset(cff, encoding, &codes, base.as_bytes())
+                        .map_err(|e| format!("{ps_name}: {e}"))
+                });
+            if let Ok(s) = &made {
+                let kept: BTreeSet<u16> = used
+                    .iter()
+                    .copied()
+                    .filter(|&c| c > 255 || s.used[c as usize])
+                    .collect();
+                self.used.insert(id, kept);
+            }
+            self.type1c.insert(id, made.map(|s| (s, base, used)));
+        }
         for i in 0..doc.pages.len() {
             self.page(i)?;
         }
@@ -797,9 +841,11 @@ impl<'a> Writer<'a> {
                     let fr = doc.fonts.resource(*font);
                     let (two_byte, adjust) = match fr.map(|r| &r.kind) {
                         Some(ResKind::Native { .. }) => (true, None),
-                        Some(ResKind::Type1 { slant, extend, .. })
-                            if *slant != 0 || *extend != 0 =>
-                        {
+                        Some(
+                            ResKind::Type1 { slant, extend, .. }
+                            | ResKind::TrueType { slant, extend, .. }
+                            | ResKind::Type1C { slant, extend, .. },
+                        ) if *slant != 0 || *extend != 0 => {
                             let e = if *extend != 0 {
                                 *extend as f64 / 1000.0
                             } else {
@@ -1045,6 +1091,30 @@ impl<'a> Writer<'a> {
 
     // ---- images ---------------------------------------------------------------
 
+    /// A PNG's base colour space (`n_base` components): `[/ICCBased ...]`
+    /// for its `iCCP` profile, else a CIE-based space from `sRGB` or
+    /// `cHRM`/`gAMA`, else the Device one.
+    fn png_space(&mut self, col: &PngColor, n_base: u8) -> String {
+        let device = if n_base == 1 {
+            "/DeviceGray"
+        } else {
+            "/DeviceRGB"
+        };
+        if let Some(icc) = &col.icc {
+            // a profile pngimage.c's create_cspace_ICCBased refuses leaves
+            // the Device space (no sRGB or CIE-based one in its place)
+            if !icc_accepted(icc, n_base, self.doc.version) {
+                return device.to_string();
+            }
+            let o = self.alloc();
+            let d = format!(" /N {n_base} /Filter /FlateDecode");
+            self.stream(o, d.as_bytes(), icc, false);
+            format!("[/ICCBased {o} 0 R]")
+        } else {
+            cal_space(col, n_base).unwrap_or_else(|| device.to_string())
+        }
+    }
+
     fn image(&mut self, id: u32, num: u32) -> Result<(), String> {
         let Some(img) = self.doc.images.get(id).cloned() else {
             self.object(num, b"null");
@@ -1061,28 +1131,7 @@ impl<'a> Writer<'a> {
                 trans,
             }) = png_passthrough(&data)
             {
-                let device = if n_base == 1 {
-                    "/DeviceGray"
-                } else {
-                    "/DeviceRGB"
-                };
-                let base = if let Some(icc) = &col.icc {
-                    // create_cspace_ICCBased: a profile xdvipdfmx refuses
-                    // leaves the Device space (no Cal* fallback)
-                    let want = if n_base == 1 { b"GRAY" } else { b"RGB " };
-                    let ok = flashtex_pdf::inflate::inflate_zlib(icc, 1 << 26)
-                        .is_ok_and(|p| icc_profile_accepted(&p, want));
-                    if ok {
-                        let o = self.alloc();
-                        let d = format!(" /N {n_base} /Filter /FlateDecode");
-                        self.stream(o, d.as_bytes(), icc, false);
-                        format!("[/ICCBased {o} 0 R]")
-                    } else {
-                        device.to_string()
-                    }
-                } else {
-                    cal_space(&col, n_base).unwrap_or_else(|| device.to_string())
-                };
+                let base = self.png_space(&col, n_base);
                 // png_set_gamma(png_ptr, 2.2, G) for an uncalibrated PNG:
                 // the palette, or 8-bit grey/RGB samples, gamma-corrected
                 let gamma = png_gamma_table(&col);
@@ -1117,18 +1166,7 @@ impl<'a> Writer<'a> {
                         dict.truncate(i);
                     }
                 }
-                if let Some(intent) = col.srgb_intent.filter(|_| col.icc.is_none()) {
-                    let name = [
-                        "Perceptual",
-                        "RelativeColorimetric",
-                        "Saturation",
-                        "AbsoluteColorimetric",
-                    ]
-                    .get(intent as usize)
-                    .copied()
-                    .unwrap_or("Perceptual");
-                    dict.push_str(&format!(" /Intent /{name}"));
-                }
+                dict.push_str(&png_intent(&col));
                 match &trans {
                     PngTrans::None => {}
                     PngTrans::Key(k) => {
@@ -1182,16 +1220,28 @@ impl<'a> Writer<'a> {
         } else {
             None
         };
+        // A PNG the PDF cannot take as it is (an alpha channel, interlaced,
+        // 16 bits) keeps its colour space all the same: pngimage.c reads
+        // `iCCP`, `sRGB`, `cHRM`/`gAMA` whatever the colour type (TeX Live
+        // 2026: an RGBA PNG with `iCCP` is `[/ICCBased n 0 R]` with its
+        // `/SMask`; with `sRGB` and `gAMA`, `[/CalRGB ...]` and `/Intent`).
+        let png_color = if img.kind == Kind::Png {
+            png_chunks(&data).map(|c| (c.col, if matches!(c.ctype, 0 | 4) { 1 } else { 3 }))
+        } else {
+            None
+        };
 
         let x = match img.kind {
             Kind::Png => flashtex_pdf::images::from_png(&data),
             Kind::Jpeg => flashtex_pdf::images::from_jpeg(&data),
             // xdvipdfmx's box (`set_bounding_box`); the placement
             // (special.rs `place_image`) makes up for /Matrix's convention
+            // names' raw high bytes dropped, as dvipdfmx's parser drops them
             Kind::Pdf => flashtex_pdf::images::from_pdf_page_box(
                 &data,
                 img.page.max(1) as u32,
                 Some(img.bbox),
+                flashtex_pdf::reader::HighNameBytes::Drop,
             ),
             Kind::Bmp => unreachable!("BMP images are written above"),
         };
@@ -1202,6 +1252,12 @@ impl<'a> Writer<'a> {
                 return Err(format!("{}: {e}", img.path));
             }
         };
+        let mut extra = String::new();
+        let png_space = png_color.and_then(|(col, n)| {
+            extra = png_intent(&col);
+            let s = self.png_space(&col, n);
+            (!s.starts_with("/Device")).then_some(s)
+        });
         // a JPEG's ICC profile: an ICCBased space in place of the Device one
         let icc_space = jpeg_profile.map(|p| {
             let o = self.alloc();
@@ -1216,6 +1272,7 @@ impl<'a> Writer<'a> {
             self.stream(o, d.as_bytes(), &p, true);
             format!("[/ICCBased {o} 0 R]")
         });
+        let icc_space = icc_space.or(png_space);
         // objects[0] is `num`; the others follow it
         let mut nums = vec![num];
         for _ in 1..x.objects.len() {
@@ -1242,6 +1299,9 @@ impl<'a> Writer<'a> {
                 Some(s) => {
                     let mut d = String::from(" ");
                     d.push_str(&body);
+                    if i == 0 {
+                        d.push_str(&extra);
+                    }
                     if i == 0 && img.kind == Kind::Jpeg {
                         // jpegimage.c: the segments it keeps, and an XMP
                         // packet as the image's /Metadata (uncompressed:
@@ -1288,6 +1348,35 @@ impl<'a> Writer<'a> {
                 enc,
                 ..
             } => self.type1_font(num, &r, ps_name, encoding, enc.as_deref(), &used),
+            ResKind::Type1C { encoding, enc, .. } => {
+                self.type1c_font(num, &r, encoding, enc.as_deref(), &used)
+            }
+            ResKind::TrueType {
+                ps_name,
+                encoding,
+                enc,
+                ..
+            } => self.truetype_font(
+                num,
+                &r,
+                ps_name,
+                encoding.as_deref().map(|e| &e[..]),
+                enc.as_deref(),
+                &used,
+            ),
+            ResKind::Pk {
+                pk,
+                point_size,
+                encoding,
+                enc,
+            } => self.pk_font(
+                num,
+                pk,
+                *point_size,
+                encoding.as_deref().map(|e| &e[..]),
+                enc.as_deref(),
+                &used,
+            ),
             ResKind::Missing => {
                 // nothing can draw it; Helvetica stands in so the PDF is valid
                 self.object(num, b"<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>");
@@ -1323,7 +1412,7 @@ impl<'a> Writer<'a> {
                 match &memo.program {
                     Some((c, u, p)) if *c == cff && u == used => p.clone(),
                     _ => {
-                        let p = Arc::new(font_program(font, &r.program, cff, used));
+                        let p = Arc::new(font_program(font, &r.program, index, cff, used));
                         memo.program = Some((cff, used.clone(), p.clone()));
                         p
                     }
@@ -1380,7 +1469,7 @@ impl<'a> Writer<'a> {
         };
         let d = format!(
             "<</Type /FontDescriptor /FontName /{base}{}{}>>",
-            info.descriptor_entries(std_vw),
+            info.descriptor_entries(std_vw, true),
             file.unwrap_or_default(),
         );
         self.object(fd, d.as_bytes());
@@ -1557,6 +1646,219 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// pkfont.c's `pdf_font_load_pkfont`: the Type 3 font of a PK file's
+    /// glyphs used, each glyph procedure a compressed stream. With an
+    /// `.enc` file (`enc`), `pdf_close_fonts` then adds that file's shared
+    /// `/Encoding` and ToUnicode, as to every simple font but TrueType.
+    fn pk_font(
+        &mut self,
+        num: u32,
+        pk: &[u8],
+        point_size: f64,
+        encoding: Option<&[Vec<u8>]>,
+        enc: Option<&(Vec<u8>, Vec<u8>)>,
+        used: &BTreeSet<u16>,
+    ) -> Result<(), String> {
+        let t = super::pkfont::load(pk, used, point_size, encoding)?;
+        let mut procs = String::new();
+        for (_, name, proc) in &t.procs {
+            let o = self.alloc();
+            self.stream(o, b"", proc, true);
+            let _ = write!(procs, "/{} {o} 0 R ", String::from_utf8_lossy(name));
+        }
+        let cp = self.alloc();
+        self.object(cp, format!("<<{procs}>>").as_bytes());
+        let own = match &t.differences {
+            Some(d) => {
+                let e = self.alloc();
+                self.object(
+                    e,
+                    format!("<</Type /Encoding /Differences [{d} ]>>").as_bytes(),
+                );
+                format!(" /Encoding {e} 0 R")
+            }
+            None => String::new(),
+        };
+        let wa = self.alloc();
+        let mut w = String::from("[");
+        for v in &t.widths {
+            let _ = write!(w, " {}", n(*v, 8));
+        }
+        w.push_str(" ]");
+        self.object(wa, w.as_bytes());
+        let shared = match (enc, encoding) {
+            (Some((ident, enc_name)), Some(names)) => {
+                let (entry, tu) = self.shared_encoding(ident, enc_name, names);
+                let tu = tu
+                    .map(|t| format!(" /ToUnicode {t} 0 R"))
+                    .unwrap_or_default();
+                format!("{entry}{tu}")
+            }
+            _ => String::new(),
+        };
+        let [x0, y0, x1, y1] = t.bbox;
+        let s = n(t.scale, 8);
+        let d = format!(
+            "<</Type /Font /Subtype /Type3 /CharProcs {cp} 0 R /Resources <</ProcSet [/PDF /ImageB]>>{own} /FontBBox [{} {} {} {}] /Widths {wa} 0 R /FontMatrix [{s} 0 0 {s} 0 0] /FirstChar {} /LastChar {}{shared}>>",
+            n(x0, 8),
+            n(y0, 8),
+            n(x1, 8),
+            n(y1, 8),
+            t.first,
+            t.last
+        );
+        self.object(num, d.as_bytes());
+        Ok(())
+    }
+
+    /// A TFM font drawn by a TrueType file, as `pdf_font_load_truetype`
+    /// writes it ([`super::ttsimple`]): `/Subtype /TrueType`, the subset
+    /// program as `FontFile2`, the descriptor `tt_get_fontdesc` gives a
+    /// simple font (no `/Style`), and `Widths` from the font's `hmtx`. With
+    /// an `.enc` file no `/Encoding` (`pdf_close_fonts` writes one for a
+    /// TrueType font only for a predefined encoding, which an `.enc` file is
+    /// not) and the encoding's shared ToUnicode; without one
+    /// `/MacRomanEncoding` and no ToUnicode.
+    fn truetype_font(
+        &mut self,
+        num: u32,
+        r: &FontRes,
+        ps_name: &str,
+        encoding: Option<&[Vec<u8>]>,
+        enc: Option<&(Vec<u8>, Vec<u8>)>,
+        used: &BTreeSet<u16>,
+    ) -> Result<(), String> {
+        let mut codes = [false; 256];
+        for &c in used {
+            if let Some(u) = codes.get_mut(c as usize) {
+                *u = true;
+            }
+        }
+        let agl = self.agl();
+        let simple = super::ttsimple::build(&r.program, 0, encoding, &codes, &agl)
+            .map_err(|e| format!("{ps_name}: {e}"))?;
+        let info = FaceInfo::read(&r.program, 0);
+        let tag = subset_tag(ps_name, used);
+        let base = format!("{tag}+{ps_name}");
+        let ff = self.alloc();
+        let d = format!(" /Length1 {}", simple.font_file.len());
+        self.stream(ff, d.as_bytes(), &simple.font_file, true);
+        let fd = self.alloc();
+        let d = format!(
+            "<</Type /FontDescriptor /FontName /{base}{} /FontFile2 {ff} 0 R>>",
+            info.descriptor_entries(None, false)
+        );
+        self.object(fd, d.as_bytes());
+        let (first, last) = match (used.iter().next(), used.iter().next_back()) {
+            (Some(&f), Some(&l)) => (f.min(255), l.min(255)),
+            _ => (0, 0),
+        };
+        let mut wa = String::from("[");
+        for c in first..=last {
+            let _ = write!(wa, " {}", n(simple.widths[c as usize], 8));
+        }
+        wa.push_str(" ]");
+        let (enc_entry, tu) = match (enc, encoding) {
+            (Some((ident, enc_name)), Some(names)) => {
+                let (_, tu) = self.shared_encoding(ident, enc_name, names);
+                (String::new(), tu)
+            }
+            _ => (" /Encoding /MacRomanEncoding".to_string(), None),
+        };
+        let tu = tu
+            .map(|t| format!(" /ToUnicode {t} 0 R"))
+            .unwrap_or_default();
+        let d = format!(
+            "<</Type /Font /Subtype /TrueType /BaseFont /{base} /FirstChar {first} /LastChar {last} /Widths {wa}{enc_entry} /FontDescriptor {fd} 0 R{tu}>>"
+        );
+        self.object(num, d.as_bytes());
+        Ok(())
+    }
+
+    /// A TFM font drawn by an OpenType (CFF) file, as
+    /// `pdf_font_load_type1c` writes it ([`super::cffsimple`]): `/Subtype
+    /// /Type1` with the subset as `FontFile3` (`/Subtype /Type1C`), the
+    /// descriptor `tt_get_fontdesc` gives a simple font with the Private
+    /// DICT's `StdVW` as `/StemV` and the `/CharSet`, `Widths` from the
+    /// charstrings. With an `.enc` file the shared `/Encoding` and
+    /// ToUnicode, as for Type 1; with the CFF's own encoding no `/Encoding`
+    /// and a ToUnicode named after the font.
+    fn type1c_font(
+        &mut self,
+        num: u32,
+        r: &FontRes,
+        encoding: &[Vec<u8>],
+        enc: Option<&(Vec<u8>, Vec<u8>)>,
+        used: &BTreeSet<u16>,
+    ) -> Result<(), String> {
+        let (sub, base, orig) = match self.type1c.get(&r.id) {
+            Some(Ok((s, b, u))) => (
+                (
+                    s.program.clone(),
+                    s.widths,
+                    s.used,
+                    s.charset.clone(),
+                    s.std_vw,
+                    s.glyphs,
+                ),
+                b.clone(),
+                u.clone(),
+            ),
+            Some(Err(e)) => return Err(e.clone()),
+            None => return Err("Type1C font not prepared".into()),
+        };
+        let (program, widths, kept, charset, std_vw, glyphs) = sub;
+        let info = FaceInfo::read(&r.program, 0);
+        let ff = self.alloc();
+        self.stream(ff, b" /Subtype /Type1C", &program, true);
+        let mut cs = Vec::new();
+        super::pdfobj::write_string(&charset, &mut cs);
+        let fd = self.alloc();
+        let d = format!(
+            "<</Type /FontDescriptor /FontName /{base}{} /CharSet {} /FontFile3 {ff} 0 R>>",
+            info.descriptor_entries(std_vw, false),
+            String::from_utf8_lossy(&cs)
+        );
+        self.object(fd, d.as_bytes());
+        // add_SimpleMetrics
+        let codes: Vec<u16> = (0..256u16).filter(|&c| kept[c as usize]).collect();
+        let (first, last, wa) = match (codes.first(), codes.last()) {
+            (Some(&f), Some(&l)) if glyphs > 1 => {
+                let mut wa = String::from("[");
+                for c in f..=l {
+                    let w = if kept[c as usize] {
+                        (widths[c as usize] / 0.1 + 0.5).floor() * 0.1
+                    } else {
+                        0.0
+                    };
+                    let _ = write!(wa, " {}", n(w, 8));
+                }
+                wa.push_str(" ]");
+                (f, l, wa)
+            }
+            _ => (0, 0, "[ 0 ]".to_string()),
+        };
+        let (enc_entry, tu) = match enc {
+            Some((ident, enc_name)) => self.shared_encoding(ident, enc_name, encoding),
+            None => {
+                let name = format!("{base}-UTF16");
+                (
+                    String::new(),
+                    self.type1_to_unicode(name.as_bytes(), encoding, &orig),
+                )
+            }
+        };
+        let _ = used;
+        let tu = tu
+            .map(|t| format!(" /ToUnicode {t} 0 R"))
+            .unwrap_or_default();
+        let d = format!(
+            "<</Type /Font /Subtype /Type1 /BaseFont /{base} /FirstChar {first} /LastChar {last} /Widths {wa}{enc_entry} /FontDescriptor {fd} 0 R{tu}>>"
+        );
+        self.object(num, d.as_bytes());
+        Ok(())
+    }
+
     /// An `.enc` file's encoding as the fonts using it share it (written at
     /// its first font): the `/Encoding` entry (`create_encoding_resource`:
     /// `/BaseEncoding /WinAnsiEncoding` when `is_similar_charset`, and
@@ -1572,16 +1874,28 @@ impl<'a> Writer<'a> {
             return e.clone();
         }
         let mut union = BTreeSet::new();
+        let mut type3 = false;
         for (id, u) in &self.used {
-            if let Some(ResKind::Type1 { enc: Some(e), .. }) =
-                self.doc.fonts.resource(*id).map(|r| &r.kind)
+            // (`pdf_encoding_add_usedchars`: every simple font using it,
+            // Type 3 too)
+            let kind = self.doc.fonts.resource(*id).map(|r| &r.kind);
+            if let Some(
+                ResKind::Type1 { enc: Some(e), .. }
+                | ResKind::TrueType { enc: Some(e), .. }
+                | ResKind::Type1C { enc: Some(e), .. }
+                | ResKind::Pk { enc: Some(e), .. },
+            ) = kind
             {
                 if e.0 == ident {
                     union.extend(u.iter().copied());
+                    type3 |= matches!(kind, Some(ResKind::Pk { .. }));
                 }
             }
         }
-        let (base, diffs) = encoding_differences(encoding, &union);
+        // `pdf_encoding_complete`'s `with_base`: no base encoding for one a
+        // Type 3 font uses (`FLAG_USED_BY_TYPE3`) before PDF 1.4
+        let with_base = !type3 || self.doc.version >= (1, 4);
+        let (base, diffs) = encoding_differences(encoding, &union, with_base);
         let entry = if !diffs.is_empty() {
             let e = self.alloc();
             let d = format!(
@@ -2180,11 +2494,19 @@ impl std::fmt::Write for Bytes<'_> {
 fn font_program(
     font: &flashtex_pdf::truetype::TrueTypeFont,
     whole: &[u8],
+    index: u32,
     cff: bool,
     used: &BTreeSet<u16>,
 ) -> Result<Program, String> {
     if !cff {
-        return Ok(("FontFile2", "", font.subset_keep_gids(used)?, true));
+        // xdvipdfmx's subset (cidtype2.c, tt_glyf.c), byte for byte; a
+        // font it refuses (no `name` table, say) is still drawn, from
+        // the generic subset
+        let s = match super::ttsubset::subset(whole, index, used) {
+            Ok(s) => s,
+            Err(_) => font.subset_keep_gids(used)?,
+        };
+        return Ok(("FontFile2", "", s, true));
     }
     let table = font.cff_table().ok_or("no CFF table")?;
     let parsed = flashtex_pdf::cff::CffFont::parse(table).map_err(|e| format!("{e:?}"))?;
@@ -2565,9 +2887,10 @@ impl FaceInfo {
     /// `/Ascent`, `/Descent`, `/StemV` (`stem_v`, or a CFF's own `StdVW`),
     /// `/CapHeight` (and `/XHeight`) from an `OS/2` of version 2 exactly,
     /// else the typo ascender, `/AvgWidth` when not 0, `/FontBBox` from
-    /// `head`, `/ItalicAngle` from `post`, `/Flags`, `/Style` with the
-    /// Panose bytes. Numbers to eight decimals, as dvipdfmx's `p_dtoa`.
-    fn descriptor_entries(&self, stem_v: Option<f64>) -> String {
+    /// `head`, `/ItalicAngle` from `post`, `/Flags`, and with `style` (a
+    /// CID-keyed font, not a simple TrueType one) `/Style` with the Panose
+    /// bytes. Numbers to eight decimals, as dvipdfmx's `p_dtoa`.
+    fn descriptor_entries(&self, stem_v: Option<f64>, style: bool) -> String {
         let u = |v: i16| fmt_num(self.pdfunit(v as f64), 8);
         let mut d = String::new();
         let _ = write!(
@@ -2601,6 +2924,9 @@ impl FaceInfo {
             fmt_num(self.italic_angle, 8),
             self.flags()
         );
+        if !style {
+            return d;
+        }
         let mut panose = Vec::with_capacity(12);
         panose.extend_from_slice(&self.family_class.to_be_bytes());
         panose.extend_from_slice(&self.panose);
@@ -2762,7 +3088,11 @@ fn push_hex_tj(c: &mut Vec<u8>, code: u32, width: usize) {
 /// `.notdef` counting as alike), then `make_encoding_differences`
 /// (`pdfencoding.c`): the used codes whose glyph differs from the base's,
 /// a run's first code before its names; `.notdef` is no glyph.
-fn encoding_differences(encoding: &[Vec<u8>], used: &BTreeSet<u16>) -> (bool, String) {
+fn encoding_differences(
+    encoding: &[Vec<u8>],
+    used: &BTreeSet<u16>,
+    with_base: bool,
+) -> (bool, String) {
     let glyph = |c: usize| {
         encoding
             .get(c)
@@ -2771,7 +3101,7 @@ fn encoding_differences(encoding: &[Vec<u8>], used: &BTreeSet<u16>) -> (bool, St
     let same = (0..256)
         .filter(|&c| glyph(c).is_none_or(|n| n.as_slice() == WIN_ANSI[c].as_bytes()))
         .count();
-    let base = same >= 64;
+    let base = with_base && same >= 64;
     let mut diffs = String::new();
     let mut skipping = true;
     for (c, win) in WIN_ANSI.iter().enumerate() {
@@ -3075,6 +3405,90 @@ struct PngColor {
     chrm: Option<[f64; 8]>,
 }
 
+/// Whether xdvipdfmx embeds a PNG's `iCCP` profile (`icc`, as the chunk
+/// holds it, zlib-compressed) for a base space of `n_base` components in a
+/// PDF of `version`: pdfcolor.c's `iccp_check_colorspace` and
+/// `iccp_load_profile` (`iccp_unpack_header`, `iccp_version_supported`,
+/// `iccp_devClass_allowed`, the MD5 checksum). TeX Live 2026 (PDF 1.7)
+/// writes `/DeviceRGB` for a version 4.3 profile (moderncv's signature).
+/// libpng's own checks, which drop a chunk before xdvipdfmx sees it, are
+/// not repeated here.
+fn icc_accepted(icc: &[u8], n_base: u8, version: (u32, u32)) -> bool {
+    let Ok(p) = flashtex_pdf::inflate::inflate_zlib(icc, 1 << 26) else {
+        return false;
+    };
+    let n = p.len();
+    if n < 128 || n % 4 != 0 {
+        return false;
+    }
+    let be = |i: usize| u32::from_be_bytes([p[i], p[i + 1], p[i + 2], p[i + 3]]);
+    let want: &[u8] = if n_base == 1 { b"GRAY" } else { b"RGB " };
+    if be(0) as usize != n
+        || &p[16..20] != want
+        || &p[36..40] != b"acsp"
+        || p[100..128].iter().any(|&b| b != 0)
+    {
+        return false;
+    }
+    // icc_versions[]: the newest profile version each PDF version takes
+    const ICC_VERSIONS: [(u8, u8); 11] = [
+        (0, 0),
+        (0, 0),
+        (0, 0),
+        (0x02, 0x10),
+        (0x02, 0x20),
+        (0x04, 0x00),
+        (0x04, 0x00),
+        (0x04, 0x20),
+        (0x04, 0x20),
+        (0x04, 0x20),
+        (0x04, 0x20),
+    ];
+    let idx = (version.0 * 10 + version.1).wrapping_sub(10) as usize;
+    let Some(&(maj, min)) = ICC_VERSIONS.get(idx) else {
+        return false;
+    };
+    if maj < p[8] || (maj == p[8] && min < p[9]) {
+        return false;
+    }
+    if !matches!(&p[12..16], b"scnr" | b"mntr" | b"prtr" | b"spac") {
+        return false;
+    }
+    // the checksum, with the device attributes, intent and ID zero
+    let id = &p[84..100];
+    if id.iter().any(|&b| b != 0) {
+        let mut m = Vec::with_capacity(n);
+        m.extend_from_slice(&p[..56]);
+        m.extend_from_slice(&[0; 12]);
+        m.extend_from_slice(&p[68..84]);
+        m.extend_from_slice(&[0; 16]);
+        m.extend_from_slice(&p[100..]);
+        if flashtex_engine::pdftex::md5::digest(&m) != id {
+            return false;
+        }
+    }
+    true
+}
+
+/// ` /Intent /...` for a PNG's `sRGB` chunk without an `iCCP` one.
+fn png_intent(col: &PngColor) -> String {
+    match col.srgb_intent.filter(|_| col.icc.is_none()) {
+        Some(intent) => {
+            let name = [
+                "Perceptual",
+                "RelativeColorimetric",
+                "Saturation",
+                "AbsoluteColorimetric",
+            ]
+            .get(intent as usize)
+            .copied()
+            .unwrap_or("Perceptual");
+            format!(" /Intent /{name}")
+        }
+        None => String::new(),
+    }
+}
+
 /// A PNG whose `IDAT` data a PDF can take as it is.
 struct PngPass {
     /// The image dictionary's entries, `@CS@` where the colour space goes.
@@ -3125,7 +3539,20 @@ fn png_soft_mask(rows: &[u8], bpc: u8, width: u32, height: u32, trans: &[u8]) ->
 /// A PNG whose `IDAT` data a PDF can take as it is (8 bits or fewer per
 /// sample, no alpha, no transparency key, not interlaced), as pdfTeX and
 /// dvipdfmx copy it.
-fn png_passthrough(data: &[u8]) -> Option<PngPass> {
+/// What a PNG's chunks say.
+struct PngChunks<'a> {
+    w: u32,
+    h: u32,
+    bits: u8,
+    ctype: u8,
+    interlace: u8,
+    plte: Option<&'a [u8]>,
+    trns: Option<&'a [u8]>,
+    idat: Vec<u8>,
+    col: PngColor,
+}
+
+fn png_chunks(data: &[u8]) -> Option<PngChunks<'_>> {
     if data.len() < 8 || data[..8] != [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
         return None;
     }
@@ -3171,6 +3598,31 @@ fn png_passthrough(data: &[u8]) -> Option<PngPass> {
         }
         pos += 12 + len;
     }
+    Some(PngChunks {
+        w,
+        h,
+        bits,
+        ctype,
+        interlace,
+        plte,
+        trns,
+        idat,
+        col,
+    })
+}
+
+fn png_passthrough(data: &[u8]) -> Option<PngPass> {
+    let PngChunks {
+        w,
+        h,
+        bits,
+        ctype,
+        interlace,
+        plte,
+        trns,
+        idat,
+        col,
+    } = png_chunks(data)?;
     // A 16-bit grey or RGB PNG with a colour key passes through too (PDF
     // takes 16-bit samples with the PNG predictor): the other route has no
     // colour keys.
@@ -3943,7 +4395,7 @@ mod tests {
             .chain(128..140)
             .collect();
         assert_eq!(
-            encoding_differences(&ec, &used),
+            encoding_differences(&ec, &used, true),
             (
                 true,
                 " 128 /Abreve /Aogonek /Cacute /Ccaron /Dcaron /Ecaron /Eogonek /Gbreve /Lacute /Lcaron /Lslash /Nacute".to_string()
@@ -3952,7 +4404,7 @@ mod tests {
         // fewer than 64 codes like WinAnsi: no base, every used glyph
         let other: Vec<Vec<u8>> = (0..256).map(|c| format!("g{c}").into_bytes()).collect();
         assert_eq!(
-            encoding_differences(&other, &[3u16, 4, 9].into_iter().collect()),
+            encoding_differences(&other, &[3u16, 4, 9].into_iter().collect(), true),
             (false, " 3 /g3 /g4 9 /g9".to_string())
         );
     }
@@ -4417,7 +4869,7 @@ mod tests {
             let data = std::fs::read(path).unwrap();
             let font = flashtex_pdf::truetype::TrueTypeFont::parse(data.clone()).unwrap();
             let std_vw = super::super::cffcid::private_value(font.cff_table().unwrap(), 11);
-            FaceInfo::read(&data, 0).descriptor_entries(std_vw)
+            FaceInfo::read(&data, 0).descriptor_entries(std_vw, true)
         };
         assert_eq!(
             entries("lmmono10-regular.otf"),
@@ -4438,7 +4890,7 @@ mod tests {
             ..FaceInfo::default()
         };
         assert_eq!(
-            none.descriptor_entries(None),
+            none.descriptor_entries(None, true),
             " /Ascent 430 /Descent -59 /StemV 87 /CapHeight 430 \
              /FontBBox [0 0 0 0] /ItalicAngle 0 /Flags 6 \
              /Style <</Panose (\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000)>>"
@@ -4727,6 +5179,40 @@ mod tests {
         assert_eq!(g[1][2], 332.1855);
         let xm = l + wb / 2.0;
         assert_eq!(g[2], [0.0, 0.0, r(xm), r(t - hb), r(xm), r(t), r(wb)]);
+    }
+
+    /// A path filled after `/cs cs ... /P scn` set a pattern colour by PDF
+    /// operators is filled with the pattern: no device colour is written
+    /// between (xdvipdfmx writes a colour only at a colour special). TL's
+    /// tkz-tab manual fills hatched cells under `color push gray 0` with
+    /// pgf's `/pgfprgb cs 0 0 0 /pgfpat4 scn`; the port wrote `0 g` after
+    /// the `scn` and filled them black. A device colour set after it is
+    /// written again.
+    #[test]
+    fn a_pattern_fill_set_by_pdf_operators_is_kept() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let mut doc = Doc::new();
+        let mut body = special("color push rgb 1 0 0");
+        body.extend(special("pdf:code q /Pattern cs /P1 scn 0 0 10 10 re f"));
+        body.extend(special("pdf:code 0 0 1 rg 0 0 5 5 re f Q"));
+        body.extend(special("color pop"));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let text = String::from_utf8_lossy(&bytes);
+        let at = text.find("/P1 scn").expect("the pattern colour");
+        let rest = &text[at..];
+        // `q 1 0 0 1 72 720 cm 0 0 m ... h f Q`, the pattern still in effect
+        let first = rest.find(" f Q").expect("the pattern-filled path");
+        assert!(!rest[..first].contains(" rg"), "{rest}");
+        let second = rest[first + 4..].find(" f Q").expect("the blue path") + first + 4;
+        assert!(rest[first..second].contains("\n0 0 1 rg\n"), "{rest}");
     }
 
     /// A form that only a named object refers to is written: pgf's soft
@@ -5158,14 +5644,155 @@ mod tests {
         assert_eq!(ps, ["PDF", "Text", "ImageC", "ImageB", "ImageI"]);
     }
 
-    /// A PNG's chunks with dummy CRCs (png_passthrough does not check them).
+    /// An image and a form are drawn under the constant alpha in effect:
+    /// pgf's `/pgf@ca.4 gs` before a TikZ node's `\includegraphics` (TeX
+    /// Live's tikz-network manual, p. 36: xdvipdfmx's `/pgf@ca.4 gs ... /Im1
+    /// Do`). The alpha reached the stream only before a path was painted, so
+    /// the image was drawn opaque.
+    #[test]
+    fn an_image_and_a_form_are_drawn_under_the_alpha_in_effect() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let dir = std::env::temp_dir().join(format!("ftx-alpha-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.png");
+        std::fs::write(&file, png((1, 1, 8, 0), &[])).unwrap();
+        let mut doc = Doc::new();
+        let mut body = special("pdf:obj @pgfextgs <<>>");
+        body.extend(special("pdf:put @resources << /ExtGState @pgfextgs >>"));
+        body.extend(special("pdf:put @pgfextgs << /pgf@ca.4 << /ca .4 >> >>"));
+        body.extend(special("pdf:bxobj @f width 10pt height 10pt"));
+        body.extend(special("pdf:code 0 0 5 5 re f"));
+        body.extend(special("pdf:exobj"));
+        body.extend(special("pdf:code q /pgf@ca.4 gs"));
+        body.extend(special(&format!(
+            "pdf:image width 10pt height 10pt ({})",
+            file.display()
+        )));
+        body.extend(special("pdf:code Q q /pgf@ca.4 gs"));
+        body.extend(special("pdf:uxobj @f"));
+        body.extend(special("pdf:code Q"));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&bytes);
+        let content = &text[..text.find("endstream").unwrap()];
+        let ops: Vec<&str> = content
+            .lines()
+            .filter(|l| l.ends_with(" gs") || l.ends_with(" Do Q") || *l == "q" || *l == "Q")
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                "q",
+                "q",
+                "/Gsf0_4 gs",
+                "q 9.9626401 0 0 9.9626401 72 720 cm /Im1 Do Q",
+                "Q",
+                "q",
+                "/Gsf0_4 gs",
+                "q 1 0 0 1 72 720 cm /Fm1 Do Q",
+                "Q"
+            ],
+            "{content}"
+        );
+    }
+
+    /// An included PDF page is a form: what it strokes has the stroke
+    /// alpha in effect (TL's CreationBoites manual: a tcolorbox watermark
+    /// under pgf's `/pgf@CA0.33 gs`, whose strokes xdvipdfmx draws at 0.33
+    /// and the port drew at 1).
+    #[test]
+    fn a_pdf_image_is_drawn_under_the_stroke_alpha_in_effect() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let dir = std::env::temp_dir().join(format!("ftx-calpha-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("b.pdf");
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>".to_string(),
+            "<< /Length 12 >>\nstream\n0 0 5 5 re S\nendstream".to_string(),
+        ];
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offs = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offs.push(pdf.len());
+            pdf.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).bytes());
+        for o in offs {
+            pdf.extend(format!("{o:010} 00000 n \n").bytes());
+        }
+        pdf.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objs.len() + 1
+            )
+            .bytes(),
+        );
+        std::fs::write(&file, pdf).unwrap();
+        let mut doc = Doc::new();
+        let mut body = special("pdf:obj @pgfextgs <<>>");
+        body.extend(special("pdf:put @resources << /ExtGState @pgfextgs >>"));
+        body.extend(special("pdf:put @pgfextgs << /pgf@CA.4 << /CA .4 >> >>"));
+        body.extend(special("pdf:code q /pgf@CA.4 gs"));
+        body.extend(special(&format!(
+            "pdf:image width 10pt height 10pt ({})",
+            file.display()
+        )));
+        body.extend(special("pdf:code Q"));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&bytes);
+        let content = &text[..text.find("endstream").unwrap()];
+        let ops: Vec<&str> = content
+            .lines()
+            .filter(|l| l.ends_with(" gs") || l.contains(" Do"))
+            .collect();
+        assert_eq!(ops.len(), 2, "{content}");
+        assert_eq!(ops[0], "/Gss0_4 gs", "{content}");
+        assert!(ops[1].ends_with(" Do Q"), "{content}");
+    }
+
+    /// A PNG's chunks, each with its CRC (png_passthrough does not check
+    /// them; libpng, which reads a drawn picture's size, does).
     fn png(ihdr: (u32, u32, u8, u8), extra: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
         let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
         let mut chunk = |k: &[u8; 4], b: &[u8]| {
             v.extend((b.len() as u32).to_be_bytes());
             v.extend(k);
             v.extend(b);
-            v.extend([0; 4]);
+            // CRC-32 of the type and the data (PNG's, as zlib's crc32):
+            // a picture's size is read with libpng (#2505), which refuses
+            // a wrong one
+            let mut c = 0xFFFF_FFFFu32;
+            for &x in k.iter().chain(b) {
+                c ^= x as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 {
+                        0xEDB8_8320 ^ (c >> 1)
+                    } else {
+                        c >> 1
+                    };
+                }
+            }
+            v.extend((!c).to_be_bytes());
         };
         let mut h = ihdr.0.to_be_bytes().to_vec();
         h.extend(ihdr.1.to_be_bytes());

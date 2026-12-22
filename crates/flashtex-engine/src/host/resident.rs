@@ -56,72 +56,61 @@ use std::time::Instant;
 
 /// A page (or form) the writer produced, as the cache keeps it.
 struct Cached {
-    /// Its `body` is empty while `packed` holds it.
     e: Emitted,
     /// Bumped every time the index is produced again.
     version: u64,
-    /// Low Memory (`Profile::lean`): the body gzip-packed (`Packer`), and
-    /// its length unpacked.
-    packed: Option<(Vec<u8>, usize)>,
 }
 
 impl Cached {
     fn new(e: Emitted, version: u64) -> Cached {
-        Cached {
-            e,
-            version,
-            packed: None,
-        }
+        Cached { e, version }
     }
 
-    /// The page as emitted (unpacked if packed): identical bytes.
-    fn emitted(&self) -> std::borrow::Cow<'_, Emitted> {
-        match &self.packed {
-            None => std::borrow::Cow::Borrowed(&self.e),
-            Some((z, len)) => {
-                let mut e = self.e.clone();
-                e.body = Arc::new(Packer::unpack(z, *len));
-                std::borrow::Cow::Owned(e)
-            }
-        }
+    /// Whether its body is `e`'s, byte for byte (the same body, as a memo
+    /// hit re-emits it, or equal bytes: `displaylist::Body::same`).
+    fn same_body(&self, e: &Emitted) -> bool {
+        Arc::ptr_eq(&self.e.body, &e.body) || self.e.body.same(&e.body)
     }
 
     /// Bytes the cache holds for it.
     fn bytes(&self) -> usize {
-        self.e.body.len() + self.packed.as_ref().map_or(0, |(z, _)| z.len())
+        self.e.body.heap_bytes()
     }
 }
 
-/// Low Memory's page-cache packer (`Profile::lean`): a worker thread gzips
-/// cached pages' display lists, so the engine thread never waits for it; the
-/// engine thread swaps a packed body in (`Live::take_packed`) while the
-/// page's version is still the one packed. A delivery of a packed page
+/// The page-cache packer (`Profile::pack_pages`): a worker thread gzips
+/// cached pages' bodies in place (`displaylist::Body::set_packed`), so the
+/// engine thread never waits for it. The display-list writer's memo holds
+/// the same body, so packing it frees the bytes for both (lane MEMORY: the
+/// cache used to pack a body of its own and drop its reference, which freed
+/// nothing while the memo kept the bytes). A delivery of a packed page
 /// unpacks it, so a client receives exactly the bytes emitted.
 struct Packer {
-    jobs: mpsc::Sender<(usize, u64, Arc<Vec<u8>>)>,
-    done: Arc<Mutex<Vec<PackedPage>>>,
+    jobs: mpsc::Sender<Arc<displaylist::Body>>,
 }
-
-/// A page the packer finished: (index, version, gzip of its body).
-type PackedPage = (usize, u64, Vec<u8>);
 
 impl Packer {
     fn start() -> Option<Packer> {
         #[cfg(feature = "distribution")]
         {
-            let (jobs, rx) = mpsc::channel::<(usize, u64, Arc<Vec<u8>>)>();
-            let done = Arc::new(Mutex::new(Vec::new()));
-            let d2 = done.clone();
+            let (jobs, rx) = mpsc::channel::<Arc<displaylist::Body>>();
             std::thread::Builder::new()
                 .name("page-packer".into())
                 .spawn(move || {
-                    for (i, v, body) in rx {
-                        let z = crate::bundle::gz::gzip(&body, 1);
-                        d2.lock().unwrap_or_else(|p| p.into_inner()).push((i, v, z));
+                    for body in rx {
+                        // (a body nobody else holds any more is gone with this job)
+                        if Arc::strong_count(&body) == 1 {
+                            continue;
+                        }
+                        let Some(b) = body.plain() else { continue };
+                        let z = crate::bundle::gz::gzip(&b, 1);
+                        let sha = displaylist::body_digest(&b);
+                        drop(b);
+                        body.set_packed(z, sha);
                     }
                 })
                 .ok()?;
-            Some(Packer { jobs, done })
+            Some(Packer { jobs })
         }
         #[cfg(not(feature = "distribution"))]
         {
@@ -129,15 +118,10 @@ impl Packer {
         }
     }
 
-    fn unpack(z: &[u8], len: usize) -> Vec<u8> {
-        #[cfg(feature = "distribution")]
-        {
-            crate::bundle::gz::gunzip(z, len).expect("a page the host packed itself unpacks")
-        }
-        #[cfg(not(feature = "distribution"))]
-        {
-            let _ = (z, len);
-            unreachable!("pages are packed only with the distribution feature")
+    /// Pack `body` soon, unless it is packed.
+    fn pack(&self, body: &Arc<displaylist::Body>) {
+        if !body.is_packed() {
+            let _ = self.jobs.send(body.clone());
         }
     }
 }
@@ -229,6 +213,11 @@ struct Target {
     /// unsent). Those the client still lacks go from the cache before the
     /// next page and before DONE (`Live::pay_forms`; spec §5).
     owed: Vec<u32>,
+    /// The compile's first pass is provisional (`incr::Session::
+    /// set_on_provisional`, DESIGN.md §5.4): the pages it re-typesets are
+    /// sent stale, from its first one on, until a later pass sends them
+    /// again (and at the end, if no later pass ran).
+    provisional: bool,
 }
 
 impl Target {
@@ -274,7 +263,13 @@ impl Target {
             return;
         }
         let range = |a: usize, b: usize| Json::Arr(vec![Json::Int(a as i64), Json::Int(b as i64)]);
-        let cur = if complete { count } else { self.next as usize };
+        let mut cur = if complete { count } else { self.next as usize };
+        // (a provisional pass's pages, from its first: stale; all, when the
+        // compile took over a stopped provisional run's pages, `on_continue`)
+        if self.provisional {
+            cur = cur.min(self.first_index.map_or(0, |i| i as usize));
+        }
+        let complete = complete && !self.provisional;
         let mut current = vec![];
         let mut stale = vec![];
         // (pages below `cur` the client was not sent are stale: `missing`)
@@ -314,7 +309,7 @@ struct Live {
     forms: HashMap<u32, Cached>,
     next_version: u64,
     target: Option<Target>,
-    /// Pack the cached pages (Low Memory, `Profile::lean`); `None`: kept as
+    /// Pack the cached pages (`Profile::pack_pages`); `None`: kept as
     /// emitted.
     packer: Option<Packer>,
 }
@@ -347,26 +342,8 @@ impl Live {
             self.packer = Packer::start();
         }
         if let Some(p) = &self.packer {
-            for (i, c) in self.pages.iter().enumerate() {
-                if let Some(c) = c.as_ref().filter(|c| c.packed.is_none()) {
-                    let _ = p.jobs.send((i, c.version, c.e.body.clone()));
-                }
-            }
-        }
-    }
-
-    /// Swap in the bodies the packer finished, where the page is still the
-    /// version it packed.
-    fn take_packed(&mut self) {
-        let Some(p) = &self.packer else { return };
-        let done = std::mem::take(&mut *p.done.lock().unwrap_or_else(|p| p.into_inner()));
-        for (i, v, z) in done {
-            if let Some(Some(c)) = self.pages.get_mut(i) {
-                if c.version == v && c.packed.is_none() {
-                    let len = c.e.body.len();
-                    c.e.body = Arc::new(Vec::new());
-                    c.packed = Some((z, len));
-                }
+            for c in self.pages.iter().flatten() {
+                p.pack(&c.e.body);
             }
         }
     }
@@ -380,7 +357,7 @@ impl Live {
             return;
         };
         if t.ps.held.get(&j) != Some(&c.version) {
-            if !t.send(&c.emitted()) {
+            if !t.send(&c.e) {
                 return;
             }
             t.ps.held.insert(j, c.version);
@@ -461,12 +438,11 @@ impl Live {
             .get(i)
             .and_then(|c| c.as_ref())
             .is_none_or(|c| c.e.hash != e.hash);
-        self.take_packed();
         let version = match &self.pages[i] {
             Some(c)
                 if delivered
                     && c.e.hash == e.hash
-                    && c.emitted().body == e.body
+                    && c.same_body(&e)
                     && c.e.fonts == e.fonts
                     && c.e.images == e.images
                     && c.e.forms == e.forms
@@ -477,7 +453,7 @@ impl Live {
             _ => version,
         };
         if let Some(p) = &self.packer {
-            let _ = p.jobs.send((i, version, e.body.clone()));
+            p.pack(&e.body);
         }
         self.pages[i] = Some(Cached::new(e, version));
         let Some(mut t) = self.target.take() else {
@@ -575,6 +551,11 @@ struct Doc {
     /// refusal is otherwise only in the host's stderr. Shared with the
     /// writer thread, whose write may fail.
     s1_saved: S1Saved,
+    /// S₀'s key signatures are to be stored for a reopen once a check finds
+    /// them settled (`save_sigs`, `super::settled`), and how many idle
+    /// checks are left for that.
+    sigs_when_idle: bool,
+    sigs_tries: u8,
 }
 
 /// [`Doc::s1_saved`].
@@ -626,7 +607,7 @@ type Text = (Arc<Vec<u8>>, Option<crate::system::StatSig>, Option<Ends>);
 impl Engine {
     pub fn new(cfg: Arc<Config>, tx: mpsc::Sender<Req>) -> Engine {
         let live = Rc::new(RefCell::new(Live::new()));
-        live.borrow_mut().set_packing(cfg.profile.lean);
+        live.borrow_mut().set_packing(cfg.profile.pack_pages);
         Engine {
             profile: cfg.profile.clone(),
             cfg,
@@ -647,6 +628,9 @@ impl Engine {
         // up to ~0.1 s on 1,000 pages and cannot be interrupted, so it never
         // runs while keystrokes are coming (review of #1300).
         let mut trim_due = false;
+        // (S₀'s key signatures, checked again at each idle moment until they
+        // are settled: `save_sigs`)
+        let mut sigs_due = false;
         loop {
             let pause = self.cfg.keep_warm_pause;
             let trim_after = self
@@ -656,7 +640,7 @@ impl Engine {
             let idle_wait = trim_after.or_else(|| {
                 self.doc
                     .as_ref()
-                    .is_some_and(|d| d.s0_when_idle || d.s1_when_idle)
+                    .is_some_and(|d| d.s0_when_idle || d.s1_when_idle || d.sigs_when_idle)
                     .then_some(std::time::Duration::from_secs(2))
             });
             let req = match hot_until {
@@ -684,9 +668,13 @@ impl Engine {
                 // (merged: the profile's idle trim, and #1551's save of an
                 // S₀ a preamble restart took; a profile without the trim
                 // still saves that S₀ after the old 2 s idle wait)
-                _ if trim_due && idle_wait.is_some() => {
+                _ if (trim_due || sigs_due) && idle_wait.is_some() => {
                     match rx.recv_timeout(idle_wait.unwrap_or_default()) {
                         Ok(r) => r,
+                        Err(mpsc::RecvTimeoutError::Timeout) if !trim_due => {
+                            sigs_due = !self.save_sigs();
+                            continue;
+                        }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             trim_due = false;
                             if trim_after.is_some() {
@@ -709,6 +697,7 @@ impl Engine {
                             {
                                 self.save_s1();
                             }
+                            sigs_due = !self.save_sigs();
                             continue;
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -753,6 +742,7 @@ impl Engine {
                             .prepare_next(&mut || c.queued.load(Ordering::SeqCst) > 0);
                     }
                     trim_due = true;
+                    sigs_due = true;
                 }
                 Req::ToolsDone {
                     gen,
@@ -829,9 +819,10 @@ impl Engine {
         }
         let shrinks = p.budget < self.profile.budget
             || p.dense < self.profile.dense
-            || (p.lean && !self.profile.lean);
+            || (p.lean && !self.profile.lean)
+            || (p.pack_pages && !self.profile.pack_pages);
         self.profile = p;
-        self.live.borrow_mut().set_packing(self.profile.lean);
+        self.live.borrow_mut().set_packing(self.profile.pack_pages);
         if let Some(d) = self.doc.as_mut() {
             d.session.apply_profile(&self.profile);
         }
@@ -841,9 +832,8 @@ impl Engine {
     }
 
     /// The idle trim (`Profile::trim_after_ms`): the old run's cached
-    /// chunks go (and, when lean, the restores' spare tail buffers), the
-    /// packed pages are swapped in, and the heap's free pages go back to the
-    /// system.
+    /// chunks go (and, when lean, the restores' spare tail buffers), and
+    /// the heap's free pages go back to the system.
     fn trim(&mut self) {
         if let Some(d) = self.doc.as_mut() {
             if self.profile.lean {
@@ -852,7 +842,6 @@ impl Engine {
                 d.session.trim_caches();
             }
         }
-        self.live.borrow_mut().take_packed();
         give_back_free_memory();
     }
 
@@ -914,6 +903,8 @@ impl Engine {
             viewport: None,
             s1_when_idle: false,
             s1_saved: Default::default(),
+            sigs_when_idle: false,
+            sigs_tries: 0,
         });
         Ok(())
     }
@@ -923,8 +914,6 @@ impl Engine {
     fn compile(&mut self, conn: Arc<Conn>, req: Json, t0: Instant, cause: Option<&'static str>) {
         let queue_ms = t0.elapsed().as_secs_f64() * 1e3;
         crate::os::perf_mark_as('a');
-        // (Low Memory: the pages packed since the last compile)
-        self.live.borrow_mut().take_packed();
         // what the engine thread did while this request waited (LIVE-30MS)
         let queue_by = crate::busy::since(t0);
         let queue_counts = crate::busy::counts_since(t0);
@@ -1118,6 +1107,7 @@ impl Engine {
             first_io: [(0, 0); 8],
             missing: Default::default(),
             owed: Vec::new(),
+            provisional: false,
         });
         let stop_at = req
             .int_field("viewport")
@@ -1159,6 +1149,22 @@ impl Engine {
             // compile's. Deliver them now and say they are current, instead
             // of when the run ships its next page: the edited page among
             // them is the keystroke's (lane P4-TYPING-200WPM).
+            // Edits before the document has converged (DESIGN.md §5.4): a
+            // user's compile may run a provisional first pass, whose pages
+            // go out at once, marked stale.
+            let edited = ["edits", "buffers"].iter().any(|k| {
+                req.get(k)
+                    .and_then(Json::as_array)
+                    .is_some_and(|a| !a.is_empty())
+            });
+            doc.session.set_user_edit(cause.is_none() && edited);
+            let live = self.live.clone();
+            doc.session
+                .set_on_provisional(Some(std::rc::Rc::new(move || {
+                    if let Some(t) = live.borrow_mut().target.as_mut() {
+                        t.provisional = true;
+                    }
+                })));
             let live = self.live.clone();
             doc.session
                 .set_on_continue(Some(std::rc::Rc::new(move |pages: usize| {
@@ -1297,6 +1303,7 @@ impl Engine {
         doc.session.set_cancel(None);
         doc.session.set_painted(None);
         doc.session.set_on_continue(None);
+        doc.session.set_on_provisional(None);
         doc.session.set_progress(None);
         doc.session.set_defer(None);
         let deferred = matches!(&result, Ok(r) if r.deferred);
@@ -1319,7 +1326,15 @@ impl Engine {
                 };
                 live.pages.truncate(count);
                 live.catch_up(&mut t, count as u32);
+                // A provisional first pass's pages are replaced by the
+                // passes after it; with none (the tools are due first),
+                // they stay stale for the tools' follow-up compile.
+                if rep.passes > 1 {
+                    t.provisional = false;
+                }
                 let mut extra = vec![
+                    // DESIGN.md §5.4: the first pass was provisional
+                    ("provisional".to_string(), Json::Bool(rep.provisional)),
                     (
                         "restart_page".to_string(),
                         Json::Int(rep.restart_pages as i64),
@@ -1800,11 +1815,49 @@ impl Engine {
         // S₁ at the viewport once the host is idle (a stopped run is not
         // saved: `prepare_s1` says so, and the next compile asks again)
         doc.s1_when_idle = self.cfg.s0_cache.is_some() && doc.viewport.is_some();
+        doc.sigs_when_idle = self.cfg.s0_cache.is_some() && !stopped;
+        doc.sigs_tries = 8;
         if save {
             self.save_s0();
         }
         if !cancelled {
             self.after_compile(conn, req, id, cause);
+        }
+    }
+
+    /// Store S₀'s key signatures beside S₀ for a reopen (`super::settled`)
+    /// once a check, the host idle, finds every one settled: true when
+    /// that is done or there is nothing to store, false to check again at
+    /// the next idle moment (the output directory changed within the racy
+    /// window; at most `sigs_tries` times).
+    fn save_sigs(&mut self) -> bool {
+        let path = self.doc.as_ref().and_then(|d| self.s0_path(&d.job));
+        let Some(doc) = self.doc.as_mut() else {
+            return true;
+        };
+        if !doc.sigs_when_idle || doc.session.is_paused() {
+            return true;
+        }
+        let Some(p0) = path else {
+            doc.sigs_when_idle = false;
+            return true;
+        };
+        match doc.session.refresh_s0_key() {
+            Ok(None) if doc.sigs_tries > 1 => {
+                doc.sigs_tries -= 1;
+                false
+            }
+            Ok(Some(key)) => {
+                doc.sigs_when_idle = false;
+                if let Err(e) = super::settled::write(&super::settled::path_for(&p0), &key) {
+                    eprintln!("flashtex-host: saving S0's signatures: {e}");
+                }
+                true
+            }
+            Ok(None) | Err(_) => {
+                doc.sigs_when_idle = false;
+                true
+            }
         }
     }
 
@@ -2525,6 +2578,13 @@ fn move_spans(doc: &mut Doc, written: &Written) {
     use crate::system::StatSig;
     let edited = EDITED.with(|e| std::mem::take(&mut *e.borrow_mut()));
     for (path, (old, sig, ends)) in doc.texts.iter_mut() {
+        // (the engine moved the spans past this copy during the last
+        // compile, to a text it read: `displaylist::catch_up`)
+        if let Some(t) = displaylist::span_text(path).filter(|t| !Arc::ptr_eq(t, old)) {
+            *old = t;
+            *sig = None;
+            *ends = None;
+        }
         let now = StatSig::of(path);
         if sig.is_some() && now == *sig {
             continue;
@@ -2567,6 +2627,7 @@ fn move_spans(doc: &mut Doc, written: &Written) {
             *ends = now;
             displaylist::move_lines(path, from, old_end, new_end);
         }
+        displaylist::set_span_text(path, new.clone());
         *old = new;
     }
 }
@@ -2601,12 +2662,58 @@ fn under_root(p: &Path, root: &Path, real_root: Option<&Path>) -> bool {
 fn remember_texts(doc: &mut Doc) {
     let root = doc.job.root.clone();
     let real_root = std::fs::canonicalize(&root).ok();
+    // (the run's outputs, as it opened them: relative to the working
+    // directory, which the display list's names are under)
+    let cwd = std::env::current_dir().ok();
+    let outputs: Vec<std::path::PathBuf> = doc
+        .session
+        .journal()
+        .map(|j| {
+            j.outputs
+                .iter()
+                .filter_map(|o| {
+                    let o = Path::new(o.strip_prefix("./").unwrap_or(o));
+                    if o.is_absolute() {
+                        Some(o.to_path_buf())
+                    } else {
+                        cwd.as_ref().map(|c| c.join(o))
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // (and what the tools it ran wrote, where it knows: makeindex's `.ind`
+    // and `.ilg`, `system::ToolMemo::writes`, absolute)
+    let mut outputs = outputs;
+    for e in crate::system::external_effects() {
+        if let Some(m) = &e.memo {
+            outputs.extend(m.writes.iter().map(|(w, _)| std::path::PathBuf::from(w)));
+        }
+    }
     for (_, p) in displaylist::files() {
+        // A file the engine or its tools write (an `.aux`, `.toc` or `.ind`
+        // in the project's directory, the output directory there) is no
+        // user's text: the run reads it as an earlier pass, compile or tool
+        // left it, and makes its spans from that. Kept, its rewrite by the
+        // compile itself moved the spans the run had just made from the new
+        // text (`move_spans`, lane fuzz-2: a `.toc` line on the contents
+        // page off by six, an `.ind` line off by four).
+        if outputs.iter().any(|o| o.as_path() == Path::new(&p)) {
+            if doc.texts.remove(&p).is_some() {
+                displaylist::forget_span_text(&p);
+            }
+            continue;
+        }
         if doc.texts.contains_key(&p) || !under_root(Path::new(&p), &root, real_root.as_deref()) {
             continue;
         }
         if let Some((d, s)) = read_signed(&p) {
-            doc.texts.insert(p, (Arc::new(d), s, None));
+            let d = Arc::new(d);
+            // (the engine's, if it caught the spans up to a text: they are
+            // numbered in that one, `displaylist::catch_up`)
+            let d = displaylist::span_text(&p).unwrap_or(d);
+            displaylist::set_span_text(&p, d.clone());
+            doc.texts.insert(p, (d, s, None));
         }
     }
 }
@@ -2620,7 +2727,7 @@ fn remember_texts(doc: &mut Doc) {
 /// into lines twice took 2-2.5 ms of every keystroke (lane
 /// P4-SPLIT-LATENCY); `tests::line_change_is_the_line_split` holds it to the
 /// line-by-line definition.
-fn line_change(old: &[u8], new: &[u8]) -> (u32, u32, u32) {
+pub(crate) fn line_change(old: &[u8], new: &[u8]) -> (u32, u32, u32) {
     if old.contains(&b'\r') || new.contains(&b'\r') {
         return line_change_tex(old, new);
     }

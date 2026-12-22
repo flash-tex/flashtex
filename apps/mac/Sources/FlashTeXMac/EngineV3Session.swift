@@ -94,6 +94,8 @@ final class EngineV3Session {
     /// cycle: kept apart from the TeX run's, which a follow-up compile's
     /// STARTED resets, and shown with them.
     @ObservationIgnored private var toolDiagnostics: [DL3JSON] = []
+    /// The manifest rows the Problems panel was last given (`manifestChanged`).
+    @ObservationIgnored private var shownManifestRows: [DL3JSON] = []
     @ObservationIgnored private var toolCycleID = -1
     /// Makes the Problems rows (TeX's of the last DONE, then the tools'), off
     /// the main thread for a long document (EngineV3Problems.swift).
@@ -185,6 +187,9 @@ final class EngineV3Session {
     /// The compile in progress stopped on a fatal error (a `fatal` DIAG):
     /// its DONE keeps the last good pages after the ones it made, stale.
     @ObservationIgnored private(set) var compileFatal = false
+    /// The compile sent to recover from a stop in a run-written file
+    /// (`EngineV3AuxRecovery`): a stop in that compile is not retried.
+    @ObservationIgnored private var auxRecoveryID = -1
     /// Project trust (EngineV3Trust.swift): false → shell escape off and the
     /// pane asks "Trust this project?".
     private(set) var projectTrusted = true
@@ -197,7 +202,7 @@ final class EngineV3Session {
     private(set) var trustOtherCount = 0
     /// A new project's trust is decided after its first walk (the copy's
     /// sync); until then its COMPILEs send shell escape off.
-    @ObservationIgnored private var trustPending = false
+    @ObservationIgnored private(set) var trustPending = false
     /// The project folder's file set (EngineV3ProjectWatcher): a change makes
     /// the next compile, an edit's included, walk the project and decide
     /// trust again first, so `external_tools`/shell escape never apply to a
@@ -376,6 +381,8 @@ final class EngineV3Session {
     @ObservationIgnored private var fastAnchors: [String: EngineV3Edits.Anchors] = [:]
     @ObservationIgnored private var fastCheck: [String: (offset: Int, bytes: [UInt8])] = [:]
     @ObservationIgnored private var project: EngineV3Mirror?
+    /// The project copy the host compiles in (tests).
+    var projectCopyRoot: URL? { project?.root }
     /// The page the view shows (sent as `viewport`).
     @ObservationIgnored var visiblePage = 0
     /// A reopen's stored page to scroll to (`EngineV3Snapshot.visiblePage`),
@@ -408,7 +415,7 @@ final class EngineV3Session {
     /// Bumped by every host launch and by `stop()`: an event or a HELLO
     /// exchange started for an earlier host (replaced, or stopped) carries
     /// an older number and is dropped (`hostEvent`, `connect`).
-    @ObservationIgnored private var hostGeneration = 0
+    @ObservationIgnored private(set) var hostGeneration = 0
     /// `FLASHTEX_V3_FAST_EDITS=0` turns the text-storage fast path off (A/B).
     @ObservationIgnored let fastEdits = ProcessInfo.processInfo.environment["FLASHTEX_V3_FAST_EDITS"] != "0"
     @ObservationIgnored let logDone = ProcessInfo.processInfo.environment["FLASHTEX_V3_LOG_DONE"] == "1"
@@ -811,6 +818,7 @@ final class EngineV3Session {
     var explicitCompileOut: Bool { explicitID.map { $0 > lastDoneID } ?? false }
 
     func checkStall(nowNs: UInt64 = MonotonicClock.nowNs()) {
+        checkUserStop(nowNs: nowNs)
         let long = compiling && unanswered.values.min().map { Double(nowNs &- $0) / 1e9 > 2 } == true
         if compileRunningLong != long { compileRunningLong = long }
         guard connection != nil else { return }
@@ -824,11 +832,53 @@ final class EngineV3Session {
                            firstError: "TeX did not finish: no output for \(s) (an endless loop?). The compile was stopped; ⌘B compiles again with a \(EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))) limit.")
     }
 
-    /// Stop Compile (the pane's button, Compile ▸ Stop Compile, ⌘.): the user ends a compile that runs too long.
+    static let userStoppedNote = "stopped · ⌘B to compile again"
+    /// The newest compile a Stop Compile cancelled, while its `DONE` is out.
+    @ObservationIgnored private var userStoppedID: Int?
+
+    /// Stop Compile (the pane's button, Compile ▸ Stop Compile, ⌘.): the user
+    /// ends a compile that runs too long. It is cancelled in the host, which
+    /// keeps its checkpoints, so the next edit is incremental again (#2755:
+    /// stopping the host made the next edit of a 1,152-page book a cold
+    /// double run, 44.5 s instead of 16 s). The preview shows it stopped at
+    /// once. A cancelled run finishes its page first; one that stays silent
+    /// (no page, no heartbeat) for `stopSilenceSeconds`, such as an endless
+    /// loop, stops the host as before (`checkStall`).
     func stopCompile() {
         guard compiling else { return }
         log("compile stopped by the user")
-        stopRunningCompile(statusNote: "stopped · ⌘B to compile again", firstError: nil)
+        guard let c = connection, let newest = unanswered.keys.max() else {
+            stopRunningCompile(statusNote: Self.userStoppedNote, firstError: nil)
+            return
+        }
+        let ids = unanswered.keys.sorted()
+        Self.sendQueue.async { for id in ids { try? c.cancel(id: id) } } // after the COMPILEs queued before
+        userStoppedID = newest
+        compiling = false
+        compileRunningLong = false
+        explicitID = nil
+        statusNote = Self.userStoppedNote
+        firstError = nil
+        heldDuringExport = false
+        finishExport(.failure(.failed("the compile was stopped"))) // an export waiting for this compile must not hang
+    }
+
+    /// How long a stopped compile may stay silent before the host is stopped.
+    static var stopSilenceSeconds: Double { EngineV3StallBound.override.map { $0 * 2 } ?? 3 }
+
+    /// A Stop Compile still waiting for its cancelled run: done when its
+    /// `DONE` came; the host stopped when the run is silent too long.
+    private func checkUserStop(nowNs: UInt64) {
+        guard let stopped = userStoppedID else { return }
+        if !unanswered.keys.contains(where: { $0 <= stopped }) { userStoppedID = nil; return }
+        guard Double(nowNs &- lastHostActivityNs) / 1e9 > Self.stopSilenceSeconds else { return }
+        userStoppedID = nil
+        let silent = EngineV3StallBound.describe(Self.stopSilenceSeconds)
+        log("the stopped compile sent nothing for \(silent): stopping the host")
+        // A compile sent since (an edit) runs on a fresh host; else the host
+        // is stopped as Stop Compile did before, and its texts wait for ⌘B.
+        if compiling { restart("the stopped compile sent nothing for \(silent)") }
+        else { stopRunningCompile(statusNote: Self.userStoppedNote, firstError: nil) }
     }
 
     /// Ends the running compile by stopping the host (TeX cannot be
@@ -844,6 +894,7 @@ final class EngineV3Session {
         explicitID = nil
         statusNote = note
         firstError = error
+        countsGeneration &+= 1 // (a DONE's recount on its way would set it again)
         heldDuringExport = false
         finishExport(.failure(.failed("the compile was stopped"))) // an export waiting for this compile must not hang
         connection?.bye()
@@ -1125,9 +1176,14 @@ final class EngineV3Session {
     private(set) var outputClearedForSession = 0
 
     /// The fast path sends only to a host confined exactly as `model`'s
-    /// project needs (the race of a keystroke right after a session starts).
+    /// project needs (the race of a keystroke right after a session starts),
+    /// and only with trust decided: a pending decision (the project's file
+    /// set changed) is made by the walk the slow path starts, whose compile
+    /// sends the typed text. The fast path skipped it and sent every key
+    /// with external tools off, so makeindex and bibtex stopped until ⌘B
+    /// (#2763).
     func fastPathAllowed(model: ShellModel) -> Bool {
-        guard let host else { return false }
+        guard !trustPending, let host else { return false }
         return host.confineRoots == Self.confineRoots(model)
     }
 
@@ -1267,6 +1323,11 @@ final class EngineV3Session {
     /// compile follows that, `packagesChanged`).
     func manifestChanged(model: ShellModel) {
         guard model.engineV3Enabled, let project, project.source == model.project.projectRoot else { return }
+        // The manifest's rows follow its edits (#2820), not only the next DONE.
+        if model.manifest.problemDiagnostics != shownManifestRows {
+            shownManifestRows = model.manifest.problemDiagnostics
+            publishProblems(model: model)
+        }
         // `[project] mode` changed (the mode item, an outside edit): the host
         // restarts in the mode, and its first compile follows.
         if relaunchIfModeChanged(model: model) { return }
@@ -1534,6 +1595,7 @@ final class EngineV3Session {
             lastSentID = req.id
             if req.externalTools == "auto" { lastToolsAutoID = req.id }
             if !compiling { compiling = true }
+            if statusNote == Self.userStoppedNote { statusNote = "" } // compiling again, not stopped (#2755)
             if keystrokeNs != nil { view?.keystroke() }
             if let keystrokeNs { latency.sent(compile: req.id, keystrokeNs: keystrokeNs, editNs: editNs, path: path, at: MonotonicClock.nowNs()) }
         }
@@ -1589,7 +1651,7 @@ final class EngineV3Session {
             if model.engineV3ResultStatus != nil { model.engineV3ResultStatus = nil } // another project: no "failed" of the last one's
             dropPages(); layoutRevision &+= 1
             staleChangedNow()
-            statusNote = ""; firstError = nil
+            statusNote = ""; firstError = nil; countsGeneration &+= 1
             showSnapshot(model: model) // this project's stored pages, if still valid
             trustPending = true // decided by the walk below
             projectWatcher = projectRoot.flatMap { root in
@@ -1644,6 +1706,19 @@ final class EngineV3Session {
             return
         }
         heldForManifest = false
+        // Documents no longer open (a closed tab): their file in the copy
+        // links to the disk again (on the send queue, before this COMPILE and
+        // before any reopen's first-sight write), and their sent text is
+        // forgotten, so a reopen sends the editor's text whole (#2738).
+        let open = Set(docs.map(\.path))
+        let closed = sentTexts.keys.filter { !open.contains($0) }
+        if !closed.isEmpty {
+            for path in closed {
+                sentTexts[path] = nil; hostBytes[path] = nil; fastAnchors[path] = nil; fastCheck[path] = nil
+                fastPending.remove(path)
+            }
+            Self.sendQueue.async { for path in closed { project.relink(path) } }
+        }
         var req = request(model: model)
         for doc in docs {
             if fastPending.contains(doc.path) { continue } // the fast path holds it; the model's copy is behind
@@ -1810,8 +1885,9 @@ final class EngineV3Session {
                 } else {
                     self.finishExport(.failure(.failed("the engine wrote no PDF (status \(status))\(self.firstError.map { ": " + $0 } ?? "")")))
                 }
-                // The export wrote the preview's PDF path (same output directory and
-                // job name): pages drawn from the PDF take theirs from the new file.
+                // The exported PDF holds the preview's pages (it runs in a copy of the
+                // output directory, `<out>.export`, #2700): pages drawn from a PDF can
+                // take theirs from it.
                 self.loadFallbacks(pdf: pdf, data: data)
                 self.sendHeld()
             }
@@ -1897,6 +1973,42 @@ final class EngineV3Session {
     }
 
     /// View ▸ Show TeX Log: opens the last compile's `.log` in the default app.
+    /// The run stopped on an error in a file it wrote (#2793: a half-typed
+    /// `\section` left an end-of-file token in `main.toc`, and every later
+    /// run stopped reading it, before reaching the fixed source): those
+    /// files are deleted and the document compiled again, once per stop.
+    /// Returns the files removed.
+    @discardableResult
+    func recoverFromPoisonedAuxiliaryFiles(model: ShellModel) -> [String] {
+        guard let project else { return [] }
+        let files = diags.filter { $0.severity == "error" }.compactMap(\.file)
+            + diagnostics.filter { $0["severity"]?.string == "error" }.compactMap { $0["file"]?.string }
+        let bad = EngineV3AuxRecovery.poisoned(files: files, output: project.output, root: project.root)
+        guard !bad.isEmpty else { return [] }
+        let removed = EngineV3AuxRecovery.remove(bad, under: project.output)
+        guard !removed.isEmpty else { return [] }
+        log("auxiliary files: the run stopped in \(removed.joined(separator: ", ")), which it wrote; deleted, compiling again")
+        auxRecoveryID = nextID
+        statusNote = "stopped in \(removed.joined(separator: ", ")) (written by an earlier run): deleted it, compiling again"
+        DispatchQueue.main.async { [weak self, weak model] in
+            guard let self, let model else { return }
+            self.compileNow(model: model, reason: "aux-recover")
+        }
+        return removed
+    }
+
+    /// Typeset › Clear Auxiliary Files and Recompile: every file a run reads
+    /// back (`.aux`, `.toc`, `.lof`, …) is deleted, then a compile (#2793).
+    @discardableResult
+    func clearAuxiliaryFilesAndRecompile(model: ShellModel) -> [String] {
+        guard let project else { compileNow(model: model); return [] }
+        let removed = EngineV3AuxRecovery.remove(EngineV3AuxRecovery.runAuxiliaryFiles(output: project.output), under: project.output)
+        log("auxiliary files: cleared \(removed.count) (\(removed.prefix(8).joined(separator: ", "))\(removed.count > 8 ? ", …" : ""))")
+        statusNote = "cleared \(removed.count) auxiliary file\(removed.count == 1 ? "" : "s"), compiling again"
+        compileNow(model: model, reason: "explicit")
+        return removed
+    }
+
     func showTeXLog() {
         guard let url = texLogURL else { model?.navigationNote = "No TeX log yet: compile first (⌘B)."; return }
         NSWorkspace.shared.open(url)
@@ -1912,7 +2024,7 @@ final class EngineV3Session {
                                  announce: Bool = false, scanPackages: Bool = false) {
         problemsOwed = false
         let job = EngineV3ProblemsPipeline.Job(
-            tex: tex, clearTeX: problemsClearTeX, tools: toolDiagnostics,
+            tex: tex, clearTeX: problemsClearTeX, tools: model.manifest.problemDiagnostics + toolDiagnostics, // flashtex.toml's own (#2820)
             documents: tex?.documents ?? model.documentTexts, roots: tex?.roots ?? Self.copyRoots(project?.root),
             texts: tex?.texts ?? model.compiledDocuments, documentOrder: model.chrome.listing.map(\.path),
             announce: announce, scanPackages: scanPackages)
@@ -2017,6 +2129,7 @@ final class EngineV3Session {
     /// page that arrived in it (a page past the laid-out ones used to lay out
     /// all of them: O(pages²) over a cold compile).
     func flushEvents() {
+        if pendingWarnings > 0 { warningCount += pendingWarnings; pendingWarnings = 0 }
         // The tools' rows changed in this drain: the Problems list (thousands
         // of rows in a long book) follows once, not once per TOOL frame.
         if problemsOwed, let model { publishProblems(model: model) }
@@ -2052,6 +2165,7 @@ final class EngineV3Session {
                 newestClientStartedID = max(newestClientStartedID, id)
                 if let cycle = toolsCycleID, id > cycle { toolsCycleID = nil }
             }
+            countsGeneration &+= 1; pendingWarnings = 0 // (a DONE's recount still on its way is the last run's)
             if errorCount != 0 { errorCount = 0 }
             if warningCount != 0 { warningCount = 0 }
             if firstError != nil { firstError = nil }
@@ -2072,7 +2186,8 @@ final class EngineV3Session {
         case .page(let p, let compileID, let timing, let image):
             let index = Int(p.page.index)
             guard index < Self.maxPages else { log("PAGE \(index) ignored: beyond \(Self.maxPages) pages"); return }
-            let changed = pages[index]?.page.hash != p.page.hash
+            // (`shownHash`: a page turned by a new `/Rotate` alone has changed too)
+            let changed = pages[index]?.page.shownHash != p.page.shownHash
             let sizeChanged = pages[index].map { $0.widthPt != p.widthPt || $0.heightPt != p.heightPt } ?? true
             pages[index] = p
             heldForms[index] = nil
@@ -2080,7 +2195,11 @@ final class EngineV3Session {
             pageSizes[index] = CGSize(width: p.widthPt, height: p.heightPt)
             glyphIndexes.invalidate(index)
             pageInstalls &+= 1
-            stale.remove(index)
+            // The pill's count follows (#2816): the page's view shows it
+            // current at once (`pageArrived`), and the pill kept the count
+            // from the last `markStale` -- "1151 stale pages" through a whole
+            // cold run while the pages on screen were current.
+            if stale.remove(index) != nil, staleCount != stale.count { staleCount = stale.count }
             pdfFallback[index] = nil
             if index >= pageCount {
                 let before = pageCount
@@ -2131,7 +2250,7 @@ final class EngineV3Session {
             diags.append(d)
             if EngineV3ErrorPolicy.isFatal(d) { compileFatal = true }
             // (an error can change how the ones before it read: recount, bounded: `recountSoon`)
-            if d.severity == "error" { recountSoon() } else if d.severity == "warning" { warningCount += 1 }
+            if d.severity == "error" { recountSoon() } else if d.severity == "warning" { pendingWarnings += 1 }
         case .diagnostic(let j) where j["source"]?.string != nil:
             toolDiagnostics.append(j) // bibtex/biber/makeindex (3.2), published at the tool's done
         case .diagnostic(let j):
@@ -2139,7 +2258,7 @@ final class EngineV3Session {
             if j["severity"]?.string == "error" {
                 if EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? "") { compileFatal = true }
                 recountSoon()
-            } else { warningCount += 1 }
+            } else { pendingWarnings += 1 }
         case .exportDone(let j):
             exportDone(j)
         case .done(let j, let compileID):
@@ -2160,7 +2279,12 @@ final class EngineV3Session {
             }
             if status != "cancelled" {
                 let made = j["pages"]?.int.map { Int(min(max($0, 0), Int64(Self.maxPages))) } // (bounded: `setCount`)
-                MainThreadProbe.time("v3.done.recount") { recount() }
+                // A long list (a book's thousands of warnings, sent again by
+                // every run) is counted off main (`recountOffMain`); the
+                // status line's "recovered" follows its counts.
+                let offMain = (diags.isEmpty ? diagnostics.count : diags.count) > Self.recountAtOnce
+                if !offMain { MainThreadProbe.time("v3.done.recount") { recount() } }
+                doneNote = nil
                 if compileFatal, let n = made, n < pageCount {
                     // TeX stopped (EngineV3ErrorPolicy): the pages it made
                     // before the stop are current, the last good ones after
@@ -2178,8 +2302,16 @@ final class EngineV3Session {
                         markStale([])
                     }
                     // Best effort: TeX recovered from every error it reported.
-                    let shown = status == "error" && errorCount == 0 ? "recovered" : status
-                    statusNote = "\(shown) · \(j["mode"]?.string ?? "") · \(pageCount) page\(pageCount == 1 ? "" : "s") · \(String(format: "%.0f", j["elapsed_ms"]?.double ?? 0)) ms"
+                    let pages = pageCount, mode = j["mode"]?.string ?? "", ms = String(format: "%.0f", j["elapsed_ms"]?.double ?? 0)
+                    func note(errors: Int) -> String {
+                        let shown = status == "error" && errors == 0 ? "recovered" : status
+                        return "\(shown) · \(mode) · \(pages) page\(pages == 1 ? "" : "s") · \(ms) ms"
+                    }
+                    let set = note(errors: errorCount)
+                    statusNote = set
+                    if offMain, status == "error" {
+                        doneNote = (set, note)
+                    }
                 }
                 // The Problems line (gap B8): a compile that wrote no page, or
                 // stopped on a fatal error, keeps the last ones.
@@ -2188,11 +2320,17 @@ final class EngineV3Session {
                 // A package that needs XeTeX or LuaTeX stopped it (fontspec, unicode-math,
                 // xeCJK, \RequireXeTeX): unless its mode is set, the document moves to
                 // Unicode mode, visibly (UnicodeFonts.swift; the preamble scan missed it).
-                if status != "ok", let model,
-                   let need = MainThreadProbe.time("v3.done.unicode", { diags.lazy.compactMap(UnicodeFonts.need(in:)).first
-                       ?? diagnostics.lazy.compactMap({ UnicodeFonts.need(message: $0["message"]?.string ?? "", detail: $0["detail"]?.string) }).first }) {
+                if offMain {
+                    recountOffMain(unicode: status != "ok") { s in
+                        // the status line set at this DONE, unless something replaced it since
+                        if let d = s.doneNote, s.statusNote == d.set { s.statusNote = d.note(s.errorCount) }
+                        s.doneNote = nil
+                    }
+                } else if status != "ok", let model,
+                   let need = MainThreadProbe.time("v3.done.unicode", { Self.unicodeNeed(diags: diags, diagnostics: diagnostics) }) {
                     model.engineV3NeedsUnicodeFonts(need)
                 }
+                if compileFatal, compileID != auxRecoveryID, let model { recoverFromPoisonedAuxiliaryFiles(model: model) }
                 if stale.isEmpty { snapshot = nil } // the compile's pages replaced the stored ones
                 // (pages TeX made recovering from errors are a document's too; a stopped run's are not all there)
                 if status == "ok" || (status == "error" && !compileFatal), compileID >= lastSentID { scheduleSnapshotSave() }
@@ -2422,6 +2560,22 @@ final class EngineV3Session {
                                      mode: EngineV3ErrorPolicy.Mode = .bestEffort, engine: String = "pdfLaTeX") -> [RuntimeV1.Diagnostic] {
         let kept = EngineV3ErrorPolicy.keptErrors(diags.map(Self.policyItem), mode: mode)
         var lines = EngineV3LineIndexes()
+        // A project file not open in a tab (#2819): its text as the compile
+        // read it, from the project copy, read once per file.
+        var copyTexts: [String: String?] = [:]
+        func copyText(_ file: String) -> String? {
+            if let known = copyTexts[file] { return known }
+            var text: String?
+            if !file.hasPrefix("/"), !file.contains(".."), let root = roots.first {
+                let path = root + file
+                if let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int, size <= 8 << 20,
+                   let data = FileManager.default.contents(atPath: path) {
+                    text = String(data: data, encoding: .utf8)
+                }
+            }
+            copyTexts[file] = text
+            return text
+        }
         return diags.enumerated().map { i, d in
             let error = d["severity"]?.string == "error"
             let severity: RuntimeV1.Severity = error && kept.contains(i) ? .error : .warning
@@ -2431,7 +2585,7 @@ final class EngineV3Session {
             if let reported = d["file"]?.string {
                 let file = Self.relativeToCopy(reported, roots: roots)
                 let line = Int(d["line"]?.int ?? 0)
-                if let text = texts?[file] ?? documents[file], line > 0,
+                if let text = texts?[file] ?? documents[file] ?? (line > 0 ? copyText(file) : nil), line > 0,
                    let range = lines.range(file, text, line: line) {
                     source = RuntimeV1.SourceRange(path: file, startByte: range.lowerBound, endByte: range.upperBound)
                 } else {
@@ -2524,6 +2678,7 @@ final class EngineV3Session {
             return found
         }
         var labelSites: [String: [EngineV3DiagPresent.Site]]?
+        var loadSites: [String: EngineV3DiagPresent.Site?] = [:]
         return diags.enumerated().compactMap { i, d in
             guard d.severity != "info" else { return nil } // \show, tight/loose boxes: not problems
             guard folds[i] == nil else { return nil }
@@ -2583,6 +2738,17 @@ final class EngineV3Session {
                 // kernel's own (\GenericWarning, \@setref, \use_i:nn) say nothing to the author.
                 if let def { notes.append("in \(name) (defined at \(def))") }
             }
+            // A problem inside a project package or class is also marked where
+            // the document loads it (#2824; EditorDiagnostics.packageHints).
+            if let source, ProjectManifest.isPackagePath(source.path) {
+                let frames = d.trace.filter { $0.kind == "file" }.compactMap { f in f.loc?.file.map { (file: rel($0), line: f.loc?.line ?? 0) } }
+                let outer = frames.drop { $0.file == source.path }.first.map { "\($0.file):\($0.line)" } ?? ""
+                let key = source.path + "\u{0}" + outer
+                if loadSites[key] == nil { loadSites[key] = .some(EngineV3PackageSite.site(of: source.path, in: projectTexts, near: frames)) }
+                if let site = loadSites[key] ?? nil {
+                    labels.append(.init(source: site.source, text: "\(ProjectManifest.packageDisplayName(source.path)) is loaded here", primary: false))
+                }
+            }
             if !labels.isEmpty, let source { labels.insert(.init(source: source, text: "", primary: true), at: 0) }
             let help = d.help.isEmpty ? nil : RuntimeV1.Diagnostic.Help(message: d.help.joined(separator: " "))
             var row = RuntimeV1.Diagnostic(severity: d.severity == "error" && !recovered.contains(i) ? .error : .warning, message: message, source: source,
@@ -2614,7 +2780,9 @@ final class EngineV3Session {
 
     nonisolated static func policyItem(_ j: DL3JSON) -> EngineV3ErrorPolicy.Item {
         let error = j["severity"]?.string == "error"
-        return .init(error: error, fatal: error && EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? ""), line: j["line"]?.int.map(Int.init))
+        // `fatal`: a row that is an error whatever TeX's policy (a flashtex.toml syntax error, #2820).
+        let fatal = j["fatal"]?.bool == true || EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? "")
+        return .init(error: error, fatal: error && fatal, line: j["line"]?.int.map(Int.init))
     }
 
     /// `recount` after an error arrived mid-run. A recount walks every
@@ -2651,7 +2819,7 @@ final class EngineV3Session {
     @ObservationIgnored private var recountScheduled = false
     @ObservationIgnored private var lastRecountNs: UInt64 = 0
     @ObservationIgnored private var lastRecountEndNs: UInt64 = 0
-    /// Diagnostics the counts have walked (tests: the cost of a run's DIAGs).
+    /// Diagnostics the counts have walked on main (tests: the cost of a run's DIAGs).
     @ObservationIgnored private(set) var recountVisits = 0
 
     /// The pane's counts and first error from the compile's diagnostics so
@@ -2666,37 +2834,104 @@ final class EngineV3Session {
             recountOwed = false
         }
         recountVisits &+= diags.isEmpty ? diagnostics.count : diags.count
-        var e = 0, w = 0
-        var first: String?
+        countsGeneration &+= 1 // (a DONE's recount still on its way is older)
+        apply(Self.counts(diags: diags, diagnostics: diagnostics, mode: errorMode))
+    }
+
+    /// What `recount` sets.
+    struct Counts: Sendable {
+        var errors = 0, warnings = 0
+        var firstError: String?
+        /// The package that needs XeTeX or LuaTeX (UnicodeFonts.swift), when asked for.
+        var unicodeNeed: UnicodeFontsNeed?
+    }
+
+    private func apply(_ c: Counts) {
+        pendingWarnings = 0
+        if errorCount != c.errors { errorCount = c.errors }
+        if warningCount != c.warnings { warningCount = c.warnings }
+        if firstError != c.firstError { firstError = c.firstError }
+    }
+
+    /// The counts of `diags` (diag-v1), else of `diagnostics`, under `mode`.
+    nonisolated static func counts(diags: [DL3Diag], diagnostics: [DL3JSON], mode: EngineV3ErrorPolicy.Mode) -> Counts {
+        var c = Counts()
         if !diags.isEmpty {
-            let kept = EngineV3ErrorPolicy.keptErrors(diags.map(Self.policyItem), mode: errorMode)
+            let kept = EngineV3ErrorPolicy.keptErrors(diags.map(Self.policyItem), mode: mode)
             let folds = EngineV3DiagPresent.folds(diags, kept: kept) // as the Problems rows count them
             for (i, d) in diags.enumerated() where folds[i] == nil {
                 if d.severity == "error", kept.contains(i) {
-                    e += 1
-                    if first == nil {
+                    c.errors += 1
+                    if c.firstError == nil {
                         let at = [d.file.map { ($0 as NSString).lastPathComponent }, d.line.map(String.init), d.col.map { String($0 + 1) }].compactMap { $0 }.joined(separator: ":")
-                        first = (at.isEmpty ? "" : at + ": ") + EngineV3DiagPresent.headline(code: d.code, message: d.message)
+                        c.firstError = (at.isEmpty ? "" : at + ": ") + EngineV3DiagPresent.headline(code: d.code, message: d.message)
                     }
-                } else if d.severity == "error" || d.severity == "warning" { w += 1 }
+                } else if d.severity == "error" || d.severity == "warning" { c.warnings += 1 }
             }
         } else {
-            let kept = EngineV3ErrorPolicy.keptErrors(diagnostics.map(Self.policyItem), mode: errorMode)
+            let kept = EngineV3ErrorPolicy.keptErrors(diagnostics.map(Self.policyItem), mode: mode)
             for (i, j) in diagnostics.enumerated() {
                 if j["severity"]?.string == "error", kept.contains(i) {
-                    e += 1
-                    if first == nil {
+                    c.errors += 1
+                    if c.firstError == nil {
                         let file = j["file"]?.string.map { ($0 as NSString).lastPathComponent }
                         let at = [file, j["line"]?.int.map { String($0) }].compactMap { $0 }.joined(separator: ":")
-                        first = (at.isEmpty ? "" : at + ": ") + (j["message"]?.string ?? "error")
+                        c.firstError = (at.isEmpty ? "" : at + ": ") + (j["message"]?.string ?? "error")
                     }
-                } else { w += 1 }
+                } else { c.warnings += 1 }
             }
         }
-        if errorCount != e { errorCount = e }
-        if warningCount != w { warningCount = w }
-        if firstError != first { firstError = first }
+        return c
     }
+
+    /// The package that needs XeTeX or LuaTeX in a run's diagnostics (UnicodeFonts.swift).
+    nonisolated static func unicodeNeed(diags: [DL3Diag], diagnostics: [DL3JSON]) -> UnicodeFontsNeed? {
+        diags.lazy.compactMap(UnicodeFonts.need(in:)).first
+            ?? diagnostics.lazy.compactMap({ UnicodeFonts.need(message: $0["message"]?.string ?? "", detail: $0["detail"]?.string) }).first
+    }
+
+    /// A DONE's counts (and, for a run that did not succeed, its Unicode
+    /// scan) over a long list: made on `countsQueue`, not main. Typing in a
+    /// long book answers every key with a DONE, and these walks over its
+    /// thousands of warnings were half of main's longest turns while
+    /// typing on infdesc-x2's late page (lane app-stall, 2026-12-12). The
+    /// counts are applied unless they moved on meanwhile (a newer run, a stop,
+    /// a recount on main); `then` follows them. The Unicode need is applied
+    /// while the session runs the same project, as at DONE.
+    private func recountOffMain(unicode: Bool, then: @escaping @MainActor (EngineV3Session) -> Void) {
+        countsGeneration &+= 1
+        recountOwed = false // (a recount `recountSoon` put off would walk them again on main)
+        countsInFlight += 1
+        let generation = countsGeneration, problems = problemsGeneration, ref = EngineV3WeakRef(self)
+        let diags = diags, diagnostics = diagnostics, mode = errorMode
+        Self.countsQueue.async {
+            var c = Self.counts(diags: diags, diagnostics: diagnostics, mode: mode)
+            if unicode { c.unicodeNeed = Self.unicodeNeed(diags: diags, diagnostics: diagnostics) }
+            Self.onMain {
+                guard let s = ref.value else { return }
+                s.countsInFlight -= 1
+                if s.countsGeneration == generation {
+                    s.apply(c)
+                    then(s)
+                }
+                if let need = c.unicodeNeed, s.problemsGeneration == problems, let model = s.model { model.engineV3NeedsUnicodeFonts(need) }
+            }
+        }
+    }
+
+    nonisolated static let countsQueue = DispatchQueue(label: "flashtex.engine-v3.counts", qos: .userInitiated)
+    /// Bumped whenever the counts are set or reset: an off-main recount made before is not applied.
+    @ObservationIgnored private var countsGeneration = 0
+    /// DONE recounts on `countsQueue` not yet back (tests: `countsSettled`).
+    @ObservationIgnored private var countsInFlight = 0
+    /// No DONE's counts are still being made off main.
+    var countsSettled: Bool { countsInFlight == 0 }
+    /// Warnings counted since the last drain, added to `warningCount` at its
+    /// end (`flushEvents`): one observable change per drain, not per DIAG.
+    @ObservationIgnored private var pendingWarnings = 0
+    /// The status line a DONE set before its counts were made off main, and
+    /// how to make it again from them ("recovered" when no error is left).
+    @ObservationIgnored private var doneNote: (set: String, note: (Int) -> String)?
 
     /// Bytes of 1-based `line` in `text`, without its newline (one lookup;
     /// many: `EngineV3LineStarts`).
@@ -3143,7 +3378,7 @@ final class EngineV3Reader: @unchecked Sendable {
                     // here instead (`pageArrived` installs it with the mark).
                     let committed = deferred ? nil : target.install(img, ticket: ticket)
                     image = EngineV3Raster(image: img, ticket: ticket, installNs: timing.raster1Ns, committedNs: committed,
-                                           pixelsPerPoint: ppp, hash: EngineV3PagesView.contentKey(p.hash, look, smoothFonts: smooth),
+                                           pixelsPerPoint: ppp, hash: EngineV3PagesView.contentKey(p.shownHash, look, smoothFonts: smooth),
                                            smoothFonts: smooth, glyphIndex: deferred ? DL3SourceIndex(prepared) : nil)
                 } else {
                     timing.raster1Ns = DispatchTime.now().uptimeNanoseconds
@@ -3181,20 +3416,28 @@ enum EngineV3Edits {
         return used
     }
 
-    /// Where the fast path last measured a document (lane LIVE-30MS), in the
-    /// text as it was after that edit: the UTF-8 bytes before UTF-16
-    /// position `prefix16` and from `suffix16` to the end. A keystroke then
-    /// counts only the text between an anchor and the edit, not the whole
-    /// document (a backspace counted every byte after it: 10 ms in a 4 MB
-    /// file). Valid while every change to the text goes through
-    /// `fastSplice` (the session drops them otherwise) and for the byte
-    /// length the host holds (`bytes`).
+    /// Where the fast path last measured a document (lane LIVE-30MS): points
+    /// of the text as it was after the last edit, each a UTF-16 offset and
+    /// the UTF-8 bytes before it. A keystroke then counts only the text
+    /// between the nearest point and the edit, not the whole document (a
+    /// backspace counted every byte after it: 10 ms in a 4 MB file). Each
+    /// edit leaves two points (256 units before it, and its end) and keeps
+    /// the earlier ones outside it, shifted, so edits that alternate between
+    /// two places (a linked `\begin`/`\end` rename writes both names on every
+    /// key) find a point near each. Valid while every change to the text
+    /// goes through `fastSplice` (the session drops them otherwise) and for
+    /// the byte length the host holds (`bytes`).
     struct Anchors: Equatable {
+        struct Point: Equatable { var u16: Int; var u8: Int }
         var length16: Int
         var bytes: Int
-        var prefix16: Int, prefix8: Int
-        var suffix16: Int, suffix8: Int
+        /// Most recent first; on character boundaries.
+        var points: [Point]
+        static let capacity = 6
     }
+
+    /// UTF-16 units `utf8Count` read (tests: bounded work per keystroke).
+    nonisolated(unsafe) private(set) static var unitsCounted = 0
 
     /// The fast path's splice: the byte offset of the edit, the bytes it
     /// deleted, the text's byte length after it, and new anchors, from the
@@ -3202,41 +3445,54 @@ enum EngineV3Edits {
     /// change in length, and the byte length before (`base`). `anchors`
     /// from the previous edit spare counting the text far from the edit; a
     /// stale or unusable one is counted from the ends (the old way).
-    static func fastSplice(text: NSString, edited r: NSRange, delta: Int, base: Int,
-                           anchors: Anchors?) -> (prefix: Int, delete: Int, total: Int, anchors: Anchors) {
+    /// `deletedBytes(prefix, units)`, when the caller holds the old text,
+    /// gives the UTF-8 length of the `units` UTF-16 units the edit replaced,
+    /// which start at byte `prefix` (nil: count the text after the edit).
+    static func fastSplice(text: NSString, edited r: NSRange, delta: Int, base: Int, anchors: Anchors?,
+                           deletedBytes: ((_ prefix: Int, _ units: Int) -> Int?)? = nil)
+        -> (prefix: Int, delete: Int, total: Int, anchors: Anchors) {
         let length = text.length, oldLength = length - delta
-        let a = anchors.flatMap { $0.length16 == oldLength && $0.bytes == base ? $0 : nil }
-        // Before the edit the text is the old one: from an anchor at or
-        // before the edit (no edit since was before it), else from 0.
-        let prefix: Int
-        if let a, r.location >= a.prefix16 {
-            prefix = a.prefix8 + utf8Count(text, NSRange(location: a.prefix16, length: r.location - a.prefix16))
-        } else {
-            prefix = utf8Count(text, NSRange(location: 0, length: r.location))
+        let points = anchors.flatMap { $0.length16 == oldLength && $0.bytes == base ? $0.points : nil } ?? []
+        let replaced = r.length - delta // UTF-16 units the edit removed
+        let oldEnd = r.location + replaced
+        func count(_ from: Int, _ to: Int) -> Int {
+            guard to > from else { return 0 }
+            unitsCounted &+= to - from
+            return utf8Count(text, NSRange(location: from, length: to - from))
         }
-        let insertBytes = utf8Count(text, r)
-        let end = NSMaxRange(r), tail = length - end
-        let suffix: Int
-        if r.length - delta == 0 {
-            suffix = base - prefix // nothing deleted: every old byte after the edit
-        } else if let a, tail >= oldLength - a.suffix16 {
-            // the anchored end is after the edit (in the new text it starts
-            // at length - (oldLength - suffix16)), so unchanged
-            let from = length - (oldLength - a.suffix16)
-            suffix = a.suffix8 + utf8Count(text, NSRange(location: end, length: from - end))
+        // Before the edit the text is the old one: from the nearest point at
+        // or before the edit, else from 0.
+        var before = Anchors.Point(u16: 0, u8: 0)
+        for p in points where p.u16 <= r.location && p.u16 > before.u16 { before = p }
+        let prefix = before.u8 + count(before.u16, r.location)
+        let insertBytes = count(r.location, NSMaxRange(r))
+        let delete: Int
+        if replaced == 0 {
+            delete = 0
+        } else if let d = deletedBytes?(prefix, replaced), d >= 0, prefix + d <= base {
+            delete = d
         } else {
-            suffix = utf8Count(text, NSRange(location: end, length: tail))
+            // The bytes after the edit, from the nearest point at or after its
+            // old end (in the new text it sits `delta` further), else the end.
+            var after = Anchors.Point(u16: oldLength, u8: base)
+            for p in points where p.u16 >= oldEnd && p.u16 < after.u16 { after = p }
+            let suffix = (base - after.u8) + count(NSMaxRange(r), after.u16 + delta)
+            delete = base - prefix - suffix
         }
-        let delete = base - prefix - suffix
-        let total = prefix + insertBytes + suffix
-        // New anchors: the suffix at the edit's end; the prefix up to 256
-        // units before the edit (a few backspaces stay after it), on a
-        // character boundary (never inside a surrogate pair).
+        let total = base - delete + insertBytes
+        // New points: up to 256 units before the edit (a few backspaces stay
+        // after it), on a character boundary (never inside a surrogate pair),
+        // and the edit's end; then the earlier ones outside the edit.
         var p = max(0, r.location - 256)
         if p > 0 { p = text.rangeOfComposedCharacterSequence(at: p).location }
-        let p8 = prefix - utf8Count(text, NSRange(location: p, length: r.location - p))
-        return (prefix, delete, total,
-                Anchors(length16: length, bytes: total, prefix16: p, prefix8: p8, suffix16: end, suffix8: suffix))
+        var next = [Anchors.Point(u16: p, u8: prefix - count(p, r.location)),
+                    Anchors.Point(u16: NSMaxRange(r), u8: prefix + insertBytes)]
+        for q in points {
+            let moved: Anchors.Point
+            if q.u16 <= r.location { moved = q } else if q.u16 >= oldEnd { moved = .init(u16: q.u16 + delta, u8: q.u8 + total - base) } else { continue }
+            if next.count < Anchors.capacity, !next.contains(where: { $0.u16 == moved.u16 }) { next.append(moved) }
+        }
+        return (prefix, delete, total, Anchors(length16: length, bytes: total, points: next))
     }
 
     /// The shortest single splice turning `old` into `new` (common prefix
@@ -3575,6 +3831,24 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
     /// the quarantined files (each costs a syscall per file).
     /// Links one project-relative file into the copy (its folders created),
     /// as `sync` would; an existing entry or a path outside `source` is left alone.
+    /// A document that was open is closed (its tab's ×): its file in the
+    /// copy, the editor's text written at first sight, links to the
+    /// project's file again, so the engine reads the disk (#2738: the copy
+    /// kept the old text and outside edits, even ⌘B, never reached the
+    /// preview). Only a regular file is replaced; nothing when the project
+    /// has no such file (a new, unsaved one).
+    func relink(_ relativePath: String) {
+        guard let source else { return }
+        let fm = FileManager.default
+        let src = source.appendingPathComponent(relativePath).standardizedFileURL
+        guard src.path.hasPrefix(source.standardizedFileURL.path + "/"), fm.fileExists(atPath: src.path) else { return }
+        let dst = root.appendingPathComponent(relativePath)
+        if (try? fm.destinationOfSymbolicLink(atPath: dst.path)) != nil { return }
+        try? fm.removeItem(at: dst)
+        try? fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? fm.createSymbolicLink(at: dst, withDestinationURL: src)
+    }
+
     func link(_ relativePath: String) {
         guard let source else { return }
         let fm = FileManager.default

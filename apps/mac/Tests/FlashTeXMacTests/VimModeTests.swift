@@ -48,6 +48,25 @@ final class VimModeTests: XCTestCase {
     }
 
     /// Types `keys` one character at a time; `<Esc>`, `<CR>`, `<BS>` and `<C-x>` are escapes.
+    /// #2775: after `u` (and `⌃R`) NORMAL mode kept the restored text
+    /// selected, so `i` + key replaced it: `dw u iQ` deleted the word.
+    func testUndoLeavesACaretSoInsertDeletesNothing() {
+        let line = "\\section{One}\\label{secone} See \\ref{secone}."
+        load(line, caret: 1)
+        type("dw")
+        XCTAssertEqual(text, "\\{One}\\label{secone} See \\ref{secone}.")
+        type("u")
+        XCTAssertEqual(text, line)
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 1, length: 0), "a caret at the start of the change, nothing selected")
+        type("iQ<Esc>")
+        XCTAssertEqual(text, "\\Qsection{One}\\label{secone} See \\ref{secone}.", "i inserts; section is kept")
+        load("\\section", caret: 6)
+        type("xu")
+        XCTAssertEqual(tv.selectedRange().length, 0)
+        type("iZ<Esc>")
+        XCTAssertEqual(text, "\\sectiZon")
+    }
+
     private func type(_ keys: String) {
         var rest = Substring(keys)
         while let ch = rest.first {
@@ -111,6 +130,168 @@ final class VimModeTests: XCTestCase {
     }
 
     // MARK: motions and counts
+
+    /// #2751: on a CRLF file a line ends before its `\r\n`. `A`, `$a`, `J`
+    /// and `o` went between the CR and the LF, leaving bare CRs and mixed
+    /// line endings in the saved file.
+    /// #2773: a character is a grapheme cluster. `x` on an emoji (two UTF-16
+    /// units) left a lone surrogate (autosave then wrote the file cut off at
+    /// it); `x` on a decomposed é stranded its accent on the previous letter.
+    func testCharacterCommandsTakeWholeEmojiAndAccentedLetters() {
+        let emojiLine = "Dd \u{1F600} W"
+        load(emojiLine)
+        type("$hh")
+        XCTAssertEqual(tv.selectedRange().location, 3, "h steps over the emoji as one character")
+        type("x")
+        XCTAssertEqual(text, "Dd  W", "x deletes the whole emoji")
+        XCTAssertFalse(text.utf16.contains { UTF16.isLeadSurrogate($0) || UTF16.isTrailSurrogate($0) }, "no lone surrogate")
+        load(emojiLine)
+        type("$h")
+        XCTAssertEqual(tv.selectedRange().location, 5, "on the blank after the emoji")
+        type("X")
+        XCTAssertEqual(text, "Dd  W", "X deletes the emoji before the caret")
+        load(emojiLine, caret: 3)
+        type("l")
+        XCTAssertEqual(tv.selectedRange().location, 5, "l steps over the emoji")
+        load("Dd W \u{1F600}")
+        type("$")
+        XCTAssertEqual(tv.selectedRange().location, 5, "$ rests on the start of a final emoji")
+        type("d0")
+        XCTAssertEqual(text, "\u{1F600}")
+        load("Dd W \u{1F600}")
+        type("d$")
+        XCTAssertEqual(text, "", "d$ takes the final emoji whole")
+        load("ab\u{1F600}cd", caret: 2)
+        type("rZ")
+        XCTAssertEqual(text, "abZcd", "r replaces the emoji with one character")
+        load("ab\u{1F600}\u{1F601}cd", caret: 2)
+        type("2x")
+        XCTAssertEqual(text, "abcd")
+        load("ab\u{1F600}cd", caret: 2)
+        type("vx")
+        XCTAssertEqual(text, "abcd", "a visual selection on the emoji covers it whole")
+        load("ab\u{1F600}cd", caret: 2)
+        type("sQ<Esc>")
+        XCTAssertEqual(text, "abQcd")
+        let cafe = "Aa cafe\u{301} X"
+        load(cafe)
+        type("$hh")
+        XCTAssertEqual(tv.selectedRange().location, 6, "on the e of e + U+0301")
+        type("x")
+        XCTAssertEqual(text, "Aa caf X", "x deletes the letter with its accent")
+        load(cafe, caret: 6)
+        type("~")
+        XCTAssertEqual(text, "Aa cafE\u{301} X")
+    }
+
+    /// Review of #2773: a charwise `p` with the caret on an emoji inserted
+    /// between its surrogates (two lone surrogates, the state that preceded
+    /// the truncated save), and between a letter and its combining accent;
+    /// `a` on an emoji began inserting before it, not after it.
+    func testPasteAndAppendGoAfterTheWholeCharacter() {
+        func noLoneSurrogate(_ why: String, file: StaticString = #filePath, line: UInt = #line) {
+            let units: NSString = tv.textStorage?.mutableString ?? NSMutableString()
+            var i = 0, lone = false
+            while i < units.length, !lone {
+                let u = units.character(at: i)
+                if UTF16.isLeadSurrogate(u), i + 1 < units.length, UTF16.isTrailSurrogate(units.character(at: i + 1)) { i += 2; continue }
+                lone = UTF16.isLeadSurrogate(u) || UTF16.isTrailSurrogate(u)
+                i += 1
+            }
+            XCTAssertFalse(lone, why, file: file, line: line)
+        }
+        // x then p next to an emoji: the deleted letter goes after the emoji.
+        load("ab\u{1F600}cd", caret: 0)
+        type("x")
+        XCTAssertEqual(text, "b\u{1F600}cd")
+        type("l")
+        XCTAssertEqual(caret, 1, "on the emoji")
+        type("p")
+        XCTAssertEqual(text, "b\u{1F600}acd", "p pastes after the whole emoji")
+        noLoneSurrogate("p never splits the emoji")
+        XCTAssertEqual(caret, 3, "on the pasted letter")
+        // A pasted emoji: the caret rests on its start, not inside it.
+        load("\u{1F600}x", caret: 0)
+        type("yl")
+        type("p")
+        XCTAssertEqual(text, "\u{1F600}\u{1F600}x")
+        noLoneSurrogate("the pasted emoji is whole")
+        XCTAssertEqual(caret, 2, "on the start of the pasted emoji")
+        // P before the caret is unchanged.
+        load("ab\u{1F600}cd", caret: 0)
+        type("x")
+        type("lP")
+        XCTAssertEqual(text, "ba\u{1F600}cd")
+        // A decomposed é: the paste goes after the accent, not between it and its letter.
+        load("cafe\u{301}!", caret: 0)
+        type("x")
+        XCTAssertEqual(text, "afe\u{301}!")
+        type("$h")
+        XCTAssertEqual(caret, 2, "on the e of e + U+0301")
+        type("p")
+        XCTAssertEqual(text, "afe\u{301}c!", "p pastes after the accent")
+        // a on an emoji appends after it; on a decomposed é, after its accent.
+        load("ab\u{1F600}cd", caret: 2)
+        type("aZ<Esc>")
+        XCTAssertEqual(text, "ab\u{1F600}Zcd", "a inserts after the whole emoji")
+        noLoneSurrogate("a never splits the emoji")
+        load("cafe\u{301} X", caret: 3)
+        type("aZ<Esc>")
+        XCTAssertEqual(text, "cafe\u{301}Z X", "a inserts after the accent")
+    }
+
+    func testCRLFLinesEndBeforeTheCarriageReturn() {
+        let doc = "\\begin{document}\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n"
+        let line2 = ("\\begin{document}\r\n" as NSString).length
+        load(doc, caret: line2)
+        type("A X<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one. X\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("$a Y<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one. Y\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("$")
+        XCTAssertEqual(tv.selectedRange().location, line2 + ("CRLF line one" as NSString).length, "$ rests on the last character, not the CR")
+        load(doc, caret: line2)
+        type("J")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one. CRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("oNEW<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one.\r\nNEW\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("ONEW<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nNEW\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("D")
+        XCTAssertEqual(text, "\\begin{document}\r\n\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("ccNEW<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nNEW\r\nCRLF line two.\r\n\\end{document}\r\n")
+        // LF files are unchanged.
+        load("a\nb\n")
+        type("oc<Esc>")
+        XCTAssertEqual(text, "a\nc\nb\n")
+    }
+
+    /// #2751: a linewise register holding a CRLF line put back with no extra
+    /// line (`"…\r\n".hasSuffix("\n")` is false, so `p` added a bare `\n`).
+    func testLinewisePutOfACRLFLineAddsNoBlankLine() {
+        let doc = "\\begin{document}\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n"
+        let line2 = ("\\begin{document}\r\n" as NSString).length
+        load(doc, caret: line2)
+        type("ddp")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line two.\r\nCRLF line one.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("yyp")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one.\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("yyP")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one.\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n")
+        // The last line, with no break of its own: the new line takes the file's.
+        load("a\r\nb", caret: 3)
+        type("yyp")
+        XCTAssertEqual(text, "a\r\nb\r\nb")
+    }
 
     func testBasicMotionsWithCounts() {
         load("hello world\nsecond line\nthird")
@@ -200,6 +381,16 @@ final class VimModeTests: XCTestCase {
         key("X"); type("<Esc>")
         XCTAssertEqual(text, "say X world")
         type("0D"); XCTAssertEqual(text, "")
+        // #2739: `cw` on a one-letter word, or on a word's last letter,
+        // changes to that word's end only (`:help cw`), not the next word's.
+        load("return n if n < 2")
+        type("wcwQ<Esc>"); XCTAssertEqual(text, "return Q if n < 2", "one-letter word")
+        load("return n if n < 2")
+        type("ecwQ<Esc>"); XCTAssertEqual(text, "returQ n if n < 2", "last letter of a word")
+        load("return n if n < 2")
+        type("w2cwQ<Esc>"); XCTAssertEqual(text, "return Q n < 2", "a count goes on to the next words")
+        load("return n if n < 2")
+        type("cwXX<Esc>w."); XCTAssertEqual(text, "XX XX if n < 2", "dot-repeat on a one-letter word")
     }
 
     func testCountsMultiplyAcrossOperatorAndMotion() {
@@ -1413,5 +1604,29 @@ final class VimModeTests: XCTestCase {
         load("<b>bold <i>both</i> more</b>", caret: 12) // inside <i>both</i>
         type("dit")
         XCTAssertEqual(text, "<b>bold <i></i> more</b>")
+    }
+
+    /// #2817: the status line is one app-wide value; a window that becomes
+    /// key shows its own editor's mode, not the last window's.
+    func testTheWindowThatBecomesKeyShowsItsOwnVimMode() throws {
+        load("alpha beta\n")
+        key("v")
+        XCTAssertEqual(VimMode.Status.shared.indicator, "-- VISUAL --")
+        let other = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        defer { other.orderOut(nil) }
+        let scroll = CompletingTextView.scrollable()
+        scroll.frame = other.contentView!.bounds
+        other.contentView!.addSubview(scroll)
+        let tv2 = try XCTUnwrap(scroll.documentView as? CompletingTextView)
+        other.orderFrontRegardless()
+        other.makeFirstResponder(tv2)
+        tv2.vimEnabledOverride = true
+        defer { tv2.vimEnabledOverride = false }
+        tv2.string = "gamma\n"
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: other)
+        XCTAssertEqual(VimMode.Status.shared.indicator, "-- NORMAL --", "the other window is in normal mode")
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        XCTAssertEqual(VimMode.Status.shared.indicator, "-- VISUAL --", "back: this window's visual mode")
+        key("\u{1b}", code: 53)
     }
 }

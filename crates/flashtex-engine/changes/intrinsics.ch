@@ -20,7 +20,8 @@
 % * |intr_rec_on|: a recording is in progress. The hooks behind it report
 %   every state the recorded run reads (the meaning of every control
 %   sequence |get_next| delivers, |\csname| and |\ifcsname| look-ups, the
-%   internal quantities |scan_something_internal| fetches), every change it
+%   internal quantities |scan_something_internal| fetches, the category of
+%   each control symbol's character |print_cs| prints), every change it
 %   makes (|eq_define|, |geq_define|, |eq_word_define|, |geq_word_define|,
 %   |new_save_level|, |unsave|), every command and expandable primitive it
 %   runs, and the points where a run stops being a pure function of what it
@@ -60,6 +61,24 @@ text(p):=make_string; pool_ptr:=pool_ptr+d;
 @!stat incr(cs_count);@+tats@;@/
 if intr_on then flashtex_intr_new_cs(p);
 end
+@z
+
+@x pdftex.web l.6693 - printing a control symbol reads its character's category
+      if cat_code(p-single_base)=letter then print_char(" ");
+@y
+      if intr_rec_on then flashtex_intr_read(cat_code_base+p-single_base);
+      if cat_code(p-single_base)=letter then print_char(" ");
+@z
+
+@x pdftex.web l.6702 - a font identifier's name is no |eqtb| entry: a recorded run never prints one
+  if (p>=prim_eqtb_base)and(p<frozen_null_font) then
+    print_esc(prim_text(p-prim_eqtb_base)-1) else print_esc(text(p));
+@y
+  if intr_rec_on then if p>=frozen_null_font then if p<undefined_control_sequence then
+    flashtex_intr_abort(6);
+    {|font_id_text|, which \.{\\font} of a font loaded before changes}
+  if (p>=prim_eqtb_base)and(p<frozen_null_font) then
+    print_esc(prim_text(p-prim_eqtb_base)-1) else print_esc(text(p));
 @z
 
 @x pdftex.web l.7122 - a recorded run opens a group
@@ -163,11 +182,41 @@ exit: if intr_rec_on then flashtex_intr_next;
 end;
 @z
 
+@x pdftex.web l.8527 - ... and so is one that ends an alignment entry (#2183)
+@<If an alignment entry has just ended, take appropriate action@>=
+if cur_cmd<=car_ret then if cur_cmd>=tab_mark then if align_state=0 then
+  @<Insert the \(v)\<v_j> template and |goto restart|@>
+@y
+@<If an alignment entry has just ended, take appropriate action@>=
+if cur_cmd<=car_ret then if cur_cmd>=tab_mark then if align_state=0 then
+  begin if intr_rec_on then flashtex_intr_next;
+  @<Insert the \(v)\<v_j> template and |goto restart|@>;
+  end
+@z
+
 @x pdftex.web l.8782 - ... and so is a parameter's |out_param|, before its list is read (#2198)
 begin begin_token_list(param_stack[param_start+cur_chr-1],parameter);
 @y
 begin if intr_rec_on then flashtex_intr_next;
 begin_token_list(param_stack[param_start+cur_chr-1],parameter);
+@z
+
+@x pdftex.web l.8836 - ... and so is the end of a file, before its \.{\\everyeof} is read (#2199)
+      begin limit:=first-1; eof_seen[index]:=true; {fake one empty line}
+      begin_token_list(every_eof,every_eof_text); goto restart;
+@y
+      begin limit:=first-1; eof_seen[index]:=true; {fake one empty line}
+      if intr_rec_on then flashtex_intr_next;
+      begin_token_list(every_eof,every_eof_text); goto restart;
+@z
+
+@x pdftex.web l.8845
+    begin limit:=first-1; eof_seen[index]:=true; {fake one empty line}
+    begin_token_list(every_eof,every_eof_text); goto restart;
+@y
+    begin limit:=first-1; eof_seen[index]:=true; {fake one empty line}
+    if intr_rec_on then flashtex_intr_next;
+    begin_token_list(every_eof,every_eof_text); goto restart;
 @z
 
 @x pdftex.web l.8961 - an expansion that is not |big_switch|'s own ends |intr_at_switch|
@@ -221,13 +270,14 @@ begin restart: m:=cur_chr;
 if intr_rec_on then flashtex_intr_internal;
 @z
 
-@x pdftex.web l.9769 - ... or a character code
+@x pdftex.web l.9769, enctex2.ch [26.414] - ... or a character code
 begin scan_char_num;
-if m=math_code_base then scanned_result(ho(math_code(cur_val)))(int_val)
+if m=xord_code_base then scanned_result(xord[cur_val])(int_val)
 @y
 begin scan_char_num;
 if intr_rec_on then flashtex_intr_read(m+cur_val);
-if m=math_code_base then scanned_result(ho(math_code(cur_val)))(int_val)
+  {never for \.{\\xordcode} and its kin: nothing is recorded with enc\TeX}
+if m=xord_code_base then scanned_result(xord[cur_val])(int_val)
 @z
 
 @x pdftex.web l.10446 - a recorded run never scans a dimension

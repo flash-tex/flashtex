@@ -39,11 +39,92 @@ struct Rule {
     /// The source, relative to the output directory.
     file: String,
     state: [u8; 32],
-    /// The output it makes.
-    output: String,
+    /// The outputs it makes (a glossary per `\@newglossary` for
+    /// makeglossaries), then its transcript.
+    outputs: Vec<String>,
+    log: String,
     /// `.bib` files it needs that do not exist.
     missing: Vec<String>,
     argv: Vec<String>,
+}
+
+/// The hash of a rule's outputs as they are, or `None` when there is none.
+fn outputs_state(job: &Job, outputs: &[String]) -> Option<[u8; 32]> {
+    let mut h = vec![];
+    let mut any = false;
+    for o in outputs {
+        h.extend_from_slice(o.as_bytes());
+        h.push(0);
+        if let Some(d) = read_output(job, o) {
+            any = true;
+            h.extend_from_slice(&sha256(&d));
+        }
+        h.push(1);
+    }
+    any.then(|| sha256(&h))
+}
+
+/// makeglossaries' rule for JOB (latexmk's `glossaries_latexmkrc`, as the
+/// pdfTeX host applies it, `host::external`): when `JOB.aux` names
+/// glossaries (`\@newglossary{type}{log}{out}{in}`) and the run wrote the
+/// main glossary's or the acronyms' input (`JOB.glo`, `JOB.acn`). Its state
+/// is what makeglossaries reads of the `.aux`, each glossary's input and
+/// the style.
+fn glossaries_rule(job: &Job, aux: &str) -> Option<Rule> {
+    let jn = &job.jobname;
+    let mut state = vec![];
+    let (mut outputs, mut inputs) = (vec![], vec![]);
+    let mut ist = None;
+    for l in aux.lines() {
+        let keep = [
+            "\\@newglossary{",
+            "\\@istfilename{",
+            "\\@glsorder{",
+            "\\@xdylanguage{",
+            "\\@gls@codepage{",
+            "\\@gls@extramakeindexopts{",
+        ];
+        if !keep.iter().any(|k| l.starts_with(k)) {
+            continue;
+        }
+        state.extend_from_slice(l.as_bytes());
+        state.push(b'\n');
+        let args: Vec<&str> = l
+            .split('{')
+            .skip(1)
+            .map(|a| a.trim_end().trim_end_matches('}'))
+            .collect();
+        if l.starts_with("\\@newglossary{") && args.len() == 4 {
+            inputs.push(format!("{jn}.{}", args[3]));
+            outputs.push(format!("{jn}.{}", args[2]));
+        } else if l.starts_with("\\@istfilename{") && args.len() == 1 {
+            ist = Some(args[0].to_string());
+        }
+    }
+    let wrote = [format!("{jn}.glo"), format!("{jn}.acn")];
+    if outputs.is_empty()
+        || !wrote
+            .iter()
+            .any(|f| inputs.contains(f) && read_output(job, f).is_some())
+    {
+        return None;
+    }
+    for f in inputs.iter().chain(ist.iter()) {
+        state.extend_from_slice(f.as_bytes());
+        state.push(0);
+        if let Some(d) = read_output(job, f) {
+            state.extend_from_slice(&sha256(&d));
+        }
+    }
+    Some(Rule {
+        tool: "makeglossaries",
+        file: format!("{jn}.glo"),
+        state: sha256(&state),
+        outputs,
+        log: format!("{jn}.glg"),
+        missing: vec![],
+        argv: vec![jn.clone()],
+    })
 }
 
 /// What bibtex reads of the `.aux`: `\citation`, `\bibdata`, `\bibstyle`
@@ -158,11 +239,97 @@ fn bcf_state(job: &Job, d: &[u8]) -> ([u8; 32], Vec<String>) {
     (sha256(&state), missing)
 }
 
+/// The bibtex rule for `base` (`base.aux`, whose text is `aux`), if it
+/// names `\bibdata`.
+fn bibtex_rule(job: &Job, base: &str, aux: &str) -> Option<Rule> {
+    let (rel, bibs) = aux_lines(aux);
+    if bibs.is_empty() {
+        return None;
+    }
+    let mut state = rel.into_bytes();
+    let mut missing = vec![];
+    for b in &bibs {
+        let name = if b.ends_with(".bib") {
+            b.clone()
+        } else {
+            format!("{b}.bib")
+        };
+        match read_bib(job, &name) {
+            Some(d) => state.extend_from_slice(&sha256(&d)),
+            None => missing.push(name),
+        }
+    }
+    Some(Rule {
+        tool: "bibtex",
+        file: format!("{base}.aux"),
+        state: sha256(&state),
+        outputs: vec![format!("{base}.bbl")],
+        log: format!("{base}.blg"),
+        missing,
+        argv: vec![base.to_string()],
+    })
+}
+
+/// The `.bbl` files a log says the run read (`(DIR/X.bbl`, any directory:
+/// `./` in the working directory, the `-output-directory`'s own path
+/// otherwise, e.g. `(/abs/out/X.bbl` or `(out/X.bbl`) or looked for
+/// (`No file X.bbl.`), by base name. TeX wraps log lines at
+/// `max_print_line` (79 characters, counted as XeTeX counts them: one per
+/// character, not byte), splitting a name in place (`(/abs/out/bu1` then
+/// `.bbl)`), so a line of exactly 79 characters continues on the next one,
+/// as latexmk rejoins them.
+fn bbls_of_log(log: &str) -> Vec<String> {
+    const MAX_PRINT_LINE: usize = 79;
+    let mut v: Vec<String> = vec![];
+    let mut add = |b: &str| {
+        if !b.is_empty() && !b.contains(['/', '\\', ' ', '(', ')']) && !v.iter().any(|x| x == b) {
+            v.push(b.to_string());
+        }
+    };
+    let mut lines: Vec<String> = vec![];
+    let mut cont = false;
+    for l in log.lines() {
+        match lines.last_mut() {
+            Some(last) if cont => last.push_str(l),
+            _ => lines.push(l.to_string()),
+        }
+        cont = l.chars().count() == MAX_PRINT_LINE;
+    }
+    for l in &lines {
+        if let Some(rest) = l.strip_prefix("No file ") {
+            let name = rest.trim_end().trim_end_matches('.');
+            if let Some(b) = name.strip_prefix("./").unwrap_or(name).strip_suffix(".bbl") {
+                add(b);
+            }
+        }
+        // each `X.bbl` that ends a file name (then `)`, a space, `[`, or
+        // the line's end) inside an open `(`: its base name is what lies
+        // between the last `/`, `\` or `(` and `.bbl`
+        let mut at = 0;
+        while let Some(i) = l[at..].find(".bbl") {
+            let dot = at + i;
+            at = dot + 4;
+            if !matches!(l.as_bytes().get(at), None | Some(b')' | b' ' | b'[')) {
+                continue;
+            }
+            let Some(open) = l[..dot].rfind('(') else {
+                continue;
+            };
+            let path = &l[open + 1..dot];
+            let b = path.rsplit(['/', '\\']).next().unwrap_or(path);
+            add(b);
+        }
+    }
+    v
+}
+
 fn rules(job: &Job) -> Vec<Rule> {
     let out = &job.output_dir;
     let jn = &job.jobname;
     let mut v = vec![];
     let bcf = out.join(format!("{jn}.bcf"));
+    let aux =
+        external::read(&out.join(format!("{jn}.aux"))).and_then(|d| String::from_utf8(d).ok());
     // Every source goes through the pdfTeX host's reader (`external::read`):
     // a regular file of at most the tools' 64 MiB limit, else missing.
     if let Some(d) = external::read(&bcf) {
@@ -171,7 +338,8 @@ fn rules(job: &Job) -> Vec<Rule> {
             tool: "biber",
             file: format!("{jn}.bcf"),
             state,
-            output: format!("{jn}.bbl"),
+            outputs: vec![format!("{jn}.bbl")],
+            log: format!("{jn}.blg"),
             missing,
             argv: vec![
                 "--input-directory".into(),
@@ -181,42 +349,71 @@ fn rules(job: &Job) -> Vec<Rule> {
                 jn.clone(),
             ],
         });
-    } else if let Some(aux) =
-        external::read(&out.join(format!("{jn}.aux"))).and_then(|d| String::from_utf8(d).ok())
-    {
-        let (rel, bibs) = aux_lines(&aux);
-        if !bibs.is_empty() {
-            let mut state = rel.into_bytes();
-            let mut missing = vec![];
-            for b in &bibs {
-                let name = if b.ends_with(".bib") {
-                    b.clone()
-                } else {
-                    format!("{b}.bib")
-                };
-                match read_bib(job, &name) {
-                    Some(d) => state.extend_from_slice(&sha256(&d)),
-                    None => missing.push(name),
-                }
+    } else if let Some(aux) = &aux {
+        v.extend(bibtex_rule(job, jn, aux));
+    }
+    // multibib, bibunits, chapterbib: bibtex for each other `X.bbl` the run
+    // read or looked for (its log, as latexmk reads it: `No file X.bbl.`,
+    // `(DIR/X.bbl`) whose `X.aux` names `\bibdata`
+    if external::read(&bcf).is_none() {
+        let log = read_output(job, &format!("{jn}.log"))
+            .map(|d| String::from_utf8_lossy(&d).into_owned())
+            .unwrap_or_default();
+        for base in bbls_of_log(&log) {
+            if base == *jn || v.iter().any(|r| r.argv == [base.clone()]) {
+                continue;
             }
-            v.push(Rule {
-                tool: "bibtex",
-                file: format!("{jn}.aux"),
-                state: sha256(&state),
-                output: format!("{jn}.bbl"),
-                missing,
-                argv: vec![jn.clone()],
-            });
+            let Some(aux) = external::read(&out.join(format!("{base}.aux")))
+                .and_then(|d| String::from_utf8(d).ok())
+            else {
+                continue;
+            };
+            v.extend(bibtex_rule(job, &base, &aux));
         }
     }
-    if let Some(d) = external::read(&out.join(format!("{jn}.idx"))) {
+    // (with biber as with bibtex: latexmk's glossaries rule does not
+    // depend on the bibliography's)
+    let gls = aux.as_deref().and_then(|a| glossaries_rule(job, a));
+    // A file a glossary makes is makeglossaries' (glossaries.sty's
+    // `numbers` glossary is JOB.nlo -> JOB.nls, its `index` JOB.idx ->
+    // JOB.ind): makeindex with nomencl.ist (or the default style) accepts
+    // none of its `\glossaryentry` lines and would leave an empty file.
+    let made_by_glossaries: Vec<String> = gls.iter().flat_map(|g| g.outputs.clone()).collect();
+    let glossary_makes = |f: &str| made_by_glossaries.iter().any(|o| o == f);
+    v.extend(gls);
+    if let Some(d) = external::read(&out.join(format!("{jn}.idx")))
+        .filter(|_| !glossary_makes(&format!("{jn}.ind")))
+    {
         v.push(Rule {
             tool: "makeindex",
             file: format!("{jn}.idx"),
             state: sha256(&d),
-            output: format!("{jn}.ind"),
+            outputs: vec![format!("{jn}.ind")],
+            log: format!("{jn}.ilg"),
             missing: vec![],
             argv: vec!["-o".into(), format!("{jn}.ind"), format!("{jn}.idx")],
+        });
+    }
+    // nomencl, as latexmk's `nomenclature_latexmkrc` makes it
+    if let Some(d) = external::read(&out.join(format!("{jn}.nlo")))
+        .filter(|_| !glossary_makes(&format!("{jn}.nls")))
+    {
+        v.push(Rule {
+            tool: "makeindex",
+            file: format!("{jn}.nlo"),
+            state: sha256(&d),
+            outputs: vec![format!("{jn}.nls")],
+            log: format!("{jn}.nlg"),
+            missing: vec![],
+            argv: vec![
+                format!("{jn}.nlo"),
+                "-s".into(),
+                "nomencl.ist".into(),
+                "-o".into(),
+                format!("{jn}.nls"),
+                "-t".into(),
+                format!("{jn}.nlg"),
+            ],
         });
     }
     v
@@ -226,8 +423,17 @@ fn program<'a>(p: &'a Programs, tool: &str) -> Option<&'a PathBuf> {
     match tool {
         "biber" => p.biber.as_ref(),
         "bibtex" => p.bibtex.as_ref(),
+        "makeglossaries" => None, // `makeglossaries`
         _ => p.makeindex.as_ref(),
     }
+}
+
+/// TeX Live's makeglossaries, beside its other programs.
+fn makeglossaries(p: &Programs) -> Option<PathBuf> {
+    p.bin
+        .as_ref()
+        .map(|b| b.join(flashtex_engine::os::exe_name("makeglossaries")))
+        .filter(|p| p.is_file())
 }
 
 /// Run a program with a timeout, in a process group a cancel kills
@@ -303,7 +509,7 @@ pub fn after_compile(
         // Through the capped, handle-checked reader: a `.bbl` that is a
         // FIFO, a device or a link out of the project is missing, never
         // opened blocking or read without limit (REVIEW-SEC2 on #2403).
-        let have = read_output(job, &r.output).map(|d| sha256(&d));
+        let have = outputs_state(job, &r.outputs);
         let reason = match memory.last.get(&key) {
             None if have.is_none() => Some("its output is missing"),
             None => Some("first run"),
@@ -354,10 +560,14 @@ pub fn after_compile(
             } else {
                 None
             };
+        let mg = (r.tool == "makeglossaries")
+            .then(|| makeglossaries(programs))
+            .flatten();
         let Some(prog) = builtin
             .as_ref()
             .or_else(|| program(programs, r.tool))
             .or(fetched.as_ref())
+            .or(mg.as_ref())
         else {
             skip(&missing_why, memory);
             continue;
@@ -375,11 +585,31 @@ pub fn after_compile(
         );
         let root = job.root.to_string_lossy().into_owned();
         let dir = job.output_dir.to_string_lossy().into_owned();
-        let env = [
+        let mut env = vec![
             ("BIBINPUTS", format!("{root}:{dir}:")),
             ("BSTINPUTS", format!("{root}:{dir}:")),
             ("INDEXSTYLE", format!("{root}:{dir}:")),
         ];
+        // TeX Live's universal biber cannot unpack itself on macOS 26: run
+        // this machine's slice of it (`flashtex_engine::host::macho`).
+        let thin;
+        let prog = if r.tool == "biber" {
+            thin = flashtex_engine::host::macho::thin_program(
+                prog,
+                &flashtex_engine::host::macho::default_cache(),
+            );
+            &thin
+        } else {
+            prog
+        };
+        // makeglossaries runs makeindex or xindy through PATH, and an app
+        // started from the Finder has launchd's PATH, without TeX Live's
+        // bin: TeX Live's programs first, as the pdfTeX host runs a tool
+        // (`host::external`'s `run_program`)
+        if let Some(bin) = &programs.bin {
+            let old = std::env::var("PATH").unwrap_or_default();
+            env.push(("PATH", format!("{}:{old}", bin.display())));
+        }
         let (code, ms) = run(
             prog,
             &r.argv,
@@ -395,14 +625,10 @@ pub fn after_compile(
         }
         ran = true;
         memory.last.insert(key.clone(), r.state);
-        let now = read_output(job, &r.output).map(|d| sha256(&d));
+        let now = outputs_state(job, &r.outputs);
         let ch = now.is_some() && now != have;
         changed |= ch && code.is_some();
-        let log_ext = if r.tool == "makeindex" { "ilg" } else { "blg" };
-        let log_name = format!(
-            "{}.{log_ext}",
-            r.file.rsplit_once('.').map_or(r.file.as_str(), |x| x.0)
-        );
+        let log_name = r.log.clone();
         let log_path = job.output_dir.join(&log_name);
         let log = read_output(job, &log_name)
             .map(|d| String::from_utf8_lossy(&d).into_owned())
@@ -515,6 +741,248 @@ mod tests {
         ))
         .unwrap();
         (Job::parse(&j, &out).unwrap(), base)
+    }
+
+    /// #2649's review: a biber document gets the glossaries rule too, and
+    /// glossaries' `numbers` glossary (JOB.nlo -> JOB.nls) is
+    /// makeglossaries', not nomencl's makeindex rule's.
+    #[test]
+    fn glossaries_with_biber_and_numbers() {
+        let base = std::env::temp_dir().join(format!("ft-xetex-glsnum-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let out = base.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("main.bcf"), "<bcf:controlfile/>\n").unwrap();
+        std::fs::write(
+            out.join("main.aux"),
+            "\\relax\n\\@newglossary{main}{glg}{gls}{glo}\n\\@newglossary{numbers}{nlg}{nls}{nlo}\n\\@istfilename{main.ist}\n",
+        )
+        .unwrap();
+        std::fs::write(out.join("main.glo"), "\\glossaryentry{a}{1}\n").unwrap();
+        std::fs::write(out.join("main.nlo"), "\\glossaryentry{one}{1}\n").unwrap();
+        let j = Json::parse(&format!(
+            r#"{{"id": 1, "root": "{}", "main": "main.tex", "output_dir": "{}"}}"#,
+            base.display(),
+            out.display()
+        ))
+        .unwrap();
+        let job = Job::parse(&j, &out).unwrap();
+        let r = rules(&job);
+        assert!(r.iter().any(|r| r.tool == "biber"));
+        let gls = r
+            .iter()
+            .find(|r| r.tool == "makeglossaries")
+            .expect("a glossaries rule beside biber's");
+        assert_eq!(gls.outputs, ["main.gls", "main.nls"]);
+        assert!(
+            !r.iter().any(|r| r.file == "main.nlo"),
+            "no nomencl makeindex on the numbers glossary"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// latexmk's nomencl and glossaries rules (its `nomenclature_latexmkrc`
+    /// and `glossaries_latexmkrc`), as the pdfTeX host applies them:
+    /// makeindex with `nomencl.ist` on `main.nlo`, and makeglossaries for
+    /// every glossary `main.aux` names, its state each glossary's input.
+    #[test]
+    fn nomencl_and_glossaries_have_rules() {
+        let base = std::env::temp_dir().join(format!("ft-xetex-gls-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let out = base.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("main.nlo"), "\\nomenclatureentry{v}{1}\n").unwrap();
+        std::fs::write(
+            out.join("main.aux"),
+            "\\relax\n\\@newglossary{main}{glg}{gls}{glo}\n\\@newglossary{acronym}{alg}{acr}{acn}\n\\@istfilename{main.ist}\n\\@glsorder{word}\n",
+        )
+        .unwrap();
+        std::fs::write(out.join("main.glo"), "\\glossaryentry{a}{1}\n").unwrap();
+        std::fs::write(out.join("main.ist"), "% style\n").unwrap();
+        let j = Json::parse(&format!(
+            r#"{{"id": 1, "root": "{}", "main": "main.tex", "output_dir": "{}"}}"#,
+            base.display(),
+            out.display()
+        ))
+        .unwrap();
+        let job = Job::parse(&j, &out).unwrap();
+        let r = rules(&job);
+        let nom = r
+            .iter()
+            .find(|r| r.file == "main.nlo")
+            .expect("a nomencl rule");
+        assert_eq!(nom.tool, "makeindex");
+        assert_eq!(
+            nom.argv,
+            [
+                "main.nlo",
+                "-s",
+                "nomencl.ist",
+                "-o",
+                "main.nls",
+                "-t",
+                "main.nlg"
+            ]
+        );
+        assert_eq!(
+            (nom.outputs.as_slice(), nom.log.as_str()),
+            (&["main.nls".to_string()][..], "main.nlg")
+        );
+        let gls = r
+            .iter()
+            .find(|r| r.tool == "makeglossaries")
+            .expect("a glossaries rule");
+        assert_eq!(gls.argv, ["main"]);
+        assert_eq!(gls.outputs, ["main.gls", "main.acr"]);
+        // a new glossary entry changes its state
+        let before = gls.state;
+        std::fs::write(
+            out.join("main.glo"),
+            "\\glossaryentry{a}{1}\n\\glossaryentry{b}{2}\n",
+        )
+        .unwrap();
+        let r = rules(&job);
+        let gls = r.iter().find(|r| r.tool == "makeglossaries").unwrap();
+        assert_ne!(gls.state, before);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// makeglossaries runs `makeindex` (or `xindy`) through PATH, and an app
+    /// started from the Finder or the Dock has launchd's PATH, without TeX
+    /// Live's bin: the tool's PATH starts with the TeX Live programs'
+    /// directory (as the pdfTeX host's `run_program` does). A fake
+    /// makeglossaries calls a program found only in its own directory.
+    #[test]
+    fn makeglossaries_finds_tex_lives_programs_on_path() {
+        let base = std::env::temp_dir().join(format!("ft-xetex-glspath-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (bin, out) = (base.join("bin"), base.join("out"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let script = |p: &Path, body: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        script(&bin.join("makeglossaries"), "ft-glspath-sentinel-makeindex");
+        script(
+            &bin.join("ft-glspath-sentinel-makeindex"),
+            "echo made > main.gls",
+        );
+        // the host's `--run-tool PROGRAM ARG...`, without the host
+        let exe = base.join("exe");
+        script(&exe, "shift; exec \"$@\"");
+        std::fs::write(
+            out.join("main.aux"),
+            "\\relax\n\\@newglossary{main}{glg}{gls}{glo}\n\\@istfilename{main.ist}\n",
+        )
+        .unwrap();
+        std::fs::write(out.join("main.glo"), "\\glossaryentry{a}{1}\n").unwrap();
+        let j = Json::parse(&format!(
+            r#"{{"id": 1, "root": "{}", "main": "main.tex", "output_dir": "{}"}}"#,
+            base.display(),
+            out.display()
+        ))
+        .unwrap();
+        let job = Job::parse(&j, &out).unwrap();
+        let programs = Programs {
+            bin: Some(bin.clone()),
+            ..Default::default()
+        };
+        let output: Out = Arc::new(Mutex::new(Box::new(std::io::sink())));
+        let children = Children::new(&exe).unwrap();
+        let running = Arc::new(Mutex::new(Running::default()));
+        let r = after_compile(
+            &job,
+            true,
+            &programs,
+            &mut Memory::default(),
+            &output,
+            Duration::from_secs(20),
+            &children,
+            &running,
+        );
+        let made = std::fs::read_to_string(out.join("main.gls")).ok();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(
+            made.as_deref(),
+            Some("made\n"),
+            "makeglossaries found its makeindex"
+        );
+        assert_eq!(r, (true, true));
+    }
+
+    /// With `-output-directory` (the app's DIR/out layout) TeX logs a read
+    /// `.bbl` under that directory, and wraps the log at 79 characters,
+    /// splitting a long path's name in place. TL2026 xelatex with
+    /// `-output-directory=<abs>/My Dir/out[/aaaaaaaaaaaaaa]` logs exactly
+    /// these lines (the wrapped one is 79 characters; `é` counts once).
+    #[test]
+    fn bbls_of_log_finds_output_directory_and_wrapped_names() {
+        let wrapped =
+            "(/Users/kubar/.cache/flashtex-agents/xe-fix-b/or2/My Dir/out/aaaaaaaaaaaaaa/bu1";
+        assert_eq!(wrapped.chars().count(), 79);
+        let log = format!(
+            "(/Users/kubar/.cache/flashtex-agents/xe-fix-b/or2/My Dir/out/main.bbl)\n\
+             (/Users/kubar/.cache/flashtex-agents/xe-fix-b/or2/My Dir/out/own.bbl) [1\n\
+             (out/rel.bbl)\n\
+             {wrapped}\n.bbl)\n\
+             éééééxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx(./bu\n\
+             2.bbl [2])\n"
+        );
+        assert_eq!(bbls_of_log(&log), ["main", "own", "rel", "bu1", "bu2"]);
+        // not a file name's end, not inside `(`, or a closed `(`
+        assert!(bbls_of_log("x.bbl.\n(./main.aux) y.bbl\nz.bblx)\n").is_empty());
+    }
+
+    /// multibib and bibunits: a bibtex rule for each other `.bbl` the log
+    /// says the run read or looked for, whose `.aux` names `\bibdata`.
+    #[test]
+    fn multibib_and_bibunits_get_a_bibtex_rule_each() {
+        assert_eq!(
+            bbls_of_log(
+                "No file own.bbl.\n(./main.aux) (./bu1.bbl [1]) (./bu2.bbl)\nNo file main.bbl.\n"
+            ),
+            ["own", "bu1", "bu2", "main"]
+        );
+        let base = std::env::temp_dir().join(format!("ft-xetex-mbib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let out = base.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(base.join("refs.bib"), "@misc{a, title={A}}\n").unwrap();
+        std::fs::write(
+            out.join("main.aux"),
+            "\\relax\n\\citation{a}\n\\bibstyle{plain}\n\\bibdata{refs}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            out.join("own.aux"),
+            "\\relax\n\\citation{a}\n\\bibstyle{plain}\n\\bibdata{refs}\n",
+        )
+        .unwrap();
+        // looked for, but its .aux names no database: no rule
+        std::fs::write(out.join("sw.aux"), "\\relax\n").unwrap();
+        // an .aux the run did not look for the .bbl of: no rule
+        std::fs::write(out.join("old.aux"), "\\relax\n\\bibdata{refs}\n").unwrap();
+        std::fs::write(
+            out.join("main.log"),
+            "No file own.bbl.\nNo file sw.bbl.\n(./main.bbl)\n",
+        )
+        .unwrap();
+        let j = Json::parse(&format!(
+            r#"{{"id": 1, "root": "{}", "main": "main.tex", "output_dir": "{}"}}"#,
+            base.display(),
+            out.display()
+        ))
+        .unwrap();
+        let job = Job::parse(&j, &out).unwrap();
+        let bib: Vec<Vec<String>> = rules(&job)
+            .into_iter()
+            .filter(|r| r.tool == "bibtex")
+            .map(|r| r.argv)
+            .collect();
+        assert_eq!(bib, [vec!["main".to_string()], vec!["own".to_string()]]);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn missing_bibs(job: &Job) -> Vec<String> {

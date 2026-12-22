@@ -16,6 +16,13 @@ import ObjectiveC
 /// event and keeps going while the path exists; a missing file is retried on
 /// the next `watch`/`rearm`. Editors that write in place (`.write`/`.extend`)
 /// keep the inode and just fire.
+///
+/// A path that is missing when it is (re)armed -- deleted, or between the
+/// two halves of a `git checkout`/`git stash` -- is waited for on its folder
+/// (#2815): the folder's own vnode source fires when an entry comes or goes,
+/// and once the path opens again the file is watched and the change
+/// delivered. Before, the watch was simply dropped, and a document input
+/// that came back (changed or not) went unnoticed until ⌘B.
 @MainActor
 final class DocumentWatcher {
     private(set) var url: URL?
@@ -25,6 +32,12 @@ final class DocumentWatcher {
     private(set) var deliveries = 0
     var debounce: TimeInterval = 0.25
     var onChange: (@MainActor () -> Void)?
+    /// The watched file was renamed (moved) and nothing is at its old path:
+    /// its new URL, instead of `onChange` (#2772: a rename read as a delete,
+    /// and the next autosave recreated the old name beside the renamed file).
+    var onRenamed: (@MainActor (URL) -> Void)?
+    /// Where the watched inode went, from its descriptor at a `.rename`.
+    private var renamedTo: URL?
     private(set) var status = "not watching"
 
     /// The vnode source; cancelled by `stop` and by deinit (an uncancelled
@@ -32,12 +45,17 @@ final class DocumentWatcher {
     /// watcher is gone). nonisolated(unsafe): deinit is nonisolated; the
     /// watcher is released on main with its model.
     nonisolated(unsafe) private(set) var source: DispatchSourceFileSystemObject?
+    /// The folder's source while the path is missing (#2815).
+    nonisolated(unsafe) private(set) var folderSource: DispatchSourceFileSystemObject?
+
+    /// Waiting on the folder for the missing path to come back.
+    var isWaitingForTheFile: Bool { folderSource != nil }
     private var fd: Int32 = -1
     private var pending: DispatchWorkItem?
 
     var isWatching: Bool { source != nil }
 
-    deinit { source?.cancel() } // the cancel handler closes the fd
+    deinit { source?.cancel(); folderSource?.cancel() } // the cancel handlers close the fds
 
     /// Watches `url` (replacing any previous watch). False when the file
     /// cannot be opened (missing, unreadable); the watcher then waits for the
@@ -63,8 +81,10 @@ final class DocumentWatcher {
         guard fd >= 0 else {
             status = "not watching \(url.lastPathComponent): \(String(cString: strerror(errno)))"
             FlashTeXLog.write("watch: " + status)
+            if errno == ENOENT { waitOnFolder() }
             return false
         }
+        stopFolder()
         self.fd = fd
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .extend, .attrib, .delete, .rename, .revoke], queue: .main)
         // The handler holds the source weakly: a source retains its handler
@@ -83,19 +103,63 @@ final class DocumentWatcher {
     private func handle(_ flags: DispatchSource.FileSystemEvent) {
         events += 1
         let inodeGone = !flags.intersection([.delete, .rename, .revoke]).isEmpty
+        if flags.contains(.rename), fd >= 0 {
+            var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            if fcntl(fd, F_GETPATH, &path) != -1 { renamedTo = URL(fileURLWithPath: String(cString: path)) }
+        }
         if inodeGone {
             // Atomic replace or delete: the fd now names an orphaned inode.
             // Re-open the path (the new file, if any) before reporting, so a
-            // change to the *replacement* is watched too.
-            stop(keepURL: true)
+            // change to the *replacement* is watched too. The delivery
+            // below is scheduled again, so the rename target stays.
+            cancelSource()
             if !arm() { status = "file went away: \(url?.lastPathComponent ?? "-") (rearm when it returns)" }
         }
+        deliverSoon()
+    }
+
+    /// The missing path's folder: re-arm when an entry of it changes and the
+    /// path opens again (#2815). A missing folder too is not waited for.
+    private func waitOnFolder() {
+        guard folderSource == nil, let url else { return }
+        let dfd = open(url.deletingLastPathComponent().path, O_EVTONLY)
+        guard dfd >= 0 else { return }
+        let s = DispatchSource.makeFileSystemObjectSource(fileDescriptor: dfd, eventMask: [.write, .link, .rename], queue: .main)
+        s.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.folderChanged() } }
+        s.setCancelHandler { close(dfd) }
+        folderSource = s
+        s.resume()
+    }
+
+    private func folderChanged() {
+        guard source == nil, let url else { stopFolder(); return }
+        guard arm() else { return } // still missing (arm keeps the folder watch)
+        events += 1
+        FlashTeXLog.write("watch: \(url.lastPathComponent) is back")
+        deliverSoon()
+    }
+
+    private func stopFolder() {
+        folderSource?.cancel()
+        folderSource = nil
+    }
+
+    private func deliverSoon() {
         pending?.cancel()
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.pending = nil
                 self.deliveries += 1
+                if let to = self.renamedTo, let from = self.url { // settled after the debounce
+                    self.renamedTo = nil
+                    let fm = FileManager.default
+                    if !fm.fileExists(atPath: from.path), fm.fileExists(atPath: to.path),
+                       to.resolvingSymlinksInPath().path != from.resolvingSymlinksInPath().path, let onRenamed = self.onRenamed {
+                        onRenamed(to)
+                        return
+                    }
+                }
                 self.onChange?()
             }
         }
@@ -103,14 +167,26 @@ final class DocumentWatcher {
         DispatchQueue.main.asyncAfter(deadline: .now() + debounce, execute: item)
     }
 
-    /// Stops watching; the URL is forgotten unless `keepURL`.
+    /// Stops watching; the URL is forgotten unless `keepURL`. The delivery
+    /// in flight is dropped with the rename it saw: kept, a later delivery
+    /// for the file watched next (re-pointed by Save As, an open, a reload)
+    /// would report that stale target while its own file is missing, and
+    /// saves would follow an unrelated file (#2772 review).
     func stop(keepURL: Bool = false) {
+        cancelSource()
+        renamedTo = nil
+        if !keepURL { url = nil; status = "not watching" }
+    }
+
+    /// Cancels the source and the delivery in flight; the URL and the rename
+    /// target stay (`handle` re-arms and schedules the delivery again).
+    private func cancelSource() {
         pending?.cancel()
         pending = nil
         source?.cancel() // the cancel handler closes the fd
         source = nil
+        stopFolder()
         fd = -1
-        if !keepURL { url = nil; status = "not watching" }
     }
 }
 
@@ -121,6 +197,7 @@ extension ShellModel {
         if let existing = objc_getAssociatedObject(self, &Self.watcherKey) as? DocumentWatcher { return existing }
         let watcher = DocumentWatcher()
         watcher.onChange = { [weak self] in self?.watcherFired(retry: true) }
+        watcher.onRenamed = { [weak self] url in self?.openDocumentRenamed(to: url) }
         // A check dropped while a save was in flight runs once the save's late
         // reply has settled (#831): by then nothing is outstanding to lose.
         files.onSaveSettledLate = { [weak self] in
@@ -153,6 +230,52 @@ extension ShellModel {
             return
         }
         Task { @MainActor [weak self] in await self?.refreshDiskStatus() }
+    }
+
+    /// The open document's file was renamed outside the app (`mv`, a Finder
+    /// rename) within its folder: the window follows it, as after Save As,
+    /// and saves go to the new name. Moved to another folder (another
+    /// project root), it is reported as gone, as before.
+    func openDocumentRenamed(to renamed: URL) {
+        guard let old = documentURL else { return }
+        let folder = old.deletingLastPathComponent()
+        guard renamed.deletingLastPathComponent().resolvingSymlinksInPath().path == folder.resolvingSymlinksInPath().path else {
+            watcherFired(retry: true)
+            return
+        }
+        let url = folder.appendingPathComponent(renamed.lastPathComponent) // the folder as the user opened it
+        // Renamed onto another open document's file (`mv main.tex chapter.tex`
+        // with chapter.tex open): following would point two tabs at one
+        // file. It is reported as gone, as before (#2772 review).
+        let entry = project.entryPath
+        let dir = (entry as NSString).deletingLastPathComponent
+        let newPath = dir.isEmpty ? url.lastPathComponent : dir + "/" + url.lastPathComponent
+        if documents.contains(where: { $0.path != entry && $0.path.caseInsensitiveCompare(newPath) == .orderedSame }) {
+            FlashTeXLog.write("files: \(old.lastPathComponent) renamed on disk onto the open \(newPath); not followed")
+            watcherFired(retry: true)
+            return
+        }
+        // A conflict recorded on the old name moves with the file: left there,
+        // Keep Mine would write the old name and point the window back at it
+        // (#2772 review). The recheck below settles it under the new name.
+        if let conflict = files.conflict, conflict.url.standardizedFileURL.path == old.standardizedFileURL.path {
+            files.conflict?.url = url
+        }
+        let before = documentURL
+        // The entry's tab and the Project tree follow too (#2772: they kept
+        // the old name while the title and saves had moved on).
+        if newPath != entry, !project.isOpen(newPath), let i = documents.firstIndex(where: { $0.path == entry }) {
+            documents[i].path = newPath
+            if activePath == entry { activePath = newPath }
+            project.retarget(entry, to: newPath)
+        }
+        engineChoicePending = true
+        documentURL = url
+        engineDocumentSaved(from: before)
+        captureNote = "\(old.lastPathComponent) was renamed to \(url.lastPathComponent) outside FlashTeX; it is saved under the new name."
+        FlashTeXLog.write("files: \(old.lastPathComponent) renamed on disk to \(url.lastPathComponent); following it")
+        watchOpenDocument()
+        watcherFired(retry: true) // the disk state of the new name (unchanged): clears "deleted"
     }
 
     /// (Re)binds the watcher to `documentURL`; called after open, reload and

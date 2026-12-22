@@ -485,7 +485,9 @@ extension CompletingTextView {
         // Structural rewrite of existing source. `insertText` is AppKit's
         // unwrapped edit path; do not send this through `CaretContext.normalize`.
         breakUndoCoalescing()
+        blockStepPending = true // undo/redo leave a caret, not the block selected (#2771)
         insertText(plan.replacement, replacementRange: plan.range)
+        blockStepPending = false
         setSelectedRange(plan.selection)
         undoManager?.setActionName(actionName)
         breakUndoCoalescing()

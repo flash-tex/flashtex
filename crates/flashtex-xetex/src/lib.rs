@@ -44,6 +44,8 @@ pub use flashtex_xetex_teckit as teckit;
 
 pub mod ckpt;
 pub mod conv;
+pub mod csindex;
+pub mod diag;
 pub mod dlsource;
 pub mod dormant;
 pub mod driver;
@@ -51,18 +53,24 @@ pub mod fontmgr;
 pub mod generated;
 #[cfg(unix)]
 pub mod host;
+pub mod icu_cnv;
+pub mod icu_iso2022;
+pub mod icu_mbcs;
 pub mod intrinsics;
 mod intrinsics_verify;
 pub mod iso;
 pub mod native;
 pub mod out;
 pub mod pic;
+pub mod regtrack;
 pub mod resident;
 pub mod s0file;
 pub mod state;
 pub mod statediff;
 pub mod synctex;
 pub mod system;
+pub mod ucnv;
+mod ucnv_sbcs;
 mod undefined;
 pub mod xetex_ext;
 

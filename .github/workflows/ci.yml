@@ -104,6 +104,14 @@ concurrency:
   # for hours behind a merge cadence measured in minutes, that meant main's
   # runs were cancelled before they could report. 37 of the last 40 runs on
   # main ended `cancelled`; exactly one completed.
+  #
+  # The macOS jobs alone do share a group on main, each job its own
+  # (`main-<job>`; 2026-12-22): 8 of them for every merge, on 5 hosted Macs,
+  # kept pull requests' Mac jobs waiting for over an hour. A job that has its
+  # turn keeps it, waiting for a runner or running, and is never cancelled;
+  # behind it only the newest commit's waits, so each job reports at the pace
+  # of the Macs. Per job, not per run: a shared group for the run is what
+  # starved main (docs/ci-cd.md, "main's macOS jobs").
   group: ci-${{ github.workflow }}-${{ github.ref }}${{ (github.ref == 'refs/heads/main' || github.event_name == 'merge_group') && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -774,6 +782,9 @@ jobs:
     needs: [plan]
     if: needs.plan.outputs.run == 'true' && needs.plan.outputs.gate_route != 'pc'
     runs-on: ${{ matrix.os == 'macos-15' && fromJSON(needs.plan.outputs.mac_rust_runner) || 'ubuntu-latest' }}
+    concurrency: # (one at a time on main, then the newest: see `concurrency` above)
+      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.os == 'macos-15' && 'main-checks-macos' || format('checks-{0}-{1}', github.run_id, matrix.os) }}
+      cancel-in-progress: false
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -829,6 +840,9 @@ jobs:
           python3 -m unittest discover -s tools/web2rust -p 'test_*.py'
           python3 -m unittest discover -s tools/font-census -p 'test_*.py'
           python3 -m unittest discover -s tools/rewrite -p 'test_*.py'
+          # CI steps that would pass without testing or skip silently (#2116)
+          python3 -m unittest discover -s tools/ci-guards -p 'test_*.py'
+          python3 -m unittest discover -s tools/fuzz-parity -p 'test_*.py'
           # the replay fuzzer (its engine tests run in engine-parity.sh's replay step)
           python3 -m unittest discover -s tools/fuzz-replay -p 'test_*.py'
           scripts/tests/p5-pick-t4.test.sh
@@ -971,6 +985,9 @@ jobs:
       needs.plan.outputs.parity_fixtures == 'true'
     # macos-14 and later GitHub runners are Apple Silicon (arm64).
     runs-on: macos-15
+    concurrency: # (one at a time on main, then the newest: see `concurrency` above)
+      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main-parity-fixtures-hosted' || format('parity-fixtures-hosted-{0}', github.run_id) }}
+      cancel-in-progress: false
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -1276,6 +1293,9 @@ jobs:
     # engine's build records the C++ runtime's directory as an rpath when it
     # is outside /usr and /lib, crates/flashtex-engine/build.rs.)
     runs-on: ${{ matrix.os == 'macos-15' && fromJSON(needs.plan.outputs.mac_rust_runner) || 'ubuntu-latest' }}
+    concurrency: # (one at a time on main, then the newest: see `concurrency` above)
+      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.os == 'macos-15' && 'main-rust-workspace-macos' || format('rust-workspace-{0}-{1}', github.run_id, matrix.os) }}
+      cancel-in-progress: false
     timeout-minutes: 60
     env:
       # The pinned Latin Modern faces vendored for the app bundle, so the pdf
@@ -1366,6 +1386,9 @@ jobs:
     # Linux leg always GitHub-hosted (owner, 2026-09-30); the macOS leg's
     # runner comes from plan.
     runs-on: ${{ matrix.os == 'macos-15' && fromJSON(needs.plan.outputs.mac_rust_runner) || 'ubuntu-latest' }}
+    concurrency: # (one at a time on main, then the newest: see `concurrency` above)
+      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.os == 'macos-15' && format('main-rust-standalone-macos-{0}', matrix.crate) || format('rust-standalone-{0}-{1}-{2}', github.run_id, matrix.os, matrix.crate) }}
+      cancel-in-progress: false
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -1399,6 +1422,9 @@ jobs:
     # Xcode 26 / Swift 6.x on the macos-26 GitHub image (plan's mac_runner;
     # never self-hosted, so a fork pull request that touches apps/ is safe).
     runs-on: ${{ fromJSON(needs.plan.outputs.mac_runner) }}
+    concurrency: # (one at a time on main, then the newest: see `concurrency` above)
+      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main-mac-app' || format('mac-app-{0}', github.run_id) }}
+      cancel-in-progress: false
     timeout-minutes: 90
     env:
       CI: "1"
@@ -1430,6 +1456,8 @@ jobs:
         # (SUPPLEMENTARY-FACES.json), the Resources plists and every script's
         # --help (retirement plan #1236: S2's and S6's gate).
         run: apps/mac/scripts/packaging-selftest.sh
+      - name: "What failed: self-test"
+        run: scripts/ci/xctest-failures.sh --self-test
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1468,6 +1496,10 @@ jobs:
           set -o pipefail
           mkdir -p "$SNAPSHOT_ARTIFACTS"
           swift test 2>&1 | tee swift-test.log | grep -vE '^\s*$' | tail -n 400
+      - name: What failed
+        # The step above prints the log's end; a failure is usually far above it.
+        if: failure()
+        run: scripts/ci/xctest-failures.sh apps/mac/swift-test.log
       - name: "app parity: every row test this runner can run passed, not skipped (#1236 §4.4)"
         # tools/parity/app-parity-rows.json: the hosted leg's share of the checklist's
         # tests (all but `host_driven`, which need flashtex-host and TeX Live).
@@ -1510,6 +1542,9 @@ jobs:
     needs: [plan]
     if: needs.plan.outputs.run == 'true' && needs.plan.outputs.v3_app == 'true'
     runs-on: macos-26
+    concurrency: # (one at a time on main, then the newest: see `concurrency` above)
+      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main-mac-v3-host' || format('mac-v3-host-{0}', github.run_id) }}
+      cancel-in-progress: false
     timeout-minutes: 75
     env:
       CI: "1"
@@ -1593,6 +1628,9 @@ jobs:
           set -o pipefail
           mkdir -p "$FLASHTEX_V3_CACHE"
           swift test --filter 'FlashTeXMacTests\.(EngineV3|EngineChoiceTests)' 2>&1 | tee swift-test.log | grep -vE '^\s*$' | tail -n 400
+      - name: What failed
+        if: failure()
+        run: scripts/ci/xctest-failures.sh apps/mac/swift-test.log
       - name: "app parity: every host-driven row test passed, not skipped (#1236 §4.4)"
         # tools/parity/app-parity-rows.json's `host_driven` tests: the ones the
         # hosted mac-app job skips for want of flashtex-host and TeX Live.
@@ -1638,6 +1676,9 @@ jobs:
     needs: [plan]
     if: needs.plan.outputs.run == 'true' && needs.plan.outputs.realdoc == 'true'
     runs-on: macos-26
+    concurrency: # (one at a time on main, then the newest: see `concurrency` above)
+      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main-real-doc-gate' || format('real-doc-gate-{0}', github.run_id) }}
+      cancel-in-progress: false
     timeout-minutes: 75
     env:
       CI: "1"
@@ -1761,6 +1802,9 @@ jobs:
     # When the Mac app runs (plan's `apple`; see mac-app).
     if: needs.plan.outputs.run == 'true' && needs.plan.outputs.apple == 'true'
     runs-on: ${{ fromJSON(needs.plan.outputs.mac_runner) }}
+    concurrency: # (one at a time on main, then the newest: see `concurrency` above)
+      group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main-ipad' || format('ipad-{0}', github.run_id) }}
+      cancel-in-progress: false
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

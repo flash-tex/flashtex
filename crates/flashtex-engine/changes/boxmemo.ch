@@ -24,14 +24,16 @@
 %   there (|flashtex_bm_popped|), before the token after the call is read.
 %
 % * |bm_rec_on|: the recording's observers. The control sequences read
-%   (|get_next|, |\csname|, |\ifcsname|), the assignments and groups
+%   (|get_next|, |\csname|, |\ifcsname|, the active character a math
+%   character of math code |"8000| stands for), the assignments and groups
 %   (|eq_define|, |eq_word_define|, |geq_define|, |geq_word_define|, e-TeX's
-%   |sa_def| family, |new_save_level|, |unsave|), the box registers fetched,
+%   |sa_def| family, |new_save_level|, |unsave|, |save_for_after|), the box
+%   registers fetched,
 %   the commands, expansions and internal quantities, conditionals popped,
 %   and |prepare_mag|; src/boxmemo.rs abandons the recording at anything
 %   outside its model. While a recording is in progress, the tokens that
 %   changes/throughput.ch reads in place ([4] skipped conditional text, [5]
-%   a delimited argument, [6] a group, [7] a definition's body; [9] tests
+%   a delimited argument, [6] a group, [7] a definition's body; [10] tests
 %   |bm_rec_on| itself) go through |get_next| as they did before those
 %   changes, so that |flashtex_bm_next| sees each control sequence read.
 %   A control sequence |get_next| delivers to a caller that looks only at
@@ -47,6 +49,11 @@
 %   the incremental engine, is a change too (|flashtex_bm_font_new|, which
 %   is given the font and the first word of |font_info| made for it: the
 %   words from there to |fmem_ptr| are the font's own).
+%   A font identifier's name (|font_id_text|, which \.{\\string},
+%   \.{\\meaning} and every printed token list show for the token
+%   \.{\\the\\font} makes) is part of that state too: \.{\\font} of a
+%   font loaded before gives it the new identifier's name
+%   (|flashtex_bm_font_named|).
 %
 % GPL-2.0-or-later, like the rest of crates/flashtex-engine.
 
@@ -55,6 +62,21 @@
 @y
   begin ls_free(p); if bm_on then flashtex_bm_freed(p);
   flush_list(p);
+@z
+
+@x pdftex.web l.4541 - a box a recording frees may be one of its holes
+    hlist_node,vlist_node,unset_node: begin flush_node_list(list_ptr(p));
+@y
+    hlist_node,vlist_node,unset_node: begin
+      if bm_rec_on then flashtex_bm_free_box(p);
+      flush_node_list(list_ptr(p));
+@z
+
+@x pdftex.web l.5044 - a recording that leaves its own semantic level is abandoned there
+begin free_avail(head); decr(nest_ptr); cur_list:=nest[nest_ptr];
+@y
+begin free_avail(head); decr(nest_ptr); cur_list:=nest[nest_ptr];
+if bm_rec_on then flashtex_bm_pop_nest;
 @z
 
 @x pdftex.web l.6585 (after changes/readset.ch) - a name looked up is a read, found or not
@@ -106,6 +128,17 @@ begin if intr_rec_on then flashtex_intr_def(p,0,w,3);
 if bm_rec_on then flashtex_bm_def(p,0,w,3);
 @z
 
+@x pdftex.web l.7236 - an \.{\\aftergroup} token saved at a recorded call's own level is part of it
+begin if cur_level>level_one then
+  begin check_full_save_stack;
+  save_type(save_ptr):=insert_token; save_level(save_ptr):=level_zero;
+@y
+begin if bm_rec_on then flashtex_bm_after(t);
+if cur_level>level_one then
+  begin check_full_save_stack;
+  save_type(save_ptr):=insert_token; save_level(save_ptr):=level_zero;
+@z
+
 @x pdftex.web l.7257 (after changes/intrinsics.ch) - a recorded run closes a group
 begin if intr_rec_on then flashtex_intr_unsave;
 @y
@@ -141,6 +174,15 @@ else begin if intr_rec_on then flashtex_intr_next;
   end;
 @z
 
+@x pdftex.web l.8527 (after changes/intrinsics.ch) - ... and one that ends an alignment entry (#2183)
+if cur_cmd<=car_ret then if cur_cmd>=tab_mark then if align_state=0 then
+  begin if intr_rec_on then flashtex_intr_next;
+@y
+if cur_cmd<=car_ret then if cur_cmd>=tab_mark then if align_state=0 then
+  begin if intr_rec_on then flashtex_intr_next;
+  if bm_rec_on then flashtex_bm_next;
+@z
+
 @x pdftex.web l.8764 - a recording ends where |big_switch|'s |get_x_token| leaves its last level
   end_token_list; goto restart; {resume previous level}
 @y
@@ -157,6 +199,24 @@ begin_token_list(param_stack[param_start+cur_chr-1],parameter);
 begin if intr_rec_on then flashtex_intr_next;
 if bm_rec_on then flashtex_bm_next;
 begin_token_list(param_stack[param_start+cur_chr-1],parameter);
+@z
+
+@x pdftex.web l.8836 (after changes/intrinsics.ch) - ... and the end of a file: its \.{\\everyeof} would land at the recording's own level (#2199)
+      if intr_rec_on then flashtex_intr_next;
+      begin_token_list(every_eof,every_eof_text); goto restart;
+@y
+      if intr_rec_on then flashtex_intr_next;
+      if bm_rec_on then flashtex_bm_next;
+      begin_token_list(every_eof,every_eof_text); goto restart;
+@z
+
+@x pdftex.web l.8845 (after changes/intrinsics.ch)
+    if intr_rec_on then flashtex_intr_next;
+    begin_token_list(every_eof,every_eof_text); goto restart;
+@y
+    if intr_rec_on then flashtex_intr_next;
+    if bm_rec_on then flashtex_bm_next;
+    begin_token_list(every_eof,every_eof_text); goto restart;
 @z
 
 @x pdftex.web l.8961 (after changes/intrinsics.ch) - every expansion a recording makes is checked
@@ -189,18 +249,20 @@ exit:scanner_status:=save_scanner_status; warning_index:=save_warning_index;
 @z
 
 @x changes/throughput.ch [5] - a recording reads a delimited argument's tokens through |get_next|
-  begin if not intr_rec_on then
+  begin if not intr_rec_on then if not write_noexpanding then
     begin d:=info(r);
 @y
-  begin if not(intr_rec_on or bm_rec_on) then
+  begin if not(intr_rec_on or bm_rec_on) then if not write_noexpanding then
     begin d:=info(r);
 @z
 
 @x changes/throughput.ch [6] - ... and a group's
   if state=token_list then if loc<>null then if not intr_rec_on then
+    if not wn then
     begin ft:=info(loc);
 @y
   if state=token_list then if loc<>null then if not(intr_rec_on or bm_rec_on) then
+    if not wn then
     begin ft:=info(loc);
 @z
 
@@ -260,18 +322,20 @@ else  begin scan_register_num; cur_val_level:=m-mem_bot;
 @z
 
 @x changes/throughput.ch [7] - ... and a body's
-  else begin if not intr_rec_on then
+  else begin if not intr_rec_on then if not write_noexpanding then
       loop@+  begin if state<>token_list then goto done3;
 @y
-  else begin if not(intr_rec_on or bm_rec_on) then
+  else begin if not(intr_rec_on or bm_rec_on) then if not write_noexpanding then
       loop@+  begin if state<>token_list then goto done3;
 @z
 
 @x changes/throughput.ch [4] - ... and the skipped text of a conditional
   if state=token_list then if loc<>null then if not intr_rec_on then
+    if not wn then
     begin t:=info(loc);
 @y
   if state=token_list then if loc<>null then if not(intr_rec_on or bm_rec_on) then
+    if not wn then
     begin t:=info(loc);
 @z
 
@@ -301,11 +365,32 @@ if bm_on then if g<>null_font then
 read_font_info:=g;
 @z
 
+@x pdftex.web l.13529 - a parameter read that adds parameters to the last font makes the fonts' next version
+font_info[fmem_ptr].sc:=0; incr(fmem_ptr); incr(font_params[f]);
+until n=font_params[f];
+@y
+font_info[fmem_ptr].sc:=0; incr(fmem_ptr); incr(font_params[f]);
+until n=font_params[f];
+if bm_on then flashtex_bm_font_set(-2, f, n, 0);
+@z
+
 @x pdftex.web l.17462 - ... and so is an expanded font made from another (its widths, italic corrections and kerns are its own, the rest its parent's)
     auto_expand_font := k;
 @y
     if bm_on then flashtex_bm_font_new(k,width_base[k]);
     auto_expand_font := k;
+@z
+
+@x pdftex.web l.17591 - an expanded font linked into a font's list changes the fonts' version, and a recording that does it is abandoned (the links are no operation a replay makes)
+    k := load_expand_font(f, e);
+    pdf_font_elink[k] := pdf_font_elink[f];
+    pdf_font_elink[f] := k;
+@y
+    if bm_rec_on then flashtex_bm_abort(2);
+    k := load_expand_font(f, e);
+    pdf_font_elink[k] := pdf_font_elink[f];
+    pdf_font_elink[f] := k;
+    if bm_on then flashtex_bm_font_set(-4, f, k, e);
 @z
 
 @x pdftex.web l.17816 - ... a letter-spaced one
@@ -315,11 +400,29 @@ read_font_info:=g;
     letter_space_font := k;
 @z
 
+@x pdftex.web l.17839 - a font identifier's name is part of the fonts' version: a letter-spaced font's
+    equiv(u):=f; eqtb[font_id_base+f]:=eqtb[u]; font_id_text(f):=t;
+end;
+@y
+    equiv(u):=f; if bm_on then flashtex_bm_font_named(f,t);
+    eqtb[font_id_base+f]:=eqtb[u]; font_id_text(f):=t;
+end;
+@z
+
 @x pdftex.web l.17917 - ... and a copy
     copy_font_info := k;
 @y
     if bm_on then flashtex_bm_font_new(k,char_base[k]+font_bc[k]);
     copy_font_info := k;
+@z
+
+@x pdftex.web l.17939 - ... a copied font's
+    equiv(u):=f; eqtb[font_id_base+f]:=eqtb[u]; font_id_text(f):=t;
+end;
+@y
+    equiv(u):=f; if bm_on then flashtex_bm_font_named(f,t);
+    eqtb[font_id_base+f]:=eqtb[u]; font_id_text(f):=t;
+end;
 @z
 
 @x pdftex.web l.20923 - a recording notes that it packed a box (it then set |last_badness|)
@@ -386,10 +489,33 @@ box_code: begin scan_register_num; fetch_box(cur_box);
   if bm_rec_on then flashtex_bm_box_use(cur_val,3);
 @z
 
+@x pdftex.web l.29927 - a recording that starts a paragraph at its own level sets that list's |prev_graf|
+begin prev_graf:=0;
+@y
+begin if bm_rec_on then flashtex_bm_new_graf;
+prev_graf:=0;
+@z
+
 @x pdftex.web l.29995 - a recording notes that it ended a paragraph (|end_graf| sets |error_count| to 0)
   error_count:=0;
 @y
   error_count:=0; if bm_rec_on then flashtex_bm_end_graf;
+@z
+
+@x pdftex.web l.30171 - ... and one whose list it moves (\.{\\unhbox}, \.{\\unvbox})
+else  begin link(tail):=list_ptr(p); change_box(null);
+@y
+else  begin link(tail):=list_ptr(p); change_box(null);
+  if bm_rec_on then flashtex_bm_box_use(cur_val,4);
+@z
+
+@x pdftex.web l.30768 - a character of math code "8000 reads its active character's meaning
+begin cur_cs:=cur_chr+active_base;
+cur_cmd:=eq_type(cur_cs); cur_chr:=equiv(cur_cs);
+@y
+begin cur_cs:=cur_chr+active_base;
+if bm_rec_on then flashtex_bm_read(cur_cs);
+cur_cmd:=eq_type(cur_cs); cur_chr:=equiv(cur_cs);
 @z
 
 @x pdftex.web l.31632 (after changes/intrinsics.ch) - ... and every assignment
@@ -450,6 +576,13 @@ assign_font_int: begin n:=cur_chr; scan_font_ident; f:=cur_val;
     kn_ac_code_base: set_kn_ac_code(f, p, cur_val);
     end;
     if bm_on then flashtex_bm_font_set(n, f, p, cur_val);
+@z
+
+@x pdftex.web l.32378 (after the three changes above, whose numbers are an older file's) - ... and \.{\\font}'s, which renames a font loaded before (the null font when the file is not found)
+common_ending: define(u,set_font,f); eqtb[font_id_base+f]:=eqtb[u]; font_id_text(f):=t;
+@y
+common_ending: define(u,set_font,f); if bm_on then flashtex_bm_font_named(f,t);
+eqtb[font_id_base+f]:=eqtb[u]; font_id_text(f):=t;
 @z
 
 @x pdftex.web l.33519 (after changes/intrinsics.ch) - registered names are found once the format is loaded
@@ -579,9 +712,12 @@ function flashtex_bm_enabled:boolean; external;
 procedure flashtex_bm_loaded; external;
 procedure flashtex_bm_new_cs(@!p:pointer); external;
 procedure flashtex_bm_freed(@!p:pointer); external;
+procedure flashtex_bm_pop_nest; external;
+procedure flashtex_bm_free_box(@!p:pointer); external;
 procedure flashtex_bm_call(@!n:integer;@!s:integer;@!w:pointer); external;
 procedure flashtex_bm_group(@!c:group_code); external;
 procedure flashtex_bm_unsave; external;
+procedure flashtex_bm_after(@!t:halfword); external;
 procedure flashtex_bm_def(@!p:pointer;@!t:quarterword;@!e:integer;@!k:integer); external;
 procedure flashtex_bm_sa_def(@!p:pointer;@!e:integer;@!k:integer); external;
 procedure flashtex_bm_next; external;
@@ -603,9 +739,11 @@ procedure flashtex_bm_abort(@!r:integer); external;
 procedure flashtex_bm_font_changed; external;
 procedure flashtex_bm_font_set(@!n:integer;@!a:integer;@!b:integer;@!v:integer); external;
 procedure flashtex_bm_font_new(@!f:integer;@!w:integer); external;
+procedure flashtex_bm_font_named(@!f:integer;@!t:integer); external;
 procedure flashtex_bm_hyph_changed; external;
 procedure flashtex_bm_packed; external;
 procedure flashtex_bm_build_page; external;
+procedure flashtex_bm_new_graf; external;
 procedure flashtex_bm_end_graf; external;
 procedure flashtex_bm_obj_ref(@!t:integer;@!n:integer); external;
 procedure flashtex_bm_new_obj(@!n:integer); external;

@@ -420,6 +420,44 @@ fn makeindex_runs_and_the_index_is_typeset() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// biblatex: the host runs the user's TeX Live biber on the `.bcf` and
+/// compiles again with its `.bbl`. On macOS that biber is a universal
+/// program whose loader needs `lipo -extract_family`, which macOS 26's
+/// `lipo` lacks; the host runs this machine's slice of it instead
+/// (`host::macho`).
+#[test]
+fn biber_runs_and_the_citations_resolve() {
+    if !tex_bin().is_some_and(|b| b.join("biber").is_file()) {
+        eprintln!("skipped: no TeX Live with biber");
+        return;
+    }
+    let host = start_host("biber", &[]);
+    let d = scratch("biber");
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\usepackage[backend=biber]{biblatex}
+\addbibresource{refs.bib}
+\begin{document}
+Knuth wrote \cite{knuth84}.
+\printbibliography
+\end{document}
+",
+    )
+    .unwrap();
+    std::fs::write(d.join("refs.bib"), BIB).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let dones = cy.events("done");
+    assert_eq!(dones.len(), 1, "{cy:?}");
+    assert_eq!(dones[0].str_field("tool"), Some("biber"));
+    assert_eq!(dones[0].str_field("status"), Some("ok"), "{cy:?}");
+    let bbl = String::from_utf8(std::fs::read(d.join("out/main.bbl")).unwrap()).unwrap();
+    assert!(bbl.contains("\\entry{knuth84}{book}"), "{bbl}");
+    assert_eq!(cy.dones.last().unwrap().str_field("cause"), Some("tools"));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// A document's first compile runs a second pass for its `.aux` (DESIGN.md
 /// §5.5), which typesets the pages again with the references resolved:
 /// the client must end up holding those pages, not the first pass's (the
@@ -620,6 +658,245 @@ fn a_shell_commands_scratch_file_is_not_a_changed_input() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// An output file the run wrote and closed, which one of its own shell
+/// commands then removed (minted 3 writes `_<hash>.data.minted`, and
+/// `latexminted` deletes it), is gone as the run left it: an edit still
+/// restores a checkpoint and stops after one pass when nothing else
+/// changed (issue #2790). Before, the restore took the file as changed by
+/// another program: every edit of a minted document compiled from scratch.
+/// A shell command's scratch file in the output directory (where
+/// `latexminted` writes with `-output-directory`) is the commands' scratch
+/// as one in the working directory is: before, every pass found it changed
+/// and the compile ran the five passes `MAX_PASSES` allows.
+#[test]
+fn an_output_a_shell_command_removed_keeps_edits_incremental() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let host = start_host("removed", &[]);
+    let d = scratch("removed");
+    let doc = "\\documentclass{article}\n\\begin{document}\n\
+               Page one.\n\
+               \\immediate\\openout9=tool-data.txt\n\
+               \\immediate\\write9{data for the tool}\n\
+               \\immediate\\closeout9\n\
+               \\immediate\\write18{printf 'made by a tool' > out/tool-scratch.tex}\n\
+               \\InputIfFileExists{tool-scratch.tex}{}{}\n\
+               \\immediate\\write18{rm -f out/tool-data.txt out/tool-scratch.tex}\n\
+               \\newpage Page two.\n\\newpage Page three.\n\\end{document}\n";
+    std::fs::write(d.join("main.tex"), doc).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut r = req(1, &d, "auto");
+    r.shell_escape = "on".into();
+    let cy = cycle(&mut c, &r);
+    let last = |cy: &Cycle| cy.dones.last().unwrap().clone();
+    assert!(
+        last(&cy).int_field("passes").unwrap() <= 2,
+        "{:?}",
+        cy.dones
+    );
+    assert!(!d.join("out/tool-data.txt").exists());
+    let mut text = doc.to_string();
+    for (id, at, insert) in [(2, "Page three.", "More "), (3, "Page one.", "Less ")] {
+        let mut r = req(id, &d, "auto");
+        r.shell_escape = "on".into();
+        let e = Edit {
+            path: "main.tex".into(),
+            offset: text.find(at).unwrap() as u64,
+            delete: 0,
+            insert: insert.into(),
+        };
+        apply(&mut text, &e);
+        r.edits = vec![e];
+        let done = last(&cycle(&mut c, &r));
+        let modes: Vec<&str> = done
+            .get("pass_modes")
+            .and_then(Json::as_array)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(Json::as_str)
+            .collect();
+        assert_eq!(modes, ["incremental"], "edit {insert:?}: {done}");
+        assert!(!d.join("out/tool-data.txt").exists());
+        assert!(!d.join("out/tool-scratch.tex").exists());
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A file the old run read with a stream still open at a convergence
+/// point, which had already changed on disk when the compile began and
+/// which one of the new run's commands then rewrote, holds what the
+/// command wrote, not what the compile began with: the old run's later
+/// pages, which read the rest of it, are no longer what it holds (review
+/// on #2715). The edit computed at the start (the change on disk) said the
+/// rest was as the old run read it; the convergence test now compares
+/// the file with the disk at the start (`rewritten_since_read`), and the
+/// rest is typeset live.
+#[test]
+fn a_changed_file_a_command_rewrote_is_not_kept_from_the_old_run() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let host = start_host("rewritten", &[]);
+    let d = scratch("rewritten");
+    // gen.tex: 28 paragraphs, a page break, then a last paragraph with the
+    // word on the command line, which it also writes to said.txt
+    std::fs::write(
+        d.join("mk.sh"),
+        "{ i=1; while [ $i -le 28 ]; do\n\
+         printf 'Paragraph %s: alpha beta gamma delta epsilon zeta eta theta iota kappa \
+         lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega.\\n\\n' $i; i=$((i+1)); done\n\
+         printf '%s\\n' '\\clearpage' \"Last: $1.\" \
+         \"\\\\immediate\\\\openout7=said.txt\\\\immediate\\\\write7{$1}\\\\immediate\\\\closeout7\"\n\
+         } > gen.tex\n",
+    )
+    .unwrap();
+    let doc = "\\documentclass{article}\n\\begin{document}\n\
+               \\immediate\\write18{sh mk.sh one}\n\
+               \\input{gen}\n\\end{document}\n";
+    std::fs::write(d.join("main.tex"), doc).unwrap();
+    let said = || std::fs::read_to_string(d.join("out/said.txt")).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut r = req(1, &d, "auto");
+    r.shell_escape = "on".into();
+    cycle(&mut c, &r);
+    assert_eq!(said().trim(), "one");
+    // Another program changes gen.tex (paragraph 27, the same length).
+    let g = std::fs::read_to_string(d.join("gen.tex")).unwrap();
+    std::fs::write(
+        d.join("gen.tex"),
+        g.replace("Paragraph 27: alpha", "Paragraph 27: ALPHA"),
+    )
+    .unwrap();
+    // The edit changes the command, which rewrites gen.tex.
+    let mut r = req(2, &d, "auto");
+    r.shell_escape = "on".into();
+    r.edits = vec![Edit {
+        path: "main.tex".into(),
+        offset: doc.find("one}").unwrap() as u64,
+        delete: 3,
+        insert: "two".into(),
+    }];
+    cycle(&mut c, &r);
+    assert_eq!(said().trim(), "two");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A `latexminted` run whose inputs repeat is replayed from its record
+/// (`shellmemo`): the files it wrote and removed, its exit status, without
+/// starting it. minted 3 runs `latexminted config` and `cleanconfig` at a
+/// document's first `minted` block; an edit before that block restarts the
+/// run before both, and they ran again live (about 200 ms each) on
+/// exactly the same inputs. A stand-in `latexminted` on `PATH` that does
+/// what those two do with minted's files, and counts its runs, shows the
+/// edit before the commands runs none of them, and an edit of what they
+/// read runs both, with the new result.
+#[test]
+fn a_latexminted_run_whose_inputs_repeat_is_replayed() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let d = scratch("replay");
+    // (outside the project: the stand-in's own log is no file of its)
+    let bin = common::fresh_dir("flashtex-tools-replay-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    // (nor beside it: the program's directory is part of its state)
+    let logs = common::fresh_dir("flashtex-tools-replay-log");
+    let runs = logs.join("runs.log");
+    let fake = bin.join("latexminted");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nd=\"${{TEXMF_OUTPUT_DIRECTORY:-.}}\"\n\
+             [ -f '{0}' ] || echo other > \"$d/_other.data.minted\"\n\
+             echo \"$1\" >> '{0}'\n\
+             case \"$1\" in\n\
+             config) {{ printf '\\\\def\\\\toolsaid{{'; cat \"$d/_$4.data.minted\"; printf '}}'; }} \
+             > \"$d/_$4.config.minted\"; rm -f \"$d/_$4.data.minted\";;\n\
+             cleanconfig) rm -f \"$d/_$4.config.minted\";;\nesac\n",
+            runs.display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let host = start_host_env("replay", &[], &[("PATH", &path)]);
+    let doc = "\\documentclass{article}\n\\begin{document}\n\
+               Page one.\n\
+               \\immediate\\openout9=_abc.data.minted\n\
+               \\immediate\\write9{data one}\n\
+               \\immediate\\closeout9\n\
+               \\immediate\\write18{latexminted config --timestamp 1 abc}\n\
+               \\input{_abc.config.minted}\n\
+               \\immediate\\write18{latexminted cleanconfig --timestamp 1 abc}\n\
+               \\immediate\\openout8=said.txt\\immediate\\write8{\\toolsaid}\\immediate\\closeout8\n\
+               \\newpage Page two.\n\\newpage Page three.\n\\end{document}\n";
+    std::fs::write(d.join("main.tex"), doc).unwrap();
+    let count = || {
+        std::fs::read_to_string(&runs)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let said = || std::fs::read_to_string(d.join("out/said.txt")).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut r = req(1, &d, "auto");
+    r.shell_escape = "on".into();
+    cycle(&mut c, &r);
+    let first = count();
+    assert!(first >= 2, "{first} runs");
+    assert_eq!(said().trim(), "data one");
+    // Another job sharing the output directory wrote its own minted file
+    // while the first run ran (the stand-in's first run does it), and
+    // removes it: no replay may put it back.
+    std::fs::remove_file(d.join("out/_other.data.minted")).unwrap();
+    let mut text = doc.to_string();
+    for (id, at, insert, live) in [
+        // (the first run, which saw the other job's write, is not kept)
+        (2, "Page one.", "Less ", None),
+        (3, "Page one.", "Even ", Some(0)),
+        (4, "data one", "new ", Some(2)),
+        (5, "Page one.", "More ", Some(0)),
+    ] {
+        let mut r = req(id, &d, "auto");
+        r.shell_escape = "on".into();
+        let e = Edit {
+            path: "main.tex".into(),
+            offset: text.find(at).unwrap() as u64,
+            delete: 0,
+            insert: insert.into(),
+        };
+        apply(&mut text, &e);
+        r.edits = vec![e];
+        let before = count();
+        cycle(&mut c, &r);
+        if let Some(live) = live {
+            assert_eq!(count() - before, live, "edit {insert:?}: live runs");
+        }
+        assert!(
+            !d.join("out/_other.data.minted").exists(),
+            "edit {insert:?}"
+        );
+        let want = if id >= 4 { "new data one" } else { "data one" };
+        assert_eq!(said().trim(), want, "edit {insert:?}");
+        assert!(!d.join("out/_abc.data.minted").exists());
+        assert!(!d.join("out/_abc.config.minted").exists());
+    }
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&bin);
+    let _ = std::fs::remove_dir_all(&logs);
+}
+
 /// The stress document: two tables of contents (LaTeX opens the `.toc`
 /// twice, issue #1294), sections with labels, references and citations
 /// over a dozen pages, and a bibliography bibtex makes.
@@ -782,4 +1059,466 @@ fn edits_tools_and_preemption_leave_the_output_files_exact() {
         let _ = std::fs::remove_dir_all(&fd);
     }
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A book-like document: a table of contents, labelled sections with
+/// references, index entries and the index at the end, over `sections`
+/// sections of five paragraphs; the last section's paragraph starts with
+/// `LATE`.
+fn provisional_doc(sections: usize) -> String {
+    let mut s = String::from(
+        "\\documentclass{article}\n\\usepackage{makeidx}\n\\makeindex\n\\begin{document}\n\\tableofcontents\n\\newpage\n",
+    );
+    let mut x: u64 = 11;
+    let mut word = move || {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        [
+            "lorem", "ipsum", "dolor", "sit", "amet", "magna", "aliqua", "veniam",
+        ][(x >> 33) as usize % 8]
+    };
+    for k in 0..sections {
+        s.push_str(&format!("\\section{{Part {k}}}\\label{{sec:{k}}}\n"));
+        if k + 1 == sections {
+            s.push_str("LATE ");
+        }
+        for p in 0..5 {
+            let words: Vec<&str> = (0..90).map(|_| word()).collect();
+            s.push_str(&format!(
+                "Paragraph {k}.{p}\\index{{word{}}}: {}.\n\n",
+                (k + p) % 7,
+                words.join(" ")
+            ));
+        }
+        s.push_str(&format!(
+            "See Section~\\ref{{sec:{}}} on page~\\pageref{{sec:{}}}.\n\n",
+            (k + 5) % sections,
+            (k + 5) % sections
+        ));
+    }
+    s.push_str("\\printindex\n\\end{document}\n");
+    s
+}
+
+/// Lane COLD-TYPE (DESIGN.md §5.4, "provisional page"): an edit typed right
+/// after a document's first compile, before it has converged. That compile
+/// ran one pass and left its `.aux` and `.toc` for the next pass, after the
+/// tools (`DONE` `deferred`), and the next pass re-typesets from the start.
+/// Taking those changes up in the edit's own pass made the edited page wait
+/// for every page before it (*Infinite Descent ×2*, page 887: 35 s per key,
+/// host level). The edit's first pass now takes the last run's own outputs
+/// as that run read them and restarts at the edit: the edited page is the
+/// compile's first page, sent at once and marked stale (`PAGES`), and the
+/// passes after it replace it. A second key, which stops that compile in its
+/// provisional pass or in the background pass after it (one that has not read
+/// the edited file yet sees nothing new, and went on), gets the same. The end
+/// result equals a fresh host's.
+#[test]
+fn an_edit_before_the_document_converged_gets_its_page_first_marked_provisional() {
+    if tex_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let host = start_host("prov", &[]);
+    let fresh = start_host("prov-fresh", &[]);
+    let d = scratch("prov");
+    let mut text = provisional_doc(24);
+    std::fs::write(d.join("main.tex"), &text).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    // The first compile: its first DONE, the tools due.
+    c.compile(&req(1, &d, "auto")).unwrap();
+    let first = loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Done(j) => break j,
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    };
+    assert_eq!(
+        first.get("deferred").and_then(Json::as_bool),
+        Some(true),
+        "the first compile did not leave its passes to the tools: {first}"
+    );
+    let pages = first.int_field("pages").unwrap_or(0) as u32;
+    assert!(pages > 20, "{first}");
+    // The key at once, in the last section; a second one there as soon as
+    // the first one's page is out and its PAGES came (it stops that compile,
+    // in its provisional pass or in the background pass after it). Not on the
+    // page itself: once a newer compile is queued the host sends the older
+    // one's PAGES no more (`pages_status`), and there was a race for it.
+    let at = text.find("LATE ").unwrap() + 2;
+    let key = |text: &mut String, id: i64, letter: &str| {
+        let edit = Edit {
+            path: "main.tex".into(),
+            offset: at as u64,
+            delete: 0,
+            insert: letter.into(),
+        };
+        apply(text, &edit);
+        let mut r = req(id, &d, "auto");
+        r.edits = vec![edit];
+        r
+    };
+    c.compile(&key(&mut text, 2, "q")).unwrap();
+    // Until the last key's cycle has settled: each key's first page,
+    // whether the PAGES after it marked it stale, its DONEs.
+    let mut first_page: std::collections::HashMap<i64, u32> = Default::default();
+    let mut marked: std::collections::HashMap<i64, bool> = Default::default();
+    let (mut cur, mut dones) = (0i64, vec![]);
+    loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => cur = j.int_field("id").unwrap_or(0),
+            Event::Page(p) if cur >= 2 && !first_page.contains_key(&cur) => {
+                first_page.insert(cur, p.index);
+            }
+            Event::Pages(j) if cur >= 2 && !marked.contains_key(&cur) => {
+                if let Some(&f) = first_page.get(&cur) {
+                    let stale = j
+                        .get("stale")
+                        .and_then(Json::as_array)
+                        .map(<[Json]>::to_vec)
+                        .unwrap_or_default();
+                    marked.insert(
+                        cur,
+                        stale.iter().any(|r| {
+                            let r = r.as_array().map(<[Json]>::to_vec).unwrap_or_default();
+                            let n = |i: usize| r.get(i).and_then(Json::as_i64).unwrap_or(-1);
+                            n(0) <= f as i64 && f as i64 <= n(1)
+                        }),
+                    );
+                    if cur == 2 {
+                        c.compile(&key(&mut text, 3, "z")).unwrap();
+                    }
+                }
+            }
+            Event::Done(j) if j.int_field("id").is_some_and(|i| i >= 2) => dones.push(j),
+            Event::Tool(t)
+                if t.int_field("id") == Some(3) && t.str_field("event") == Some("settled") =>
+            {
+                break
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+    for id in [2, 3] {
+        let f = *first_page
+            .get(&id)
+            .unwrap_or_else(|| panic!("key {id}'s compile sent no page: {dones:?}"));
+        assert!(
+            f + 4 >= pages,
+            "key {id}'s compile sent page {f} of {pages} first, not the edited page \
+             (re-typesetting every page before it): {dones:?}"
+        );
+        assert_eq!(
+            marked.get(&id),
+            Some(&true),
+            "key {id}'s edited page was not sent stale: {dones:?}"
+        );
+    }
+    let done3 = dones
+        .iter()
+        .find(|d| d.int_field("id") == Some(3))
+        .expect("no DONE for the second key");
+    assert_eq!(done3.str_field("status"), Some("ok"), "{done3}");
+    assert_eq!(
+        done3.get("provisional").and_then(Json::as_bool),
+        Some(true),
+        "{done3}"
+    );
+    // Converged: a compile with nothing new changes nothing.
+    let cy = cycle(&mut c, &req(4, &d, "auto"));
+    assert_eq!(cy.dones[0].str_field("mode"), Some("unchanged"), "{cy:?}");
+    // The output equals a fresh host's on a copy of the source.
+    let fd = scratch("prov-copy");
+    std::fs::write(fd.join("main.tex"), &text).unwrap();
+    cycle(
+        &mut Client::connect(&fresh.1).unwrap(),
+        &req(1, &fd, "auto"),
+    );
+    // (pdfTeX's `/ID` hashes the output file's path, which differs)
+    let no_id = |mut b: Vec<u8>| {
+        if let Some(i) = b.windows(6).rposition(|w| w == b"/ID [<") {
+            let end = (i + 76).min(b.len());
+            b[i..end].fill(b'.');
+        }
+        b
+    };
+    for ext in ["pdf", "aux", "toc", "idx", "ind"] {
+        let name = format!("out/main.{ext}");
+        let got = no_id(std::fs::read(d.join(&name)).unwrap_or_default());
+        let want = no_id(std::fs::read(fd.join(&name)).unwrap_or_default());
+        assert!(!want.is_empty(), "the fresh host made no main.{ext}");
+        assert!(got == want, "main.{ext} differs from a fresh host's");
+    }
+    let _ = std::fs::remove_dir_all(&fd);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Issue #2867 (found by lane x-review-5): page one writes and closes
+/// `tool-data.txt`; a shell command on page two reads it and removes it.
+/// An edit on page two restores a checkpoint after page one, where the
+/// file was there: the command must find it, as in a run from scratch, so
+/// that checkpoint cannot be restored (the command removed what the run
+/// had written by then) and the restart walks back past the `\openout`.
+/// An edit after the command still restores a checkpoint after it. The
+/// same when page one's file is made by a shell command, not the engine.
+#[test]
+fn a_restore_sees_an_output_a_later_command_removed() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let host = start_host("cmdremoved", &[]);
+    let mut c = Client::connect(&host.1).unwrap();
+    for (n, made) in [
+        "\\immediate\\openout9=tool-data.txt\n\
+         \\immediate\\write9{data}\n\
+         \\immediate\\closeout9\n",
+        "\\immediate\\write18{printf data > out/tool-data.txt}\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        restore_after_a_command_removed(
+            &mut c,
+            &format!("cmdremoved{n}"),
+            100 * n as i64,
+            made,
+            "out/tool-data.txt",
+        );
+    }
+}
+
+/// #2867 for a file in a subfolder of the output directory, which a shell
+/// command on page one makes (minted's `_minted-*` folders, an
+/// `\include`'s outputs in a subfolder): the folder's tree is watched too.
+#[test]
+fn a_restore_sees_a_file_in_a_subfolder_a_later_command_removed() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let host = start_host("cmdsubdir", &[]);
+    let mut c = Client::connect(&host.1).unwrap();
+    restore_after_a_command_removed(
+        &mut c,
+        "cmdsubdir",
+        0,
+        "\\immediate\\write18{mkdir -p out/sub/deeper && printf data > out/sub/deeper/tool-data.txt}\n",
+        "out/sub/deeper/tool-data.txt",
+    );
+}
+
+/// #2867 for a file a pipe's command makes (`\\openout|"cmd"`,
+/// `\\input|"cmd"`): what a pipe's command changes is watched as a
+/// `\\write18`'s is. (A restore after an `\\input|` already restarts before
+/// it: the journal finds no such file.)
+#[test]
+fn a_restore_sees_a_file_a_pipe_made_that_a_later_command_removed() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let host = start_host("cmdpipe", &[]);
+    let mut c = Client::connect(&host.1).unwrap();
+    for (n, made) in [
+        "\\immediate\\openout5=|\"cat > out/tool-data.txt\"\n\
+         \\immediate\\write5{data}\\immediate\\closeout5\n",
+        "\\makeatletter\\@@input|\"printf data > out/tool-data.txt\" \\makeatother\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        restore_after_a_command_removed(
+            &mut c,
+            &format!("cmdpipe{n}"),
+            100 * n as i64,
+            made,
+            "out/tool-data.txt",
+        );
+    }
+}
+
+fn restore_after_a_command_removed(c: &mut Client, name: &str, ids: i64, made: &str, file: &str) {
+    let d = scratch(name);
+    let doc = format!(
+        "\\documentclass{{article}}\n\\begin{{document}}\n\
+         Page one.\n{made}\
+         \\newpage Page two.\n\
+         \\immediate\\write18{{if test -f {file}; then printf found > out/flag.tex; else printf missing > out/flag.tex; fi; rm -f {file}}}\n\
+         \\makeatletter\\everyeof{{\\noexpand}}\\edef\\flag{{\\@@input flag.tex }}\\everyeof{{}}\\makeatother\n\
+         \\typeout{{FLAG=[\\flag]}}\\flag\n\
+         \\newpage Page three.\n\n\\newpage Page four.\n\\end{{document}}\n"
+    );
+    let doc = doc.as_str();
+    std::fs::write(d.join("main.tex"), doc).unwrap();
+    let mut r = req(ids + 1, &d, "off");
+    r.shell_escape = "on".into();
+    let cy = cycle(c, &r);
+    eprintln!("first: {:?}", cy.dones);
+    let flag = || {
+        let log = std::fs::read_to_string(d.join("out/main.log")).unwrap();
+        log.lines()
+            .find(|l| l.starts_with("FLAG="))
+            .unwrap_or("none")
+            .to_string()
+    };
+    // (`\@@input`'s end of line is a space)
+    assert_eq!(flag(), "FLAG=[found ]", "{name}");
+    let mut text = doc.to_string();
+    for (id, at, insert) in [
+        (2, "Page two.", "More "),
+        (3, "Page three.", "Less "),
+        (4, "Page four.", "Last "),
+    ] {
+        let mut r = req(ids + id, &d, "off");
+        r.shell_escape = "on".into();
+        let e = Edit {
+            path: "main.tex".into(),
+            offset: text.find(at).unwrap() as u64,
+            delete: 0,
+            insert: insert.into(),
+        };
+        apply(&mut text, &e);
+        r.edits = vec![e];
+        let cy = cycle(c, &r);
+        eprintln!("edit {insert:?}: {:?}", cy.dones);
+        // (after the command, a checkpoint after it is restored; before it,
+        // the restart is before page one's `\openout`, where on main
+        // `changed_outside` refuses the file the command removed, and the
+        // compile is cold: #2848 keeps it incremental)
+        if id == 4 {
+            let done = cy.dones.first().unwrap().to_string();
+            assert!(done.contains("\"pass_modes\":[\"incremental\"]"), "{done}");
+        }
+        assert_eq!(flag(), "FLAG=[found ]", "{name}: edit {insert:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// #2867 for a file in a subfolder that a command rewrites in place
+/// (`printf ... > sub/val.tex`: the folder's stamp does not change). Page
+/// one's command writes `one`, page two reads it and a second command
+/// writes `two`. An edit on page two must not restore the checkpoint after
+/// page one, where the file held `one`: the restore would read `two`.
+/// (Review lane x-review-6: the kept listing of an unchanged subfolder
+/// hid both commands' changes.)
+#[test]
+fn a_restore_sees_a_subfolder_file_a_command_rewrote_in_place() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let host = start_host("cmdinplace", &[]);
+    let mut c = Client::connect(&host.1).unwrap();
+    let d = scratch("cmdinplace");
+    std::fs::create_dir_all(d.join("sub")).unwrap();
+    std::fs::write(d.join("sub/val.tex"), "zero").unwrap();
+    let doc = "\\documentclass{article}\n\\begin{document}\n\
+         Page one.\n\\immediate\\write18{printf one > sub/val.tex}\n\
+         \\newpage Page two.\n\
+         \\makeatletter\\everyeof{\\noexpand}\\edef\\val{\\@@input sub/val.tex }\\everyeof{}\\makeatother\n\
+         \\typeout{VAL=[\\val]}\\val\n\
+         \\immediate\\write18{printf two > sub/val.tex}\n\
+         \\newpage Page three.\n\n\\newpage Page four.\n\\end{document}\n";
+    std::fs::write(d.join("main.tex"), doc).unwrap();
+    let val = || {
+        let log = std::fs::read_to_string(d.join("out/main.log")).unwrap();
+        log.lines()
+            .find(|l| l.starts_with("VAL="))
+            .unwrap_or("none")
+            .to_string()
+    };
+    let mut r = req(1, &d, "off");
+    r.shell_escape = "on".into();
+    let cy = cycle(&mut c, &r);
+    eprintln!("first: {:?}", cy.dones);
+    assert_eq!(val(), "VAL=[one ]");
+    let mut text = doc.to_string();
+    for (id, at, insert) in [(2, "Page two.", "More "), (3, "Page three.", "Less ")] {
+        let mut r = req(id, &d, "off");
+        r.shell_escape = "on".into();
+        let e = Edit {
+            path: "main.tex".into(),
+            offset: text.find(at).unwrap() as u64,
+            delete: 0,
+            insert: insert.into(),
+        };
+        apply(&mut text, &e);
+        r.edits = vec![e];
+        let cy = cycle(&mut c, &r);
+        eprintln!("edit {insert:?}: {:?}", cy.dones);
+        assert_eq!(val(), "VAL=[one ]", "edit {insert:?}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// #2877 review (lane x-review-6): a pipe opened by `\openin|"cmd"`. Its
+/// command removes the file page one wrote, after page two's `\write18`
+/// read it; an edit on page two restores the checkpoint after page one,
+/// where the command must find the file. The pdfTeX engine dropped an
+/// `\openin|` pipe's process at the open, so it was never waited for and
+/// what its command changed was never noted, closed by `\closein` or not.
+/// A pipe whose file is dropped unclosed (opened again for another file)
+/// is never waited for: its changes are unknown, and no checkpoint before
+/// it is restored.
+#[test]
+fn a_restore_sees_an_output_an_openin_pipe_removed() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let host = start_host("cmdopenin", &[]);
+    let mut c = Client::connect(&host.1).unwrap();
+    for (n, after) in ["\\closein5", "\\openin5=flag.tex \\closein5"]
+        .into_iter()
+        .enumerate()
+    {
+        let d = scratch(&format!("cmdopenin{n}"));
+        let doc = format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n\
+             Page one.\n\
+             \\immediate\\openout9=tool-data.txt\n\
+             \\immediate\\write9{{data}}\\immediate\\closeout9\n\
+             \\newpage Page two.\n\
+             \\immediate\\write18{{if test -f out/tool-data.txt; then printf found > out/flag.tex; else printf missing > out/flag.tex; fi}}\n\
+             \\makeatletter\\everyeof{{\\noexpand}}\\edef\\flag{{\\@@input flag.tex }}\\everyeof{{}}\\makeatother\n\
+             \\typeout{{FLAG=[\\flag]}}\\flag\n\
+             \\openin5=|\"rm -f out/tool-data.txt\" {after}\n\
+             \\newpage Page three.\n\\end{{document}}\n"
+        );
+        std::fs::write(d.join("main.tex"), &doc).unwrap();
+        let flag = || {
+            let log = std::fs::read_to_string(d.join("out/main.log")).unwrap();
+            log.lines()
+                .find(|l| l.starts_with("FLAG="))
+                .unwrap_or("none")
+                .to_string()
+        };
+        let ids = 100 * n as i64;
+        let mut r = req(ids + 1, &d, "off");
+        r.shell_escape = "on".into();
+        cycle(&mut c, &r);
+        assert_eq!(flag(), "FLAG=[found ]", "{after}");
+        assert!(!d.join("out/tool-data.txt").exists(), "{after}");
+        let mut text = doc.clone();
+        for (id, at, insert) in [(2, "Page three.", "Less "), (3, "Page two.", "More ")] {
+            let mut r = req(ids + id, &d, "off");
+            r.shell_escape = "on".into();
+            let e = Edit {
+                path: "main.tex".into(),
+                offset: text.find(at).unwrap() as u64,
+                delete: 0,
+                insert: insert.into(),
+            };
+            apply(&mut text, &e);
+            r.edits = vec![e];
+            let cy = cycle(&mut c, &r);
+            eprintln!("{after}: edit {insert:?}: {:?}", cy.dones);
+            assert_eq!(flag(), "FLAG=[found ]", "{after}: edit {insert:?}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
