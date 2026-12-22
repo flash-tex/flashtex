@@ -202,7 +202,7 @@ final class EngineV3Session {
     private(set) var trustOtherCount = 0
     /// A new project's trust is decided after its first walk (the copy's
     /// sync); until then its COMPILEs send shell escape off.
-    @ObservationIgnored private var trustPending = false
+    @ObservationIgnored private(set) var trustPending = false
     /// The project folder's file set (EngineV3ProjectWatcher): a change makes
     /// the next compile, an edit's included, walk the project and decide
     /// trust again first, so `external_tools`/shell escape never apply to a
@@ -1176,9 +1176,14 @@ final class EngineV3Session {
     private(set) var outputClearedForSession = 0
 
     /// The fast path sends only to a host confined exactly as `model`'s
-    /// project needs (the race of a keystroke right after a session starts).
+    /// project needs (the race of a keystroke right after a session starts),
+    /// and only with trust decided: a pending decision (the project's file
+    /// set changed) is made by the walk the slow path starts, whose compile
+    /// sends the typed text. The fast path skipped it and sent every key
+    /// with external tools off, so makeindex and bibtex stopped until ⌘B
+    /// (#2763).
     func fastPathAllowed(model: ShellModel) -> Bool {
-        guard let host else { return false }
+        guard !trustPending, let host else { return false }
         return host.confineRoots == Self.confineRoots(model)
     }
 
