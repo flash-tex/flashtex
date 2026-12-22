@@ -35,6 +35,9 @@ text says so.
   Compile, the command palette, *Focus Preview on This Chapter*, the *Dark
   preview* switch, Fit Width, Fit Page, the zoom buttons, Export PDF and the
   Captures toggle.
+- Each project has its own window, named for its entry file and project
+  folder (`main.tex — thesis`) in the *Window* menu, the tab bar of merged
+  windows, Mission Control and ⌘\` cycling.
 - **Problems panel** (bottom, ⌘⇧M) and the **status bar** (where the caret
   is, the last note, a live word count of the whole document — the entry
   file and every file it includes, open in a tab or not — click it for a
