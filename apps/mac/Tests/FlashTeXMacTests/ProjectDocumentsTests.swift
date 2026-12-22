@@ -504,6 +504,38 @@ final class ProjectDocumentsTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: chapterURL, encoding: .utf8), "Disk line one.\nDisk line two.\n", "nothing written")
     }
 
+    /// #2772: a member renamed outside the app (`mv chapter.tex part.tex`)
+    /// is followed, unsaved edits and all, not reported deleted; the entry
+    /// that still includes the old name is named in the note.
+    func testAMemberRenamedOnDiskIsFollowedAndItsReferenceRewritten() async throws {
+        let project = try TempProject()
+        defer { project.remove() }
+        let model = ShellModel()
+        XCTAssertEqual(model.openTex(at: project.main), .opened)
+        let p = model.project
+        _ = await p.openDiscoveredIncludes()
+        p.switchDocument(to: "chapter.tex")
+        model.updateActiveText("Chapter one, edited.\n")
+        let from = project.root.appendingPathComponent("project/chapter.tex")
+        let to = project.root.appendingPathComponent("project/part.tex")
+        try FileManager.default.moveItem(at: from, to: to)
+        for _ in 0 ..< 300 where !p.isOpen("part.tex") { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(p.isOpen("part.tex"), model.captureNote ?? "-")
+        XCTAssertFalse(p.isOpen("chapter.tex"))
+        XCTAssertEqual(model.activePath, "part.tex", "the active tab follows")
+        XCTAssertEqual(model.activeText, "Chapter one, edited.\n", "unsaved edits kept")
+        XCTAssertTrue(p.isDirty("part.tex"))
+        XCTAssertNil(p.saveConflict(for: "part.tex"), "not a deleted file")
+        XCTAssertTrue(p.memberWatchedPaths.contains("part.tex"))
+        // main.tex is not the active tab: its `\\input{chapter}` is named, not edited under the typing.
+        XCTAssertNil(model.pendingEdit)
+        XCTAssertTrue(p.status.contains("main.tex still includes chapter.tex, now a missing file"), p.status)
+        guard case .saved = p.saveDocumentNow("part.tex") else { return XCTFail("save: \(p.status)") }
+        XCTAssertEqual(try String(contentsOf: to, encoding: .utf8), "Chapter one, edited.\n")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: from.path), "the old name is not recreated")
+        XCTAssertEqual(model.activePath, "part.tex")
+    }
+
     func testAMemberReloadedFromABOMFileKeepsTheMarkOnSave() async throws {
         let project = try TempProject()
         defer { project.remove() }
