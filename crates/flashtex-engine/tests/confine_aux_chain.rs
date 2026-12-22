@@ -79,6 +79,13 @@ fn child_snapshot() {
 
 /// The files the child read, with confinement on or off.
 fn files_read(tag: &str, confined: bool) -> Vec<String> {
+    files_read_and_refused(tag, confined).0
+}
+
+/// [`files_read`], and the lines of the refusals file
+/// (`FLASHTEX_CONFINE_REFUSED`; empty when it was not written), with the
+/// scratch directory written `BASE`.
+fn files_read_and_refused(tag: &str, confined: bool) -> (Vec<String>, Vec<String>) {
     let base =
         std::env::temp_dir().join(format!("flashtex-confine-aux-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
@@ -94,6 +101,7 @@ fn files_read(tag: &str, confined: bool) -> Vec<String> {
         "--test-threads=1",
     ])
     .env(CHILD, &base)
+    .env("FLASHTEX_CONFINE_REFUSED", base.join("refused"))
     .env_remove("FLASHTEX_CONFINE_ROOTS");
     if confined {
         cmd.env("FLASHTEX_CONFINE_READS", "1");
@@ -108,9 +116,11 @@ fn files_read(tag: &str, confined: bool) -> Vec<String> {
         String::from_utf8_lossy(&o.stderr)
     );
     let list = std::fs::read_to_string(base.join("read.txt")).expect("the child's list");
+    let refused = std::fs::read_to_string(base.join("refused")).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&base);
     let b = base.to_string_lossy().into_owned();
-    list.lines().map(|l| l.replace(&b, "BASE")).collect()
+    let lines = |t: &str| t.lines().map(|l| l.replace(&b, "BASE")).collect();
+    (lines(&list), lines(&refused))
 }
 
 #[test]
@@ -133,4 +143,25 @@ fn unconfined_the_aux_chain_reads_every_input() {
         want.push("link.aux".into());
     }
     assert_eq!(read, want);
+}
+
+/// After #2026 the chain's check is `system::tool_input_ok`, so each `.aux`
+/// it does not read is listed with the other refused reads, as the
+/// document named it (and, for a link, where it leads): the app shows each
+/// as a Problems row with "Trust This Project". Unconfined, nothing is
+/// refused and the file is not written (the negative control).
+#[test]
+fn a_confined_hosts_refused_aux_inputs_are_listed() {
+    let (read, refused) = files_read_and_refused("listed", true);
+    assert_eq!(read, vec!["main.aux", "ch/one.aux"]);
+    let mut want = vec![
+        "BASE/outside/abs.aux".to_string(),
+        "../../outside/dots.aux".into(),
+    ];
+    if cfg!(unix) {
+        want.push("link.aux\tBASE/outside/linked.aux".into());
+    }
+    assert_eq!(refused, want);
+    let (_, refused) = files_read_and_refused("listed-off", false);
+    assert_eq!(refused, Vec::<String>::new());
 }

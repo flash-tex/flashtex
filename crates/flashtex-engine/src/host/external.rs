@@ -466,10 +466,13 @@ fn rel_to(root: &Path, out: &Path, path: &str) -> Option<String> {
 /// output directory).
 ///
 /// Confined (`FLASHTEX_CONFINE_READS`), each `.aux` passes the engine's
-/// confinement rules for a tool's input (`system::tool_read_ok`) before it
-/// is read or hashed: an `\@input` name that is absolute, starts with `~`,
-/// has `$` or a `..` component, or resolves (links followed) outside the
-/// output directory and the allowed roots is not read, as if missing. So a
+/// confinement rules for a tool's input (`system::tool_input_ok`, with the
+/// project `root` and the output directory for roots) before it is read or
+/// hashed: an `\@input` name that is absolute, starts with `~`, has `$` or
+/// a `..` component, or resolves (links followed) outside the output
+/// directory, the project and the allowed roots is not read, as if
+/// missing, and is listed with the other refused reads
+/// (`FLASHTEX_CONFINE_REFUSED`). So a
 /// document cannot make the host read a file outside the project by
 /// writing its name into the `.aux` (#2057's survey; this runs after every
 /// compile, before the tools' policy is looked at). Unconfined, nothing
@@ -480,7 +483,9 @@ fn rel_to(root: &Path, out: &Path, path: &str) -> Option<String> {
 /// most [`MAX_INPUT`] bytes in all: otherwise one `.aux` that `\@input`s
 /// itself under many spellings would make the host hold a full copy per
 /// spelling (REVIEW-SEC on #2324).
+#[allow(clippy::too_many_arguments)]
 fn aux_chain(
+    root: &Path,
     out: &Path,
     rel: &str,
     relevant: &mut Vec<u8>,
@@ -490,12 +495,13 @@ fn aux_chain(
     depth: usize,
 ) {
     let mut seen = vec![];
-    aux_chain_in(out, rel, relevant, files, &mut seen, bib, bst, depth);
+    aux_chain_in(root, out, rel, relevant, files, &mut seen, bib, bst, depth);
 }
 
 /// [`aux_chain`], with `seen`: the canonical paths of `files`.
 #[allow(clippy::too_many_arguments)]
 fn aux_chain_in(
+    root: &Path,
     out: &Path,
     rel: &str,
     relevant: &mut Vec<u8>,
@@ -520,7 +526,7 @@ fn aux_chain_in(
     let mut checked = None;
     let Some(d) = read_checked(&path, |real| {
         if seen.iter().any(|s| s == real)
-            || !crate::system::tool_read_ok(rel, real, false, Some(out))
+            || !crate::system::tool_input_ok(rel, real, false, &[root, out])
         {
             return false;
         }
@@ -561,7 +567,7 @@ fn aux_chain_in(
         } else if let Some(a) = arg(b"\\@input{") {
             relevant.extend_from_slice(line);
             relevant.push(b'\n');
-            aux_chain_in(out, &a, relevant, files, seen, bib, bst, depth + 1);
+            aux_chain_in(root, out, &a, relevant, files, seen, bib, bst, depth + 1);
         }
     }
 }
@@ -687,7 +693,16 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
                 continue; // a foreign .bbl (latexmk: not this run's .aux)
             }
             let (mut relevant, mut files, mut bib, mut bst) = (vec![], vec![], vec![], None);
-            aux_chain(&out, &aux, &mut relevant, &mut files, &mut bib, &mut bst, 0);
+            aux_chain(
+                root,
+                &out,
+                &aux,
+                &mut relevant,
+                &mut files,
+                &mut bib,
+                &mut bst,
+                0,
+            );
             if bib.is_empty() {
                 continue; // no \bibdata: nothing for bibtex
             }
@@ -1954,7 +1969,9 @@ mod tests {
         )
         .unwrap();
         let (mut rel, mut files, mut bib, mut bst) = (vec![], vec![], vec![], None);
-        aux_chain(&d, "main.aux", &mut rel, &mut files, &mut bib, &mut bst, 0);
+        aux_chain(
+            &d, &d, "main.aux", &mut rel, &mut files, &mut bib, &mut bst, 0,
+        );
         assert_eq!(
             String::from_utf8(rel).unwrap(),
             "\\citation{a}\n\\@input{ch/one.aux}\n\\citation{b}\n\\bibstyle{plain}\n\\bibdata{refs,more}\n"
@@ -1994,7 +2011,9 @@ mod tests {
                 .unwrap();
         }
         let (mut rel, mut files, mut bib, mut bst) = (vec![], vec![], vec![], None);
-        aux_chain(&d, "main.aux", &mut rel, &mut files, &mut bib, &mut bst, 0);
+        aux_chain(
+            &d, &d, "main.aux", &mut rel, &mut files, &mut bib, &mut bst, 0,
+        );
         let _ = std::fs::remove_dir_all(&d);
         let names: Vec<&str> = files.iter().map(|(r, _)| r.as_str()).collect();
         assert_eq!(names, vec!["main.aux", "ch/one.aux", "big1.aux"]);
