@@ -60,11 +60,13 @@ final class LinkedRenameLargeDocumentTests: XCTestCase {
         let tv = try XCTUnwrap(found)
         let co = try XCTUnwrap(tv.delegate as? SourceEditorView.Coordinator)
         try await waitFor(10) { tv.textStorage?.length == ns.length && co.syntax.highlighter.length == ns.length }
+        try await waitFor(10) { co.lexHazardsReady } // the document's one off-main hazard scan
+        XCTAssertTrue(co.lexHazardsReady)
 
         // The end of the `theorem` name of a pair in the middle of the book.
         let begin = ns.range(of: "\\begin{theorem}", range: NSRange(location: ns.length / 2, length: ns.length / 2))
         tv.setSelectedRange(NSRange(location: NSMaxRange(begin) - 1, length: 0))
-        let scans = co.linkedPairScans
+        let scans = co.linkedPairScans, fullScans = co.linkedFullScans
         var costs: [Double] = []
         for ch in "lemma" {
             let c0 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
@@ -77,6 +79,9 @@ final class LinkedRenameLargeDocumentTests: XCTestCase {
         let end = storage.range(of: "\\end{", range: NSRange(location: begin.location, length: storage.length - begin.location))
         XCTAssertEqual(storage.substring(with: NSRange(location: end.location, length: 18)), "\\end{theoremlemma}", "the partner follows every keystroke")
         XCTAssertEqual(co.linkedPairScans - scans, 1, "one pair scan for the whole rename")
+        XCTAssertEqual(co.linkedFullScans - fullScans, 0, "the pair is found near the caret, not by lexing the buffer")
+        XCTAssertLessThan(LinkedEnvironmentEditing.lastLocalWork.lexed + LinkedEnvironmentEditing.lastLocalWork.searched, 20_000,
+                          "the first keystroke reads near the pair, not 3 M units")
 
         let first = costs.first ?? 0, rest = costs.dropFirst().max() ?? 0
         print(String(format: "linked rename on %d K UTF-16 (main-thread CPU): first keystroke %.2f ms, worst later keystroke %.2f ms",

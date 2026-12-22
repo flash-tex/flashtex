@@ -38,6 +38,7 @@ pub mod s0cache;
 pub mod s0write;
 pub mod s1;
 pub mod server;
+pub mod settled;
 pub mod tools;
 
 use crate::arena::{CheckpointId, CHUNK_BYTES};
@@ -489,9 +490,18 @@ impl Key {
             if again != *found {
                 return Err(format!("looking up {name} finds another file now"));
             }
-            covered &= deps
+            let uncovered = deps
                 .iter()
-                .all(|(d, _)| self.dirs.iter().any(|(x, _)| x == d));
+                .find(|(d, _)| !self.dirs.iter().any(|(x, _)| x == d));
+            // (the first only: the signatures stay from then on)
+            if let (true, Some((d, _))) = (covered, uncovered) {
+                if std::env::var_os("FLASHTEX_FSWATCH_DEBUG").is_some() {
+                    eprintln!(
+                        "[fswatch] key lookup {name} depends on {d:?}, which the key does not watch"
+                    );
+                }
+            }
+            covered &= uncovered.is_none();
         }
         if !dirs_same && covered && now.iter().all(Option::is_some) {
             fresh.dirs = Some(now.into_iter().flatten().collect());
@@ -1050,6 +1060,9 @@ impl Session {
     pub fn open_s0(o: RunOptions, path: &str) -> Result<(Session, OpenReport), String> {
         let mut s: Option<Session> = None;
         let (g, s0, rep) = read_s0(path, &mut |key| {
+            // (the signatures a check took once the output directory
+            // settled: `settled`)
+            settled::apply(&settled::path_for(std::path::Path::new(path)), key);
             let t = Session::new(o.clone(), Some(key.clock));
             // (first: the cheapest, and it names what changed)
             key.check_config()?;
@@ -1477,7 +1490,7 @@ pub(crate) fn remove_dead_tmps(path: &str) {
 /// report's `config_s` and `validate_s`.
 pub fn read_s0(
     path: &str,
-    prepare: &mut dyn FnMut(&Key) -> Result<(), String>,
+    prepare: &mut dyn FnMut(&mut Key) -> Result<(), String>,
 ) -> Result<(Box<Globals>, S0, OpenReport), String> {
     {
         let t0 = Instant::now();
@@ -1490,7 +1503,7 @@ pub fn read_s0(
         if Vec::<u8>::dec(&mut r)? != MAGIC {
             return Err("not an S0 file".into());
         }
-        let key = Key::dec(&mut r)?;
+        let mut key = Key::dec(&mut r)?;
         if key.build != engine_build() {
             return Err("S0 was saved by another engine build".into());
         }
@@ -1532,7 +1545,7 @@ pub fn read_s0(
         let t_header = t0.elapsed().as_secs_f64();
 
         let tc = Instant::now();
-        prepare(&key)?;
+        prepare(&mut key)?;
         let config_s = tc.elapsed().as_secs_f64();
         let validate_s = 0.0;
 

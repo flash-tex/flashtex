@@ -16,6 +16,13 @@ import ObjectiveC
 /// event and keeps going while the path exists; a missing file is retried on
 /// the next `watch`/`rearm`. Editors that write in place (`.write`/`.extend`)
 /// keep the inode and just fire.
+///
+/// A path that is missing when it is (re)armed -- deleted, or between the
+/// two halves of a `git checkout`/`git stash` -- is waited for on its folder
+/// (#2815): the folder's own vnode source fires when an entry comes or goes,
+/// and once the path opens again the file is watched and the change
+/// delivered. Before, the watch was simply dropped, and a document input
+/// that came back (changed or not) went unnoticed until ⌘B.
 @MainActor
 final class DocumentWatcher {
     private(set) var url: URL?
@@ -38,12 +45,17 @@ final class DocumentWatcher {
     /// watcher is gone). nonisolated(unsafe): deinit is nonisolated; the
     /// watcher is released on main with its model.
     nonisolated(unsafe) private(set) var source: DispatchSourceFileSystemObject?
+    /// The folder's source while the path is missing (#2815).
+    nonisolated(unsafe) private(set) var folderSource: DispatchSourceFileSystemObject?
+
+    /// Waiting on the folder for the missing path to come back.
+    var isWaitingForTheFile: Bool { folderSource != nil }
     private var fd: Int32 = -1
     private var pending: DispatchWorkItem?
 
     var isWatching: Bool { source != nil }
 
-    deinit { source?.cancel() } // the cancel handler closes the fd
+    deinit { source?.cancel(); folderSource?.cancel() } // the cancel handlers close the fds
 
     /// Watches `url` (replacing any previous watch). False when the file
     /// cannot be opened (missing, unreadable); the watcher then waits for the
@@ -69,8 +81,10 @@ final class DocumentWatcher {
         guard fd >= 0 else {
             status = "not watching \(url.lastPathComponent): \(String(cString: strerror(errno)))"
             FlashTeXLog.write("watch: " + status)
+            if errno == ENOENT { waitOnFolder() }
             return false
         }
+        stopFolder()
         self.fd = fd
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .extend, .attrib, .delete, .rename, .revoke], queue: .main)
         // The handler holds the source weakly: a source retains its handler
@@ -101,6 +115,36 @@ final class DocumentWatcher {
             cancelSource()
             if !arm() { status = "file went away: \(url?.lastPathComponent ?? "-") (rearm when it returns)" }
         }
+        deliverSoon()
+    }
+
+    /// The missing path's folder: re-arm when an entry of it changes and the
+    /// path opens again (#2815). A missing folder too is not waited for.
+    private func waitOnFolder() {
+        guard folderSource == nil, let url else { return }
+        let dfd = open(url.deletingLastPathComponent().path, O_EVTONLY)
+        guard dfd >= 0 else { return }
+        let s = DispatchSource.makeFileSystemObjectSource(fileDescriptor: dfd, eventMask: [.write, .link, .rename], queue: .main)
+        s.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.folderChanged() } }
+        s.setCancelHandler { close(dfd) }
+        folderSource = s
+        s.resume()
+    }
+
+    private func folderChanged() {
+        guard source == nil, let url else { stopFolder(); return }
+        guard arm() else { return } // still missing (arm keeps the folder watch)
+        events += 1
+        FlashTeXLog.write("watch: \(url.lastPathComponent) is back")
+        deliverSoon()
+    }
+
+    private func stopFolder() {
+        folderSource?.cancel()
+        folderSource = nil
+    }
+
+    private func deliverSoon() {
         pending?.cancel()
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
@@ -141,6 +185,7 @@ final class DocumentWatcher {
         pending = nil
         source?.cancel() // the cancel handler closes the fd
         source = nil
+        stopFolder()
         fd = -1
     }
 }

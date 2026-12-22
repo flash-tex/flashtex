@@ -575,6 +575,11 @@ struct Doc {
     /// refusal is otherwise only in the host's stderr. Shared with the
     /// writer thread, whose write may fail.
     s1_saved: S1Saved,
+    /// S₀'s key signatures are to be stored for a reopen once a check finds
+    /// them settled (`save_sigs`, `super::settled`), and how many idle
+    /// checks are left for that.
+    sigs_when_idle: bool,
+    sigs_tries: u8,
 }
 
 /// [`Doc::s1_saved`].
@@ -647,6 +652,9 @@ impl Engine {
         // up to ~0.1 s on 1,000 pages and cannot be interrupted, so it never
         // runs while keystrokes are coming (review of #1300).
         let mut trim_due = false;
+        // (S₀'s key signatures, checked again at each idle moment until they
+        // are settled: `save_sigs`)
+        let mut sigs_due = false;
         loop {
             let pause = self.cfg.keep_warm_pause;
             let trim_after = self
@@ -656,7 +664,7 @@ impl Engine {
             let idle_wait = trim_after.or_else(|| {
                 self.doc
                     .as_ref()
-                    .is_some_and(|d| d.s0_when_idle || d.s1_when_idle)
+                    .is_some_and(|d| d.s0_when_idle || d.s1_when_idle || d.sigs_when_idle)
                     .then_some(std::time::Duration::from_secs(2))
             });
             let req = match hot_until {
@@ -684,9 +692,13 @@ impl Engine {
                 // (merged: the profile's idle trim, and #1551's save of an
                 // S₀ a preamble restart took; a profile without the trim
                 // still saves that S₀ after the old 2 s idle wait)
-                _ if trim_due && idle_wait.is_some() => {
+                _ if (trim_due || sigs_due) && idle_wait.is_some() => {
                     match rx.recv_timeout(idle_wait.unwrap_or_default()) {
                         Ok(r) => r,
+                        Err(mpsc::RecvTimeoutError::Timeout) if !trim_due => {
+                            sigs_due = !self.save_sigs();
+                            continue;
+                        }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             trim_due = false;
                             if trim_after.is_some() {
@@ -709,6 +721,7 @@ impl Engine {
                             {
                                 self.save_s1();
                             }
+                            sigs_due = !self.save_sigs();
                             continue;
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -753,6 +766,7 @@ impl Engine {
                             .prepare_next(&mut || c.queued.load(Ordering::SeqCst) > 0);
                     }
                     trim_due = true;
+                    sigs_due = true;
                 }
                 Req::ToolsDone {
                     gen,
@@ -914,6 +928,8 @@ impl Engine {
             viewport: None,
             s1_when_idle: false,
             s1_saved: Default::default(),
+            sigs_when_idle: false,
+            sigs_tries: 0,
         });
         Ok(())
     }
@@ -1800,11 +1816,49 @@ impl Engine {
         // S₁ at the viewport once the host is idle (a stopped run is not
         // saved: `prepare_s1` says so, and the next compile asks again)
         doc.s1_when_idle = self.cfg.s0_cache.is_some() && doc.viewport.is_some();
+        doc.sigs_when_idle = self.cfg.s0_cache.is_some() && !stopped;
+        doc.sigs_tries = 8;
         if save {
             self.save_s0();
         }
         if !cancelled {
             self.after_compile(conn, req, id, cause);
+        }
+    }
+
+    /// Store S₀'s key signatures beside S₀ for a reopen (`super::settled`)
+    /// once a check, the host idle, finds every one settled: true when
+    /// that is done or there is nothing to store, false to check again at
+    /// the next idle moment (the output directory changed within the racy
+    /// window; at most `sigs_tries` times).
+    fn save_sigs(&mut self) -> bool {
+        let path = self.doc.as_ref().and_then(|d| self.s0_path(&d.job));
+        let Some(doc) = self.doc.as_mut() else {
+            return true;
+        };
+        if !doc.sigs_when_idle || doc.session.is_paused() {
+            return true;
+        }
+        let Some(p0) = path else {
+            doc.sigs_when_idle = false;
+            return true;
+        };
+        match doc.session.refresh_s0_key() {
+            Ok(None) if doc.sigs_tries > 1 => {
+                doc.sigs_tries -= 1;
+                false
+            }
+            Ok(Some(key)) => {
+                doc.sigs_when_idle = false;
+                if let Err(e) = super::settled::write(&super::settled::path_for(&p0), &key) {
+                    eprintln!("flashtex-host: saving S0's signatures: {e}");
+                }
+                true
+            }
+            Ok(None) | Err(_) => {
+                doc.sigs_when_idle = false;
+                true
+            }
         }
     }
 

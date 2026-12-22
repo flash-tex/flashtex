@@ -2389,6 +2389,9 @@ fn live_len(g: &Globals, region: &str) -> Option<usize> {
         "ls_cond_tag" => g.ls_cond_depth.min(g.ls_cond_tag.len() as i32 - 1) + 1,
         // ... and the file of every SyncTeX tag given so far
         "ls_tag_file" => g.synctex_tag_counter.min(g.ls_tag_file.len() as i32 - 1) + 1,
+        // changes/lazyflush.ch: the free list's pending segments (none in
+        // a state read through `spill_scalars`, which merges them first)
+        "seg_stack" => g.seg_ptr,
         // pdftex.web: the PDF output buffer up to `pdf_ptr` (in object
         // stream mode it is saved in `pdf_op_ptr`), the object stream
         // buffer likewise
@@ -3339,7 +3342,7 @@ fn check_mem(g: &mut Globals, page: usize) {
                         g.hi_mem_min,
                         g.mem_end,
                         cnt(g.hi_mem_min, g.mem_end),
-                        g.dyn_used,
+                        g.lf_dyn_used(),
                         miss_lo
                     );
                     // the variable-size free ring
@@ -3959,12 +3962,14 @@ fn read_range(path: &str, from: u64, to: u64) -> Option<Vec<u8>> {
     Some(b)
 }
 
-/// A journal cut back to its first `n` files, lookups and outputs.
+/// A journal cut back to its first `n` files, lookups and outputs, at a
+/// point after the run's first `effects` external effects.
 /// `checked`: the lookup directories' signatures taken just before the
 /// compile checked the journal's lookups (`Session::dirs_checked`).
 fn truncate_journal(
     j: &ReadLog,
     n: (usize, usize, usize),
+    effects: usize,
     checked: &[(String, StatSig)],
 ) -> ReadLog {
     let mut out = ReadLog::keeping_content();
@@ -3972,6 +3977,12 @@ fn truncate_journal(
     out.lookups = j.lookups[..n.1.min(j.lookups.len())].to_vec().into();
     out.outputs = j.outputs[..n.2.min(j.outputs.len())].to_vec();
     out.barriers = j.barriers.clone();
+    // The directory listing taken just before the run's first external
+    // command (`ReadLog::scratch`) holds for the part kept when that
+    // command is in it; a run from before it lists again.
+    if effects > 0 {
+        out.shell_before = j.shell_before.clone();
+    }
     // The directories the kept lookups depend on, as they were just
     // before the compile checked the lookups against them. Not as they are
     // now (#1514): a file that appeared since would leave a signature newer
@@ -4343,13 +4354,18 @@ impl Session {
         let first_line = self.first_line.clone();
         let mut clock = self.clock;
         let (g, s0, orep) = host::read_s0(path, &mut |key| {
+            // (the signatures a check took once the output directory
+            // settled: `host::settled`)
+            host::settled::apply(&host::settled::path_for(std::path::Path::new(path)), key);
             // The session's clock is the one S₀ was taken with.
             clock = key.clock;
             crate::pdftex::utils::pin_clock(Some(key.clock));
             // (the switches, the resolver, the environment: #2058; first,
             // the cheapest, and it names what changed)
             key.check_config()?;
+            crate::system::file_trace(|| "S0 key: check".into());
             key.check(key.clock, &first_line)?;
+            crate::system::file_trace(|| "S0 key: checked".into());
             // (the format a full run loads now: `Key::check_format`)
             key.check_format()?;
             // (no checkpoint before S₀ here: a changed read at the
@@ -4735,6 +4751,22 @@ impl Session {
         Err(why)
     }
 
+    /// S₀'s key checked again, the host idle (`Key::check_refresh`): the
+    /// key, when every signature it now holds is settled (not racy), for a
+    /// reopen (`host::settled`); `None` while one is racy (the output
+    /// directory changed within the racy window: ask again later). `Err`:
+    /// nothing to store (no S₀, a run stopped, or the key no longer holds,
+    /// which the next compile finds).
+    pub fn refresh_s0_key(&mut self) -> Result<Option<host::Key>, String> {
+        if self.paused.is_some() {
+            return Err("a run is stopped".into());
+        }
+        let (clock, first_line) = (self.clock, self.first_line.clone());
+        let s0 = self.s0.as_mut().ok_or("no S0")?;
+        s0.key.check_refresh(clock, &first_line)?;
+        Ok(host::settled::settled(&s0.key).then(|| s0.key.clone()))
+    }
+
     /// Memory accounting (lane P4-MEMORY; DESIGN.md §5.2's budget): the
     /// process's resident bytes, the heap by tag (`crate::memstat`, with
     /// the feature `mem-stats`), the checkpoint layer's parts
@@ -5029,6 +5061,14 @@ impl Session {
                         path: k,
                         at,
                         bytes: Some(std::sync::Arc::new(bytes)),
+                    });
+                } else if g.pending_old_absent(&k) {
+                    // (one of the old run's commands removed it)
+                    system::file_trace(|| format!("baseline {k} at {at}: no file"));
+                    self.baseline.push(Baseline {
+                        path: k,
+                        at,
+                        bytes: None,
                     });
                 }
             }
@@ -6173,6 +6213,7 @@ impl Session {
         system::record_reads_into(Some(truncate_journal(
             &journal,
             rec_p.reads,
+            rec_p.effects_len,
             &self.dirs_checked,
         )));
         if let Err(e) = g.restore(p_aux) {
@@ -6543,6 +6584,14 @@ impl Session {
                 .lookup_dirs
                 .iter()
                 .all(|(d, s)| system::dep_sig(d).as_ref() == Some(s));
+        if !dirs_same && std::env::var_os("FLASHTEX_FSWATCH_DEBUG").is_some() {
+            for (d, s) in &self.lookup_dirs {
+                let n = system::dep_sig(d);
+                if n.as_ref() != Some(s) {
+                    eprintln!("[fswatch] journal dir {d:?} differs: {s:?} now {n:?}");
+                }
+            }
+        }
         // (a lookup the journal lists more than once is made again once)
         let mut again: HashMap<(&str, crate::resolver::Format, Option<bool>), Option<String>> =
             HashMap::new();
@@ -7721,7 +7770,12 @@ impl Session {
         // (the definitions this run makes are in the new numbering)
         crate::diag::new_run();
         let jr = self.journal.as_ref().ok_or("no journal")?;
-        system::record_reads_into(Some(truncate_journal(jr, rec.reads, &self.dirs_checked)));
+        system::record_reads_into(Some(truncate_journal(
+            jr,
+            rec.reads,
+            rec.effects_len,
+            &self.dirs_checked,
+        )));
         let restore_s = t1.elapsed().as_secs_f64();
         drop(busy_restore);
         crate::os::phase_mark('k');
@@ -8539,6 +8593,7 @@ impl Session {
             system::record_reads_into(Some(truncate_journal(
                 &jn,
                 rec_last.reads,
+                rec_last.effects_len,
                 &self.dirs_checked,
             )));
             // (READ-TRACK: after a dormant line the edited page is one the

@@ -656,6 +656,11 @@ impl AlphaFile {
         self.path.as_deref()
     }
 
+    /// The file this stream writes, while it is open for output.
+    pub fn output_path(&self) -> Option<&str> {
+        self.output.as_ref().and(self.path.as_deref())
+    }
+
     /// How far an input file has been read (what a checkpoint records as
     /// its offset); `None` for anything else.
     pub fn read_offset(&mut self) -> Option<u64> {
@@ -811,6 +816,13 @@ impl WordFile {
     /// The file opened.
     pub fn path(&self) -> Option<&str> {
         self.path.as_deref()
+    }
+}
+
+impl ByteFile {
+    /// The file this stream writes, while it is open for output.
+    pub fn output_path(&self) -> Option<&str> {
+        self.output.as_ref().and(self.path.as_deref())
     }
 }
 
@@ -3909,12 +3921,22 @@ impl Globals {
         with_resolver(|r| r.name_ok_as(&n, true, &inv))
     }
 
-    /// texmfmp.c's `runsystem` on `str_pool[s..s+l-1]`.
+    /// texmfmp.c's `runsystem` on `str_pool[s..s+l-1]`. The output files
+    /// the run closed that the command removes are noted as its own
+    /// doing (`note_removed_by_command`).
     pub fn runsystem(&mut self, s: i32, l: i32) -> i32 {
         let cmd: Vec<u8> = (s..s + l)
             .map(|k| self.str_pool[k as usize] as u8)
             .collect();
-        runsystem(&cmd)
+        let mut open = OpenOutputs(vec![]);
+        self.visit_files(&mut open);
+        let open: Vec<&str> = open.0.iter().map(String::as_str).collect();
+        let before = closed_outputs_as_left(&open);
+        let r = runsystem(&cmd);
+        if r == 1 || r == 2 {
+            note_removed_by_command(before);
+        }
+        r
     }
 
     /// texmfmp.c's `calledit` (tex.ch [51.1333]), after `E` at an error
@@ -4803,7 +4825,69 @@ fn disk_stamp(path: &str) -> Option<Stamp> {
 }
 
 fn set_stamp(path: &str, st: Stamp) {
-    STAMPS.with(|m| m.borrow_mut().insert(out_key(path), st));
+    let k = out_key(path);
+    REMOVED_BY_COMMAND.with(|g| {
+        if !g.borrow().is_empty() {
+            g.borrow_mut().remove(&k);
+        }
+    });
+    STAMPS.with(|m| m.borrow_mut().insert(k, st));
+}
+
+thread_local! {
+    /// Output files the run wrote and closed, which one of its own
+    /// `\write18` commands then removed (`note_removed_by_command`), by
+    /// `out_key`, until the engine writes the file again: minted 3 writes
+    /// `_<hash>.data.minted` for `latexminted`, which deletes it. Gone is
+    /// how the run left such a file, not a change by another program.
+    static REMOVED_BY_COMMAND: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// The output files the engine wrote, has closed (not in `open`, the paths
+/// of the streams open for output) and that are on disk as it left them:
+/// what a `\write18` command about to run may remove
+/// (`note_removed_by_command`).
+pub fn closed_outputs_as_left(open: &[&str]) -> Vec<String> {
+    let open: Vec<String> = open.iter().map(|p| out_key(p)).collect();
+    let keys: Vec<(String, Stamp)> = STAMPS.with(|m| {
+        m.borrow()
+            .iter()
+            .filter(|(k, _)| !open.contains(k))
+            .map(|(k, st)| (k.clone(), *st))
+            .collect()
+    });
+    keys.into_iter()
+        .filter(|(k, st)| !FOREIGN.with(|f| f.borrow().contains(k)) && disk_stamp(k) == Some(*st))
+        .map(|(k, _)| k)
+        .collect()
+}
+
+/// After a `\write18` command: those of `before`
+/// (`closed_outputs_as_left`, just before it ran) that are gone now were
+/// removed by it.
+pub fn note_removed_by_command(before: Vec<String>) {
+    for k in before {
+        if std::fs::symlink_metadata(&k).is_err() {
+            file_trace(|| format!("removed by a command: {k}"));
+            REMOVED_BY_COMMAND.with(|g| g.borrow_mut().insert(k));
+        }
+    }
+}
+
+/// Whether output file `path` is gone because one of the run's own
+/// commands removed it after the run closed it (`note_removed_by_command`),
+/// and nothing has put a file there since.
+pub fn removed_by_command(path: &str) -> bool {
+    let k = out_key(path);
+    REMOVED_BY_COMMAND.with(|g| g.borrow().contains(&k)) && std::fs::symlink_metadata(&k).is_err()
+}
+
+/// A restore put back the old run's state of output file `path`: gone, as
+/// one of its commands left it (`checkpoint`'s absent tails).
+pub fn mark_removed_by_command(path: &str) {
+    let k = out_key(path);
+    REMOVED_BY_COMMAND.with(|g| g.borrow_mut().insert(k));
 }
 
 /// The host's copy of a file it wrote in this compile (the editor's text:
@@ -5241,8 +5325,10 @@ pub struct ReadLog {
     /// which only makes the check stricter).
     dir_at: std::sync::Arc<std::collections::HashMap<String, usize>>,
     /// The names in the working directory just before the run's first
-    /// external command (`\write18`, a pipe), `None` before one ran (or
-    /// when the directory could not be listed): what [`ReadLog::scratch`]
+    /// external command (`\write18`, a pipe), and those in the output
+    /// directory (`-output-directory`) as `<dir>/<name>`, with `<dir>/`
+    /// itself when it was listed; `None` before a command ran (or when the
+    /// working directory could not be listed): what [`ReadLog::scratch`]
     /// tells a command's scratch file by.
     pub shell_before: Option<std::sync::Arc<std::collections::HashSet<String>>>,
 }
@@ -5251,9 +5337,11 @@ impl ReadLog {
     /// Whether `path`, which the run read, is a scratch file of the
     /// external commands it ran (minted's `_<hash>.config.minted`, which
     /// `latexminted config` writes, the run `\input`s and `latexminted
-    /// cleanconfig` deletes): a file directly in the working directory that
-    /// was not there before the run's first external command, that the run
-    /// never opened for output, and that is gone now. The run found nothing
+    /// cleanconfig` deletes): a file directly in the working directory (or
+    /// in the output directory, where `latexminted` writes with
+    /// `-output-directory`: `TEXMF_OUTPUT_DIRECTORY`) that was not there
+    /// before the run's first external command, that the run never opened
+    /// for output, and that is gone now. The run found nothing
     /// there before its commands ran and leaves nothing there: as latexmk
     /// sees it (a source's state before the run against after it), the file
     /// did not change, and a run of the same tracked inputs makes and reads
@@ -5265,8 +5353,17 @@ impl ReadLog {
             return false;
         };
         let name = path.strip_prefix("./").unwrap_or(path);
-        if name.is_empty() || name.contains('/') || name.contains(std::path::MAIN_SEPARATOR) {
+        if name.is_empty() {
             return false;
+        }
+        let sep = |c: char| c == '/' || c == std::path::MAIN_SEPARATOR;
+        if let Some((dir, _)) = name.rsplit_once(sep) {
+            // (directly in the output directory, which was listed)
+            let od = output_directory();
+            let od = od.as_deref().map(|d| d.trim_end_matches(sep));
+            if od.is_none_or(|d| d != dir) || !before.contains(&format!("{dir}/")) {
+                return false;
+            }
         }
         !before.contains(name)
             && std::fs::symlink_metadata(name).is_err()
@@ -5422,6 +5519,11 @@ fn note_lookup_dirs(
     };
     for a in &d.above {
         note_dep(log, a);
+    }
+    // (a directory an ls-R lists under a name tried: the answer stays
+    // while it does not become a readable file)
+    for e in &d.db_dirs {
+        note_dep(log, &format!("{DEP_READABLE}{e}"));
     }
     let found = found.map(Path::new);
     let found_dir = found.and_then(Path::parent);
@@ -5824,12 +5926,25 @@ fn note_barrier(kind: &str) {
             log.barriers.push(kind.to_string());
             if log.shell_before.is_none() {
                 // (once a run, before its first command: `ReadLog::scratch`)
-                log.shell_before = std::fs::read_dir(".").ok().map(|d| {
-                    std::sync::Arc::new(
+                let names = |dir: &str| {
+                    std::fs::read_dir(dir).ok().map(|d| {
                         d.filter_map(|e| e.ok())
                             .map(|e| e.file_name().to_string_lossy().into_owned())
-                            .collect(),
-                    )
+                            .collect::<Vec<String>>()
+                    })
+                };
+                log.shell_before = names(".").map(|here| {
+                    let mut all: std::collections::HashSet<String> = here.into_iter().collect();
+                    let od = output_directory();
+                    let od = od
+                        .as_deref()
+                        .map(|d| d.trim_end_matches(['/', std::path::MAIN_SEPARATOR]))
+                        .filter(|d| !d.is_empty() && *d != ".");
+                    if let Some(v) = od.and_then(|d| Some((d, names(d)?))) {
+                        all.insert(format!("{}/", v.0));
+                        all.extend(v.1.into_iter().map(|n| format!("{}/{n}", v.0)));
+                    }
+                    std::sync::Arc::new(all)
                 });
             }
         }
@@ -5843,6 +5958,35 @@ fn note_barrier(kind: &str) {
 /// next to where it looked). Its dependencies are watched from then on.
 pub fn lookup_again_deps(l: &Lookup) -> (Option<String>, Vec<(String, StatSig)>) {
     let found = lookup_again(l);
+    // A file in the output directory is found there before kpathsea is
+    // asked (`lookup_again`): the answer stays while the directory holding
+    // it lists the same entries and the file stays readable. (kpathsea,
+    // asked to explain an answer none of its directories holds, says the
+    // dependencies are not known, and every check after made all the
+    // lookups again: lane speed-3, a first compile's `.aux`, `.toc`, `.out`
+    // and `.nav`.)
+    if let (Some(f), Some(dir)) = (&found, output_dir_answer(l)) {
+        if *f == dir.1 {
+            // (no proof: `lookupproof::note` keeps none for it)
+            crate::lookupproof::note(
+                &l.name,
+                l.format,
+                l.must_exist,
+                Some(f),
+                &Err("found in the output directory"),
+                None,
+            );
+            let mut log = ReadLog::default();
+            note_dep(&mut log, &dir.0);
+            note_dep(&mut log, &format!("{DEP_READABLE}{f}"));
+            // (taken after the lookup: the file must still be there, else
+            // the signature stands for a state the lookup did not see)
+            if log.dirs.last().is_none_or(|(_, s)| s.len != 1) {
+                note_dep(&mut log, DEP_UNKNOWN);
+            }
+            return (found, log.dirs);
+        }
+    }
     let deps = with_resolver(|r| {
         r.lookup_dirs(
             &l.name,
@@ -5863,6 +6007,22 @@ pub fn lookup_again_deps(l: &Lookup) -> (Option<String>, Vec<(String, StatSig)>)
     let mut log = ReadLog::default();
     note_lookup_dirs(&mut log, &l.name, deps, found.as_deref());
     (found, log.dirs)
+}
+
+/// Where `lookup_again` looks for `l` in `-output-directory` before the
+/// resolver: the directory holding the candidate, and the candidate.
+fn output_dir_answer(l: &Lookup) -> Option<(String, String)> {
+    let dir = output_directory()?;
+    if l.name.starts_with('/') {
+        return None;
+    }
+    let p = format!("{dir}/{}", l.name);
+    let parent = Path::new(&p)
+        .parent()
+        .map(|d| d.to_string_lossy().into_owned())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| ".".into());
+    Some((parent, p))
 }
 
 /// Look `name` up again, exactly as the run did: `open_input` tries a
@@ -5886,6 +6046,19 @@ pub fn lookup_again(l: &Lookup) -> Option<String> {
 }
 
 // ---- files in a checkpoint ---------------------------------------------------
+
+/// The paths of the streams open for output.
+struct OpenOutputs(Vec<String>);
+
+impl FileVisit for OpenOutputs {
+    fn alpha(&mut self, f: &mut AlphaFile) {
+        self.0.extend(f.output_path().map(str::to_string));
+    }
+    fn byte(&mut self, f: &mut ByteFile) {
+        self.0.extend(f.output_path().map(str::to_string));
+    }
+    fn word(&mut self, _f: &mut WordFile) {}
+}
 
 /// What the generated `Globals::visit_files` calls for each file global.
 pub trait FileVisit {

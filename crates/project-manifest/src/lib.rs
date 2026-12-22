@@ -216,6 +216,9 @@ pub struct ManifestWarning {
     /// Dotted key path (`project.texinput`, `packages.pin.siunitx`, `fonts`).
     pub key: String,
     pub message: String,
+    /// The 1-based line the key is written on (its table header for a
+    /// section), when [`Manifest::parse`] found it in the text.
+    pub line: Option<usize>,
 }
 
 impl fmt::Display for ManifestWarning {
@@ -230,15 +233,24 @@ pub enum ManifestError {
     /// Reading the file failed for a reason other than "does not exist".
     Io(io::Error),
     /// The text is not TOML. Nothing can be salvaged past a syntax error,
-    /// so this is the one case that is not a warning.
-    Syntax(String),
+    /// so this is the one case that is not a warning. `line` and `column`
+    /// (1-based, the column in characters) are where the parser stopped,
+    /// when it said.
+    Syntax { message: String, line: Option<usize>, column: Option<usize> },
 }
 
 impl fmt::Display for ManifestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ManifestError::Io(e) => write!(f, "cannot read {FILE_NAME}: {e}"),
-            ManifestError::Syntax(e) => write!(f, "{FILE_NAME} is not valid TOML: {e}"),
+            ManifestError::Syntax { message, line: Some(line), column } => {
+                write!(f, "{FILE_NAME} is not valid TOML at line {line}")?;
+                if let Some(column) = column {
+                    write!(f, ", column {column}")?;
+                }
+                write!(f, ": {message}")
+            }
+            ManifestError::Syntax { message, .. } => write!(f, "{FILE_NAME} is not valid TOML: {message}"),
         }
     }
 }
@@ -390,7 +402,10 @@ impl Manifest {
     /// Parses manifest text. Unknown keys and sections, and known keys of
     /// the wrong type, become warnings and take their defaults.
     pub fn parse(text: &str) -> Result<Parsed, ManifestError> {
-        let table: Table = text.parse().map_err(|e: toml::de::Error| ManifestError::Syntax(e.message().to_string()))?;
+        let table: Table = text.parse().map_err(|e: toml::de::Error| {
+            let at = e.span().map(|r| text_position(text, r.start));
+            ManifestError::Syntax { message: e.message().to_string(), line: at.map(|a| a.0), column: at.map(|a| a.1) }
+        })?;
         let mut w = Walker { warnings: Vec::new() };
         let mut m = Manifest::default();
         w.unknown_keys(&table, "", &["project", "fonts", "packages", "library"]);
@@ -451,7 +466,11 @@ impl Manifest {
                 None => w.warn("library", "a [library] section needs `name`; ignoring the section".into()),
             }
         }
-        Ok(Parsed { manifest: m, warnings: w.warnings })
+        let mut warnings = w.warnings;
+        for warning in &mut warnings {
+            warning.line = key_line(text, &warning.key);
+        }
+        Ok(Parsed { manifest: m, warnings })
     }
 
     /// The entry's path, `manifest_dir/<entry>`, when the manifest names one.
@@ -877,6 +896,61 @@ fn quote_key(k: &str) -> String {
     }
 }
 
+/// The 1-based line and character column of byte `offset` in `text`.
+fn text_position(text: &str, offset: usize) -> (usize, usize) {
+    let mut at = offset.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let before = &text[..at];
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    (before.matches('\n').count() + 1, before[line_start..].chars().count() + 1)
+}
+
+/// The 1-based line where the dotted `key` of a warning is written: the
+/// table header that names it (`[fonts]`, `[packages.pin]`) or its
+/// `key = …` line under the table that holds it (a dotted key too). A key
+/// written inside an inline table or array is placed on the line of its
+/// nearest written ancestor. Lexical, for pointing at a line only: quotes
+/// around key parts are dropped and comment lines skipped.
+fn key_line(text: &str, key: &str) -> Option<usize> {
+    fn normal(path: &str) -> String {
+        path.split('.').map(|p| p.trim().trim_matches('"').trim_matches('\'')).collect::<Vec<_>>().join(".")
+    }
+    let mut table = String::new();
+    let mut nearest: Option<(usize, usize)> = None; // (depth, line)
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        let path = if line.is_empty() || line.starts_with('#') {
+            continue;
+        } else if let Some(header) = line.strip_prefix('[') {
+            let header = header.trim_start_matches('[');
+            let Some(end) = header.find(']') else { continue };
+            table = normal(&header[..end]);
+            table.clone()
+        } else if let Some(eq) = line.find('=') {
+            let k = normal(&line[..eq]);
+            if table.is_empty() {
+                k
+            } else {
+                format!("{table}.{k}")
+            }
+        } else {
+            continue;
+        };
+        if path == key {
+            return Some(i + 1);
+        }
+        if key.starts_with(&format!("{path}.")) {
+            let depth = path.split('.').count();
+            if nearest.is_none_or(|(d, _)| depth > d) {
+                nearest = Some((depth, i + 1));
+            }
+        }
+    }
+    nearest.map(|(_, line)| line)
+}
+
 /// Reads typed values out of the parsed table, recording a warning for
 /// every key that is present but not what this version expects.
 struct Walker {
@@ -885,7 +959,7 @@ struct Walker {
 
 impl Walker {
     fn warn(&mut self, key: &str, message: String) {
-        self.warnings.push(ManifestWarning { key: key.to_string(), message });
+        self.warnings.push(ManifestWarning { key: key.to_string(), message, line: None });
     }
 
     fn dotted(prefix: &str, key: &str) -> String {
@@ -1066,9 +1140,33 @@ name = "mylib"
     #[test]
     fn syntax_errors_are_errors() {
         match Manifest::parse("[project\nentry = ") {
-            Err(ManifestError::Syntax(_)) => {}
+            Err(ManifestError::Syntax { .. }) => {}
             other => panic!("expected a syntax error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn syntax_errors_and_warnings_name_their_line() {
+        // An unterminated string on line 3 (#2820): the error says where.
+        let e = Manifest::parse("[project]\nmode = \"unicode\"\nxyz = \"oops\n").unwrap_err();
+        match &e {
+            ManifestError::Syntax { line, column, .. } => {
+                assert_eq!(*line, Some(3));
+                assert!(column.is_some());
+            }
+            other => panic!("expected a syntax error, got {other:?}"),
+        }
+        assert!(e.to_string().starts_with("flashtex.toml is not valid TOML at line 3, column "), "{e}");
+        // Each warning is placed on its key's line, a section on its header.
+        let p = Manifest::parse("# c\n[project]\nmode = \"unicode\"\nbogus = 1\n\n[fonts]\nserif = \"X\"\n[extra]\nk = 1\n").unwrap();
+        let lines: Vec<(&str, Option<usize>)> = p.warnings.iter().map(|w| (w.key.as_str(), w.line)).collect();
+        assert!(lines.contains(&("project.bogus", Some(4))), "{lines:?}");
+        assert!(lines.contains(&("fonts.serif", Some(7))), "{lines:?}");
+        assert!(lines.contains(&("extra", Some(8))), "{lines:?}");
+        // Dotted and inline: a nested key without its own line takes its ancestor's.
+        assert_eq!(key_line("project.bogus = 1\n", "project.bogus"), Some(1));
+        assert_eq!(key_line("[packages]\npin = { x = 1 }\n", "packages.pin.x"), Some(2));
+        assert_eq!(key_line("[a]\n", "b"), None);
     }
 
     #[test]
@@ -1444,7 +1542,7 @@ name = "mylib"
         let bad = d.join("bad.toml");
         std::fs::write(&bad, "[project\nentry = ").unwrap();
         match Manifest::load(&bad) {
-            Err(ManifestError::Syntax(m)) => assert!(!m.is_empty()),
+            Err(ManifestError::Syntax { message, .. }) => assert!(!message.is_empty()),
             other => panic!("expected a syntax error, got {other:?}"),
         }
         // A directory is not a missing file: an I/O error, never the default.
