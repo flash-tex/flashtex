@@ -17,11 +17,16 @@ extension ShellModel {
         guard let root = project.projectRoot else {
             return EditorIntelligence.HoverContext(otherDocuments: others, canProbeFiles: false)
         }
-        return EditorIntelligence.HoverContext(otherDocuments: others, canProbeFiles: true) { path in
+        var context = EditorIntelligence.HoverContext(otherDocuments: others, canProbeFiles: true) { path in
             guard case .file(let url) = ProjectDocuments.rootedFile(path, under: root) else { return false }
             var isDirectory: ObjCBool = false
             return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && !isDirectory.boolValue
         }
+        // Read only on a miss in the open documents (#2741).
+        context.unopenedDocuments = { [weak self] in
+            self?.unopenedTreeDocuments().map { EditorIntelligence.HoverContext.Document(path: $0.path, text: $0.text) } ?? []
+        }
+        return context
     }
 
     /// What `\cite{` completion reads `.bib` records from without the helper

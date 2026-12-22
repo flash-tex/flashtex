@@ -89,4 +89,27 @@ final class ReferenceNavigationTests: XCTestCase {
         XCTAssertEqual(m.activePath, "main.tex")
         XCTAssertTrue(m.navigationNote?.contains("fig:a") == true, m.navigationNote ?? "nil")
     }
+
+    /// #2741: the hover on a `\cref` whose label is in an unopened chapter
+    /// names that label (kind, title, file), not "No \label{…}".
+    func testTheHoverOnAReferenceToAnUnopenedChapterNamesTheLabel() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("hover-unopened-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = [
+            "main.tex": "\\documentclass{report}\n\\begin{document}\nSee \\cref{sec:4-2} and \\ref{nowhere}.\n\\include{ch4}\n\\end{document}\n",
+            "ch4.tex": "\\chapter{Four}\nText.\n\\section{Four two}\\label{sec:4-2}\n",
+        ]
+        for (name, text) in files { try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        let m = ShellModel()
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        XCTAssertEqual(m.documents.map(\.path), ["main.tex"], "ch4.tex is not open")
+        let text = m.activeText as NSString
+        let info = EditorIntelligence.quickInfo(in: text, at: text.range(of: "sec:4-2").location + 1, context: m.editorHoverContext())
+        let doc = try XCTUnwrap(info?.documentation)
+        XCTAssertFalse(doc.contains("No \\label"), doc)
+        XCTAssertTrue(doc.contains("Four two") && doc.contains("ch4.tex"), doc)
+        let missing = EditorIntelligence.quickInfo(in: text, at: text.range(of: "nowhere").location + 1, context: m.editorHoverContext())
+        XCTAssertTrue(missing?.documentation?.contains("No \\label{nowhere}") == true, missing?.documentation ?? "nil")
+    }
 }
