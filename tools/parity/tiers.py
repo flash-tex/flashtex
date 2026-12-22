@@ -40,7 +40,7 @@ PINNED_PDFTEX = "1.40.29"
 DEFAULT_ORACLE = "/Library/TeX/texbin/pdftex"
 FMT = "pdflatex"
 PASSES = 6
-PASS_TIMEOUT = 300
+PASS_TIMEOUT = 300  # CPU seconds (harness.cpu_preexec)
 # --compress-streams=y: qpdf still decodes every stream it can (Flate, LZW, predictors) and
 # normalises the content streams, then writes them compressed again with its own Flate, so
 # the qdf copy stays about the size of the PDF; Graph decodes one stream at a time, and an
@@ -221,7 +221,7 @@ def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=
     stem = os.path.splitext(os.path.basename(entry))[0]
     pdf, logp = os.path.join(workdir, stem + ".pdf"), os.path.join(workdir, stem + ".log")
     args = pcapture.interaction_args() + [f"-jobname={stem}", pcapture.first_line(entry)]
-    meta = {"ok": False, "passes": 0, "traced": bool(trace)}
+    meta = {"ok": False, "passes": 0, "traced": bool(trace), "limit": pcapture.LIMIT_KIND}
     t0 = time.time()
     settle = Settle(workdir, logp)
     for _ in range(PASSES):
@@ -256,7 +256,7 @@ def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=
         shutil.copyfile(pdf, converged)
         t1 = time.time()
         limit = timeout or pcapture.TIMEOUT
-        meta["trace_timeout"] = limit
+        meta["trace_timeout"], meta["trace_limit"] = limit, pcapture.LIMIT_KIND
         harness = None
         try:
             cap = pcapture.capture(os.path.join(workdir, entry), engine, workdir, fmt=FMT, extra_env=extra_env,
@@ -450,8 +450,8 @@ def embeds_type3(pdf):
         return True
     try:
         with qpdf_readable(pdf) as src:
-            p = subprocess.run([q, "--object-streams=disable", "--stream-data=preserve", src, "-"],
-                               capture_output=True, timeout=300)
+            p = subprocess.run([q, "--object-streams=disable", "--stream-data=preserve", src, "-"], capture_output=True,
+                               timeout=pcapture.WALL_FACTOR * 300, preexec_fn=pcapture.cpu_preexec(300))
     except (OSError, subprocess.SubprocessError):
         return True
     return p.returncode not in (0, 3) or re.search(rb"/Subtype\s*/Type3\b", p.stdout) is not None
@@ -462,7 +462,8 @@ def stale_entry(meta, odir, src=None):
     the budget but has no fingerprint (cached before streaming) or one of
     another pt1stream.V (a v1 one whose PDF embeds no Type3 font is kept and
     made v2: see pt1stream.V), a traced pass stopped by a shorter time limit
-    than today's (`oracle_pt1_timeout`), or conversions kept under an older
+    than today's (`oracle_pt1_timeout`) or by a limit of another kind than
+    capture.LIMIT_KIND (wall-clock seconds), or conversions kept under an older
     keep_generated rule from a tree (`src`) that ships one."""
     if meta.get("ok") and meta.get("generated_v") != GENERATED_V and src and ships_conversion(src):
         return True
@@ -480,8 +481,11 @@ def stale_entry(meta, odir, src=None):
             write_json(fpp, fp)
         if fp.get("v") != pt1stream.V:
             return True
+    if "(timeout)" in (meta.get("why") or "") and meta.get("limit") != pcapture.LIMIT_KIND:
+        return True  # a pass stopped by a wall-clock limit (capture.LIMIT_KIND)
     stopped = meta.get("trace_timed_out") or "did not finish in the capture's" in (meta.get("trace_incomplete") or "")
-    return bool(stopped and meta.get("trace_timeout", 600) < oracle_pt1_timeout())
+    return bool(stopped and (meta.get("trace_timeout", 600) < oracle_pt1_timeout()
+                             or meta.get("trace_limit") != pcapture.LIMIT_KIND))
 
 
 def oracle(doc, pdftex, cache, trace, tree_hash, load_log=True):
@@ -954,9 +958,10 @@ def normalise_pdf(pdf, out):
         import resource
         resource.setrlimit(resource.RLIMIT_FSIZE, (cap + 1, cap + 1))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    # 300 CPU seconds (harness.cpu_preexec), with the wall-clock backstop
     def run(src, dst):
-        return subprocess.run([q] + QPDF_ARGS + [src, dst], capture_output=True, timeout=300,
-                              preexec_fn=limit if cap > 0 else None)
+        return subprocess.run([q] + QPDF_ARGS + [src, dst], capture_output=True, timeout=pcapture.WALL_FACTOR * 300,
+                              preexec_fn=pcapture.cpu_preexec(300, limit if cap > 0 else None))
     with qpdf_readable(pdf, beside=out) as src:  # `pdf` may be where qpdf is not let in (the cache)
         p = run(src, out)
     if p.returncode == 2 and b"Permission denied" in p.stderr:
