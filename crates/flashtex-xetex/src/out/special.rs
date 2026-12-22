@@ -602,10 +602,12 @@ impl<M: Metrics> Builder<'_, M> {
             };
             if self.doc.color_push((c.clone(), c.clone())) {
                 self.set_colors(Some(c.clone()), Some(c));
+                self.note_color_write(true);
             }
         } else if p.keyword(b"pop") {
-            self.doc.color_pop();
-            self.reset_color();
+            if self.doc.color_pop() {
+                self.reset_color(true);
+            }
         } else {
             let Some(c) = read_color(&mut p) else {
                 self.doc.diag(format!("bad colour in `color{}'", lossy(r)));
@@ -616,6 +618,7 @@ impl<M: Metrics> Builder<'_, M> {
             self.doc.colors.clear();
             self.doc.color_base = Some((c.clone(), c.clone()));
             self.set_colors(Some(c.clone()), Some(c));
+            self.note_color_write(true);
         }
     }
 
@@ -688,7 +691,10 @@ impl<M: Metrics> Builder<'_, M> {
             Item::Restore,
         ];
         let at = 1.min(page.dl.items.len());
+        let k = items.len();
         page.dl.items.splice(at..at, items);
+        // what is noted by item index moves with the items
+        page.sup.shift_items(at, k);
     }
 
     fn x_special(&mut self, r: &[u8]) {
@@ -701,7 +707,7 @@ impl<M: Metrics> Builder<'_, M> {
             b"gsave" => self.cur().dev_save(),
             b"grestore" => {
                 self.cur().dev_restore();
-                self.reset_color();
+                self.reset_color(false);
             }
             b"scale" => {
                 let (Some(sx), Some(sy)) = (p.number(), p.number()) else {
@@ -858,7 +864,7 @@ impl<M: Metrics> Builder<'_, M> {
                 }
                 self.literal(p.rest());
                 self.cur().restore();
-                self.reset_color();
+                self.reset_color(false);
             }
             b"bcontent" => {
                 let (x, y) = self.user_point();
@@ -874,7 +880,7 @@ impl<M: Metrics> Builder<'_, M> {
                 let s = self.cur();
                 s.coords.pop();
                 s.dev_restore();
-                self.reset_color();
+                self.reset_color(false);
             }
             b"btrans" | b"begintransform" | b"begintrans" | b"bt" => {
                 let m = read_transform(&mut p);
@@ -883,7 +889,7 @@ impl<M: Metrics> Builder<'_, M> {
             }
             b"etrans" | b"endtransform" | b"endtrans" | b"et" => {
                 self.cur().dev_restore();
-                self.reset_color();
+                self.reset_color(false);
             }
             b"bcolor" | b"begincolor" | b"bc" | b"begingray" | b"bgray" | b"bg" => {
                 let Some((f, s)) = self.pdf_colors(&mut p) else {
@@ -892,6 +898,7 @@ impl<M: Metrics> Builder<'_, M> {
                 };
                 if self.doc.color_push((f.clone(), s.clone())) {
                     self.set_colors(Some(f), Some(s));
+                    self.note_color_write(true);
                 }
             }
             b"scolor" | b"setcolor" | b"sc" => {
@@ -906,10 +913,12 @@ impl<M: Metrics> Builder<'_, M> {
                     None => self.doc.color_base = Some((f.clone(), s.clone())),
                 }
                 self.set_colors(Some(f), Some(s));
+                self.note_color_write(true);
             }
             b"ecolor" | b"endcolor" | b"ec" | b"endgray" | b"egray" | b"eg" => {
-                self.doc.color_pop();
-                self.reset_color();
+                if self.doc.color_pop() {
+                    self.reset_color(true);
+                }
             }
             b"bgcolor" | b"bgc" | b"bbc" | b"bbg" => {
                 if let Some(c) = read_pdf_color(&mut p) {
@@ -1842,11 +1851,29 @@ impl<M: Metrics> Builder<'_, M> {
                 return;
             }
         };
+        self.name_image(id);
         if let Some(n) = name {
             self.doc.named.insert(n, Named::Image(id));
         }
         if draw && !t.hide {
             self.place_image(id, &t);
+        }
+    }
+
+    /// Image `id` takes the image cache's next number, the first time it
+    /// is loaded (`pdf_ximage_load_image`): its XObject's name.
+    fn name_image(&mut self, id: u32) {
+        if !self.doc.image_names.contains_key(&id) {
+            let pdf = self
+                .doc
+                .images
+                .get(id)
+                .is_some_and(|i| i.kind == super::images::Kind::Pdf);
+            let n = self.doc.ximages;
+            self.doc.ximages += 1;
+            self.doc
+                .image_names
+                .insert(id, format!("{}{n}", if pdf { "Fm" } else { "Im" }));
         }
     }
 
@@ -1882,7 +1909,10 @@ impl<M: Metrics> Builder<'_, M> {
             None => Err(format!("Failed to read image file: {f}")),
         };
         match loaded {
-            Ok(id) => self.place_image(id, &t),
+            Ok(id) => {
+                self.name_image(id);
+                self.place_image(id, &t);
+            }
             Err(e) => {
                 self.doc.diag(e.clone());
                 self.cur().unsupported(e, None);
@@ -1922,6 +1952,7 @@ impl<M: Metrics> Builder<'_, M> {
         let (x, y) = self.user_point();
         let (x, y) = self.rel(x, y);
         let ctm = self.cur_ref().gs.ctm;
+        let dev_ref = self.dev_ref();
         let to_stream = place.then(&Mat::translate(x, y)).then(&ctm);
         let clip = ti.clip;
         let s = self.cur();
@@ -1938,11 +1969,28 @@ impl<M: Metrics> Builder<'_, M> {
             s.push(Item::Clip(n));
         }
         let m = draw.then(&Mat::translate(x, y)).then(&ctm);
+        // dvipdfmx's own matrix: `ti->matrix` moved to the reference point
+        // (less `pdf:bcontent`'s origin), after `pdf_ximage_scale_image`'s
+        let dev = dev_ref
+            .filter(|_| !clip && (raster || img.rotate == 0))
+            .map(|(rx, ry)| {
+                let mut mm = ti.matrix;
+                mm[4] += rx;
+                mm[5] += ry;
+                concat(&mut mm, &m1);
+                // (`pdf_dev_concat` leaves out a matrix it cannot invert)
+                if (mm[0] * mm[3] - mm[1] * mm[2]).abs() < 2.5e-16 {
+                    [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+                } else {
+                    mm
+                }
+            });
         let n = s.matrix(m.to_f64());
         s.use_image(id);
         // a raster is painted with the fill alpha; a PDF page is a
         // form, whose strokes have the stroke alpha too
         s.sync_alpha(img.kind == super::images::Kind::Pdf);
+        s.sup.images.push(dev);
         s.push(Item::Image { id, matrix: n });
         if clip {
             s.restore();
@@ -2626,6 +2674,17 @@ fn utf8_to_utf16be(s: &[u8]) -> Option<Vec<u8>> {
 
 fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
+}
+
+/// `pdf_concatmatrix(M, N)`: M becomes N then M.
+fn concat(m: &mut [f64; 6], n: &[f64; 6]) {
+    let [a, b, c, d, _, _] = *m;
+    m[0] = n[0] * a + n[1] * c;
+    m[1] = n[0] * b + n[1] * d;
+    m[2] = n[2] * a + n[3] * c;
+    m[3] = n[2] * b + n[3] * d;
+    m[4] += n[4] * a + n[5] * c;
+    m[5] += n[4] * b + n[5] * d;
 }
 
 #[cfg(test)]
