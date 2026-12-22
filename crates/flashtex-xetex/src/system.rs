@@ -47,9 +47,57 @@ pub const ICUMAPPING: i32 = 5;
 
 enum TextIn {
     Stdin,
-    File(BufReader<File>),
+    File(BufReader<TextSrc>),
     /// `\input|command` (texmfmp.c's `open_in_or_pipe`).
     Pipe(BufReader<std::process::ChildStdout>),
+}
+
+/// The bytes of a file read as text: the disk's, or those the read journal
+/// has of it (`flashtex_engine::system::noted_text`, `served_text`), so that
+/// a file saved in place while it is read is read as one text, the one the
+/// next compile compares with.
+enum TextSrc {
+    Disk(File),
+    Kept {
+        data: std::sync::Arc<Vec<u8>>,
+        pos: usize,
+    },
+}
+
+impl TextSrc {
+    fn kept(data: std::sync::Arc<Vec<u8>>) -> TextSrc {
+        TextSrc::Kept { data, pos: 0 }
+    }
+}
+
+impl Read for TextSrc {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            TextSrc::Disk(f) => f.read(b),
+            TextSrc::Kept { data, pos } => {
+                let from = data.get(*pos..).unwrap_or(&[]);
+                let n = from.len().min(b.len());
+                b[..n].copy_from_slice(&from[..n]);
+                *pos += n;
+                Ok(n)
+            }
+        }
+    }
+}
+
+impl std::io::Seek for TextSrc {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        match self {
+            TextSrc::Disk(f) => f.seek(to),
+            TextSrc::Kept { data, pos } => {
+                let mut c = std::io::Cursor::new(&data[..]);
+                c.set_position(*pos as u64);
+                let at = c.seek(to)?;
+                *pos = at as usize;
+                Ok(at)
+            }
+        }
+    }
 }
 
 /// A file's ICU converter (`UFILE.conversionData`): [`crate::ucnv`]'s,
@@ -674,6 +722,18 @@ fn reopen_out(path: &str, len: u64, prefix: Option<&[u8]>) -> Result<File, Strin
     Ok(f)
 }
 
+/// Text file `path` read on from `offset`, as the run's owner compared it
+/// ([`TextSrc`]) or from the disk.
+fn reopen_text(path: &str, offset: u64) -> Result<BufReader<TextSrc>, String> {
+    match flashtex_engine::system::served_text(path) {
+        Some(data) => Ok(BufReader::new(TextSrc::Kept {
+            data,
+            pos: offset as usize,
+        })),
+        None => reopen_in(path, offset).map(|r| BufReader::new(TextSrc::Disk(r.into_inner()))),
+    }
+}
+
 /// `path` opened for reading at `offset`.
 fn reopen_in(path: &str, offset: u64) -> Result<BufReader<File>, String> {
     use std::io::{Seek, SeekFrom};
@@ -734,7 +794,7 @@ impl AlphaFile {
             Stream::None | Stream::Mem(_) => {}
             Stream::Terminal => self.captured = captured.or_else(|| Some(Vec::new())),
             Stream::In { path, offset } => {
-                self.input = Some(TextIn::File(reopen_in(path, *offset)?));
+                self.input = Some(TextIn::File(reopen_text(path, *offset)?));
                 self.path = Some(path.clone());
             }
             Stream::Out { path, len, prefix } => {
@@ -1909,10 +1969,13 @@ impl Globals {
             let Some(name) = self.input_path(Format::Tex, must_exist) else {
                 return false;
             };
+            // (opened all the same: an unreadable file is none)
+            let noted = flashtex_engine::system::noted_text(&name);
             let Ok(h) = File::open(&name) else {
                 return false;
             };
-            f.input = Some(TextIn::File(BufReader::new(h)));
+            let src = noted.map_or(TextSrc::Disk(h), TextSrc::kept);
+            f.input = Some(TextIn::File(BufReader::new(src)));
             f.path = Some(name);
         }
         f.err = 0;

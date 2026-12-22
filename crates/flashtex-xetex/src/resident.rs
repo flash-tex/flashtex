@@ -1182,6 +1182,23 @@ impl Engine {
             .collect()
     }
 
+    /// The files of `now` that a restore reads on in as they are there
+    /// (`flashtex_engine::system::serve_texts`): not those a run wrote.
+    fn served(&self, now: Option<&HashMap<String, Arc<Vec<u8>>>>) -> HashMap<String, Arc<Vec<u8>>> {
+        let norm = |p: &str| p.strip_prefix("./").unwrap_or(p).to_string();
+        let written: HashSet<String> = self
+            .journal
+            .iter()
+            .flat_map(|j| j.outputs.iter())
+            .map(|p| norm(p))
+            .collect();
+        now.into_iter()
+            .flatten()
+            .filter(|(p, _)| !written.contains(&norm(p)))
+            .map(|(p, d)| (p.clone(), d.clone()))
+            .collect()
+    }
+
     /// What changed of what the body read in the last run (after S₀):
     /// `now` is the user's files as they are.
     fn changes(&self, now: &HashMap<String, Arc<Vec<u8>>>) -> Option<Changes> {
@@ -1385,6 +1402,10 @@ impl Engine {
             }
         }
         let texts_then = self.keep_pages.then(|| self.texts_now());
+        // a run that goes on inside a file reads on in the text compared
+        // here, not in what a save made of the file since (the next compile
+        // finds that); the files the runs wrote are the disk's
+        flashtex_engine::system::serve_texts(self.served(texts_then.as_ref()));
         let (mut start, mut s0_note) = self.start_for(&key, &line, dl_on, texts_then.as_ref());
         if s0_note.is_none() {
             s0_note = opened_note;
@@ -1818,6 +1839,7 @@ impl Engine {
                 Err(Box::new(format!("resuming the output: {e}")) as Box<dyn std::any::Any + Send>)
             }
         };
+        flashtex_engine::system::serve_texts(HashMap::new());
         let journal = if record {
             flashtex_engine::system::record_reads(false)
         } else {
