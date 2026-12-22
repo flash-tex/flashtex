@@ -752,8 +752,12 @@ impl Globals {
             flashtex_engine::system::note_whole_read(&path);
             flashtex_engine::pdftex::md5::digest(&data)
         } else {
+            // XeTeX hashes `gettexstring(s)` up to `strlen`: a string
+            // holding `^^@` is hashed up to it (`\mdfivesum{a^^@b}` is the
+            // MD5 of "a" in TeX Live 2026's xetex)
             let bytes = crate::system::tex_string_utf8(self, s);
-            flashtex_engine::pdftex::md5::digest(&bytes)
+            let bytes = bytes.split(|&b| b == 0).next().unwrap_or_default();
+            flashtex_engine::pdftex::md5::digest(bytes)
         };
         if self.pool_ptr + 32 >= crate::generated::consts::pool_size {
             return;

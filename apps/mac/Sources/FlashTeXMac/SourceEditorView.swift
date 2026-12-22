@@ -199,6 +199,7 @@ struct SourceEditorView: NSViewRepresentable {
             coordinator?.environmentPairsEdited(range, replacementLength: length)
         }
         context.coordinator.syntax.attach(tv) // follows the storage from here on; paints the visible window
+        context.coordinator.rebuildLexHazards(tv)
         context.coordinator.attach(scroll)
         context.coordinator.spelling.attach(tv) // LaTeX-aware spell checking (LaTeXSpellCheck.swift)
         context.coordinator.installIntelligence(on: scroll, lineNumbers: showLineNumbers)
@@ -302,6 +303,7 @@ struct SourceEditorView: NSViewRepresentable {
             co.lastKnownText = text
             co.textResets += 1
             co.textWasReset()
+            co.rebuildLexHazards(tv)
             textReset = true
             if let before, before != text { co.registerResetUndo(restoring: before, in: tv) }
         }
@@ -804,9 +806,14 @@ struct SourceEditorView: NSViewRepresentable {
                 guard let storage = note.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    // A whole-text reset or a programmatic edit ends by setting
-                    // `lastKnownText` from the storage, which restarts the shadow.
-                    guard self.programmaticChanges == 0, var s = self.shadow else { self.shadow = nil; return }
+                    // A whole-text reset or a large programmatic edit ends by
+                    // setting `lastKnownText` from the storage, which restarts
+                    // the shadow. A small one (a linked rename's partner name,
+                    // on every key) is followed like typing: dropping it cost a
+                    // whole-buffer transcode per key.
+                    let r = storage.editedRange
+                    let small = r.length <= 4096 && r.length - storage.changeInLength <= 4096
+                    guard self.programmaticChanges == 0 || small, var s = self.shadow else { self.shadow = nil; return }
                     self.shadow = s.apply(storage: storage.mutableString, edited: storage.editedRange, delta: storage.changeInLength) ? s : nil
                 }
             }
@@ -882,6 +889,14 @@ struct SourceEditorView: NSViewRepresentable {
         var linkedSession: EditorChangeEnvironment.LinkedSession?
         /// Whole-buffer pair scans for linked rename (tests: one per rename, not per keystroke).
         var linkedPairScans = 0
+        /// Of those, the ones that lexed the whole buffer (the local lookup was unsure).
+        var linkedFullScans = 0
+        /// Where the lexer can carry state across lines, kept per edit, so a
+        /// rename finds its partner near the caret (EditorChangeEnvironment.swift).
+        var lexHazards = LaTeXLexHazards(unknownLength: 0)
+        /// Edits since the running off-main hazard scan's snapshot; nil when none runs.
+        var lexHazardsLog: [(range: NSRange, length: Int)]?
+        var lexHazardsGeneration = 0
         /// The session after the last rename keystroke rewrote the partner,
         /// for the next keystroke; dropped by any other edit.
         var carriedLinkedSession: EditorChangeEnvironment.LinkedSession?
@@ -1120,9 +1135,13 @@ struct SourceEditorView: NSViewRepresentable {
             let insertion = EditorIntelligence.newline(in: text, caret: sel.location, indentUnit: EditorPreferences.shared.indentString,
                                                        closeEnvironments: parent.autoClosePairs.contains("{"),
                                                        rules: EditorPreferences.shared.environmentRules)
-            guard insertion.text != "\n" else { return false } // plain Return: AppKit's own path
-            tv.insertText(insertion.text, replacementRange: sel)
-            tv.setSelectedRange(NSRange(location: sel.location + insertion.caretOffset, length: 0))
+            // A CRLF document's new lines are CRLF too (#2751: Return and the
+            // auto-closed `\end` wrote bare `\n`, mixing line endings).
+            let eol = LineBreakStyle.near(sel.location, in: text)
+            guard insertion.text != "\n" || eol != "\n" else { return false } // plain Return: AppKit's own path
+            tv.insertText(LineBreakStyle.adapt(insertion.text, to: eol), replacementRange: sel)
+            let caret = LineBreakStyle.offset(insertion.caretOffset, in: insertion.text, eol: eol)
+            tv.setSelectedRange(NSRange(location: sel.location + caret, length: 0))
             return true
         }
 
@@ -1750,6 +1769,7 @@ struct SourceEditorView: NSViewRepresentable {
         /// Every character edit (`SyntaxPainter.onCharacterEdit`, inside
         /// `processEditing`): log it for the cache and a running scan.
         func environmentPairsEdited(_ range: NSRange, replacementLength: Int) {
+            lexHazardsEdited(range, replacementLength: replacementLength)
             if pairCache != nil {
                 if pairCache!.edits.count >= EnvironmentPairCache.maxEdits { pairCache = nil } else { pairCache!.edits.append((range, replacementLength)) }
             }

@@ -225,6 +225,12 @@ pub struct LookupDirs {
     /// under `tries`: the deepest existing directory on the way to a
     /// directory searched that does not exist (`D/sub` for `sub/name`).
     pub above: Vec<String>,
+    /// Directories an ls-R database lists under a name kpathsea tries
+    /// (`tex/latex/xkeyval/` as `xkeyval`): passed over, they decide the
+    /// answer while none becomes a readable file, which no listing the
+    /// lookup watches shows (`system::note_lookup` watches each as a
+    /// `DEP_READABLE` entry).
+    pub db_dirs: Vec<String>,
 }
 
 impl LookupDirs {
@@ -722,7 +728,12 @@ mod kpse {
         fn flashtex_kpse_format_path(k: *mut c_void, format: c_int) -> *const c_char;
         fn flashtex_kpse_has_alias(k: *mut c_void, name: *const c_char) -> c_int;
         fn flashtex_kpse_readable(k: *mut c_void, path: *const c_char) -> c_int;
-        fn flashtex_kpse_db_hazard(k: *mut c_void, format: c_int, name: *const c_char) -> c_int;
+        fn flashtex_kpse_db_hazard(
+            k: *mut c_void,
+            format: c_int,
+            name: *const c_char,
+            dirs: *mut *mut *mut c_char,
+        ) -> c_int;
         fn flashtex_kpse_search_dirs(
             k: *mut c_void,
             format: c_int,
@@ -1458,7 +1469,10 @@ mod kpse {
             if unsafe { flashtex_kpse_has_alias(self.k, n.as_ptr()) } != 0 {
                 return Err("a fontmap alias");
             }
-            if unsafe { flashtex_kpse_db_hazard(self.k, f, n.as_ptr()) } != 0 {
+            // (a directory the ls-R lists under the name counts too: the
+            // memo watches no file for becoming readable)
+            if unsafe { flashtex_kpse_db_hazard(self.k, f, n.as_ptr(), std::ptr::null_mut()) } != 0
+            {
                 return Err("an ls-R entry under the name is not on disk, or has an alias");
             }
             let cwd = crate::os::cwd().map_err(|_| "no working directory")?;
@@ -1554,13 +1568,16 @@ mod kpse {
             if unsafe { flashtex_kpse_has_alias(self.k, n.as_ptr()) } != 0 {
                 return Err("a fontmap alias");
             }
-            if unsafe { flashtex_kpse_db_hazard(self.k, f, b.as_ptr()) } != 0 {
+            let mut db_dirs: *mut *mut c_char = std::ptr::null_mut();
+            if unsafe { flashtex_kpse_db_hazard(self.k, f, b.as_ptr(), &mut db_dirs) } != 0 {
                 return Err("an ls-R entry under the name is not on disk, or has an alias");
             }
+            let db_dirs = self.list(db_dirs).unwrap_or_default();
             let mut out = LookupDirs {
                 tries: self
                     .list(unsafe { flashtex_kpse_try_names(self.k, f, b.as_ptr()) })
                     .unwrap_or_default(),
+                db_dirs,
                 ..LookupDirs::default()
             };
             if super::kpse_absolute(name) {
