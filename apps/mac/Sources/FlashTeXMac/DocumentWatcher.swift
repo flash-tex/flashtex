@@ -96,8 +96,9 @@ final class DocumentWatcher {
         if inodeGone {
             // Atomic replace or delete: the fd now names an orphaned inode.
             // Re-open the path (the new file, if any) before reporting, so a
-            // change to the *replacement* is watched too.
-            stop(keepURL: true)
+            // change to the *replacement* is watched too. The delivery
+            // below is scheduled again, so the rename target stays.
+            cancelSource()
             if !arm() { status = "file went away: \(url?.lastPathComponent ?? "-") (rearm when it returns)" }
         }
         pending?.cancel()
@@ -122,14 +123,25 @@ final class DocumentWatcher {
         DispatchQueue.main.asyncAfter(deadline: .now() + debounce, execute: item)
     }
 
-    /// Stops watching; the URL is forgotten unless `keepURL`.
+    /// Stops watching; the URL is forgotten unless `keepURL`. The delivery
+    /// in flight is dropped with the rename it saw: kept, a later delivery
+    /// for the file watched next (re-pointed by Save As, an open, a reload)
+    /// would report that stale target while its own file is missing, and
+    /// saves would follow an unrelated file (#2772 review).
     func stop(keepURL: Bool = false) {
+        cancelSource()
+        renamedTo = nil
+        if !keepURL { url = nil; status = "not watching" }
+    }
+
+    /// Cancels the source and the delivery in flight; the URL and the rename
+    /// target stay (`handle` re-arms and schedules the delivery again).
+    private func cancelSource() {
         pending?.cancel()
         pending = nil
         source?.cancel() // the cancel handler closes the fd
         source = nil
         fd = -1
-        if !keepURL { url = nil; status = "not watching" }
     }
 }
 
@@ -187,6 +199,23 @@ extension ShellModel {
             return
         }
         let url = folder.appendingPathComponent(renamed.lastPathComponent) // the folder as the user opened it
+        // Renamed onto another open document's file (`mv main.tex chapter.tex`
+        // with chapter.tex open): following would point two tabs at one
+        // file. It is reported as gone, as before (#2772 review).
+        let entry = project.entryPath
+        let dir = (entry as NSString).deletingLastPathComponent
+        let newPath = dir.isEmpty ? url.lastPathComponent : dir + "/" + url.lastPathComponent
+        if documents.contains(where: { $0.path != entry && $0.path.caseInsensitiveCompare(newPath) == .orderedSame }) {
+            FlashTeXLog.write("files: \(old.lastPathComponent) renamed on disk onto the open \(newPath); not followed")
+            watcherFired(retry: true)
+            return
+        }
+        // A conflict recorded on the old name moves with the file: left there,
+        // Keep Mine would write the old name and point the window back at it
+        // (#2772 review). The recheck below settles it under the new name.
+        if let conflict = files.conflict, conflict.url.standardizedFileURL.path == old.standardizedFileURL.path {
+            files.conflict?.url = url
+        }
         let before = documentURL
         engineChoicePending = true
         documentURL = url
