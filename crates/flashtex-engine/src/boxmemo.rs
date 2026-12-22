@@ -627,6 +627,11 @@ struct Entry {
     voids: Vec<i32>,
     /// `line` when the recording read `\inputlineno` (LaTeX's `\begin`).
     line: Option<i32>,
+    /// The job name when the recording expanded `\jobname`: one run's
+    /// constant, but a host serves several documents on one thread, which
+    /// share the store and, from the same format, the fonts' first version
+    /// (lane REVIEW-BOXMEMO, BOX-MEMO.md §20).
+    job: Option<Vec<i32>>,
     /// `cur_level` and `cur_group` at the call when the recording read
     /// `\currentgrouplevel` or `\currentgrouptype`.
     group: Option<(i32, i32)>,
@@ -977,6 +982,8 @@ struct Rec {
     /// whether contributions waited at the call (`Entry::contrib`).
     built_page: bool,
     contrib_waits: bool,
+    /// The call expanded `\jobname` (`Entry::job`).
+    job_read: bool,
     group_read: bool,
     /// `cur_level` and `cur_group` at the call.
     group0: (i32, i32),
@@ -3934,6 +3941,7 @@ impl Globals {
                     || e.ctx != ctx
                     || e.k4 != k4_now
                     || !e.line.is_none_or(|l| l == self.line)
+                    || !e.job.as_ref().is_none_or(|j| *j == self.bm_job_name())
                     || !e
                         .group
                         .is_none_or(|g| g == (self.cur_level, self.cur_group))
@@ -4209,6 +4217,7 @@ impl Globals {
             kr: vec![],
             gwritten: HashSet::new(),
             line_read: false,
+            job_read: false,
             group_read: false,
             group0: (self.cur_level, self.cur_group),
             built_page: false,
@@ -4344,6 +4353,7 @@ impl Globals {
                     trailer: None,
                     voids: rec.voids,
                     line: (rec.line_read && rec.span.is_none()).then_some(self.line),
+                    job: rec.job_read.then(|| self.bm_job_name()),
                     group: rec.group_read.then_some(rec.group0),
                     contrib: rec.built_page.then_some(rec.contrib_waits),
                     font_ptr: rec.start.fonts.0,
@@ -5355,8 +5365,24 @@ impl Globals {
             _ => false,
         };
         if !ok {
-            self.bm_abort("Expandable");
+            return self.bm_abort("Expandable");
         }
+        if c == k::convert && chr == k::job_name_code {
+            self.bm_with_rec(|r| r.job_read = true);
+        }
+    }
+
+    /// The job name, as `\jobname` prints it (`Entry::job`).
+    fn bm_job_name(&self) -> Vec<i32> {
+        let s = self.job_name;
+        if s < 0 || s >= self.str_ptr {
+            return vec![-1];
+        }
+        let (a, b) = (
+            self.str_start[s as usize] as usize,
+            self.str_start[s as usize + 1] as usize,
+        );
+        self.str_pool[a..b].to_vec()
     }
 
     /// `scan_something_internal`, during a recording.
@@ -6443,6 +6469,7 @@ impl Globals {
                 trailer,
                 voids: rec.voids,
                 line: line_read.then_some(line),
+                job: rec.job_read.then(|| self.bm_job_name()),
                 group: rec.group_read.then_some(rec.group0),
                 contrib: rec.built_page.then_some(rec.contrib_waits),
                 font_ptr: rec.start.fonts.0,
