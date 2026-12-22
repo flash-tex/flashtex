@@ -94,6 +94,8 @@ final class EngineV3Session {
     /// cycle: kept apart from the TeX run's, which a follow-up compile's
     /// STARTED resets, and shown with them.
     @ObservationIgnored private var toolDiagnostics: [DL3JSON] = []
+    /// The manifest rows the Problems panel was last given (`manifestChanged`).
+    @ObservationIgnored private var shownManifestRows: [DL3JSON] = []
     @ObservationIgnored private var toolCycleID = -1
     /// Makes the Problems rows (TeX's of the last DONE, then the tools'), off
     /// the main thread for a long document (EngineV3Problems.swift).
@@ -1270,6 +1272,11 @@ final class EngineV3Session {
     /// compile follows that, `packagesChanged`).
     func manifestChanged(model: ShellModel) {
         guard model.engineV3Enabled, let project, project.source == model.project.projectRoot else { return }
+        // The manifest's rows follow its edits (#2820), not only the next DONE.
+        if model.manifest.problemDiagnostics != shownManifestRows {
+            shownManifestRows = model.manifest.problemDiagnostics
+            publishProblems(model: model)
+        }
         // `[project] mode` changed (the mode item, an outside edit): the host
         // restarts in the mode, and its first compile follows.
         if relaunchIfModeChanged(model: model) { return }
@@ -1951,7 +1958,7 @@ final class EngineV3Session {
                                  announce: Bool = false, scanPackages: Bool = false) {
         problemsOwed = false
         let job = EngineV3ProblemsPipeline.Job(
-            tex: tex, clearTeX: problemsClearTeX, tools: toolDiagnostics,
+            tex: tex, clearTeX: problemsClearTeX, tools: model.manifest.problemDiagnostics + toolDiagnostics, // flashtex.toml's own (#2820)
             documents: tex?.documents ?? model.documentTexts, roots: tex?.roots ?? Self.copyRoots(project?.root),
             texts: tex?.texts ?? model.compiledDocuments, documentOrder: model.chrome.listing.map(\.path),
             announce: announce, scanPackages: scanPackages)
@@ -2466,6 +2473,22 @@ final class EngineV3Session {
                                      mode: EngineV3ErrorPolicy.Mode = .bestEffort, engine: String = "pdfLaTeX") -> [RuntimeV1.Diagnostic] {
         let kept = EngineV3ErrorPolicy.keptErrors(diags.map(Self.policyItem), mode: mode)
         var lines = EngineV3LineIndexes()
+        // A project file not open in a tab (#2819): its text as the compile
+        // read it, from the project copy, read once per file.
+        var copyTexts: [String: String?] = [:]
+        func copyText(_ file: String) -> String? {
+            if let known = copyTexts[file] { return known }
+            var text: String?
+            if !file.hasPrefix("/"), !file.contains(".."), let root = roots.first {
+                let path = root + file
+                if let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int, size <= 8 << 20,
+                   let data = FileManager.default.contents(atPath: path) {
+                    text = String(data: data, encoding: .utf8)
+                }
+            }
+            copyTexts[file] = text
+            return text
+        }
         return diags.enumerated().map { i, d in
             let error = d["severity"]?.string == "error"
             let severity: RuntimeV1.Severity = error && kept.contains(i) ? .error : .warning
@@ -2475,7 +2498,7 @@ final class EngineV3Session {
             if let reported = d["file"]?.string {
                 let file = Self.relativeToCopy(reported, roots: roots)
                 let line = Int(d["line"]?.int ?? 0)
-                if let text = texts?[file] ?? documents[file], line > 0,
+                if let text = texts?[file] ?? documents[file] ?? (line > 0 ? copyText(file) : nil), line > 0,
                    let range = lines.range(file, text, line: line) {
                     source = RuntimeV1.SourceRange(path: file, startByte: range.lowerBound, endByte: range.upperBound)
                 } else {
@@ -2568,6 +2591,7 @@ final class EngineV3Session {
             return found
         }
         var labelSites: [String: [EngineV3DiagPresent.Site]]?
+        var loadSites: [String: EngineV3DiagPresent.Site?] = [:]
         return diags.enumerated().compactMap { i, d in
             guard d.severity != "info" else { return nil } // \show, tight/loose boxes: not problems
             guard folds[i] == nil else { return nil }
@@ -2627,6 +2651,17 @@ final class EngineV3Session {
                 // kernel's own (\GenericWarning, \@setref, \use_i:nn) say nothing to the author.
                 if let def { notes.append("in \(name) (defined at \(def))") }
             }
+            // A problem inside a project package or class is also marked where
+            // the document loads it (#2824; EditorDiagnostics.packageHints).
+            if let source, ProjectManifest.isPackagePath(source.path) {
+                let frames = d.trace.filter { $0.kind == "file" }.compactMap { f in f.loc?.file.map { (file: rel($0), line: f.loc?.line ?? 0) } }
+                let outer = frames.drop { $0.file == source.path }.first.map { "\($0.file):\($0.line)" } ?? ""
+                let key = source.path + "\u{0}" + outer
+                if loadSites[key] == nil { loadSites[key] = .some(EngineV3PackageSite.site(of: source.path, in: projectTexts, near: frames)) }
+                if let site = loadSites[key] ?? nil {
+                    labels.append(.init(source: site.source, text: "\(ProjectManifest.packageDisplayName(source.path)) is loaded here", primary: false))
+                }
+            }
             if !labels.isEmpty, let source { labels.insert(.init(source: source, text: "", primary: true), at: 0) }
             let help = d.help.isEmpty ? nil : RuntimeV1.Diagnostic.Help(message: d.help.joined(separator: " "))
             var row = RuntimeV1.Diagnostic(severity: d.severity == "error" && !recovered.contains(i) ? .error : .warning, message: message, source: source,
@@ -2658,7 +2693,9 @@ final class EngineV3Session {
 
     nonisolated static func policyItem(_ j: DL3JSON) -> EngineV3ErrorPolicy.Item {
         let error = j["severity"]?.string == "error"
-        return .init(error: error, fatal: error && EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? ""), line: j["line"]?.int.map(Int.init))
+        // `fatal`: a row that is an error whatever TeX's policy (a flashtex.toml syntax error, #2820).
+        let fatal = j["fatal"]?.bool == true || EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? "")
+        return .init(error: error, fatal: error && fatal, line: j["line"]?.int.map(Int.init))
     }
 
     /// `recount` after an error arrived mid-run. A recount walks every
