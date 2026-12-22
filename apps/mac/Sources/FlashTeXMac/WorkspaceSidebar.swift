@@ -22,6 +22,9 @@ struct WorkspaceSidebar: View {
     /// a keystroke never pays for a scan on its own frame (TypingBench).
     @State private var outline: [DocumentOutline.Item] = []
     @State private var outlineFor: (path: String, revision: Int) = ("", -1)
+    /// A scan was started (running or done): later ones wait for a quiet
+    /// period (each holds its text while it runs; see StatusBreadcrumb).
+    @State private var outlineScanStarted = false
     /// The header's filter (D1's in-header "Show" menu): which item kinds the
     /// outline lists. Document order is never regrouped — for prose the order
     /// is the meaning (design-principles §7).
@@ -55,8 +58,9 @@ struct WorkspaceSidebar: View {
             guard outlineVisible else { return } // no scans for a hidden panel
             // Rescan after a short quiet period; the previous scan is cancelled.
             let revision = model.chrome.editorRevision, path = model.activePath
-            if outlineFor.revision >= 0 { try? await Task.sleep(for: .milliseconds(150)) }
+            if outlineFor.revision >= 0 || outlineScanStarted { try? await Task.sleep(for: .milliseconds(150)) }
             guard !Task.isCancelled else { return }
+            outlineScanStarted = true
             let scanned = await DocumentOutline.scanOffMain(model.activeText)
             guard !Task.isCancelled else { return }
             outline = scanned

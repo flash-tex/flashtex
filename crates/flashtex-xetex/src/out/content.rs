@@ -133,7 +133,7 @@ impl<M: Metrics> Builder<'_, M> {
         match op {
             b"q" => self.cur().save(),
             b"Q" => {
-                self.cur().restore();
+                self.cur().literal_restore();
             }
             b"cm" => {
                 if a.len() == 6 {
@@ -259,8 +259,12 @@ impl<M: Metrics> Builder<'_, M> {
                     let s = self.cur();
                     if fill {
                         s.gs.odd_fill = true;
+                        // the reader no longer knows the colour: the next one set is
+                        // told again
+                        s.gs.told_fill = Col(Vec::new());
                     } else {
                         s.gs.odd_stroke = true;
+                        s.gs.told_stroke = Col(Vec::new());
                     }
                     self.raw("a colour space other than the Device spaces", text, false);
                 }
@@ -286,8 +290,12 @@ impl<M: Metrics> Builder<'_, M> {
                         let s = self.cur();
                         if fill {
                             s.gs.odd_fill = true;
+                            // the reader no longer knows the colour: the next one set is
+                            // told again
+                            s.gs.told_fill = Col(Vec::new());
                         } else {
                             s.gs.odd_stroke = true;
+                            s.gs.told_stroke = Col(Vec::new());
                         }
                         self.raw("a pattern or separation colour", text, false);
                     }
@@ -422,15 +430,63 @@ impl<M: Metrics> Builder<'_, M> {
             }
         }
         if other {
+            // A soft mask's coordinates are those of the CTM in effect when
+            // `gs` sets it (PDF 32000 11.6.5.2): in xdvipdfmx's stream that
+            // is the CTM the specials built (pgf's shadows: `cm /pgfsmaskN
+            // gs`). This writer keeps the CTM in its own state and writes a
+            // state-only `gs` at the stream's own, so the mask is set under
+            // the CTM and the stream's put back after it.
+            let smask = d
+                .get(b"SMask")
+                .is_some_and(|v| self.doc.deref(v).as_name() != Some(b"None"));
+            let ctm = self.cur_ref().gs.ctm;
+            let ops = match (smask && ctm != Mat::IDENTITY)
+                .then(|| invert(&ctm.to_f64()))
+                .flatten()
+            {
+                Some(inv) => {
+                    let mut o = Vec::new();
+                    push_matrix(&mut o, &ctm.to_f64());
+                    o.extend_from_slice(b" cm ");
+                    o.extend_from_slice(text);
+                    o.push(b' ');
+                    push_matrix(&mut o, &inv);
+                    o.extend_from_slice(b" cm");
+                    o
+                }
+                None => text.to_vec(),
+            };
             self.raw(
                 &format!(
                     "ExtGState /{} beyond constant alpha",
                     String::from_utf8_lossy(name)
                 ),
-                text,
+                &ops,
                 false,
             );
         }
+    }
+}
+
+/// The inverse of the affine matrix `m` (`a b c d e f`), if it has one.
+fn invert(m: &[f64; 6]) -> Option<[f64; 6]> {
+    let [a, b, c, d, e, f] = *m;
+    let det = a * d - b * c;
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    let (ia, ib, ic, id) = (d / det, -b / det, -c / det, a / det);
+    Some([ia, ib, ic, id, -(e * ia + f * ic), -(e * ib + f * id)])
+}
+
+/// `a b c d e f` as the PDF writer writes a matrix (8 decimals for the
+/// linear part, 6 for the translation).
+fn push_matrix(out: &mut Vec<u8>, m: &[f64; 6]) {
+    for (i, v) in m.iter().enumerate() {
+        if i > 0 {
+            out.push(b' ');
+        }
+        super::num::push_num(out, *v, if i < 4 { 8 } else { 6 });
     }
 }
 

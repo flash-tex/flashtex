@@ -1,10 +1,11 @@
 import AppKit
 import QuartzCore
 import FlashTeXPreviewV3
+import FlashTeXEditorCore
 
 /// The caret on the page in the engine-v3 preview (DESIGN §10 app parity,
-/// gap C12): the v2 pane's "you are here", always shown, not only as the
-/// flash of an explicit forward search. A faint band over each row of the
+/// gap C12): the v2 pane's "you are here", always shown (unless Settings
+/// turns it off), not only as the flash of an explicit forward search. A faint band over each row of the
 /// caret's source line, the caret's glyph tinted, and a caret bar at the
 /// caret's column (before the glyph that starts there, else after the last
 /// glyph before it), in page points. Pure apart from the source index.
@@ -14,6 +15,16 @@ import FlashTeXPreviewV3
 /// per run-loop turn) instead of the pane reading the caret in its body
 /// (which re-evaluated the pages' SwiftUI view per keystroke, P5-KEYSTROKE-MAIN).
 struct EngineV3CaretMark: Equatable {
+    /// Settings ▸ Typing ▸ "Highlight the caret's line in the preview"
+    /// (`EditorPreferences.highlightCaretInPreview`, default on), apart from
+    /// "Preview follows the caret" (scrolling). Off: no mark, and the
+    /// reader thread installs every page itself.
+    @MainActor static var enabled: Bool { enabledOverride ?? EditorPreferences.shared.highlightCaretInPreview }
+    /// Test seam, like `CaretFollow.enabledOverride`.
+    nonisolated(unsafe) static var enabledOverride: Bool?
+    /// Posted when the preference changes (the panes mark again).
+    static let preferenceChanged = Notification.Name("FlashTeX.caretHighlightPreferenceChanged")
+
     var page: Int
     /// The caret bar's x and its row (nil when the engine knew no column).
     var bar: CGRect?
@@ -190,6 +201,82 @@ enum EngineV3CaretPlace {
         }
     }
 
+    /// UTF-16 units `place` and `place(_:in:window:lines:)` read (tests:
+    /// a caret mark costs nothing that grows with the caret's offset).
+    nonisolated(unsafe) static var unitsRead = 0
+
+    /// The 1-based line and the byte column of UTF-16 offset `u` of `t`, by
+    /// a scan up to `u` (as `LineTable.place`, without a table). The
+    /// fallback when the editor's line index or the edit window is not
+    /// usable: `place(_:in:window:lines:)` is used otherwise.
+    static func place(_ u: Int, in t: NSString) -> (line: Int, col: Int) {
+        var u = min(max(0, u), t.length)
+        if u > 0, u < t.length, UTF16.isTrailSurrogate(t.character(at: u)) { u -= 1 }
+        unitsRead += u
+        var line = 1, start = 0
+        let buf = UnsafeMutablePointer<unichar>.allocate(capacity: chunk)
+        defer { buf.deallocate() }
+        var i = 0
+        while i < u {
+            let n = min(chunk, u - i)
+            t.getCharacters(buf, range: NSRange(location: i, length: n))
+            for k in 0..<n where buf[k] == 0x0A { line += 1; start = i + k + 1 }
+            i += n
+        }
+        let col = u > start ? t.substring(with: NSRange(location: start, length: u - start)).utf8.count : 0
+        return (line, col)
+    }
+
+    /// The editor's line index of its current text (the syntax model's,
+    /// kept per edit): `line(u)` is the 0-based line of UTF-16 offset `u`
+    /// (the `\n`s before it), `start(i)` where line `i` starts.
+    struct EditorLines {
+        let line: (Int) -> Int
+        let start: (Int) -> Int
+    }
+
+    /// `place(u, in: compiled)` from the editor's line index of its current
+    /// text and `window`, the edits between the two (narrowed, valid for
+    /// the editor's text now): before the window the texts are the same;
+    /// inside it the compiled part is read; after it the lines are the
+    /// editor's, shifted by the window's. Reads the window's compiled part
+    /// and the caret's line up to the caret, nothing that grows with `u`.
+    static func place(_ u: Int, in t: NSString, window w: Window, lines: EditorLines) -> (line: Int, col: Int) {
+        var u = min(max(0, u), t.length)
+        if u > 0, u < t.length, UTF16.isTrailSurrogate(t.character(at: u)) { u -= 1 }
+        let line: Int, start: Int
+        if w.empty || u <= w.start {
+            line = lines.line(u)
+            start = lines.start(line)
+        } else {
+            let before = lines.line(w.start) // the same lines in both texts
+            // The window's compiled part up to the caret: its `\n`s and the last one.
+            let end = min(u, w.endCompiled)
+            var newlines = 0, last = -1
+            if end > w.start {
+                let n = end - w.start
+                let buf = UnsafeMutablePointer<unichar>.allocate(capacity: n)
+                defer { buf.deallocate() }
+                t.getCharacters(buf, range: NSRange(location: w.start, length: n))
+                for k in 0..<n where buf[k] == 0x0A { newlines += 1; last = w.start + k }
+                unitsRead += n
+            }
+            let inside = last >= 0 ? last + 1 : lines.start(before)
+            if u <= w.endCompiled {
+                (line, start) = (before + newlines, inside)
+            } else {
+                // After the window: the editor's lines, at the shifted offset.
+                let c = u - w.endCompiled + w.endCurrent
+                let lc = lines.line(c), le = lines.line(w.endCurrent)
+                line = before + newlines + (lc - le)
+                start = lc > le ? lines.start(lc) - w.endCurrent + w.endCompiled : inside
+            }
+        }
+        unitsRead += u - start
+        let col = u > start ? t.substring(with: NSRange(location: start, length: u - start)).utf8.count : 0
+        return (line + 1, col)
+    }
+
     /// The line starts of a text (UTF-16 offsets; a line ends at `\n`, as
     /// TeX's line numbers count them).
     struct LineTable: Equatable {
@@ -228,34 +315,32 @@ enum EngineV3CaretPlace {
 
 extension EngineV3Session {
     /// Where the caret at UTF-16 `caret` of `path`'s `current` text is
-    /// drawn: moved into `compiled` (the text the pages were made from) and
-    /// looked up only on `pages` (the ones the pane holds: a per-keystroke
-    /// cost bounded by the view).
+    /// drawn: moved into the text the pages were made from and looked up
+    /// only on `pages` (the ones the pane holds: a per-keystroke cost
+    /// bounded by the view). That text is the compile in flight's once it
+    /// has STARTED (its pages arrive before its DONE, and the source map
+    /// already speaks its lines), else `compiled`, the last DONE's.
     func caretMark(path: String, caret: Int, current: String, compiled: String, pages candidates: [Int]) -> EngineV3CaretMark? {
-        let comp = compiled as NSString
-        // The compiled text's line table and length: once per compile.
-        let table: EngineV3CaretPlace.LineTable, compiledLength: Int
-        if let c = caretLines, c.path == path, c.stamp == compiledStamp {
-            (table, compiledLength) = (c.table, c.length)
+        let line: Int, col: Int
+        if let basis = caretInFlightBasis(path: path) {
+            let comp = basis.text as NSString
+            let (at, w) = mapCaret(caret, path: path, current: current, compiled: comp, compiledLength: comp.length, window: &caretWindows[basis.id])
+            if let p = caretBasisPlace, p.id == basis.id, p.path == path, p.at == at { (line, col) = (p.line, p.col) } else {
+                (line, col) = place(at, in: comp, window: w)
+                caretBasisPlace = (basis.id, path, at, line, col)
+            }
         } else {
-            (table, compiledLength) = (EngineV3CaretPlace.LineTable(comp), comp.length)
-            caretLines = (path, compiledStamp, compiledLength, table)
+            let comp = compiled as NSString
+            // The compiled text's line table (built off main after the DONE,
+            // `prepareCaretLines`); until it lands, the editor's line index.
+            if let c = caretLines, c.path == path, c.stamp == compiledStamp {
+                let at = mapCaret(caret, path: path, current: current, compiled: comp, compiledLength: c.length, window: &caretWindow).at
+                (line, col) = c.table.place(at, in: comp)
+            } else {
+                let (at, w) = mapCaret(caret, path: path, current: current, compiled: comp, compiledLength: comp.length, window: &caretWindow)
+                (line, col) = place(at, in: comp, window: w)
+            }
         }
-        let at: Int
-        if var w = caretWindow, !w.invalid, w.path == path, let storage = caretStorage,
-           storage.length == w.expectedLength(compiled: compiledLength) {
-            // The edits since the compile: the texts are compared only inside them.
-            w.narrow(current: storage.mutableString, compiled: comp)
-            if w.empty { w.currentLength = 0 }
-            caretWindow = w
-            at = w.map(caret)
-            caretMapsByWindow &+= 1
-        } else {
-            // No edit record for this text (a reopen, another document, an
-            // editor not on screen): compare the texts.
-            at = EngineV3CaretPlace.map(caret: caret, current: current as NSString, compiled: comp)
-        }
-        let (line, col) = table.place(at, in: comp)
         let spans = sourceMap.spans(line: line) { self.projectPath(ofEngineFile: $0) == path }
         guard !spans.isEmpty else { return nil }
         // (a page whose glyphs carry none of the spans is skipped unindexed)
@@ -267,10 +352,43 @@ extension EngineV3Session {
         return nil
     }
 
+    /// The caret moved into `compiled` by `window` (the edits since that
+    /// text was sent: the texts are compared only inside them), or, with no
+    /// usable edit record (a reopen, another document, an editor not on
+    /// screen), by comparing the texts. The window it was mapped by, if any.
+    private func mapCaret(_ caret: Int, path: String, current: String, compiled comp: NSString, compiledLength: Int,
+                          window: inout EngineV3CaretPlace.Window?) -> (at: Int, window: EngineV3CaretPlace.Window?) {
+        if var w = window, !w.invalid, w.path == path, let storage = caretStorage,
+           storage.length == w.expectedLength(compiled: compiledLength) {
+            w.narrow(current: storage.mutableString, compiled: comp)
+            if w.empty { w.currentLength = 0 }
+            window = w
+            caretMapsByWindow &+= 1
+            return (w.map(caret), w)
+        }
+        return (EngineV3CaretPlace.map(caret: caret, current: current as NSString, compiled: comp), nil)
+    }
+
+    /// The line and byte column of `at` in `comp`: from the editor's line
+    /// index and the window the caret was mapped by (nothing read that grows
+    /// with the caret's offset), else by a scan from the start.
+    private func place(_ at: Int, in comp: NSString, window: EngineV3CaretPlace.Window?) -> (line: Int, col: Int) {
+        if let w = window, let lines = editorLines() { return EngineV3CaretPlace.place(at, in: comp, window: w, lines: lines) }
+        return EngineV3CaretPlace.place(at, in: comp)
+    }
+
+    /// The line index of the editor whose edits the windows follow (its
+    /// syntax model's, kept per edit), when it describes the storage now.
+    private func editorLines() -> EngineV3CaretPlace.EditorLines? {
+        guard let storage = caretStorage, let tv = storage.layoutManagers.first?.textContainers.first?.textView,
+              let co = tv.delegate as? SourceEditorView.Coordinator, co.syntax.inSync(with: storage.mutableString) else { return nil }
+        let h = co.syntax.highlighter
+        return .init(line: { h.line(at: $0) }, start: { h.lineRange($0).location })
+    }
+
     /// The compiled text's line table, built off the main thread after a
-    /// DONE (about 2 ms at 560 KB): the mark the compile schedules (after
-    /// the settle) finds it ready. A caret mark needed before it lands
-    /// builds it itself (`caretMark`), and a newer DONE makes it stale.
+    /// DONE (about 2 ms at 560 KB): a caret mark needed before it lands
+    /// scans to the caret instead (`caretMark`), and a newer DONE makes it stale.
     func prepareCaretLines(path: String, text: String?) {
         guard let text, view != nil else { return }
         let stamp = compiledStamp, ref = EngineV3WeakRef(self)
@@ -287,54 +405,26 @@ extension EngineV3Session {
 
     static let caretLinesQueue = DispatchQueue(label: "flashtex.engine-v3.caret-lines", qos: .userInitiated)
 
-    /// The caret moved, the text changed or a compile landed: the pages
-    /// view works the mark out again, without any SwiftUI view reading the
-    /// caret. A caret move alone (arrows, a click) is marked on the next
-    /// run-loop turn. While typing, and after a compile, the mark waits for
-    /// `settle` (150 ms) and is worked out once for all that came in: each
-    /// keystroke's compile replaces the caret's page, and its glyph index
-    /// would otherwise be rebuilt on every key (0.9 ms per key, measured).
-    func scheduleCaretMark(afterCompile: Bool = false) {
-        guard view != nil else { return }
-        let typing = afterCompile || (model?.editorRevision ?? 0) != caretMarkedRevision
-        // Each path coalesces on its own: a settling edit never holds a caret move back.
-        if typing { settleCaretMark(); return }
-        guard !caretMarkScheduled else { return }
+    /// The caret moved, the text changed or a page or a compile landed: the
+    /// pages view works the mark out again on the next run-loop turn (once
+    /// for all that came in), without any SwiftUI view reading the caret.
+    /// A typed key arrives as a caret move too (NSTextView moves the
+    /// selection before it reports the text change): by the next turn the
+    /// edit is seen, and the caret maps to the compiled place, so the mark
+    /// stays put until the compile's page lands. That page's mark is not
+    /// left to this: it is worked out and committed with the page's bitmap
+    /// (`EngineV3PagesView.markCaretWithPage`), so the band and the bar
+    /// never trail the glyphs. (Before, typing waited for a 150 ms settle
+    /// after the DONE: the glyphs showed first, the highlight caught up.)
+    func scheduleCaretMark() {
+        guard view != nil, !caretMarkScheduled else { return }
         caretMarkScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.caretMarkScheduled = false
-            // Typing waits for the settle too: NSTextView moves the selection
-            // before it reports the text change (insertText, deleteBackward),
-            // so a typed key arrives here as a caret move, and the edit is
-            // seen only now. So does a page installed since the last mark
-            // (its glyph index is rebuilt on the next lookup): the key's
-            // compile streams the caret's page in after nearly every key.
-            let typed = (self.model?.editorRevision ?? 0) != self.caretMarkedRevision
-            if typed || self.pageInstalls != self.caretMarkedInstalls { self.settleCaretMark() } else { self.markCaretNow() }
+            self.view?.refreshCaret() // nothing when its inputs are unchanged (CaretKey)
         }
     }
-
-    /// A throttle, not a debounce: during continuous typing the mark moves
-    /// once every `caretSettle`, where a debounce would leave it behind for
-    /// as long as the typing goes on (the bar would stand at the place the
-    /// typing began until a pause), and costs the same at most once per period.
-    private func settleCaretMark() {
-        guard !caretMarkSettling else { return }
-        caretMarkSettling = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.caretSettle) { [weak self] in
-            self?.caretMarkSettling = false
-            self?.markCaretNow()
-        }
-    }
-
-    private func markCaretNow() {
-        caretMarkedRevision = model?.editorRevision ?? 0
-        caretMarkedInstalls = pageInstalls
-        view?.refreshCaret() // nothing when its inputs are unchanged (CaretKey)
-    }
-
-    static let caretSettle: TimeInterval = 0.15
 }
 
 extension EngineV3PagesView {
@@ -344,29 +434,58 @@ extension EngineV3PagesView {
         setCaret(path: model.engineV3Enabled ? model.activePath : nil, utf16: model.caretUTF16, stamp: session.contentStamp)
     }
 
+    /// A page's new bitmap is being installed (inside its transaction, on
+    /// main): the mark is worked out from the page now on the session and
+    /// drawn in the same commit, so the band and the bar land with the glyphs.
+    func markCaretWithPage() {
+        caretKey = nil
+        refreshCaret()
+    }
+
+    /// Settings ▸ "Highlight the caret's line in the preview" changed.
+    @objc func caretHighlightPreferenceChanged() { refreshCaret() }
+
     /// The caret moved, or the pages changed: works out the mark again
     /// (only when the inputs differ) and draws it.
     func setCaret(path: String?, utf16: Int, stamp: Int) {
         let model = session?.model
-        let key = CaretKey(path: path, utf16: utf16, stamp: stamp, pages: heldPageIndexes, revision: model?.editorRevision ?? 0)
+        let enabled = EngineV3CaretMark.enabled
+        let basis = path.flatMap { session?.caretInFlightBasis(path: $0)?.id } ?? 0
+        let key = CaretKey(path: path, utf16: utf16, stamp: stamp, pages: heldPageIndexes, revision: model?.editorRevision ?? 0,
+                           basis: basis, installs: session?.pageInstalls ?? 0, enabled: enabled)
         guard key != caretKey else { return }
         caretKey = key
         var mark: EngineV3CaretMark?
-        if let path, let session, let model, path == model.activePath {
+        if enabled, let path, let session, let model, path == model.activePath {
             let current = model.activeText
             mark = session.caretMark(path: path, caret: utf16, current: current,
                                      compiled: model.compiledDocuments[path] ?? current, pages: heldPageIndexes)
         }
+        if let m = mark { caretPage = m.page }
+        if !enabled { caretPage = nil }
+        // The pages the reader thread leaves to main (installed with the
+        // mark): the mark's page and the next (a paragraph carried over),
+        // or, with no mark now (a blank line, a line not typeset yet), the
+        // last mark's, where the first typed glyph will most likely land.
+        session?.rasterPlan.setCaretPages(caretPage.map { [$0, $0 + 1] } ?? [])
         if mark != caretMark { caretMark = mark; drawCaretMark() }
     }
 
-    struct CaretKey: Equatable { var path: String?; var utf16: Int; var stamp: Int; var pages: [Int]; var revision: Int }
+    struct CaretKey: Equatable {
+        var path: String?; var utf16: Int; var stamp: Int; var pages: [Int]; var revision: Int
+        /// The compile in flight the caret is mapped into (0: the last DONE's text).
+        var basis = 0
+        /// Pages installed so far: one may now show the caret's line.
+        var installs = 0
+        var enabled = true
+    }
 
     /// Draws `caretMark` at the current layout (also after a relayout).
     func drawCaretMark() {
         wantsLayer = true
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        caretDrawLog?.append((MonotonicClock.nowNs(), caretMark))
         let layer = caretMarkLayer
         if layer.superlayer == nil { self.layer?.addSublayer(layer) }
         guard let m = caretMark, let origin = viewPoint(page: m.page, .zero), let s = viewPoint(page: m.page, CGPoint(x: 1, y: 0)).map({ $0.x - origin.x }) else {

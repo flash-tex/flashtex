@@ -154,10 +154,10 @@ env:
   # binary (and its sha256, which scoreboard.py compares) can be the same
   CARGO_INCREMENTAL: "0"
   # The hosted route's oracle: the official texlive/texlive:latest image (scheme-full, TeX
-  # Live 2026, pdfTeX 1.40.29) of 2026-10-04 pinned by digest, the same pin as
+  # Live 2026, pdfTeX 1.40.29; LaTeX 2026-11-01) of 2026-12-06 pinned by digest, the same pin as
   # nightly.yml's NIGHTLY_TEXLIVE_IMAGE, so every hosted board names one oracle night to
   # night. A new pin is a reviewed change of this line (and starts a new series of boards).
-  HOSTED_TEXLIVE_IMAGE: texlive/texlive@sha256:a7ae4dfa9d521b5db14446872fa488b839021d1f604d0a3c74461784895f2a67
+  HOSTED_TEXLIVE_IMAGE: texlive/texlive@sha256:eab4fd9417b9cbbdf2bc4e74cba339b8430c74efe35232ec95eb648119ca5064
   # The templates and packages tiers' pinned documents: the image has no doc files, so
   # they come from this release asset, the same selection the PC keeps in
   # ~/.cache/flashtex-corpus-texmf/texlive-2026 (scripts/ci/corpus-texmf-bundle.py, from

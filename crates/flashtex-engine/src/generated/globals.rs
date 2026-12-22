@@ -1188,110 +1188,114 @@ pub struct Globals {
     pub mltex_p: bool,
     // §1886
     pub mltex_enabled_p: bool,
-    // §1894
+    // §1895
     pub synctex_tag_counter: i32,
-    // §1900
+    // §1901
     pub error_line: i32,
-    // §1900
+    // §1901
     pub half_error_line: i32,
-    // §1900
+    // §1901
     pub max_print_line: i32,
-    // §1900
+    // §1901
     pub file_line_error_style_p: bool,
-    // §1900
+    // §1901
     pub halt_on_error_p: bool,
-    // §1900
+    // §1901
     pub halting_on_error_p: bool,
-    // §1900
+    // §1901
     pub parse_first_line_p: bool,
-    // §1900
+    // §1901
     pub dump_line: bool,
-    // §1900
+    // §1901
     pub eight_bit_p: bool,
-    // §1900
+    // §1901
     pub translate_filename_p: bool,
-    // §1900
+    // §1901
     pub kpse_make_tex_discard_errors: bool,
-    // §1908
+    // §1909
     pub ckpt_request: i32,
-    // §1908
+    // §1909
     pub ckpt_arm_cs: halfword,
-    // §1908
+    // §1909
     pub ckpt_arm_level: i32,
-    // §1908
+    // §1909
     pub dorm_level: i32,
-    // §1908
+    // §1909
     pub pop_watch: i32,
-    // §1908
+    // §1909
     pub dorm_fired: i32,
-    // §1908
+    // §1909
     pub ckpt_resuming: bool,
-    // §1908
+    // §1909
     pub ckpt_on_shipout: i32,
-    // §1908
+    // §1909
     pub ckpt_on_segment: i32,
-    // §1908
+    // §1909
     pub ckpt_on_arm: i32,
-    // §1910
+    // §1911
     pub rs_on: bool,
-    // §1910
+    // §1911
     pub rs_seen: crate::arena::Arr<bool>,
-    // §1913
-    pub dl_side: crate::arena::Arr<memory_word>,
     // §1914
+    pub dl_side: crate::arena::Arr<memory_word>,
+    // §1915
     pub macro_prof_on: bool,
-    // §1915
+    // §1916
     pub intr_on: bool,
-    // §1915
+    // §1916
     pub intr_at_switch: bool,
-    // §1915
+    // §1916
     pub intr_rec_on: bool,
-    // §1915
+    // §1916
     pub intr_all: bool,
-    // §1915
+    // §1916
     pub intr_weak: bool,
-    // §1915
+    // §1916
     pub intr_state: crate::arena::Arr<i32>,
-    // §1915
+    // §1916
     pub intr_cand: crate::arena::Arr<i32>,
-    // §1915
+    // §1916
     pub intr_watch: crate::arena::Arr<i32>,
-    // §1915
+    // §1916
     pub intr_seen: crate::arena::Arr<i32>,
-    // §1915
+    // §1916
     pub intr_pre: crate::arena::Arr<memory_word>,
-    // §1915
+    // §1916
     pub intr_data: crate::arena::Arr<i32>,
-    // §1920
+    // §1921
     pub ls_nest_tag: crate::arena::Arr<i32>,
-    // §1920
+    // §1921
     pub ls_grp_tag: crate::arena::Arr<i32>,
-    // §1920
+    // §1921
     pub ls_cond_tag: crate::arena::Arr<i32>,
-    // §1920
+    // §1921
     pub ls_cond_depth: i32,
-    // §1920
+    // §1921
     pub ls_taints: i32,
-    // §1920
+    // §1921
     pub ls_taint_bits: i32,
-    // §1920
+    // §1921
     pub ls_the_def: bool,
-    // §1920
+    // §1921
     pub ls_def_reads: bool,
-    // §1920
+    // §1921
     pub ls_tag_file: crate::arena::Arr<str_number>,
-    // §1924
+    // §1925
     pub bm_on: bool,
-    // §1924
+    // §1925
     pub bm_rec_on: bool,
-    // §1924
+    // §1925
     pub bm_at_switch: bool,
-    // §1924
+    // §1925
     pub bm_cand: crate::arena::Arr<bool>,
-    // §1924
+    // §1925
     pub bm_font_version: i32,
-    // §1924
+    // §1925
     pub bm_hyph_version: i32,
+    // §1928
+    pub seg_stack: crate::arena::Arr<halfword>,
+    // §1928
+    pub seg_ptr: i32,
     /// The word space every `Arr` above lives in (crates/flashtex-engine/src/arena.rs).
     pub arena: crate::arena::Arena,
     /// The engine's state outside the word space (`--host-state`).
@@ -1816,6 +1820,7 @@ pub const SCALAR_BYTES: usize = 0
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>();
 
 impl Globals {
@@ -1998,6 +2003,7 @@ impl Globals {
         let __r_ls_cond_tag = __plan.reserve::<i32>("ls_cond_tag", 1001);
         let __r_ls_tag_file = __plan.reserve::<str_number>("ls_tag_file", 65536);
         let __r_bm_cand = __plan.reserve::<bool>("bm_cand", 630193);
+        let __r_seg_stack = __plan.reserve::<halfword>("seg_stack", 16384);
         let __arena = __plan.build();
         Box::new(Globals {
             bad: 0,
@@ -2641,6 +2647,8 @@ impl Globals {
             bm_cand: __arena.arr(__r_bm_cand, 630193),
             bm_font_version: 0,
             bm_hyph_version: 0,
+            seg_stack: __arena.arr(__r_seg_stack, 16384),
+            seg_ptr: 0,
             arena: __arena,
             host: Default::default(),
         })
@@ -3166,6 +3174,7 @@ impl Globals {
         v.pod(&mut self.bm_at_switch);
         v.pod(&mut self.bm_font_version);
         v.pod(&mut self.bm_hyph_version);
+        v.pod(&mut self.seg_ptr);
     }
 
     /// Every file global, in declaration order (the checkpoint's host-state record).

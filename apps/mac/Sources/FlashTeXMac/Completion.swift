@@ -428,6 +428,14 @@ enum Completion {
         return .word(text: word, start: start, end: caretByte, context: context)
     }
 
+    /// Commands whose argument is a label: LaTeX's, amsmath's, hyperref's,
+    /// cleveref's (`\cref`, `\Cref`, ...), varioref's and nameref's. The
+    /// cleveref ones were missing, so `\cref{` offered nothing (#2693).
+    static let referenceCommands = ["ref", "eqref", "pageref", "autoref", "Autoref", "nameref", "Nameref",
+                                    "cref", "Cref", "cpageref", "Cpageref", "labelcref", "labelcpageref",
+                                    "crefrange", "Crefrange", "cpagerefrange", "Cpagerefrange", "namecref", "nameCref",
+                                    "lcnamecref", "vref", "Vref", "vpageref", "fullref"]
+
     /// What the word starting at `start` completes, judged by the argument
     /// opener immediately before it.
     private static func context(in b: UnsafeBufferPointer<UInt8>, before start: Int) -> Token.Context {
@@ -445,10 +453,7 @@ enum Completion {
         if endsWith(b, upTo: end, suffix: "\\begin") { return .beginEnvironment }
         if endsWith(b, upTo: end, suffix: "\\end") { return .endEnvironment }
         if endsWith(b, upTo: end, suffix: "\\label") { return .label }
-        if endsWith(b, upTo: end, suffix: "\\ref") || endsWith(b, upTo: end, suffix: "\\eqref")
-            || endsWith(b, upTo: end, suffix: "\\pageref") || endsWith(b, upTo: end, suffix: "\\autoref") {
-            return .reference
-        }
+        if referenceCommands.contains(where: { endsWith(b, upTo: end, suffix: "\\" + $0) }) { return .reference }
         if citationCommands.contains(where: { endsWith(b, upTo: end, suffix: "\\" + $0) }) { return .citation }
         if packageCommands.contains(where: { endsWith(b, upTo: end, suffix: "\\" + $0) }) { return .package }
         if classCommands.contains(where: { endsWith(b, upTo: end, suffix: "\\" + $0) }) { return .documentClass }
@@ -752,7 +757,8 @@ enum Completion {
                             supported: [String] = defaultSupported, projectFiles: [String] = [],
                             graphicsFiles: [String] = [], recentEnvironments: [String] = [],
                             declaredElsewhere: [String] = [], mathMode: Bool? = nil,
-                            bibliographyEntries: [BibScanner.Entry] = [], projectClass: String? = nil,
+                            bibliographyEntries: [BibScanner.Entry] = [], projectLabels: [ProjectLabels.Label] = [],
+                            projectClass: String? = nil,
                             indentUnit: String = "", environmentRules: EnvironmentEditingRules = .conventional,
                             fontFamilies: [String] = [],
                             packageMode: Bool = false, atLetter: Bool = false, projectPackageFiles: [String] = [],
@@ -769,13 +775,13 @@ enum Completion {
             guard prefix.unicodeScalars.count >= 2 || context != .none else { return [] }
             switch context {
             case .beginEnvironment, .endEnvironment:
-                out = environmentSuggestions(prefix: prefix, tokenStart: token.start, text: text,
+                out = environmentSuggestions(prefix: prefix, tokenStart: token.start, caretUTF16: caretUTF16, text: text,
                                              closing: context == .endEnvironment, metadata: metadata, recent: recentEnvironments,
                                              documentClass: documentClass(in: text) ?? projectClass,
                                              indentUnit: indentUnit, rules: environmentRules,
                                              packageEnvironments: packageDeclarations.filter { $0.declaration.kind == .environment })
             case .reference:
-                out = referenceSuggestions(prefix: prefix, text: text, metadata: metadata)
+                out = referenceSuggestions(prefix: prefix, text: text, metadata: metadata, projectLabels: projectLabels)
             case .citation:
                 out = citationSuggestions(prefix: prefix, text: text, metadata: metadata, bibliographyEntries: bibliographyEntries)
             case .label:
@@ -1134,7 +1140,7 @@ enum Completion {
     /// gates nothing. The escape hatches match the commands': the name typed
     /// out in full, and an environment the document already opens or
     /// declares, are never hidden.
-    private static func environmentSuggestions(prefix: String, tokenStart: Int, text: String, closing: Bool,
+    private static func environmentSuggestions(prefix: String, tokenStart: Int, caretUTF16: Int? = nil, text: String, closing: Bool,
                                                metadata: Metadata?, recent: [String], documentClass: String?,
                                                indentUnit: String, rules: EnvironmentEditingRules,
                                                packageEnvironments: [PackageDeclaration] = []) -> [Suggestion] {
@@ -1155,7 +1161,7 @@ enum Completion {
         names += known
         names += declared
         names += packageEnvironments.map(\.declaration.name)
-        names += documentEnvironments(in: text)
+        names += documentEnvironments(in: text, excludingArgumentAt: caretUTF16)
         var seen = Set<String>()
         var out: [Suggestion] = []
         // Opening an environment inserts its body skeleton with the caret on
@@ -1233,7 +1239,8 @@ enum Completion {
         }
     }
 
-    private static func referenceSuggestions(prefix: String, text: String, metadata: Metadata?) -> [Suggestion] {
+    private static func referenceSuggestions(prefix: String, text: String, metadata: Metadata?,
+                                             projectLabels: [ProjectLabels.Label] = []) -> [Suggestion] {
         var seen = Set<String>()
         var out: [Suggestion] = []
         for label in labels(in: text) where matchRank(label, prefix: prefix) != nil && seen.insert(label).inserted {
@@ -1242,6 +1249,10 @@ enum Completion {
                 detail += " — undefined when revision \(metadata.revision) compiled"
             }
             out.append(Suggestion(label: label, insertText: label + "}", kind: .reference, detail: detail))
+        }
+        // The project's other files, read directly (ProjectLabels.swift).
+        for item in projectLabels where matchRank(item.name, prefix: prefix) != nil && seen.insert(item.name).inserted {
+            out.append(Suggestion(label: item.name, insertText: item.name + "}", kind: .reference, detail: "\\label in \(item.path)"))
         }
         // Labels the project index knows from other documents of the project.
         if let metadata {
@@ -1723,10 +1734,14 @@ enum Completion {
     }
 
     /// Names of environments appearing in `\begin{…}` anywhere in the document.
-    static func documentEnvironments(in text: String) -> [String] {
+    /// `excludingArgumentAt`: a UTF-16 caret whose own `\begin{…}` argument
+    /// is skipped -- the half-typed name under the caret, which auto-close
+    /// has already braced, is not "seen in this document" (#2807).
+    static func documentEnvironments(in text: String, excludingArgumentAt caret: Int? = nil) -> [String] {
         var out: [String] = []
         for u in EditorNavigation.uses(in: text as NSString) {
             guard u.name == "begin", let arg = u.arg, !arg.isEmpty else { continue }
+            if let caret, let r = u.argRange, r.location <= caret, caret <= NSMaxRange(r) { continue }
             if !out.contains(arg) { out.append(arg) }
         }
         return out
@@ -2274,6 +2289,9 @@ final class CompletionScheduler {
         /// by the job, and only when the caret is in a `\cite{` argument.
         /// Nil (a bare text view) reads nothing.
         var bibliography: BibScanner.Sources? = nil
+        /// The project's other files' `\label`s (`ProjectLabels.Sources`):
+        /// read by the job, and only when the caret is in a reference argument.
+        var labels: ProjectLabels.Sources? = nil
         /// Whether the caret is in math mode (`Completion.isMathMode`), decided
         /// on the main thread where the editor's syntax model is in sync; nil
         /// when no model answered (a bare text view), which filters nothing.
@@ -2391,12 +2409,15 @@ final class CompletionScheduler {
             var declaredElsewhere: [String] = []
             var packageDeclarations: [Completion.PackageDeclaration] = []
             var bibliographyEntries: [BibScanner.Entry] = []
+            var projectLabels: [ProjectLabels.Label] = []
             if !job.isCancelled {
                 switch Completion.token(in: request.text, caretUTF16: request.caretUTF16, atLetter: request.atLetter) {
                 case .word(_, _, _, .graphics)?:
                     if let root = request.graphicsRoot { graphics = Completion.graphicsFiles(under: root) }
                 case .word(_, _, _, .font)?:
                     fontFamilies = InstalledFonts.families(tool: request.fontLister)
+                case .word(_, _, _, .reference)?:
+                    if let sources = request.labels { projectLabels = ProjectLabels.labels(for: sources, cancelled: { job.isCancelled }) }
                 case .word(_, _, _, .citation)?:
                     if let sources = request.bibliography { bibliographyEntries = BibScanner.entries(for: sources, cancelled: { job.isCancelled }) }
                 case .command?:
@@ -2414,6 +2435,7 @@ final class CompletionScheduler {
                                                                      recentEnvironments: request.recentEnvironments,
                                                                      declaredElsewhere: declaredElsewhere, mathMode: request.mathMode,
                                                                      bibliographyEntries: bibliographyEntries,
+                                                                     projectLabels: projectLabels,
                                                                      projectClass: request.projectClass,
                                                                      indentUnit: request.indentUnit,
                                                                      environmentRules: request.environmentRules,
@@ -3028,6 +3050,34 @@ extension Completion.Kind {
 /// list. Rust metadata (`compileResult`, `accept(projectIndex:)`) is used only
 /// when bound to `editorRevision`, which the owner sets on every update.
 final class CompletingTextView: NSTextView {
+    /// The key being typed (`keyDown`), nil between key presses.
+    private var keyBeingTyped: String?
+
+    /// macOS's "Add period with double-space" (#2706; System Settings ▸
+    /// Keyboard ▸ Text Input, on by default) is the text input system
+    /// replacing the space before a second typed space with ". ". NSTextView
+    /// has no switch for it (unlike smart quotes, dashes and text
+    /// replacement, which `SourceEditorView` turns off), and in TeX source it
+    /// puts periods into aligned columns, code listings and the two spaces
+    /// after a sentence. The spaces typed are kept.
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        let text = (string as? String) ?? (string as? NSAttributedString)?.string
+        if keyBeingTyped == " ", text == ". ", replacementRange.location != NSNotFound, replacementRange.length == 1,
+           NSMaxRange(replacementRange) <= (self.string as NSString).length,
+           (self.string as NSString).substring(with: replacementRange) == " " {
+            super.insertText("  ", replacementRange: replacementRange)
+            return
+        }
+        super.insertText(string, replacementRange: replacementRange)
+    }
+
+    /// Runs `body` as if inside the keyDown of `key` (tests).
+    func typingKeyForTesting(_ key: String, _ body: () -> Void) {
+        keyBeingTyped = key
+        defer { keyBeingTyped = nil }
+        body()
+    }
+
     /// Live Share: the session's typing undo step ends where AppKit's does
     /// (a capture insertion, an auto-closed pair's own step).
     override func breakUndoCoalescing() {
@@ -3071,6 +3121,8 @@ final class CompletingTextView: NSTextView {
     /// asked on the main thread when the list is requested and read by the
     /// job off-main. A bare text view has none.
     var bibliographySources: () -> BibScanner.Sources? = { nil }
+    /// The project's other files, for `\ref{`/`\cref{` labels (`ShellModel.labelSources`).
+    var labelSources: () -> ProjectLabels.Sources? = { nil }
     /// The `\documentclass` of the project's root document
     /// (`ProjectDocuments.entryDocumentClass`), asked on the main thread when
     /// the list is requested: what gates beamer's and letter's commands in an
@@ -3259,12 +3311,100 @@ final class CompletingTextView: NSTextView {
         snippetStopLengths = lengths
     }
 
+    override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
+        let ok = super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
+        if ok, affectedRanges.count > 1, let strings = replacementStrings, strings.count == affectedRanges.count,
+           allowsUndo, let manager = undoManager, !manager.isUndoing, !manager.isRedoing {
+            let edits = zip(affectedRanges.map(\.rangeValue), strings.map { ($0 as NSString).length }).sorted { $0.0.location < $1.0.location }
+            registerReplayMarker(MultiPlaceStep(ranges: edits.map(\.0), lengths: edits.map(\.1)), on: manager)
+        }
+        return ok
+    }
+
     override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        if vimActive { vim.willChangeText() } // an insert session is one undo step (VimMode.swift)
         let ok = super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
         if ok { shiftSnippetStops(edit: affectedCharRange, replacementLength: (replacementString as NSString?)?.length ?? 0) }
         if ok { texpandEditor?.willChange(affectedCharRange, replacement: replacementString) } // the exact edit TeXpand sees (TeXpandEditor.swift)
         if ok { editTailWillChange(affectedCharRange, replacement: replacementString) } // EditorEditTail.swift
         return ok
+    }
+
+    // MARK: undo of a change made in several places (#2681)
+
+    /// A change made in several places at once (Replace All): its ranges in
+    /// the text before it, ascending, and each replacement's length.
+    struct MultiPlaceStep {
+        var ranges: [NSRange]
+        var lengths: [Int]
+
+        /// Where `caret` in the text after the step is in the text before it
+        /// (an undo); a caret inside a replacement goes to its start.
+        func caretBefore(_ caret: Int) -> Int {
+            var delta = 0
+            for (range, length) in zip(ranges, lengths) {
+                let start = range.location + delta
+                if start + length <= caret { delta += length - range.length } else if start < caret { return range.location } else { break }
+            }
+            return caret - delta
+        }
+
+        /// Where `caret` in the text before the step is in the text after it
+        /// (a redo); a caret inside a replaced range goes to its replacement's end.
+        func caretAfter(_ caret: Int) -> Int {
+            var delta = 0
+            for (range, length) in zip(ranges, lengths) {
+                if NSMaxRange(range) <= caret { delta += length - range.length } else if range.location < caret { return range.location + delta + length } else { break }
+            }
+            return caret + delta
+        }
+    }
+
+    /// The step an undo or redo in progress replays, and the caret before it.
+    private var replayStep: MultiPlaceStep?
+    private var replayCaret: Int?
+    /// The undo manager whose undo/redo notifications are observed.
+    private var replayObserved: (manager: UndoManager, tokens: [NSObjectProtocol])?
+
+    /// Rides in the step's undo group: replayed with it, it names the step
+    /// (and registers itself again for the opposite direction).
+    private func registerReplayMarker(_ step: MultiPlaceStep, on manager: UndoManager) {
+        observeReplays(on: manager)
+        manager.registerUndo(withTarget: self) { tv in
+            tv.replayStep = step
+            tv.registerReplayMarker(step, on: manager)
+        }
+    }
+
+    private func observeReplays(on manager: UndoManager) {
+        guard replayObserved?.manager !== manager else { return }
+        replayObserved?.tokens.forEach { NotificationCenter.default.removeObserver($0) }
+        let center = NotificationCenter.default
+        let starts = [NSNotification.Name.NSUndoManagerWillUndoChange, .NSUndoManagerWillRedoChange].map { name in
+            center.addObserver(forName: name, object: manager, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.replayCaret = self?.selectedRange().location; self?.replayStep = nil }
+            }
+        }
+        let ends = [(NSNotification.Name.NSUndoManagerDidUndoChange, true), (.NSUndoManagerDidRedoChange, false)].map { name, undo in
+            center.addObserver(forName: name, object: manager, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.replayEnded(undo: undo) }
+            }
+        }
+        replayObserved = (manager, starts + ends)
+    }
+
+    /// Undoing Replace All made AppKit select from the first match to the
+    /// last (the whole file for matches spread through it): the editor
+    /// jumped to its top, vim went to VISUAL, and the next key replaced all
+    /// of it; a redo left the caret after the last match. The caret stays
+    /// where the user had it instead, moved by the replacements before it.
+    private func replayEnded(undo: Bool) {
+        defer { replayStep = nil; replayCaret = nil }
+        guard let step = replayStep, let caret = replayCaret else { return }
+        let moved = undo ? step.caretBefore(caret) : step.caretAfter(caret)
+        let at = NSRange(location: min(max(0, moved), (string as NSString).length), length: 0)
+        setSelectedRange(at)
+        scrollRangeToVisible(at)
     }
 
     // MARK: signature help (SignatureHelp.swift)
@@ -3568,6 +3708,7 @@ final class CompletingTextView: NSTextView {
 
     deinit {
         if let storageObserver { NotificationCenter.default.removeObserver(storageObserver) }
+        replayObserved?.tokens.forEach { NotificationCenter.default.removeObserver($0) }
         automaticTimer?.invalidate()
     }
 
@@ -3644,6 +3785,7 @@ final class CompletingTextView: NSTextView {
         // The engine's definitions when the last result carried them, whatever
         // its revision: names and shapes do not move with document edits.
         request.packageRecords = compileResult?.metadata?.packages
+        request.labels = labelSources() // paths and buffer references; the job reads files only in a reference argument
         scheduler.schedule(request) { [weak self] outcome in
             self?.present(outcome, metadataRevision: metadata?.revision)
         }
@@ -3952,6 +4094,21 @@ final class CompletingTextView: NSTextView {
     /// Consumes ⌥⇧↓ / ⌥⇧↑ before the Editor menu's key equivalent can fire
     /// the same chord a second time. `keyDown` still handles the chord when
     /// the event never goes through `performKeyEquivalent` (hosted tests).
+    /// A window that opens with the editor takes keys in it (#2713): with
+    /// nothing else focused (the window itself is the first responder) the
+    /// editor becomes it, so typing after opening a file from Finder goes
+    /// into the file instead of nowhere. A field or view the user (or the
+    /// window) already focused keeps the focus.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window, window.firstResponder === window || window.firstResponder == nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window, window.firstResponder === window || window.firstResponder == nil,
+                  self.isEditable || self.isSelectable else { return }
+            window.makeFirstResponder(self)
+        }
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if hasMarkedText() { return super.performKeyEquivalent(with: event) }
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -3963,6 +4120,8 @@ final class CompletingTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
+        keyBeingTyped = event.charactersIgnoringModifiers
+        defer { keyBeingTyped = nil }
         _ = texpand // TeXpand watches edits from the first keystroke (off: it only checks the switch)
         if hasMarkedText() { super.keyDown(with: event); return } // IME composition owns the keys (mac-editor-accessibility)
         if vimActive, let key = VimMode.Key(event: event), vim.handle(key) { return } // VimMode.swift: normal/visual keys, Esc in insert

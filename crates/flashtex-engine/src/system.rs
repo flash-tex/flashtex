@@ -636,9 +636,29 @@ pub struct AlphaFile {
 }
 
 impl AlphaFile {
+    /// An output file open at the run's `exit` (`exit_process`), flushed:
+    /// cut to its logical end, as its close would (`cut_to_logical`). C's
+    /// file, truncated at its open, ends at the last byte written; a
+    /// resident run restored from a checkpoint writes over the old run's
+    /// bytes, which only the cut takes off.
+    pub fn cut_at_exit(&mut self) {
+        if self.output.is_some() {
+            if let Some(p) = &self.path {
+                if logical_len(p).is_some() {
+                    cut_to_logical(p);
+                }
+            }
+        }
+    }
+
     /// The file opened, as the run opened it (`crate::lineshift`).
     pub fn opened_path(&self) -> Option<&str> {
         self.path.as_deref()
+    }
+
+    /// The file this stream writes, while it is open for output.
+    pub fn output_path(&self) -> Option<&str> {
+        self.output.as_ref().and(self.path.as_deref())
     }
 
     /// How far an input file has been read (what a checkpoint records as
@@ -796,6 +816,13 @@ impl WordFile {
     /// The file opened.
     pub fn path(&self) -> Option<&str> {
         self.path.as_deref()
+    }
+}
+
+impl ByteFile {
+    /// The file this stream writes, while it is open for output.
+    pub fn output_path(&self) -> Option<&str> {
+        self.output.as_ref().and(self.path.as_deref())
     }
 }
 
@@ -1867,7 +1894,11 @@ pub fn with_resolver_for<T>(prog: &str, f: impl FnOnce(&mut dyn FileResolver) ->
     let mut g = RESOLVER.lock().unwrap();
     let r = g.get_or_insert_with(|| {
         crate::lookupproof::resolver_changed();
-        crate::resolver::default_resolver(prog, ENGINE_NAME)
+        let mut r = crate::resolver::default_resolver(prog, ENGINE_NAME);
+        if DEFER_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
+            r.defer_memo(true);
+        }
+        r
     });
     crate::lookupproof::process_resolver(r.as_ref());
     f(r.as_mut())
@@ -1878,7 +1909,11 @@ pub(crate) fn with_resolver<T>(f: impl FnOnce(&mut dyn FileResolver) -> T) -> T 
     let mut g = RESOLVER.lock().unwrap();
     let r = g.get_or_insert_with(|| {
         crate::lookupproof::resolver_changed();
-        crate::resolver::default_resolver(&prog, ENGINE_NAME)
+        let mut r = crate::resolver::default_resolver(&prog, ENGINE_NAME);
+        if DEFER_MEMO.load(std::sync::atomic::Ordering::Relaxed) {
+            r.defer_memo(true);
+        }
+        r
     });
     crate::lookupproof::process_resolver(r.as_ref());
     f(r.as_mut())
@@ -1896,6 +1931,19 @@ pub fn refresh_disk_dirs() {
         with_resolver(|r| r.refresh_disk_dirs());
     }
 }
+
+/// The lookup memo's deferred span (`FileResolver::defer_memo`): on for a
+/// compile from the format, off (each new lookup remembered then) after it.
+pub fn defer_lookup_memo(on: bool) {
+    // (a resolver made inside the span starts it: `with_resolver`)
+    DEFER_MEMO.store(on, std::sync::atomic::Ordering::Relaxed);
+    if RESOLVER.lock().unwrap().is_some() {
+        with_resolver(|r| r.defer_memo(on));
+    }
+}
+
+/// Inside [`defer_lookup_memo`]'s span.
+static DEFER_MEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `kpse_invocation_name`: what pdfTeX's C parts name the program in their
 /// warnings, `argv[0]` as the program was invoked (a path, if it was run by
@@ -2409,7 +2457,7 @@ pub fn recorder_record_input(name: &str) {
 /// first lookup of a TFM, PK, GF or OFM file reads every `texfonts.map` on
 /// the font map path (fontmap.c's `read_all_maps`, from tex-file.c's
 /// `target_fontmaps`), once per process.
-fn recorder_fontmaps() {
+pub fn recorder_fontmaps() {
     static LISTED: AtomicBool = AtomicBool::new(false);
     if !fontmaps_due(&LISTED, run().recorder) {
         return;
@@ -2468,6 +2516,18 @@ fn recorder_line(prefix: &str, listed: &str) {
         let _ = writeln!(rec.file, "{prefix} {listed}");
         let _ = rec.file.flush();
     }
+}
+
+/// lib/openclose.c's `recorder_record_output` alone, for the XeTeX port's
+/// `open_output` (which notes the write itself): an `OUTPUT` line.
+pub fn recorder_record_output(name: &str) {
+    recorder_line("OUTPUT", name);
+}
+
+/// `recorder_change_filename(new_name)` for the XeTeX port's `open_log_file`
+/// (the `.fls` takes the job's name; with `-output-directory`, there).
+pub fn recorder_rename(new_name: &str) {
+    recorder_change_filename(new_name)
 }
 
 /// `recorder_change_filename`.
@@ -2573,9 +2633,109 @@ pub struct ExternalEffect {
     pub kind: &'static str,
     /// The command as executed (after restricted-mode quoting).
     pub command: Vec<u8>,
+    /// For a deterministic tool the engine runs itself (makeindex), what
+    /// its result depends on and what it left (`incr`'s barrier test keeps
+    /// the old run's pages past it while all of that holds).
+    pub memo: Option<std::sync::Arc<ToolMemo>>,
+    /// This process's count of effects when it was made: one effect,
+    /// whichever runs' lists hold it (`incr` tells the new run's own
+    /// commands from those it shares with the old run by it).
+    pub seq: u64,
+}
+
+/// What a run of a deterministic in-process tool (`\write18` to
+/// makeindex: `crate::makeindex::run_in_process_memo`) depended on and
+/// left, with every path absolute ([`abs_key`]). The same command on the
+/// same inputs writes the same files: the port reads nothing else (no
+/// clock, no environment it does not get from the process's fixed
+/// configuration) and its standard input is not one of them (a run that
+/// reads it has no memo).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolMemo {
+    /// Each style file looked up (kpathsea), by name, and the answer.
+    pub lookups: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    /// Each file opened for reading, and a hash of its bytes (`None`: it
+    /// did not open).
+    pub reads: Vec<(String, Option<[u64; 2]>)>,
+    /// Each `access(R_OK)`, and its answer.
+    pub access: Vec<(String, bool)>,
+    /// Each file written, and a hash of what the run left in it (`None`:
+    /// not there after the run).
+    pub writes: Vec<(String, Option<[u64; 2]>)>,
+    /// Its exit status.
+    pub status: i32,
+}
+
+/// `p` as an absolute path (against the working directory), in
+/// [`out_key`]'s form: the paths a [`ToolMemo`] keeps.
+pub fn abs_key(p: &Path) -> String {
+    let p = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(p)
+    };
+    out_key(&p.to_string_lossy())
+}
+
+/// One key for each file, however it is named: `p` (absolute, or against
+/// the working directory) with its links resolved where it exists
+/// (`std::fs::canonicalize`), else [`abs_key`]'s.
+pub fn file_key(p: &str) -> String {
+    match std::fs::canonicalize(p) {
+        Ok(c) => out_key(&c.to_string_lossy()),
+        Err(_) => abs_key(Path::new(p)),
+    }
+}
+
+/// Whether the file at `p` answers `access(p, R_OK)` (the in-process
+/// makeindex's check of a name: `ToolMemo::access`).
+pub fn readable(p: &str) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(c) = std::ffi::CString::new(p) else {
+            return false;
+        };
+        // SAFETY: a NUL-terminated path.
+        unsafe { libc::access(c.as_ptr(), libc::R_OK) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::File::open(p).is_ok()
+    }
+}
+
+/// A hash of the file at `p` as the in-process makeindex reads it
+/// (`flashtex_makeindex::read_input`): `Ok(None)` where it does not open,
+/// `Err` for what it refuses (not a regular file, too large), and why.
+pub fn tool_read_hash(p: &str) -> Result<Option<[u64; 2]>, String> {
+    #[cfg(feature = "makeindex")]
+    {
+        match flashtex_makeindex::read_input(Path::new(p)) {
+            None => Ok(None),
+            Some(Ok(d)) => Ok(Some(crate::persist::hash128(&d))),
+            Some(Err(why)) => Err(why),
+        }
+    }
+    #[cfg(not(feature = "makeindex"))]
+    {
+        Err(format!("{p}: no in-process makeindex"))
+    }
+}
+
+/// A hash of what the file at `p` holds now (`None`: it cannot be read).
+pub fn disk_hash(p: &str) -> Option<[u64; 2]> {
+    std::fs::read(p).ok().map(|d| crate::persist::hash128(&d))
+}
+
+/// Keep `memo` with the last external effect recorded (the command just run).
+fn memo_last_effect(memo: ToolMemo) {
+    if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().last_mut() {
+        e.memo = Some(std::sync::Arc::new(memo));
+    }
 }
 
 static EXTERNAL_EFFECTS: Mutex<Vec<ExternalEffect>> = Mutex::new(Vec::new());
+static EFFECT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Every command this run has executed, in order.
 pub fn external_effects() -> Vec<ExternalEffect> {
@@ -2597,6 +2757,8 @@ fn record_effect(kind: &'static str, command: &[u8]) {
     EXTERNAL_EFFECTS.lock().unwrap().push(ExternalEffect {
         kind,
         command: command.to_vec(),
+        memo: None,
+        seq: EFFECT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
     });
     if let Some(p) = std::env::var_os("FLASHTEX_EXTERNAL_EFFECTS") {
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -2657,7 +2819,11 @@ fn in_process_tool(cmd: &[u8], restricted: bool) -> Option<i32> {
     #[cfg(feature = "makeindex")]
     if crate::makeindex::in_process() {
         if let Some(args) = crate::makeindex::command_args(cmd, restricted) {
-            return Some(crate::makeindex::run_in_process(&args));
+            let (status, memo) = crate::makeindex::run_in_process_memo(&args);
+            if let Some(m) = memo {
+                memo_last_effect(m);
+            }
+            return Some(status);
         }
     }
     #[cfg(feature = "bibtex")]
@@ -2752,17 +2918,31 @@ fn create_by_bytes(name: &[u8]) -> Option<File> {
 }
 
 impl Globals {
-    /// `name_of_file`, trimmed. `name_length` is authoritative when set, but
-    /// §51 opens the pool file without setting it.
+    /// `name_of_file`. `name_length` is authoritative when set, but §51
+    /// opens the pool file without setting it: then the blank-padded buffer
+    /// is trimmed. A name with its length set keeps its spaces, as the C
+    /// string does: `\openin1={ b}` looks for ` b.tex`, not `b.tex`.
     /// Its bytes are the file system's (UTF-8 names come out as they went
     /// in); a name that is not UTF-8 is read with replacement characters.
+    ///
+    /// This is the name as web2c's C side sees it (`nameoffile + 1`, a C
+    /// string), so it ends at a NUL (`^^@`) in the name: pdfTeX's
+    /// `\input b^^@zz` reads `b.tex`, `\openout1=w^^@x.tex` writes `w`, and
+    /// `\openin1=^^@x` opens what the empty name opens. The string TeX
+    /// itself keeps (and prints, as in `\openout1 = `w^^@x.tex'`) is whole.
     fn raw_file_name(&self) -> String {
         let raw: &[u8] = if self.name_length > 0 {
             &self.name_of_file[..self.name_length as usize]
         } else {
             &self.name_of_file[..]
         };
-        String::from_utf8_lossy(raw).trim().to_string()
+        let raw = raw.split(|&b| b == 0).next().unwrap_or_default();
+        let s = String::from_utf8_lossy(raw);
+        if self.name_length > 0 {
+            s.into_owned()
+        } else {
+            s.trim().to_string()
+        }
     }
 
     /// `name_of_file`'s bytes, trimmed as [`Self::raw_file_name`] trims
@@ -3762,12 +3942,22 @@ impl Globals {
         with_resolver(|r| r.name_ok_as(&n, true, &inv))
     }
 
-    /// texmfmp.c's `runsystem` on `str_pool[s..s+l-1]`.
+    /// texmfmp.c's `runsystem` on `str_pool[s..s+l-1]`. The output files
+    /// the run closed that the command removes are noted as its own
+    /// doing (`note_removed_by_command`).
     pub fn runsystem(&mut self, s: i32, l: i32) -> i32 {
         let cmd: Vec<u8> = (s..s + l)
             .map(|k| self.str_pool[k as usize] as u8)
             .collect();
-        runsystem(&cmd)
+        let mut open = OpenOutputs(vec![]);
+        self.visit_files(&mut open);
+        let open: Vec<&str> = open.0.iter().map(String::as_str).collect();
+        let before = closed_outputs_as_left(&open);
+        let r = runsystem(&cmd);
+        if r == 1 || r == 2 {
+            note_removed_by_command(before);
+        }
+        r
     }
 
     /// texmfmp.c's `calledit` (tex.ch [51.1333]), after `E` at an error
@@ -3925,6 +4115,13 @@ pub fn exit_process(g: &mut Globals, code: i32) -> ! {
     g.log_file.flush();
     for f in g.write_file.iter_mut() {
         f.flush();
+    }
+    // (an exit closes no file: the log and the `\write` files a restored
+    // run wrote over an old run's end keep that end unless cut here --
+    // `pdftex_fail`'s log after its last line, lane edit-fuzz)
+    g.log_file.cut_at_exit();
+    for f in g.write_file.iter_mut() {
+        f.cut_at_exit();
     }
     g.dvi_file.flush();
     #[cfg(not(feature = "tex82"))]
@@ -4649,7 +4846,69 @@ fn disk_stamp(path: &str) -> Option<Stamp> {
 }
 
 fn set_stamp(path: &str, st: Stamp) {
-    STAMPS.with(|m| m.borrow_mut().insert(out_key(path), st));
+    let k = out_key(path);
+    REMOVED_BY_COMMAND.with(|g| {
+        if !g.borrow().is_empty() {
+            g.borrow_mut().remove(&k);
+        }
+    });
+    STAMPS.with(|m| m.borrow_mut().insert(k, st));
+}
+
+thread_local! {
+    /// Output files the run wrote and closed, which one of its own
+    /// `\write18` commands then removed (`note_removed_by_command`), by
+    /// `out_key`, until the engine writes the file again: minted 3 writes
+    /// `_<hash>.data.minted` for `latexminted`, which deletes it. Gone is
+    /// how the run left such a file, not a change by another program.
+    static REMOVED_BY_COMMAND: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// The output files the engine wrote, has closed (not in `open`, the paths
+/// of the streams open for output) and that are on disk as it left them:
+/// what a `\write18` command about to run may remove
+/// (`note_removed_by_command`).
+pub fn closed_outputs_as_left(open: &[&str]) -> Vec<String> {
+    let open: Vec<String> = open.iter().map(|p| out_key(p)).collect();
+    let keys: Vec<(String, Stamp)> = STAMPS.with(|m| {
+        m.borrow()
+            .iter()
+            .filter(|(k, _)| !open.contains(k))
+            .map(|(k, st)| (k.clone(), *st))
+            .collect()
+    });
+    keys.into_iter()
+        .filter(|(k, st)| !FOREIGN.with(|f| f.borrow().contains(k)) && disk_stamp(k) == Some(*st))
+        .map(|(k, _)| k)
+        .collect()
+}
+
+/// After a `\write18` command: those of `before`
+/// (`closed_outputs_as_left`, just before it ran) that are gone now were
+/// removed by it.
+pub fn note_removed_by_command(before: Vec<String>) {
+    for k in before {
+        if std::fs::symlink_metadata(&k).is_err() {
+            file_trace(|| format!("removed by a command: {k}"));
+            REMOVED_BY_COMMAND.with(|g| g.borrow_mut().insert(k));
+        }
+    }
+}
+
+/// Whether output file `path` is gone because one of the run's own
+/// commands removed it after the run closed it (`note_removed_by_command`),
+/// and nothing has put a file there since.
+pub fn removed_by_command(path: &str) -> bool {
+    let k = out_key(path);
+    REMOVED_BY_COMMAND.with(|g| g.borrow().contains(&k)) && std::fs::symlink_metadata(&k).is_err()
+}
+
+/// A restore put back the old run's state of output file `path`: gone, as
+/// one of its commands left it (`checkpoint`'s absent tails).
+pub fn mark_removed_by_command(path: &str) {
+    let k = out_key(path);
+    REMOVED_BY_COMMAND.with(|g| g.borrow_mut().insert(k));
 }
 
 /// The host's copy of a file it wrote in this compile (the editor's text:
@@ -5087,8 +5346,10 @@ pub struct ReadLog {
     /// which only makes the check stricter).
     dir_at: std::sync::Arc<std::collections::HashMap<String, usize>>,
     /// The names in the working directory just before the run's first
-    /// external command (`\write18`, a pipe), `None` before one ran (or
-    /// when the directory could not be listed): what [`ReadLog::scratch`]
+    /// external command (`\write18`, a pipe), and those in the output
+    /// directory (`-output-directory`) as `<dir>/<name>`, with `<dir>/`
+    /// itself when it was listed; `None` before a command ran (or when the
+    /// working directory could not be listed): what [`ReadLog::scratch`]
     /// tells a command's scratch file by.
     pub shell_before: Option<std::sync::Arc<std::collections::HashSet<String>>>,
 }
@@ -5097,9 +5358,11 @@ impl ReadLog {
     /// Whether `path`, which the run read, is a scratch file of the
     /// external commands it ran (minted's `_<hash>.config.minted`, which
     /// `latexminted config` writes, the run `\input`s and `latexminted
-    /// cleanconfig` deletes): a file directly in the working directory that
-    /// was not there before the run's first external command, that the run
-    /// never opened for output, and that is gone now. The run found nothing
+    /// cleanconfig` deletes): a file directly in the working directory (or
+    /// in the output directory, where `latexminted` writes with
+    /// `-output-directory`: `TEXMF_OUTPUT_DIRECTORY`) that was not there
+    /// before the run's first external command, that the run never opened
+    /// for output, and that is gone now. The run found nothing
     /// there before its commands ran and leaves nothing there: as latexmk
     /// sees it (a source's state before the run against after it), the file
     /// did not change, and a run of the same tracked inputs makes and reads
@@ -5111,8 +5374,17 @@ impl ReadLog {
             return false;
         };
         let name = path.strip_prefix("./").unwrap_or(path);
-        if name.is_empty() || name.contains('/') || name.contains(std::path::MAIN_SEPARATOR) {
+        if name.is_empty() {
             return false;
+        }
+        let sep = |c: char| c == '/' || c == std::path::MAIN_SEPARATOR;
+        if let Some((dir, _)) = name.rsplit_once(sep) {
+            // (directly in the output directory, which was listed)
+            let od = output_directory();
+            let od = od.as_deref().map(|d| d.trim_end_matches(sep));
+            if od.is_none_or(|d| d != dir) || !before.contains(&format!("{dir}/")) {
+                return false;
+            }
         }
         !before.contains(name)
             && std::fs::symlink_metadata(name).is_err()
@@ -5268,6 +5540,11 @@ fn note_lookup_dirs(
     };
     for a in &d.above {
         note_dep(log, a);
+    }
+    // (a directory an ls-R lists under a name tried: the answer stays
+    // while it does not become a readable file)
+    for e in &d.db_dirs {
+        note_dep(log, &format!("{DEP_READABLE}{e}"));
     }
     let found = found.map(Path::new);
     let found_dir = found.and_then(Path::parent);
@@ -5670,12 +5947,25 @@ fn note_barrier(kind: &str) {
             log.barriers.push(kind.to_string());
             if log.shell_before.is_none() {
                 // (once a run, before its first command: `ReadLog::scratch`)
-                log.shell_before = std::fs::read_dir(".").ok().map(|d| {
-                    std::sync::Arc::new(
+                let names = |dir: &str| {
+                    std::fs::read_dir(dir).ok().map(|d| {
                         d.filter_map(|e| e.ok())
                             .map(|e| e.file_name().to_string_lossy().into_owned())
-                            .collect(),
-                    )
+                            .collect::<Vec<String>>()
+                    })
+                };
+                log.shell_before = names(".").map(|here| {
+                    let mut all: std::collections::HashSet<String> = here.into_iter().collect();
+                    let od = output_directory();
+                    let od = od
+                        .as_deref()
+                        .map(|d| d.trim_end_matches(['/', std::path::MAIN_SEPARATOR]))
+                        .filter(|d| !d.is_empty() && *d != ".");
+                    if let Some(v) = od.and_then(|d| Some((d, names(d)?))) {
+                        all.insert(format!("{}/", v.0));
+                        all.extend(v.1.into_iter().map(|n| format!("{}/{n}", v.0)));
+                    }
+                    std::sync::Arc::new(all)
                 });
             }
         }
@@ -5689,6 +5979,35 @@ fn note_barrier(kind: &str) {
 /// next to where it looked). Its dependencies are watched from then on.
 pub fn lookup_again_deps(l: &Lookup) -> (Option<String>, Vec<(String, StatSig)>) {
     let found = lookup_again(l);
+    // A file in the output directory is found there before kpathsea is
+    // asked (`lookup_again`): the answer stays while the directory holding
+    // it lists the same entries and the file stays readable. (kpathsea,
+    // asked to explain an answer none of its directories holds, says the
+    // dependencies are not known, and every check after made all the
+    // lookups again: lane speed-3, a first compile's `.aux`, `.toc`, `.out`
+    // and `.nav`.)
+    if let (Some(f), Some(dir)) = (&found, output_dir_answer(l)) {
+        if *f == dir.1 {
+            // (no proof: `lookupproof::note` keeps none for it)
+            crate::lookupproof::note(
+                &l.name,
+                l.format,
+                l.must_exist,
+                Some(f),
+                &Err("found in the output directory"),
+                None,
+            );
+            let mut log = ReadLog::default();
+            note_dep(&mut log, &dir.0);
+            note_dep(&mut log, &format!("{DEP_READABLE}{f}"));
+            // (taken after the lookup: the file must still be there, else
+            // the signature stands for a state the lookup did not see)
+            if log.dirs.last().is_none_or(|(_, s)| s.len != 1) {
+                note_dep(&mut log, DEP_UNKNOWN);
+            }
+            return (found, log.dirs);
+        }
+    }
     let deps = with_resolver(|r| {
         r.lookup_dirs(
             &l.name,
@@ -5709,6 +6028,22 @@ pub fn lookup_again_deps(l: &Lookup) -> (Option<String>, Vec<(String, StatSig)>)
     let mut log = ReadLog::default();
     note_lookup_dirs(&mut log, &l.name, deps, found.as_deref());
     (found, log.dirs)
+}
+
+/// Where `lookup_again` looks for `l` in `-output-directory` before the
+/// resolver: the directory holding the candidate, and the candidate.
+fn output_dir_answer(l: &Lookup) -> Option<(String, String)> {
+    let dir = output_directory()?;
+    if l.name.starts_with('/') {
+        return None;
+    }
+    let p = format!("{dir}/{}", l.name);
+    let parent = Path::new(&p)
+        .parent()
+        .map(|d| d.to_string_lossy().into_owned())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| ".".into());
+    Some((parent, p))
 }
 
 /// Look `name` up again, exactly as the run did: `open_input` tries a
@@ -5732,6 +6067,19 @@ pub fn lookup_again(l: &Lookup) -> Option<String> {
 }
 
 // ---- files in a checkpoint ---------------------------------------------------
+
+/// The paths of the streams open for output.
+struct OpenOutputs(Vec<String>);
+
+impl FileVisit for OpenOutputs {
+    fn alpha(&mut self, f: &mut AlphaFile) {
+        self.0.extend(f.output_path().map(str::to_string));
+    }
+    fn byte(&mut self, f: &mut ByteFile) {
+        self.0.extend(f.output_path().map(str::to_string));
+    }
+    fn word(&mut self, _f: &mut WordFile) {}
+}
 
 /// What the generated `Globals::visit_files` calls for each file global.
 pub trait FileVisit {

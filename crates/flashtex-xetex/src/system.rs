@@ -69,6 +69,8 @@ pub struct AlphaFile {
     path: Option<String>,
     /// `UFILE.encodingMode`.
     pub encoding_mode: i32,
+    /// `UFILE.conversionData`: the ICU converter of `ICUMAPPING`.
+    cnv: Option<crate::icu_cnv::Cnv>,
     /// `UFILE.savedChar`: a UTF-16 low half read too early, or -1.
     saved_char: i32,
     /// `UFILE.skipNextLF`: the last line ended with a CR.
@@ -93,6 +95,7 @@ impl Default for AlphaFile {
             err: 0,
             path: None,
             encoding_mode: UTF8,
+            cnv: None,
             saved_char: -1,
             skip_next_lf: false,
             pushback: None,
@@ -522,6 +525,8 @@ pub struct FileSnap {
     err: i32,
     at_eof: bool,
     encoding_mode: i32,
+    /// The ICU converter's [`crate::icu_cnv::Cnv::id`], or -1.
+    cnv: i32,
     saved_char: i32,
     skip_next_lf: bool,
     pushback: Option<u8>,
@@ -539,6 +544,7 @@ impl FileSnap {
             err: 0,
             at_eof: true,
             encoding_mode: UTF8,
+            cnv: -1,
             saved_char: -1,
             skip_next_lf: false,
             pushback: None,
@@ -643,6 +649,7 @@ impl AlphaFile {
         s.err = self.err;
         s.at_eof = self.at_eof;
         s.encoding_mode = self.encoding_mode;
+        s.cnv = self.cnv.map_or(-1, crate::icu_cnv::Cnv::id);
         s.saved_char = self.saved_char;
         s.skip_next_lf = self.skip_next_lf;
         s.pushback = self.pushback;
@@ -671,6 +678,7 @@ impl AlphaFile {
         self.err = s.err;
         self.at_eof = s.at_eof;
         self.encoding_mode = s.encoding_mode;
+        self.cnv = crate::icu_cnv::Cnv::from_id(s.cnv);
         self.saved_char = s.saved_char;
         self.skip_next_lf = s.skip_next_lf;
         self.pushback = s.pushback;
@@ -734,6 +742,7 @@ flashtex_engine::codec_struct!(FileSnap {
     err,
     at_eof,
     encoding_mode,
+    cnv,
     saved_char,
     skip_next_lf,
     pushback,
@@ -759,6 +768,7 @@ impl FileSnap {
             self.err,
             self.at_eof,
             self.encoding_mode,
+            self.cnv,
             self.saved_char,
             self.skip_next_lf,
             self.pushback,
@@ -768,6 +778,7 @@ impl FileSnap {
             o.err,
             o.at_eof,
             o.encoding_mode,
+            o.cnv,
             o.saved_char,
             o.skip_next_lf,
             o.pushback,
@@ -872,6 +883,70 @@ pub fn set_no_pdf(g: &mut Globals, on: bool) {
 
 /// XeTeX's `BANNER` (xetexextra.h), the same text as xetex.web's banner.
 pub const BANNER: &str = "This is XeTeX, Version 3.141592653-2.6-0.999998";
+
+/// `-help`: texmfmp-help.h's XETEXHELP as TeX Live 2026's `xetex --help`
+/// prints it, as the pdfTeX engine's `HELP` is pdfTeX's: without the options
+/// this engine refuses, which its last line names instead of the address
+/// for bug reports.
+pub const HELP: &str = r#"Usage: xetex [OPTION]... [TEXNAME[.tex]] [COMMANDS]
+   or: xetex [OPTION]... \FIRST-LINE
+   or: xetex [OPTION]... &FMT ARGS
+  Run XeTeX on TEXNAME, usually creating TEXNAME.pdf.
+  Any remaining COMMANDS are processed as XeTeX input, after TEXNAME is read.
+  If the first line of TEXNAME is %&FMT, and FMT is an existing .fmt file,
+  use it.  Else use `NAME.fmt', where NAME is the program invocation name,
+  most commonly `xetex'.
+
+  Alternatively, if the first non-option argument begins with a backslash,
+  interpret all non-option arguments as a line of XeTeX input.
+
+  Alternatively, if the first non-option argument begins with a &, the
+  next word is taken as the FMT to read, overriding all else.  Any
+  remaining arguments are processed as above.
+
+  If no arguments or options are specified, prompt for input.
+
+-cnf-line=STRING        parse STRING as a configuration file line
+-etex                   enable e-TeX extensions
+[-no]-file-line-error   disable/enable file:line:error style messages
+-fmt=FMTNAME            use FMTNAME instead of program name or a %& line
+-halt-on-error          stop processing at the first error
+-ini                    be xeinitex, for dumping formats; this is implicitly
+                          true if the program name is `xeinitex'
+-interaction=STRING     set interaction mode (STRING=batchmode/nonstopmode/
+                          scrollmode/errorstopmode)
+-jobname=STRING         set the job name to STRING
+-output-comment=STRING  use STRING for XDV file comment instead of date
+-output-directory=DIR   use existing DIR as the directory to write files in
+-output-driver=CMD      use CMD as the XDV-to-PDF driver instead of xdvipdfmx
+-no-pdf                 generate XDV (extended DVI) output rather than PDF
+[-no]-parse-first-line  disable/enable parsing of first line of input file
+-papersize=STRING       set PDF media size to STRING
+-progname=STRING        set program (and fmt) name to STRING
+-recorder               enable filename recorder
+[-no]-shell-escape      disable/enable \write18{SHELL COMMAND}
+-shell-restricted       enable restricted \write18
+-translate-file=TCXNAME (ignored)
+-8bit                   make all characters printable, don't use ^^X sequences
+-help                   display this help and exit
+-version                output version information and exit
+
+Not implemented by this engine yet: -kpathsea-debug, -mktex, -no-mktex,
+-mltex, -src-specials, -synctex.
+"#;
+
+/// XeTeX's command line for the pdfTeX engine's parser
+/// (`flashtex_engine::cli::parse_as`): texmfmp.c's `long_options[]` for
+/// XeTeX lack pdfTeX's `-draftmode`, `-enc`, `-ipc`, `-ipc-start` and
+/// `-output-format` (getopt calls them unrecognized) and have `-no-pdf`,
+/// `-output-driver` and `-papersize` (xetexextra.c; `crate::driver` reads
+/// them); `-help` and `-version` are XeTeX's.
+pub const CLI: flashtex_engine::cli::Program = flashtex_engine::cli::Program {
+    without: &["draftmode", "enc", "ipc", "ipc-start", "output-format"],
+    with: &[("no-pdf", 0), ("output-driver", 1), ("papersize", 1)],
+    help: HELP,
+    version: version_text,
+};
 
 /// `-version`.
 pub fn version_text() -> String {
@@ -1029,9 +1104,15 @@ impl Globals {
         self.name_of_file[..n].to_vec()
     }
 
-    /// The same as a `String` (a name that is not UTF-8 is read lossily).
+    /// The same as a `String` (a name that is not UTF-8 is read lossily),
+    /// as web2c's C side sees it (`nameoffile + 1`, a C string): it ends at
+    /// a NUL (`^^@`) in the name, so `\input b^^@zz` reads `b.tex` and
+    /// `\openout1=w^^@x.tex` writes `w`, as XeTeX does. `make_utf16_name`
+    /// and the strings TeX keeps use the whole name (`raw_name_bytes`).
     pub(crate) fn raw_file_name(&self) -> String {
-        String::from_utf8_lossy(&self.raw_name_bytes()).into_owned()
+        let bytes = self.raw_name_bytes();
+        let c = bytes.split(|&b| b == 0).next().unwrap_or_default();
+        String::from_utf8_lossy(c).into_owned()
     }
 
     /// Replace `name_of_file` by `name` (UTF-8), as web2c does after opening
@@ -1057,6 +1138,10 @@ impl Globals {
     fn input_path(&mut self, format: Format, must_exist: bool) -> Option<String> {
         self.host.full_name_of_file = None;
         let s = self.raw_file_name();
+        if format == Format::Tfm {
+            // kpathsea's own reads at the first TFM lookup (`-recorder`)
+            flashtex_engine::system::recorder_fontmaps();
+        }
         let mut found = None;
         // The output-directory shortcut is confined as the pdfTeX engine's
         // `find_input` confines it (FLASHTEX_CONFINE_READS: the name's rule,
@@ -1091,6 +1176,8 @@ impl Globals {
             Some(rest) if searched && !rest.is_empty() && !s.starts_with("./") => rest,
             _ => found.as_str(),
         };
+        // (openclose.c: `recorder_record_input (nameoffile + 1)`)
+        flashtex_engine::system::recorder_record_input(shown);
         let shown = shown.as_bytes().to_vec();
         self.set_name_of_file(&shown);
         Some(found)
@@ -1100,6 +1187,14 @@ impl Globals {
     /// `-output-directory`; if it cannot be created there, into texmf.cnf's
     /// `TEXMFOUTPUT`. The name opened is written back into `name_of_file`.
     fn open_output_file(&mut self) -> Option<File> {
+        self.open_output_file_noted(true)
+    }
+
+    /// `open_output_file`; `record` false for the PDF-mode output, which
+    /// TeX Live's XeTeX never opens itself (XeTeX_ext.c's `open_dvi_output`
+    /// pipes to xdvipdfmx and calls `open_output`, the recorder's
+    /// `OUTPUT` line, only with `-no-pdf`).
+    fn open_output_file_noted(&mut self, record: bool) -> Option<File> {
         let name = self.raw_file_name();
         let absolute = name.starts_with('/');
         let mut fname = name.clone();
@@ -1135,6 +1230,10 @@ impl Globals {
         }
         if f.is_some() {
             flashtex_engine::system::note_output(&fname);
+            // (openclose.c: `recorder_record_output (fname)`)
+            if record {
+                flashtex_engine::system::recorder_record_output(&fname);
+            }
             // a resident run's output opens, in order (`crate::ckpt`: a
             // file opened again after a checkpoint cannot be cut back to it)
             if let Some(r) = self.host.resident.as_mut() {
@@ -1379,7 +1478,20 @@ impl Globals {
                 }
                 rval
             }
-            // RAW, and (never in S0) ICUMAPPING
+            // XeTeX_ext.c's `input_line` reads a line's bytes and converts
+            // them with `ucnv_toAlgorithmic`; these converters are stateless
+            // and no sequence holds a LF or CR, so a byte at a time is the
+            // same
+            ICUMAPPING => match f.cnv {
+                Some(crate::icu_cnv::Cnv::Sbcs(t)) => match f.getc() {
+                    -1 => -1,
+                    b if b < 0x80 => b,
+                    b => t[b as usize - 0x80] as i32,
+                },
+                Some(crate::icu_cnv::Cnv::Utf8) => icu_utf8(f),
+                None => f.getc(),
+            },
+            // RAW
             _ => f.getc(),
         }
     }
@@ -1561,6 +1673,8 @@ impl Globals {
                 return false;
             }
             self.host.full_name_of_file = Some(s.clone());
+            // (texmfmp.c: `recorder_record_input (fname + 1)`)
+            flashtex_engine::system::recorder_record_input(cmd);
             // texmfmp.c's `runpopen`, as the pdfTeX engine runs it: in
             // restricted mode (`-shell-restricted`, or texmf.cnf's
             // `shell_escape = p`) only a command in `shell_escape_commands`
@@ -1628,21 +1742,56 @@ impl Globals {
         f.close();
     }
 
-    /// `setinputfileencoding`. An ICU converter (`ICUMAPPING`) is not
-    /// available in phase S0: `get_encoding_mode_and_info` never returns
-    /// it.
-    pub fn set_input_file_encoding(&mut self, f: &mut AlphaFile, in_mode: i32, _data: i32) {
+    /// `setinputfileencoding`: `ICUMAPPING` opens the converter named by
+    /// pool string `data` ([`crate::icu_cnv`]).
+    pub fn set_input_file_encoding(&mut self, f: &mut AlphaFile, in_mode: i32, data: i32) {
+        f.cnv = None;
         match in_mode {
             UTF8 | UTF16BE | UTF16LE | RAW => f.encoding_mode = in_mode,
-            _ => f.encoding_mode = RAW,
+            ICUMAPPING => {
+                let name = self.pool_string_utf8(data);
+                match crate::icu_cnv::open(name.as_bytes()) {
+                    Some(c) => {
+                        f.encoding_mode = ICUMAPPING;
+                        f.cnv = Some(c);
+                    }
+                    None => {
+                        // ICU's U_FILE_ACCESS_ERROR (4): no such converter
+                        self.begin_diagnostic();
+                        self.print_nl(b'E' as i32);
+                        let msg = format!(
+                            "rror 4 creating Unicode converter for `{name}'; reading as raw bytes"
+                        );
+                        for b in msg.bytes() {
+                            self.print_char(b as i32);
+                        }
+                        self.end_diagnostic(true);
+                        f.encoding_mode = RAW;
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
+    /// texmfmp.c's `gettexstring`: pool string `s` as UTF-8.
+    fn pool_string_utf8(&self, s: i32) -> String {
+        if s < 65536 {
+            return char::from_u32(s as u32)
+                .map(String::from)
+                .unwrap_or_default();
+        }
+        let k = (s - 65536) as usize;
+        let (a, b) = (self.str_start[k] as usize, self.str_start[k + 1] as usize);
+        let units: Vec<u16> = self.str_pool[a..b].iter().map(|&u| u as u16).collect();
+        String::from_utf16_lossy(&units)
+    }
+
     /// `getencodingmodeandinfo`: the encoding named in `name_of_file`
-    /// (`\XeTeXinputencoding`, `\XeTeXdefaultencoding`). Names other than
-    /// XeTeX's built-in ones are ICU converters in TeX Live; phase S0 has
-    /// none, and reports such a name as TeX Live does a name ICU does not
-    /// know.
+    /// (`\XeTeXinputencoding`, `\XeTeXdefaultencoding`). A name other than
+    /// XeTeX's built-in ones is an ICU converter ([`crate::icu_cnv`]): its
+    /// name becomes a pool string, `enc_info`, and the mode `ICUMAPPING`;
+    /// one ICU does not know is reported and read as raw bytes.
     pub fn get_encoding_mode_and_info(&mut self, enc_info: &mut i32) -> i32 {
         *enc_info = 0;
         let name = self.raw_file_name();
@@ -1661,6 +1810,10 @@ impl Globals {
             "utf16le" => return UTF16LE,
             "bytes" => return RAW,
             _ => {}
+        }
+        if crate::icu_cnv::open(name.as_bytes()).is_some() {
+            *enc_info = self.make_string_utf8(name.as_bytes());
+            return ICUMAPPING;
         }
         self.begin_diagnostic();
         self.print_nl(b'U' as i32);
@@ -1747,7 +1900,7 @@ impl Globals {
             return self.b_open_out(f);
         }
         *f = ByteFile::default();
-        match self.open_output_file() {
+        match self.open_output_file_noted(false) {
             Some(h) => {
                 let name = self.raw_file_name();
                 if let Some(out) = self.host.out.as_mut() {
@@ -1988,8 +2141,13 @@ impl Globals {
             None => s,
         }
     }
-    /// `recorder_change_filename`: `-recorder` is not supported in phase S0.
-    pub fn recorder_change_filename(&mut self) {}
+    /// `recorder_change_filename(name_of_file)`: with `-recorder`, the
+    /// `.fls` the first file opened started (`xetex<pid>.fls`) takes the
+    /// job's name when the log file opens.
+    pub fn recorder_change_filename(&mut self) {
+        let n = self.raw_file_name();
+        flashtex_engine::system::recorder_rename(&n);
+    }
     /// tex.ch's `tex_input_type`.
     pub fn set_tex_input_type(&mut self, input: bool) {
         self.host.tex_input_type = input;
@@ -2142,4 +2300,35 @@ pub fn tex_string_utf8(g: &Globals, s: i32) -> Vec<u8> {
 fn read_line(r: &mut impl BufRead, line: &mut Vec<u8>) -> bool {
     line.clear();
     r.read_until(b'\n', line).map(|n| n > 0).unwrap_or(false)
+}
+
+/// ICU's UTF-8 to Unicode, a character at a time: a well-formed sequence is
+/// its scalar; an ill-formed one is U+FFFD for each maximal subpart (the
+/// byte that ends it is read again), as ICU does it; -1 at the end.
+fn icu_utf8(f: &mut AlphaFile) -> i32 {
+    let b0 = f.getc();
+    if b0 < 0x80 {
+        return b0; // ASCII or -1
+    }
+    let (n, lo, hi) = match b0 {
+        0xC2..=0xDF => (1, 0x80, 0xBF),
+        0xE0 => (2, 0xA0, 0xBF),
+        0xE1..=0xEC | 0xEE..=0xEF => (2, 0x80, 0xBF),
+        0xED => (2, 0x80, 0x9F),
+        0xF0 => (3, 0x90, 0xBF),
+        0xF1..=0xF3 => (3, 0x80, 0xBF),
+        0xF4 => (3, 0x80, 0x8F),
+        _ => return 0xFFFD,
+    };
+    let mut c = b0 & (0x3F >> n);
+    for k in 0..n {
+        let b = f.getc();
+        let (l, h) = if k == 0 { (lo, hi) } else { (0x80, 0xBF) };
+        if b < l || b > h {
+            f.ungetc(b);
+            return 0xFFFD;
+        }
+        c = (c << 6) | (b & 0x3F);
+    }
+    c
 }

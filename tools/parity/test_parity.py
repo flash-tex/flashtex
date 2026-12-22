@@ -1015,6 +1015,30 @@ def elapsed_log(stop=893544, start=12, inner=13, reg=4161, dim="0.0635pt", other
         "Output written on main.pdf (1 page, 9 bytes).", ""])
 
 
+class ErrorCount(unittest.TestCase):
+    # arXiv 2510.20094v2's pdflatex log (max_print_line 79): an overfull box's
+    # display wraps just before a cmsy `!`, so a line begins with `! ` in a run
+    # that issued no error and exited 0
+    WRAPPED = "\n".join([
+        "Overfull \\hbox (7.8995pt too wide) in paragraph at lines 2396--2397",
+        " []\\OT1/cmr/m/it/10.95 Large-$\\OML/cmm/m/it/10.95 ^^L$ \\OT1/cmr/m/it/10.95 ex-p",
+        "licit ap-prox-i-ma-tion.[] \\OT1/cmr/m/n/10.95 Note that for fixed $\\OML/cmm/m/i",
+        "t/10.95 m$ \\OT1/cmr/m/n/10.95 and $\\OML/cmm/m/it/10.95 ^^L \\OMS/cmsy/m/n/10.95 ",
+        "! 1$\\OT1/cmr/m/n/10.95 , we have the es-ti-mate from Eq. ([][]2.6[][])",
+        " []", ""])
+
+    def test_exit_zero_has_no_errors_whatever_the_log_wraps(self):
+        self.assertEqual(capture.error_count(self.WRAPPED), 1)  # the log alone miscounts
+        self.assertEqual(capture.error_count(self.WRAPPED, 0), 0)
+        self.assertEqual(capture.error_count("! Undefined control sequence.\nl.3 \\foo\n", 1), 1)
+
+    def test_l0_passes_against_a_reference_cached_with_the_miscount(self):
+        """The T4 L0 miss: the candidate's unwrapped log (exit 0, 0 errors)
+        against a pdflatex reference cached as exit 0 with 1 error."""
+        self.assertTrue(parity.same_errors({"exit": 0, "errors": 0}, {"exit": 0, "errors": 1}))
+        self.assertFalse(parity.same_errors({"exit": 1, "errors": 2}, {"exit": 1, "errors": 1}))
+
+
 class PTElapsed(unittest.TestCase):
     """Commander ruling (lane P5-PT1-SKIPS): P-T1 masks the values
     `\\pdfelapsedtime` puts into a traced log, and only those
@@ -1608,6 +1632,32 @@ class PTWithOracle(unittest.TestCase):
             self.assertTrue(tiers.compare_pt2(po, pc, self.d)["ok"])
         finally:
             capture.SHELL_ESCAPE = old
+
+    def test_written_files_get_the_oracles_times(self):
+        """A file the run writes (`filecontents`, pass 1) and then reads the
+        date of (\\pdffilemoddate, as l3pdffile's and embedfile's embedded
+        files do) carries each run's own time. The candidate runs later than
+        the oracle, so its traced pass reads another date, unless the files
+        its run wrote are given the times of the oracle's (`times`)."""
+        src = os.path.join(self.d, "src")
+        os.makedirs(src)
+        with open(os.path.join(src, "main.tex"), "w") as f:
+            f.write("\\begin{filecontents}[noheader]{gen.tex}\nembedded\n\\end{filecontents}\n"
+                    "\\documentclass{article}\\begin{document}"
+                    "\\typeout{DATE=\\pdffilemoddate{gen.tex}}Made \\pdffilemoddate{gen.tex}.\\end{document}\n")
+        doc = {"dir": src, "entry": "main.tex"}
+        mo, co, _ = tiers.run_tex(doc, PDFTEX, os.path.join(self.d, "oracle"))
+        self.assertTrue(mo["ok"], mo.get("why"))
+        self.assertIn("gen.tex", mo["written_mtimes"])
+        self.assertNotIn("main.tex", mo["written_mtimes"])  # copied with its time: not written by the run
+        time.sleep(1.1)  # \\pdffilemoddate counts whole seconds
+        _, own, _ = tiers.run_tex(doc, PDFTEX, os.path.join(self.d, "own"))
+        self.assertFalse(tiers.compare_pt1(co, own)["log_equal"])
+        mc, cc, _ = tiers.run_tex(doc, PDFTEX, os.path.join(self.d, "cand"), times=tiers.oracle_times(mo))
+        self.assertTrue(mc["ok"], mc.get("why"))
+        self.assertEqual(os.stat(os.path.join(self.d, "cand", "gen.tex")).st_mtime_ns, mo["written_mtimes"]["gen.tex"])
+        r = tiers.compare_pt1(co, cc)
+        self.assertTrue(r["ok"], r.get("log_line"))
 
     @unittest.skipUnless(shutil.which("gs"), "needs Ghostscript for epstopdf")
     def test_pipeline_twice_keeps_eps_dates_equal(self):
@@ -2907,6 +2957,9 @@ class QpdfConfined(unittest.TestCase):
                     "    -*) ;;\n"
                     "    */.*|*[!f]) echo \"qpdf: open $a: Permission denied\" >&2; exit 2 ;;\n"
                     "  esac\n"
+                    "  # and nothing outside $HOME and /tmp (QPDF_DENY stands for such a tree)\n"
+                    "  if [ -n \"$QPDF_DENY\" ]; then case \"$a\" in \"$QPDF_DENY\"/*)\n"
+                    "    echo \"qpdf: open $a: Permission denied\" >&2; exit 2 ;; esac; fi\n"
                     "done\n"
                     "exec '%s' \"$@\"\n" % real)
         os.chmod(os.path.join(bin_, "qpdf"), 0o755)
@@ -2944,6 +2997,28 @@ class QpdfConfined(unittest.TestCase):
         # "it can't be told" (True) is what a refused open gave: every v1 entry was made again
         self.assertFalse(tiers.embeds_type3(self.cached))
         self.assertEqual(os.listdir(os.path.dirname(self.cached)), ["reference.pdf"])
+
+    def test_pt2_runs_where_qpdf_may_neither_read_nor_write_the_work_tree(self):
+        # The preview sweep's inputs job: the work tree is /Users/runner/work/_temp/dl3 on the
+        # Linux runner (the path the macOS runner reads images from), outside what the profile
+        # allows, so every P-T2 was "qpdf exit 2: qpdf: open .../pt2/oracle.qdf.pdf: Permission
+        # denied" (preview parity 43821347352). qpdf goes through tempfile.gettempdir() instead.
+        dl3 = os.path.join(self.d, "Users", "runner", "work", "_temp", "dl3")
+        os.makedirs(dl3)
+        os.environ["QPDF_DENY"] = dl3
+        self.addCleanup(os.environ.pop, "QPDF_DENY", None)
+        cand = os.path.join(dl3, "candidate.pdf")
+        shutil.copyfile(self.cached, cand)
+        p = subprocess.run(["qpdf", "--qdf", cand, os.path.join(self.work, "o.pdf")], capture_output=True)
+        self.assertEqual(p.returncode, 2)  # the stand-in refuses the tree
+        rec = tiers.compare_pt2(self.cached, cand, os.path.join(dl3, "pt2"))
+        self.assertTrue(rec["ok"], rec)
+        self.assertEqual(rec["pages"], [1, 1])
+        self.assertEqual(os.listdir(os.path.join(dl3, "pt2")), [])
+        out = os.path.join(dl3, "pt2", "x.qdf.pdf")
+        tiers.normalise_pdf(cand, out)
+        self.assertTrue(os.path.getsize(out) > 0)
+        self.assertEqual(sorted(os.listdir(os.path.join(dl3, "pt2"))), ["x.qdf.pdf"])
 
     def test_the_link_is_removed_when_qpdf_fails(self):
         bad = os.path.join(os.path.dirname(self.cached), "bad.pdf")

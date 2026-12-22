@@ -67,6 +67,16 @@ pub trait Host {
     fn cwd(&self) -> Option<&Path> {
         None
     }
+    /// Each file the run tries to read, by the path it opens: its bytes,
+    /// `None` where the open fails as `fopen`'s would, or why it is
+    /// refused ([`read_input`]). For a host that keeps what the run's
+    /// result depends on; by default nothing.
+    fn note_read(&mut self, _path: &Path, _read: Option<&Result<Vec<u8>, String>>) {}
+    /// Each `access(path, R_OK)` the run makes, and its answer.
+    fn note_access(&mut self, _path: &Path, _ok: bool) {}
+    /// Each file the run opens for writing (`fopen(path, "wb")`), whether
+    /// it opened.
+    fn note_write(&mut self, _path: &Path, _opened: bool) {}
 }
 
 /// `kpathsea`'s message for a refused output name

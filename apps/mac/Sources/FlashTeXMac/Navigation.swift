@@ -382,6 +382,9 @@ extension ShellModel {
     /// follows the caret" preference, on or off — and resumes following (once
     /// the preference is on) if a manual preview scroll had stopped it.
     func revealCaretInPreview() {
+        // The narrow layout shows one column: the preview comes forward to
+        // show the caret (it did nothing visible behind the editor, #2579).
+        if narrowLayout, !narrowPreviewShown { narrowPreviewShown = true }
         caretFollow.note(.explicit)
         // The pane scrolls to and flashes the target (EngineV3Preview.swift).
         if engineV3CaretTarget() == nil { navigationNote = "The caret maps to no glyph in the preview (a comment, the preamble, or not typeset yet)." }

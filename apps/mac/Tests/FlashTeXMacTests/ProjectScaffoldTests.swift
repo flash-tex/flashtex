@@ -357,6 +357,7 @@ final class ProjectScaffoldTests: XCTestCase {
         await expect(m.project.createMissingInclude("chapters/two", from: "main.tex"), .created(path: "chapters/two.tex"))
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("chapters/two.tex"), encoding: .utf8), "")
         XCTAssertEqual(m.documents.map(\.path), ["main.tex", "chapters/two.tex"])
+        XCTAssertEqual(m.activePath, "chapters/two.tex", "#2714: the created file is the active tab")
         guard m.project.listing.count > 1 else { return XCTFail("expected more than one listing entry, got \(m.project.listing.count)") }
         XCTAssertEqual(m.project.listing[1].role, .included(from: "main.tex"))
         XCTAssertEqual(m.project.discoverClosure().nodes.map(\.state), [.open])
