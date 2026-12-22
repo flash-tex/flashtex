@@ -1430,6 +1430,8 @@ jobs:
         # (SUPPLEMENTARY-FACES.json), the Resources plists and every script's
         # --help (retirement plan #1236: S2's and S6's gate).
         run: apps/mac/scripts/packaging-selftest.sh
+      - name: "What failed: self-test"
+        run: scripts/ci/xctest-failures.sh --self-test
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1468,6 +1470,10 @@ jobs:
           set -o pipefail
           mkdir -p "$SNAPSHOT_ARTIFACTS"
           swift test 2>&1 | tee swift-test.log | grep -vE '^\s*$' | tail -n 400
+      - name: What failed
+        # The step above prints the log's end; a failure is usually far above it.
+        if: failure()
+        run: scripts/ci/xctest-failures.sh apps/mac/swift-test.log
       - name: "app parity: every row test this runner can run passed, not skipped (#1236 §4.4)"
         # tools/parity/app-parity-rows.json: the hosted leg's share of the checklist's
         # tests (all but `host_driven`, which need flashtex-host and TeX Live).
@@ -1593,6 +1599,9 @@ jobs:
           set -o pipefail
           mkdir -p "$FLASHTEX_V3_CACHE"
           swift test --filter 'FlashTeXMacTests\.(EngineV3|EngineChoiceTests)' 2>&1 | tee swift-test.log | grep -vE '^\s*$' | tail -n 400
+      - name: What failed
+        if: failure()
+        run: scripts/ci/xctest-failures.sh apps/mac/swift-test.log
       - name: "app parity: every host-driven row test passed, not skipped (#1236 §4.4)"
         # tools/parity/app-parity-rows.json's `host_driven` tests: the ones the
         # hosted mac-app job skips for want of flashtex-host and TeX Live.
