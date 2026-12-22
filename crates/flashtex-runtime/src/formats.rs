@@ -1005,7 +1005,16 @@ impl FormatCache {
             // format build's: fmtutil runs INITEX with neither.
             .env_remove("TEXMF_OUTPUT_DIRECTORY")
             .env_remove("FLASHTEX_DISPLAY_LIST")
-            .env_remove("FLASHTEX_DISPLAY_LIST_HAVE_FONTS");
+            .env_remove("FLASHTEX_DISPLAY_LIST_HAVE_FONTS")
+            // An untrusted project's confined reads (#2026) are that
+            // project's: fmtutil's build reads only the TeX tree, and with
+            // them l3kernel's probe of `/dev/null` was refused (the format's
+            // `\c_sys_platform_str` "unknown", shared with every project
+            // after it) and listed as the project's read.
+            .env_remove("FLASHTEX_CONFINE_READS")
+            .env_remove("FLASHTEX_CONFINE_ROOTS")
+            .env_remove("FLASHTEX_CONFINE_SEARCH")
+            .env_remove("FLASHTEX_CONFINE_REFUSED");
         // Nor with a document's search-path overrides (`PATH_ENVS`, #2310).
         for (k, _) in std::env::vars_os() {
             if k.to_str().is_some_and(is_path_env) {
