@@ -1142,6 +1142,9 @@ impl Globals {
                 } else {
                     {
                         self.print_esc((p).wrapping_sub(1114113i32));
+                        if self.intr_rec_on {
+                            self.flashtex_intr_read(((cat_code_base).wrapping_add(p)).wrapping_sub(1114113i32));
+                        }
                         if (__av_eqtb[crate::ix::U(((((cat_code_base).wrapping_add(p)).wrapping_sub(1114113i32)) - 1) as usize)].hh_rh() == letter) {
                             self.print_char(32i32);
                         }
@@ -1162,6 +1165,9 @@ impl Globals {
                     self.print_esc(65820i32);
                 } else {
                     {
+                        if self.intr_rec_on {
+                            self.flashtex_intr_name(p);
+                        }
                         if ((p >= prim_eqtb_base) && (p < frozen_null_font)) {
                             self.print_esc((self.prim[crate::ix::U(((p).wrapping_sub(1194662i32)) as usize)].rh()).wrapping_sub(1i32));
                         } else {
@@ -1196,7 +1202,12 @@ impl Globals {
             if ((p >= prim_eqtb_base) && (p < frozen_null_font)) {
                 self.print_esc((self.prim[crate::ix::U(((p).wrapping_sub(1194662i32)) as usize)].rh()).wrapping_sub(1i32));
             } else {
-                self.print_esc(self.hash[crate::ix::U(((p) - 1179650) as usize)].rh());
+                {
+                    if self.intr_rec_on {
+                        self.flashtex_intr_name(p);
+                    }
+                    self.print_esc(self.hash[crate::ix::U(((p) - 1179650) as usize)].rh());
+                }
             }
         }
     }
@@ -3304,7 +3315,7 @@ impl Globals {
         __av_mem[crate::ix::U((p) as usize)].set_hh_rh((268435455i32).wrapping_neg());
         self.dyn_used = (self.dyn_used).wrapping_add(1i32);
         self.dl_new_node(p);
-        if self.intr_verify_on {
+        if self.intr_churn {
             self.flashtex_intr_cell(p, 1i32);
         }
         get_avail = p;
@@ -3322,7 +3333,7 @@ impl Globals {
         let mut __av_mem = self.mem.view::<5000000>();
         if (p != (268435455i32).wrapping_neg()) {
             {
-                if self.intr_verify_on {
+                if self.intr_churn {
                     self.flashtex_intr_flush(p);
                 }
                 r = p;

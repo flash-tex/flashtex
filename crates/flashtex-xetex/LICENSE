@@ -77,11 +77,11 @@ third_party/icu). src/native/dictbe.rs ports ICU 78.2's Thai, Lao, Burmese
 and Khmer dictionary break engines (dictbe.cpp, dictionarydata.cpp,
 bytestrie.cpp) and embeds ICU's dictionary data for them
 (brkitr/thaidict.dict, laodict.dict, burmesedict.dict, khmerdict.dict).
-src/ucnv.rs and src/ucnv_sbcs.rs port ICU 78.2's character set converters
-(ucnv.cpp, ucnv_bld.cpp, ucnv_io.cpp, ucnvmbcs.cpp, ucnv_u8.cpp,
-ucnvlat1.cpp, ucnv_u16.cpp, ucnv_u32.cpp) for \XeTeXinputencoding and
-embed ICU's converter alias table and single-byte converter tables
-(third_party/icu/cnv).
+src/ucnv.rs, src/ucnv_mbcs.rs and src/ucnv_data.rs port ICU 78.2's
+character set converters (ucnv.cpp, ucnv_bld.cpp, ucnv_io.cpp,
+ucnvmbcs.cpp, ucnv_ext.cpp, ucnv_u8.cpp, ucnvlat1.cpp, ucnv_u16.cpp,
+ucnv_u32.cpp) for \XeTeXinputencoding and embed ICU's converter alias
+table and its single- and multi-byte converter tables (third_party/icu/cnv).
 ICU's code and data are under the following licences, whose notices are
 reproduced here as they require (third_party/icu/LICENSE):
 

@@ -113,7 +113,7 @@ impl Globals {
             if __goto_1 <= 1 { // found
                 __av_mem[crate::ix::U((r) as usize)].set_hh_rh((268435455i32).wrapping_neg());
                 self.dl_new_node(r);
-                if self.intr_verify_on {
+                if self.intr_churn {
                     self.flashtex_intr_cell(r, s);
                 }
                 self.var_used = (self.var_used).wrapping_add(s);
@@ -142,8 +142,8 @@ impl Globals {
         let mut q: halfword = 0; // §152
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
-        if self.intr_verify_on {
-            self.flashtex_intr_cell(p, s);
+        if self.intr_churn {
+            self.flashtex_intr_cell(p, (s).wrapping_neg());
         }
         __av_mem[crate::ix::U((p) as usize)].set_hh_lh(s);
         __av_mem[crate::ix::U((p) as usize)].set_hh_rh(empty_flag);
@@ -1909,8 +1909,8 @@ impl Globals {
                 q = __av_mem[crate::ix::U((p) as usize)].hh_rh();
                 if (p >= self.hi_mem_min) {
                     {
-                        if self.intr_verify_on {
-                            self.flashtex_intr_cell(p, 1i32);
+                        if self.intr_churn {
+                            self.flashtex_intr_cell(p, (1i32).wrapping_neg());
                         }
                         { let __v67 = self.avail; __av_mem[crate::ix::U((p) as usize)].set_hh_rh(__v67); }
                         self.avail = p;
@@ -2283,8 +2283,8 @@ impl Globals {
         __av_mem[crate::ix::U((q) as usize)].set_hh_rh((268435455i32).wrapping_neg());
         q = __av_mem[crate::ix::U((h) as usize)].hh_rh();
         {
-            if self.intr_verify_on {
-                self.flashtex_intr_cell(h, 1i32);
+            if self.intr_churn {
+                self.flashtex_intr_cell(h, (1i32).wrapping_neg());
             }
             { let __v96 = self.avail; __av_mem[crate::ix::U((h) as usize)].set_hh_rh(__v96); }
             self.avail = h;
@@ -2425,8 +2425,8 @@ impl Globals {
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
         {
-            if self.intr_verify_on {
-                self.flashtex_intr_cell(self.cur_list.head_field, 1i32);
+            if self.intr_churn {
+                self.flashtex_intr_cell(self.cur_list.head_field, (1i32).wrapping_neg());
             }
             { let __ix99 = self.cur_list.head_field; let __v100 = self.avail; __av_mem[crate::ix::U((__ix99) as usize)].set_hh_rh(__v100); }
             self.avail = self.cur_list.head_field;
