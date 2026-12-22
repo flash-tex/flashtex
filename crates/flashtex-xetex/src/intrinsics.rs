@@ -379,10 +379,35 @@ impl Globals {
         if !self.intr_used_up(base) {
             return;
         }
-        let rec = self.host.intrinsics.rec.take().expect("checked");
-        if let Some(p) = rec.verify {
-            self.intr_verify_end(p);
+        self.intr_finish();
+    }
+
+    /// `get_next` popped a used-up token list inside `big_switch`'s own
+    /// `get_x_token` (`changes/intrinsics.ch`). When that was the body's
+    /// level, with no expansion in progress and no macro's parameters
+    /// being scanned, the body's last tokens only expanded (`...\fi`, as
+    /// LaTeX's `\end` does) and the token `get_next` reads next is the
+    /// first after the call: the recording ends here, before it is read,
+    /// where the replay's state was taken. At the next `big_switch` it
+    /// included that token and the command it is, and the check compared
+    /// the two states at different places (#2210). Reads past the call
+    /// anywhere else (a primitive's look-ahead, a macro's parameters, an
+    /// expansion's scan) are as before.
+    pub fn flashtex_intr_popped(&mut self) {
+        let Some(base) = self.host.intrinsics.rec.as_ref().map(|r| r.base) else {
+            return;
+        };
+        if self.input_ptr < base
+            && self.expand_depth_count == 0
+            && self.scanner_status == crate::generated::consts::normal
+        {
+            self.intr_finish();
         }
+    }
+
+    /// The recording is over: classify it, finish its check, keep it.
+    fn intr_finish(&mut self) {
+        let rec = self.host.intrinsics.rec.take().expect("checked");
         let now = self.intr_marks();
         let why = rec.bad.or_else(|| {
             if self.after_token != 0 {
@@ -394,6 +419,11 @@ impl Globals {
                 .find(|(a, b)| a != b)
                 .map(|(a, _)| a.0)
         });
+        // (the verdict knows whether this real path is replayable: one that
+        // is not did what a replay would not, outside the compared state)
+        if let Some(p) = rec.verify {
+            self.intr_verify_end(p, why);
+        }
         let r = &mut self.host.intrinsics;
         match why {
             Some(w) => *r.not_replayable.entry(w).or_default() += 1,
@@ -609,7 +639,7 @@ mod tests {
         let mut g = Globals::new();
         g.set_intrinsics_verify(true);
         let p = g.intr_verify_begin(&[]);
-        g.intr_verify_end(p);
+        g.intr_verify_end(p, None);
         assert_eq!(g.host.intrinsics.checked, 1);
         assert_eq!(g.host.intrinsics.identical, 1);
         assert!(g.host.intrinsics.unverified.is_empty());
@@ -617,7 +647,7 @@ mod tests {
         let n = g.arena.checkpoint_ids().len();
         let p = g.intr_verify_begin(&[]);
         let inner = g.checkpoint();
-        g.intr_verify_end(p);
+        g.intr_verify_end(p, None);
         assert_eq!(g.host.intrinsics.checked, 1);
         assert_eq!(g.host.intrinsics.unverified.get("checkpoint"), Some(&1));
         // C is gone, the inner checkpoint stays

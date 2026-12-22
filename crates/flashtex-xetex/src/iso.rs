@@ -1861,6 +1861,21 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
         // target) the target's pointer entries
         let base = self.o.l.eqtb;
         let chunk_of = |p: i32| ((base + (p as usize - 1) * 8) >> CHUNK_SHIFT) as u32;
+        // The target's pointer entries are queued first and the entries in
+        // the written chunks after them, so that the walk, which takes the
+        // newest task first, compares the entries either run wrote (where
+        // runs that have not converged differ: a box register, a macro
+        // defined since) before the thousands of macro bodies the two
+        // states share. Whether it succeeds does not depend on its order
+        // (`roots`).
+        for &p in scan.pointers {
+            if in_range(p) && !bit(scan.written_bits, chunk_of(p) as i32) {
+                self.eqtb_at(p);
+                if self.err.is_some() {
+                    return;
+                }
+            }
+        }
         for &c in scan.written {
             let lo = (c as usize) << CHUNK_SHIFT;
             let hi = lo + CHUNK_BYTES;
@@ -1882,14 +1897,6 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                     if self.err.is_some() {
                         return;
                     }
-                }
-            }
-        }
-        for &p in scan.pointers {
-            if in_range(p) && !bit(scan.written_bits, chunk_of(p) as i32) {
-                self.eqtb_at(p);
-                if self.err.is_some() {
-                    return;
                 }
             }
         }
