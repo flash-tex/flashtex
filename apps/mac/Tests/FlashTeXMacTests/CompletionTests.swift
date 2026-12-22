@@ -911,6 +911,22 @@ final class CompletionTests: XCTestCase {
         XCTAssertEqual(eFirst.detail, "seen in this document — environment 'mysteryenv' is not implemented; its body is typeset as plain text")
     }
 
+    /// #2807: the half-typed name in the `\begin{…}` under the caret (braced
+    /// already by auto-close) is not offered as "seen in this document";
+    /// the same name used elsewhere still is.
+    func testTheHalfTypedEnvironmentUnderTheCaretIsNotSeenInTheDocument() {
+        let typo = "Text.\n\\begin{zqxw}\n"
+        let caret = (typo as NSString).range(of: "zqxw").location + 4
+        XCTAssertFalse(Completion.suggestions(in: typo, caretUTF16: caret, metadata: nil).map(\.label).contains("zqxw"))
+        let partial = "\\begin{ite}\n"
+        let p = Completion.suggestions(in: partial, caretUTF16: (partial as NSString).range(of: "ite").location + 3, metadata: nil).map(\.label)
+        XCTAssertTrue(p.contains("itemize"), "\(p)")
+        XCTAssertFalse(p.contains("ite"), "\(p)")
+        let used = "\\begin{zqxw}x\\end{zqxw}\n\\begin{zqx}\n"
+        let u = Completion.suggestions(in: used, caretUTF16: (used as NSString).range(of: "zqx}").location + 3, metadata: nil)
+        XCTAssertEqual(u.first(where: { $0.label == "zqxw" })?.detail, "seen in this document")
+    }
+
     @MainActor
     func testTextViewRefusesMetadataNotBoundToItsEditorRevision() throws {
         let scroll = CompletingTextView.scrollable()

@@ -199,14 +199,45 @@ final class ProjectWindows {
         updateBackground()
     }
 
+    /// Whether window `id` may close (#2812; ⌘W on the last tab, the close
+    /// button): an untitled buffer with unsaved text asks Save / Don't Save
+    /// / Cancel first, as quitting does (`AppDelegate.askBeforeQuitting`).
+    /// Named files need no question: their edits reach disk. Closing asked
+    /// nothing before, and the typed text was gone.
+    func shouldClose(_ id: ProjectWindowID, ask: (ShellModel) -> AppDelegate.QuitAnswer = AppDelegate.askBeforeQuitting) -> Bool {
+        guard !terminating, let model = entries.first(where: { $0.id == id })?.model, model.documentURL == nil else { return true }
+        switch ask(model) {
+        case .goOn: return true
+        case .discard:
+            model.cancelPendingAutosave()
+            model.discardUntitledDraft() // on purpose: nothing offers it again
+            return true
+        case .cancel: return false
+        }
+    }
+
     /// Window `id` closed: its model (and so its engine session and host) is
     /// let go. While the app quits the list is kept as it was, for the next launch.
+    /// ⌘W in window `id` (ProjectWindowAccessor's key monitor): closes the
+    /// active tab when it can be closed, as in Xcode, VS Code and TeXstudio
+    /// (#2719: ⌘W always closed the whole window, and a reopen brought back
+    /// only the entry file). False: the window closes as before.
+    func closeActiveTab(_ id: ProjectWindowID) -> Bool {
+        entries.first(where: { $0.id == id })?.model.closeActiveTab() ?? false
+    }
+
     func closed(_ id: ProjectWindowID) {
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
         // Its host ends now and its project copy is released for a later
         // reopen (EngineV3Session.end); while quitting the next launch takes
         // the copies over anyway, and the app's exit ends the hosts.
-        if !terminating { entries[i].model.engineV3.end() }
+        if !terminating {
+            entries[i].model.engineV3.end()
+            // The user closed it: an untitled buffer's text is discarded, not
+            // offered again at the next launch (UntitledDrafts.swift). A quit
+            // keeps the quit prompt's decision instead (AppDelegate).
+            entries[i].model.discardUntitledDraftOnClose()
+        }
         entries.remove(at: i)
         if frontmostID == id {
             frontmostID = byRecency.first?.id
@@ -543,19 +574,53 @@ struct ProjectWindowAccessor: NSViewRepresentable {
 
         required init?(coder: NSCoder) { fatalError("not coded") }
 
-        deinit { for o in observers { NotificationCenter.default.removeObserver(o) } }
+        private var keyMonitor: Any?
+
+        deinit {
+            for o in observers { NotificationCenter.default.removeObserver(o) }
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        }
+
+        /// ⌘W alone (not ⌘⌥W, ⌘⇧W).
+        static func isCloseKey(_ e: NSEvent) -> Bool {
+            e.type == .keyDown && e.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
+                && e.charactersIgnoringModifiers?.lowercased() == "w"
+        }
+
+        /// The close question's delegate in front of SwiftUI's (WindowCloseGuard.swift), kept alive here.
+        private var closeGuard: WindowCloseGuard?
+
+        func guardClose(_ window: NSWindow) {
+            let id = id
+            closeGuard = WindowCloseGuard.install(on: window) { [weak self] _ in
+                MainActor.assumeIsolated { self?.windows?.shouldClose(id) ?? true }
+            }
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             for o in observers { NotificationCenter.default.removeObserver(o) }
             observers = []
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            keyMonitor = nil
             guard let window else { return }
+            // ⌘W closes the active tab first (#2719). Only for this window's
+            // own key events: in a sheet or panel ⌘W still closes that.
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] e in
+                guard let self, let window, e.window === window, Self.isCloseKey(e),
+                      self.windows?.closeActiveTab(self.id) == true else { return e }
+                return nil
+            }
             windows?.attach(window, to: id)
             let id = id
+            guardClose(window)
             // Weak, as WindowChrome's observers: the window must not keep itself alive.
             observers = [
-                NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.windows?.becameKey(id) }
+                NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                    MainActor.assumeIsolated {
+                        if let window { self?.guardClose(window) } // (again, should SwiftUI have set its delegate anew)
+                        self?.windows?.becameKey(id)
+                    }
                 },
                 NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.windows?.closed(id) }

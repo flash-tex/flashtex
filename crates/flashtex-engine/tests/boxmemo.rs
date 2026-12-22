@@ -80,6 +80,11 @@ fn check(tag: &str, src: &str) -> String {
 
 /// [`check`] with `files` (name, bytes) next to `t.tex`.
 fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
+    check_log(tag, src, files).0
+}
+
+/// [`check_with`], returning the "on" statistics and the log.
+fn check_log(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> (String, String) {
     let d = scratch(tag);
     for (n, b) in files {
         std::fs::write(d.join(n), b).unwrap();
@@ -131,7 +136,7 @@ fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
         verify.stats,
         on.stats
     );
-    on.stats
+    (on.stats, off.log)
 }
 
 /// `\measure{W}` measures what a frame adds around a rule of width W, in a
@@ -344,6 +349,81 @@ fn the_page_discards_tail_is_dead_once_the_list_is_flushed() {
     assert!(stat(&s, "hits") >= 1, "{s}");
 }
 
+#[test]
+fn a_par_over_waiting_contributions_is_not_the_one_over_none() {
+    // (lane AUDIT-MATH) in the main vertical list a `\\par` builds the page
+    // (tex.web §1091): with nothing waiting on the contribution list that
+    // changes nothing, and a call recorded there was replayed as nothing
+    // after a `\\vskip` that was waiting, which stayed off the page:
+    // `\\pagetotal` after it was 0pt and 10pt where pdfTeX has 10pt and 30pt
+    let s = check(
+        "par-contrib",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\vsize=100pt \\maxdepth=2pt \\output={\\global\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\measure{\\par}\n\
+         \\hbox{}\\measure\\message{[\\the\\pagetotal]}\n\
+         \\hbox{}\\vskip10pt\\relax\\measure\\message{[\\the\\pagetotal]}\n\
+         \\hbox{}\\vskip20pt\\relax\\measure\\message{[\\the\\pagetotal]}\n\
+         \\hbox{}\\measure\\message{[\\the\\pagetotal]}\\end\n",
+    );
+    // the last call, over no contributions again, is the first's
+    assert_eq!(stat(&s, "hits"), 1, "{s}");
+}
+
+#[test]
+fn a_penalty_over_waiting_contributions_is_not_the_one_over_none() {
+    // (REVIEW-4 on #2544) `\\penalty` in the main vertical list builds the
+    // page too (tex.web §1103), as do a box and an insertion: the key follows
+    // `build_page` itself, not `\\par`. A call recorded over nothing waiting
+    // replayed as nothing over a waiting `\\vskip`: on printed [0.0pt]
+    // [0.0pt] [10.0pt] where off and TL2026 `pdftex -ini -etex` print
+    // [0.0pt] [10.0pt] [30.0pt]
+    check(
+        "pen-contrib",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\vsize=100pt \\maxdepth=2pt \\output={\\global\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\measure{\\penalty0 }\n\
+         \\prevdepth=0pt \\measure\\message{[\\the\\pagetotal]}\n\
+         \\hbox{}\\vskip10pt\\relax\\measure\\message{[\\the\\pagetotal]}\n\
+         \\hbox{}\\vskip20pt\\relax\\measure\\message{[\\the\\pagetotal]}\\end\n",
+    );
+}
+
+#[test]
+fn the_page_builder_over_waiting_contributions_is_never_recorded() {
+    // (x-review on #2544) a call that runs the page builder while something
+    // waits on the contribution list is refused, whoever put it there: a
+    // lone waiting `\\kern` stays where it is (tex.web §1000), so the call
+    // seemed to do nothing and replayed as nothing over a `\\kern` and a
+    // `\\vskip` (on [0.0pt], TL2026 `pdftex -ini -etex` [15.0pt]); glue or
+    // a penalty the call adds on an empty page is discarded, and replayed
+    // as nothing on a page with a box (on [0.0pt] [0.0pt], pdfTeX [0.0pt]
+    // [10.0pt]) or after another penalty (`\\lastpenalty` on [50], pdfTeX
+    // [0])
+    let head = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+        \\vsize=100pt \\maxdepth=2pt \\output={\\global\\setbox9\\box255 \\deadcycles=0 }\n";
+    for (tag, def, body) in [
+        (
+            "kern-waits",
+            "\\def\\measure{\\par}",
+            "\\hbox{}\\kern5pt\\relax\\par \\measure \\vskip10pt\\relax \\measure \\message{[\\the\\pagetotal]}",
+        ),
+        (
+            "glue-discarded",
+            "\\def\\measure{\\vskip10pt\\penalty0 }",
+            "\\prevdepth=0pt \\measure\\message{[\\the\\pagetotal]} \\hbox{}\\measure\\message{[\\the\\pagetotal]}",
+        ),
+        (
+            "penalty-discarded",
+            "\\def\\measure{\\penalty0 }",
+            "\\measure \\penalty50 \\measure \\message{[\\the\\lastpenalty]}",
+        ),
+    ] {
+        let s = check(tag, &format!("{head}{def}\n{body}\\end\n"));
+        assert_eq!(stat(&s, "hits"), 0, "{tag}: {s}");
+    }
+}
+
 /// pdfTeX's output in INITEX: pages of rules, a link's object, a form.
 const PDF_PRELUDE: &str = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
     \\pdfoutput=1 \\pdfpagewidth=100pt \\pdfpageheight=100pt \\pdfcompresslevel=0\n";
@@ -453,6 +533,37 @@ fn lastskip_glue_and_local_groups() {
          \\one\\one\\one\\end\n",
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn changes_a_call_makes_to_its_list_in_place() {
+    // (lane AUDIT-GROUPS, #2266) commands that change the call's list
+    // without appending to it: `\\over` on an empty math list sets
+    // `incompleat_noad` (tex.web §1181); `\\limits` sets the tail op
+    // noad's subtype (§1159); `^` fills the tail noad's script, with a
+    // group's list at its `}` (§1176, §1186); a letter `\\nullfont` lacks
+    // sets `space_factor` (§1034), in a box and in a paragraph. On main a
+    // replay left them all as they were: the math calls are refused now,
+    // and the space factor is replayed. (INITEX has no math fonts, so each
+    // formula is an error; the empty paragraph after them sets the error
+    // count back to 0, without which no call is recorded: BOX-MEMO.md §17)
+    let s = check(
+        "in-place",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\catcode`\\^=7 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0\n\
+         \\def\\measure#1{\\begingroup\\setbox0\\hbox{\\vrule width 2pt}\\global\\dimen1=\\wd0 \\endgroup#1}\n\
+         \\def\\m#1{\\setbox1\\hbox{$#1\\showlists$}}\n\
+         \\m{\\measure\\over}\\m{\\measure\\over}\\m{\\measure\\over}\n\
+         \\m{\\mathop{x}\\measure\\limits}\\m{\\mathop{x}\\measure\\limits}\\m{\\mathop{x}\\measure\\limits}\n\
+         \\m{x\\measure{^y}}\\m{x\\measure{^y}}\\m{x\\measure{^y}}\n\
+         \\m{x\\measure{^{yy}}}\\m{x\\measure{^{yy}}}\\m{x\\measure{^{yy}}}\\noindent\\par\n\
+         \\def\\h{\\setbox1\\hbox{\\spacefactor=1234 \\measure A\\message{[\\the\\spacefactor]}}}\n\
+         \\h\\h\\h\n\
+         \\def\\p{\\setbox1\\vbox{\\noindent\\spacefactor=1234 \\measure A\\message{[\\the\\spacefactor]}}}\n\
+         \\p\\p\\p\\end\n",
+    );
+    // (the space factor's calls replay, in the box and in the paragraph)
+    assert!(stat(&s, "hits") >= 4, "{s}");
 }
 
 #[test]
@@ -1127,6 +1238,31 @@ fn negative_globaldefs_and_a_pending_afterassignment_are_misses() {
 }
 
 #[test]
+fn a_call_that_selects_a_loaded_font_leaves_no_file_name_to_compare() {
+    // (lane AUDIT-MATH) `cur_name` is scratch between commands: `\font` of
+    // a font loaded before sets it to that font's name, and a replay after
+    // an `\openin` of another name leaves that name. The full verifier
+    // reported "cur_name: 0x82c -> 0x82f" for such a replay
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "file-scratch",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\font\\a=cmr10\n\
+         \\def\\measure{\\font\\x=cmr10 \\x}\n\
+         \\measure \\openin1=nofile \\closein1 \\measure \\openin1=otherfile \\closein1 \\measure\\end\n",
+        &[("cmr10.tfm", tfm)],
+    );
+    // (#2188 refuses a call that runs `\\font`, which renames a loaded
+    // font's identifier outside `eq_define`: then nothing replays, and
+    // the logs agree all the same. Once #2188 is on main this is
+    // `Command` alone)
+    assert!(stat(&s, "hits") >= 1 || stat(&s, "Command") >= 1, "{s}");
+}
+
+#[test]
 fn the_space_factor_at_a_draw_call_is_part_of_the_key() {
     // the context's `aux` (BOX-MEMO.md §3): a draw call whose first space
     // is typeset at the space factor of the moment (`\xspaceskip` from
@@ -1248,4 +1384,27 @@ fn a_control_sequence_skipped_by_a_false_conditional_is_in_the_key() {
     // (review of #2153) calls 2 and 3 replay, and call 4 misses: without
     // this the test passes with nothing replayed
     assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
+#[test]
+fn a_meaning_from_before_the_call_read_after_its_groups_is_in_the_key() {
+    // (x-review on #2064) `\x` is assigned in the call's groups, read as a
+    // token while it holds what it held before the call, then assigned
+    // again; after the outer `\endgroup` the call tests what `\x` held
+    // before it. That meaning was never keyed: the second call, with `\x`
+    // another macro, replayed `[R]` where TeX Live 2026 `pdftex -ini -etex`
+    // prints `[R] [M]`
+    let (s, log) = check_log(
+        "pre-token-read",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure#1{\\begingroup\\def\\x{A}\\begingroup\\let\\x\\relax\\def\\tmp{\\x}\\endgroup\
+         \\def\\x{B}\\endgroup\\ifx\\x\\relax\\gdef\\out{R}\\else\\gdef\\out{M}\\fi\
+         \\begingroup\\setbox0\\hbox{\\vrule width #1}\\global\\dimen1=\\wd0 \\endgroup}\n\
+         \\let\\x\\relax \\measure{1pt}\\message{[\\out]}\\def\\x{Z}\\measure{1pt}\\message{[\\out]}\n\
+         \\let\\x\\relax \\measure{1pt}\\message{[\\out]}\\end\n",
+        &[],
+    );
+    assert!(log.contains("[R] [M] [R]"), "{log}");
+    // the third call, `\x` from before the call `\relax` again, is the first's
+    assert_eq!(stat(&s, "hits"), 1, "{s}");
 }

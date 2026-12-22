@@ -95,9 +95,12 @@ final class DocumentWatcherTests: XCTestCase {
         XCTAssertTrue(model.documentWatcher.isWatching, model.documentWatcher.status)
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertNil(model.files.conflict)
+        // The buffer has no unsaved edits now: the external change is taken (#2597).
         try "v6 external after recreate\n".write(to: url, atomically: true, encoding: .utf8)
-        let after = await settles { model.files.conflict?.kind == .modifiedExternally }
-        XCTAssertTrue(after)
+        let after = await settles { model.activeText == "v6 external after recreate\n" }
+        XCTAssertTrue(after, model.captureNote ?? "-")
+        XCTAssertNil(model.files.conflict)
+        XCTAssertFalse(model.isDirty)
 
         // Opening another file moves the watch; the old file is no longer reported.
         let other = dir.appendingPathComponent("other.tex")
@@ -126,5 +129,36 @@ final class DocumentWatcherTests: XCTestCase {
         XCTAssertNil(model.documentURL)
         model.watchOpenDocument()
         XCTAssertFalse(model.documentWatcher.isWatching)
+    }
+
+    /// #2815: a watched file that goes away (a `git checkout`/`git stash`
+    /// round trip) and comes back is watched again and the return delivered;
+    /// before, the watch was dropped and later changes went unnoticed.
+    func testAFileThatGoesAwayAndComesBackIsWatchedAgain() async throws {
+        try requireQuietMachine()
+        let dir = try tempDir()
+        let url = dir.appendingPathComponent("latex.tex")
+        try "v1\n".write(to: url, atomically: true, encoding: .utf8)
+        let watcher = DocumentWatcher()
+        watcher.debounce = 0.05
+        XCTAssertTrue(watcher.watch(url))
+        let away = dir.appendingPathComponent("latex.tex.moved")
+        try FileManager.default.moveItem(at: url, to: away)
+        let gone = await settles { watcher.deliveries >= 1 && !watcher.isWatching }
+        XCTAssertTrue(gone, watcher.status)
+        XCTAssertTrue(watcher.isWaitingForTheFile, "the folder is watched for it: \(watcher.status)")
+        let d0 = watcher.deliveries
+        try FileManager.default.moveItem(at: away, to: url)
+        let back = await settles { watcher.isWatching && watcher.deliveries > d0 }
+        XCTAssertTrue(back, "the return was not seen: \(watcher.status)")
+        XCTAssertFalse(watcher.isWaitingForTheFile)
+        // and a later change to it is seen
+        let d1 = watcher.deliveries
+        try "v2 outside\n".write(to: url, atomically: true, encoding: .utf8)
+        let changed = await settles { watcher.deliveries > d1 }
+        XCTAssertTrue(changed, watcher.status)
+        // an unrelated file in the folder does not re-arm a watcher that was stopped
+        watcher.stop()
+        XCTAssertFalse(watcher.isWaitingForTheFile)
     }
 }

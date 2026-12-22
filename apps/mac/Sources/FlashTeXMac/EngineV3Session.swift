@@ -145,13 +145,16 @@ final class EngineV3Session {
     func fastAnchored(_ path: String) -> Bool { fastAnchors[path] != nil }
     @ObservationIgnored var copyRoots: (copy: URL, roots: [String])?
     @ObservationIgnored var caretMarkScheduled = false
-    @ObservationIgnored var caretMarkSettling = false
-    /// The editor revision the mark was last worked out for: a newer one means typing.
-    @ObservationIgnored var caretMarkedRevision = 0
     /// Pages installed (each one's glyph index is rebuilt on its next
-    /// lookup), and how many there had been when the mark was last worked out.
+    /// lookup, unless the reader thread built it: `EngineV3Raster.glyphIndex`).
     @ObservationIgnored var pageInstalls = 0
-    @ObservationIgnored var caretMarkedInstalls = 0
+    /// The last compile that STARTED (not an export): from then its pages
+    /// arrive and the source map speaks its lines, so the caret mark maps
+    /// the caret into the text it read, before its DONE (`caretInFlightBasis`).
+    @ObservationIgnored var caretBasisID = 0
+    /// The caret's line and byte column in that compile's text, for one
+    /// caret place (`EngineV3CaretPlace.place(_:in:)`, a scan: no line table per keystroke).
+    @ObservationIgnored var caretBasisPlace: (id: Int, path: String, at: Int, line: Int, col: Int)?
     /// The tools of the last compile that allowed them have settled.
     var toolsSettled: Bool { lastSettledID >= lastToolsAutoID }
     @ObservationIgnored private var lastSentID = 0
@@ -182,6 +185,9 @@ final class EngineV3Session {
     /// The compile in progress stopped on a fatal error (a `fatal` DIAG):
     /// its DONE keeps the last good pages after the ones it made, stale.
     @ObservationIgnored private(set) var compileFatal = false
+    /// The compile sent to recover from a stop in a run-written file
+    /// (`EngineV3AuxRecovery`): a stop in that compile is not retried.
+    @ObservationIgnored private var auxRecoveryID = -1
     /// Project trust (EngineV3Trust.swift): false → shell escape off and the
     /// pane asks "Trust this project?".
     private(set) var projectTrusted = true
@@ -926,7 +932,7 @@ final class EngineV3Session {
         let profile = PerformanceMode.current.hostProfile // Settings > Performance (spec §6.9)
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let c = try DL3Connection(socketPath: socket, client: "FlashTeX (engine-v3 preview)", accept: [DL3Diag.capability, DL3.spanShiftCapability, DL3.shadingCapability] + (ProcessInfo.processInfo.environment["FLASHTEX_V3_NO_PROGRESS"] == "1" ? [] : [DL3.progressCapability]), profile: profile)
+                let c = try DL3Connection(socketPath: socket, client: "FlashTeX (engine-v3 preview)", accept: [DL3Diag.capability, DL3.spanShiftCapability, DL3.shadingCapability, DL3.formStateAccept] + (ProcessInfo.processInfo.environment["FLASHTEX_V3_NO_PROGRESS"] == "1" ? [] : [DL3.progressCapability]), profile: profile)
                 let reader = EngineV3Reader(cache: .shared, plan: plan)
                 let delivery = EngineV3Delivery(ref)
                 c.start(onTimedEvent: { ev, timing in
@@ -1469,6 +1475,15 @@ final class EngineV3Session {
     /// slow path (`textChanged`) right after.
     @ObservationIgnored private var fastSentID: [String: Int] = [:]
 
+    /// The compile whose pages are arriving (STARTED, no DONE yet) and the
+    /// text it read for `path`: the caret mark's basis until its DONE, when
+    /// that text becomes `compiledDocuments` and its window `caretWindow`
+    /// (the same basis, so the mark does not move at the DONE).
+    func caretInFlightBasis(path: String) -> (id: Int, text: String)? {
+        guard caretBasisID > lastDoneID, let text = compiledTexts[caretBasisID]?[path], caretWindows[caretBasisID] != nil else { return nil }
+        return (caretBasisID, text)
+    }
+
     /// The texts compile `id` read (open documents not sent are as they are now).
     func textsCompiled(by id: Int, model: ShellModel) -> [String: String] {
         var texts = Dictionary(model.documents.map { ($0.path, $0.text) }, uniquingKeysWith: { a, _ in a })
@@ -1885,6 +1900,42 @@ final class EngineV3Session {
     }
 
     /// View ▸ Show TeX Log: opens the last compile's `.log` in the default app.
+    /// The run stopped on an error in a file it wrote (#2793: a half-typed
+    /// `\section` left an end-of-file token in `main.toc`, and every later
+    /// run stopped reading it, before reaching the fixed source): those
+    /// files are deleted and the document compiled again, once per stop.
+    /// Returns the files removed.
+    @discardableResult
+    func recoverFromPoisonedAuxiliaryFiles(model: ShellModel) -> [String] {
+        guard let project else { return [] }
+        let files = diags.filter { $0.severity == "error" }.compactMap(\.file)
+            + diagnostics.filter { $0["severity"]?.string == "error" }.compactMap { $0["file"]?.string }
+        let bad = EngineV3AuxRecovery.poisoned(files: files, output: project.output, root: project.root)
+        guard !bad.isEmpty else { return [] }
+        let removed = EngineV3AuxRecovery.remove(bad, under: project.output)
+        guard !removed.isEmpty else { return [] }
+        log("auxiliary files: the run stopped in \(removed.joined(separator: ", ")), which it wrote; deleted, compiling again")
+        auxRecoveryID = nextID
+        statusNote = "stopped in \(removed.joined(separator: ", ")) (written by an earlier run): deleted it, compiling again"
+        DispatchQueue.main.async { [weak self, weak model] in
+            guard let self, let model else { return }
+            self.compileNow(model: model, reason: "aux-recover")
+        }
+        return removed
+    }
+
+    /// Typeset › Clear Auxiliary Files and Recompile: every file a run reads
+    /// back (`.aux`, `.toc`, `.lof`, …) is deleted, then a compile (#2793).
+    @discardableResult
+    func clearAuxiliaryFilesAndRecompile(model: ShellModel) -> [String] {
+        guard let project else { compileNow(model: model); return [] }
+        let removed = EngineV3AuxRecovery.remove(EngineV3AuxRecovery.runAuxiliaryFiles(output: project.output), under: project.output)
+        log("auxiliary files: cleared \(removed.count) (\(removed.prefix(8).joined(separator: ", "))\(removed.count > 8 ? ", …" : ""))")
+        statusNote = "cleared \(removed.count) auxiliary file\(removed.count == 1 ? "" : "s"), compiling again"
+        compileNow(model: model, reason: "explicit")
+        return removed
+    }
+
     func showTeXLog() {
         guard let url = texLogURL else { model?.navigationNote = "No TeX log yet: compile first (⌘B)."; return }
         NSWorkspace.shared.open(url)
@@ -2034,6 +2085,7 @@ final class EngineV3Session {
         switch out {
         case .started(let j):
             typesettingID = j["id"]?.int.map(Int.init)
+            if let id = typesettingID { caretBasisID = id } // the caret mark's basis (EngineV3CaretMark.swift)
             // A newer client compile (not a tools follow-up) ends the tool cycle it superseded.
             if let id = typesettingID, j["cause"]?.string != "tools" {
                 newestClientStartedID = max(newestClientStartedID, id)
@@ -2067,7 +2119,11 @@ final class EngineV3Session {
             pageSizes[index] = CGSize(width: p.widthPt, height: p.heightPt)
             glyphIndexes.invalidate(index)
             pageInstalls &+= 1
-            stale.remove(index)
+            // The pill's count follows (#2816): the page's view shows it
+            // current at once (`pageArrived`), and the pill kept the count
+            // from the last `markStale` -- "1151 stale pages" through a whole
+            // cold run while the pages on screen were current.
+            if stale.remove(index) != nil, staleCount != stale.count { staleCount = stale.count }
             pdfFallback[index] = nil
             if index >= pageCount {
                 let before = pageCount
@@ -2086,7 +2142,12 @@ final class EngineV3Session {
             // The preview follows the edit (CaretFollow.swift): the recompiled
             // page is here, re-aim at the caret (debounced, never re-arms).
             if changed, compileID == lastSentID { model?.caretFollow.note(.recompile) }
+            // The reader thread indexed a page it left for main to install with the caret mark.
+            if let ix = image?.glyphIndex { glyphIndexes.seed(index, ix) }
             let onScreen = view?.pageArrived(index, changed: changed, compileID: compileID, image: image) ?? false
+            // Another page may now show the caret's line (installed by the
+            // reader thread, or still rastering): marked again on the next turn.
+            if changed { scheduleCaretMark() }
             if changed, !onScreen { latency.offscreen(compile: compileID) }
             if logDone { log("PAGE \(index) compile \(compileID) changed \(changed) onScreen \(onScreen) image \(image.map { "\(type(of: $0.image)) \($0.pixelsPerPoint)" } ?? "nil") view \(view != nil)") }
         case .sources(let src):
@@ -2175,6 +2236,7 @@ final class EngineV3Session {
                        ?? diagnostics.lazy.compactMap({ UnicodeFonts.need(message: $0["message"]?.string ?? "", detail: $0["detail"]?.string) }).first }) {
                     model.engineV3NeedsUnicodeFonts(need)
                 }
+                if compileFatal, compileID != auxRecoveryID, let model { recoverFromPoisonedAuxiliaryFiles(model: model) }
                 if stale.isEmpty { snapshot = nil } // the compile's pages replaced the stored ones
                 // (pages TeX made recovering from errors are a document's too; a stopped run's are not all there)
                 if status == "ok" || (status == "error" && !compileFatal), compileID >= lastSentID { scheduleSnapshotSave() }
@@ -2206,7 +2268,7 @@ final class EngineV3Session {
             if compileID >= lastSentID, compiling { compiling = false; compileRunningLong = false }
             if let t = typesettingID, compileID >= t { typesettingID = nil }
             for k in unanswered.keys where k <= compileID { unanswered[k] = nil }
-            if status != "cancelled" { lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark(afterCompile: true) }
+            if status != "cancelled" { lastDoneID = max(lastDoneID, compileID); contentStamp &+= 1; scheduleCaretMark() }
             restartsWithoutDone = 0 // this host finishes compiles
             maybeSendExport()
         case .progress:
@@ -2404,6 +2466,22 @@ final class EngineV3Session {
                                      mode: EngineV3ErrorPolicy.Mode = .bestEffort, engine: String = "pdfLaTeX") -> [RuntimeV1.Diagnostic] {
         let kept = EngineV3ErrorPolicy.keptErrors(diags.map(Self.policyItem), mode: mode)
         var lines = EngineV3LineIndexes()
+        // A project file not open in a tab (#2819): its text as the compile
+        // read it, from the project copy, read once per file.
+        var copyTexts: [String: String?] = [:]
+        func copyText(_ file: String) -> String? {
+            if let known = copyTexts[file] { return known }
+            var text: String?
+            if !file.hasPrefix("/"), !file.contains(".."), let root = roots.first {
+                let path = root + file
+                if let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? Int, size <= 8 << 20,
+                   let data = FileManager.default.contents(atPath: path) {
+                    text = String(data: data, encoding: .utf8)
+                }
+            }
+            copyTexts[file] = text
+            return text
+        }
         return diags.enumerated().map { i, d in
             let error = d["severity"]?.string == "error"
             let severity: RuntimeV1.Severity = error && kept.contains(i) ? .error : .warning
@@ -2413,7 +2491,7 @@ final class EngineV3Session {
             if let reported = d["file"]?.string {
                 let file = Self.relativeToCopy(reported, roots: roots)
                 let line = Int(d["line"]?.int ?? 0)
-                if let text = texts?[file] ?? documents[file], line > 0,
+                if let text = texts?[file] ?? documents[file] ?? (line > 0 ? copyText(file) : nil), line > 0,
                    let range = lines.range(file, text, line: line) {
                     source = RuntimeV1.SourceRange(path: file, startByte: range.lowerBound, endByte: range.upperBound)
                 } else {
@@ -2506,6 +2584,7 @@ final class EngineV3Session {
             return found
         }
         var labelSites: [String: [EngineV3DiagPresent.Site]]?
+        var loadSites: [String: EngineV3DiagPresent.Site?] = [:]
         return diags.enumerated().compactMap { i, d in
             guard d.severity != "info" else { return nil } // \show, tight/loose boxes: not problems
             guard folds[i] == nil else { return nil }
@@ -2564,6 +2643,17 @@ final class EngineV3Session {
                 // Only a macro with a known definition (the user's, in effect): the
                 // kernel's own (\GenericWarning, \@setref, \use_i:nn) say nothing to the author.
                 if let def { notes.append("in \(name) (defined at \(def))") }
+            }
+            // A problem inside a project package or class is also marked where
+            // the document loads it (#2824; EditorDiagnostics.packageHints).
+            if let source, ProjectManifest.isPackagePath(source.path) {
+                let frames = d.trace.filter { $0.kind == "file" }.compactMap { f in f.loc?.file.map { (file: rel($0), line: f.loc?.line ?? 0) } }
+                let outer = frames.drop { $0.file == source.path }.first.map { "\($0.file):\($0.line)" } ?? ""
+                let key = source.path + "\u{0}" + outer
+                if loadSites[key] == nil { loadSites[key] = .some(EngineV3PackageSite.site(of: source.path, in: projectTexts, near: frames)) }
+                if let site = loadSites[key] ?? nil {
+                    labels.append(.init(source: site.source, text: "\(ProjectManifest.packageDisplayName(source.path)) is loaded here", primary: false))
+                }
             }
             if !labels.isEmpty, let source { labels.insert(.init(source: source, text: "", primary: true), at: 0) }
             let help = d.help.isEmpty ? nil : RuntimeV1.Diagnostic.Help(message: d.help.joined(separator: " "))
@@ -2993,6 +3083,15 @@ final class EngineV3RasterPlan: @unchecked Sendable {
     private var pixelsPerPoint: Double = 0
     private var smooth = false
     private var appearanceValue: DL3Appearance = .light
+    private var caretPagesValue: Set<Int> = []
+
+    /// The pages whose new bitmap the reader thread leaves to main, which
+    /// installs it in the same transaction as the caret mark worked out
+    /// from it (EngineV3CaretMark.swift): the mark's page and the next one.
+    /// Empty when the caret's line is not highlighted.
+    func setCaretPages(_ pages: Set<Int>) { lock.lock(); caretPagesValue = pages; lock.unlock() }
+
+    func defersInstall(_ i: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return caretPagesValue.contains(i) }
 
     func set(targets: [Int: EngineV3LayerTarget], pixelsPerPoint: Double, appearance: DL3Appearance) {
         lock.lock(); self.targets = targets; self.pixelsPerPoint = pixelsPerPoint; appearanceValue = appearance; lock.unlock()
@@ -3029,6 +3128,9 @@ struct EngineV3Raster: @unchecked Sendable {
     /// The font-smoothing setting it was drawn with; `pageArrived` redraws
     /// a raster whose setting no longer matches the session's.
     var smoothFonts: Bool = false
+    /// A caret page's glyph index, built here for main (which installs the
+    /// bitmap with the caret mark worked out from it).
+    var glyphIndex: DL3SourceIndex? = nil
 }
 
 /// Reader-thread state: resource bindings of the connection, the forms, and
@@ -3101,16 +3203,20 @@ final class EngineV3Reader: @unchecked Sendable {
             timing.preparedNs = DispatchTime.now().uptimeNanoseconds
             var image: EngineV3Raster?
             if let (target, ppp, smooth) = plan.target(for: Int(p.index)), !prepared.needsPDFFallback(forms: forms) {
+                // The caret's page: main installs it, with the caret mark in the same commit.
+                let deferred = plan.defersInstall(Int(p.index))
                 let ticket = EngineV3LayerTarget.ticket()
                 timing.raster0Ns = DispatchTime.now().uptimeNanoseconds
                 let look = plan.appearance
                 if let img = DL3Renderer.rasterizeToSurface(prepared, forms: forms, scale: ppp, appearance: look, smoothFonts: smooth) {
                     timing.raster1Ns = DispatchTime.now().uptimeNanoseconds
-                    // On screen now, from this thread: the main thread only records it.
-                    let committed = target.install(img, ticket: ticket)
+                    // On screen now, from this thread: the main thread only records
+                    // it. Except the caret's page, whose glyph index is built
+                    // here instead (`pageArrived` installs it with the mark).
+                    let committed = deferred ? nil : target.install(img, ticket: ticket)
                     image = EngineV3Raster(image: img, ticket: ticket, installNs: timing.raster1Ns, committedNs: committed,
                                            pixelsPerPoint: ppp, hash: EngineV3PagesView.contentKey(p.hash, look, smoothFonts: smooth),
-                                           smoothFonts: smooth)
+                                           smoothFonts: smooth, glyphIndex: deferred ? DL3SourceIndex(prepared) : nil)
                 } else {
                     timing.raster1Ns = DispatchTime.now().uptimeNanoseconds
                 }
