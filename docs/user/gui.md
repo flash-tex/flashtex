@@ -294,7 +294,7 @@ without leaving the app, or open an existing `.tex` file.
   peeks its definition body under the standard documentation.
 - **Go to symbol** (⌘⇧T): a fuzzy picker over every heading, environment and
   label of the open documents; Return goes there.
-- **Rename symbol** (⌥⇧R, *Navigate › Rename Symbol…*): with the caret on a
+- **Rename symbol** (⇧⌘R, *Navigate › Rename Symbol…*): with the caret on a
   `\label{key}` or any `\ref`/`\eqref`/`\pageref`/`\autoref`/`\cref` use of it,
   or on a command defined by `\newcommand`/`\def`, *Plan Rename* lists the
   occurrences per open document (word-boundary aware — `\foo` never touches
@@ -614,7 +614,7 @@ you trust.
 | ⌘⇧W | Wrap selection in environment… |
 | ⌘⇧B / ⌘I / ⌘U | Bold / emphasize / underline: wrap the selection in `\textbf{}` / `\emph{}` / `\underline{}` (`\mathbf` / `\mathit` in math mode) |
 | ⌘⌥W | Wrap selection in command… |
-| ⌥⇧R | Rename symbol (`\label` key or user command, across the open documents) |
+| ⇧⌘R | Rename symbol (`\label` key or user command, across the open documents) |
 | ⌘⇧] / ⌘⇧[ | Next / previous diagnostic |
 | ⌘⌥] / ⌘⌥[ | Next / previous occurrence within the selected Problems group |
 | ⌘⇧M | Toggle Problems panel |
