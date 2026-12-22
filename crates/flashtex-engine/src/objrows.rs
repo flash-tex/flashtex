@@ -273,8 +273,23 @@ pub fn check(
             }
         }
     }
+    let mut words: Vec<(usize, u64)> = aside.iter().map(|w| (w.off, w.new)).collect();
+    // A named row can be here for its position or its stream index alone,
+    // its `obj_info` the same number in both states. Under the strings rule
+    // that number may name another text in each pool, and the walk, which
+    // finds such a row elsewhere (`add_renamed`), leaves the rows put in
+    // out: so its name always goes in, translated. Left as it was, the row
+    // kept another destination's name, which the next jump's `translate`
+    // read as that object's string and wrote over a third one's.
+    for &k in &rows {
+        let at = base + k as usize * ROW + INFO_AT;
+        let e = row(k, false);
+        if e.int0 < 0 && !words.iter().any(|w| w.0 == at) {
+            words.push((at, e.int0 as u32 as u64 | (e.int1 as u32 as u64) << 32));
+        }
+    }
     Ok(Aside {
-        words: aside.iter().map(|w| (w.off, w.new)).collect(),
+        words,
         ty_new: rows
             .iter()
             .map(|&k| (k, ty.get(&(k, false)).copied().unwrap_or(0)))
