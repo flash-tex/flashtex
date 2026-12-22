@@ -153,8 +153,14 @@ final class EngineV3RunawayTests: XCTestCase {
     func testStopCompileKeepsTheHostAndTheNextEditIsIncremental() async throws {
         try EngineV3TestHost.require()
         let para = String(repeating: "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor. ", count: 30)
-        func doc(_ first: String) -> String {
-            "\\documentclass{article}\n\\begin{document}\n\(first)\n\n" + (1...120).map { "\\section{S\($0)}\n\(para)\n" }.joined() + "\\end{document}\n"
+        // Each section runs `\work`, which the first line defines: nothing,
+        // or (the run to stop) a counting loop. No later page can match the
+        // run before while `\work` differs, so that run cannot converge and
+        // still has pages to typeset when it is stopped, on any machine (a
+        // reflowed first paragraph alone was done in 34 ms on the CI's Mac).
+        let slow = "{\\count255=0 \\loop\\advance\\count255 1 \\ifnum\\count255<150000 \\repeat}"
+        func doc(_ first: String, work: String = "") -> String {
+            "\\documentclass{article}\n\\begin{document}\n\\def\\work{\(work)}\(first)\n\n" + (1...120).map { "\\section{S\($0)}\n\\work \(para)\n" }.joined() + "\\end{document}\n"
         }
         let m = ShellModel()
         m.replaceProject(entryText: doc("First."), named: "main.tex")
@@ -167,9 +173,10 @@ final class EngineV3RunawayTests: XCTestCase {
         let ok = try await waitUntil("the first compile", timeout: 180) { s.statusNote.hasPrefix("ok") && !s.compiling }
         XCTAssertTrue(ok, s.statusNote)
         let generation = s.hostGeneration
-        m.updateActiveText(doc("First, with a longer opening line that reflows the first paragraph."))
+        m.updateActiveText(doc("First, with a longer opening line that reflows the first paragraph.", work: slow))
         XCTAssertTrue(s.compiling)
         try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(s.compiling, "still running: \(s.statusNote)")
         s.stopCompile()
         XCTAssertFalse(s.compiling)
         XCTAssertEqual(s.statusNote, EngineV3Session.userStoppedNote)
