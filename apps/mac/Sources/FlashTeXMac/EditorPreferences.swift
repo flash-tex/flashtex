@@ -813,7 +813,15 @@ final class EditorPreferences {
         if wrap {
             // Before the first layout the clip view is empty; tracking fills the
             // width in on the first resize, so only a real width is pushed now.
-            let width = scroll?.contentView.bounds.width ?? textView.bounds.width
+            // The line-number gutter overlays the clip view, which insets its
+            // document by the gutter's width: the text gets the clip view's
+            // width less those insets. The whole clip width (#2695) put the
+            // line ends under the window's right edge, by the gutter's 45-52
+            // pt, until the next resize retiled the scroll view.
+            let width = scroll.map { s in
+                let insets = s.contentView.contentInsets
+                return s.contentView.bounds.width - insets.left - insets.right
+            } ?? textView.bounds.width
             container.widthTracksTextView = true
             textView.isHorizontallyResizable = false
             textView.autoresizingMask = [.width]
