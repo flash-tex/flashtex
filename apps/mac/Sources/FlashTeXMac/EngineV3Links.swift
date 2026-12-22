@@ -6,7 +6,8 @@ import FlashTeXDisplayListV3
 /// page's `LINKS` and `DESTS`, which are pdfTeX's own link annotations and
 /// destinations with their final rectangles. The last link under the point wins,
 /// only http, https and mailto URIs open, and an internal destination
-/// scrolls the preview. Pure apart from `openURL`.
+/// scrolls the preview (one the document never defines goes to the first
+/// page, as pdfTeX's fixed destination does). Pure apart from `openURL`.
 enum EngineV3Links {
     /// Scaled points per big point (page space is sp, y down from the top).
     static let spPerBP = 65781.76
@@ -51,8 +52,9 @@ enum EngineV3Links {
         case unsupported(String)
     }
 
-    /// What a click on `link` does; `pages` are the pages the session holds.
-    static func action(for link: DL3Link, pages: [Int: DL3Page]) -> Action {
+    /// What a click on `link` does; `pages` are the pages the session holds,
+    /// and `pageCount` the document's pages, when known.
+    static func action(for link: DL3Link, pages: [Int: DL3Page], pageCount: Int? = nil) -> Action {
         let data = link.dataString
         if !link.file.isEmpty {
             return .unsupported("link to another file (\(String(decoding: link.file, as: UTF8.self)))")
@@ -67,6 +69,14 @@ enum EngineV3Links {
                 if let d = pages[i]?.dests.first(where: { $0.named == named && $0.name == link.data }) {
                     return .reveal(target(of: d, page: i))
                 }
+            }
+            // A name or number no page of the document defines: pdfTeX
+            // writes it as a fixed destination, `[first page /Fit]`
+            // (pdftex.web `pdf_fix_dest`, after the page list is reversed),
+            // and warns "has been referenced but does not exist". Known only
+            // when the session holds every page.
+            if let n = pageCount, n > 0, (0 ..< n).allSatisfy({ pages[$0] != nil }) {
+                return .reveal(CaretFollow.Target(page: 0, rect: CGRect(x: 0, y: 0, width: 1, height: 12)))
             }
             return .unknownDestination(data)
         case 3:
@@ -108,8 +118,8 @@ extension ShellModel {
     /// A click on an engine-v3 link. Allowlisted URIs open through `NSWorkspace`; the
     /// pane scrolls to a `.reveal` itself.
     @discardableResult
-    func activateEngineV3Link(_ link: DL3Link, pages: [Int: DL3Page]) -> EngineV3Links.Action {
-        let action = EngineV3Links.action(for: link, pages: pages)
+    func activateEngineV3Link(_ link: DL3Link, pages: [Int: DL3Page], pageCount: Int? = nil) -> EngineV3Links.Action {
+        let action = EngineV3Links.action(for: link, pages: pages, pageCount: pageCount)
         switch action {
         case .openURI(let url):
             navigationNote = EngineV3Links.openURL(url) ? "Opened \(url.absoluteString)" : "Could not open \(url.absoluteString)"

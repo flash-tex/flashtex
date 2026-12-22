@@ -44,6 +44,33 @@ pub struct EngineHost<'a> {
 }
 
 thread_local! {
+    /// What a `\write18` run of makeindex reads and writes, while
+    /// [`run_in_process_memo`] runs it (`system::ToolMemo`); `None` once
+    /// something the result depends on cannot be kept (standard input, a
+    /// refused read).
+    static MEMO: std::cell::RefCell<Option<Option<crate::system::ToolMemo>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `f` on the memo being made, if one is.
+fn memo(f: impl FnOnce(&mut crate::system::ToolMemo)) {
+    MEMO.with(|m| {
+        if let Some(Some(t)) = m.borrow_mut().as_mut() {
+            f(t)
+        }
+    })
+}
+
+/// The memo being made cannot stand for the run.
+fn memo_off() {
+    MEMO.with(|m| {
+        if let Some(t) = m.borrow_mut().as_mut() {
+            *t = None;
+        }
+    })
+}
+
+thread_local! {
     /// The style file `find_ist` last answered with: the one name
     /// `in_name_ok` takes as a search result (allowed in a TeX tree) rather
     /// than as a name the document gave.
@@ -61,6 +88,7 @@ impl flashtex_makeindex::Host for EngineHost<'_> {
             None
         };
         FOUND_STYLE.with(|f| *f.borrow_mut() = found.clone());
+        memo(|t| t.lookups.push((name.to_vec(), found.clone())));
         found
     }
     fn in_name_ok(&mut self, name: &[u8]) -> bool {
@@ -74,10 +102,13 @@ impl flashtex_makeindex::Host for EngineHost<'_> {
             _ => p.to_path_buf(),
         };
         let searched = FOUND_STYLE.with(|f| f.borrow().as_deref() == Some(name.as_bytes()));
-        if !crate::system::tool_read_ok(&name, &path, searched, self.cwd.as_deref()) {
-            return false;
+        let ok = crate::system::tool_read_ok(&name, &path, searched, self.cwd.as_deref())
+            && crate::system::with_resolver(|r| r.name_ok_silent(&name, false));
+        if !ok {
+            // (a refusal may turn on where the name leads: no memo)
+            memo_off();
         }
-        crate::system::with_resolver(|r| r.name_ok_silent(&name, false))
+        ok
     }
     fn out_name_ok(&mut self, name: &[u8]) -> bool {
         let n = String::from_utf8_lossy(name).into_owned();
@@ -93,6 +124,7 @@ impl flashtex_makeindex::Host for EngineHost<'_> {
             )
         });
         if !ok {
+            memo_off();
             let choice = choice.unwrap_or_else(|| "p".into());
             let m = flashtex_makeindex::not_writing_message(name, choice.as_bytes());
             let _ = self.stderr.write_all(&m);
@@ -106,6 +138,7 @@ impl flashtex_makeindex::Host for EngineHost<'_> {
         self.stderr
     }
     fn read_stdin(&mut self) -> Vec<u8> {
+        memo_off();
         match self.stdin.take() {
             Some(d) => d,
             None => flashtex_makeindex::read_capped(std::io::stdin()).unwrap_or_default(),
@@ -113,6 +146,27 @@ impl flashtex_makeindex::Host for EngineHost<'_> {
     }
     fn cwd(&self) -> Option<&Path> {
         self.cwd.as_deref()
+    }
+    fn note_read(&mut self, path: &Path, read: Option<&Result<Vec<u8>, String>>) {
+        // (`-p any` reads the transcript, which the engine is still
+        // writing: what it holds then is no file the barrier test can
+        // compare, so such a run keeps no memo)
+        let transcript = path.extension().is_some_and(|e| e == "log");
+        match read {
+            _ if transcript => memo_off(),
+            Some(Err(_)) => memo_off(),
+            r => {
+                let h = r.map(|d| crate::persist::hash128(d.as_ref().unwrap()));
+                memo(|t| t.reads.push((crate::system::abs_key(path), h)));
+            }
+        }
+    }
+    fn note_access(&mut self, path: &Path, ok: bool) {
+        memo(|t| t.access.push((crate::system::abs_key(path), ok)));
+    }
+    fn note_write(&mut self, path: &Path, _opened: bool) {
+        // (what it holds is taken when the run ends: `run_in_process_memo`)
+        memo(|t| t.writes.push((crate::system::abs_key(path), None)));
     }
 }
 
@@ -141,6 +195,16 @@ impl EngineHost<'_> {
     }
 }
 
+/// What a `\write18` run's `find_ist` answers for `name` now (the
+/// process's working directory, no directory of its own): the check of a
+/// kept run's style lookups (`system::ToolMemo::lookups`).
+pub fn find_ist_now(name: &[u8]) -> Option<Vec<u8>> {
+    if !crate::system::input_name_confined_ok(&String::from_utf8_lossy(name)) {
+        return None;
+    }
+    find_ist_kpathsea(&String::from_utf8_lossy(name)).map(|p| path_bytes(&p))
+}
+
 /// `kpse_find_file(name, kpse_ist_format, 1)` with the engine's kpathsea.
 fn find_ist_kpathsea(name: &str) -> Option<PathBuf> {
     crate::system::with_resolver(|r| r.find_ex(name, Format::Ist, true).0)
@@ -155,6 +219,34 @@ fn path_bytes(p: &Path) -> Vec<u8> {
 #[cfg(not(unix))]
 fn path_bytes(p: &Path) -> Vec<u8> {
     p.to_string_lossy().as_bytes().to_vec()
+}
+
+/// [`run_in_process`], and what the run's result depends on and leaves
+/// (`system::ToolMemo`): `None` where that cannot be kept.
+pub fn run_in_process_memo(args: &[Vec<u8>]) -> (i32, Option<crate::system::ToolMemo>) {
+    MEMO.with(|m| *m.borrow_mut() = Some(Some(Default::default())));
+    let status = run_in_process(args);
+    let mut t = MEMO.with(|m| m.borrow_mut().take()).flatten();
+    // (a run the C program would not have ended: no memo)
+    if status < 0 {
+        t = None;
+    }
+    if let Some(t) = t.as_mut() {
+        t.status = status;
+        // each file written, as the run left it (a name written twice is
+        // kept once, at its last)
+        let mut seen = std::collections::HashSet::new();
+        let mut writes = vec![];
+        for (p, _) in t.writes.drain(..).rev() {
+            if seen.insert(p.clone()) {
+                let h = crate::system::disk_hash(&p);
+                writes.push((p, h));
+            }
+        }
+        writes.reverse();
+        t.writes = writes;
+    }
+    (status, t)
 }
 
 /// Run makeindex on the process's streams and working directory, as the

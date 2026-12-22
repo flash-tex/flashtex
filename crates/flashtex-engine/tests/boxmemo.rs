@@ -80,6 +80,11 @@ fn check(tag: &str, src: &str) -> String {
 
 /// [`check`] with `files` (name, bytes) next to `t.tex`.
 fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
+    check_log(tag, src, files).0
+}
+
+/// [`check_with`], returning the "on" statistics and the log.
+fn check_log(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> (String, String) {
     let d = scratch(tag);
     for (n, b) in files {
         std::fs::write(d.join(n), b).unwrap();
@@ -104,6 +109,13 @@ fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
         "{tag}: {}",
         verify.stats
     );
+    // the comparisons leave no checkpoint behind (#2141)
+    assert_eq!(
+        stat(&verify.stats, "checkpoints_at_end"),
+        0,
+        "{tag}: {}",
+        verify.stats
+    );
     // every admitted call is also compared on the whole engine state
     assert_eq!(
         stat(&verify.stats, "full_verified"),
@@ -124,7 +136,7 @@ fn check_with(tag: &str, src: &str, files: &[(&str, Vec<u8>)]) -> String {
         verify.stats,
         on.stats
     );
-    on.stats
+    (on.stats, off.log)
 }
 
 /// `\measure{W}` measures what a frame adds around a rule of width W, in a
@@ -281,6 +293,36 @@ fn a_tail_that_reads_past_the_call_never_replays() {
 }
 
 #[test]
+fn material_left_at_the_adjust_heads_is_dead() {
+    // (#2264, lane FUZZ-REPLAY) a paragraph's line (tex.web §888), an
+    // `\\hbox` in vertical mode (§1076) and pdfTeX's `\\vadjust pre` move
+    // their `\\vadjust` material to `adjust_head` (`pre_adjust_head`) and
+    // leave its link pointing there; the box is freed later, at other
+    // places on the two paths. The full verifier walked those dead links
+    // and reported `box dimension differs` on a correct replay
+    for (tag, body) in [
+        ("adjust-par", "\\noindent\\vadjust{\\kern3pt}\\par"),
+        ("adjust-pre", "\\noindent\\vadjust pre{\\kern3pt}\\par"),
+        ("adjust-hbox", "\\hbox{\\vadjust{\\kern3pt}}"),
+    ] {
+        let s = check(
+            tag,
+            &[
+                "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+                 \\hsize=100pt \\tolerance=10000 \\parfillskip=0pt plus 1fil\n\
+                 \\def\\measure#1{\\setbox0\\vbox{",
+                body,
+                "}\\global\\dimen1=\\ht0 \\setbox0\\hbox{}}\n\
+                 \\measure{1}\\message{[\\the\\dimen1]}\\measure{1}\\message{[\\the\\dimen1]}\
+                 \\measure{1}\\message{[\\the\\dimen1]}\\end\n",
+            ]
+            .concat(),
+        );
+        assert!(stat(&s, "hits") >= 2, "{tag}: {s}");
+    }
+}
+
+#[test]
 fn the_page_discards_tail_is_dead_once_the_list_is_flushed() {
     // (#2433, lane FUZZ-ALIGN) the second page keeps its top \parskip in
     // e-TeX's page_disc (\savingvdiscards=1); the third page break flushes
@@ -305,6 +347,81 @@ fn the_page_discards_tail_is_dead_once_the_list_is_flushed() {
          \\end\n",
     );
     assert!(stat(&s, "hits") >= 1, "{s}");
+}
+
+#[test]
+fn a_par_over_waiting_contributions_is_not_the_one_over_none() {
+    // (lane AUDIT-MATH) in the main vertical list a `\\par` builds the page
+    // (tex.web §1091): with nothing waiting on the contribution list that
+    // changes nothing, and a call recorded there was replayed as nothing
+    // after a `\\vskip` that was waiting, which stayed off the page:
+    // `\\pagetotal` after it was 0pt and 10pt where pdfTeX has 10pt and 30pt
+    let s = check(
+        "par-contrib",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\vsize=100pt \\maxdepth=2pt \\output={\\global\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\measure{\\par}\n\
+         \\hbox{}\\measure\\message{[\\the\\pagetotal]}\n\
+         \\hbox{}\\vskip10pt\\relax\\measure\\message{[\\the\\pagetotal]}\n\
+         \\hbox{}\\vskip20pt\\relax\\measure\\message{[\\the\\pagetotal]}\n\
+         \\hbox{}\\measure\\message{[\\the\\pagetotal]}\\end\n",
+    );
+    // the last call, over no contributions again, is the first's
+    assert_eq!(stat(&s, "hits"), 1, "{s}");
+}
+
+#[test]
+fn a_penalty_over_waiting_contributions_is_not_the_one_over_none() {
+    // (REVIEW-4 on #2544) `\\penalty` in the main vertical list builds the
+    // page too (tex.web §1103), as do a box and an insertion: the key follows
+    // `build_page` itself, not `\\par`. A call recorded over nothing waiting
+    // replayed as nothing over a waiting `\\vskip`: on printed [0.0pt]
+    // [0.0pt] [10.0pt] where off and TL2026 `pdftex -ini -etex` print
+    // [0.0pt] [10.0pt] [30.0pt]
+    check(
+        "pen-contrib",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\vsize=100pt \\maxdepth=2pt \\output={\\global\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\measure{\\penalty0 }\n\
+         \\prevdepth=0pt \\measure\\message{[\\the\\pagetotal]}\n\
+         \\hbox{}\\vskip10pt\\relax\\measure\\message{[\\the\\pagetotal]}\n\
+         \\hbox{}\\vskip20pt\\relax\\measure\\message{[\\the\\pagetotal]}\\end\n",
+    );
+}
+
+#[test]
+fn the_page_builder_over_waiting_contributions_is_never_recorded() {
+    // (x-review on #2544) a call that runs the page builder while something
+    // waits on the contribution list is refused, whoever put it there: a
+    // lone waiting `\\kern` stays where it is (tex.web §1000), so the call
+    // seemed to do nothing and replayed as nothing over a `\\kern` and a
+    // `\\vskip` (on [0.0pt], TL2026 `pdftex -ini -etex` [15.0pt]); glue or
+    // a penalty the call adds on an empty page is discarded, and replayed
+    // as nothing on a page with a box (on [0.0pt] [0.0pt], pdfTeX [0.0pt]
+    // [10.0pt]) or after another penalty (`\\lastpenalty` on [50], pdfTeX
+    // [0])
+    let head = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+        \\vsize=100pt \\maxdepth=2pt \\output={\\global\\setbox9\\box255 \\deadcycles=0 }\n";
+    for (tag, def, body) in [
+        (
+            "kern-waits",
+            "\\def\\measure{\\par}",
+            "\\hbox{}\\kern5pt\\relax\\par \\measure \\vskip10pt\\relax \\measure \\message{[\\the\\pagetotal]}",
+        ),
+        (
+            "glue-discarded",
+            "\\def\\measure{\\vskip10pt\\penalty0 }",
+            "\\prevdepth=0pt \\measure\\message{[\\the\\pagetotal]} \\hbox{}\\measure\\message{[\\the\\pagetotal]}",
+        ),
+        (
+            "penalty-discarded",
+            "\\def\\measure{\\penalty0 }",
+            "\\measure \\penalty50 \\measure \\message{[\\the\\lastpenalty]}",
+        ),
+    ] {
+        let s = check(tag, &format!("{head}{def}\n{body}\\end\n"));
+        assert_eq!(stat(&s, "hits"), 0, "{tag}: {s}");
+    }
 }
 
 /// pdfTeX's output in INITEX: pages of rules, a link's object, a form.
@@ -356,6 +473,30 @@ fn links_recorded_after_an_object_stream_began() {
 }
 
 #[test]
+fn calls_in_inserts_and_vadjusts_compare_their_save_stack() {
+    // (lane AUDIT-MATH) pdfTeX's `\\insert` and `\\vadjust` save two words
+    // below their group's boundary (the number and `\\vadjust pre`'s flag);
+    // the full verifier read one and took the flag for a restore entry of
+    // the group around them. Whether that misread failed depended on what
+    // the save stack held there before: the box group of an `\\hbox` with a
+    // character in it, as plain.tex's `\\p@renwd` leaves it, makes it fail
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "insert-group",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\font\\f=cmr10 \\setbox0=\\hbox{\\f B}\n\
+         \\def\\measure{\\dimen0=1pt\\relax}\n\
+         \\setbox1\\vbox{\\insert100{\\measure x}\\insert100{\\measure x}\\insert100{\\measure x}}\n\
+         \\setbox1\\vbox{\\noindent\\f x\\vadjust{\\measure x}\\vadjust pre{\\measure x}\\par}\\end\n",
+        &[("cmr10.tfm", tfm)],
+    );
+    assert!(stat(&s, "hits") >= 3, "{s}");
+}
+
+#[test]
 fn form_references_are_part_of_the_key() {
     // \pdfrefxform of an existing form (a pgf shading's): the node copies
     // the form's dimensions, so the form joins the key; another form is
@@ -392,6 +533,37 @@ fn lastskip_glue_and_local_groups() {
          \\one\\one\\one\\end\n",
     );
     assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn changes_a_call_makes_to_its_list_in_place() {
+    // (lane AUDIT-GROUPS, #2266) commands that change the call's list
+    // without appending to it: `\\over` on an empty math list sets
+    // `incompleat_noad` (tex.web §1181); `\\limits` sets the tail op
+    // noad's subtype (§1159); `^` fills the tail noad's script, with a
+    // group's list at its `}` (§1176, §1186); a letter `\\nullfont` lacks
+    // sets `space_factor` (§1034), in a box and in a paragraph. On main a
+    // replay left them all as they were: the math calls are refused now,
+    // and the space factor is replayed. (INITEX has no math fonts, so each
+    // formula is an error; the empty paragraph after them sets the error
+    // count back to 0, without which no call is recorded: BOX-MEMO.md §17)
+    let s = check(
+        "in-place",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\catcode`\\^=7 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0\n\
+         \\def\\measure#1{\\begingroup\\setbox0\\hbox{\\vrule width 2pt}\\global\\dimen1=\\wd0 \\endgroup#1}\n\
+         \\def\\m#1{\\setbox1\\hbox{$#1\\showlists$}}\n\
+         \\m{\\measure\\over}\\m{\\measure\\over}\\m{\\measure\\over}\n\
+         \\m{\\mathop{x}\\measure\\limits}\\m{\\mathop{x}\\measure\\limits}\\m{\\mathop{x}\\measure\\limits}\n\
+         \\m{x\\measure{^y}}\\m{x\\measure{^y}}\\m{x\\measure{^y}}\n\
+         \\m{x\\measure{^{yy}}}\\m{x\\measure{^{yy}}}\\m{x\\measure{^{yy}}}\\noindent\\par\n\
+         \\def\\h{\\setbox1\\hbox{\\spacefactor=1234 \\measure A\\message{[\\the\\spacefactor]}}}\n\
+         \\h\\h\\h\n\
+         \\def\\p{\\setbox1\\vbox{\\noindent\\spacefactor=1234 \\measure A\\message{[\\the\\spacefactor]}}}\n\
+         \\p\\p\\p\\end\n",
+    );
+    // (the space factor's calls replay, in the box and in the paragraph)
+    assert!(stat(&s, "hits") >= 4, "{s}");
 }
 
 #[test]
@@ -671,6 +843,25 @@ fn boxes_set_at_the_calls_level_replay() {
 }
 
 #[test]
+fn a_call_whose_command_reads_a_parameter_after_it_never_replays() {
+    // (lane AUDIT-MATH) a body ending in `\\let#1= ` (expl3's
+    // `\\cs_set_eq:NN`) leaves `\\let` to read its source after the call:
+    // here a parameter of the macro the call is in, whose `out_param`
+    // pushes the argument's list at the level the body had. Before, the
+    // recording did not see the read past it and kept `a`; the next call
+    // replayed `\\let\\x=a` and left `b` to be typeset
+    let s = check(
+        "read-past-param",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure#1{\\let#1= }\\def\\caller#1{\\measure\\x#1}\n\
+         \\def\\show{\\message{[\\meaning\\x]}\\let\\x\\relax}\\let\\x\\relax\n\
+         \\caller a\\show\\caller b\\show\\caller c\\show\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert_eq!(stat(&s, "Level"), 1, "{s}");
+}
+
+#[test]
 fn boxes_at_the_calls_level_not_its_own_never_replay() {
     // a box left at the call's level that is not the call's alone: one
     // moved out of a register it did not make (`\\box9`, a hole), one whose
@@ -688,6 +879,24 @@ fn boxes_at_the_calls_level_not_its_own_never_replay() {
          \\def\\one{\\setbox1\\hbox{\\measure{1pt}\\showbox8 }\\showbox1 }\n\
          \\one\\one\\one\n\
          \\def\\measure#1{\\setbox8\\hbox{\\kern#1}\\box8 }\n\
+         \\one\\one\\one\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
+fn a_call_that_ends_its_paragraph_never_replays() {
+    // (lane AUDIT-GROUPS, #2268) `\\par\\noindent` in a call made in an
+    // empty paragraph: `end_graf` pops the paragraph and frees its head,
+    // which the next paragraph's `push_nest` takes back from `get_avail`,
+    // so the end check found the same list; the `\\parskip` glue went to
+    // the enclosing `\\vbox`. On main a replay dropped it
+    let s = check(
+        "repar",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0 \\parskip=3pt\n\
+         \\def\\measure{\\par\\noindent}\n\
+         \\def\\one{\\setbox1\\vbox{\\hrule\\noindent\\measure\\vrule width 1pt\\par}\\showbox1 }\n\
          \\one\\one\\one\\end\n",
     );
     assert_eq!(stat(&s, "hits"), 0, "{s}");
@@ -871,6 +1080,26 @@ fn a_replayed_paragraph_in_another_language_matches_the_normal_path() {
 }
 
 #[test]
+fn a_callers_parameter_read_past_the_call_is_not_the_calls() {
+    // (#2198) `\\count1=5` reads on past the body for more digits. The
+    // `#1` after `\\measure` in the caller pushes the caller's argument at
+    // the input level the body had, so its `7` and `\\relax` looked like the
+    // call's own. They are not in its key: once the argument is `8\\relax`
+    // the count is 58, not the recorded 57. Such a read is past the call
+    // and abandons the recording
+    let s = check(
+        "caller-param",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure{\\global\\count1=5}\\def\\caller#1{\\measure#1}\n\
+         \\def\\show{\\message{[\\the\\count1]}}\n\
+         \\caller{7\\relax}\\show\\caller{7\\relax}\\show\\caller{7\\relax}\\show\n\
+         \\caller{8\\relax}\\show\\caller{8\\relax}\\show\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert!(stat(&s, "Level") >= 1, "{s}");
+}
+
+#[test]
 fn whatsits_of_a_call_act_at_its_shipout() {
     // (lane AUDIT-WHATSIT) the shipout-time whatsits a recorded call
     // leaves, replayed: a `\\write` and a `\\special shipout` /
@@ -1047,6 +1276,25 @@ fn hyphenation_exceptions_are_part_of_the_key() {
     assert!(stat(&s, "hits") >= 2, "{s}");
 }
 
+#[test]
+fn calls_in_a_nested_alignment_compare_the_outer_preamble_by_words() {
+    // (lane AUDIT-MATH) an alignment in a cell of another (amsmath's
+    // `pmatrix` in `align`) saves the outer preamble on the alignment
+    // stack; its alignrecords' `info` is no node type, and the full
+    // verifier walked it as a node list ("unknown node type 76") for
+    // every call replayed in the inner alignment
+    let s = check(
+        "nested-align",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\&=4 \\scrollmode\n\
+         \\def\\measure{\\dimen0=1pt\\relax}\n\
+         \\setbox1\\vbox{\\halign{#&#\\cr a&\\vbox{\\halign{#\\cr\\relax\\measure x\\cr\\relax\\measure y\\cr\
+         \\relax\\measure z\\cr}}\\cr}}\n\
+         \\setbox1\\vbox{\\halign{#\\cr\\vbox{\\halign{#&#\\cr\\relax\\measure x&\\relax\\measure y\\cr\
+         \\relax\\measure z&w\\cr}}\\cr}}\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 4, "{s}");
+}
+
 /// e-TeX's penalty arrays are K2 values kept by content, not by pointer
 /// (BOX-MEMO.md §3): `\clubpenalties` set three times, the third array is
 /// allocated where the first one was freed, and a call that breaks a
@@ -1111,4 +1359,27 @@ fn a_control_sequence_skipped_by_a_false_conditional_is_in_the_key() {
     // (review of #2153) calls 2 and 3 replay, and call 4 misses: without
     // this the test passes with nothing replayed
     assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
+#[test]
+fn a_meaning_from_before_the_call_read_after_its_groups_is_in_the_key() {
+    // (x-review on #2064) `\x` is assigned in the call's groups, read as a
+    // token while it holds what it held before the call, then assigned
+    // again; after the outer `\endgroup` the call tests what `\x` held
+    // before it. That meaning was never keyed: the second call, with `\x`
+    // another macro, replayed `[R]` where TeX Live 2026 `pdftex -ini -etex`
+    // prints `[R] [M]`
+    let (s, log) = check_log(
+        "pre-token-read",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure#1{\\begingroup\\def\\x{A}\\begingroup\\let\\x\\relax\\def\\tmp{\\x}\\endgroup\
+         \\def\\x{B}\\endgroup\\ifx\\x\\relax\\gdef\\out{R}\\else\\gdef\\out{M}\\fi\
+         \\begingroup\\setbox0\\hbox{\\vrule width #1}\\global\\dimen1=\\wd0 \\endgroup}\n\
+         \\let\\x\\relax \\measure{1pt}\\message{[\\out]}\\def\\x{Z}\\measure{1pt}\\message{[\\out]}\n\
+         \\let\\x\\relax \\measure{1pt}\\message{[\\out]}\\end\n",
+        &[],
+    );
+    assert!(log.contains("[R] [M] [R]"), "{log}");
+    // the third call, `\x` from before the call `\relax` again, is the first's
+    assert_eq!(stat(&s, "hits"), 1, "{s}");
 }

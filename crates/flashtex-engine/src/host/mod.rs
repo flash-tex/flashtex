@@ -38,6 +38,7 @@ pub mod s0cache;
 pub mod s0write;
 pub mod s1;
 pub mod server;
+pub mod settled;
 pub mod tools;
 
 use crate::arena::{CheckpointId, CHUNK_BYTES};
@@ -489,9 +490,18 @@ impl Key {
             if again != *found {
                 return Err(format!("looking up {name} finds another file now"));
             }
-            covered &= deps
+            let uncovered = deps
                 .iter()
-                .all(|(d, _)| self.dirs.iter().any(|(x, _)| x == d));
+                .find(|(d, _)| !self.dirs.iter().any(|(x, _)| x == d));
+            // (the first only: the signatures stay from then on)
+            if let (true, Some((d, _))) = (covered, uncovered) {
+                if std::env::var_os("FLASHTEX_FSWATCH_DEBUG").is_some() {
+                    eprintln!(
+                        "[fswatch] key lookup {name} depends on {d:?}, which the key does not watch"
+                    );
+                }
+            }
+            covered &= uncovered.is_none();
         }
         if !dirs_same && covered && now.iter().all(Option::is_some) {
             fresh.dirs = Some(now.into_iter().flatten().collect());
@@ -1050,6 +1060,9 @@ impl Session {
     pub fn open_s0(o: RunOptions, path: &str) -> Result<(Session, OpenReport), String> {
         let mut s: Option<Session> = None;
         let (g, s0, rep) = read_s0(path, &mut |key| {
+            // (the signatures a check took once the output directory
+            // settled: `settled`)
+            settled::apply(&settled::path_for(std::path::Path::new(path)), key);
             let t = Session::new(o.clone(), Some(key.clock));
             // (first: the cheapest, and it names what changed)
             key.check_config()?;
@@ -1316,6 +1329,9 @@ impl S0Image {
         let mut pages: Vec<u32> = present.iter().map(|&c| c / per).collect();
         pages.dedup();
         pages.enc(&mut head);
+        // What the file holds, by hash (`data_hash`): an S1 written over
+        // this file names it so (`s1::Head::s0_data`; lane REVIEW).
+        data_hash(&present, &data).enc(&mut head);
         let data_off = (8 + head.len()).next_multiple_of(S0_PAGE) as u64;
         use std::io::Write;
         // (a name of this writer's own, the process's and the time's: a
@@ -1395,6 +1411,19 @@ impl S0Image {
     }
 }
 
+/// The hash of an S₀ (or S₁) file's chunks: the list of those present and
+/// every chunk's bytes as the image holds them. Two files with one key and
+/// other bytes (a same-key S₀ written again: a preamble edit and its
+/// revert, PREAMBLE-FAST's retake) have other hashes.
+pub(crate) fn data_hash(present: &[u32], data: &[u8]) -> [u64; 2] {
+    let mut b = vec![];
+    present.to_vec().enc(&mut b);
+    let h = crate::persist::hash128(data);
+    b.extend_from_slice(&h[0].to_le_bytes());
+    b.extend_from_slice(&h[1].to_le_bytes());
+    crate::persist::hash128(&b)
+}
+
 /// Remove the temporary files of `path`'s writers that died before
 /// renaming them (`S0Image::write`'s `PATH.PID.NANOS.K.tmp`): a host killed
 /// or cut off at exit with a save pending, a crash, a reboot. Each is a
@@ -1461,7 +1490,7 @@ pub(crate) fn remove_dead_tmps(path: &str) {
 /// report's `config_s` and `validate_s`.
 pub fn read_s0(
     path: &str,
-    prepare: &mut dyn FnMut(&Key) -> Result<(), String>,
+    prepare: &mut dyn FnMut(&mut Key) -> Result<(), String>,
 ) -> Result<(Box<Globals>, S0, OpenReport), String> {
     {
         let t0 = Instant::now();
@@ -1474,7 +1503,7 @@ pub fn read_s0(
         if Vec::<u8>::dec(&mut r)? != MAGIC {
             return Err("not an S0 file".into());
         }
-        let key = Key::dec(&mut r)?;
+        let mut key = Key::dec(&mut r)?;
         if key.build != engine_build() {
             return Err("S0 was saved by another engine build".into());
         }
@@ -1492,6 +1521,7 @@ pub fn read_s0(
         let forms = Vec::<crate::displaylist::KeptForm>::dec(&mut r)?;
         let present = Vec::<u32>::dec(&mut r)?;
         let pages = Vec::<u32>::dec(&mut r)?;
+        <[u64; 2]>::dec(&mut r)?;
         let data_off = (8 + hlen).next_multiple_of(S0_PAGE);
         let per = S0_PAGE / CHUNK_BYTES;
         if bytes.len() < data_off + pages.len() * S0_PAGE {
@@ -1515,7 +1545,7 @@ pub fn read_s0(
         let t_header = t0.elapsed().as_secs_f64();
 
         let tc = Instant::now();
-        prepare(&key)?;
+        prepare(&mut key)?;
         let config_s = tc.elapsed().as_secs_f64();
         let validate_s = 0.0;
 
@@ -1543,6 +1573,8 @@ pub fn read_s0(
             }
         }
         g.fill_scalars();
+        // (its version words are its writer's: `boxmemo::opened`)
+        crate::boxmemo::opened(&mut g);
         let load_s = t2.elapsed().as_secs_f64();
 
         let t3 = Instant::now();
@@ -1590,8 +1622,9 @@ pub fn read_s0(
 // page-aligned, `S0_PAGE`; v6: the key's stat signatures hold the change
 // time, `StatSig::ctime_ns`; v7: the records hold READ-TRACK's counts,
 // `crate::dormant::Dorm`; v8: the forms the preamble wrote,
-// `displaylist::KeptForm`)
-const MAGIC: &[u8] = b"flashtex S0 v9";
+// `displaylist::KeptForm`; v9: the configuration, `Key::config` (#2058);
+// v10: the hash of the chunks, `data_hash`)
+const MAGIC: &[u8] = b"flashtex S0 v10";
 
 /// The granule of S₀'s pages in the file (v5): Apple silicon's page, which
 /// every supported system's page size divides (4 KB elsewhere).

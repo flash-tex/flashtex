@@ -53,6 +53,9 @@ pub enum Format {
     /// `graphic/figure` (`kpse_pict_format`): the XeTeX-derived engine's
     /// `\\XeTeXpicfile` and `\\XeTeXpdffile` (crates/flashtex-xetex).
     Pict,
+    /// `cmap files` (`CMAPFONTS`): PostScript CMaps, for xdvipdfmx's
+    /// `pdf:tounicode` special (crates/flashtex-xetex).
+    Cmap,
 }
 
 impl Format {
@@ -76,6 +79,7 @@ impl Format {
             Format::Sfd => "subfont definition files",
             Format::Ist => "ist",
             Format::Pict => "graphic/figure",
+            Format::Cmap => "cmap files",
         }
     }
 
@@ -99,6 +103,7 @@ impl Format {
             Format::Sfd,
             Format::Ist,
             Format::Pict,
+            Format::Cmap,
         ]
     }
 
@@ -220,6 +225,12 @@ pub struct LookupDirs {
     /// under `tries`: the deepest existing directory on the way to a
     /// directory searched that does not exist (`D/sub` for `sub/name`).
     pub above: Vec<String>,
+    /// Directories an ls-R database lists under a name kpathsea tries
+    /// (`tex/latex/xkeyval/` as `xkeyval`): passed over, they decide the
+    /// answer while none becomes a readable file, which no listing the
+    /// lookup watches shows (`system::note_lookup` watches each as a
+    /// `DEP_READABLE` entry).
+    pub db_dirs: Vec<String>,
 }
 
 impl LookupDirs {
@@ -717,12 +728,23 @@ mod kpse {
         fn flashtex_kpse_format_path(k: *mut c_void, format: c_int) -> *const c_char;
         fn flashtex_kpse_has_alias(k: *mut c_void, name: *const c_char) -> c_int;
         fn flashtex_kpse_readable(k: *mut c_void, path: *const c_char) -> c_int;
-        fn flashtex_kpse_db_hazard(k: *mut c_void, format: c_int, name: *const c_char) -> c_int;
+        fn flashtex_kpse_db_hazard(
+            k: *mut c_void,
+            format: c_int,
+            name: *const c_char,
+            dirs: *mut *mut *mut c_char,
+        ) -> c_int;
         fn flashtex_kpse_search_dirs(
             k: *mut c_void,
             format: c_int,
             found: *const c_char,
         ) -> *mut *mut c_char;
+        #[cfg(unix)]
+        fn flashtex_casefold_probe(
+            k: *mut c_void,
+            name: *const c_char,
+            absent: *mut c_int,
+        ) -> c_int;
     }
 
     /// TeX Live's kpathsea, vendored and linked (third_party/kpathsea).
@@ -1260,6 +1282,22 @@ mod kpse {
             (MEMO_HITS.load(Relaxed), MEMO_MISSES.load(Relaxed))
         }
 
+        /// kpathsea's case-insensitive search for `path` (pathsearch.c's
+        /// `casefold_readable_file`, which a search runs in a directory on
+        /// disk where the name is not found as is): whether it is known to
+        /// find nothing without listing the directory (`casefold_absent`),
+        /// and whether it gives the same as by listing. For the tests.
+        #[doc(hidden)]
+        #[cfg(unix)]
+        pub fn casefold_probe(&self, path: &str) -> (bool, bool) {
+            let c = CString::new(path).expect("no NUL");
+            let mut absent: c_int = 0;
+            // SAFETY: the live instance, a NUL-terminated string, an out
+            // parameter the call sets.
+            let same = unsafe { flashtex_casefold_probe(self.k, c.as_ptr(), &mut absent) };
+            (absent != 0, same != 0)
+        }
+
         /// How many `lookup_dirs` a memo entry answered, in this process.
         pub fn deps_hits() -> u64 {
             DEPS_HITS.load(std::sync::atomic::Ordering::Relaxed)
@@ -1431,7 +1469,10 @@ mod kpse {
             if unsafe { flashtex_kpse_has_alias(self.k, n.as_ptr()) } != 0 {
                 return Err("a fontmap alias");
             }
-            if unsafe { flashtex_kpse_db_hazard(self.k, f, n.as_ptr()) } != 0 {
+            // (a directory the ls-R lists under the name counts too: the
+            // memo watches no file for becoming readable)
+            if unsafe { flashtex_kpse_db_hazard(self.k, f, n.as_ptr(), std::ptr::null_mut()) } != 0
+            {
                 return Err("an ls-R entry under the name is not on disk, or has an alias");
             }
             let cwd = crate::os::cwd().map_err(|_| "no working directory")?;
@@ -1527,13 +1568,16 @@ mod kpse {
             if unsafe { flashtex_kpse_has_alias(self.k, n.as_ptr()) } != 0 {
                 return Err("a fontmap alias");
             }
-            if unsafe { flashtex_kpse_db_hazard(self.k, f, b.as_ptr()) } != 0 {
+            let mut db_dirs: *mut *mut c_char = std::ptr::null_mut();
+            if unsafe { flashtex_kpse_db_hazard(self.k, f, b.as_ptr(), &mut db_dirs) } != 0 {
                 return Err("an ls-R entry under the name is not on disk, or has an alias");
             }
+            let db_dirs = self.list(db_dirs).unwrap_or_default();
             let mut out = LookupDirs {
                 tries: self
                     .list(unsafe { flashtex_kpse_try_names(self.k, f, b.as_ptr()) })
                     .unwrap_or_default(),
+                db_dirs,
                 ..LookupDirs::default()
             };
             if super::kpse_absolute(name) {
@@ -2017,6 +2061,51 @@ mod tests {
         r.set_make_tex_discard_errors(false);
         assert!(!r.make_tex_discard_errors(), "the instance, set again");
         assert!(!super::kpathsea_make_tex_discard_errors(), "the next one");
+    }
+
+    /// kpathsea's case-insensitive search (pathsearch.c) knows it finds
+    /// nothing, without listing the directory, only where listing finds
+    /// nothing; and on a case-insensitive volume (macOS's default APFS), it
+    /// knows so for an ASCII name with no entry under it in any case.
+    #[cfg(all(feature = "kpathsea", unix))]
+    #[test]
+    fn casefold_search_skips_the_listing_only_where_it_finds_nothing() {
+        use super::{FileResolver, Format, KpathseaResolver};
+        let Some(bin) = super::find_texlive_bin() else {
+            return;
+        };
+        let mut r = KpathseaResolver::for_texlive(&bin, "pdflatex", "pdftex");
+        let _ = r.find("plain.tex", Format::Tex); // (the instance started)
+        let d = std::env::temp_dir().join(format!("flashtex-casefold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("Sub.sty")).unwrap();
+        std::fs::write(d.join("Exact.sty"), "").unwrap();
+        std::fs::write(d.join("caf\u{e9}.sty"), "").unwrap();
+        std::os::unix::fs::symlink(d.join("nowhere"), d.join("Dangling.sty")).unwrap();
+        let ci = std::fs::metadata(d.join("EXACT.STY")).is_ok();
+        let at = |n: &str| format!("{}/{n}", d.display());
+        for (name, absent_on_ci) in [
+            ("absent.sty", true),
+            ("ABSENT.sty", true),
+            ("exact.sty", false),
+            ("Exact.sty", false),
+            ("sub.sty", false),
+            ("dangling.sty", false),
+            ("Dangling.sty", false),
+            ("caf\u{e9}.sty", false),
+            ("CAF\u{c9}.sty", false),
+            ("nothing-\u{e9}.sty", false),
+            ("missing-dir/absent.sty", false),
+        ] {
+            let (absent, same) = r.casefold_probe(&at(name));
+            assert!(same, "{name}: the same as by listing");
+            if cfg!(target_os = "macos") && ci {
+                assert_eq!(absent, absent_on_ci, "{name}: known absent");
+            } else if !cfg!(target_os = "macos") {
+                assert!(!absent, "{name}: listed off macOS");
+            }
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// kpathsea's `kpathsea_absolute_p (kpse, name, true)` with `DOSISH`
