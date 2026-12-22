@@ -784,6 +784,119 @@ fn a_changed_file_a_command_rewrote_is_not_kept_from_the_old_run() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A `latexminted` run whose inputs repeat is replayed from its record
+/// (`shellmemo`): the files it wrote and removed, its exit status, without
+/// starting it. minted 3 runs `latexminted config` and `cleanconfig` at a
+/// document's first `minted` block; an edit before that block restarts the
+/// run before both, and they ran again live (about 200 ms each) on
+/// exactly the same inputs. A stand-in `latexminted` on `PATH` that does
+/// what those two do with minted's files, and counts its runs, shows the
+/// edit before the commands runs none of them, and an edit of what they
+/// read runs both, with the new result.
+#[test]
+fn a_latexminted_run_whose_inputs_repeat_is_replayed() {
+    if tex_bin().is_none() || cfg!(windows) {
+        eprintln!("skipped: no TeX Live (or no POSIX shell)");
+        return;
+    }
+    let d = scratch("replay");
+    // (outside the project: the stand-in's own log is no file of its)
+    let bin = common::fresh_dir("flashtex-tools-replay-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    // (nor beside it: the program's directory is part of its state)
+    let logs = common::fresh_dir("flashtex-tools-replay-log");
+    let runs = logs.join("runs.log");
+    let fake = bin.join("latexminted");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nd=\"${{TEXMF_OUTPUT_DIRECTORY:-.}}\"\n\
+             [ -f '{0}' ] || echo other > \"$d/_other.data.minted\"\n\
+             echo \"$1\" >> '{0}'\n\
+             case \"$1\" in\n\
+             config) {{ printf '\\\\def\\\\toolsaid{{'; cat \"$d/_$4.data.minted\"; printf '}}'; }} \
+             > \"$d/_$4.config.minted\"; rm -f \"$d/_$4.data.minted\";;\n\
+             cleanconfig) rm -f \"$d/_$4.config.minted\";;\nesac\n",
+            runs.display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let host = start_host_env("replay", &[], &[("PATH", &path)]);
+    let doc = "\\documentclass{article}\n\\begin{document}\n\
+               Page one.\n\
+               \\immediate\\openout9=_abc.data.minted\n\
+               \\immediate\\write9{data one}\n\
+               \\immediate\\closeout9\n\
+               \\immediate\\write18{latexminted config --timestamp 1 abc}\n\
+               \\input{_abc.config.minted}\n\
+               \\immediate\\write18{latexminted cleanconfig --timestamp 1 abc}\n\
+               \\immediate\\openout8=said.txt\\immediate\\write8{\\toolsaid}\\immediate\\closeout8\n\
+               \\newpage Page two.\n\\newpage Page three.\n\\end{document}\n";
+    std::fs::write(d.join("main.tex"), doc).unwrap();
+    let count = || {
+        std::fs::read_to_string(&runs)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let said = || std::fs::read_to_string(d.join("out/said.txt")).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut r = req(1, &d, "auto");
+    r.shell_escape = "on".into();
+    cycle(&mut c, &r);
+    let first = count();
+    assert!(first >= 2, "{first} runs");
+    assert_eq!(said().trim(), "data one");
+    // Another job sharing the output directory wrote its own minted file
+    // while the first run ran (the stand-in's first run does it), and
+    // removes it: no replay may put it back.
+    std::fs::remove_file(d.join("out/_other.data.minted")).unwrap();
+    let mut text = doc.to_string();
+    for (id, at, insert, live) in [
+        // (the first run, which saw the other job's write, is not kept)
+        (2, "Page one.", "Less ", None),
+        (3, "Page one.", "Even ", Some(0)),
+        (4, "data one", "new ", Some(2)),
+        (5, "Page one.", "More ", Some(0)),
+    ] {
+        let mut r = req(id, &d, "auto");
+        r.shell_escape = "on".into();
+        let e = Edit {
+            path: "main.tex".into(),
+            offset: text.find(at).unwrap() as u64,
+            delete: 0,
+            insert: insert.into(),
+        };
+        apply(&mut text, &e);
+        r.edits = vec![e];
+        let before = count();
+        cycle(&mut c, &r);
+        if let Some(live) = live {
+            assert_eq!(count() - before, live, "edit {insert:?}: live runs");
+        }
+        assert!(
+            !d.join("out/_other.data.minted").exists(),
+            "edit {insert:?}"
+        );
+        let want = if id >= 4 { "new data one" } else { "data one" };
+        assert_eq!(said().trim(), want, "edit {insert:?}");
+        assert!(!d.join("out/_abc.data.minted").exists());
+        assert!(!d.join("out/_abc.config.minted").exists());
+    }
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&bin);
+    let _ = std::fs::remove_dir_all(&logs);
+}
+
 /// The stress document: two tables of contents (LaTeX opens the `.toc`
 /// twice, issue #1294), sections with labels, references and citations
 /// over a dozen pages, and a bibliography bibtex makes.

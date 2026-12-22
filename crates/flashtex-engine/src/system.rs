@@ -2841,10 +2841,9 @@ pub fn runsystem(cmd: &[u8]) -> i32 {
         let before = recording_reads().then(|| command_scene(true));
         let status = match in_process_tool(&safecmd, allow == 2) {
             Some(status) => status,
-            None => shell_command(&safecmd)
-                .status()
-                .map(|s| s.code().unwrap_or(-1))
-                .unwrap_or(127),
+            // (a kept `latexminted` run whose inputs repeat is replayed
+            // from its record: `crate::shellmemo`)
+            None => crate::shellmemo::shell_status(&safecmd),
         };
         if let Some(before) = before {
             note_command_changes(at, before);
