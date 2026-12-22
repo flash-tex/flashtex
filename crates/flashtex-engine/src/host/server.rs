@@ -205,19 +205,25 @@ pub(crate) struct Conn {
     /// The client accepted `pattern`: it gets FILL_PATTERN; without it, a
     /// stream with one comes INCOMPLETE (spec §4.11).
     pub pattern: bool,
+    /// The client accepted `line-state`: it gets LINE_STATE; without it, a
+    /// stream with one comes INCOMPLETE (spec §11.4).
+    pub line_state: bool,
 }
 
 impl Conn {
     /// The capability-gated items the client accepted, as
     /// `FLASHTEX_DISPLAY_LIST_ACCEPT` lists them for an export's engine.
     fn accepts(&self) -> String {
-        use flashtex_display_list::accept::{ALPHA, FORM_STATE, PATTERN, SHADING, SOFT_MASK};
+        use flashtex_display_list::accept::{
+            ALPHA, FORM_STATE, LINE_STATE, PATTERN, SHADING, SOFT_MASK,
+        };
         [
             (self.shading, SHADING),
             (self.form_state, FORM_STATE),
             (self.alpha, ALPHA),
             (self.soft_mask, SOFT_MASK),
             (self.pattern, PATTERN),
+            (self.line_state, LINE_STATE),
         ]
         .iter()
         .filter(|x| x.0)
@@ -845,6 +851,9 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     // FILL_PATTERN (pgf's patterns) for a client that accepts it (spec
     // §4.11).
     flashtex_display_list::accept::PATTERN,
+    // LINE_STATE (stroked glyphs' pen) for a client that accepts it (spec
+    // §11.4).
+    flashtex_display_list::accept::LINE_STATE,
 ];
 
 fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
@@ -864,6 +873,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
     let alpha;
     let soft_mask;
     let pattern;
+    let line_state;
     let profile;
     let minor = match read_frame(&mut r) {
         Ok(Some((k, body))) if k == kind::C_HELLO => {
@@ -914,6 +924,10 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
             pattern = j.get("accept").and_then(Json::as_array).is_some_and(|a| {
                 a.iter()
                     .any(|x| x.as_str() == Some(flashtex_display_list::accept::PATTERN))
+            });
+            line_state = j.get("accept").and_then(Json::as_array).is_some_and(|a| {
+                a.iter()
+                    .any(|x| x.as_str() == Some(flashtex_display_list::accept::LINE_STATE))
             });
             // A mode the host does not know is ignored, as unknown names are
             // (the host's own then stays, and its HELLO says which).
@@ -969,6 +983,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
         alpha,
         soft_mask,
         pattern,
+        line_state,
     });
     if let Some(p) = profile {
         let _ = tx.send(Req::Profile {

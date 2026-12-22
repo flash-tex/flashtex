@@ -680,6 +680,9 @@ pub fn init_from_env() {
         pattern: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
             parse_font_formats(&s).contains(flashtex_display_list::accept::PATTERN)
         }),
+        line_state: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
+            parse_font_formats(&s).contains(flashtex_display_list::accept::LINE_STATE)
+        }),
         ..Peer::default()
     };
     init_with_sink(Box::new(StreamSink { w: Some(w), peer }));
@@ -807,6 +810,9 @@ pub struct Peer {
     /// The reader accepts `pattern` (spec §4.11); without it, FILL_PATTERN
     /// items are sent UNSUPPORTED (`fill colour space`), INCOMPLETE.
     pub pattern: bool,
+    /// The reader accepts `line-state` (spec §11.4); without it, LINE_STATE
+    /// items are sent UNSUPPORTED, INCOMPLETE.
+    pub line_state: bool,
     /// The number of `State::span_shifts` this reader's spans account for.
     shift_seq: u64,
 }
@@ -869,8 +875,8 @@ impl Peer {
         // capability the reader lacks adapts the body in turn: what it does
         // not accept is UNSUPPORTED in what it gets)
         use flashtex_display_list::page::{
-            without_alpha, without_form_state, without_patterns, without_shadings,
-            without_soft_masks,
+            without_alpha, without_form_state, without_line_state, without_patterns,
+            without_shadings, without_soft_masks,
         };
         type Strip = fn(StreamKind, &[u8]) -> Option<Vec<u8>>;
         let plain = e.body.bytes();
@@ -880,6 +886,7 @@ impl Peer {
             (self.alpha, without_alpha),
             (self.soft_mask, without_soft_masks),
             (self.pattern, without_patterns),
+            (self.line_state, without_line_state),
             (self.form_state, |_, b| without_form_state(b)),
         ] {
             if !ok {

@@ -148,6 +148,9 @@ length 0, is a corrupt stream: the reader stops (§7).
   for a client that accepts it; no minor number.
 - **`pattern`** (2026-12-13, lane pv-cover): the FILL_PATTERN item
   (§4.11), for a client that accepts it; no minor number.
+- **`line-state`** from the LaTeX host (2026-12-13, lane pv-cover): the
+  3.3 LINE_STATE item (§11.4) for a client that accepts it alone, as
+  `alpha` is; no minor number.
 - **`progress-v1`** (2026-10-03): the `PROGRESS` heartbeat (§6.8),
   capability-gated like `diag-v1`, so it needs no minor number: a client
   that does not accept it sees nothing new.
@@ -972,7 +975,8 @@ The host answers with its own `HELLO`, or with `ERROR` `{"code":
 A client may add `"accept": [...]` to its `HELLO`: the optional message
 families it wants, of those the host lists in `capabilities` (`diag-v1`,
 §6.7; `progress-v1`, §6.8; `span-shift-v1`, §5.3.1; `shading`, §4.8;
-`alpha`, §4.9; `soft-mask`, §4.10; `pattern`, §4.11; 3.3's
+`alpha`, §4.9; `soft-mask`, §4.10; `pattern`, §4.11; `line-state`,
+§11.4; 3.3's
 features, §11.7). The host ignores names
 it does not know.
 
@@ -1947,6 +1951,23 @@ multiplied by `s`; the cap, join and miter limit are unchanged. A client
 strokes the glyph's outline, mapped by the glyph matrix, with that pen in
 stream space. Under a CTM that is not a similarity (a non-uniform scale, a
 skew) the pen is no circle and has no one width: the page is INCOMPLETE.
+
+The LaTeX host sends LINE_STATE too (pdfrender's and bookcover's outlined
+text: `1 j 1 J 1 Tr 1.99252 w` under a scale), to a client that lists
+`line-state` in `accept`, 3.3 or not, as for `alpha` (§4.9). It reads
+the CTM as the viewer does (the ORIGINS reading, §4.2) and sends a pen
+only before stroked glyphs whose pen differs from the one the client has;
+a FORM starts with a new graphics state's. It sends only an undashed pen
+of width above 0 under a CTM whose linear part is a scale turned by a
+multiple of 90°, `[s 0 0 ±s]` or `[0 s ±s 0]`: Core Graphics dashes a
+PDF's stroked text otherwise than a context's stroked glyphs (up to 835 px
+apart in the Mac preview's test), and strokes it under other turns up to 9
+levels apart, so such pages stay INCOMPLETE. A client that does not accept `line-state` gets each
+LINE_STATE as an UNSUPPORTED item, the stream INCOMPLETE, as before. The
+Mac preview strokes with the pen in the stream's space (measured: 0 px
+apart from Core Graphics' rendering of the PDF at 1, 2, 2.86 and 4 px/pt
+for round, bevel and miter pens, mode 1 and 2, upright and a quarter
+turned).
 
 ### 11.5 Images from bytes and PDF islands (E5, E6; produced)
 

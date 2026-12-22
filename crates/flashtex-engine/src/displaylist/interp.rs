@@ -245,6 +245,9 @@ struct GState {
     told_fill: Col,
     told_stroke: Col,
     told_tr: u8,
+    /// The pen stroked glyphs are drawn with that the client has been told
+    /// (LINE_STATE, spec §11.4): a new graphics state's until one is sent.
+    told_pen: Stroke,
     /// `ca` and `CA`, and what the client has been told of them.
     fill_alpha: f64,
     stroke_alpha: f64,
@@ -281,6 +284,7 @@ impl GState {
             told_fill: Col::black(),
             told_stroke: Col::black(),
             told_tr: 0,
+            told_pen: default_pen(),
             fill_alpha: 1.0,
             stroke_alpha: 1.0,
             told_fill_alpha: 1.0,
@@ -525,6 +529,19 @@ fn is_ws(c: u8) -> bool {
 /// position rounds, differs from it by a few ulps; at a pixel edge those
 /// ulps decide a pixel, so the preview draws this one.
 type F6 = [f64; 6];
+
+/// The pen a client strokes glyphs with until a LINE_STATE (spec §11.4): a
+/// new graphics state's, in stream space.
+fn default_pen() -> Stroke {
+    Stroke {
+        width: 1.0,
+        cap: 0,
+        join: 0,
+        miter: 10.0,
+        dash: vec![],
+        phase: 0.0,
+    }
+}
 
 const F6_IDENTITY: F6 = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
@@ -1606,6 +1623,38 @@ impl<'a, E: Env> Interp<'a, E> {
 
     /// The pen is a new graphics state's (width 1, miter joins, miter limit
     /// 10, no dash) under a CTM without scaling or rotation.
+    /// The pen glyphs are stroked with, in stream space (spec §11.4): the
+    /// line state's width times the scale `s` of a CTM whose linear part is
+    /// a similarity, `s = sqrt(a·a + b·b)` in binary64 (the CTM as the
+    /// viewer reads it); the cap, join and miter limit as they are. Only an
+    /// undashed pen under a scale turned by a multiple of 90° (`[s 0 0 ±s]`,
+    /// `[0 s ±s 0]`) is sent: Core Graphics dashes a PDF's stroked text
+    /// otherwise than a context's (measured: up to 835 px apart), and
+    /// strokes it turned by other angles up to 9 levels apart; those pages
+    /// stay INCOMPLETE.
+    fn glyph_pen(&self) -> Option<Stroke> {
+        if self.plain_pen() {
+            return Some(default_pen());
+        }
+        let g = &self.gs;
+        let [a, b, c, d, _, _] = g.ctm_f;
+        let axes = (b == 0.0 && c == 0.0 && d.abs() == a.abs())
+            || (a == 0.0 && d == 0.0 && c.abs() == b.abs());
+        if !axes || !g.dash.is_empty() {
+            return None;
+        }
+        let s = (a * a + b * b).sqrt();
+        let pen = Stroke {
+            width: g.line_width.viewer_f64() * s,
+            cap: g.cap,
+            join: g.join,
+            miter: g.miter.viewer_f64(),
+            dash: g.dash.iter().map(|x| x.viewer_f64() * s).collect(),
+            phase: g.phase.viewer_f64() * s,
+        };
+        (pen.width.is_finite() && pen.width > 0.0).then_some(pen)
+    }
+
     fn plain_pen(&self) -> bool {
         let g = &self.gs;
         g.line_width == Fx::ONE
@@ -1799,13 +1848,25 @@ impl<'a, E: Env> Interp<'a, E> {
                 self.unsupported(&why);
             }
         }
-        // Stroked glyphs (Tr 1, 2) are drawn with the client's pen, which
-        // without LINE_STATE (spec §11.4) is a new graphics state's: width
-        // 1, miter joins, limit 10, no dash, in stream space. Any other pen,
-        // or a CTM that scales or turns it, cannot be expressed.
-        if matches!(self.gs.tr, 1 | 2 | TR_INHERITED) && !bytes.is_empty() && !self.plain_pen() {
-            self.set_span(offs.first().copied().unwrap_or(0));
-            self.unsupported("stroked text with a line state (LINE_STATE)");
+        // Stroked glyphs (Tr 1, 2) are drawn with the client's pen, a new
+        // graphics state's (width 1, miter joins, limit 10, no dash, in
+        // stream space) until a LINE_STATE (spec §11.4) sets another. A pen
+        // under a CTM that is not a similarity cannot be expressed. (In a
+        // FORM that inherits its mode, the pen is told as for a stroking
+        // one: the client strokes with it where it is drawn in one.)
+        if matches!(self.gs.tr, 1 | 2 | TR_INHERITED) && !bytes.is_empty() {
+            match self.glyph_pen() {
+                Some(pen) => {
+                    if pen != self.gs.told_pen {
+                        self.page.items.push(Item::LineState(pen.clone()));
+                        self.gs.told_pen = pen;
+                    }
+                }
+                None => {
+                    self.set_span(offs.first().copied().unwrap_or(0));
+                    self.unsupported("stroked text with a line state (LINE_STATE)");
+                }
+            }
         }
         let fs = self.gs.fs;
         // Nothing in the loop changes the graphics state, the font or the
@@ -3171,13 +3232,25 @@ mod tests {
         ] {
             assert!(text(pre).is_empty(), "{pre}");
         }
+        // Another undashed pen, or one an unturned scale scales, is a
+        // LINE_STATE in stream space (§11.4); dashes, a turn or any other
+        // CTM are not sent.
         for pre in [
             "1 Tr 0.3 w",
             "2 Tr 1.5 w",
             "1 Tr 1 j",
             "1 Tr 2 M",
-            "1 Tr [2 1] 0 d",
             "2 0 0 2 0 0 cm 1 Tr",
+            "2 0 0 -2 0 0 cm 1 Tr",
+            "0 -1 1 0 0 0 cm 1 Tr 1.99252 w",
+        ] {
+            assert!(text(pre).is_empty(), "{pre}");
+        }
+        for pre in [
+            "2 0 0 1 0 0 cm 1 Tr",
+            "1 0 0.5 1 0 0 cm 2 Tr",
+            "1 Tr 0 w",
+            "1 Tr [2 1] 0 d",
             "1 Tr 0.866 0.5 -0.5 0.866 0 0 cm",
         ] {
             assert_eq!(
@@ -3186,6 +3259,88 @@ mod tests {
                 "{pre}"
             );
         }
+    }
+
+    #[test]
+    fn stroked_glyphs_get_their_pen_in_stream_space() {
+        // bookcover's title: `q 1 j 1 J 1 Tr 1.99252 w` under a scale.
+        let items = |s: &str| {
+            interpret(
+                &mut TestEnv,
+                StreamKind::Page,
+                0,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+            .page
+            .items
+        };
+        let pens = |s: &str| -> Vec<Stroke> {
+            items(s)
+                .into_iter()
+                .filter_map(|i| match i {
+                    Item::LineState(p) => Some(p),
+                    _ => None,
+                })
+                .collect()
+        };
+        let s = 2.04861f64;
+        let got = pens(
+            "2.04861 0 0 2.04861 0 0 cm q 1 j 1 J 1 Tr 1.99252 w BT /F1 10 Tf 0 0 Td (o) Tj ET Q",
+        );
+        assert_eq!(
+            got,
+            vec![Stroke {
+                width: 1.99252 * s,
+                cap: 1,
+                join: 1,
+                miter: 10.0,
+                dash: vec![],
+                phase: 0.0,
+            }]
+        );
+        // Told once; back to the plain pen after RESTORE needs nothing,
+        // a plain pen after another needs it said again.
+        let got =
+            pens("1 Tr 2 w BT /F1 10 Tf 0 0 Td (o) Tj (o) Tj ET 1 w BT /F1 10 Tf 0 0 Td (o) Tj ET");
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1].width, 1.0);
+        let got =
+            pens("q 1 Tr 2 w BT /F1 10 Tf 0 0 Td (o) Tj ET Q 1 Tr BT /F1 10 Tf 0 0 Td (o) Tj ET");
+        assert_eq!(got.len(), 1);
+        // Filled glyphs need no pen.
+        assert!(pens("2 w BT /F1 10 Tf 0 0 Td (o) Tj ET").is_empty());
+        // A FORM that inherits its render mode (form-state, §4.3) tells its
+        // own pen: the client strokes with it where the form is drawn in a
+        // stroking mode, and fills, as the PDF does, where it is not.
+        let form = |s: &str| {
+            interpret(
+                &mut TestEnv,
+                StreamKind::Form,
+                0,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+        };
+        let out = form("2 w BT /F1 10 Tf 0 0 Td (o) Tj ET");
+        assert!(
+            out.page.unsupported.is_empty(),
+            "{:?}",
+            out.page.unsupported
+        );
+        assert!(out
+            .page
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::LineState(p) if p.width == 2.0)));
+        assert!(!form("[2 1] 0 d BT /F1 10 Tf 0 0 Td (o) Tj ET")
+            .page
+            .unsupported
+            .is_empty());
     }
 
     #[test]
