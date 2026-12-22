@@ -192,7 +192,7 @@ final class PanelAccessibilityTests: XCTestCase {
     /// that are being updated, project
     /// files as a folder tree, and check for updates automatically.
     /// Both assertions below print the control list when this drifts.
-    static let preferencesSwitchCount = 14
+    static let preferencesSwitchCount = 15
 
     /// The Capture conversion section (ConversionPreferencesView.swift, shown
     /// in the app's Settings after the editor sections): its AppKit-backed
@@ -218,7 +218,8 @@ final class PanelAccessibilityTests: XCTestCase {
         let window = try await host(EditorPreferencesView(preferences: prefs), title: "Editor Preferences", size: NSSize(width: 480, height: 640))
         // Pop-up, slider, size stepper, wrap switch, tab-width stepper, segmented
         // control, then the Typing switches: auto-close, completion list, spelling,
-        // relative line numbers, Vim keybindings, preview-follows-the-caret and
+        // relative line numbers, Vim keybindings, preview-follows-the-caret,
+        // highlight-the-caret's-line and
         // the two error-lens rows; then smooth fonts in preview and dim pages
         // that are being updated.
         let controls = assertControlsTakeKeyboardFocus(in: window, panel: "Settings", atLeast: 8)

@@ -355,7 +355,7 @@ def oracle_reference(doc, texbin, cache, log):
             break
         cur = harness.sha256_file(produced)
         txt = harness.read_text(logpath)
-        meta["exit"], meta["errors"] = code, ptiers.pcapture.error_count(txt)
+        meta["exit"], meta["errors"] = code, ptiers.pcapture.error_count(txt, code)
         if cur == previous and "Rerun to get" not in txt:
             meta["ok"] = True
             break
@@ -377,14 +377,16 @@ def oracle_reference(doc, texbin, cache, log):
     return (pdf if meta["ok"] else None), meta
 
 
-def run_tex_candidate(doc, engine, out_dir, trace, extra_env=None, seed=None, stream=False, timeout=None):
+def run_tex_candidate(doc, engine, out_dir, trace, extra_env=None, seed=None, stream=False, timeout=None,
+                      times=None):
     """A pdfTeX-compatible engine on a copy of the tree, run to convergence
     like the oracle; with `trace`, its last pass is the P-T1 capture
     (`stream`, `timeout`: see `pt1_plan`). `extra_env` (--engine-env)
     reaches this engine only, never the oracle; `seed` is the oracle's
-    converted figures (`tiers.GENERATED`)."""
+    converted figures (`tiers.GENERATED`), `times` the times of the files
+    the oracle's run wrote (`tiers.written_mtimes`)."""
     meta, cap, pdf = ptiers.run_tex(doc, engine, os.path.join(out_dir, "src"), trace=trace, extra_env=extra_env,
-                                    seed=seed, stream=stream, timeout=timeout)
+                                    seed=seed, stream=stream, timeout=timeout, times=times)
     # a run that compiled has its log's error count; one that stopped counts as one error at least
     errors = meta["errors"] if meta.get("ok") and "errors" in meta else (0 if meta.get("exit") == 0 else 1)
     rec = {"exit": meta.get("exit"), "timed_out": "(timeout)" in (meta.get("why") or ""),
@@ -494,12 +496,16 @@ def pt_oracle_trace(cfg, skip):
 
 def oracle_seed(doc, cfg, skip):
     """The P-T oracle's converted figures for a TeX candidate (see
-    `tiers.GENERATED`), so both engines include byte-identical files."""
+    `tiers.GENERATED`), so both engines include byte-identical files, and
+    the times of the files its run wrote (`tiers.written_mtimes`), so both
+    traced passes read the same ones: (seed or None, times)."""
     if cfg["pt"] == "off" or not cfg.get("oracle_pdftex"):
-        return None
+        return None, {}
     meta, _, _ = ptiers.oracle(doc, cfg["oracle_pdftex"], cfg["cache"], pt_oracle_trace(cfg, skip),
                                tree_hash(doc["dir"]), load_log=False)
-    return ptiers.oracle_seed(meta, cfg["cache"]) if meta.get("ok") else None
+    if not meta.get("ok"):
+        return None, {}
+    return ptiers.oracle_seed(meta, cfg["cache"]), ptiers.oracle_times(meta)
 
 
 def seeded_conversions(seed):
@@ -952,15 +958,19 @@ def same_errors(cand, ref_meta):
     compiled, so 0 and 0); with --no-halt-on-error the oracle's are recorded,
     and a document with recoverable errors passes only with the same number."""
     ref_meta = ref_meta or {}
-    return cand.get("exit") == ref_meta.get("exit", 0) and cand.get("errors") == ref_meta.get("errors", 0)
+    ref_exit = ref_meta.get("exit", 0)
+    # an exit of 0 has no errors (capture.error_count), whatever a reference
+    # cached before that rule counted in its wrapped log
+    ref_errors = 0 if ref_exit == 0 else ref_meta.get("errors", 0)
+    return cand.get("exit") == ref_exit and cand.get("errors") == ref_errors
 
 
 def score_run(doc, cfg, res, ref, out_dir, t0):
     skip = pt1_skip_reason(doc, cfg)
     stream, timeout = pt1_plan(doc, cfg, skip)
-    seed = oracle_seed(doc, cfg, skip)
+    seed, times = oracle_seed(doc, cfg, skip)
     cand = run_tex_candidate(doc, cfg["flashtex"], out_dir, trace=cfg["pt"] == "on" and not skip,
-                             extra_env=cfg["engine_env"], seed=seed, stream=stream, timeout=timeout)
+                             extra_env=cfg["engine_env"], seed=seed, stream=stream, timeout=timeout, times=times)
     cand["pt1_skipped"] = skip
     cand["seeded_conversions"] = seeded_conversions(seed)
     res["candidate"] = {k: v for k, v in cand.items() if k not in ("pdf", "capture")}

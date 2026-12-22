@@ -217,6 +217,10 @@ enum EditorNavigation {
         var symbol: Symbol
         var newName: String
         var documents: [DocumentEdits]
+        /// The planned files that were not open (read from disk), in plan
+        /// order, and the text each was planned on (#2696).
+        var unopened: [String] = []
+        var diskTexts: [String: String] = [:]
         var count: Int { documents.reduce(0) { $0 + $1.ranges.count } }
         var summary: String {
             "\(count) occurrence\(count == 1 ? "" : "s") in \(documents.count) file\(documents.count == 1 ? "" : "s")"

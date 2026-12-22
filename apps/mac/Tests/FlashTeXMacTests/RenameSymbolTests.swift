@@ -146,6 +146,46 @@ final class RenameSymbolTests: XCTestCase {
         XCTAssertEqual(m.navigationNote, "\\section has no \\newcommand/\\def definition in the project; only user-defined commands are renamed.")
     }
 
+    /// #2696: a label renamed with only some chapters open renames the
+    /// unopened chapters' `\ref`s too (they open as tabs); renaming the
+    /// open tabs alone left every other `\ref` undefined.
+    func testRenameLabelCoversUnopenedFilesOfTheIncludeTree() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rename-tree-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = [
+            "main.tex": "\\documentclass{book}\n\\begin{document}\n\\include{ch1}\n\\include{ch2}\n\\include{ch3}\n\\end{document}\n",
+            "ch1.tex": "\\chapter{Intro}\nChapter~\\ref{ch:pages}.\n",
+            "ch2.tex": "\\chapter{Pages}\\label{ch:pages}\nText.\n",
+            "ch3.tex": "\\chapter{End}\nSee Chapter~\\ref{ch:pages} and \\ref{ch:other}.\n",
+        ]
+        for (name, text) in files { try text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        let m = ShellModel()
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        _ = await m.project.openDocument("ch2.tex")
+        m.activePath = "ch2.tex"
+        XCTAssertEqual(Set(m.documents.map(\.path)), ["main.tex", "ch2.tex"])
+        m.caretUTF16 = (m.activeText as NSString).range(of: "ch:pages").location + 3
+        m.presentRenameSymbol()
+        XCTAssertEqual(m.editorNavigation.renameSymbol, .label("ch:pages"))
+        m.editorNavigation.renameNewName = "ch:other"
+        m.planRenameSymbol()
+        XCTAssertEqual(m.editorNavigation.renameStatus, "Refused: ch:other already exists in the project.", "an unopened file's key collides too")
+        m.editorNavigation.renameNewName = "ch:paging"
+        m.planRenameSymbol()
+        let plan = try XCTUnwrap(m.editorNavigation.renamePlan)
+        XCTAssertEqual(plan.summary, "3 occurrences in 3 files")
+        XCTAssertEqual(plan.unopened, ["ch1.tex", "ch3.tex"])
+        XCTAssertTrue(m.editorNavigation.renameStatus.contains("2 of the files are not open and will open as tabs (ch1.tex, ch3.tex)"), m.editorNavigation.renameStatus)
+        await m.applyRenameSymbol()
+        XCTAssertEqual(m.pendingEdit?.text, "ch:paging")
+        let text = { (p: String) in m.documents.first { $0.path == p }?.text }
+        XCTAssertEqual(text("ch1.tex"), "\\chapter{Intro}\nChapter~\\ref{ch:paging}.\n")
+        XCTAssertEqual(text("ch3.tex"), "\\chapter{End}\nSee Chapter~\\ref{ch:paging} and \\ref{ch:other}.\n")
+        XCTAssertEqual(m.activePath, "ch2.tex", "the edited document stays active")
+        XCTAssertEqual(m.navigationNote, "Rename ch:pages to ch:paging: 3 of 3 buffers applied (⌘Z undoes the active document's edit).")
+    }
+
     func testGoToDefinitionSelectsAcrossOpenDocuments() {
         let m = model(main: "\\input{ch}\n$\\R$ \\begin{thm}x\\end{thm}", ch: "\\newcommand{\\R}{\\mathbb{R}}\n\\newenvironment{thm}{}{}")
         m.caretUTF16 = 13 // on \R

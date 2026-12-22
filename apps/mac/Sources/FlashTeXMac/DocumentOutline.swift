@@ -182,6 +182,7 @@ enum DocumentOutline {
         }
         for i in items.indices where items[i].kind == .environment {
             let name = items[i].title
+            if name == "frame" { items[i].caption = frameTitle(in: ns, after: NSMaxRange(items[i].utf16)); continue }
             let isFloat = floatEnvironments.contains(name), isTheorem = theoremNames.contains(name)
             guard isFloat || isTheorem else { continue }
             let start = NSMaxRange(items[i].utf16)
@@ -202,6 +203,44 @@ enum DocumentOutline {
                 }
             }
         }
+    }
+
+    /// A beamer frame's title (#2720): `\begin{frame}<overlay>[options]{Title}`,
+    /// or else the first `\frametitle{…}` before `\end{frame}`. Without it
+    /// a deck's outline was sixty rows reading "frame".
+    static func frameTitle(in ns: NSString, after start: Int) -> String? {
+        var i = start
+        func skipSpace() {
+            while i < ns.length {
+                let c = ns.character(at: i)
+                guard c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D else { return }
+                i += 1
+            }
+        }
+        func skipGroup(_ open: unichar, _ close: unichar) -> Bool {
+            skipSpace()
+            guard i < ns.length, ns.character(at: i) == open else { return false }
+            let r = ns.range(of: String(utf16CodeUnits: [close], count: 1), options: .literal, range: NSRange(location: i, length: ns.length - i))
+            guard r.location != NSNotFound else { return false }
+            i = NSMaxRange(r)
+            return true
+        }
+        while skipGroup(0x3C, 0x3E) || skipGroup(0x5B, 0x5D) {} // `<+->`, `[fragile]`, in either order
+        skipSpace()
+        if i < ns.length, ns.character(at: i) == 0x7B, let title = bracedArgument(in: ns, openBrace: i) {
+            let t = summarize(title)
+            if !t.isEmpty { return t }
+        }
+        let end = ns.range(of: "\\end{frame}", options: .literal, range: NSRange(location: start, length: ns.length - start))
+        let body = NSRange(location: start, length: (end.location == NSNotFound ? ns.length : end.location) - start)
+        let ft = ns.range(of: "\\frametitle", options: .literal, range: body)
+        guard ft.location != NSNotFound else { return nil }
+        i = NSMaxRange(ft)
+        while skipGroup(0x3C, 0x3E) || skipGroup(0x5B, 0x5D) {} // `\frametitle<2>[short]{…}`
+        skipSpace()
+        guard i < ns.length, ns.character(at: i) == 0x7B, let title = bracedArgument(in: ns, openBrace: i) else { return nil }
+        let t = summarize(title)
+        return t.isEmpty ? nil : t
     }
 
     private static let newtheoremPattern = try! NSRegularExpression(pattern: "\\\\newtheorem\\*?\\{([A-Za-z*]+)\\}")
