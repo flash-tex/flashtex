@@ -982,8 +982,13 @@ fn glossaries_rule(root: &Path, out: &Path, base: &str) -> Option<Rule> {
         logs.push(format!("{base}.{log}"));
     }
     if let Some(s) = g.style {
-        // (`\noist` with `\setStyleFile`: the project's own style)
-        let d = read(&out.join(&s)).or_else(|| read(&root.join(&s)));
+        // (`\noist` with `\setStyleFile`: the project's own style). A
+        // confined host reads it only within the roots (`tool_input_ok`,
+        // checked on the file opened): a project's `x.ist` that is a link
+        // out of them is missing, and listed as refused, as a `.bib` is.
+        let confined = |real: &Path| crate::system::tool_input_ok(&s, real, false, &[root, out]);
+        let d = read_checked(&out.join(&s), confined)
+            .or_else(|| read_checked(&root.join(&s), confined));
         add(s, d);
     }
     Some(Rule {
@@ -991,6 +996,24 @@ fn glossaries_rule(root: &Path, out: &Path, base: &str) -> Option<Rule> {
         logs,
         ..Rule::single(key, relevant, files)
     })
+}
+
+/// A biber data source `b` as biber finds it first: relative to its
+/// `--input-directory` (the project `root`), or absolute. `None` when no
+/// file is there (biber then asks kpathsea, `Job::find`); `Some(None)` when
+/// one is there but a confined host may not read it (`system::tool_input_ok`
+/// with `root` and `out` for roots, as `Job::confined_ok`: a project file
+/// that is a link out of the roots, #2295's review note L1), which is
+/// listed as refused; else `Some(Some(path))`.
+fn biber_source_in_project(root: &Path, out: &Path, b: &str) -> Option<Option<PathBuf>> {
+    let p = Path::new(b);
+    let c = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        root.join(p)
+    };
+    c.is_file()
+        .then(|| Some(c).filter(|c| crate::system::tool_input_ok(b, c, false, &[root, out])))
 }
 
 /// The hash of what a rule made, or `None` when it made none of its files.
@@ -1147,16 +1170,9 @@ impl Job {
             let found = if r.key.tool == Tool::Biber {
                 // biber: relative to --input-directory (the project), then
                 // kpathsea
-                let p = Path::new(b);
-                let c = if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    self.snap.root.join(p)
-                };
-                if c.is_file() {
-                    Some(c).filter(|c| self.confined_ok(b, c, false))
-                } else {
-                    self.find(b, "bib", "bib")
+                match biber_source_in_project(&self.snap.root, &self.snap.out, b) {
+                    Some(found) => found,
+                    None => self.find(b, "bib", "bib"),
                 }
             } else {
                 self.find(b, "bib", "bib")
@@ -1899,6 +1915,139 @@ pub fn makeindex_messages(log: &str) -> Vec<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The child of [`in_confined_child`]: the scratch directory.
+    #[cfg(unix)]
+    const CONFINED_CHILD: &str = "FLASHTEX_TEST_EXTERNAL_CONFINED_CHILD";
+
+    /// Read confinement is settled once per process, so a case runs this
+    /// test binary again: test `name` in a child, confined to `base/proj`
+    /// or not, its refusals listed in `base/refused`. The refusals file's
+    /// lines (empty when it was not written).
+    #[cfg(unix)]
+    fn in_confined_child(name: &str, base: &Path, confine: bool) -> Vec<String> {
+        let refused = base.join("refused");
+        let _ = std::fs::remove_file(&refused);
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args([name, "--exact", "--nocapture", "--test-threads=1"])
+            .env(CONFINED_CHILD, base)
+            .env("FLASHTEX_CONFINE_REFUSED", &refused)
+            .env_remove("FLASHTEX_CONFINE_SEARCH");
+        if confine {
+            c.env("FLASHTEX_CONFINE_READS", "1")
+                .env("FLASHTEX_CONFINE_ROOTS", base.join("proj"));
+        } else {
+            c.env_remove("FLASHTEX_CONFINE_READS")
+                .env_remove("FLASHTEX_CONFINE_ROOTS");
+        }
+        let o = c.output().unwrap();
+        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert!(
+            o.status.success() && text.contains("CONFINED-CHILD-CHECKED"),
+            "{name} (confined: {confine}): {text}{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        std::fs::read_to_string(&refused)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// A scratch project `base/proj` (output directory `proj/out`) and
+    /// `base/outside`, holding `file` (`SECRET-OUTSIDE`), which the
+    /// project's `link` leads to. The canonical path of the outside file.
+    #[cfg(unix)]
+    fn linked_out(base: &Path, link: &str, file: &str) -> PathBuf {
+        let _ = std::fs::remove_dir_all(base);
+        std::fs::create_dir_all(base.join("proj/out")).unwrap();
+        std::fs::create_dir_all(base.join("outside")).unwrap();
+        std::fs::write(base.join("outside").join(file), "SECRET-OUTSIDE\n").unwrap();
+        std::os::unix::fs::symlink(
+            base.join("outside").join(file),
+            base.join("proj").join(link),
+        )
+        .unwrap();
+        std::fs::canonicalize(base.join("outside").join(file)).unwrap()
+    }
+
+    /// makeglossaries' style from the project (`\@istfilename` of a file
+    /// that is not in the output directory, `\noist` with `\setStyleFile`):
+    /// a confined host neither reads nor hashes nor copies a project
+    /// `my.ist` that is a link out of the roots, and lists the refusal.
+    /// Unconfined it is read (the negative control). Scratch files only.
+    #[cfg(unix)]
+    #[test]
+    fn a_confined_glossaries_rule_reads_no_style_linked_outside() {
+        const NAME: &str =
+            "host::external::tests::a_confined_glossaries_rule_reads_no_style_linked_outside";
+        if let Some(base) = std::env::var_os(CONFINED_CHILD) {
+            let proj = PathBuf::from(base).join("proj");
+            let r = glossaries_rule(&proj, &proj.join("out"), "doc").expect("a rule");
+            let names: Vec<&str> = r.files.iter().map(|(n, _)| n.as_str()).collect();
+            let secret = r.relevant.windows(14).any(|w| w == b"SECRET-OUTSIDE");
+            if std::env::var_os("FLASHTEX_CONFINE_READS").is_some() {
+                assert_eq!(names, vec!["doc.aux", "doc.glo"]);
+                assert!(!secret);
+            } else {
+                assert_eq!(names, vec!["doc.aux", "doc.glo", "my.ist"]);
+                assert!(secret);
+            }
+            println!("CONFINED-CHILD-CHECKED");
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("ext-gls-ist-{}", std::process::id()));
+        let real = linked_out(&base, "my.ist", "secret.ist");
+        let out = base.join("proj/out");
+        std::fs::write(
+            out.join("doc.aux"),
+            "\\@newglossary{main}{glg}{gls}{glo}\n\\@istfilename{my.ist}\n",
+        )
+        .unwrap();
+        std::fs::write(out.join("doc.glo"), "\\glossaryentry{x}{1}\n").unwrap();
+        assert_eq!(in_confined_child(NAME, &base, false), Vec::<String>::new());
+        let refused = in_confined_child(NAME, &base, true);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(refused, vec![format!("my.ist\t{}", real.display())]);
+    }
+
+    /// #2295's review note L1: biber's data source found in the project
+    /// (`--input-directory`) is checked as `Job::find`'s are. A project
+    /// `refs.bib` that is a link out of the roots is refused (missing, so
+    /// biber does not run) and listed; the project's own file and a name
+    /// that is not there (kpathsea's to find) are as before. Unconfined the
+    /// link is followed, as biber follows it. Scratch files only.
+    #[cfg(unix)]
+    #[test]
+    fn a_confined_biber_source_linked_out_of_the_project_is_refused() {
+        const NAME: &str =
+            "host::external::tests::a_confined_biber_source_linked_out_of_the_project_is_refused";
+        if let Some(base) = std::env::var_os(CONFINED_CHILD) {
+            let proj = PathBuf::from(base).join("proj");
+            let out = proj.join("out");
+            let confined = std::env::var_os("FLASHTEX_CONFINE_READS").is_some();
+            let linked = biber_source_in_project(&proj, &out, "refs.bib");
+            if confined {
+                assert_eq!(linked, Some(None));
+            } else {
+                assert_eq!(linked, Some(Some(proj.join("refs.bib"))));
+            }
+            assert_eq!(
+                biber_source_in_project(&proj, &out, "own.bib"),
+                Some(Some(proj.join("own.bib")))
+            );
+            assert_eq!(biber_source_in_project(&proj, &out, "none.bib"), None);
+            println!("CONFINED-CHILD-CHECKED");
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("ext-biber-src-{}", std::process::id()));
+        let real = linked_out(&base, "refs.bib", "refs.bib");
+        std::fs::write(base.join("proj/own.bib"), "@misc{a}\n").unwrap();
+        assert_eq!(in_confined_child(NAME, &base, false), Vec::<String>::new());
+        let refused = in_confined_child(NAME, &base, true);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(refused, vec![format!("refs.bib\t{}", real.display())]);
+    }
 
     /// The lines glossaries.sty writes pass, written again as they were;
     /// anything a shell, Perl's `open` or xindy could run is refused.
