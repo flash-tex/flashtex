@@ -331,6 +331,20 @@ pub fn ext_gstates(resources: &[u8]) -> Option<ExtGStates> {
     }
 }
 
+/// Whether a form's `\pdfxform attr` (entries of the form's dictionary, as
+/// pdfTeX prints them there) makes it a transparency group: `/Group` with
+/// `/S /Transparency` (PDF 32000-1 §11.6.6), as pgf's `transparency group`.
+pub fn transparency_group(attr: &[u8]) -> bool {
+    let mut s = b"<<".to_vec();
+    s.extend_from_slice(attr);
+    s.extend_from_slice(b"\n>>");
+    let Some(V::Dict(d, _)) = (P { s: &s, i: 0 }).value(0) else {
+        return false;
+    };
+    matches!(get(&d, b"Group"), Some(V::Dict(g, _))
+        if matches!(get(g, b"S"), Some(V::Name(n)) if n == b"Transparency"))
+}
+
 /// The graphics state parameters `/<name>` of `dict` (an ExtGState
 /// dictionary's bytes, `<< … >>`) sets, or why the display list cannot
 /// carry them: of an ExtGState, v3 carries `ca`, `CA` and a luminosity
@@ -393,6 +407,21 @@ pub fn ext_gstate(dict: &[u8], name: &[u8]) -> Result<super::interp::ExtG, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_attr_is_a_transparency_group() {
+        // pgf's `transparency group` and fadings' masks; graphicx's PDF attr
+        assert!(transparency_group(
+            b" /Group << /S /Transparency\n /I false /K false >> "
+        ));
+        assert!(transparency_group(
+            b"/Decode[1 0]/Group<</S/Transparency/K false/I false>>/Interpolate true"
+        ));
+        assert!(!transparency_group(b""));
+        assert!(!transparency_group(b"/Interpolate true"));
+        assert!(!transparency_group(b"/Group 12 0 R"));
+        assert!(!transparency_group(b"/Group << /S /Other >>"));
+    }
 
     // As pgfsys-pdftex.def's \pgfsys@horishading writes them (pgf 3.1.11).
     const AXIAL: &str = "/Shading << /Sh << /ShadingType 2 /ColorSpace /DeviceRGB /Domain [0.0 100.00128] /Coords [0 0 100.00128 0] /Function << /FunctionType 3 /Domain [0.0 100.00128] /Functions [ << /FunctionType 2 /Domain [0.0 100.00128] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> << /FunctionType 2 /Domain [0.0 100.00128] /C0 [0 0 1] /C1 [0 0 1] /N 1 >> ] /Bounds [ 50.00064] /Encode [0 1 0 1] >> /Extend [false false] >> >>";

@@ -51,6 +51,12 @@ pub mod flags {
     pub fn quarter_turns(flags: u32) -> u32 {
         (flags & ROTATE_MASK) >> ROTATE_SHIFT
     }
+
+    /// FORM, bit 6: a transparency group (its `/Group` has `/S
+    /// /Transparency`, spec §4.9): the client paints it as PDF paints a
+    /// group XObject, composited with alphas 1, then painted with the fill
+    /// alpha (and under the soft mask) where it is drawn.
+    pub const GROUP: u32 = 0x40;
 }
 
 /// The body of a PAGE or FORM as a host sends it to a client that does not

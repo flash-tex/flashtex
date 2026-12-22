@@ -240,6 +240,9 @@ public struct DL3Page: Equatable, Sendable {
     /// The stream draws a form in a state other than a new page's (exact
     /// for a `form-state` client; the host sends it INCOMPLETE to others).
     public static let flagFormState: UInt32 = 8
+    /// A FORM that is a transparency group (bit 6, spec §4.9): composited
+    /// with alphas 1, then painted with the fill alpha where it is drawn.
+    public static let flagGroup: UInt32 = 0x40
 
     public var kind: StreamKind
     /// PAGE: 0-based ship-out index; FORM: the form's id.
@@ -282,6 +285,7 @@ public struct DL3Page: Equatable, Sendable {
     /// is a change to every bitmap and cache keyed by it. (The turn's byte,
     /// 0xF1–0xF3, is never a byte the keys built on it append: 0 or 1.)
     public var shownHash: [UInt8] { quarterTurns == 0 ? hash : hash + [0xF0 | UInt8(quarterTurns)] }
+    public var group: Bool { flags & Self.flagGroup != 0 }
     /// Box width/height in bp.
     public var boxWidth: Double { box[2] - box[0] }
     public var boxHeight: Double { box[3] - box[1] }
