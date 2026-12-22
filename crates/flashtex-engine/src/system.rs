@@ -5685,9 +5685,9 @@ pub fn note_file(path: &str) {
 
 fn note_file_timed(path: &str) {
     note_ahead_read(path);
-    READS.with(|r| {
+    let read = READS.with(|r| {
         let mut b = r.borrow_mut();
-        let Some(log) = b.as_mut() else { return };
+        let log = b.as_mut()?;
         if log.seen.contains(path) {
             // Read again (a `.toc` at every \tableofcontents, a file \input
             // twice): an incremental journal lists every read, since a run
@@ -5701,7 +5701,7 @@ fn note_file_timed(path: &str) {
                     log.files_mut().push(again);
                 }
             }
-            return;
+            return None;
         }
         std::sync::Arc::make_mut(&mut log.seen).insert(path.to_string());
         // (one `stat` for the signature, the hash's identity and the open
@@ -5728,6 +5728,7 @@ fn note_file_timed(path: &str) {
             LAST_STAT.with(|l| *l.borrow_mut() = Some((path.to_string(), m)));
         }
         let written_before = written_by(log, path);
+        let read = content.clone().filter(|_| !written_before);
         log.files_mut().push(FileRead {
             path: path.to_string(),
             hash,
@@ -5740,7 +5741,19 @@ fn note_file_timed(path: &str) {
             size: None,
             opens: opens_len(),
         });
-    })
+        read
+    });
+    // A file saved after `Session::changes` compared it (at the run's
+    // start) and before the run opened it here: the display list's spans
+    // move to the text the run reads before the run makes any from it. In a
+    // run stopped and then continued they were moved again by the next
+    // compile's `move_spans` (a click-to-source line one too far).
+    #[cfg(not(feature = "tex82"))]
+    if let Some(read) = read {
+        crate::displaylist::catch_up(path, &read);
+    }
+    #[cfg(feature = "tex82")]
+    let _ = read;
 }
 
 /// The hash of `path`'s logical content now (`FileRead::seen`): read
