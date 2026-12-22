@@ -691,6 +691,39 @@ final class SourceEditorViewTests: XCTestCase {
         XCTAssertEqual(tv.selectedRange(), NSRange(location: 6, length: 0))
     }
 
+    /// #2718: a jump (Next Diagnostic, an outline row, reverse sync, a
+    /// restored tab, Change Environment) with vim on leaves a caret at the
+    /// range's start in NORMAL mode, so `u` undoes instead of lowercasing a
+    /// VISUAL selection. Select Environment still selects.
+    func testAJumpLeavesVimInNormalModeAndSelectEnvironmentStillSelects() async throws {
+        let model = ShellModel()
+        let text = "See \\ref{BadKey}.\n\\begin{center}\nx\n\\end{center}\n"
+        model.replaceProject(entryText: text)
+        let probe = Probe()
+        let (window, tv) = try await host(model, probe: probe)
+        defer { window.orderOut(nil) }
+        let ctv = try XCTUnwrap(tv as? CompletingTextView)
+        ctv.applyVimPreference(true)
+        defer { ctv.applyVimPreference(false) }
+        let ref = NSRange(location: 4, length: ("\\ref{BadKey}" as NSString).length)
+        model.selectInEditor(ref)
+        try await waitUntil("jump applied") { tv.selectedRange().location == 4 }
+        XCTAssertEqual(tv.selectedRange(), NSRange(location: 4, length: 0), "a caret, not a selection")
+        XCTAssertEqual(ctv.vim.mode, .normal)
+
+        let inner = ("See \\ref{BadKey}.\n\\begin{center}\n" as NSString).length
+        model.caretUTF16 = inner; model.caretLengthUTF16 = 0
+        model.selectEnvironment()
+        try await waitUntil("environment selected") { tv.selectedRange().length > 0 }
+        XCTAssertEqual(tv.selectedRange().location, ("See \\ref{BadKey}.\n" as NSString).length)
+        XCTAssertEqual(ctv.vim.mode, .visual, "Select Environment is a selection")
+
+        // Without vim a jump selects, as before.
+        ctv.applyVimPreference(false)
+        model.selectInEditor(ref)
+        try await waitUntil("jump applied without vim") { tv.selectedRange() == ref }
+    }
+
     /// An edit whose range no longer fits is refused explicitly (never
     /// reported as applied: a capture reported applied but not inserted was
     /// lost for good, as `appliedCaptureIDs` refused its retry as a duplicate).

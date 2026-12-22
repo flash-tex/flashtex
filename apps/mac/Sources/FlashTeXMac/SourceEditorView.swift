@@ -1380,7 +1380,11 @@ struct SourceEditorView: NSViewRepresentable {
             deferredTimer?.invalidate()
             (tv as? CompletingTextView)?.folds.unfoldCovering(range) // Find / go-to-definition / diagnostics / preview reveal
             programmaticChanges += 1
-            tv.setSelectedRange(range)
+            // A jump with vim on lands in NORMAL mode at the range's start;
+            // the find indicator still shows the range (#2718: Next
+            // Diagnostic left `\ref{BadKey}` in VISUAL and `u` lowercased it).
+            let vimJump = !selection.selects && (tv as? CompletingTextView)?.isVimActive == true
+            tv.setSelectedRange(vimJump ? NSRange(location: range.location, length: 0) : range)
             tv.scrollRangeToVisible(range) // scrolls only when the range is off screen
             tv.showFindIndicator(for: range)
             tv.window?.makeFirstResponder(tv)

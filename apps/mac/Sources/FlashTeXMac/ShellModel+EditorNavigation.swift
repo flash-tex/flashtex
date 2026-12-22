@@ -47,9 +47,9 @@ extension ShellModel {
 
     /// Selects `ns` in the active document (the same `Selection` token the
     /// preview click uses, so the editor scrolls to it and keeps the keyboard).
-    func selectInEditor(_ ns: NSRange, path: String? = nil) {
+    func selectInEditor(_ ns: NSRange, path: String? = nil, selects: Bool = false) {
         if let path, path != activePath, case .refused(let why) = project.switchDocument(to: path) { navigationNote = why; return }
-        selection = .init(path: activePath, nsRange: ns, token: (selection?.token ?? 0) + 1)
+        selection = .init(path: activePath, nsRange: ns, token: (selection?.token ?? 0) + 1, selects: selects)
         caretUTF16 = ns.location
         caretLengthUTF16 = ns.length
     }
@@ -65,7 +65,7 @@ extension ShellModel {
             return
         }
         let whole = pair.whole(limit: text.length)
-        selectInEditor(whole)
+        selectInEditor(whole, selects: true)
         let lines = SourceEditorView.lineColumn(text: activeText, utf16: whole.location)?.line ?? 0
         let end = SourceEditorView.lineColumn(text: activeText, utf16: max(whole.location, NSMaxRange(whole) - 1))?.line ?? lines
         navigationNote = "Selected \\begin{\(pair.name)}…\\end{\(pair.name)}" + (pair.end == nil ? " (unclosed)" : "") + " (lines \(lines)–\(end))."
