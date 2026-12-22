@@ -166,6 +166,11 @@ pub struct Stream {
     pub form_origin: (Fx, Fx),
     /// A form: the colour stack's top when it began (fill, stroke).
     pub form_colors: (Vec<f64>, Vec<f64>),
+    /// A form: dvipdfmx's reference point when it began
+    /// (`pdf_doc_begin_grabbing`'s `ref_x`, `ref_y`: the current point
+    /// less the coordinate stack's top, which is the page's `pdf:bcontent`
+    /// for a form begun inside one), bp.
+    pub form_ref: (f64, f64),
     /// A form's number in dvipdfmx's image cache.
     pub form_ximage: u32,
 }
@@ -192,6 +197,7 @@ impl Stream {
             form_name: None,
             form_origin: (Fx::ZERO, Fx::ZERO),
             form_colors: (Vec::new(), Vec::new()),
+            form_ref: (0.0, 0.0),
             form_ximage: 0,
         }
     }
@@ -1818,6 +1824,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
         f.dl.width = clamp_i32((bbox[2] - bbox[0]).to_sp());
         f.dl.height = clamp_i32((bbox[3] - bbox[1]).to_sp());
         f.form_origin = (ux, uy);
+        f.form_ref = self.dpx_point().1;
         // `pdf_doc_begin_grabbing`'s `pdf_ximage_defineresource`: a name
         // `pdf:uxobj` reserved keeps the number it was given then
         f.form_ximage = match self.doc.reserved_forms.get(&name) {
@@ -1882,7 +1889,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             f.sup.dpx_form = Some(super::doc::DpxForm {
                 fill,
                 stroke,
-                origin: (f.form_origin.0.to_f64(), f.form_origin.1.to_f64()),
+                origin: f.form_ref,
             });
         } else {
             f.sup.dpx.clear();

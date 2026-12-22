@@ -278,7 +278,72 @@ const FORMS_EXPECTED: [FormOut; 2] = [
 
 #[test]
 fn forms_of_specials_are_written_as_xdvipdfmx_writes_them() {
-    let bytes = pdf_bytes("forms", FORMS_INPUT);
+    check_forms("forms", FORMS_INPUT, &FORMS_EXPECTED);
+}
+
+/// A form begun in a form (review of #2677): back in the outer form,
+/// `pdf_doc_end_grabbing` resets the colour there (` 0 G 0 g`), so the
+/// outer form has two. TeX Live 2023's xetex + xdvipdfmx 20220710 (`-z
+/// 0`) for this input, as the review's TeX Live 2026 stream.
+const NESTED_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\special{pdf:bxobj @o width 10bp height 10bp}\special{pdf:bxobj @i width 4bp height 4bp}%
+\special{pdf:code 0 0 m 1 1 l S}\special{pdf:exobj}\special{pdf:code 0 0 m 5 5 l S}\special{pdf:exobj}%
+\special{pdf:uxobj @o}A}
+\end
+"#;
+
+const NESTED_EXPECTED: [FormOut; 1] = [(
+    "Fm0",
+    [0.0, -10.122, 10.0, -0.122],
+    [1.0, 0.0, 0.0, 1.0, 0.0, 10.122],
+    " 0 G 0 g 0 G 0 g 0 0 m 5 5 l S",
+)];
+
+#[test]
+fn a_form_in_a_form_resets_the_outer_forms_colour() {
+    check_forms("nested", NESTED_INPUT, &NESTED_EXPECTED);
+}
+
+/// A form begun inside the page's `pdf:bcontent` (review of #2677):
+/// dvipdfmx's coordinate stack is one for the document, so the form's
+/// reference point and the points of its specials are less the
+/// `pdf:bcontent` origin (`spc_get_current_point`). The form was boxed
+/// about the page's point, outside what it draws. TeX Live 2023's xetex +
+/// xdvipdfmx 20220710 (`-z 0`) for this input; the review's TeX Live 2026
+/// `/BBox`, `/Matrix` and page stream are the same.
+const BCONTENT_FORM_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\kern20pt\special{pdf:bcontent}\kern30pt\special{pdf:bxobj @a width 10bp height 10bp}%
+\special{pdf:code 0 0 m 5 5 l S}\kern2pt\special{pdf:literal 1 1 m}\special{pdf:exobj}%
+\special{pdf:uxobj @a}\special{pdf:econtent}A}
+\end
+"#;
+
+const BCONTENT_FORM_EXPECTED: [FormOut; 1] = [(
+    "Fm0",
+    [29.888, 0.0, 39.888, 10.0],
+    [1.0, 0.0, 0.0, 1.0, -29.888, 0.0],
+    " 0 G 0 g 0 0 m 5 5 l S 1 0 0 1 31.88 0 cm 1 1 m 1 0 0 1 -31.88 0 cm",
+)];
+
+#[test]
+fn a_form_begun_inside_bcontent_is_about_its_origin() {
+    check_forms("bcform", BCONTENT_FORM_INPUT, &BCONTENT_FORM_EXPECTED);
+    assert_eq!(
+        page_content("bcform-page", BCONTENT_FORM_INPUT),
+        concat!(
+            " q 1 0 0 1 72 769.89 cm 0 G 0 g q 1 0 0 1 19.925 -10.122 cm 0 G 0 g",
+            " q 1 0 0 1 31.88 0 cm /Fm0 Do Q Q 0 G 0 g",
+            " BT /F1 9.9626 Tf 51.806 -10.122 Td[<001b>]TJ ET Q\n"
+        )
+    );
+}
+
+/// Each form of `expected` among the first page's XObjects of `input`:
+/// its `/BBox`, `/Matrix` and content stream.
+fn check_forms(tag: &str, input: &str, expected: &[FormOut]) {
+    let bytes = pdf_bytes(tag, input);
     let pdf = PdfFile::parse(&bytes).unwrap();
     let pages = pdf.pages().unwrap();
     let res = pdf
@@ -296,7 +361,7 @@ fn forms_of_specials_are_written_as_xdvipdfmx_writes_them() {
             .map(|v| v.as_number().unwrap().parse().unwrap())
             .collect()
     };
-    for (name, bbox, matrix, content) in FORMS_EXPECTED {
+    for &(name, bbox, matrix, content) in expected {
         let f = xo.get(name).unwrap_or_else(|| panic!("no {name}"));
         let d = pdf.resolve(f).as_dict().unwrap();
         assert_eq!(nums(pdf.get(d, "BBox")), bbox, "{name}'s /BBox");

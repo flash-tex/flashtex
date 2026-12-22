@@ -151,7 +151,7 @@ fn any_color(c: &mut Vec<u8>, v: &[f64], stroke: bool) {
     c.extend_from_slice(op);
 }
 
-fn dpx_color(c: &mut Vec<u8>, v: &[f64], stroke: bool) {
+pub(super) fn dpx_color(c: &mut Vec<u8>, v: &[f64], stroke: bool) {
     let op: &[u8] = match (v.len(), stroke) {
         (1, true) => b" G",
         (1, false) => b" g",

@@ -685,14 +685,17 @@ impl<M: Metrics> Builder<'_, M> {
 
     /// The special's current point as dvipdfmx has it, `spe->x_user`,
     /// `spe->y_user` (bp, from DVI units in double precision), and less
-    /// `pdf:bcontent`'s origin (`spc_get_current_point`).
-    fn dpx_point(&self) -> ((f64, f64), (f64, f64)) {
+    /// `pdf:bcontent`'s origin (`spc_get_current_point`). dvipdfmx's
+    /// coordinate stack is one for the document: in a form begun inside
+    /// the page's `pdf:bcontent`, the page's origin is its top.
+    pub(super) fn dpx_point(&self) -> ((f64, f64), (f64, f64)) {
         let d = super::pdfdev::dvi2pts();
         let (x, y) = (self.r.h as f64 * d, -(self.r.v as f64) * d);
         // the coordinate as dvipdfmx pushed it, a point of DVI units in
         // bp: the same point less itself is 0 exactly (so a `pdf:literal`
         // there writes no `cm`)
-        let (cx, cy) = self.cur_ref().coords.last().map_or((0.0, 0.0), |&(x, y)| {
+        let top = self.streams.iter().rev().find_map(|s| s.coords.last());
+        let (cx, cy) = top.map_or((0.0, 0.0), |&(x, y)| {
             ((x.to_f64() / d).round() * d, (y.to_f64() / d).round() * d)
         });
         ((x, y), (x - cx, y - cy))
@@ -1135,8 +1138,28 @@ impl<M: Metrics> Builder<'_, M> {
                 };
                 self.end_form(d);
                 // back on the page, `pdf_doc_end_grabbing` resets dvipdfmx's
-                // fonts and colour (`pdf_dev_reset_color(0)`)
-                if self.streams.len() == 1 && self.mag == 1000 {
+                // fonts and colour (`pdf_dev_reset_color(0)`); back in an
+                // outer form, the same is written into that form (a form
+                // made only of specials is written from these bytes)
+                if self.streams.len() > 1 && self.mag == 1000 {
+                    let (f, s) = self
+                        .doc
+                        .color_current()
+                        .unwrap_or((Col::black(), Col::black()));
+                    let mut bytes = Vec::new();
+                    super::pdf::dpx_color(&mut bytes, &s.0, true);
+                    super::pdf::dpx_color(&mut bytes, &f.0, false);
+                    let st = self.cur();
+                    let at = st.dl.items.len();
+                    let cw = st.sup.color_writes.len();
+                    st.sup.dpx.push(super::doc::DpxOut {
+                        start: at,
+                        end: at,
+                        cw,
+                        bytes,
+                        reset_fonts: true,
+                    });
+                } else if self.streams.len() == 1 && self.mag == 1000 {
                     let s = self.cur();
                     let at = s.dl.items.len();
                     let cw = s.sup.color_writes.len();
