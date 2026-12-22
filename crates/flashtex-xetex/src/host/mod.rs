@@ -618,6 +618,10 @@ fn connection(host: &Arc<Host>, conn: UnixStream, n: u64) {
     drop(tx);
     let _ = worker.join();
     let _ = std::fs::remove_dir_all(&scratch);
+    // (an export of a job with no `output_dir` ran in `<scratch>.export`)
+    let mut staged = scratch.into_os_string();
+    staged.push(".export");
+    let _ = std::fs::remove_dir_all(PathBuf::from(staged));
 }
 
 /// Stop the running compile, if any: its engine or tool, with everything
@@ -732,6 +736,38 @@ fn run_job(
         done(out, job, &o, t0, None, held.keeps(job), shown);
         return;
     }
+    // An export runs in `<out>.export`, a copy of the output directory, as
+    // the Classic host's (#2700, `flashtex_engine::host::export_stage`): in
+    // the output directory it wrote the session's `.aux` and log again, and
+    // the resident engine refused its page checkpoints ("changed by another
+    // program"), so the next keystroke ran from S₀. DONE's `pdf` and `log`
+    // name the export's. An output directory that is the project itself
+    // is not copied: that export runs in place, as before.
+    let staged;
+    let job = match export_staging(job) {
+        Ok(None) => job,
+        Ok(Some(dir)) => {
+            staged = Job {
+                output_dir: dir,
+                ..job.clone()
+            };
+            &staged
+        }
+        Err(e) => {
+            send_json(
+                out,
+                kind::ERROR,
+                &obj([
+                    ("id", Json::Int(job.id)),
+                    ("code", js("request")),
+                    ("message", js(e)),
+                ]),
+            );
+            let o = compile::Outcome::none("failed");
+            done(out, job, &o, t0, None, held.keeps(job), shown);
+            return;
+        }
+    };
     let fmt_dir = match host.format_dir(&job.format) {
         Ok(d) => d,
         Err(e) => {
@@ -871,6 +907,24 @@ fn run_job(
         rounds += 1;
         cause = Some("tools");
     }
+}
+
+/// For an export, its output directory: `<out>.export` made a copy of the
+/// output directory (`flashtex_engine::host::export_stage`); None for a
+/// preview compile, or an export whose output directory is the project.
+fn export_staging(job: &Job) -> Result<Option<PathBuf>, String> {
+    use flashtex_engine::host::export_stage;
+    if !job.export {
+        return Ok(None);
+    }
+    let Some(dir) = export_stage::staging_dir(&job.root, &job.output_dir) else {
+        return Ok(None);
+    };
+    let out = export_stage::absolute_out_dir(&job.root, &job.output_dir);
+    std::fs::create_dir_all(&out)
+        .and_then(|()| export_stage::stage(&out, &dir, &job.jobname))
+        .map_err(|e| format!("cannot prepare the export directory {}: {e}", dir.display()))?;
+    Ok(Some(dir))
 }
 
 fn started(out: &Out, job: &Job, exe: &Path, keep: bool) {

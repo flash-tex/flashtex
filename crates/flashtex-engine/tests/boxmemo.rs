@@ -1554,6 +1554,33 @@ fn a_font_identifier_made_by_a_call_never_replays() {
 }
 
 #[test]
+fn a_font_identifiers_name_a_call_prints_is_keyed() {
+    // (x-review's lead on #2188) the reader side of #2184: `\\font\\c=cmr10`
+    // *outside* the call renames the loaded font's identifier
+    // (`font_id_text(f)`) without an `eq_define` the call reads. A call
+    // recorded while the name was `\\a` that prints it must not replay
+    // after the rename: pdfTeX gives `\\c`. K3 already misses there
+    // ("Meanings"), and the printed name is in the key too
+    // (`flashtex_bm_print_cs`, #2102)
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "font-id-read",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\font\\a=cmr10 \\a \\def\\x{}\n\
+         \\def\\measure#1{\\begingroup\\setbox0\\hbox{}\\xdef\\x{\\expandafter\\string\\the\\font}\\endgroup}\n\
+         \\def\\show{\\message{[\\x]}}\\def\\three{\\measure{}\\show\\measure{}\\show\\measure{}\\show}\n\
+         \\three\\font\\c=cmr10 \\three\\end\n",
+        &[("cmr10.tfm", tfm)],
+    );
+    // (off and on print the same names: `check_with`) and the calls on
+    // each side of the rename replay
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
 fn a_callers_parameter_read_past_the_call_is_not_the_calls() {
     // (#2198) `\\count1=5` reads on past the body for more digits. The
     // `#1` after `\\measure` in the caller pushes the caller's argument at
@@ -2656,6 +2683,42 @@ fn spans_after_an_endinput_on_their_line_are_not_replayed() {
 }
 
 #[test]
+fn spans_that_reach_the_files_end_are_not_replayed() {
+    // (lane AUDIT-SPANS) e-TeX's `\everyeof`: at the end of the picture's
+    // file its tokens are read and the file stays open (`eof_seen`, a fake
+    // empty line); here they end the picture. Its recording reads no line
+    // the file ends with, so a replay neither knows the file must end there
+    // (rewritten with a third line, the normal path reads it inside the
+    // picture) nor leaves `eof_seen` set (the normal path then closes the
+    // file; a replay reads `\everyeof` a second time, an extra `\end{pic}`)
+    let pic = "\\begin{pic}\\vrule width 3pt height 2pt\\kern2pt\n\
+               \\vrule height 5pt width 1pt\\global\\advance\\n by 1 \\def\\x{y}\n";
+    let s = check_files(
+        "span-eof",
+        &[
+            ("p.tex", pic),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\everyeof{\\end{pic}}\\one\\one\n\
+                     \\toks0={\\begin{pic}\\vrule width 3pt height 2pt\\kern2pt}\
+                     \\toks2={\\vrule height 5pt width 1pt\\global\\advance\\n by 1 \\def\\x{y}}\
+                     \\toks4={\\vrule height 6pt width 4pt}\n\
+                     \\immediate\\openout3=p.tex \\immediate\\write3{\\the\\toks0}\
+                     \\immediate\\write3{\\the\\toks2}\\immediate\\write3{\\the\\toks4}\\immediate\\closeout3\n\
+                     \\one\\one\\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert!(stat(&s, "SpanEof") >= 1, "{s}");
+}
+
+#[test]
 fn spans_with_a_savepos_are_not_replayed() {
     // (REVIEW-A on #1997) a `remember picture` picture: its `\pdfsavepos`
     // node is not one `boxfrag` keeps, so the span is never recorded
@@ -2766,6 +2829,34 @@ fn spans_fall_back_when_the_file_changed() {
     );
     // the second input before the rewrite, the second after it
     assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
+#[test]
+fn spans_on_one_line_keep_the_text_before_them() {
+    // (lane AUDIT-SPANS) a picture that ends on the line it began on reads
+    // no line, and its key holds the line from `\begin{pic}` on, not the
+    // text before it. With that text rewritten between inputs (to the same
+    // length: `\relax` to `\empty`) the picture replays, and must leave the
+    // buffer's line as the file has it: `\show`'s error context after it on
+    // that line prints the line ("l.1 \empty ...", short enough to be
+    // printed whole), not the recorded run's
+    let s = check_files(
+        "span-prefix",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\empty{}\n\
+                 \\def\\pv#1{\\toks0={#1\\begin{pic}\\end{pic}\\show a}\
+                 \\immediate\\openout3=p.tex \\immediate\\write3{\\the\\toks0}\\immediate\\closeout3 }\n\
+                 \\pv\\relax\\one\\one\\pv\\empty\\one\\one\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    // the second input before the rewrite, both after it
+    assert_eq!(stat(&s, "hits"), 3, "{s}");
 }
 
 /// The bracketed messages of a log, its lines joined.
@@ -2901,4 +2992,111 @@ fn spans_whose_paragraph_skip_shrinks_infinitely_are_read_normally() {
         2,
         "{log}"
     );
+}
+
+/// `t.tex`'s `\pfile` writes `p.tex` afresh from `\toks0`, `\toks2` and
+/// `\toks4`, one line each.
+const SPAN_PFILE: &str =
+    "\\def\\pfile{\\immediate\\openout3=p.tex \\immediate\\write3{\\the\\toks0}\
+    \\immediate\\write3{\\the\\toks2}\\immediate\\write3{\\the\\toks4}\\immediate\\closeout3 }\n\
+    \\toks2={pt\\vrule height 5pt width 1pt\\global\\advance\\n by 1 }\\toks4={\\end{pic}}\n";
+
+#[test]
+fn a_spans_key_holds_its_lines_last_byte() {
+    // read with `\endlinechar=-1`, a line's last byte is its last
+    // character, not the end-of-line character: the first line of the
+    // picture rewritten to end in `\kern 2` for `\kern 1` (the next line
+    // begins with `pt`) is another key
+    let s = check_files(
+        "span-lastbyte",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                SPAN_PFILE,
+                "\\toks0={\\begin{pic}\\vrule width 3pt height 2pt\\kern1}\\pfile\n\
+                 \\endlinechar=-1 \\one\\one\\endlinechar=13\n\
+                 \\toks0={\\begin{pic}\\vrule width 3pt height 2pt\\kern2}\\pfile\n\
+                 \\endlinechar=-1 \\one\\one\\endlinechar=13\n\
+                 \\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
+#[test]
+fn a_spans_last_line_is_compared() {
+    // the picture's last line rewritten (`\kern` before `\end{pic}`), the
+    // lines before it as they were: the recorded lines are not the file's
+    let s = check_files(
+        "span-lastline",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                SPAN_PFILE,
+                "\\toks0={\\begin{pic}\\vrule width 3pt height 2pt\\kern1}\\toks2={pt\\vrule width 1pt}\n\
+                 \\toks4={\\kern1pt\\end{pic}}\\pfile \\one\\one\n\
+                 \\toks4={\\kern4pt\\end{pic}}\\pfile \\one\\one\n\
+                 \\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
+#[test]
+fn a_spans_line_number_is_part_of_its_key() {
+    // two equal pictures in one file, on lines 1-3 and 4-6: each is its
+    // own key, and the line after each picture is the normal path's
+    // (`\inputlineno`). (No `\advance\n` in them: the second would read
+    // another `\n`.)
+    let pic = "\\begin{pic}\\vrule width 3pt height 2pt\\kern2pt\n\
+               \\vrule height 5pt width 1pt\\def\\x{y}\n\
+               \\end{pic}\\message{[\\the\\inputlineno]}\n";
+    let s = check_files(
+        "span-lineno",
+        &[
+            ("p.tex", &[pic, pic].concat()),
+            (
+                "t.tex",
+                &[SPAN_PRELUDE, "\\one\\one\\one\\par\\showlists\\stop\n"].concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn a_span_in_a_longer_buffer_raises_its_high_mark() {
+    // `max_buf_stack` ("b" in `\tracingstats`' memory usage): recorded
+    // below the buffer's high mark, the picture is read again from a file
+    // begun after a long line, where its lines raise the mark; it is not
+    // replayed there
+    let long = "x".repeat(300);
+    let s = check_files(
+        "span-highmark",
+        &[
+            ("p.tex", SPAN_PIC),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    &format!("%{long}\n"),
+                    "\\one\\one\\one\n",
+                    &format!("\\one\\one %{}\n", &long[..290]),
+                    "\\one\\par\\showlists\\tracingstats=1 \\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
 }

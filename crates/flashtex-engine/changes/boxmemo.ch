@@ -30,7 +30,8 @@
 %   |sa_def| family, |new_save_level|, |unsave|, |save_for_after|), the box
 %   registers fetched,
 %   the commands, expansions and internal quantities, conditionals popped,
-%   and |prepare_mag|; src/boxmemo.rs abandons the recording at anything
+%   the names printed (|print_cs|, |sprint_cs|: \.{\\string}, \.{\\meaning},
+%   \.{\\detokenize}), and |prepare_mag|; src/boxmemo.rs abandons the recording at anything
 %   outside its model. While a recording is in progress, the tokens that
 %   changes/throughput.ch reads in place ([4] skipped conditional text, [5]
 %   a delimited argument, [6] a group, [7] a definition's body; [10] tests
@@ -91,6 +92,27 @@ if intr_on then flashtex_intr_new_cs(p);
 @y
 if intr_on then flashtex_intr_new_cs(p);
 if bm_on then flashtex_bm_new_cs(p);
+@z
+
+@x pdftex.web l.6686 (after changes/enctex2.ch) - a name a recording prints is part of its key
+procedure print_cs(@!p:integer); {prints a purported control sequence}
+var q: pointer;
+    s: str_number;
+begin
+@y
+procedure print_cs(@!p:integer); {prints a purported control sequence}
+var q: pointer;
+    s: str_number;
+begin if bm_rec_on then flashtex_bm_print_cs(p);
+@z
+
+@x pdftex.web l.6712 - ... by either printing procedure
+procedure sprint_cs(@!p:pointer); {prints a control sequence}
+begin if p<hash_base then
+@y
+procedure sprint_cs(@!p:pointer); {prints a control sequence}
+begin if bm_rec_on then flashtex_bm_print_cs(p);
+if p<hash_base then
 @z
 
 @x pdftex.web l.7122 (after changes/intrinsics.ch) - a recorded run opens a group
@@ -792,6 +814,7 @@ procedure flashtex_bm_build_page; external;
 procedure flashtex_bm_end_graf; external;
 procedure flashtex_bm_obj_ref(@!t:integer;@!n:integer); external;
 procedure flashtex_bm_new_obj(@!n:integer); external;
+procedure flashtex_bm_print_cs(@!p:integer); external;
 procedure flashtex_bm_line_read; external;
 procedure flashtex_bm_new_graf(@!k:integer); external;
 

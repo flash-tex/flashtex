@@ -1641,6 +1641,9 @@ impl Globals {
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
         'l_exit_f: {
+            if self.bm_rec_on {
+                self.flashtex_bm_print_cs(p);
+            }
             if (((self.active_noconvert && (!self.no_convert)) && (__av_eqtb[crate::ix::U(((p) - 1) as usize)].hh_b0() == let_)) && (__av_eqtb[crate::ix::U(((p) - 1) as usize)].hh_rh() == 11i32)) {
                 {
                     self.no_convert = true;
@@ -1727,6 +1730,9 @@ impl Globals {
     /// @<Basic printing procedures
     // §285
     pub fn sprint_cs(&mut self, mut p: halfword) {
+        if self.bm_rec_on {
+            self.flashtex_bm_print_cs(p);
+        }
         if (p < hash_base) {
             if (p < single_base) {
                 self.print((p).wrapping_sub(1i32));

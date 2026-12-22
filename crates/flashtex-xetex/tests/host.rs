@@ -1978,12 +1978,16 @@ fn destination_renaming_survives_a_page_checkpoint() {
 }
 
 /// An export (Export PDF…, Print…) between two keystrokes is a run of its
-/// own, in a process of its own (spec §6.3): it leaves the resident engine's
-/// S₀, so the keystroke after it goes on from S₀ or a page, not from the
-/// format (run by the resident engine, the export replaced S₀ and the page
-/// checkpoints with its own, made without the display list's source map),
-/// and every compile writes what the same compiles in processes of their
-/// own write (`FLASHTEX_UNICODE_INPROCESS=0`, the oracle).
+/// own, in a process of its own (spec §6.3) and in a copy of the output
+/// directory, `<out>.export` (#2700, as the Classic host's): it leaves the
+/// resident engine's S₀ and writes none of the session's files, so the
+/// keystroke after it goes on from a page, not from S₀ or the format (run
+/// by the resident engine, the export replaced S₀ and the page checkpoints
+/// with its own, made without the display list's source map; in the output
+/// directory, it wrote the `.aux` and log again, and the resident engine
+/// refused its page checkpoints), and every compile, the export too, writes
+/// what the same compiles in processes of their own write
+/// (`FLASHTEX_UNICODE_INPROCESS=0`, the oracle).
 #[test]
 fn an_export_leaves_the_next_keystroke_incremental() {
     if !texlive() {
@@ -2028,8 +2032,42 @@ fn an_export_leaves_the_next_keystroke_incremental() {
             let mut r = request(id, &proj, &out);
             r.buffers = vec![("main.tex".into(), text.to_string())];
             r.export = *export;
+            // the session's files, name and bytes (none before the first
+            // compile)
+            let session = || -> Vec<(String, Vec<u8>)> {
+                let Ok(d) = std::fs::read_dir(&out) else {
+                    return vec![];
+                };
+                let mut f: Vec<_> = d
+                    .flatten()
+                    .filter(|e| e.path().is_file())
+                    .map(|e| {
+                        let n = e.file_name().to_string_lossy().into_owned();
+                        (n, std::fs::read(e.path()).unwrap())
+                    })
+                    .collect();
+                f.sort();
+                f
+            };
+            let before = session();
             c.compile(&r).unwrap();
             let (ev, done) = events(&mut c, id);
+            let pdf = PathBuf::from(done.str_field("pdf").unwrap_or_default());
+            if *export {
+                let staged = PathBuf::from(format!("{out}.export"));
+                assert_eq!(pdf, staged.join("main.pdf"), "{tag}: {done}");
+                assert_eq!(
+                    done.str_field("log"),
+                    staged.join("main.log").to_str(),
+                    "{tag}: {done}"
+                );
+                assert!(
+                    before == session(),
+                    "{tag}: the export wrote in the session's directory"
+                );
+            } else {
+                assert_eq!(pdf, Path::new(&out).join("main.pdf"), "{tag}: {done}");
+            }
             let starts = done
                 .get("starts")
                 .and_then(Json::as_array)
@@ -2050,7 +2088,7 @@ fn an_export_leaves_the_next_keystroke_incremental() {
             outs.push((
                 starts,
                 done.str_field("status").map(String::from),
-                std::fs::read(Path::new(&out).join("main.pdf")).unwrap_or_default(),
+                std::fs::read(&pdf).unwrap_or_default(),
                 pages,
             ));
         }
@@ -2062,8 +2100,127 @@ fn an_export_leaves_the_next_keystroke_incremental() {
     let got = run("resident", &[]);
     // (the compile before the export went on from a page: the premise)
     assert!(got[1].0.starts_with("page"), "{:?}", got[1].0);
+    // (from a page: the export wrote none of the session's files, which
+    // the page checkpoints after its opening hold)
     assert!(
-        got[3].0.starts_with("s0") || got[3].0.starts_with("page"),
+        got[3].0.starts_with("page"),
+        "the keystroke after the export: {:?}",
+        got[3].0
+    );
+    for (i, (a, b)) in got.iter().zip(&own).enumerate() {
+        assert_eq!(a.1.as_deref(), Some("ok"), "compile {}", i + 1);
+        assert_eq!(a.1, b.1, "compile {}: the status ({})", i + 1, a.0);
+        assert!(a.2 == b.2, "compile {}: the PDFs differ ({})", i + 1, a.0);
+        assert!(a.3 == b.3, "compile {}: the pages differ ({})", i + 1, a.0);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An export of a document whose output directory is the project itself
+/// runs in place, as the Classic host's (#2700: a copy of the output
+/// directory would copy the project): DONE's `pdf` and `log` are the
+/// project's, nothing is made beside it, and the export writes the `.aux`
+/// and log the resident engine's page checkpoints hold, so the keystroke
+/// after it cannot go on from a page; it goes on from S₀ (whose key holds
+/// the `.aux`'s content, which the export wrote alike), not from the format.
+/// Every compile writes what the same compiles in processes of their own
+/// write (`FLASHTEX_UNICODE_INPROCESS=0`).
+#[test]
+fn an_export_in_the_project_directory_runs_in_place() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("export-in-place");
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let mut body = String::new();
+    for i in 1..=4 {
+        body.push_str(&format!("\\section{{Part {i}}}\\label{{p{i}}}\n"));
+        for _ in 0..8 {
+            body.push_str(&para.repeat(3));
+            body.push_str("\n\n");
+        }
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\begin{{document}}\n{body}See~\\ref{{p2}}.\n\\end{{document}}\n"
+    );
+    let first = doc.replace("See~", "Look at~");
+    let second = doc.replace("See~", "Look here at~");
+    // (text, export)
+    let steps = [
+        (&doc, false),
+        (&first, false),
+        (&first, true),
+        (&second, false),
+    ];
+    type Out = (String, Option<String>, Vec<u8>, Vec<Vec<u8>>);
+    let run = |tag: &str, envs: &[(&str, &str)]| -> Vec<Out> {
+        let sub = dir.join(tag);
+        let (proj, _) = project(&sub, &doc);
+        let out = proj.to_string_lossy().into_owned();
+        let mut e = vec![("FLASHTEX_PIN_CLOCK", "1760000000.5")];
+        e.extend_from_slice(envs);
+        let h = start_with(&sub, &e, &sub.join("host.err"));
+        let mut c = Client::connect(&h.sock).unwrap();
+        let mut outs = vec![];
+        for (i, (text, export)) in steps.iter().enumerate() {
+            let id = i as i64 + 1;
+            let mut r = request(id, &proj, &out);
+            r.buffers = vec![("main.tex".into(), text.to_string())];
+            r.export = *export;
+            c.compile(&r).unwrap();
+            let (ev, done) = events(&mut c, id);
+            let pdf = PathBuf::from(done.str_field("pdf").unwrap_or_default());
+            assert_eq!(pdf, proj.join("main.pdf"), "{tag}: {done}");
+            assert_eq!(
+                done.str_field("log"),
+                proj.join("main.log").to_str(),
+                "{tag}: {done}"
+            );
+            let starts = done
+                .get("starts")
+                .and_then(Json::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default();
+            let pages = ev
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Page(p) => Some(p.encode()),
+                    _ => None,
+                })
+                .collect();
+            outs.push((
+                starts,
+                done.str_field("status").map(String::from),
+                std::fs::read(&pdf).unwrap_or_default(),
+                pages,
+            ));
+        }
+        c.bye().unwrap();
+        drop(h);
+        // (no copy of the project beside it)
+        let mut names: Vec<_> = std::fs::read_dir(&sub)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains("export"))
+            .collect();
+        names.sort();
+        assert!(names.is_empty(), "{tag}: {names:?}");
+        outs
+    };
+    let own = run("own", &[("FLASHTEX_UNICODE_INPROCESS", "0")]);
+    let got = run("resident", &[]);
+    // (the compile before the export went on from a page: the premise)
+    assert!(got[1].0.starts_with("page"), "{:?}", got[1].0);
+    assert!(
+        got[3].0.starts_with("s0"),
         "the keystroke after the export: {:?}",
         got[3].0
     );
