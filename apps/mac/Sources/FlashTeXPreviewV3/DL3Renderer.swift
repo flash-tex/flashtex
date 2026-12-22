@@ -959,6 +959,15 @@ public enum DL3Renderer {
         /// The stroke colour as the stream gives it (DeviceGray, RGB or CMYK
         /// components), for a hairline drawn as the PDF draws it.
         var strokeComponents: [Double] = [0]
+        /// FILL_ALPHA and STROKE_ALPHA (the PDF's `ca` and `CA`, §11.3):
+        /// the colours above carry them, as Core Graphics paints a PDF's
+        /// constant alpha; an image or a shading is drawn with the fill one.
+        var fillAlpha: CGFloat = 1, strokeAlpha: CGFloat = 1
+    }
+
+    /// `c` with the constant alpha `a` (the PDF's range, 0...1).
+    static func alpha(_ c: CGColor, _ a: CGFloat) -> CGColor {
+        a == 1 ? c : (c.copy(alpha: min(max(a, 0), 1)) ?? c)
     }
 
     /// Draws `prepared` into `ctx`, whose user space is the page's PDF user
@@ -1132,6 +1141,11 @@ public enum DL3Renderer {
                 case .pdf(_, let box, let matrix): if Self.outsideClip(box.applying(matrix), in: ctx) { ctx.restoreGState(); continue }
                 case .image: if Self.outsideClip(CGRect(x: 0, y: 0, width: 1, height: 1), in: ctx) { ctx.restoreGState(); continue }
                 }
+                // An image under a constant alpha: Core Graphics paints the
+                // PDF's XObject as a transparency group at that alpha (an
+                // included PDF page and an indexed PNG come out otherwise).
+                let layered = gs.fillAlpha != 1
+                if layered { ctx.setAlpha(min(max(gs.fillAlpha, 0), 1)); ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
                 switch img.payload {
                 case .image(let pdfPage):
                     // The XObject in the unit square, as the PDF's `cm` then `Do`.
@@ -1177,6 +1191,7 @@ public enum DL3Renderer {
                         ctx.endTransparencyLayer()
                     }
                 }
+                if layered { ctx.endTransparencyLayer() }
                 ctx.restoreGState()
                 lastFont = nil
             case .form(let id, let m):
@@ -1203,10 +1218,17 @@ public enum DL3Renderer {
                 ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
                 ctx.setTextDrawingMode(mode(gs.textRender))
             case .fillColor(let c):
-                gs.fill = color(c, appearance); ctx.setFillColor(gs.fill); inText = false
-                if appearance == .dark { gs.textFill = color(c, appearance, text: true) }
+                gs.fill = alpha(color(c, appearance), gs.fillAlpha); ctx.setFillColor(gs.fill); inText = false
+                if appearance == .dark { gs.textFill = alpha(color(c, appearance, text: true), gs.fillAlpha) }
             case .strokeColor(let c):
-                gs.stroke = color(c, appearance); ctx.setStrokeColor(gs.stroke); gs.strokeComponents = c
+                gs.stroke = alpha(color(c, appearance), gs.strokeAlpha); ctx.setStrokeColor(gs.stroke); gs.strokeComponents = c
+            case .fillAlpha(let a):
+                gs.fillAlpha = a
+                gs.fill = alpha(gs.fill.copy(alpha: 1) ?? gs.fill, a); ctx.setFillColor(gs.fill); inText = false
+                if let t = gs.textFill { gs.textFill = alpha(t.copy(alpha: 1) ?? t, a) }
+            case .strokeAlpha(let a):
+                gs.strokeAlpha = a
+                gs.stroke = alpha(gs.stroke.copy(alpha: 1) ?? gs.stroke, a); ctx.setStrokeColor(gs.stroke)
             case .matrix(let n):
                 let m = page.matrix(n)
                 glyphMatrix = CGAffineTransform(a: m.a, b: m.b, c: m.c, d: m.d, tx: 0, ty: 0)
@@ -1220,6 +1242,7 @@ public enum DL3Renderer {
                 // shading code from a one-page PDF of `/Sh sh`.
                 guard let sh = shadingPage(dict) else { continue }
                 ctx.saveGState()
+                if gs.fillAlpha != 1 { ctx.setAlpha(min(max(gs.fillAlpha, 0), 1)) }
                 ctx.concatenate(affine(page.matrix(m)))
                 _ = drawPDFPage(sh.page, in: ctx)
                 ctx.restoreGState()

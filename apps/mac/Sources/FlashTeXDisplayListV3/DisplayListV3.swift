@@ -32,6 +32,9 @@ public enum DL3 {
     public static let formStateAccept = "form-state"
     /// The `HELLO` `accept` entry for SHADING items (§4.8).
     public static let shadingCapability = "shading"
+    /// The `HELLO` `accept` entry for FILL_ALPHA and STROKE_ALPHA alone
+    /// (§11.3): an ExtGState's `ca` and `CA` (pgf's opacity).
+    public static let alphaCapability = "alpha"
     /// The host capability (`HELLO.capabilities`) for `TRIM`: the client
     /// sends TRIM only to a host that lists it.
     public static let trimCapability = "trim-v1"
@@ -168,6 +171,10 @@ public enum DL3Item: Equatable, Sendable {
     /// Paint the clip with the PDF shading `dict` (its dictionary as the
     /// PDF has it) under matrix `matrix` (§4.8, `accept` `shading`).
     case shading(matrix: UInt32, dict: [UInt8])
+    /// The constant alpha of what is filled (`ca`) or stroked (`CA`) from
+    /// here on, graphics state as the colours are (§11.3, `accept` `alpha`).
+    case fillAlpha(Double)
+    case strokeAlpha(Double)
 }
 
 public struct DL3Stroke: Equatable, Sendable {
@@ -425,6 +432,8 @@ public struct DL3Page: Equatable, Sendable {
             case 0x0C: out.append(.span(try d.u32()))
             case 0x0D: out.append(.textRender(try d.u8()))
             case 0x0E: out.append(.unsupported(try d.u32()))
+            case 0x11: out.append(.fillAlpha(try d.f64()))
+            case 0x12: out.append(.strokeAlpha(try d.f64()))
             case 0x14:
                 let m = try d.u32()
                 let n = Int(try d.u32())

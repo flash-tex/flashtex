@@ -232,6 +232,38 @@ struct State {
     /// this process's first page or form (`Globals::dl_send_kept_forms`):
     /// its run starts after the preamble that wrote them.
     kept_pending: Vec<KeptForm>,
+    /// The raw objects pdfTeX has written (`\pdfobj`, `dl_obj`), by
+    /// number: the last bytes each was written with, in this run or an
+    /// earlier one. Names: they outlive restores (each use says which).
+    objs: HashMap<u32, Arc<Vec<u8>>>,
+    /// The streams emitted with an ExtGState read from an object, to be
+    /// built again when pdfTeX writes it (`dl_obj`) where they read it
+    /// before it was written in this run (`GsAnswer::settled`) or from
+    /// other bytes. Kept across restores: a page the restored checkpoint
+    /// keeps is not shipped again, and must follow the object pgf (or a
+    /// `\pdfobj`) writes at the end of the document all the same.
+    waiting: Vec<Job>,
+    /// The object `dl_obj` is writing (pdfTeX marks it written after).
+    writing: Option<u32>,
+}
+
+/// What `dl_emit` builds a display list from, kept for a stream that
+/// waits for an object (`State::waiting`).
+struct Job {
+    form: bool,
+    id: u32,
+    draft: bool,
+    bytes: Vec<u8>,
+    markers: Vec<Marker>,
+    kind: StreamKind,
+    bh: Fx,
+    ctm: Mat,
+    prefix: Vec<u8>,
+    /// The counts, links and destinations, and the box.
+    frame: Page,
+    wsp: i32,
+    hsp: i32,
+    digest: [u64; 4],
 }
 
 impl State {
@@ -262,6 +294,9 @@ impl State {
             span_texts: HashMap::new(),
             memo: HashMap::new(),
             kept_pending: Vec::new(),
+            objs: HashMap::new(),
+            waiting: Vec::new(),
+            writing: None,
         }
     }
 
@@ -616,6 +651,12 @@ pub fn init_from_env() {
         shading: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
             parse_font_formats(&s).contains(flashtex_display_list::accept::SHADING)
         }),
+        // (and FILL_ALPHA/STROKE_ALPHA, as SHADING)
+        alpha: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
+            let a = parse_font_formats(&s);
+            a.contains(flashtex_display_list::accept::ALPHA)
+                || a.contains(flashtex_display_list::accept::COLOR_SPACES)
+        }),
         ..Peer::default()
     };
     init_with_sink(Box::new(StreamSink { w: Some(w), peer }));
@@ -733,6 +774,10 @@ pub struct Peer {
     /// The reader accepts `shading` (spec §4.8); without it, a stream with
     /// SHADING items is sent with them UNSUPPORTED, INCOMPLETE.
     pub shading: bool,
+    /// The reader accepts `alpha` or `color-spaces` (spec §11.3); without
+    /// either, a stream with FILL_ALPHA or STROKE_ALPHA items is sent with
+    /// them UNSUPPORTED (`gs`), INCOMPLETE.
+    pub alpha: bool,
     /// The number of `State::span_shifts` this reader's spans account for.
     shift_seq: u64,
 }
@@ -793,14 +838,17 @@ impl Peer {
         };
         // (the bytes as made, unpacked if the host packed them; then each
         // capability the reader lacks adapts the body in turn)
+        use flashtex_display_list::page::{without_alpha, without_form_state, without_shadings};
         let plain = e.body.bytes();
         let body = (!self.shading)
-            .then(|| flashtex_display_list::page::without_shadings(sk, &plain))
+            .then(|| without_shadings(sk, &plain))
             .flatten();
+        let body = (!self.alpha)
+            .then(|| without_alpha(sk, body.as_deref().unwrap_or(&plain)))
+            .flatten()
+            .or(body);
         let body = (!self.form_state)
-            .then(|| {
-                flashtex_display_list::page::without_form_state(body.as_deref().unwrap_or(&plain))
-            })
+            .then(|| without_form_state(body.as_deref().unwrap_or(&plain)))
             .flatten()
             .or(body);
         send(k, body.as_deref().unwrap_or(&plain))
@@ -1499,6 +1547,22 @@ fn font_ident(fm: Option<&crate::pdftex::mapfile::FmEntry>) -> Vec<u8> {
     v
 }
 
+/// Keep `job` (`State::waiting`) when its display list `m` has an
+/// ExtGState read from an object; it replaces what waited for the same
+/// stream.
+fn dl_wait(job: Job, m: &Memo) {
+    let waits = m
+        .queries
+        .iter()
+        .any(|(_, a)| matches!(a, Answer::ExtGState(g) if g.obj.is_some()));
+    with(|st| {
+        st.waiting.retain(|j| (j.form, j.id) != (job.form, job.id));
+        if waits {
+            st.waiting.push(job);
+        }
+    });
+}
+
 fn forget_engine_state() {
     with(|st| {
         st.font_keys.clear();
@@ -1507,6 +1571,7 @@ fn forget_engine_state() {
         st.advances.clear();
         st.font_kinds.clear();
         st.capture = None;
+        st.writing = None;
     });
     forget_file_cache();
     HYPH_ON.store(false, Ordering::Relaxed);
@@ -1948,31 +2013,67 @@ impl Globals {
             );
             [a[0], a[1], b[0], b[1]]
         };
+        let job = Job {
+            form: cap.form,
+            id: cap.id,
+            draft: cap.draft,
+            bytes: cap.bytes,
+            markers: cap.markers,
+            kind,
+            bh,
+            ctm,
+            prefix,
+            frame,
+            wsp,
+            hsp,
+            digest,
+        };
         // (FLASHTEX_NO_DL_MEMO=1 builds every display list, for A/B)
         static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let off = *OFF.get_or_init(|| std::env::var_os("FLASHTEX_NO_DL_MEMO").is_some());
-        let memo = with(|st| st.memo.get(&(cap.form, cap.id)).cloned())
+        let memo = with(|st| st.memo.get(&(job.form, job.id)).cloned())
             .flatten()
             .filter(|_| !off);
         if let Some(m) = memo.filter(|m| m.digest == digest) {
-            let holds = self.dl_memo_holds(&m, &prefix);
+            let holds = self.dl_memo_holds(&m, &job.prefix);
             self.scaled_out = saved_scaled_out;
             if holds {
                 EMIT_NS.with(|c| c.set(c.get() + t_emit.elapsed().as_nanos() as u64));
+                dl_wait(job, &m);
                 with_sink(|s| s.emit(m.emitted));
                 return;
             }
         }
+        let m = self.dl_build(&job, HashMap::new(), HashMap::new());
+        self.scaled_out = saved_scaled_out;
+        let e = m.emitted.clone();
+        dl_wait(job, &m);
+        with(|st| st.memo.insert((e.form, e.index), m));
+        EMIT_NS.with(|c| c.set(c.get() + t_emit.elapsed().as_nanos() as u64));
+        with_sink(|s| s.emit(e));
+    }
+
+    /// The display list of `job`, with the engine's answers to the
+    /// interpreter: those of `seed`, then the engine's now; an ExtGState
+    /// named in `replay` is read from that object (`dl_obj`).
+    fn dl_build(
+        &mut self,
+        job: &Job,
+        seed: HashMap<Query, Answer>,
+        replay: HashMap<Vec<u8>, u32>,
+    ) -> Memo {
+        let mut frame = job.frame.clone();
         let mut env = Recording {
             env: WidthEnv {
                 g: self,
-                prefix: prefix.clone(),
-                form: cap.form,
+                prefix: job.prefix.clone(),
+                form: job.form,
             },
-            queries: HashMap::new(),
+            queries: seed,
+            replay,
         };
-        let mut out = if cap.draft {
-            let mut p = Page::new(kind, cap.id);
+        let mut out = if job.draft {
+            let mut p = Page::new(job.kind, job.id);
             p.flags |= flags::NO_GEOMETRY;
             interp::Output {
                 page: p,
@@ -1983,13 +2084,21 @@ impl Globals {
                 reads: interp::state::ALL,
             }
         } else {
-            interp::interpret(&mut env, kind, cap.id, &cap.bytes, bh, ctm, &cap.markers)
+            interp::interpret(
+                &mut env,
+                job.kind,
+                job.id,
+                &job.bytes,
+                job.bh,
+                job.ctm,
+                &job.markers,
+            )
         };
         let mut queries: Vec<(Query, Answer)> = env.queries.into_iter().collect();
         queries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let page = &mut out.page;
-        page.width = wsp;
-        page.height = hsp;
+        page.width = job.wsp;
+        page.height = job.hsp;
         page.pdf_box = frame.pdf_box;
         page.counts = frame.counts;
         page.flags |= frame.flags & flags::ROTATE_MASK;
@@ -2020,10 +2129,9 @@ impl Globals {
         let ik = |i: u32| images.iter().find(|x| x.0 == i).map_or([0; 32], |x| x.1);
         out.page.hash = out.page.content_hash(&fk, &ik);
         let body = out.page.encode();
-        self.scaled_out = saved_scaled_out;
         let mut spans: Vec<u32> = Vec::new();
         let mut seen: HashSet<u32> = HashSet::new();
-        for s in cap
+        for s in job
             .markers
             .iter()
             .map(|m| m.span)
@@ -2033,30 +2141,106 @@ impl Globals {
                 spans.push(s);
             }
         }
-        let e = Emitted {
-            form: cap.form,
-            index: cap.id,
-            body: Arc::new(Body::new(body)),
-            hash: out.page.hash,
-            fonts,
-            images,
-            forms: out.forms.clone(),
-            spans,
-        };
-        with(|st| {
-            st.memo.insert(
-                (e.form, e.index),
-                Memo {
-                    digest,
-                    queries: Arc::new(queries),
-                    image_keys: Arc::new(image_keys),
-                    reads: out.reads,
-                    emitted: e.clone(),
-                },
-            )
-        });
-        EMIT_NS.with(|c| c.set(c.get() + t_emit.elapsed().as_nanos() as u64));
-        with_sink(|s| s.emit(e));
+        Memo {
+            digest: job.digest,
+            queries: Arc::new(queries),
+            image_keys: Arc::new(image_keys),
+            reads: out.reads,
+            emitted: Emitted {
+                form: job.form,
+                index: job.id,
+                body: Arc::new(Body::new(body)),
+                hash: out.page.hash,
+                fonts,
+                images,
+                forms: out.forms.clone(),
+                spans,
+            },
+        }
+    }
+
+    /// From `pdf_write_obj` (changes/displaylist.ch): pdfTeX writes raw
+    /// object `n` (`\pdfobj`) from string `s`. Its bytes are kept
+    /// (`State::objs`), and the streams emitted with an ExtGState of this
+    /// object before pdfTeX wrote it are built again from them, and emitted
+    /// again where that changed them (spec §6.4: a page that arrives again
+    /// replaces the earlier one). pgf writes its ExtGState dictionary at
+    /// the end of the document, after the pages that use it.
+    pub fn dl_obj(&mut self, n: i32, s: i32) {
+        if !enabled() || n <= 0 || n as usize >= self.obj_tab.len() {
+            return;
+        }
+        let data = self.obj_tab[n as usize].int4;
+        let at = |k: i32| self.pdf_mem.get((data + k) as usize).copied().unwrap_or(1);
+        if at(1) > 0 || at(3) > 0 {
+            // a stream, or a file's contents: not the bytes of an earlier run
+            with(|st| st.objs.remove(&(n as u32)));
+            return;
+        }
+        let bytes = Arc::new(self.str_bytes(s));
+        let hash = crate::persist::hash128(&bytes);
+        let n = n as u32;
+        // (the pages shipped in this run or kept by the checkpoint it
+        // resumed from; a later one is shipped again, or no longer exists)
+        let pages = self.total_pages.max(0) as u32;
+        let jobs = with(|st| {
+            st.objs.insert(n, bytes);
+            // Built again: what read this object before pdfTeX wrote it in
+            // this run, or from bytes other than these (a page kept from an
+            // earlier run, with the object written again otherwise).
+            // (a job whose stream was emitted since from other bytes is
+            // dropped: `dl_wait` would have replaced it, but for a stream of
+            // an earlier job)
+            let memo = &st.memo;
+            st.waiting.retain(|j| {
+                memo.get(&(j.form, j.id))
+                    .is_some_and(|m| m.digest == j.digest)
+            });
+            let (now, later): (Vec<Job>, Vec<Job>) =
+                std::mem::take(&mut st.waiting).into_iter().partition(|j| {
+                    (j.form || j.id < pages)
+                        && memo.get(&(j.form, j.id)).is_some_and(|m| {
+                            m.queries.iter().any(|(_, a)| {
+                                matches!(a, Answer::ExtGState(g) if g.obj == Some(n)
+                                    && (!g.written || g.hash != Some(hash)))
+                            })
+                        })
+                });
+            st.waiting = later;
+            st.writing = Some(n);
+            now
+        })
+        .unwrap_or_default();
+        for job in jobs {
+            let Some(old) = with(|st| st.memo.get(&(job.form, job.id)).cloned()).flatten() else {
+                continue;
+            };
+            // The engine's answers then, but for the ExtGStates of objects,
+            // which are read again.
+            let mut seed = HashMap::new();
+            let mut replay = HashMap::new();
+            for (q, a) in old.queries.iter() {
+                match (q, a) {
+                    (Query::ExtGState(name), Answer::ExtGState(g)) if g.obj.is_some() => {
+                        replay.insert(name.clone(), g.obj.unwrap());
+                    }
+                    _ => {
+                        seed.insert(q.clone(), a.clone());
+                    }
+                }
+            }
+            let saved_scaled_out = self.scaled_out;
+            let m = self.dl_build(&job, seed, replay);
+            self.scaled_out = saved_scaled_out;
+            let e = m.emitted.clone();
+            let same = e.hash == old.emitted.hash && e.body.same(&old.emitted.body);
+            dl_wait(job, &m);
+            with(|st| st.memo.insert((e.form, e.index), m));
+            if !same {
+                with_sink(|s| s.emit(e));
+            }
+        }
+        with(|st| st.writing = None);
     }
 
     /// Whether a memo's display list is the one the engine would build now
@@ -2152,6 +2336,31 @@ enum Query {
     Shading(Vec<u8>),
     FormReads(u32),
     ImageIsPdfPage(u32),
+    /// An ExtGState of the stream's resources, by name (`gs`).
+    ExtGState(Vec<u8>),
+    /// Whether image `/Im<n>` is a PDF page with a transparency group.
+    ImageGroup(u32),
+}
+
+/// The engine's answer to `Query::ExtGState`.
+#[derive(Clone, PartialEq)]
+struct GsAnswer {
+    /// The object the resources name for their ExtGStates (`/ExtGState n
+    /// 0 R`), if they name one, and a hash of the bytes it was read from,
+    /// if the engine has them.
+    obj: Option<u32>,
+    hash: Option<[u64; 2]>,
+    /// pdfTeX has written that object in this run.
+    written: bool,
+    gs: Result<interp::ExtG, String>,
+}
+
+impl GsAnswer {
+    /// Read from what the PDF will have: the resources themselves, or an
+    /// object pdfTeX has written in this run.
+    fn settled(&self) -> bool {
+        self.obj.is_none() || self.written
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -2163,6 +2372,8 @@ enum Answer {
     Shading(Option<Vec<u8>>),
     FormReads(Option<u16>),
     ImageIsPdfPage(bool),
+    ExtGState(GsAnswer),
+    ImageGroup(Option<bool>),
 }
 
 impl Query {
@@ -2176,6 +2387,8 @@ impl Query {
             Query::Shading(name) => Answer::Shading(env.shading(&name)),
             Query::FormReads(n) => Answer::FormReads(env.form_reads(n)),
             Query::ImageIsPdfPage(n) => Answer::ImageIsPdfPage(env.image_is_pdf_page(n)),
+            Query::ExtGState(name) => Answer::ExtGState(env.ext_gstate_answer(&name)),
+            Query::ImageGroup(n) => Answer::ImageGroup(env.image_group(n)),
         }
     }
 }
@@ -2184,6 +2397,9 @@ impl Query {
 struct Recording<'a> {
     env: WidthEnv<'a>,
     queries: HashMap<Query, Answer>,
+    /// ExtGStates read from these objects, not from the resources now
+    /// (`Globals::dl_obj`).
+    replay: HashMap<Vec<u8>, u32>,
 }
 
 impl interp::Env for Recording<'_> {
@@ -2253,6 +2469,28 @@ impl interp::Env for Recording<'_> {
         self.queries.insert(q, Answer::FormReads(a));
         a
     }
+    fn ext_gstate(&mut self, name: &[u8]) -> Result<interp::ExtG, String> {
+        let q = Query::ExtGState(name.to_vec());
+        if let Some(Answer::ExtGState(a)) = self.queries.get(&q) {
+            return a.gs.clone();
+        }
+        let a = match self.replay.get(name) {
+            Some(&n) => self.env.ext_gstate_obj(n, name),
+            None => self.env.ext_gstate_answer(name),
+        };
+        let gs = a.gs.clone();
+        self.queries.insert(q, Answer::ExtGState(a));
+        gs
+    }
+    fn image_group(&mut self, image: u32) -> Option<bool> {
+        let q = Query::ImageGroup(image);
+        if let Some(Answer::ImageGroup(a)) = self.queries.get(&q) {
+            return *a;
+        }
+        let a = self.env.image_group(image);
+        self.queries.insert(q, Answer::ImageGroup(a));
+        a
+    }
 }
 
 struct WidthEnv<'a> {
@@ -2260,6 +2498,70 @@ struct WidthEnv<'a> {
     prefix: Vec<u8>,
     /// The stream is a form's (`pdf_cur_form`), not a page's.
     form: bool,
+}
+
+impl WidthEnv<'_> {
+    /// The stream's resources as pdfTeX writes them: the form's
+    /// (`\pdfxform resources`) or the page's (`\pdfpageresources`).
+    fn resources(&mut self) -> Option<Vec<u8>> {
+        let g = &mut *self.g;
+        let toks = if self.form {
+            let k = g.pdf_cur_form;
+            if k <= 0 || k as usize >= g.obj_tab.len() {
+                return None;
+            }
+            let data = g.obj_tab[k as usize].int4;
+            *g.pdf_mem.get((data + 5) as usize)?
+        } else {
+            g.eqtb[PDF_PAGE_RESOURCES_LOC - 1].hh().rh()
+        };
+        if toks == 0 {
+            return None;
+        }
+        Some(g.dl_tokens(toks))
+    }
+
+    /// ExtGState `/<name>` of the stream's resources.
+    fn ext_gstate_answer(&mut self, name: &[u8]) -> GsAnswer {
+        let res = self.resources().unwrap_or_default();
+        match pdfdict::ext_gstates(&res) {
+            Some(pdfdict::ExtGStates::Direct(r)) => GsAnswer {
+                obj: None,
+                hash: None,
+                written: true,
+                gs: pdfdict::ext_gstate(&res[r], name),
+            },
+            Some(pdfdict::ExtGStates::Ref(n)) => self.ext_gstate_obj(n, name),
+            None => GsAnswer {
+                obj: None,
+                hash: None,
+                written: true,
+                gs: Err("gs".into()),
+            },
+        }
+    }
+
+    /// ExtGState `/<name>` of object `n`, as pdfTeX wrote it last (in this
+    /// run, or else in an earlier one, until it writes it again).
+    fn ext_gstate_obj(&mut self, n: u32, name: &[u8]) -> GsAnswer {
+        let g = &*self.g;
+        let written = with(|st| st.writing == Some(n)).unwrap_or(false)
+            || g.obj_tab.get(n as usize).is_some_and(|o| o.int2 > -1);
+        match with(|st| st.objs.get(&n).cloned()).flatten() {
+            Some(b) => GsAnswer {
+                obj: Some(n),
+                hash: Some(crate::persist::hash128(&b)),
+                written,
+                gs: pdfdict::ext_gstate(&b, name),
+            },
+            None => GsAnswer {
+                obj: Some(n),
+                hash: None,
+                written,
+                gs: Err("gs".into()),
+            },
+        }
+    }
 }
 
 impl interp::Env for WidthEnv<'_> {
@@ -2368,21 +2670,20 @@ impl interp::Env for WidthEnv<'_> {
     /// (`@<Print additional resources@>`): the form's `\pdfxform resources`
     /// (`obj_xform_resources`) or the page's `\pdfpageresources`.
     fn shading(&mut self, name: &[u8]) -> Option<Vec<u8>> {
-        let g = &mut *self.g;
-        let toks = if self.form {
-            let k = g.pdf_cur_form;
-            if k <= 0 || k as usize >= g.obj_tab.len() {
-                return None;
-            }
-            let data = g.obj_tab[k as usize].int4;
-            *g.pdf_mem.get((data + 5) as usize)?
-        } else {
-            g.eqtb[PDF_PAGE_RESOURCES_LOC - 1].hh().rh()
-        };
-        if toks == 0 {
-            return None;
-        }
-        pdfdict::shading(&g.dl_tokens(toks), name)
+        pdfdict::shading(&self.resources()?, name)
+    }
+    fn ext_gstate(&mut self, name: &[u8]) -> Result<interp::ExtG, String> {
+        self.ext_gstate_answer(name).gs
+    }
+    /// From the image's description (protocol §5.2): a PDF's `group`.
+    fn image_group(&mut self, image: u32) -> Option<bool> {
+        let key = self.g.dl_image_key(image)?;
+        with(|st| {
+            let info = st.images.get(&key)?;
+            (info.str_field("type") == Some("pdf"))
+                .then(|| matches!(info.get("group"), Some(Json::Bool(true))))
+        })
+        .flatten()
     }
     /// What form `/Fm<form>` reads (`interp::Output::reads`): known when
     /// pdfTeX has written the form (`is_obj_written`; a form written after

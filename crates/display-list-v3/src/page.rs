@@ -1108,6 +1108,37 @@ pub fn without_shadings(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
     Some(p.encode())
 }
 
+/// The reason a stream gives for a `gs` it does not send (spec §4.7).
+pub const GS_UNSUPPORTED: &str = "gs";
+
+/// `body` (a PAGE or FORM) for a reader that accepts neither `alpha` nor
+/// `color-spaces` (spec §11.3): each FILL_ALPHA and STROKE_ALPHA item
+/// becomes an UNSUPPORTED one, `gs`, and the stream is INCOMPLETE, as for a
+/// writer that does not read `gs`. The content hash stays: it names the
+/// full stream, of which this is a function. `None` when the body has no
+/// such item (or does not decode: sent as it is).
+pub fn without_alpha(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
+    let ops = item_ops(body).ok()?;
+    if ops & (1u64 << op::FILL_ALPHA | 1u64 << op::STROKE_ALPHA) == 0 {
+        return None;
+    }
+    let mut p = Page::decode(kind, body).ok()?;
+    let k = match p.unsupported.iter().position(|u| u == GS_UNSUPPORTED) {
+        Some(k) => k,
+        None => {
+            p.unsupported.push(GS_UNSUPPORTED.to_string());
+            p.unsupported.len() - 1
+        }
+    } as u32;
+    for it in p.items.iter_mut() {
+        if matches!(it, Item::FillAlpha(_) | Item::StrokeAlpha(_)) {
+            *it = Item::Unsupported(k);
+        }
+    }
+    p.flags |= flags::INCOMPLETE;
+    Some(p.encode())
+}
+
 fn dec_stroke(d: &mut Cursor) -> Result<Stroke, String> {
     let width = d.f64()?;
     let cap = d.u8()?;
@@ -1371,6 +1402,38 @@ mod tests {
         // Without SHADING, nothing to change.
         p.items.retain(|i| !matches!(i, Item::Shading { .. }));
         assert_eq!(without_shadings(StreamKind::Form, &p.encode()), None);
+    }
+
+    #[test]
+    fn alpha_and_a_reader_without_it() {
+        let mut p = Page::new(StreamKind::Page, 2);
+        p.unsupported.push("gs".into());
+        p.items = vec![
+            Item::Save,
+            Item::FillAlpha(0.5),
+            Item::StrokeAlpha(0.25),
+            Item::Restore,
+        ];
+        let body = p.encode();
+        let q = Page::decode(
+            StreamKind::Page,
+            &without_alpha(StreamKind::Page, &body).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(q.flags, flags::INCOMPLETE);
+        assert_eq!(q.unsupported, vec!["gs".to_string()]);
+        assert_eq!(
+            q.items,
+            vec![
+                Item::Save,
+                Item::Unsupported(0),
+                Item::Unsupported(0),
+                Item::Restore
+            ]
+        );
+        p.items
+            .retain(|i| !matches!(i, Item::FillAlpha(_) | Item::StrokeAlpha(_)));
+        assert_eq!(without_alpha(StreamKind::Page, &p.encode()), None);
     }
 
     #[test]
