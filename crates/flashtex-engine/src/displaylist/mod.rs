@@ -1257,6 +1257,14 @@ pub fn set_span_text(path: &str, text: std::sync::Arc<Vec<u8>>) {
     });
 }
 
+/// `path`'s spans are numbered in no text the host keeps: the engine's
+/// own output (`host::resident`'s `remember_texts`).
+pub fn forget_span_text(path: &str) {
+    with(|st| {
+        st.span_texts.remove(path);
+    });
+}
+
 /// [`set_span_text`]'s text for `path`, if one was set.
 pub fn span_text(path: &str) -> Option<std::sync::Arc<Vec<u8>>> {
     with(|st| st.span_texts.get(path).cloned()).flatten()

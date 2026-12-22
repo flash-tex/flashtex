@@ -2662,7 +2662,39 @@ fn under_root(p: &Path, root: &Path, real_root: Option<&Path>) -> bool {
 fn remember_texts(doc: &mut Doc) {
     let root = doc.job.root.clone();
     let real_root = std::fs::canonicalize(&root).ok();
+    // (the run's outputs, as it opened them: relative to the working
+    // directory, which the display list's names are under)
+    let cwd = std::env::current_dir().ok();
+    let outputs: Vec<std::path::PathBuf> = doc
+        .session
+        .journal()
+        .map(|j| {
+            j.outputs
+                .iter()
+                .filter_map(|o| {
+                    let o = Path::new(o.strip_prefix("./").unwrap_or(o));
+                    if o.is_absolute() {
+                        Some(o.to_path_buf())
+                    } else {
+                        cwd.as_ref().map(|c| c.join(o))
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     for (_, p) in displaylist::files() {
+        // A file the engine writes (an `.aux` or `.toc` in the project's
+        // directory, the output directory there) is no user's text: the run
+        // reads it as an earlier pass or compile left it, and makes its
+        // spans from that. Kept, its rewrite by the compile itself moved
+        // the spans the run had just made from the new text (`move_spans`,
+        // lane fuzz-2: a `.toc` line on the contents page off by six).
+        if outputs.iter().any(|o| o.as_path() == Path::new(&p)) {
+            if doc.texts.remove(&p).is_some() {
+                displaylist::forget_span_text(&p);
+            }
+            continue;
+        }
         if doc.texts.contains_key(&p) || !under_root(Path::new(&p), &root, real_root.as_deref()) {
             continue;
         }
