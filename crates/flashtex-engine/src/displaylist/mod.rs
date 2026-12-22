@@ -17,8 +17,8 @@
 //!   ([`Globals::dl_node`]), so each item takes the span of the node that
 //!   drew it.
 //! * **Links and destinations** are read from pdfTeX's own lists
-//!   (`pdf_link_list`, `pdf_dest_list`) at the end of the page, where their
-//!   rectangles are final.
+//!   (`pdf_annot_list`'s link annotations, `pdf_link_list`, `pdf_dest_list`)
+//!   at the end of the page, where their rectangles are final.
 //!
 //! **Where the pages go** ([`Sink`]): with `FLASHTEX_DISPLAY_LIST`
 //! ([`init_from_env`]: `fd:N`, an inherited descriptor; `socket:PATH` or
@@ -2204,8 +2204,40 @@ impl Globals {
                 v
             }
         };
-        let mut k = self.pdf_link_list;
+        // `\pdfannot`s that are link annotations (`/Subtype /Link`), first,
+        // as the page's `/Annots` lists them (§771): a raw action whose
+        // data is the annotation's dictionary as pdfTeX writes it (§781),
+        // its rectangle the node's, with no margin (`do_annot`) (#2589).
+        let mut k = self.pdf_annot_list;
         let mut guard = 0;
+        while k != 0 && guard < 1_000_000 {
+            guard += 1;
+            let objnum = self.m_lh(k);
+            let i = self.obj_tab[objnum as usize].int4; // obj_annot_ptr
+            let data = self.dl_tokens(self.m_lh(i + 5)); // pdf_annot_data
+            if pdfdict::is_link_annot(&data) {
+                let rect = [
+                    scale(self.m_int(i + 1), self),
+                    scale(self.m_int(i + 2), self),
+                    scale(self.m_int(i + 3), self),
+                    scale(self.m_int(i + 4), self),
+                ];
+                let (kind, data) = match uri_of(&data) {
+                    Some(u) => (LinkKind::Uri, u),
+                    None => (LinkKind::Raw, data),
+                };
+                page.links.push(Link {
+                    rect,
+                    span: loc_span(self.side_get(i)),
+                    kind,
+                    file: Vec::new(),
+                    data,
+                });
+            }
+            k = self.m_rh(k);
+        }
+        let mut k = self.pdf_link_list;
+        guard = 0;
         while k != 0 && guard < 1_000_000 {
             guard += 1;
             let objnum = self.m_lh(k);

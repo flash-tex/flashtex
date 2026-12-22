@@ -396,7 +396,7 @@ as it will write them, with their final rectangles:
 
 ```
 i32[4] rect     left, top, right, bottom (page space, sp; includes the link margin)
-u32    span     source span of the \pdfstartlink
+u32    span     source span of the \pdfstartlink (or \pdfannot)
 u8     kind     1 goto name, 2 goto num, 3 goto page, 4 URI, 5 raw action, 6 thread
 u32 fl; u8[fl]  file (`goto file(...)`), or empty
 u32 dl; u8[dl]  data: the name (1), the number in decimal (2),
@@ -416,6 +416,17 @@ i32[4] rect     left, top, right, bottom (page space, sp): the ones pdfTeX
                 fitbv left; fitr all four), the others 0
 i32    zoom     xyz zoom in thousandths, 0 = keep; 0 for the other kinds
 ```
+
+A `\pdfannot` whose own dictionary has `/Subtype /Link` (ocgx2's
+`\toggleocgs`, l3pdf's `\pdfannot_link:nnn`, pdfcomment, a hand-written
+link) is a link too: kind 4 when its dictionary holds a `/URI(...)`, as for
+`\pdfstartlink`, else kind 5 with the annotation's dictionary as pdfTeX
+writes it as the data, and an empty file. Its rectangle is the annotation's,
+which pdfTeX writes with no margin. These come first, in the order the
+page's `/Annots` lists them (the `\pdfannot`s, then the `\pdfstartlink`s).
+Other `\pdfannot`s (text notes, widgets) are not links. (Before
+2026-12-22 the host sent `\pdfstartlink`s only, #2589; a client reads
+both the same way.)
 
 A `goto name` link resolves to the page whose `DESTS` hold that name.
 
