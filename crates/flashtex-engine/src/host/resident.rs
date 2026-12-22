@@ -556,6 +556,11 @@ struct Doc {
     /// checks are left for that.
     sigs_when_idle: bool,
     sigs_tries: u8,
+    /// Lane REOPEN: the S₁ ladder this process stored last, each rung's
+    /// page, checkpoint and header as encoded (`s1::RungBase`): a later
+    /// save keeps the rungs whose checkpoints are still in the run's
+    /// history and writes only those after.
+    ladder: Vec<(usize, crate::arena::CheckpointId, Vec<u8>)>,
 }
 
 /// [`Doc::s1_saved`].
@@ -905,6 +910,7 @@ impl Engine {
             s1_saved: Default::default(),
             sigs_when_idle: false,
             sigs_tries: 0,
+            ladder: Vec::new(),
         });
         Ok(())
     }
@@ -1051,7 +1057,7 @@ impl Engine {
                     std::time::Duration::from_secs(30),
                 );
             }
-            if s1_path.is_some() && super::s1::ladder_spacing().is_some() {
+            if s1_path.is_some() && super::s1::ladder_on() {
                 super::s0write::flush(None, std::time::Duration::from_secs(30));
             }
         }
@@ -1062,7 +1068,7 @@ impl Engine {
         // (lane REOPEN: a stored ladder, `FLASHTEX_S1_LADDER`, else S₁)
         let ladder = s1_path
             .as_ref()
-            .filter(|_| reopen && super::s1::ladder_spacing().is_some())
+            .filter(|_| reopen && super::s1::ladder_on())
             .and_then(|p| super::s1::read_ladder(p));
         let mut s1_file: Option<Result<Vec<super::s1::File>, String>> = match ladder {
             Some(l) => Some(l),
@@ -1966,32 +1972,109 @@ impl Engine {
             std::time::Duration::from_secs(30),
         );
         // Lane REOPEN: the ladder, rungs every `n` pages and at the last
-        // page's checkpoint, written before S₁ (whose message says both
-        // are).
-        if let Some(n) = super::s1::ladder_spacing() {
-            super::s1::remove_ladder(&p1);
-            let total = doc.session.pages.len();
-            let mut targets: Vec<usize> = (1..).map(|i| i * n).take_while(|&t| t < total).collect();
-            targets.push(total);
-            let mut done_pages = std::collections::BTreeSet::new();
+        // page checkpoint that can be one, each stored over the one before
+        // (`s1::RUNG_MAGIC`), written before S₁ (whose message says both
+        // are). The old run's go first: a ladder is one run's.
+        // (a rung of the last save whose checkpoint is still in the run's
+        // history holds as it was written: the run's state, pages and
+        // journal up to it are those it was taken from. Those up to the
+        // first that is not stay; the rest go, and are written again over
+        // the last that stays. The reopen checks every rung anyway.)
+        let total = doc.session.pages.len();
+        let spacing = super::s1::ladder_spacing(total);
+        if spacing.is_some() || !doc.ladder.is_empty() {
+            // (the last save's rungs on disk before they are kept or removed)
+            super::s0write::flush(None, std::time::Duration::from_secs(30));
+        }
+        let mut kept = std::mem::take(&mut doc.ladder);
+        let touched = doc.session.take_touched_from();
+        let stay = kept
+            .iter()
+            .take_while(|(k, id, _)| {
+                spacing.is_some()
+                    && *k <= total
+                    && *k <= touched
+                    && doc.session.is_live_checkpoint(*id)
+                    && super::s1::rung_path(&p1, *k).is_file()
+            })
+            .count();
+        kept.truncate(stay);
+        super::s1::remove_ladder_after(&p1, kept.last().map_or(0, |r| r.0));
+        if let Some(n) = spacing {
+            let from = kept.last().map_or(0, |r| r.0);
+            let mut targets: Vec<usize> = (1..)
+                .map(|i| i * n)
+                .take_while(|&t| t < total)
+                .filter(|&t| t > from)
+                .collect();
+            if total > from {
+                targets.push(total);
+            }
+            let mut base: Option<(crate::arena::CheckpointId, usize, Vec<u8>)> =
+                kept.pop().map(|(k, id, h)| (id, k, h));
+            let (mut written, mut bytes) = (0usize, 0usize);
             for t in targets {
-                match doc.session.prepare_rung(t, &p0.to_string_lossy()) {
-                    Ok((k, image)) if done_pages.insert(k) => {
-                        let at = super::s1::rung_path(&p1, k);
-                        super::s0write::submit(
-                            &at.to_string_lossy(),
-                            image,
-                            Box::new(|r, _| {
-                                if let Err(e) = r {
-                                    eprintln!("flashtex-host: saving a rung: {e}");
-                                }
-                            }),
-                        );
+                // (the last one tried nearer the end, back from it by 2, 4,
+                // 8, ... pages: an external command late in the document
+                // refuses the checkpoints after it, and the reopen runs on
+                // from the last rung)
+                let mut tries = vec![t];
+                if t == total {
+                    let floor = base.as_ref().map_or(0, |b| b.1);
+                    let mut d = 2;
+                    while t > floor + d {
+                        tries.push(t - d);
+                        d *= 2;
                     }
-                    Ok(_) => {}
-                    Err(e) => eprintln!("flashtex-host: no rung at page {t}: {e}"),
+                }
+                let mut why = None;
+                for p in tries {
+                    let over = base.as_ref().map(|(id, k, h)| (*id, *k, h.as_slice()));
+                    match doc.session.prepare_rung(p, &p0.to_string_lossy(), over) {
+                        Ok((k, id, image, head)) => {
+                            let at = super::s1::rung_path(&p1, k);
+                            written += 1;
+                            bytes += image.bytes();
+                            super::s0write::submit(
+                                &at.to_string_lossy(),
+                                image,
+                                Box::new(move |r, ms| match r {
+                                    Err(e) => eprintln!("flashtex-host: saving a rung: {e}"),
+                                    Ok(b)
+                                        if std::env::var_os("FLASHTEX_S1_LADDER_TRACE")
+                                            .is_some() =>
+                                    {
+                                        eprintln!(
+                                            "flashtex-host: rung at page {k}: {b:?} in {ms:.1} ms"
+                                        )
+                                    }
+                                    Ok(_) => {}
+                                }),
+                            );
+                            if let Some(b) = base.take() {
+                                kept.push((b.1, b.0, b.2));
+                            }
+                            base = Some((id, k, head));
+                            why = None;
+                            break;
+                        }
+                        Err(e) => {
+                            why.get_or_insert(e);
+                        }
+                    }
+                }
+                if let Some(e) = why {
+                    eprintln!("flashtex-host: no rung at page {t}: {e}");
                 }
             }
+            if let Some(b) = base {
+                kept.push((b.1, b.0, b.2));
+            }
+            server::say(&format!(
+                "flashtex-host: {{\"saved_ladder\":{},\"kept\":{stay},\"written\":{written},\"bytes\":{bytes}}}",
+                kept.len()
+            ));
+            doc.ladder = kept;
         }
         let t = Instant::now();
         let r = doc.session.prepare_s1(v, &p0.to_string_lossy());
