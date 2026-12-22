@@ -1735,7 +1735,9 @@ fn fuzz_replay(
         // pages), as fast typing sends them: the first is stopped or runs
         // out, and only the second is compared (not with tools: a cycle's
         // follow-up compiles would interleave too)
-        let interleave = std::env::var_os("FLASHTEX_FUZZ_INTERLEAVE").is_some() && !tools;
+        let interleave = (std::env::var_os("FLASHTEX_FUZZ_INTERLEAVE").is_some()
+            || INTERLEAVE.with(|c| c.get()))
+            && !tools;
         let wire_at = |k: usize| matches!(steps.get(k), Some(FuzzStep::Splice { wire: true, .. }));
         let mut in_flight = false;
         for (k, s) in steps.iter().enumerate() {
@@ -1810,7 +1812,14 @@ fn fuzz_replay(
                     }
                 }
             }
-            if interleave && !in_flight && wire_at(k) && wire_at(k + 1) && k % 5 != 4 {
+            // (the next may be a change on disk, as a file saved while a
+            // compile runs: the stopped run's inputs, #2611)
+            let next_ok = match steps.get(k + 1) {
+                Some(FuzzStep::Splice { wire: true, .. }) => true,
+                Some(FuzzStep::Splice { .. } | FuzzStep::Files { .. }) => k % 2 == 0,
+                _ => false,
+            };
+            if interleave && !in_flight && wire_at(k) && next_ok && k % 5 != 4 {
                 c.compile(&r).unwrap();
                 // (0-2 of its pages, or its DONE, before the next is sent)
                 let n = k % 3;
@@ -1945,8 +1954,41 @@ fn parse_steps(text: &str) -> Vec<FuzzStep> {
         .filter(|l| !l.trim().is_empty())
         .map(|l| {
             let j = Json::parse(l).unwrap();
+            let arr = |k: &str| match j.get(k) {
+                Some(Json::Arr(v)) => v.clone(),
+                _ => vec![],
+            };
             match j.int_field("revert") {
                 Some(to) => FuzzStep::Revert { to: to as usize },
+                // {"write":[[name, text or null]..],"splices":[[file,at,delete,insert]..]}
+                None if j.get("write").is_some() || j.get("splices").is_some() => {
+                    let item = |v: &Json, i: usize| match v {
+                        Json::Arr(a) => a.get(i).cloned(),
+                        _ => None,
+                    };
+                    FuzzStep::Files {
+                        write: arr("write")
+                            .iter()
+                            .map(|w| {
+                                (
+                                    item(w, 0).unwrap().as_str().unwrap().to_string(),
+                                    item(w, 1).and_then(|t| t.as_str().map(str::to_string)),
+                                )
+                            })
+                            .collect(),
+                        splices: arr("splices")
+                            .iter()
+                            .map(|w| {
+                                (
+                                    item(w, 0).unwrap().as_str().unwrap().to_string(),
+                                    item(w, 1).unwrap().as_i64().unwrap() as usize,
+                                    item(w, 2).unwrap().as_i64().unwrap() as usize,
+                                    item(w, 3).unwrap().as_str().unwrap().to_string(),
+                                )
+                            })
+                            .collect(),
+                    }
+                }
                 None => FuzzStep::Splice {
                     file: j.str_field("file").unwrap().to_string(),
                     at: j.int_field("at").unwrap() as usize,
@@ -1966,6 +2008,27 @@ pub fn replay(fh: &dyn FuzzHost, src: &Path, main: &str, steps: &str) -> Result<
     fuzz_replay(fh, src, main, &parse_steps(steps), "replay")
         .map(|_| ())
         .map_err(|(at, why)| format!("step {at}: {why}"))
+}
+
+thread_local! {
+    /// FLASHTEX_FUZZ_INTERLEAVE for this thread's replays ([`replay_interleaved`]).
+    static INTERLEAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`replay`] as FLASHTEX_FUZZ_INTERLEAVE replays: most COMPILEs followed
+/// by another sent before their DONE.
+pub fn replay_interleaved(
+    fh: &dyn FuzzHost,
+    src: &Path,
+    main: &str,
+    steps: &str,
+) -> Result<(), String> {
+    INTERLEAVE.with(|c| c.set(true));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        replay(fh, src, main, steps)
+    }));
+    INTERLEAVE.with(|c| c.set(false));
+    r.unwrap_or_else(|e| std::panic::resume_unwind(e))
 }
 
 /// The fuzz on `fh`: the documents of FLASHTEX_FUZZ_DOCS (or `defaults`),
