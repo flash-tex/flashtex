@@ -346,6 +346,73 @@ fn a_failed_run_then_a_revert() {
     compile_and_check(&e, &mut h, &dir, &[], "settle again");
 }
 
+/// Edit fuzz (lane fuzz-2): a preamble line saved just as a compile
+/// began, after the compile had checked S₀'s key and before it looked for
+/// changes (`FLASHTEX_TEST_SAVE_AFTER_KEY` lands the save there). The
+/// check passed on the old text and `changes` took the new one in, so the
+/// compile restarted at or after S₀ and read the main file at the old
+/// offsets, and the next compile's key check found the change too late.
+/// A file open at S₀ that changed where S₀ had read it now runs the pass
+/// cold.
+#[test]
+fn a_preamble_saved_after_the_key_check_is_not_read_at_the_old_offsets() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("save-after-key");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let body: String = (0..40).map(|i| para(i, "word")).collect();
+    let base =
+        format!("\\documentclass{{article}}\n\\begin{{document}}\n{body}\\end{{document}}\n");
+    let doc = dir.join("doc.tex");
+    let hook = doc.to_str().unwrap().to_string();
+    let mut h = Host::start_env(&e, &dir, &[("FLASHTEX_TEST_SAVE_AFTER_KEY", &hook)]);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    let reference = dir.with_extension("ref");
+    copy_dir(&dir, &reference);
+    // (the body edit saved first, the compile's own change; the preamble
+    // line with it lands after the key check)
+    let saved = base
+        .replacen(
+            "\\begin{document}",
+            "\\setlength{\\parindent}{3em}\n\\begin{document}",
+            1,
+        )
+        .replacen("Paragraph 30 ", "Paragraph thirty ", 1);
+    let typed = base.replacen("Paragraph 30 ", "Paragraph thirty ", 1);
+    std::fs::write(&doc, &typed).unwrap();
+    std::fs::write(dir.join("doc.tex.next"), &saved).unwrap();
+    std::fs::write(reference.join("doc.tex"), &saved).unwrap();
+    let r = h.cmd("compile");
+    assert!(
+        !dir.join("doc.tex.next").exists(),
+        "the hook did not run: {r}"
+    );
+    // (a later pass of the same compile, whose key check finds the
+    // preamble edit, ran cold and hid it in the output here; stopped
+    // after a page and continued, a beamer document kept it, as the fuzz
+    // found)
+    assert!(
+        field(&r, "mode") == "\"cold\"" || field(&r, "restart_preamble") == "true",
+        "the preamble edit was taken in at or after S0: {r}"
+    );
+    check_against(
+        &e,
+        &dir,
+        &reference,
+        &r,
+        "a preamble saved after the key check",
+    );
+    compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "back");
+}
+
 fn para(i: usize, word: &str) -> String {
     format!(
         "Paragraph {i} with the word {word}, and enough text to fill a few lines \
@@ -3014,6 +3081,69 @@ fn a_user_link_whose_uri_changes_does_not_converge_early() {
     }
     // the case reached the test past the link (else it proves nothing)
     assert!(converged >= 2, "only {converged} of 3 edits converged");
+}
+
+/// A letter typed before a link moves the link's `/Rect`, and the link's
+/// annotation waits in the object stream being filled (pdfTeX's
+/// `\pdfobjcompresslevel` 2) until 100 objects are in it. No state before
+/// that stream is written equals the old run's, and the run used to test
+/// at 1, 2, 4, 8, ... pages on, and after the stream was written it failed
+/// still on the written stream's entries (`pdf_os_objoff`) until the next
+/// stream held as many: 33 pages typeset for a letter on *Infinite
+/// Descent* x2's page 60. Now it tests once, waits for the stream to be
+/// written, and converges at the first page after; every compile equals
+/// scratch runs.
+#[test]
+fn a_moved_link_converges_once_its_object_stream_is_written() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("objstm-link");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str| -> String {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\usepackage{hyperref}\n\\pdfobjcompresslevel=2\n\
+             \\begin{document}\n",
+        );
+        for k in 0..90 {
+            let w = if k == 20 { word } else { "alpha" };
+            s.push_str(&format!(
+                "Paragraph {k} with the word {w} \\href{{https://example.invalid/{k}}}{{a link}} \
+                 and enough text to fill a few lines of the page so that the document ships \
+                 several pages; math $a^{k}+b$.\n\n"
+            ));
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("alpha"))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    for (word, what) in [("alphaa", "a letter"), ("alpha", "deleted again")] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], what);
+        assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
+        let at: usize = field(&r, "converged_at")
+            .parse()
+            .unwrap_or_else(|_| panic!("{what}: no convergence: {r}"));
+        let before = diffs_before(&r, at);
+        assert_eq!(
+            before.len(),
+            1,
+            "{what}: one test before the stream is written: {r}"
+        );
+        assert!(
+            before[0]
+                .1
+                .starts_with("the object stream being filled differs"),
+            "{what}: {r}"
+        );
+    }
 }
 
 /// BEAMER-V3 review: a document whose first (cold) compile stops with an

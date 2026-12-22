@@ -230,9 +230,9 @@ struct LocalLexer {
         // The units from `start` to the line end, plus slack for arguments
         // (read through the string past it).
         let bufferEnd = min(n, max(stop, start) + 256)
+        let text = self.text
         var buffer = [unichar](repeating: 0, count: bufferEnd - start)
         buffer.withUnsafeMutableBufferPointer { text.getCharacters($0.baseAddress!, range: NSRange(location: start, length: bufferEnd - start)) }
-        let text = self.text
         func at(_ i: Int) -> unichar { i < bufferEnd ? buffer[i - start] : text.character(at: i) }
         func isLetter(_ c: unichar) -> Bool { (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A) }
         func spells(_ word: StaticString, _ from: Int, _ to: Int) -> Bool {

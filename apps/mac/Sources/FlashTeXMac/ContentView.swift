@@ -592,14 +592,9 @@ private struct StatusBreadcrumb: View {
     @Environment(ShellModel.self) var model
     @State private var items: [DocumentOutline.Item] = []
     @State private var chain: [DocumentOutline.Item] = []
-    /// The first scan starts at once; every later one waits until no key
-    /// has come for 150 ms. (Not `items.isEmpty`, nor a scan having landed:
-    /// a document with no outline items, or one whose scan outlasts a chrome
-    /// refresh, was rescanned whole off the main thread at every chrome
-    /// refresh while typing, each scan keeping its text alive, so the key
-    /// that would have reused that buffer copied the text instead,
-    /// EditorTextShadow.Spares.)
-    @State private var scanStarted = false
+    /// The document a scan was started for (running or done): later
+    /// revisions of it wait for the typing to settle.
+    @State private var scannedPath: String?
 
     var body: some View {
         let _ = ViewBodyProbe.note("StatusBreadcrumb") // KeystrokeInvalidationTests
@@ -629,16 +624,14 @@ private struct StatusBreadcrumb: View {
         // zero-size children (IsolatedTask.swift), so a keystroke re-evaluates
         // those, not the breadcrumb or the status bar around it.
         .background(IsolatedTask(id: { "\(model.activePath)@\(model.chrome.editorRevision)" }) { _ in
-            if scanStarted {
-                let revision = model.editorRevision
-                try? await Task.sleep(for: .milliseconds(150))
-                // A key came meanwhile: the buffer has not settled. (The
-                // chrome's revision is throttled, 100 ms, so it may not have
-                // restarted this task yet; the refresh that key schedules will.)
-                guard model.editorRevision == revision else { return }
-            }
+            // Only a document's first scan starts at once. Each scan holds the
+            // text it reads until it ends, and the editor reuses a text a few
+            // keys old as a later one's buffer only when nothing holds it
+            // (EditorTextShadow.Spares): keys typed during a first scan, or in
+            // a document with no sections (no items), each started another.
+            if !items.isEmpty || scannedPath == model.activePath { try? await Task.sleep(for: .milliseconds(150)) }
             guard !Task.isCancelled else { return }
-            if !scanStarted { scanStarted = true }
+            scannedPath = model.activePath
             let scanned = await DocumentOutline.scanOffMain(model.activeText)
             guard !Task.isCancelled else { return }
             items = scanned

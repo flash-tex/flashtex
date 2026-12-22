@@ -553,37 +553,33 @@ final class WordCountModel {
 
     /// Schedules a rescan of `documents` after `debounceInterval`, replacing any not-yet-run scan.
     func scheduleUpdate(documents: [RuntimeV1.Document]) {
-        scheduleUpdate(reading: { documents })
+        scheduleUpdate { documents }
     }
 
-    /// The same, with the texts read when the debounce fires, not now (nil:
-    /// nothing to scan). A superseded schedule holds no text: a cancelled
-    /// `DispatchWorkItem` keeps its closure until its deadline, so a text
-    /// captured here stayed alive for the whole debounce after every chrome
-    /// refresh while typing, and the keystroke that would have reused its
-    /// buffer copied the whole text instead (EditorTextShadow.Spares).
-    func scheduleUpdate(reading documents: @escaping @MainActor () -> [RuntimeV1.Document]?) {
+    /// Schedules a rescan of the documents `source` gives when the debounce
+    /// fires, replacing any not-yet-run scan. The texts are read then, not
+    /// now: a scheduled scan held each text it was given until it ran or was
+    /// replaced, and the dispatch queue keeps a cancelled item until its
+    /// deadline, so while typing every scheduled text stayed alive for
+    /// 300 ms. The editor reuses a text a few keys old as the next one's
+    /// buffer (`EditorTextShadow.Spares`) only if nothing else holds it:
+    /// each held text cost a copy of the whole buffer on a later key.
+    func scheduleUpdate(source: @escaping @MainActor () -> [RuntimeV1.Document]) {
         debounce?.cancel()
         generation += 1
         let gen = generation
-        pendingDocuments = documents
-        let item = DispatchWorkItem { [weak self] in self?.startScheduledScan(generation: gen) }
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                let snapshot = source().map { (path: $0.path, text: $0.text) }
+                self?.recompute(snapshot, generation: gen)
+            }
+        }
         debounce = item
         if Self.debounceInterval == 0 {
             item.perform()
         } else {
             scheduleDebounce(Self.debounceInterval, item)
         }
-    }
-
-    /// What the next scan reads (`scheduleUpdate(reading:)`); replaced by each schedule.
-    @ObservationIgnored private var pendingDocuments: (@MainActor () -> [RuntimeV1.Document]?)?
-
-    private func startScheduledScan(generation gen: Int) {
-        guard gen == generation, let read = pendingDocuments else { return }
-        pendingDocuments = nil
-        guard let documents = read() else { return }
-        recompute(documents.map { (path: $0.path, text: $0.text) }, generation: gen)
     }
 
     /// Fires on the main actor after every `recompute` cycle reaches its
