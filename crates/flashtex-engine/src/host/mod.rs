@@ -32,6 +32,7 @@
 
 pub mod crash;
 pub mod diag;
+pub mod export_stage;
 pub mod external;
 pub mod macho;
 mod resident;
