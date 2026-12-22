@@ -745,6 +745,39 @@ final class ProjectDocuments {
         model.implicitFilesChanged()
     }
 
+    // MARK: image files the engine read (#2828)
+
+    @ObservationIgnored private var graphicsWatchers: [String: DocumentWatcher] = [:]
+
+    /// The image files the engine's runs read (project-relative, from its
+    /// IMAGE messages) are watched like unopened includes: an outside change
+    /// (a re-exported plot, written in place or replaced) recompiles. Only
+    /// the include tree was watched, so the preview kept the old layout and
+    /// painted the new pixels into it until ⌘B.
+    func watchGraphics(_ paths: Set<String>) {
+        let root = projectRoot
+        for path in graphicsWatchers.keys where !paths.contains(path) || root == nil {
+            graphicsWatchers.removeValue(forKey: path)?.stop()
+        }
+        guard let root else { return }
+        for path in paths where graphicsWatchers[path] == nil {
+            guard case .file(let url) = Self.rootedFile(path, under: root) else { continue }
+            let watcher = DocumentWatcher()
+            watcher.onChange = { [weak self] in
+                self?.graphicsChanges += 1
+                self?.scheduleImplicitRecompile()
+            }
+            watcher.watch(url)
+            graphicsWatchers[path] = watcher
+        }
+    }
+
+    /// Changes the image watchers delivered (tests).
+    @ObservationIgnored private(set) var graphicsChanges = 0
+
+    /// The image files watched now.
+    var graphicsWatchedSet: Set<String> { Set(graphicsWatchers.keys) }
+
     /// Resolves scanned references like `discoverIncludes` does.
     private func resolve(_ refs: [ProjectIncludes.Reference]) -> [Discovered] {
         Self.resolve(refs, discoveryInputs())
