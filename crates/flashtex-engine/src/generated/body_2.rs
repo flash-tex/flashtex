@@ -2400,6 +2400,12 @@ impl Globals {
                                                             {
                                                                 self.cur_input.limit_field = (self.first).wrapping_sub(1i32);
                                                                 { let __ix249 = self.cur_input.index_field; let __v250 = true; self.eof_seen[crate::ix::U(((__ix249) - 1) as usize)] = __v250; }
+                                                                if self.intr_rec_on {
+                                                                    self.flashtex_intr_next();
+                                                                }
+                                                                if self.bm_rec_on {
+                                                                    self.flashtex_bm_next();
+                                                                }
                                                                 self.begin_token_list(__av_eqtb[crate::ix::U(((every_eof_loc) - 1) as usize)].hh_rh(), every_eof_text);
                                                                 break 'l_restart_f;
                                                             }
@@ -2417,6 +2423,12 @@ impl Globals {
                                                             {
                                                                 self.cur_input.limit_field = (self.first).wrapping_sub(1i32);
                                                                 { let __ix251 = self.cur_input.index_field; let __v252 = true; self.eof_seen[crate::ix::U(((__ix251) - 1) as usize)] = __v252; }
+                                                                if self.intr_rec_on {
+                                                                    self.flashtex_intr_next();
+                                                                }
+                                                                if self.bm_rec_on {
+                                                                    self.flashtex_bm_next();
+                                                                }
                                                                 self.begin_token_list(__av_eqtb[crate::ix::U(((every_eof_loc) - 1) as usize)].hh_rh(), every_eof_text);
                                                                 break 'l_restart_f;
                                                             }

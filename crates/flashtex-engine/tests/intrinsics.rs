@@ -42,7 +42,7 @@ fn run_in(dir: &Path, mode: &str, names: &str, etex: bool) -> Run {
     run_args(dir, mode, names, args)
 }
 
-/// [`run`] with these arguments (`-etex` for e-TeX's mode).
+/// [`run`] with the command line `args`.
 fn run_args(dir: &Path, mode: &str, names: &str, args: &[&str]) -> Run {
     let pool = Path::new(env!("CARGO_MANIFEST_DIR")).join("pdftex.pool");
     let stats = dir.join(format!("stats-{mode}.txt"));
@@ -86,25 +86,31 @@ fn stat(stats: &str, key: &str) -> u64 {
 /// Run `src` off, on and verify; the logs must agree and the verifier find
 /// nothing. Returns the "on" statistics.
 fn check(tag: &str, src: &str) -> String {
-    check_args(tag, src, &["-ini", "\\input t"])
+    check_with(tag, src, &[], &["-ini", "\\input t"])
 }
 
 /// [`check`] in e-TeX's mode.
 fn check_etex(tag: &str, src: &str) -> String {
-    check_args(tag, src, &["-ini", "-etex", "\\input t"])
+    check_with(tag, src, &[], &["-ini", "-etex", "\\input t"])
 }
 
 /// [`check`], in e-TeX mode with `etex`.
 fn check_in(tag: &str, src: &str, etex: bool) -> String {
-    if etex {
-        check_etex(tag, src)
+    let args: &[&str] = if etex {
+        &["-ini", "-etex", "\\input t"]
     } else {
-        check(tag, src)
-    }
+        &["-ini", "\\input t"]
+    };
+    check_with(tag, src, &[], args)
 }
 
-fn check_args(tag: &str, src: &str, args: &[&str]) -> String {
+/// [`check`] with `files` (name, bytes) next to `t.tex`, and the command
+/// line `args`.
+fn check_with(tag: &str, src: &str, files: &[(&str, &[u8])], args: &[&str]) -> String {
     let d = scratch(tag);
+    for (n, b) in files {
+        std::fs::write(d.join(n), b).unwrap();
+    }
     std::fs::write(d.join("t.tex"), src).unwrap();
     let off = run_args(&d, "off", "hook", args);
     let on = run_args(&d, "on", "hook", args);
@@ -303,6 +309,27 @@ fn a_printed_control_symbol_reads_its_characters_category() {
     // calls 2 and 4 replay; call 3 sees the new category and records again
     assert_eq!(stat(&s, "replays"), 2, "{s}");
     assert_eq!(stat(&s, "Deps"), 1, "{s}");
+}
+
+#[test]
+fn everyeof_read_past_the_run_is_not_the_runs() {
+    // (#2199) `\\count1=5` reads on past the body for more digits; at the
+    // end of `u.tex` e-TeX pushes `\\everyeof` at the input level the body
+    // had, so `7\\relax` looked like the run's own. Once `\\everyeof` is
+    // `8\\relax` the count is 58, not the recorded 57: such a read is past
+    // the run and abandons the recording. (`\\relax` first: a call that is
+    // the first token of an `\\input` file is not offered.)
+    let s = check_with(
+        "everyeof",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\hook{\\global\\count1=5}\\def\\show{\\message{[\\the\\count1]}}\n\
+         \\everyeof{7\\relax}\\input u \\show\\input u \\show\\input u \\show\n\
+         \\everyeof{8\\relax}\\input u \\show\\input u \\show\\end\n",
+        &[("u.tex", &b"\\relax\\hook\n"[..])],
+        &["-ini", "-etex", "\\input t"],
+    );
+    assert_eq!(stat(&s, "replays"), 0, "{s}");
+    assert!(stat(&s, "Level") >= 1, "{s}");
 }
 
 #[test]
