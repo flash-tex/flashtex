@@ -165,6 +165,62 @@ final class VimModeTests: XCTestCase {
         XCTAssertEqual(text, "Aa cafE\u{301} X")
     }
 
+    /// Review of #2773: a charwise `p` with the caret on an emoji inserted
+    /// between its surrogates (two lone surrogates, the state that preceded
+    /// the truncated save), and between a letter and its combining accent;
+    /// `a` on an emoji began inserting before it, not after it.
+    func testPasteAndAppendGoAfterTheWholeCharacter() {
+        func noLoneSurrogate(_ why: String, file: StaticString = #filePath, line: UInt = #line) {
+            let units: NSString = tv.textStorage?.mutableString ?? NSMutableString()
+            var i = 0, lone = false
+            while i < units.length, !lone {
+                let u = units.character(at: i)
+                if UTF16.isLeadSurrogate(u), i + 1 < units.length, UTF16.isTrailSurrogate(units.character(at: i + 1)) { i += 2; continue }
+                lone = UTF16.isLeadSurrogate(u) || UTF16.isTrailSurrogate(u)
+                i += 1
+            }
+            XCTAssertFalse(lone, why, file: file, line: line)
+        }
+        // x then p next to an emoji: the deleted letter goes after the emoji.
+        load("ab\u{1F600}cd", caret: 0)
+        type("x")
+        XCTAssertEqual(text, "b\u{1F600}cd")
+        type("l")
+        XCTAssertEqual(caret, 1, "on the emoji")
+        type("p")
+        XCTAssertEqual(text, "b\u{1F600}acd", "p pastes after the whole emoji")
+        noLoneSurrogate("p never splits the emoji")
+        XCTAssertEqual(caret, 3, "on the pasted letter")
+        // A pasted emoji: the caret rests on its start, not inside it.
+        load("\u{1F600}x", caret: 0)
+        type("yl")
+        type("p")
+        XCTAssertEqual(text, "\u{1F600}\u{1F600}x")
+        noLoneSurrogate("the pasted emoji is whole")
+        XCTAssertEqual(caret, 2, "on the start of the pasted emoji")
+        // P before the caret is unchanged.
+        load("ab\u{1F600}cd", caret: 0)
+        type("x")
+        type("lP")
+        XCTAssertEqual(text, "ba\u{1F600}cd")
+        // A decomposed é: the paste goes after the accent, not between it and its letter.
+        load("cafe\u{301}!", caret: 0)
+        type("x")
+        XCTAssertEqual(text, "afe\u{301}!")
+        type("$h")
+        XCTAssertEqual(caret, 2, "on the e of e + U+0301")
+        type("p")
+        XCTAssertEqual(text, "afe\u{301}c!", "p pastes after the accent")
+        // a on an emoji appends after it; on a decomposed é, after its accent.
+        load("ab\u{1F600}cd", caret: 2)
+        type("aZ<Esc>")
+        XCTAssertEqual(text, "ab\u{1F600}Zcd", "a inserts after the whole emoji")
+        noLoneSurrogate("a never splits the emoji")
+        load("cafe\u{301} X", caret: 3)
+        type("aZ<Esc>")
+        XCTAssertEqual(text, "cafe\u{301}Z X", "a inserts after the accent")
+    }
+
     func testCRLFLinesEndBeforeTheCarriageReturn() {
         let doc = "\\begin{document}\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n"
         let line2 = ("\\begin{document}\r\n" as NSString).length

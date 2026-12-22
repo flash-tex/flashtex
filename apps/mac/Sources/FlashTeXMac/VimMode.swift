@@ -888,7 +888,7 @@ final class VimMode {
 
         switch ch {
         case "i": beginRecording(key); enterInsert()
-        case "a": beginRecording(key); enterInsert(at: caret < contentEnd(caret) ? caret + 1 : caret)
+        case "a": beginRecording(key); enterInsert(at: caret < contentEnd(caret) ? charAfter(caret) : caret) // after the whole character (#2773)
         case "I": beginRecording(key); enterInsert(at: firstNonBlank(fromLineStart: lineStart(caret)))
         case "A": beginRecording(key); enterInsert(at: contentEnd(caret))
         case "o": beginRecording(key); openLine(below: true)
@@ -1362,9 +1362,12 @@ final class VimMode {
                 setCaret(firstNonBlank(fromLineStart: start))
             }
         } else {
-            let at = after && caret < contentEnd(caret) ? caret + 1 : caret
+            // After the whole character under the caret, never between an
+            // emoji's surrogates or a letter and its accent (#2773); the caret
+            // ends on the start of the last pasted character.
+            let at = after && caret < contentEnd(caret) ? charAfter(caret) : caret
             replace(NSRange(location: at, length: 0), with: body, actionName: "Paste")
-            setCaret(at + (body as NSString).length - 1)
+            setCaret(charBefore(at + (body as NSString).length))
         }
     }
 
@@ -1481,7 +1484,7 @@ final class VimMode {
             beginRecording(key); mode = .normal
             let reg = registerForPaste()
             store(sel, linewise: linewise)
-            if let reg { replace(sel, with: reg.text, actionName: "Paste"); setCaret(sel.location + (reg.text as NSString).length - 1) }
+            if let reg { replace(sel, with: reg.text, actionName: "Paste"); setCaret(charBefore(sel.location + (reg.text as NSString).length)) }
             clampNormalCaret(); finishRecording()
         case "i", "a": pending = .textObject(inner: ch == "i")
         case "f", "F", "t", "T": pending = .find(forward: ch == "f" || ch == "t", till: ch == "t" || ch == "T"); count = n
