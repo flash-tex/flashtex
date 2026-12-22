@@ -171,7 +171,13 @@ fn copy_dir(from: &Path, to: &Path) {
         let f = f.unwrap();
         let t = f.file_type().unwrap();
         if t.is_file() {
-            std::fs::copy(f.path(), to.join(f.file_name())).unwrap();
+            // (with its time, which `\pdffilemoddate` typesets: the second may
+            // turn between the file's write and its copy)
+            let time = f.metadata().unwrap().modified().unwrap();
+            let copy = to.join(f.file_name());
+            std::fs::copy(f.path(), &copy).unwrap();
+            let copy = std::fs::OpenOptions::new().write(true).open(&copy);
+            copy.unwrap().set_modified(time).unwrap();
         } else if t.is_symlink() {
             // (a link as it is: `a_file_under_two_names_shifts_once`)
             let target = std::fs::read_link(f.path()).unwrap();
