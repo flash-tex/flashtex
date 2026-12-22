@@ -97,6 +97,24 @@ pub fn enabled() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
+thread_local! {
+    /// How many times `error` has run in this run, on or off: host state
+    /// that a checkpoint records (`ExtRecord::errors`), so that a
+    /// convergence knows whether the old run issued an error after the
+    /// convergence point (`history`, `crate::incr`'s jump).
+    static ERRORS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many errors this run has issued so far (`ERRORS`).
+pub fn errors() -> u64 {
+    ERRORS.with(|e| e.get())
+}
+
+/// Set the error count (a restore puts a checkpoint's back).
+pub fn set_errors(n: u64) {
+    ERRORS.with(|e| e.set(n));
+}
+
 /// What reported the note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -452,6 +470,7 @@ pub fn move_def_lines(shifts: &[crate::lineshift::Shift]) {
 /// A new run from scratch (a new engine): no notes, no definition sites.
 pub fn reset() {
     with(|s| *s = St::default());
+    set_errors(0);
     AT.with(|a| a.borrow_mut().clear());
 }
 
@@ -1035,6 +1054,7 @@ impl Globals {
     /// `error`: the message is on the terminal, the input stack and the
     /// help are as the error left them.
     pub fn dg_error(&mut self) {
+        ERRORS.with(|e| e.set(e.get() + 1));
         if enabled() {
             self.dg_note_error();
         }

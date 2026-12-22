@@ -77,6 +77,19 @@ Its P-T2 is measured.
   that the oracle's record names the oracle's time (`pin_written`). The
   contents stay the candidate's own. An entry made before this rule has no
   record and pins nothing; delete it to make it again.
+- **Convergence** (`tiers.Settle`, both engines, the P-T runs and the L
+  reference). A run has converged when a pass writes the previous pass's PDF
+  and its log asks for no rerun (`Rerun to get`), or when the pass is a
+  fixed point: the PDF and every other file the runs have written (all but
+  the log) are byte for byte what the previous pass left, so the next pass
+  would read the same input again. A rerun request that every pass repeats
+  is then not a reason to leave the document out: natbib's
+  `Citation(s) may have changed.` over a `.bbl` that never changes (arXiv
+  2205.05259v1, 2410.05156v1), or a manual whose text prints LaTeX's own
+  `Rerun to get` warning (TeX Live's leaflet and gamebooklib docs). The
+  record says `fixed_point`. A cached entry that did not converge under
+  the older rule is made again (`converge_v`). A run whose files keep
+  changing still does not converge (class e below).
 - **`-halt-on-error` for both, unless `--no-halt-on-error`.** By default
   pdflatex stops at a document's first `! ` error, so the document is
   excluded by the oracle. That happens to about a quarter of arXiv
@@ -172,6 +185,19 @@ constant memory: about 20 MiB whatever the log's size), and
   the 436 MB beamer-visuals fixture log), and processes must stay under
   6 GB. The budget no longer decides whether a document is evaluated, only
   whether a failure quotes the first differing line.
+- **Time limits are CPU seconds** of the TeX process (a soft `RLIMIT_CPU`
+  that `harness.cpu_preexec` sets in the child), for the candidate and the
+  oracles alike: every untraced pass (300), the oracle's pdflatex passes
+  (300), the traced passes below, the rasteriser and qpdf (300 each). So
+  throttling that leaves a run waiting for the CPU does not stop it: on the
+  NixOS PC a pass of arXiv 2211.03354v2 used 25 s of CPU in 250 s of wall
+  time, and four hunt-arxiv documents failed on wall-clock limits that way
+  (2026-11-08). Three times the limit in wall-clock seconds stays as a
+  backstop for a run that stops using the CPU (6 h for the oracle's traced
+  pass); throttling beyond that factor still makes a timeout. Windows has no
+  `RLIMIT_CPU`: there the backstop alone bounds a run. A hard limit below a
+  run's is a harness error, not an exit status. A cached oracle entry stopped
+  by a wall-clock limit (one without `"limit": "cpu"`) is made again.
 - **Time limit** (`--pt1-timeout S`, default 1800): the oracle's traced
   pass gets `4 × S` (7200 s), a candidate's
   `max(S, oracle log bytes / 8 MiB/s, min(3 × the oracle's traced seconds, 4 × S))`.
@@ -496,7 +522,7 @@ not a full pass (P-T1, P-T2 and L4) a root-cause class:
 | b | an engine difference, with the first differing log, box or content line |
 | c | a harness issue in tools/parity |
 | d | pdflatex fails too, so the document is excluded |
-| e | excluded by the convergence rule: pdflatex compiles it, but its log asks for a rerun on every pass (natbib's `Rerun to get citations correct.`) |
+| e | excluded by the convergence rule: pdflatex compiles it, but no pass is a fixed point within the pass limit (its PDF or the files it writes change every pass) |
 
 The class comes from the run's records. A notes file adds what a person
 found by reading the logs: the pdftex.web section, the owner and the issue.
@@ -919,7 +945,17 @@ A blocker is one of:
 - **L1–L3**: warnings that name an unimplemented construct, plus the source
   construct at the first divergence (`pagination:`, `content:` or
   `placement:`).
-- **L3→L4**: font/outline notes.
+- **L3→L4**: font/outline notes. A rasteriser that did not run (a timeout,
+  a crash) is `harness: raster not run (…)`, never an ink difference: L4 was
+  not measured.
+
+pdflatex's reference passes (the L0 oracle) run in the candidate's
+environment, `capture.TRACE_ENV` (`max_print_line=10000`, `error_line`,
+`half_error_line`, the pinned dates), so both logs' errors are counted in the
+same lines. At pdflatex's default `max_print_line` of 79, an overfull box's
+wrapped line can begin with `! ` and counted as an error of the reference
+only (arXiv 1604.05044v1). A cached reference without that mark (`log_env`)
+that counted errors is made again.
 
 `definers.py` then **groups constructs by who defines them**, because a
 package is what a lane implements. The index is built once (~5 s) from TeX

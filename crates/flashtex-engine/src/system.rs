@@ -867,6 +867,7 @@ impl PasFile for AlphaFile {
         // `pclose`: the command has its end of file, and is waited for.
         if let Some(mut c) = self.child.take() {
             let _ = c.wait();
+            pipe_waited(&c);
         }
     }
 }
@@ -1194,6 +1195,11 @@ pub struct RunOptions {
     pub translate_filename: Option<String>,
     pub default_translate_filename: Option<String>,
     pub eight_bit: bool,
+    /// `-mltex` (texmfmp.c's `mltexp`, also set by the program name
+    /// `mltex`).
+    pub mltex: bool,
+    /// `-enc` (texmfmp.c's `enctexp`).
+    pub enctex: bool,
     pub shell: Shell,
     pub recorder: bool,
     /// `-output-format`: `\pdfoutput` 0 (dvi) or 2 (pdf).
@@ -1225,6 +1231,8 @@ impl RunOptions {
             translate_filename: None,
             default_translate_filename: None,
             eight_bit: false,
+            mltex: false,
+            enctex: false,
             shell: Shell::Unset,
             recorder: false,
             output_format: None,
@@ -1258,6 +1266,8 @@ pub struct Run {
     pub output_directory: Option<String>,
     pub translate_filename: Option<String>,
     pub eight_bit: bool,
+    pub mltex: bool,
+    pub enctex: bool,
     pub shell_enabled: bool,
     pub restricted_shell: bool,
     /// texmf.cnf's `shell_escape_commands`, for restricted shell escape.
@@ -1289,6 +1299,8 @@ impl Default for Run {
             output_directory: None,
             translate_filename: None,
             eight_bit: false,
+            mltex: false,
+            enctex: false,
             shell_enabled: false,
             restricted_shell: false,
             shell_commands: vec![],
@@ -1482,6 +1494,9 @@ pub fn configure(mut o: RunOptions) {
         ..Run::default()
     });
     reset_resolver(&program_name, o.cnf_lines.is_empty());
+    if let Some(r) = RESOLVER.lock().unwrap().as_mut() {
+        r.run_starts();
+    }
 
     // get_input_file_name: a plain file name as the first argument.
     let mut main_input_file = None;
@@ -1549,8 +1564,19 @@ pub fn configure(mut o: RunOptions) {
             program_name.clone()
         }
     });
-    if !ini && o.etex {
-        eprintln!("-etex only works with -ini");
+    // texmfmp.c: kpathsea's program name `mltex` means `-mltex`; and its
+    // sanity check (the flags stay set: only INITEX defines the primitives).
+    let program_is_mltex = program_name.eq_ignore_ascii_case("mltex");
+    if !ini {
+        if o.mltex || program_is_mltex {
+            eprintln!("-mltex only works with -ini");
+        }
+        if o.enctex {
+            eprintln!("-enc only works with -ini");
+        }
+        if o.etex {
+            eprintln!("-etex only works with -ini");
+        }
     }
     // The trip test's tex.web build is always INITEX, as tex.web itself is.
     if cfg!(feature = "tex82") && o.dump_name.is_none() {
@@ -1617,6 +1643,8 @@ pub fn configure(mut o: RunOptions) {
         output_directory: o.output_directory.clone(),
         translate_filename: o.translate_filename.clone(),
         eight_bit: o.eight_bit,
+        mltex: o.mltex || program_is_mltex,
+        enctex: o.enctex,
         shell_enabled,
         restricted_shell,
         shell_commands,
@@ -1739,6 +1767,7 @@ Usage: pdftex [OPTION]... [TEXNAME[.tex]] [COMMANDS]
 
 -cnf-line=STRING        parse STRING as a configuration file line
 -draftmode              switch on draft mode (generates no output PDF)
+-enc                    enable encTeX extensions such as \\mubyte
 -etex                   enable e-TeX extensions
 [-no]-file-line-error   disable/enable file:line:error style messages
 -fmt=FMTNAME            use FMTNAME instead of program name or a %& line
@@ -1748,6 +1777,7 @@ Usage: pdftex [OPTION]... [TEXNAME[.tex]] [COMMANDS]
 -interaction=STRING     set interaction mode (STRING=batchmode/nonstopmode/
                           scrollmode/errorstopmode)
 -jobname=STRING         set the job name to STRING
+-mltex                  enable MLTeX extensions such as \\charsubdef
 -output-comment=STRING  use STRING for DVI file comment instead of date
                           (no effect for PDF)
 -output-directory=DIR   use existing DIR as the directory to write files in
@@ -1762,8 +1792,8 @@ Usage: pdftex [OPTION]... [TEXNAME[.tex]] [COMMANDS]
 -help                   display this help and exit
 -version                output version information and exit
 
-Not implemented by this engine yet: -enc, -ipc, -ipc-start, -kpathsea-debug,
--mktex, -no-mktex, -mltex, -src-specials, -synctex.
+Not implemented by this engine yet: -ipc, -ipc-start, -kpathsea-debug,
+-mktex, -no-mktex, -src-specials, -synctex.
 ";
 
 /// `-version` (printversion.c's layout): pdfTeX's version, and what this
@@ -2654,6 +2684,13 @@ pub struct ExternalEffect {
     /// whichever runs' lists hold it (`incr` tells the new run's own
     /// commands from those it shares with the old run by it).
     pub seq: u64,
+    /// How many files the run had opened for output when it ran
+    /// (`opens_len`).
+    pub opens: usize,
+    /// The files a `\write18` command changed (`command_scene`), each with
+    /// what it was just before: what a restore to a checkpoint before the
+    /// command must find there again (`changed_by_command_since`).
+    pub changed: Vec<FsChange>,
 }
 
 /// What a run of a deterministic in-process tool (`\write18` to
@@ -2747,6 +2784,26 @@ fn memo_last_effect(memo: ToolMemo) {
     }
 }
 
+/// A file a command changed (made, rewrote or removed): its name, by
+/// `out_key`, and its stamp just before the command (`None`: no file).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FsChange {
+    pub path: String,
+    before: Option<Stamp>,
+}
+
+impl FsChange {
+    /// What a command changed is not known: the trees were too large to
+    /// list (`SCENE_MAX`), or a pipe's command has not been waited for
+    /// (`pipe_waited`). Its path is empty.
+    fn unknown() -> FsChange {
+        FsChange {
+            path: String::new(),
+            before: None,
+        }
+    }
+}
+
 static EXTERNAL_EFFECTS: Mutex<Vec<ExternalEffect>> = Mutex::new(Vec::new());
 static EFFECT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -2772,6 +2829,8 @@ fn record_effect(kind: &'static str, command: &[u8]) {
         command: command.to_vec(),
         memo: None,
         seq: EFFECT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        opens: opens_len(),
+        changed: vec![],
     });
     if let Some(p) = std::env::var_os("FLASHTEX_EXTERNAL_EFFECTS") {
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -2807,13 +2866,17 @@ pub fn runsystem(cmd: &[u8]) -> i32 {
     if allow == 1 || allow == 2 {
         let _ = std::io::stdout().flush();
         record_effect("write18", &safecmd);
+        let at = external_effects_len() - 1;
+        let before = recording_reads().then(|| command_scene(true));
         let status = match in_process_tool(&safecmd, allow == 2) {
             Some(status) => status,
-            None => shell_command(&safecmd)
-                .status()
-                .map(|s| s.code().unwrap_or(-1))
-                .unwrap_or(127),
+            // (a kept `latexminted` run whose inputs repeat is replayed
+            // from its record: `crate::shellmemo`)
+            None => crate::shellmemo::shell_status(&safecmd),
         };
+        if let Some(before) = before {
+            note_command_changes(at, before);
+        }
         if status != 0 {
             // system(3)'s status is the wait status: the code times 256.
             eprintln!("system returned with code {}", status * 256);
@@ -2896,13 +2959,26 @@ fn run_popen(cmd: &str, read: bool) -> Option<std::process::Child> {
     match allow {
         1 | 2 => {
             record_effect(if read { "pipe-in" } else { "pipe-out" }, &safecmd);
+            let at = external_effects_len() - 1;
+            let before = recording_reads().then(|| command_scene(true));
             let mut c = shell_command(&safecmd);
             if read {
                 c.stdout(std::process::Stdio::piped());
             } else {
                 c.stdin(std::process::Stdio::piped());
             }
-            c.spawn().ok()
+            let child = c.spawn().ok()?;
+            // (what it changed is noted when it has ended: `pipe_waited`;
+            // until then it is unknown, and so for good when the pipe is
+            // never closed -- an `\openin|` with no `\closein` -- or its
+            // file is dropped unclosed)
+            if let Some(before) = before {
+                if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().get_mut(at) {
+                    e.changed = vec![FsChange::unknown()];
+                }
+                PIPE_SCENES.with(|p| p.borrow_mut().push((child.id(), at, before)));
+            }
+            Some(child)
         }
         -1 => {
             eprintln!("\nrunpopen quotation error in command line: {cmd}");
@@ -3187,8 +3263,11 @@ impl Globals {
         }
         FULL_NAME_OF_FILE.with(|f| *f.borrow_mut() = Some(s.clone()));
         record_file("INPUT", cmd);
-        let child = run_popen(cmd, true)?;
-        f.input = Some(TextIn::Pipe(BufReader::new(child.stdout?)));
+        let mut child = run_popen(cmd, true)?;
+        f.input = Some(TextIn::Pipe(BufReader::new(child.stdout.take()?)));
+        // (waited for when the file is closed, as texmfmp.c's `pclose`:
+        // what the command changed is noted then, `pipe_waited`)
+        f.child = Some(child);
         f.have_line = f.next_line();
         f.refresh();
         f.err = 0;
@@ -3761,6 +3840,14 @@ impl Globals {
     pub fn web2c_translate_filename_p(&mut self) -> bool {
         run().translate_filename.is_some()
     }
+    /// texmfmp.c's `mltexp`: `-mltex`.
+    pub fn web2c_mltex_p(&mut self) -> bool {
+        run().mltex
+    }
+    /// texmfmp.c's `enctexp`: `-enc`.
+    pub fn web2c_enctex_p(&mut self) -> bool {
+        run().enctex
+    }
     pub fn web2c_shellenabledp(&mut self) -> bool {
         run().shell_enabled
     }
@@ -3902,7 +3989,7 @@ impl Globals {
             } else {
                 (first, 1)
             };
-            self.xprn[second as usize] = printable != 0;
+            self.xprn[second as usize] = printable as u8 as i32; // C: an `unsigned char`
         }
     }
 
@@ -5239,6 +5326,481 @@ pub fn append_external_effects(e: &[ExternalEffect]) {
     EXTERNAL_EFFECTS.lock().unwrap().extend_from_slice(e);
 }
 
+/// [`append_external_effects`] for a convergence jump: the old run's
+/// effects after the convergence point, where it had made `old_opens`
+/// output opens and the new run has made `new_opens`.
+pub fn append_external_effects_at(e: &[ExternalEffect], old_opens: usize, new_opens: usize) {
+    let mut fx = EXTERNAL_EFFECTS.lock().unwrap();
+    for x in e {
+        let mut x = x.clone();
+        x.opens = x.opens.saturating_sub(old_opens) + new_opens;
+        fx.push(x);
+    }
+}
+
+/// What `command_scene` holds: each file's stamp, by `out_key`; whether
+/// the listing was complete (not cut short at `SCENE_MAX`); and a hash of
+/// what each file whose stamp cannot show a rewrite holds (`ambiguous`).
+struct Scene {
+    files: std::collections::HashMap<String, Stamp>,
+    full: bool,
+    hashes: Vec<(String, [u64; 2])>,
+}
+
+/// Whether a file last modified at `mtime` may be rewritten, with the same
+/// length, and keep its stamp: its modification time falls within the
+/// file system's time granularity of `now`. A time with no fraction of a
+/// second may come from a file system that keeps whole seconds or two
+/// (HFS+, FAT, many network mounts); one with a fraction, from a kernel
+/// that keeps the time at its clock tick (Linux's 1 to 10 ms).
+fn ambiguous(mtime: std::time::SystemTime, now: std::time::SystemTime) -> bool {
+    let grain = match mtime.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) if d.subsec_nanos() != 0 => std::time::Duration::from_millis(50),
+        _ => std::time::Duration::from_secs(2),
+    };
+    now.duration_since(mtime).map_or(true, |d| d <= grain)
+}
+
+/// `command_scene` lists at most this many entries: past it the scene is
+/// incomplete and a command's changes unknown (`FsChange::unknown`).
+const SCENE_MAX: usize = 20_000;
+
+/// The files a shell command may change that the run may have made: the
+/// files in the working directory's tree and in the output directory's
+/// (minted's `_minted-*` folders, an `\include`'s `.aux` in a subfolder),
+/// and every output file the engine wrote, with their stamps now. Symbolic
+/// links to directories and version-control folders are not followed.
+/// Lane W18-RESTORE (#2867, #2875's follow-up). `before`: the scene
+/// before a command, which hashes the files a rewrite could hide in
+/// (`Scene::hashes`; the scene after it needs none).
+fn command_scene(before: bool) -> Scene {
+    let now = std::time::SystemTime::now();
+    let mut m: std::collections::HashMap<String, Stamp> = Default::default();
+    let od = output_directory().filter(|d| !d.is_empty() && out_key(d) != ".");
+    // (the output directory inside the working directory is listed under
+    // its own name, as the engine names its files there)
+    let od_id = od
+        .as_deref()
+        .and_then(|d| std::fs::metadata(d).ok())
+        .map(|m| crate::os::file_id(&m));
+    let mut w = Walk {
+        skip: od_id,
+        m: &mut m,
+        left: SCENE_MAX,
+    };
+    let mut full = w.dir(".", None);
+    if let Some(od) = &od {
+        w.skip = None;
+        full &= w.dir(od, Some(od));
+    }
+    let engine: Vec<String> = STAMPS.with(|s| {
+        s.borrow()
+            .keys()
+            .filter(|k| !m.contains_key(*k))
+            .cloned()
+            .collect()
+    });
+    for k in engine {
+        if let Some(st) = disk_stamp(&k) {
+            m.insert(k, st);
+        }
+    }
+    let hashes = m
+        .iter()
+        .filter(|_| before)
+        .filter(|(_, st)| st.1.is_some_and(|t| ambiguous(t, now)))
+        .filter_map(|(k, _)| Some((k.clone(), disk_hash(k)?)))
+        .collect();
+    Scene {
+        files: m,
+        full,
+        hashes,
+    }
+}
+
+/// `command_scene`'s walk.
+struct Walk<'a> {
+    /// The folder not to enter (the output directory, listed on its own).
+    skip: Option<u64>,
+    m: &'a mut std::collections::HashMap<String, Stamp>,
+    /// Entries still to list (`SCENE_MAX`).
+    left: usize,
+}
+
+impl Walk<'_> {
+    /// List `dir` (its entries named `prefix/...`; `None`: the working
+    /// directory, named relatively) and its subfolders, stamping every
+    /// file. False: more than `left` entries.
+    fn dir(&mut self, dir: &str, prefix: Option<&str>) -> bool {
+        let join = |name: &str| match prefix {
+            Some(p) => format!("{p}/{name}"),
+            None => name.to_string(),
+        };
+        let Some(entries) = list_stamped(dir, &join, self.left) else {
+            return false;
+        };
+        for e in entries {
+            if self.left == 0 {
+                return false;
+            }
+            self.left -= 1;
+            let path = join(&e.name);
+            if e.is_dir {
+                if matches!(e.name.as_str(), ".git" | ".hg" | ".svn") {
+                    continue;
+                }
+                if self.skip.is_some() && Some(e.id) == self.skip {
+                    continue;
+                }
+                if !self.dir(&path, Some(&path)) {
+                    return false;
+                }
+                continue;
+            }
+            if let Some(st) = e.stamp {
+                self.m.insert(out_key(&path), st);
+            }
+        }
+        true
+    }
+}
+
+/// One entry of a folder (`list_stamped`).
+struct Entry {
+    name: String,
+    /// A folder itself (not a symbolic link to one).
+    is_dir: bool,
+    /// Its file id (`crate::os::file_id`).
+    id: u64,
+    /// A file's stamp, as `disk_stamp` gives it (`None` for a folder, or
+    /// a file gone meanwhile).
+    stamp: Option<Stamp>,
+}
+
+/// The entries of `dir` (`join` names them for `disk_stamp`), each file
+/// stamped; `None`: more than `max`. A folder that cannot be read has none.
+/// On macOS one `getattrlistbulk` call reads a batch of entries with their
+/// stamps: stamping a project's 1,000 figures at each command cost a minted
+/// key 7 to 11 ms as one `stat` each (lane W18-RESTORE, #2877).
+fn list_stamped(dir: &str, join: &dyn Fn(&str) -> String, max: usize) -> Option<Vec<Entry>> {
+    #[cfg(target_os = "macos")]
+    if let Some(v) = os_bulk_impl::list(dir, join, max) {
+        return v;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Some(vec![]);
+    };
+    let mut v = vec![];
+    for e in rd.flatten() {
+        if v.len() >= max {
+            return None;
+        }
+        let name = e.file_name().to_string_lossy().into_owned();
+        let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+        let path = join(&name);
+        let (id, stamp) = if is_dir {
+            let id = std::fs::metadata(&path)
+                .ok()
+                .map_or(0, |m| crate::os::file_id(&m));
+            (id, None)
+        } else {
+            (0, disk_stamp(&path))
+        };
+        v.push(Entry {
+            name,
+            is_dir,
+            id,
+            stamp,
+        });
+    }
+    Some(v)
+}
+
+/// macOS: a folder's entries with their stamps in batches
+/// (`getattrlistbulk`), for `list_stamped`.
+#[cfg(target_os = "macos")]
+mod os_bulk_impl {
+    use super::{disk_stamp, Entry};
+
+    fn u32_at(b: &[u8], i: usize) -> Option<u32> {
+        Some(u32::from_ne_bytes(b.get(i..i + 4)?.try_into().ok()?))
+    }
+    fn i64_at(b: &[u8], i: usize) -> Option<i64> {
+        Some(i64::from_ne_bytes(b.get(i..i + 8)?.try_into().ok()?))
+    }
+    fn u64_at(b: &[u8], i: usize) -> Option<u64> {
+        Some(u64::from_ne_bytes(b.get(i..i + 8)?.try_into().ok()?))
+    }
+
+    /// `Some(None)`: more than `max` entries; `None`: the bulk read failed
+    /// (the caller lists the folder the portable way).
+    pub fn list(
+        dir: &str,
+        join: &dyn Fn(&str) -> String,
+        max: usize,
+    ) -> Option<Option<Vec<Entry>>> {
+        let c = std::ffi::CString::new(dir).ok()?;
+        // SAFETY: a valid NUL-terminated path; the descriptor is closed below.
+        let fd = unsafe {
+            libc::open(
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Some(Some(vec![]));
+        }
+        struct Fd(i32);
+        impl Drop for Fd {
+            fn drop(&mut self) {
+                // SAFETY: the descriptor `open` returned, closed once.
+                unsafe { libc::close(self.0) };
+            }
+        }
+        let _fd = Fd(fd);
+        // SAFETY: `attrlist` is plain integers; all zero is valid.
+        let mut al: libc::attrlist = unsafe { std::mem::zeroed() };
+        al.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+        al.commonattr = libc::ATTR_CMN_RETURNED_ATTRS
+            | libc::ATTR_CMN_NAME
+            | libc::ATTR_CMN_OBJTYPE
+            | libc::ATTR_CMN_MODTIME
+            | libc::ATTR_CMN_FILEID;
+        al.fileattr = libc::ATTR_FILE_DATALENGTH;
+        let mut buf = vec![0u8; 128 * 1024];
+        let mut out = vec![];
+        loop {
+            // SAFETY: `al` and `buf` outlive the call; the size is `buf`'s.
+            let n = unsafe {
+                libc::getattrlistbulk(
+                    fd,
+                    &mut al as *mut libc::attrlist as *mut libc::c_void,
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    buf.len(),
+                    libc::FSOPT_PACK_INVAL_ATTRS as u64,
+                )
+            };
+            if n < 0 {
+                return None;
+            }
+            if n == 0 {
+                return Some(Some(out));
+            }
+            let mut p = 0usize;
+            for _ in 0..n {
+                if out.len() >= max {
+                    return Some(None);
+                }
+                // length, the attributes returned (5 words), then the
+                // attributes asked for, in bit order, packed
+                let len = u32_at(&buf, p)? as usize;
+                let mut q = p + 4 + 20;
+                let off = u32_at(&buf, q)? as i32 as isize;
+                let nlen = u32_at(&buf, q + 4)? as usize;
+                let at = (q as isize + off) as usize;
+                let name = buf.get(at..at + nlen.saturating_sub(1))?;
+                let name = String::from_utf8_lossy(name).into_owned();
+                q += 8;
+                let obj = u32_at(&buf, q)?;
+                q += 4;
+                let (sec, nsec) = (i64_at(&buf, q)?, i64_at(&buf, q + 8)?);
+                q += 16;
+                let id = u64_at(&buf, q)?;
+                q += 8;
+                let size = u64_at(&buf, q)?;
+                p += len;
+                // (`VREG` 1, `VDIR` 2; a symbolic link or anything else is
+                // stamped as `disk_stamp` does, following it)
+                let (is_dir, stamp) = match obj {
+                    2 => (true, None),
+                    1 if sec >= 0 => {
+                        let t = std::time::UNIX_EPOCH
+                            + std::time::Duration::new(sec as u64, nsec as u32);
+                        (false, Some((size, Some(t), id)))
+                    }
+                    _ => (false, disk_stamp(&join(&name))),
+                };
+                out.push(Entry {
+                    name,
+                    is_dir,
+                    id,
+                    stamp,
+                });
+            }
+        }
+    }
+}
+
+/// After a `\write18` command: the files of `before` (`command_scene`,
+/// just before it ran) and of the scene now that differ, noted on the
+/// command's effect, the `at`-th.
+/// What changed between the `before` and `after` scenes of a command, by
+/// path, for `ExternalEffect::changed`: a file whose stamp differs (not the
+/// engine's own write), or that is new, gone, or holds other bytes under
+/// the same stamp (`Scene::hashes`); an unknown change if either listing
+/// was cut short.
+fn scene_changes(before: Scene, after: Scene) -> Vec<FsChange> {
+    let Scene {
+        files: before,
+        full: full_before,
+        hashes,
+    } = before;
+    let Scene {
+        files: after,
+        full: full_after,
+        ..
+    } = after;
+    // (a file whose stamp is the engine's own last write, which it may
+    // make while a pipe's command runs, is not the command's doing)
+    let engines = |k: &str, st: &Stamp| {
+        STAMPS.with(|m| m.borrow().get(k) == Some(st)) && !FOREIGN.with(|f| f.borrow().contains(k))
+    };
+    let mut changed: Vec<FsChange> = before
+        .iter()
+        .filter(|(k, st)| after.get(*k) != Some(st))
+        .filter(|(k, _)| !after.get(*k).is_some_and(|a| engines(k, a)))
+        .map(|(k, st)| FsChange {
+            path: k.clone(),
+            before: Some(*st),
+        })
+        .chain(
+            after
+                .iter()
+                .filter(|(k, a)| !before.contains_key(*k) && !engines(k, a))
+                .map(|(k, _)| FsChange {
+                    path: k.clone(),
+                    before: None,
+                }),
+        )
+        .collect();
+    // (a file rewritten within its stamp's time granularity, with the same
+    // length, keeps its stamp: what it holds tells)
+    for (k, h) in hashes {
+        if after.contains_key(&k) && after.get(&k) == before.get(&k) && disk_hash(&k) != Some(h) {
+            changed.push(FsChange {
+                path: k.clone(),
+                before: before.get(&k).copied(),
+            });
+        }
+    }
+    if !(full_before && full_after) {
+        changed.push(FsChange::unknown());
+    }
+    changed.sort_by(|a, b| a.path.cmp(&b.path));
+    changed
+}
+
+fn note_command_changes(at: usize, before: Scene) {
+    let changed = scene_changes(before, command_scene(false));
+    file_trace(|| {
+        let names: Vec<&str> = changed.iter().map(|c| c.path.as_str()).collect();
+        format!("command changed {names:?}")
+    });
+    if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().get_mut(at) {
+        e.changed = changed;
+    }
+}
+
+thread_local! {
+    /// The pipes' commands running (`run_popen`): each one's process id,
+    /// its external effect's index and the scene before it started.
+    static PIPE_SCENES: std::cell::RefCell<Vec<(u32, usize, Scene)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A pipe's command (`\input|cmd`, `\openout|cmd`) has ended (`pclose`):
+/// what it changed is noted on its effect, as for a `\write18`. (No
+/// checkpoint is taken while a pipe is open: `AlphaFile::snapshot`.)
+pub fn pipe_waited(child: &std::process::Child) {
+    let id = child.id();
+    let Some((_, at, before)) = PIPE_SCENES.with(|p| {
+        let mut p = p.borrow_mut();
+        let i = p.iter().position(|x| x.0 == id)?;
+        Some(p.swap_remove(i))
+    }) else {
+        return;
+    };
+    note_command_changes(at, before);
+}
+
+/// Why a restore to a checkpoint taken after `effects` external effects
+/// and `opens` output opens would not find the files as the run had them
+/// there (`None`: it would). Lane W18-RESTORE (#2867): a shell command the
+/// run ran after the checkpoint changed or removed a file the run had made
+/// before it -- an output the engine had written, or a file an earlier
+/// command made or changed -- and the file is not as it was then. The
+/// restore would run the commands after the checkpoint again on what that
+/// command left, where a run from scratch makes the file again first (page
+/// one writes `tool-data.txt`, a command on page two reads it and removes
+/// it: restored after page one, the command found nothing). A file the
+/// engine opened for output again between the checkpoint and the command
+/// is the restore's tails' and instances' (`checkpoint::rewritten_since`,
+/// `changed_outside`); one the run did not make (the project's own, or the
+/// commands' made after the checkpoint) is what a run from scratch finds
+/// too.
+pub fn changed_by_command_since(effects: usize, opens: usize) -> Option<String> {
+    let fx = EXTERNAL_EFFECTS.lock().unwrap();
+    if fx.iter().all(|e| e.changed.is_empty()) {
+        return None;
+    }
+    let later = fx.get(effects..)?;
+    let earlier: std::collections::HashSet<&str> = fx[..effects]
+        .iter()
+        .flat_map(|e| e.changed.iter().map(|c| c.path.as_str()))
+        .collect();
+    let mut seen: std::collections::HashSet<&str> = Default::default();
+    OPENS.with(|o| {
+        let o = o.borrow();
+        let n = opens.min(o.len());
+        // A file a command made or changed before the checkpoint that the
+        // engine opened for output (truncated) after it, and not before:
+        // no instance of it is kept, and what it held there is gone.
+        if let Some(p) = o[n..]
+            .iter()
+            .find(|p| earlier.contains(p.as_str()) && !o[..n].contains(p))
+        {
+            return Some(format!(
+                "{p}, which a shell command made or changed before the checkpoint, was opened for output after it"
+            ));
+        }
+        for e in later {
+            for c in &e.changed {
+                // (only its first change after the checkpoint: what it was
+                // before that is what it was at the checkpoint)
+                if c.path.is_empty() {
+                    return Some(
+                        "a shell command ran after the checkpoint whose changes are not known (a directory tree too large to list, or a pipe never closed)"
+                            .into(),
+                    );
+                }
+                if !seen.insert(c.path.as_str()) {
+                    continue;
+                }
+                let reopened = o
+                    .get(n..e.opens.clamp(n, o.len()))
+                    .is_some_and(|v| v.contains(&c.path));
+                if reopened {
+                    continue;
+                }
+                let made = earlier.contains(c.path.as_str()) || o[..n].contains(&c.path);
+                if !made || disk_stamp(&c.path) == c.before {
+                    continue;
+                }
+                return Some(format!(
+                    "{} was {} by a shell command after the checkpoint",
+                    c.path,
+                    if c.before.is_some() {
+                        "changed or removed"
+                    } else {
+                        "made"
+                    }
+                ));
+            }
+        }
+        None
+    })
+}
+
 pub fn tex_input_type() -> bool {
     TEX_INPUT_TYPE.load(Ordering::SeqCst)
 }
@@ -5361,10 +5923,15 @@ pub struct ReadLog {
     /// The names in the working directory just before the run's first
     /// external command (`\write18`, a pipe), and those in the output
     /// directory (`-output-directory`) as `<dir>/<name>`, with `<dir>/`
-    /// itself when it was listed; `None` before a command ran (or when the
-    /// working directory could not be listed): what [`ReadLog::scratch`]
-    /// tells a command's scratch file by.
+    /// itself when it was listed, all case-folded (`lookupproof::fold`);
+    /// `None` before a command ran (or when the working directory could not
+    /// be listed): what [`ReadLog::scratch`] tells a command's scratch file
+    /// by.
     pub shell_before: Option<std::sync::Arc<std::collections::HashSet<String>>>,
+    /// How many files and lookups the run had noted when it took
+    /// `shell_before`: a file read or found before that is not a scratch
+    /// file of the commands (none had run yet).
+    pub shell_at: (usize, usize),
 }
 
 impl ReadLog {
@@ -5395,11 +5962,24 @@ impl ReadLog {
             // (directly in the output directory, which was listed)
             let od = output_directory();
             let od = od.as_deref().map(|d| d.trim_end_matches(sep));
-            if od.is_none_or(|d| d != dir) || !before.contains(&format!("{dir}/")) {
+            if od.is_none_or(|d| d != dir)
+                || !before.contains(&crate::lookupproof::fold(&format!("{dir}/")))
+            {
                 return false;
             }
         }
-        !before.contains(name)
+        // (folded: on a case-insensitive file system, APFS's, kpathsea
+        // returns the name as the document asked for it, `./Chapter.tex`
+        // for `chapter.tex`; folding more than the file system does only
+        // keeps a file from counting as scratch)
+        let (files, lookups) = self.shell_at;
+        !before.contains(&crate::lookupproof::fold(name))
+            && !self.files[..files.min(self.files.len())]
+                .iter()
+                .any(|f| f.path == path)
+            && !self.lookups[..lookups.min(self.lookups.len())]
+                .iter()
+                .any(|l| l.found.as_deref() == Some(path))
             && std::fs::symlink_metadata(name).is_err()
             && !self
                 .outputs
@@ -5976,7 +6556,7 @@ fn note_barrier(kind: &str) {
                 let names = |dir: &str| {
                     std::fs::read_dir(dir).ok().map(|d| {
                         d.filter_map(|e| e.ok())
-                            .map(|e| e.file_name().to_string_lossy().into_owned())
+                            .map(|e| crate::lookupproof::fold(&e.file_name().to_string_lossy()))
                             .collect::<Vec<String>>()
                     })
                 };
@@ -5988,11 +6568,15 @@ fn note_barrier(kind: &str) {
                         .map(|d| d.trim_end_matches(['/', std::path::MAIN_SEPARATOR]))
                         .filter(|d| !d.is_empty() && *d != ".");
                     if let Some(v) = od.and_then(|d| Some((d, names(d)?))) {
-                        all.insert(format!("{}/", v.0));
-                        all.extend(v.1.into_iter().map(|n| format!("{}/{n}", v.0)));
+                        all.insert(crate::lookupproof::fold(&format!("{}/", v.0)));
+                        all.extend(
+                            v.1.into_iter()
+                                .map(|n| crate::lookupproof::fold(&format!("{}/{n}", v.0))),
+                        );
                     }
                     std::sync::Arc::new(all)
                 });
+                log.shell_at = (log.files.len(), log.lookups.len());
             }
         }
     })
@@ -6528,6 +7112,10 @@ mod output_restore_tests;
 #[path = "system_rewritten_tests.rs"]
 mod rewritten_at_tests;
 
+#[cfg(test)]
+#[path = "system_scene_tests.rs"]
+mod scene_tests;
+
 /// The two places where web2c's behaviour depends on the OS (texmfmp.c's
 /// `QUOTE`, kpathsea's `xbasename`), on each OS the test runs on.
 #[cfg(test)]
@@ -6794,6 +7382,50 @@ mod known_content_tests {
         clear_known_content();
         assert!(known_content(&path).is_none());
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+
+    /// A user file the run read under another letter case than it has on
+    /// disk (`\InputIfFileExists{Chapter}` for `chapter.tex`: kpathsea on
+    /// APFS returns `./Chapter.tex`) is not a command's scratch file once
+    /// it is deleted (#2654's review): its deletion is a change.
+    #[test]
+    fn a_file_listed_under_another_case_is_not_scratch() {
+        let log = ReadLog {
+            shell_before: Some(std::sync::Arc::new(
+                ["chapter.tex".to_string()].into_iter().collect(),
+            )),
+            shell_at: (0, 0),
+            ..Default::default()
+        };
+        // (no such file in the test's working directory, in any case)
+        assert!(!log.scratch("./Chapter.tex"));
+        // a name the listing did not have is scratch once gone
+        assert!(log.scratch("./tool-scratch-x-review-3.tex"));
+    }
+
+    /// A file found before the run's first command is not that command's
+    /// scratch file, whatever the listing says.
+    #[test]
+    fn a_file_found_before_the_first_command_is_not_scratch() {
+        let mut log = ReadLog {
+            shell_before: Some(std::sync::Arc::new(Default::default())),
+            ..Default::default()
+        };
+        log.lookups_mut().push(Lookup {
+            name: "early-x-review-3".into(),
+            format: Format::Tex,
+            must_exist: None,
+            found: Some("./early-x-review-3.tex".into()),
+        });
+        log.shell_at = (0, 1);
+        assert!(!log.scratch("./early-x-review-3.tex"));
+        log.shell_at = (0, 0);
+        assert!(log.scratch("./early-x-review-3.tex"));
     }
 }
 

@@ -754,6 +754,118 @@ fn edit_site(view: &View, text: &str, main: &str, at: f64, word: bool) -> Option
         .min_by_key(|&(_, p)| p.abs_diff(want))
 }
 
+/// A host whose dates come from its clock, as the app's do: no
+/// `SOURCE_DATE_EPOCH` or `FORCE_SOURCE_DATE`, the clock injected
+/// (`FLASHTEX_PIN_CLOCK`, seconds) and the time zone UTC.
+fn start_host_at_clock(name: &str, env: &[(&str, &str)], clock: i64) -> Host {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let sock = PathBuf::from(format!("/tmp/fthc-{}-{n}-{name}.sock", std::process::id()));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_flashtex-host"))
+        .args(["--socket", sock.to_str().unwrap()])
+        .env("FLASHTEX_POOL", pool())
+        .env("FLASHTEX_FORMATS", fmt_dir())
+        .env_remove("SOURCE_DATE_EPOCH")
+        .env_remove("FORCE_SOURCE_DATE")
+        .env_remove("FLASHTEX_S0_CACHE")
+        .env("FLASHTEX_PIN_CLOCK", format!("{clock}.0"))
+        .env("TZ", "UTC")
+        .envs(env.iter().copied())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    loop {
+        let mut line = String::new();
+        if out.read_line(&mut line).unwrap() == 0 {
+            panic!("the host exited before listening");
+        }
+        if line.contains("listening") {
+            break;
+        }
+    }
+    std::thread::spawn(move || for _ in out.lines() {});
+    Host(child, sock)
+}
+
+/// DESIGN.md §13 (2026-11-01): a stored S₀ holds its day's `\today` (every
+/// LaTeX run reads the date before S₀, expl3's constants at `\everyjob`), so
+/// a reopen uses it only on the same calendar day. A document with `\today`
+/// in its body, its S₀ stored at noon: reopened an hour later it opens S₀
+/// and equals a scratch compile then; reopened the next day it compiles
+/// from the format and shows the new date, as a scratch compile that day.
+#[test]
+fn a_persisted_s0_is_used_only_on_its_own_day() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s0-day");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    for d in [&proj, &out] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(
+        proj.join("main.tex"),
+        "\\documentclass{article}\n\\begin{document}\nToday is \\today.\n\\end{document}\n",
+    )
+    .unwrap();
+    let env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
+    // 2020-09-13 12:26:40 UTC
+    let t0 = 1_600_000_000;
+    {
+        let host = start_host_at_clock("da", &env, t0);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        for id in 1..=4 {
+            let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+            if o.done.str_field("mode") == Some("unchanged") {
+                break;
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !stored(&cache, "s0") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = c.bye();
+    }
+    assert!(stored(&cache, "s0"), "no S0 was stored");
+    for (case, at, opened) in [
+        ("an hour later", t0 + 3600, true),
+        ("the next day", t0 + 86_400, false),
+    ] {
+        let host = start_host_at_clock("db", &env, at);
+        let scratch = start_host_at_clock("ds", &[], at);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let o = compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+        assert_eq!(
+            o.done.str_field("mode") == Some("open"),
+            opened,
+            "{case}: {}",
+            o.done
+        );
+        if !opened {
+            let e = o.done.str_field("s0_error").unwrap_or_default();
+            assert!(
+                e.contains("another day"),
+                "{case}: refused for another reason: {e:?}"
+            );
+        }
+        for id in 2..=4 {
+            let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+            if o.done.str_field("mode") == Some("unchanged") {
+                break;
+            }
+        }
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("x{at}"));
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", case);
+        let _ = c.bye();
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A deterministic article of about `pages` pages: one paragraph per line.
 fn article(pages: usize) -> String {
     const WORDS: &[&str] = &[
@@ -1540,6 +1652,138 @@ fn a_newer_compile_preempts_the_running_one() {
         );
     }
     assert!(cancelled > 0, "no compile was preempted");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Issue #2808: an undo while the edit's long run is still shipping pages.
+/// The edit (a word replaced on every page) runs, ships several pages, and
+/// is stopped by the undo, which puts the text back as the complete run
+/// had it. The stopped run is abandoned for that complete run; the undo's
+/// run converged with it a page or two after its restart and kept its later
+/// pages, but the client (and the host's page cache) held the stopped run's
+/// versions of them: the preview kept the undone text, status "ok". Every
+/// page the client holds must equal a from-scratch compile afterwards.
+#[test]
+fn an_undo_during_a_long_run_leaves_none_of_its_pages() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-undo-stopped");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let text = article(300);
+    std::fs::write(proj.join(main), &text).unwrap();
+    let host = start_host("u");
+    let scratch = start_host("v");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    // `:%s/lorem/LOREMQ/g`: from the first occurrence to the end, as one edit
+    let from = text.find("lorem").expect("lorem");
+    let end = text.rfind("\\end{document}").unwrap();
+    let old = &text[from..end];
+    let new = old.replace("lorem", "LOREMQ");
+    assert!(
+        new.matches("LOREMQ").count() > 40,
+        "the word is on every page"
+    );
+    let (id1, id2) = (id + 1, id + 2);
+    let mut r1 = req(id1, &proj, &out, main);
+    r1.edits = vec![Edit {
+        path: main.into(),
+        offset: from as u64,
+        delete: old.len() as u64,
+        insert: new.clone(),
+    }];
+    let mut r2 = req(id2, &proj, &out, main);
+    r2.edits = vec![Edit {
+        path: main.into(),
+        offset: from as u64,
+        delete: new.len() as u64,
+        insert: old.to_string(),
+    }];
+    c.compile(&r1).unwrap();
+    // the undo once the edit's run has shipped some pages
+    let mut shipped = 0;
+    let mut undo_sent = false;
+    let mut dones = vec![];
+    while dones.len() < 2 {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => {
+                if j.get("keep").and_then(Json::as_bool) != Some(true) {
+                    view = View::default();
+                }
+            }
+            Event::Font(f) => {
+                view.fonts.insert(f.id, f.key);
+            }
+            Event::Sources(s) => {
+                for (i, p) in s.files {
+                    view.files.insert(i, p);
+                }
+                for (i, f, l) in s.spans {
+                    view.spans.insert(i, (f, l));
+                }
+            }
+            Event::Page(p) => {
+                view.page_fonts.insert(p.index, view.fonts.clone());
+                view.pages.insert(p.index, p);
+                if !undo_sent {
+                    shipped += 1;
+                    if shipped == 8 {
+                        c.compile(&r2).unwrap();
+                        undo_sent = true;
+                    }
+                }
+            }
+            Event::Done(d) => {
+                if !undo_sent {
+                    // (the edit's run ended before the undo: send it now)
+                    c.compile(&r2).unwrap();
+                    undo_sent = true;
+                }
+                dones.push(d)
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+    assert_eq!(dones[0].int_field("id"), Some(id1));
+    assert_eq!(dones[1].int_field("id"), Some(id2));
+    assert_eq!(dones[1].str_field("status"), Some("ok"), "{}", dones[1]);
+    assert_eq!(
+        dones[0].str_field("status"),
+        Some("cancelled"),
+        "the edit's run was to be stopped by the undo: {}",
+        dones[0]
+    );
+    let count = dones[1].int_field("pages").unwrap_or(0) as usize;
+    view.count = count;
+    view.pages.retain(|&i, _| (i as usize) < count);
+    let (p2, o2) = snapshot(&base, &proj, &out, "undo");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        main,
+        "after the undo",
+    );
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -6325,6 +6569,58 @@ fn spans_follow_a_file_saved_as_a_compile_starts() {
 "#;
     let src = manifest.join("tests/fuzz-fixtures/input-tree");
     if let Err(e) = edit_fuzz::replay_interleaved(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+}
+
+/// [`spans_into_the_engines_own_outputs_do_not_move`] for a file a tool
+/// the run executes writes: a `\write18` makeindex, whose `.ind` beside
+/// the sources the host kept as a user's text. The edit fuzz (lane
+/// fuzz-2) found the index page's span at line 26 of `main.ind` against a
+/// scratch compile's 22, in a document of imakeidx's. The fixture does by
+/// hand what imakeidx does at `\printindex`, because CI's TeX Live has no
+/// imakeidx; makeindex is the engine's own, in-process.
+#[test]
+fn spans_into_a_tools_output_do_not_move() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let steps = r#"
+{"file":"part.tex","at":491,"delete":1243,"insert":"","wire":true}
+{"revert":0}
+{"file":"part.tex","at":368,"delete":0,"insert":"m","wire":false}
+"#;
+    let src = manifest.join("tests/fuzz-fixtures/makeindex-write18-tikz");
+    if let Err(e) = edit_fuzz::replay_interleaved_in_place(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+}
+
+/// The output directory the project's own (the `.aux` and `.toc` beside
+/// the sources, pdflatex's default): the engine's outputs are no user
+/// texts, whose spans move with their lines (`move_spans`). The edit fuzz
+/// (lane fuzz-2) found input-tree's contents page pointing at line 8 of a
+/// 6-line `main.toc` against a scratch compile's line 2: the host kept the
+/// `.toc` as a user's text, and its rewrite by the compiles themselves,
+/// stopped ones among them, moved the spans the run had made from it.
+#[test]
+fn spans_into_the_engines_own_outputs_do_not_move() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let steps = r#"
+{"file":"chapters/three.tex","at":0,"delete":0,"insert":"\\input{chapters/sec/alpha}\n","wire":true}
+{"file":"chapters/three.tex","at":43,"delete":0,"insert":"\\input{chapters/sec/alpha}\n\\chapter{Three}\n","wire":true}
+{"file":"chapters/sec/beta.tex","at":75,"delete":0,"insert":"}","wire":true}
+{"file":"chapters/sec/beta.tex","at":50,"delete":0,"insert":"qr","wire":false}
+{"file":"chapters/sec/beta.tex","at":82,"delete":0,"insert":"xy","wire":true}
+"#;
+    let src = manifest.join("tests/fuzz-fixtures/input-tree");
+    if let Err(e) = edit_fuzz::replay_interleaved_in_place(&PdftexFuzz, &src, "main.tex", steps) {
         panic!("{e}");
     }
 }

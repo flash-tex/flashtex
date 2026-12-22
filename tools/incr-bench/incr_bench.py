@@ -278,6 +278,7 @@ def run_cli(pre, content, tag, times):
             break
     res = snapshot(d)
     res['<stdout>'] = p.stdout
+    res['<status>'] = p.returncode
     res['<runs>'] = runs
     shutil.rmtree(d)
     return res
@@ -295,11 +296,13 @@ def drain(block=False, keep=0):
         PENDING.pop(0)[1]()
 
 
-def compare_start(tag, pre, content):
-    """What the comparison needs from the host, taken now; the reference, started."""
+def compare_start(tag, pre, content, status=None):
+    """What the comparison needs from the host, taken now (and the compile's exit status); the
+    reference, started."""
     if not a.verify:
         return None
     got = snapshot(work)
+    got['<status>'] = status
     term = cmd('terminal')['terminal'].encode('utf-8', 'surrogateescape')
     times = ref_times(pre)
     if POOL is None:
@@ -337,6 +340,10 @@ def compare(tag, started):
                         open(f'{BASE}/mm/{a.doc}.{safe}.{k}.{ext}', 'wb').write(v)
     if term.decode('utf-8', 'replace') != ref['<stdout>'].decode('utf-8', 'replace'):
         bad.append('terminal')
+    # the exit status: pdfTeX's `history` at the end (an error since the restart, or one the kept
+    # pages of an old run issued, #2821)
+    if got.get('<status>') is not None and got['<status>'] != ref['<status>']:
+        bad.append(f'status ({got["<status>"]} vs {ref["<status>"]})')
     return bad
 
 
@@ -387,7 +394,7 @@ def one(content, tag, interrupt=None, pre=None):
         edited_page = first
         edited_s = pt.get(first) if first else None
         edited_cpu = pc.get(first) if first else None
-    started = compare_start(tag, pre, content)
+    started = compare_start(tag, pre, content, r.get('status'))
 
     def finish():
         """The record and the log line, once the reference is done."""

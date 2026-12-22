@@ -57,6 +57,12 @@ thread_local! {
     static ALIGN_BY_WORDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// `with_dormant`: the dormant input level (-1: none).
     static DORMANT: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) };
+    /// OBJ-RENUMBER (`crate::objrows`): `obj_tab` rows the comparison
+    /// leaves out of the object lists (sorted): the convergence puts the
+    /// new run's rows in (`Run::with_skipped_rows`).
+    static SKIP_ROWS: std::cell::RefCell<Vec<i32>> = const { std::cell::RefCell::new(Vec::new()) };
+    static RENUMBER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static RENAMED: std::cell::RefCell<Renamed> = std::cell::RefCell::new(Renamed::default());
     /// The differing mem words the last `Iso::check` found only in dead
     /// cells (`garbage`).
     static DEAD_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -512,6 +518,38 @@ fn plain_data(name: &str) -> bool {
         )
 }
 
+/// What the walk found renamed under OBJ-RENUMBER (`with_renumber`): rows
+/// (and their types) and `dest_names` entries whose words are equal but
+/// whose name, a string number, names another text in each pool.
+#[derive(Clone, Debug, Default)]
+pub struct Renamed {
+    pub rows: Vec<(i32, i32)>,
+    pub entries: Vec<usize>,
+}
+
+/// Run `f` under OBJ-RENUMBER (`crate::objrows`): the `obj_tab` rows `rows`
+/// (sorted, the rows the jump puts in) are left out of the object lists'
+/// walk, the `dest_names` entries whose words differ (all put in) are not
+/// compared, and a named row or entry whose name's text differs is
+/// collected (`Renamed`) for the jump to put in, not a difference.
+pub(crate) fn with_renumber<R>(rows: &[i32], f: impl FnOnce() -> R) -> (R, Renamed) {
+    SKIP_ROWS.with(|c| *c.borrow_mut() = rows.to_vec());
+    RENUMBER.with(|c| c.set(true));
+    RENAMED.with(|c| *c.borrow_mut() = Renamed::default());
+    let r = f();
+    RENUMBER.with(|c| c.set(false));
+    SKIP_ROWS.with(|c| c.borrow_mut().clear());
+    (r, RENAMED.with(|c| std::mem::take(&mut *c.borrow_mut())))
+}
+
+fn skipped_row(k: i32) -> bool {
+    SKIP_ROWS.with(|c| c.borrow().binary_search(&k).is_ok())
+}
+
+fn renumbering() -> bool {
+    RENUMBER.with(|c| c.get())
+}
+
 /// Run `f` with input level `j`'s `limit`, and the stale `limit`s of the
 /// token lists above it other than macros', left out of the comparison
 /// (READ-TRACK, `crate::dormant`: the test of a dormant line).
@@ -561,6 +599,12 @@ pub(crate) fn restricted<R>(f: impl FnOnce() -> R) -> R {
 
 /// Run `f` with the alignment preamble compared by its words rather than
 /// walked (BOX-MEMO's full-state verifier, `incr::same_state`; see `roots`).
+/// Whether the walk compares by words (`align_by_words`: BOX-MEMO's
+/// verifier), where the strings rule is off.
+pub(crate) fn by_words() -> bool {
+    ALIGN_BY_WORDS.with(|c| c.get())
+}
+
 pub(crate) fn align_by_words<R>(f: impl FnOnce() -> R) -> R {
     ALIGN_BY_WORDS.with(|c| c.set(true));
     let r = f();
@@ -728,6 +772,99 @@ fn int(w: u64) -> i32 {
     w as u32 as i32
 }
 
+/// A print of the page builder's two lists (the contribution list and the
+/// current page) and of every box in `eqtb` (the box registers), at a
+/// checkpoint: each node's type and subtype and the fields the structural
+/// comparison compares exactly (`Iso::node`: a box's dimensions, glue order
+/// and sign and glue set, a rule's dimensions, a kern's, math node's or
+/// penalty's value, a glue node's spec, a character node's font and
+/// character), the boxes' lists followed, in list order, without
+/// addresses. The comparison walks all of them (`roots`): two states whose
+/// prints differ differ there, and their comparison fails. A print that
+/// differs where the comparison would hold only costs a test (the run goes
+/// on to the next page); `FLASHTEX_VERIFY_LISTS` checks for one. `None`
+/// when a link leaves the variable-size memory or the lists hold more than
+/// 2^14 nodes (the comparison decides then; the print costs at most
+/// some 16,000 nodes' walk a page).
+pub fn page_lists_print(g: &Globals) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    struct W<'a> {
+        g: &'a Globals,
+        h: std::collections::hash_map::DefaultHasher,
+        budget: u32,
+    }
+    impl W<'_> {
+        fn word(&self, p: i32) -> Option<u64> {
+            ((MEM_BOT..=MEM_TOP).contains(&p) && (p as usize) < self.g.mem.len())
+                .then(|| self.g.mem[p as usize].to_bits())
+        }
+        fn list(&mut self, mut p: i32, depth: u32) -> Option<()> {
+            if depth > 64 {
+                return None;
+            }
+            let mut n = 0u32;
+            while p != NULL {
+                n += 1;
+                self.budget = self.budget.checked_sub(1)?;
+                let w0 = self.word(p)?;
+                if p >= self.g.hi_mem_min {
+                    (0u8, lh(w0)).hash(&mut self.h);
+                } else {
+                    let (t, st) = (b0(w0), b1(w0));
+                    (1u8, t, st).hash(&mut self.h);
+                    match t {
+                        HLIST | VLIST | UNSET => {
+                            for k in 1..=4 {
+                                int(self.word(p + k)?).hash(&mut self.h);
+                            }
+                            let w5 = self.word(p + 5)?;
+                            lh(w5).hash(&mut self.h);
+                            let gs = self.word(p + 6)?;
+                            if t == UNSET { int(gs) as u64 } else { gs }.hash(&mut self.h);
+                            self.list(rh(w5), depth + 1)?;
+                        }
+                        RULE => {
+                            for k in 1..=3 {
+                                int(self.word(p + k)?).hash(&mut self.h);
+                            }
+                        }
+                        MATH | KERN | PENALTY => int(self.word(p + 1)?).hash(&mut self.h),
+                        GLUE => {
+                            let q = lh(self.word(p + 1)?);
+                            lh(self.word(q)?).hash(&mut self.h);
+                            for k in 1..=3 {
+                                int(self.word(q + k)?).hash(&mut self.h);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                p = rh(w0);
+            }
+            (2u8, n).hash(&mut self.h);
+            Some(())
+        }
+    }
+    let mut w = W {
+        g,
+        h: std::collections::hash_map::DefaultHasher::new(),
+        budget: 1 << 14,
+    };
+    for head in [CONTRIB_HEAD, PAGE_HEAD] {
+        let p = rh(w.word(head)?);
+        w.list(p, 0)?;
+    }
+    // the box registers (and any other eqtb entry holding a box)
+    for p in LOCAL_BASE..INT_BASE {
+        let x = g.eqtb[(p - 1) as usize].to_bits();
+        if b0(x) == BOX_REF {
+            (3u8, p).hash(&mut w.h);
+            w.list(rh(x), 0)?;
+        }
+    }
+    Some(w.h.finish())
+}
+
 // ---------------------------------------------------------------------------
 // Reading the two states
 // ---------------------------------------------------------------------------
@@ -834,6 +971,14 @@ struct Layout {
     ls_nest_tag: usize,
     ls_grp_tag: usize,
     ls_cond_tag: usize,
+    // the string pool, the control sequences' names and the named
+    // destinations (`Strs`)
+    str_pool: usize,
+    str_start: usize,
+    hash: usize,
+    dest_names: usize,
+    /// Every array by name: (byte offset, bytes).
+    regions: HashMap<&'static str, (usize, usize)>,
     /// The display list's side table (`crate::displaylist`): its offset
     /// and element count, `usize::MAX`/0 without one.
     dl_side: (usize, usize),
@@ -881,6 +1026,16 @@ impl Layout {
             ls_nest_tag: off("ls_nest_tag"),
             ls_grp_tag: off("ls_grp_tag"),
             ls_cond_tag: off("ls_cond_tag"),
+            str_pool: off("str_pool"),
+            str_start: off("str_start"),
+            hash: off("hash"),
+            dest_names: off("dest_names"),
+            regions: g
+                .arena
+                .regions
+                .iter()
+                .map(|r| (r.name, (r.off, r.bytes)))
+                .collect(),
             dl_side: g
                 .arena
                 .regions
@@ -969,6 +1124,47 @@ impl<S: Space> St<'_, S> {
     }
     fn is_char(&self, p: i32) -> bool {
         p >= self.hi_mem_min
+    }
+    /// The string being built: `str_pool[str_start[str_ptr]..pool_ptr]`.
+    fn building(&self) -> Vec<i32> {
+        let a = self.i32_at(self.l.str_start, self.sc("str_ptr") as usize);
+        (a..self.sc("pool_ptr").max(a))
+            .map(|k| self.i32_at(self.l.str_pool, k as usize))
+            .collect()
+    }
+    /// The text of string `s` (`None`: no such string).
+    fn str_text(&self, s: i32) -> Option<Vec<u8>> {
+        if s < 0 || s >= self.sc("str_ptr") {
+            return None;
+        }
+        let a = self.i32_at(self.l.str_start, s as usize);
+        let b = self.i32_at(self.l.str_start, s as usize + 1);
+        if a < 0 || b < a {
+            return None;
+        }
+        Some(
+            (a..b)
+                .map(|k| self.i32_at(self.l.str_pool, k as usize) as u8)
+                .collect(),
+        )
+    }
+    /// The string pool position `q` is in: the last string (up to
+    /// `str_ptr`, the one being built) that starts at or before it.
+    fn str_at(&self, q: i32) -> i32 {
+        let (mut lo, mut hi) = (0, self.sc("str_ptr"));
+        while lo < hi {
+            let mid = lo + (hi - lo + 1) / 2;
+            if self.i32_at(self.l.str_start, mid as usize) <= q {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        lo
+    }
+    /// `hash[p]` (`next` in the high half, `text` in the low).
+    fn hash_word(&self, p: i32) -> u64 {
+        self.sp.word(self.l.hash + (p - HASH_BASE) as usize * 8)
     }
 }
 
@@ -1071,7 +1267,80 @@ pub struct Iso<'a, O: Space, N: Space> {
     /// The restricted walk: the box registers in chunks neither state
     /// wrote, which it walks all the same (`left_out_heads`).
     boxes_in: Vec<i32>,
+    /// The strings rule (`strings`): `None` while both states hold the
+    /// same strings and names.
+    strs: Option<Strs>,
 }
+
+/// The convergence test's strings rule (#2835): where the two states'
+/// string pools or control-sequence names differ.
+struct Strs {
+    /// Every string before this one is the same in both states (the same
+    /// text at the same number); from it on a string number is compared by
+    /// its text.
+    from: i32,
+    /// The control-sequence positions whose name differs between the
+    /// states (one may have none): each is undefined in both, and nothing
+    /// in either state may name it.
+    dead: std::collections::HashSet<i32>,
+}
+
+/// What the byte comparison found different in the string pool and the
+/// hash ([`Iso::check`]'s strings rule): element indices of the
+/// `str_start` and `str_pool` words, and the control-sequence positions of
+/// the `hash` words.
+#[derive(Default)]
+pub struct StrDiff {
+    pub start: Vec<usize>,
+    pub pool: Vec<usize>,
+    pub slots: Vec<i32>,
+}
+
+/// Under the strings rule: whether a differing word is a string number
+/// `strings_after` compares by its text (`STR_SCALARS`, `STR_ARRAYS`).
+pub(crate) fn str_word(scalar: Option<&str>, region: &str) -> bool {
+    match scalar {
+        Some(n) => STR_SCALARS.contains(&n),
+        None => STR_ARRAYS.contains(&region),
+    }
+}
+
+/// The `str_number` globals of pdftex.web, tex.ch and changes/ that the
+/// walk does not otherwise read (`hyph_word` it does), and that may name a
+/// string made after an edit: under the strings rule each is compared by
+/// its text. `strings_globals_are_listed` checks this list against the
+/// generated declarations.
+const STR_SCALARS: &[&str] = &[
+    "cur_name",
+    "cur_area",
+    "cur_ext",
+    "job_name",
+    "output_file_name",
+    "log_name",
+    "pdf_resname_prefix",
+    "last_tokens_string",
+    "pdftex_banner",
+    "format_ident",
+    "pdf_space_font_name",
+    "max_reg_help_line",
+];
+const STR_ARRAYS: &[&str] = &[
+    "mubyte_write",
+    "help_line",
+    "full_source_filename_stack",
+    "font_name",
+    "font_area",
+    "pdf_font_attr",
+    "ls_tag_file",
+];
+/// The other `str_number` globals: the string counts (where the next
+/// string goes), and `hyph_word`, which the walk compares by text.
+#[cfg(test)]
+const STR_COUNTS: &[&str] = &["str_ptr", "init_str_ptr", "hyph_word"];
+
+const HASH_BASE: i32 = crate::generated::consts::hash_base;
+const CS_TOKEN_FLAG: i32 = crate::generated::consts::cs_token_flag;
+use crate::readset::UNDEFINED_CONTROL_SEQUENCE;
 
 /// The hasher of the relocation map (`Iso::fwd`, keyed by `mem` address,
 /// looked up for every node the walk pairs again): a multiplicative hash
@@ -1157,6 +1426,260 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             written: None,
             left_out: None,
             boxes_in: Vec::new(),
+            strs: None,
+        }
+    }
+
+    /// Whether control-sequence position `p` is one whose name differs
+    /// between the states (`Strs::dead`).
+    #[inline]
+    fn dead_cs(&self, p: i32) -> bool {
+        self.strs
+            .as_ref()
+            .is_some_and(|s| !s.dead.is_empty() && s.dead.contains(&p))
+    }
+
+    /// Whether token `t` is a control sequence of `dead_cs`.
+    #[inline]
+    fn dead_tok(&self, t: i32) -> bool {
+        t >= CS_TOKEN_FLAG && self.dead_cs(t - CS_TOKEN_FLAG)
+    }
+
+    /// Two string numbers, O's `a` and N's `b`, that must name the same
+    /// string: the same number before `Strs::from`, else the same text.
+    fn same_str(&mut self, what: &str, a: i32, b: i32) {
+        let Some(from) = self.strs.as_ref().map(|s| s.from) else {
+            return self.eq(what, a, b);
+        };
+        if !self.same_text(a, b, from) {
+            fail!(self, "{what} differs (string {a} vs {b})");
+        }
+    }
+
+    /// Whether O's string `a` and N's string `b` name the same text (`same_str`
+    /// without failing): without the strings rule, the same number.
+    fn same_name(&self, a: i32, b: i32) -> bool {
+        match self.strs.as_ref().map(|s| s.from) {
+            Some(from) => self.same_text(a, b, from),
+            None => a == b,
+        }
+    }
+
+    /// Whether O's string `a` and N's string `b` are the same string: the
+    /// same number before `from`; a single character (below 256) only as
+    /// itself, since `print` prints one as the character and a longer
+    /// string with the same text (`^^A`, pdftex.web §48) as that text
+    /// (§59); else the same text. A number past both pools is a string
+    /// flushed in both, which nothing reads again.
+    fn same_text(&self, a: i32, b: i32, from: i32) -> bool {
+        if a == b && a < from {
+            return true;
+        }
+        if a < 256 || b < 256 {
+            return a == b;
+        }
+        match (self.o.str_text(a), self.n.str_text(b)) {
+            (Some(x), Some(y)) => x == y,
+            (None, None) => a == b,
+            _ => false,
+        }
+    }
+
+    /// The strings rule (#2835), before the walk. TeX never shows a string's
+    /// number, only its text, and a control sequence whose meaning is
+    /// undefined acts the same whether or not its name is in the hash: a
+    /// later `\csname` or `\ifcsname` of it finds it undefined either way
+    /// (pdftex.web's `id_lookup` makes the entry, `eq_define` gives it
+    /// `\relax`, and the group's end makes it undefined again). A
+    /// `tikzpicture` whose node sits at a new angle looks up
+    /// `\tikz@polar@dir@70` that way, inside its group: the new run's pool
+    /// then holds five more strings, every later string (beamer's
+    /// destination names) has another number, and no later state was the
+    /// old run's, so every later page was typeset again.
+    ///
+    /// So where the pools differ the states are the same when: (a) every
+    /// control-sequence position holds the same name in both, or is
+    /// undefined in both (`Strs::dead`: its name differs, or one state has
+    /// none); (b) nothing in
+    /// either state names such a position (the walk's tokens, the save
+    /// stack, the scalars: `dead_tok`, `strings_after`); and (c) every
+    /// string number held anywhere names the same text in both
+    /// (`same_str`: the walk's, `strings_after`'s). Whatever O's future
+    /// does then, N's would do the same: the names and strings it reaches
+    /// are the same, and the dead names only change where a new name goes.
+    /// Only the end-of-run accounting (string and control-sequence counts)
+    /// can differ from a run from scratch, which DESIGN §1.1's ruling N2
+    /// reports and does not gate.
+    fn strings(&mut self, d: &StrDiff) {
+        let (spo, spn) = (self.o.sc("str_ptr"), self.n.sc("str_ptr"));
+        let mut from = spo.min(spn);
+        for &e in &d.start {
+            from = from.min(e as i32 - 1);
+        }
+        for &q in &d.pool {
+            from = from
+                .min(self.o.str_at(q as i32))
+                .min(self.n.str_at(q as i32));
+        }
+        let from = from.max(0);
+        // the string being built: empty between commands, and only
+        // `\csname` and file names expand while they build one
+        if self.o.building() != self.n.building() {
+            fail!(self, "the string being built differs");
+        }
+        self.strs = Some(Strs {
+            from,
+            dead: Default::default(),
+        });
+        let (undef_o, undef_n) = (
+            self.o.eqtb(UNDEFINED_CONTROL_SEQUENCE),
+            self.n.eqtb(UNDEFINED_CONTROL_SEQUENCE),
+        );
+        let high = self.o.sc("hash_high").max(self.n.sc("hash_high"));
+        let top = HASH_BASE + (self.o.l.regions.get("hash").map_or(0, |r| r.1) / 8) as i32;
+        let mut slots: Vec<i32> = d.slots.clone();
+        for p in (HASH_BASE..UNDEFINED_CONTROL_SEQUENCE).chain(EQTB_SIZE + 1..=EQTB_SIZE + high) {
+            if p >= top {
+                break;
+            }
+            if rh(self.n.hash_word(p)) >= from || rh(self.o.hash_word(p)) >= from {
+                slots.push(p);
+            }
+        }
+        slots.sort_unstable();
+        slots.dedup();
+        let mut dead = std::collections::HashSet::new();
+        for p in slots {
+            if p < HASH_BASE || p >= top {
+                fail!(self, "a hash word outside the names ({p})");
+            }
+            let (to, tn) = (rh(self.o.hash_word(p)), rh(self.n.hash_word(p)));
+            if to == tn && to < from {
+                continue;
+            }
+            if (to != 0 && self.o.str_text(to).is_none())
+                || (tn != 0 && self.n.str_text(tn).is_none())
+            {
+                fail!(
+                    self,
+                    "control sequence {p}: its name is no string ({to}, {tn})"
+                );
+            }
+            if (to == 0) == (tn == 0) && (to == 0 || self.same_text(to, tn, from)) {
+                continue;
+            }
+            if self.o.eqtb(p) != undef_o || self.n.eqtb(p) != undef_n {
+                let name = |t: Option<Vec<u8>>| {
+                    String::from_utf8_lossy(&t.unwrap_or_default()).into_owned()
+                };
+                fail!(
+                    self,
+                    "control sequence {p}: its name differs ({:?} vs {:?}) and it has a meaning",
+                    name(self.o.str_text(to)),
+                    name(self.n.str_text(tn))
+                );
+            }
+            dead.insert(p);
+        }
+        if let Some(s) = self.strs.as_mut() {
+            s.dead = dead;
+        }
+    }
+
+    /// The strings rule after the walk: the string numbers and control
+    /// sequences the walk does not read (`strings`).
+    fn strings_after(&mut self) {
+        let Some(from) = self.strs.as_ref().map(|s| s.from) else {
+            return;
+        };
+        let l = self.o.l;
+        for &n in STR_SCALARS {
+            // (one set before every read: `DEAD_SCALARS`)
+            if l.scalars.contains_key(n) && !dead_scalar(n) {
+                let (a, b) = (self.o.sc(n), self.n.sc(n));
+                self.same_str(n, a, b);
+            }
+        }
+        for &n in STR_ARRAYS {
+            let Some(&(off, bytes)) = l.regions.get(n) else {
+                continue;
+            };
+            for k in 0..bytes / 4 {
+                let (a, b) = (self.o.i32_at(off, k), self.n.i32_at(off, k));
+                if a == b && a < from {
+                    continue;
+                }
+                self.same_str(n, a, b);
+                if self.err.is_some() {
+                    return;
+                }
+            }
+        }
+        // pdfTeX's named destinations, `dest_names[0..pdf_dest_names_ptr)`
+        if l.dest_names != usize::MAX {
+            let ptr = self.o.sc("pdf_dest_names_ptr");
+            self.eq("pdf_dest_names_ptr", ptr, self.n.sc("pdf_dest_names_ptr"));
+            use crate::generated::types::dest_name_entry;
+            let size = std::mem::size_of::<dest_name_entry>();
+            for k in 0..ptr.max(0) as usize {
+                let x: dest_name_entry = rec_from(&self.o.bytes_at(l.dest_names + k * size, size));
+                let y: dest_name_entry = rec_from(&self.n.bytes_at(l.dest_names + k * size, size));
+                if renumbering() {
+                    // OBJ-RENUMBER: a differing entry is put in; an equal
+                    // one whose name is another text in each pool is too
+                    if (x.objnum, x.objname) == (y.objnum, y.objname)
+                        && !self.same_name(x.objname, y.objname)
+                    {
+                        RENAMED.with(|c| c.borrow_mut().entries.push(k));
+                    }
+                    continue;
+                }
+                self.eq("destination object", x.objnum, y.objnum);
+                self.same_str("destination name", x.objname, y.objname);
+                if self.err.is_some() {
+                    return;
+                }
+            }
+        }
+        if self.strs.as_ref().is_some_and(|s| s.dead.is_empty()) {
+            return;
+        }
+        // no scalar, and no word of the intrinsics' bookkeeping (plain
+        // values the byte comparison compares; their recordings' live
+        // values `intrinsics` checks), may name a dead control sequence:
+        // such a number may be one (`cur_cs`, `warning_index`,
+        // `after_token`), and a stray equal integer only fails the test
+        let mut names: Vec<(&'static str, usize)> = l
+            .scalars
+            .iter()
+            .filter(|(_, &(_, size))| size == 4)
+            .map(|(&n, &(off, _))| (n, off))
+            .collect();
+        names.sort_unstable();
+        for (n, off) in names {
+            for v in [self.o.i32_at(off, 0), self.n.i32_at(off, 0)] {
+                if self.dead_cs(v) || self.dead_tok(v) {
+                    fail!(
+                        self,
+                        "{n} may name a control sequence whose name differs ({v})"
+                    );
+                }
+            }
+        }
+        for r in ["intr_state"] {
+            let Some(&(off, bytes)) = l.regions.get(r) else {
+                continue;
+            };
+            for k in 0..bytes / 4 {
+                for v in [self.o.i32_at(off, k), self.n.i32_at(off, k)] {
+                    if self.dead_cs(v) || self.dead_tok(v) {
+                        fail!(
+                            self,
+                            "{r}[{k}] may name a control sequence whose name differs ({v})"
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -1612,7 +2135,17 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
         match st {
             OPEN_NODE => {
                 self.cover(a, b, 3);
-                data(self, 1, 2);
+                if self.strs.is_some() {
+                    // write_stream; open_name, open_area, open_ext: strings
+                    let (x1, y1) = w(self, 1);
+                    let (x2, y2) = w(self, 2);
+                    self.eq("open stream", lh(x1), lh(y1));
+                    self.same_str("open name", rh(x1), rh(y1));
+                    self.same_str("open area", lh(x2), lh(y2));
+                    self.same_str("open ext", rh(x2), rh(y2));
+                } else {
+                    data(self, 1, 2);
+                }
             }
             WRITE_NODE | SPECIAL_NODE | LATESPECIAL_NODE => {
                 self.cover(a, b, 2);
@@ -1805,6 +2338,9 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             if self.equal_tokens && a == b && self.watch != a && Self::in_mem(a) {
                 let x = self.o.mem(a);
                 if x == self.n.mem(a) {
+                    if self.dead_tok(lh(x)) {
+                        fail!(self, "a token names a control sequence whose name differs");
+                    }
                     if bit(&self.head_o, a) {
                         if self.fwd.contains_key(&a) {
                             fail!(self, "token {a}/{b} paired inconsistently");
@@ -1830,6 +2366,9 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             self.cover(a, b, 1);
             let (x, y) = (self.o.mem(a), self.n.mem(b));
             self.eq("token", lh(x), lh(y));
+            if self.dead_tok(lh(x)) {
+                fail!(self, "a token names a control sequence whose name differs");
+            }
             a = rh(x);
             b = rh(y);
         }
@@ -2773,7 +3312,13 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             let ao = |s: &Self, i: usize| s.o.i32_at(l.intr_data, i);
             let an = |s: &Self, i: usize| s.n.i32_at(l.intr_data, i);
             match w {
-                LiveWord::Value(i) => self.eq("intrinsics word", ao(self, i), an(self, i)),
+                LiveWord::Value(i) => {
+                    let v = ao(self, i);
+                    self.eq("intrinsics word", v, an(self, i));
+                    if self.dead_cs(v) || self.dead_tok(v) {
+                        fail!(self, "an intrinsics word may name a control sequence whose name differs ({v})");
+                    }
+                }
                 LiveWord::Equiv { ty, at: i } => {
                     let t = ao(self, ty);
                     self.eq("intrinsics eq_type", t, an(self, ty));
@@ -2789,7 +3334,11 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
     fn eqtb(&mut self) {
         // regions 1 to 4, and tex.ch's control sequences above `eqtb_size`
         let (ho, hn) = (self.o.sc("hash_high"), self.n.sc("hash_high"));
-        self.eq("hash_high", ho, hn);
+        // (under the strings rule the names past the lower one are dead in
+        // both, `strings`: undefined, as is every slot never used)
+        if self.strs.is_none() {
+            self.eq("hash_high", ho, hn);
+        }
         let high = EQTB_SIZE + 1..=EQTB_SIZE + ho.max(hn);
         // (the restricted walk: only the entries in chunks either state
         // wrote, `restricted`)
@@ -3035,6 +3584,12 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                 RESTORE_OLD_VALUE => {
                     self.eq("saved position", rh(x), rh(y));
                     let pos = rh(x);
+                    if self.dead_cs(pos) {
+                        fail!(
+                            self,
+                            "a group restores a control sequence whose name differs"
+                        );
+                    }
                     let (sx, sy) = (self.o.save(t - 1), self.n.save(t - 1));
                     if !(INT_BASE..=EQTB_SIZE).contains(&pos) {
                         self.eqtb_word(sx, sy);
@@ -3045,6 +3600,15 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                 }
                 RESTORE_ZERO | INSERT_TOKEN => {
                     self.eq("save index", rh(x), rh(y));
+                    let v = rh(x);
+                    if (ty == RESTORE_ZERO && self.dead_cs(v))
+                        || (ty == INSERT_TOKEN && self.dead_tok(v))
+                    {
+                        fail!(
+                            self,
+                            "a group's entry names a control sequence whose name differs"
+                        );
+                    }
                     t -= 1;
                 }
                 RESTORE_SA => {
@@ -3115,7 +3679,26 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
         let skip_limit = dormant >= 0 && k >= dormant;
         self.eq("input state", x.state_field, y.state_field);
         self.eq("input index", x.index_field, y.index_field);
-        self.eq("input name", x.name_field, y.name_field);
+        if x.state_field != TOKEN_LIST && x.name_field > 19 && y.name_field > 19 {
+            // a file level's name: its file name's string (pdftex.web §303:
+            // 0 the terminal, up to 17 a `\read`, 18 and 19 `\scantokens`)
+            self.same_str("input name", x.name_field, y.name_field);
+        } else if x.state_field == TOKEN_LIST && x.index_field != MACRO {
+            // (not a macro's token list: `begin_token_list` never sets
+            // `name`, which keeps the level below's, and TeX reads it only
+            // for a macro's, pdftex.web §314. A file's below, opened after
+            // the edit, has another string number in each run when their
+            // string counts differ: review lane x-review-6)
+        } else {
+            // (a token list's: the control sequence of the macro it runs)
+            self.eq("input name", x.name_field, y.name_field);
+            if x.state_field == TOKEN_LIST && self.dead_cs(x.name_field) {
+                fail!(
+                    self,
+                    "an input level names a control sequence whose name differs"
+                );
+            }
+        }
         self.eq(
             "input synctex tag",
             x.synctex_tag_field,
@@ -3237,7 +3820,11 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
             // a list only where the slot holds a word (hyph_word 0: empty,
             // its list pointer stale)
             let (wo, wn) = (self.o.i32_at(l.hyph_word, k), self.n.i32_at(l.hyph_word, k));
-            self.eq("hyph_word", wo, wn);
+            if wo == 0 || wn == 0 {
+                self.eq("hyph_word", wo, wn);
+            } else {
+                self.same_str("hyph_word", wo, wn);
+            }
             if wo == 0 {
                 continue;
             }
@@ -3279,13 +3866,37 @@ impl<O: Space, N: Space> Iso<'_, O, N> {
                 self.n.i32_at(l.head_tab, t as usize - 1),
             );
             let mut steps = 0;
-            while ko != 0 || kn != 0 {
+            loop {
+                // OBJ-RENUMBER: rows the convergence puts in are left out
+                // (`crate::objrows::check` compared the lists without them)
+                while ko != 0 && skipped_row(ko) && steps <= 1 << 24 {
+                    steps += 1;
+                    ko = self.o.obj(ko).int1;
+                }
+                while kn != 0 && skipped_row(kn) && steps <= 1 << 24 {
+                    steps += 1;
+                    kn = self.n.obj(kn).int1;
+                }
+                if ko == 0 && kn == 0 {
+                    break;
+                }
                 steps += 1;
                 if ko != kn || steps > 1 << 24 {
                     fail!(self, "object lists of type {t} differ");
                 }
                 let (eo, en) = (self.o.obj(ko), self.n.obj(kn));
-                self.eq("obj_info", eo.int0, en.int0);
+                if eo.int0 < 0 && en.int0 < 0 && renumbering() {
+                    // OBJ-RENUMBER: a row named another text in each pool
+                    // is put in, under the old pool's string for the text
+                    if !self.same_name(-eo.int0, -en.int0) {
+                        RENAMED.with(|c| c.borrow_mut().rows.push((ko, t)));
+                    }
+                } else if eo.int0 < 0 && en.int0 < 0 {
+                    // a named object: minus its name's string number
+                    self.same_str("obj_info", -eo.int0, -en.int0);
+                } else {
+                    self.eq("obj_info", eo.int0, en.int0);
+                }
                 self.eq("obj_os_idx", eo.int3, en.int3);
                 self.object(t, &eo, &en);
                 if self.err.is_some() {
@@ -3462,6 +4073,7 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
         side: Option<SideOld<'a>>,
         hyph_len: usize,
         dest_dims_dead: bool,
+        strs: Option<&StrDiff>,
         stop: &'a mut dyn FnMut() -> bool,
     ) -> Result<usize, String> {
         DEAD_CELLS.with(|c| c.set(0));
@@ -3523,6 +4135,12 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
             w.boxes_in = boxes;
             w.written = Some(v);
         }
+        if let Some(sd) = strs {
+            w.strings(sd);
+            if let Some(e) = w.err {
+                return Err(e);
+            }
+        }
         w.toks_later = Some(Vec::new());
         w.roots();
         if w.err.is_none() {
@@ -3560,6 +4178,7 @@ impl<'a> Iso<'a, Old<'a>, Live<'a>> {
         let toks = w.toks_later.take().unwrap_or_default();
         w.todo.extend(toks);
         w.finish();
+        w.strings_after();
         if let Some(e) = w.err {
             return Err(e);
         }
@@ -3939,6 +4558,36 @@ pub fn who_points(g: &Globals, slots: &[ScalarSlot], targets: &[i32], max: usize
 mod tests {
     use super::*;
 
+    /// The strings rule (#2835) compares every `str_number` global by its
+    /// text: each one the generated declarations name is in its lists.
+    #[test]
+    fn strings_globals_are_listed() {
+        let src = include_str!("generated/globals.rs");
+        let mut missing = vec![];
+        for line in src.lines() {
+            let t = line.trim();
+            let Some(rest) = t.strip_prefix("pub ") else {
+                continue;
+            };
+            let Some((name, ty)) = rest.split_once(": ") else {
+                continue;
+            };
+            let ty = ty.trim_end_matches(',');
+            if ty == "str_number" || ty == "crate::arena::Arr<str_number>" {
+                let listed = STR_SCALARS.contains(&name)
+                    || STR_ARRAYS.contains(&name)
+                    || STR_COUNTS.contains(&name);
+                if !listed {
+                    missing.push(name.to_string());
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "str_number globals not listed: {missing:?}"
+        );
+    }
+
     const INSERTING: i32 = crate::generated::consts::inserting;
 
     /// A word space holding only the words a test puts in `mem` (every
@@ -3992,6 +4641,11 @@ mod tests {
             ls_nest_tag: none,
             ls_grp_tag: none,
             ls_cond_tag: none,
+            str_pool: none,
+            str_start: none,
+            hash: none,
+            dest_names: none,
+            regions: HashMap::new(),
             dl_side: (none, 0),
             scalars: HashMap::new(),
         }

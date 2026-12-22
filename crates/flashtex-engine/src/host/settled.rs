@@ -120,6 +120,7 @@ mod tests {
         Key {
             build: super::super::engine_build(),
             clock: (0, 0),
+            day: None,
             source_date_epoch: None,
             force_source_date: None,
             first_line: b"main".to_vec(),

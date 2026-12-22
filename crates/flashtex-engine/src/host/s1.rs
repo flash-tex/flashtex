@@ -42,8 +42,9 @@ use crate::system::{self, FileRead, ReadLog, StatSig, Stream};
 use std::collections::HashMap;
 
 /// v1: the first; v2: the configuration (#2058); v3: the S₀ file's content
-/// by hash (`Head::s0_data`).
-pub const MAGIC: &[u8] = b"flashtex S1 v3";
+/// by hash (`Head::s0_data`); v4: the records hold the error count
+/// (`ExtRecord::errors`).
+pub const MAGIC: &[u8] = b"flashtex S1 v4";
 
 /// A read of the journal between S₀ and S₁: `system::FileRead` without its
 /// content (path, hash, signature, (closed_at, written_before, stamp, size)).

@@ -62,6 +62,10 @@ pub struct ExtRecord {
     pub lines: crate::lineshift::Rec,
     /// READ-TRACK's counts and watched level (`crate::dormant`).
     pub dorm: crate::dormant::Dorm,
+    /// How many errors the run had issued (`crate::diag::errors`): whether
+    /// an old run issued one between two of its checkpoints, which its
+    /// `history` cannot tell once an earlier error set it.
+    pub errors: u64,
 }
 
 crate::codec_struct!(ExtRecord {
@@ -79,7 +83,8 @@ crate::codec_struct!(ExtRecord {
     notes,
     opens,
     lines,
-    dorm
+    dorm,
+    errors
 });
 
 /// Where an output position `x` of the old run goes when a convergence
@@ -115,6 +120,21 @@ pub fn shift_out_pos(x: u64, len_id: u64, d: i64) -> u64 {
 /// last page: 30 pages re-typeset to reach it). `Ok`: what to put back.
 fn rewritten_since(rec: &ExtRecord) -> Result<system::PutBack, String> {
     system::instances_at(rec.opens, &open_outputs(rec))
+}
+
+/// Why restoring `rec` cannot give the files the run had there: one
+/// `rewritten_since` cannot put back, or one a shell command after `rec`
+/// changed (`system::changed_by_command_since`, #2867). One rule for the
+/// restart point's walk-back (`Globals::restorable`) and the restores'
+/// refusal.
+fn unrestorable(rec: &ExtRecord) -> Result<system::PutBack, String> {
+    let put = rewritten_since(rec).map_err(|p| {
+        format!("{p} was opened for output again since the checkpoint (and before it), its instance there not kept")
+    })?;
+    match system::changed_by_command_since(rec.effects_len, rec.opens) {
+        Some(why) => Err(why),
+        None => Ok(put),
+    }
 }
 
 /// The files open for output at `rec`, by `system::out_key`.
@@ -1071,6 +1091,7 @@ impl Globals {
             opens: system::opens_len(),
             lines: crate::lineshift::record(self),
             dorm: self.dorm_record(),
+            errors: crate::diag::errors(),
         })
     }
 
@@ -1088,6 +1109,7 @@ impl Globals {
         crate::pdftex::restore_state(rec.cstate.clone());
         system::truncate_terminal(rec.terminal_len);
         crate::diag::truncate(rec.notes);
+        crate::diag::set_errors(rec.errors);
         system::truncate_external_effects(rec.effects_len);
         system::set_tex_input_type_flag(rec.tex_input_type);
         system::truncate_opens(rec.opens);
@@ -1121,17 +1143,16 @@ impl Globals {
             .iter()
             .rev()
             .find(|(i, _)| *i == id)
-            .is_some_and(|(_, r)| rewritten_since(r).is_ok())
+            .is_some_and(|(_, r)| unrestorable(r).is_ok())
     }
 
     /// Why [`restorable`](Self::restorable) says no (`None`: it does not):
-    /// the file reopened since whose instance there is not kept.
+    /// the file reopened since whose instance there is not kept, or one a
+    /// later shell command changed.
     pub fn unrestorable_why(&mut self, id: CheckpointId) -> Option<String> {
         match self.layer().records.iter().rev().find(|(i, _)| *i == id) {
             None => Some("no record".into()),
-            Some((_, r)) => rewritten_since(r).err().map(|k| {
-                format!("{k} was opened for output again since, its instance there not kept")
-            }),
+            Some((_, r)) => unrestorable(r).err(),
         }
     }
 
@@ -1277,9 +1298,7 @@ impl Globals {
     pub fn restore_discard(&mut self, id: CheckpointId) -> Result<(), String> {
         system::file_trace(|| format!("restore_discard {id}"));
         let rec = self.record_of(id)?;
-        let put = rewritten_since(&rec).map_err(|p| {
-            format!("{p} was opened for output again since checkpoint {id} (and before it)")
-        })?;
+        let put = unrestorable(&rec).map_err(|why| format!("checkpoint {id}: {why}"))?;
         if let Some(why) = changed_outside(&rec, &[]) {
             return Err(why);
         }
@@ -1313,9 +1332,7 @@ impl Globals {
         }
         system::file_trace(|| format!("restore {id}"));
         let rec = self.record_of(id)?;
-        let put = rewritten_since(&rec).map_err(|p| {
-            format!("{p} was opened for output again since checkpoint {id} (and before it)")
-        })?;
+        let put = unrestorable(&rec).map_err(|why| format!("checkpoint {id}: {why}"))?;
         let mut read_back = system::opens_since(rec.opens);
         read_back.extend(system::outputs_since(rec.reads.2));
         if let Some(why) = changed_outside(&rec, &read_back) {
@@ -1901,6 +1918,7 @@ impl Globals {
         );
         let rs_delta = now.rs as i64 - at_id.rs as i64;
         let notes_delta = now.notes as i64 - at_id.notes as i64;
+        let errors_delta = now.errors as i64 - at_id.errors as i64;
         // The old run's output opens after `id` (opens_tail starts at the
         // restore target's count, which `id`'s is not below).
         let old_opens_after = |upto: usize| -> &[String] {
@@ -1937,6 +1955,7 @@ impl Globals {
             );
             r.rs = (r.rs as i64 + rs_delta) as usize;
             r.notes = (r.notes as i64 + notes_delta) as usize;
+            r.errors = (r.errors as i64 + errors_delta) as u64;
             r
         };
         // The read-set: the new run's up to here, then the old run's after
@@ -2020,14 +2039,14 @@ impl Globals {
             let dorm = at_id.dorm;
             let mut at_id = now.clone();
             at_id.dorm = dorm;
-            let mut here = vec![];
+            let mut carried = crate::lineshift::Rec::default();
             for (i, r) in layer.records.iter_mut() {
                 if !keep.contains(i) || *i == id {
-                    here.append(&mut r.lines.here);
+                    carried.here.append(&mut r.lines.here);
+                    carried.objs.append(&mut r.lines.objs);
                 }
             }
-            here.append(&mut at_id.lines.here);
-            at_id.lines.here = here;
+            at_id.lines.take_journals_before(&mut carried);
             layer.records.retain(|(i, _)| keep.contains(i) && *i != id);
             layer.records.push((id, at_id));
             for (i, r) in records {
@@ -2138,7 +2157,11 @@ impl Globals {
         // after `id` (the convergence test has their counts equal at `id`).
         system::truncate_external_effects(now.effects_len);
         let eskip = at_id.effects_len.saturating_sub(effects_tail.0);
-        system::append_external_effects(effects_tail.1.get(eskip..).unwrap_or(&[]));
+        system::append_external_effects_at(
+            effects_tail.1.get(eskip..).unwrap_or(&[]),
+            at_id.opens,
+            now.opens,
+        );
         system::truncate_terminal(now.terminal_len);
         let skip = at_id.terminal_len.saturating_sub(terminal_tail.0);
         system::append_terminal(terminal_tail.1.get(skip..).unwrap_or(&[]));
@@ -2196,17 +2219,15 @@ impl Globals {
             .enumerate()
             .map(|(k, (i, _))| (*i, k))
             .collect();
-        let mut carry = vec![];
+        let mut carry = crate::lineshift::Rec::default();
         for id in order {
             let Some(&k) = at.get(&id) else { continue };
-            let here = &mut records[k].1.lines.here;
+            let lines = &mut records[k].1.lines;
             if ids.contains(&id) {
-                if !carry.is_empty() {
-                    carry.append(here);
-                    *here = std::mem::take(&mut carry);
-                }
+                lines.take_journals_before(&mut carry);
             } else {
-                carry.append(here);
+                carry.here.append(&mut lines.here);
+                carry.objs.append(&mut lines.objs);
             }
         }
         records.retain(|(i, _)| ids.contains(i));
@@ -2234,7 +2255,7 @@ impl Globals {
         let records = &mut self.layer().records;
         if let Some(k) = records.iter().rposition(|(i, _)| *i == id) {
             let (_, r) = records.remove(k);
-            crate::lineshift::unrecord(r.lines.here);
+            crate::lineshift::unrecord(r.lines.here, r.lines.objs);
         }
     }
 
@@ -2260,17 +2281,15 @@ impl Globals {
             .enumerate()
             .map(|(k, (i, _))| (*i, k))
             .collect();
-        let mut carry = vec![];
+        let mut carry = crate::lineshift::Rec::default();
         for id in order {
             let Some(&k) = at.get(&id) else { continue };
-            let here = &mut p.records[k].1.lines.here;
+            let lines = &mut p.records[k].1.lines;
             if ids.contains(&id) {
-                if !carry.is_empty() {
-                    carry.append(here);
-                    *here = std::mem::take(&mut carry);
-                }
+                lines.take_journals_before(&mut carry);
             } else {
-                carry.append(here);
+                carry.here.append(&mut lines.here);
+                carry.objs.append(&mut lines.objs);
             }
         }
         p.records.retain(|(i, _)| ids.contains(i));

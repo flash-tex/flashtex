@@ -249,18 +249,50 @@ impl CState {
     /// field; maps in key order), the named-object maps by content, the
     /// image table by what each image is. A `false` only costs a missed
     /// convergence, so a part with no exact comparison compares unequal.
+    /// `same_as` but for the `avl` maps (OBJ-RENUMBER: their differences
+    /// are `avl.differences`).
+    pub fn same_but_avl(&self, o: &CState) -> bool {
+        let mut a = self.clone();
+        a.avl = o.avl.clone();
+        a.same_as(o)
+    }
+
     pub fn same_as(&self, o: &CState) -> bool {
+        self.first_difference(o).is_none()
+    }
+
+    /// The first part `same_as` finds different (`None`: the same).
+    pub fn first_difference(&self, o: &CState) -> Option<&'static str> {
         let (f, g) = (&self.fonts, &o.fonts);
-        same_enc(&self.utils, &o.utils)
-            && (shared::Shared::ptr_eq(&self.vf, &o.vf) || self.vf.same_as(&o.vf))
-            && self.avl.same_as(&o.avl)
-            && self.fonts_busy == o.fonts_busy
-            && same_enc(&self.out, &o.out)
-            && f.map.same_as(&g.map)
-            && same_shared(&f.enc, &g.enc)
-            && same_shared(&f.wf, &g.wf)
-            && same_shared(&f.tu, &g.tu)
-            && (shared::Shared::ptr_eq(&self.img, &o.img) || self.img.same_as(&o.img))
+        let parts: [(&'static str, &dyn Fn() -> bool); 10] = [
+            ("utils", &|| same_enc(&self.utils, &o.utils)),
+            ("vf", &|| {
+                shared::Shared::ptr_eq(&self.vf, &o.vf) || self.vf.same_as(&o.vf)
+            }),
+            ("avl", &|| self.avl.same_as(&o.avl)),
+            ("fonts_busy", &|| self.fonts_busy == o.fonts_busy),
+            ("out", &|| same_enc(&self.out, &o.out)),
+            ("map", &|| f.map.same_as(&g.map)),
+            ("enc", &|| same_shared(&f.enc, &g.enc)),
+            ("wf", &|| same_shared(&f.wf, &g.wf)),
+            ("tu", &|| same_shared(&f.tu, &g.tu)),
+            ("img", &|| {
+                shared::Shared::ptr_eq(&self.img, &o.img) || self.img.same_as(&o.img)
+            }),
+        ];
+        parts.iter().find(|(_, same)| !same()).map(|(n, _)| *n)
+    }
+
+    /// `first_difference` with the AVL maps' first differing entry.
+    pub fn difference_detail(&self, o: &CState) -> Option<String> {
+        let part = self.first_difference(o)?;
+        Some(match part {
+            "avl" => format!(
+                "avl: {}",
+                self.avl.first_difference(&o.avl).unwrap_or_default()
+            ),
+            p => p.to_string(),
+        })
     }
 }
 

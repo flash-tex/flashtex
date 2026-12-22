@@ -9,9 +9,10 @@ from-scratch run:
   `\\verb`, comments, any math, alignment environments, an unbalanced group, the
   preamble), so a mismatch with the from-scratch run is a real difference and
   not a changed document.
-* context kinds (`math_par`, `verbatim_blank`, `cell_blank`) change the
-  meaning on purpose: a paragraph break inside inline math, an extra line inside
-  verbatim, a blank line in a table cell. The document may then fail to
+* context kinds (`math_par`, `verbatim_blank`, `cell_blank`, `undefined_cs`)
+  change the meaning on purpose: a paragraph break inside inline math, an extra
+  line inside verbatim, a blank line in a table cell, an undefined control
+  sequence before a word (a recoverable error, #2821). The document may then fail to
   compile; the from-scratch run fails the same way and the incremental result,
   including the terminal, must equal it.
 * preamble kinds (`pre_title`, `pre_author`, `pre_newcommand`, `pre_setlength`,
@@ -29,7 +30,7 @@ CRLF file stays CRLF, and a line holding only blanks is a paragraph break.
 import re
 
 LINE_KINDS = ('newline', 'split', 'join')
-CONTEXT_KINDS = ('math_par', 'verbatim_blank', 'cell_blank')
+CONTEXT_KINDS = ('math_par', 'verbatim_blank', 'cell_blank', 'undefined_cs')
 PREAMBLE_KINDS = ('pre_title', 'pre_author', 'pre_newcommand', 'pre_setlength', 'pre_usepackage',
                   'pre_nopackage', 'pre_option', 'pre_after_package')
 LETTER_KINDS = ('replace', 'insert', 'delete', 'sentence')
@@ -373,6 +374,21 @@ def verbatim_blank(src, p):
         return None
     q = m[1]
     return src[:q] + nl + src[q:]
+
+
+def undefined_cs(src, p):
+    """An undefined control sequence before the word at or after p, in the
+    body (a half-typed command: a recoverable error, after which the run goes
+    on; #2821)."""
+    lo, hi = _body_start(src), _body_end(src)
+    q = p
+    while q < len(src) and not chr(src[q]).isalpha():
+        q += 1
+    while q > 0 and chr(src[q - 1]).isalpha():
+        q -= 1
+    if not lo < q < hi or (q > 0 and src[q - 1:q] == b'\\'):
+        return None
+    return src[:q] + b'\\flashtexundefined ' + src[q:]
 
 
 def cell_blank(src, p):

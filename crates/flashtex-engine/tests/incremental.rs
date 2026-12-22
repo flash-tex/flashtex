@@ -533,6 +533,66 @@ fn a_preamble_saved_after_the_key_check_is_not_read_at_the_old_offsets() {
     compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "back");
 }
 
+/// #2821: a recoverable error in the middle of a document (an undefined
+/// control sequence, a half-typed command) is an output like any other. The
+/// run with it converges with the run without it, and so does the run that
+/// takes it out again, although `history` differs in every later state
+/// (`error_message_issued` against `warning_issued`): the jump puts the
+/// right value into the old run's later states, which a later error the old
+/// run issued raises again. The exit status tells: the last steps restart
+/// between the two errors.
+#[test]
+fn a_recoverable_error_mid_document_converges() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("error-mid");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // an overfull box first (`history` is `warning_issued` from there), and
+    // a line on the terminal per paragraph, which brings the terminal's and
+    // the log's columns back together after an error's lines
+    let doc = |errs: &[(usize, &str)]| -> String {
+        let body: String = (0..120)
+            .map(|i| {
+                let bad = errs.iter().find(|x| x.0 == i).map_or("", |x| x.1);
+                format!("\\typeout{{paragraph {i}}}{bad}{}", para(i, "alpha"))
+            })
+            .collect();
+        format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n\\hbox to 1pt{{an overfull box}}\n\
+             {body}\\end{{document}}\n"
+        )
+    };
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(&[]))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    let step = |h: &mut Host, errs: &[(usize, &str)], what: &str, status: &str| {
+        let r = compile_and_check(&e, h, &dir, &[("doc.tex", &doc(errs))], what);
+        assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
+        assert_ne!(
+            field(&r, "converged_at"),
+            "null",
+            "{what}: no convergence: {r}"
+        );
+        assert_eq!(field(&r, "status"), status, "{what}: {r}");
+    };
+    let foo = (30, "\\foo ");
+    let bar = (90, "\\nosuchmacro ");
+    step(&mut h, &[foo], "an error in the middle", "1");
+    step(&mut h, &[], "the error taken out", "0");
+    step(&mut h, &[bar], "a later error", "1");
+    step(&mut h, &[foo, bar], "an error before it", "1");
+    step(&mut h, &[bar], "that one taken out", "1");
+    // (restarts between the two: `history` there is `warning_issued`)
+    step(&mut h, &[], "the later one taken out", "0");
+}
+
 fn para(i: usize, word: &str) -> String {
     format!(
         "Paragraph {i} with the word {word}, and enough text to fill a few lines \
@@ -2642,6 +2702,75 @@ fn a_longer_longest_line_converges() {
     }
 }
 
+/// An edit whose text also goes into a box register the next page uses:
+/// at the edited page's checkpoint the box differs from the old run's, so
+/// the convergence test there would fail after a diff of the whole state.
+/// The print of the page builder's lists and of `eqtb`'s boxes
+/// (`iso::page_lists_print`) differs there, and the run goes on to the next
+/// page without that test (on Infinite Descent x2's late page, the rest of
+/// the edited paragraph waits in a box: every keystroke's first test).
+/// The old run's pages need prints: the second edit's compile tests once
+/// (at the page after the box is used), where it tested three times
+/// before, as the first edit's still does.
+#[test]
+fn an_edit_carried_in_a_box_register_skips_the_test_sure_to_fail() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("carrybox");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\newbox\\carry\n\\begin{document}\n");
+        for k in 0..6 {
+            s.push_str(&para(k, "lead"));
+            if k == 2 {
+                s.push_str(&format!(
+                    "Seen {word}.\\setbox\\carry=\\vbox{{\\hsize=3in Kept {word} for the next page.}}\n\n"
+                ));
+            }
+            if k == 3 {
+                s.push_str("\\noindent\\box\\carry\n\n");
+            }
+            s.push_str("\\newpage\n");
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    // (no checkpoints spaced in engine time: which pages are tested
+    // depends on where the restart is)
+    let mut h = Host::start_env(&e, &dir, UNTIMED);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("alpha"))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    // (the first edit's old pages come from a run without tests, which
+    // took no prints)
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("aplha"))],
+        "first edit",
+    );
+    assert!(r.contains("\"mode\":\"incremental\""), "first edit: {r}");
+    assert_eq!(field(&r, "tests"), "3", "first edit: {r}");
+    // (the same letters: no character newly used in the font)
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("lapha"))],
+        "second edit",
+    );
+    assert!(r.contains("\"mode\":\"incremental\""), "second edit: {r}");
+    assert_eq!(field(&r, "converged_at"), "5", "second edit: {r}");
+    assert_eq!(field(&r, "tests"), "1", "second edit: {r}");
+}
+
 /// BEAMER-V3: a form (`\pdfxform`) is shipped after the page that first
 /// refers to it, which flushes its box and deletes (and nulls) its
 /// attribute and resource token lists; `pdf_mem` keeps the box pointer,
@@ -2741,6 +2870,201 @@ fn an_unwritten_form_converges() {
         let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], what);
         assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
         assert_ne!(field(&r, "converged_at"), "null", "{what}: {r}");
+    }
+}
+
+/// #2835: an edit that makes the run look up a control sequence it never
+/// defines, inside a group (TikZ's `\pgfutil@ifundefined{tikz@polar@dir@70}`
+/// for a node at a new angle), leaves a name in the hash and a string in the
+/// pool that the old run lacks, and gives every later string (hyperref's
+/// destination names) another number. The name is undefined in both runs
+/// and nothing names it, so the run converges (`Iso::strings`); where a
+/// macro holds the name, it does not. Every compile equals scratch runs.
+#[test]
+fn an_undefined_name_converges() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("dead-name");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, keep: bool| -> String {
+        let mut s =
+            String::from("\\documentclass{article}\n\\usepackage{hyperref}\n\\begin{document}\n");
+        s.push_str(&para(0, "eta"));
+        // looked up in a group: undefined again at its end
+        s.push_str(&format!(
+            "{{\\expandafter\\ifx\\csname probe@{word}\\endcsname\\relax\\fi}}%\n"
+        ));
+        if keep {
+            // a macro holds the name: the runs' states differ
+            s.push_str(&format!(
+                "\\xdef\\kept{{\\expandafter\\noexpand\\csname kept@{word}\\endcsname}}%\n"
+            ));
+        }
+        for k in 0..6 {
+            s.push_str(&format!("\\section{{Part {k}}}\\label{{sec:{k}}}\n"));
+            for i in 0..6 {
+                s.push_str(&para(k * 6 + i, "eta"));
+            }
+        }
+        if keep {
+            s.push_str("\\expandafter\\ifx\\kept\\relax relax\\else other\\fi\n");
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    for keep in [false, true] {
+        let mut h = Host::start(&e, &dir);
+        for k in 0..4 {
+            let r = compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &doc("alpha", keep))],
+                "settle",
+            );
+            if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+                break;
+            }
+        }
+        for (word, what) in [
+            ("beta", "a new name"),
+            (
+                "alpha",
+                "the revert: the old run has the name the new one lacks",
+            ),
+            ("gamma", "another new name"),
+        ] {
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word, keep))], what);
+            assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
+            if !keep {
+                assert_ne!(field(&r, "converged_at"), "null", "{what}: {r}");
+            }
+        }
+    }
+}
+
+/// #2835 in a file opened after the edit. An edit that changes how many
+/// names the run looks up and never defines changes the string count, so
+/// the file's name has another string number in each run. A token-list
+/// level above the file's that is not a macro's (a backed-up token,
+/// `\everypar`) keeps that number in `name`: pdftex.web's
+/// `begin_token_list` sets `name` only for a macro, and TeX reads it only
+/// for one (§314). The runs still converge inside the file. The file is
+/// read with the primitive `\@@input` and the sections' fonts are loaded
+/// before the edit: LaTeX's `\input` and a newly loaded font define a
+/// name after the dead ones, which takes another hash position (#2851's
+/// limit). (Review lane x-review-6.)
+#[test]
+fn an_undefined_name_converges_in_a_later_file() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("dead-name-later-file");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        // (the fonts the sections use, loaded before the edit)
+        s.push_str("\\section{Intro}\n");
+        s.push_str(&para(0, "eta"));
+        // (one lookup per word: the runs' string counts differ)
+        for w in word.split(' ') {
+            s.push_str(&format!(
+                "{{\\expandafter\\ifx\\csname probe@{w}\\endcsname\\relax\\fi}}%\n"
+            ));
+        }
+        s.push_str("\\makeatletter\\@@input part.tex \\makeatother\n\\end{document}\n");
+        s
+    };
+    let mut part = String::new();
+    for k in 0..6 {
+        part.push_str(&format!("\\section{{Part {k}}}\n"));
+        for i in 0..6 {
+            part.push_str(&para(k * 6 + i, "eta"));
+        }
+    }
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc("alpha")), ("part.tex", &part)],
+            "settle",
+        );
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    for word in ["beta gamma delta", "alpha", "epsilon zeta"] {
+        let r = compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc(word)), ("part.tex", &part)],
+            word,
+        );
+        eprintln!("{word}: converged_at {}", field(&r, "converged_at"));
+        assert!(r.contains("\"mode\":\"incremental\""), "{word}: {r}");
+        assert_ne!(field(&r, "converged_at"), "null", "{word}: {r}");
+    }
+}
+
+/// #2835: a font's identifier keeps the name of the control sequence that
+/// loaded it (pdftex.web §1257's `font_id_text`). A one-character name's
+/// is the character's number, below 256, while a longer name spelled
+/// `^^A` has a string with the same text: `\string` gives one character in
+/// the first case and three in the second (§59), so the two are different
+/// strings even though their text is the same. The name that loaded the
+/// font is undefined after its group; the edit switches between the two.
+/// Every compile equals scratch runs.
+#[test]
+fn a_one_character_name_is_not_its_spelling() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("one-char-name");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |one: bool| -> String {
+        // (`\\fontkept` a name before the edit: a name made after it would
+        // take another position in the hash)
+        let mut s =
+            String::from("\\documentclass{article}\n\\let\\fontkept\\relax\n\\begin{document}\n");
+        s.push_str(&para(0, "eta"));
+        let name = if one {
+            // the character 1
+            "\\lccode`X=1 \\lowercase{\\def\\n{X}}"
+        } else {
+            // three characters, `^^A`
+            "\\edef\\n{\\string^\\string^A}"
+        };
+        s.push_str(&format!(
+            "{{{name}\\expandafter\\font\\csname\\n\\endcsname=cmr10 scaled 1100 \\expandafter\\global\\expandafter\\let\\expandafter\\fontkept\\csname\\n\\endcsname}}%\n"
+        ));
+        for k in 0..60 {
+            s.push_str(&para(k, "eta"));
+        }
+        s.push_str(
+            "{\\fontkept\\edef\\y{\\expandafter\\string\\the\\font}[\\y]}\n\\end{document}\n",
+        );
+        s
+    };
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(true))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    for (one, what) in [(false, "the spelling"), (true, "the character")] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(one))], what);
+        assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
     }
 }
 
@@ -3338,6 +3662,158 @@ fn a_moved_link_converges_once_its_object_stream_is_written() {
     }
 }
 
+/// After a convergence `\end{document}` re-runs from the old run's last
+/// page checkpoint: it reads back the `.aux` the pages wrote. When that
+/// `.aux` is the one the old run's end read (a letter typed into a
+/// paragraph), the end goes on from the old run's checkpoint inside it
+/// instead (`end_kept`, with a timed checkpoint at almost every command,
+/// taken in the end however far it is from the cursor: `Obs::in_end`);
+/// when it is not (a section title, which the `.aux` holds for the table of
+/// contents), the end re-runs. Every compile equals scratch runs (a kept
+/// end over a changed `.aux` would miss LaTeX's "Label(s) may have
+/// changed" in the log, and the `.toc` the end writes).
+#[test]
+fn the_end_goes_on_from_the_old_run_when_the_aux_is_the_same() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("end-kept");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, title: &str| -> String {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\usepackage{hyperref}\n\\begin{document}\n\\tableofcontents\n",
+        );
+        for k in 0..150 {
+            if k % 10 == 0 {
+                let t = if k == 30 { title } else { "Part" };
+                s.push_str(&format!("\\section{{{t} {k}}}\\label{{sec:{k}}}\n"));
+            }
+            let w = if k == 5 { word } else { "alpha" };
+            s.push_str(&format!(
+                "Paragraph {k} with the word {w}\\label{{p:{k}}}, see page~\\pageref{{p:{}}} and \
+                 section~\\ref{{sec:{}}}, with enough text to fill a few lines of the page.\n\n",
+                (k * 7) % 150,
+                (k / 10) * 10
+            ));
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    // (every command a timed checkpoint; retention keeps those within one
+    // page of the cursor, and the end is pages away from the edit)
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[("FLASHTEX_TIMED_S", "0.0000001"), ("FLASHTEX_DENSE", "1")],
+    );
+    for k in 0..4 {
+        let r = compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc("alpha", "Part"))],
+            "settle",
+        );
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    for (word, title, kept, what) in [
+        // (the end re-runs after the cold run, and takes its checkpoints)
+        ("alphxa", "Part", None, "a letter"),
+        ("alpha", "Part", Some(true), "the letter deleted"),
+        // (the `.aux` differs: the end re-runs; a later pass may keep it)
+        ("alpha", "Prat", None, "a section title"),
+        ("alpha", "Part", None, "the title back"),
+        // (its second pass ran the end without a jump, taking no checkpoint
+        // there: the next end re-runs once)
+        ("alphxa", "Part", None, "a letter again"),
+        ("alpha", "Part", Some(true), "the letter deleted again"),
+    ] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word, title))], what);
+        assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
+        if let Some(k) = kept {
+            assert_ne!(field(&r, "converged_at"), "null", "{what}: {r}");
+            assert_eq!(field(&r, "end_kept"), k.to_string(), "{what}: {r}");
+        }
+    }
+}
+
+/// Review of #2859: after a run stopped at the requested page and kept by
+/// the next compile (`settle_paused`), the run that converges with it goes
+/// on to the rest of the document, not to `\end{document}` alone. It took a
+/// checkpoint at every timed point of every remaining page there (`in_end`,
+/// meant for the end) and merged them away at once: the cost lane
+/// COLD-OPEN removed. Now only a run after a finished one takes them.
+#[test]
+fn the_rest_after_a_kept_paused_run_takes_no_end_checkpoints() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("end-after-paused");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |first: bool, word: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        if first {
+            s.push_str("An extra first paragraph that moves every later line down.\n\n");
+        }
+        for k in 0..120 {
+            let w = if k == 2 { word } else { "alpha" };
+            s.push_str(&format!(
+                "Paragraph {k} with the word {w}, and enough text after it to fill a few \
+                 lines of the page, so that the document runs to several pages.\n\n"
+            ));
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[("FLASHTEX_TIMED_S", "0.0000001"), ("FLASHTEX_DENSE", "1")],
+    );
+    for k in 0..3 {
+        let r = compile_and_check(
+            &e,
+            &mut h,
+            &dir,
+            &[("doc.tex", &doc(false, "alpha"))],
+            "settle",
+        );
+        if r.contains("\"mode\":\"unchanged\"") || k == 2 {
+            break;
+        }
+    }
+    // a paragraph before the rest, stopped at page 2: paused
+    std::fs::write(dir.join("doc.tex"), doc(true, "alpha")).unwrap();
+    let first = h.cmd("compile 2");
+    assert!(first.contains("\"paused\":true"), "the paragraph: {first}");
+    // a letter, converging with the kept paused run
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc(true, "alphx"))],
+        "a letter",
+    );
+    assert_ne!(field(&r, "converged_at"), "null", "a letter: {r}");
+    // (94 with the rule, 246 without it on four remaining pages)
+    let taken: usize = r
+        .split("\"ck_stats\":{\"checkpoints\":")
+        .nth(1)
+        .and_then(|s| s.split([',', '}']).next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("no checkpoint count: {r}"));
+    assert!(
+        taken < 170,
+        "{taken} checkpoints taken after the kept paused run: {r}"
+    );
+}
+
 /// BEAMER-V3 review: a document whose first (cold) compile stops with an
 /// error (`\pdfstartlink` in vertical mode) leaves the same log, aux and
 /// (no) PDF as a scratch run.
@@ -3662,7 +4138,7 @@ fn a_spliced_journal_keeps_the_files_read_before_the_end() {
                 s.push_str(&p);
             }
             if i == 150 {
-                // the primitive: one open of the file (LaTeX's `\\input`
+                // the primitive: one open of the file (LaTeX's `\input`
                 // tests for it first, a second journal entry)
                 s.push_str("\\csname @@input\\endcsname tail.tex\n\n");
             }
@@ -10222,5 +10698,144 @@ fn a_call_recorded_after_a_paragraph_that_took_the_expanded_fonts_over() {
         let t = doc("plain", false);
         let what = format!("{mode} without Y");
         compile_and_check(&e, &mut h, &dir, &[("doc.tex", &t)], &what);
+    }
+}
+
+/// OBJ-RENUMBER (docs/design/engine-v2/OBJ-RENUMBER.md): two destinations
+/// moved from the end of page 2 to the top of page 3 swap their object
+/// numbers with page 3's objects (pdfTeX numbers a destination when the page
+/// with it ships). From page 4 on the numbering is the same again, but the
+/// state keeps the old numbers in the object table and the `avl` map:
+/// without the rule no page converges. Objects are written directly, not
+/// into object streams, so that the first pages after the move hold no
+/// pending stream with the old numbers; page 4's destination is the newest
+/// one from there on, so that the list of destinations starts the same in
+/// both runs.
+///
+/// What page 20 does then (`later`):
+/// - `Link`: it links to the destination (`goto num`), which looks it up
+///   again (the `avl` journal): the old run's page 20 holds the old number.
+/// - `Annot`: it writes an annotation as object 15 (`useobjnum`): page 3's
+///   content stream in the first numbering, the second destination in the
+///   other, where pdfTeX refuses it (the object has a destination node) and
+///   the run stops at page 20. It reads that row (the `obj_tab` journal).
+///
+/// Either must re-typeset page 20 live.
+///
+/// `Named`: the destinations are named, and page 3 has a named
+/// destination of its own before them. Their names become strings in
+/// another order in each run (#2851's strings rule), so a row named `p3` in
+/// one run is named `d7` in the other under the same string number: the
+/// rule puts such a row in under the old run's string for its new name.
+///
+/// `Observe`: page 4 keeps page 3's object number in a macro
+/// (`\pdfpageref`): the TeX side holds a number that differs between the
+/// runs, so no page converges.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Later {
+    Nothing,
+    Link,
+    Annot,
+    Named,
+    Observe,
+}
+
+fn renumber_doc(on_page_3: bool, later: Later) -> String {
+    let dest = if later == Later::Named {
+        "\\pdfdest name{d7} xyz\\pdfdest name{d9} xyz\n"
+    } else {
+        "\\pdfdest num 7 xyz\\pdfdest num 9 xyz\n"
+    };
+    let mut s =
+        String::from("\\pdfobjcompresslevel=0\n\\documentclass{article}\n\\begin{document}\n");
+    for p in 1..=40 {
+        if p == 3 && later == Later::Named {
+            s.push_str("\\pdfdest name{p3} xyz\n");
+        }
+        if p == 3 && on_page_3 {
+            s.push_str(dest);
+        }
+        if p == 4 {
+            s.push_str("\\pdfdest num 8 xyz\n");
+            if later == Later::Observe {
+                s.push_str("\\xdef\\pagethree{\\pdfpageref 3}\n");
+            }
+        }
+        s.push_str(&para(p, "lorem"));
+        if p == 20 {
+            match later {
+                Later::Nothing | Later::Named | Later::Observe => {}
+                Later::Link => s.push_str("A \\pdfstartlink goto num 7 link\\pdfendlink.\n\n"),
+                Later::Annot => s.push_str(
+                    "A \\pdfannot useobjnum 15 width 1pt height 1pt depth 0pt \
+                     {/Subtype /Text /Contents (x)}note.\n\n",
+                ),
+            }
+        }
+        if p == 2 && !on_page_3 {
+            s.push_str(dest);
+        }
+        s.push_str("\\newpage\n");
+    }
+    s.push_str("\\end{document}\n");
+    s
+}
+
+#[test]
+fn renumbered_objects_converge() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    for later in [
+        Later::Nothing,
+        Later::Link,
+        Later::Annot,
+        Later::Named,
+        Later::Observe,
+    ] {
+        let dir = e.dir.join(format!("renumber-{later:?}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(&e, &dir, UNTIMED);
+        for _ in 0..2 {
+            compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &renumber_doc(false, later))],
+                "settle",
+            );
+        }
+        for (on3, what) in [(true, "the destination moved down"), (false, "moved back")] {
+            let what = format!("{what} ({later:?})");
+            let r = compile_and_check(
+                &e,
+                &mut h,
+                &dir,
+                &[("doc.tex", &renumber_doc(on3, later))],
+                &what,
+            );
+            let conv = field(&r, "converged_at");
+            if later == Later::Observe {
+                assert_eq!(conv, "null", "{what}: converged with the macro: {r}");
+                continue;
+            }
+            let at: usize = conv
+                .parse()
+                .unwrap_or_else(|_| panic!("{what}: no convergence: {r}"));
+            assert!(at <= 8, "{what}: converged late: {r}");
+            let kept = field(&r, "rerun_from");
+            if matches!(later, Later::Nothing | Later::Named) {
+                assert_eq!(kept, "null", "{what}: {r}");
+            } else if on3 || later == Later::Link {
+                // (moving back after the run that stopped at page 20 has no
+                // old page 20 to keep: its end re-runs from page 19)
+                let k: usize = kept
+                    .parse()
+                    .unwrap_or_else(|_| panic!("{what}: page 20 was kept: {r}"));
+                assert!(k < 20, "{what}: page 20 was kept: {r}");
+            }
+        }
     }
 }

@@ -85,6 +85,8 @@ pub mod makeindex;
 #[cfg(not(feature = "tex82"))]
 pub mod midline;
 #[cfg(not(feature = "tex82"))]
+pub mod objrows;
+#[cfg(not(feature = "tex82"))]
 pub mod pdftex;
 #[cfg(not(feature = "tex82"))]
 pub mod profile;
@@ -93,6 +95,7 @@ pub mod readset;
 pub use flashtex_runtime::resolver;
 #[cfg(not(feature = "tex82"))]
 pub mod revalidate;
+pub mod shellmemo;
 #[cfg(not(feature = "tex82"))]
 pub mod stackpeak;
 #[cfg(not(feature = "tex82"))]
