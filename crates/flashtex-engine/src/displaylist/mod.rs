@@ -219,6 +219,9 @@ struct State {
     compile: u64,
     capture: Option<Capture>,
     cwd: Option<std::path::PathBuf>,
+    /// The text each user file's spans are numbered in (`set_span_text`,
+    /// `catch_up`), by the path `file_paths` names it by.
+    span_texts: HashMap<String, std::sync::Arc<Vec<u8>>>,
     /// The last page or form emitted at each index, with what it was made
     /// from (`Memo`): a stream shipped again from the same inputs -- a
     /// document's next `.aux` pass, the unchanged pages a restart re-runs --
@@ -256,6 +259,7 @@ impl State {
             compile: 0,
             capture: None,
             cwd: std::env::current_dir().ok(),
+            span_texts: HashMap::new(),
             memo: HashMap::new(),
             kept_pending: Vec::new(),
         }
@@ -1242,6 +1246,54 @@ pub fn files() -> Vec<(u32, String)> {
             .collect()
     })
     .unwrap_or_default()
+}
+
+/// The text the spans of the file at `path` (absolute, as [`files`] names
+/// it) are numbered in now: the host's, after it moved them
+/// (`host::resident`'s `move_spans`), or the engine's (`catch_up`).
+pub fn set_span_text(path: &str, text: std::sync::Arc<Vec<u8>>) {
+    with(|st| {
+        st.span_texts.insert(path.to_string(), text);
+    });
+}
+
+/// [`set_span_text`]'s text for `path`, if one was set.
+pub fn span_text(path: &str) -> Option<std::sync::Arc<Vec<u8>>> {
+    with(|st| st.span_texts.get(path).cloned()).flatten()
+}
+
+/// The run is about to read the user's file `name` (a journal path, as the
+/// engine opened it) as `now`: if its spans are numbered in another text
+/// (the host moved them at the compile's start to the file as it was then,
+/// and it was saved again before the engine looked: lane edit-fuzz `it73`),
+/// they move to `now`'s lines first (`line_change`), so that the spans the
+/// run makes from `now` and the old run's moved ones agree. Without it the
+/// next compile's `move_spans` moved both, the new ones a second time.
+pub fn catch_up(name: &str, now: &std::sync::Arc<Vec<u8>>) {
+    let Some(path) = with(|st| {
+        if name.starts_with('/') {
+            Some(name.to_string())
+        } else {
+            let cwd = st.cwd.as_ref()?;
+            Some(
+                cwd.join(name.trim_start_matches("./"))
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        }
+    })
+    .flatten() else {
+        return;
+    };
+    let Some(had) = span_text(&path) else {
+        return;
+    };
+    if std::sync::Arc::ptr_eq(&had, now) || had.as_slice() == now.as_slice() {
+        return;
+    }
+    let (from, old_end, new_end) = crate::host::line_change(&had, now);
+    move_lines(&path, from, old_end, new_end);
+    set_span_text(&path, now.clone());
 }
 
 /// Lines of the file at `path` (absolute) changed: its old lines

@@ -2578,6 +2578,13 @@ fn move_spans(doc: &mut Doc, written: &Written) {
     use crate::system::StatSig;
     let edited = EDITED.with(|e| std::mem::take(&mut *e.borrow_mut()));
     for (path, (old, sig, ends)) in doc.texts.iter_mut() {
+        // (the engine moved the spans past this copy during the last
+        // compile, to a text it read: `displaylist::catch_up`)
+        if let Some(t) = displaylist::span_text(path).filter(|t| !Arc::ptr_eq(t, old)) {
+            *old = t;
+            *sig = None;
+            *ends = None;
+        }
         let now = StatSig::of(path);
         if sig.is_some() && now == *sig {
             continue;
@@ -2620,6 +2627,7 @@ fn move_spans(doc: &mut Doc, written: &Written) {
             *ends = now;
             displaylist::move_lines(path, from, old_end, new_end);
         }
+        displaylist::set_span_text(path, new.clone());
         *old = new;
     }
 }
@@ -2659,7 +2667,12 @@ fn remember_texts(doc: &mut Doc) {
             continue;
         }
         if let Some((d, s)) = read_signed(&p) {
-            doc.texts.insert(p, (Arc::new(d), s, None));
+            let d = Arc::new(d);
+            // (the engine's, if it caught the spans up to a text: they are
+            // numbered in that one, `displaylist::catch_up`)
+            let d = displaylist::span_text(&p).unwrap_or(d);
+            displaylist::set_span_text(&p, d.clone());
+            doc.texts.insert(p, (d, s, None));
         }
     }
 }
@@ -2673,7 +2686,7 @@ fn remember_texts(doc: &mut Doc) {
 /// into lines twice took 2-2.5 ms of every keystroke (lane
 /// P4-SPLIT-LATENCY); `tests::line_change_is_the_line_split` holds it to the
 /// line-by-line definition.
-fn line_change(old: &[u8], new: &[u8]) -> (u32, u32, u32) {
+pub(crate) fn line_change(old: &[u8], new: &[u8]) -> (u32, u32, u32) {
     if old.contains(&b'\r') || new.contains(&b'\r') {
         return line_change_tex(old, new);
     }

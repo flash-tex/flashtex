@@ -6896,6 +6896,10 @@ impl Session {
                 }
                 continue;
             }
+            // (the display list's spans follow the text the run reads)
+            if let (Some(_), Some(n)) = (&f.content, &now) {
+                crate::displaylist::catch_up(&f.path, n);
+            }
             if !changed.contains(&f.path) {
                 changed.push(f.path.clone());
                 match (&f.content, &now) {
