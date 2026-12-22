@@ -5748,9 +5748,12 @@ fn note_file_timed(path: &str) {
     // move to the text the run reads before the run makes any from it. In a
     // run stopped and then continued they were moved again by the next
     // compile's `move_spans` (a click-to-source line one too far).
+    #[cfg(not(feature = "tex82"))]
     if let Some(read) = read {
         crate::displaylist::catch_up(path, &read);
     }
+    #[cfg(feature = "tex82")]
+    let _ = read;
 }
 
 /// The hash of `path`'s logical content now (`FileRead::seen`): read
