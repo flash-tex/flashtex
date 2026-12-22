@@ -27,7 +27,7 @@ python3 tools/displaylist/check_positions.py --pt2 --root fixtures/preview-probe
 ```
 
 Measured on mac-m5pro-kabir with TeX Live 2026 (pdfTeX 1.40.29), 2026-11-01:
-positions 10/10 exact, P-T2 10/10.
+positions 10/10 exact, P-T2 10/10 (`pv-rotate`, added later: 1/1).
 
 | probe | what it draws | what the display list does |
 |---|---|---|
@@ -43,7 +43,8 @@ positions 10/10 exact, P-T2 10/10.
 | `pv-shading` | pgf shadings (`\pgfuseshading`: axial, stitched, radial; RGB, grey, CMYK) upright, rotated, scaled and mirrored; TikZ `\shade` with `left/right color`, `ball color`, `shading angle`, `inner/outer color` | drawn as SHADING items (§4.8) where the forms are drawn in a state they do not read |
 | `pv-annots` | `\pdfstartlink` without and with `/Border`, hyperref's default link boxes, a `/Square` annotation with an `/AP` stream | drawn (annotations are not content; a Core Graphics reference draws none) |
 | `pv-fonts` | Times through its T1 VF (ligatures, kerns), italic, SlantFont and ExtendFont from the map, small caps, microtype expansion and letter spacing, Latin Modern T1 accents | drawn. **On main (2026-12-12) page 1 differs at 2× and 4×** (#2214) until #2224 lands |
-| `pv-page-attrs` | a page with a `\pdfpageattr` transparency `/Group`, and a pdflscape `/Rotate 90` page | drawn (`/Rotate` from `\pdfpageattr` is not in the display list, and the sweep's reference ignores it too) |
+| `pv-page-attrs` | a page with a `\pdfpageattr` transparency `/Group`, and a pdflscape `/Rotate 90` page | drawn; the landscape page turned (PAGE flags ROTATE, spec §4.7), and so is the sweep's reference |
+| `pv-rotate` | `/Rotate` 90, 180, −90 from `\pdfpageattr`, after another key, inherited 270 from `\pdfpagesattr`, a pdflscape page, an own 0 over the inherited 270 | drawn turned; the reference renders the PDF page turned by the same transform (`DL3Renderer.turn`) |
 | `pv-optional-content` | optional content written with pdfTeX's primitives (`/OC /name BDC … EMC`, the groups in the catalog's `/OCProperties`, as ocgx2, ocg-p and animate write it): a group off by default holding a fill and a `cm` outside q/Q, and a group that is on | INCOMPLETE (whether a group shows is the catalog's; Core Graphics skips a hidden group's `cm` and keeps a shown group's colour from the text after it) |
 
 Inputs: `make_inputs.py` writes the PNGs and `pv-pdf-inclusion/pages.pdf`
