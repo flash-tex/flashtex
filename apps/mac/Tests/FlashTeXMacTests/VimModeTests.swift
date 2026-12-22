@@ -112,6 +112,62 @@ final class VimModeTests: XCTestCase {
 
     // MARK: motions and counts
 
+    /// #2751: on a CRLF file a line ends before its `\r\n`. `A`, `$a`, `J`
+    /// and `o` went between the CR and the LF, leaving bare CRs and mixed
+    /// line endings in the saved file.
+    func testCRLFLinesEndBeforeTheCarriageReturn() {
+        let doc = "\\begin{document}\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n"
+        let line2 = ("\\begin{document}\r\n" as NSString).length
+        load(doc, caret: line2)
+        type("A X<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one. X\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("$a Y<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one. Y\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("$")
+        XCTAssertEqual(tv.selectedRange().location, line2 + ("CRLF line one" as NSString).length, "$ rests on the last character, not the CR")
+        load(doc, caret: line2)
+        type("J")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one. CRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("oNEW<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one.\r\nNEW\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("ONEW<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nNEW\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("D")
+        XCTAssertEqual(text, "\\begin{document}\r\n\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("ccNEW<Esc>")
+        XCTAssertEqual(text, "\\begin{document}\r\nNEW\r\nCRLF line two.\r\n\\end{document}\r\n")
+        // LF files are unchanged.
+        load("a\nb\n")
+        type("oc<Esc>")
+        XCTAssertEqual(text, "a\nc\nb\n")
+    }
+
+    /// #2751: a linewise register holding a CRLF line put back with no extra
+    /// line (`"…\r\n".hasSuffix("\n")` is false, so `p` added a bare `\n`).
+    func testLinewisePutOfACRLFLineAddsNoBlankLine() {
+        let doc = "\\begin{document}\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n"
+        let line2 = ("\\begin{document}\r\n" as NSString).length
+        load(doc, caret: line2)
+        type("ddp")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line two.\r\nCRLF line one.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("yyp")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one.\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n")
+        load(doc, caret: line2)
+        type("yyP")
+        XCTAssertEqual(text, "\\begin{document}\r\nCRLF line one.\r\nCRLF line one.\r\nCRLF line two.\r\n\\end{document}\r\n")
+        // The last line, with no break of its own: the new line takes the file's.
+        load("a\r\nb", caret: 3)
+        type("yyp")
+        XCTAssertEqual(text, "a\r\nb\r\nb")
+    }
+
     func testBasicMotionsWithCounts() {
         load("hello world\nsecond line\nthird")
         type("3l"); XCTAssertEqual(caret, 3)
@@ -1413,5 +1469,29 @@ final class VimModeTests: XCTestCase {
         load("<b>bold <i>both</i> more</b>", caret: 12) // inside <i>both</i>
         type("dit")
         XCTAssertEqual(text, "<b>bold <i></i> more</b>")
+    }
+
+    /// #2817: the status line is one app-wide value; a window that becomes
+    /// key shows its own editor's mode, not the last window's.
+    func testTheWindowThatBecomesKeyShowsItsOwnVimMode() throws {
+        load("alpha beta\n")
+        key("v")
+        XCTAssertEqual(VimMode.Status.shared.indicator, "-- VISUAL --")
+        let other = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        defer { other.orderOut(nil) }
+        let scroll = CompletingTextView.scrollable()
+        scroll.frame = other.contentView!.bounds
+        other.contentView!.addSubview(scroll)
+        let tv2 = try XCTUnwrap(scroll.documentView as? CompletingTextView)
+        other.orderFrontRegardless()
+        other.makeFirstResponder(tv2)
+        tv2.vimEnabledOverride = true
+        defer { tv2.vimEnabledOverride = false }
+        tv2.string = "gamma\n"
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: other)
+        XCTAssertEqual(VimMode.Status.shared.indicator, "-- NORMAL --", "the other window is in normal mode")
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        XCTAssertEqual(VimMode.Status.shared.indicator, "-- VISUAL --", "back: this window's visual mode")
+        key("\u{1b}", code: 53)
     }
 }
