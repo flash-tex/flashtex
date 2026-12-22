@@ -70,8 +70,10 @@ it, and what they follow.
 | `pdfximage.c` | `b47f205cc7911c941415901bf7cacc206bc0f5893cc09ef83751fb3f1f5ba7d1` | `special.rs`: `scale_to_fit_I`, `scale_to_fit_F` |
 | `unicode.c` | `48718547ac5a9a8fe466e297a078160b5766f106e174376404eb3954e7494a2e` | `special.rs`: `UC_UTF8_decode_char` |
 | `vf.c` | `de28f993f13bd95a5f82d1611685792affc720789b864cdfb8894a6abfe23f44` | `vf.rs`: `read_header`, `process_vf_file`, `read_a_char_def`, `get_pkt_signed_num`, `get_pkt_unsigned_num`, `vf_xxx`; `fonts.rs`: `vf_locate_font`, `read_a_font_def`; `page.rs`: `vf_set_char`, `vf_setrule`, `vf_putrule`, `vf_fnt` |
-| `tfm.c` | `e6a0451c67a9bd00c8ac166d666b598c1475a0db40282668acc6ec0f51764df0` | `vf.rs`: `read_tfm`, `tfm_get_sizes`, `tfm_check_size`, `tfm_unpack_arrays`, `tfm_get_fw_width`, `tfm_get_fw_height`, `tfm_get_fw_depth` (TFM files only; not OFM or JFM) |
+| `tfm.c` | `e6a0451c67a9bd00c8ac166d666b598c1475a0db40282668acc6ec0f51764df0` | `vf.rs`: `read_tfm`, `tfm_get_sizes`, `tfm_check_size`, `tfm_unpack_arrays`, `tfm_get_fw_width`, `tfm_get_fw_height`, `tfm_get_fw_depth`; `pkfont.rs`: `tfm_get_design_size` (TFM files only; not OFM or JFM) |
 | `numbers.c` | `5a10703dc519ff918fb3ae6b0f3ee6c14f53fdb552eaa90f3c74fe2fbd191f80` | `vf.rs`: `sqxfw`, `get_unsigned_num`, `get_positive_quad` |
+| `pkfont.c` | `a4afda7c177d447547d080a56c8204485939cd20bdee8428cdc96d5f30b617a9` | `pkfont.rs`: `truedpi`, `pdf_font_load_pkfont`, `create_pk_CharProc_stream`, `pk_decode_packed`, `pk_decode_bitmap`; `pdf.rs`: the Type 3 font dictionary |
+| `pdffont.c` | `35b680c037d5171998ed03631f4989e4c6a6910017594c719d27dc2dba03b8ee` | `fonts.rs`: a simple font's last resort, `pdf_font_open_pkfont` |
 
 The list is the C files `src/out/` names (`grep -E '[a-z_0-9]+\.c\b'
 crates/flashtex-xetex/src/out/*.rs`); a new port of a dvipdfm-x routine adds
