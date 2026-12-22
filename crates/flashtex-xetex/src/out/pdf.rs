@@ -797,9 +797,10 @@ impl<'a> Writer<'a> {
                     let fr = doc.fonts.resource(*font);
                     let (two_byte, adjust) = match fr.map(|r| &r.kind) {
                         Some(ResKind::Native { .. }) => (true, None),
-                        Some(ResKind::Type1 { slant, extend, .. })
-                            if *slant != 0 || *extend != 0 =>
-                        {
+                        Some(
+                            ResKind::Type1 { slant, extend, .. }
+                            | ResKind::TrueType { slant, extend, .. },
+                        ) if *slant != 0 || *extend != 0 => {
                             let e = if *extend != 0 {
                                 *extend as f64 / 1000.0
                             } else {
@@ -1302,6 +1303,19 @@ impl<'a> Writer<'a> {
                 enc,
                 ..
             } => self.type1_font(num, &r, ps_name, encoding, enc.as_deref(), &used),
+            ResKind::TrueType {
+                ps_name,
+                encoding,
+                enc,
+                ..
+            } => self.truetype_font(
+                num,
+                &r,
+                ps_name,
+                encoding.as_deref().map(|e| &e[..]),
+                enc.as_deref(),
+                &used,
+            ),
             ResKind::Pk {
                 pk,
                 point_size,
@@ -1407,7 +1421,7 @@ impl<'a> Writer<'a> {
         };
         let d = format!(
             "<</Type /FontDescriptor /FontName /{base}{}{}>>",
-            info.descriptor_entries(std_vw),
+            info.descriptor_entries(std_vw, true),
             file.unwrap_or_default(),
         );
         self.object(fd, d.as_bytes());
@@ -1649,6 +1663,70 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// A TFM font drawn by a TrueType file, as `pdf_font_load_truetype`
+    /// writes it ([`super::ttsimple`]): `/Subtype /TrueType`, the subset
+    /// program as `FontFile2`, the descriptor `tt_get_fontdesc` gives a
+    /// simple font (no `/Style`), and `Widths` from the font's `hmtx`. With
+    /// an `.enc` file no `/Encoding` (`pdf_close_fonts` writes one for a
+    /// TrueType font only for a predefined encoding, which an `.enc` file is
+    /// not) and the encoding's shared ToUnicode; without one
+    /// `/MacRomanEncoding` and no ToUnicode.
+    fn truetype_font(
+        &mut self,
+        num: u32,
+        r: &FontRes,
+        ps_name: &str,
+        encoding: Option<&[Vec<u8>]>,
+        enc: Option<&(Vec<u8>, Vec<u8>)>,
+        used: &BTreeSet<u16>,
+    ) -> Result<(), String> {
+        let mut codes = [false; 256];
+        for &c in used {
+            if let Some(u) = codes.get_mut(c as usize) {
+                *u = true;
+            }
+        }
+        let agl = self.agl();
+        let simple = super::ttsimple::build(&r.program, 0, encoding, &codes, &agl)
+            .map_err(|e| format!("{ps_name}: {e}"))?;
+        let info = FaceInfo::read(&r.program, 0);
+        let tag = subset_tag(ps_name, used);
+        let base = format!("{tag}+{ps_name}");
+        let ff = self.alloc();
+        let d = format!(" /Length1 {}", simple.font_file.len());
+        self.stream(ff, d.as_bytes(), &simple.font_file, true);
+        let fd = self.alloc();
+        let d = format!(
+            "<</Type /FontDescriptor /FontName /{base}{} /FontFile2 {ff} 0 R>>",
+            info.descriptor_entries(None, false)
+        );
+        self.object(fd, d.as_bytes());
+        let (first, last) = match (used.iter().next(), used.iter().next_back()) {
+            (Some(&f), Some(&l)) => (f.min(255), l.min(255)),
+            _ => (0, 0),
+        };
+        let mut wa = String::from("[");
+        for c in first..=last {
+            let _ = write!(wa, " {}", n(simple.widths[c as usize], 8));
+        }
+        wa.push_str(" ]");
+        let (enc_entry, tu) = match (enc, encoding) {
+            (Some((ident, enc_name)), Some(names)) => {
+                let (_, tu) = self.shared_encoding(ident, enc_name, names);
+                (String::new(), tu)
+            }
+            _ => (" /Encoding /MacRomanEncoding".to_string(), None),
+        };
+        let tu = tu
+            .map(|t| format!(" /ToUnicode {t} 0 R"))
+            .unwrap_or_default();
+        let d = format!(
+            "<</Type /Font /Subtype /TrueType /BaseFont /{base} /FirstChar {first} /LastChar {last} /Widths {wa}{enc_entry} /FontDescriptor {fd} 0 R{tu}>>"
+        );
+        self.object(num, d.as_bytes());
+        Ok(())
+    }
+
     /// An `.enc` file's encoding as the fonts using it share it (written at
     /// its first font): the `/Encoding` entry (`create_encoding_resource`:
     /// `/BaseEncoding /WinAnsiEncoding` when `is_similar_charset`, and
@@ -1666,11 +1744,14 @@ impl<'a> Writer<'a> {
         let mut union = BTreeSet::new();
         let mut type3 = false;
         for (id, u) in &self.used {
-            // (`pdf_encoding_add_usedchars` for every simple font of it,
+            // (`pdf_encoding_add_usedchars`: every simple font using it,
             // Type 3 too)
             let kind = self.doc.fonts.resource(*id).map(|r| &r.kind);
-            if let Some(ResKind::Type1 { enc: Some(e), .. } | ResKind::Pk { enc: Some(e), .. }) =
-                kind
+            if let Some(
+                ResKind::Type1 { enc: Some(e), .. }
+                | ResKind::TrueType { enc: Some(e), .. }
+                | ResKind::Pk { enc: Some(e), .. },
+            ) = kind
             {
                 if e.0 == ident {
                     union.extend(u.iter().copied());
@@ -2673,9 +2754,10 @@ impl FaceInfo {
     /// `/Ascent`, `/Descent`, `/StemV` (`stem_v`, or a CFF's own `StdVW`),
     /// `/CapHeight` (and `/XHeight`) from an `OS/2` of version 2 exactly,
     /// else the typo ascender, `/AvgWidth` when not 0, `/FontBBox` from
-    /// `head`, `/ItalicAngle` from `post`, `/Flags`, `/Style` with the
-    /// Panose bytes. Numbers to eight decimals, as dvipdfmx's `p_dtoa`.
-    fn descriptor_entries(&self, stem_v: Option<f64>) -> String {
+    /// `head`, `/ItalicAngle` from `post`, `/Flags`, and with `style` (a
+    /// CID-keyed font, not a simple TrueType one) `/Style` with the Panose
+    /// bytes. Numbers to eight decimals, as dvipdfmx's `p_dtoa`.
+    fn descriptor_entries(&self, stem_v: Option<f64>, style: bool) -> String {
         let u = |v: i16| fmt_num(self.pdfunit(v as f64), 8);
         let mut d = String::new();
         let _ = write!(
@@ -2709,6 +2791,9 @@ impl FaceInfo {
             fmt_num(self.italic_angle, 8),
             self.flags()
         );
+        if !style {
+            return d;
+        }
         let mut panose = Vec::with_capacity(12);
         panose.extend_from_slice(&self.family_class.to_be_bytes());
         panose.extend_from_slice(&self.panose);
@@ -4651,7 +4736,7 @@ mod tests {
             let data = std::fs::read(path).unwrap();
             let font = flashtex_pdf::truetype::TrueTypeFont::parse(data.clone()).unwrap();
             let std_vw = super::super::cffcid::private_value(font.cff_table().unwrap(), 11);
-            FaceInfo::read(&data, 0).descriptor_entries(std_vw)
+            FaceInfo::read(&data, 0).descriptor_entries(std_vw, true)
         };
         assert_eq!(
             entries("lmmono10-regular.otf"),
@@ -4672,7 +4757,7 @@ mod tests {
             ..FaceInfo::default()
         };
         assert_eq!(
-            none.descriptor_entries(None),
+            none.descriptor_entries(None, true),
             " /Ascent 430 /Descent -59 /StemV 87 /CapHeight 430 \
              /FontBBox [0 0 0 0] /ItalicAngle 0 /Flags 6 \
              /Style <</Panose (\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000)>>"

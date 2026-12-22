@@ -45,6 +45,7 @@ pub mod pkfont;
 pub mod special;
 pub mod t1char;
 pub mod tounicode;
+pub mod ttsimple;
 pub mod ttsubset;
 pub mod type1c;
 pub mod vf;

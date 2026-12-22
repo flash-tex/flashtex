@@ -47,18 +47,18 @@ it, and what they follow.
 
 | upstream | sha256 | ported in `crates/flashtex-xetex/src/out/` |
 |---|---|---|
-| `agl.c` | `d773dc24d4fa2a7110142292f3905b2a93c2c913bb4929c3c0ee392c7d4435a1` | `agl.rs`: `agl_init_map`, `agl_get_unicodes`, `agl_sput_UTF16BE` |
-| `tt_cmap.c` | `54df60f65d869b00b6b2653d88aeef30804d016058c025127691c0320cb7de12` | `tounicode.rs`: `otf_create_ToUnicode_stream`, `create_inverse_cmap4`/`12`, `is_PUA_or_presentation`; `agl.rs` (its glyph-name fallback) |
+| `agl.c` | `d773dc24d4fa2a7110142292f3905b2a93c2c913bb4929c3c0ee392c7d4435a1` | `agl.rs`: `agl_init_map`, `agl_get_unicodes`, `agl_sput_UTF16BE`, `agl_lookup_list` (with its alternates); `ttsimple.rs`: `agl_chop_suffix`, `agl_name_convert_unicode` |
+| `tt_cmap.c` | `54df60f65d869b00b6b2653d88aeef30804d016058c025127691c0320cb7de12` | `tounicode.rs`: `otf_create_ToUnicode_stream`, `create_inverse_cmap4`/`12`, `is_PUA_or_presentation`; `agl.rs` (its glyph-name fallback); `ttsimple.rs`: `tt_cmap_read`, `tt_cmap_lookup` |
 | `tt_gsub.c` | `9291100f3272ec4f600505cf30f30934882b7599047a2e608266914cfd869b0a` | `tounicode.rs`: `otl_gsub_add_ToUnicode` |
-| `tt_post.c` | `ce4a75f56adf5428d588b20938bfc35e502300f38a718ca8f803a3c4cc81de11` | `tounicode.rs`: `macglyphorder[]` |
+| `tt_post.c` | `ce4a75f56adf5428d588b20938bfc35e502300f38a718ca8f803a3c4cc81de11` | `tounicode.rs`: `macglyphorder[]`, `tt_read_post_table`; `ttsimple.rs`: `tt_lookup_post_table` |
 | `type0.c` | `cda48a5427fea740a19b549662fda25cdfac4ec2d84a273017b3e73f22f2f2ce` | `tounicode.rs`: `Type0Font_attach_ToUnicode_stream` |
 | `pdfencoding.c` | `b54be0b3fbb03e9356fd0cd1ece011320897f254b0ffbb15e132bc4cbde66a26` | `tounicode.rs`: `pdf_create_ToUnicode_CMap`; `agl.rs` |
 | `cmap_write.c` | `75b2ab5050cbdf48a403bc82052029f859faed50d3ce8ed73544cdb2c62294ad` | `tounicode.rs`: `CMap_create_stream`, `write_name` |
 | `cff_dict.c` | `6a5cca52283fed9985350582457fc796497fe8f05d44dc3d19a96d26a53bd260` | `cffcid.rs`: `get_real` |
 | `cidtype0.c` | `947b5fd7bd104d26144cd7c1739357537faeac0c0aa18e10bae742d1fcf791f2` | `pdf.rs`: a CFF font's name |
 | `type1.c` | `8267357a90bf8c74a7b4068426f27466140a128417cf60a4e874f69e3492a5a7` | `pdf.rs`: `add_metrics`, `get_font_attr` |
-| `tt_table.c` | `1c6a38f9b69d965771c2395fb4930a3399add92aeac714dda2796ceb4ca54301` | `pdf.rs`: `tt_read_head_table` |
-| `tt_aux.c` | `7a6943f72d2170b80327ed7100bce07ce84b03f91e9a7f4d63bebacb8fefaa40` | `pdf.rs`: `tt_get_fontdesc` |
+| `tt_table.c` | `1c6a38f9b69d965771c2395fb4930a3399add92aeac714dda2796ceb4ca54301` | `pdf.rs`: `tt_read_head_table`; `ttsimple.rs`: `tt_get_ps_fontname`, `tt_read_longMetrics`, `tt_pack_*_table` |
+| `tt_aux.c` | `7a6943f72d2170b80327ed7100bce07ce84b03f91e9a7f4d63bebacb8fefaa40` | `pdf.rs`: `tt_get_fontdesc` (with its `type` 1, a simple font: no `/Style`) |
 | `pngimage.c` | `cdb969b406dcb16dd79f9ab90dcaa4c750b691f221df9d940605580cdfdc717b` | `pdf.rs`: `check_transparency`, `create_soft_mask` |
 | `pdfnames.c` | `8a6b56226ed0500ff689690cbd79a4b60191dcda04ffd1855aa15e6af6054dd6` | `pdf.rs`: `flat_table` |
 | `pdfdoc.c` | `5df031b7df9e8599dc5ef0b059f3ffd93489dcddc65faf52eaf38db19522eaf4` | `pdf.rs`: the outline (`pdf_olitem`); `doc.rs`: `pdf_doc_add_goto` |
@@ -73,7 +73,10 @@ it, and what they follow.
 | `tfm.c` | `e6a0451c67a9bd00c8ac166d666b598c1475a0db40282668acc6ec0f51764df0` | `vf.rs`: `read_tfm`, `tfm_get_sizes`, `tfm_check_size`, `tfm_unpack_arrays`, `tfm_get_fw_width`, `tfm_get_fw_height`, `tfm_get_fw_depth`; `pkfont.rs`: `tfm_get_design_size` (TFM files only; not OFM or JFM) |
 | `numbers.c` | `5a10703dc519ff918fb3ae6b0f3ee6c14f53fdb552eaa90f3c74fe2fbd191f80` | `vf.rs`: `sqxfw`, `get_unsigned_num`, `get_positive_quad` |
 | `pkfont.c` | `a4afda7c177d447547d080a56c8204485939cd20bdee8428cdc96d5f30b617a9` | `pkfont.rs`: `truedpi`, `pdf_font_load_pkfont`, `create_pk_CharProc_stream`, `pk_decode_packed`, `pk_decode_bitmap`; `pdf.rs`: the Type 3 font dictionary |
-| `pdffont.c` | `35b680c037d5171998ed03631f4989e4c6a6910017594c719d27dc2dba03b8ee` | `fonts.rs`: a simple font's last resort, `pdf_font_open_pkfont` |
+| `pdffont.c` | `35b680c037d5171998ed03631f4989e4c6a6910017594c719d27dc2dba03b8ee` | `fonts.rs`: a simple font's last resort, `pdf_font_open_pkfont`, and its TrueType try; `pdf.rs`: `pdf_close_fonts`'s `/Encoding` and ToUnicode of a TrueType font |
+| `truetype.c` | `cd34934ccca7c1a86fc91f2c1b5467fdef001199e7530904fe9d0fcc4b2e6c2a` | `ttsimple.rs`: `pdf_font_load_truetype`, `do_builtin_encoding`, `do_custom_encoding`, `resolve_glyph`, `findparanoiac`, `findcomposite`, `required_table[]`; `pdf.rs`: `pdf_font_open_truetype`, `do_widths` |
+| `tt_glyf.c` | `ee1b419db13975a4aa3551eaa4c22e57904ed6e450a8689b0030365ce5461459` | `ttsimple.rs`: `tt_build_tables`, `tt_add_glyph`, `tt_find_glyph`, `tt_get_index`, `find_empty_slot` |
+| `sfnt.c` | `3abb5844e6ccb40a54588c86efd071108aa9e95fe39deba80d2a61af06a25a91` | `ttsimple.rs`: `sfnt_read_table_directory`, `sfnt_set_table`, `sfnt_calc_checksum`, `sfnt_create_FontFile_stream` |
 
 The list is the C files `src/out/` names (`grep -E '[a-z_0-9]+\.c\b'
 crates/flashtex-xetex/src/out/*.rs`); a new port of a dvipdfm-x routine adds
