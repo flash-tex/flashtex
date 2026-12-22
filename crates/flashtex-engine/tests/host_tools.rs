@@ -970,8 +970,10 @@ fn an_edit_before_the_document_converged_gets_its_page_first_marked_provisional(
     let pages = first.int_field("pages").unwrap_or(0) as u32;
     assert!(pages > 20, "{first}");
     // The key at once, in the last section; a second one there as soon as
-    // the first one's page is out (it stops that compile, in its
-    // provisional pass or in the background pass after it).
+    // the first one's page is out and its PAGES came (it stops that compile,
+    // in its provisional pass or in the background pass after it). Not on the
+    // page itself: once a newer compile is queued the host sends the older
+    // one's PAGES no more (`pages_status`), and there was a race for it.
     let at = text.find("LATE ").unwrap() + 2;
     let key = |text: &mut String, id: i64, letter: &str| {
         let edit = Edit {
@@ -996,9 +998,6 @@ fn an_edit_before_the_document_converged_gets_its_page_first_marked_provisional(
             Event::Started(j) => cur = j.int_field("id").unwrap_or(0),
             Event::Page(p) if cur >= 2 && !first_page.contains_key(&cur) => {
                 first_page.insert(cur, p.index);
-                if cur == 2 {
-                    c.compile(&key(&mut text, 3, "z")).unwrap();
-                }
             }
             Event::Pages(j) if cur >= 2 && !marked.contains_key(&cur) => {
                 if let Some(&f) = first_page.get(&cur) {
@@ -1015,6 +1014,9 @@ fn an_edit_before_the_document_converged_gets_its_page_first_marked_provisional(
                             n(0) <= f as i64 && f as i64 <= n(1)
                         }),
                     );
+                    if cur == 2 {
+                        c.compile(&key(&mut text, 3, "z")).unwrap();
+                    }
                 }
             }
             Event::Done(j) if j.int_field("id").is_some_and(|i| i >= 2) => dones.push(j),
