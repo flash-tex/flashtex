@@ -830,6 +830,21 @@ const BRANCH_WINDOW: usize = 64;
 /// (`Obs::thin_pending`).
 const BRANCH_BLOCK: usize = 64;
 
+/// A pass that cannot converge because an `.aux` appeared (a first open's
+/// next pass, the tools' follow-up: `Session::hold_old`) keeps the complete
+/// run it replaces, so that an edit typed while it runs abandons it and
+/// restarts at the edit (DESIGN.md §5.4, "provisional page"), when that run's
+/// future holds at most this share of the undo logs' budget: 1 / HOLD_SHARE.
+/// More (a long book), and only some of its checkpoints stay, merged
+/// (`hold_bounded`): those within `HOLD_PAGES` pages of the viewport and of
+/// the last edit, and pages' spaced as widely as the share needs; if even
+/// the nearest hold more, nothing is kept, as before.
+const HOLD_SHARE: usize = 4;
+
+/// The pages around the viewport and the last edit whose checkpoints a
+/// thinned hold keeps (`HOLD_SHARE`).
+const HOLD_PAGES: usize = 3;
+
 /// Old checkpoints `Obs::thin_pending` has merged away in this process
 /// (`Session::mem_stats`' `branch_thinned`).
 static BRANCH_THINNED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -4846,6 +4861,14 @@ pub struct Session {
     /// anchor for it: no convergence tests (`incremental`).
     aux_appeared: bool,
     no_tests: bool,
+    /// The pass about to run is one with no tests because an `.aux`
+    /// appeared (`no_tests`), outside an S₁ opened from disk, and its
+    /// compile's first (the tools' follow-up) or a user's compile's (the
+    /// pass after a provisional one): its restore keeps the old run while
+    /// that is small (`HOLD_SHARE`). A first compile's own next pass keeps
+    /// nothing, as before: the open does not pay for it (a 900-page
+    /// document's pass held 135 MB more).
+    hold_old: bool,
     /// The session as the running pass found it (`Before`).
     before_pass: Option<Before>,
     /// An abandoned run shipped pages from this checkpoint on, which the
@@ -5061,6 +5084,7 @@ impl Session {
             pass_user: false,
             aux_appeared: false,
             no_tests: false,
+            hold_old: false,
             before_pass: None,
             reemit_from: None,
             reemit_pages: 0,
@@ -6310,13 +6334,18 @@ impl Session {
     /// files and terminal), with the session as that pass found it. Falls
     /// back to `settle_paused` where there is nothing to go back to. With
     /// `lazy`, for a compile that restores next, the word space's part of
-    /// the reattach waits (`Globals::reattach_pending_lazily`).
-    fn abandon_paused(&mut self, lazy: bool) -> Result<(), String> {
+    /// the reattach waits (`Globals::reattach_pending_lazily`). What it did:
+    /// `abandoned` or `settled` (`Report::paused_how`).
+    fn abandon_paused(&mut self, lazy: bool) -> Result<&'static str, String> {
         if !self.can_abandon() {
-            return self.settle_paused();
+            return self.settle_paused().map(|()| "settled");
         }
         let g = self.g.as_mut().ok_or("no engine")?;
         self.paused = None;
+        // (a pass that held the old run, `Session::hold_old`, kept what the
+        // files it truncated held for a settle: the reattach puts the old
+        // run's back instead)
+        system::guard_every_output(false);
         let obs = g
             .layer()
             .observer
@@ -6402,7 +6431,7 @@ impl Session {
         (l.aux_point, l.aux_path, l.aux_at_arm, l.aux_moved) = b.aux_point;
         l.aux_armed = false;
         self.forget_dropped();
-        Ok(())
+        Ok("abandoned")
     }
 
     /// Whether `abandon_paused` can bring the complete run back (else it
@@ -6480,6 +6509,9 @@ impl Session {
         let i0 = crate::os::thread_counts();
         let f0 = crate::os::events();
         let mut paused_how = "";
+        // (`abandon_paused` called, whether it abandoned or fell back to
+        // settling: see `complete_run`)
+        let mut abandoning = false;
         let user = std::mem::take(&mut self.user_edit);
         let mut settled_provisional = false;
         // A run stopped for this compile (preempted, or at a viewport).
@@ -6491,8 +6523,8 @@ impl Session {
             // it was replacing, and from the format with that file never
             // written out ahead.
             system::set_no_flush(&p);
-            self.abandon_paused(false)?;
-            paused_how = "abandoned";
+            paused_how = self.abandon_paused(false)?;
+            abandoning = true;
             self.force_cold = Some(format!("{p} was read while a checkpoint had it ahead"));
         } else if self.paused.is_some() {
             let _busy = crate::busy::enter(crate::busy::Part::Paused);
@@ -6517,8 +6549,8 @@ impl Session {
                         && self.on_provisional.is_some()
                         && self.can_abandon() =>
                 {
-                    self.abandon_paused(true)?;
-                    paused_how = "abandoned";
+                    paused_how = self.abandon_paused(true)?;
+                    abandoning = true;
                 }
                 Some(false) => {
                     if self.opts.debug && user && !self.pass_user && self.on_provisional.is_some() {
@@ -6561,13 +6593,13 @@ impl Session {
                 // after it, which the change's run converges with; lane
                 // REOPEN)
                 Some(true) if self.s1_fill_seg.is_some() && self.s1_rungs.len() > 1 => {
-                    self.abandon_paused(true)?;
-                    paused_how = "abandoned";
+                    paused_how = self.abandon_paused(true)?;
+                    abandoning = true;
                 }
                 Some(true) if crate::pdftex::garbage_read_pending() => {
                     crate::pdftex::take_garbage_read();
-                    self.abandon_paused(true)?;
-                    paused_how = "abandoned";
+                    paused_how = self.abandon_paused(true)?;
+                    abandoning = true;
                 }
                 Some(true) => {
                     // (a provisional run kept: its pages stay provisional
@@ -6583,8 +6615,8 @@ impl Session {
                 // checkpoints are as near the change and whose later pages
                 // can still be converged with
                 None => {
-                    self.abandon_paused(true)?;
-                    paused_how = "abandoned";
+                    paused_how = self.abandon_paused(true)?;
+                    abandoning = true;
                 }
             }
         }
@@ -6617,7 +6649,11 @@ impl Session {
         // run's, which `reattach_pending` put back on disk. A settled run's
         // are its partial output, whose change says nothing: no provisional
         // pass then.)
-        let complete_run = paused_how.is_empty() || paused_how == "abandoned";
+        // (A run `abandon_paused` could only settle -- nothing to go back to:
+        // a run from the format or S₀, or a pass whose hold was dropped,
+        // `Session::hold_old` -- is taken as abandoned here, as before
+        // `paused_how` said which it was.)
+        let complete_run = paused_how.is_empty() || abandoning;
         if user && complete_run && self.on_provisional.is_some() && self.paused.is_none() {
             if let Some(j) = self.journal.as_ref() {
                 if paused_how.is_empty() {
@@ -7301,6 +7337,8 @@ impl Session {
         // would fail -- at up to ~50 ms each, a second of a 1,000-page pass.
         self.no_tests =
             self.aux_appeared && Some(r) == self.s0.as_ref().map(|s| s.id) && patch.is_none();
+        self.hold_old =
+            self.no_tests && self.s1_open.is_none() && (self.pass == 1 || self.pass_user);
         // S₁ opened from disk (lane COLD-OPEN): the history between S₀ and S₁
         // is not this process's, and S₀ is the only checkpoint before S₁. A
         // restart at S₀ runs from it keeping nothing of the old run (as a
@@ -9099,7 +9137,39 @@ impl Session {
         // one from the format or a stored S0 (`open_s0`): newer work settles
         // it, and what the files it truncates held is what the last complete
         // run left (`guard_every_output`).
-        let restored = if self.no_tests {
+        //
+        // The exception (DESIGN.md §5.4, the tools' follow-up after a first
+        // open): when the old run's future is small (`HOLD_SHARE`), the pass
+        // keeps it, so that a user's edit typed while it runs abandons it
+        // (`abandon_paused`: the complete run back whole, then a provisional
+        // pass at the edit) instead of settling it, which left the edit's
+        // compile only this pass's pages to restart from, and re-typesetting
+        // every page before the edit. Nothing in the run reads it: it is
+        // never a convergence target (`Obs::converge` is off), and the run's
+        // end drops it (`after_run`). The outputs stay guarded too, for a
+        // settle (newer work the hold cannot serve).
+        // (not where keeping it would fail the restore: an output of the old
+        // run's that another program changed, `restore`'s check)
+        let hold = std::mem::take(&mut self.hold_old) && !g.later_outputs_changed(r);
+        let restored = if self.no_tests && hold {
+            system::guard_every_output(true);
+            // (not thinned behind the pass, `Obs::thin_pending`: its merges
+            // serve a convergence, and cost a 900-page pass 12 %; the bound
+            // below holds instead)
+            obs.branch_window = None;
+            let budget = self.opts.budget.saturating_sub(crate::fmtimage::bytes());
+            g.restore(r).map(|()| {
+                hold_bounded(
+                    g,
+                    budget / HOLD_SHARE,
+                    &self.pages,
+                    &self.ck_pages,
+                    &[stop_at.map(|p| p.saturating_sub(1)), Some(self.cursor)],
+                    &[r, end.unwrap_or(r)],
+                    self.opts.debug,
+                )
+            })
+        } else if self.no_tests {
             system::guard_every_output(true);
             g.restore_discard(r)
         } else {
@@ -10904,6 +10974,80 @@ fn thin(
         }
     }
     true
+}
+
+/// The old run a pass that cannot converge holds (`Session::hold_old`,
+/// right after its restore): kept whole if its future holds at most
+/// `bound` bytes. Else only some of its checkpoints stay: those within
+/// `HOLD_PAGES` pages of one of `near` (page counts: the viewport, the last
+/// edit), `pinned` and the `.aux` points, and every `s`-th page's, `s` the
+/// smallest power of two (at least `whole / bound`) for which the branch
+/// fits (`Globals::retain_pending`, which merges the others' logs: a kept
+/// checkpoint holds the chunks the old run changed since the one before it,
+/// once each, far fewer bytes than the pages' logs). If even the nearest
+/// alone hold more than `bound`, nothing is kept (a settle then, as without
+/// the hold).
+#[allow(clippy::too_many_arguments)]
+fn hold_bounded(
+    g: &mut Globals,
+    bound: usize,
+    pages: &[Page],
+    ck_pages: &HashMap<CheckpointId, usize>,
+    near: &[Option<usize>],
+    pinned: &[CheckpointId],
+    debug: bool,
+) {
+    let t0 = Instant::now();
+    let whole = g.pending_bytes();
+    let n = g.pending_ids().len();
+    let mut thinned = None;
+    if whole > bound {
+        let (aux_done, aux_point) = (g.layer().aux_done, g.layer().aux_point);
+        let page_of: HashMap<CheckpointId, usize> = pages
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.ckpt.map(|c| (c, i + 1)))
+            .collect();
+        let close = |k: usize| near.iter().flatten().any(|&v| k.abs_diff(v) <= HOLD_PAGES);
+        let mut every = (whole / bound.max(1)).max(1).next_power_of_two().max(2);
+        loop {
+            // (each step keeps a subset of what the one before kept)
+            g.retain_pending(&|id| {
+                pinned.contains(&id)
+                    || Some(id) == aux_done
+                    || Some(id) == aux_point
+                    || page_of
+                        .get(&id)
+                        .is_some_and(|&j| j.is_multiple_of(every) || close(j))
+                    || ck_pages.get(&id).is_some_and(|&k| close(k))
+            });
+            let b = g.pending_bytes();
+            thinned = Some((every, b, g.pending_ids().len()));
+            if b <= bound || every > pages.len() {
+                break;
+            }
+            every *= 2;
+        }
+        if thinned.is_some_and(|(_, b, _)| b > bound) {
+            g.abandon_pending();
+        }
+    }
+    if debug {
+        eprintln!(
+            "[incr] hold the old run: {n} checkpoints, {:.1} MB (bound {:.1} MB){}, {:.2} ms",
+            whole as f64 / 1048576.0,
+            bound as f64 / 1048576.0,
+            match thinned {
+                None => ", kept whole".to_string(),
+                Some((every, b, k)) => format!(
+                    "; near {near:?} and every {every} pages: {k} checkpoints, {:.1} MB, {}",
+                    b as f64 / 1048576.0,
+                    if b > bound { "dropped" } else { "kept" }
+                ),
+            },
+            t0.elapsed().as_secs_f64() * 1e3
+        );
+    }
 }
 
 fn pdf_len(r: &ExtRecord) -> u64 {
