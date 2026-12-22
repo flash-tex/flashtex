@@ -1962,6 +1962,7 @@ impl Engine {
     /// writer thread, as S₀ is.
     fn save_s1(&mut self) {
         let path = self.doc.as_ref().and_then(|d| self.s0_path(&d.job));
+        let lean = self.profile.lean;
         let Some(doc) = self.doc.as_mut() else {
             return;
         };
@@ -2039,22 +2040,27 @@ impl Engine {
                             let at = super::s1::rung_path(&p1, k);
                             written += 1;
                             bytes += image.bytes();
-                            super::s0write::submit(
-                                &at.to_string_lossy(),
-                                image,
-                                Box::new(move |r, ms| match r {
-                                    Err(e) => eprintln!("flashtex-host: saving a rung: {e}"),
-                                    Ok(b)
-                                        if std::env::var_os("FLASHTEX_S1_LADDER_TRACE")
-                                            .is_some() =>
-                                    {
-                                        eprintln!(
-                                            "flashtex-host: rung at page {k}: {b:?} in {ms:.1} ms"
-                                        )
-                                    }
-                                    Ok(_) => {}
-                                }),
-                            );
+                            let done: super::s0write::Done = Box::new(move |r, write_s| match r {
+                                Err(e) => eprintln!("flashtex-host: saving a rung: {e}"),
+                                Ok(b) if std::env::var_os("FLASHTEX_S1_LADDER_TRACE").is_some() => {
+                                    eprintln!(
+                                        "flashtex-host: rung at page {k}: {b:?} in {:.1} ms",
+                                        write_s * 1e3
+                                    )
+                                }
+                                Ok(_) => {}
+                            });
+                            if lean {
+                                // (Low Memory: written here, as S₁ is, so
+                                // that no rung's copy waits in the writer's
+                                // queue: about 12 of 9-26 MB each on a
+                                // 1,140-page book)
+                                let t = Instant::now();
+                                let r = image.write(&at.to_string_lossy(), &|| false);
+                                done(r, t.elapsed().as_secs_f64());
+                            } else {
+                                super::s0write::submit(&at.to_string_lossy(), image, done);
+                            }
                             if let Some(b) = base.take() {
                                 kept.push((b.1, b.0, b.2));
                             }
