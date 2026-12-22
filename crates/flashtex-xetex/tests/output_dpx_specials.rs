@@ -1,0 +1,278 @@
+//! Specials that write page content (`pdf:code`, `pdf:literal`,
+//! `pdf:content`, `pdf:bcontent`/`pdf:econtent`, `pdf:btrans`/`pdf:etrans`,
+//! `x:gsave`/`x:grestore`, `x:scale`, `x:rotate`): the page's content
+//! stream is xdvipdfmx's, byte for byte. Their operators are copied as
+//! they are, dvipdfmx's own `q`/`cm`/`Q` are written around them as
+//! spc_pdfm.c and spc_xtx.c write them, and text under them is placed in
+//! dvipdfmx's user space. The writer used to rewrite the operators as the
+//! display list reads them (paths in stream space) and put text under a
+//! transformation inside its own `q M cm`.
+//!
+//! The expected stream is TeX Live 2026's (`xetex -ini` through
+//! xdvipdfmx, MacTeX 2026, 2026-12-13) for the same input, with the page
+//! origin of TeX Live's default A4 paper (`72 769.89`; MacTeX's installer
+//! sets letter, `72 720`). Two details it shows: `x:scale` and `x:rotate`
+//! turn about the special's point not less `pdf:bcontent`'s origin, and
+//! every colour reset after dvipdfmx's own `Q` is written, as TeX Live
+//! 2026's `pdf_color_compare` never finds two colours equal.
+
+use flashtex_pdf::reader::PdfFile;
+use std::path::PathBuf;
+use std::process::Command;
+
+const INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{%
+\special{pdf:bcontent}\special{pdf:code 1 0 0 RG 0 0 m 10 10 l S }%
+\kern10bp\special{pdf:literal 0 0 m 5 5 l S}\special{pdf:content 0 0 m 1 1 l S}%
+\special{pdf:btrans rotate 30}A\special{pdf:etrans}%
+\special{x:gsave}\special{x:scale 2 3}A\special{x:grestore}%
+\special{pdf:econtent}%
+\special{x:gsave}\special{x:rotate 45}A\special{x:grestore}A}
+\end
+"#;
+
+const EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g",
+    // pdf:bcontent, pdf:code (its trailing space kept)
+    " q 1 0 0 1 0 -10.122 cm 1 0 0 RG 0 0 m 10 10 l S ",
+    // pdf:literal, pdf:content
+    " 1 0 0 1 10 0 cm 0 0 m 5 5 l S 1 0 0 1 -10 0 cm",
+    " q 1 0 0 1 10 0 cm 0 0 m 1 1 l S Q",
+    // pdf:btrans rotate 30, text, pdf:etrans
+    " q .86603 .5 -.5 .86603 1.34 -5 cm BT /F1 9.9626 Tf 10 0 Td[<001b>]TJ ET Q 0 G 0 g",
+    // x:gsave, x:scale 2 3, text, x:grestore, pdf:econtent
+    " q 2 0 0 3 -15.23 20.244 cm BT /F1 9.9626 Tf 15.23 0 Td[<001b>]TJ ET Q 0 G 0 g Q 0 G 0 g",
+    // x:rotate 45 outside pdf:bcontent
+    " q .70711 .70711 -.70711 .70711 -1.165 -17.433 cm",
+    " BT /F1 9.9626 Tf 20.461 -10.122 Td[<001b>]TJ ET Q 0 G 0 g",
+    " BT /F1 9.9626 Tf 25.691 -10.122 Td[<001b>]TJ ET Q\n",
+);
+
+/// An image clipped to its `bbox` under `pdf:btrans`, and one that is not:
+/// `pdf_dev_put_image`'s ` q`, `cm`, ` n x y w h re W n`, ` /Im0 Do Q` in
+/// dvipdfmx's user space, after which the text sets its font again.
+const IMAGE_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{A%
+\special{pdf:btrans rotate 10}\special{pdf:image bbox 0.5 0.5 1.5 2 clip 1 width 20bp (a.png)}\special{pdf:etrans}A%
+\special{pdf:image width 10bp (a.png)}A}
+\end
+"#;
+
+const IMAGE_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g BT /F1 9.9626 Tf 0 -10.122 Td[<001b>]TJ ET",
+    " q .98481 .17365 -.17365 .98481 -1.678 -1.062 cm",
+    " q 40 0 0 40 -4.77 -20.122 cm n .25 .25 .5 .75 re W n /Im0 Do Q Q 0 G 0 g",
+    " BT /F1 9.9626 Tf 5.23 -10.122 Td[<001b>]TJ ET",
+    " q 10 0 0 10 10.461 -10.122 cm /Im0 Do Q",
+    " BT /F1 9.9626 Tf 10.461 -10.122 Td[<001b>]TJ ET Q\n",
+);
+
+/// A 2x2 grey PNG.
+/// A `pdf:literal` at `pdf:bcontent`'s own point moves the origin by
+/// nothing, and xdvipdfmx writes no `cm` for it (`pdf_dev_concat` skips
+/// the identity): the point less the coordinate is 0 exactly.
+const LITERAL_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\kern 12.3pt A\special{pdf:bcontent}\special{pdf:literal /G0 gs}%
+\kern3.3pt\special{pdf:literal 0 0 m}\special{pdf:econtent}}
+\end
+"#;
+
+const LITERAL_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g",
+    " BT /F1 9.9626 Tf 12.254 -10.122 Td[<001b>]TJ ET",
+    " q 1 0 0 1 17.484 -10.122 cm /G0 gs",
+    " 1 0 0 1 3.288 0 cm 0 0 m 1 0 0 1 -3.288 0 cm Q 0 G 0 g Q\n",
+);
+
+/// An opacity a special's operators set (`/a0 gs`) is theirs: nothing
+/// is written for it before the glyph and the rule drawn after it.
+const OPACITY_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\special{pdf:put @resources <</ExtGState <</a0 <</ca 0.5 /CA 0.5>>>>>>}%
+\special{pdf:literal /a0 gs}A\vrule width 2pt height 2pt\special{pdf:literal direct q 0 0 m 1 1 l S Q}}
+\end
+"#;
+
+const OPACITY_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g",
+    " 1 0 0 1 0 -10.122 cm /a0 gs 1 0 0 1 0 10.122 cm",
+    " BT /F1 9.9626 Tf 0 -10.122 Td[<001b>]TJ ET",
+    " q 1.9925 w 6.227 -13.27 m 6.227 -8.13 l S Q q 0 0 m 1 1 l S Q Q\n",
+);
+
+/// Rules under a transformation are dvipdfmx's rules in its user space
+/// (`pdf_dev_set_rule`), stroked or filled as anywhere else.
+const RULE_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\shipout\hbox{\special{pdf:btrans xscale 0.75 yscale 0.75}\kern3pt%
+\vrule width 20pt height 1pt\vrule width 10pt height 8pt\special{pdf:etrans}%
+\vrule width 2pt height 2pt}
+\end
+"#;
+
+const RULE_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g q .75 0 0 .75 0 -1.993 cm",
+    " q .9963 w 2.989 -7.472 m 22.914 -7.472 l S Q",
+    " q 22.914 -7.97 9.963 7.97 re f Q Q 0 G 0 g",
+    " q 1.9925 w 33.873 -7.97 m 33.873 -5.978 l S Q Q\n",
+);
+
+/// Fake bold inside a literal's `q`/`Q` (a pgf scope), normal text after
+/// it: the literal's `Q` restores the text render mode, so the second
+/// glyph is written as any other, `0 Tr` not repeated (x-review-3 on
+/// #2665: it was drawn stroked, `2 Tr`, by the fallback's `Tm`).
+const FAKEBOLD_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fb="[lmmono10-regular.otf]:embolden=1" at 10pt
+\font\fn="[lmmono10-regular.otf]" at 10pt
+\shipout\hbox{\special{pdf:code q}\fb A\special{pdf:code Q}\fn B}
+\end
+"#;
+
+const FAKEBOLD_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g",
+    " q BT /F1 9.9626 Tf 2 Tr 0.100006 w 0 -10.122 Td[<001b>]TJ 0 Tr ET Q",
+    " BT /F1 9.9626 Tf 5.23 -10.122 Td[<0022>]TJ ET Q\n",
+);
+
+/// `x:scale` inside a form turns about the special's point in the form's
+/// space: TeX Live 2026 draws A twice its size at the form's reference
+/// point (its stream `q 2 0 0 2 -49.813 10.122 cm ... 49.813 -10.122 Td`
+/// under `/Matrix [1 0 0 1 -49.813 10.122]`). The pivot was the point on
+/// the page, so A went to (-49.8, 10.1), outside the form's box.
+const FORM_SCALE_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\kern50pt\special{pdf:bxobj @b width 30pt height 20pt depth 0pt}%
+\special{x:gsave}\special{x:scale 2 2}A\special{x:grestore}\special{pdf:exobj}\special{pdf:uxobj @b}}
+\end
+"#;
+
+/// A scale that is not invertible writes no `cm` and leaves the CTM
+/// alone, as pdf_dev_concat refuses it (graphicx's `\scalebox{0}`): TeX
+/// Live 2026 draws A at full size and warns.
+const SINGULAR_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\special{x:gsave}\special{x:scale 0 0}A\special{x:grestore}}
+\end
+"#;
+
+const SINGULAR_EXPECTED: &str = concat!(
+    " q 1 0 0 1 72 769.89 cm 0 G 0 g",
+    " q BT /F1 9.9626 Tf 0 -10.122 Td[<001b>]TJ ET Q 0 G 0 g Q\n",
+);
+
+const PNG: [u8; 71] = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0x57, 0xdd, 0x52,
+    0xf8, 0x00, 0x00, 0x00, 0x0e, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x68, 0x68, 0x60, 0x68,
+    0x68, 0x00, 0x00, 0x06, 0x06, 0x02, 0x01, 0x2c, 0xc1, 0x50, 0xd7, 0x00, 0x00, 0x00, 0x00, 0x49,
+    0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+#[test]
+fn content_specials_are_written_as_xdvipdfmx_writes_them() {
+    assert_eq!(page_content("specials", INPUT), EXPECTED);
+}
+
+#[test]
+fn images_are_put_as_xdvipdfmx_puts_them_under_a_transformation() {
+    assert_eq!(page_content("image", IMAGE_INPUT), IMAGE_EXPECTED);
+}
+
+/// The first page's content stream of `input` run by `flashtex-xetex -ini`.
+#[test]
+fn a_literal_at_the_contents_point_writes_no_cm() {
+    assert_eq!(page_content("lit", LITERAL_INPUT), LITERAL_EXPECTED);
+}
+
+#[test]
+fn an_opacity_the_operators_set_is_not_written_again() {
+    assert_eq!(page_content("gs", OPACITY_INPUT), OPACITY_EXPECTED);
+}
+
+#[test]
+fn rules_under_a_transformation_are_dvipdfmxs_rules() {
+    assert_eq!(page_content("rule", RULE_INPUT), RULE_EXPECTED);
+}
+
+#[test]
+fn a_literals_restore_restores_the_text_render_mode() {
+    assert_eq!(page_content("fakebold", FAKEBOLD_INPUT), FAKEBOLD_EXPECTED);
+}
+
+#[test]
+fn a_scale_that_is_not_invertible_writes_no_cm() {
+    assert_eq!(page_content("singular", SINGULAR_INPUT), SINGULAR_EXPECTED);
+}
+
+#[test]
+fn a_scale_in_a_form_turns_about_the_forms_point() {
+    let forms = run("formscale", FORM_SCALE_INPUT).1;
+    let form = forms.first().expect("the form");
+    // A's size (`/F1 s Tf`) and text matrix (`1 0 0 1 x y Tm`) in the
+    // form's space: twice the size, at the form's reference point
+    let toks: Vec<&str> = form.split_whitespace().collect();
+    let tf = toks.iter().position(|t| *t == "Tf").expect("A's Tf");
+    let tm = toks
+        .iter()
+        .position(|t| t.starts_with("Tm"))
+        .expect("A's Tm");
+    let num = |i: usize| toks[i].parse::<f64>().unwrap();
+    let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+    assert!(
+        near(num(tf - 1), 2.0 * 9.9626) && near(num(tm - 2), 0.0) && near(num(tm - 1), 0.0),
+        "{form}"
+    );
+}
+
+fn page_content(tag: &str, input: &str) -> String {
+    run(tag, input).0
+}
+
+/// The first page's content stream of `input` run by `flashtex-xetex
+/// -ini`, and those of the forms the page uses.
+fn run(tag: &str, input: &str) -> (String, Vec<String>) {
+    let dir = std::env::temp_dir().join(format!("flashtex-xetex-dpx-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let font =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/mac/Fonts/lmmono10-regular.otf");
+    std::fs::copy(&font, dir.join("lmmono10-regular.otf")).unwrap();
+    std::fs::write(dir.join("a.png"), PNG).unwrap();
+    std::fs::write(dir.join("e.tex"), input).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
+        .current_dir(&dir)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .env("FLASHTEX_RESOLVER", "cwd")
+        .args(["-ini", "-interaction=nonstopmode", "e.tex"])
+        .output()
+        .expect("run flashtex-xetex");
+    let bytes = std::fs::read(dir.join("e.pdf")).unwrap_or_else(|_| {
+        panic!("no PDF: {}", String::from_utf8_lossy(&out.stderr));
+    });
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let pages = pdf.pages().unwrap();
+    let content = String::from_utf8(pdf.page_content(pages[0]).unwrap()).unwrap();
+    let forms = pdf
+        .page_attr(pages[0], "Resources")
+        .and_then(|r| r.as_dict())
+        .and_then(|r| pdf.get(r, "XObject"))
+        .and_then(|x| x.as_dict())
+        .map(|x| {
+            x.values()
+                .filter(|o| {
+                    pdf.resolve(o)
+                        .as_dict()
+                        .and_then(|d| pdf.get(d, "Subtype"))
+                        .and_then(|s| s.as_name())
+                        == Some("Form")
+                })
+                .map(|o| String::from_utf8_lossy(&pdf.decode_stream(o).unwrap()).into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    (content, forms)
+}

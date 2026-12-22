@@ -144,19 +144,41 @@ pub struct Supplement {
     /// The indices of `RESTORE` items that are dvipdfmx's own `Q`
     /// (`pdf_dev_grestore`, which resets its text state's font).
     pub dpx_restores: std::collections::BTreeSet<usize>,
-    /// By `IMAGE` item, in order: dvipdfmx's matrix for the image
-    /// (`pdf_dev_put_image`) where it is drawn at the page's own CTM and
-    /// not clipped.
-    pub images: Vec<Option<[f64; 6]>>,
+    /// Pages at `\mag` 1000, in item order: what dvipdfmx writes for a
+    /// special that writes page content (`pdf:code`, `pdf:literal`,
+    /// `pdf:content`, `pdf:bcontent`, `pdf:btrans`, `x:scale`, ...), as it
+    /// writes it. The items the special made are the display list's
+    /// reading of it; the writer writes these bytes in their place.
+    pub dpx: Vec<DpxOut>,
+    /// The indices of `SAVE` items that are dvipdfmx's own `q`
+    /// (`pdf_dev_gsave`), whose `Q` is in [`Supplement::dpx_restores`].
+    pub dpx_saves: std::collections::BTreeSet<usize>,
+    /// Pages at `\mag` 1000, by the index of a `PATH` item: a rule under a
+    /// transformation (which the display list draws as a path), as
+    /// `pdf_dev_set_rule` takes it.
+    pub path_rules: std::collections::BTreeMap<usize, DevRule>,
+}
+
+/// A special's page content as dvipdfmx writes it: `bytes` in place of
+/// the items `start..end`, after the first `cw` entries of
+/// [`Supplement::color_writes`] (and before the rest).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DpxOut {
+    pub start: usize,
+    pub end: usize,
+    pub cw: usize,
+    pub bytes: Vec<u8>,
+    /// After the bytes, dvipdfmx's text state forgets its font
+    /// (`pdf_dev_reset_fonts`, as at `pdf:exobj`).
+    pub reset_fonts: bool,
 }
 
 /// `pdf_dev_reset_color` before the item `at`: the colour stack's top
-/// (rounded as dvipdfmx writes it), written if `force`d or if dvipdfmx's
-/// graphics state has another colour.
+/// (rounded as dvipdfmx writes it), always written (forced or not: TeX
+/// Live 2026's `pdf_color_compare` never finds two colours equal).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorWrite {
     pub at: usize,
-    pub force: bool,
     pub fill: Vec<f64>,
     pub stroke: Vec<f64>,
 }
@@ -166,6 +188,10 @@ impl Supplement {
     /// an item at or after it moves with it.
     pub fn shift_items(&mut self, at: usize, k: usize) {
         let mv = |i: usize| if i >= at { i + k } else { i };
+        self.path_rules = std::mem::take(&mut self.path_rules)
+            .into_iter()
+            .map(|(i, r)| (mv(i), r))
+            .collect();
         self.xtx = std::mem::take(&mut self.xtx)
             .into_iter()
             .map(|(i, r)| (mv(i), r))
@@ -177,6 +203,14 @@ impl Supplement {
             .into_iter()
             .map(mv)
             .collect();
+        self.dpx_saves = std::mem::take(&mut self.dpx_saves)
+            .into_iter()
+            .map(mv)
+            .collect();
+        for d in &mut self.dpx {
+            d.start = mv(d.start);
+            d.end = mv(d.end);
+        }
     }
 }
 
