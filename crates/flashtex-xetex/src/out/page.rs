@@ -447,7 +447,9 @@ impl Stream {
             return;
         };
         let mut at = None;
-        if let Paint::Device(c) = &bg {
+        if let Paint::Device(c) | Paint::Typed(c) = &bg {
+            // (the display list's colour, rounded as dvipdfmx writes it)
+            let c = dpx_rounded(Col(c.clone())).0;
             let [x0, y0, x1, y1] = self.dl.pdf_box;
             self.dl.paths.push(Path {
                 paint: paint::FILL,
@@ -458,7 +460,7 @@ impl Stream {
             let n = self.dl.paths.len() as u32 - 1;
             let items = [
                 Item::Save,
-                Item::FillColor(Color(c.clone())),
+                Item::FillColor(Color(c)),
                 Item::Path(n),
                 Item::Restore,
             ];
@@ -615,6 +617,7 @@ impl<'a, M: Metrics> Builder<'a, M> {
             page.sup.bop_colors = Some((dpx_rounded(f).0, dpx_rounded(s).0));
         }
         page.dl.pdf_box = [0.0, 0.0, bw.to_f64(), bh.to_f64()];
+        page.sup.media = [0.0, 0.0, w.to_f64(), h.to_f64()];
         page.dl.width = clamp_i32(w.to_sp());
         page.dl.height = clamp_i32(h.to_sp());
         b.streams.push(page);

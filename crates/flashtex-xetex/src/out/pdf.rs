@@ -177,6 +177,19 @@ fn background_stream(paint: &Paint, [x0, y0, x1, y1]: [f64; 4]) -> Vec<u8> {
     let mut c = b" q".to_vec();
     match paint {
         Paint::Device(v) => dpx_color(&mut c, v, false),
+        Paint::Typed(v) => {
+            c.extend_from_slice(match v.len() {
+                1 => b" /DeviceGray cs",
+                3 => b" /DeviceRGB cs",
+                _ => b" /DeviceCMYK cs",
+            });
+            for &x in v {
+                let r = (x / 0.001 + 0.5).floor() * 0.001;
+                c.push(b' ');
+                c.extend_from_slice(fmt_g(r).as_bytes());
+            }
+            c.extend_from_slice(b" sc");
+        }
         Paint::Spot(name, tint) => {
             c.extend_from_slice(b" /");
             c.extend_from_slice(name);
@@ -754,7 +767,7 @@ impl<'a> Writer<'a> {
         let background = match &b.sup.background {
             Some((paint, _)) if b.sup.origin.is_some() => {
                 let o = self.alloc();
-                let s = background_stream(paint, b.dl.pdf_box);
+                let s = background_stream(paint, b.sup.media);
                 self.stream(o, b"", &s, true);
                 Some(o)
             }

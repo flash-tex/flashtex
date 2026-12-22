@@ -113,6 +113,9 @@ pub struct Raw {
 /// What a page or form needs in its PDF beyond its display list.
 #[derive(Clone, Debug, Default)]
 pub struct Supplement {
+    /// Pages: the page's box at its size (bp), which the MediaBox rounds
+    /// to 0.01 bp (`pdf_doc_get_mediabox` gives it as it is).
+    pub media: [f64; 4],
     pub annots: Vec<Annot>,
     /// By `UNSUPPORTED` entry: the operators, or `None` for an entry that
     /// has nothing to write (a feature that was dropped).
@@ -178,22 +181,28 @@ pub struct Supplement {
     pub path_rules: std::collections::BTreeMap<usize, DevRule>,
 }
 
-/// A colour a background is filled with: device components, or a spot
-/// colour's name and tint (`spot NAME TINT`).
+/// A colour a background is filled with, as the special gave it (not yet
+/// rounded: dvipdfmx rounds a colour when it writes it): device
+/// components (gray, RGB or CMYK by their number); the same with their
+/// colour space named (`pdf:bgcolor /DeviceRGB [r g b]`,
+/// `PDF_COLORSPACE_TYPE_DEVICE*`, written `/DeviceRGB cs r g b sc`); or
+/// a spot colour's name and tint (`spot NAME TINT`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Paint {
     Device(Vec<f64>),
+    Typed(Vec<f64>),
     Spot(Vec<u8>, f64),
 }
 
 impl Paint {
-    /// `pdf_color_is_white`: gray or RGB all 1, CMYK all 0 (a spot colour
-    /// never is).
+    /// `pdf_color_is_white`, on the components as given: gray or RGB all
+    /// 1, CMYK all 0. A colour with its space named and a spot colour
+    /// never are (their types are not gray, RGB or CMYK there).
     pub fn is_white(&self) -> bool {
         match self {
             Paint::Device(v) if v.len() == 4 => v.iter().all(|&x| x == 0.0),
             Paint::Device(v) => v.iter().all(|&x| x == 1.0),
-            Paint::Spot(..) => false,
+            Paint::Typed(_) | Paint::Spot(..) => false,
         }
     }
 }

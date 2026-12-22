@@ -390,6 +390,11 @@ fn rounded(c: Col) -> Col {
 /// `hsb h s b` or a colour name ([`named_color`]). Nothing else: not
 /// `grey`, a bare number or an array.
 pub fn read_color(p: &mut Parser) -> Option<Col> {
+    read_color_exact(p).map(rounded)
+}
+
+/// [`read_color`]'s colour as given, not rounded.
+fn read_color_exact(p: &mut Parser) -> Option<Col> {
     let w = p.word()?.to_vec();
     let nums =
         |p: &mut Parser, n: usize| -> Option<Vec<f64>> { (0..n).map(|_| p.number()).collect() };
@@ -403,7 +408,7 @@ pub fn read_color(p: &mut Parser) -> Option<Col> {
         }
         _ => named_color(&w)?,
     };
-    Some(rounded(c))
+    Some(c)
 }
 
 /// `spot NAME TINT`, a spot colour of a `background` special (spc_util.c's
@@ -427,6 +432,12 @@ fn read_spot(p: &mut Parser) -> Option<Paint> {
 /// components. What it tried to read is consumed when it fails, as the C
 /// leaves it.
 pub fn read_pdf_color(p: &mut Parser) -> Option<Col> {
+    read_pdf_color_exact(p).map(|(c, _)| rounded(c))
+}
+
+/// [`read_pdf_color`]'s colour as given, not rounded, and whether its
+/// colour space was named (`/DeviceRGB [...]`).
+fn read_pdf_color_exact(p: &mut Parser) -> Option<(Col, bool)> {
     p.skip_white();
     let mut n = None;
     if p.peek() == Some(b'/') {
@@ -461,7 +472,7 @@ pub fn read_pdf_color(p: &mut Parser) -> Option<Col> {
         }
         p.i += 1;
     }
-    Some(rounded(c))
+    Some((c, n.is_some()))
 }
 
 /// spc_util.c's rgb_color_from_hsv, as written (`h` = 1 is case 6).
@@ -699,8 +710,8 @@ impl<M: Metrics> Builder<'_, M> {
             let mut p = Parser::new(r);
             match read_spot(&mut Parser::new(r)) {
                 Some(spot) => self.set_bgcolor(spot),
-                None => match read_color(&mut p) {
-                    Some(c) => self.set_background(c),
+                None => match read_color_exact(&mut p) {
+                    Some(c) => self.set_bgcolor(Paint::Device(c.0)),
                     None => self.doc.diag(format!("bad colour in `{}'", lossy(t))),
                 },
             }
@@ -802,9 +813,16 @@ impl<M: Metrics> Builder<'_, M> {
     /// `background SPEC`, `pdf:bgcolor SPEC`, `x:backgroundcolor SPEC`
     /// (pdf_doc_set_bgcolor): the background of this page, filled when it
     /// ends ([`super::page::Stream::fill_background`]), and of the pages
-    /// after it until another; white is none (pdf_color_is_white).
-    fn set_background(&mut self, c: Col) {
-        self.set_bgcolor(Paint::Device(c.0));
+    /// after it until another; white is none (pdf_color_is_white, on the
+    /// colour as given: `gray 0.9996` is a background, written `1 g`).
+    fn set_pdf_background(&mut self, p: &mut Parser) {
+        if let Some((c, typed)) = read_pdf_color_exact(p) {
+            self.set_bgcolor(if typed {
+                Paint::Typed(c.0)
+            } else {
+                Paint::Device(c.0)
+            });
+        }
     }
 
     fn set_bgcolor(&mut self, p: Paint) {
@@ -844,11 +862,7 @@ impl<M: Metrics> Builder<'_, M> {
                 let line = trim(p.rest()).to_vec();
                 self.doc.fonts.map_line(&line);
             }
-            b"backgroundcolor" => {
-                if let Some(c) = read_pdf_color(&mut p) {
-                    self.set_background(c);
-                }
-            }
+            b"backgroundcolor" => self.set_pdf_background(&mut p),
             _ => self.doc.unknown_special(&format!("x:{}", lossy(&cmd))),
         }
     }
@@ -1110,11 +1124,7 @@ impl<M: Metrics> Builder<'_, M> {
                     self.reset_color(true);
                 }
             }
-            b"bgcolor" | b"bgc" | b"bbc" | b"bbg" => {
-                if let Some(c) = read_pdf_color(&mut p) {
-                    self.set_background(c);
-                }
-            }
+            b"bgcolor" | b"bgc" | b"bbc" | b"bbg" => self.set_pdf_background(&mut p),
             b"image" | b"img" | b"epdf" => self.image_special(&mut p, true),
             b"uxobj" | b"usexobj" => self.uxobj(&mut p),
             b"bxobj" | b"beginxobj" | b"bform" => self.bxobj(&mut p),
