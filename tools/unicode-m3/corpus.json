@@ -4,7 +4,7 @@
     "fontspec.doc": {"url": "https://mirrors.ctan.org/systems/texlive/tlnet/archive/fontspec.doc.tar.xz", "sha256": "03f2d761e45951d9a0fc9da1d84ef8c613569a450f18169d45572a6e6f24c028"},
     "unicode-math.doc": {"url": "https://mirrors.ctan.org/systems/texlive/tlnet/archive/unicode-math.doc.tar.xz", "sha256": "3448444ecc07295092e2803b9f5d19127bed74bf90d6dd83a59f372f76afde45"},
     "polyglossia.doc": {"url": "https://mirrors.ctan.org/systems/texlive/tlnet/archive/polyglossia.doc.tar.xz", "sha256": "4dfcc157d626bba25f265fd4b5ef47b986a77022be825ea7b683ca6286c3f3a0"},
-    "xecjk.doc": {"url": "https://mirrors.ctan.org/systems/texlive/tlnet/archive/xecjk.doc.tar.xz", "sha256": "7e3b438e4b621b2ca9062636b13fe9f982bd937f38d181f1467979c3ffe71aae"},
+    "xecjk.doc": {"url": "https://mirrors.ctan.org/systems/texlive/tlnet/archive/xecjk.doc.tar.xz", "sha256": "e7a0b32e0f438b3e1182aa89e0c6a3c9ba11a08b636e43e6482206f9e56c92a5"},
     "thuthesis.doc": {"url": "https://mirrors.ctan.org/systems/texlive/tlnet/archive/thuthesis.doc.tar.xz", "sha256": "654ee3079cde54ce2e6e2cfde26151fc462b2751bb4172bff3ad91dd2bd38330"}
   },
   "cjk_subst": [
