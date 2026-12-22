@@ -252,7 +252,10 @@ final class VimMode {
         insertUndoManager = manager
     }
 
-    private func closeInsertUndoGroup() {
+    /// Whether an insert session's undo group is open (Edit ▸ Undo must close it first).
+    var insertUndoGroupOpen: Bool { insertUndoManager != nil }
+
+    func closeInsertUndoGroup() {
         guard let manager = insertUndoManager else { insertUndoClosePending = false; return }
         if manager.groupingLevel > 1 { insertUndoClosePending = true; return }
         if manager.groupingLevel == 1 { manager.endUndoGrouping() }

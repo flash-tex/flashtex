@@ -93,6 +93,38 @@ final class VimInsertUndoTests: XCTestCase {
         }
     }
 
+    /// Review of #2702: Edit ▸ Undo (⌘Z) inside an insert session reached
+    /// NSUndoManager with the session's group open and per-event grouping
+    /// off, and `undo()` raised "too many nested undo groups".
+    func testEditUndoInsideAnInsertSessionUndoesItAndTypingGoesOn() throws {
+        HostedWindowSupport.prepare()
+        let window = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        self.window = window
+        let scroll = CompletingTextView.scrollable()
+        scroll.frame = window.contentView!.bounds
+        window.contentView!.addSubview(scroll)
+        let tv = try XCTUnwrap(scroll.documentView as? CompletingTextView)
+        tv.allowsUndo = true
+        window.orderFrontRegardless()
+        window.makeFirstResponder(tv)
+        tv.vimEnabledOverride = true
+        defer { tv.vimEnabledOverride = false }
+        tv.string = "first line\n"
+        tv.setSelectedRange(NSRange(location: 0, length: 0))
+        tv.undoManager?.removeAllActions()
+
+        key(tv, "A")
+        type(tv, " then")
+        XCTAssertEqual(tv.string, "first line then\n")
+        XCTAssertTrue(tv.tryToPerform(Selector(("undo:")), with: nil), "Edit ▸ Undo is answered")
+        XCTAssertEqual(tv.string, "first line\n", "Edit ▸ Undo undoes the session so far")
+        type(tv, " again") // still in insert mode: a new group
+        escape(tv)
+        XCTAssertEqual(tv.string, "first line again\n")
+        key(tv, "u")
+        XCTAssertEqual(tv.string, "first line\n", "the typing after the undo is one step")
+    }
+
     private struct Host: View {
         final class Box { var text = "" }
         let box: Box
