@@ -25,7 +25,8 @@
 // with the change file crates/flashtex-xetex/changes/intrinsics.ch
 // with the change file crates/flashtex-xetex/changes/regtrack.ch
 // with the change file crates/flashtex-xetex/changes/history.ch
-// with the change file crates/flashtex-xetex/changes/undefined.ch.
+// with the change file crates/flashtex-xetex/changes/undefined.ch
+// with the change file crates/flashtex-xetex/changes/diagnostics.ch.
 // Regenerate with the command in tools/web2rust/README.md.
 #![allow(non_snake_case, non_camel_case_types, non_upper_case_globals)]
 #![allow(unused_parens, unused_mut, unused_variables, unused_assignments)]

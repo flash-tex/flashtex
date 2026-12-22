@@ -17,6 +17,12 @@ struct DiskConflictBanner: View {
         }
     }
     static let detail = "Autosave is paused until you choose which version to keep."
+    /// Where Reload's discarded edits come back from: the entry keeps them
+    /// for this session, a member as an offered snapshot (#2786).
+    static func reloadHelp(member: Bool) -> String {
+        "Replace this buffer with the file on disk; your edits stay recoverable ("
+            + (member ? "File › Restore Unsaved Snapshot…" : "Edit › Restore Discarded Buffer") + ")"
+    }
 
     var body: some View {
         if let conflict = model.activeDiskConflict {
@@ -36,7 +42,7 @@ struct DiskConflictBanner: View {
                     .help("Write this buffer over the file on disk")
                 Button("Reload") { model.reloadTheirsFromDisk() }
                     .ideSecondary()
-                    .help("Replace this buffer with the file on disk; your edits stay recoverable (Edit > Restore Discarded Buffer)")
+                    .help(Self.reloadHelp(member: model.activePath != model.menuEntryPath))
                 Button("Compare…") { model.resolveConflictPanel() }
                     .ideSecondary()
                     .help("See what reloading would change, then choose")

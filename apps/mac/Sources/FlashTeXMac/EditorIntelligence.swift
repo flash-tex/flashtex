@@ -594,14 +594,51 @@ final class LineNumberGutter: NSRulerView {
     /// Redraws after an edit that moved lines (SourceEditorView's
     /// textDidChange, CompletingTextView's edit tail); counted for tests.
     private(set) var editRedraws = 0
+    /// Lines (or runs of lines) not labelled because they are folded (tests).
+    private(set) var labelsSkippedAsFolded = 0
+    /// Labels drawn by the last `drawHashMarksAndLabels` (tests).
+    private(set) var labelsDrawn = 0
     func redrawAfterEdit() {
         editRedraws += 1
         needsDisplay = true
     }
 
+    /// The text view's width when last seen: the layout re-wraps when it
+    /// changes, so every number moves (#2753).
+    private var clientWidth: CGFloat?
+    /// Redraws after the text view's width changed (tests, evidence).
+    private(set) var resizeRedraws = 0
+
+    /// A wider or narrower text view re-wraps its lines, so the numbers move
+    /// to other rows. Nothing else redrew the gutter then: after a window
+    /// grow it kept the old wrapping (numbers next to the wrong rows, past
+    /// the last line) until the caret moved; scrolling copies the ruler's
+    /// old pixels and redraws only the exposed strip (#2753).
+    override var clientView: NSView? {
+        didSet { if clientView !== oldValue { observe(clientView, instead: oldValue) } }
+    }
+
+    private func observe(_ view: NSView?, instead old: NSView?) {
+        let center = NotificationCenter.default
+        if let old { center.removeObserver(self, name: NSView.frameDidChangeNotification, object: old) }
+        clientWidth = view?.frame.width
+        guard let view else { return }
+        view.postsFrameChangedNotifications = true
+        center.removeObserver(self, name: NSView.frameDidChangeNotification, object: view) // once, however it was set
+        center.addObserver(self, selector: #selector(clientFrameChanged(_:)), name: NSView.frameDidChangeNotification, object: view)
+    }
+
+    @objc private func clientFrameChanged(_ note: Notification) {
+        guard let width = clientView?.frame.width, width != clientWidth else { return }
+        clientWidth = width
+        resizeRedraws += 1
+        setNeedsRedraw()
+    }
+
     init(scrollView: NSScrollView) {
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = scrollView.documentView
+        observe(clientView, instead: nil) // (property observers may not run from init)
         ruleThickness = 40
         // macOS 14+ defaults `clipsToBounds` to false, and the ruler's
         // full-bounds background/hairline fill can paint outside the scroll
@@ -680,11 +717,25 @@ final class LineNumberGutter: NSRulerView {
         let numberAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: SyntaxTheme.gutterText]
         let currentAttrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: SyntaxTheme.gutterCurrentText]
         var line = table.line(at: chars.location)
+        labelsDrawn = 0
         let numberRight = bounds.maxX - 6
         let inset = tv.textContainerInset
+        let folds = (tv as? CompletingTextView)?.folds
         while line < table.lineCount {
             let start = table.lineStarts[line]
             if start > NSMaxRange(chars) || (start == length && length > 0 && line > 0 && tv.textStorage?.string.hasSuffix("\n") == false) { break }
+            // A folded line has no row of its own: its glyphs are null, and
+            // the fragment it maps to is the next shown line's, so its number
+            // was drawn over that line's (#2766). Skip to the first line
+            // after the hidden text.
+            if let folds, !folds.isEmpty, start < length, let end = folds.hiddenEnd(containing: start) {
+                labelsSkippedAsFolded += 1
+                guard end < length else { break }
+                var next = table.line(at: end)
+                if table.lineStarts[next] < end { next += 1 } // its start is hidden too: shown on the header's row
+                line = max(next, line + 1)
+                continue
+            }
             let fragment: NSRect
             if start < length {
                 let g = lm.glyphIndexForCharacter(at: start)
@@ -705,6 +756,7 @@ final class LineNumberGutter: NSRulerView {
             let size = label.size(withAttributes: attrs)
             let baselineAdjust = (fragment.height - size.height) / 2
             label.draw(at: NSPoint(x: numberRight - size.width, y: inRuler.minY + baselineAdjust), withAttributes: attrs)
+            labelsDrawn += 1
             if foldableLines.contains(line) {
                 drawFoldMark(folded: foldedLines.contains(line), midY: inRuler.midY)
             }

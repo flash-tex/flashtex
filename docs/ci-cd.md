@@ -1014,7 +1014,9 @@ The full list, so nobody has to re-derive it:
    across 19 test cases that had been invisible.
 2. **Truncated logs.** What the step prints is filtered and tailed to 400
    lines, so a failure could scroll out of the visible log entirely. The whole
-   output is the `mac-swift-test-log` artifact; read that, not the step.
+   output is the `mac-swift-test-log` artifact. When the job fails, its "What
+   failed" step names the failed tests, errors and crashes from the whole log
+   (`scripts/ci/xctest-failures.sh`), in the job's log and its summary.
 3. **Cancelled runs.** The above — most runs on main never reported at all.
 
 The cost of the fix is real: runs on main no longer supersede each other, so a

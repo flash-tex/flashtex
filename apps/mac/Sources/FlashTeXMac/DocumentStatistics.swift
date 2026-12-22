@@ -447,7 +447,8 @@ enum DocumentStatistics {
 
 // MARK: - ShellModel integration (debounced, off-main-thread)
 
-/// Owns the last computed `DocumentStatistics` for the open document set and
+/// Owns the last computed `DocumentStatistics` for the project — the entry
+/// document and every file it includes, open or not (#2797) — and
 /// recomputes it in the background, coalescing bursts of edits with a
 /// debounce: a keystroke calls `scheduleUpdate`, which cancels
 /// any pending timer and starts a new one; only the timer that survives
@@ -458,6 +459,8 @@ enum DocumentStatistics {
 final class WordCountModel {
     private(set) var total: DocumentStatistics.Counts?
     private(set) var sections: [DocumentStatistics.SectionBreakdown] = []
+    /// How many files the last published count covers (the entry plus its includes).
+    private(set) var documentCount: Int?
     /// Wall time of the last background scan, in milliseconds (perf evidence / manual QA only).
     private(set) var lastScanMs: Double?
 
@@ -553,25 +556,40 @@ final class WordCountModel {
 
     /// Schedules a rescan of `documents` after `debounceInterval`, replacing any not-yet-run scan.
     func scheduleUpdate(documents: [RuntimeV1.Document]) {
-        scheduleUpdate { documents }
+        schedule {
+            let snapshot = documents.map { (path: $0.path, text: $0.text) }
+            return { snapshot }
+        }
     }
 
-    /// Schedules a rescan of the documents `source` gives when the debounce
-    /// fires, replacing any not-yet-run scan. The texts are read then, not
-    /// now: a scheduled scan held each text it was given until it ran or was
-    /// replaced, and the dispatch queue keeps a cancelled item until its
-    /// deadline, so while typing every scheduled text stayed alive for
-    /// 300 ms. The editor reuses a text a few keys old as the next one's
-    /// buffer (`EditorTextShadow.Spares`) only if nothing else holds it:
-    /// each held text cost a copy of the whole buffer on a later key.
-    func scheduleUpdate(source: @escaping @MainActor () -> [RuntimeV1.Document]) {
+    /// Schedules a rescan of the project `inputs` describes when the debounce
+    /// fires (nil: nothing to scan): the entry and its whole include closure
+    /// (`ProjectDocuments.closureTexts`), so the count is the compiled
+    /// document's and does not depend on which tabs are open. The closure is
+    /// found and unopened files are read in the background scan.
+    func scheduleUpdate(project inputs: @escaping @MainActor () -> ProjectDocuments.DiscoveryInputs?) {
+        schedule {
+            guard let project = inputs() else { return nil }
+            return { ProjectDocuments.closureTexts(project) }
+        }
+    }
+
+    /// Replaces any not-yet-run scan with one of what `source` gives when the
+    /// debounce fires. The texts are read then, not now: a scheduled scan
+    /// held each text it was given until it ran or was replaced, and the
+    /// dispatch queue keeps a cancelled item until its deadline, so while
+    /// typing every scheduled text stayed alive for 300 ms. The editor reuses
+    /// a text a few keys old as the next one's buffer
+    /// (`EditorTextShadow.Spares`) only if nothing else holds it: each held
+    /// text cost a copy of the whole buffer on a later key.
+    private func schedule(_ source: @escaping @MainActor () -> (@Sendable () -> [(path: String, text: String)])?) {
         debounce?.cancel()
         generation += 1
         let gen = generation
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                let snapshot = source().map { (path: $0.path, text: $0.text) }
-                self?.recompute(snapshot, generation: gen)
+                guard let load = source() else { return }
+                self?.recompute(loading: load, generation: gen)
             }
         }
         debounce = item
@@ -595,15 +613,20 @@ final class WordCountModel {
     /// going through `DispatchWorkItem`, whose `cancel()`/`perform()` would
     /// otherwise make a superseded call a no-op before it ever gets here.
     func recompute(_ documents: [(path: String, text: String)], generation gen: Int) {
+        recompute(loading: { documents }, generation: gen)
+    }
+
+    func recompute(loading load: @escaping @Sendable () -> [(path: String, text: String)], generation gen: Int) {
         recomputeExecutor { [weak self] in
             let start = DispatchTime.now()
-            let result = DocumentStatistics.analyze(documents: documents)
+            let result = DocumentStatistics.analyze(documents: load())
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
             Task { @MainActor [weak self] in
                 defer { self?.onRecomputeSettled?() }
                 guard let self, gen == self.generation else { return } // superseded by a later edit
                 self.total = result.total
                 self.sections = result.sections
+                if self.documentCount != result.documentCount { self.documentCount = result.documentCount }
                 self.lastScanMs = ms
             }
         }

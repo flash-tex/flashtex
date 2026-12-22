@@ -1135,6 +1135,31 @@ impl Job {
         out.is_some() && out == canon(&self.root)
     }
 
+    /// The output directory, absolute.
+    fn absolute_out_dir(&self) -> PathBuf {
+        if self.out_dir.is_absolute() {
+            self.out_dir.clone()
+        } else {
+            self.root.join(&self.out_dir)
+        }
+    }
+
+    /// Where an export runs (#2700): a sibling of the output directory,
+    /// `<out>.export`, so that the export's `.log`, `.aux` and PDF never
+    /// overwrite the files the resident engine's checkpoints hold. Writing
+    /// over them (#1294) made the next compile after every export a cold
+    /// one from page 1: 23 s for one character in a 1152-page book. None
+    /// when the output directory is the project itself (the staging copy
+    /// would copy the project): that export runs in place, as before.
+    fn export_staging(&self) -> Option<PathBuf> {
+        if self.out_is_root() {
+            return None;
+        }
+        let out = self.absolute_out_dir();
+        let name = out.file_name()?.to_str()?;
+        Some(out.with_file_name(format!("{name}.export")))
+    }
+
     /// pdflatex's command line for the job (without argv[0]).
     pub fn argv(&self) -> Vec<String> {
         let mut argv = vec![
@@ -1509,7 +1534,16 @@ fn start_export(
     form_state: bool,
 ) -> Result<Running, String> {
     let id = req.int_field("id").ok_or("COMPILE needs an integer id")?;
-    let job = Job::parse(req, conn)?;
+    let mut job = Job::parse(req, conn)?;
+    if let Some(staging) = job.export_staging() {
+        stage_export(&job.absolute_out_dir(), &staging, &job.jobname).map_err(|e| {
+            format!(
+                "cannot prepare the export directory {}: {e}",
+                staging.display()
+            )
+        })?;
+        job.out_dir = staging;
+    }
     let have_fonts = have_fonts(req);
     let font_formats = font_formats(req);
     let argv = job.argv();
@@ -1703,6 +1737,51 @@ fn start_export(
         cancelled,
         thread,
     })
+}
+
+/// Makes `staging` a copy of `out` without the job's own run outputs
+/// (`<job>.pdf`, `.log`, `.synctex.gz`): the export reads the `.aux`,
+/// `.toc`, `.bbl` and every other file the resident runs wrote, as it did
+/// in `out`, and writes its own. What an earlier export left is removed
+/// first (a chapter's `.aux` the document no longer includes). Copies, not
+/// links: the export truncates the files it writes, and a link would write
+/// through to the resident's.
+fn stage_export(out: &Path, staging: &Path, jobname: &str) -> std::io::Result<()> {
+    if staging.exists() {
+        for e in std::fs::read_dir(staging)? {
+            let p = e?.path();
+            if p.is_dir() && !p.is_symlink() {
+                std::fs::remove_dir_all(&p)?;
+            } else {
+                std::fs::remove_file(&p)?;
+            }
+        }
+    } else {
+        std::fs::create_dir_all(staging)?;
+    }
+    let skip: Vec<String> = ["pdf", "log", "synctex.gz", "synctex"]
+        .iter()
+        .map(|ext| format!("{jobname}.{ext}"))
+        .collect();
+    fn copy_tree(from: &Path, to: &Path, skip: &[String], top: bool) -> std::io::Result<()> {
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            let name = e.file_name();
+            if top && skip.iter().any(|s| name.to_str() == Some(s.as_str())) {
+                continue;
+            }
+            let (src, dst) = (e.path(), to.join(&name));
+            let ty = e.file_type()?;
+            if ty.is_dir() {
+                std::fs::create_dir_all(&dst)?;
+                copy_tree(&src, &dst, skip, false)?;
+            } else if ty.is_file() {
+                std::fs::copy(&src, &dst)?;
+            }
+        }
+        Ok(())
+    }
+    copy_tree(out, staging, &skip, true)
 }
 
 /// Read the engine's terminal output and send what a user must see:

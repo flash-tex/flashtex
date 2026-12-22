@@ -409,6 +409,19 @@ final class VimMode {
         }
     }
 
+    /// An ⌥ chord that types a character (⌥P `π`, ⌥⇧R `‰`) and is no menu
+    /// shortcut: `Key(event:)` declines it, and the text view typed it into
+    /// the file in NORMAL mode (#2724). Outside insert mode and the `:`
+    /// line Vim never inserts text, so it is dropped. ⌥-arrows and ⌥⌫ type
+    /// nothing and stay the editor's.
+    func dropsOptionCharacter(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .option, .control])
+        guard mods == .option, mode != .insert, commandLine == nil,
+              let scalar = event.characters?.unicodeScalars.first else { return false }
+        let v = scalar.value
+        return v >= 0x20 && v != 0x7F && !(0xF700...0xF8FF).contains(v) // not a control or function key
+    }
+
     fileprivate func publish() {
         Status.shared.indicator = mode.indicator + pendingIndicator
         if let commandLine {
@@ -582,10 +595,46 @@ final class VimMode {
     }
 
     /// Normal mode never rests past the last character of a non-empty line.
+    /// After `u` / `⌃R`: NSTextView selects the text an undo restored, and
+    /// NORMAL mode kept that selection, so the next `i` + key replaced it
+    /// (#2775: `dw u iQ` deleted the word). The caret goes to the start of
+    /// the change, as in vim.
+    private func collapseAfterUndo() {
+        if let sel = textView?.selectedRange(), sel.length > 0 { setCaret(sel.location) }
+        clampNormalCaret()
+    }
+
     private func clampNormalCaret() {
         let c = caret
-        if c > 0, c >= contentEnd(c), c > lineStart(c) { setCaret(max(lineStart(c), contentEnd(c) - 1)) }
+        if c > 0, c >= contentEnd(c), c > lineStart(c) { setCaret(max(lineStart(c), charBefore(contentEnd(c)))) }
         else if c > length { setCaret(length) }
+        else if charStart(c) != c { setCaret(charStart(c)) } // never inside an emoji or on a combining mark
+    }
+
+    // MARK: characters (#2773)
+
+    // A character is what the user sees as one: a grapheme cluster (an emoji
+    // is two UTF-16 units, `é` may be `e` plus U+0301). Stepping by UTF-16
+    // unit made `x` on an emoji leave a lone surrogate in the buffer, and `x`
+    // on a decomposed `é` strand its accent on the previous letter.
+
+    /// The end of the character at `p`.
+    private func charAfter(_ p: Int) -> Int { p < length ? NSMaxRange(text.rangeOfComposedCharacterSequence(at: p)) : p }
+    /// The start of the character before `p`.
+    private func charBefore(_ p: Int) -> Int { p > 0 ? text.rangeOfComposedCharacterSequence(at: min(p, length) - 1).location : 0 }
+    /// The start of the character holding `p`.
+    private func charStart(_ p: Int) -> Int { p > 0 && p < length ? text.rangeOfComposedCharacterSequence(at: p).location : p }
+    /// `n` characters after `p`, not past `limit`.
+    private func advance(_ p: Int, by n: Int, limit: Int) -> Int {
+        var q = p
+        for _ in 0..<max(0, n) where q < limit { q = min(limit, charAfter(q)) }
+        return q
+    }
+    /// `n` characters before `p`, not before `limit`.
+    private func retreat(_ p: Int, by n: Int, limit: Int) -> Int {
+        var q = p
+        for _ in 0..<max(0, n) where q > limit { q = max(limit, charBefore(q)) }
+        return q
     }
 
     // MARK: edits (all through the reviewed edit path)
@@ -917,7 +966,7 @@ final class VimMode {
             case "u": moveLines(by: -(pageLines() / 2) * (n ?? 1)); return true
             case "f": moveLines(by: pageLines() * (n ?? 1)); return true
             case "b": moveLines(by: -pageLines() * (n ?? 1)); return true
-            case "r": textView?.undoManager?.redo(); clampNormalCaret(); return true
+            case "r": textView?.undoManager?.redo(); collapseAfterUndo(); return true
             case "o": jumpBack(); return true
             case "i": jumpForward(); return true
             case "a": beginRecording(key); incrementNumber(by: n ?? 1); finishRecording(); return true
@@ -935,12 +984,12 @@ final class VimMode {
 
         switch ch {
         case "i": beginRecording(key); enterInsert()
-        case "a": beginRecording(key); enterInsert(at: caret < contentEnd(caret) ? caret + 1 : caret)
+        case "a": beginRecording(key); enterInsert(at: caret < contentEnd(caret) ? charAfter(caret) : caret) // after the whole character (#2773)
         case "I": beginRecording(key); enterInsert(at: firstNonBlank(fromLineStart: lineStart(caret)))
         case "A": beginRecording(key); enterInsert(at: contentEnd(caret))
         case "o": beginRecording(key); openLine(below: true)
         case "O": beginRecording(key); openLine(below: false)
-        case "v": mode = .visual; visualAnchor = caret; textView?.setSelectedRange(NSRange(location: caret, length: min(1, length - caret)))
+        case "v": mode = .visual; visualAnchor = caret; textView?.setSelectedRange(NSRange(location: caret, length: charAfter(caret) - caret)) // the whole character (#2773)
         case "V": mode = .visualLine; visualAnchor = caret; updateVisualSelection()
         case "d", "c", "y", ">", "<":
             beginRecording(key)
@@ -956,7 +1005,7 @@ final class VimMode {
         case "p": beginRecording(key); paste(after: true, count: n ?? 1); finishRecording()
         case "P": beginRecording(key); paste(after: false, count: n ?? 1); finishRecording()
         case "J": beginRecording(key); joinLines(count: max(2, n ?? 2)); finishRecording()
-        case "u": textView?.undoManager?.undo(); clampNormalCaret()
+        case "u": textView?.undoManager?.undo(); collapseAfterUndo()
         case ".": repeatLastChange()
         case "~": beginRecording(key); toggleCase(count: n ?? 1); finishRecording()
         case "r": beginRecording(key); pending = .replaceChar; count = n
@@ -1102,10 +1151,13 @@ final class VimMode {
                 return true
             }
             let c = n ?? 1
-            guard caret + c <= contentEnd(caret) else { resetPending(); return true }
+            let start = caret, limit = contentEnd(start)
+            var end = start, chars = 0
+            while chars < c, end < limit { end = min(limit, charAfter(end)); chars += 1 }
+            guard chars == c else { resetPending(); return true }
             record(key)
-            replace(NSRange(location: caret, length: c), with: String(repeating: ch, count: c), actionName: "Replace Character")
-            setCaret(caret - 1)
+            replace(NSRange(location: start, length: end - start), with: String(repeating: ch, count: c), actionName: "Replace Character")
+            setCaret(start + (String(ch) as NSString).length * (c - 1))
             finishRecording()
         case .mark:
             if ch.isLetter { marks[ch] = caret }
@@ -1158,8 +1210,11 @@ final class VimMode {
         case "g": pending = .g; count = n; return true
         case "'", "`": pending = .jumpMark(exact: ch == "`"); return true
         case "w" where op == .change:
-            // `cw` behaves like `ce` on a non-blank character (Vim special case).
-            if let c = char(at: caret), !isBlank(c) { finishOperator(op, motion: .wordEnd(count: total, big: false)); return true }
+            // `cw` behaves like `ce` on a non-blank character (Vim special case),
+            // except that the first word end is the current word's, also when
+            // the caret is already on its last character (`:help cw`; #2739:
+            // `cw` on a one-letter word changed the next word too).
+            if let c = char(at: caret), !isBlank(c) { finishOperator(op, motion: .changeWordEnd(count: total, big: false)); return true }
             fallthrough
         default:
             guard let m = motion(for: ch, count: total) else { resetPending(); return true }
@@ -1220,7 +1275,7 @@ final class VimMode {
             case .indent, .outdent, .lowercase, .uppercase, .toggleCase, .format: break
             }
         } else if target.inclusive, hi < length {
-            hi += 1
+            hi = max(hi + 1, charAfter(hi)) // the whole last character
         }
         finishOperator(op, range: NSRange(location: lo, length: hi - lo), linewise: target.linewise)
     }
@@ -1338,11 +1393,11 @@ final class VimMode {
         let c = caret
         let range: NSRange
         if forward {
-            let end = min(contentEnd(c), c + count)
+            let end = advance(c, by: count, limit: contentEnd(c))
             guard end > c else { if thenInsert { enterInsert() }; return }
             range = NSRange(location: c, length: end - c)
         } else {
-            let start = max(lineStart(c), c - count)
+            let start = retreat(c, by: count, limit: lineStart(c))
             guard start < c else { return }
             range = NSRange(location: start, length: c - start)
         }
@@ -1418,9 +1473,12 @@ final class VimMode {
                 setCaret(firstNonBlank(fromLineStart: start))
             }
         } else {
-            let at = after && caret < contentEnd(caret) ? caret + 1 : caret
+            // After the whole character under the caret, never between an
+            // emoji's surrogates or a letter and its accent (#2773); the caret
+            // ends on the start of the last pasted character.
+            let at = after && caret < contentEnd(caret) ? charAfter(caret) : caret
             replace(NSRange(location: at, length: 0), with: body, actionName: "Paste")
-            setCaret(at + (body as NSString).length - 1)
+            setCaret(charBefore(at + (body as NSString).length))
         }
     }
 
@@ -1455,7 +1513,7 @@ final class VimMode {
 
     private func toggleCase(count: Int) {
         let c = caret
-        let end = min(contentEnd(c), c + count)
+        let end = advance(c, by: count, limit: contentEnd(c))
         guard end > c else { return }
         let range = NSRange(location: c, length: end - c)
         let toggled = String(text.substring(with: range).map { ch -> Character in
@@ -1537,7 +1595,7 @@ final class VimMode {
             beginRecording(key); mode = .normal
             let reg = registerForPaste()
             store(sel, linewise: linewise)
-            if let reg { replace(sel, with: reg.text, actionName: "Paste"); setCaret(sel.location + (reg.text as NSString).length - 1) }
+            if let reg { replace(sel, with: reg.text, actionName: "Paste"); setCaret(charBefore(sel.location + (reg.text as NSString).length)) }
             clampNormalCaret(); finishRecording()
         case "i", "a": pending = .textObject(inner: ch == "i")
         case "f", "F", "t", "T": pending = .find(forward: ch == "f" || ch == "t", till: ch == "t" || ch == "T"); count = n
@@ -1579,7 +1637,7 @@ final class VimMode {
         if mode == .visualLine {
             setSelection(lineRange(NSRange(location: lo, length: hi - lo + 1), includeTrailingNewline: true))
         } else {
-            setSelection(NSRange(location: lo, length: min(length, hi + 1) - lo))
+            setSelection(NSRange(location: lo, length: min(length, max(hi + 1, charAfter(hi))) - lo))
         }
     }
 
@@ -1605,6 +1663,8 @@ final class VimMode {
         case wordStart(count: Int, big: Bool), wordEnd(count: Int, big: Bool), wordBack(count: Int, big: Bool)
         /// `ge`/`gE`: end of the previous word, inclusive.
         case wordEndBack(count: Int, big: Bool)
+        /// `cw` on a non-blank: `ce` whose first end is the current word's.
+        case changeWordEnd(count: Int, big: Bool)
         case lineStart, firstNonBlank, lineEnd(count: Int), toLineEnd(count: Int)
         /// `-` / `+` (and Enter): first non-blank of the line `count` above/below. Linewise.
         case lineUpToFirstNonBlank(count: Int), lineDownToFirstNonBlank(count: Int)
@@ -1776,10 +1836,10 @@ final class VimMode {
     func resolve(_ m: Motion) -> Target? {
         let c = mode == .visual || mode == .visualLine ? visualHead : caret
         switch m {
-        case .left(let n): return Target(position: max(lineStart(c), c - n))
+        case .left(let n): return Target(position: retreat(c, by: n, limit: lineStart(c)))
         case .right(let n):
-            let limit = mode == .insert ? contentEnd(c) : max(lineStart(c), contentEnd(c) - 1)
-            return Target(position: min(limit, c + n))
+            let limit = mode == .insert ? contentEnd(c) : max(lineStart(c), charBefore(contentEnd(c)))
+            return Target(position: advance(c, by: n, limit: limit))
         case .down(let n), .up(let n):
             let column = preferredColumn ?? (c - lineStart(c))
             preferredColumn = column
@@ -1827,6 +1887,11 @@ final class VimMode {
             var p = c
             for _ in 0..<n { p = nextWordEnd(from: p, big: big) }
             return Target(position: p, inclusive: true)
+        case .changeWordEnd(let n, let big):
+            // (from the character before: the first end is the caret's word's)
+            var p = c - 1
+            for _ in 0..<n { p = nextWordEnd(from: p, big: big) }
+            return Target(position: max(p, c), inclusive: true)
         case .wordBack(let n, let big):
             var p = c
             for _ in 0..<n { p = previousWordStart(from: p, big: big) }
@@ -1841,7 +1906,7 @@ final class VimMode {
             var e = lineEnd(c)
             for _ in 1..<max(1, n) where e < length { e = lineEnd(e + 1) }
             e = contentEnd(e)
-            return Target(position: mode == .insert ? e : max(lineStart(e), e - 1), inclusive: true)
+            return Target(position: mode == .insert ? e : max(lineStart(e), charBefore(e)), inclusive: true)
         case .toLineEnd(let n):
             var e = lineEnd(c)
             for _ in 1..<max(1, n) where e < length { e = lineEnd(e + 1) }
@@ -1858,7 +1923,7 @@ final class VimMode {
         case .lastNonBlank(let n):
             var e = lineEnd(c)
             for _ in 1..<max(1, n) where e < length { e = lineEnd(e + 1) }
-            var i = max(lineStart(e), contentEnd(e) - 1)
+            var i = max(lineStart(e), charBefore(contentEnd(e)))
             while i > lineStart(i), let d = char(at: i), d == 0x20 || d == 0x09 { i -= 1 }
             return Target(position: i, inclusive: true)
         case .column(let n):

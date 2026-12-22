@@ -135,7 +135,8 @@ if [[ $APP == 1 ]]; then
     [[ $BUILD == 1 ]] && cargo build --release --locked -p flashtex-engine --bin flashtex-host
     export FLASHTEX_HOST="${CARGO_TARGET_DIR:-$ROOT/target}/release/flashtex-host"
   fi
-  export FLASHTEX_REALDOC_DIR="$INCR_BENCH_DIR/docs/infdesc-x2" FLASHTEX_REQUIRE_REALDOC=1 FLASHTEX_REQUIRE_HOST=1
+  # (PROBE: the late phase's longest main-thread sections in the log, beside its turns)
+  export FLASHTEX_REALDOC_DIR="$INCR_BENCH_DIR/docs/infdesc-x2" FLASHTEX_REQUIRE_REALDOC=1 FLASHTEX_REQUIRE_HOST=1 FLASHTEX_REALDOC_PROBE=1
   export FLASHTEX_V3_CACHE="${FLASHTEX_V3_CACHE:-$INCR_BENCH_DIR/v3-cache}"
   [[ $STRICT == 1 ]] || export FLASHTEX_REALDOC_STALL_MS="${FLASHTEX_REALDOC_STALL_MS:-100}"
   rm -rf "$FLASHTEX_V3_CACHE"; mkdir -p "$FLASHTEX_V3_CACHE"

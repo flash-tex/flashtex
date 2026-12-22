@@ -1293,7 +1293,14 @@ extension ShellModel {
     func saveDocumentInteractive(_ path: String) async {
         await enqueueSave(path) { [weak self] in // after any autosave of `path` still in flight
             guard let self else { return }
-            switch project.saveDocumentNow(path) {
+            // Hashed, sent and awaited off the main thread (lane APP-LAG-AUDIT:
+            // a ⌘S held it for the helper's compare-and-replace); made here
+            // when that cannot start (an autosave of it in flight: settled first).
+            let outcome: ProjectDocuments.SaveOutcome? = await withCheckedContinuation { c in
+                if !self.project.saveDocumentInBackground(path, completion: { c.resume(returning: $0) }) { c.resume(returning: self.project.saveDocumentNow(path)) }
+            }
+            guard let outcome else { return } // closed, renamed or another project meanwhile
+            switch outcome {
             case .saved(let p, _): captureNote = "Saved \(p)"
             case .conflict(let c):
                 captureNote = c.summary
@@ -1311,8 +1318,36 @@ extension ShellModel {
         return write(to: url, text: entry.text, expected: expectedOnDisk(for: url), force: false)
     }
 
+    /// Vim's `:wq`: saves the active document, then closes it. A member is
+    /// closed only once its save landed (`saveDocumentInteractive`, awaited
+    /// off the main thread), never while still dirty: a refused or failed
+    /// save (its note says why) keeps it open, as do edits typed meanwhile.
+    /// The entry cannot be closed (E37), so `:wq` there is a save. Returns
+    /// the command line's message.
+    @discardableResult
+    func writeQuit() -> String? {
+        let path = activePath
+        guard path != project.entryPath else {
+            saveTexInteractive()
+            return "E37: cannot close the entry document \(path)"
+        }
+        projectPackages.explicitRequest(compiling: false) // as ⌘S
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await saveDocumentInteractive(path)
+            guard project.isOpen(path), !project.isDirty(path) else { return }
+            _ = await project.detachDocument(path, discardingEdits: false)
+        }
+        return nil
+    }
+
     /// Menu-driven save: on a conflict, asks the user how to resolve it.
-    func saveTexInteractive() {
+    /// `inBackground` (⌘S, the menu, the palette, Vim's `:w`; lane
+    /// APP-LAG-AUDIT): the entry's save is hashed, sent and awaited off the
+    /// main thread (`saveEntryTexInBackground`), which ⌘S used to hold for
+    /// the helper's compare-and-replace — tens of milliseconds at 3 MB.
+    /// false: the entry is saved on the main thread before this returns.
+    func saveTexInteractive(inBackground: Bool = true) {
         projectPackages.explicitRequest(compiling: false) // ProjectPackages.swift: ⌘S ends the typing grace period
         // A non-entry document saves to its own rooted file (never to the
         // entry URL): ProjectDocuments.saveDocumentNow, the rooted
@@ -1324,6 +1359,10 @@ extension ShellModel {
             }
             return
         }
+        if inBackground, documentURL != nil, saveEntryTexInBackground(completion: { [weak self] in
+            guard let self, files.conflict != nil, !Self.runningUnderXCTest else { return }
+            resolveConflictPanel()
+        }) { return }
         if !saveTex(), files.conflict != nil { resolveConflictPanel() }
     }
 
@@ -1529,9 +1568,32 @@ extension ShellModel {
         }
     }
 
+    /// What reloading member `path` changes: its sizes and line counts.
+    static func memberReloadSummary(path: String, buffer: String, disk: String, dirty: Bool) -> String {
+        func lines(_ s: String) -> Int { s.isEmpty ? 0 : s.split(separator: "\n", omittingEmptySubsequences: false).count }
+        var out = "Reload \(path): \(buffer.utf8.count) → \(disk.utf8.count) bytes, \(lines(buffer)) → \(lines(disk)) lines. Other tabs stay open."
+        if dirty { out += " Its unsaved edits are kept as a snapshot (File › Restore Unsaved Snapshot…)." }
+        if buffer == disk { out = "\(path) already matches the file on disk." }
+        return out
+    }
+
     /// Reviewed reload behind a modal: shows the change summary, then imports
     /// only on "Reload". Never automatic.
     func reloadFromDiskInteractive() {
+        // A member tab reloads that file, in place (#2754: the sheet offered
+        // main.tex, with the member's size, and the reload closed every tab).
+        if activePath != project.entryPath {
+            let path = activePath
+            guard let disk = project.diskText(of: path) else { captureNote = "Cannot reload \(path): it is not readable on disk as UTF-8."; return }
+            let alert = NSAlert()
+            alert.messageText = "Reload \((path as NSString).lastPathComponent) from disk?"
+            alert.informativeText = Self.memberReloadSummary(path: path, buffer: activeText, disk: disk, dirty: project.isDirty(path))
+            alert.addButton(withTitle: "Reload")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            captureNote = project.reloadDocumentFromDisk(path).map { "Reload of \(path) refused: \($0)" } ?? "Reloaded \(path) from disk"
+            return
+        }
         guard let review = prepareReload() else { return }
         let alert = NSAlert()
         alert.messageText = "Reload \(review.url.lastPathComponent) from disk?"
@@ -1774,10 +1836,10 @@ extension ShellModel {
     /// it a member's conflict could never be resolved: every save and the
     /// quit flow's Save were refused until Don't Save.
     func resolveDocumentConflictPanel(_ path: String) {
-        guard let conflict = project.saveConflict(for: path) else { return }
+        guard let review = memberConflictReview(path) else { return }
         let alert = NSAlert()
         alert.messageText = "\(path) changed on disk"
-        alert.informativeText = conflict.summary + "\n\nOverwrite replaces the file with your text. Reload replaces your text with the file's; your unsaved edits are kept (File > Restore Unsaved Snapshot…)."
+        alert.informativeText = review
         alert.addButton(withTitle: "Overwrite")
         alert.addButton(withTitle: "Reload")
         alert.addButton(withTitle: "Keep Editing")
@@ -1792,6 +1854,30 @@ extension ShellModel {
             captureNote = project.reloadDocumentFromDisk(path).map { "Reload of \(path) refused: \($0)" } ?? "Reloaded \(path) from disk"
         default: break
         }
+    }
+
+    /// The text of a member's conflict panel (Compare…, File › Resolve
+    /// On-Disk Conflict…): the conflict, then what a reload would change, as
+    /// the entry's panel shows (#2786: it showed the conflict alone).
+    func memberConflictReview(_ path: String) -> String? {
+        guard let conflict = project.saveConflict(for: path) else { return nil }
+        let buffer = documents.first(where: { $0.path == path })?.text ?? ""
+        let review: String
+        if let disk = project.diskText(of: path) {
+            let change = Self.lineChanges(from: buffer, to: disk)
+            review = Self.memberReloadSummary(path: path, buffer: buffer, disk: disk, dirty: project.isDirty(path))
+                + (buffer == disk ? "" : " Lines only on disk: \(change.added); only in your buffer: \(change.removed).")
+        } else {
+            review = "\(path) is not readable on disk as UTF-8, so there is nothing to reload."
+        }
+        return conflict.summary + "\n\n" + review
+            + "\n\nOverwrite replaces the file with your text. Reload replaces your text with the file's; your unsaved edits are kept (File › Restore Unsaved Snapshot…)."
+    }
+
+    /// File › Resolve On-Disk Conflict…: the entry's conflict, or the active
+    /// member tab's own (#2786: the item looked at the entry only).
+    var canResolveDiskConflict: Bool {
+        files.conflict != nil || project.saveConflict(for: activePath) != nil
     }
 
     private func write(to url: URL, text: String? = nil, expected: ProjectFilesV1.Expected, force: Bool) -> Bool {

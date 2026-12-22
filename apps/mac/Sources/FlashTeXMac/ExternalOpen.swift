@@ -198,7 +198,7 @@ extension ProjectWindows {
             }
             let opened = open(target.entry, from: requester)
             if case .failed = opened.result {
-                FlashTeXLog.write("open from outside: not opened: \((requester ?? placeholder).captureNote ?? "")")
+                FlashTeXLog.write("open from outside: not opened: \(lastOpenFailure ?? "")")
             }
             if let member = target.member, let model = opened.model {
                 showMember(member, in: model)

@@ -160,6 +160,24 @@ final class RelativeLineNumbersTests: XCTestCase {
         XCTAssertEqual(gutter.redrawRequests, before + 1, "an unchanged caret line redrew the gutter")
     }
 
+    /// #2753: the text view getting wider or narrower (a window grow, the
+    /// sidebar or the preview divider) re-wraps the lines, so the gutter
+    /// redraws; a height change alone (typing a line) does not ask again.
+    func testAWidthChangeOfTheTextViewRedrawsTheGutter() {
+        let text = (1...20).map { "line \($0) " + String(repeating: "word ", count: 30) }.joined(separator: "\n") + "\n"
+        let (scroll, gutter) = unhostedGutter(text)
+        let tv = scroll.documentView as! NSTextView
+        let before = gutter.redrawRequests
+        tv.setFrameSize(NSSize(width: tv.frame.width + 300, height: tv.frame.height))
+        XCTAssertEqual(gutter.resizeRedraws, 1)
+        XCTAssertEqual(gutter.redrawRequests, before + 1, "a re-wrap moves every number")
+        tv.setFrameSize(NSSize(width: tv.frame.width, height: tv.frame.height + 40))
+        XCTAssertEqual(gutter.redrawRequests, before + 1, "the same width again is no re-wrap")
+        gutter.clientView = nil
+        tv.setFrameSize(NSSize(width: tv.frame.width - 100, height: tv.frame.height))
+        XCTAssertEqual(gutter.resizeRedraws, 1, "a detached text view is not observed")
+    }
+
     func testTogglingTheModeMarksTheGutterForRedraw() {
         let (_, gutter) = unhostedGutter("a\nb\nc\n")
         gutter.currentLine = 1

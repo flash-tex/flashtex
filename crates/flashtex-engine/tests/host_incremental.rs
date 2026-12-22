@@ -1199,7 +1199,8 @@ fn export_runs_the_engine_as_a_child() {
     assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
     assert!(view.count >= 3);
     assert_eq!(o.order, (0..view.count as u32).collect::<Vec<_>>());
-    let pdf = std::fs::read(out.join("main.pdf")).unwrap();
+    // (in `<out>.export`, #2700)
+    let pdf = std::fs::read(base.join("out.export/main.pdf")).unwrap();
     assert!(pdf.starts_with(b"%PDF-"));
     // Compressed, as pdflatex writes it (the preview's PDF stores streams).
     assert!(pdf.windows(12).any(|w| w == b"/FlateDecode"));
@@ -1281,7 +1282,7 @@ fn an_include_in_a_subdirectory_writes_its_aux_under_the_output_directory() {
     r.export = true;
     let o = compile(&mut c, &mut View::default(), &r);
     assert_eq!(o.done.str_field("status"), Some("ok"), "export: {}", o.done);
-    assert!(out2.join("chapters/deeper/two.aux").is_file());
+    assert!(base.join("out2.export/chapters/deeper/two.aux").is_file());
     let _ = c.bye();
     drop(host);
     let _ = std::fs::remove_dir_all(&base);
@@ -3351,10 +3352,12 @@ fn an_image_rewritten_with_its_size_and_mtime_gets_a_new_key() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// #1294: an `export` of the same job in the same directory rewrites the
-/// output files the resident engine's checkpoints hold (the PDF compressed,
-/// the log). The next compile must not restore on top of them: its PDF and
-/// log must be the ones the same compiles give without the export.
+/// #1294: an `export` of the same job in the same directory must leave the
+/// next compile's PDF and log as the same compiles give without the export.
+/// #2700: the export runs in `<out>.export`, a copy of the output
+/// directory, and leaves the files the resident engine's checkpoints hold
+/// alone, so the next compile is still incremental (it was a cold one from
+/// page 1: 23 s for one character in a 1152-page book).
 #[test]
 fn an_export_in_the_same_directory_leaves_the_next_compile_exact() {
     if find_texlive_bin().is_none() {
@@ -3406,10 +3409,27 @@ fn an_export_in_the_same_directory_leaves_the_next_compile_exact() {
             let mut r = CompileRequest::new(id, proj.to_str().unwrap(), main);
             r.output_dir = Some(out.to_str().unwrap().into());
             r.export = true;
+            let before: Vec<Vec<u8>> = ["main.pdf", "main.log", "main.aux"]
+                .iter()
+                .map(|f| std::fs::read(out.join(f)).unwrap())
+                .collect();
             let o = compile(&mut c, &mut view, &r);
             assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
-            let pdf = std::fs::read(out.join("main.pdf")).unwrap();
+            let staged = base.join("out.export/main.pdf");
+            assert_eq!(
+                o.done.str_field("pdf"),
+                Some(staged.to_str().unwrap()),
+                "{}",
+                o.done
+            );
+            let pdf = std::fs::read(&staged).unwrap();
             assert!(pdf.windows(12).any(|w| w == b"/FlateDecode"));
+            for (f, b) in ["main.pdf", "main.log", "main.aux"].iter().zip(&before) {
+                assert!(
+                    &std::fs::read(out.join(f)).unwrap() == b,
+                    "the export wrote {f} in the output directory"
+                );
+            }
         }
         id += 1;
         let mut r = req(id, &proj, &out, main);
@@ -3431,6 +3451,17 @@ fn an_export_in_the_same_directory_leaves_the_next_compile_exact() {
     let (pdf2, log2, done2) = run(true);
     assert_eq!(done1.str_field("status"), Some("ok"), "{done1}");
     assert_eq!(done2.str_field("status"), Some("ok"), "{done2}");
+    assert_ne!(done1.str_field("mode"), Some("cold"), "{done1}");
+    assert_eq!(
+        done2.str_field("mode"),
+        done1.str_field("mode"),
+        "the compile after an export restarts as it would without one\n{done1}\n{done2}"
+    );
+    assert_eq!(
+        done2.get("restart_page"),
+        done1.get("restart_page"),
+        "{done1}\n{done2}"
+    );
     assert!(
         pdf1 == pdf2,
         "the preview PDF after an export differs\n{done1}\n{done2}"

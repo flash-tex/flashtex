@@ -47,9 +47,9 @@ extension ShellModel {
 
     /// Selects `ns` in the active document (the same `Selection` token the
     /// preview click uses, so the editor scrolls to it and keeps the keyboard).
-    func selectInEditor(_ ns: NSRange, path: String? = nil) {
+    func selectInEditor(_ ns: NSRange, path: String? = nil, selects: Bool = false) {
         if let path, path != activePath, case .refused(let why) = project.switchDocument(to: path) { navigationNote = why; return }
-        selection = .init(path: activePath, nsRange: ns, token: (selection?.token ?? 0) + 1)
+        selection = .init(path: activePath, nsRange: ns, token: (selection?.token ?? 0) + 1, selects: selects)
         caretUTF16 = ns.location
         caretLengthUTF16 = ns.length
     }
@@ -65,7 +65,7 @@ extension ShellModel {
             return
         }
         let whole = pair.whole(limit: text.length)
-        selectInEditor(whole)
+        selectInEditor(whole, selects: true)
         let lines = SourceEditorView.lineColumn(text: activeText, utf16: whole.location)?.line ?? 0
         let end = SourceEditorView.lineColumn(text: activeText, utf16: max(whole.location, NSMaxRange(whole) - 1))?.line ?? lines
         navigationNote = "Selected \\begin{\(pair.name)}…\\end{\(pair.name)}" + (pair.end == nil ? " (unclosed)" : "") + " (lines \(lines)–\(end))."
@@ -132,7 +132,7 @@ extension ShellModel {
 
     // MARK: rename symbol
 
-    /// ⌥⇧R: the symbol under the caret becomes the rename sheet's subject.
+    /// ⌘⇧R: the symbol under the caret becomes the rename sheet's subject.
     func presentRenameSymbol() {
         let text = activeText as NSString
         guard let symbol = EditorNavigation.symbol(at: min(caretUTF16, text.length), in: text) else {
@@ -218,7 +218,10 @@ extension ShellModel {
             let text = documents[i].text as NSString
             if doc.path == activePath {
                 guard let g = doc.grouped(in: text), pendingEdit == nil else { continue }
-                pendingEdit = .init(path: activePath, nsRange: g.range, text: g.text, token: nextEditToken(), revision: editorRevision)
+                // The caret stays where it was, moved by the renames before it
+                // (#2726: the edit's whole span was left selected).
+                pendingEdit = .init(path: activePath, nsRange: g.range, text: g.text, token: nextEditToken(), revision: editorRevision,
+                                    caretAfter: doc.caretAfter(caretUTF16))
                 applied += 1
             } else if let new = doc.applied(to: text) {
                 documents[i].text = new // an open non-active buffer (the next compile sends it)
@@ -256,12 +259,37 @@ extension ShellModel {
             if let hit = definition(ofCommand: name, environment: true) { reveal(hit) }
             else if let hit = packageDefinition(ofCommand: name, environment: true) { goToPackageDefinition(hit) } // ShellModel+PackageNavigation.swift
             else { goToMatching() }
-        case .label?, .citation?: goToMatching()
+        case .label?: goToMatching()
+        case .citation(let key)?: goToCitation(key)
         case .file(let path, _)?:
             Task { @MainActor [weak self] in
                 await self?.openAndSwitch(path, role: .opened) { self?.navigationNote = $0 }
             }
         case nil: navigationNote = "Caret is not on a command, reference or file."
+        }
+    }
+
+    /// ⌃⌘J on a `\cite` key: its entry in the project's bibliography
+    /// (`@article{key,`), the `.bib` opening as a tab (#2756: citations had
+    /// no route at all).
+    func goToCitation(_ key: String) {
+        guard let entry = BibScanner.entries(for: bibliographySources()).first(where: { $0.key == key }) else {
+            navigationNote = "No entry \(key) in the project's bibliography files."
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let opened = await self.openAndSwitch(entry.path, role: .opened) { self.navigationNote = $0 }
+            guard opened, self.activePath == entry.path else { return }
+            let ns = self.activeText as NSString
+            let pattern = "@[A-Za-z]+\\s*[{(]\\s*" + NSRegularExpression.escapedPattern(for: key) + "\\s*,"
+            guard let m = try? NSRegularExpression(pattern: pattern).firstMatch(in: self.activeText, range: NSRange(location: 0, length: ns.length)) else {
+                self.navigationNote = "\(entry.path) no longer has the entry \(key)."
+                return
+            }
+            self.selectInEditor(m.range)
+            let line = SourceEditorView.lineColumn(text: self.activeText, utf16: m.range.location)?.line ?? 0
+            self.navigationNote = "Bibliography entry \(key) at line \(line) in \(entry.path)."
         }
     }
 

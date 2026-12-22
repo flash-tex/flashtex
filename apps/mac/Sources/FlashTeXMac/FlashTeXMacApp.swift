@@ -393,8 +393,8 @@ struct ProjectCommands: Commands {
             Button("Submit Sample Capture…") { model.submitSampleCapturePanel() }
                 .keyboardShortcut("u", modifiers: [.command, .shift])
                 .disabled(!model.bridgeAttached)
-            Button("Convert Capture") { model.convertLatestCapture() }
-                .keyboardShortcut("g", modifiers: [.command, .shift])
+            Button("Convert Capture") { model.convertLatestCapture() } // ⌘G / ⌘⇧G are Find Next / Previous (EditorFind.swift)
+                .keyboardShortcut("g", modifiers: [.command, .option])
                 .disabled(model.latestConvertibleCapture == nil)
             Button("Retry Bridge Receipt") { model.retryBridgeReceipt() }
                 .disabled(model.bridge?.pendingTransaction == nil)
@@ -431,7 +431,7 @@ struct ProjectCommands: Commands {
             Button("Save") { model.saveTexInteractive() }
                 .keyboardShortcut("s")
             Button("Resolve On-Disk Conflict…") { model.resolveConflictPanel() }
-                .disabled(model.files.conflict == nil)
+                .disabled(!model.canResolveDiskConflict) // the entry's conflict or the active member's
             Button("Reload From Disk…") { model.reloadFromDiskInteractive() }
                 .disabled(model.documentURL == nil)
             Button("Restore Unsaved Snapshot…") { model.restoreDirtySnapshotsInteractive() } // DirtySnapshots.swift
