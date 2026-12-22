@@ -1,0 +1,10 @@
+\documentclass{article}
+\usepackage[T1]{fontenc}
+\usepackage[automake,acronym]{glossaries}
+\makeglossaries
+\newglossaryentry{latex}{name=\LaTeX,description={a document preparation system}}
+\newacronym{pdf}{PDF}{Portable Document Format}
+\begin{document}
+\Gls{latex} writes a \gls{pdf}. The \gls{pdf} is portable.
+\printglossaries
+\end{document}
