@@ -593,6 +593,14 @@ private struct StatusBreadcrumb: View {
     @Environment(ShellModel.self) var model
     @State private var items: [DocumentOutline.Item] = []
     @State private var chain: [DocumentOutline.Item] = []
+    /// The first scan starts at once; every later one waits until no key
+    /// has come for 150 ms. (Not `items.isEmpty`, nor a scan having landed:
+    /// a document with no outline items, or one whose scan outlasts a chrome
+    /// refresh, was rescanned whole off the main thread at every chrome
+    /// refresh while typing, each scan keeping its text alive, so the key
+    /// that would have reused that buffer copied the text instead,
+    /// EditorTextShadow.Spares.)
+    @State private var scanStarted = false
 
     var body: some View {
         let _ = ViewBodyProbe.note("StatusBreadcrumb") // KeystrokeInvalidationTests
@@ -622,8 +630,16 @@ private struct StatusBreadcrumb: View {
         // zero-size children (IsolatedTask.swift), so a keystroke re-evaluates
         // those, not the breadcrumb or the status bar around it.
         .background(IsolatedTask(id: { "\(model.activePath)@\(model.chrome.editorRevision)" }) { _ in
-            if !items.isEmpty { try? await Task.sleep(for: .milliseconds(150)) }
+            if scanStarted {
+                let revision = model.editorRevision
+                try? await Task.sleep(for: .milliseconds(150))
+                // A key came meanwhile: the buffer has not settled. (The
+                // chrome's revision is throttled, 100 ms, so it may not have
+                // restarted this task yet; the refresh that key schedules will.)
+                guard model.editorRevision == revision else { return }
+            }
             guard !Task.isCancelled else { return }
+            if !scanStarted { scanStarted = true }
             let scanned = await DocumentOutline.scanOffMain(model.activeText)
             guard !Task.isCancelled else { return }
             items = scanned

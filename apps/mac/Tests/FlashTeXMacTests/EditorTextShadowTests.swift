@@ -141,10 +141,14 @@ final class EditorTextShadowTests: XCTestCase {
     /// The same in the hosted editor (real NSTextView, real ShellModel): a
     /// 1 MB book, 30 keystrokes; the model's text is the view's after each,
     /// and the shadow copied the whole text for at most half of them: the
-    /// first keys, and any key whose oldest kept text something still holds.
-    /// One holder keeps a text about as long as the spares last, so about
-    /// one key in four copies after the first five (12 or 13 of 30 in a
-    /// debug build on mac-m5pro-kabir; 30 of 30 when no key was in place).
+    /// first keys, and any key whose oldest kept text something still holds
+    /// (30 of 30 when no key was in place). Two holders kept texts for a
+    /// time, not a number of keys, so the count varied from run to run
+    /// (12 or 13 of 30 on mac-m5pro-kabir; 8, 14, 16 and 18 on CI
+    /// runners): the word count's debounce captured the texts
+    /// at every chrome refresh and kept them 300 ms, and the breadcrumb
+    /// rescanned a document with no outline items off the main thread at
+    /// every chrome refresh. Both now read the text once typing pauses.
     func testTypingInTheHostedEditorCopiesTheTextForFewKeys() async throws {
         SourceEditorView.Coordinator.verifyShadow = true
         var s = "\\documentclass{article}\n\\begin{document}\n"
