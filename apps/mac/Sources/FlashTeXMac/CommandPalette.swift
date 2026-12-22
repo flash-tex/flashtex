@@ -31,8 +31,15 @@ enum CommandPaletteModel {
     /// Title matches rank first, then menu-item matches, then the rest, each
     /// group keeping table order; the empty query lists everything.
     static func rows(matching query: String) -> [Row] {
+        rankedRows(matching: query).map(\.row)
+    }
+
+    /// `rows(matching:)` with each row's rank: 0 every term in the title, 1
+    /// in the menu item, 2 in the menu or a shortcut, 3 in the description
+    /// (the worst-placed term's). The empty query ranks everything 0.
+    static func rankedRows(matching query: String) -> [(row: Row, rank: Int)] {
         let terms = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-        guard !terms.isEmpty else { return all }
+        guard !terms.isEmpty else { return all.map { ($0, 0) } }
         func rank(_ r: Row) -> Int? {
             let title = r.entry.title.lowercased()
             let item = r.entry.menuItem?.lowercased() ?? ""
@@ -58,7 +65,7 @@ enum CommandPaletteModel {
             return worst
         }
         let ranked = all.enumerated().compactMap { i, r in rank(r).map { (rank: $0, index: i, row: r) } }
-        return ranked.sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }.map(\.row)
+        return ranked.sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }.map { ($0.row, $0.rank) }
     }
 
     /// A leading-colon line jump (`:42`, `:42:7`, `:+5` / `:-5`). Nil when the
@@ -176,6 +183,34 @@ enum CommandPaletteModel {
 /// project-index metadata and the accessibility command table.
 enum PaletteScope: String, CaseIterable {
     case all = "All", files = "Files", sections = "Sections", labels = "Labels", citations = "Citations", commands = "Commands"
+}
+
+extension PaletteEntry {
+    /// The entries matching `query`, best first. Commands keep their own
+    /// ranking (`CommandPaletteModel.rankedRows`: title 0 … description 3);
+    /// every command used to rank 2, so table order decided and "vim" put
+    /// Re-indent Lines (a description hit) above Toggle Vim keybindings
+    /// (#2742). Everything else matches on title + context, title first.
+    /// The commands are ranked once per query, not once per entry.
+    static func filter(_ entries: [PaletteEntry], query: String) -> [PaletteEntry] {
+        let terms = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !terms.isEmpty else { return entries }
+        var commandRank: [AccessibilityCommand: Int] = [:]
+        for (row, rank) in CommandPaletteModel.rankedRows(matching: query) { commandRank[row.id] = rank }
+        func rank(_ e: PaletteEntry) -> Int? {
+            if case .command(let command) = e.payload { return commandRank[command] }
+            let title = e.title.lowercased(), context = e.context.lowercased()
+            var best = 3
+            for t in terms {
+                if title.contains(t) { best = min(best, title.hasPrefix(t) ? 0 : 1) }
+                else if context.contains(t) { best = min(best, 3) }
+                else { return nil }
+            }
+            return best
+        }
+        return entries.enumerated().compactMap { i, e in rank(e).map { (rank: $0, index: i, entry: e) } }
+            .sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }.map(\.entry)
+    }
 }
 
 struct PaletteEntry: Identifiable, Equatable {
@@ -341,27 +376,7 @@ struct CommandPalette: View {
             return [PaletteEntry(id: "goto:\(jump)", title: preview,
                                  context: "⏎ jumps · esc closes", payload: .lineJump)]
         }
-        let entries = allEntries()
-        let terms = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-        guard !terms.isEmpty else { return entries }
-        // Commands keep their own richer ranking (menus, shortcuts,
-        // descriptions); everything else matches on title + context, title
-        // matches first.
-        func rank(_ e: PaletteEntry) -> Int? {
-            if case .command(let command) = e.payload {
-                return CommandPaletteModel.rows(matching: query).contains { $0.id == command } ? 2 : nil
-            }
-            let title = e.title.lowercased(), context = e.context.lowercased()
-            var best = 3
-            for t in terms {
-                if title.contains(t) { best = min(best, title.hasPrefix(t) ? 0 : 1) }
-                else if context.contains(t) { best = min(best, 3) }
-                else { return nil }
-            }
-            return best
-        }
-        return entries.enumerated().compactMap { i, e in rank(e).map { (rank: $0, index: i, entry: e) } }
-            .sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }.map(\.entry)
+        return PaletteEntry.filter(allEntries(), query: query)
     }
 
     private func hint(_ key: String, _ what: String) -> some View {

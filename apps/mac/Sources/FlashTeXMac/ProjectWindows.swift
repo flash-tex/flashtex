@@ -200,24 +200,34 @@ final class ProjectWindows {
     }
 
     /// Whether window `id` may close (#2812; ⌘W on the last tab, the close
-    /// button): an untitled buffer with unsaved text asks Save / Don't Save
-    /// / Cancel first, as quitting does (`AppDelegate.askBeforeQuitting`).
-    /// Named files need no question: their edits reach disk. Closing asked
-    /// nothing before, and the typed text was gone.
+    /// button): unsaved text asks Save / Don't Save / Cancel first, as
+    /// quitting does (`AppDelegate.askBeforeQuitting`). Closing asked
+    /// nothing before, and an untitled buffer's typed text was gone.
+    ///
+    /// A named file's edits reach disk by autosave, so a pending pass runs
+    /// now, before the window and its model (and the pass's timer, which
+    /// holds the model weakly) go; with nothing left unsaved nothing is
+    /// asked. What autosave could not write (autosave off, a disk conflict
+    /// pausing it, a refused save) is asked about like an untitled buffer's
+    /// text; Don't Save keeps it as a dirty snapshot, as quitting does.
     func shouldClose(_ id: ProjectWindowID, ask: (ShellModel) -> AppDelegate.QuitAnswer = AppDelegate.askBeforeQuitting) -> Bool {
-        guard !terminating, let model = entries.first(where: { $0.id == id })?.model, model.documentURL == nil else { return true }
+        guard !terminating, let model = entries.first(where: { $0.id == id })?.model else { return true }
+        if model.documentURL != nil { model.flushPendingAutosave() }
+        guard AppDelegate.quitNeedsAsking(model) else { return true }
         switch ask(model) {
         case .goOn: return true
         case .discard:
             model.cancelPendingAutosave()
-            model.discardUntitledDraft() // on purpose: nothing offers it again
+            if model.documentURL == nil {
+                model.discardUntitledDraft() // on purpose: nothing offers it again
+            } else {
+                model.preserveDirtyBuffers(reason: "window closed without saving") // File › Restore Unsaved Snapshot…
+            }
             return true
         case .cancel: return false
         }
     }
 
-    /// Window `id` closed: its model (and so its engine session and host) is
-    /// let go. While the app quits the list is kept as it was, for the next launch.
     /// ⌘W in window `id` (ProjectWindowAccessor's key monitor): closes the
     /// active tab when it can be closed, as in Xcode, VS Code and TeXstudio
     /// (#2719: ⌘W always closed the whole window, and a reopen brought back
@@ -226,6 +236,8 @@ final class ProjectWindows {
         entries.first(where: { $0.id == id })?.model.closeActiveTab() ?? false
     }
 
+    /// Window `id` closed: its model (and so its engine session and host) is
+    /// let go. While the app quits the list is kept as it was, for the next launch.
     func closed(_ id: ProjectWindowID) {
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
         // Its host ends now and its project copy is released for a later
@@ -339,7 +351,7 @@ final class ProjectWindows {
         model.windows = self
         let outcome = model.openTex(at: file)
         guard outcome == .opened else {
-            requester?.captureNote = model.captureNote
+            noteOpenFailure(model.captureNote, requester: requester)
             return (.failed(outcome), nil)
         }
         let id = ProjectWindowID()
@@ -349,6 +361,19 @@ final class ProjectWindows {
         return (.openedNew(id), model)
     }
 
+    /// Why the last open failed, as shown.
+    @ObservationIgnored private(set) var lastOpenFailure: String?
+
+    /// A failed open says why in the window that asked, else in the front
+    /// window: a file from outside (Finder, `open -a`) has no requester when
+    /// every window holds a project, and its failure (a Latin-1 file, not
+    /// UTF-8) went only to the log, so nothing at all happened (#2752).
+    private func noteOpenFailure(_ note: String?, requester: ShellModel?) {
+        let note = note ?? "Could not open the file."
+        lastOpenFailure = note
+        (requester ?? frontmost ?? placeholder).captureNote = note
+    }
+
     /// `url`, or for a folder the entry its manifest names (ProjectManifest.swift).
     private func resolve(_ url: URL, with requester: ShellModel?) -> URL? {
         var isDirectory: ObjCBool = false
@@ -356,7 +381,7 @@ final class ProjectWindows {
         switch (requester ?? placeholder).manifest.resolveEntry(in: url) {
         case .success(let entry): return entry
         case .failure(let f):
-            requester?.captureNote = "Could not open \(url.lastPathComponent): \(f.why)"
+            noteOpenFailure("Could not open \(url.lastPathComponent): \(f.why)", requester: requester)
             return nil
         }
     }
@@ -548,8 +573,19 @@ struct ProjectWindowRoot: View {
 }
 
 extension ShellModel {
-    /// The window's title: the entry file's name, or "Untitled".
-    var windowTitle: String { documentURL?.lastPathComponent ?? UntitledDocument.title }
+    /// The window's title: the entry file's name and its project folder,
+    /// "main.tex — thesis" (#2794), or "Untitled". Most projects call their
+    /// entry `main.tex`, so the file name alone left the Window menu, the
+    /// merged windows' tab bar, Mission Control and ⌘` with several windows
+    /// of the same name.
+    var windowTitle: String { Self.windowTitle(for: documentURL) }
+
+    static func windowTitle(for url: URL?) -> String {
+        guard let url else { return UntitledDocument.title }
+        let folder = url.deletingLastPathComponent().lastPathComponent
+        guard !folder.isEmpty, folder != "/" else { return url.lastPathComponent }
+        return "\(url.lastPathComponent) — \(folder)"
+    }
 }
 
 /// Tells `ProjectWindows` about the window's AppKit side: the `NSWindow`

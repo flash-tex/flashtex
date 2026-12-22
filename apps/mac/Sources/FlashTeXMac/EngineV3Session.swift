@@ -202,7 +202,7 @@ final class EngineV3Session {
     private(set) var trustOtherCount = 0
     /// A new project's trust is decided after its first walk (the copy's
     /// sync); until then its COMPILEs send shell escape off.
-    @ObservationIgnored private var trustPending = false
+    @ObservationIgnored private(set) var trustPending = false
     /// The project folder's file set (EngineV3ProjectWatcher): a change makes
     /// the next compile, an edit's included, walk the project and decide
     /// trust again first, so `external_tools`/shell escape never apply to a
@@ -381,6 +381,8 @@ final class EngineV3Session {
     @ObservationIgnored private var fastAnchors: [String: EngineV3Edits.Anchors] = [:]
     @ObservationIgnored private var fastCheck: [String: (offset: Int, bytes: [UInt8])] = [:]
     @ObservationIgnored private var project: EngineV3Mirror?
+    /// The project copy the host compiles in (tests).
+    var projectCopyRoot: URL? { project?.root }
     /// The page the view shows (sent as `viewport`).
     @ObservationIgnored var visiblePage = 0
     /// A reopen's stored page to scroll to (`EngineV3Snapshot.visiblePage`),
@@ -413,7 +415,7 @@ final class EngineV3Session {
     /// Bumped by every host launch and by `stop()`: an event or a HELLO
     /// exchange started for an earlier host (replaced, or stopped) carries
     /// an older number and is dropped (`hostEvent`, `connect`).
-    @ObservationIgnored private var hostGeneration = 0
+    @ObservationIgnored private(set) var hostGeneration = 0
     /// `FLASHTEX_V3_FAST_EDITS=0` turns the text-storage fast path off (A/B).
     @ObservationIgnored let fastEdits = ProcessInfo.processInfo.environment["FLASHTEX_V3_FAST_EDITS"] != "0"
     @ObservationIgnored let logDone = ProcessInfo.processInfo.environment["FLASHTEX_V3_LOG_DONE"] == "1"
@@ -816,6 +818,7 @@ final class EngineV3Session {
     var explicitCompileOut: Bool { explicitID.map { $0 > lastDoneID } ?? false }
 
     func checkStall(nowNs: UInt64 = MonotonicClock.nowNs()) {
+        checkUserStop(nowNs: nowNs)
         let long = compiling && unanswered.values.min().map { Double(nowNs &- $0) / 1e9 > 2 } == true
         if compileRunningLong != long { compileRunningLong = long }
         guard connection != nil else { return }
@@ -829,11 +832,53 @@ final class EngineV3Session {
                            firstError: "TeX did not finish: no output for \(s) (an endless loop?). The compile was stopped; ⌘B compiles again with a \(EngineV3StallBound.describe(EngineV3StallBound.seconds(explicit: true))) limit.")
     }
 
-    /// Stop Compile (the pane's button, Compile ▸ Stop Compile, ⌘.): the user ends a compile that runs too long.
+    static let userStoppedNote = "stopped · ⌘B to compile again"
+    /// The newest compile a Stop Compile cancelled, while its `DONE` is out.
+    @ObservationIgnored private var userStoppedID: Int?
+
+    /// Stop Compile (the pane's button, Compile ▸ Stop Compile, ⌘.): the user
+    /// ends a compile that runs too long. It is cancelled in the host, which
+    /// keeps its checkpoints, so the next edit is incremental again (#2755:
+    /// stopping the host made the next edit of a 1,152-page book a cold
+    /// double run, 44.5 s instead of 16 s). The preview shows it stopped at
+    /// once. A cancelled run finishes its page first; one that stays silent
+    /// (no page, no heartbeat) for `stopSilenceSeconds`, such as an endless
+    /// loop, stops the host as before (`checkStall`).
     func stopCompile() {
         guard compiling else { return }
         log("compile stopped by the user")
-        stopRunningCompile(statusNote: "stopped · ⌘B to compile again", firstError: nil)
+        guard let c = connection, let newest = unanswered.keys.max() else {
+            stopRunningCompile(statusNote: Self.userStoppedNote, firstError: nil)
+            return
+        }
+        let ids = unanswered.keys.sorted()
+        Self.sendQueue.async { for id in ids { try? c.cancel(id: id) } } // after the COMPILEs queued before
+        userStoppedID = newest
+        compiling = false
+        compileRunningLong = false
+        explicitID = nil
+        statusNote = Self.userStoppedNote
+        firstError = nil
+        heldDuringExport = false
+        finishExport(.failure(.failed("the compile was stopped"))) // an export waiting for this compile must not hang
+    }
+
+    /// How long a stopped compile may stay silent before the host is stopped.
+    static var stopSilenceSeconds: Double { EngineV3StallBound.override.map { $0 * 2 } ?? 3 }
+
+    /// A Stop Compile still waiting for its cancelled run: done when its
+    /// `DONE` came; the host stopped when the run is silent too long.
+    private func checkUserStop(nowNs: UInt64) {
+        guard let stopped = userStoppedID else { return }
+        if !unanswered.keys.contains(where: { $0 <= stopped }) { userStoppedID = nil; return }
+        guard Double(nowNs &- lastHostActivityNs) / 1e9 > Self.stopSilenceSeconds else { return }
+        userStoppedID = nil
+        let silent = EngineV3StallBound.describe(Self.stopSilenceSeconds)
+        log("the stopped compile sent nothing for \(silent): stopping the host")
+        // A compile sent since (an edit) runs on a fresh host; else the host
+        // is stopped as Stop Compile did before, and its texts wait for ⌘B.
+        if compiling { restart("the stopped compile sent nothing for \(silent)") }
+        else { stopRunningCompile(statusNote: Self.userStoppedNote, firstError: nil) }
     }
 
     /// Ends the running compile by stopping the host (TeX cannot be
@@ -849,6 +894,7 @@ final class EngineV3Session {
         explicitID = nil
         statusNote = note
         firstError = error
+        countsGeneration &+= 1 // (a DONE's recount on its way would set it again)
         heldDuringExport = false
         finishExport(.failure(.failed("the compile was stopped"))) // an export waiting for this compile must not hang
         connection?.bye()
@@ -1130,9 +1176,14 @@ final class EngineV3Session {
     private(set) var outputClearedForSession = 0
 
     /// The fast path sends only to a host confined exactly as `model`'s
-    /// project needs (the race of a keystroke right after a session starts).
+    /// project needs (the race of a keystroke right after a session starts),
+    /// and only with trust decided: a pending decision (the project's file
+    /// set changed) is made by the walk the slow path starts, whose compile
+    /// sends the typed text. The fast path skipped it and sent every key
+    /// with external tools off, so makeindex and bibtex stopped until ⌘B
+    /// (#2763).
     func fastPathAllowed(model: ShellModel) -> Bool {
-        guard let host else { return false }
+        guard !trustPending, let host else { return false }
         return host.confineRoots == Self.confineRoots(model)
     }
 
@@ -1544,6 +1595,7 @@ final class EngineV3Session {
             lastSentID = req.id
             if req.externalTools == "auto" { lastToolsAutoID = req.id }
             if !compiling { compiling = true }
+            if statusNote == Self.userStoppedNote { statusNote = "" } // compiling again, not stopped (#2755)
             if keystrokeNs != nil { view?.keystroke() }
             if let keystrokeNs { latency.sent(compile: req.id, keystrokeNs: keystrokeNs, editNs: editNs, path: path, at: MonotonicClock.nowNs()) }
         }
@@ -1599,7 +1651,7 @@ final class EngineV3Session {
             if model.engineV3ResultStatus != nil { model.engineV3ResultStatus = nil } // another project: no "failed" of the last one's
             dropPages(); layoutRevision &+= 1
             staleChangedNow()
-            statusNote = ""; firstError = nil
+            statusNote = ""; firstError = nil; countsGeneration &+= 1
             showSnapshot(model: model) // this project's stored pages, if still valid
             trustPending = true // decided by the walk below
             projectWatcher = projectRoot.flatMap { root in
@@ -1654,6 +1706,19 @@ final class EngineV3Session {
             return
         }
         heldForManifest = false
+        // Documents no longer open (a closed tab): their file in the copy
+        // links to the disk again (on the send queue, before this COMPILE and
+        // before any reopen's first-sight write), and their sent text is
+        // forgotten, so a reopen sends the editor's text whole (#2738).
+        let open = Set(docs.map(\.path))
+        let closed = sentTexts.keys.filter { !open.contains($0) }
+        if !closed.isEmpty {
+            for path in closed {
+                sentTexts[path] = nil; hostBytes[path] = nil; fastAnchors[path] = nil; fastCheck[path] = nil
+                fastPending.remove(path)
+            }
+            Self.sendQueue.async { for path in closed { project.relink(path) } }
+        }
         var req = request(model: model)
         for doc in docs {
             if fastPending.contains(doc.path) { continue } // the fast path holds it; the model's copy is behind
@@ -1820,8 +1885,9 @@ final class EngineV3Session {
                 } else {
                     self.finishExport(.failure(.failed("the engine wrote no PDF (status \(status))\(self.firstError.map { ": " + $0 } ?? "")")))
                 }
-                // The export wrote the preview's PDF path (same output directory and
-                // job name): pages drawn from the PDF take theirs from the new file.
+                // The exported PDF holds the preview's pages (it runs in a copy of the
+                // output directory, `<out>.export`, #2700): pages drawn from a PDF can
+                // take theirs from it.
                 self.loadFallbacks(pdf: pdf, data: data)
                 self.sendHeld()
             }
@@ -2063,6 +2129,7 @@ final class EngineV3Session {
     /// page that arrived in it (a page past the laid-out ones used to lay out
     /// all of them: O(pages²) over a cold compile).
     func flushEvents() {
+        if pendingWarnings > 0 { warningCount += pendingWarnings; pendingWarnings = 0 }
         // The tools' rows changed in this drain: the Problems list (thousands
         // of rows in a long book) follows once, not once per TOOL frame.
         if problemsOwed, let model { publishProblems(model: model) }
@@ -2098,6 +2165,7 @@ final class EngineV3Session {
                 newestClientStartedID = max(newestClientStartedID, id)
                 if let cycle = toolsCycleID, id > cycle { toolsCycleID = nil }
             }
+            countsGeneration &+= 1; pendingWarnings = 0 // (a DONE's recount still on its way is the last run's)
             if errorCount != 0 { errorCount = 0 }
             if warningCount != 0 { warningCount = 0 }
             if firstError != nil { firstError = nil }
@@ -2182,7 +2250,7 @@ final class EngineV3Session {
             diags.append(d)
             if EngineV3ErrorPolicy.isFatal(d) { compileFatal = true }
             // (an error can change how the ones before it read: recount, bounded: `recountSoon`)
-            if d.severity == "error" { recountSoon() } else if d.severity == "warning" { warningCount += 1 }
+            if d.severity == "error" { recountSoon() } else if d.severity == "warning" { pendingWarnings += 1 }
         case .diagnostic(let j) where j["source"]?.string != nil:
             toolDiagnostics.append(j) // bibtex/biber/makeindex (3.2), published at the tool's done
         case .diagnostic(let j):
@@ -2190,7 +2258,7 @@ final class EngineV3Session {
             if j["severity"]?.string == "error" {
                 if EngineV3ErrorPolicy.isFatal(message: j["message"]?.string ?? "") { compileFatal = true }
                 recountSoon()
-            } else { warningCount += 1 }
+            } else { pendingWarnings += 1 }
         case .exportDone(let j):
             exportDone(j)
         case .done(let j, let compileID):
@@ -2211,7 +2279,12 @@ final class EngineV3Session {
             }
             if status != "cancelled" {
                 let made = j["pages"]?.int.map { Int(min(max($0, 0), Int64(Self.maxPages))) } // (bounded: `setCount`)
-                MainThreadProbe.time("v3.done.recount") { recount() }
+                // A long list (a book's thousands of warnings, sent again by
+                // every run) is counted off main (`recountOffMain`); the
+                // status line's "recovered" follows its counts.
+                let offMain = (diags.isEmpty ? diagnostics.count : diags.count) > Self.recountAtOnce
+                if !offMain { MainThreadProbe.time("v3.done.recount") { recount() } }
+                doneNote = nil
                 if compileFatal, let n = made, n < pageCount {
                     // TeX stopped (EngineV3ErrorPolicy): the pages it made
                     // before the stop are current, the last good ones after
@@ -2229,8 +2302,16 @@ final class EngineV3Session {
                         markStale([])
                     }
                     // Best effort: TeX recovered from every error it reported.
-                    let shown = status == "error" && errorCount == 0 ? "recovered" : status
-                    statusNote = "\(shown) · \(j["mode"]?.string ?? "") · \(pageCount) page\(pageCount == 1 ? "" : "s") · \(String(format: "%.0f", j["elapsed_ms"]?.double ?? 0)) ms"
+                    let pages = pageCount, mode = j["mode"]?.string ?? "", ms = String(format: "%.0f", j["elapsed_ms"]?.double ?? 0)
+                    func note(errors: Int) -> String {
+                        let shown = status == "error" && errors == 0 ? "recovered" : status
+                        return "\(shown) · \(mode) · \(pages) page\(pages == 1 ? "" : "s") · \(ms) ms"
+                    }
+                    let set = note(errors: errorCount)
+                    statusNote = set
+                    if offMain, status == "error" {
+                        doneNote = (set, note)
+                    }
                 }
                 // The Problems line (gap B8): a compile that wrote no page, or
                 // stopped on a fatal error, keeps the last ones.
@@ -2239,9 +2320,14 @@ final class EngineV3Session {
                 // A package that needs XeTeX or LuaTeX stopped it (fontspec, unicode-math,
                 // xeCJK, \RequireXeTeX): unless its mode is set, the document moves to
                 // Unicode mode, visibly (UnicodeFonts.swift; the preamble scan missed it).
-                if status != "ok", let model,
-                   let need = MainThreadProbe.time("v3.done.unicode", { diags.lazy.compactMap(UnicodeFonts.need(in:)).first
-                       ?? diagnostics.lazy.compactMap({ UnicodeFonts.need(message: $0["message"]?.string ?? "", detail: $0["detail"]?.string) }).first }) {
+                if offMain {
+                    recountOffMain(unicode: status != "ok") { s in
+                        // the status line set at this DONE, unless something replaced it since
+                        if let d = s.doneNote, s.statusNote == d.set { s.statusNote = d.note(s.errorCount) }
+                        s.doneNote = nil
+                    }
+                } else if status != "ok", let model,
+                   let need = MainThreadProbe.time("v3.done.unicode", { Self.unicodeNeed(diags: diags, diagnostics: diagnostics) }) {
                     model.engineV3NeedsUnicodeFonts(need)
                 }
                 if compileFatal, compileID != auxRecoveryID, let model { recoverFromPoisonedAuxiliaryFiles(model: model) }
@@ -2733,7 +2819,7 @@ final class EngineV3Session {
     @ObservationIgnored private var recountScheduled = false
     @ObservationIgnored private var lastRecountNs: UInt64 = 0
     @ObservationIgnored private var lastRecountEndNs: UInt64 = 0
-    /// Diagnostics the counts have walked (tests: the cost of a run's DIAGs).
+    /// Diagnostics the counts have walked on main (tests: the cost of a run's DIAGs).
     @ObservationIgnored private(set) var recountVisits = 0
 
     /// The pane's counts and first error from the compile's diagnostics so
@@ -2748,37 +2834,104 @@ final class EngineV3Session {
             recountOwed = false
         }
         recountVisits &+= diags.isEmpty ? diagnostics.count : diags.count
-        var e = 0, w = 0
-        var first: String?
+        countsGeneration &+= 1 // (a DONE's recount still on its way is older)
+        apply(Self.counts(diags: diags, diagnostics: diagnostics, mode: errorMode))
+    }
+
+    /// What `recount` sets.
+    struct Counts: Sendable {
+        var errors = 0, warnings = 0
+        var firstError: String?
+        /// The package that needs XeTeX or LuaTeX (UnicodeFonts.swift), when asked for.
+        var unicodeNeed: UnicodeFontsNeed?
+    }
+
+    private func apply(_ c: Counts) {
+        pendingWarnings = 0
+        if errorCount != c.errors { errorCount = c.errors }
+        if warningCount != c.warnings { warningCount = c.warnings }
+        if firstError != c.firstError { firstError = c.firstError }
+    }
+
+    /// The counts of `diags` (diag-v1), else of `diagnostics`, under `mode`.
+    nonisolated static func counts(diags: [DL3Diag], diagnostics: [DL3JSON], mode: EngineV3ErrorPolicy.Mode) -> Counts {
+        var c = Counts()
         if !diags.isEmpty {
-            let kept = EngineV3ErrorPolicy.keptErrors(diags.map(Self.policyItem), mode: errorMode)
+            let kept = EngineV3ErrorPolicy.keptErrors(diags.map(Self.policyItem), mode: mode)
             let folds = EngineV3DiagPresent.folds(diags, kept: kept) // as the Problems rows count them
             for (i, d) in diags.enumerated() where folds[i] == nil {
                 if d.severity == "error", kept.contains(i) {
-                    e += 1
-                    if first == nil {
+                    c.errors += 1
+                    if c.firstError == nil {
                         let at = [d.file.map { ($0 as NSString).lastPathComponent }, d.line.map(String.init), d.col.map { String($0 + 1) }].compactMap { $0 }.joined(separator: ":")
-                        first = (at.isEmpty ? "" : at + ": ") + EngineV3DiagPresent.headline(code: d.code, message: d.message)
+                        c.firstError = (at.isEmpty ? "" : at + ": ") + EngineV3DiagPresent.headline(code: d.code, message: d.message)
                     }
-                } else if d.severity == "error" || d.severity == "warning" { w += 1 }
+                } else if d.severity == "error" || d.severity == "warning" { c.warnings += 1 }
             }
         } else {
-            let kept = EngineV3ErrorPolicy.keptErrors(diagnostics.map(Self.policyItem), mode: errorMode)
+            let kept = EngineV3ErrorPolicy.keptErrors(diagnostics.map(Self.policyItem), mode: mode)
             for (i, j) in diagnostics.enumerated() {
                 if j["severity"]?.string == "error", kept.contains(i) {
-                    e += 1
-                    if first == nil {
+                    c.errors += 1
+                    if c.firstError == nil {
                         let file = j["file"]?.string.map { ($0 as NSString).lastPathComponent }
                         let at = [file, j["line"]?.int.map { String($0) }].compactMap { $0 }.joined(separator: ":")
-                        first = (at.isEmpty ? "" : at + ": ") + (j["message"]?.string ?? "error")
+                        c.firstError = (at.isEmpty ? "" : at + ": ") + (j["message"]?.string ?? "error")
                     }
-                } else { w += 1 }
+                } else { c.warnings += 1 }
             }
         }
-        if errorCount != e { errorCount = e }
-        if warningCount != w { warningCount = w }
-        if firstError != first { firstError = first }
+        return c
     }
+
+    /// The package that needs XeTeX or LuaTeX in a run's diagnostics (UnicodeFonts.swift).
+    nonisolated static func unicodeNeed(diags: [DL3Diag], diagnostics: [DL3JSON]) -> UnicodeFontsNeed? {
+        diags.lazy.compactMap(UnicodeFonts.need(in:)).first
+            ?? diagnostics.lazy.compactMap({ UnicodeFonts.need(message: $0["message"]?.string ?? "", detail: $0["detail"]?.string) }).first
+    }
+
+    /// A DONE's counts (and, for a run that did not succeed, its Unicode
+    /// scan) over a long list: made on `countsQueue`, not main. Typing in a
+    /// long book answers every key with a DONE, and these walks over its
+    /// thousands of warnings were half of main's longest turns while
+    /// typing on infdesc-x2's late page (lane app-stall, 2026-12-12). The
+    /// counts are applied unless they moved on meanwhile (a newer run, a stop,
+    /// a recount on main); `then` follows them. The Unicode need is applied
+    /// while the session runs the same project, as at DONE.
+    private func recountOffMain(unicode: Bool, then: @escaping @MainActor (EngineV3Session) -> Void) {
+        countsGeneration &+= 1
+        recountOwed = false // (a recount `recountSoon` put off would walk them again on main)
+        countsInFlight += 1
+        let generation = countsGeneration, problems = problemsGeneration, ref = EngineV3WeakRef(self)
+        let diags = diags, diagnostics = diagnostics, mode = errorMode
+        Self.countsQueue.async {
+            var c = Self.counts(diags: diags, diagnostics: diagnostics, mode: mode)
+            if unicode { c.unicodeNeed = Self.unicodeNeed(diags: diags, diagnostics: diagnostics) }
+            Self.onMain {
+                guard let s = ref.value else { return }
+                s.countsInFlight -= 1
+                if s.countsGeneration == generation {
+                    s.apply(c)
+                    then(s)
+                }
+                if let need = c.unicodeNeed, s.problemsGeneration == problems, let model = s.model { model.engineV3NeedsUnicodeFonts(need) }
+            }
+        }
+    }
+
+    nonisolated static let countsQueue = DispatchQueue(label: "flashtex.engine-v3.counts", qos: .userInitiated)
+    /// Bumped whenever the counts are set or reset: an off-main recount made before is not applied.
+    @ObservationIgnored private var countsGeneration = 0
+    /// DONE recounts on `countsQueue` not yet back (tests: `countsSettled`).
+    @ObservationIgnored private var countsInFlight = 0
+    /// No DONE's counts are still being made off main.
+    var countsSettled: Bool { countsInFlight == 0 }
+    /// Warnings counted since the last drain, added to `warningCount` at its
+    /// end (`flushEvents`): one observable change per drain, not per DIAG.
+    @ObservationIgnored private var pendingWarnings = 0
+    /// The status line a DONE set before its counts were made off main, and
+    /// how to make it again from them ("recovered" when no error is left).
+    @ObservationIgnored private var doneNote: (set: String, note: (Int) -> String)?
 
     /// Bytes of 1-based `line` in `text`, without its newline (one lookup;
     /// many: `EngineV3LineStarts`).
@@ -3678,6 +3831,24 @@ final class EngineV3Mirror: @unchecked Sendable { // only `let`s; its walks touc
     /// the quarantined files (each costs a syscall per file).
     /// Links one project-relative file into the copy (its folders created),
     /// as `sync` would; an existing entry or a path outside `source` is left alone.
+    /// A document that was open is closed (its tab's ×): its file in the
+    /// copy, the editor's text written at first sight, links to the
+    /// project's file again, so the engine reads the disk (#2738: the copy
+    /// kept the old text and outside edits, even ⌘B, never reached the
+    /// preview). Only a regular file is replaced; nothing when the project
+    /// has no such file (a new, unsaved one).
+    func relink(_ relativePath: String) {
+        guard let source else { return }
+        let fm = FileManager.default
+        let src = source.appendingPathComponent(relativePath).standardizedFileURL
+        guard src.path.hasPrefix(source.standardizedFileURL.path + "/"), fm.fileExists(atPath: src.path) else { return }
+        let dst = root.appendingPathComponent(relativePath)
+        if (try? fm.destinationOfSymbolicLink(atPath: dst.path)) != nil { return }
+        try? fm.removeItem(at: dst)
+        try? fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? fm.createSymbolicLink(at: dst, withDestinationURL: src)
+    }
+
     func link(_ relativePath: String) {
         guard let source else { return }
         let fm = FileManager.default

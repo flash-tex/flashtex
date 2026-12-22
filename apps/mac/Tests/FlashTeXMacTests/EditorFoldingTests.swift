@@ -171,9 +171,101 @@ final class EditorFoldingTests: XCTestCase {
         """ as NSString
         let store = EditorFoldStore()
         store.foldAll(in: text)
-        XCTAssertGreaterThanOrEqual(store.folds.count, 3, "section A, environment a, section B")
+        XCTAssertEqual(store.folds.count, 2, "sections A and B; environment a is inside A (#2766: Fold All folds the outermost)")
         store.unfoldAll()
         XCTAssertTrue(store.folds.isEmpty)
+    }
+
+    /// #2766: Fold All on sections holding environments garbled the editor:
+    /// gutter numbers of folded lines drawn over the next shown row, nested
+    /// fold headers drawn inside the outer fold, an empty row after each
+    /// folded environment. Each shown line must get its own row, in order,
+    /// with one label, and the next heading must be drawn whole.
+    func testFoldAllWithNestedRegionsGivesEachShownLineItsOwnRow() throws {
+        HostedWindowSupport.prepare()
+        let window = HostedWindowSupport.window(contentRect: NSRect(x: 0, y: 0, width: 600, height: 600), styleMask: [.titled])
+        let scroll = CompletingTextView.scrollable()
+        scroll.frame = window.contentView!.bounds
+        window.contentView = scroll
+        let tv = try XCTUnwrap(scroll.documentView as? CompletingTextView)
+        tv.isRichText = false
+        tv.installFolding()
+        let text = """
+        \\section*{Numbers}
+        Intro.
+        \\begin{definition}
+        A number.
+        \\end{definition}
+        \\begin{example}
+        Two.
+        \\begin{itemize}
+        \\item x
+        \\end{itemize}
+        \\end{example}
+        \\subsection*{Division of integers}
+        Text.
+        \\begin{theorem}
+        Body.
+        \\end{theorem}
+        \\subsection*{Irrational numbers}
+        More.
+        """
+        tv.string = text
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        var highlighter = SyntaxHighlighter()
+        highlighter.reset(text as NSString)
+        let gutter = LineNumberGutter(scrollView: scroll)
+        gutter.clientView = tv
+        gutter.lineTable = { highlighter }
+        scroll.verticalRulerView = gutter
+        scroll.hasVerticalRuler = true
+        scroll.rulersVisible = true
+        gutter.layoutIfNeeded(lineCount: highlighter.lineCount)
+        let ns = text as NSString
+        let lm = try XCTUnwrap(tv.layoutManager)
+
+        func check(_ what: String, line: UInt = #line) throws {
+            lm.ensureLayout(for: tv.textContainer!)
+            var shown: [(start: Int, y: CGFloat)] = []
+            for start in highlighter.lineStarts where start < ns.length && !tv.folds.isHidden(start) {
+                shown.append((start, lm.lineFragmentRect(forGlyphAt: lm.glyphIndexForCharacter(at: start), effectiveRange: nil).minY))
+            }
+            let height = lm.defaultLineHeight(for: tv.font!)
+            for (a, b) in zip(shown, shown.dropFirst()) {
+                let gap = b.y - a.y
+                XCTAssertEqual(gap, height, accuracy: 0.5, "\(what): line at \(b.start) right below line at \(a.start) (\(gap) pt)", line: line)
+            }
+            for heading in ["\\subsection*{Division", "\\subsection*{Irrational"] {
+                let at = ns.range(of: heading).location
+                guard !tv.folds.isHidden(at) else { continue }
+                let g = lm.glyphIndexForCharacter(at: at)
+                XCTAssertFalse(lm.propertyForGlyph(at: g).contains(.null), "\(what): the backslash of \(heading) is shown", line: line)
+                XCTAssertGreaterThan(lm.boundingRect(forGlyphRange: NSRange(location: g, length: 1), in: tv.textContainer!).width, 0, line: line)
+            }
+            let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(max(1, gutter.bounds.width)), pixelsHigh: Int(max(1, gutter.bounds.height)),
+                                                     bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            gutter.drawHashMarksAndLabels(in: gutter.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+            XCTAssertEqual(gutter.labelsDrawn, shown.count, "\(what): one number per shown line", line: line)
+        }
+
+        tv.foldAll(nil)
+        XCTAssertEqual(tv.folds.folds.map { ns.substring(with: $0.header) }, ["\\section*{Numbers}"],
+                       "the section holds the rest: the only outermost region")
+        try check("Fold All")
+        tv.unfoldAll(nil)
+        // The environments alone (their hidden text includes the \end line's break).
+        for env in ["\\begin{definition}", "\\begin{example}", "\\begin{theorem}"] {
+            XCTAssertTrue(tv.folds.foldInnermost(at: ns.range(of: env).location, in: ns))
+        }
+        try check("environments folded")
+        XCTAssertEqual(ns.substring(from: NSMaxRange(tv.folds.folds[0].hidden)).hasPrefix("\\begin{example}"), true, "through the line break")
+        // Nested by hand: a subsection folded over its folded theorem.
+        XCTAssertTrue(tv.folds.foldInnermost(at: ns.range(of: "\\subsection*{Division").location, in: ns))
+        try check("nested by hand")
     }
 
     func testKeystrokeWithNoFoldsDoesNotRescanRegions() {

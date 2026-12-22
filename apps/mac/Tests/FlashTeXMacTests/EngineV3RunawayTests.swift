@@ -147,6 +147,47 @@ final class EngineV3RunawayTests: XCTestCase {
         XCTAssertTrue(fixed, s.statusNote)
     }
 
+    /// #2755: Stop Compile on a long run cancels it in the host, which keeps
+    /// its checkpoints: the host is not replaced, and the next edit compiles
+    /// incrementally. The status says stopped until a compile is sent again.
+    func testStopCompileKeepsTheHostAndTheNextEditIsIncremental() async throws {
+        try EngineV3TestHost.require()
+        let para = String(repeating: "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor. ", count: 30)
+        // Each section runs `\work`, which the first line defines: nothing,
+        // or (the run to stop) a counting loop. No later page can match the
+        // run before while `\work` differs, so that run cannot converge and
+        // still has pages to typeset when it is stopped, on any machine (a
+        // reflowed first paragraph alone was done in 34 ms on the CI's Mac).
+        let slow = "{\\count255=0 \\loop\\advance\\count255 1 \\ifnum\\count255<150000 \\repeat}"
+        func doc(_ first: String, work: String = "") -> String {
+            "\\documentclass{article}\n\\begin{document}\n\\def\\work{\(work)}\(first)\n\n" + (1...120).map { "\\section{S\($0)}\n\\work \(para)\n" }.joined() + "\\end{document}\n"
+        }
+        let m = ShellModel()
+        m.replaceProject(entryText: doc("First."), named: "main.tex")
+        m.engineV3Enabled = true
+        m.autoCompile = true
+        let s = m.engineV3
+        s.start(model: m)
+        defer { s.stop() }
+        try await EngineV3TestHost.awaitReady(s)
+        let ok = try await waitUntil("the first compile", timeout: 180) { s.statusNote.hasPrefix("ok") && !s.compiling }
+        XCTAssertTrue(ok, s.statusNote)
+        let generation = s.hostGeneration
+        m.updateActiveText(doc("First, with a longer opening line that reflows the first paragraph.", work: slow))
+        XCTAssertTrue(s.compiling)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(s.compiling, "still running: \(s.statusNote)")
+        s.stopCompile()
+        XCTAssertFalse(s.compiling)
+        XCTAssertEqual(s.statusNote, EngineV3Session.userStoppedNote)
+        m.updateActiveText(doc("First, edited after the stop."))
+        XCTAssertNotEqual(s.statusNote, EngineV3Session.userStoppedNote, "a compile is out again")
+        let done = try await waitUntil("the edit after the stop", timeout: 180) { s.statusNote.hasPrefix("ok") && !s.compiling }
+        XCTAssertTrue(done, s.statusNote)
+        XCTAssertEqual(s.hostGeneration, generation, "the host was kept")
+        XCTAssertNotEqual(s.lastDone?["mode"]?.string, "cold", "\(String(describing: s.lastDone))")
+    }
+
     // MARK: review of #1417
 
     /// A two-pass document whose second pass re-typesets every page and

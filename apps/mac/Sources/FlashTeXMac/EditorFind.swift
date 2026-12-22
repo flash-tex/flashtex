@@ -39,7 +39,30 @@ enum EditorFindAction {
     static func send(_ action: NSTextFinder.Action) {
         let sender = NSMenuItem()
         sender.tag = action.rawValue
-        NSApp.sendAction(#selector(NSTextView.performTextFinderAction(_:)), to: nil, from: sender)
+        NSApp.sendAction(#selector(NSTextView.performTextFinderAction(_:)), to: findBarClient(of: NSApp.keyWindow?.firstResponder), from: sender)
+    }
+
+    /// The text view a Find action is for when the responder chain would pick
+    /// the wrong one: while the find bar's own search field has the keyboard,
+    /// the first responder is that field's field editor — itself an
+    /// `NSTextView`, but one without a find bar, so ⌘G sent "to nil" would be
+    /// offered to it first instead of the editor. The find bar sits inside the editor's
+    /// `NSScrollView` (`findBarView`), so walking up from the field reaches
+    /// the scroll view whose document view is the source editor. `nil` (any
+    /// other first responder) keeps the plain responder-chain dispatch.
+    static func findBarClient(of responder: NSResponder?) -> NSTextView? {
+        guard let editor = responder as? NSTextView, editor.isFieldEditor else { return nil }
+        return findBarClient(enclosing: editor.delegate as? NSView)
+    }
+
+    /// The nearest enclosing scroll view's document view that uses a find bar.
+    static func findBarClient(enclosing view: NSView?) -> NSTextView? {
+        var view = view
+        while let v = view {
+            if let scroll = v as? NSScrollView, let client = scroll.documentView as? NSTextView, client.usesFindBar { return client }
+            view = v.superview
+        }
+        return nil
     }
 
     /// "Jump to Selection": scrolls the current selection into view and
@@ -54,17 +77,10 @@ enum EditorFindAction {
 /// (`FindCommands()`). Targets the first responder rather than a specific
 /// view, so it needs no `ShellModel` or `FocusedValue` plumbing.
 ///
-/// "Find Next"/"Find Previous" have no key equivalent here: the obvious ⌘G /
-/// ⇧⌘G are reserved — ⌘G was "Next match" of the Find in Project window
-/// (retired with the preview controller, #1236 S6) and
-/// ⇧⌘G is "Convert Capture" (`FlashTeXMacApp.swift`, `CommandGroup(after:
-/// .pasteboard)`) — and `CommandTableTests` requires every documented
-/// shortcut to be globally unique, so reusing either would need changing a
-/// binding this branch doesn't own. Return / Shift-Return in the find bar's
-/// own search field already step to the next/previous match, which covers
-/// the common case (search, then repeat); the menu items exist so the action
-/// is still discoverable and reachable from the command palette without a
-/// key equivalent.
+/// "Find Next"/"Find Previous" are ⌘G / ⇧⌘G, the standard Mac keys (#2801):
+/// they work from the text as well as from the find bar's search field
+/// (where Return / Shift-Return do the same). Convert Capture, which held
+/// ⇧⌘G, is ⌥⌘G; `CommandTableTests` keeps every documented shortcut unique.
 struct FindCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .textEditing) {
@@ -75,7 +91,9 @@ struct FindCommands: Commands {
                     .keyboardShortcut("f", modifiers: [.command, .option])
                 Divider()
                 Button("Find Next") { EditorFindAction.send(.nextMatch) }
+                    .keyboardShortcut("g", modifiers: [.command])
                 Button("Find Previous") { EditorFindAction.send(.previousMatch) }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
                 Divider()
                 Button("Use Selection for Find") { EditorFindAction.send(.setSearchString) }
                     .keyboardShortcut("e", modifiers: [.command])

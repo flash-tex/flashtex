@@ -265,21 +265,24 @@ final class LinkedEnvironmentRenameTests: XCTestCase {
     // MARK: undo / redo of typed keystrokes
 
     func testEachTypedKeystrokeUndoesInBothNames() async throws {
-        let (model, tv, _) = try await host(Self.doc)
-        tv.setSelectedRange(NSRange(location: NSMaxRange(range(ofName: "itemize", which: "begin", in: Self.doc)), length: 0))
-        for ch in "ab" {
+        // Each typed name begins a real one (enumerate), so the list shows:
+        // it does not offer the half-typed name itself (#2807).
+        let doc = "\\begin{enu}\n\\item a\n\\end{enu}\n"
+        let (model, tv, _) = try await host(doc)
+        tv.setSelectedRange(NSRange(location: NSMaxRange(range(ofName: "enu", which: "begin", in: doc)), length: 0))
+        for ch in "me" {
             tv.breakUndoCoalescing()
             try await type(tv, String(ch), popup: true)
         }
         pressEscape(tv)
-        try await assertSynced(tv, model, "\\begin{itemizeab}\n\\item a\n\\end{itemizeab}\n", "typed ab")
+        try await assertSynced(tv, model, "\\begin{enume}\n\\item a\n\\end{enume}\n", "typed me")
         tv.undoManager?.undo()
-        try await assertSynced(tv, model, "\\begin{itemizea}\n\\item a\n\\end{itemizea}\n", "⌘Z one keystroke")
+        try await assertSynced(tv, model, "\\begin{enum}\n\\item a\n\\end{enum}\n", "⌘Z one keystroke")
         tv.undoManager?.undo()
-        try await assertSynced(tv, model, Self.doc, "⌘Z the other")
+        try await assertSynced(tv, model, doc, "⌘Z the other")
         tv.undoManager?.redo()
         tv.undoManager?.redo()
-        try await assertSynced(tv, model, "\\begin{itemizeab}\n\\item a\n\\end{itemizeab}\n", "⌘⇧Z both")
+        try await assertSynced(tv, model, "\\begin{enume}\n\\item a\n\\end{enume}\n", "⌘⇧Z both")
     }
 
     // MARK: input methods

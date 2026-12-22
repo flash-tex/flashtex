@@ -493,8 +493,9 @@ final class EngineV3PagesView: NSView {
     override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize) }
     /// The pane is shown again (the narrow layout's Show preview: a
     /// collapsed split column is hidden). While hidden its visible rect is
-    /// empty, so every page view was let go (`updateVisible`) and the pane
-    /// came back blank until a scroll (#2579): the visible pages are drawn now.
+    /// empty and `updateVisible` changes nothing (the pages held stay held),
+    /// so what a compile or a resize changed meanwhile is brought up to date
+    /// now, not at the next scroll (#2579).
     override func viewDidUnhide() {
         super.viewDidUnhide()
         if abs(available - (laidOut?.width ?? -1)) > 0.5 { relayout() } else { updateVisible() }
@@ -1019,6 +1020,12 @@ final class EngineV3PagesView: NSView {
 
     private func updateVisible() {
         guard let session else { return }
+        // Nothing of the pane shows (its column collapsed or hidden, the
+        // window gone): the pages held stay held, bitmaps and all, for when
+        // it shows again. Letting them go left it blank (#2598): coming back
+        // at the same size runs no layout, and a one-page document has no
+        // scroll that would bring its page back.
+        guard !visibleRect.isEmpty else { return }
         let visible = visibleIndexes()
         let strictly = frames.indices.filter { frames[$0].intersects(visibleRect) }
         if let first = strictly.first {
