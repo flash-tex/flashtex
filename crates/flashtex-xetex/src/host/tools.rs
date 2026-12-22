@@ -813,7 +813,11 @@ mod tests {
         );
         let made = std::fs::read_to_string(out.join("main.gls")).ok();
         let _ = std::fs::remove_dir_all(&base);
-        assert_eq!(made.as_deref(), Some("made\n"), "makeglossaries found its makeindex");
+        assert_eq!(
+            made.as_deref(),
+            Some("made\n"),
+            "makeglossaries found its makeindex"
+        );
         assert_eq!(r, (true, true));
     }
 
