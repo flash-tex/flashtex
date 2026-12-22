@@ -290,11 +290,13 @@ without leaving the app, or open an existing `.tex` file.
 - **Go to definition** (⌘-click a `\foo`, or ⌃⌘J): selects the
   `\newcommand`/`\renewcommand`/`\def`/`\let`/`\DeclareMathOperator`/
   `\NewDocumentCommand` (for `\begin{X}`: `\newenvironment`/`\newtheorem`)
-  definition in whichever open document holds it. Hovering a user command
+  definition in whichever open document holds it, else in a file the
+  document includes (`\input`/`\include`), which opens as a tab. Hovering a user command
   peeks its definition body under the standard documentation.
 - **Go to symbol** (⌘⇧T): a fuzzy picker over every heading, environment and
-  label of the open documents; Return goes there.
-- **Rename symbol** (⌘⇧R, *Navigate › Rename Symbol…*): with the caret on a
+  label of the open documents and the files they include (an unopened one
+  opens as a tab); Return goes there.
+- **Rename symbol** (⇧⌘R, *Navigate › Rename Symbol…*): with the caret on a
   `\label{key}` or any `\ref`/`\eqref`/`\pageref`/`\autoref`/`\cref` use of it,
   or on a command defined by `\newcommand`/`\def`, *Plan Rename* lists the
   occurrences per open document (word-boundary aware — `\foo` never touches
@@ -609,12 +611,12 @@ you trust.
 | ⌘/ | Comment or uncomment the selected lines |
 | ⌘-click / ⌘⇧D | Go to matching `\label`↔`\ref`, `\begin`↔`\end`, open `\input` file |
 | ⌘-click / ⌃⌘J | Go to definition of a `\newcommand`/`\def`/`\DeclareMathOperator`/`\newenvironment` symbol |
-| ⌘⇧T | Go to symbol… (fuzzy picker over headings, environments and labels of the open documents) |
+| ⌘⇧T | Go to symbol… (fuzzy picker over headings, environments and labels of the open and included documents) |
 | ⌘⇧A | Select environment (innermost `\begin`…`\end` around the caret; again widens) |
 | ⌘⇧W | Wrap selection in environment… |
 | ⌘⇧B / ⌘I / ⌘U | Bold / emphasize / underline: wrap the selection in `\textbf{}` / `\emph{}` / `\underline{}` (`\mathbf` / `\mathit` in math mode) |
 | ⌘⌥W | Wrap selection in command… |
-| ⌘⇧R | Rename symbol (`\label` key or user command, across the open documents) |
+| ⇧⌘R | Rename symbol (`\label` key or user command, across the open documents) |
 | ⌘⇧] / ⌘⇧[ | Next / previous diagnostic |
 | ⌘⌥] / ⌘⌥[ | Next / previous occurrence within the selected Problems group |
 | ⌘⇧M | Toggle Problems panel |

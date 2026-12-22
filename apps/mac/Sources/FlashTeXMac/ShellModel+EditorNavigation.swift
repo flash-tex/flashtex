@@ -257,6 +257,7 @@ extension ShellModel {
         case .command(let name)?: goToDefinition(ofCommand: name)
         case .environment(let name)?:
             if let hit = definition(ofCommand: name, environment: true) { reveal(hit) }
+            else if let far = unopenedDefinition(ofCommand: name, environment: true) { revealUnopened(far, name: name, environment: true) }
             else if let hit = packageDefinition(ofCommand: name, environment: true) { goToPackageDefinition(hit) } // ShellModel+PackageNavigation.swift
             else { goToMatching() }
         case .label?: goToMatching()
@@ -295,13 +296,54 @@ extension ShellModel {
 
     func goToDefinition(ofCommand name: String) {
         guard let hit = definition(ofCommand: name) else {
-            // Not in an open document: a package or class file of the project
-            // may define it (ShellModel+PackageNavigation.swift).
+            // Not in an open document: a file of the include tree that is not
+            // open (#2741), then a package or class file of the project
+            // (ShellModel+PackageNavigation.swift).
+            if let far = unopenedDefinition(ofCommand: name) { revealUnopened(far, name: name, environment: false); return }
             if let packageHit = packageDefinition(ofCommand: name) { goToPackageDefinition(packageHit); return }
-            navigationNote = "\\\(name) has no \\newcommand/\\def/\\DeclareMathOperator definition in the open documents or the project's packages" + (EditorIntelligence.CommandDocs.documentation(for: name) != nil ? " (a standard command)." : ".")
+            navigationNote = "\\\(name) has no \\newcommand/\\def/\\DeclareMathOperator definition in the project's files or packages" + (EditorIntelligence.CommandDocs.documentation(for: name) != nil ? " (a standard command)." : ".")
             return
         }
         reveal(hit)
+    }
+
+    /// The files of the `\input`/`\include` tree that are not open, read
+    /// from disk (#2741). Go to Definition and Go to Symbol searched the open
+    /// tabs only, so a macro in a preamble split into `macros.tex` (the usual
+    /// layout of a book or thesis) or a label in an unopened chapter was not
+    /// found.
+    func unopenedTreeDocuments() -> [(path: String, text: String)] {
+        guard let root = project.projectRoot else { return [] }
+        var seen = Set(documents.map(\.path))
+        var out: [(path: String, text: String)] = []
+        for path in project.discoverClosure().paths where seen.insert(path).inserted {
+            guard case .file(let url) = ProjectDocuments.rootedFile(path, under: root),
+                  let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  (attrs[.size] as? Int ?? 0) <= ProjectIncludes.maxDocumentBytes,
+                  let data = try? Data(contentsOf: url), let text = String(exactUTF8: data) else { continue }
+            out.append((path, text))
+        }
+        return out
+    }
+
+    /// The first definition of `\name` in a file of the include tree that is not open.
+    func unopenedDefinition(ofCommand name: String, environment: Bool = false) -> (path: String, definition: EditorNavigation.Definition)? {
+        for doc in unopenedTreeDocuments() {
+            if let d = EditorNavigation.definition(of: name, in: doc.text as NSString, environment: environment) { return (doc.path, d) }
+        }
+        return nil
+    }
+
+    /// Opens the definition's file as a tab, then selects the definition in
+    /// the text as opened (a buffer kept from an earlier session may differ
+    /// from the disk).
+    private func revealUnopened(_ hit: (path: String, definition: EditorNavigation.Definition), name: String, environment: Bool) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let opened = await self.openAndSwitch(hit.path, role: .included(from: self.project.entryPath)) { self.navigationNote = $0 }
+            guard opened, self.activePath == hit.path else { return }
+            if let d = EditorNavigation.definition(of: name, in: self.activeText as NSString, environment: environment) { self.reveal((hit.path, d)) }
+        }
     }
 
     private func reveal(_ hit: (path: String, definition: EditorNavigation.Definition)) {
@@ -311,10 +353,11 @@ extension ShellModel {
 
     // MARK: go to symbol
 
-    /// Outline items of every open document ranked by `query` (all of them,
-    /// in document order, for the empty query).
+    /// Outline items of every open document, then of the include tree's
+    /// unopened files (#2741), ranked by `query` (all of them, in document
+    /// order, for the empty query).
     func symbolPickerEntries(query: String) -> [SymbolPickerEntry] {
-        Self.symbolPickerEntries(query: query, outlines: renameDocuments.map { SymbolOutline(path: $0.path, items: DocumentOutline.scan($0.text)) })
+        Self.symbolPickerEntries(query: query, outlines: (renameDocuments + unopenedTreeDocuments()).map { SymbolOutline(path: $0.path, items: DocumentOutline.scan($0.text)) })
     }
 
     /// One open document's outline, what Go to Symbol ranks.
@@ -329,7 +372,7 @@ extension ShellModel {
     /// key, 240 ms per scan of a 1.9 MB book (debug build).
     func symbolPickerOutlinesOffMain() async -> [SymbolOutline] {
         var out: [SymbolOutline] = []
-        for doc in renameDocuments {
+        for doc in renameDocuments + unopenedTreeDocuments() {
             out.append(SymbolOutline(path: doc.path, items: await DocumentOutline.scanOffMain(doc.text)))
         }
         return out
@@ -350,7 +393,17 @@ extension ShellModel {
 
     func goToSymbol(_ entry: SymbolPickerEntry) {
         editorNavigation.symbolPickerShown = false
-        reveal(outlineItem: entry.item, in: entry.path)
+        guard !documents.contains(where: { $0.path == entry.path }) else { reveal(outlineItem: entry.item, in: entry.path); return }
+        // A file of the include tree that is not open: it opens as a tab,
+        // and the item is found again in the text as opened.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let opened = await self.openAndSwitch(entry.path, role: .included(from: self.project.entryPath)) { self.navigationNote = $0 }
+            guard opened, self.activePath == entry.path else { return }
+            let same = DocumentOutline.scan(self.activeText).filter { $0.kind == entry.item.kind && $0.command == entry.item.command && $0.title == entry.item.title }
+            let item = same.min { abs($0.line - entry.item.line) < abs($1.line - entry.item.line) } ?? entry.item
+            self.reveal(outlineItem: item, in: entry.path)
+        }
     }
 
     // MARK: go to line
@@ -589,7 +642,8 @@ struct WrapNameSheet: View {
     }
 }
 
-/// Go to Symbol: fuzzy picker over every heading, environment and label of the open documents.
+/// Go to Symbol: fuzzy picker over every heading, environment and label of
+/// the open documents and the include tree's other files.
 struct SymbolPickerSheet: View {
     @Environment(ShellModel.self) var model
     @Environment(\.dismiss) private var dismiss
