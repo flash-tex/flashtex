@@ -62,8 +62,8 @@ use std::sync::Arc;
 // v3: the pages a base holds are references to it; v4: the run's environment
 // and kpathsea files (#2058); v5: the font files lookups by name were answered
 // with, `Meta::font_files`; v6: the record holds the diagnostics notes and
-// definition sites, `crate::diag`)
-const MAGIC: &[u8] = b"flashtex xetex S0 v6";
+// definition sites, `crate::diag`; v7: the font catalog's key, `Meta::font_catalog`)
+const MAGIC: &[u8] = b"flashtex xetex S0 v7";
 
 /// A base file (see the module documentation).
 const BASE_MAGIC: &[u8] = b"flashtex xetex S0 base v1";

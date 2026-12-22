@@ -143,7 +143,10 @@ fn a_pk_font_with_an_enc_file_gets_the_shared_encoding_and_tounicode() {
     assert_eq!(diffs, ["39", "/quoteright"]);
     let tu = pdf.resolve(f.get("ToUnicode").expect("no /ToUnicode"));
     let cmap = String::from_utf8(pdf.decode_stream(tu).unwrap()).unwrap();
-    assert!(cmap.contains("/CMapName /TeXBase1Encoding-UTF16 def"), "{cmap}");
+    assert!(
+        cmap.contains("/CMapName /TeXBase1Encoding-UTF16 def"),
+        "{cmap}"
+    );
     assert!(
         cmap.contains("3 beginbfchar\n<27> <2019>\n<44> <0044>\n<61> <0061>\nendbfchar"),
         "{cmap}"

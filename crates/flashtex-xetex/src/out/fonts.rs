@@ -17,7 +17,7 @@
 //!   none, the file's Mac Roman `cmap`), written as xdvipdfmx writes it
 //!   ([`super::ttsimple`]). One naming an OpenType (CFF) file makes an
 //!   `opentype` resource with the encoding's names, written as xdvipdfmx's
-//!   `Type1C` font ([`super::type1c`]).
+//!   `Type1C` font ([`super::cffsimple`]).
 //!
 //!   A TFM font with no Type 1 program (no map entry and no VF file, or
 //!   the program not found) is drawn from its PK bitmaps as a Type 3 font,
@@ -384,7 +384,7 @@ pub enum ResKind {
         extend: i32,
     },
     /// An OpenType (CFF) program for a TFM font (xdvipdfmx's `Type1C`
-    /// font, [`super::type1c`]).
+    /// font, [`super::cffsimple`]).
     Type1C {
         path: String,
         /// The CFF's font name (its Name INDEX).
@@ -938,7 +938,7 @@ fn map_encoding(
 impl Fonts {
     /// A TFM font whose map entry names a font file that is not Type 1:
     /// pdffont.c's next tries for a simple font. An OpenType (CFF) file
-    /// is a `Type1C` font ([`super::type1c`]), a TrueType file
+    /// is a `Type1C` font ([`super::cffsimple`]), a TrueType file
     /// (`pdf_font_open_truetype`, [`super::ttsimple`]) a `TrueType` one;
     /// anything else falls to the PK bitmaps.
     fn load_truetype(
@@ -953,7 +953,7 @@ impl Fonts {
         let otf = flashtex_engine::system::find_file(ff, Format::OpenType)
             .or_else(|| flashtex_engine::system::find_file(ff, Format::TrueType))
             .and_then(|path| Some((self.read_program(&path)?, path)))
-            .filter(|((program, _), _)| super::type1c::open(program, 0).is_some());
+            .filter(|((program, _), _)| super::cffsimple::open(program, 0).is_some());
         if let Some(((program, sha), path)) = otf {
             return self.load_type1c(t, tfm, e, program, sha, path);
         }
@@ -1042,12 +1042,12 @@ impl Fonts {
         sha: [u8; 32],
         path: String,
     ) -> Loaded {
-        let Some((cff, name)) = super::type1c::open(&program, 0) else {
+        let Some((cff, name)) = super::cffsimple::open(&program, 0) else {
             return self.missing(tfm, format!("TFM font {tfm}: {path} is not a CFF font"));
         };
         let (names, enc) = match map_encoding(e) {
             Ok(Some((n, enc))) => (n, Some(enc)),
-            Ok(None) => match super::type1c::builtin_encoding(cff) {
+            Ok(None) => match super::cffsimple::builtin_encoding(cff) {
                 Some(n) => (n, None),
                 None => {
                     return self.missing(
@@ -1103,6 +1103,8 @@ impl Fonts {
         Loaded {
             def: FontDef::Tfm(t.clone()),
             res,
+            vf: None,
+            tfm: None,
             problem: None,
             upm: 1000,
             ascent: 0,

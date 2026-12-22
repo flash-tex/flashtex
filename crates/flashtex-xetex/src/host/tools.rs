@@ -1075,7 +1075,6 @@ mod tests {
                     bibtex: None,
                     biber: None,
                     makeindex: None,
-                    makeglossaries: None,
                     kpsewhich: None,
                 };
                 let children = Children::new(Path::new("/nonexistent/flashtex-sentinel")).unwrap();

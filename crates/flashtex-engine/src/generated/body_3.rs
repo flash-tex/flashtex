@@ -102,17 +102,17 @@ impl Globals {
                                         if (self.cur_input.loc_field == null) {
                                             break 'l_done_f;
                                         }
-                                        tt = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh().lh();
+                                        tt = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh_lh();
                                         if (tt >= cs_token_flag) {
                                             {
-                                                c = __av_eqtb[crate::ix::U((((tt).wrapping_sub(4095i32)) - 1) as usize)].hh().b0();
+                                                c = __av_eqtb[crate::ix::U((((tt).wrapping_sub(4095i32)) - 1) as usize)].hh_b0();
                                                 if (c >= outer_call) {
                                                     break 'l_done_f;
                                                 }
                                                 if (((c <= car_ret) && (c >= tab_mark)) && (self.align_state == 0i32)) {
                                                     break 'l_done_f;
                                                 }
-                                                self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh().rh();
+                                                self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh_rh();
                                                 if self.rs_on {
                                                     if (!self.rs_seen[crate::ix::U(((tt).wrapping_sub(4095i32)) as usize)]) {
                                                         self.flashtex_cs_read((tt).wrapping_sub(4095i32));
@@ -131,7 +131,7 @@ impl Globals {
                                                 if (tt < right_brace_limit) {
                                                     break 'l_done_f;
                                                 }
-                                                self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh().rh();
+                                                self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh_rh();
                                             }
                                         }
                                         {

@@ -123,7 +123,7 @@ struct Writer<'a> {
     /// (With the codes the pages use, for the ToUnicode of the CFF's own
     /// encoding, made before.)
     #[allow(clippy::type_complexity)]
-    type1c: BTreeMap<u16, Result<(super::type1c::Subset, String, BTreeSet<u16>), String>>,
+    type1c: BTreeMap<u16, Result<(super::cffsimple::Subset, String, BTreeSet<u16>), String>>,
     /// The Adobe Glyph List, as xdvipdfmx loads it (`agl_init_map`), read
     /// when a font first needs a glyph name's text (a resident engine's
     /// runs share it: `FontCache::agl`).
@@ -340,10 +340,10 @@ impl<'a> Writer<'a> {
                 }
             }
             let base = format!("{}+{ps_name}", subset_tag(ps_name, &used));
-            let made = super::type1c::open(&r.program, 0)
+            let made = super::cffsimple::open(&r.program, 0)
                 .ok_or_else(|| format!("{ps_name}: not a CFF font"))
                 .and_then(|(cff, _)| {
-                    super::type1c::subset(cff, encoding, &codes, base.as_bytes())
+                    super::cffsimple::subset(cff, encoding, &codes, base.as_bytes())
                         .map_err(|e| format!("{ps_name}: {e}"))
                 });
             if let Ok(s) = &made {
@@ -1776,7 +1776,7 @@ impl<'a> Writer<'a> {
     }
 
     /// A TFM font drawn by an OpenType (CFF) file, as
-    /// `pdf_font_load_type1c` writes it ([`super::type1c`]): `/Subtype
+    /// `pdf_font_load_type1c` writes it ([`super::cffsimple`]): `/Subtype
     /// /Type1` with the subset as `FontFile3` (`/Subtype /Type1C`), the
     /// descriptor `tt_get_fontdesc` gives a simple font with the Private
     /// DICT's `StdVW` as `/StemV` and the `/CharSet`, `Widths` from the
