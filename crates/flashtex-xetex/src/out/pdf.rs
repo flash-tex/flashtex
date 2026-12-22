@@ -859,18 +859,50 @@ impl<'a> Writer<'a> {
             return Ok(());
         };
         let mut res = Res::default();
-        let content = self.content(&b.dl, &b.sup, &mut res);
+        let mut content = self.content(&b.dl, &b.sup, &mut res);
         let resources = self.resources(&res, &b.sup)?;
         let [x0, y0, x1, y1] = b.dl.pdf_box;
         let mut d = Vec::new();
-        let _ = write!(
-            Bytes(&mut d),
-            "/Type /XObject /Subtype /Form /FormType 1 /BBox [{} {} {} {}] /Resources ",
-            n(x0, 5),
-            n(y0, 5),
-            n(x1, 5),
-            n(y1, 5)
-        );
+        if let Some(f) = &b.sup.dpx_form {
+            // dvipdfmx's: `pdf_dev_reset_color(1)`, the specials' bytes,
+            // its `q`s left open closed (`pdf_dev_grestore_to`); the box
+            // about the reference point, which `/Matrix` moves to the
+            // origin (`pdf_doc_make_xform`)
+            content.clear();
+            dpx_color(&mut content, &f.stroke, true);
+            dpx_color(&mut content, &f.fill, false);
+            for o in &b.sup.dpx {
+                content.extend_from_slice(&o.bytes);
+            }
+            let open = b
+                .sup
+                .dpx_saves
+                .len()
+                .saturating_sub(b.sup.dpx_restores.len());
+            for _ in 0..open {
+                content.extend_from_slice(b" Q");
+            }
+            let (ox, oy) = f.origin;
+            let _ = write!(
+                Bytes(&mut d),
+                "/Type /XObject /Subtype /Form /FormType 1 /BBox [{} {} {} {}] /Matrix [1 0 0 1 {} {}] /Resources ",
+                n(ox + x0, 3),
+                n(oy + y0, 3),
+                n(ox + x1, 3),
+                n(oy + y1, 3),
+                n(-ox, 3),
+                n(-oy, 3)
+            );
+        } else {
+            let _ = write!(
+                Bytes(&mut d),
+                "/Type /XObject /Subtype /Form /FormType 1 /BBox [{} {} {} {}] /Resources ",
+                n(x0, 5),
+                n(y0, 5),
+                n(x1, 5),
+                n(y1, 5)
+            );
+        }
         d.extend_from_slice(&resources);
         let mut extra = b.sup.form_dict.clone();
         for k in [

@@ -10,6 +10,14 @@ use flashtex_display_list::page::Page;
 use flashtex_engine::displaylist::fixed::Fx;
 use std::collections::{BTreeMap, HashMap};
 
+/// See [`Supplement::dpx_form`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct DpxForm {
+    pub fill: Vec<f64>,
+    pub stroke: Vec<f64>,
+    pub origin: (f64, f64),
+}
+
 /// A colour: DeviceGray, DeviceRGB or DeviceCMYK components.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Col(pub Vec<f64>);
@@ -134,6 +142,12 @@ pub struct Supplement {
     /// Pages: the colour stack's top at the page's start (fill, stroke),
     /// which dvipdfmx sets after its origin (`pdf_dev_bop`).
     pub bop_colors: Option<(Vec<f64>, Vec<f64>)>,
+    /// A `pdf:bxobj` form made only of specials' operators on a page at
+    /// `\mag` 1000, written as dvipdfmx writes it: the colour stack's top
+    /// when it began (fill, stroke), which `pdf_dev_reset_color(1)` writes
+    /// first, and its reference point (`pdf_doc_begin_grabbing`'s `ref_x`,
+    /// `ref_y`, bp), which its `/Matrix` moves to its origin.
+    pub dpx_form: Option<DpxForm>,
     /// By `RULE` item, in order: the rule as `pdf_dev_set_rule` takes it.
     pub rules: Vec<DevRule>,
     /// By the index of a `SAVE` or `RESTORE` item: the start or end of a

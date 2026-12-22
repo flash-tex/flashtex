@@ -238,6 +238,78 @@ fn a_form_placed_before_it_is_made_is_reserved() {
     assert_eq!(page_contents("reserved", RESERVED_INPUT), RESERVED_EXPECTED);
 }
 
+/// Forms made only of specials' operators (as pgf's shadings are) are
+/// written as xdvipdfmx writes them: the colour in effect when the form
+/// began, then the operators as on a page, in the page's user space; the
+/// form's `/Matrix` moves its reference point (the point of `pdf:bxobj`)
+/// to the origin and its `/BBox` is about that point (`pdf_doc_make_xform`,
+/// to 0.001). The writer used to write them as the display list reads
+/// them, `q 1 0 0 1 0 0 cm` around the operators, with the box at the
+/// origin and no `/Matrix`. A form holding text is not covered here.
+const FORMS_INPUT: &str = r#"\catcode`\{=1 \catcode`\}=2
+\font\fa="[lmmono10-regular.otf]" at 10pt \fa
+\shipout\hbox{\special{pdf:bxobj @s width 100bp height 100bp}\special{pdf:code /Sh sh}\special{pdf:exobj}%
+\special{color push rgb 1 0 0}\kern3pt\special{pdf:bxobj @f width 10bp height 10bp depth 2bp}%
+\special{pdf:code q 0 0 m 5 5 l S}\special{pdf:literal 1 1 m}\special{pdf:exobj}\special{color pop}%
+A\special{pdf:uxobj @s}\special{pdf:uxobj @f}A}
+\end
+"#;
+
+/// Each form: its name, `/BBox`, `/Matrix` and content stream.
+type FormOut = (&'static str, [f64; 4], [f64; 6], &'static str);
+
+const FORMS_EXPECTED: [FormOut; 2] = [
+    (
+        "Fm0",
+        [0.0, -10.122, 100.0, 89.878],
+        [1.0, 0.0, 0.0, 1.0, 0.0, 10.122],
+        " 0 G 0 g /Sh sh",
+    ),
+    (
+        "Fm1",
+        [2.989, -12.122, 12.989, -0.122],
+        [1.0, 0.0, 0.0, 1.0, -2.989, 10.122],
+        concat!(
+            " 1 0 0 RG 1 0 0 rg q 0 0 m 5 5 l S",
+            " 1 0 0 1 2.989 -10.122 cm 1 1 m 1 0 0 1 -2.989 10.122 cm",
+        ),
+    ),
+];
+
+#[test]
+fn forms_of_specials_are_written_as_xdvipdfmx_writes_them() {
+    let bytes = pdf_bytes("forms", FORMS_INPUT);
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let pages = pdf.pages().unwrap();
+    let res = pdf
+        .page_attr(pages[0], "Resources")
+        .and_then(|o| o.as_dict())
+        .expect("resources");
+    let xo = pdf
+        .get(res, "XObject")
+        .and_then(|o| o.as_dict())
+        .expect("XObject");
+    let nums = |o: Option<&flashtex_pdf::reader::Obj>| -> Vec<f64> {
+        o.and_then(|o| o.as_array())
+            .unwrap_or(&[])
+            .iter()
+            .map(|v| v.as_number().unwrap().parse().unwrap())
+            .collect()
+    };
+    for (name, bbox, matrix, content) in FORMS_EXPECTED {
+        let f = xo.get(name).unwrap_or_else(|| panic!("no {name}"));
+        let d = pdf.resolve(f).as_dict().unwrap();
+        assert_eq!(nums(pdf.get(d, "BBox")), bbox, "{name}'s /BBox");
+        assert_eq!(nums(pdf.get(d, "Matrix")), matrix, "{name}'s /Matrix");
+        let data = pdf.decode_stream(f).unwrap();
+        assert_eq!(
+            String::from_utf8(data).unwrap(),
+            content,
+            "{name}'s content"
+        );
+    }
+}
+
 #[test]
 fn a_literals_restore_restores_the_text_render_mode() {
     assert_eq!(page_content("fakebold", FAKEBOLD_INPUT), FAKEBOLD_EXPECTED);
@@ -250,7 +322,7 @@ fn a_scale_that_is_not_invertible_writes_no_cm() {
 
 #[test]
 fn a_scale_in_a_form_turns_about_the_forms_point() {
-    let forms = run("formscale", FORM_SCALE_INPUT).1;
+    let forms = forms("formscale", FORM_SCALE_INPUT);
     let form = forms.first().expect("the form");
     // A's size (`/F1 s Tf`) and text matrix (`1 0 0 1 x y Tm`) in the
     // form's space: twice the size, at the form's reference point
@@ -275,12 +347,17 @@ fn page_content(tag: &str, input: &str) -> String {
 
 /// Every page's content stream of `input` run by `flashtex-xetex -ini`.
 fn page_contents(tag: &str, input: &str) -> Vec<String> {
-    run(tag, input).0
+    let bytes = pdf_bytes(tag, input);
+    let pdf = PdfFile::parse(&bytes).unwrap();
+    let pages = pdf.pages().unwrap();
+    pages
+        .iter()
+        .map(|&p| String::from_utf8(pdf.page_content(p).unwrap()).unwrap())
+        .collect()
 }
 
-/// Every page's content stream of `input` run by `flashtex-xetex -ini`,
-/// and those of the forms the first page uses.
-fn run(tag: &str, input: &str) -> (Vec<String>, Vec<String>) {
+/// The PDF of `input` run by `flashtex-xetex -ini`.
+fn pdf_bytes(tag: &str, input: &str) -> Vec<u8> {
     let dir = std::env::temp_dir().join(format!("flashtex-xetex-dpx-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -300,14 +377,17 @@ fn run(tag: &str, input: &str) -> (Vec<String>, Vec<String>) {
     let bytes = std::fs::read(dir.join("e.pdf")).unwrap_or_else(|_| {
         panic!("no PDF: {}", String::from_utf8_lossy(&out.stderr));
     });
+    let _ = std::fs::remove_dir_all(&dir);
+    bytes
+}
+
+/// The forms' content streams of the first page of `input` run by
+/// `flashtex-xetex -ini`.
+fn forms(tag: &str, input: &str) -> Vec<String> {
+    let bytes = pdf_bytes(tag, input);
     let pdf = PdfFile::parse(&bytes).unwrap();
     let pages = pdf.pages().unwrap();
-    let content = pages
-        .iter()
-        .map(|&p| String::from_utf8(pdf.page_content(p).unwrap()).unwrap())
-        .collect();
-    let forms = pdf
-        .page_attr(pages[0], "Resources")
+    pdf.page_attr(pages[0], "Resources")
         .and_then(|r| r.as_dict())
         .and_then(|r| pdf.get(r, "XObject"))
         .and_then(|x| x.as_dict())
@@ -323,7 +403,5 @@ fn run(tag: &str, input: &str) -> (Vec<String>, Vec<String>) {
                 .map(|o| String::from_utf8_lossy(&pdf.decode_stream(o).unwrap()).into_owned())
                 .collect()
         })
-        .unwrap_or_default();
-    let _ = std::fs::remove_dir_all(&dir);
-    (content, forms)
+        .unwrap_or_default()
 }
