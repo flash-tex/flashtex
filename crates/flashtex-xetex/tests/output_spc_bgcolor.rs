@@ -45,7 +45,16 @@ fn background_lasts_across_pages() {
     ];
     for (i, (pg, w)) in pages.iter().zip(want).enumerate() {
         let c = String::from_utf8(pdf.page_content(pg).unwrap()).unwrap();
-        let fills: Vec<&str> = c.lines().filter(|l| l.ends_with(" rg")).collect();
+        // (the background is a stream of its own before the page's, as
+        // xdvipdfmx 20220710 writes it: ` q 0 1 0 rg q n 0 0 612 792 re f
+        // Q Q`)
+        let toks: Vec<&str> = c.split_ascii_whitespace().collect();
+        let fills: Vec<String> = toks
+            .iter()
+            .enumerate()
+            .filter(|&(k, t)| *t == "rg" && k >= 3)
+            .map(|(k, _)| toks[k - 3..=k].join(" "))
+            .collect();
         match w {
             Some(w) => assert_eq!(fills, [w], "page {}: {c}", i + 1),
             None => assert!(fills.is_empty(), "page {}: {c}", i + 1),

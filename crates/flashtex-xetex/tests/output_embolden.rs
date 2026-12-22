@@ -44,9 +44,12 @@ fn embolden_strokes_with_the_xdv_width() {
     let pdf = PdfFile::parse(&bytes).unwrap();
     let pages = pdf.pages().unwrap();
     let content = String::from_utf8(pdf.page_content(pages[0]).unwrap()).unwrap();
-    let widths: Vec<&str> = content
-        .lines()
-        .filter_map(|l| l.split_once(" w ").map(|(w, _)| w))
+    // each `w` operator's operand (xdvipdfmx's `2 Tr 0.199997 w`)
+    let toks: Vec<&str> = content.split_whitespace().collect();
+    let widths: Vec<&str> = toks
+        .windows(2)
+        .filter(|p| p[1] == "w")
+        .map(|p| p[0])
         .collect();
     assert_eq!(widths, ["0.199997", "0.100006", "0.119995"], "{content}");
     assert!(content.contains("2 Tr"), "{content}");
