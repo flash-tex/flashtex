@@ -349,6 +349,15 @@ if bm_on then if g<>null_font then
 read_font_info:=g;
 @z
 
+@x pdftex.web l.13529 - a parameter read that adds parameters to the last font makes the fonts' next version
+font_info[fmem_ptr].sc:=0; incr(fmem_ptr); incr(font_params[f]);
+until n=font_params[f];
+@y
+font_info[fmem_ptr].sc:=0; incr(fmem_ptr); incr(font_params[f]);
+until n=font_params[f];
+if bm_on then flashtex_bm_font_set(-2, f, n, 0);
+@z
+
 @x pdftex.web l.17462 - ... and so is an expanded font made from another (its widths, italic corrections and kerns are its own, the rest its parent's)
     auto_expand_font := k;
 @y
