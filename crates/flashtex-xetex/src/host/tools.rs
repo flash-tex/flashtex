@@ -239,6 +239,90 @@ fn bcf_state(job: &Job, d: &[u8]) -> ([u8; 32], Vec<String>) {
     (sha256(&state), missing)
 }
 
+/// The bibtex rule for `base` (`base.aux`, whose text is `aux`), if it
+/// names `\bibdata`.
+fn bibtex_rule(job: &Job, base: &str, aux: &str) -> Option<Rule> {
+    let (rel, bibs) = aux_lines(aux);
+    if bibs.is_empty() {
+        return None;
+    }
+    let mut state = rel.into_bytes();
+    let mut missing = vec![];
+    for b in &bibs {
+        let name = if b.ends_with(".bib") {
+            b.clone()
+        } else {
+            format!("{b}.bib")
+        };
+        match read_bib(job, &name) {
+            Some(d) => state.extend_from_slice(&sha256(&d)),
+            None => missing.push(name),
+        }
+    }
+    Some(Rule {
+        tool: "bibtex",
+        file: format!("{base}.aux"),
+        state: sha256(&state),
+        outputs: vec![format!("{base}.bbl")],
+        log: format!("{base}.blg"),
+        missing,
+        argv: vec![base.to_string()],
+    })
+}
+
+/// The `.bbl` files a log says the run read (`(DIR/X.bbl`, any directory:
+/// `./` in the working directory, the `-output-directory`'s own path
+/// otherwise, e.g. `(/abs/out/X.bbl` or `(out/X.bbl`) or looked for
+/// (`No file X.bbl.`), by base name. TeX wraps log lines at
+/// `max_print_line` (79 characters, counted as XeTeX counts them: one per
+/// character, not byte), splitting a name in place (`(/abs/out/bu1` then
+/// `.bbl)`), so a line of exactly 79 characters continues on the next one,
+/// as latexmk rejoins them.
+fn bbls_of_log(log: &str) -> Vec<String> {
+    const MAX_PRINT_LINE: usize = 79;
+    let mut v: Vec<String> = vec![];
+    let mut add = |b: &str| {
+        if !b.is_empty() && !b.contains(['/', '\\', ' ', '(', ')']) && !v.iter().any(|x| x == b) {
+            v.push(b.to_string());
+        }
+    };
+    let mut lines: Vec<String> = vec![];
+    let mut cont = false;
+    for l in log.lines() {
+        match lines.last_mut() {
+            Some(last) if cont => last.push_str(l),
+            _ => lines.push(l.to_string()),
+        }
+        cont = l.chars().count() == MAX_PRINT_LINE;
+    }
+    for l in &lines {
+        if let Some(rest) = l.strip_prefix("No file ") {
+            let name = rest.trim_end().trim_end_matches('.');
+            if let Some(b) = name.strip_prefix("./").unwrap_or(name).strip_suffix(".bbl") {
+                add(b);
+            }
+        }
+        // each `X.bbl` that ends a file name (then `)`, a space, `[`, or
+        // the line's end) inside an open `(`: its base name is what lies
+        // between the last `/`, `\` or `(` and `.bbl`
+        let mut at = 0;
+        while let Some(i) = l[at..].find(".bbl") {
+            let dot = at + i;
+            at = dot + 4;
+            if !matches!(l.as_bytes().get(at), None | Some(b')' | b' ' | b'[')) {
+                continue;
+            }
+            let Some(open) = l[..dot].rfind('(') else {
+                continue;
+            };
+            let path = &l[open + 1..dot];
+            let b = path.rsplit(['/', '\\']).next().unwrap_or(path);
+            add(b);
+        }
+    }
+    v
+}
+
 fn rules(job: &Job) -> Vec<Rule> {
     let out = &job.output_dir;
     let jn = &job.jobname;
@@ -266,30 +350,25 @@ fn rules(job: &Job) -> Vec<Rule> {
             ],
         });
     } else if let Some(aux) = &aux {
-        let (rel, bibs) = aux_lines(aux);
-        if !bibs.is_empty() {
-            let mut state = rel.into_bytes();
-            let mut missing = vec![];
-            for b in &bibs {
-                let name = if b.ends_with(".bib") {
-                    b.clone()
-                } else {
-                    format!("{b}.bib")
-                };
-                match read_bib(job, &name) {
-                    Some(d) => state.extend_from_slice(&sha256(&d)),
-                    None => missing.push(name),
-                }
+        v.extend(bibtex_rule(job, jn, aux));
+    }
+    // multibib, bibunits, chapterbib: bibtex for each other `X.bbl` the run
+    // read or looked for (its log, as latexmk reads it: `No file X.bbl.`,
+    // `(DIR/X.bbl`) whose `X.aux` names `\bibdata`
+    if external::read(&bcf).is_none() {
+        let log = read_output(job, &format!("{jn}.log"))
+            .map(|d| String::from_utf8_lossy(&d).into_owned())
+            .unwrap_or_default();
+        for base in bbls_of_log(&log) {
+            if base == *jn || v.iter().any(|r| r.argv == [base.clone()]) {
+                continue;
             }
-            v.push(Rule {
-                tool: "bibtex",
-                file: format!("{jn}.aux"),
-                state: sha256(&state),
-                outputs: vec![format!("{jn}.bbl")],
-                log: format!("{jn}.blg"),
-                missing,
-                argv: vec![jn.clone()],
-            });
+            let Some(aux) = external::read(&out.join(format!("{base}.aux")))
+                .and_then(|d| String::from_utf8(d).ok())
+            else {
+                continue;
+            };
+            v.extend(bibtex_rule(job, &base, &aux));
         }
     }
     // (with biber as with bibtex: latexmk's glossaries rule does not
@@ -833,6 +912,79 @@ mod tests {
         assert_eq!(r, (true, true));
     }
 
+    /// With `-output-directory` (the app's DIR/out layout) TeX logs a read
+    /// `.bbl` under that directory, and wraps the log at 79 characters,
+    /// splitting a long path's name in place. TL2026 xelatex with
+    /// `-output-directory=<abs>/My Dir/out[/aaaaaaaaaaaaaa]` logs exactly
+    /// these lines (the wrapped one is 79 characters; `é` counts once).
+    #[test]
+    fn bbls_of_log_finds_output_directory_and_wrapped_names() {
+        let wrapped =
+            "(/Users/kubar/.cache/flashtex-agents/xe-fix-b/or2/My Dir/out/aaaaaaaaaaaaaa/bu1";
+        assert_eq!(wrapped.chars().count(), 79);
+        let log = format!(
+            "(/Users/kubar/.cache/flashtex-agents/xe-fix-b/or2/My Dir/out/main.bbl)\n\
+             (/Users/kubar/.cache/flashtex-agents/xe-fix-b/or2/My Dir/out/own.bbl) [1\n\
+             (out/rel.bbl)\n\
+             {wrapped}\n.bbl)\n\
+             éééééxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx(./bu\n\
+             2.bbl [2])\n"
+        );
+        assert_eq!(bbls_of_log(&log), ["main", "own", "rel", "bu1", "bu2"]);
+        // not a file name's end, not inside `(`, or a closed `(`
+        assert!(bbls_of_log("x.bbl.\n(./main.aux) y.bbl\nz.bblx)\n").is_empty());
+    }
+
+    /// multibib and bibunits: a bibtex rule for each other `.bbl` the log
+    /// says the run read or looked for, whose `.aux` names `\bibdata`.
+    #[test]
+    fn multibib_and_bibunits_get_a_bibtex_rule_each() {
+        assert_eq!(
+            bbls_of_log(
+                "No file own.bbl.\n(./main.aux) (./bu1.bbl [1]) (./bu2.bbl)\nNo file main.bbl.\n"
+            ),
+            ["own", "bu1", "bu2", "main"]
+        );
+        let base = std::env::temp_dir().join(format!("ft-xetex-mbib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let out = base.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(base.join("refs.bib"), "@misc{a, title={A}}\n").unwrap();
+        std::fs::write(
+            out.join("main.aux"),
+            "\\relax\n\\citation{a}\n\\bibstyle{plain}\n\\bibdata{refs}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            out.join("own.aux"),
+            "\\relax\n\\citation{a}\n\\bibstyle{plain}\n\\bibdata{refs}\n",
+        )
+        .unwrap();
+        // looked for, but its .aux names no database: no rule
+        std::fs::write(out.join("sw.aux"), "\\relax\n").unwrap();
+        // an .aux the run did not look for the .bbl of: no rule
+        std::fs::write(out.join("old.aux"), "\\relax\n\\bibdata{refs}\n").unwrap();
+        std::fs::write(
+            out.join("main.log"),
+            "No file own.bbl.\nNo file sw.bbl.\n(./main.bbl)\n",
+        )
+        .unwrap();
+        let j = Json::parse(&format!(
+            r#"{{"id": 1, "root": "{}", "main": "main.tex", "output_dir": "{}"}}"#,
+            base.display(),
+            out.display()
+        ))
+        .unwrap();
+        let job = Job::parse(&j, &out).unwrap();
+        let bib: Vec<Vec<String>> = rules(&job)
+            .into_iter()
+            .filter(|r| r.tool == "bibtex")
+            .map(|r| r.argv)
+            .collect();
+        assert_eq!(bib, [vec!["main".to_string()], vec!["own".to_string()]]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     fn missing_bibs(job: &Job) -> Vec<String> {
         let r = rules(job);
         assert_eq!(r.len(), 1, "one bibtex rule");
@@ -923,6 +1075,7 @@ mod tests {
                     bibtex: None,
                     biber: None,
                     makeindex: None,
+                    makeglossaries: None,
                     kpsewhich: None,
                 };
                 let children = Children::new(Path::new("/nonexistent/flashtex-sentinel")).unwrap();
