@@ -30,14 +30,17 @@
 //! is structural and visual, not byte-level).
 
 use super::agl::Agl;
+use super::doc::Built;
 use super::doc::{Doc, Named, Outline, Paint, Supplement, XtxRun};
 use super::fonts::{FaceData, FontRes, ResKind};
 use super::images::Kind;
 use super::num::{fmt_num, push_num, push_uint};
 use super::pdfdev::{p_dtoa, Dev, DevFont};
 use super::pdfobj::{write_name, Dict, Obj, Writer as ObjWriter};
+use super::viewer::{Mark, MarkKind, Seen};
 use flashtex_display_list::page::{paint, Item, Page, RuleKind, Seg, Stroke};
 use flashtex_display_list::sha256::{sha256, Sha256};
+use flashtex_engine::displaylist::fixed::{Fx, Mat};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -1042,6 +1045,19 @@ impl<'a> Writer<'a> {
     /// ([`Dev`]), so that runs of text are `Td` moves and `TJ` arrays as
     /// xdvipdfmx writes them; any other glyph gets its own `Tm`.
     fn content(&self, p: &Page, sup: &Supplement, res: &mut Res) -> Vec<u8> {
+        self.content_marked(p, sup, res, None)
+    }
+
+    /// [`Writer::content`], noting in `marks` where it writes each glyph
+    /// and rule of the display list ([`Mark`]): what [`geometry`] reads
+    /// back.
+    fn content_marked(
+        &self,
+        p: &Page,
+        sup: &Supplement,
+        res: &mut Res,
+        mut marks: Option<&mut Vec<Mark>>,
+    ) -> Vec<u8> {
         let doc = self.doc;
         let h = p.pdf_box[3];
         // dvipdfmx's origin, set by the page's first `q`, as written there
@@ -1183,6 +1199,8 @@ impl<'a> Writer<'a> {
         // which only dvipdfmx's own `q` and `Q` count here.
         let dpx_page = page;
         let mut dpx_ops = sup.dpx.iter().peekable();
+        // (a special's `W` whose path another special paints)
+        let mut special_clip = false;
         let mut silent_until = 0usize;
         macro_rules! dpx_ops {
             ($upto:expr) => {
@@ -1190,6 +1208,16 @@ impl<'a> Writer<'a> {
                     color_writes!($upto, d.cw);
                     // `dvi_do_special`'s `graphics_mode`
                     leave(&mut c, &mut dev, &mut in_text, &mut group, false);
+                    if let Some(m) = marks.as_deref_mut() {
+                        special_marks(
+                            &d.bytes,
+                            c.len(),
+                            &p.items,
+                            d.start..d.end,
+                            &mut special_clip,
+                            m,
+                        );
+                    }
                     c.extend_from_slice(&d.bytes);
                     if d.reset_fonts {
                         dev.reset_fonts();
@@ -1365,7 +1393,17 @@ impl<'a> Writer<'a> {
                         }
                         let bytes = [(code >> 8) as u8, code as u8];
                         let s = if two_byte { &bytes[..] } else { &bytes[1..] };
-                        dev.set_string(&mut c, g.xpos, g.ypos, s, g.width, &f);
+                        let at = dev.set_string(&mut c, g.xpos, g.ypos, s, g.width, &f);
+                        if let Some(m) = marks.as_deref_mut() {
+                            m.push(Mark {
+                                at,
+                                item: idx,
+                                kind: MarkKind::Glyph,
+                                font: pf,
+                                code,
+                                res: *font,
+                            });
+                        }
                         if f.bold > 0.0 {
                             // its `w`
                             st.pdf_line = None;
@@ -1453,6 +1491,16 @@ impl<'a> Writer<'a> {
                     push_num(&mut c, y_of(*y), 5);
                     c.extend_from_slice(b" Tm");
                     // `<code>Tj`, four hex digits (Identity-H) or two
+                    if let Some(m) = marks.as_deref_mut() {
+                        m.push(Mark {
+                            at: c.len() + 1,
+                            item: idx,
+                            kind: MarkKind::Glyph,
+                            font: pf,
+                            code,
+                            res: *font,
+                        });
+                    }
                     push_hex_tj(&mut c, code as u32, if two_byte { 4 } else { 2 });
                 }
                 Item::Matrix(k) => {
@@ -1598,7 +1646,10 @@ impl<'a> Writer<'a> {
                             c.extend_from_slice(b" cm\n");
                             group = Some(m);
                         }
-                        dev.set_rule(&mut c, r.xpos, r.ypos, r.width, r.height);
+                        let at = dev.set_rule(&mut c, r.xpos, r.ypos, r.width, r.height);
+                        if let Some(m) = marks.as_deref_mut() {
+                            m.push(Mark::rule(at, idx));
+                        }
                         continue;
                     }
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
@@ -1609,7 +1660,11 @@ impl<'a> Writer<'a> {
                         RuleKind::Fill => {
                             // `l b w h re f`
                             push_nums(&mut c, &[l, b, wb, hb], 5);
-                            c.extend_from_slice(b" re f\n");
+                            c.extend_from_slice(b" re ");
+                            if let Some(m) = marks.as_deref_mut() {
+                                m.push(Mark::rule(c.len(), idx));
+                            }
+                            c.extend_from_slice(b"f\n");
                         }
                         RuleKind::StrokeH => {
                             let ym = b + hb / 2.0;
@@ -1620,7 +1675,11 @@ impl<'a> Writer<'a> {
                             push_nums(&mut c, &[l, ym], 5);
                             c.extend_from_slice(b" m ");
                             push_nums(&mut c, &[l + wb, ym], 5);
-                            c.extend_from_slice(b" l S Q\n");
+                            c.extend_from_slice(b" l ");
+                            if let Some(m) = marks.as_deref_mut() {
+                                m.push(Mark::rule(c.len(), idx));
+                            }
+                            c.extend_from_slice(b"S Q\n");
                         }
                         RuleKind::StrokeV => {
                             let xm = l + wb / 2.0;
@@ -1630,7 +1689,11 @@ impl<'a> Writer<'a> {
                             push_nums(&mut c, &[xm, b], 5);
                             c.extend_from_slice(b" m ");
                             push_nums(&mut c, &[xm, t], 5);
-                            c.extend_from_slice(b" l S Q\n");
+                            c.extend_from_slice(b" l ");
+                            if let Some(m) = marks.as_deref_mut() {
+                                m.push(Mark::rule(c.len(), idx));
+                            }
+                            c.extend_from_slice(b"S Q\n");
                         }
                     }
                 }
@@ -1645,7 +1708,10 @@ impl<'a> Writer<'a> {
                     if group.is_some() {
                         leave(&mut c, &mut dev, &mut in_text, &mut group, false);
                     }
-                    dev.set_rule(&mut c, r.xpos, r.ypos, r.width, r.height);
+                    let at = dev.set_rule(&mut c, r.xpos, r.ypos, r.width, r.height);
+                    if let Some(m) = marks.as_deref_mut() {
+                        m.push(Mark::rule(at, idx));
+                    }
                 }
                 Item::Path(k) => {
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
@@ -1696,6 +1762,12 @@ impl<'a> Writer<'a> {
                         c.push(b' ');
                     }
                     write_segs(&mut c, &path.segs, None);
+                    // (its segments as the display list has them, under
+                    // the CTM the PDF paints them with; a path or clip
+                    // written in stream space above keeps its own)
+                    if let Some(mk) = marks.as_deref_mut() {
+                        mk.push(Mark::paint(c.len(), idx));
+                    }
                     c.extend_from_slice(paint_op(path.paint).as_bytes());
                     c.extend_from_slice(b" Q\n");
                 }
@@ -1730,7 +1802,11 @@ impl<'a> Writer<'a> {
                     nl!();
                     c.extend_from_slice(b"q ");
                     write_matrix(&mut c, &off(p.matrix(*mk)));
-                    let _ = writeln!(Bytes(&mut c), " cm /{name} Do Q");
+                    let _ = write!(Bytes(&mut c), " cm /{name} ");
+                    if let Some(m) = marks.as_deref_mut() {
+                        m.push(Mark::place(c.len(), idx));
+                    }
+                    c.extend_from_slice(b"Do Q\n");
                 }
                 Item::Form { id, matrix: mk } => {
                     leave(&mut c, &mut dev, &mut in_text, &mut group, true);
@@ -1739,7 +1815,11 @@ impl<'a> Writer<'a> {
                     res.forms.insert(*id);
                     c.extend_from_slice(b"q ");
                     write_matrix(&mut c, &off(p.matrix(*mk)));
-                    let _ = writeln!(Bytes(&mut c), " cm /{} Do Q", self.form_name(*id));
+                    let _ = write!(Bytes(&mut c), " cm /{} ", self.form_name(*id));
+                    if let Some(m) = marks.as_deref_mut() {
+                        m.push(Mark::place(c.len(), idx));
+                    }
+                    c.extend_from_slice(b"Do Q\n");
                 }
                 Item::Unsupported(k) => {
                     let Some(Some(raw)) = sup.raw.get(*k as usize) else {
@@ -3240,6 +3320,12 @@ fn pdfunit(v: f64, upm: u16) -> f64 {
     (1000.0 * v / upm as f64 + 0.5).floor()
 }
 
+/// A CIDFont's width of glyph `g` (whatever its CID), as its `/W` or
+/// `/DW` has it: its advance `PDFUNIT`-rounded.
+pub fn cid_width(font: &flashtex_pdf::truetype::TrueTypeFont, g: u16) -> f64 {
+    pdfunit(font.advance(g) as f64, font.units_per_em)
+}
+
 /// The `/DW` and `/W` of a CIDFont whose glyph `g` has CID `code_of(g)`,
 /// as xdvipdfmx writes them: every width `PDFUNIT`-rounded, `/DW` that of
 /// `.notdef` for CFF outlines (`add_CIDHMetrics`, cidtype0.c) and for
@@ -3284,7 +3370,7 @@ fn cid_widths(
     let mut wa = String::from("[");
     let mut prev: Option<u16> = None;
     for (&c, &g) in by_code {
-        let w = pdfunit(font.advance(g) as f64, upm);
+        let w = cid_width(font, g);
         if w == dw {
             if prev.take().is_some() {
                 wa.push(']');
@@ -4590,6 +4676,509 @@ pub fn rule_geometry(p: &Page) -> Vec<[f64; 7]> {
         .collect()
 }
 
+/// The marks of a special's bytes `bytes`, written at offset `base`, for
+/// the display-list items `range` it made: each path's and clip's
+/// painting operator, each image's and form's `Do`, matched in order
+/// (a painting operator after `W` or `W*` is a path and its clip, or a
+/// clip alone for `n`; `n` alone none). None unless the items are
+/// exactly those the bytes paint, so that a special that draws otherwise
+/// keeps the builder's positions. `clip`: a `W` or `W*` of an earlier
+/// special not yet followed by its painting operator.
+fn special_marks(
+    bytes: &[u8],
+    base: usize,
+    items: &[Item],
+    range: std::ops::Range<usize>,
+    clip: &mut bool,
+    marks: &mut Vec<Mark>,
+) {
+    // the items, each Path, Clip, Image or Form
+    let want: Vec<(usize, u8)> = range
+        .filter_map(|i| match items.get(i)? {
+            Item::Path(_) => Some((i, b'p')),
+            Item::Clip(_) => Some((i, b'c')),
+            Item::Image { .. } | Item::Form { .. } => Some((i, b'x')),
+            _ => None,
+        })
+        .collect();
+    let ops = super::viewer::operators(bytes);
+    let mut got: Vec<(usize, u8)> = Vec::new();
+    for (at, op) in ops {
+        match op {
+            b"W" | b"W*" => *clip = true,
+            b"Do" => got.push((at, b'x')),
+            b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" | b"n" => {
+                if op != b"n" {
+                    got.push((at, b'p'));
+                }
+                if std::mem::take(clip) {
+                    got.push((at, b'c'));
+                }
+            }
+            _ => {}
+        }
+    }
+    if got.len() != want.len() || got.iter().zip(&want).any(|(g, w)| g.1 != w.1) {
+        return;
+    }
+    for ((at, k), (i, _)) in got.into_iter().zip(want) {
+        marks.push(if k == b'x' {
+            Mark::place(base + at, i)
+        } else {
+            Mark::paint(base + at, i)
+        });
+    }
+}
+
+/// Where FlashTeX's PDF draws the glyphs, rules, paths, images and forms
+/// of page or form `b`: its content stream as [`Writer::content`] writes
+/// it, read back as the reference viewer reads it ([`super::viewer`]),
+/// with each glyph's advance from the widths its PDF font is written
+/// with. Made when the page's frame is ([`place`]); a function of the page
+/// as built and of the document's fonts (about a millisecond for a page
+/// of 2,000 glyphs). A `pdf:bxobj` form written as the specials' bytes
+/// alone has none. (This writer has no CIDs of its own: a native glyph's
+/// code in the stream is its glyph id, the width's index.)
+pub fn geometry(doc: &Doc, b: &Built) -> Seen {
+    if b.sup.dpx_form.is_some() {
+        return Seen::default();
+    }
+    let opts = Options {
+        producer: String::new(),
+        date: None,
+        compress: false,
+    };
+    let w = Writer::new(doc, &opts);
+    let mut res = Res::default();
+    let mut marks = Vec::new();
+    let c = w.content_marked(&b.dl, &b.sup, &mut res, Some(&mut marks));
+    // by PDF font and display-list font: its widths, and its map entry's
+    // extend and slant
+    type Kept<'a> = (Option<PdfWidths<'a>>, Option<(Fx, Fx)>);
+    let mut fonts: HashMap<(u16, u16), Kept> = HashMap::new();
+    let agl_kept = std::cell::OnceCell::new();
+    let agl = || {
+        agl_kept
+            .get_or_init(|| match &doc.fonts.cache {
+                Some(c) => c.agl(),
+                None => Arc::new(Agl::load()),
+            })
+            .clone()
+    };
+    super::viewer::read(&c, &marks, Mat::IDENTITY, |m| {
+        let (f, extend_slant) = fonts
+            .entry((m.font, m.res))
+            .or_insert_with(|| (pdf_widths(doc, m.font), extend_slant(doc, m.res)));
+        let width = match f.as_ref() {
+            Some(PdfWidths::Cid(face)) => face
+                .font
+                .as_ref()
+                .ok()
+                .map(|font| (Fx::from_int(cid_width(font, m.code) as i64), false)),
+            Some(PdfWidths::Simple(t)) => t.get(m.code as usize).map(|&w| (w, m.code == 32)),
+            Some(PdfWidths::PerCode(r)) => {
+                let w = doc
+                    .fonts
+                    .code_width(&r.key, m.code, || code_width(r, m.code, &agl));
+                Some((w, m.code == 32))
+            }
+            None => None,
+        };
+        super::viewer::GlyphFont {
+            width,
+            extend_slant: *extend_slant,
+        }
+    })
+}
+
+/// A TFM font's map entry's ExtendFont and SlantFont, when it has either
+/// (display-list font `font`): in its resource's `font_matrix`, not in the
+/// glyph matrix (spec §5.1).
+fn extend_slant(doc: &Doc, font: u16) -> Option<(Fx, Fx)> {
+    let r = doc.fonts.resource(font)?;
+    let (slant, extend) = match &r.kind {
+        ResKind::Type1 { slant, extend, .. }
+        | ResKind::TrueType { slant, extend, .. }
+        | ResKind::Type1C { slant, extend, .. } => (*slant, *extend),
+        _ => return None,
+    };
+    if slant == 0 && extend == 0 {
+        return None;
+    }
+    let e = if extend != 0 {
+        Fx::from_int(extend as i64).mul_div(1, 1000)
+    } else {
+        Fx::ONE
+    };
+    Some((e, Fx::from_int(slant as i64).mul_div(1, 1000)))
+}
+
+/// How a PDF font's widths are read for [`geometry`].
+enum PdfWidths<'a> {
+    /// A CIDFont's: [`cid_width`] of the face's glyph.
+    Cid(Arc<FaceData>),
+    /// A simple font's, by code ([`super::fonts::Fonts::width_table`]).
+    Simple(Arc<Vec<Fx>>),
+    /// A TrueType or Type1C font's: each code's made alone ([`code_width`]).
+    PerCode(&'a FontRes),
+}
+
+/// The widths of PDF font `pf`.
+fn pdf_widths(doc: &Doc, pf: u16) -> Option<PdfWidths<'_>> {
+    let r = doc.fonts.resource(doc.fonts.pdf_base(pf))?;
+    if let ResKind::Native { index, sha, .. } = &r.kind {
+        let face = match &doc.fonts.cache {
+            Some(c) => c.face(sha, &r.program, *index),
+            None => doc
+                .fonts
+                .parsed_face(sha, *index)
+                .unwrap_or_else(|| Arc::new(FaceData::new(&r.program, *index))),
+        };
+        return Some(PdfWidths::Cid(face));
+    }
+    if matches!(r.kind, ResKind::TrueType { .. } | ResKind::Type1C { .. }) {
+        return Some(PdfWidths::PerCode(r));
+    }
+    doc.fonts
+        .width_table(&r.key, || simple_widths(r).map(Arc::new))
+        .map(PdfWidths::Simple)
+}
+
+/// A number of the PDF as written ([`n`]), read exactly.
+fn written(v: f64) -> Fx {
+    Fx::parse(n(v, 8).as_bytes()).unwrap_or(Fx::ZERO)
+}
+
+/// A Type 1 or Type 3 font's `/Widths` entry of every code 0–255 (0 where
+/// the PDF has none), as the writer makes it for the codes it draws: by
+/// the same functions, given every code (each code's width is its
+/// glyph's alone); for a Type 3 font times its `FontMatrix` and 1000 (the
+/// advance at size 1 in thousandths).
+fn simple_widths(r: &FontRes) -> Option<Vec<Fx>> {
+    let dec = written;
+    let all: BTreeSet<u16> = (0..256).collect();
+    match &r.kind {
+        ResKind::Type1 { encoding, .. } => {
+            let l = super::type1c::load(&r.program, &mut Vec::new()).ok()?;
+            Some(
+                (0..256)
+                    .map(|c| dec(l.code_width(encoding, c).map_or(0.0, round_width)))
+                    .collect(),
+            )
+        }
+        ResKind::Pk {
+            pk,
+            point_size,
+            encoding,
+            ..
+        } => {
+            let t = super::pkfont::load(pk, &all, *point_size, encoding.as_deref().map(|e| &e[..]))
+                .ok()?;
+            let scale = dec(t.scale);
+            Some(
+                (0..256u16)
+                    .map(|c| {
+                        let w = match c.checked_sub(t.first) {
+                            Some(i) if c <= t.last => t.widths.get(i as usize).copied(),
+                            _ => None,
+                        };
+                        dec(w.unwrap_or(0.0)).times(scale).mul_div(1000, 1)
+                    })
+                    .collect(),
+            )
+        }
+        _ => None,
+    }
+}
+
+/// A TrueType or Type1C font's `/Widths` entry of `code`, as the writer
+/// makes it: by the same functions, for that code alone (given every
+/// code, they drop the later of two codes of one glyph, and a TrueType
+/// font has room for 255 glyphs).
+fn code_width(r: &FontRes, code: u16, agl: &dyn Fn() -> Arc<Agl>) -> Fx {
+    let mut used = [false; 256];
+    let Some(u) = used.get_mut(code as usize) else {
+        return Fx::ZERO;
+    };
+    *u = true;
+    let c = code as usize;
+    match &r.kind {
+        ResKind::TrueType { encoding, .. } => super::ttsimple::build(
+            &r.program,
+            0,
+            encoding.as_deref().map(|e| &e[..]),
+            &used,
+            &agl(),
+        )
+        .map_or(Fx::ZERO, |s| written(s.widths[c])),
+        ResKind::Type1C { encoding, .. } => super::cffsimple::open(&r.program, 0)
+            .and_then(|(cff, _)| {
+                super::cffsimple::subset(cff, encoding, &used, b"FLASHT+Font").ok()
+            })
+            .filter(|s| s.used[c])
+            .map_or(Fx::ZERO, |s| {
+                written((s.widths[c] / 0.1 + 0.5).floor() * 0.1)
+            }),
+        _ => Fx::ZERO,
+    }
+}
+
+/// Page or form `page` (a copy of a built one's display list, for its
+/// frame) with its glyphs and rules where FlashTeX's PDF draws them,
+/// `seen` ([`geometry`]): each glyph's origin as ORIGINS (spec §4.2) and,
+/// rounded, as its position; the glyph MATRIX items the text rendering
+/// matrices the PDF's numbers make, and a stroked glyph's LINE_STATE
+/// width the PDF's `w`; each rule's RULE_GEOMETRY and rectangle, and a
+/// rule under a transformation (a path) as the PDF's `re` or line under
+/// its CTM; an image's or form's matrix the CTM of its `Do`. What the PDF
+/// does not draw from this stream keeps the builder's position
+/// ([`rule_geometry`] for a rule).
+pub fn place(page: &mut Page, seen: &Seen) {
+    page.rule_geometry = rule_geometry(page);
+    if seen.glyphs.is_empty()
+        && seen.rules.is_empty()
+        && seen.placed.is_empty()
+        && seen.painted.is_empty()
+    {
+        return;
+    }
+    let h = page.pdf_box[3];
+    let hx = super::page::fx(h);
+    let clamp = |v: i64| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    let mut glyphs = seen.glyphs.iter().peekable();
+    let mut rules = seen.rules.iter().peekable();
+    let mut placed = seen.placed.iter().peekable();
+    let mut painted = seen.painted.iter().peekable();
+    let mut mats: HashMap<[u64; 4], u32> = HashMap::new();
+    let mut ctms: HashMap<[u64; 6], u32> = HashMap::new();
+    let old = std::mem::take(&mut page.items);
+    let mut items = Vec::with_capacity(old.len() + 8);
+    let mut origins = Vec::new();
+    // the builder's glyph matrix, and the one told
+    let mut builder = 0u32;
+    let mut told = u32::MAX;
+    // the text render mode (SAVE/RESTORE scope it), and the LINE_STATE
+    // not yet given a stroked glyph's width
+    let mut tr = 0u8;
+    let mut tr_stack = Vec::new();
+    let mut line_state: Option<usize> = None;
+    let mut rule_no = 0usize;
+    for (idx, it) in old.into_iter().enumerate() {
+        match it {
+            Item::Matrix(k) => builder = k,
+            Item::Save => {
+                tr_stack.push(tr);
+                items.push(it);
+            }
+            Item::Restore => {
+                tr = tr_stack.pop().unwrap_or(0);
+                items.push(it);
+            }
+            Item::TextRender(m) => {
+                tr = m;
+                items.push(it);
+            }
+            Item::LineState(_) => {
+                line_state = Some(items.len());
+                items.push(it);
+            }
+            Item::Glyph {
+                font,
+                code,
+                x,
+                y,
+                col,
+            } => {
+                while glyphs.next_if(|g| g.item < idx).is_some() {}
+                let g = glyphs.next_if(|g| g.item == idx);
+                let (m, origin, x, y) = match g {
+                    Some(g) => {
+                        let m = if g.matrix == [1.0, 0.0, 0.0, 1.0] {
+                            0
+                        } else {
+                            *mats.entry(g.matrix.map(f64::to_bits)).or_insert_with(|| {
+                                let [a, b, c, d] = g.matrix;
+                                page.matrices.push([a, b, c, d, 0.0, 0.0]);
+                                page.matrices.len() as u32
+                            })
+                        };
+                        (
+                            m,
+                            g.origin,
+                            clamp(g.exact.0.to_sp()),
+                            clamp((hx - g.exact.1).to_sp()),
+                        )
+                    }
+                    None => (builder, [x as f64 / K, h - y as f64 / K], x, y),
+                };
+                if m != told {
+                    items.push(Item::Matrix(m));
+                    told = m;
+                }
+                if let (Some(g), true) = (g, matches!(tr, 1 | 2 | 5 | 6)) {
+                    if let Some(Item::LineState(l)) =
+                        line_state.take().and_then(|i| items.get_mut(i))
+                    {
+                        l.width = g.line_width;
+                    }
+                }
+                origins.push(origin);
+                items.push(Item::Glyph {
+                    font,
+                    code,
+                    x,
+                    y,
+                    col,
+                });
+            }
+            Item::Rule { .. } => {
+                let r = rule_no;
+                rule_no += 1;
+                while rules.next_if(|g| g.item < idx).is_some() {}
+                // (its kind the PDF's: xdvipdfmx strokes a rule up to 5 bp
+                // thick, along its longer side as it rounds them)
+                let seen = rules.next_if(|g| g.item == idx);
+                let shape = seen.and_then(|s| match s.shape {
+                    super::viewer::Shape::Fill(_) => Some((s, RuleKind::Fill)),
+                    super::viewer::Shape::Line([_, y0, _, y1], _) if y0 == y1 => {
+                        Some((s, RuleKind::StrokeH))
+                    }
+                    super::viewer::Shape::Line([x0, _, x1, _], _) if x0 == x1 => {
+                        Some((s, RuleKind::StrokeV))
+                    }
+                    _ => None,
+                });
+                let Some((s, kind)) = shape.filter(|(s, _)| s.ctm.is_translation()) else {
+                    items.push(it);
+                    continue;
+                };
+                let v = Fx::viewer_f64;
+                let (e, f) = (s.ctm.0[4], s.ctm.0[5]);
+                let (ef, ff) = (s.ctm_f[4], s.ctm_f[5]);
+                // the rectangle the PDF covers, its edges rounded to sp
+                let (x0, y0, x1, y1, g) = match s.shape {
+                    super::viewer::Shape::Fill([x, y, w, hh]) => {
+                        (x, y, x + w, y + hh, [ef, ff, v(x), v(y), v(w), v(hh), 0.0])
+                    }
+                    super::viewer::Shape::Line([x0, y0, x1, y1], lw) => {
+                        let hw = lw.mul_div(1, 2);
+                        let g = [ef, ff, v(x0), v(y0), v(x1), v(y1), v(lw)];
+                        if kind == RuleKind::StrokeH {
+                            (x0, y0 - hw, x1, y0 + hw, g)
+                        } else {
+                            (x0 - hw, y0, x0 + hw, y1, g)
+                        }
+                    }
+                };
+                let (l, rr) = (x0.min(x1) + e, x0.max(x1) + e);
+                let (b, t) = (y0.min(y1) + f, y0.max(y1) + f);
+                let left = clamp(l.to_sp());
+                let top = clamp((hx - t).to_sp());
+                if let Some(slot) = page.rule_geometry.get_mut(r) {
+                    *slot = g;
+                }
+                items.push(Item::Rule {
+                    kind,
+                    x: left,
+                    y: top,
+                    w: clamp(rr.to_sp()) - left,
+                    h: clamp((hx - b).to_sp()) - top,
+                });
+            }
+            Item::Image { id, .. } | Item::Form { id, .. } => {
+                // the CTM the PDF draws it with
+                while placed.next_if(|g| g.item < idx).is_some() {}
+                let Some(s) = placed.next_if(|g| g.item == idx) else {
+                    items.push(it);
+                    continue;
+                };
+                let matrix = ctm_index(page, &mut ctms, s.ctm);
+                items.push(match it {
+                    Item::Image { .. } => Item::Image { id, matrix },
+                    _ => Item::Form { id, matrix },
+                });
+            }
+            Item::Path(n) => {
+                while rules.next_if(|g| g.item < idx).is_some() {}
+                if let Some(s) = rules.next_if(|g| g.item == idx) {
+                    // a rule under a transformation: the PDF's shape
+                    let segs = match (s.shape, page.paths.get(n as usize).map(|p| p.paint)) {
+                        (super::viewer::Shape::Fill([x, y, w, hh]), Some(paint::FILL)) => Some((
+                            vec![
+                                Seg::Move(x.to_f64(), y.to_f64()),
+                                Seg::Line((x + w).to_f64(), y.to_f64()),
+                                Seg::Line((x + w).to_f64(), (y + hh).to_f64()),
+                                Seg::Line(x.to_f64(), (y + hh).to_f64()),
+                                Seg::Close,
+                            ],
+                            None,
+                        )),
+                        (super::viewer::Shape::Line([x0, y0, x1, y1], lw), Some(paint::STROKE)) => {
+                            Some((
+                                vec![
+                                    Seg::Move(x0.to_f64(), y0.to_f64()),
+                                    Seg::Line(x1.to_f64(), y1.to_f64()),
+                                ],
+                                Some(lw.to_f64()),
+                            ))
+                        }
+                        _ => None,
+                    };
+                    if let Some((segs, lw)) = segs {
+                        let m = ctm_index(page, &mut ctms, s.ctm.to_f64());
+                        if let Some(p) = page.paths.get_mut(n as usize) {
+                            p.segs = segs;
+                            p.matrix = m;
+                            if let (Some(st), Some(lw)) = (p.stroke.as_mut(), lw) {
+                                st.width = lw;
+                            }
+                        }
+                    }
+                }
+                place_path(page, &mut ctms, &mut painted, idx, n);
+                items.push(it);
+            }
+            Item::Clip(n) => {
+                place_path(page, &mut ctms, &mut painted, idx, n);
+                items.push(it);
+            }
+            _ => items.push(it),
+        }
+    }
+    page.items = items;
+    page.origins = origins;
+}
+
+/// The index of matrix `m` in `page`'s MATRICES (0 for the identity),
+/// added once.
+fn ctm_index(page: &mut Page, ctms: &mut HashMap<[u64; 6], u32>, m: [f64; 6]) -> u32 {
+    if m == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
+        return 0;
+    }
+    *ctms.entry(m.map(f64::to_bits)).or_insert_with(|| {
+        page.matrices.push(m);
+        page.matrices.len() as u32
+    })
+}
+
+/// Path or clip `n`, item `idx`, under the CTM the PDF paints it with
+/// (`painted`, in item order), if the PDF's stream marks it.
+fn place_path(
+    page: &mut Page,
+    ctms: &mut HashMap<[u64; 6], u32>,
+    painted: &mut std::iter::Peekable<std::slice::Iter<'_, super::viewer::PlacedSeen>>,
+    idx: usize,
+    n: u32,
+) {
+    while painted.next_if(|g| g.item < idx).is_some() {}
+    if let Some(s) = painted.next_if(|g| g.item == idx) {
+        let m = ctm_index(page, ctms, s.ctm);
+        if let Some(p) = page.paths.get_mut(n as usize) {
+            p.matrix = m;
+        }
+    }
+}
+
 /// The colour space this writer gives a raster image's samples, for the
 /// `IMAGE` resource's `color_space` (spec §5.2), so that the preview draws
 /// the samples as the PDF does: `{"type": "icc"}` (the profile the file
@@ -5168,6 +5757,7 @@ mod tests {
             images: vec![],
             forms: vec![],
             frame: std::sync::OnceLock::new(),
+            geometry: std::sync::OnceLock::new(),
             digest: std::sync::OnceLock::new(),
             forms_at: 0,
             replay: None,

@@ -113,8 +113,11 @@ pub enum PaperOp {
 /// paper special). As `scan_special`: `pdf:pagesize` takes the keywords
 /// `width`, `height` and `default` (and the offsets, not kept), stopping
 /// at what is not a C identifier; `papersize` (in any namespace) takes
-/// two lengths, `=` and a comma optional, quoted or not.
-pub fn paper_of(s: &[u8]) -> Vec<PaperOp> {
+/// two lengths, `=` and a comma optional, quoted or not. `pdf:pagesize`'s
+/// lengths are magnified by `\mag` (`*wd = tmp * dvi_tell_mag()`, a `true`
+/// length divided by it first: `dpx_util_read_length(&tmp,
+/// dvi_tell_mag(), ..)`), `papersize`'s are not.
+pub fn paper_of(s: &[u8], mag: i32) -> Vec<PaperOp> {
     let t = trim(s);
     let ident = |p: &mut Parser| -> Option<Vec<u8>> {
         p.skip_white();
@@ -146,13 +149,15 @@ pub fn paper_of(s: &[u8]) -> Vec<PaperOp> {
     p.skip_white();
     let mut ops = Vec::new();
     if ns_pdf && q == b"pagesize" {
+        let m = mag as f64 / 1000.0;
+        p.mag = m;
         while let Some(k) = ident(&mut p) {
             match k.as_slice() {
                 b"width" | b"height" | b"xoffset" | b"yoffset" => {
                     let Some(v) = p.dimension() else { break };
                     match k.as_slice() {
-                        b"width" => ops.push(PaperOp::Width(fx(v))),
-                        b"height" => ops.push(PaperOp::Height(fx(v))),
+                        b"width" => ops.push(PaperOp::Width(fx(v * m))),
+                        b"height" => ops.push(PaperOp::Height(fx(v * m))),
                         _ => {}
                     }
                 }
@@ -834,6 +839,7 @@ impl<M: Metrics> Builder<'_, M> {
 
     fn x_special(&mut self, r: &[u8]) {
         let mut p = Parser::new(r);
+        p.mag = self.mag as f64 / 1000.0;
         let Some(cmd) = p.word().map(<[u8]>::to_vec) else {
             self.doc.unknown_special("x:");
             return;
@@ -932,6 +938,7 @@ impl<M: Metrics> Builder<'_, M> {
 
     fn pdf_special(&mut self, r: &[u8]) {
         let mut p = Parser::new(r);
+        p.mag = self.mag as f64 / 1000.0;
         let Some(cmd) = p.word().map(<[u8]>::to_vec) else {
             self.doc.unknown_special("pdf:");
             return;
@@ -1897,6 +1904,7 @@ impl<M: Metrics> Builder<'_, M> {
     /// before the run, and `catch_phantom`.
     fn dvipdfmx_special(&mut self, r: &[u8]) {
         let mut p = Parser::new(r);
+        p.mag = self.mag as f64 / 1000.0;
         match p.word() {
             Some(b"config") => {}
             Some(b"catch_phantom") => self.catch_phantom(&mut p),
@@ -2940,23 +2948,35 @@ mod tests {
 
     #[test]
     fn paper_specials() {
-        let ops = paper_of(b"pdf:pagesize width 614.295pt height 794.96999pt");
+        let ops = paper_of(b"pdf:pagesize width 614.295pt height 794.96999pt", 1000);
         let [PaperOp::Width(w), PaperOp::Height(h)] = ops[..] else {
             panic!("{ops:?}");
         };
         assert!((w.to_f64() - 612.0).abs() < 1e-3 && (h.to_f64() - 792.0).abs() < 1e-3);
-        assert_eq!(paper_of(b"pdf:pagesize default"), vec![PaperOp::Default]);
-        let ops = paper_of(b"papersize=597.50787pt,845.04684pt");
+        assert_eq!(
+            paper_of(b"pdf:pagesize default", 1000),
+            vec![PaperOp::Default]
+        );
+        let ops = paper_of(b"papersize=597.50787pt,845.04684pt", 1000);
         let [PaperOp::Paper(w, _)] = ops[..] else {
             panic!("{ops:?}");
         };
         assert!((w.to_f64() - 595.2756).abs() < 1e-3);
-        assert_eq!(paper_of(b"pdf:papersize 100bp 200bp").len(), 1);
-        assert_eq!(paper_of(b"x:papersize=\"100bp,200bp\"").len(), 1);
+        assert_eq!(paper_of(b"pdf:papersize 100bp 200bp", 1000).len(), 1);
+        assert_eq!(paper_of(b"x:papersize=\"100bp,200bp\"", 1000).len(), 1);
         // not keywords scan_special knows
-        assert!(paper_of(b"pdf:pagesize letter").is_empty());
-        assert!(paper_of(b"pagesize width 100bp").is_empty());
-        assert!(paper_of(b"pdf:dest (x) [@thispage /Fit]").is_empty());
+        assert!(paper_of(b"pdf:pagesize letter", 1000).is_empty());
+        assert!(paper_of(b"pagesize width 100bp", 1000).is_empty());
+        assert!(paper_of(b"pdf:dest (x) [@thispage /Fit]", 1000).is_empty());
+        // at \mag 2000: pagesize's lengths magnified, a `true` one not
+        // (TeX Live 2026 xdvipdfmx, tests/output_mag.rs); papersize's not
+        let ops = paper_of(b"pdf:pagesize width 300bp height 200truebp", 2000);
+        assert_eq!(
+            ops,
+            vec![PaperOp::Width(fx(600.0)), PaperOp::Height(fx(200.0))]
+        );
+        let ops = paper_of(b"papersize=300bp,200bp", 2000);
+        assert_eq!(ops, vec![PaperOp::Paper(fx(300.0), fx(200.0))]);
     }
 
     /// Measured (TeX Live 2026 xdvipdfmx): `dvipdfmx:config g 2.5pt` on

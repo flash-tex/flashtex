@@ -127,6 +127,10 @@ pub struct Parser<'a> {
     /// string, a byte above 127 and the byte after it are taken as they
     /// are, so a second byte that is a backslash or `)` is neither an escape nor the end.
     pub tainted: bool,
+    /// `\mag` / 1000 for a `true` unit (spc_util.c's `spc_util_read_length`
+    /// divides one by `spe->mag`: the page's CTM magnifies it back), 1 where
+    /// dvipdfmx reads lengths without it.
+    pub mag: f64,
 }
 
 impl<'a> Parser<'a> {
@@ -135,6 +139,7 @@ impl<'a> Parser<'a> {
             s,
             i: 0,
             tainted: false,
+            mag: 1.0,
         }
     }
 
@@ -229,7 +234,11 @@ impl<'a> Parser<'a> {
                 None => return Some(v),
             }
         };
-        let u = unit.strip_prefix(b"true").unwrap_or(&unit);
+        let (u, v) = match unit.strip_prefix(b"true") {
+            Some(u) if self.mag != 0.0 => (u, v / self.mag),
+            Some(u) => (u, v),
+            None => (&unit[..], v),
+        };
         let k = match u {
             b"pt" => 72.0 / 72.27,
             b"bp" => 1.0,
