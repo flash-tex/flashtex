@@ -11178,3 +11178,69 @@ fn a_font_loaded_at_another_fonts_number_is_another_font() {
     let sans = doc("\\sffamily", "plain");
     compile_and_check(&e, &mut h, &dir, &[("doc.tex", &sans)], "sans");
 }
+
+/// #2870's case for a file that the stopped compile's own edit had changed
+/// already: one compile edits `doc.tex` near its start and `part.tex`
+/// (`\input` at the end) near its start, and is stopped before it opens
+/// `part.tex`. While it is stopped, `part.tex` is edited again far below
+/// the first edit. The next compile continues the stopped run (nothing it
+/// has read changed). `finish` adds `part.tex` to what changed, but the
+/// convergence test found the first edit for it and checked the offsets
+/// against that edit alone, so a convergence inside `part.tex`, between
+/// the two edits, kept the old run's pages after it, with the old text of
+/// the second edit.
+#[test]
+fn a_continued_run_keeps_no_old_page_after_a_second_edit_of_an_edited_file() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("continued-second-edit");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |w: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\begin{document}\n");
+        for i in 0..60 {
+            s.push_str(&para(i, if i == 2 { w } else { "lorem" }));
+        }
+        s.push_str("\\input{part}\n\\end{document}\n");
+        s
+    };
+    let part = |a: &str, b: &str| -> String {
+        (100..300)
+            .map(|i| {
+                para(
+                    i,
+                    match i {
+                        105 => a,
+                        250 => b,
+                        _ => "lorem",
+                    },
+                )
+            })
+            .collect()
+    };
+    std::fs::write(dir.join("part.tex"), part("lorem", "lorem")).unwrap();
+    let mut h = Host::start(&e, &dir);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("lorem"))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    std::fs::write(dir.join("doc.tex"), doc("lorme")).unwrap();
+    std::fs::write(dir.join("part.tex"), part("lorme", "lorem")).unwrap();
+    let r = h.cmd("compile-interrupt 1 2");
+    assert!(r.contains("\"preempted\":true"), "not stopped: {r}");
+    std::fs::write(dir.join("part.tex"), part("lorme", "dolor")).unwrap();
+    let reference = dir.with_extension("ref");
+    copy_dir(&dir, &reference);
+    let r2 = h.cmd("compile");
+    check_against(
+        &e,
+        &dir,
+        &reference,
+        &r2,
+        "the second edit made while stopped",
+    );
+}

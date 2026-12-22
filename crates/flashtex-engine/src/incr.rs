@@ -648,6 +648,10 @@ struct Obs {
     /// answer is different now (`Session::changes`): a checkpoint taken
     /// before it would keep the old run's answer (#1502).
     changed_lookup_last: Option<usize>,
+    /// The files that changed while the run was stopped (`Session::finish`):
+    /// what the old run reads of one it has open may be neither the text
+    /// the edits place nor the file's now.
+    stopped_changed: Vec<String>,
     /// The convergence keeps the old run's pages only up to this checkpoint
     /// of the old run, and the run goes on live from it (`after_run`): the
     /// last page checkpoint before the old run's first later barrier or
@@ -1121,6 +1125,17 @@ impl Obs {
                     if path != p {
                         return Err(format!("reading {p}, the old run {path}"));
                     }
+                    // A file that changed again while the run was stopped
+                    // (`finish`), after the compile's own edit of it: that
+                    // edit places only the first change, and what the old
+                    // run reads of it from here on may have changed since
+                    // (review of #2870: a second edit far below the first,
+                    // kept from the old run's later pages).
+                    if self.stopped_changed.contains(path) {
+                        return Err(format!(
+                            "{path} changed while the run was stopped, and the old run reads it from {x}"
+                        ));
+                    }
                     match self.edits.iter().find(|e| e.path == *path) {
                         Some(e) => {
                             if *x < e.old_end() || e.remap(*x) != *y {
@@ -1131,6 +1146,20 @@ impl Obs {
                                     e.delta()
                                 ));
                             }
+                        }
+                        // A file that changed with no edit to place its
+                        // change: what the old run reads of it from here on
+                        // may not be the file's now. `finish` adds the files
+                        // that changed while the run was stopped to `changed`
+                        // only; the stopped run had not opened such a file,
+                        // the old run had it open here (edit fuzz, lane
+                        // fuzz-2: beamer frames `\input` at the end, a frame
+                        // edited while a preamble edit's compile ran, and the
+                        // old run's frame pages were kept).
+                        None if self.changed.contains(path) => {
+                            return Err(format!(
+                                "{path} changed, and the old run reads it from {x}"
+                            ));
                         }
                         None => {
                             if x != y {
@@ -8455,6 +8484,7 @@ impl Session {
 
             old_lines: HashMap::new(),
             changed_lookup_last: None,
+            stopped_changed: vec![],
             rerun_from: None,
             dormant: None,
             dormant_off: false,
@@ -9424,6 +9454,9 @@ impl Session {
                     for p in changed {
                         if !o.changed.contains(p) {
                             o.changed.push(p.clone());
+                        }
+                        if !o.stopped_changed.contains(p) {
+                            o.stopped_changed.push(p.clone());
                         }
                     }
                 }
