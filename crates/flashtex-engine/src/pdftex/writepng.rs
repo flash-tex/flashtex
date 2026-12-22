@@ -609,9 +609,12 @@ impl Globals {
         pre: Option<&[u8]>,
     ) -> bool {
         match pre {
-            Some(b) if self.pdf_stream_compressed(b) => {
+            Some(b) if self.pdf_stream_takes_compressed(b) => {
+                // (before the stream's bytes, which clear the file name the
+                // warning gives, as `write_interlaced` warns before its
+                // first `write_zip`)
                 self.png_interlace_warning(png);
-                true
+                self.pdf_stream_compressed(b)
             }
             _ => {
                 self.png_write_rows(png, px, smask);
@@ -1219,8 +1222,13 @@ mod ahead {
     /// worker assumed. (At `\\pdfximage` the buffer may be the object
     /// stream's; only the writing matters.)
     pub(super) fn buffer_ok(g: &Globals) -> bool {
-        !g.pdf_os_mode && g.pdf_buf_size > 0 && g.pdf_buf_size % 8 == 0
+        !g.pdf_os_mode && g.pdf_buf_size as usize == CHUNK
     }
+
+    /// The PDF buffer's size outside object streams (`pdf_op_buf_size`, a
+    /// multiple of 8), which the worker assumes: where it is full, the
+    /// writer calls `write_zip` (`compress`'s chunks).
+    const CHUNK: usize = crate::generated::consts::pdf_op_buf_size as usize;
 
     /// Start the work for `key` unless it is done or under way. Results for
     /// the file under an identity it no longer has go.
@@ -1333,33 +1341,117 @@ mod ahead {
         }
     }
 
-    /// TeX Live's zlib on all of `data` at `level`: `deflateInit`, one
-    /// `deflate(Z_FINISH)` loop, `deflateEnd`.
-    fn compress(level: i32, data: &[u8]) -> Option<Vec<u8>> {
-        let n = u32::try_from(data.len()).ok()?;
-        let mut zs = super::super::zlib::ZStream::new();
-        if zs.deflate_init(level) != super::super::zlib::Z_OK {
+    /// TeX Live's zlib on `data` at `level` as `write_zip` gets it: each
+    /// part between two of `cuts` (where the writer's buffer filled up,
+    /// `row_cuts`, `mask_cuts`) with `Z_NO_FLUSH`, the last with `Z_FINISH`,
+    /// into a `ZIP_BUF_SIZE` output buffer. The parts matter: zlib's output
+    /// for the same bytes can differ with where its input stops (a window
+    /// slide at another position drops a match; x-review on #2040, checked
+    /// with TeX Live's zlib).
+    fn compress(level: i32, data: &[u8], cuts: &[usize]) -> Option<Vec<u8>> {
+        use super::super::zlib::{ZStream, Z_FINISH, Z_NO_FLUSH, Z_OK, Z_STREAM_END};
+        const ZIP_BUF_SIZE: usize = 32768;
+        let mut zs = ZStream::new();
+        if zs.deflate_init(level) != Z_OK {
             return None;
         }
         let mut out = Vec::with_capacity(data.len() / 2 + 64);
-        let mut buf = vec![0u8; 1 << 16];
-        zs.next_in = data.as_ptr();
-        zs.avail_in = n;
-        let ok = loop {
-            zs.next_out = buf.as_mut_ptr();
-            zs.avail_out = buf.len() as u32;
-            let r = zs.deflate(super::super::zlib::Z_FINISH);
-            out.extend_from_slice(&buf[..buf.len() - zs.avail_out as usize]);
-            if r == super::super::zlib::Z_STREAM_END {
-                break true;
+        let mut buf = vec![0u8; ZIP_BUF_SIZE];
+        zs.next_out = buf.as_mut_ptr();
+        zs.avail_out = ZIP_BUF_SIZE as u32;
+        let mut from = 0;
+        let mut ok = true;
+        for (i, &to) in cuts.iter().chain(std::iter::once(&data.len())).enumerate() {
+            let finish = i == cuts.len();
+            let Some(part) = data.get(from..to) else {
+                ok = false;
+                break;
+            };
+            from = to;
+            zs.next_in = part.as_ptr();
+            zs.avail_in = u32::try_from(part.len()).ok()?;
+            ok = loop {
+                if zs.avail_out == 0 {
+                    out.extend_from_slice(&buf);
+                    zs.next_out = buf.as_mut_ptr();
+                    zs.avail_out = ZIP_BUF_SIZE as u32;
+                }
+                let r = zs.deflate(if finish { Z_FINISH } else { Z_NO_FLUSH });
+                if finish && r == Z_STREAM_END {
+                    break true;
+                }
+                if r != Z_OK {
+                    break false;
+                }
+                if !finish && zs.avail_in == 0 {
+                    break true;
+                }
+            };
+            if !ok {
+                break;
             }
-            if r != super::super::zlib::Z_OK {
-                break false;
-            }
-        };
+        }
+        out.extend_from_slice(&buf[..ZIP_BUF_SIZE - zs.avail_out as usize]);
         zs.next_in = std::ptr::null();
         zs.deflate_end();
         ok.then_some(out)
+    }
+
+    /// The colour bytes `png_write_row` puts in the buffer for `l` bytes of
+    /// a row (a chunk starts at a multiple of 8, and so of every pixel).
+    fn out_len(px: Pixel, l: usize) -> usize {
+        match px {
+            Pixel::Simple => l,
+            Pixel::Gray8 => colour_len::<2, 1>(l),
+            Pixel::Gray16 => colour_len::<4, 2>(l),
+            Pixel::Rgb8 => colour_len::<4, 3>(l),
+            Pixel::Rgb16 => colour_len::<8, 6>(l),
+        }
+    }
+
+    /// Where `write_zip` is called in a stream of `height` rows of
+    /// `rowbytes` bytes (`png_write_rows`), as offsets into its colour
+    /// bytes: the stream starts with an empty buffer (`pdf_begin_stream`
+    /// flushes it), each chunk of a row (at most `buf` bytes) asks
+    /// `pdf_room` for its length before it, and the buffer is flushed when
+    /// that does not fit. (The room asked is the chunk's, alpha included;
+    /// what goes in is its colour bytes.)
+    fn row_cuts(height: usize, rowbytes: usize, px: Pixel, buf: usize) -> Vec<usize> {
+        let (mut cuts, mut ptr, mut at) = (Vec::new(), 0usize, 0usize);
+        for _ in 0..height {
+            let mut k = rowbytes;
+            while k > 0 {
+                let l = k.min(buf);
+                if ptr + l > buf {
+                    cuts.push(at);
+                    ptr = 0;
+                }
+                let n = out_len(px, l);
+                ptr += n;
+                at += n;
+                k -= l;
+            }
+        }
+        cuts
+    }
+
+    /// Where `write_zip` is called in the mask stream: `pdf_room(8)` before
+    /// each group of 8 indices of `smask_size`, a group being 8 bytes, or 4
+    /// (the high bytes) for 16 bits (`step` 2).
+    fn mask_cuts(smask_size: usize, step: usize, buf: usize) -> Vec<usize> {
+        let (mut cuts, mut ptr, mut at, mut i) = (Vec::new(), 0usize, 0usize, 0usize);
+        while i < smask_size {
+            if ptr + 8 > buf {
+                cuts.push(at);
+                ptr = 0;
+            }
+            let end = (i + 8).min(smask_size);
+            let n = (end - i).div_ceil(step);
+            ptr += n;
+            at += n;
+            i = end;
+        }
+        cuts
     }
 
     /// The streams `write_png` would compress for the image of `key`, with
@@ -1408,7 +1500,8 @@ mod ahead {
             | PNG_COLOR_TYPE_RGB
             | PNG_COLOR_TYPE_RGB_ALPHA => {
                 let (colour, _) = rows(&png, Pixel::Simple)?;
-                return Some(Streams::Plain(compress(key.level, &colour)?));
+                let cuts = row_cuts(png.height() as usize, png.rowbytes(), Pixel::Simple, CHUNK);
+                return Some(Streams::Plain(compress(key.level, &colour, &cuts)?));
             }
             _ => return None,
         };
@@ -1423,14 +1516,12 @@ mod ahead {
         };
         let (colour, mut smask) = rows(&png, px)?;
         smask.resize(smask_size, 0);
-        let mask: Vec<u8> = if png.bit_depth() == 16 {
-            smask.iter().step_by(2).copied().collect()
-        } else {
-            smask
-        };
+        let step = if png.bit_depth() == 16 { 2 } else { 1 };
+        let mask: Vec<u8> = smask.iter().step_by(step).copied().collect();
+        let colour_cuts = row_cuts(png.height() as usize, png.rowbytes(), px, CHUNK);
         Some(Streams::Alpha(
-            compress(key.level, &colour)?,
-            compress(key.level, &mask)?,
+            compress(key.level, &colour, &colour_cuts)?,
+            compress(key.level, &mask, &mask_cuts(smask_size, step, CHUNK))?,
         ))
     }
 
@@ -1528,10 +1619,10 @@ mod ahead {
             out
         }
 
-        /// What `ahead` relies on: one stream compressed at once gives the
-        /// bytes `write_zip` gives it a buffer at a time, at every level.
+        /// `compress` gives the bytes `write_zip` gives a stream fed in the
+        /// same parts, at every level, whatever the parts.
         #[test]
-        fn compressed_at_once_is_compressed_a_buffer_at_a_time() {
+        fn compressed_as_write_zip_compresses_the_same_parts() {
             let mut x: u32 = 12345;
             let mut data = Vec::new();
             // runs, repeats and noise, a little over 1 MB
@@ -1549,15 +1640,50 @@ mod ahead {
                 }
             }
             for level in [1, 6, 9] {
-                let once = super::compress(level, &data).expect("compressed");
-                for chunk in [1000, 16384, 16385] {
+                for chunk in [1000, 16383, 16384, 16385] {
+                    let cuts: Vec<usize> = (chunk..data.len()).step_by(chunk).collect();
                     assert_eq!(
-                        once,
+                        super::compress(level, &data, &cuts).expect("compressed"),
                         chunked(level, &data, chunk),
                         "level {level}, chunk {chunk}"
                     );
                 }
             }
+            // an empty stream is still ended; one part
+            assert!(!super::compress(6, &[], &[]).unwrap().is_empty());
+            assert_eq!(
+                super::compress(6, &data[..5000], &[]).unwrap(),
+                chunked(6, &data[..5000], 16384)
+            );
+        }
+
+        /// Where the writer's buffer fills up in a stream of rows: a chunk
+        /// asks room for its length (alpha included) and puts its colour
+        /// bytes in; a row longer than the buffer is cut into chunks.
+        #[test]
+        fn rows_are_cut_where_the_buffer_fills() {
+            use super::super::Pixel;
+            // 6-byte rows, a 16-byte buffer: 0, 6, then 12 + 6 > 16
+            assert_eq!(super::row_cuts(5, 6, Pixel::Simple, 16), vec![12, 24]);
+            // RGBA 8-bit, 2 pixels a row: room 8, 6 colour bytes in
+            assert_eq!(super::row_cuts(4, 8, Pixel::Rgb8, 16), vec![12]);
+            // 20-byte rows: chunks of 16 and 4
+            assert_eq!(super::row_cuts(2, 20, Pixel::Simple, 16), vec![16, 20, 36]);
+            assert_eq!(
+                super::row_cuts(0, 20, Pixel::Simple, 16),
+                Vec::<usize>::new()
+            );
+        }
+
+        /// Where it fills up in the mask stream: `pdf_room(8)` before each
+        /// group of 8 indices, 8 bytes in, or 4 for 16 bits.
+        #[test]
+        fn the_mask_is_cut_where_the_buffer_fills() {
+            assert_eq!(super::mask_cuts(40, 1, 16), vec![16, 32]);
+            assert_eq!(super::mask_cuts(40, 2, 16), vec![12]);
+            // a last group cut short
+            assert_eq!(super::mask_cuts(19, 1, 16), vec![16]);
+            assert_eq!(super::mask_cuts(19, 2, 16), Vec::<usize>::new());
         }
     }
 }

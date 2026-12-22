@@ -212,6 +212,20 @@ impl Globals {
         (zs, zipbuf)
     }
 
+    /// Whether [`Globals::pdf_stream_compressed`] would write `bytes`: what
+    /// a caller with something to do first (a warning that names the file,
+    /// before `set_cur_file_name(None)`) asks.
+    pub(crate) fn pdf_stream_takes_compressed(&mut self, bytes: &[u8]) -> bool {
+        use crate::generated::consts::zip_writing;
+        self.zip_write_state == zip_writing
+            && self.pdf_ptr == 0
+            && self.pdf_stream_length == 0
+            && self.fixed_pdf_draftmode == 0
+            && !super::preview()
+            && !bytes.is_empty()
+            && self.get_pdf_compress_level() > 0
+    }
+
     /// A stream's compressed bytes, made elsewhere by the same zlib at the
     /// same level from the bytes this stream would hold
     /// (`writepng::ahead`), written as `write_zip` would write them: right
@@ -223,21 +237,11 @@ impl Globals {
     /// `pdf_stream_length`. Returns false, writing nothing, when the stream
     /// is not in that state.
     pub(crate) fn pdf_stream_compressed(&mut self, bytes: &[u8]) -> bool {
-        use crate::generated::consts::zip_writing;
-        if self.zip_write_state != zip_writing
-            || self.pdf_ptr != 0
-            || self.pdf_stream_length != 0
-            || self.fixed_pdf_draftmode != 0
-            || super::preview()
-            || bytes.is_empty()
-        {
+        if !self.pdf_stream_takes_compressed(bytes) {
             return false;
         }
         crate::displaylist::tap(self);
         let level = self.get_pdf_compress_level();
-        if level <= 0 {
-            return false;
-        }
         set_cur_file_name(None);
         let zip = self.zip_take(level);
         with_state(|s| s.out.zip = Some(zip));
