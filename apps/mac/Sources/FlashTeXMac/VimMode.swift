@@ -39,7 +39,7 @@ import Observation
 @MainActor
 final class VimMode {
     enum Mode: Equatable {
-        case normal, insert, visual, visualLine
+        case normal, insert, visual, visualLine, replace
 
         var indicator: String {
             switch self {
@@ -47,6 +47,7 @@ final class VimMode {
             case .insert: "-- INSERT --"
             case .visual: "-- VISUAL --"
             case .visualLine: "-- VISUAL LINE --"
+            case .replace: "-- REPLACE --"
             }
         }
     }
@@ -115,6 +116,10 @@ final class VimMode {
         case jumpMark(exact: Bool)
         case textObject(inner: Bool)
         case register
+        /// After `q`: the register a macro is recorded into (#2789).
+        case macroRecord
+        /// After `@`: the register whose macro is played.
+        case macroPlay
         case z
         case capitalZ
     }
@@ -262,6 +267,18 @@ final class VimMode {
     private var register: Register?
     private var namedRegisters: [Character: Register] = [:]
     private var selectedRegister: Character?
+    /// The register a macro is being recorded into (`qa` … `q`), and the
+    /// keys so far (#2789: `q` was dropped and `a` then appended).
+    private var macroRegister: Character?
+    private var macroKeys: [Key] = []
+    /// Recorded macros by register, and the last one played (`@@`).
+    private var macros: [Character: [Key]] = [:]
+    private var lastMacro: Character?
+    private var macroDepth = 0
+    /// Replace mode (`R`): where it began, and the characters it replaced,
+    /// in order, so Backspace puts them back.
+    private var replaceStart: Int?
+    private var replacedChars: [String?] = []
     private var marks: [Character: Int] = [:]
     /// `C-o`/`C-i`: positions before a "big" jump (`G`, `gg`, `%`, a mark
     /// jump, or a search), oldest first. `jumpIndex == jumps.count` means
@@ -325,7 +342,7 @@ final class VimMode {
         if let storageObserver { NotificationCenter.default.removeObserver(storageObserver) }
     }
 
-    var wantsBlockCaret: Bool { mode != .insert }
+    var wantsBlockCaret: Bool { mode != .insert && mode != .replace }
     var isCommandLineActive: Bool { commandLine != nil }
 
     /// The text of the unnamed register (what `p` would paste).
@@ -344,8 +361,13 @@ final class VimMode {
         if commandLine != nil { handleCommandLineKey(key); publish(); return true }
         let handled: Bool
         let dispatchedAsNormalCommand = mode == .normal
+        // A macro being recorded takes every key but the `q` that ends it.
+        let stopsRecording = macroRegister != nil && mode == .normal && pending == .none && pendingOperator == nil
+            && key.char == "q" && !key.control
+        if macroRegister != nil, !stopsRecording, macroDepth == 0 { macroKeys.append(key) }
         switch mode {
         case .insert: handled = handleInsertKey(key)
+        case .replace: handled = handleReplaceKey(key)
         case .normal: handled = handleNormalKey(key)
         case .visual, .visualLine: handled = handleVisualKey(key)
         }
@@ -423,7 +445,7 @@ final class VimMode {
     }
 
     fileprivate func publish() {
-        Status.shared.indicator = mode.indicator + pendingIndicator
+        Status.shared.indicator = mode.indicator + pendingIndicator + (macroRegister.map { " recording @\($0)" } ?? "")
         if let commandLine {
             Status.shared.commandLine = String(commandLine.prefix) + commandLine.text
         } else {
@@ -899,6 +921,92 @@ final class VimMode {
         preferredColumn = nil
     }
 
+    // MARK: replace mode (`R`, #2789)
+
+    private func enterReplace() {
+        textView?.breakUndoCoalescing()
+        replaceStart = caret
+        replacedChars = []
+        mode = .replace
+    }
+
+    /// Typed characters overwrite the one under the caret (a whole
+    /// character: never half an emoji) and are inserted at a line's end;
+    /// Backspace puts back what was overwritten; Return inserts a line break.
+    private func handleReplaceKey(_ key: Key) -> Bool {
+        guard let tv = textView else { return false }
+        record(key)
+        if key.escape {
+            (tv as? CompletingTextView)?.dismissCompletionForVim()
+            tv.breakUndoCoalescing()
+            replaceStart = nil
+            replacedChars = []
+            mode = .normal
+            lastInsertedText = "" // `.` replays the keys themselves
+            if recordingChange { finishRecording() }
+            let c = caret
+            if c > lineStart(c) { setCaret(charBefore(c)) }
+            preferredColumn = nil
+            return true
+        }
+        if key.backspace {
+            let c = caret
+            guard let start = replaceStart, c > start else {
+                if c > lineStart(c) { setCaret(charBefore(c)) } // before where R began: only moves
+                return true
+            }
+            let prev = charBefore(c)
+            let original = replacedChars.popLast() ?? nil
+            tv.insertText(original ?? "", replacementRange: NSRange(location: prev, length: c - prev))
+            setCaret(prev)
+            return true
+        }
+        if key.return {
+            let c = caret
+            let eol = lineBreak(near: c)
+            tv.insertText(eol, replacementRange: NSRange(location: c, length: 0))
+            replacedChars.append(nil)
+            setCaret(c + (eol as NSString).length)
+            return true
+        }
+        guard let ch = key.char, !key.control else { return true } // ⌃-chords do nothing here
+        let c = caret
+        let typed = String(ch)
+        if c < contentEnd(c) {
+            let r = NSRange(location: c, length: charAfter(c) - c)
+            replacedChars.append(text.substring(with: r))
+            tv.insertText(typed, replacementRange: r)
+        } else {
+            replacedChars.append(nil)
+            tv.insertText(typed, replacementRange: NSRange(location: c, length: 0))
+        }
+        setCaret(c + (typed as NSString).length)
+        return true
+    }
+
+    // MARK: macros (`q`, `@`, #2789)
+
+    /// Plays register `reg`'s macro `count` times: each key as typed, the
+    /// ones Vim leaves to the editor (insert-mode text, Return, Backspace)
+    /// typed into it.
+    private func playMacro(_ reg: Character?, count: Int) {
+        guard let reg, let keys = macros[reg], !keys.isEmpty else {
+            message = reg.map { "E748: No previously used register" + ($0 == "@" ? "" : " (\($0) is empty)") } ?? "E748: No previously used register"
+            return
+        }
+        guard macroDepth < 20, let tv = textView else { message = "E169: Command too recursive"; return }
+        lastMacro = reg
+        macroDepth += 1
+        defer { macroDepth -= 1 }
+        for _ in 0 ..< max(1, min(count, 10_000)) {
+            for key in keys where !handle(key) {
+                if key.return { tv.insertNewline(nil) }
+                else if key.backspace { tv.deleteBackward(nil) }
+                else if let ch = key.char, !key.control { tv.insertText(String(ch), replacementRange: tv.selectedRange()) }
+            }
+        }
+    }
+
     // MARK: `.` repeat
 
     private func beginRecording(_ key: Key) {
@@ -1023,6 +1131,16 @@ final class VimMode {
         case "N": searchAgain(reverse: true, count: n ?? 1)
         case "*": searchWordUnderCaret(count: n ?? 1, forward: true)
         case "#": searchWordUnderCaret(count: n ?? 1, forward: false)
+        case "q":
+            if let reg = macroRegister { // ends the recording
+                macros[reg] = macroKeys
+                macroRegister = nil
+                macroKeys = []
+            } else {
+                pending = .macroRecord
+            }
+        case "@": pending = .macroPlay; count = n
+        case "R": beginRecording(key); enterReplace()
         default:
             // Normal mode owns the keyboard: a key with no mapping (`q`, `_`,
             // `[`, …) is consumed doing nothing, exactly like Vim. Returning
@@ -1171,6 +1289,13 @@ final class VimMode {
             finishOperator(op, range: range, linewise: ch == "p") // ip/ap are linewise, like Vim's
         case .register:
             selectedRegister = ch
+        case .macroRecord:
+            guard ch.isLetter || ch.isNumber, ch.isASCII else { message = "E354: Invalid register name: '\(ch)'"; return true }
+            let reg = Character(ch.lowercased())
+            macroRegister = reg
+            macroKeys = ch.isUppercase ? (macros[reg] ?? []) : [] // `qA` appends to `a`
+        case .macroPlay:
+            playMacro(ch == "@" ? lastMacro : (ch == ":" ? nil : Character(ch.lowercased())), count: n ?? 1)
         case .z:
             guard let tv = textView else { return true }
             switch ch {
@@ -2449,6 +2574,12 @@ final class VimMode {
     }
 
     private func searchWordUnderCaret(count: Int, forward: Bool) {
+        // Off a word (the `\` of `\section`): the next keyword on the line, as Vim (#2789).
+        var p = caret
+        let end = contentEnd(caret)
+        while p < end, let c = char(at: p), !isWordChar(c) { p += 1 }
+        guard p < end else { message = "E348: No string under cursor"; return }
+        if p != caret { setCaret(p) }
         guard let r = textObject("w", inner: true), r.length > 0, let c = char(at: r.location), isWordChar(c) else { return }
         let word = text.substring(with: r)
         lastSearch = (word, forward)
