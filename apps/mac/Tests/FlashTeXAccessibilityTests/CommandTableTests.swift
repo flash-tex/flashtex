@@ -201,6 +201,14 @@ final class CommandTableTests: XCTestCase {
         }
     }
 
+    /// ⌘G / ⇧⌘G are the standard Mac Find Next / Previous keys (#2801);
+    /// Convert Capture, which held ⇧⌘G, moved to ⌥⌘G.
+    func testFindNextAndPreviousOwnCommandG() {
+        XCTAssertEqual(AccessibilityCommand.findNext.entry.shortcuts, ["⌘G"])
+        XCTAssertEqual(AccessibilityCommand.findPrevious.entry.shortcuts, ["⌘⇧G"])
+        XCTAssertEqual(AccessibilityCommand.convertCapture.entry.shortcuts, ["⌘⌥G"])
+    }
+
     func testEntriesAreDiscoverable() {
         for e in AccessibilityCommand.entries {
             XCTAssertFalse(e.title.isEmpty)
