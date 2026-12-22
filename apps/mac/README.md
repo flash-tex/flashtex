@@ -224,7 +224,7 @@ What works offline (no key, no network — verified with `RealBridgeTests`):
   the anchor's pinned revision. `capture_received {durable:true}` is shown;
   identical retries return the same record, a different payload under the same
   ID is `capture_id_conflict`, a non-decodable image is `invalid_image`.
-- `Edit > Convert Capture` (⌘⇧G) sends `capture_convert {capture_id,
+- `Edit > Convert Capture` (⌘⌥G) sends `capture_convert {capture_id,
   supported_features: []}`. Without a conversion provider flag (today the
   bridge's `--enable-grok`) the bridge answers `provider_disabled` (with it but
   no key, `provider_auth_missing`); both are
@@ -768,7 +768,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | Edit > Open Capture Proposal… | Open capture proposal… file (review sheet; ⏎ approves, inserts one undoable edit; no shortcut since ⌘⇧I moved to the Captures inspector) |
 | ⌘⇧I | Toggle Captures inspector (View; also the toolbar's Captures button): captures from the paired iPad with image, instruction and state (received → converting → proposal ready → inserted), the proposed LaTeX/TikZ, Insert at caret / Edit / Review… / Reject; opening it starts advertising and attaches the bridge; Pairing code… is one click |
 | ⌘⇧U | Submit sample capture… (PNG/JPEG → `capture_submit` through the attached bridge) |
-| ⌘⇧G | Convert capture (`capture_convert` for the latest received capture) |
+| ⌘⌥G | Convert capture (`capture_convert` for the latest received capture; ⌘G / ⌘⇧G are Find Next / Previous) |
 | ⌘⇧N | Nearby Companion… (advertise, pairing code, paired devices, received captures; Return shows or resumes a pairing code, Esc cancels it or dismisses a banner, Tab walks Advertise → pairing controls → Forget → Clear; the step indicator, status row and every transition are VoiceOver text) |
 | ⌘⇧P | Command palette (View; also the toolbar's Commands button): scope tabs for Files, Sections, Labels, Citations and every command in this table; type to filter, Tab cycles scopes, ↑/↓ choose, Return opens or runs, Esc closes |
 | ⌘= | Zoom in preview (View; also the preview header's + button or a pinch): multiply the fit-width zoom by 1.25, up to 4x; wide pages scroll horizontally |
@@ -783,8 +783,8 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌃⌘V | Toggle Vim keybindings (View; also the Settings switch, default off): modal editing in the source editor — a Vim status line at the bottom of the editor pane shows `-- NORMAL --` / `-- INSERT --` / `-- VISUAL --`; see *Vim keybindings* below |
 | ⌘F | Find… (opens the source editor's find bar; AppKit's built-in incremental search) |
 | ⌘⌥F | Find and Replace… (opens the find bar already showing its Replace row; a replacement is one undoable edit, so ⌘Z undoes it and the preview recompiles) |
-| Edit > Find Next | Find Next (selects the next find-bar match; no key equivalent — ⇧⌘G is Convert Capture — Return in the find bar's search field does the same) |
-| Edit > Find Previous | Find Previous (selects the previous find-bar match; no key equivalent for the same reason — Shift-Return in the find bar's search field does the same) |
+| ⌘G | Find Next (selects the next find-bar match, from the find bar's search field or from the text; Return in the find bar's search field does the same) |
+| ⌘⇧G | Find Previous (selects the previous find-bar match, from the find bar's search field or from the text; Shift-Return in the find bar's search field does the same) |
 | ⌘E | Use Selection for Find (sets the focused editor's selection as the find bar's search string) |
 | ⌘J | Jump to Selection (scrolls the focused editor's current selection into view and centers it) |
 | ⌘Z | Undo (including an approved capture insertion) |

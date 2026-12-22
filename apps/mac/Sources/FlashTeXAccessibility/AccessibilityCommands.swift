@@ -137,7 +137,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          requires: "an attached capture bridge",
                          menuItem: "Submit Sample Capture…")
         case .convertCapture:
-            return Entry(command: self, title: "Convert capture", shortcuts: ["⌘⇧G"], menu: "Edit",
+            return Entry(command: self, title: "Convert capture", shortcuts: ["⌘⌥G"], menu: "Edit",
                          description: "Sends capture_convert for the latest received capture; the proposal opens for review.",
                          requires: "a received capture",
                          menuItem: "Convert Capture")
@@ -376,12 +376,12 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Opens the find bar already showing its Replace row; a replacement goes through the editor's normal undoable edit path, so ⌘Z undoes it and the preview recompiles.",
                          menuItem: "Find and Replace…")
         case .findNext:
-            return Entry(command: self, title: "Find Next", shortcuts: ["Edit > Find Next"], menu: "Edit",
-                         description: "Selects the next find-bar match in the focused editor. No key equivalent: ⇧⌘G is Convert Capture, so Return in the find bar's search field is the keyboard way to find next.",
+            return Entry(command: self, title: "Find Next", shortcuts: ["⌘G"], menu: "Edit",
+                         description: "Selects the next find-bar match in the focused editor, from the text or from the find bar's search field (where Return does the same).",
                          menuItem: "Find Next")
         case .findPrevious:
-            return Entry(command: self, title: "Find Previous", shortcuts: ["Edit > Find Previous"], menu: "Edit",
-                         description: "Selects the previous find-bar match in the focused editor. No key equivalent, for the same reason as Find Next: Shift-Return in the find bar's search field is the keyboard way to find previous.",
+            return Entry(command: self, title: "Find Previous", shortcuts: ["⌘⇧G"], menu: "Edit",
+                         description: "Selects the previous find-bar match in the focused editor, from the text or from the find bar's search field (where Shift-Return does the same).",
                          menuItem: "Find Previous")
         case .useSelectionForFind:
             return Entry(command: self, title: "Use Selection for Find", shortcuts: ["⌘E"], menu: "Edit",
