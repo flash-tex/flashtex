@@ -290,6 +290,91 @@ pub fn check(
     })
 }
 
+/// A note in a checkpoint's record (`lineshift::Rec::objs`) that touches
+/// every name: the first old-run checkpoint after a jump that compared string
+/// pools that differ (#2851's strings rule). The states before it number the
+/// strings as one run did, the states from it on as another; a name put in
+/// (`translate`) holds the first's numbers.
+pub const POOL_BREAK: u64 = u64::MAX;
+
+impl Aside {
+    /// Whether a word put in holds a string number: a named row's
+    /// `obj_info` or a `dest_names` entry.
+    pub fn puts_names(&self, g: &Globals) -> bool {
+        let base = |name: &str| {
+            g.arena
+                .regions
+                .iter()
+                .find(|r| r.name == name)
+                .map(|r| r.off)
+        };
+        let (obj, dest) = (
+            base("obj_tab").unwrap_or(usize::MAX),
+            base("dest_names").unwrap_or(usize::MAX),
+        );
+        let dest_end = dest.saturating_add(g.dest_names.len() * 8);
+        self.words.iter().any(|&(off, v)| {
+            (off >= dest && off < dest_end)
+                || (off >= obj && (off - obj) % ROW == INFO_AT && (v as u32 as i32) < 0)
+        })
+    }
+}
+
+/// Rows and `dest_names` entries the structural walk found renamed
+/// (`crate::iso::Renamed`: equal words, but each pool has another text
+/// under the name's string number) join R: the jump puts their words in,
+/// translated (`translate`), and the old run must not touch the rows later
+/// (`first_touch`). A renamed row is in the same list in both states (the
+/// walk found it at the same place), so the lists outside R stay equal.
+pub fn add_renamed(
+    g: &Globals,
+    a: &mut Aside,
+    renamed: &crate::iso::Renamed,
+) -> Result<(), String> {
+    let base = |name: &str| {
+        g.arena
+            .regions
+            .iter()
+            .find(|r| r.name == name)
+            .map(|r| r.off)
+            .ok_or_else(|| format!("no {name} region"))
+    };
+    let tab = g.obj_tab.raw();
+    for &(k, t) in &renamed.rows {
+        let e = tab.get(k as usize).copied().unwrap_or_default();
+        let ok = match t {
+            PAGE | PAGES => true,
+            DEST | STRUCT_DEST => e.int4 == 0 || e.int2 > -1,
+            _ => false,
+        };
+        if !ok {
+            return Err(format!("renamed object {k} is of type {t}"));
+        }
+        if let Err(at) = a.rows.binary_search(&k) {
+            a.rows.insert(at, k);
+        }
+        let first = e.int0 as u32 as u64 | (e.int1 as u32 as u64) << 32;
+        a.ty_new.insert(k, t);
+        a.old_first.insert(k, first);
+        a.words
+            .push((base("obj_tab")? + k as usize * ROW + INFO_AT, first));
+    }
+    if !renamed.entries.is_empty() {
+        let dest = base("dest_names")?;
+        let size = std::mem::size_of::<crate::generated::types::dest_name_entry>();
+        let live = g.arena.bytes();
+        for &k in &renamed.entries {
+            let at = dest + k * size;
+            for j in (0..size).step_by(8) {
+                let mut b = [0u8; 8];
+                b.copy_from_slice(&live[at + j..at + j + 8]);
+                a.words.push((at + j, u64::from_le_bytes(b)));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Where a row's `obj_offset` word starts.
 const OFFSET_AT: usize = std::mem::offset_of!(obj_entry, int2);
 

@@ -651,6 +651,9 @@ struct Obs {
     /// OBJ-RENUMBER (`crate::objrows`): the renumbered objects' rows and
     /// `avl` entries the jump puts in.
     obj_jump: Option<crate::objrows::Jump>,
+    /// The converging test compared string pools that differ (#2851's
+    /// strings rule): the jump marks the boundary (`objrows::POOL_BREAK`).
+    pool_break: bool,
     /// READ-REVALIDATE (`crate::revalidate`): the comparison this run makes
     /// at a page, and its outcome (`Ok`: the restart point it allows).
     probe: Option<Box<crate::revalidate::Probe>>,
@@ -1374,6 +1377,7 @@ impl Obs {
             words: vec![],
         });
         let mut objs: Option<crate::objrows::Aside> = None;
+        POOLS_DIFFER.with(|c| c.set(false));
         let r = crate::lineshift::with_active(active, || {
             same_words(
                 g,
@@ -1470,6 +1474,12 @@ impl Obs {
             Ok(n) if objs.is_some() || !avl_diffs.is_empty() => {
                 let rows = objs.as_ref().map(|a| a.rows.clone()).unwrap_or_default();
                 let mut keys: Vec<u64> = avl_diffs.iter().map(|d| d.note()).collect();
+                // (names put in hold string numbers of this test's old
+                // pool; past a jump that kept states of another pool they
+                // name other texts: that boundary is a touch)
+                if objs.as_ref().is_some_and(|a| a.puts_names(g)) {
+                    keys.push(crate::objrows::POOL_BREAK);
+                }
                 keys.sort_unstable();
                 keys.dedup();
                 let recs = g.pending_lines();
@@ -1531,6 +1541,7 @@ impl Obs {
         // (the old run's pages from here to its end are kept, and its
         // states are this run's: lane REVIEW)
         let r = r.and_then(|n| carry_garbage(g, &o, self.old_unset_reads_end).map(|()| n));
+        self.pool_break = r.is_ok() && POOLS_DIFFER.with(|c| c.get());
         if r.is_err() {
             self.obj_jump = None;
         }
@@ -2152,6 +2163,9 @@ impl Obs {
 }
 
 thread_local! {
+    /// The converging test's `same_words` compared string pools that differ
+    /// (the strings rule, #2851): `Obs::pool_break`.
+    static POOLS_DIFFER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// `same_words`: the comparison it is making found the variable-size
     /// memory different (`LO_DIFFERED` once it held).
     static LO_DIFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -2334,20 +2348,20 @@ fn same_words_inner(
     // `dest_names` entries, set aside for the caller (who checks that the
     // old run never touches them later), the object lists compared without
     // those rows
-    let (left, skip_rows) = match objs {
+    let (left, skip_rows, renumber) = match objs {
         Some(out) if crate::objrows::enabled() => {
             let (aside, rest) = crate::objrows::split(g, left);
             if aside.is_empty() {
-                (rest, vec![])
+                (rest, vec![], Some(out))
             } else {
                 let mut a = crate::objrows::check(g, &aside, &obj_old)?;
                 crate::objrows::take_positions(g, &mut a, &pos);
                 let rows = a.rows.clone();
                 *out = Some(a);
-                (rest, rows)
+                (rest, rows, Some(out))
             }
         }
-        _ => (left, vec![]),
+        _ => (left, vec![], None),
     };
     let dormant = dorm.as_ref().map_or(-1, |a| a.level.j);
     // (past a dormant line no state is equal, so an `eqtb` entry whose type
@@ -2417,6 +2431,9 @@ fn same_words_inner(
                 matches!(w.region, "str_pool" | "str_start" | "hash")
                     || matches!(w.scalar, Some("pool_ptr" | "str_ptr" | "hash_high"))
             });
+        if strs {
+            POOLS_DIFFER.with(|c| c.set(true));
+        }
         let str_diff = strs.then(|| {
             let mut sd = crate::iso::StrDiff::default();
             for w in &left {
@@ -2499,13 +2516,29 @@ fn same_words_inner(
                 &mut *stop,
             )
         };
-        let r = crate::iso::with_skipped_rows(&skip_rows, || {
+        let check = || {
             if dormant >= 0 {
                 crate::iso::with_dormant(dormant, check)
             } else {
                 check()
             }
-        });
+        };
+        let r = match renumber {
+            Some(out) => {
+                let (r, renamed) = crate::iso::with_renumber(&skip_rows, check);
+                match r {
+                    Ok(v) if !renamed.rows.is_empty() || !renamed.entries.is_empty() => {
+                        let a = out.get_or_insert_with(Default::default);
+                        crate::objrows::add_renamed(g, a, &renamed).map(|()| {
+                            crate::objrows::take_positions(g, a, &pos);
+                            v
+                        })
+                    }
+                    r => r,
+                }
+            }
+            None => check(),
+        };
         if debug {
             eprintln!(
                 "[incr] iso: {} words to explain, {:.2} ms",
@@ -8097,6 +8130,7 @@ impl Session {
             dormant: None,
             dormant_off: false,
             obj_jump: None,
+            pool_break: false,
             probe: None,
             probe_result: None,
             probe_shifts: vec![],
@@ -9278,6 +9312,31 @@ impl Session {
             // OBJ-RENUMBER (`crate::objrows`): the renumbered objects' rows
             // and `avl` entries, as the new run has them, in every kept state
             // from the convergence point on, before the restore below
+            // A jump between string pools that differ keeps the new run's
+            // states up to here and the old run's after: a string number
+            // names another text on each side. A later renumbering that
+            // puts names in must not reach past it (`objrows::POOL_BREAK`,
+            // a touch of every name in the first old-run record after it).
+            if obs.pool_break {
+                let chain = g.arena.checkpoint_ids().to_vec();
+                let at = chain
+                    .iter()
+                    .position(|&i| i == new_id)
+                    .or_else(|| chain.iter().position(|&i| i == old));
+                if let Some(&next) = at.and_then(|a| chain.get(a + 1)) {
+                    g.patch_record(next, &mut |r| {
+                        if r.lines.objs.last() != Some(&crate::objrows::POOL_BREAK) {
+                            r.lines.objs.push(crate::objrows::POOL_BREAK);
+                        }
+                    });
+                }
+                if obs.debug {
+                    eprintln!(
+                        "[incr] pools differ at the jump: break before {:?}",
+                        at.and_then(|a| chain.get(a + 1))
+                    );
+                }
+            }
             if let Some(oj) = &obs.obj_jump {
                 g.arena.set_from(old, &oj.words)?;
                 let avl = oj.avl.clone();

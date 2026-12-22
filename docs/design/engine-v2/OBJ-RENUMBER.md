@@ -104,6 +104,21 @@ If nothing else differs, the test passes, provided all of these hold:
    in the new state is a name in the old state's string pool. The word put into the old state
    is then the old pool's string number for that text. Without #2851's strings rule the pools
    must be equal, and nothing needs translating.
+
+   Under the strings rule a renumbered destination can also keep its row and its string number
+   while that number names another text in each pool (the names became strings in another
+   order). Its words are equal, so the word comparison does not see it. The structural walk
+   finds it (`iso::with_renumber`: a named row, or a `dest_names` entry, whose name's text
+   differs) and adds it to R instead of failing (`objrows::add_renamed`), with the same type
+   rule and the same journal.
+
+   **Pool boundaries.** A jump under the strings rule keeps one run's states up to the
+   convergence point and another run's states after it. A string number can then name other
+   texts on the two sides, and one translation cannot be right for both. Such a jump marks the
+   first old-run record after the convergence point (`objrows::POOL_BREAK` in its journal). A
+   later renumbering that puts names in counts the mark as a touch, so it stops there (a
+   barrier). The `Named` case of the test caught this: without the mark, moving the
+   destinations back wrote the Names tree with the names rotated.
 5. **The old future never touches them.** From *k* to the old run's end point, the old run:
    - never reads or writes a row in R (the `obj_tab` access journal, §4);
    - never looks up or inserts a key in K (the `avl` journal, §4).
@@ -233,6 +248,7 @@ edit is compared with a scratch compile:
 | `Nothing` | the later pages converge (at page 5) | with `FLASHTEX_OBJ_RENUMBER=off`: no convergence |
 | `Link` | page 20's `goto num 7` looks the destination up (case 2/4) and is re-typeset live | without the `avl` journal: the PDF differs from scratch |
 | `Annot` | page 20's `\pdfannot useobjnum 15` reads a permuted row (case 3) and is re-typeset live; in the other numbering pdfTeX stops there with "invalid object number" | without the row journal: the PDF differs from scratch (the old run's success is kept) |
+| `Named` (with #2851) | named destinations whose names become strings in another order: rows and `dest_names` entries renamed between the pools are put in, translated | without the pool mark: the PDF differs from scratch (the Names tree's names rotated) |
 | `Observe` | page 4 keeps `\pdfpageref 3` in a macro: the TeX side holds a changed number | (the test fails on the macro; no page converges) |
 
 Case 5 (a typed row in the window) is refused by `objrows::check`; it has no test yet.
