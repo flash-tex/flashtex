@@ -620,6 +620,8 @@ impl Globals {
         self.mltex_enabled_p = false;
         // §1896
         self.synctex_tag_counter = 0i32;
+        self.synctex_node_counter = 0i32;
+        self.synctex_state = synctex_unknown;
         // §1903
         self.halting_on_error_p = false;
         self.kpse_make_tex_discard_errors = false;
@@ -3890,7 +3892,7 @@ impl Globals {
                 // §1892
                 if (s >= medium_node_size) {
                     {
-                        { let __v53 = self.cur_input.synctex_tag_field; __av_mem[crate::ix::U((((r).wrapping_add(s)).wrapping_sub(2i32)) as usize)].set_int(__v53); }
+                        { let __v53 = self.cur_input.synctex_node_tag_field; __av_mem[crate::ix::U((((r).wrapping_add(s)).wrapping_sub(2i32)) as usize)].set_int(__v53); }
                         { let __v54 = self.line; __av_mem[crate::ix::U((((r).wrapping_add(s)).wrapping_sub(1i32)) as usize)].set_int(__v54); }
                     }
                 }
