@@ -281,3 +281,44 @@ fn the_refusals_list_is_bounded() {
     assert_eq!(run(1000), flashtex_engine::system::MAX_REFUSED);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// Reads that reach the resolver without `\openin`'s name check are listed
+/// too: a `\font` named by an absolute path (its TFM file) and a
+/// `\pdfobj file` of one (`tex_b_openin`) are refused by the name rule in
+/// the resolver's lookup itself, which now notes them. Unconfined, the
+/// object embeds the file and nothing is listed (the negative control).
+#[test]
+fn a_font_and_a_pdfobj_file_refused_by_name_are_listed() {
+    let (base, job, outside) = setup("lookups");
+    std::fs::write(outside.join("evil.tfm"), "not a font\n").unwrap();
+    let (font, sec) = (outside.join("evil"), outside.join("sec.tex"));
+    std::fs::write(
+        job.join("t.tex"),
+        format!(
+            "\\catcode`\\{{=1 \\catcode`\\}}=2\n\
+             \\font\\x={} \\pdfoutput=1 \\pdfcompresslevel=0\n\
+             \\immediate\\pdfobj file{{{}}}\n\\shipout\\hbox{{}}\\end\n",
+            font.display(),
+            sec.display()
+        ),
+    )
+    .unwrap();
+    let refused = base.join("refused");
+    let (_, lines) = run(&job, &refused, false);
+    assert_eq!(lines, None, "unconfined, nothing is refused");
+    let pdf = std::fs::read(job.join("out/t.pdf")).unwrap_or_default();
+    assert!(
+        pdf.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()),
+        "unconfined, the object holds the file"
+    );
+    let _ = std::fs::remove_file(job.join("out/t.pdf"));
+    let (log, lines) = run(&job, &refused, true);
+    let pdf = std::fs::read(job.join("out/t.pdf")).unwrap_or_default();
+    assert!(!pdf.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()));
+    assert_eq!(
+        lines,
+        Some(vec![font.display().to_string(), sec.display().to_string()]),
+        "{log}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -2589,8 +2589,10 @@ pub fn getc(f: &mut ByteFile) -> i32 {
 /// it; a file an mktex script made is recorded as an external effect.
 fn resolve_ex(name: &str, format: Format, must_exist: bool) -> Option<String> {
     // Confined: a refused name is not even looked up (no mktex script runs
-    // for it), and what is found must pass too.
-    if reads_confined() && format != Format::Fmt && !confined_name_ok(name) {
+    // for it), and is noted (`\pdfobj file`, `\font`, a map line's font
+    // file and encoding come here without `input_name_confined_ok`); what
+    // is found must pass too.
+    if refused_name(name, format) {
         return None;
     }
     let (found, made, deps) = with_resolver(|r| {
@@ -2688,8 +2690,9 @@ pub fn full_name_of_file() -> Option<String> {
 static TEX_INPUT_TYPE: AtomicBool = AtomicBool::new(false);
 
 fn resolve(name: &str, format: Format) -> Option<String> {
-    // Confined (`input_name_confined_ok`): refused names are not looked up.
-    if reads_confined() && format != Format::Fmt && !confined_name_ok(name) {
+    // Confined (`input_name_confined_ok`): refused names are not looked up,
+    // and are noted.
+    if refused_name(name, format) {
         return None;
     }
     // kpathsea's program name selects the search paths (`TEXINPUTS.pdflatex`
