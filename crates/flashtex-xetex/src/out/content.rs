@@ -259,8 +259,12 @@ impl<M: Metrics> Builder<'_, M> {
                     let s = self.cur();
                     if fill {
                         s.gs.odd_fill = true;
+                        // the reader no longer knows the colour: the next one set is
+                        // told again
+                        s.gs.told_fill = Col(Vec::new());
                     } else {
                         s.gs.odd_stroke = true;
+                        s.gs.told_stroke = Col(Vec::new());
                     }
                     self.raw("a colour space other than the Device spaces", text, false);
                 }
@@ -286,8 +290,12 @@ impl<M: Metrics> Builder<'_, M> {
                         let s = self.cur();
                         if fill {
                             s.gs.odd_fill = true;
+                            // the reader no longer knows the colour: the next one set is
+                            // told again
+                            s.gs.told_fill = Col(Vec::new());
                         } else {
                             s.gs.odd_stroke = true;
+                            s.gs.told_stroke = Col(Vec::new());
                         }
                         self.raw("a pattern or separation colour", text, false);
                     }

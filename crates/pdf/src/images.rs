@@ -26,7 +26,7 @@
 use crate::deflate;
 use crate::exact::{Decimal, Op};
 use crate::raster::{self, Space};
-use crate::reader::{Obj, PdfFile};
+use crate::reader::{HighNameBytes, Obj, PdfFile};
 use crate::sha256;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
@@ -307,9 +307,19 @@ pub fn from_jpeg(bytes: &[u8]) -> Result<ImageXObject, String> {
     })
 }
 
+/// The reader holds a name's bytes one per `char` (U+0000-U+00FF), so
+/// each `char` is a byte of the name again (a byte 0xE7 is `#E7`, not
+/// its UTF-8 `#C3#A7`).
 fn escape_name(name: &str) -> String {
+    let mut bytes = Vec::with_capacity(name.len());
+    for c in name.chars() {
+        match u8::try_from(c) {
+            Ok(b) => bytes.push(b),
+            Err(_) => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    }
     let mut out = String::from("/");
-    for b in name.bytes() {
+    for b in bytes {
         let regular = (0x21..=0x7e).contains(&b)
             && !matches!(
                 b,
@@ -464,19 +474,21 @@ impl Importer<'_> {
 
 /// Page `page` (1-based) of a PDF as a Form XObject.
 pub fn from_pdf_page(bytes: &[u8], page: u32) -> Result<ImageXObject, String> {
-    from_pdf_page_box(bytes, page, None)
+    from_pdf_page_box(bytes, page, None, HighNameBytes::Keep)
 }
 
 /// [`from_pdf_page`] with the form's `/BBox` given (`[llx, lly, urx,
 /// ury]` as the caller chose it, e.g. xdvipdfmx's `set_bounding_box`) in
 /// place of the CropBox cut to the MediaBox. `/Matrix` follows `/Rotate`
-/// over that box as [`from_pdf_page`] writes it.
+/// over that box as [`from_pdf_page`] writes it. Names' raw high bytes are
+/// read as `high` says (xdvipdfmx drops them).
 pub fn from_pdf_page_box(
     bytes: &[u8],
     page: u32,
     bbox_override: Option<[f64; 4]>,
+    high: HighNameBytes,
 ) -> Result<ImageXObject, String> {
-    let file = PdfFile::parse(bytes).map_err(|e| format!("PDF: {e}"))?;
+    let file = PdfFile::parse_with(bytes, high).map_err(|e| format!("PDF: {e}"))?;
     if file.trailer.contains_key("Encrypt") {
         return Err("PDF: encrypted documents are not imported".into());
     }
@@ -733,5 +745,7 @@ mod tests {
     fn names_are_escaped() {
         assert_eq!(escape_name("F1"), "/F1");
         assert_eq!(escape_name("A B#(x)"), "/A#20B#23#28x#29");
+        // a byte the reader read is written back as that byte
+        assert_eq!(escape_name("\u{e7}\u{ad},Bold"), "/#E7#AD,Bold");
     }
 }

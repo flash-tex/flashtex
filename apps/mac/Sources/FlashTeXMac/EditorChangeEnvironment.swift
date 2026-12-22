@@ -258,8 +258,11 @@ extension SourceEditorView.Coordinator {
     /// `\begin{name}` / `\end{name}` name (`isOnEnvironmentName`, O(line)):
     /// captures the linked pair *before* the edit, so the partner is found
     /// whatever the edit is (typing, deletion, replacement, paste, a
-    /// completion) and however stale `lastKnownText` is. Only this path pays
-    /// the O(n) pair scan. During an IME composition the open session is
+    /// completion) and however stale `lastKnownText` is. The pair is found
+    /// from the uses near the caret (`localSession`, proportional to the
+    /// distance to the partner); only when that is unsure (the off-main
+    /// hazard scan has not landed, an unusual name) does this pay the O(n)
+    /// pair scan. During an IME composition the open session is
     /// carried forward instead: the marked text already made the names differ.
     ///
     /// The next keystroke of a rename reuses the session the previous one
@@ -283,10 +286,63 @@ extension SourceEditorView.Coordinator {
                 return
             }
             linkedPairScans += 1
+            // The partner from the uses near the caret (LinkedEnvironmentLocal.swift),
+            // over the storage itself: no copy of the buffer, no whole-buffer lex.
+            if let storage = tv.textStorage {
+                if !lexHazards.dirty.isEmpty, lexHazards.dirtyLength <= Self.lexHazardsFlushUTF16 { lexHazards.flush(storage.mutableString) }
+                if let local = LinkedEnvironmentEditing.localSession(for: range, in: storage.mutableString, hazards: lexHazards) {
+                    linkedSession = local
+                    return
+                }
+            }
+            linkedFullScans += 1
         }
         let text = SourceEditorView.nativeText(of: tv) as NSString
         linkedSession = EditorChangeEnvironment.linkedSession(for: range, in: text, continuing: continuing)
     }
+
+    /// Dirty hazard ranges up to this many units are rescanned on the main
+    /// thread when a rename needs them (a keystroke's is ~25 units); more
+    /// waits for the off-main scan (`rebuildLexHazards`).
+    static let lexHazardsFlushUTF16 = 64 * 1024
+
+    /// Every character edit, from inside `processEditing`: bookkeeping only.
+    func lexHazardsEdited(_ range: NSRange, replacementLength: Int) {
+        lexHazards.edit(range, replacementLength: replacementLength)
+        lexHazardsLog?.append((range, replacementLength))
+    }
+
+    /// The whole text is new (attach, a reset): scan it for hazards, off the
+    /// main thread when it is large; edits meanwhile are replayed onto the
+    /// scan when it lands. Until then a rename scans the buffer as before.
+    func rebuildLexHazards(_ tv: NSTextView) {
+        guard let storage = tv.textStorage else { return }
+        lexHazardsGeneration += 1
+        let generation = lexHazardsGeneration
+        if storage.length <= Self.lexHazardsFlushUTF16 {
+            lexHazards = LaTeXLexHazards(scanning: storage.mutableString)
+            lexHazardsLog = nil
+            return
+        }
+        lexHazards = LaTeXLexHazards(unknownLength: storage.length)
+        lexHazardsLog = []
+        let text = tv.string // an immutable copy for the other thread
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let scanned = LaTeXLexHazards(scanning: text as NSString)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.lexHazardsGeneration == generation, let log = self.lexHazardsLog else { return }
+                    var hazards = scanned
+                    for e in log { hazards.edit(e.range, replacementLength: e.length) }
+                    self.lexHazards = hazards
+                    self.lexHazardsLog = nil
+                }
+            }
+        }
+    }
+
+    /// The off-main hazard scan has landed (tests wait for it before timing a rename).
+    var lexHazardsReady: Bool { lexHazardsLog == nil }
 
     /// After a user edit inside a linked name, rewrite the partner from the
     /// session `beginLinkedEnvironmentEdit` captured. The partner goes through
