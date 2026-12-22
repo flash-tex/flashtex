@@ -1,8 +1,8 @@
 % changes/throughput.ch -- faster routines that compute exactly what
 % xetex.web's compute: the pdfTeX engine's changes/throughput.ch [1] and [3]
 % (lane P6-THROUGHPUT, docs/evidence/p6-throughput-2026-09-30/ and
-% docs/evidence/p6-hyperopt-2026-10-04/) [1], [3], [4], [5], [6] and [7],
-% hunk for hunk where xetex.web has the same text. Each change carries its proof of identity in the comment
+% docs/evidence/p6-hyperopt-2026-10-04/) [1], [3], [4], [5], [6], [7] and
+% [9], hunk for hunk where xetex.web has the same text. Each change carries its proof of identity in the comment
 % above it; none changes a result, a side effect or an error.
 %
 % XeTeX differences: a character token is t div max_char_val and t mod
@@ -137,6 +137,103 @@
 % mac_param) that [3] would take is read as [3] and get_token read it, and
 % the loop goes on after get_token (found1). Every other token and the end
 % of a list go to get_token, as before.
+%
+% [9] id_lookup: a direct-mapped index in front of the chain walk (the
+% pdfTeX engine's [9]; src/csindex.rs).
+%
+% flashtex_csx_find(j,l) looks the name buffer[j..j+l-1] up in an index
+% outside the word space (Globals' host field) that maps a fingerprint of a
+% name to the location the walk returned for it before; it returns that
+% location p only if the name is plain (below) and p's text in the current
+% state is the name, and 0 otherwise, when the walk runs as before and
+% flashtex_csx_note(j,l,p) records where it ended (found or inserted; never
+% undefined_control_sequence; never for a name that is not plain).
+%
+% XeTeX's buffer holds code points and its pool UTF-16: a code point at or
+% above "10000 is stored as two surrogates, so the walk compares the text's
+% length with ll (l plus one per such code point) and str_eq_buf compares
+% each such code point with two pool units. The index takes only plain
+% names: l>0 and every code point below "D800 or in "E000.."FFFF (no
+% surrogate, nothing above the BMP). For a plain name ll=l and str_eq_buf
+% compares unit for unit, so `p's text is the name' (length(text(p))=l and
+% the units equal, text(p) a pool string, >="10000) is the walk's own test
+% for p, and the UTF-16 of a plain name is the name itself. A name that is
+% not plain, among them a single character above "FFFF (get_next's and
+% \csname's id_lookup(loc,1)), \csname's id_lookup(first,0) (its test reads
+% buffer[first] when the list is empty), and every name with a character
+% above "FFFF or a surrogate, is looked up by the walk alone, as before.
+%
+% Proof that a nonzero answer is the walk's. The walk returns the first
+% location in the chain from h(name)+hash_base whose text passes its test.
+% A location in the hash proper (hash_base..hash_base+hash_size-1 and the
+% hash_extra region) gets its text only from the insertion, at the end of
+% the chain the walk from h(name) has just searched without finding the
+% name, and from primitive, which replaces that text by a string of the
+% same units; a next field is set only from 0, so whatever a chain reached
+% it still reaches. Two names can have the same UTF-16 (a lone surrogate
+% pair "D800 "DC00 and the code point "10000) and so hash into two chains
+% with one text each; but a plain name's text has no surrogate unit, and
+% every name whose UTF-16 has none is plain, so no other name has a plain
+% name's text. So in every state at most one such location holds a plain
+% name, and it is on the walk from h(name), which returns it. The index
+% holds only locations the walk returned, which are in the hash proper (the
+% frozen and font-identifier locations, whose texts repeat real names, are
+% never returned by it), so an index location whose text is the name is the
+% walk's answer in every state: after a restore, a convergence jump, or a
+% format loaded. Neither routine writes the word space.
+
+@x xetex.web - id_lookup: a direct-mapped index in front of the chain walk [9]
+@p function id_lookup(@!j,@!l:integer):pointer; {search the hash table}
+label found; {go here if you found it}
+var h:integer; {hash code}
+@!d:integer; {number of characters in incomplete current string}
+@!p:pointer; {index in |hash| array}
+@!k:pointer; {index in |buffer| array}
+@!ll:integer; {length in UTF16 code units}
+begin @<Compute the hash code |h|@>;
+p:=h+hash_base; {we start searching here; note that |0<=h<hash_prime|}
+ll:=l; for d:=0 to l-1 do if buffer[j+d]>=@"10000 then incr(ll);
+loop@+begin if text(p)>0 then if length(text(p))=ll then
+    if str_eq_buf(text(p),j) then goto found;
+  if next(p)=0 then
+    begin if no_new_control_sequence then
+      p:=undefined_control_sequence
+    else @<Insert a new control sequence after |p|, then make
+      |p| point to it@>;
+    goto found;
+    end;
+  p:=next(p);
+  end;
+@y
+@p function flashtex_csx_find(@!j,@!l:integer):pointer; external;
+procedure flashtex_csx_note(@!j,@!l:integer;@!p:pointer); external;
+function id_lookup(@!j,@!l:integer):pointer; {search the hash table}
+label done, {go here when the walk has found or entered the name}
+  found; {go here if you found it}
+var h:integer; {hash code}
+@!d:integer; {number of characters in incomplete current string}
+@!p:pointer; {index in |hash| array}
+@!k:pointer; {index in |buffer| array}
+@!ll:integer; {length in UTF16 code units}
+begin p:=flashtex_csx_find(j,l);
+if p<>0 then goto found;
+@<Compute the hash code |h|@>;
+p:=h+hash_base; {we start searching here; note that |0<=h<hash_prime|}
+ll:=l; for d:=0 to l-1 do if buffer[j+d]>=@"10000 then incr(ll);
+loop@+begin if text(p)>0 then if length(text(p))=ll then
+    if str_eq_buf(text(p),j) then goto done;
+  if next(p)=0 then
+    begin if no_new_control_sequence then
+      begin p:=undefined_control_sequence; goto found;
+      end
+    else @<Insert a new control sequence after |p|, then make
+      |p| point to it@>;
+    goto done;
+    end;
+  p:=next(p);
+  end;
+done: flashtex_csx_note(j,l,p);
+@z
 
 @x xetex.web - get_next: the external-file part out of line [1]
 @p procedure get_next; {sets |cur_cmd|, |cur_chr|, |cur_cs| to next token}
