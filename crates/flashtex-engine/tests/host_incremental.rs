@@ -5314,7 +5314,12 @@ fn a_reopen_makes_none_of_s0s_lookups_again() {
 /// never touched (all zero here) that another save of S₀ under the same key
 /// holds nonzero was left out, and a reopen kept that save's bytes. The
 /// other save is made from the first: the same header (its key, and what
-/// it says of its content), with every absent chunk of its pages filled.
+/// it says of its content), with every absent chunk of its pages in the
+/// string pool filled. Those bytes are past the pool's last string, where
+/// a run writes before it reads, so the other save is still a state a run
+/// can go on from: a reopen fills the pages before S₁ by a run from S₀
+/// (`s1_fill`), and with every absent chunk filled (the hash table's
+/// included) that run, and an open of the other save alone, panicked.
 /// A host opens the first save, and
 /// the other replaces the file before its S₁ is written: that S₁ must hold
 /// every chunk filled (as this process has it, zero), and a reopen loads
@@ -5345,7 +5350,22 @@ fn a_stored_s1_holds_the_chunks_another_save_of_its_s0_has_that_this_run_never_w
     // (the host below writes an S₁ of its own)
     std::fs::remove_file(of("s1").unwrap()).unwrap();
     let s0 = of("s0").unwrap();
-    let (other, filled) = with_absent_chunks_filled(&std::fs::read(&s0).unwrap());
+    // (the string pool's bytes: the arena's layout is the same in every
+    // process of this build)
+    let pool = {
+        let g = flashtex_engine::generated::globals::Globals::new();
+        let r = g
+            .arena
+            .regions
+            .iter()
+            .find(|r| r.name == "str_pool")
+            .unwrap();
+        r.off..r.off + r.bytes
+    };
+    let (other, filled) = with_absent_chunks_filled(&std::fs::read(&s0).unwrap(), |c| {
+        let c = c as usize * 1024;
+        c >= pool.start && c + 1024 <= pool.end
+    });
     let cache_env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap()), pin];
     let (tx, notes) = std::sync::mpsc::channel();
     let a = start_host_lines("u2", &cache_env, Some(tx));
@@ -5459,9 +5479,9 @@ fn stored_chunks(f: &[u8]) -> (Vec<u32>, Vec<u32>) {
 }
 
 /// A stored S₀ file with every chunk of its pages that it leaves out (all
-/// zero) put in, filled with bytes; and those chunks. The rest of its
-/// header is the file's, the content hash included.
-fn with_absent_chunks_filled(f: &[u8]) -> (Vec<u8>, Vec<u32>) {
+/// zero) and `fill` takes put in, filled with bytes; and those chunks. The
+/// rest of its header is the file's, the content hash included.
+fn with_absent_chunks_filled(f: &[u8], fill: impl Fn(u32) -> bool) -> (Vec<u8>, Vec<u32>) {
     const PAGE: usize = 16384;
     const CHUNK: usize = 1024;
     let per = (PAGE / CHUNK) as u32;
@@ -5471,9 +5491,12 @@ fn with_absent_chunks_filled(f: &[u8]) -> (Vec<u8>, Vec<u32>) {
     let more: Vec<u32> = pages
         .iter()
         .flat_map(|&pg| pg * per..(pg + 1) * per)
-        .filter(|c| present.binary_search(c).is_err())
+        .filter(|c| present.binary_search(c).is_err() && fill(*c))
         .collect();
-    assert!(!more.is_empty(), "no chunk of S0's pages is left out");
+    assert!(
+        !more.is_empty(),
+        "no chunk of S0's pages to fill is left out"
+    );
     let mut all: Vec<u32> = present.iter().chain(&more).copied().collect();
     all.sort_unstable();
     let mut h = head[..chunks_at].to_vec();
