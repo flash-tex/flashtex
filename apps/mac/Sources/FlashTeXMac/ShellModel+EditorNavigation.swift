@@ -154,7 +154,29 @@ extension ShellModel {
         return active + documents.filter { $0.path != activePath }.map { ($0.path, $0.text) }
     }
 
-    /// Plans the rename over the open documents (nothing is changed).
+    /// What a rename covers (#2696): the open documents (`renameDocuments`),
+    /// then the files of the `\input`/`\include` tree that are not open,
+    /// read from disk. Renaming the open tabs alone left every `\ref` in an
+    /// unopened chapter pointing at a label that no longer exists.
+    private func renameScope() -> (documents: [(path: String, text: String)], unopened: Set<String>) {
+        let open = renameDocuments
+        guard let root = project.projectRoot else { return (open, []) }
+        let openPaths = Set(open.map(\.path))
+        var out = open
+        var unopened = Set<String>()
+        for path in project.discoverClosure().paths where !openPaths.contains(path) && !unopened.contains(path) {
+            guard case .file(let url) = ProjectDocuments.rootedFile(path, under: root),
+                  let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  (attrs[.size] as? Int ?? 0) <= ProjectIncludes.maxDocumentBytes,
+                  let data = try? Data(contentsOf: url), let text = String(exactUTF8: data) else { continue }
+            out.append((path, text))
+            unopened.insert(path)
+        }
+        return (out, unopened)
+    }
+
+    /// Plans the rename over the open documents and the rest of the
+    /// include tree (nothing is changed).
     func planRenameSymbol() {
         guard let symbol = editorNavigation.renameSymbol else { return }
         let newName = editorNavigation.renameNewName.trimmingCharacters(in: .whitespaces)
@@ -163,13 +185,17 @@ extension ShellModel {
         let unchanged: Bool = { if case .command(let n) = symbol { return n == normalized }; if case .label(let k) = symbol { return k == normalized }; return false }()
         if unchanged { editorNavigation.renameStatus = "The new name is the current name."; editorNavigation.renamePlan = nil; return }
         let target: EditorNavigation.Symbol = { if case .label = symbol { return .label(normalized) } else { return .command(normalized) } }()
-        let collision = renameDocuments.contains { !EditorNavigation.occurrences(of: target, in: $0.text as NSString).isEmpty }
+        let scope = renameScope()
+        let collision = scope.documents.contains { !EditorNavigation.occurrences(of: target, in: $0.text as NSString).isEmpty }
         if collision { editorNavigation.renameStatus = "Refused: \(target.displayName) already exists in the project."; editorNavigation.renamePlan = nil; return }
-        guard let plan = EditorNavigation.renamePlan(symbol, to: normalized, in: renameDocuments) else {
-            editorNavigation.renameStatus = "No occurrence of \(symbol.displayName) in the open documents."; editorNavigation.renamePlan = nil; return
+        guard var plan = EditorNavigation.renamePlan(symbol, to: normalized, in: scope.documents) else {
+            editorNavigation.renameStatus = "No occurrence of \(symbol.displayName) in the project."; editorNavigation.renamePlan = nil; return
         }
+        plan.unopened = plan.documents.compactMap { scope.unopened.contains($0.path) ? $0.path : nil }
+        plan.diskTexts = Dictionary(uniqueKeysWithValues: scope.documents.filter { plan.unopened.contains($0.path) }.map { ($0.path, $0.text) })
         editorNavigation.renamePlan = plan
-        editorNavigation.renameStatus = "Proposal: \(plan.summary) — one undoable edit per open document. Nothing is changed until you click Apply."
+        let opens = plan.unopened.isEmpty ? "" : "; \(plan.unopened.count) of the files \(plan.unopened.count == 1 ? "is" : "are") not open and will open as tabs (\(plan.unopened.joined(separator: ", ")))"
+        editorNavigation.renameStatus = "Proposal: \(plan.summary) — one undoable edit per open document\(opens). Nothing is changed until you click Apply."
     }
 
     /// Apply after review: one grouped undoable edit in the active buffer
@@ -178,7 +204,16 @@ extension ShellModel {
         guard let plan = editorNavigation.renamePlan else { return }
         let label = "Rename \(plan.symbol.displayName) to \(plan.newName)"
         var applied = 0
+        var changedOnDisk: [String] = []
         for doc in plan.documents {
+            if let planned = plan.diskTexts[doc.path], !documents.contains(where: { $0.path == doc.path }) {
+                // A file of the include tree that was not open: it opens as
+                // a tab, and the rename goes into its buffer (saved like any
+                // edit) only if the file still holds the text planned on.
+                _ = await project.openDocument(doc.path, role: .included(from: project.entryPath))
+                guard let i = documents.firstIndex(where: { $0.path == doc.path }) else { continue }
+                if documents[i].text != planned { changedOnDisk.append(doc.path); continue }
+            }
             guard let i = documents.firstIndex(where: { $0.path == doc.path }) else { continue }
             let text = documents[i].text as NSString
             if doc.path == activePath {
@@ -191,7 +226,8 @@ extension ShellModel {
                 applied += 1
             }
         }
-        editorNavigation.renameStatus = "\(label): \(applied) of \(plan.documents.count) buffer\(plan.documents.count == 1 ? "" : "s") applied (⌘Z undoes the active document's edit)."
+        let skipped = changedOnDisk.isEmpty ? "" : " Not renamed in \(changedOnDisk.joined(separator: ", ")): changed on disk since the plan; plan again."
+        editorNavigation.renameStatus = "\(label): \(applied) of \(plan.documents.count) buffer\(plan.documents.count == 1 ? "" : "s") applied (⌘Z undoes the active document's edit).\(skipped)"
         editorNavigation.renamesApplied.append("\(label): \(plan.count)")
         editorNavigation.renamePlan = nil
         editorNavigation.renameShown = false

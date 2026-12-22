@@ -2404,6 +2404,177 @@ fn a_converged_run_writes_what_a_run_of_its_own_writes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The pages and their content hashes an incremental client holds after a
+/// compile, as the host's frames make them (spec §6.3, §6.4): `STARTED`
+/// `keep: false` drops them, each `PAGE` replaces its index, the last
+/// `PAGES` (complete) drops those at or past its count.
+struct HeldPages {
+    pages: Vec<Option<[u8; 32]>>,
+}
+
+impl HeldPages {
+    /// Apply one compile's events: (its `STARTED.keep`, `PAGE`s sent, the
+    /// index of the first `PAGE`).
+    fn apply(&mut self, ev: &[Event], done: &Json) -> (bool, usize, Option<u32>) {
+        let mut keep = None;
+        let mut sent = 0;
+        let mut first = None;
+        let mut complete = None;
+        for e in ev {
+            match e {
+                Event::Started(j) => {
+                    let k = j.get("keep").and_then(Json::as_bool).unwrap_or(false);
+                    if !k {
+                        self.pages.clear();
+                    }
+                    keep.get_or_insert(k);
+                }
+                Event::Page(p) => {
+                    let i = p.index as usize;
+                    if self.pages.len() <= i {
+                        self.pages.resize(i + 1, None);
+                    }
+                    self.pages[i] = Some(p.hash);
+                    sent += 1;
+                    first.get_or_insert(p.index);
+                }
+                Event::Pages(j) if j.get("complete").and_then(Json::as_bool) == Some(true) => {
+                    complete = j.int_field("count");
+                }
+                _ => {}
+            }
+        }
+        let n = complete.expect("no complete PAGES before DONE") as usize;
+        assert_eq!(Some(n as i64), done.int_field("pages"), "{done:?}");
+        self.pages.truncate(n);
+        (keep.expect("no STARTED"), sent, first)
+    }
+}
+
+/// Protocol 3.1 for the Unicode host (docs/design/xetex/INCREMENTAL.md
+/// step 6): a client that asks `"incremental": true` keeps its pages across
+/// compiles; the host sends only the pages whose frames changed (an
+/// unchanged compile none, an edit the pages from it on that differ) and
+/// says with `PAGES` which are current. After every compile the client's
+/// pages are those of a compile from scratch of the same text by a client
+/// that is not incremental (their content hashes: what each page draws,
+/// with its fonts' and images' keys).
+#[test]
+fn an_incremental_client_is_sent_only_the_pages_that_changed() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flashtex-host-keep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let mut body = String::new();
+    for i in 1..=16 {
+        body.push_str(&format!("\\section{{Part {i}}}\\label{{p{i}}}\n"));
+        for _ in 0..3 {
+            body.push_str(&para.repeat(3));
+            body.push_str("\n\n");
+        }
+        body.push_str(&format!(
+            "See~\\ref{{p{}}} on page~\\pageref{{p{}}}.\n\n",
+            17 - i,
+            17 - i
+        ));
+    }
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\begin{{document}}\n{body}\\end{{document}}\n"
+    );
+    let at = doc.find("\\section{Part 12}").unwrap();
+    let at = at + doc[at..].find("Words and more").unwrap() + "Words and".len();
+    let edited = format!("{} many{}", &doc[..at], &doc[at..]);
+    // (the engine in the host's process, which compares its frames with
+    // the client's itself, and in processes of their own, whose frames the
+    // host compares as they arrive)
+    for inproc in ["1", "0"] {
+        let sub = dir.join(format!("run{inproc}"));
+        let (proj, out) = project(&sub, &doc);
+        let env = [
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_UNICODE_INPROCESS", inproc),
+        ];
+        let h = start_with(&sub, &env, &sub.join("host.err"));
+        let mut c = Client::connect(&h.sock).unwrap();
+        let mut held = HeldPages { pages: vec![] };
+        let mut results = vec![];
+        for (id, text) in [(1, &doc), (2, &doc), (3, &edited), (4, &doc)] {
+            let mut r = request(id, &proj, &out);
+            r.incremental = true;
+            r.buffers = vec![("main.tex".into(), text.to_string())];
+            c.compile(&r).unwrap();
+            let (ev, done) = events(&mut c, id);
+            assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+            let (keep, sent, first) = held.apply(&ev, &done);
+            results.push((keep, sent, first, held.pages.clone(), text.to_string()));
+        }
+        c.bye().unwrap();
+        drop(h);
+        let n = results[0].3.len();
+        assert!(n >= 6, "{n} pages");
+        assert!(!results[0].0, "the first compile keeps nothing");
+        assert!(results[0].1 >= n, "the first compile sends every page");
+        for (k, (keep, sent, first, _, _)) in results.iter().enumerate().skip(1) {
+            assert!(keep, "{inproc}: compile {} keeps the client's pages", k + 1);
+            if k == 1 {
+                assert_eq!(*sent, 0, "{inproc}: an unchanged compile sends no page");
+            } else {
+                assert!(
+                    *sent < n / 2 && first.is_some_and(|f| f as usize >= n / 2),
+                    "{inproc}: compile {}: {sent} of {n} pages sent, the first {first:?}",
+                    k + 1
+                );
+            }
+        }
+        // the client's pages after each compile: a compile from scratch's
+        for (k, (_, _, _, pages, text)) in results.iter().enumerate() {
+            let fresh = sub.join(format!("fresh{k}"));
+            let (proj2, out2) = project(&fresh, text);
+            let h = start_with(
+                &fresh,
+                &[
+                    ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+                    ("FLASHTEX_UNICODE_INPROCESS", "0"),
+                ],
+                &fresh.join("host.err"),
+            );
+            let mut c = Client::connect(&h.sock).unwrap();
+            let mut want = HeldPages { pages: vec![] };
+            // (twice: the reference's .aux settles as the measured run's did)
+            for id in [1, 2] {
+                let r = request(id, &proj2, &out2);
+                c.compile(&r).unwrap();
+                let (ev, done) = events(&mut c, id);
+                want.pages.clear();
+                for e in &ev {
+                    if let Event::Page(p) = e {
+                        let i = p.index as usize;
+                        if want.pages.len() <= i {
+                            want.pages.resize(i + 1, None);
+                        }
+                        want.pages[i] = Some(p.hash);
+                    }
+                }
+                want.pages
+                    .truncate(done.int_field("pages").unwrap() as usize);
+            }
+            c.bye().unwrap();
+            drop(h);
+            assert_eq!(
+                pages,
+                &want.pages,
+                "{inproc}: compile {}: the client's pages",
+                k + 1
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The line-break iterator across a convergence restart from S0 (the run
 /// restarts at `s0`, and the convergence tests restore branches with
 /// `Globals::restore_branch`): the old run left XeTeX_ext.c's iterator
@@ -3435,6 +3606,181 @@ fn the_diagnostics_hooks_change_neither_the_log_nor_the_pdf() {
         "Reference `nowhere' on page",
     ] {
         assert!(got[0].2.contains(want), "the log has no {want:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Pictures replaced in place between compiles (#2444): the resident
+/// host's every compile sends what a compile in a process of its own sends
+/// (`FLASHTEX_UNICODE_INPROCESS=0`, the oracle, a second host on the same
+/// files), its `IMAGE` keys included, and the oracle's key changes with
+/// each picture. The steps are #2260's `images_replaced_in_place`: after
+/// two replacements of `img.png`, `fig.pdf` (page 3) is replaced by
+/// another PDF of the same box, which leaves the XDV as it was, and a
+/// converged run's document was taken over with the old picture's key.
+/// Then `fig.pdf` is rewritten with other bytes of the same size (its
+/// trailer's `/ID` changed) and its modification time put back (`cp -p`),
+/// so only its status-change time says it changed (the #2296 ruling).
+#[test]
+fn a_picture_replaced_in_place_is_sent_again() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flashtex-host-picture-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let para = "Words and more words that fill the page, again and again, until the \
+                paragraph is long enough to break into several lines of text. ";
+    let filler = |tag: &str, n: usize| {
+        let mut s = String::new();
+        for k in 0..n {
+            s.push_str(&format!("{tag} {k}. "));
+            s.push_str(&para.repeat(3));
+            s.push_str("\n\n");
+        }
+        s
+    };
+    let doc = format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\usepackage{{graphicx}}\n\\begin{{document}}\n\\section{{One}}\n{}\\section{{Two}}\n\\includegraphics[width=.4\\linewidth]{{img.png}}\n{}\\section{{Three}}\n\\includegraphics[width=.3\\linewidth]{{fig.pdf}}\n{}\\section{{Four}}\n\\includegraphics[height=3cm]{{img.png}}\n{}\\end{{document}}\n",
+        filler("A", 8),
+        filler("B", 6),
+        filler("C", 6),
+        filler("D", 3)
+    );
+    let pic = |n: &str| {
+        std::fs::read(
+            flashtex_engine::system::find_file(n, flashtex_engine::resolver::Format::Pict)
+                .expect("mwe's example images (TeX Live)"),
+        )
+        .unwrap()
+    };
+    let (pdf_a, pdf_b) = (pic("example-image-a.pdf"), pic("example-image-b.pdf"));
+    // (b with the first hex digit of its `/ID` changed: the same size)
+    let mut pdf_b2 = pdf_b.clone();
+    let id = pdf_b2
+        .windows(5)
+        .position(|w| w == b"/ID [")
+        .and_then(|i| {
+            pdf_b2[i..]
+                .iter()
+                .position(|&c| c == b'<')
+                .map(|k| i + k + 1)
+        })
+        .expect("example-image-b.pdf's /ID");
+    pdf_b2[id] = if pdf_b2[id] == b'0' { b'1' } else { b'0' };
+    // (file, bytes, whether its modification time is put back)
+    let steps: Vec<Vec<(&str, Vec<u8>, bool)>> = vec![
+        vec![
+            ("main.tex", doc.clone().into_bytes(), false),
+            ("img.png", pic("example-image-a.png"), false),
+            ("fig.pdf", pdf_a, false),
+        ],
+        vec![("img.png", pic("example-image-b.png"), false)],
+        vec![("img.png", pic("example-image-16x9.png"), false)],
+        vec![("fig.pdf", pdf_b, false)],
+        vec![("fig.pdf", pdf_b2, true)],
+    ];
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    // the two hosts, each with its own socket, caches and output directory
+    let host = |tag: &str, envs: &[(&str, &str)]| -> (Host, Client, String) {
+        let sub = dir.join(tag);
+        std::fs::create_dir_all(&sub).unwrap();
+        let cache = sub.join("cache").to_string_lossy().into_owned();
+        let s0 = sub.join("s0").to_string_lossy().into_owned();
+        let mut e = vec![
+            ("FLASHTEX_PIN_CLOCK", "1760000000.5"),
+            ("FLASHTEX_CACHE_DIR", cache.as_str()),
+            ("FLASHTEX_S0_CACHE", s0.as_str()),
+        ];
+        e.extend_from_slice(envs);
+        let h = start_with(&sub, &e, &sub.join("host.err"));
+        let c = Client::connect(&h.sock).unwrap();
+        (h, c, sub.join("out").to_string_lossy().into_owned())
+    };
+    let mut resident = host("resident", &[]);
+    let mut own = host(
+        "own",
+        &[
+            ("FLASHTEX_UNICODE_INPROCESS", "0"),
+            ("FLASHTEX_UNICODE_SPARES", "0"),
+        ],
+    );
+    // (each compile's start, IMAGE messages and pages)
+    type Out = (String, Vec<String>, Vec<Vec<u8>>);
+    let compile = |c: &mut Client, out: &str, id: i64| -> Out {
+        c.compile(&request(id, &proj, out)).unwrap();
+        let (ev, done) = events(c, id);
+        assert_eq!(
+            done.str_field("status"),
+            Some("ok"),
+            "compile {id}: {done:?}"
+        );
+        let starts = done
+            .get("starts")
+            .and_then(Json::as_array)
+            .and_then(|s| s.first())
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+        let images = ev
+            .iter()
+            .filter_map(|e| match e {
+                Event::Image(j) => Some(format!("{j:?}")),
+                _ => None,
+            })
+            .collect();
+        let pages = ev
+            .iter()
+            .filter_map(|e| match e {
+                Event::Page(p) => Some(p.encode()),
+                _ => None,
+            })
+            .collect();
+        (starts, images, pages)
+    };
+    let (mut got, mut want) = (vec![], vec![]);
+    for (i, ops) in steps.iter().enumerate() {
+        for (name, bytes, keep_time) in ops {
+            let f = proj.join(name);
+            let t = match keep_time {
+                true => std::fs::metadata(&f).unwrap().modified().unwrap(),
+                false => {
+                    std::time::SystemTime::UNIX_EPOCH
+                        + Duration::from_secs(1_700_000_000 + 60 * i as u64)
+                }
+            };
+            if *keep_time {
+                // (past the file system's timestamp granularity: Linux
+                // takes the status-change time from a coarse clock)
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            std::fs::write(&f, bytes).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&f)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
+        let id = i as i64 + 1;
+        got.push(compile(&mut resident.1, &resident.2, id));
+        want.push(compile(&mut own.1, &own.2, id));
+    }
+    for (_, mut c, _) in [resident, own] {
+        c.bye().unwrap();
+    }
+    for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+        if i > 0 {
+            assert_ne!(
+                want[i - 1].1,
+                w.1,
+                "compile {}: the oracle sends the new picture's key",
+                i + 1
+            );
+        }
+        assert_eq!(g.1, w.1, "compile {} ({}): the IMAGE messages", i + 1, g.0);
+        assert!(g.2 == w.2, "compile {} ({}): the pages differ", i + 1, g.0);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
