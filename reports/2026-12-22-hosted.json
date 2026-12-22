@@ -3,14 +3,14 @@
  "behind_tiers": [],
  "engines": {
   "new": {
-   "git_sha": "e84cb4e7132eda256779e4022100bb18dd197978",
+   "git_sha": "ab3f794596c24296521af76ee662c70ff02655fb",
    "runs": [
     {
      "command": "python3 tools/parity/parity.py --tier arxiv --texbin /home/runner/work/_temp/texlive/2026/bin/x86_64-linux --oracle-pdftex /home/runner/work/_temp/texlive/2026/bin/x86_64-linux/pdftex --texmf /home/runner/work/_temp/texlive/2026/texmf-dist --raster none -j 4 --engine /home/runner/work/_temp/p5/work/eng/flashtex-initex --engine-env FLASHTEX_FORMATS=/home/runner/work/_temp/p5/work/fmt --engine-env FLASHTEX_POOL=/home/runner/work/_temp/p5/work/eng/pdftex.pool --out /home/runner/work/_temp/p5/parity-new --work /home/runner/work/_temp/p5/work/parity-new",
      "date": "2026-12-22",
      "documents_path": "/home/runner/work/_temp/p5/parity-new-arxiv/documents.json",
      "engine_kind": "tex",
-     "engine_sha256": "688344bbce9c1c93c36728c9f6089e247c0372faa12918cf7491feb20a7981ee",
+     "engine_sha256": "d864e613853264e56d1a4b29684fb193eae4a0bf59ba34aae901365784f88b3b",
      "engine_version": "pdfTeX 3.141592653-2.6-1.40.29 (FlashTeX engine)",
      "host": "runnervmee2he",
      "identity_problem": null,
@@ -23,12 +23,12 @@
      "date": "2026-12-22",
      "documents_path": "/home/runner/work/_temp/p5/parity-new-fixtures/documents.json",
      "engine_kind": "tex",
-     "engine_sha256": "688344bbce9c1c93c36728c9f6089e247c0372faa12918cf7491feb20a7981ee",
+     "engine_sha256": "d864e613853264e56d1a4b29684fb193eae4a0bf59ba34aae901365784f88b3b",
      "engine_version": "pdfTeX 3.141592653-2.6-1.40.29 (FlashTeX engine)",
-     "host": "runnervmee2he",
+     "host": "ip-10-0-142-184",
      "identity_problem": null,
      "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
-     "platform": "Linux 7.0.0-1024-azure x86_64",
+     "platform": "Linux 7.0.0-1021-aws x86_64",
      "source": "parity"
     },
     {
@@ -36,7 +36,7 @@
      "date": "2026-12-22",
      "documents_path": "/home/runner/work/_temp/p5/parity-new-texlive/documents.json",
      "engine_kind": "tex",
-     "engine_sha256": "688344bbce9c1c93c36728c9f6089e247c0372faa12918cf7491feb20a7981ee",
+     "engine_sha256": "d864e613853264e56d1a4b29684fb193eae4a0bf59ba34aae901365784f88b3b",
      "engine_version": "pdfTeX 3.141592653-2.6-1.40.29 (FlashTeX engine)",
      "host": "runnervmee2he",
      "identity_problem": null,
@@ -45,12 +45,12 @@
      "source": "parity"
     },
     {
-     "date": "2026-12-22T10:50:46Z",
+     "date": "2026-12-22T17:53:12Z",
      "documents_path": "/home/runner/work/_temp/t4-new/documents.json",
      "engine_kind": "tex",
-     "engine_sha256": "688344bbce9c1c93c36728c9f6089e247c0372faa12918cf7491feb20a7981ee",
+     "engine_sha256": "d864e613853264e56d1a4b29684fb193eae4a0bf59ba34aae901365784f88b3b",
      "engine_version": "pdfTeX 3.141592653-2.6-1.40.29 (FlashTeX engine)",
-     "git_sha": "e84cb4e7132eda256779e4022100bb18dd197978",
+     "git_sha": "ab3f794596c24296521af76ee662c70ff02655fb",
      "host": "runnervmee2he",
      "host_label": "linux-55615096c892",
      "identity_problem": null,
@@ -87,7 +87,7 @@
    "runs": []
   }
  },
- "host_label": "GitHub-hosted ubuntu26 (hosted; oracle pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026), LaTeX 2026-11-01, tlpdb cd45bcfe3bf6 (/home/runner/work/_temp/texlive/2026); tools e84cb4e71)",
+ "host_label": "GitHub-hosted ubuntu26 (hosted; oracle pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026), LaTeX 2026-11-01, tlpdb cd45bcfe3bf6 (/home/runner/work/_temp/texlive/2026); tools ab3f79459)",
  "oracle": {
   "latex_format": "2026-11-01",
   "pdftex_sha256": "1c5ff71156ee990c3a18402cf06d3671ecf748bd84fb3983dbd5d62b600bc40b",
@@ -228,7 +228,7 @@
    "metric": "P-T1",
    "new": {
     "excluded": {},
-    "host": "runnervmee2he",
+    "host": "ip-10-0-142-184",
     "invalid": null,
     "note": null,
     "of": 88,
@@ -265,7 +265,7 @@
    "metric": "P-T2",
    "new": {
     "excluded": {},
-    "host": "runnervmee2he",
+    "host": "ip-10-0-142-184",
     "invalid": null,
     "note": null,
     "of": 88,
@@ -306,7 +306,7 @@
    "metric": "L0",
    "new": {
     "excluded": {},
-    "host": "runnervmee2he",
+    "host": "ip-10-0-142-184",
     "invalid": null,
     "note": null,
     "of": 88,
@@ -347,7 +347,7 @@
    "metric": "L1",
    "new": {
     "excluded": {},
-    "host": "runnervmee2he",
+    "host": "ip-10-0-142-184",
     "invalid": null,
     "note": null,
     "of": 88,
@@ -388,7 +388,7 @@
    "metric": "L2",
    "new": {
     "excluded": {},
-    "host": "runnervmee2he",
+    "host": "ip-10-0-142-184",
     "invalid": null,
     "note": null,
     "of": 88,
@@ -429,7 +429,7 @@
    "metric": "L3",
    "new": {
     "excluded": {},
-    "host": "runnervmee2he",
+    "host": "ip-10-0-142-184",
     "invalid": null,
     "note": null,
     "of": 88,
@@ -470,15 +470,15 @@
    "metric": "P-T1",
    "new": {
     "excluded": {
-     "oracle": 23
+     "oracle": 22
     },
     "host": "runnervmee2he",
     "invalid": null,
     "note": null,
-    "of": 126,
+    "of": 127,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
     "partial": null,
-    "passed": 126,
+    "passed": 127,
     "skipped": 0,
     "source": "parity",
     "status": "measured"
@@ -507,15 +507,15 @@
    "metric": "P-T2",
    "new": {
     "excluded": {
-     "oracle": 23
+     "oracle": 22
     },
     "host": "runnervmee2he",
     "invalid": null,
     "note": null,
-    "of": 126,
+    "of": 127,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
     "partial": null,
-    "passed": 126,
+    "passed": 127,
     "skipped": 0,
     "source": "parity",
     "status": "measured"
@@ -550,15 +550,15 @@
    "metric": "L0",
    "new": {
     "excluded": {
-     "oracle": 23
+     "oracle": 22
     },
     "host": "runnervmee2he",
     "invalid": null,
     "note": null,
-    "of": 126,
+    "of": 127,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
     "partial": null,
-    "passed": 126,
+    "passed": 127,
     "skipped": 0,
     "source": "parity",
     "status": "measured"
@@ -593,15 +593,15 @@
    "metric": "L1",
    "new": {
     "excluded": {
-     "oracle": 23
+     "oracle": 22
     },
     "host": "runnervmee2he",
     "invalid": null,
     "note": null,
-    "of": 126,
+    "of": 127,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
     "partial": null,
-    "passed": 126,
+    "passed": 127,
     "skipped": 0,
     "source": "parity",
     "status": "measured"
@@ -636,15 +636,15 @@
    "metric": "L2",
    "new": {
     "excluded": {
-     "oracle": 23
+     "oracle": 22
     },
     "host": "runnervmee2he",
     "invalid": null,
     "note": null,
-    "of": 126,
+    "of": 127,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
     "partial": null,
-    "passed": 126,
+    "passed": 127,
     "skipped": 0,
     "source": "parity",
     "status": "measured"
@@ -679,15 +679,15 @@
    "metric": "L3",
    "new": {
     "excluded": {
-     "oracle": 23
+     "oracle": 22
     },
     "host": "runnervmee2he",
     "invalid": null,
     "note": null,
-    "of": 126,
+    "of": 127,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
     "partial": null,
-    "passed": 126,
+    "passed": 127,
     "skipped": 0,
     "source": "parity",
     "status": "measured"
@@ -1226,16 +1226,16 @@
    "metric": "P-T1",
    "new": {
     "excluded": {
-     "P-T1 outside the --pt1-sample (by rule)": 3597,
-     "oracle": 1210
+     "P-T1 outside the --pt1-sample (by rule)": 3626,
+     "oracle": 1179
     },
     "host": "runnervmee2he",
     "invalid": null,
     "note": null,
-    "of": 193,
+    "of": 195,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
     "partial": null,
-    "passed": 193,
+    "passed": 195,
     "skipped": 0,
     "source": "nightly",
     "status": "measured"
@@ -1264,15 +1264,15 @@
    "metric": "P-T2",
    "new": {
     "excluded": {
-     "oracle": 1210
+     "oracle": 1179
     },
     "host": "runnervmee2he",
     "invalid": null,
     "note": null,
-    "of": 3790,
+    "of": 3821,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
     "partial": null,
-    "passed": 3790,
+    "passed": 3821,
     "skipped": 0,
     "source": "nightly",
     "status": "measured"
@@ -1307,15 +1307,15 @@
    "metric": "L0",
    "new": {
     "excluded": {
-     "oracle": 1210
+     "oracle": 1179
     },
     "host": "runnervmee2he",
     "invalid": null,
     "note": null,
-    "of": 3790,
+    "of": 3821,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
     "partial": null,
-    "passed": 3790,
+    "passed": 3821,
     "skipped": 0,
     "source": "nightly",
     "status": "measured"
@@ -1350,15 +1350,15 @@
    "metric": "L1",
    "new": {
     "excluded": {
-     "oracle": 1210
+     "oracle": 1179
     },
     "host": "runnervmee2he",
     "invalid": null,
     "note": null,
-    "of": 3790,
+    "of": 3821,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
     "partial": null,
-    "passed": 3790,
+    "passed": 3821,
     "skipped": 0,
     "source": "nightly",
     "status": "measured"
@@ -1393,15 +1393,15 @@
    "metric": "L2",
    "new": {
     "excluded": {
-     "oracle": 1210
+     "oracle": 1179
     },
     "host": "runnervmee2he",
     "invalid": null,
     "note": null,
-    "of": 3790,
+    "of": 3821,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
     "partial": null,
-    "passed": 3790,
+    "passed": 3821,
     "skipped": 0,
     "source": "nightly",
     "status": "measured"
@@ -1436,15 +1436,15 @@
    "metric": "L3",
    "new": {
     "excluded": {
-     "oracle": 1210
+     "oracle": 1179
     },
     "host": "runnervmee2he",
     "invalid": null,
     "note": null,
-    "of": 3790,
+    "of": 3821,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
     "partial": null,
-    "passed": 3790,
+    "passed": 3821,
     "skipped": 0,
     "source": "nightly",
     "status": "measured"
@@ -1479,15 +1479,15 @@
    "metric": "crashes",
    "new": {
     "excluded": {
-     "oracle": 1210
+     "oracle": 1179
     },
     "host": "runnervmee2he",
     "invalid": null,
     "note": null,
-    "of": 3790,
+    "of": 3821,
     "oracle": "pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)",
     "partial": null,
-    "passed": 3790,
+    "passed": 3821,
     "skipped": 0,
     "source": "nightly",
     "status": "measured"
