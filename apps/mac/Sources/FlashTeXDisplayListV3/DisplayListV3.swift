@@ -44,6 +44,9 @@ public enum DL3 {
     /// The `HELLO` `accept` entry for LINE_STATE (§11.4): the pen stroked
     /// glyphs are drawn with (pdfrender's outlined text, bookcover's titles).
     public static let lineStateCapability = "line-state"
+    /// The `HELLO` `accept` entry for FILL_PATTERN of a shading pattern
+    /// (§4.11): pgfplots' `shader=interp` meshes.
+    public static let shadingPatternCapability = "shading-pattern"
     /// The host capability (`HELLO.capabilities`) for `TRIM`: the client
     /// sends TRIM only to a host that lists it.
     public static let trimCapability = "trim-v1"

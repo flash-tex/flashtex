@@ -148,6 +148,9 @@ length 0, is a corrupt stream: the reader stops (§7).
   for a client that accepts it; no minor number.
 - **`pattern`** (2026-12-13, lane pv-cover): the FILL_PATTERN item
   (§4.11), for a client that accepts it; no minor number.
+- **`shading-pattern`** (2026-12-13, lane pv-cover): FILL_PATTERN of a
+  shading pattern whose shading is a triangle or patch mesh (pgfplots'
+  `shader=interp`, §4.11), for a client that accepts it; no minor number.
 - **`line-state`** from the LaTeX host (2026-12-13, lane pv-cover): the
   3.3 LINE_STATE item (§11.4) for a client that accepts it alone, as
   `alpha` is; no minor number.
@@ -673,6 +676,33 @@ INCOMPLETE, the header's `hash` the full stream's. A display-list file
 carries them unless `FLASHTEX_DISPLAY_LIST_ACCEPT` is set without
 `pattern`.
 
+**Shading patterns (`shading-pattern`).** pgfplots draws a `surf` or
+`patch` plot with `shader=interp` (and its colour bars) as a form that
+fills a rectangle with `/Pattern cs /pgfpatPlotsurfaceN scn`: the pattern
+an `\immediate\pdfobj` dictionary `<< /Type /Pattern /PatternType 2
+/Matrix […] /Shading n 0 R >>`, the shading an `\immediate\pdfobj
+stream` of a lattice-form (type 5) or free-form (type 4) triangle mesh,
+binary, with pgfplots' colour map as its `/Function`. To a client that
+lists `shading-pattern` (with `pattern`) in its `accept`, the host sends
+that fill as FILL_PATTERN with `n` 0, `dict` written by the host as `<<
+/PatternType 2 /Matrix [a b c d e f] /Shading 6 0 R >>` (it starts `<<
+/PatternType 2 `; the matrix the identity when the pattern has none) and
+`content` the shading as an object, `<<attr /Length l >>\nstream\n` then
+its data (as pdfTeX was given it, before any compression) then
+`\nendstream`. The client draws it as a tiling FILL_PATTERN, with `dict`
+as the one-page PDF's object 5 (`/P0`) and `content` as its object 6. The
+host sends only a pattern with no keys but `/Type`, `/PatternType 2`,
+`/Matrix` and `/Shading`, whose shading is a stream with no keys but
+`/ShadingType` 4 to 7, `/ColorSpace` DeviceGray, DeviceRGB or DeviceCMYK,
+`/BitsPerCoordinate`, `/BitsPerComponent`, `/BitsPerFlag` (not type 5) or
+`/VerticesPerRow` (type 5), `/Decode`, a `/Function` as SHADING takes it
+(§4.8) and an `/ASCIIHexDecode` `/Filter`. A client that does not list
+`shading-pattern` gets such a FILL_PATTERN as an UNSUPPORTED item for
+`fill colour space`, the stream INCOMPLETE; tiling ones stay. The Mac
+preview's drawing is 0 px apart from Core Graphics' rendering of the PDF
+at 1, 2, 2.86, 4 and 4.25 px/pt, for lattices of 6 × 4 and 15 × 15
+vertices and free triangles, in a moved and a scaled form.
+
 ## 5. Resources
 
 Ids are valid for **one compile**, or, for an incremental client (§6.3),
@@ -975,9 +1005,8 @@ The host answers with its own `HELLO`, or with `ERROR` `{"code":
 A client may add `"accept": [...]` to its `HELLO`: the optional message
 families it wants, of those the host lists in `capabilities` (`diag-v1`,
 §6.7; `progress-v1`, §6.8; `span-shift-v1`, §5.3.1; `shading`, §4.8;
-`alpha`, §4.9; `soft-mask`, §4.10; `pattern`, §4.11; `line-state`,
-§11.4; 3.3's
-features, §11.7). The host ignores names
+`alpha`, §4.9; `soft-mask`, §4.10; `pattern` and `shading-pattern`,
+§4.11; `line-state`, §11.4; 3.3's features, §11.7). The host ignores names
 it does not know.
 
 `texmf.texlive` is null when no TeX Live was found (the resolver is then

@@ -67,6 +67,8 @@ pub mod accept {
     pub const COLOR_SPACES: &str = "color-spaces";
     /// LINE_STATE for stroked glyphs (§11.4).
     pub const LINE_STATE: &str = "line-state";
+    /// FILL_PATTERN of a shading pattern, besides tiling ones (§4.11).
+    pub const SHADING_PATTERN: &str = "shading-pattern";
     /// IMAGE `data` + IMAGE_DATA, and PDF islands (§11.5).
     pub const IMAGE_DATA: &str = "image-data";
     /// FONT `program_from`: each font program once per connection (§11.1).

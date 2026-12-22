@@ -441,6 +441,97 @@ pub fn tiling_pattern(attr: &[u8]) -> bool {
         && empty_resources
 }
 
+/// The matrix and shading object of a shading pattern v3 carries, from its
+/// dictionary's bytes (`<< … >>`, a `\pdfobj` pgfplots writes for a `surf`
+/// or `patch` plot with `shader=interp`): `/PatternType 2`, `/Shading n 0
+/// R` and, optionally, `/Type /Pattern` and a `/Matrix` (else the
+/// identity); no other key (no `/ExtGState`).
+pub fn shading_pattern(dict: &[u8]) -> Option<([f64; 6], u32)> {
+    let mut p = P { s: dict, i: 0 };
+    let Some(V::Dict(d, _)) = p.value(0) else {
+        return None;
+    };
+    p.skip();
+    if p.i != dict.len() {
+        return None;
+    }
+    let ok = only(&d, &[b"Type", b"PatternType", b"Matrix", b"Shading"])
+        && get(&d, b"Type").is_none_or(|t| *t == V::Name(b"Pattern".to_vec()))
+        && matches!(get(&d, b"PatternType"), Some(V::Num(t)) if *t == 2.0);
+    let m = match get(&d, b"Matrix") {
+        None => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        Some(V::Arr(a)) if a.len() == 6 => {
+            let mut m = [0.0; 6];
+            for (k, v) in a.iter().enumerate() {
+                let V::Num(x) = v else { return None };
+                m[k] = *x;
+            }
+            m
+        }
+        _ => return None,
+    };
+    match get(&d, b"Shading") {
+        Some(V::Ref(n)) if ok => Some((m, *n)),
+        _ => None,
+    }
+}
+
+/// Whether `attr` (the inside of a shading stream's dictionary, as
+/// `\pdfobj stream attr {…}` gives it) is a mesh shading v3 carries:
+/// ShadingType 4 or 5 (pgfplots' free-form and lattice-form triangle
+/// meshes), 6 or 7 (patch meshes), in DeviceGray, DeviceRGB or DeviceCMYK,
+/// with its `/BitsPerCoordinate`, `/BitsPerComponent`, `/BitsPerFlag`
+/// (not 5) or `/VerticesPerRow` (5), `/Decode`, optionally a `/Function`
+/// [`function`] accepts and an `/ASCIIHexDecode` `/Filter`; no other key
+/// (no `/Background`, `/BBox`, `/AntiAlias`), nothing indirect.
+pub fn mesh_shading(attr: &[u8]) -> bool {
+    let mut p = P { s: attr, i: 0 };
+    let Some(d) = p.entries(0) else { return false };
+    p.skip();
+    if p.i != attr.len() {
+        return false;
+    }
+    let n = match get(&d, b"ColorSpace") {
+        Some(V::Name(cs)) if cs == b"DeviceGray" => 1,
+        Some(V::Name(cs)) if cs == b"DeviceRGB" => 3,
+        Some(V::Name(cs)) if cs == b"DeviceCMYK" => 4,
+        _ => return false,
+    };
+    let t = match get(&d, b"ShadingType") {
+        Some(V::Num(t)) if [4.0, 5.0, 6.0, 7.0].contains(t) => *t,
+        _ => return false,
+    };
+    let bits = |k: &[u8], ok: &[f64]| matches!(get(&d, k), Some(V::Num(b)) if ok.contains(b));
+    let f = get(&d, b"Function");
+    let comps = if f.is_some() { 1 } else { n };
+    only(
+        &d,
+        &[
+            b"ShadingType",
+            b"ColorSpace",
+            b"BitsPerCoordinate",
+            b"BitsPerComponent",
+            b"BitsPerFlag",
+            b"VerticesPerRow",
+            b"Decode",
+            b"Function",
+            b"Filter",
+        ],
+    ) && bits(
+        b"BitsPerCoordinate",
+        &[1.0, 2.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0],
+    ) && bits(b"BitsPerComponent", &[1.0, 2.0, 4.0, 8.0, 12.0, 16.0])
+        && if t == 5.0 {
+            get(&d, b"BitsPerFlag").is_none()
+                && matches!(get(&d, b"VerticesPerRow"), Some(V::Num(v)) if *v >= 2.0 && v.fract() == 0.0)
+        } else {
+            bits(b"BitsPerFlag", &[2.0, 4.0, 8.0]) && get(&d, b"VerticesPerRow").is_none()
+        }
+        && nums(get(&d, b"Decode"), 4 + 2 * comps)
+        && f.is_none_or(|f| function(f, n))
+        && get(&d, b"Filter").is_none_or(|f| *f == V::Name(b"ASCIIHexDecode".to_vec()))
+}
+
 /// The graphics state parameters `/<name>` of `dict` (an ExtGState
 /// dictionary's bytes, `<< … >>`) sets, or why the display list cannot
 /// carry them: of an ExtGState, v3 carries `ca`, `CA` and a luminosity
@@ -521,6 +612,55 @@ mod tests {
 
     /// pgf's pattern resources: the `/ColorSpace` and `/Pattern` it writes
     /// at the end of the document, and a pattern's `\pdfobj stream` attrs.
+    #[test]
+    fn shading_patterns_and_mesh_shadings() {
+        // pgfplots' surf shading: a `\pdfobj` pattern naming a stream.
+        let pat = b"<<\n/Type /Pattern\n/PatternType 2\n/Matrix [1 0 0 1 0.0 22.27989] \n/Shading 4 0 R \n>>";
+        assert_eq!(
+            shading_pattern(pat),
+            Some(([1.0, 0.0, 0.0, 1.0, 0.0, 22.27989], 4))
+        );
+        assert_eq!(
+            shading_pattern(b"<< /PatternType 2 /Shading 9 0 R >>"),
+            Some(([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 9))
+        );
+        for bad in [
+            &b"<< /PatternType 1 /Shading 9 0 R >>"[..],
+            b"<< /PatternType 2 /Shading << /ShadingType 2 >> >>",
+            b"<< /PatternType 2 /Shading 9 0 R /ExtGState << /CA 0.5 >> >>",
+            b"<< /PatternType 2 /Shading 9 0 R /Matrix [1 0 0 1] >>",
+        ] {
+            assert_eq!(
+                shading_pattern(bad),
+                None,
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        let surf = b"/ShadingType 4 /BitsPerCoordinate 24 /BitsPerComponent 16 /BitsPerFlag 8 /ColorSpace /DeviceRGB /Decode [-16383.999992 16384 -16383.999992 16384 0 1000] /Function << /FunctionType 3 /Domain [0 1000] /Functions [<< /FunctionType 2 /Domain [0 1000] /C0 [0 0 1] /C1 [1 1 0] /N 1 >> << /FunctionType 2 /Domain [0 1000] /C0 [1 1 0] /C1 [1 0 0] /N 1 >>] /Bounds [500] /Encode [0 1 0 1] >>";
+        assert!(mesh_shading(surf));
+        let surf = String::from_utf8_lossy(surf);
+        for (from, to) in [
+            ("/ShadingType 4", "/ShadingType 1"),
+            ("/DeviceRGB", "/Indexed"),
+            ("/BitsPerFlag 8", "/BitsPerFlag 3"),
+            ("/BitsPerFlag 8", "/VerticesPerRow 4"),
+            (" 0 1000]", "]"),
+            ("/N 1 >>]", "/N 1 >> 7 0 R]"),
+            ("/ColorSpace", "/AntiAlias true /ColorSpace"),
+        ] {
+            assert!(!mesh_shading(surf.replace(from, to).as_bytes()), "{to}");
+        }
+        assert!(mesh_shading(
+            surf.replace("/ShadingType 4", "/ShadingType 5")
+                .replace("/BitsPerFlag 8", "/VerticesPerRow 15")
+                .as_bytes()
+        ));
+        let plain = "/ShadingType 4 /BitsPerCoordinate 16 /BitsPerComponent 8 /BitsPerFlag 8 /ColorSpace /DeviceGray /Decode [0 100 0 100 0 1] /Filter /ASCIIHexDecode";
+        assert!(mesh_shading(plain.as_bytes()));
+        assert!(!mesh_shading(plain.replace("ASCIIHex", "Flate").as_bytes()));
+    }
+
     #[test]
     fn pattern_spaces_and_patterns() {
         let res = b"/ColorSpace 3 0 R /Pattern 2 0 R /ExtGState 1 0 R /Font << /F1 4 0 R >>";

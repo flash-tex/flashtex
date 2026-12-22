@@ -683,6 +683,9 @@ pub fn init_from_env() {
         line_state: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
             parse_font_formats(&s).contains(flashtex_display_list::accept::LINE_STATE)
         }),
+        shading_pattern: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
+            parse_font_formats(&s).contains(flashtex_display_list::accept::SHADING_PATTERN)
+        }),
         ..Peer::default()
     };
     init_with_sink(Box::new(StreamSink { w: Some(w), peer }));
@@ -813,6 +816,9 @@ pub struct Peer {
     /// The reader accepts `line-state` (spec §11.4); without it, LINE_STATE
     /// items are sent UNSUPPORTED, INCOMPLETE.
     pub line_state: bool,
+    /// The reader accepts `shading-pattern` (spec §4.11); without it, a
+    /// FILL_PATTERN of a shading pattern is sent UNSUPPORTED, INCOMPLETE.
+    pub shading_pattern: bool,
     /// The number of `State::span_shifts` this reader's spans account for.
     shift_seq: u64,
 }
@@ -876,7 +882,7 @@ impl Peer {
         // not accept is UNSUPPORTED in what it gets)
         use flashtex_display_list::page::{
             without_alpha, without_form_state, without_line_state, without_patterns,
-            without_shadings, without_soft_masks,
+            without_shading_patterns, without_shadings, without_soft_masks,
         };
         type Strip = fn(StreamKind, &[u8]) -> Option<Vec<u8>>;
         let plain = e.body.bytes();
@@ -887,6 +893,7 @@ impl Peer {
             (self.soft_mask, without_soft_masks),
             (self.pattern, without_patterns),
             (self.line_state, without_line_state),
+            (self.shading_pattern, without_shading_patterns),
             (self.form_state, |_, b| without_form_state(b)),
         ] {
             if !ok {
@@ -2401,6 +2408,8 @@ impl Globals {
         // resumed from; a later one is shipped again, or no longer exists)
         let pages = self.total_pages.max(0) as u32;
         let jobs = with(|st| {
+            // (a stream an earlier run wrote as this object is not it now)
+            st.streams.remove(&n);
             st.objs.insert(n, bytes);
             // Built again: what read this object before pdfTeX wrote it in
             // this run, or from bytes other than these (a page kept from an
@@ -2880,7 +2889,9 @@ impl WidthEnv<'_> {
 
     /// Pattern `/<name>` of the stream's resources (`interp::Env::pattern`):
     /// the dictionary names a `\pdfobj stream` pdfTeX has written (pgf
-    /// writes each pattern `\immediate`ly), kept by `dl_obj`.
+    /// writes each pattern `\immediate`ly), kept by `dl_obj`, or a
+    /// `\pdfobj` shading pattern naming such a stream of a mesh shading
+    /// (pgfplots' `shader=interp`, spec §4.11).
     fn pattern_answer(
         &mut self,
         name: &[u8],
@@ -2889,16 +2900,21 @@ impl WidthEnv<'_> {
         let (obj, hash, written, dict) = self.res_dict(b"Pattern", replay);
         let value = (|| {
             let m = pdfdict::pattern_ref(&dict?, name)?;
-            let (attr, data) = with(|st| st.streams.get(&m).cloned()).flatten()?;
-            pdfdict::tiling_pattern(&attr).then(|| {
-                let mut d = b"<<".to_vec();
-                d.extend_from_slice(&attr);
-                d.extend_from_slice(b">>");
-                Arc::new(interp::Pattern {
-                    dict: d,
-                    content: data.to_vec(),
-                })
-            })
+            if let Some((attr, data)) = with(|st| st.streams.get(&m).cloned()).flatten() {
+                return pdfdict::tiling_pattern(&attr).then(|| {
+                    let mut d = b"<<".to_vec();
+                    d.extend_from_slice(&attr);
+                    d.extend_from_slice(b">>");
+                    Arc::new(interp::Pattern {
+                        dict: d,
+                        content: data.to_vec(),
+                    })
+                });
+            }
+            let pat = with(|st| st.objs.get(&m).cloned()).flatten()?;
+            let (mx, k) = pdfdict::shading_pattern(&pat)?;
+            let (attr, data) = with(|st| st.streams.get(&k).cloned()).flatten()?;
+            pdfdict::mesh_shading(&attr).then(|| Arc::new(shading_pattern(mx, &attr, &data)))
         })()
         .ok_or_else(|| "fill colour space".to_string());
         ObjAnswer {
@@ -4134,8 +4150,48 @@ fn c_int(t: &[u8]) -> Option<i64> {
     Some(if neg { -v } else { v })
 }
 
+/// A shading pattern as FILL_PATTERN carries it (spec §4.11): `dict` is
+/// `<< /PatternType 2 /Matrix [m] /Shading 6 0 R >>` and `content` the
+/// shading, object 6 of the one-page PDF the client draws it from: its
+/// dictionary (`attr` and the data's `/Length`) and stream.
+fn shading_pattern(m: [f64; 6], attr: &[u8], data: &[u8]) -> interp::Pattern {
+    let m: Vec<String> = m.iter().map(|x| format!("{x}")).collect();
+    let dict = format!(
+        "<< /PatternType 2 /Matrix [{}] /Shading 6 0 R >>",
+        m.join(" ")
+    );
+    let mut content = b"<<".to_vec();
+    content.extend_from_slice(attr);
+    content.extend_from_slice(format!(" /Length {} >>\nstream\n", data.len()).as_bytes());
+    content.extend_from_slice(data);
+    content.extend_from_slice(b"\nendstream");
+    interp::Pattern {
+        dict: dict.into_bytes(),
+        content,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// A shading pattern goes as FILL_PATTERN's dictionary, naming object
+    /// 6, and the shading as that object (spec §4.11).
+    #[test]
+    fn a_shading_pattern_names_its_shading_as_object_6() {
+        let p = super::shading_pattern(
+            [1.0, 0.0, 0.0, 1.0, 0.0, 22.27989],
+            b"/ShadingType 4 /ColorSpace /DeviceGray",
+            b"\x00\x01",
+        );
+        assert_eq!(
+            p.dict,
+            b"<< /PatternType 2 /Matrix [1 0 0 1 0 22.27989] /Shading 6 0 R >>"
+        );
+        assert_eq!(
+            p.content,
+            b"<</ShadingType 4 /ColorSpace /DeviceGray /Length 2 >>\nstream\n\x00\x01\nendstream"
+        );
+    }
+
     use super::*;
 
     #[test]

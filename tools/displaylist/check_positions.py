@@ -197,7 +197,7 @@ def interpret(content, height, widths):
     code)` is the /Widths entry (a Fraction) or None."""
     glyphs, rules, xobjects = [], [], []
     gs = {"ctm": IDENT, "lw": Fr(1), "cap": 0, "dash": [], "tc": Fr(0), "tw": Fr(0), "tz": Fr(100),
-          "tl": Fr(0), "font": None, "fs": Fr(0), "ts": Fr(0)}
+          "tl": Fr(0), "font": None, "fs": Fr(0), "ts": Fr(0), "pattern": False}
     stack = []
     tm = tlm = IDENT
     path, only_re = [], None
@@ -238,7 +238,9 @@ def interpret(content, height, widths):
         ctm = gs["ctm"]
         if path and not clip and ctm[:4] == IDENT[:4]:
             e, f = ctm[4], ctm[5]
-            if bits_fill and not bits_stroke and only_re is not None:
+            # (a fill in a pattern is no rule: the display list's is a
+            # FILL_PATTERN and a PATH, spec §4.11)
+            if bits_fill and not bits_stroke and only_re is not None and not gs["pattern"]:
                 x, y, w, h = only_re
                 rules.append((0,) + edges(x, y, x + w, y + h, e, f))
             elif bits_stroke and not bits_fill and gs["cap"] == 0 and not gs["dash"] and len(path) == 2 \
@@ -286,6 +288,10 @@ def interpret(content, height, widths):
             gs["lw"] = nums[-1]
         elif op == "J" and nums:
             gs["cap"] = int(nums[-1])
+        elif op == "scn":
+            gs["pattern"] = bool(ops) and ops[-1][0] == "name"  # `/P scn`
+        elif op in ("cs", "sc", "g", "rg", "k"):
+            gs["pattern"] = False
         elif op == "d" and ops and ops[0][0] == "arr":
             gs["dash"] = [x for k, x in ops[0][1] if k == "num"]
         elif op in ("m", "l") and len(nums) >= 2:
