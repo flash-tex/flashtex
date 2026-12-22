@@ -116,6 +116,14 @@ struct Writer<'a> {
     /// For a native font with CID-keyed CFF outlines: each glyph id's CID
     /// (the font's charset), which the content stream writes as the code.
     cids: BTreeMap<u16, BTreeMap<u16, u16>>,
+    /// For a `Type1C` font: its subset and `BaseFont`, made before any font
+    /// is written because it drops codes from `used` that the encodings
+    /// the fonts share then leave out (`pdf_close_fonts` loads every font
+    /// before it completes the encodings).
+    /// (With the codes the pages use, for the ToUnicode of the CFF's own
+    /// encoding, made before.)
+    #[allow(clippy::type_complexity)]
+    type1c: BTreeMap<u16, Result<(super::type1c::Subset, String, BTreeSet<u16>), String>>,
     /// The Adobe Glyph List, as xdvipdfmx loads it (`agl_init_map`), read
     /// when a font first needs a glyph name's text (a resident engine's
     /// runs share it: `FontCache::agl`).
@@ -165,6 +173,7 @@ impl<'a> Writer<'a> {
             encodings: BTreeMap::new(),
             page_group: Vec::new(),
             cids: BTreeMap::new(),
+            type1c: BTreeMap::new(),
             agl: None,
             faces: HashMap::new(),
             warnings: Vec::new(),
@@ -312,6 +321,41 @@ impl<'a> Writer<'a> {
             }
         }
         self.used = all_used;
+        let ids: Vec<u16> = self.used.keys().copied().collect();
+        for id in ids {
+            let Some(r) = doc.fonts.resource(id) else {
+                continue;
+            };
+            let ResKind::Type1C {
+                ps_name, encoding, ..
+            } = &r.kind
+            else {
+                continue;
+            };
+            let used = self.used.get(&id).cloned().unwrap_or_default();
+            let mut codes = [false; 256];
+            for &c in &used {
+                if let Some(u) = codes.get_mut(c as usize) {
+                    *u = true;
+                }
+            }
+            let base = format!("{}+{ps_name}", subset_tag(ps_name, &used));
+            let made = super::type1c::open(&r.program, 0)
+                .ok_or_else(|| format!("{ps_name}: not a CFF font"))
+                .and_then(|(cff, _)| {
+                    super::type1c::subset(cff, encoding, &codes, base.as_bytes())
+                        .map_err(|e| format!("{ps_name}: {e}"))
+                });
+            if let Ok(s) = &made {
+                let kept: BTreeSet<u16> = used
+                    .iter()
+                    .copied()
+                    .filter(|&c| c > 255 || s.used[c as usize])
+                    .collect();
+                self.used.insert(id, kept);
+            }
+            self.type1c.insert(id, made.map(|s| (s, base, used)));
+        }
         for i in 0..doc.pages.len() {
             self.page(i)?;
         }
@@ -799,7 +843,8 @@ impl<'a> Writer<'a> {
                         Some(ResKind::Native { .. }) => (true, None),
                         Some(
                             ResKind::Type1 { slant, extend, .. }
-                            | ResKind::TrueType { slant, extend, .. },
+                            | ResKind::TrueType { slant, extend, .. }
+                            | ResKind::Type1C { slant, extend, .. },
                         ) if *slant != 0 || *extend != 0 => {
                             let e = if *extend != 0 {
                                 *extend as f64 / 1000.0
@@ -1303,6 +1348,9 @@ impl<'a> Writer<'a> {
                 enc,
                 ..
             } => self.type1_font(num, &r, ps_name, encoding, enc.as_deref(), &used),
+            ResKind::Type1C { encoding, enc, .. } => {
+                self.type1c_font(num, &r, encoding, enc.as_deref(), &used)
+            }
             ResKind::TrueType {
                 ps_name,
                 encoding,
@@ -1727,6 +1775,90 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// A TFM font drawn by an OpenType (CFF) file, as
+    /// `pdf_font_load_type1c` writes it ([`super::type1c`]): `/Subtype
+    /// /Type1` with the subset as `FontFile3` (`/Subtype /Type1C`), the
+    /// descriptor `tt_get_fontdesc` gives a simple font with the Private
+    /// DICT's `StdVW` as `/StemV` and the `/CharSet`, `Widths` from the
+    /// charstrings. With an `.enc` file the shared `/Encoding` and
+    /// ToUnicode, as for Type 1; with the CFF's own encoding no `/Encoding`
+    /// and a ToUnicode named after the font.
+    fn type1c_font(
+        &mut self,
+        num: u32,
+        r: &FontRes,
+        encoding: &[Vec<u8>],
+        enc: Option<&(Vec<u8>, Vec<u8>)>,
+        used: &BTreeSet<u16>,
+    ) -> Result<(), String> {
+        let (sub, base, orig) = match self.type1c.get(&r.id) {
+            Some(Ok((s, b, u))) => (
+                (
+                    s.program.clone(),
+                    s.widths,
+                    s.used,
+                    s.charset.clone(),
+                    s.std_vw,
+                    s.glyphs,
+                ),
+                b.clone(),
+                u.clone(),
+            ),
+            Some(Err(e)) => return Err(e.clone()),
+            None => return Err("Type1C font not prepared".into()),
+        };
+        let (program, widths, kept, charset, std_vw, glyphs) = sub;
+        let info = FaceInfo::read(&r.program, 0);
+        let ff = self.alloc();
+        self.stream(ff, b" /Subtype /Type1C", &program, true);
+        let mut cs = Vec::new();
+        super::pdfobj::write_string(&charset, &mut cs);
+        let fd = self.alloc();
+        let d = format!(
+            "<</Type /FontDescriptor /FontName /{base}{} /CharSet {} /FontFile3 {ff} 0 R>>",
+            info.descriptor_entries(std_vw, false),
+            String::from_utf8_lossy(&cs)
+        );
+        self.object(fd, d.as_bytes());
+        // add_SimpleMetrics
+        let codes: Vec<u16> = (0..256u16).filter(|&c| kept[c as usize]).collect();
+        let (first, last, wa) = match (codes.first(), codes.last()) {
+            (Some(&f), Some(&l)) if glyphs > 1 => {
+                let mut wa = String::from("[");
+                for c in f..=l {
+                    let w = if kept[c as usize] {
+                        (widths[c as usize] / 0.1 + 0.5).floor() * 0.1
+                    } else {
+                        0.0
+                    };
+                    let _ = write!(wa, " {}", n(w, 8));
+                }
+                wa.push_str(" ]");
+                (f, l, wa)
+            }
+            _ => (0, 0, "[ 0 ]".to_string()),
+        };
+        let (enc_entry, tu) = match enc {
+            Some((ident, enc_name)) => self.shared_encoding(ident, enc_name, encoding),
+            None => {
+                let name = format!("{base}-UTF16");
+                (
+                    String::new(),
+                    self.type1_to_unicode(name.as_bytes(), encoding, &orig),
+                )
+            }
+        };
+        let _ = used;
+        let tu = tu
+            .map(|t| format!(" /ToUnicode {t} 0 R"))
+            .unwrap_or_default();
+        let d = format!(
+            "<</Type /Font /Subtype /Type1 /BaseFont /{base} /FirstChar {first} /LastChar {last} /Widths {wa}{enc_entry} /FontDescriptor {fd} 0 R{tu}>>"
+        );
+        self.object(num, d.as_bytes());
+        Ok(())
+    }
+
     /// An `.enc` file's encoding as the fonts using it share it (written at
     /// its first font): the `/Encoding` entry (`create_encoding_resource`:
     /// `/BaseEncoding /WinAnsiEncoding` when `is_similar_charset`, and
@@ -1750,6 +1882,7 @@ impl<'a> Writer<'a> {
             if let Some(
                 ResKind::Type1 { enc: Some(e), .. }
                 | ResKind::TrueType { enc: Some(e), .. }
+                | ResKind::Type1C { enc: Some(e), .. }
                 | ResKind::Pk { enc: Some(e), .. },
             ) = kind
             {

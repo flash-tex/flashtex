@@ -30,6 +30,7 @@
 
 pub mod agl;
 pub mod cffcid;
+pub mod cffsimple;
 pub mod cmap;
 pub mod content;
 pub mod doc;
