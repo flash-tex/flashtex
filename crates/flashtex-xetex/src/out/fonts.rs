@@ -41,6 +41,7 @@ use super::fontmap::{enc_name, parse_enc, FontMap, MapIndex};
 use super::vf::{sqxfw, Tfm, Vf, VfFontDef};
 use flashtex_display_list::json::Json;
 use flashtex_display_list::sha256::{hex, sha256, Sha256};
+use flashtex_engine::displaylist::fixed::Fx;
 use flashtex_engine::resolver::Format;
 use flashtex_engine::system::StatSig;
 use std::collections::{HashMap, HashSet};
@@ -62,7 +63,20 @@ pub struct FontCache {
     /// By [`face_key`], with the program's SHA-256.
     faces: Mutex<HashMap<[u8; 32], KeptFace>>,
     agl: Mutex<Option<(AglFiles, Arc<Agl>)>>,
+    /// By resource key: a simple font's widths as its PDF font has them
+    /// ([`Fonts::width_table`]), and by key and code one code's
+    /// ([`Fonts::code_width`]).
+    width_tables: Mutex<HashMap<[u8; 32], WidthTable>>,
+    code_widths: Mutex<CodeWidths>,
 }
+
+/// A simple PDF font's width of each code 0–255, as the PDF writes it
+/// (`super::pdf::geometry`); `None` where the program cannot be read.
+pub type WidthTable = Option<Arc<Vec<Fx>>>;
+
+/// One code's width of a simple font, by resource key and code
+/// ([`Fonts::code_width`]).
+type CodeWidths = HashMap<([u8; 32], u16), Fx>;
 
 type KeptFace = ([u8; 32], Arc<FaceData>);
 
@@ -430,6 +444,10 @@ pub struct Fonts {
     pub cache: Option<Arc<FontCache>>,
     /// Without one, the faces this run parsed ([`Fonts::face_data`]).
     faces: HashMap<[u8; 32], Arc<FaceData>>,
+    /// Without one, the width tables made ([`Fonts::width_table`],
+    /// [`Fonts::code_width`]), shared by the copies of the document.
+    width_tables: Arc<Mutex<HashMap<[u8; 32], WidthTable>>>,
+    code_widths: Arc<Mutex<CodeWidths>>,
     /// How many virtual fonts are being read, each for the one before.
     vf_loading: usize,
     /// xdvipdfmx's resource names (`F{n}`) by resource, see
@@ -934,6 +952,29 @@ impl Fonts {
     /// parsed it without a cache ([`Fonts::face_data`]).
     pub fn parsed_face(&self, sha: &[u8; 32], index: u32) -> Option<Arc<FaceData>> {
         self.faces.get(&face_key(sha, index)).cloned()
+    }
+
+    /// The width table of the resource whose key is `key` (made by `make`
+    /// once, in the resident engine's cache when there is one, which its
+    /// runs share; else once per run).
+    pub fn width_table(&self, key: &[u8; 32], make: impl FnOnce() -> WidthTable) -> WidthTable {
+        let mut tables = match &self.cache {
+            Some(c) => c.width_tables.lock(),
+            None => self.width_tables.lock(),
+        }
+        .unwrap_or_else(|e| e.into_inner());
+        tables.entry(*key).or_insert_with(make).clone()
+    }
+
+    /// The width of code `code` of the resource whose key is `key` (made
+    /// by `make` once, as [`Fonts::width_table`]).
+    pub fn code_width(&self, key: &[u8; 32], code: u16, make: impl FnOnce() -> Fx) -> Fx {
+        let mut widths = match &self.cache {
+            Some(c) => c.code_widths.lock(),
+            None => self.code_widths.lock(),
+        }
+        .unwrap_or_else(|e| e.into_inner());
+        *widths.entry((*key, code)).or_insert_with(make)
     }
 
     /// The font files this run read.

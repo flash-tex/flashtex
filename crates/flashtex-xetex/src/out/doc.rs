@@ -328,6 +328,9 @@ pub struct Built {
     /// Its `PAGE`/`FORM` body (`out::encode`), once made: a resident run
     /// restarted after this page sends it again (`Output::resume`).
     pub frame: std::sync::OnceLock<Vec<u8>>,
+    /// Where FlashTeX's PDF draws its glyphs and rules
+    /// (`out::geometry`), once read: the frame places them so.
+    pub geometry: std::sync::OnceLock<super::viewer::Seen>,
     /// The digest of `frame` (`out::digest`), once made: what an
     /// incremental client is known to hold is compared with it
     /// (`out::FrameDigests`).

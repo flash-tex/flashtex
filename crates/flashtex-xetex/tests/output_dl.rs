@@ -73,8 +73,9 @@ fn pdf_mode_writes_the_display_list_of_a_page() {
     assert_eq!(p.pdf_box, [0.0, 0.0, 612.0, 792.0]);
 
     // the glyphs of `AB`: their glyph ids, the first at TeX's origin (one
-    // inch from the left: 72 bp is 4736286.72 sp), one em of LM Mono (0.525
-    // em at 10 pt) apart
+    // inch from the left: 72 bp is 4736286.72 sp), the second where the
+    // PDF puts it (spec §4.4): one advance of LM Mono (its `/W` 525) at the
+    // PDF's size of 10 pt (`9.9626 Tf`) apart, 5.230365 bp
     let ttf = flashtex_pdf::truetype::TrueTypeFont::parse(std::fs::read(&font).unwrap()).unwrap();
     let glyphs: Vec<(u16, i32, i32)> = p
         .items
@@ -88,7 +89,7 @@ fn pdf_mode_writes_the_display_list_of_a_page() {
     assert_eq!(glyphs[0].0, ttf.glyph_id('A').unwrap());
     assert_eq!(glyphs[1].0, ttf.glyph_id('B').unwrap());
     assert_eq!(glyphs[0].1, 4_736_287);
-    assert_eq!(glyphs[1].1 - glyphs[0].1, 344_064); // 0.525 em = 5.25 pt
+    assert_eq!(glyphs[1].1 - glyphs[0].1, 344_062); // 344061.8 sp
                                                     // red, then black again for the rule
     let colors: Vec<&Vec<f64>> = p
         .items

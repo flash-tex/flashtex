@@ -51,6 +51,7 @@ pub mod ttsimple;
 pub mod ttsubset;
 pub mod type1c;
 pub mod vf;
+pub mod viewer;
 
 use crate::generated::consts::{dvi_buf_size, font_base, int_base, mag_code};
 use crate::generated::Globals;
@@ -413,7 +414,15 @@ pub fn replay_page(
             b.forms_at = out.doc.forms.len();
             b.replay = Some(r);
             if let (Some(f), Some(k)) = (old.frame.get(), keys) {
-                if b.dl == old.dl && k.agree(&out.doc) {
+                // (the frame has the glyphs where the PDF draws them, which
+                // the page's supplement and fonts decide too)
+                if b.dl == old.dl
+                    && k.agree(&out.doc)
+                    && old
+                        .geometry
+                        .get()
+                        .is_some_and(|g| g == geometry(&out.doc, &b))
+                {
                     let _ = b.frame.set(f.clone());
                 }
             }
@@ -839,13 +848,21 @@ pub fn digest(b: &[u8]) -> u64 {
 fn frame<'a>(doc: &Doc, b: &'a Built) -> &'a [u8] {
     b.frame.get_or_init(|| {
         let mut page = b.dl.clone();
-        // The rules as FlashTeX's PDF draws them (spec §4.4).
-        page.rule_geometry = pdf::rule_geometry(&page);
+        // The glyphs, rules, paths, images and forms where FlashTeX's PDF
+        // draws them (spec §4.2, §4.4).
+        pdf::place(&mut page, geometry(doc, b));
         let font_key = |id: u16| doc.fonts.resource(id).map_or([0; 32], |r| r.key);
         let image_key = |id: u32| doc.images.get(id).map_or([0; 32], |i| i.key);
         page.hash = page.content_hash(&font_key, &image_key);
         page.encode()
     })
+}
+
+/// Where FlashTeX's PDF draws a built page's or form's glyphs, rules,
+/// paths, images and forms ([`pdf::geometry`]), made once
+/// (`Built::geometry`).
+pub fn geometry<'a>(doc: &Doc, b: &'a Built) -> &'a viewer::Seen {
+    b.geometry.get_or_init(|| pdf::geometry(doc, b))
 }
 
 /// A built page's or form's `PAGE`/`FORM` body ([`frame`]), copied.

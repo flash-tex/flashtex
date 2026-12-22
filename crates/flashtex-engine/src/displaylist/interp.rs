@@ -431,12 +431,12 @@ fn is_ws(c: u8) -> bool {
 /// `/Widths` as the nearest double). The exact decimal origin, which the sp
 /// position rounds, differs from it by a few ulps; at a pixel edge those
 /// ulps decide a pixel, so the preview draws this one.
-type F6 = [f64; 6];
+pub type F6 = [f64; 6];
 
-const F6_IDENTITY: F6 = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+pub const F6_IDENTITY: F6 = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 /// `m × n` (apply `m`, then `n`), evaluated left to right.
-fn f6_then(m: &F6, n: &F6) -> F6 {
+pub fn f6_then(m: &F6, n: &F6) -> F6 {
     let [a, b, c, d, e, f] = *m;
     let [a2, b2, c2, d2, e2, f2] = *n;
     [
@@ -450,7 +450,7 @@ fn f6_then(m: &F6, n: &F6) -> F6 {
 }
 
 /// `[1 0 0 1 tx ty] × m`, as `CGAffineTransformTranslate(m, tx, ty)`.
-fn f6_translate(m: &F6, tx: f64, ty: f64) -> F6 {
+pub fn f6_translate(m: &F6, tx: f64, ty: f64) -> F6 {
     let [a, b, c, d, e, f] = *m;
     [a, b, c, d, tx * a + ty * c + e, tx * b + ty * d + f]
 }

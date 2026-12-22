@@ -244,17 +244,28 @@ impl Dev {
     }
 
     /// `pdf_dev_set_rule`: a rule whose smaller side is at most 5 bp is a
-    /// line along its longer side, any other a filled rectangle.
-    pub fn set_rule(&mut self, out: &mut Vec<u8>, xpos: i32, ypos: i32, width: i32, height: i32) {
+    /// line along its longer side, any other a filled rectangle. Returns
+    /// the offset of the operator that paints it (`f` or `S`).
+    pub fn set_rule(
+        &mut self,
+        out: &mut Vec<u8>,
+        xpos: i32,
+        ypos: i32,
+        width: i32,
+        height: i32,
+    ) -> usize {
         self.graphics_mode(out);
         out.extend_from_slice(b" q ");
         let width_in_bp = width.min(height) as f64 * self.dvi2pts;
+        let paint;
         if !(0.0..=5.0).contains(&width_in_bp) {
             for v in [xpos, ypos, width, height] {
                 p_dtoa(self.dvi2pts * v as f64, self.precision, out);
                 out.push(b' ');
             }
-            out.extend_from_slice(b"re f");
+            out.extend_from_slice(b"re ");
+            paint = out.len();
+            out.push(b'f');
         } else {
             let (w, p0, p1) = if width > height {
                 let y = ypos.wrapping_add(height / 2);
@@ -283,9 +294,11 @@ impl Dev {
                     out.push(b' ');
                 }
             }
+            paint = out.len();
             out.push(b'S');
         }
         out.extend_from_slice(b" Q");
+        paint
     }
 
     /// `pdf_dev_graphics_mode`: end the string and the text object.
@@ -384,7 +397,8 @@ impl Dev {
 
     /// `pdf_dev_set_string`: the string `code` (a glyph's code, one byte
     /// for a simple font, two for a composite one) of `font` at (xpos,
-    /// ypos), `width` its advance (DVI units).
+    /// ypos), `width` its advance (DVI units). Returns the offset in `out`
+    /// where the code is written (in its string).
     pub fn set_string(
         &mut self,
         out: &mut Vec<u8>,
@@ -393,7 +407,7 @@ impl Dev {
         code: &[u8],
         width: i32,
         font: &DevFont,
-    ) {
+    ) -> usize {
         if self.ts.font.as_ref() != Some(font) {
             self.set_font(out, font);
         }
@@ -421,6 +435,7 @@ impl Dev {
             p_itoa(kern, out);
             out.push(if self.ts.is_mb { b'<' } else { b'(' });
         }
+        let at = out.len();
         if self.ts.is_mb {
             for &b in code {
                 let (first, second) = (b >> 4, b & 0x0f);
@@ -439,6 +454,7 @@ impl Dev {
             escape_str(code, out);
         }
         self.ts.offset = self.ts.offset.wrapping_add(width);
+        at
     }
 }
 
