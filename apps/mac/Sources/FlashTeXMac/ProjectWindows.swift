@@ -531,8 +531,19 @@ struct ProjectWindowRoot: View {
 }
 
 extension ShellModel {
-    /// The window's title: the entry file's name, or "Untitled".
-    var windowTitle: String { documentURL?.lastPathComponent ?? UntitledDocument.title }
+    /// The window's title: the entry file's name and its project folder,
+    /// "main.tex — thesis" (#2794), or "Untitled". Most projects call their
+    /// entry `main.tex`, so the file name alone left the Window menu, the
+    /// merged windows' tab bar, Mission Control and ⌘` with several windows
+    /// of the same name.
+    var windowTitle: String { Self.windowTitle(for: documentURL) }
+
+    static func windowTitle(for url: URL?) -> String {
+        guard let url else { return UntitledDocument.title }
+        let folder = url.deletingLastPathComponent().lastPathComponent
+        guard !folder.isEmpty, folder != "/" else { return url.lastPathComponent }
+        return "\(url.lastPathComponent) — \(folder)"
+    }
 }
 
 /// Tells `ProjectWindows` about the window's AppKit side: the `NSWindow`
