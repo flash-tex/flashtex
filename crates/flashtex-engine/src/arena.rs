@@ -833,6 +833,9 @@ pub(crate) struct Core {
     /// The newest checkpoint, when `checkpoint_nested` took it: the log
     /// before it is still open.
     nested: Option<CheckpointId>,
+    /// Logs `prepare_go_on` has rewound through, over the core's life (a
+    /// count the tests read).
+    prep_logs: u64,
 }
 
 /// A reattach whose last step waits (`Core::reattach_lazy`, lane T7-MARGIN):
@@ -907,6 +910,25 @@ struct PartPrep {
     rewound: usize,
     /// `Prepared::pre`, as far as it got.
     pre: Vec<ChunkPtr>,
+    /// A second target later in the chain (`prepare_restores`), and how
+    /// many logs from the first target lie before it (0: none). The logs
+    /// are then looked through and rewound from the second target's on
+    /// first, which gives the second restore's chunks (`also`), and then
+    /// the logs before it, each word's done bits cleared, which gives the
+    /// first's: one pass through the logs after the second target instead
+    /// of two (lane speed-3: 2 x 28 ms after every key on *Infinite
+    /// Descent* x2).
+    second: Option<CheckpointId>,
+    split: usize,
+    /// The chunks the logs from the second target on hold: how many of
+    /// `cs` were found in them (before `cs` is sorted), then those, sorted.
+    n2: usize,
+    cs2: Vec<u32>,
+    /// The second restore's chunks, rewound (once the logs from the second
+    /// target on are).
+    buf2: Option<Vec<u64>>,
+    /// Each chunk's index in `cs` (once sorted), for the rewind's entries.
+    slot: Vec<u32>,
 }
 
 #[inline(always)]
@@ -1263,16 +1285,43 @@ impl Core {
     /// the next call for the same target, or the restore, goes on from
     /// there.
     fn prepare_restore(&mut self, id: CheckpointId, stop: &mut dyn FnMut() -> bool) -> bool {
+        self.prepare_restore_then(id, None, stop)
+    }
+
+    /// `prepare_restore(id)`, and with `second` (a checkpoint after `id` in
+    /// the live chain) `prepare_also(second)` in the same pass
+    /// (`PartPrep::second`): true when the first is prepared, the second
+    /// then too.
+    fn prepare_restore_then(
+        &mut self,
+        id: CheckpointId,
+        second: Option<CheckpointId>,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> bool {
         self.unnest();
         let _m = crate::memstat::scope(crate::memstat::tag::PREPARE);
         self.set_prepared(None);
-        let part = self.take_part(id);
+        let part = match self.take_part(id) {
+            Some(p) if p.second != second => {
+                self.give_pre(p.pre);
+                None
+            }
+            p => p,
+        };
         let Some(k) = self.index_of(id) else {
             if let Some(p) = part {
                 self.give_pre(p.pre);
             }
             return false;
         };
+        let split = match second.and_then(|s| self.index_of(s)) {
+            Some(k2) if k2 > k => k2 - k,
+            _ => 0,
+        };
+        let second = second.filter(|_| split > 0);
+        if second.is_some() {
+            self.set_also(None);
+        }
         let mut p = part.unwrap_or_else(|| PartPrep {
             id,
             ids: self.ids.clone(),
@@ -1286,20 +1335,55 @@ impl Core {
             done: Vec::new(),
             rewound: 0,
             pre: Vec::new(),
+            second,
+            split,
+            n2: 0,
+            cs2: Vec::new(),
+            buf2: None,
+            slot: Vec::new(),
         });
         if self.prepare_go_on(&mut p, k, stop) {
-            self.prepared = Some(Prepared {
-                id,
-                ids: p.ids,
-                history_gen: p.history_gen,
-                cs: p.cs,
-                buf: p.buf,
-                pre: p.pre,
-            });
+            self.finish_part(p);
             true
         } else {
             self.part = Some(p);
             false
+        }
+    }
+
+    /// A `PartPrep` whose `prepare_go_on` is done: the prepared restore,
+    /// and the second one if it has one (`also`).
+    fn finish_part(&mut self, p: PartPrep) {
+        if let (Some(second), Some(buf2)) = (p.second, p.buf2) {
+            self.set_also(Some(Prepared {
+                id: second,
+                ids: p.ids.clone(),
+                history_gen: p.history_gen,
+                cs: p.cs2,
+                buf: buf2,
+                pre: Vec::new(),
+            }));
+        }
+        self.prepared = Some(Prepared {
+            id: p.id,
+            ids: p.ids,
+            history_gen: p.history_gen,
+            cs: p.cs,
+            buf: p.buf,
+            pre: p.pre,
+        });
+    }
+
+    /// The logs in the order `prepare_go_on` goes through them: the `j`th
+    /// of the `n` from index `k` on (`PartPrep::split`: the second target's
+    /// on first, then those before it).
+    fn prep_order(k: usize, n: usize, split: usize, j: usize) -> usize {
+        if split == 0 {
+            k + j
+        } else if j < n - split {
+            k + split + j
+        } else {
+            k + j - (n - split)
         }
     }
 
@@ -1347,22 +1431,36 @@ impl Core {
     ) -> bool {
         // the chunks the logs from the target's on hold
         let n = self.logs.len() - k;
+        let split = p.split;
         while p.collected < n {
             if p.collected % STOP_LOGS == STOP_LOGS - 1 && stop() {
                 return false;
             }
-            for c in self.logs[k + p.collected].chunk_ids() {
+            for c in self.logs[Self::prep_order(k, n, split, p.collected)].chunk_ids() {
                 if !bit(&p.seen, c as usize) {
                     set_bit(&mut p.seen, c as usize);
                     p.cs.push(c);
                 }
             }
             p.collected += 1;
+            if split > 0 && p.collected == n - split {
+                p.n2 = p.cs.len();
+            }
         }
         if !p.sorted {
+            if split > 0 {
+                p.cs2 = p.cs[..p.n2].to_vec();
+                p.cs2.sort_unstable();
+            }
             p.cs.sort_unstable();
             p.buf = vec![0u64; p.cs.len() * CHUNK_WORDS];
             p.done = vec![[0u64; MASK_WORDS]; p.cs.len()];
+            // (a lookup per entry below, not a binary search; zeroed pages
+            // the kernel maps lazily: only those the chunks touch)
+            p.slot = vec![0u32; self.nchunks];
+            for (i, &c) in p.cs.iter().enumerate() {
+                p.slot[c as usize] = i as u32;
+            }
             p.sorted = true;
         }
         // their live copies
@@ -1382,13 +1480,27 @@ impl Core {
         // rewound through the logs, oldest first, each word once (as
         // `rewound_until`; the open log last, whole, as it is now)
         while p.rewound < n {
+            if split > 0 && p.rewound == n - split && p.buf2.is_none() {
+                // the logs from the second target on rewound: its chunks
+                // as they were there; then the logs before it, from the
+                // start (each word's oldest pre-image among them wins)
+                let mut b2 = vec![0u64; p.cs2.len() * CHUNK_WORDS];
+                for (j, &c) in p.cs2.iter().enumerate() {
+                    let i = p.slot[c as usize] as usize;
+                    b2[j * CHUNK_WORDS..(j + 1) * CHUNK_WORDS]
+                        .copy_from_slice(&p.buf[i * CHUNK_WORDS..(i + 1) * CHUNK_WORDS]);
+                }
+                p.buf2 = Some(b2);
+                p.done.fill([0u64; MASK_WORDS]);
+            }
             if p.rewound % STOP_LOGS == STOP_LOGS - 1 && stop() {
                 return false;
             }
-            let log = &self.logs[k + p.rewound];
+            self.prep_logs += 1;
+            let log = &self.logs[Self::prep_order(k, n, split, p.rewound)];
             for &(c, q) in &log.entries {
                 if bit(&p.seen, c as usize) {
-                    let i = p.cs.binary_search(&c).unwrap();
+                    let i = p.slot[c as usize] as usize;
                     // SAFETY: a slab chunk; a chunk of `buf`.
                     unsafe {
                         apply_whole_under(
@@ -1401,7 +1513,7 @@ impl Core {
             }
             for d in &log.deltas {
                 if bit(&p.seen, d.c as usize) {
-                    let i = p.cs.binary_search(&d.c).unwrap();
+                    let i = p.slot[d.c as usize] as usize;
                     // SAFETY: a chunk of `buf`.
                     unsafe {
                         d.apply_under(
@@ -1426,6 +1538,7 @@ impl Core {
         }
         p.done = Vec::new();
         p.seen = Vec::new();
+        p.slot = Vec::new();
         true
     }
 
@@ -1651,14 +1764,9 @@ impl Core {
                     );
                 }
                 if self.prepare_go_on(&mut p, k, &mut || false) {
-                    prepared = Some(Prepared {
-                        id,
-                        ids: p.ids,
-                        history_gen: p.history_gen,
-                        cs: p.cs,
-                        buf: p.buf,
-                        pre: p.pre,
-                    });
+                    // (and the second restore's, if it has one: `also`)
+                    self.finish_part(p);
+                    prepared = self.prepared.take();
                 } else {
                     // (not reached: nothing asks it to stop)
                     self.give_pre(p.pre);
@@ -2753,6 +2861,7 @@ impl Arena {
             no_pre: false,
             via: None,
             nested: None,
+            prep_logs: 0,
         });
         Arena {
             core: Box::into_raw(core),
@@ -3314,6 +3423,32 @@ impl Arena {
     /// restore after the one `prepare_restore` prepares.
     pub fn prepare_also(&mut self, id: CheckpointId, stop: &mut dyn FnMut() -> bool) -> bool {
         self.core_mut().prepare_also(id, stop)
+    }
+
+    /// `prepare_restore(id)` and `prepare_also(then)`, in one pass through
+    /// the logs when `then` is after `id` in the chain (`PartPrep::second`);
+    /// whether each was prepared.
+    pub fn prepare_restores(
+        &mut self,
+        id: CheckpointId,
+        then: CheckpointId,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> (bool, bool) {
+        let c = self.core_mut();
+        match (c.index_of(id), c.index_of(then)) {
+            (Some(k), Some(k2)) if k2 > k => {
+                let ok = c.prepare_restore_then(id, Some(then), stop);
+                (ok, ok && c.also.as_ref().is_some_and(|a| a.id == then))
+            }
+            _ => {
+                let ok = c.prepare_restore(id, stop);
+                let also = ok && c.prepare_also(then, stop);
+                if !ok {
+                    c.set_also(None);
+                }
+                (ok, also)
+            }
+        }
     }
 
     /// Drop the second prepared restore, if any.
@@ -3943,6 +4078,8 @@ impl Arena {
                     + p.seen.capacity() * 8
                     + p.done.capacity() * MASK_WORDS * 8
                     + p.pre.iter().filter(|d| !d.is_null()).count() * CHUNK_BYTES
+                    + p.cs2.capacity() * 4
+                    + p.buf2.as_ref().map_or(0, |b| b.capacity() * 8)
             });
         vec![
             ("space_reserved", c.bytes as i64),
@@ -5077,6 +5214,89 @@ mod tests {
         }));
         assert!(a.core().also.is_none() && a.core().part.is_none());
         assert_eq!(a.core().slab.live, live0, "a stopped one holds nothing");
+    }
+
+    /// `prepare_restores`: both restores of a revalidation worked out in
+    /// one pass through the logs after the second target (lane speed-3),
+    /// each exactly what rewinding gives, each restore equal to a plain one;
+    /// stopped at each question in turn and gone on with, the same; a
+    /// second target before the first is prepared on its own, as before.
+    #[test]
+    fn a_revalidations_two_restores_are_prepared_in_one_pass() {
+        let (mut a, mut arr) = space(400_000);
+        scribble(&mut arr, 3, 20_000);
+        let mut ids = vec![];
+        let mut copies = vec![];
+        for k in 0..150u64 {
+            ids.push(a.checkpoint());
+            copies.push(arr.to_vec());
+            scribble(&mut arr, 300 + k, 400);
+        }
+        let n = ids.len();
+        let after = |m: usize| {
+            let mut k = 0usize;
+            move || {
+                k += 1;
+                k > m
+            }
+        };
+        for (round, (p0, p2, stops)) in [
+            (4usize, 6usize, 0usize),
+            (4, 140, 0),
+            (10, 75, 0),
+            (0, 149, 0),
+            (20, 90, 1),
+            (20, 90, 2),
+            (20, 90, 3),
+            (20, 90, 5),
+            (20, 90, 9),
+            (60, 61, 4),
+            (90, 20, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let logs0 = a.core().prep_logs;
+            // stopped `stops` times (at a later question each time), then
+            // gone on with to the end
+            let mut done = (false, false);
+            for m in 0..=stops {
+                let mut stop = after(if m == stops { usize::MAX } else { m });
+                done = a.prepare_restores(ids[p0], ids[p2], &mut stop);
+                if m < stops && done.0 {
+                    break;
+                }
+            }
+            assert_eq!(done, (true, true), "prepared ({p0}, {p2}, {stops})");
+            if p2 > p0 && stops == 0 {
+                assert_eq!(
+                    a.core().prep_logs - logs0,
+                    (n - p0) as u64,
+                    "one pass through the logs from {p0} on"
+                );
+            }
+            let k0 = a.core().index_of(ids[p0]).unwrap();
+            a.core().verify_prepared().unwrap();
+            let also = a.core().also.as_ref().unwrap();
+            assert!(also.pre.is_empty());
+            a.core()
+                .verify_prepared_use(also, a.core().index_of(ids[p2]).unwrap())
+                .unwrap();
+            let p = a.core().prepared.as_ref().unwrap();
+            a.core().verify_prepared_use(p, k0).unwrap();
+            // (written after the preparations: the open log grows)
+            scribble(&mut arr, 700 + round as u64, 200);
+            let end = arr.to_vec();
+            let br = a.restore_branch(ids[p0]).unwrap();
+            assert!(arr[..] == copies[p0][..], "restore to {p0}");
+            scribble(&mut arr, 800 + round as u64, 1000);
+            a.reattach(br).unwrap();
+            assert!(arr[..] == end[..], "reattached");
+            let br = a.restore_branch(ids[p2]).unwrap();
+            assert!(arr[..] == copies[p2][..], "second restore to {p2}");
+            a.converge(br, ids[p2]).unwrap();
+            assert!(arr[..] == end[..], "jump back from {p2}");
+        }
     }
 
     /// `or_from`: the bits are in the word at the checkpoint named and at
