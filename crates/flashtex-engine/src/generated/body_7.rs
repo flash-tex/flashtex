@@ -881,8 +881,16 @@ impl Globals {
                                     // §1330
                                     {
                                         self.cur_cs = (self.cur_chr).wrapping_add(1i32);
+                                        if self.bm_rec_on {
+                                            self.flashtex_bm_read(self.cur_cs);
+                                        }
                                         self.cur_cmd = __av_eqtb[crate::ix::U(((self.cur_cs) - 1) as usize)].hh_b0();
                                         self.cur_chr = __av_eqtb[crate::ix::U(((self.cur_cs) - 1) as usize)].hh_rh();
+                                        if self.rs_on {
+                                            if (!self.rs_seen[crate::ix::U((self.cur_cs) as usize)]) {
+                                                self.flashtex_cs_read(self.cur_cs);
+                                            }
+                                        }
                                         self.x_token();
                                         self.back_input();
                                     }
@@ -958,8 +966,16 @@ impl Globals {
             // §1330
             {
                 self.cur_cs = (self.cur_chr).wrapping_add(1i32);
+                if self.bm_rec_on {
+                    self.flashtex_bm_read(self.cur_cs);
+                }
                 self.cur_cmd = __av_eqtb[crate::ix::U(((self.cur_cs) - 1) as usize)].hh_b0();
                 self.cur_chr = __av_eqtb[crate::ix::U(((self.cur_cs) - 1) as usize)].hh_rh();
+                if self.rs_on {
+                    if (!self.rs_seen[crate::ix::U((self.cur_cs) as usize)]) {
+                        self.flashtex_cs_read(self.cur_cs);
+                    }
+                }
                 self.x_token();
                 self.back_input();
             }
@@ -2756,6 +2772,9 @@ impl Globals {
             self.geq_define(u, set_font, f);
         } else {
             self.eq_define(u, set_font, f);
+        }
+        if self.bm_on {
+            self.flashtex_bm_font_named(f, t);
         }
         { let __v1851 = __av_eqtb[crate::ix::U(((u) - 1) as usize)]; __av_eqtb[crate::ix::U((((font_id_base).wrapping_add(f)) - 1) as usize)] = __v1851; }
         self.hash[crate::ix::U((((font_id_base).wrapping_add(f)) - 514) as usize)].set_rh(t);

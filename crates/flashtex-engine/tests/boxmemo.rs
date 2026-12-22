@@ -302,6 +302,24 @@ fn void_box_reads_are_part_of_the_key() {
 }
 
 #[test]
+fn the_error_count_is_part_of_the_key() {
+    // (#2294, lane FUZZ-REPLAY) a paragraph's end sets `error_count` to 0
+    // (`end_graf`, tex.web §1096). A call recorded at 0 replayed after an
+    // error left the count at 1, and the 99 errors after it then stopped
+    // the run at 100 ("That makes 100 errors"), where pdfTeX goes on
+    let s = check(
+        "error-count",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\hsize=100pt \\parfillskip=0pt plus 1fil\n\
+         \\def\\measure#1{\\setbox0\\vbox{\\noindent\\vrule\\par}\\global\\dimen1=\\ht0 \\setbox0\\hbox{}}\n\
+         \\def\\e#1{\\ifnum#1>0 \\errmessage{e}\\expandafter\\e\\expandafter{\\number\\numexpr#1-1\\relax}\\fi}\n\
+         \\errmessage{s}\\noindent\\par\n\
+         \\measure{1}\\measure{1}\\measure{1}\\errmessage{a}\\measure{1}\\e{99}\\message{[done]}\\end\n",
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
 fn draw_calls_replay_with_their_hole() {
     // a call in restricted horizontal mode that moves a box out of a
     // register it did not make (`\\box9`) and appends a frame around it:
@@ -316,6 +334,183 @@ fn draw_calls_replay_with_their_hole() {
          \\one{3pt}\\one{3pt}\\one{3pt}\\one{4pt}\\one{4pt}\\one{3pt}\\end\n",
     );
     assert!(stat(&s, "hits") >= 3, "{s}");
+}
+
+/// A draw call `\\one` offers in an `\\hbox` after `#1` sets its hole,
+/// `\\box9`, to one of two boxes of the same dimensions, `\\a` and `\\b`.
+const HOLE_PRELUDE: &str = "\\showboxdepth=100 \\showboxbreadth=100 \\tracingonline=0\n\
+    \\def\\one#1{#1\\setbox1\\hbox{\\relax\\measure}\\showbox1 }\n";
+
+#[test]
+fn holes_changed_or_read_past_their_key_never_replay() {
+    // (lane AUDIT-MATH) a replay splices in the register's box of the
+    // moment as it is, so the call may neither change the hole (`\\raise`:
+    // `box_end` shifts it) nor read its contents: `\\copy` of a box the call
+    // made around it, or of the hole itself taken back with `\\lastbox`
+    let s = check(
+        "hole-changed",
+        &[
+            "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n",
+            HOLE_PRELUDE,
+            "\\def\\a{\\setbox9\\hbox{\\vrule width 2pt height 1pt}}\n\
+             \\def\\b{\\setbox9\\hbox{\\kern2pt\\vrule width 0pt height 1pt}}\n\
+             \\def\\measure{\\raise2pt\\box9\\relax}\\one\\a\\one\\a\\one\\a\n\
+             \\def\\measure{\\begingroup\\setbox2\\hbox{\\box9}\\copy2\\box2\\endgroup}\\one\\a\\one\\a\\one\\b\n\
+             \\def\\measure{\\begingroup\\box9\\setbox3\\lastbox\\copy3\\box3\\endgroup}\\one\\a\\one\\a\\one\\b\n\
+             \\end\n",
+        ]
+        .concat(),
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    // a box the call made around the hole may still be measured and
+    // unboxed: that moves the hole node, unread
+    let s = check(
+        "hole-unboxed",
+        &[
+            "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n",
+            HOLE_PRELUDE,
+            "\\def\\a{\\setbox9\\hbox{\\vrule width 2pt height 1pt}}\n\
+             \\def\\b{\\setbox9\\hbox{\\kern2pt\\vrule width 0pt height 1pt}}\n\
+             \\def\\measure{\\begingroup\\setbox2\\hbox{\\box9}\\dimen0=\\wd2 \\unhbox2\\kern\\dimen0\\endgroup}\n\
+             \\one\\a\\one\\a\\one\\a\\one\\b\\end\n",
+        ]
+        .concat(),
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn holes_in_a_formula_never_replay() {
+    // (lane AUDIT-MATH) a box moved into a formula is a noad's `sub_box`:
+    // `make_scripts` widens and shifts it (tex.web §756), and `clean_box`
+    // frees the kern of a box that is a character and a kern (§721)
+    let Some((files, fonts)) = math_fonts() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "hole-math",
+        &[
+            "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\catcode`\\^=7 \\scrollmode\n",
+            fonts,
+            HOLE_PRELUDE,
+            "\\def\\a{\\setbox9\\hbox{\\r f\\kern1pt}}\\def\\b{\\setbox9\\hbox{\\kern1pt\\r f}}\n\
+             \\def\\measure{$x^{\\box9}$}\\one\\a\\one\\a\\one\\a\n\
+             \\def\\measure{$\\mathop{\\box9}\\limits$}\\one\\b\\one\\b\\one\\a\\end\n",
+        ]
+        .concat(),
+        &files,
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+/// (lane DRAFTS-BM2) `\setbox2\box9` makes the hole itself the box of a
+/// register the call wrote. `measure` uses it; each call is offered with
+/// the hole's contents `calls` names (`\a` and `\b` have the same key and
+/// other contents), and none may replay.
+fn hole_set_to_a_register(tag: &str, measure: &str, calls: &str, math: bool) {
+    let mut files = vec![];
+    let mut fonts = "";
+    if math {
+        let Some((f, m)) = math_fonts() else {
+            common::no_texlive();
+            return;
+        };
+        files = f;
+        fonts = m;
+    }
+    let s = check_with(
+        tag,
+        &[
+            "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\catcode`\\^=7 \\scrollmode\n",
+            fonts,
+            HOLE_PRELUDE,
+            if math {
+                "\\def\\a{\\setbox9\\hbox{\\r f\\kern1pt}}\\def\\b{\\setbox9\\hbox{\\kern1pt\\r f}}\n"
+            } else {
+                "\\def\\a{\\setbox9\\hbox{\\vrule width 2pt height 1pt}}\n\
+                 \\def\\b{\\setbox9\\hbox{\\kern2pt\\vrule width 0pt height 1pt}}\n"
+            },
+            "\\def\\measure{",
+            measure,
+            "}",
+            calls,
+            "\\end\n",
+        ]
+        .concat(),
+        &files,
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+}
+
+#[test]
+fn a_copy_of_a_register_set_to_the_hole_never_replays() {
+    // `\\copy2` copies the hole's contents into the output by value
+    hole_set_to_a_register(
+        "hole-own-copy",
+        "\\begingroup\\setbox2\\box9\\copy2\\box2\\endgroup",
+        "\\one\\a\\one\\a\\one\\b",
+        false,
+    );
+}
+
+#[test]
+fn an_unhbox_of_a_register_set_to_the_hole_never_replays() {
+    // `\\unhbox2` moves the hole's list, its contents, into the output and
+    // frees the hole node (`unpackage`, tex.web §1110)
+    hole_set_to_a_register(
+        "hole-own-unhbox",
+        "\\begingroup\\setbox2\\box9\\unhbox2\\endgroup",
+        "\\one\\a\\one\\a\\one\\b",
+        false,
+    );
+}
+
+#[test]
+fn a_register_set_to_the_hole_moved_into_a_formula_never_replays() {
+    // `\\box2` in math mode makes the hole a noad's `sub_box`; `make_op`'s
+    // `clean_box` frees the kern of a box that is a character and a kern
+    // (tex.web §721), which the key does not see
+    hole_set_to_a_register(
+        "hole-own-math",
+        "\\begingroup\\setbox2\\box9 $\\mathop{\\box2}\\limits$\\endgroup",
+        "\\one\\b\\one\\b\\one\\a",
+        true,
+    );
+}
+
+#[test]
+fn a_freed_hole_is_never_taken_for_a_box_made_after_it() {
+    // (lane DRAFTS-BM2) setting again the register the call set to the hole,
+    // or to a box around it, frees the hole; the next box node takes its
+    // address, and the end took that box for the hole: a replay spliced the
+    // register's box in its place (with BOX-MEMO on, `\\kern 2.0` and a
+    // `0.0` rule where pdfTeX has the call's own 2pt rule)
+    let rule = "\\hbox to 2pt{\\vrule width 2pt height 1pt}";
+    for (i, setup) in [
+        "\\begingroup\\setbox2\\box9 \\setbox2\\hbox{}\\endgroup",
+        "\\begingroup\\setbox2\\hbox{\\box9}\\setbox2\\hbox{}\\endgroup",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let s = check(
+            &format!("hole-freed-{i}"),
+            &[
+                "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n",
+                HOLE_PRELUDE,
+                "\\def\\a{\\setbox9\\hbox{\\vrule width 2pt height 1pt}}\n\
+                 \\def\\b{\\setbox9\\hbox{\\kern2pt\\vrule width 0pt height 1pt}}\n\
+                 \\def\\measure{",
+                setup,
+                rule,
+                rule,
+                "}\\one\\a\\one\\a\\one\\b\\one\\b\\end\n",
+            ]
+            .concat(),
+        );
+        assert_eq!(stat(&s, "hits"), 0, "{setup}: {s}");
+    }
 }
 
 #[test]
@@ -464,7 +659,11 @@ fn the_page_discards_tail_is_dead_once_the_list_is_flushed() {
     // e-TeX's page_disc (\savingvdiscards=1); the third page break flushes
     // the list, leaving tail_page_disc at a freed node. The full verifier
     // walked it as a list and compared the free list's links there, which
-    // the normal path's call and the replay leave differently
+    // the normal path's call and the replay leave differently. The second
+    // page's \vss is an error ("Infinite glue shrinkage found on current
+    // page"), and the error count is in the key (#2294): an empty paragraph
+    // sets it back to 0 before the third call, so that the call can replay
+    // a recording made at 0
     let s = check(
         "page-disc-tail",
         "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\&=4 \\scrollmode\n\
@@ -479,6 +678,7 @@ fn the_page_discards_tail_is_dead_once_the_list_is_flushed() {
          x{\\penalty100 \\vss} \\savingvdiscards=0\n\
          \\measure\\message{[\\the\\dimen1]}\n\
          \\penalty-20000\\deadcycles=0 \\output={\\out}\n\
+         \\noindent\\par\n\
          \\measure\\message{[\\the\\dimen1]}\n\
          \\end\n",
     );
@@ -717,6 +917,87 @@ fn font_parameters_are_part_of_the_key() {
     );
     assert!(stat(&s, "hits") >= 3, "{s}");
     assert!(stat(&s, "recordings") >= 3, "{s}");
+}
+
+/// A font identifier's name is no `eqtb` entry (`font_id_text`, the text
+/// of the frozen location `\the\font`'s token names), and `\font` changes
+/// it: `\font\b=cmr10` after `\font\a=cmr10` finds the font loaded and
+/// names its identifier `\b` (tex.web §1260, §1257); a `\font` whose file
+/// is not found does the same to the null font's. `\string`, `\meaning` and
+/// every printed token list show that name. Before, nothing in the key held
+/// it, and the calls after the `\font` replayed the old name.
+#[test]
+fn a_font_identifiers_name_is_part_of_the_key() {
+    // the null font, renamed by a \font that finds no file (an error, the
+    // same on every path); \relax ends the scan for `at`/`scaled`, which
+    // would otherwise expand the call inside \font. \show resets \y, which
+    // the call's \xdef keys on, so that the second call of each pair hits.
+    // The empty paragraph after each \font sets the error count back to 0
+    // (`end_graf`): no call is recorded while it is not (BOX-MEMO.md §17).
+    let s = check(
+        "fontname",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure{\\begingroup\\edef\\x{\\the\\font}\\setbox0\\hbox{}%\n\
+         \\xdef\\y{\\meaning\\x/\\expandafter\\string\\x/\\detokenize\\expandafter{\\x}}\\endgroup}\n\
+         \\def\\show{\\message{[\\y]}\\global\\let\\y\\relax}\\let\\y\\relax\n\
+         \\measure\\show\\measure\\show\\font\\renamed=nosuchfontfile \\relax\\noindent\\par\n\
+         \\measure\\show\\measure\\show\\font\\again=nosuchfontfile \\relax\\noindent\\par\n\
+         \\measure\\show\\measure\\show\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 3, "{s}");
+    assert_eq!(stat(&s, "recordings"), 3, "{s}");
+    // a font loaded before, found again under another name; the same name
+    // again changes nothing
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "fontname-tfm",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\font\\fa=cmr10 \\fa\n\
+         \\def\\measure{\\begingroup\\edef\\x{\\the\\font}\\setbox0\\hbox{\\expandafter\\string\\x}%\n\
+         \\global\\dimen1=\\wd0 \\xdef\\y{\\meaning\\x}\\endgroup}\n\
+         \\def\\show{\\message{[\\y|\\the\\dimen1]}\\global\\let\\y\\relax}\\let\\y\\relax\n\
+         \\measure\\show\\measure\\show\\font\\longername=cmr10 \\relax\n\
+         \\measure\\show\\measure\\show\\font\\longername=cmr10 \\relax\n\
+         \\measure\\show\\font\\fa=cmr10 \\relax\\measure\\show\\measure\\show\\end\n",
+        &[("cmr10.tfm", tfm)],
+    );
+    assert_eq!(stat(&s, "hits"), 4, "{s}");
+    assert_eq!(stat(&s, "recordings"), 3, "{s}");
+}
+
+/// A call that renames a font loaded before (`\font\x=cmr10` when the
+/// font is `\a`'s) is not recorded: a replay redoes the call's `eqtb`
+/// defines but not `font_id_text`, nor the move of the fonts' version, so
+/// in the host a replay at the recorded version (an edit's restore to
+/// before the call) would leave the identifier named `\a` where pdfTeX has
+/// `\x` (REVIEW-4 of #2518). A call that runs `\font` at all is refused
+/// (#2188), so none of these is replayed; the output must still be pdfTeX's.
+#[test]
+fn a_call_that_renames_a_font_is_not_recorded() {
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "fontname-in-call",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\font\\a=cmr10 \\a\n\
+         \\def\\measure{\\begingroup\\font\\x=cmr10 \\setbox0\\hbox{x}\\global\\dimen1=\\wd0 \\endgroup}\n\
+         \\def\\show{\\message{[\\expandafter\\meaning\\the\\font|\\the\\dimen1]}}\n\
+         \\measure\\show\\font\\a=cmr10 \\relax\\measure\\show\\font\\a=cmr10 \\relax\\measure\\show\n\
+         \\measure\\show\\measure\\show\\end\n",
+        &[("cmr10.tfm", tfm)],
+    );
+    // #2188 (#2184) refuses every call that runs `\font` at the command,
+    // before it could rename a font, so no call is kept: the first four are
+    // abandoned (`Command`) and the fifth finds the fourth's refusal. (With
+    // #2518 alone the first three were abandoned as `FontName` and the
+    // fifth replayed the fourth.)
+    assert_eq!(stat(&s, "Command"), 4, "{s}");
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
 }
 
 /// `\\toks0` (and `\\toks4`): `\\kern.1pt` (`0 `) doubled 15 (16) times,
@@ -1396,6 +1677,26 @@ fn a_call_that_starts_an_empty_paragraph_never_replays() {
 }
 
 #[test]
+fn line_breaks_pass_scalars_are_dead_between_commands() {
+    // (#2447, lane FUZZ-ALIGN) the call's paragraph needs the second pass
+    // and the one between the calls does not: the normal path leaves
+    // `second_pass` true, the replay leaves it false, and `line_break`
+    // sets it again before any read. The full verifier compared it
+    let s = check(
+        "dead-pass",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\hbadness=10000 \\vbadness=10000 \\hfuzz=16000pt \\pretolerance=100 \\tolerance=10000\n\
+         \\def\\measure{\\begingroup\\setbox0\\vbox{\\hsize=20pt \\noindent\\vrule width 15pt\
+         \\hskip 0pt plus 1pt\\vrule width 15pt\\par}\\global\\dimen1=\\ht0 \\endgroup}\n\
+         \\measure\\message{[\\the\\dimen1]}\n\
+         \\setbox1\\vbox{\\hsize=100pt \\parfillskip=0pt plus 1fil \\noindent\\vrule\\par}\n\
+         \\measure\\message{[\\the\\dimen1]}\n\
+         \\end\n",
+    );
+    assert!(stat(&s, "hits") >= 1, "{s}");
+}
+
+#[test]
 fn a_call_that_ends_a_paragraph_is_not_replayed_after_an_error() {
     // (beamer-polish, sound-a in verify mode: `\@oddhead` after an edit
     // that made errors) a call that ends a paragraph -- here in a `\vbox`,
@@ -1417,6 +1718,77 @@ fn a_call_that_ends_a_paragraph_is_not_replayed_after_an_error() {
          \\measure{1pt}\\end\n",
     );
     assert!(stat(&s, "hits") >= 1, "{s}");
+}
+
+#[test]
+fn a_call_that_changes_the_noad_before_it_never_replays() {
+    // (lane AUDIT-MATH) in the math list a call began in, `\\limits` and
+    // `\\nolimits` change the subtype of the operator before the call
+    // (tex.web §1159), and a script fills a field of the noad before it
+    // (§1176, §1186), with the tail where it was: before, the recording
+    // saw no change, and a replay left the operator's limits and the
+    // scripts out. No fonts: the null font with 22 parameters is every
+    // family's, and boxes stand for the characters
+    let s = check(
+        "math-tail",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\^=7 \\catcode`\\_=8 \\catcode`\\$=3 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=1000 \\tracingonline=0 \\fontdimen22\\nullfont=1pt \\scriptspace=1pt\n\
+         \\def\\x{\\hbox{}}\\def\\one#1{\\setbox1\\hbox{$#1$}\\showbox1 }\n\
+         \\def\\measure{\\limits}\n\
+         \\one{\\mathop{\\x}\\measure_{\\x}\\x}\\one{\\mathop{\\x}\\measure_{\\x}\\x}\n\
+         \\def\\measure{\\nolimits}\n\
+         \\one{\\displaystyle\\mathop{\\x}\\measure_{\\x}\\x}\\one{\\displaystyle\\mathop{\\x}\\measure_{\\x}\\x}\n\
+         \\def\\measure{^{\\x}}\n\
+         \\one{\\x\\measure}\\one{\\x\\measure}\n\
+         \\def\\measure{_{\\x\\x}}\n\
+         \\one{\\x\\measure}\\one{\\x\\measure}\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert_eq!(stat(&s, "Command"), 4, "{s}");
+}
+
+#[test]
+fn an_italic_correction_after_the_calls_character_never_replays() {
+    // (lane AUDIT-MATH) `\\/` appends the italic correction of the
+    // character the list ends with (tex.web §1113): one before the call is
+    // read, and was not in the key, so `f`'s was replayed after an `x` and
+    // in an empty box. After the call's own character it is the call's
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "italic-correction",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\showboxdepth=100 \\showboxbreadth=1000 \\tracingonline=0 \\font\\f=cmr10 \\f\n\
+         \\def\\one#1{\\setbox1\\hbox{#1\\relax\\measure}\\showbox1 }\n\
+         \\def\\measure{\\/}\\one{f}\\one{f}\\one{x}\\one{}\n\
+         \\def\\measure{x\\/}\\one{f}\\one{f}\\end\n",
+        &[("cmr10.tfm", tfm)],
+    );
+    assert_eq!(stat(&s, "hits"), 1, "{s}");
+    assert_eq!(stat(&s, "Command"), 1, "{s}");
+}
+
+#[test]
+fn a_call_that_ends_its_paragraph_and_starts_one_never_replays() {
+    // (#2449, REVIEW-D's probe on #2223) a call in horizontal mode on an
+    // empty paragraph inside a `\\vbox`: `\\par` pops the empty hlist,
+    // `\\noindent` sets the vbox's `prev_graf` to 0 (tex.web §1091) and
+    // pushes a list whose head `get_avail` hands back, so `nest_ptr`, the
+    // mode and `tail` end as they started. On main a replay left the line
+    // count: off `[0] [0] [0]`, on `[0] [1] [1]`. (The `\\par` ends the
+    // paragraph the call was made in, which main refuses as it comes, by
+    // `Command` (#2268), before the end check's `OuterList` could)
+    let s = check(
+        "outerpar",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\measure#1{\\par\\noindent}\n\
+         \\def\\one{\\setbox2\\vbox{x\\par\\noindent\\prevgraf=1 \\measure{}\\par\\message{[\\the\\prevgraf]}}}\n\
+         \\one\\one\\one\\end\n",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert!(stat(&s, "Command") >= 1, "{s}");
 }
 
 #[test]
@@ -1611,4 +1983,150 @@ fn a_meaning_from_before_the_call_read_after_its_groups_is_in_the_key() {
     assert!(log.contains("[R] [M] [R]"), "{log}");
     // the third call, `\x` from before the call `\relax` again, is the first's
     assert_eq!(stat(&s, "hits"), 1, "{s}");
+}
+
+#[test]
+fn an_active_math_character_is_part_of_the_key() {
+    // (lane AUDIT-MATH) a character of math code "8000 in a formula stands
+    // for its active character, whose meaning tex.web §1152 reads directly
+    // (`eq_type(cur_cs)`), not through `get_next`: from `set_math_char` (`!`)
+    // and from `scan_math` (`?`, a superscript). Each is redefined between
+    // two calls; the call after it must measure the formula with the new
+    // meaning
+    let Some((files, fonts)) = math_fonts() else {
+        common::no_texlive();
+        return;
+    };
+    let s = check_with(
+        "active-math",
+        &[
+            "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\catcode`\\^=7 \\scrollmode\n",
+            fonts,
+            "\\mathcode`\\!=\"8000 \\mathcode`\\?=\"8000\n\
+             {\\catcode`\\!=13 \\gdef!{x}\\catcode`\\?=13 \\gdef?{y}}\n\
+             \\def\\measure{\\begingroup\\setbox0\\hbox{$a!b^?$}\\global\\dimen1=\\wd0 \\endgroup}\n\
+             \\def\\one{\\global\\dimen1=0pt \\measure\\message{[\\the\\dimen1]}}\n\
+             \\one\\one\\one {\\catcode`\\!=13 \\gdef!{xxxx}}\\one\\one\n\
+             {\\catcode`\\?=13 \\gdef?{yyyy}}\\one\\one\\end\n",
+        ]
+        .concat(),
+        &files,
+    );
+    assert!(stat(&s, "hits") >= 4, "{s}");
+}
+
+#[test]
+fn a_fraction_at_the_calls_level_never_replays() {
+    // (#2556, REVIEW-4 on #2523) `\over`, `\atop`, `\above` and the
+    // `\...withdelims` forms (`math_fraction`, tex.web §1181) at the call's
+    // own math level set `incompleat_noad` and move the list made so far into
+    // the numerator: on an empty list `tail = head` before and after, so the
+    // finished recording saw no change, and a replay (which restores `aux`
+    // only with a fragment) dropped the fraction. The log with BOX-MEMO on
+    // showed `\mathon\hbox\mathoff` where off shows the fraction
+    let head = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\scrollmode\n\
+        \\showboxdepth=100 \\showboxbreadth=1000 \\tracingonline=0 \\fontdimen22\\nullfont=1pt\n\
+        \\def\\x{\\hbox{}}";
+    for (tag, body, before) in [
+        ("over-empty", "\\over", ""),
+        ("atop-empty", "\\atop", ""),
+        ("above-empty", "\\above 1pt", ""),
+        (
+            "overwithdelims-empty",
+            "\\overwithdelims\\delimiter0 \\delimiter0 ",
+            "",
+        ),
+        ("over-after-list", "\\over", "\\x"),
+    ] {
+        let src = format!(
+            "{head}\\def\\measure{{{body}}}\n\
+             \\setbox1\\hbox{{${before}\\measure\\x$}}\\showbox1 \
+             \\setbox1\\hbox{{${before}\\measure\\x$}}\\showbox1 \
+             \\setbox1\\hbox{{${before}\\measure\\x$}}\\showbox1 \\end\n"
+        );
+        let s = check(tag, &src);
+        assert_eq!(stat(&s, "hits"), 0, "{tag}: {s}");
+        assert!(stat(&s, "Command") >= 1, "{tag}: {s}");
+    }
+    // a fraction in a math list the call made is the call's: it still
+    // replays
+    let s = check(
+        "over-in-own-list",
+        &format!(
+            "{head}\\def\\measure{{\\setbox1\\hbox{{$\\x\\over\\x$}}}}\n\
+             \\measure\\showbox1 \\measure\\showbox1 \\measure\\showbox1 \\end\n"
+        ),
+    );
+    assert!(stat(&s, "hits") >= 1, "{s}");
+}
+
+#[test]
+fn interword_glue_adjusted_by_the_char_before_the_call_never_replays() {
+    // (#2450) with `\\pdfadjustinterwordglue>0`, `append_normal_space`
+    // widens a space by the `\\knbscode` of the character at `tail` (or
+    // before an auto kern, through `save_tail`). A space that is a call's
+    // first node reads the tail from before the call, which no key holds
+    // (nor its kind): a call recorded after a kern or after `y` must not be
+    // replayed after `x`, whose space is widened. With the parameter 0 the
+    // same calls replay. (`\\setbox9` makes the font's space glue first: a
+    // recording that makes it is abandoned.)
+    let Some(tfm) = cmr10() else {
+        common::no_texlive();
+        return;
+    };
+    for (tag, space) in [("iwg-spacer", " "), ("iwg-ex-space", "\\ ")] {
+        for iwg in [1, 0] {
+            let tag = format!("{tag}-{iwg}");
+            let s = check_with(
+                &tag,
+                &format!(
+                    "\\catcode`\\{{=1 \\catcode`\\}}=2 \\catcode`\\#=6 \\scrollmode\n\
+                     \\showboxdepth=100 \\showboxbreadth=1000 \\tracingonline=0\n\
+                     \\font\\f=cmr10 \\f \\pdfadjustinterwordglue={iwg} \\knbscode\\f`x=500\n\
+                     \\def\\measure#1{{{space}\\kern#1\\relax}}\\setbox9\\hbox{{a b}}\n\
+                     \\setbox1\\hbox{{\\kern1pt\\measure{{1pt}}}}\\showbox1\n\
+                     \\setbox1\\hbox{{\\kern1pt\\measure{{1pt}}}}\\showbox1\n\
+                     \\setbox1\\hbox{{y\\relax\\measure{{1pt}}}}\\showbox1\n\
+                     \\setbox1\\hbox{{y\\relax\\measure{{1pt}}}}\\showbox1\n\
+                     \\setbox1\\hbox{{x\\relax\\measure{{1pt}}}}\\showbox1\n\
+                     \\end\n"
+                ),
+                &[("cmr10.tfm", tfm.clone())],
+            );
+            if iwg > 0 {
+                assert_eq!(stat(&s, "hits"), 0, "{tag}: {s}");
+            } else {
+                assert!(stat(&s, "hits") >= 2, "{tag}: {s}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_display_on_an_empty_paragraph_is_never_left_out() {
+    // (#2495, found by REVIEW-1) on an empty paragraph `init_math` pops the
+    // call's level and `push_math` pushes the display at the same level;
+    // `after_math` appends the display to the list below and `resume_par`
+    // pushes the paragraph again (tex.web §1145, §1199, §1200). The end saw
+    // the level, the mode and the tail as at the start, so the call was
+    // committed without its display: on replay `[ht 0.0pt]` and
+    // `\\prevgraf` 1. TeX Live 2026 pdfTeX 1.40.29 (`pdftex -ini -etex`,
+    // macOS arm64) gives `[ht 5.0pt]` and `[4]` every time
+    let src = "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\catcode`\\$=3 \\scrollmode\n\
+         \\fontdimen22\\nullfont=0pt \\abovedisplayskip=3pt \\belowdisplayskip=4pt\n\
+         \\def\\measure#1{$$\\hbox{\\vrule height 5pt width #1}$$ }\n\
+         \\def\\one{\\setbox2\\vbox{\\hsize=100pt \\noindent\\measure{2pt}\\par}\\message{[ht \\the\\ht2]}}\n\
+         \\one\\one\\one\n\
+         \\def\\measure#1{$$ $$ }\n\
+         \\def\\two{\\setbox2\\vbox{\\hsize=100pt \\noindent\\prevgraf=1 \\measure{}\\par\\message{[\\the\\prevgraf]}}}\n\
+         \\two\\two\\two\\end\n";
+    let s = check("display-empty-par", src);
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    let d = scratch("display-empty-par-oracle");
+    std::fs::write(d.join("t.tex"), src).unwrap();
+    let log = run(&d, "on", "measure").log.replace('\n', "");
+    assert!(
+        log.contains("[ht 5.0pt] [ht 5.0pt] [ht 5.0pt] [4] [4] [4]"),
+        "{log}"
+    );
 }
