@@ -172,8 +172,13 @@ final class VimMode {
 
     /// Re-derives `Status.shared` from the views that still have Vim on;
     /// with none left the status line goes away entirely.
-    static func refreshSharedStatus() {
-        if let mode = liveModes.allObjects.first(where: { $0.isOn }) {
+    /// The key window's editor speaks for it (#2817): the status line is one
+    /// app-wide value, and showed whichever window changed it last.
+    static func refreshSharedStatus(keyWindow: NSWindow? = NSApp?.keyWindow) {
+        let on = liveModes.allObjects.filter { $0.isOn }
+        let inKey = keyWindow.map { w in on.filter { $0.textView?.window === w } } ?? []
+        let pick = inKey.first(where: { $0.textView.map { $0.window?.firstResponder === $0 } ?? false }) ?? inKey.first ?? on.first
+        if let mode = pick {
             mode.publish()
         } else {
             Status.shared.indicator = nil
@@ -193,7 +198,62 @@ final class VimMode {
             if oldValue == .visual || oldValue == .visualLine, mode != .visual, mode != .visualLine {
                 lastVisual = (visualAnchor, visualHead, oldValue == .visualLine)
             }
+            if oldValue == .insert, mode != .insert { closeInsertUndoGroup() }
         }
+    }
+
+    // MARK: one undo step per insert session (#2690)
+
+    /// The undo manager holding the open insert session's group.
+    private weak var insertUndoManager: UndoManager?
+    /// Leaving insert found a nested group still open (a linked
+    /// `\begin`/`\end` rename): the session's group closes once it has.
+    private var insertUndoClosePending = false
+
+    /// Called before every text change (`CompletingTextView.shouldChangeText`).
+    /// AppKit's typing coalescing ends whenever the caret moves by itself:
+    /// an auto-closed `$…$` or `{…}` (the caret is put back between the
+    /// pair), stepping over a closer. So an insert session became several
+    /// undo steps and `u` peeled it back a few characters at a time, leaving
+    /// half a formula. The session's changes go in one explicit group
+    /// instead, opened at its first change (in a fresh event, so no per-event
+    /// group is open) with per-event grouping off until insert mode ends.
+    func willChangeText() {
+        guard let manager = textView?.undoManager else { return }
+        if insertUndoClosePending { closeInsertUndoGroup() }
+        guard isOn, mode == .insert else { return }
+        if let open = insertUndoManager {
+            // An undo inside the session (Edit ▸ Undo) closed the group;
+            // the typing after it goes in a new one.
+            if open === manager, manager.groupingLevel == 0 { manager.beginUndoGrouping() }
+            return
+        }
+        guard manager.groupsByEvent, manager.groupingLevel == 0 else { return }
+        manager.groupsByEvent = false
+        manager.beginUndoGrouping()
+        insertUndoManager = manager
+    }
+
+    /// `o`/`O`, `c{motion}`, `cc`/`S`, `C`, `s`: the edit made before insert
+    /// mode belongs to the session's undo step, as in Vim (#2740: `o`,
+    /// typing, Esc took two `u`, the first leaving the opened line). The
+    /// session's group opens before that edit, as `willChangeText` opens
+    /// it at a plain session's first change.
+    private func openInsertUndoGroup() {
+        guard isOn, insertUndoManager == nil, let manager = textView?.undoManager,
+              manager.groupsByEvent, manager.groupingLevel == 0 else { return }
+        manager.groupsByEvent = false
+        manager.beginUndoGrouping()
+        insertUndoManager = manager
+    }
+
+    private func closeInsertUndoGroup() {
+        guard let manager = insertUndoManager else { insertUndoClosePending = false; return }
+        if manager.groupingLevel > 1 { insertUndoClosePending = true; return }
+        if manager.groupingLevel == 1 { manager.endUndoGrouping() }
+        manager.groupsByEvent = true
+        insertUndoManager = nil
+        insertUndoClosePending = false
     }
     private var count: Int?
     private var pendingOperator: Operator?
@@ -242,9 +302,22 @@ final class VimMode {
     /// jumplist adjusted from it.
     private var storageObserver: NSObjectProtocol?
 
+    /// Re-derives the status line from the window that became key (#2817):
+    /// installed with the first editor.
+    private static let keyWindowObserver: NSObjectProtocol = NotificationCenter.default.addObserver(
+        forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+    ) { note in
+        let window = note.object as? NSWindow
+        MainActor.assumeIsolated {
+            guard liveModes.allObjects.contains(where: { $0.isOn && $0.textView?.window === window }) else { return }
+            refreshSharedStatus(keyWindow: window)
+        }
+    }
+
     init(textView: NSTextView) {
         self.textView = textView
         Self.liveModes.add(self)
+        _ = Self.keyWindowObserver
         observeStorage()
     }
 
@@ -311,6 +384,7 @@ final class VimMode {
     }
 
     func deactivate() {
+        closeInsertUndoGroup()
         isOn = false
         // Another editor may still have Vim on (its own override, or this
         // view simply closing): the status line follows what is left, and
@@ -674,7 +748,7 @@ final class VimMode {
         case .yank:
             namedRegisters["0"] = r
         case .delete:
-            if linewise || s.contains("\n") {
+            if linewise || s.utf16.contains(0x0A) {
                 for n in stride(from: 9, through: 2, by: -1) {
                     if let prev = namedRegisters[Character(String(n - 1))] { namedRegisters[Character(String(n))] = prev }
                 }
@@ -688,7 +762,7 @@ final class VimMode {
     private func appendToRegister(_ reg: Character, text: String, linewise: Bool) {
         let combined: Register
         if let existing = namedRegisters[reg] {
-            let sep = existing.linewise && !existing.text.hasSuffix("\n") ? "\n" : ""
+            let sep = existing.linewise && !Self.endsWithLineBreak(existing.text) ? "\n" : ""
             combined = Register(text: existing.text + sep + text, linewise: existing.linewise || linewise)
         } else {
             combined = Register(text: text, linewise: linewise)
@@ -701,7 +775,7 @@ final class VimMode {
         guard let reg = selectedRegister else { return register }
         if reg == "+" || reg == "*" {
             guard let s = NSPasteboard.general.string(forType: .string) else { return nil }
-            return Register(text: s, linewise: s.hasSuffix("\n"))
+            return Register(text: s, linewise: Self.endsWithLineBreak(s))
         }
         // `"A` and `"a` are the same slot — uppercase only selects
         // append-on-write, not a separate register to read from.
@@ -1196,6 +1270,7 @@ final class VimMode {
             setCaret(range.location)
             if linewise { setCaret(firstNonBlank(fromLineStart: lineStart(min(range.location, length)))) } else { clampNormalCaret() }
         case .change:
+            openInsertUndoGroup()
             store(range, linewise: linewise)
             replace(range, with: "", actionName: "Change")
             enterInsert(at: range.location)
@@ -1289,6 +1364,7 @@ final class VimMode {
     }
 
     private func deleteChars(count: Int, forward: Bool, thenInsert: Bool = false) {
+        if thenInsert { openInsertUndoGroup() }
         let c = caret
         let range: NSRange
         if forward {
@@ -1311,6 +1387,7 @@ final class VimMode {
         var end = start
         for i in 0..<count { if i > 0, end < length { end += 1 }; end = lineEnd(end) }
         let indent = firstNonBlank(fromLineStart: start)
+        openInsertUndoGroup()
         store(NSRange(location: start, length: min(length, end + 1) - start), linewise: true)
         replace(NSRange(location: indent, length: max(indent, contentEnd(end)) - indent), with: "", actionName: "Change Line")
         pendingOperator = nil
@@ -1325,6 +1402,7 @@ final class VimMode {
     }
 
     private func openLine(below: Bool) {
+        openInsertUndoGroup()
         let c = caret
         let indent = text.substring(with: NSRange(location: lineStart(c), length: firstNonBlank(fromLineStart: lineStart(c)) - lineStart(c)))
         let eol = lineBreak(near: c)
@@ -1339,18 +1417,26 @@ final class VimMode {
         }
     }
 
+    /// Whether `s` ends with `\n` or `\r\n` (`hasSuffix("\n")` is false for
+    /// `\r\n`: Swift compares whole Characters).
+    static func endsWithLineBreak(_ s: String) -> Bool { s.utf16.last == 0x0A }
+
     private func paste(after: Bool, count: Int) {
         defer { selectedRegister = nil } // `"ap` names a register for this paste only
         guard let reg = registerForPaste(), !reg.text.isEmpty else { return }
         let body = String(repeating: reg.text, count: count)
         if reg.linewise {
+            // The line's own break (#2751: a register holding `…\r\n` does not
+            // `hasSuffix("\n")`, since `\r\n` is one Character, so every
+            // linewise put of a CRLF line added a blank bare-LF line).
+            let eol = lineBreak(near: caret)
             var s = body
-            if !s.hasSuffix("\n") { s += "\n" }
+            if !Self.endsWithLineBreak(s) { s += eol }
             if after {
                 let end = lineEnd(caret)
                 if end == length { // last line: the pasted block goes on a new line below it
-                    let trimmed = String(s.dropLast())
-                    replace(NSRange(location: end, length: 0), with: "\n" + trimmed, actionName: "Paste")
+                    let trimmed = String(s.dropLast()) // the last Character: `\n` or `\r\n`
+                    replace(NSRange(location: end, length: 0), with: eol + trimmed, actionName: "Paste")
                     setCaret(firstNonBlank(fromLineStart: end + 1))
                 } else {
                     replace(NSRange(location: end + 1, length: 0), with: s, actionName: "Paste")

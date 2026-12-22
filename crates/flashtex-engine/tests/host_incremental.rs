@@ -4879,6 +4879,85 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane speed-3: a reopen, nothing changed since the host stored S₀, makes
+/// none of S₀'s lookups again. S₀'s file keeps the signatures its run took
+/// while it wrote the output directory the lookups depend on, so every
+/// reopen made them all again (beamer: 26 ms of a 151 ms first page); the
+/// host, idle, checks S₀'s key again until its signatures are settled and
+/// stores them beside S₀ (`host::settled`), and the reopen's check of S₀'s
+/// key passes by signature. A preamble changed since is still seen.
+#[test]
+fn a_reopen_makes_none_of_s0s_lookups_again() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s0l");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store(&proj, &out, &cache, "s0l");
+    // (the signatures, stored once a check finds them settled)
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !stored(&cache, "sigs") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(stored(&cache, "sigs"), "no signatures were stored");
+    let trace = base.join("trace");
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_FILE_TRACE", trace.to_str().unwrap()),
+    ];
+    let reopen = |name: &str| {
+        let host = start_host_env(name, &env);
+        // (the host's warm-up made its own lookups: only the reopen's count)
+        let _ = std::fs::remove_file(&trace);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let o = compile(&mut c, &mut view, &r);
+        let _ = c.bye();
+        drop(host);
+        o
+    };
+    let o = reopen("s0lb");
+    assert_eq!(o.done.str_field("mode"), Some("open"), "{}", o.done);
+    assert!(o.done.int_field("s1_pages").is_some(), "{}", o.done);
+    // (the check of S₀'s key: between its two marks)
+    let t = std::fs::read_to_string(&trace).unwrap_or_default();
+    let key: Vec<&str> = t
+        .lines()
+        .skip_while(|l| *l != "S0 key: check")
+        .take_while(|l| *l != "S0 key: checked")
+        .collect();
+    assert!(!key.is_empty(), "no check of S0's key in the trace:\n{t}");
+    let made: Vec<&&str> = key
+        .iter()
+        .filter(|l| l.starts_with("lookups checked:") && !l.ends_with(" 0 made again"))
+        .collect();
+    assert!(
+        made.is_empty(),
+        "S0's lookups made again at the reopen: {made:?}\n{t}"
+    );
+    // the preamble, which S₀ read, changed with no host running (a line
+    // end made a space: the same length, the same output): the reopen
+    // checks it by content and does not open S₀
+    let pre = main.find("\\begin{document}").unwrap();
+    let k = main[..pre].find("}\n\\").unwrap() + 1;
+    let mut b = main.clone().into_bytes();
+    b[k] = b' ';
+    std::fs::write(proj.join("main.tex"), &b).unwrap();
+    let o = reopen("s0lc");
+    assert_ne!(o.done.str_field("mode"), Some("open"), "{}", o.done);
+    let _ = side;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Lane COLD-OPEN: BOX-MEMO records only in an edit's window, in a session
 /// reopened from S₁ too. Its open from S₀ left the window unset, which
 /// records every registered call, and its fill ran as an edit's first pass,
