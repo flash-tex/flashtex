@@ -218,7 +218,10 @@ extension ShellModel {
             let text = documents[i].text as NSString
             if doc.path == activePath {
                 guard let g = doc.grouped(in: text), pendingEdit == nil else { continue }
-                pendingEdit = .init(path: activePath, nsRange: g.range, text: g.text, token: nextEditToken(), revision: editorRevision)
+                // The caret stays where it was, moved by the renames before it
+                // (#2726: the edit's whole span was left selected).
+                pendingEdit = .init(path: activePath, nsRange: g.range, text: g.text, token: nextEditToken(), revision: editorRevision,
+                                    caretAfter: doc.caretAfter(caretUTF16))
                 applied += 1
             } else if let new = doc.applied(to: text) {
                 documents[i].text = new // an open non-active buffer (the next compile sends it)

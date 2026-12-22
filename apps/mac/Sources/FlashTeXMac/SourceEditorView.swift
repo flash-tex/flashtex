@@ -1328,7 +1328,10 @@ struct SourceEditorView: NSViewRepresentable {
                     // `\input{MyChapters/part}` and `u` made it `mychapters`). The
                     // caret goes to the start of the edit; the find indicator
                     // still shows what changed.
-                    if (tv as? CompletingTextView)?.isVimActive == true {
+                    if let caret = edit.caretAfter {
+                        let len = tv.textStorage?.length ?? 0
+                        tv.setSelectedRange(NSRange(location: min(max(caret, 0), len), length: 0))
+                    } else if (tv as? CompletingTextView)?.isVimActive == true {
                         tv.setSelectedRange(NSRange(location: inserted.location, length: 0))
                     } else {
                         tv.setSelectedRange(inserted)
