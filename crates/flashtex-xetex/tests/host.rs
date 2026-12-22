@@ -4382,3 +4382,49 @@ fn a_font_file_rewritten_in_place_with_another_family_is_seen() {
 fn a_font_file_rewritten_in_place_while_closed_is_seen() {
     a_font_file_rewritten_in_place(true);
 }
+
+/// A `\label` added in an `\include`d part changes that part's `.aux`
+/// alone (`main.aux` only names it): the compile makes another pass, as
+/// latexmk does, so that a `\ref` to the label resolves at once -- as in a
+/// compile of the same files from scratch (lane edit-fuzz: cjk-thesis, the
+/// Unicode host's pass rule looked at `main.aux`, `main.toc`, ... only).
+#[test]
+fn a_label_added_in_an_included_part_resolves_in_the_same_compile() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("flashtex-host-incl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (proj, out) = project(
+        &dir,
+        "\\documentclass{article}\n\\begin{document}\n\\include{a}\n\\include{b}\n\\end{document}\n",
+    );
+    std::fs::write(proj.join("a.tex"), "See section~\\ref{x}.\n").unwrap();
+    std::fs::write(proj.join("b.tex"), "\\section{Bee}\n").unwrap();
+    let h = start(&dir);
+    let alarm = deadline(h.child.id(), 600);
+    let mut c = Client::connect(&h.sock).unwrap();
+    c.compile(&request(1, &proj, &out)).unwrap();
+    let (_, done) = events(&mut c, 1);
+    assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+    let undefined = || {
+        std::fs::read_to_string(Path::new(&out).join("main.log"))
+            .unwrap()
+            .contains("Reference `x' on page")
+    };
+    assert!(undefined(), "x has no label yet");
+    std::fs::write(proj.join("b.tex"), "\\section{Bee}\\label{x}\n").unwrap();
+    c.compile(&request(2, &proj, &out)).unwrap();
+    let (_, done) = events(&mut c, 2);
+    assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+    assert!(
+        !undefined(),
+        "the label b.aux now has did not resolve the \\ref ({} passes)",
+        done.int_field("passes").unwrap_or(0)
+    );
+    drop(alarm);
+    c.bye().unwrap();
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}

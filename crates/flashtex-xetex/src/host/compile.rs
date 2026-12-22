@@ -434,11 +434,41 @@ const PASS_FILES: &[&str] = &[
     "aux", "toc", "lof", "lot", "out", "nav", "snm", "vrb", "loa", "thm",
 ];
 
-fn pass_state(dir: &Path, job: &str) -> Vec<Option<Vec<u8>>> {
-    PASS_FILES
-        .iter()
-        .map(|e| std::fs::read(dir.join(format!("{job}.{e}"))).ok())
-        .collect()
+/// The output directory's files of those kinds, by path: the job's own
+/// and the others it writes and reads back -- an `\include`d part's
+/// `.aux` (`ch1.aux`, `chapters/ch1.aux`), which `JOB.aux` only names: a
+/// `\label` added in a part changes that file alone, and its `\ref`s
+/// resolve only in another pass. (Four directories deep at most, none
+/// hidden: the output directory may be the project's.)
+fn pass_state(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut v = vec![];
+    let mut stack = vec![(dir.to_path_buf(), 0)];
+    while let Some((d, depth)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => {
+                    if depth < 4 && !e.file_name().to_string_lossy().starts_with('.') {
+                        stack.push((p, depth + 1));
+                    }
+                }
+                Ok(t) if t.is_file() => {
+                    let kind = p.extension().and_then(|x| x.to_str());
+                    if kind.is_some_and(|x| PASS_FILES.contains(&x)) {
+                        if let Ok(b) = std::fs::read(&p) {
+                            v.push((p, b));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    v.sort();
+    v
 }
 
 /// A run of `job`'s command, not started: its command (as xelatex would be
@@ -1149,7 +1179,7 @@ pub fn compile(
     let mut first_page_ms = None;
     let mut starts = vec![];
     loop {
-        let before = pass_state(&job.output_dir, &job.jobname);
+        let before = pass_state(&job.output_dir);
         passes += 1;
         last = match run_once(
             exe, format_dir, job, accept, out, running, t0, sock_dir, children, spares, inproc,
@@ -1233,7 +1263,7 @@ pub fn compile(
         if last.cancelled {
             break;
         }
-        let after = pass_state(&job.output_dir, &job.jobname);
+        let after = pass_state(&job.output_dir);
         // a run that stopped at an error (halt-on-error) is not repeated
         let halted = last.exit_code != Some(0) && job.halt_on_error;
         if after == before || passes >= MAX_PASSES || halted {
