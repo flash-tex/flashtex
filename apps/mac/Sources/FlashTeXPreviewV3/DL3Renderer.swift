@@ -330,6 +330,15 @@ public final class DL3RenderImage: @unchecked Sendable {
                 return .success(DL3RenderImage(key: key, payload: .image(page), document: doc, cost: img.bytesPerRow * img.height))
             }
             var samples = info["color_space"].flatMap { pdfColored(img, $0) } ?? deviceSamples(img)
+            // 1 bit per sample, as the PNG has it or as pdfTeX writes it
+            // (`pngSamplesAsPDFTeXWrites`): see `interpolation`. Made before
+            // the `/Interpolate` copy below, which keeps these samples (a
+            // conversion after it would make the image point-sampled again).
+            var bilevel = samples.bitsPerComponent == 1
+            if type == "png", let header = pngHeader(url) {
+                samples = pngSamplesAsPDFTeXWrites(samples, header)
+                bilevel = header.depth == 1 || samples.bitsPerComponent == 1
+            }
             // A JPEG in the PDF is a DCTDecode stream, which Core Graphics
             // reads through its JPEG data provider; drawn small, that one
             // decodes at a reduced size (the DCT's own scaling) where
@@ -347,13 +356,6 @@ public final class DL3RenderImage: @unchecked Sendable {
                                            bitmapInfo: samples.bitmapInfo, provider: provider, decode: samples.decode,
                                            shouldInterpolate: true, intent: samples.renderingIntent) {
                 samples = smooth
-            }
-            // 1 bit per sample, as the PNG has it or as pdfTeX writes it
-            // (`pngSamplesAsPDFTeXWrites`): see `interpolation`
-            var bilevel = samples.bitsPerComponent == 1
-            if type == "png", let header = pngHeader(url) {
-                samples = pngSamplesAsPDFTeXWrites(samples, header)
-                bilevel = header.depth == 1 || samples.bitsPerComponent == 1
             }
             return .success(DL3RenderImage(key: key, payload: .raster(samples), cost: img.bytesPerRow * img.height,
                                            interpolation: bilevel ? .high : .default))

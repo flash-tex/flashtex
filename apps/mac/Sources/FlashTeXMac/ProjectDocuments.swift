@@ -726,8 +726,12 @@ final class ProjectDocuments {
         return out
     }
 
-    /// The window closed (#2717): no unopened include is watched any more.
-    func stopWatching() { rearmImplicitWatchers([:]) }
+    /// The window closed (#2717): no unopened include, and no image the
+    /// engine read (#2828), is watched any more.
+    func stopWatching() {
+        rearmImplicitWatchers([:])
+        watchGraphics([])
+    }
 
     /// The unopened includes watched now (tests).
     var implicitWatcherCount: Int { implicitWatchers.count }
