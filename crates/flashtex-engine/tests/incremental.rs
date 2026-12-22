@@ -11003,6 +11003,20 @@ fn renumbered_objects_converge() {
                     .unwrap_or_else(|_| panic!("{what}: page 20 was kept: {r}"));
                 assert!(k < 20, "{what}: page 20 was kept: {r}");
             }
+            if on3 && later == Later::Annot {
+                // The annotation's object is no longer 15's: the run stops
+                // on pdfTeX's fatal error at page 20, after one pass
+                // (#2815), with the `.aux` cut short there. Compiled again
+                // as it is, the run reads that `.aux` and stops again; the
+                // move back then reads the `.aux` the run before it read,
+                // so its run can converge with that one (a run after only
+                // the first fatal one reads another `.aux` than it read,
+                // whose `\@abspage@last` differs on every page).
+                assert_eq!(field(&r, "fatal"), "true", "{what}: {r}");
+                let what = format!("{what}, compiled again");
+                let r = compile_and_check(&e, &mut h, &dir, &[], &what);
+                assert_eq!(field(&r, "fatal"), "true", "{what}: {r}");
+            }
         }
     }
 }
