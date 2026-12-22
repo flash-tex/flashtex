@@ -1,0 +1,9 @@
+# latexmk's glossaries_latexmkrc (TeX Live 2026,
+# doc/support/latexmk/example_rcfiles), as a thesis project ships them.
+add_cus_dep( 'acn', 'acr', 0, 'makeglossaries' );
+add_cus_dep( 'glo', 'gls', 0, 'makeglossaries' );
+$clean_ext .= " acr acn alg glo gls glg";
+sub makeglossaries {
+    my ($base_name, $path) = fileparse( $_[0] );
+    return system "makeglossaries", "-d", $path, $base_name;
+}

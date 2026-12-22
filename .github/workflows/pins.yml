@@ -1,0 +1,27 @@
+name: package pins (one-off)
+on:
+  push:
+    branches: [claude/tl-package-pins]
+permissions:
+  contents: read
+jobs:
+  pins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/texlive-2026
+        with:
+          image: texlive/texlive@sha256:30fe2ba10175996c10d72832a65e40efab83e97b622b2dec9a6bd769928b4608
+          cache: "false"
+      - run: |
+          set -euo pipefail
+          url="$(curl -sSfL --retry 5 -o /dev/null -w '%{url_effective}' https://mirror.ctan.org/systems/texlive/tlnet/tlpkg/texlive.tlpdb.sha512)"
+          repo="${url%/tlpkg/texlive.tlpdb.sha512}"; echo "$repo"; mkdir db
+          for f in texlive.tlpdb.sha512 texlive.tlpdb.sha512.asc texlive.tlpdb; do curl -sSfL --retry 5 -o db/$f "$repo/tlpkg/$f"; done
+          g="$(mktemp -d)"; gpg --homedir "$g" --batch --quiet --import .github/portability/texlive.asc || true
+          gpg --homedir "$g" --batch --status-fd 1 --verify db/texlive.tlpdb.sha512.asc db/texlive.tlpdb.sha512 | grep 'VALIDSIG.*C78B82D8C79512F79CC0D7C80D5E5D9106BAB6BC$'
+          (cd db && sha512sum -c texlive.tlpdb.sha512)
+          grep -E '^depend (release|revision)/' db/texlive.tlpdb || true
+          python3 .github/pins.py "$repo" db/texlive.tlpdb 'nomencl=nomencl.sty pythontex=pythontex.sty fvextra=fvextra.sty pgfopts=pgfopts.sty currfile=currfile.sty glossaries=glossaries.sty imakeidx=imakeidx.sty multibib=multibib.sty bibunits=bibunits.sty minted=minted.sty' \
+            fixtures/real-world/{tikz-libraries,tcolorbox-boxes,algorithm2e-pseudocode} tools/external-tools/fixtures/{nomencl-paper,glossaries-thesis,glossaries-automake,pythontex-paper,imakeidx-multi,minted-paper,natbib-paper,multibib-paper,bibunits-paper}
