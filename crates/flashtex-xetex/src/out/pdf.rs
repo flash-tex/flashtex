@@ -1337,7 +1337,7 @@ impl<'a> Writer<'a> {
                 match &memo.program {
                     Some((c, u, p)) if *c == cff && u == used => p.clone(),
                     _ => {
-                        let p = Arc::new(font_program(font, &r.program, cff, used));
+                        let p = Arc::new(font_program(font, &r.program, index, cff, used));
                         memo.program = Some((cff, used.clone(), p.clone()));
                         p
                     }
@@ -2194,11 +2194,19 @@ impl std::fmt::Write for Bytes<'_> {
 fn font_program(
     font: &flashtex_pdf::truetype::TrueTypeFont,
     whole: &[u8],
+    index: u32,
     cff: bool,
     used: &BTreeSet<u16>,
 ) -> Result<Program, String> {
     if !cff {
-        return Ok(("FontFile2", "", font.subset_keep_gids(used)?, true));
+        // xdvipdfmx's subset (cidtype2.c, tt_glyf.c), byte for byte; a
+        // font it refuses (no `name` table, say) is still drawn, from
+        // the generic subset
+        let s = match super::ttsubset::subset(whole, index, used) {
+            Ok(s) => s,
+            Err(_) => font.subset_keep_gids(used)?,
+        };
+        return Ok(("FontFile2", "", s, true));
     }
     let table = font.cff_table().ok_or("no CFF table")?;
     let parsed = flashtex_pdf::cff::CffFont::parse(table).map_err(|e| format!("{e:?}"))?;

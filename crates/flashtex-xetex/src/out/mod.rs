@@ -44,6 +44,7 @@ pub mod pdfobj;
 pub mod special;
 pub mod t1char;
 pub mod tounicode;
+pub mod ttsubset;
 pub mod type1c;
 pub mod vf;
 
