@@ -4521,7 +4521,7 @@ impl Globals {
             self.fmt_file.buf.set_int(312141437i32);
             crate::system::put_word(&mut self.fmt_file);
         }
-        // §1928
+        // §1942
         {
             let __for_end_2 = 255i32;
             k = 0i32;
@@ -9280,7 +9280,7 @@ impl Globals {
                 if (x != 312141437i32) {
                     break 'l_L6666_f;
                 }
-                // §1929
+                // §1943
                 if self.translate_filename_p {
                     {
                         {
@@ -10646,6 +10646,7 @@ impl Globals {
                 if (self.history == fatal_error_stop) {
                     {
                         self.remove_pdffile();
+                        self.synctex_abort(self.log_opened);
                         {
                             self.dg_mark();
                             if (self.interaction == error_stop_mode) {
@@ -12187,6 +12188,8 @@ impl Globals {
                 }
             }
         }
+        // §1924
+        self.synctex_terminate(self.log_opened);
         // §1514
         if self.log_opened {
             {

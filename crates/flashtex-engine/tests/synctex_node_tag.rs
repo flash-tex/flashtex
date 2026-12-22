@@ -13,7 +13,7 @@
 //! a box register, review of #2617). Each case opens 1000 empty files
 //! first, so that the two tags are far apart, then `sub.tex`, where an
 //! `\hbox{\pdfsave}` is made and freed and the destination made in its
-//! words. Skips where there is no TeX Live.
+//! words. With the option (#2617), `-synctex=0` gives no file a tag. Skips where there is no TeX Live.
 #![cfg(feature = "kpathsea")]
 
 mod common;
@@ -31,21 +31,39 @@ const SUB: &str = "\\setbox1\\hbox{\\pdfsave}\\setbox1\\box9\n\
                    \\setbox3\\hbox{\\pdfdest name{k} xyz\\relax}\n\
                    \\shipout\\hbox{\\pdfsave\\pdfsetmatrix{-1 0 0 -1}\\box3\\pdfrestore}\n";
 
-/// (name, what comes before `\input sub`).
-const CASES: &[(&str, &str)] = &[
+/// (name, the `-synctex` option, what comes before `\input sub`).
+const CASES: &[(&str, Option<&str>, &str)] = &[
     // a page shipped out with \synctex=0: SyncTeX is off, sub.tex has the
     // tag of the file that opens it
-    ("off", "\\shipout\\hbox{\\vrule}"),
+    ("off", None, "\\shipout\\hbox{\\vrule}"),
     // no page yet: sub.tex has the next number
-    ("no-page", ""),
+    ("no-page", None, ""),
     // the first page shipped out with \synctex=1 opens the .synctex file:
     // the numbering goes on
-    ("on", "\\synctex=1 \\shipout\\hbox{\\vrule}"),
+    ("on", None, "\\synctex=1 \\shipout\\hbox{\\vrule}"),
+    // -synctex=0: SyncTeX is off from the start, and no file has a tag
+    // (src/synctex.rs, `st_untag`), whatever \synctex is set to later
+    ("option-0", Some("-synctex=0"), ""),
+    (
+        "option-0-on",
+        Some("-synctex=0"),
+        "\\synctex=1 \\shipout\\hbox{\\vrule}",
+    ),
+    // -synctex=-1: every file is numbered; \synctex=0 at the first page
+    // still turns it off
+    ("option-1", Some("-synctex=-1"), "\\shipout\\hbox{\\vrule}"),
+    (
+        "option-1-off",
+        Some("-synctex=-1"),
+        "\\synctex=0 \\shipout\\hbox{\\vrule}",
+    ),
 ];
 
-fn run(bin: &Path, dir: &Path, ours: bool) -> Option<i32> {
+fn run(bin: &Path, option: Option<&str>, dir: &Path, ours: bool) -> Option<i32> {
     let mut c = Command::new(bin);
-    c.args(["-ini", "-interaction=nonstopmode", "t.tex"])
+    c.args(["-ini", "-interaction=nonstopmode"])
+        .args(option)
+        .arg("t.tex")
         .current_dir(dir)
         .env("SOURCE_DATE_EPOCH", "0")
         .env("FORCE_SOURCE_DATE", "1")
@@ -86,7 +104,7 @@ fn nodes_get_synctex_c_s_tag_after_synctex_is_off() {
     let theirs = texbin.join("pdftex");
     let base = common::fresh_dir("flashtex-synctex-node-tag");
     let mut failures = vec![];
-    for (name, before) in CASES {
+    for (name, option, before) in CASES {
         let (a, b) = (base.join(name).join("ours"), base.join(name).join("tex"));
         for d in [&a, &b] {
             std::fs::create_dir_all(d).unwrap();
@@ -98,7 +116,10 @@ fn nodes_get_synctex_c_s_tag_after_synctex_is_off() {
             )
             .unwrap();
         }
-        let r = (run(ours, &a, true), run(&theirs, &b, false));
+        let r = (
+            run(ours, *option, &a, true),
+            run(&theirs, *option, &b, false),
+        );
         if r.0 != r.1 {
             failures.push(format!("{name}: exit {:?} vs TeX Live's {:?}", r.0, r.1));
         }

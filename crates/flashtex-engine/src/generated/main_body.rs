@@ -20,7 +20,7 @@ impl Globals {
                 if (self.error_line > ssup_error_line) {
                     self.error_line = ssup_error_line;
                 }
-                // §1923
+                // §1937
                 self.interaction_option = self.web2c_interaction_option();
                 self.file_line_error_style_p = self.web2c_file_line_error_style_p();
                 self.halt_on_error_p = self.web2c_halt_on_error_p();
@@ -454,6 +454,9 @@ impl Globals {
             }
             // §1513
             self.history = spotless;
+            // §1923
+            self.synctex_init_command();
+            // §1513
             self.main_control();
             self.final_cleanup();
             self.close_files_and_terminate();

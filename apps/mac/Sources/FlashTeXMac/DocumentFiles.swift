@@ -171,6 +171,33 @@ final class DocumentFilesState {
         url.standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath()
     }
 
+    /// The project's root folder (the entry's), set by the model: a member
+    /// in a subfolder is served by the helper bound there, under its
+    /// project-relative path. Binding to each file's own folder left a
+    /// `.flashtex/project.lock` in every chapter folder saved in, and
+    /// restarted the helper whenever saves alternated between folders (#2761).
+    @ObservationIgnored var projectRootProvider: (() -> URL?)?
+
+    /// Where the helper is bound for `url` and the path it is named by
+    /// there: under `projectRoot` (both with symlinks resolved; the helper
+    /// refuses a symlinked component, so a file reached through one keeps
+    /// its own folder), else the file's own folder and its name.
+    static func binding(for url: URL, projectRoot: URL?) -> (root: URL, path: String) {
+        let dir = root(for: url)
+        let name = url.lastPathComponent
+        guard let projectRoot else { return (dir, name) }
+        let top = projectRoot.standardizedFileURL.resolvingSymlinksInPath()
+        guard dir.path != top.path else { return (top, name) }
+        let prefix = top.path.hasSuffix("/") ? top.path : top.path + "/"
+        guard dir.path.hasPrefix(prefix) else { return (dir, name) }
+        return (top, String(dir.path.dropFirst(prefix.count)) + "/" + name)
+    }
+
+    /// `url`'s binding under the current project.
+    func binding(for url: URL) -> (root: URL, path: String) {
+        Self.binding(for: url, projectRoot: projectRootProvider?())
+    }
+
     /// Every operation, a background save's too, first settles the
     /// background saves in flight (`settleBackgroundSaves`): a helper with an
     /// unanswered request is restarted, which would lose their replies. The
@@ -186,7 +213,7 @@ final class DocumentFilesState {
             backend = .direct(reason: reason)
             return .direct(reason)
         }
-        let root = Self.root(for: url)
+        let root = binding(for: url).root
         if let client {
             let sameBinary = client.executable == exe && client.arguments == args
             if client.isRunning, sameBinary, client.root == root, client.outstanding == 0 { return .client(client) }
@@ -275,8 +302,9 @@ final class DocumentFilesState {
             return .failed(reason)
         case .client(let client):
             let name = url.lastPathComponent
+            let path = binding(for: url).path
             let outcome: Outcome<ProjectFilesV1.Read> = roundTrip({ done in
-                client.send({ ProjectFilesV1.ReadRequest(id: $0, path: name) }, as: ProjectFilesV1.Read.self, completion: done)
+                client.send({ ProjectFilesV1.ReadRequest(id: $0, path: path) }, as: ProjectFilesV1.Read.self, completion: done)
             }, late: { [weak self] result in
                 self?.lateReplies.append("read \(name): \(Self.describe(result))")
                 self?.note("late reply to read \(name) arrived after \(String(format: "%.1f", self?.helperTimeout ?? 0)) s; ignored (buffer untouched)")
@@ -477,10 +505,10 @@ final class DocumentFilesState {
         case .unavailable(let reason):
             return .failed(reason)
         case .client(let client):
-            let name = url.lastPathComponent
+            let path = binding(for: url).path
             let sent = SourceDigest.sha256Hex(text)
             let outcome: Outcome<ProjectFilesV1.SaveOutcome> = roundTrip({ done in
-                client.send({ ProjectFilesV1.SaveRequest(id: $0, path: name, text: text, expected: expected.wire, force: force) },
+                client.send({ ProjectFilesV1.SaveRequest(id: $0, path: path, text: text, expected: expected.wire, force: force) },
                             as: ProjectFilesV1.SaveOutcome.self, completion: done)
             }, late: { [weak self] result in
                 self?.lateSaveReply(result, url: url, sent: sent, recordsState: recordsState, lateReceipt: lateReceipt)
@@ -686,6 +714,7 @@ final class DocumentFilesState {
             return
         }
         let name = url.lastPathComponent
+        let path = binding(for: url).path
         let job = BackgroundRequest<ProjectFilesV1.SaveOutcome>(url: url, isSave: true, timeout: helperTimeout) { [weak self] outcome, sent in
             // Always answered, so no caller awaiting it (a member's ⌘S) hangs.
             guard let self else { return completion(.failed("the window closed before the save of \(name) was answered")) }
@@ -696,7 +725,7 @@ final class DocumentFilesState {
         sendInBackground(job, client: client, prepare: {
             let expected = expectation()
             return (SourceDigest.sha256Hex(text),
-                    { ProjectFilesV1.SaveRequest(id: $0, path: name, text: text, expected: expected.wire, force: false) })
+                    { ProjectFilesV1.SaveRequest(id: $0, path: path, text: text, expected: expected.wire, force: false) })
         }, late: { [weak self] result, sent in
             guard let self else { return }
             lateSaveReply(result, url: url, sent: sent, recordsState: recordsState && applies(), lateReceipt: lateReceipt)
@@ -717,6 +746,7 @@ final class DocumentFilesState {
             return
         }
         let name = url.lastPathComponent
+        let path = binding(for: url).path
         let job = BackgroundRequest<ProjectFilesV1.Status>(url: url, isSave: false, timeout: helperTimeout) { [weak self] outcome, _ in
             // Always answered, so the awaiting probe never hangs.
             guard let self else { return completion(.failure(.init("the window closed before the status of \(name) was answered"))) }
@@ -732,7 +762,7 @@ final class DocumentFilesState {
         backgroundStatusesSent += 1
         sendInBackground(job, client: client, prepare: {
             let expected = baseline.map { SourceDigest.sha256Hex($0) }
-            return ("", { ProjectFilesV1.StatusRequest(id: $0, path: name, expectedSha256: expected) })
+            return ("", { ProjectFilesV1.StatusRequest(id: $0, path: path, expectedSha256: expected) })
         }, late: { [weak self] result, _ in
             self?.lateReplies.append("status \(name): \(Self.describe(result))")
             self?.note("late status reply for \(name) ignored")
@@ -791,8 +821,9 @@ final class DocumentFilesState {
         case .unavailable(let reason):
             result = .failure(.init(reason))
         case .client(let client):
+            let path = binding(for: url).path
             let outcome: Outcome<ProjectFilesV1.Status> = roundTrip({ done in
-                client.send({ ProjectFilesV1.StatusRequest(id: $0, path: name, expectedSha256: expectedSha256) },
+                client.send({ ProjectFilesV1.StatusRequest(id: $0, path: path, expectedSha256: expectedSha256) },
                             as: ProjectFilesV1.Status.self, completion: done)
             }, late: { [weak self] r in
                 self?.lateReplies.append("status \(name): \(Self.describe(r))")
@@ -953,6 +984,7 @@ extension ShellModel {
         if let existing = objc_getAssociatedObject(self, &Self.filesKey) as? DocumentFilesState { return existing }
         let state = DocumentFilesState()
         state.onBackgroundSavesDrained = { [weak self] in self?.rearmDeferredAutosave() }
+        state.projectRootProvider = { [weak self] in self?.project.projectRoot }
         objc_setAssociatedObject(self, &Self.filesKey, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         return state
     }

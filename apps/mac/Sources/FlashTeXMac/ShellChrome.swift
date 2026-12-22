@@ -59,6 +59,13 @@ final class ShellChrome {
     private(set) var listing: [ProjectDocument] = []
     private(set) var entryPath = "main.tex"
     private(set) var closure = ProjectDocuments.Closure(nodes: [], paths: [])
+    /// Which project `closure` was made for (`ProjectDocuments.closureKey`):
+    /// nil until the first one is made. A lookup of the include tree uses
+    /// `closure` only when this is its project's (ShellModel+UnopenedTree.swift).
+    @ObservationIgnored private(set) var closureKey: String?
+    /// Called after a closure made off the main thread was published
+    /// (ShellModel keeps its unopened-file cache warm with it).
+    @ObservationIgnored var onClosurePublished: (@MainActor () -> Void)?
     /// Package inputs from the manifest read (ProjectManifest.swift).
     private(set) var packageInputs: [ProjectManifest.Row] = []
 
@@ -156,6 +163,7 @@ final class ShellChrome {
                 closureJob &+= 1 // a job still running is superseded
                 closuresMadeOnMain += 1
                 set(\.closure, MainThreadProbe.time("chrome.closure") { model.project.discoverClosure() })
+                closureKey = ProjectDocuments.closureKey(root: model.project.projectRoot, entryPath: model.project.entryPath)
                 closureRevision = revision
             } else if closureRevision < 0 || documentSetChanged {
                 // The window opened, or a tab opened or closed (a click in
@@ -174,6 +182,7 @@ final class ShellChrome {
                     closureJob &+= 1
                     closuresMadeOnMain += 1
                     set(\.closure, MainThreadProbe.time("chrome.closure") { model.project.discoverClosure() })
+                    closureKey = ProjectDocuments.closureKey(root: model.project.projectRoot, entryPath: model.project.entryPath)
                 }
                 closureRevision = revision
             } else {
@@ -214,6 +223,7 @@ final class ShellChrome {
         let job = closureJob
         let inputs = model.project.closureInputs()
         let weakSelf = ShellChromeWeakRef(self)
+        let key: String = ProjectDocuments.closureKey(root: inputs.root, entryPath: inputs.entryPath)
         Self.closureQueue.async {
             let closure = ProjectDocuments.discoverClosure(inputs)
             RunLoop.main.perform(inModes: [.common]) {
@@ -221,6 +231,8 @@ final class ShellChrome {
                     guard let chrome = weakSelf.value, chrome.closureJob == job else { return }
                     chrome.closuresMadeOffMain += 1
                     if chrome.closure != closure { chrome.closure = closure }
+                    chrome.closureKey = key
+                    chrome.onClosurePublished?()
                 }
             }
             CFRunLoopWakeUp(CFRunLoopGetMain())

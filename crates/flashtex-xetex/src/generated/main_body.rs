@@ -432,6 +432,9 @@ impl Globals {
             }
             // §1386
             self.history = spotless;
+            // §1736
+            self.synctex_init_command();
+            // §1386
             self.main_control();
             self.final_cleanup();
             self.close_files_and_terminate();

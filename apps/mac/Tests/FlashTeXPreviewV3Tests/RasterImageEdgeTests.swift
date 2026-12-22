@@ -153,6 +153,86 @@ final class RasterImageEdgeTests: XCTestCase {
         }
     }
 
+    /// A photo-sized JPEG drawn at a tenth of its pixels and less, as a
+    /// paper's figure is (arXiv 2202.02104's 1820 × 975 photos in a 169 bp
+    /// column: every pixel of each was up to 186 levels off at 1 px/pt).
+    /// Core Graphics decodes the PDF's DCTDecode stream at a reduced size
+    /// there, which drawing decoded samples does not reproduce at any
+    /// interpolation quality; the renderer draws the same XObject instead.
+    func testPhotoJPEGDrawnAtATenthMatchesThePDF() throws {
+        let w = 1820, h = 975
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        var seed: UInt32 = 7
+        for y in 0 ..< h { for x in 0 ..< w {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let i = (y * w + x) * 4, n = UInt8(truncatingIfNeeded: seed >> 24)
+            px[i] = UInt8(truncatingIfNeeded: x * 7 + y) ^ n; px[i + 1] = UInt8(truncatingIfNeeded: (x ^ y) * 3); px[i + 2] = n
+            px[i + 3] = 255
+        } }
+        let src = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                          provider: CGDataProvider(data: Data(px) as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("dl3-photo-\(ProcessInfo.processInfo.processIdentifier).jpg")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, src, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        let info = try DL3JSON.parse(Array(#"{"id":1,"key":"p","type":"jpeg","file":"\#(url.path)","width":1820,"height":975}"#.utf8))
+        let jpeg = try XCTUnwrap(CGImage(jpegDataProviderSource: CGDataProvider(url: url as CFURL)!, decode: nil,
+                                         shouldInterpolate: false, intent: .defaultIntent))
+        for m in [CGAffineTransform(a: 168.8414, b: 0, c: 0, d: 90.45075, tx: 53.292, ty: 47.546),
+                  CGAffineTransform(a: 0, b: 120.25, c: -64.4, d: 0, tx: 300.3, ty: 20.7)] {
+            let data = NSMutableData()
+            var box = CGRect(origin: .zero, size: Self.pageSize)
+            let ctx = CGContext(consumer: CGDataConsumer(data: data as CFMutableData)!, mediaBox: &box, nil)!
+            ctx.beginPDFPage(nil)
+            ctx.concatenate(m)
+            ctx.draw(jpeg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            ctx.endPDFPage()
+            ctx.closePDF()
+            XCTAssertNotNil((data as Data).range(of: Data("DCTDecode".utf8)), "the reference PDF holds the JPEG as DCTDecode")
+            let pdfPage = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!)?.page(at: 1))
+            var page = DL3Page(kind: .page, index: 0)
+            page.box = [0, 0, Self.pageSize.width, Self.pageSize.height]
+            page.matrices = [DL3Matrix(a: m.a, b: m.b, c: m.c, d: m.d, e: m.tx, f: m.ty)]
+            page.items = [.image(id: 1, matrix: 1)]
+            let image = try DL3RenderImage.load(info).get()
+            let mine = DL3PreparedPage(page: page, fonts: [:], images: [1: image])
+            for s in [1.0, 2.0, 2.860804497912274, 4.0] {
+                let a = try XCTUnwrap(DL3Renderer.rasterize(mine, scale: s))
+                let b = try XCTUnwrap(DL3Renderer.rasterize(pdfPage: pdfPage, scale: s))
+                let d = DL3Parity.diff(DL3Parity.rgba(a), DL3Parity.rgba(b))
+                XCTAssertEqual(d.pixels, 0, "photo JPEG \(m) at \(s) px/pt: \(d.pixels) px differ (max delta \(d.maxDelta))")
+            }
+        }
+    }
+
+    /// A JPEG the Unicode host sends with a `color_space` (xdvipdfmx's
+    /// ICCBased for a JPEG with an ICC profile) keeps the sample path, drawn
+    /// in that space; only one without it is drawn from its own DCTDecode XObject.
+    func testJPEGWithColorSpaceKeepsTheSamplePath() throws {
+        let w = 16, h = 8
+        let px = [UInt8](repeating: 128, count: w * h * 4)
+        let src = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                          provider: CGDataProvider(data: Data(px) as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("dl3-icc-\(ProcessInfo.processInfo.processIdentifier).jpg")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, src, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        for type in ["jpeg", "jpg"] {
+            let plain = try DL3JSON.parse(Array(#"{"id":1,"key":"p","type":"\#(type)","file":"\#(url.path)","width":16,"height":8}"#.utf8))
+            guard case .image = try DL3RenderImage.load(plain).get().payload else {
+                return XCTFail("\(type) without color_space: not drawn from its DCTDecode XObject")
+            }
+            let icc = try DL3JSON.parse(Array(#"{"id":1,"key":"q","type":"\#(type)","file":"\#(url.path)","width":16,"height":8,"color_space":{"type":"icc"}}"#.utf8))
+            if case .image = try DL3RenderImage.load(icc).get().payload {
+                XCTFail("\(type) with color_space drawn from its DCTDecode XObject, in a Device space")
+            }
+        }
+    }
+
     func testAxisAlignedTransforms() {
         XCTAssertTrue(DL3Renderer.axisAligned(CGAffineTransform(a: 2, b: 0, c: 0, d: -2, tx: 3, ty: 4)))
         XCTAssertTrue(DL3Renderer.axisAligned(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 0, ty: 0)))

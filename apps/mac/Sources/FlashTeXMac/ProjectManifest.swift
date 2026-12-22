@@ -142,6 +142,8 @@ final class ProjectManifest {
     @ObservationIgnored var reader: ((URL, String) -> Result<ProjectFilesV1.Manifest, Failure>)?
     @ObservationIgnored private unowned let model: ShellModel
     @ObservationIgnored private let watcher = DocumentWatcher()
+    /// The window closed (#2717): flashtex.toml is not watched any more.
+    func stopWatching() { watcher.stop() }
 
     init(model: ShellModel) {
         self.model = model

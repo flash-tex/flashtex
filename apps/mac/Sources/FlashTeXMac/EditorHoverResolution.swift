@@ -29,6 +29,11 @@ extension EditorIntelligence {
         /// Whether `fileExists` can answer at all (there is a project root).
         /// False keeps `\includegraphics` hover silent about existence.
         var canProbeFiles = false
+        /// The include tree's files that are not open, read from disk only
+        /// when a `\ref` key is in none of the open documents (#2741):
+        /// the hover then names the label in an unopened chapter rather
+        /// than claiming it does not exist.
+        var unopenedDocuments: () -> [Document] = { [] }
 
         struct Document: Equatable {
             var path: String
@@ -73,6 +78,12 @@ extension EditorIntelligence {
     static func labelTarget(forKey key: String, in text: String, context: HoverContext = .init()) -> LabelTarget? {
         if let here = labelTarget(forKey: key, inDocument: text) { return here }
         for doc in context.otherDocuments {
+            if var found = labelTarget(forKey: key, inDocument: doc.text) {
+                found.path = doc.path
+                return found
+            }
+        }
+        for doc in context.unopenedDocuments() {
             if var found = labelTarget(forKey: key, inDocument: doc.text) {
                 found.path = doc.path
                 return found

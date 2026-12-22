@@ -26,6 +26,7 @@
 // with the change file crates/flashtex-xetex/changes/regtrack.ch
 // with the change file crates/flashtex-xetex/changes/history.ch
 // with the change file crates/flashtex-xetex/changes/undefined.ch
+// with the change file crates/flashtex-xetex/changes/synctex-rec.ch
 // with the change file crates/flashtex-xetex/changes/throughput.ch
 // with the change file crates/flashtex-xetex/changes/diagnostics.ch.
 // Regenerate with the command in tools/web2rust/README.md.

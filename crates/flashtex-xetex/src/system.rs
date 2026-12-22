@@ -994,13 +994,15 @@ pub const HELP: &str = r#"Usage: xetex [OPTION]... [TEXNAME[.tex]] [COMMANDS]
 -recorder               enable filename recorder
 [-no]-shell-escape      disable/enable \write18{SHELL COMMAND}
 -shell-restricted       enable restricted \write18
+-synctex=NUMBER         generate SyncTeX data for previewers according to
+                          bits of NUMBER (`man synctex' for details)
 -translate-file=TCXNAME (ignored)
 -8bit                   make all characters printable, don't use ^^X sequences
 -help                   display this help and exit
 -version                output version information and exit
 
 Not implemented by this engine yet: -kpathsea-debug, -mktex, -no-mktex,
--mltex, -src-specials, -synctex.
+-mltex, -src-specials.
 "#;
 
 /// XeTeX's command line for the pdfTeX engine's parser

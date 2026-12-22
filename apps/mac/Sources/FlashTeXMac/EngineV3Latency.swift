@@ -4,7 +4,7 @@ import os
 /// Keystroke → pixels for the engine-v3 preview, by stage.
 ///
 /// A sample runs from the keystroke to the Core Animation commit of the
-/// first page its compile changed (and on to the display link's next frame,
+/// first page on screen its compile changed (and on to the display link's next frame,
 /// `vsyncNs`, the frame that shows it). Every stage boundary is also an
 /// os_signpost event (subsystem `tech.jay3332.flashtex.mac`, category
 /// `EngineV3Latency`; the interval `keystroke-to-pixels` spans send → commit),
@@ -15,7 +15,7 @@ import os
 ///   edit     the change reached the engine-v3 hook: the editor's text
 ///            storage (fast path) or `ShellModel.updateActiveText`
 ///   sent     the COMPILE was written to the socket
-///   read     the first changed PAGE frame was read off the socket (reader thread)
+///   read     the PAGE frame the sample ends on was read off the socket (reader thread)
 ///   decoded  … decoded
 ///   prepared … its resources resolved
 ///   raster0/raster1  its bitmap drawn (reader thread, when on screen)
@@ -72,7 +72,12 @@ final class EngineV3Latency {
     private(set) var unchanged = 0
     private var painted: Set<Int> = []
     private var expected: Set<Int> = []
-    /// Keystrokes whose first changed page was not on screen.
+    /// Changed pages of a compile that went to the screen and are not
+    /// committed yet (drawn on a queue, or waiting for the drain's layout).
+    private var headed: [Int: Int] = [:]
+    /// Compiles done (not cancelled) whose changed pages are still on their way.
+    private var finished: Set<Int> = []
+    /// Keystrokes whose compile changed no page on screen.
     private(set) var offscreenCount = 0
     private var awaitingVsync: [Int] = [] // indexes into samples
     /// Presented times that arrived before their commit's sample, by commit time.
@@ -95,7 +100,8 @@ final class EngineV3Latency {
         Self.signposter.emitEvent("sent", "compile \(compile)")
     }
 
-    /// The first changed page of `compile` reached the main thread.
+    /// A changed page of `compile` reached the main thread (timed: the first, or the first after
+    /// pages off screen).
     func pageOnMain(compile: Int, timing: PageTiming, at ns: UInt64) {
         expected.insert(compile)
         var c = compiles[compile] ?? Compile()
@@ -105,18 +111,43 @@ final class EngineV3Latency {
         Self.signposter.emitEvent("page-on-main", "compile \(compile)")
     }
 
-    func offscreen(compile: Int) {
+    /// A changed page of `compile` is on its way to the screen: its commit
+    /// (`committed`) ends the sample.
+    func headedOnScreen(compile: Int) {
         guard expected.contains(compile), !painted.contains(compile) else { return }
+        headed[compile, default: 0] += 1
+    }
+
+    /// A changed page of `compile` is not on screen (`retracted`: one that
+    /// `headedOnScreen` reported, laid out off screen after all). The
+    /// compile's keys still wait: a later page of the same compile may be on
+    /// screen. An edit's own page comes after the earlier pages a reflow or
+    /// a convergence pass changed, and a compile cancelled by the next key
+    /// leaves its keys to the compile that paints them. They count as off
+    /// screen only once the compile is done with nothing on its way (`done`).
+    func offscreen(compile: Int, retracted: Bool = false) {
+        guard expected.contains(compile), !painted.contains(compile) else { return }
+        if retracted, let n = headed[compile] { headed[compile] = n > 1 ? n - 1 : nil }
+        // The stages (read … main) are timed on the page the sample ends on: the next changed page.
+        if !retracted, headed[compile] == nil { compiles[compile]?.page = nil; compiles[compile]?.mainNs = nil }
+        if finished.contains(compile), headed[compile] == nil { dropOffscreen(compile) }
+    }
+
+    private func dropOffscreen(_ compile: Int) {
         painted.insert(compile)
+        finished.remove(compile)
+        headed[compile] = nil
         offscreenCount += pending.filter { $0.compile <= compile }.count
         pending.removeAll { $0.compile <= compile }
         endInterval(compile)
     }
 
-    /// The first changed page of `compile` was committed.
+    /// The first changed page of `compile` on screen was committed.
     func committed(compile: Int, page: Int, at ns: UInt64, installNs: UInt64? = nil) {
         guard !painted.contains(compile) else { return }
         painted.insert(compile)
+        finished.remove(compile)
+        headed[compile] = nil
         Self.signposter.emitEvent("commit", "compile \(compile) page \(page)")
         endInterval(compile)
         let c = compiles[compile]
@@ -157,11 +188,12 @@ final class EngineV3Latency {
     static let compileWindow = 256
 
     /// Per-compile entries held (tests: stays bounded).
-    var heldCompileEntries: Int { compiles.count + painted.count + expected.count + pending.count }
+    var heldCompileEntries: Int { compiles.count + painted.count + expected.count + pending.count + headed.count + finished.count }
 
     private func prune(newest: Int) {
         let limit = 2 * Self.compileWindow
-        guard compiles.count > limit || painted.count > limit || expected.count > limit || pending.count > limit else { return }
+        guard compiles.count > limit || painted.count > limit || expected.count > limit || pending.count > limit
+            || headed.count > limit || finished.count > limit else { return }
         let floor = newest - Self.compileWindow
         for (id, c) in compiles where id < floor {
             if let s = c.interval { Self.signposter.endInterval("keystroke-to-pixels", s) }
@@ -169,6 +201,8 @@ final class EngineV3Latency {
         compiles = compiles.filter { $0.key >= floor }
         painted = painted.filter { $0 >= floor }
         expected = expected.filter { $0 >= floor }
+        headed = headed.filter { $0.key >= floor }
+        finished = finished.filter { $0 >= floor }
         pending.removeAll { $0.compile < floor } // never painted, and now never will be
     }
 
@@ -186,7 +220,14 @@ final class EngineV3Latency {
             compiles[compile, default: Compile()].hostFirstPageMs = hostFirstPageMs
             for i in samples.indices where samples[i].compile == compile { samples[i].hostFirstPageMs = hostFirstPageMs }
         }
-        guard !cancelled, !expected.contains(compile) else { return }
+        guard !cancelled else { return }
+        if expected.contains(compile) {
+            // Every changed page has reached main (DONE follows them): none
+            // on its way to the screen means none was on screen.
+            guard !painted.contains(compile) else { return }
+            if headed[compile] == nil { dropOffscreen(compile) } else { finished.insert(compile) }
+            return
+        }
         // This compile (and any it superseded) changed no page.
         unchanged += pending.filter { $0.compile <= compile }.count
         pending.removeAll { $0.compile <= compile }
@@ -203,6 +244,7 @@ final class EngineV3Latency {
     var pendingCount: Int { pending.count }
     func reset() {
         compiles = [:]; pending = []; samples = []; unchanged = 0; painted = []; expected = []; offscreenCount = 0; awaitingVsync = []; earlyPresented = [:]
+        headed = [:]; finished = []
     }
 
     /// Medians and p95 of every stage over the samples.

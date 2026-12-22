@@ -1,5 +1,5 @@
-% changes/synctex.ch -- SyncTeX's memory layout and the \synctex parameter,
-% without SyncTeX's output.
+% changes/synctex.ch -- SyncTeX: its memory layout, the \synctex parameter
+% and the calls that write the .synctex file.
 %
 % TeX Live's pdfTeX includes SyncTeX: pdftexdir/am/pdftex.am applies
 % |pdftex_ch_synctex| (synctexdir/am/synctex.am), that is synctex-def.ch0,
@@ -18,20 +18,28 @@
 % words held before, which \showbox prints. So the node sizes, the copies of
 % the source-position words and the values |get_node| writes into them are
 % re-specified here, hunk for hunk as those files make them (each change
-% names its origin). What SyncTeX does with them -- the .synctex file
-% synctex.c writes as pages ship out, through the recording calls of
-% synctex-rec.ch0, synctex-rec.ch1, synctex-e-rec.ch0 and synctex-pdf-rec.ch2
-% -- is not here: those calls read |mem| and never write it, and `-synctex`
-% is refused. synctex.c's |synctexstartinput| without a `-synctex` option is
-% this file's ``Prepare new file'' section: it numbers the files \TeX\ opens
-% with |start_input| 1, 2, ..., and that number is the file's tag (synctex.c
-% gives tag 0 after $2^{32}-1$ files; this counter does not get there).
-% synctex.c stops numbering once SyncTeX is off, which it is from the first
-% page or form shipped out with \synctex=0: the files opened after that keep
-% the tag of the level that opens them, and |get_node| writes that tag into
-% the nodes made while they are read (|synctex_node_tag|). The line-shift
-% journal (changes/lineshift.ch) goes on telling the files apart by
-% |synctex_tag|, which keeps numbering them all.
+% names its origin).
+%
+% So are the recording calls of synctex-rec.ch0, synctex-rec.ch1,
+% synctex-e-rec.ch0 and synctex-pdf-rec.ch2, at the same places: the file
+% opened, the start and end of each sheet (|dvi_ship_out|, and
+% |pdf_ship_out| for a page or a form), each box |hlist_out|, |vlist_out|,
+% |pdf_hlist_out| and |pdf_vlist_out| output, void or not, the point after
+% each run of characters, each kern, math node, rule and glue of an hlist, a
+% form used (|out_form|), and the end of the run. They call the controller,
+% synctex.c, ported as src/synctex.rs; it reads |mem| and writes only
+% \synctex (and, once it is off for a reason this file does not see, a file's
+% |synctex_node_tag|, its counter and |synctex_state|). This file's ``Prepare
+% new file'' section numbers the files \TeX\ opens with |start_input| 1, 2,
+% ..., as synctex.c's |synctexstartinput| does, and that number is the file's
+% tag (synctex.c gives tag 0 after $2^{32}-1$ files; this counter does not get
+% there). synctex.c stops numbering once SyncTeX is off, which it is from the
+% first page or form shipped out with \synctex=0, or from the start under
+% `-synctex=0`: the files opened after that keep the tag of the level that
+% opens them, and |get_node| writes that tag into the nodes made while they
+% are read (|synctex_node_tag|). The line-shift journal (changes/lineshift.ch)
+% goes on telling the files apart by |synctex_tag|, which keeps numbering them
+% all.
 %
 % GPL-2.0-or-later, like the rest of crates/flashtex-engine.
 
@@ -185,15 +193,92 @@ name:=0; {|terminal_input| is now |true|}
 end;
 @y
 @<Prepare new file {\sl Sync\TeX} information@>;
+synctex_start_input; {give control to the {\sl Sync\TeX} controller}
 @<Read the first line of the new file@>;
 end;
 @z
 
-@x pdftex.web l.14997 - synctex-rec.ch0: a DVI page is a sheet (|synctexsheet|)
+@x pdftex.web l.14647 - synctex-rec.ch0: hlist_out records the box it outputs
+while p<>null do @<Output node |p| for |hlist_out| and move to the next node,
+  maintaining the condition |cur_v=base_line|@>;
+@y
+@<Start hlist {\sl Sync\TeX} information record@>;
+while p<>null do @<Output node |p| for |hlist_out| and move to the next node,
+  maintaining the condition |cur_v=base_line|@>;
+@<Finish hlist {\sl Sync\TeX} information record@>;
+@z
+
+@x pdftex.web l.14671 - synctex-rec.ch0: the point after a run of characters
+  until not is_char_node(p);
+@y
+  until not is_char_node(p);
+  @<Record current point {\sl Sync\TeX} information@>;
+@z
+
+@x pdftex.web l.14695 - synctex-e-rec.ch0, synctex-pdf-rec.ch2: kern and math nodes
+margin_kern_node,
+kern_node:cur_h:=cur_h+width(p);
+math_node: @<Handle a math node in |hlist_out|@>;
+@y
+margin_kern_node:cur_h:=cur_h+width(p);
+kern_node: begin
+  @<Record |kern_node| {\sl Sync\TeX} information@>;
+  cur_h:=cur_h+width(p);
+end;
+math_node: begin
+  @<Record |math_node| {\sl Sync\TeX} information@>;
+  @<Handle a math node in |hlist_out|@>;
+end;
+@z
+
+@x pdftex.web l.14704 - synctex-rec.ch0: rules and glue
+move_past: cur_h:=cur_h+rule_wd;
+@y
+move_past: begin
+  cur_h:=cur_h+rule_wd;
+  @<Record horizontal |rule_node| or |glue_node| {\sl Sync\TeX} information@>;
+end;
+@z
+
+@x pdftex.web l.14709 - synctex-rec.ch0: a void box in an hlist
+if list_ptr(p)=null then cur_h:=cur_h+width(p)
+@y
+if list_ptr(p)=null then begin
+  @<Record void list {\sl Sync\TeX} information@>;
+  cur_h:=cur_h+width(p);
+end
+@z
+
+@x pdftex.web l.14855 - synctex-rec.ch0, synctex-rec.ch1: vlist_out records the box it outputs
+save_loc:=dvi_offset+dvi_ptr; left_edge:=cur_h; cur_v:=cur_v-height(this_box);
+top_edge:=cur_v;
+while p<>null do @<Output node |p| for |vlist_out| and move to the next node,
+  maintaining the condition |cur_h=left_edge|@>;
+@y
+save_loc:=dvi_offset+dvi_ptr; left_edge:=cur_h;
+@<Start vlist {\sl Sync\TeX} information record@>;
+cur_v:=cur_v-height(this_box);
+top_edge:=cur_v;
+while p<>null do @<Output node |p| for |vlist_out| and move to the next node,
+  maintaining the condition |cur_h=left_edge|@>;
+@<Finish vlist {\sl Sync\TeX} information record@>;
+@z
+
+@x pdftex.web l.14892 - synctex-rec.ch1: a void box in a vlist, at its baseline
+if list_ptr(p)=null then cur_v:=cur_v+height(p)+depth(p)
+@y
+if list_ptr(p)=null then begin
+  cur_v:=cur_v+height(p);
+  @<Record void list {\sl Sync\TeX} information@>;
+  cur_v:=cur_v+depth(p);
+end
+@z
+
+@x pdftex.web l.14997 - synctex-rec.ch0: a DVI page is a sheet
 @!old_setting:0..max_selector; {saved |selector| setting}
 @y
 @!old_setting:0..max_selector; {saved |selector| setting}
-begin synctex_note_sheet;
+begin synctex_note_sheet; @<Start sheet {\sl Sync\TeX} information record@>;
 @z
 
 @x pdftex.web l.15021 - synctex-rec.ch0
@@ -202,14 +287,101 @@ end;
 @y
 @<Flush the box from memory, showing statistics if requested@>;
 end;
+@<Finish sheet {\sl Sync\TeX} information record@>;
 end;
+@z
+
+@x pdftex.web l.18784 - synctex-pdf-rec.ch2: pdf_hlist_out records the box it outputs
+while p<>null do
+    @<Output node |p| for |pdf_hlist_out| and move to the next node,
+    maintaining the condition |cur_v=base_line|@>;
+@y
+@<Start hlist {\sl Sync\TeX} information record@>;
+while p<>null do
+    @<Output node |p| for |pdf_hlist_out| and move to the next node,
+    maintaining the condition |cur_v=base_line|@>;
+@<Finish hlist {\sl Sync\TeX} information record@>;
+@z
+
+@x pdftex.web l.18809 - synctex-pdf-rec.ch2
+  until not is_char_node(p);
+@y
+  until not is_char_node(p);
+  @<Record current point {\sl Sync\TeX} information@>;
+@z
+
+@x pdftex.web l.18822 - synctex-pdf-rec.ch2
+margin_kern_node,
+kern_node:cur_h:=cur_h+width(p);
+math_node: @<Handle a math node in |hlist_out|@>;
+@y
+margin_kern_node:cur_h:=cur_h+width(p);
+kern_node: begin
+  @<Record |kern_node| {\sl Sync\TeX} information@>;
+  cur_h:=cur_h+width(p);
+end;
+math_node: begin
+  @<Record |math_node| {\sl Sync\TeX} information@>;
+  @<Handle a math node in |hlist_out|@>;
+end;
+@z
+
+@x pdftex.web l.18831 - synctex-pdf-rec.ch2
+move_past: cur_h:=cur_h+rule_wd;
+@y
+move_past: begin
+  cur_h:=cur_h+rule_wd;
+  @<Record horizontal |rule_node| or |glue_node| {\sl Sync\TeX} information@>;
+end;
+@z
+
+@x pdftex.web l.18836 - synctex-pdf-rec.ch2
+if list_ptr(p)=null then cur_h:=cur_h+width(p)
+@y
+if list_ptr(p)=null then
+  begin
+    @<Record void list {\sl Sync\TeX} information@>;
+    cur_h:=cur_h+width(p);
+  end
+@z
+
+@x pdftex.web l.18935 - synctex-pdf-rec.ch2: pdf_vlist_out records the box it outputs
+left_edge:=cur_h; cur_v:=cur_v-height(this_box); top_edge:=cur_v;
+@y
+left_edge:=cur_h;
+@<Start vlist {\sl Sync\TeX} information record@>;
+cur_v:=cur_v-height(this_box); top_edge:=cur_v;
+@z
+
+@x pdftex.web l.18937 - synctex-pdf-rec.ch2
+while p<>null do
+    @<Output node |p| for |pdf_vlist_out| and move to the next node,
+    maintaining the condition |cur_h=left_edge|@>;
+@y
+while p<>null do
+    @<Output node |p| for |pdf_vlist_out| and move to the next node,
+    maintaining the condition |cur_h=left_edge|@>;
+@<Finish vlist {\sl Sync\TeX} information record@>;
+@z
+
+@x pdftex.web l.18972 - synctex-pdf-rec.ch2
+if list_ptr(p)=null then cur_v:=cur_v+height(p)+depth(p)
+@y
+if list_ptr(p)=null then begin
+  cur_v:=cur_v+height(p);
+  @<Record void list {\sl Sync\TeX} information@>;
+  cur_v:=cur_v+depth(p);
+end
 @z
 
 @x pdftex.web l.19144 - synctex-pdf-rec.ch2: a PDF page is a sheet, a form a nested one
 @<(\pdfTeX) Ship box |p| out@>;
 @y
 synctex_note_sheet; {|synctexsheet| or |synctexpdfxform|}
+pdf_output_value:=pdf_output; {{\sl Sync\TeX}: we assume that |pdf_output| is properly set up}
+if shipping_page then synctex_sheet(mag) @+else synctex_pdfxform(p);
 @<(\pdfTeX) Ship box |p| out@>;
+if shipping_page then synctex_teehs @+else synctex_mrofxfdp;
 @z
 
 @x pdftex.web l.22327 - synctex-mem.ch0: the italic correction is a kern
@@ -223,6 +395,38 @@ synctex_note_sheet; {|synctexsheet| or |synctexpdfxform|}
 @y
   begin link(t):=new_kern(w); t:=link(t); w:=0;
     sync_tag(t+medium_node_size):=0; {{\sl Sync\TeX}: do nothing, it is too late}
+@z
+
+@x pdftex.web l.33402 - synctex-mem.ch0: the controller reads the command line
+history:=spotless; {ready to go!}
+@y
+history:=spotless; {ready to go!}
+@<Initialize synctex primitive@>
+@z
+
+@x pdftex.web l.33438 - synctex-pdf-rec.ch2: no PDF file, no .synctex file
+        remove_pdffile;
+@y
+        remove_pdffile;
+		synctex_abort(log_opened);
+@z
+
+@x pdftex.web l.33465 - synctex-rec.ch0: the controller closes its file
+if log_opened then
+  begin wlog_cr; a_close(log_file); selector:=selector-2;
+@y
+@<Close {\sl Sync\TeX} file and write status@>;
+if log_opened then
+  begin wlog_cr; a_close(log_file); selector:=selector-2;
+@z
+
+@x pdftex.web l.36754 - synctex-pdf-rec.ch2: a form used
+procedure out_form(p: pointer);
+begin
+@y
+procedure out_form(p: pointer);
+begin
+  synctex_pdfrefxform(pdf_xform_objnum(p));
 @z
 
 @x pdftex.web l.38055 - synctex-e-rec.ch0
@@ -358,7 +562,9 @@ was called from, and the count stops. That tag, |synctex_node_tag|, is what
 freed, and a \.{\\pdfdest} made there reads them under a
 \.{\\pdfsetmatrix} (|set_rect_dimens|). |synctex_tag| numbers every file
 (the line-shift journal tells them apart by it, changes/lineshift.ch); the
-two are the same until SyncTeX is off.
+two are the same until SyncTeX is off. Under \.{-synctex=0}, or after a file
+it could not write, the controller is off without this state: at the next file
+it takes the number back and sets |synctex_state| (|synctex_start_input|).
 
 @d synctex_unknown=0 {no page or form shipped out yet}
 @d synctex_on=1 {the first one was shipped out with \.{\\synctex} not 0}
@@ -374,6 +580,7 @@ two are the same until SyncTeX is off.
 
 @ @<Set init...@>=
 synctex_tag_counter:=0; synctex_node_counter:=0; synctex_state:=synctex_unknown;
+synctex_reset; {a new run: the controller forgets the last one}
 
 @ @<Prepare new file {\sl Sync\TeX} information@>=
 begin incr(synctex_tag_counter); synctex_tag:=synctex_tag_counter;
@@ -397,6 +604,89 @@ do_nothing
 @ @<Copy the medium sized node {\sl Sync\TeX} information@>=
 sync_tag(r+medium_node_size):=sync_tag(p+medium_node_size);
 sync_line(r+medium_node_size):=sync_line(p+medium_node_size)
+
+@ The {\sl Sync\TeX} controller, synctex.c, is \.{src/synctex.rs}. It is
+told about the run at the points TeX Live's synctex-*.ch files tell it
+(synctex-mem.ch0, synctex-rec.ch0, synctex-rec.ch1, synctex-e-rec.ch0 and
+synctex-pdf-rec.ch2): the file opened, the sheet (page or form) shipped
+out, each box, the point after each run of characters, each kern, math
+node, rule and glue of an hlist, and the end of the run. None of the
+routines changes a variable of \TeX's except |synctex_init_command|, which
+gives \.{\\synctex} the command line's value, and |synctex_start_input|,
+which takes |synctex_node_tag| back when the controller is off and
+|synctex_state| does not say so yet (synctex.c gives no tag then).
+
+@<Declare the routines of pdf\TeX's C parts@>=
+{\.{src/synctex.rs}}
+procedure synctex_reset; external;
+procedure synctex_init_command; external;
+procedure synctex_start_input; external;
+procedure synctex_terminate(@!lo:boolean); external;
+procedure synctex_abort(@!lo:boolean); external;
+procedure synctex_sheet(@!m:integer); external;
+procedure synctex_teehs; external;
+procedure synctex_pdfxform(@!q:pointer); external;
+procedure synctex_mrofxfdp; external;
+procedure synctex_pdfrefxform(@!objnum:integer); external;
+procedure synctex_vlist(@!b:pointer); external;
+procedure synctex_tsilv(@!b:pointer); external;
+procedure synctex_void_vlist(@!q,@!b:pointer); external;
+procedure synctex_hlist(@!b:pointer); external;
+procedure synctex_tsilh(@!b:pointer); external;
+procedure synctex_void_hlist(@!q,@!b:pointer); external;
+procedure synctex_math(@!q,@!b:pointer); external;
+procedure synctex_horizontal_rule_or_glue(@!q,@!b:pointer); external;
+procedure synctex_kern(@!q,@!b:pointer); external;
+procedure synctex_current; external;
+
+@ synctex-mem.ch0: the controller reads the command line once \TeX\ is
+ready to go (or at the first file opened, whichever comes first).
+
+@<Initialize synctex primitive@>=
+synctex_init_command;
+
+@ synctex-rec.ch0's messages.
+
+@<Close {\sl Sync\TeX} file and write status@>=
+synctex_terminate(log_opened); {let the {\sl Sync\TeX} controller close its files}
+
+@ @<Start sheet {\sl Sync\TeX} information record@>=
+synctex_sheet(mag);
+
+@ @<Finish sheet {\sl Sync\TeX} information record@>=
+synctex_teehs;
+
+@ @<Start vlist {\sl Sync\TeX} information record@>=
+synctex_vlist(this_box);
+
+@ @<Finish vlist {\sl Sync\TeX} information record@>=
+synctex_tsilv(this_box);
+
+@ @<Start hlist {\sl Sync\TeX} information record@>=
+synctex_hlist(this_box);
+
+@ @<Finish hlist {\sl Sync\TeX} information record@>=
+synctex_tsilh(this_box);
+
+@ @<Record void list {\sl Sync\TeX} information@>=
+  if type(p)=vlist_node then begin
+      synctex_void_vlist(p,this_box);
+    end
+  else begin
+      synctex_void_hlist(p,this_box);
+    end;
+
+@ @<Record current point {\sl Sync\TeX} information@>=
+synctex_current;
+
+@ @<Record horizontal |rule_node| or |glue_node| {\sl Sync\TeX} information@>=
+synctex_horizontal_rule_or_glue(p,this_box);
+
+@ @<Record |kern_node| {\sl Sync\TeX} information@>=
+synctex_kern(p,this_box);
+
+@ @<Record |math_node| {\sl Sync\TeX} information@>=
+synctex_math(p,this_box);
 
 @* \[55] Index.
 @z
