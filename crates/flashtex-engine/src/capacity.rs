@@ -151,11 +151,28 @@ impl Globals {
     /// may have been cut short: it wrote an array's last place, came within
     /// the slack of the pool's or the string table's top, or moved `first`.
     pub(crate) fn cap_need(&self, p: &Probe) -> Option<Need> {
-        if self.first != p.first {
+        self.cap_need_in(p, false)
+    }
+
+    /// [`Globals::cap_need`] of a BOX-MEMO span (BOX-MEMO.md §19), which
+    /// reads its file's next lines into the buffer at its file level's
+    /// `start` and so moves `first`: its lines are in its key, and the
+    /// buffer's high mark it reaches (`max_buf_stack`, which §374's names
+    /// raise too) is compared at each offer (`SpanEnd::max_buf0`), so its
+    /// buffer is measured there; the pool and the string table here.
+    pub(crate) fn cap_need_span(&self, p: &Probe) -> Option<Need> {
+        self.cap_need_in(p, self.first != p.first)
+    }
+
+    fn cap_need_in(&self, p: &Probe, lines_read: bool) -> Option<Need> {
+        if self.first != p.first && !lines_read {
             return None;
         }
         let mut n = [0i32; 3];
         for (a, (lo, top)) in p.spans().into_iter().enumerate() {
+            if a == 0 && lines_read {
+                continue;
+            }
             // (the first marker still there: the call wrote below it only)
             n[a] = marks(lo, top).find(|&o| self.cap_at(a, lo + o) == MARK)?;
         }
