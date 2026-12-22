@@ -96,6 +96,8 @@ final class ShellModel {
         }
     }
     @ObservationIgnored let engineV3 = EngineV3Session()
+    /// The include tree's unopened files, kept for the lookups (ShellModel+UnopenedTree.swift).
+    @ObservationIgnored let unopenedTree = UnopenedTreeCache()
     /// Where the `engine:` line goes each time a document opens (FLASHTEX_LOG;
     /// tests replace it): the label the attribution tools read (old-engine
     /// retirement plan #1236, stage S3r).
@@ -320,6 +322,10 @@ final class ShellModel {
             MainActor.assumeIsolated { self?.scheduleChromeRefresh() }
         }
         if again { scheduleChromeRefresh() }
+        if chrome.onClosurePublished == nil {
+            chrome.onClosurePublished = { [weak self] in self?.keepUnopenedTreeWarm() }
+        }
+        keepUnopenedTreeWarm() // a closure made in this refresh (ShellModel+UnopenedTree.swift)
     }
 
     private func scheduleChromeRefresh() {

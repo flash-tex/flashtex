@@ -22,9 +22,12 @@ extension ShellModel {
             var isDirectory: ObjCBool = false
             return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && !isDirectory.boolValue
         }
-        // Read only on a miss in the open documents (#2741).
+        // Asked only on a miss in the open documents (#2741), and answered
+        // from the cache: a stat per file, never a read of the whole tree on
+        // the main thread; a cold cache is filled in the background for the
+        // next hover (ShellModel+UnopenedTree.swift).
         context.unopenedDocuments = { [weak self] in
-            self?.unopenedTreeDocuments().map { EditorIntelligence.HoverContext.Document(path: $0.path, text: $0.text) } ?? []
+            self?.unopenedTreeDocuments(coldReads: false).map { EditorIntelligence.HoverContext.Document(path: $0.path, text: $0.text) } ?? []
         }
         return context
     }

@@ -91,8 +91,12 @@ final class ReferenceNavigationTests: XCTestCase {
     }
 
     /// #2741: the hover on a `\cref` whose label is in an unopened chapter
-    /// names that label (kind, title, file), not "No \label{…}".
-    func testTheHoverOnAReferenceToAnUnopenedChapterNamesTheLabel() throws {
+    /// names that label (kind, title, file), not "No \label{…}". The hover
+    /// answers from the unopened-file cache (the review of #2749: it read the
+    /// whole tree on the main thread), so the cache is filled first, as the
+    /// background fill or any earlier lookup fills it;
+    /// `UnopenedTreeCacheTests` covers a cold hover.
+    func testTheHoverOnAReferenceToAnUnopenedChapterNamesTheLabel() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("hover-unopened-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -104,6 +108,8 @@ final class ReferenceNavigationTests: XCTestCase {
         let m = ShellModel()
         XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
         XCTAssertEqual(m.documents.map(\.path), ["main.tex"], "ch4.tex is not open")
+        let warmed: [String] = await m.unopenedTreeDocumentsOffMain().map(\.path)
+        XCTAssertEqual(warmed, ["ch4.tex"])
         let text = m.activeText as NSString
         let info = EditorIntelligence.quickInfo(in: text, at: text.range(of: "sec:4-2").location + 1, context: m.editorHoverContext())
         let doc = try XCTUnwrap(info?.documentation)

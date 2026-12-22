@@ -307,25 +307,6 @@ extension ShellModel {
         reveal(hit)
     }
 
-    /// The files of the `\input`/`\include` tree that are not open, read
-    /// from disk (#2741). Go to Definition and Go to Symbol searched the open
-    /// tabs only, so a macro in a preamble split into `macros.tex` (the usual
-    /// layout of a book or thesis) or a label in an unopened chapter was not
-    /// found.
-    func unopenedTreeDocuments() -> [(path: String, text: String)] {
-        guard let root = project.projectRoot else { return [] }
-        var seen = Set(documents.map(\.path))
-        var out: [(path: String, text: String)] = []
-        for path in project.discoverClosure().paths where seen.insert(path).inserted {
-            guard case .file(let url) = ProjectDocuments.rootedFile(path, under: root),
-                  let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-                  (attrs[.size] as? Int ?? 0) <= ProjectIncludes.maxDocumentBytes,
-                  let data = try? Data(contentsOf: url), let text = String(exactUTF8: data) else { continue }
-            out.append((path, text))
-        }
-        return out
-    }
-
     /// The first definition of `\name` in a file of the include tree that is not open.
     func unopenedDefinition(ofCommand name: String, environment: Bool = false) -> (path: String, definition: EditorNavigation.Definition)? {
         for doc in unopenedTreeDocuments() {
@@ -370,9 +351,18 @@ extension ShellModel {
     /// main thread once when Go to Symbol opens. The sheet used to scan every
     /// document on each body evaluation: each typed letter and each arrow
     /// key, 240 ms per scan of a 1.9 MB book (debug build).
+    /// The include tree's unopened files come after them, walked (until the
+    /// chrome has a closure), stat'ed and read off the main thread too
+    /// (ShellModel+UnopenedTree.swift; the review of #2749).
     func symbolPickerOutlinesOffMain() async -> [SymbolOutline] {
+        let open: [(path: String, text: String)] = renameDocuments
+        let far: [UnopenedTreeCache.Document] = await unopenedTreeDocumentsOffMain()
+        let openPaths: Set<String> = Set(open.map(\.path))
         var out: [SymbolOutline] = []
-        for doc in renameDocuments + unopenedTreeDocuments() {
+        for doc in open {
+            out.append(SymbolOutline(path: doc.path, items: await DocumentOutline.scanOffMain(doc.text)))
+        }
+        for doc in far where !openPaths.contains(doc.path) {
             out.append(SymbolOutline(path: doc.path, items: await DocumentOutline.scanOffMain(doc.text)))
         }
         return out

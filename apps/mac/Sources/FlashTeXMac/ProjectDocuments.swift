@@ -531,6 +531,12 @@ final class ProjectDocuments {
         func isOpen(_ path: String) -> Bool { texts[path] != nil }
     }
 
+    /// Which project an include closure belongs to: its root and entry
+    /// (`ShellChrome.closureKey`, `UnopenedTreeCache`).
+    nonisolated static func closureKey(root: URL?, entryPath: String) -> String {
+        (root?.path ?? "") + "\u{0}" + entryPath
+    }
+
     func discoveryInputs() -> DiscoveryInputs {
         var texts: [String: String] = [:]
         for doc in model.documents where texts[doc.path] == nil { texts[doc.path] = doc.text }
