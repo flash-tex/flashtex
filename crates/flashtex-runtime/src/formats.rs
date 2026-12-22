@@ -255,8 +255,9 @@ fn command_progname(cmd: &[String]) -> Option<&str> {
 /// A format does not depend on them: TeX Live's formats are built by
 /// fmtutil without a document's `TEXINPUTS=./sub:` and found through
 /// `TEXFORMATS`, so pdfTeX compiles with a `TEXINPUTS` that has no default
-/// path. The cache builds without them and does not repeat its lookups in a
-/// format whose path they override (#2310).
+/// path. The cache builds without them, and repeats its lookups in a format
+/// whose path they override on the path the build searched
+/// ([`installed_path`], #2310).
 const PATH_ENVS: &[(Format, &[&str])] = &[
     (Format::Tex, &["TEXINPUTS"]),
     (Format::Tfm, &["TFMFONTS", "TEXFONTS"]),
@@ -325,6 +326,24 @@ fn cnf_assignments(text: &str) -> Vec<(String, Option<String>, String)> {
     out
 }
 
+/// The search path of `format` (one of [`PATH_ENVS`]) in the format's build:
+/// the first of its variables with a value in the installation's
+/// `texmf.cnf` files, as kpathsea's `init_path` takes it. `user` holds the
+/// variables a user's `texmf.cnf` sets, with the installation's value
+/// ([`user_cnf_paths`]). `None`: kpathsea's compile-time path.
+fn installed_path(
+    r: &mut dyn FileResolver,
+    format: Format,
+    user: &[(Format, String, Option<String>)],
+) -> Option<String> {
+    let vars = PATH_ENVS.iter().find(|(f, _)| *f == format)?.1;
+    vars.iter()
+        .find_map(|v| match user.iter().find(|(_, u, _)| u == v) {
+            Some((_, _, dist)) => dist.clone(),
+            None => r.cnf_value(v),
+        })
+}
+
 /// The search paths of [`PATH_ENVS`] that a user's `texmf.cnf` (one on
 /// `TEXMFCNF` outside the TeX Live installation) sets for program `prog`,
 /// each with the value the installation's own files give it (the first
@@ -333,18 +352,26 @@ fn cnf_assignments(text: &str) -> Vec<(String, Option<String>, String)> {
 /// without the user's value, as without the environment's (#2327).
 fn user_cnf_paths(r: &mut dyn FileResolver, prog: &str) -> Vec<(Format, String, Option<String>)> {
     let files = r.find_all("texmf.cnf", Format::Cnf);
-    // TeX Live's `texmf-dist/web2c/texmf.cnf` is read last; its root's
-    // `texmf.cnf` is the installation's too.
-    let Some(root) = files
-        .last()
-        .and_then(|f| f.parent()?.parent()?.parent())
-        .map(Path::to_path_buf)
-    else {
+    // The installation's own: `TEXMFROOT`'s `texmf.cnf` and its
+    // `texmf-dist/web2c/texmf.cnf`, and the site's (`TEXMFLOCAL`, and
+    // Debian's /etc/texmf), which fmtutil's build of the formats reads too.
+    // Not told from the order of the files: a user's may come last.
+    let roots: Vec<PathBuf> = ["TEXMFROOT", "TEXMFLOCAL", "TEXMFSYSCONFIG", "TEXMFSYSVAR"]
+        .iter()
+        .filter_map(|v| r.config_var(v))
+        .filter(|d| d.starts_with('/') || Path::new(d).is_absolute())
+        .map(PathBuf::from)
+        .collect();
+    if roots.is_empty() {
         return vec![];
+    }
+    let canon = |f: &Path| fs::canonicalize(f).unwrap_or_else(|_| f.to_path_buf());
+    let real: Vec<PathBuf> = roots.iter().map(|d| canon(d)).collect();
+    let installed = |f: &Path| {
+        roots.iter().any(|d| f.starts_with(d)) || real.iter().any(|d| canon(f).starts_with(d))
     };
     let read = |f: &PathBuf| cnf_assignments(&fs::read_to_string(f).unwrap_or_default());
-    let (dist, user): (Vec<&PathBuf>, Vec<&PathBuf>) =
-        files.iter().partition(|f| f.starts_with(&root));
+    let (dist, user): (Vec<&PathBuf>, Vec<&PathBuf>) = files.iter().partition(|f| installed(f));
     let user: Vec<_> = user.into_iter().flat_map(read).collect();
     let dist: Vec<_> = dist.into_iter().flat_map(read).collect();
     let mut out = vec![];
@@ -784,21 +811,31 @@ impl FormatCache {
             // (direct lookups: no output directory is tried first, and none
             // is compared)
             let mut verify = crate::lookupproof::Verifier::new(None);
+            let mut overridden = std::collections::HashMap::new();
+            let mut installed = std::collections::HashMap::new();
             for l in &m.lookups {
                 let Some(format) = Format::from_kpse_name(&l.format) else {
                     continue;
                 };
-                // The build searched without the environment's override of
-                // this path (`PATH_ENVS`); this process cannot repeat it.
-                if env_overrides_path(format, progname)
-                    || self.cnf_paths.iter().any(|(f, _, _)| *f == format)
-                {
-                    continue;
-                }
                 self.last.lookups_checked += 1;
-                let found = verify
-                    .find_direct(r, &l.name, format, l.must_exist)
-                    .unwrap_or_default();
+                // The build searched without the user's override of this
+                // path (`PATH_ENVS`): so does the check.
+                let overridden = *overridden.entry(format).or_insert_with(|| {
+                    env_overrides_path(format, progname)
+                        || self.cnf_paths.iter().any(|(f, _, _)| *f == format)
+                });
+                let found = if overridden {
+                    let raw = installed
+                        .entry(format)
+                        .or_insert_with(|| installed_path(r, format, &self.cnf_paths));
+                    match r.find_on_path(&l.name, format, l.must_exist, raw.as_deref()) {
+                        Some(p) => p.map(|p| p.to_string_lossy().into_owned()),
+                        None => continue,
+                    }
+                } else {
+                    verify.find_direct(r, &l.name, format, l.must_exist)
+                }
+                .unwrap_or_default();
                 // A file in the working directory hides what the TeX trees
                 // hold; the build ran in an empty directory. Such a lookup
                 // says nothing about the trees, so it is not compared.
