@@ -1516,15 +1516,6 @@ public enum DL3Renderer {
         _ = drawPDFPage(island.page, in: ctx)
     }
 
-    /// A number as a PDF content stream writes it (no exponent).
-    static func num(_ v: Double) -> String {
-        guard v.isFinite, abs(v) >= 1e-12 else { return "0" }
-        var s = String(format: "%.12f", v)
-        while s.hasSuffix("0") { s.removeLast() }
-        if s.hasSuffix(".") { s.removeLast() }
-        return s == "-0" ? "0" : s
-    }
-
     static func shadingPage(_ dict: [UInt8]) -> DL3ShadingPage? {
         let key = Data(dict) as NSData
         if let p = shadingPages.object(forKey: key) { return p }
