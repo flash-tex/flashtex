@@ -531,26 +531,22 @@ final class EngineV3PagesView: NSView {
         reveal(r.target, explicit: r.reason == .explicit)
     }
 
-    /// Scrolls `target` into the comfort band when it is outside it, and
-    /// flashes it when `explicit` (forward search, a link's destination).
+    /// Scrolls `target` into the comfort band when it is outside it (when
+    /// `explicit`, its whole page when the pane can hold it:
+    /// `CaretFollow.revealTop`), and flashes it when `explicit` (forward
+    /// search, a link's destination).
     func reveal(_ target: CaretFollow.Target, explicit: Bool) {
         guard target.page >= 0, target.page < frames.count, let scroll = enclosingScrollView else { return }
         var rect = viewRect(page: target.page, target.rect)
         rect.size = CGSize(width: max(rect.width, 2), height: max(rect.height, 2))
         let visible = scroll.contentView.bounds
-        let inset = min(CaretFollow.visibleMargin, max(0, visible.height / 2 - 1))
         // Zoomed in, a page is wider than the pane: the target must be in
         // view horizontally too (centred when it is outside the margin).
         let insetX = min(CaretFollow.visibleMargin, max(0, visible.width / 2 - 1))
         let offX = rect.minX < visible.minX + insetX || rect.maxX > visible.maxX - insetX
-        let offY = rect.minY < visible.minY + inset || rect.maxY > visible.maxY - inset
-        if offX || offY {
-            var y = visible.minY
-            if offY {
-                let room = CaretFollow.revealInset(viewportHeight: visible.height, targetHeight: rect.height)
-                y = rect.minY < visible.minY + inset ? rect.minY - room : rect.maxY + room - visible.height
-                y = min(max(y, 0), max(0, bounds.height - visible.height))
-            }
+        let top = CaretFollow.revealTop(rect: rect, page: f, visible: visible, contentHeight: bounds.height, explicit: explicit)
+        if offX || top != nil {
+            let y = top ?? visible.minY
             var x = visible.minX
             if offX {
                 x = rect.width >= visible.width - 2 * insetX ? rect.minX - insetX : rect.midX - visible.width / 2

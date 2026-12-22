@@ -63,14 +63,16 @@ extension EngineV3Session {
     }
 
     /// Forward search for a line's spans: the first page with a glyph of
-    /// them. Only pages whose glyphs carry one of the spans are indexed
-    /// (caret follow runs this after every recompile).
+    /// them, and the box of those it draws on the page (a covered beamer
+    /// overlay's are drawn off it: `DL3SourceIndex.onPage`). Only pages
+    /// whose glyphs carry one of the spans are indexed (caret follow runs
+    /// this after every recompile).
     func place(spans: Set<UInt32>, col: Int?) -> EngineV3Place? {
         guard !spans.isEmpty else { return nil }
         for i in 0 ..< pageCount where pageMayShow(i, spans: spans) {
             guard let ix = sourceIndex(page: i) else { continue }
             let gs = ix.glyphs(of: spans, col: col)
-            if let box = DL3SourceIndex.box(gs) { return EngineV3Place(page: i, rect: box) }
+            if let box = ix.target(gs) { return EngineV3Place(page: i, rect: box) }
         }
         return nil
     }
