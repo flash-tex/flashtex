@@ -1,4 +1,4 @@
-# Tests that fail even with the reference engine (/Library/TeX/texbin/pdftex),
+# Tests that fail even with the reference engine (the pinned oracle's pdftex),
 # i.e. upstream-expected failures or tests needing a TeX Live piece that is
 # not installed here. Format: "<testname>: [sha256=<hex>] <one-line reason>".
 # The sha256 is over the normalised reference .diff (see run.py
@@ -7,18 +7,49 @@
 # failure is a listed ordinary diff mismatch, and reports listed tests that
 # start passing as "stale" (which fail the gate unless --allow-stale).
 #
-# Baseline for PINS.txt with pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026).
-# `base` suite: 800 tests run, 799 pass, 1 expected failure below.
-xmarks-009: sha256=f47f9a9d18a13c30675bc20c13f823139d696822d3ee6b8990a70d9fcaaffc63 committed .tlg expects "ignored error: Infinite glue shrinkage..." but TL2026 pdfTeX emits "ignored: ..." (reproduced with bare engine; kernel trap code identical installed vs checkout)
-# `required` suite (reference engine): 5 more of the same engine-wording
-# delta as xmarks-009, plus 3 environment-drift mismatches. Each diff is
-# engine-produced output (run.py only compares); the wording/numbering
-# comes from TL2026 pdfTeX / installed packages, not the runner.
-github-1814: sha256=5aa213b537e8530f031cb53e686f333b7fd295f480889f4eaf048e95308a6641 same "ignored error:" vs "ignored:" engine wording as xmarks-009 (tools .diff recaptured 2026-09-29)
-tlb2914: sha256=614f56ecb738677ca33eb0e7acdb0d063b8ac2aec0ab7b1bff110235b3c23b87 same "ignored error:" vs "ignored:" engine wording as xmarks-009 (tools .diff recaptured 2026-09-29)
-table-006-longtable: sha256=f6c1c4fcaaa32ba8320725da5ecc61498b5705e2de5c0d81f0b7e0eaeca7d39b same "ignored error:" vs "ignored:" engine wording as xmarks-009 (latex-lab config-table-pdftex .diff)
-table-007-longtable: sha256=048581ef10af7afd4b6849f86ef42b2e61e11ae5cf0612e53475ffc5165ba831 same "ignored error:" vs "ignored:" engine wording as xmarks-009 (latex-lab config-table-pdftex .diff)
-table-012-caption: sha256=4994a50ad706106d345ae93005d27aa2999649e6baaa3b5c917c084745caf0cd same "ignored error:" vs "ignored:" engine wording as xmarks-009 (latex-lab config-table-pdftex .diff)
-tagging-status: sha256=795d9ac47cd7ac683bb75304120900289d364c383a7d9d25ef18a375da189e99 status report drifts with installed TL2026 packages: hycolor.sty now loads (committed .tlg expects it absent from the .sty list / present as unclassified)
-test-ltugboat: sha256=1bd319a4353585718076b79902874de75b35994754bdc72729d7efba753ba891 glue numeric drift in engine box output (168.56934fil vs 168.5697fil; spaceskip/rightskip spellings) from firstaid config-firstaid run
-scrartcl-001: sha256=01fcb298cbcffb090a934c74ca4528f7014c23e2a412a3314a43c5aafc1e863e PDF font-subset indices drift (/F56 vs /F58) in tagging PDF comparison (latex-lab config-OR run)
+# Baseline for PINS.txt (latex2e release-2026-11-01, latex3 2026-11-26) with the board's
+# pinned oracle, texlive/texlive@sha256:eab4fd94… (pdfTeX 3.141592653-2.6-1.40.29, TeX Live
+# 2026; LaTeX 2026-11-01, expl3 2026-11-26), on the NixOS PC, 2026-12-12: 1,732 executions,
+# 39 reference failures, all latex-lab but one. The 8 entries of the 2025-11-01 baseline
+# (MacTeX's "ignored error:" wording, hycolor, ltugboat glue, scrartcl font numbers) pass
+# now. engine-parity.sh t2 gates the engine against the reference on the same tree
+# (compare_failures.py), so these hashes describe that tree only.
+bib-008-gh1282: sha256=6781c80bc600e1e425078f6d73ebe319df29753875426ef8acf60923c12bb829 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+bib-011-biblatex: sha256=24959f33a531343a4b7f1a6e4674ea32a6f18984fe6826ea80c877da942316f3 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+bib-011-natbib-hyperref: sha256=cfc9836cde79c0dac148e91967d375e4898630b22c5156e03661f0bcb914f93c Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+bib-012-biblatex: sha256=25d6be8b2723ed79c23e3b123a05ea70baeaf46ce9c854861a0d5add9aedab39 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+bib-013-biblatex-1293: sha256=2d086a27c7168c1d18e5eced8112883a6a6c9f6cbc0e014403c1850a6e4ef927 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+blocks-noop-recipe: sha256=f66b59aac34df668526d0223692fcd658fe654d679f3ec5317c1e93a94077e8d Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+firstaid-float-H-2: sha256=191882bcc45b7667ea4f3ba032850960fb035caa76f287e25ab3f906d6ff60c2 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+firstaid-fncychap: sha256=62844e4439a96e99f7700e38af8a10b444e2d55bc974436e205f6e619f4d312e Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+firstaid-listings: sha256=aac74b41150867b91fa26f930bbc5ff7359e3e090a41b8fb6edaeb36a0efa977 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+float-004: sha256=330547cb2a4e885c5727732ca86349d90082acf1eb4c2b8219bfc28713f3d182 \newlabel title drift: the image's hyperref/nameref (newer than the .tlg) records "Introduction" where the .tlg has the caption
+float-tagging-off: sha256=783d3e07a24990181b74b082c8a68e9b6a8de8b4652097a32f2ede556dfea94a same \newlabel title drift as float-004 (the image's hyperref/nameref)
+l3doc-nested-env: sha256=a127203abc5772c6f15091cbad189c10ec39df9d8d5996010b1eb581e64a14a5 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+LM-2-2: sha256=143159ffdddc1fbc3af5ef83cb576f84dce0d2599384970a16ebc6e43715cd36 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+LM-3-3: sha256=ff2a484daf3984070a604ee101f8b3e2ca7feff6910474b43c83c4db4655b9ea Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+LM-3-4: sha256=4c297ab134bafb890bdddbf5f147c8db0cdefdb13ea9a91125b6cb35a457082a Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+m3graphics001: sha256=bf6ee270f89cdbd5e850a5230ec81b643044500de7837ca306e6e9d3e9ff6a5c no Ghostscript on the oracle host: repstopdf cannot convert the EPS (the texlive/texlive image has no gs)
+mtag-tlc3: sha256=29bf6f36dbf1d30c95a36ebd6650579f73abbb5c6a063689e63c5a265c19f25e log drift with the image's math-tagging packages: overfull boxes and pages the .tlg does not have (5,200 diff lines)
+nameref-support: sha256=194fbedc623b8452107142dac28988da02b7ca7e83354326fcacbf4fe1e773b9 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+pkg-float-caption: sha256=dce8bd4118c841521127b045e0e574f777ba32a3654b7977687017e4a61c072c Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+tagging-1037: sha256=e9993a93b5533449ce556b91dc4c5848e10ccee9a9f113d312cbed984d133935 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+tagging-1154: sha256=8e1e51e6e3f48d8e2eb703c9eb3c7effde968d770768e55b4ec0ec5485fc220a Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+tagging-1370: sha256=e4cc4b42c04cca652817b7cca08c80b53a8dc0d75cc03045c38149ef60ae3203 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+tagging-1571: sha256=4b50caa83069a23d8d377c44f95b4b4f9dbfbd9ba7fe9f542d1ed7258178015e Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+tagging-1603: sha256=88a646a3978fb1cdffb52a7270e0b40b88437c36b976f2060acef9bfa690f77f Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+tagging-1650: sha256=e2e4585104385da3ca62ac499096a518e807704d6ed06905bcafc2a91eb00291 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+tagging-803: sha256=79c23645b81a3f8addc84d5822470e5dd4b919604d017429df66c9dcd3340a69 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+tagging-status: sha256=ef18d2e542f8b1ada8f7524557ea8a3ad61414703dc21d6876b2ec7a45f8181e status report drifts with the image's packages: nameref.sty listed as compatible, not partially compatible
+test-fancyvrb: sha256=210af5e4e1a0c0212f6b2d2b8a322e6046ff23ac52f69ec8b555d55f61d68ad3 tagpdf MC begin/end order drift with the image's fancyvrb/tagpdf (firstaid config)
+tikz-010: sha256=75a09ddb2e5ffd0697d630737b8ec5618711f59d8cd3fb0ebd709127344bc5a8 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+title-001: sha256=2ab0992508c981a421f67123fd275654607eef6bde26d5d884f5678bf1b1150a Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+title-010-block: sha256=72a944a7f761ea901d0b0b68acfcfbc7670dc39f4151c55e670f2944daecc541 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+title-011-block: sha256=8587c7af5eaa760114b54f600fc44aa9bfd7d9b2ffba40485557437c54395ea2 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+title-tagging-aria-article: sha256=dc853ebf6f04580fc886b5875b5729c840ffff2d2ccbff8c74c55fc5019658f5 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+title-tagging-aria-book: sha256=a4a9b88a8478e5067d2bfd7e38e7da6b5872854793685ae0dcdec8b210095609 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+title-tagging-H1-article: sha256=7d704048db7d086b07751bec9bc5bba7beeb8af54672b9549a4f3ddff1043a65 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+title-tagging-H1-book: sha256=80908d3b4f31a193aff64ee67ee1d02c371262c99033c6ecc4692ae3140095b0 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+title-tagging-html-article: sha256=a2c97606b130a976a154df4d6fb0b4a9bf6ea06b2931bcae57dc3b5b5fac2ea9 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+title-tagging-html-book: sha256=c1c09ae51428020da4285e322356386a2ee24c15e1e4179059e0475e2cb8d554 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`
+verbatiminput: sha256=18df0d308d6f4d0cef600eb24fe7710fcca9c0d9481f0f598dcf5405bbbdf207 Show PDF Tags XML empty: the image's l3build (r81363) runs show-pdf-tags only for a `--INSERT-PDF-TAGS <opts>|<file>` line, and release-2026-11-01's support/regression-test.tex writes no `|`

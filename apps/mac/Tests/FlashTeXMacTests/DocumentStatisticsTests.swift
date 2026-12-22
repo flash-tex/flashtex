@@ -16,6 +16,27 @@ final class DocumentStatisticsTests: XCTestCase {
         XCTAssertEqual(r.counts.totalWords, 9)
     }
 
+    /// #2701: Chinese, Japanese and Korean count per character, as
+    /// texcount does; the expected numbers are TeX Live 2026's
+    /// `texcount -utf8` on the same text.
+    func testCJKCountsEachCharacterLikeTexcount() {
+        let japanese = DocumentStatistics.analyze(doc("""
+        \\section{日本語}
+        吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。
+        何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。
+        \\textsf{ゴシック体のテキスト}。カタカナ、ひらがな、漢字。
+        """))
+        XCTAssertEqual(japanese.counts.bodyWords, 93, "texcount: 93+3 (c04-xecjk-japanese)")
+        XCTAssertEqual(japanese.counts.headerWords, 3)
+        let cases: [(String, Int)] = [
+            ("한국어 문장", 5), ("「猫」", 3), ("a　b", 2), ("ａ！ｂ", 2), ("猫！猫", 2), ("猫abc猫", 3),
+            ("abc。def", 3), ("ｱｲｳ", 3), ("ＡＢＣ", 1), ("1２３", 1), ("〜〇・ー", 4), ("café naïve", 2),
+        ]
+        for (text, words) in cases {
+            XCTAssertEqual(DocumentStatistics.analyze(doc(text)).counts.bodyWords, words, text)
+        }
+    }
+
     func testHyphenatedAndApostropheWordsCountAsOne() {
         let r = DocumentStatistics.analyze(doc("A well-known result: don't panic."))
         // "A", "well-known", "result", "don't", "panic" = 5

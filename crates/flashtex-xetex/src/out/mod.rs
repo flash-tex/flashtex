@@ -30,6 +30,7 @@
 
 pub mod agl;
 pub mod cffcid;
+pub mod cmap;
 pub mod content;
 pub mod doc;
 pub mod fontmap;
@@ -40,7 +41,10 @@ pub mod page;
 pub mod pdf;
 pub mod pdfobj;
 pub mod special;
+pub mod t1char;
 pub mod tounicode;
+pub mod type1c;
+pub mod vf;
 
 use crate::generated::consts::{dvi_buf_size, font_base, int_base, mag_code};
 use crate::generated::Globals;
@@ -50,7 +54,8 @@ use flashtex_display_list::frame::write_frame;
 use flashtex_display_list::kind;
 use flashtex_display_list::page::Item;
 use flashtex_display_list::resource::Font;
-use std::collections::HashSet;
+use flashtex_engine::pdftex::utils::make_pdf_time;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
 /// `n / d` rounded to nearest, halves away from zero (d > 0).
@@ -79,6 +84,9 @@ pub struct Output {
 /// Where display-list frames go, and what has been sent there.
 struct DlSink {
     w: Box<dyn Write + Send>,
+    /// What the client holds (an incremental client of the Unicode host,
+    /// `host::compile::Held`): a page or form frame it holds is not sent.
+    held: Option<HeldFrames>,
     fonts: HashSet<u16>,
     images: HashSet<u32>,
     forms: usize,
@@ -104,6 +112,7 @@ impl Output {
             Some(Ok(ep)) => match ep.open_writer() {
                 Ok(w) => Some(DlSink {
                     w,
+                    held: None,
                     fonts: HashSet::new(),
                     images: HashSet::new(),
                     forms: 0,
@@ -137,9 +146,11 @@ impl Output {
         w: Option<Box<dyn Write + Send>>,
         formats: Option<HashSet<String>>,
         cache: Option<std::sync::Arc<fonts::FontCache>>,
+        held: Option<HeldFrames>,
     ) -> Output {
         let dl = w.map(|w| DlSink {
             w,
+            held,
             fonts: HashSet::new(),
             images: HashSet::new(),
             forms: 0,
@@ -535,38 +546,62 @@ pub fn finish(g: &mut Globals) -> i32 {
     rc
 }
 
-/// `D:YYYYMMDDHHmmSSZ` of `SOURCE_DATE_EPOCH` when it is set (with
-/// `FORCE_SOURCE_DATE` or not: the PDF's dates are the output's), else of
-/// `session` (the pinned clock, `Host::clock`), else of now.
+/// `/CreationDate` as xdvipdfmx writes it (dpxutil.c's
+/// `dpx_util_format_asn_date` with its time zone): `SOURCE_DATE_EPOCH`,
+/// when it is valid (`dpx_util_get_unique_time_if_given`, with or without
+/// `FORCE_SOURCE_DATE`), in UTC with `Z`; else `session` (the pinned
+/// clock, `Host::clock`) or now, in local time with its offset
+/// (`+09'00'`, or `Z` at UTC).
 fn pdf_date(session: Option<i64>) -> Option<String> {
-    // (as the engine's start time reads it, `Globals::start_time`; an
-    // invalid value has stopped the run)
-    let secs = std::env::var_os("SOURCE_DATE_EPOCH")
-        .and_then(|v| flashtex_engine::pdftex::utils::parse_source_date_epoch(v.as_encoded_bytes()))
-        .or(session)
-        .unwrap_or_else(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs() as i64)
-        });
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    // civil from days (Howard Hinnant's algorithm)
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    Some(format!(
-        "D:{y:04}{m:02}{d:02}{:02}{:02}{:02}Z",
-        rem / 3600,
-        rem / 60 % 60,
-        rem % 60
-    ))
+    if let Some(t) =
+        std::env::var_os("SOURCE_DATE_EPOCH").and_then(|v| source_date_epoch(v.as_encoded_bytes()))
+    {
+        return String::from_utf8(make_pdf_time(t, true)).ok();
+    }
+    let now = session.unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
+    });
+    String::from_utf8(make_pdf_time(now, false)).ok()
+}
+
+/// `SOURCE_DATE_EPOCH` as dvipdfmx reads it: `strtoll(s, &end, 10)` must
+/// end the string, not overflow and not be negative. strtoll skips leading
+/// white space and takes a sign; with no digits it reads nothing, so the
+/// empty string is 0 and white space alone is not a number.
+fn source_date_epoch(s: &[u8]) -> Option<i64> {
+    if s.is_empty() {
+        return Some(0);
+    }
+    let mut i = 0;
+    while i < s.len() && matches!(s[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
+        i += 1;
+    }
+    let neg = match s.get(i) {
+        Some(b'-') => {
+            i += 1;
+            true
+        }
+        Some(b'+') => {
+            i += 1;
+            false
+        }
+        _ => false,
+    };
+    let digits = &s[i..];
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let mut v: i64 = 0;
+    for &d in digits {
+        // an overflow sets ERANGE: not valid
+        v = v.checked_mul(10)?.checked_add(i64::from(d - b'0'))?;
+    }
+    if neg {
+        v = -v;
+    }
+    (v >= 0).then_some(v)
 }
 
 /// Send a page, and the forms and resources it needs first, to the
@@ -613,12 +648,24 @@ fn send_page(
         let form = &doc.forms[dl.forms];
         dl.forms += 1;
         send_resources(dl, doc, form, &mut send);
-        let body = encode(doc, form);
-        send(kind::FORM, &body, &mut dl.w);
+        let body = frame(doc, form);
+        if !dl
+            .held
+            .as_ref()
+            .is_some_and(|h| h.lock().unwrap().holds_form(form, body))
+        {
+            send(kind::FORM, body, &mut dl.w);
+        }
     }
     send_resources(dl, doc, b, &mut send);
-    let body = encode(doc, b);
-    send(kind::PAGE, &body, &mut dl.w);
+    let body = frame(doc, b);
+    if !dl
+        .held
+        .as_ref()
+        .is_some_and(|h| h.lock().unwrap().holds_page(b, body))
+    {
+        send(kind::PAGE, body, &mut dl.w);
+    }
     if !ok || dl.w.flush().is_err() {
         out.dl = None;
     }
@@ -677,18 +724,125 @@ fn send_resources(
     }
 }
 
+/// What an incremental client of the Unicode host holds of a connection's
+/// frames (`host::compile::Held`, which shares it with the runs it starts in
+/// its own process): the last `PAGE` frame it was sent at each index and
+/// `FORM` frame for each id. A run that has it sends a page or form only
+/// when its frame is not the one the client holds (and records what it
+/// sends), so a page before the restart point or after convergence, sent
+/// again from the cache, costs nothing.
+///
+/// "The one the client holds" is byte equality, not a hash's: the 64-bit
+/// [`digest`] only rules out most frames that differ before the bytes are
+/// compared, so no two different frames can be taken for each other
+/// (REVIEW-B on #2109). A frame's own 32-byte content hash would not do:
+/// it covers what the page draws, not its links, destinations, text or
+/// source spans, which a client also shows.
+#[derive(Debug, Default)]
+pub struct FrameDigests {
+    /// Per page index: the frame the client holds, if any.
+    pub pages: Vec<Option<HeldFrame>>,
+    /// Per form id: the frame the client holds.
+    pub forms: HashMap<u32, HeldFrame>,
+    /// The pages the run passed to the display list (sent or held): the
+    /// document's, at the end of a run.
+    pub seen: u32,
+}
+
+/// A frame a client holds: its [`digest`] and its bytes.
+#[derive(Debug, Clone)]
+pub struct HeldFrame {
+    pub digest: u64,
+    pub bytes: std::sync::Arc<[u8]>,
+}
+
+impl HeldFrame {
+    fn new(digest: u64, frame: &[u8]) -> HeldFrame {
+        HeldFrame {
+            digest,
+            bytes: frame.into(),
+        }
+    }
+
+    /// Whether this is `frame` (whose digest is `d`): the digests, then
+    /// every byte.
+    fn is(&self, d: u64, frame: &[u8]) -> bool {
+        self.digest == d && *self.bytes == *frame
+    }
+}
+
+pub type HeldFrames = std::sync::Arc<std::sync::Mutex<FrameDigests>>;
+
+impl FrameDigests {
+    /// Whether the client holds `frame` (digest `d`) as the page at
+    /// `index`; records it as held either way (it is sent when not).
+    pub fn page(&mut self, index: usize, d: u64, frame: &[u8]) -> bool {
+        self.seen += 1;
+        if self.pages.len() <= index {
+            self.pages.resize(index + 1, None);
+        }
+        let slot = &mut self.pages[index];
+        if slot.as_ref().is_some_and(|h| h.is(d, frame)) {
+            return true;
+        }
+        *slot = Some(HeldFrame::new(d, frame));
+        false
+    }
+
+    pub fn form(&mut self, id: u32, d: u64, frame: &[u8]) -> bool {
+        if self.forms.get(&id).is_some_and(|h| h.is(d, frame)) {
+            return true;
+        }
+        self.forms.insert(id, HeldFrame::new(d, frame));
+        false
+    }
+
+    fn holds_page(&mut self, b: &Built, frame: &[u8]) -> bool {
+        let d = *b.digest.get_or_init(|| digest(frame));
+        self.page(b.dl.index as usize, d, frame)
+    }
+
+    fn holds_form(&mut self, b: &Built, frame: &[u8]) -> bool {
+        let d = *b.digest.get_or_init(|| digest(frame));
+        self.form(b.dl.index, d, frame)
+    }
+}
+
+/// A frame's digest: 64 bits of a multiply-rotate hash over its words and
+/// its length (a page is some 100 KB, hashed at memory speed; made once a
+/// page, `Built::digest`). Not collision-resistant (each step is a
+/// bijection of the word, so frames of one length that agree after
+/// differing words are easy to make): [`FrameDigests`] compares the bytes
+/// after it.
+pub fn digest(b: &[u8]) -> u64 {
+    const K: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut h = (b.len() as u64).wrapping_mul(K) ^ 0x5851_F42D_4C95_7F2D;
+    let (words, rest) = b.as_chunks::<8>();
+    for c in words {
+        h = (h ^ u64::from_le_bytes(*c)).wrapping_mul(K).rotate_left(29);
+    }
+    let mut last = [0u8; 8];
+    last[..rest.len()].copy_from_slice(rest);
+    h = (h ^ u64::from_le_bytes(last)).wrapping_mul(K);
+    // (a digest is never 0, which is "none")
+    (h ^ (h >> 31)).max(1)
+}
+
 /// A built page's or form's `PAGE`/`FORM` body, with its content hash
-/// (made once a page: `Built::frame`).
+/// (made once a page: `Built::frame`), without a copy.
+fn frame<'a>(doc: &Doc, b: &'a Built) -> &'a [u8] {
+    b.frame.get_or_init(|| {
+        let mut page = b.dl.clone();
+        // The rules as FlashTeX's PDF draws them (spec §4.4).
+        page.rule_geometry = pdf::rule_geometry(&page);
+        let font_key = |id: u16| doc.fonts.resource(id).map_or([0; 32], |r| r.key);
+        let image_key = |id: u32| doc.images.get(id).map_or([0; 32], |i| i.key);
+        page.hash = page.content_hash(&font_key, &image_key);
+        page.encode()
+    })
+}
+
+/// A built page's or form's `PAGE`/`FORM` body ([`frame`]), copied.
 pub fn encode(doc: &Doc, b: &Built) -> Vec<u8> {
-    b.frame
-        .get_or_init(|| {
-            let mut page = b.dl.clone();
-            // The rules as FlashTeX's PDF draws them (spec §4.4).
-            page.rule_geometry = pdf::rule_geometry(&page);
-            let font_key = |id: u16| doc.fonts.resource(id).map_or([0; 32], |r| r.key);
-            let image_key = |id: u32| doc.images.get(id).map_or([0; 32], |i| i.key);
-            page.hash = page.content_hash(&font_key, &image_key);
-            page.encode()
-        })
-        .clone()
+    frame(doc, b).to_vec()
 }

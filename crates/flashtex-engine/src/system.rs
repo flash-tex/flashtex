@@ -636,6 +636,21 @@ pub struct AlphaFile {
 }
 
 impl AlphaFile {
+    /// An output file open at the run's `exit` (`exit_process`), flushed:
+    /// cut to its logical end, as its close would (`cut_to_logical`). C's
+    /// file, truncated at its open, ends at the last byte written; a
+    /// resident run restored from a checkpoint writes over the old run's
+    /// bytes, which only the cut takes off.
+    pub fn cut_at_exit(&mut self) {
+        if self.output.is_some() {
+            if let Some(p) = &self.path {
+                if logical_len(p).is_some() {
+                    cut_to_logical(p);
+                }
+            }
+        }
+    }
+
     /// The file opened, as the run opened it (`crate::lineshift`).
     pub fn opened_path(&self) -> Option<&str> {
         self.path.as_deref()
@@ -2409,7 +2424,7 @@ pub fn recorder_record_input(name: &str) {
 /// first lookup of a TFM, PK, GF or OFM file reads every `texfonts.map` on
 /// the font map path (fontmap.c's `read_all_maps`, from tex-file.c's
 /// `target_fontmaps`), once per process.
-fn recorder_fontmaps() {
+pub fn recorder_fontmaps() {
     static LISTED: AtomicBool = AtomicBool::new(false);
     if !fontmaps_due(&LISTED, run().recorder) {
         return;
@@ -2468,6 +2483,18 @@ fn recorder_line(prefix: &str, listed: &str) {
         let _ = writeln!(rec.file, "{prefix} {listed}");
         let _ = rec.file.flush();
     }
+}
+
+/// lib/openclose.c's `recorder_record_output` alone, for the XeTeX port's
+/// `open_output` (which notes the write itself): an `OUTPUT` line.
+pub fn recorder_record_output(name: &str) {
+    recorder_line("OUTPUT", name);
+}
+
+/// `recorder_change_filename(new_name)` for the XeTeX port's `open_log_file`
+/// (the `.fls` takes the job's name; with `-output-directory`, there).
+pub fn recorder_rename(new_name: &str) {
+    recorder_change_filename(new_name)
 }
 
 /// `recorder_change_filename`.
@@ -2573,9 +2600,109 @@ pub struct ExternalEffect {
     pub kind: &'static str,
     /// The command as executed (after restricted-mode quoting).
     pub command: Vec<u8>,
+    /// For a deterministic tool the engine runs itself (makeindex), what
+    /// its result depends on and what it left (`incr`'s barrier test keeps
+    /// the old run's pages past it while all of that holds).
+    pub memo: Option<std::sync::Arc<ToolMemo>>,
+    /// This process's count of effects when it was made: one effect,
+    /// whichever runs' lists hold it (`incr` tells the new run's own
+    /// commands from those it shares with the old run by it).
+    pub seq: u64,
+}
+
+/// What a run of a deterministic in-process tool (`\write18` to
+/// makeindex: `crate::makeindex::run_in_process_memo`) depended on and
+/// left, with every path absolute ([`abs_key`]). The same command on the
+/// same inputs writes the same files: the port reads nothing else (no
+/// clock, no environment it does not get from the process's fixed
+/// configuration) and its standard input is not one of them (a run that
+/// reads it has no memo).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolMemo {
+    /// Each style file looked up (kpathsea), by name, and the answer.
+    pub lookups: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    /// Each file opened for reading, and a hash of its bytes (`None`: it
+    /// did not open).
+    pub reads: Vec<(String, Option<[u64; 2]>)>,
+    /// Each `access(R_OK)`, and its answer.
+    pub access: Vec<(String, bool)>,
+    /// Each file written, and a hash of what the run left in it (`None`:
+    /// not there after the run).
+    pub writes: Vec<(String, Option<[u64; 2]>)>,
+    /// Its exit status.
+    pub status: i32,
+}
+
+/// `p` as an absolute path (against the working directory), in
+/// [`out_key`]'s form: the paths a [`ToolMemo`] keeps.
+pub fn abs_key(p: &Path) -> String {
+    let p = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(p)
+    };
+    out_key(&p.to_string_lossy())
+}
+
+/// One key for each file, however it is named: `p` (absolute, or against
+/// the working directory) with its links resolved where it exists
+/// (`std::fs::canonicalize`), else [`abs_key`]'s.
+pub fn file_key(p: &str) -> String {
+    match std::fs::canonicalize(p) {
+        Ok(c) => out_key(&c.to_string_lossy()),
+        Err(_) => abs_key(Path::new(p)),
+    }
+}
+
+/// Whether the file at `p` answers `access(p, R_OK)` (the in-process
+/// makeindex's check of a name: `ToolMemo::access`).
+pub fn readable(p: &str) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(c) = std::ffi::CString::new(p) else {
+            return false;
+        };
+        // SAFETY: a NUL-terminated path.
+        unsafe { libc::access(c.as_ptr(), libc::R_OK) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::File::open(p).is_ok()
+    }
+}
+
+/// A hash of the file at `p` as the in-process makeindex reads it
+/// (`flashtex_makeindex::read_input`): `Ok(None)` where it does not open,
+/// `Err` for what it refuses (not a regular file, too large), and why.
+pub fn tool_read_hash(p: &str) -> Result<Option<[u64; 2]>, String> {
+    #[cfg(feature = "makeindex")]
+    {
+        match flashtex_makeindex::read_input(Path::new(p)) {
+            None => Ok(None),
+            Some(Ok(d)) => Ok(Some(crate::persist::hash128(&d))),
+            Some(Err(why)) => Err(why),
+        }
+    }
+    #[cfg(not(feature = "makeindex"))]
+    {
+        Err(format!("{p}: no in-process makeindex"))
+    }
+}
+
+/// A hash of what the file at `p` holds now (`None`: it cannot be read).
+pub fn disk_hash(p: &str) -> Option<[u64; 2]> {
+    std::fs::read(p).ok().map(|d| crate::persist::hash128(&d))
+}
+
+/// Keep `memo` with the last external effect recorded (the command just run).
+fn memo_last_effect(memo: ToolMemo) {
+    if let Some(e) = EXTERNAL_EFFECTS.lock().unwrap().last_mut() {
+        e.memo = Some(std::sync::Arc::new(memo));
+    }
 }
 
 static EXTERNAL_EFFECTS: Mutex<Vec<ExternalEffect>> = Mutex::new(Vec::new());
+static EFFECT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Every command this run has executed, in order.
 pub fn external_effects() -> Vec<ExternalEffect> {
@@ -2597,6 +2724,8 @@ fn record_effect(kind: &'static str, command: &[u8]) {
     EXTERNAL_EFFECTS.lock().unwrap().push(ExternalEffect {
         kind,
         command: command.to_vec(),
+        memo: None,
+        seq: EFFECT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
     });
     if let Some(p) = std::env::var_os("FLASHTEX_EXTERNAL_EFFECTS") {
         if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -2657,7 +2786,11 @@ fn in_process_tool(cmd: &[u8], restricted: bool) -> Option<i32> {
     #[cfg(feature = "makeindex")]
     if crate::makeindex::in_process() {
         if let Some(args) = crate::makeindex::command_args(cmd, restricted) {
-            return Some(crate::makeindex::run_in_process(&args));
+            let (status, memo) = crate::makeindex::run_in_process_memo(&args);
+            if let Some(m) = memo {
+                memo_last_effect(m);
+            }
+            return Some(status);
         }
     }
     #[cfg(feature = "bibtex")]
@@ -3939,6 +4072,13 @@ pub fn exit_process(g: &mut Globals, code: i32) -> ! {
     g.log_file.flush();
     for f in g.write_file.iter_mut() {
         f.flush();
+    }
+    // (an exit closes no file: the log and the `\write` files a restored
+    // run wrote over an old run's end keep that end unless cut here --
+    // `pdftex_fail`'s log after its last line, lane edit-fuzz)
+    g.log_file.cut_at_exit();
+    for f in g.write_file.iter_mut() {
+        f.cut_at_exit();
     }
     g.dvi_file.flush();
     #[cfg(not(feature = "tex82"))]

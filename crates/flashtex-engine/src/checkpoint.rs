@@ -46,6 +46,9 @@ pub struct ExtRecord {
     pub last_byte_reads: u64,
     /// `pdftex::matrix_uses()` at this checkpoint.
     pub matrix_uses: u64,
+    /// `pdftex::garbage()` and `pdftex::unset_reads()` at this checkpoint.
+    pub garbage: bool,
+    pub unset_reads: u64,
     /// How many first reads of control sequences the read-set holds
     /// (`crate::readset`, DESIGN.md §5.5).
     pub rs: usize,
@@ -70,6 +73,8 @@ crate::codec_struct!(ExtRecord {
     reads,
     last_byte_reads,
     matrix_uses,
+    garbage,
+    unset_reads,
     rs,
     notes,
     opens,
@@ -886,6 +891,24 @@ impl Globals {
         self.arena.branch_old_chunks(&p.branch, old, cs, stop)
     }
 
+    /// Mark the pending branch's records, and its end, as holding memory
+    /// that may differ from a scratch run's (`pdftex::garbage`): a
+    /// comparison let the variable-size memory differ, and the jump or the
+    /// reattach makes the old run's states this run's from there on, so
+    /// every restore of one of them, in this compile or a later one,
+    /// carries the mark (lane REVIEW).
+    pub fn taint_pending(&mut self) {
+        if self.layer_ref().is_none() {
+            return;
+        }
+        if let Some(p) = self.layer().pending.as_mut() {
+            for (_, r) in p.records.iter_mut() {
+                r.garbage = true;
+            }
+            p.live.garbage = true;
+        }
+    }
+
     /// The host record of checkpoint `old` of the pending branch.
     pub fn pending_record(&self, old: CheckpointId) -> Option<ExtRecord> {
         let p = self.layer_ref()?.pending.as_ref()?;
@@ -1014,6 +1037,8 @@ impl Globals {
             reads: system::reads_len(),
             last_byte_reads: crate::pdftex::last_byte_reads(),
             matrix_uses: crate::pdftex::matrix_uses(),
+            garbage: crate::pdftex::garbage(),
+            unset_reads: crate::pdftex::unset_reads(),
             rs: self.layer().rs.len(),
             notes: crate::diag::len(),
             opens: system::opens_len(),
@@ -1042,6 +1067,8 @@ impl Globals {
         system::forget_open_instances(&open_outputs(rec));
         crate::pdftex::set_last_byte_reads(rec.last_byte_reads);
         crate::pdftex::set_matrix_uses(rec.matrix_uses);
+        crate::pdftex::set_garbage(rec.garbage);
+        crate::pdftex::set_unset_reads(rec.unset_reads);
         // (a read before the restore target asks for nothing: a run from
         // there takes no `Point::FileRead` for it)
         self.layer().file_read_due = false;
@@ -1228,14 +1255,14 @@ impl Globals {
         let _m = crate::memstat::scope(crate::memstat::tag::BRANCH);
         let t0 = std::time::Instant::now();
         // A lazy reattach (`reattach_pending_lazily`) stays lazy only for a
-        // restore to its target, and only while what the host state's
-        // capture reads of the word space is the scalars (filled from the
-        // state): the conditionals' lines `lineshift::marks` reads from
-        // `mem` when they nest deeper than its tags.
-        if self
-            .arena
-            .lazy_target()
-            .is_some_and(|t| t != id || crate::lineshift::marks_read_mem(self))
+        // restore the word space takes from it (`Arena::restores_lazily`: to
+        // its target, before it, or after it from a prepared restore), and
+        // only while what the host state's capture reads of the word space
+        // is the scalars (filled from the state): the conditionals' lines
+        // `lineshift::marks` reads from `mem` when they nest deeper than its
+        // tags.
+        if self.arena.lazy_target().is_some()
+            && (!self.arena.restores_lazily(id) || crate::lineshift::marks_read_mem(self))
         {
             self.arena.materialize();
         }
@@ -2058,8 +2085,19 @@ impl Globals {
     /// Drop every checkpoint `keep` rejects, except the newest (their undo
     /// logs merge into their predecessors').
     pub fn retain_checkpoints(&mut self, keep: &dyn Fn(CheckpointId) -> bool) {
+        self.retain_checkpoints_until(keep, &mut || false);
+    }
+
+    /// [`Globals::retain_checkpoints`], stopped between two merges where
+    /// `stop` says so (`Arena::retain_until`): the checkpoints it had not
+    /// looked at yet stay. Whether it went through.
+    pub fn retain_checkpoints_until(
+        &mut self,
+        keep: &dyn Fn(CheckpointId) -> bool,
+        stop: &mut dyn FnMut() -> bool,
+    ) -> bool {
         let order = self.arena.checkpoint_ids().to_vec();
-        self.arena.retain(keep);
+        let done = self.arena.retain_until(keep, stop);
         let ids: std::collections::HashSet<CheckpointId> =
             self.arena.checkpoint_ids().iter().copied().collect();
         // A dropped checkpoint's line journal (the reads and prints of line
@@ -2085,6 +2123,7 @@ impl Globals {
             }
         }
         records.retain(|(i, _)| ids.contains(i));
+        done
     }
 
     /// Drop checkpoint `id` alone, keeping every other one. The newest goes
