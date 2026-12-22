@@ -69,8 +69,12 @@ impl Engine for Globals {
     fn st_cur_form(&self) -> i32 {
         0
     }
+    /// `SYNCTEX_interaction`, above batch mode whatever the mode: TeX
+    /// Live's xetex says "SyncTeX written on ..." under
+    /// `-interaction=batchmode` too, where pdfTeX's says nothing (measured
+    /// with TeX Live 2023's; tests/synctex_batch.rs).
     fn st_interaction(&self) -> i32 {
-        self.interaction
+        1
     }
     fn st_offset_is_pdf(&self) -> bool {
         !self.no_pdf_output

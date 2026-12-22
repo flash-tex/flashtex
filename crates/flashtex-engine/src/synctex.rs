@@ -35,6 +35,8 @@
 //! no file is ever opened: a run there is restarted from checkpoints, which
 //! a file written as pages ship out cannot follow. The host maps positions
 //! through the display list instead (docs/protocol/display-list-v3.md).
+//! Its sheet and form hooks turn the controller off without trying to open
+//! the file (`st_resident_off`).
 //! There every file keeps the tag it was numbered with, as without
 //! `-synctex`, because the line-shift journal tells files apart by tag.
 //!
@@ -604,6 +606,10 @@ pub trait Engine {
 
     /// `synctexsheet`.
     fn synctex_sheet(&mut self, mag: i32) {
+        if self.st_resident() {
+            st_resident_off();
+            return;
+        }
         with(|c| {
             if c.off {
                 if self.synctex_value() != 0 && !c.warn {
@@ -633,6 +639,10 @@ pub trait Engine {
 
     /// `synctexpdfxform`.
     fn synctex_pdfxform(&mut self, _p: i32) {
+        if self.st_resident() {
+            st_resident_off();
+            return;
+        }
         with(|c| {
             if c.off {
                 if self.synctex_value() != 0 && !c.warn {
@@ -1230,6 +1240,19 @@ impl Globals {
     pub fn synctex_current(&mut self) {
         Engine::synctex_current(self)
     }
+}
+
+/// A sheet or form in a resident host, which opens no file: the controller
+/// is off, as `synctex_prepare_content`'s failure would leave it, without
+/// reading the command line's option (which would set \synctex to 0 in the
+/// middle of the run) and without the warning that `-synctex=0` disabled
+/// it, which an off controller gives at the next sheet once the document
+/// sets \synctex (its state is the host thread's and outlives the run).
+fn st_resident_off() {
+    with(|c| {
+        c.off = true;
+        c.warn = true;
+    });
 }
 
 /// `synctexabort`.
