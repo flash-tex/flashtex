@@ -30,6 +30,9 @@ public enum DL3 {
     public static let progressCapability = "progress-v1"
     /// `HELLO.accept`: FORMs flagged INHERITS start from where they are drawn (spec §4.3).
     public static let formStateAccept = "form-state"
+    /// `HELLO.accept`: an included PDF page (IMAGE `pdf`) starts from the
+    /// colours, text render mode and LINE_STATE where it is drawn (spec §5.2).
+    public static let imageStateAccept = "image-state"
     /// The `HELLO` `accept` entry for SHADING items (§4.8).
     public static let shadingCapability = "shading"
     /// The `HELLO` `accept` entry for FILL_ALPHA and STROKE_ALPHA alone
@@ -200,6 +203,8 @@ public enum DL3Item: Equatable, Sendable {
     /// From here on, glyphs drawn in text render mode 1 or 2 are stroked
     /// with this pen, in stream space (§11.4, `accept` `line-state`);
     /// graphics state. Until one, a new graphics state's pen.
+    /// With `accept` `image-state`, also the line state an included PDF
+    /// page (IMAGE `pdf`) drawn after it starts from (§5.2).
     case lineState(DL3Stroke)
 }
 
@@ -265,6 +270,10 @@ public struct DL3Page: Equatable, Sendable {
     /// A FORM that is a transparency group (bit 6, spec §4.9): composited
     /// with alphas 1, then painted with the fill alpha where it is drawn.
     public static let flagGroup: UInt32 = 0x40
+    /// The stream draws an included PDF page in a state other than a new
+    /// page's (bit 7, spec §4.7: exact for an `image-state` client; the
+    /// host sends it INCOMPLETE to others).
+    public static let flagImageState: UInt32 = 0x80
 
     public var kind: StreamKind
     /// PAGE: 0-based ship-out index; FORM: the form's id.

@@ -1041,6 +1041,7 @@ impl Engine {
             &server::font_formats(&req).join(","),
         ));
         ps.peer.form_state = conn.form_state;
+        ps.peer.image_state = conn.image_state;
         ps.peer.span_shift = conn.span_shift;
         ps.peer.shading = conn.shading;
         ps.peer.alpha = conn.alpha;

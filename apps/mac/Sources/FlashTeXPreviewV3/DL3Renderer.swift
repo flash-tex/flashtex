@@ -967,6 +967,11 @@ public enum DL3Renderer {
         /// stream dictionary, its cell, its colour as the PDF has it) until
         /// a FILL_COLOR.
         var fillPattern: (dict: [UInt8], content: [UInt8], color: [CGFloat])?
+        /// The fill colour as the stream gives it (as `strokeComponents`),
+        /// and the last LINE_STATE: what an included PDF page starts from
+        /// (`image-state`, spec §5.2).
+        var fillComponents: [Double] = [0]
+        var line: DL3Stroke?
     }
 
     /// `c` with the constant alpha `a` (the PDF's range, 0...1).
@@ -1202,7 +1207,20 @@ public enum DL3Renderer {
                     // A 1-bit image keeps them (measured; see `interpolation`).
                     if Self.axisAligned(ctx.ctm), img.interpolation != .high { ctx.setShouldAntialias(false) }
                     ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-                case .pdf(let pdfPage, let box, let matrix):
+                case .pdf(var pdfPage, let box, let matrix):
+                    // A page drawn in a colour, mode or pen other than a new
+                    // page's (IMAGE_STATE): the PDF's form inherits them, so
+                    // the page is drawn from a copy whose content sets them
+                    // first (`DL3PageIsland`).
+                    var island: DL3ShadingPage?
+                    if page.flags & DL3Page.flagImageState != 0 {
+                        let prefix = DL3PageIsland.prefix(fill: gs.fillComponents, stroke: gs.strokeComponents, textRender: gs.textRender, line: gs.line)
+                        if !prefix.isEmpty, let p = DL3PageIsland.page(pdfPage, key: img.key, prefix: prefix) {
+                            island = p
+                            pdfPage = p.page
+                        }
+                    }
+                    defer { withExtendedLifetime(island) {} }
                     // pdfTeX includes a PDF page as a Form XObject: its space
                     // is the page's own coordinates (bp), its /BBox the
                     // selected page box there, its /Matrix the rotation (if
@@ -1252,8 +1270,11 @@ public enum DL3Renderer {
                 let alphas: (fill: CGFloat, stroke: CGFloat) = group ? (1, 1) : (gs.fillAlpha, gs.strokeAlpha)
                 ctx.setFillColor(alpha(gs.fill.copy(alpha: 1) ?? gs.fill, alphas.fill))
                 ctx.setStrokeColor(alpha(gs.stroke.copy(alpha: 1) ?? gs.stroke, alphas.stroke)); inText = false
+                // (a FORM inherits the colours and the mode, not the line state)
+                var formState = gs
+                formState.line = nil
                 drawStream(form, forms: forms, in: ctx, depth: depth + 1, appearance: appearance,
-                           inherited: form.page.inherits ? gs : nil, pageSize: pageSize, alphas: alphas)
+                           inherited: form.page.inherits ? formState : nil, pageSize: pageSize, alphas: alphas)
                 if group { ctx.endTransparencyLayer() }
                 ctx.restoreGState()
                 lastFont = nil
@@ -1270,6 +1291,7 @@ public enum DL3Renderer {
             case .fillColor(let c):
                 gs.fillPattern = nil
                 gs.fill = alpha(color(c, appearance), gs.fillAlpha); ctx.setFillColor(gs.fill); inText = false
+                gs.fillComponents = c
                 if appearance == .dark { gs.textFill = alpha(color(c, appearance, text: true), gs.fillAlpha) }
             case .strokeColor(let c):
                 gs.stroke = alpha(color(c, appearance), gs.strokeAlpha); ctx.setStrokeColor(gs.stroke); gs.strokeComponents = c
@@ -1285,6 +1307,7 @@ public enum DL3Renderer {
                 // pen, in user space: the stream's (graphics state, so
                 // RESTORE gives the one before back).
                 setPen(pen, in: ctx)
+                gs.line = pen
             case .fillPattern(let dict, let content, let c):
                 // An uncoloured pattern's colour as a fill colour would be
                 // drawn (the dark appearance maps it alike).

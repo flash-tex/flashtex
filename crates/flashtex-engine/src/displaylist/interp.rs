@@ -1401,11 +1401,13 @@ impl<'a, E: Env> Interp<'a, E> {
                     if let Some(n) = num(b"Im") {
                         if self.env.image_is_pdf_page(n) {
                             // As a form: the PDF draws the included page's
-                            // ink in this colour, pen, text state; the
-                            // client draws it from a new graphics state.
-                            // In a form, what is not set yet comes from
-                            // where the form is drawn: read it
-                            // (`Output::reads`), the drawer checks it.
+                            // ink in this colour, pen, text state. A client
+                            // with `image-state` starts the page from the
+                            // colours, text render mode and LINE_STATE told
+                            // here (IMAGE_STATE, spec §5.2); the text state
+                            // it cannot be told. In a form, what is not set
+                            // yet comes from where the form is drawn: read
+                            // it (`Output::reads`), the drawer checks it.
                             // What this form inherits, it reads; a colour
                             // or mode among it, strictly (state::STRICT).
                             // Only what the page reads matters: what its
@@ -1414,17 +1416,53 @@ impl<'a, E: Env> Interp<'a, E> {
                             // (The alphas are the image's, below.)
                             let alphas = state::FILL_ALPHA | state::STROKE_ALPHA;
                             let reads = self.env.image_reads(n) & !alphas;
-                            if self.differs() & !self.rgb_black() & !self.gs.inherited & reads != 0
-                            {
+                            let d = self.differs() & !self.rgb_black() & !self.gs.inherited & reads;
+                            let g = &self.gs;
+                            let text = state::TC | state::TW | state::TZ | state::TL | state::TS;
+                            let untold = d & text != 0
+                                || (d & state::FILL != 0 && g.fill.n == 0)
+                                || (d & state::STROKE != 0 && g.stroke.n == 0)
+                                || (d & state::TR != 0 && g.tr > 3);
+                            if untold {
                                 self.unsupported(
                                     "an included PDF page drawn in a state other than a new page's",
                                 );
+                            } else if d != 0 {
+                                self.page.flags |= flags::IMAGE_STATE;
                             }
                             self.read(reads);
                             if self.gs.inherited & (state::FILL | state::STROKE | state::TR) & reads
                                 != 0
                             {
                                 self.reads |= state::STRICT;
+                            }
+                            // The state the page starts from, told (what
+                            // the check above found it cannot tell stays
+                            // untold: no second report).
+                            if self.gs.fill.n != 0 {
+                                self.tell_fill();
+                            }
+                            if self.gs.stroke.n != 0 {
+                                self.tell_stroke();
+                            }
+                            if self.gs.tr != self.gs.told_tr && self.gs.tr <= 3 {
+                                self.page.items.push(Item::TextRender(self.gs.tr));
+                                self.gs.told_tr = self.gs.tr;
+                            }
+                            let g = &self.gs;
+                            let pen = Stroke {
+                                width: g.line_width.to_f64(),
+                                cap: g.cap,
+                                join: g.join,
+                                miter: g.miter.to_f64(),
+                                dash: g.dash.iter().map(|d| d.to_f64()).collect(),
+                                phase: g.phase.to_f64(),
+                            };
+                            // (no LINE_STATE in a stream that is not IMAGE_STATE:
+                            // only such a stream loses them for an older client)
+                            if !untold && pen != self.gs.told_pen {
+                                self.page.items.push(Item::LineState(pen.clone()));
+                                self.gs.told_pen = pen;
                             }
                         }
                         // A raster image is painted with the fill alpha, and
@@ -2398,13 +2436,14 @@ mod tests {
     }
 
     #[test]
-    fn an_included_pdf_page_drawn_in_another_state_is_incomplete() {
+    fn an_included_pdf_page_starts_from_the_state_it_is_drawn_in() {
         // \includegraphics of a PDF page is a Form XObject (/Im<n>) whose
         // content inherits the state it is drawn in: {\color{red}...} or a
         // \pdfliteral{4 w} pen paints a page without colour operators red,
-        // or with a 4 bp pen, while the client draws the page from a new
-        // graphics state (fixtures/preview-probes/pv-pdf-inclusion p9). A
-        // raster image does not paint with the state.
+        // or with a 4 bp pen (fixtures/preview-probes/pv-pdf-inclusion p9).
+        // The colours, the mode and the pen are told before the IMAGE and
+        // the stream is flagged IMAGE_STATE (spec §5.2); the text state is
+        // not told (INCOMPLETE). A raster image does not paint with the state.
         struct Pdf;
         impl Env for Pdf {
             fn width(&mut self, _font: u32, _code: u8) -> Option<i64> {
@@ -2417,26 +2456,93 @@ mod tests {
                 b""
             }
         }
+        let run = |pre: &str, im: u32| {
+            interpret(
+                &mut Pdf,
+                StreamKind::Page,
+                0,
+                format!("{pre} q 1 0 0 1 10 10 cm /Im{im} Do Q").as_bytes(),
+                fx("792"),
+                Mat::IDENTITY,
+                &[],
+            )
+        };
         let at = |pre: &str, im: u32| {
             incomplete(
                 format!("{pre} q 1 0 0 1 10 10 cm /Im{im} Do Q").as_bytes(),
                 &mut Pdf,
             )
         };
-        for pre in ["", "0 g 0 G", "q 1 0 0 rg Q", "2 0 0 2 0 0 cm"] {
+        let image_state = |pre: &str, im: u32| run(pre, im).page.flags & flags::IMAGE_STATE != 0;
+        for pre in [
+            "",
+            "0 g 0 G",
+            "q 1 0 0 rg Q",
+            "2 0 0 2 0 0 cm",
+            "0 0 0 rg 0 0 0 RG",
+        ] {
             assert!(at(pre, 1).is_empty(), "{pre}");
+            assert!(!image_state(pre, 1), "{pre}");
         }
-        for pre in ["1 0 0 rg", "0 0 1 RG", "4 w", "1 J", "[2] 0 d", "3 Tr"] {
+        for pre in [
+            "1 0 0 rg",
+            "0 0 1 RG",
+            "4 w",
+            "1 J",
+            "[2] 0 d",
+            "3 Tr",
+            "0 0 0 1 k",
+        ] {
+            assert!(at(pre, 1).is_empty(), "{pre}");
+            assert!(image_state(pre, 1), "{pre}");
+            assert!(at(pre, 2).is_empty(), "{pre}: a raster image");
+            assert!(!image_state(pre, 2), "{pre}: a raster image");
+        }
+        for pre in ["1 Tc", "110 Tz", "2 Ts", "7 Tr"] {
             assert_eq!(
                 at(pre, 1),
                 vec!["an included PDF page drawn in a state other than a new page's".to_string()],
                 "{pre}"
             );
-            assert!(at(pre, 2).is_empty(), "{pre}: a raster image");
         }
-        // xcolor's rgb black (`0 0 0 rg`) draws as a new page's gray black.
-        assert!(at("0 0 0 rg 0 0 0 RG", 1).is_empty());
-        assert_eq!(at("0 0 0 1 k", 1).len(), 1);
+        // What the IMAGE starts from is told right before it.
+        let items = run("1 0 0 rg 0 0 1 RG 4 w 1 J", 1).page.items;
+        let k = items
+            .iter()
+            .position(|i| matches!(i, Item::Image { .. }))
+            .expect("the IMAGE");
+        assert!(
+            items[..k].contains(&Item::FillColor(Color(vec![1.0, 0.0, 0.0]))),
+            "{items:?}"
+        );
+        assert!(
+            items[..k].contains(&Item::StrokeColor(Color(vec![0.0, 0.0, 1.0]))),
+            "{items:?}"
+        );
+        let pen = Stroke {
+            width: 4.0,
+            cap: 1,
+            ..default_pen()
+        };
+        assert!(items[..k].contains(&Item::LineState(pen)), "{items:?}");
+        // A page that cannot be drawn from what is told gets no LINE_STATE.
+        let out = run("1 Tc 4 w", 1);
+        assert_eq!(out.page.flags & flags::IMAGE_STATE, 0);
+        assert!(!out
+            .page
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::LineState(_))));
+        // A new page's pen is not told; after a restore it is told again.
+        let items = run("q 4 w /Im1 Do Q /Im1 Do", 1).page.items;
+        assert_eq!(
+            items
+                .iter()
+                .filter(|i| matches!(i, Item::LineState(_)))
+                .count(),
+            1,
+            "{items:?}"
+        );
         // In a form: what is not set yet is the drawer's, so it is read; a
         // colour or the mode not set yet strictly (the client's IMAGE starts
         // black, a FORM's inherited colour does not reach it). One set here
@@ -2466,8 +2572,8 @@ mod tests {
             (0, pen | state::STROKE | state::TR | state::STRICT)
         );
         assert_eq!(form("0 g 0 G 0 Tr 1 w /Im1 Do"), (0, pen & !state::WIDTH));
-        assert_eq!(form("0 g 0 G 0 Tr 4 w /Im1 Do"), (1, pen & !state::WIDTH));
-        assert_eq!(form("1 0 0 rg 0 G 0 Tr /Im1 Do"), (1, pen));
+        assert_eq!(form("0 g 0 G 0 Tr 4 w /Im1 Do"), (0, pen & !state::WIDTH));
+        assert_eq!(form("1 0 0 rg 0 G 0 Tr /Im1 Do"), (0, pen));
         assert_eq!(form("/Im2 Do"), (0, 0));
     }
 
@@ -2751,18 +2857,25 @@ mod tests {
                 &[],
             )
         };
-        let flagged =
-            vec!["an included PDF page drawn in a state other than a new page's".to_string()];
+        let image_state = |out: &Output| out.page.flags & flags::IMAGE_STATE != 0;
         assert!(run(StreamKind::Page, "/Im1 Do").page.unsupported.is_empty());
-        assert_eq!(
-            run(StreamKind::Page, "1 0 0 rg /Im1 Do").page.unsupported,
-            flagged
+        assert!(!image_state(&run(StreamKind::Page, "/Im1 Do")));
+        // (`image-state`: the colour it reads is told, the stream flagged
+        // IMAGE_STATE; INCOMPLETE for a client without it, as it was)
+        let out = run(StreamKind::Page, "1 0 0 rg /Im1 Do");
+        assert!(out.page.unsupported.is_empty());
+        assert!(image_state(&out));
+        let old =
+            flashtex_display_list::page::without_image_state(StreamKind::Page, &out.page.encode())
+                .expect("INCOMPLETE for a client without image-state");
+        assert_ne!(
+            Page::decode(StreamKind::Page, &old).unwrap().flags & flags::INCOMPLETE,
+            0
         );
         // what it does not read may differ; a raster image reads nothing
-        assert!(run(StreamKind::Page, "2 w 0 0 1 RG /Im1 Do")
-            .page
-            .unsupported
-            .is_empty());
+        let out = run(StreamKind::Page, "2 w 0 0 1 RG /Im1 Do");
+        assert!(out.page.unsupported.is_empty());
+        assert!(!image_state(&out));
         assert!(run(StreamKind::Page, "1 0 0 rg /Im2 Do")
             .page
             .unsupported

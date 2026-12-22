@@ -667,6 +667,10 @@ pub fn init_from_env() {
         form_state: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
             parse_font_formats(&s).contains(flashtex_display_list::accept::FORM_STATE)
         }),
+        // (the same for `image-state`)
+        image_state: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
+            parse_font_formats(&s).contains(flashtex_display_list::accept::IMAGE_STATE)
+        }),
         // A file's reader is our own: it takes SHADING, unless
         // FLASHTEX_DISPLAY_LIST_ACCEPT is set and does not list it (the
         // socket host's export for a client that does not take it).
@@ -797,6 +801,10 @@ pub struct Peer {
     /// starts from the state where it is drawn. Without it, a stream flagged
     /// FORM_STATE is sent INCOMPLETE.
     pub form_state: bool,
+    /// The reader accepts `image-state` (spec §5.2): an included PDF page
+    /// starts from the state where it is drawn. Without it, a stream flagged
+    /// IMAGE_STATE is sent INCOMPLETE, without its LINE_STATE items.
+    pub image_state: bool,
     fonts: HashMap<u32, [u8; 32]>,
     images: HashMap<u32, [u8; 32]>,
     spans: HashMap<u32, (u32, u32)>,
@@ -886,8 +894,8 @@ impl Peer {
         // capability the reader lacks adapts the body in turn: what it does
         // not accept is UNSUPPORTED in what it gets)
         use flashtex_display_list::page::{
-            without_alpha, without_form_state, without_line_state, without_patterns,
-            without_shading_patterns, without_shadings, without_soft_masks,
+            without_alpha, without_form_state, without_image_state, without_line_state,
+            without_patterns, without_shading_patterns, without_shadings, without_soft_masks,
         };
         type Strip = fn(StreamKind, &[u8]) -> Option<Vec<u8>>;
         let plain = e.body.bytes();
@@ -897,6 +905,7 @@ impl Peer {
             (self.alpha, without_alpha),
             (self.soft_mask, without_soft_masks),
             (self.pattern, without_patterns),
+            (self.image_state, without_image_state),
             (self.line_state, without_line_state),
             (self.shading_pattern, without_shading_patterns),
             (self.form_state, |_, b| without_form_state(b)),
