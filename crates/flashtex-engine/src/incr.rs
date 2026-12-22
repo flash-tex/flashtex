@@ -2389,6 +2389,9 @@ fn live_len(g: &Globals, region: &str) -> Option<usize> {
         "ls_cond_tag" => g.ls_cond_depth.min(g.ls_cond_tag.len() as i32 - 1) + 1,
         // ... and the file of every SyncTeX tag given so far
         "ls_tag_file" => g.synctex_tag_counter.min(g.ls_tag_file.len() as i32 - 1) + 1,
+        // changes/lazyflush.ch: the free list's pending segments (none in
+        // a state read through `spill_scalars`, which merges them first)
+        "seg_stack" => g.seg_ptr,
         // pdftex.web: the PDF output buffer up to `pdf_ptr` (in object
         // stream mode it is saved in `pdf_op_ptr`), the object stream
         // buffer likewise
@@ -3339,7 +3342,7 @@ fn check_mem(g: &mut Globals, page: usize) {
                         g.hi_mem_min,
                         g.mem_end,
                         cnt(g.hi_mem_min, g.mem_end),
-                        g.dyn_used,
+                        g.lf_dyn_used(),
                         miss_lo
                     );
                     // the variable-size free ring
@@ -3959,12 +3962,14 @@ fn read_range(path: &str, from: u64, to: u64) -> Option<Vec<u8>> {
     Some(b)
 }
 
-/// A journal cut back to its first `n` files, lookups and outputs.
+/// A journal cut back to its first `n` files, lookups and outputs, at a
+/// point after the run's first `effects` external effects.
 /// `checked`: the lookup directories' signatures taken just before the
 /// compile checked the journal's lookups (`Session::dirs_checked`).
 fn truncate_journal(
     j: &ReadLog,
     n: (usize, usize, usize),
+    effects: usize,
     checked: &[(String, StatSig)],
 ) -> ReadLog {
     let mut out = ReadLog::keeping_content();
@@ -3972,6 +3977,12 @@ fn truncate_journal(
     out.lookups = j.lookups[..n.1.min(j.lookups.len())].to_vec().into();
     out.outputs = j.outputs[..n.2.min(j.outputs.len())].to_vec();
     out.barriers = j.barriers.clone();
+    // The directory listing taken just before the run's first external
+    // command (`ReadLog::scratch`) holds for the part kept when that
+    // command is in it; a run from before it lists again.
+    if effects > 0 {
+        out.shell_before = j.shell_before.clone();
+    }
     // The directories the kept lookups depend on, as they were just
     // before the compile checked the lookups against them. Not as they are
     // now (#1514): a file that appeared since would leave a signature newer
@@ -5050,6 +5061,14 @@ impl Session {
                         path: k,
                         at,
                         bytes: Some(std::sync::Arc::new(bytes)),
+                    });
+                } else if g.pending_old_absent(&k) {
+                    // (one of the old run's commands removed it)
+                    system::file_trace(|| format!("baseline {k} at {at}: no file"));
+                    self.baseline.push(Baseline {
+                        path: k,
+                        at,
+                        bytes: None,
                     });
                 }
             }
@@ -6194,6 +6213,7 @@ impl Session {
         system::record_reads_into(Some(truncate_journal(
             &journal,
             rec_p.reads,
+            rec_p.effects_len,
             &self.dirs_checked,
         )));
         if let Err(e) = g.restore(p_aux) {
@@ -7750,7 +7770,12 @@ impl Session {
         // (the definitions this run makes are in the new numbering)
         crate::diag::new_run();
         let jr = self.journal.as_ref().ok_or("no journal")?;
-        system::record_reads_into(Some(truncate_journal(jr, rec.reads, &self.dirs_checked)));
+        system::record_reads_into(Some(truncate_journal(
+            jr,
+            rec.reads,
+            rec.effects_len,
+            &self.dirs_checked,
+        )));
         let restore_s = t1.elapsed().as_secs_f64();
         drop(busy_restore);
         crate::os::phase_mark('k');
@@ -8568,6 +8593,7 @@ impl Session {
             system::record_reads_into(Some(truncate_journal(
                 &jn,
                 rec_last.reads,
+                rec_last.effects_len,
                 &self.dirs_checked,
             )));
             // (READ-TRACK: after a dormant line the edited page is one the

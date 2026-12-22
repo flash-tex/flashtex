@@ -84,3 +84,32 @@ fn a_nul_ends_the_file_name_the_system_sees() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// `\mdfivesum` of a string: XeTeX's `getmd5sum` hashes `gettexstring(s)`
+/// up to `strlen`, so the MD5 of `a^^@b` is the MD5 of "a" (TeX Live 2026
+/// xetex -ini, macOS arm64: `0CC175B9C0F1B6A831C399E269772661` for both).
+#[test]
+fn mdfivesum_of_a_string_ends_at_a_nul() {
+    let d = std::env::temp_dir().join(format!("flashtex-xetex-nul-md5-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("t.tex"),
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\^=7 \\catcode`\\^^@=12\n\
+         \\message{[\\mdfivesum{a^^@b}][\\mdfivesum{a}]}\n\\end\n",
+    )
+    .unwrap();
+    Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
+        .args(["-ini", "-no-pdf", "-interaction=nonstopmode", "t.tex"])
+        .current_dir(&d)
+        .env("FLASHTEX_RESOLVER", "cwd")
+        .env("SOURCE_DATE_EPOCH", "0")
+        .output()
+        .expect("run flashtex-xetex");
+    let log = std::fs::read_to_string(d.join("t.log")).unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(
+        log.contains("[0CC175B9C0F1B6A831C399E269772661][0CC175B9C0F1B6A831C399E269772661]"),
+        "{log}"
+    );
+}
