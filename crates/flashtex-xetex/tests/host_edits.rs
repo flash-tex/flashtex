@@ -728,6 +728,10 @@ fn edits_in_input_files() {
 /// back.
 #[test]
 fn fontspec_font_changes() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live"); // before `tl_file`, which needs it
+        return;
+    }
     let doc = |mainfont: &str| {
         format!(
             "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\setmainfont{{{mainfont}}}\n\\newfontfamily\\myf{{myfont.otf}}\n\\begin{{document}}\n\\section{{One}}\\label{{one}}\n{}\\section{{Two}}\n{}{{\\myf Our own font on page three, ffi.}}\n{}\\section{{Three}}\n{}{{\\fontspec{{TeX Gyre Heros}}A lookup by name in the body.}}\n{}See~\\ref{{one}}.\n\\end{{document}}\n",
@@ -942,6 +946,10 @@ fn polyglossia_language_switches() {
 /// another shape, a PDF by another, an edit before them, and back.
 #[test]
 fn images_replaced_in_place() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live"); // before `tl_file`, which needs it
+        return;
+    }
     let doc = format!(
         "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\usepackage{{graphicx}}\n\\begin{{document}}\n\\section{{One}}\n{}\\section{{Two}}\n\\includegraphics[width=.4\\linewidth]{{img.png}}\n{}\\section{{Three}}\n\\includegraphics[width=.3\\linewidth]{{fig.pdf}}\n{}\\section{{Four}}\n\\includegraphics[height=3cm]{{img.png}}\n{}\\end{{document}}\n",
         filler("A", 8),
