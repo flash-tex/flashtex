@@ -862,7 +862,13 @@ impl Job {
         let (ext, _) = r.key.tool.outputs();
         let base = &r.key.base;
         let scratch = scratch.to_path_buf();
-        let mut cmd = Command::new(prog);
+        // TeX Live's universal biber cannot unpack itself on macOS 26
+        // (`super::macho`): run this machine's slice of it.
+        let prog = match r.key.tool {
+            Tool::Biber => super::macho::thin_program(prog, &super::macho::default_cache()),
+            _ => prog.to_path_buf(),
+        };
+        let mut cmd = Command::new(&prog);
         match r.key.tool {
             Tool::Bibtex => {
                 cmd.arg(base);
