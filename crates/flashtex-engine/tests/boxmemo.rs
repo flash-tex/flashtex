@@ -2767,3 +2767,138 @@ fn spans_fall_back_when_the_file_changed() {
     // the second input before the rewrite, the second after it
     assert_eq!(stat(&s, "hits"), 2, "{s}");
 }
+
+/// The bracketed messages of a log, its lines joined.
+fn messages(log: &str) -> String {
+    let log = log.replace('\n', "");
+    let mut out = vec![];
+    let mut rest = log.as_str();
+    while let Some(a) = rest.find('[') {
+        let Some(b) = rest[a..].find(']') else { break };
+        out.push(&rest[a..a + b + 1]);
+        rest = &rest[a + b + 1..];
+    }
+    out.join(" ")
+}
+
+/// A span that begins a paragraph on the main vertical list, then sets
+/// something the page builder reads (§19.3): `\two` makes that run's
+/// picture with the page builder's run at `\indent` reading what the
+/// argument `#1` leaves. The picture is read from `p.tex`.
+fn span_page_case(tag: &str, setup: &str, calls: &str) -> (String, String) {
+    let pic = "\\begin{pic}\\vrule width 3pt height 2pt\\kern2pt\n\
+               \\vrule height 5pt width 1pt\\global\\advance\\n by 1 \\def\\x{y}\n\
+               \\end{pic}\n";
+    let t = [SPAN_PRELUDE, setup, calls, "\\stop\n"].concat();
+    check_in(&scratch(tag), tag, &[("p.tex", pic), ("t.tex", &t)], "pic")
+}
+
+#[test]
+fn spans_page_builder_keeps_the_discards_of_the_paragraph_start() {
+    // `\global\savingvdiscards=1` after `\indent`: the paragraph skip the
+    // page builder throws away on the empty page there is freed, not kept
+    // for `\pagediscards` (pdfTeX: 0 7 7 7 7). A replay ran the page builder
+    // after the whole log, which keeps it (0 7 8 8 8; verification: "List
+    // pointer null in one state only")
+    let (_, log) = span_page_case(
+        "span-page-disc",
+        "\\vsize=60pt \\parskip=1pt plus 1pt \\baselineskip=12pt \\output={\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\pic{\\indent\\global\\savingvdiscards=1 \\setbox0\\hbox\\bgroup}\n\
+         \\def\\two{\\n=0 \\input p z\\par\\setbox5\\vbox{\\pagediscards}\\message{[disc \\the\\ht5]}\\global\\savingvdiscards=0 \\penalty-10000 }\n",
+        "\\setbox9\\hbox{x x}\\two\\two\\two\\two\\two\n",
+    );
+    let m = messages(&log);
+    assert!(
+        m.contains("[disc 0.0pt] [] [] [disc 7.0pt] [] [] [disc 7.0pt] [] [] [disc 7.0pt] [] [] [disc 7.0pt]"),
+        "{m}"
+    );
+}
+
+#[test]
+fn spans_page_builder_prints_with_the_newlinechar_of_the_paragraph_start() {
+    // `\tracingpages=1`: where the page ends in a box, the paragraph skip
+    // is a breakpoint and its cost is printed, with the `\newlinechar` of
+    // `\indent`'s time (pdfTeX prints `% t=0.0 g=60.0 b=10000 p=0
+    // c=100000#` whole, twice). The span recorded over a page ending in a
+    // penalty, which prints nothing; replayed, its page builder printed
+    // with the `\newlinechar` the span set after `\indent`, `=`
+    let (_, log) = span_page_case(
+        "span-page-nlc",
+        "\\vsize=60pt \\parskip=1pt \\baselineskip=12pt \\tracingpages=1 \\output={\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\pic{\\indent\\global\\newlinechar=`= \\setbox0\\hbox\\bgroup}\n\
+         \\def\\two#1{#1\\n=0 \\input p z\\par\\global\\newlinechar=-1 \\penalty-10000 }\n",
+        "\\two{\\hbox{}\\penalty10000 }\\two{\\hbox{}\\penalty10000 }\\two{\\hbox{}\\penalty10000 }\\two{\\hbox{}}\\two{\\hbox{}}\n",
+    );
+    assert_eq!(
+        log.matches("% t=0.0 g=60.0 b=10000 p=0 c=100000#").count(),
+        2,
+        "{log}"
+    );
+}
+
+#[test]
+fn spans_that_set_the_page_goal_before_the_paragraph_are_read_normally() {
+    // `\global\vsize=5pt` before `\indent`: the page builder's run there
+    // fires the output routine when a waiting 8pt rule overfills the page.
+    // The span was recorded where a 1pt rule did not, and offered where
+    // `bm_page_quiet` found the page quiet with the `\vsize` of the call
+    // (60pt); its replay's page builder, run with 5pt, fired the output
+    // routine inside the replay ("a span's file level is not the current
+    // level"). pdfTeX's order of the picture and the output routines:
+    let (_, log) = span_page_case(
+        "span-page-vsize",
+        "\\vsize=60pt \\parskip=1pt \\baselineskip=12pt \\output={\\message{[output \\the\\badness]}\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\pic{\\global\\vsize=5pt \\indent\\setbox0\\hbox\\bgroup}\n\
+         \\def\\two#1{\\hrule height #1 \\n=0 \\input p z\\message{[\\the\\n|\\the\\dimen1]}\\par\\global\\vsize=60pt \\penalty-10000 }\n",
+        "\\two{1pt}\\two{1pt}\\two{8pt}\\two{1pt}\\two{8pt}\n",
+    );
+    let m = messages(&log);
+    assert!(
+        m.contains(
+            "[1|6.0pt] [] [] [output 10000] [output 10000] [1|6.0pt] [] [] [output 10000] \
+             [output 10000] [output 1000000] [1|6.0pt] [] [] [output 0] [1|6.0pt] [] [] \
+             [output 10000] [output 10000] [output 1000000] [1|6.0pt] [] [] [output 0]"
+        ),
+        "{m}"
+    );
+}
+
+#[test]
+fn spans_that_set_the_max_depth_after_the_paragraph_starts_are_read_normally() {
+    // `\global\maxdepth=2pt` after `\indent`, where a waiting rule of depth
+    // 5pt makes the page builder freeze the page: its depth is cut to the
+    // `\maxdepth` of `\indent`'s time, 0pt (pdfTeX: total 7pt, depth 0pt)
+    let (_, log) = span_page_case(
+        "span-page-maxdepth",
+        "\\vsize=60pt \\maxdepth=0pt \\parskip=1pt \\baselineskip=12pt \\output={\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\pic{\\indent\\global\\maxdepth=2pt \\setbox0\\hbox\\bgroup}\n\
+         \\def\\two{\\hrule height 1pt depth 5pt \\n=0 \\input p z\\message{[page \\the\\pagetotal|\\the\\pagedepth]}\\par\\global\\maxdepth=0pt \\penalty-10000 }\n",
+        "\\two\\two\\two\\two\n",
+    );
+    assert_eq!(
+        messages(&log).matches("[page 7.0pt|0.0pt]").count(),
+        4,
+        "{log}"
+    );
+}
+
+#[test]
+fn spans_whose_paragraph_skip_shrinks_infinitely_are_read_normally() {
+    // a `\parskip` of infinite shrink is thrown away on an empty page, and
+    // on a page ending in a box is `build_page`'s error, whose context is
+    // the picture's input: pdfTeX shows `\pic ->\indent` and `l.1
+    // \begin{pic}`, twice. A replay's error would show the replay's
+    let (_, log) = span_page_case(
+        "span-page-shrink",
+        "\\vsize=60pt \\parskip=0pt minus 1fil \\baselineskip=12pt \\output={\\setbox9\\box255 \\deadcycles=0 }\n\
+         \\def\\pic{\\indent\\setbox0\\hbox\\bgroup}\n\
+         \\def\\two#1{#1\\n=0 \\input p z\\par\\penalty-10000 }\n",
+        "\\two{}\\two{}\\two{}\\two{\\hbox{}}\\two{\\hbox{}}\n",
+    );
+    assert_eq!(
+        log.matches("! Infinite glue shrinkage found on current page.\n\\pic ->\\indent ")
+            .count(),
+        2,
+        "{log}"
+    );
+}

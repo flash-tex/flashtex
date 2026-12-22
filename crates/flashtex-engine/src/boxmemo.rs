@@ -903,8 +903,11 @@ struct GlueRec {
 struct GrafNote {
     glues: Vec<GlueRec>,
     tail: i32,
-    page: Option<(Vec<i64>, [i64; 7])>,
+    page: Option<(Vec<i64>, PageParams)>,
 }
+
+/// What the page builder reads of `eqtb` ([`Globals::bm_page_params`]).
+type PageParams = [i64; 10];
 
 /// A span's recording: the file level's input-stack index and file.
 struct SpanRec {
@@ -927,6 +930,12 @@ struct SpanRec {
     /// paragraph's, which [`GrafNote`] notes and the replay runs again
     /// (§19.3), not one `flashtex_bm_build_page` refuses.
     in_graf_page: bool,
+    /// [`Globals::bm_page_params`] at the call. A replay runs the page
+    /// builder with the values the whole log leaves, and offers the span
+    /// where `bm_page_quiet` finds it quiet with the values at the call;
+    /// the normal path ran it with those at `new_graf`. All three must
+    /// be the same (§19.3).
+    params0: PageParams,
 }
 
 struct Rec {
@@ -4162,6 +4171,7 @@ impl Globals {
                 line0: self.line,
                 journal: crate::lineshift::journal_mark().0,
                 in_graf_page: false,
+                params0: self.bm_page_params(),
             })
         } else {
             None
@@ -6963,6 +6973,12 @@ impl Globals {
                     return self.bm_abort("OuterList");
                 }
                 let sw = |i: i32| self.mem[(spec + i) as usize].0;
+                // (glue of infinite shrink on a page that is not empty is
+                // `build_page`'s error, whose context is the input stack:
+                // a replay's is not the normal path's)
+                if self.bm_infinite_shrink(spec) {
+                    return self.bm_abort("Page");
+                }
                 glues.push(GlueRec {
                     p: q,
                     words: [w(0), w(1)],
@@ -7000,8 +7016,10 @@ impl Globals {
             let tail = self.nest[0].tail_field;
             let same = self
                 .bm_with_rec(|r| {
-                    let g = r.span.as_mut()?.graf.as_mut()?;
-                    let same = g.page.as_ref().is_none_or(|(_, p)| *p == params);
+                    let s = r.span.as_mut()?;
+                    let at_call = s.params0 == params;
+                    let g = s.graf.as_mut()?;
+                    let same = at_call && g.page.as_ref().is_none_or(|(_, p)| *p == params);
                     g.page = Some((page, params));
                     g.tail = tail;
                     Some(same)
@@ -7103,23 +7121,38 @@ impl Globals {
         Ok(f)
     }
 
-    /// What the page builder reads of `eqtb` when no insertion and no
-    /// output routine is involved (pdftex.web's `build_page` and
-    /// `freeze_page_specs`): `\vsize`, `\maxdepth`, `\tracingpages`, and
-    /// `\topskip` (its glue on an empty page: width, stretch, shrink and
-    /// the orders' word).
-    fn bm_page_params(&self) -> [i64; 7] {
+    /// What the page builder reads of `eqtb` when no insertion, no output
+    /// routine and no error is involved (pdftex.web's `build_page` and
+    /// `freeze_page_specs`, §19.3): `\vsize`, `\maxdepth`, `\topskip`
+    /// (its glue on an empty page: width, stretch, shrink and the orders'
+    /// word), e-TeX's `\savingvdiscards` (an item discarded on an empty page
+    /// is kept in `page_disc` or freed), and what its printing reads:
+    /// `\tracingpages` (the goal and the break costs), `\tracingonline`
+    /// (`begin_diagnostic`) and `\newlinechar` (`print`, also for pdfTeX's
+    /// "snap node being discarded").
+    fn bm_page_params(&self) -> PageParams {
         let t = self.bm_eq(GLUE_BASE + k::top_skip_code).hh().rh();
         let w = |i: i32| self.mem[(t + i) as usize].int() as i64;
+        let int = |c: i32| self.bm_eq(INT_BASE + c).int() as i64;
         [
             self.bm_eq(k::dimen_base + k::vsize_code).int() as i64,
             self.bm_eq(k::dimen_base + k::max_depth_code).int() as i64,
-            self.bm_eq(INT_BASE + k::tracing_pages_code).int() as i64,
+            int(k::tracing_pages_code),
             w(1),
             w(2),
             w(3),
             (self.mem[t as usize].0 >> 32) as i64,
+            int(k::saving_vdiscards_code),
+            int(k::tracing_online_code),
+            int(k::new_line_char_code),
         ]
+    }
+
+    /// Glue specification `q` shrinks infinitely: on a page that is not
+    /// empty, `build_page` (§1004) stops with "Infinite glue shrinkage
+    /// found on current page".
+    fn bm_infinite_shrink(&self, q: i32) -> bool {
+        self.mem[q as usize].hh().b1() != k::normal && self.mem[(q + 3) as usize].int() != 0
     }
 
     /// Will the page builder, run on the main vertical list's
@@ -7127,7 +7160,8 @@ impl Globals {
     /// least 0), fire nothing and take no insertion (§19.3)? A span begun
     /// there replays its run only then: its recording's paragraph was
     /// typeset with no output routine between. Sufficient, not necessary:
-    /// no penalty that forces a break, no insertion, and the page's total
+    /// no penalty that forces a break, no insertion, no glue of infinite
+    /// shrink (an error, [`Globals::bm_infinite_shrink`]), and the page's total
     /// with every contribution's height, depth and natural width added
     /// (each at least 0; shrink only takes away) at most the page's goal,
     /// so no breakpoint is past the goal (pdftex.web's `build_page`, `c =
@@ -7162,7 +7196,11 @@ impl Globals {
             if t == k::hlist_node || t == k::vlist_node || t == k::rule_node {
                 h += sc(p + 3) + sc(p + 2);
             } else if t == k::glue_node {
-                h += sc(self.mem[(p + 1) as usize].hh().lh() + 1);
+                let q = self.mem[(p + 1) as usize].hh().lh();
+                if self.bm_infinite_shrink(q) {
+                    return false;
+                }
+                h += sc(q + 1);
             } else if t == k::kern_node {
                 h += sc(p + 1);
             } else if t == k::penalty_node {

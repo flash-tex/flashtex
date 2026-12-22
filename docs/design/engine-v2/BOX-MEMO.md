@@ -1477,6 +1477,42 @@ normally. `spans_begin_paragraphs` tests a box and the page with a `\parskip` th
 `spans_where_the_page_breaks` fails without the check (logs differ with BOX-MEMO on; verification
 mode reports "normal path not pure").
 
+**What that run reads, and how each is held.** The replay runs the page builder after the span's
+whole log, with the values the log leaves, and offers the span where `bm_page_quiet` finds the page
+quiet with the values at the call; the normal path ran it at `new_graf`. Every value it reads must
+therefore be the same at the call, at the paragraph's start and at the span's end
+(`SpanRec::params0`, `bm_page_params`), or the span is refused (`Page`):
+- `eqtb`: `\vsize`, `\maxdepth` and `\topskip` (`freeze_page_specs`, the glue ahead of the first
+  box); e-TeX's `\savingvdiscards` (an item discarded on an empty page goes to `page_disc` or is
+  freed); and what its printing reads: `\tracingpages` (the goal, each break's cost),
+  `\tracingonline` (`begin_diagnostic`) and `\newlinechar` (`print`, pdfTeX's "snap node being
+  discarded" included). Before, only the first four were compared, at the paragraph's start and the
+  end: a `\global\savingvdiscards=1` after `\indent` kept a skip in `\pagediscards` that pdfTeX
+  frees (0 7 8 8 8 for 0 7 7 7 7), a `\newlinechar` set after `\indent` broke a break's printed
+  cost, and a `\vsize` set before `\indent` let a replay that `bm_page_quiet` passed with the
+  call's `\vsize` fire the output routine inside the replay;
+- the page (`page_contents`, `page_so_far`, `page_tail`, `page_max_depth`, `last_glue`,
+  `last_penalty`, `last_kern`, `last_node_type`, `insert_penalties`, the best break so far,
+  `output_active`, `page_disc`): both paths run on the page as it is, which the span cannot change
+  before the paragraph (`\pagegoal` and the like, `\insertpenalties`, `\deadcycles`,
+  `\pagediscards` are refused commands; a page-builder run with contributions waiting is refused)
+  nor after it (`Frame::page` and `Frame::marks`, which holds `page_disc` and `split_disc`, at the
+  end);
+- the contributions: those waiting at the call, as they are on both paths, and the span's
+  paragraph skips, which are all it may add before the paragraph;
+- an insertion's registers, `\holdinginserts`, `\vbadness`, `\vfuzz`, `\outputpenalty`,
+  `\output`, box 255, the marks: read only when an insertion reaches the page or the output routine
+  fires, which the recording refuses and `bm_page_quiet` rules out;
+- an error, whose message shows the input stack (a replay's is not the normal path's): the only one
+  this run can make is "Infinite glue shrinkage found on current page"; a span whose skips shrink
+  infinitely is refused, and `bm_page_quiet` refuses waiting glue that does.
+
+Tests (tests/boxmemo.rs): `spans_page_builder_keeps_the_discards_of_the_paragraph_start`,
+`spans_page_builder_prints_with_the_newlinechar_of_the_paragraph_start`,
+`spans_that_set_the_page_goal_before_the_paragraph_are_read_normally` and
+`spans_whose_paragraph_skip_shrinks_infinitely_are_read_normally` fail without this;
+`spans_that_set_the_max_depth_after_the_paragraph_starts_are_read_normally` passed before too.
+
 That run, between the hook's two calls, is exempt from the page-builder rule for calls
 (`flashtex_bm_build_page`, lane AUDIT-MATH #2544: a recording whose `build_page` finds
 contributions waiting is refused), since the paragraph skip it takes is always waiting there and the
