@@ -16,6 +16,7 @@
 #include <kpathsea/proginit.h>
 #include <kpathsea/pathsearch.h>
 #include <kpathsea/db.h>
+#include <kpathsea/default.h>
 #include <kpathsea/fontmap.h>
 #include <kpathsea/readable.h>
 #include <kpathsea/str-list.h>
@@ -283,6 +284,48 @@ char *flashtex_kpse_find_ex(void *k, const char *name, int format, int must_exis
   if (kpse->missfont)
     fflush(kpse->missfont);
   return r;
+}
+
+/* kpathsea_find_file as if FORMAT's search path came from RAW alone (a
+   texmf.cnf value, or NULL for the compile-time path) and no environment
+   variable or program overrode it: RAW's extra colons take the compile-time
+   path and its braces expand, as tex-file.c's init_path does. No mktex script
+   runs. The instance's own path is back when it returns. The format cache
+   repeats a format's lookups this way where the user overrides the path
+   (formats.rs, PATH_ENVS). Malloc'd path, or NULL. */
+char *flashtex_kpse_find_on_path(void *k, const char *name, int format,
+                                 int must_exist, const char *raw)
+{
+  kpathsea kpse = (kpathsea) k;
+  kpse_format_info_type *f;
+  const_string own;
+  string dflt, path;
+  boolean enabled;
+  char *r;
+  if (!kpse->format_info[format].type)
+    kpathsea_init_format(kpse, (kpse_file_format_type) format);
+  f = &kpse->format_info[format];
+  dflt = raw ? kpathsea_expand_default(kpse, raw, f->default_path)
+             : xstrdup(f->default_path);
+  path = kpathsea_brace_expand(kpse, dflt);
+  own = f->path;
+  enabled = f->program_enabled_p;
+  f->path = path;
+  f->program_enabled_p = false;
+  r = kpathsea_find_file(kpse, name, (kpse_file_format_type) format, must_exist);
+  f->path = own;
+  f->program_enabled_p = enabled;
+  free(dflt);
+  free(path);
+  return r;
+}
+
+/* VAR's value in the texmf.cnf files alone, unexpanded (`VAR.progname`
+   before `VAR`), without the environment. Malloc'd, or NULL. */
+char *flashtex_kpse_cnf_value(void *k, const char *var)
+{
+  const_string v = kpathsea_cnf_get((kpathsea) k, var);
+  return v ? xstrdup(v) : NULL;
 }
 
 /* The end of a run, as the process's exit ends kpathsea's in web2c:

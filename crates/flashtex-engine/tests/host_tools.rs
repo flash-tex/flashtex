@@ -1522,3 +1522,261 @@ fn a_restore_sees_an_output_an_openin_pipe_removed() {
         let _ = std::fs::remove_dir_all(&d);
     }
 }
+
+/// nomencl, as latexmk's `nomenclature_latexmkrc` makes it: makeindex on
+/// `main.nlo` with `nomencl.ist`, then a compile that prints the list.
+#[test]
+fn nomencl_runs_makeindex_with_its_style() {
+    if tex_bin().is_none() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let host = start_host("nomencl", &[]);
+    let d = scratch("nomencl");
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\usepackage{nomencl}
+\makenomenclature
+\begin{document}
+Speed $v$\nomenclature{$v$}{speed} and time $t$\nomenclature{$t$}{time}.
+\printnomenclature
+\end{document}
+",
+    )
+    .unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let runs = cy.events("run");
+    assert_eq!(runs.len(), 1, "{cy:?}");
+    assert_eq!(runs[0].str_field("tool"), Some("makeindex"));
+    assert_eq!(runs[0].str_field("file"), Some("main.nlo"));
+    let nls = String::from_utf8(std::fs::read(d.join("out/main.nls")).unwrap()).unwrap();
+    assert!(nls.contains("\\begin{thenomenclature}"), "{nls}");
+    assert!(nls.contains("\\item [{$t$}]\\begingroup time"), "{nls}");
+    assert!(d.join("out/main.nlg").is_file());
+    assert_eq!(cy.dones.last().unwrap().str_field("cause"), Some("tools"));
+    // an unchanged compile runs nothing
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The glossaries package, as latexmk's `glossaries_latexmkrc` makes it:
+/// TeX Live's makeglossaries makes every glossary (here the main one and
+/// the acronyms) in one run, then a compile prints them.
+#[test]
+fn makeglossaries_makes_every_glossary() {
+    if !tex_bin().is_some_and(|b| b.join("makeglossaries").is_file()) {
+        eprintln!("skipped: no TeX Live with makeglossaries");
+        return;
+    }
+    let host = start_host("gls", &[]);
+    let d = scratch("gls");
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\usepackage[acronym]{glossaries}
+\makeglossaries
+\newglossaryentry{tex}{name=TeX,description={a typesetting program}}
+\newacronym{pdf}{PDF}{Portable Document Format}
+\begin{document}
+\Gls{tex} writes a \gls{pdf}.
+\printglossaries
+\end{document}
+",
+    )
+    .unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let runs = cy.events("run");
+    assert_eq!(runs.len(), 1, "{cy:?}");
+    assert_eq!(runs[0].str_field("tool"), Some("makeglossaries"));
+    let dones = cy.events("done");
+    assert_eq!(dones[0].str_field("status"), Some("ok"), "{cy:?}");
+    assert_eq!(
+        dones[0].get("changed").and_then(Json::as_bool),
+        Some(true),
+        "{cy:?}"
+    );
+    let gls = String::from_utf8(std::fs::read(d.join("out/main.gls")).unwrap()).unwrap();
+    assert!(gls.contains("\\glossentry{tex}"), "{gls}");
+    let acr = String::from_utf8(std::fs::read(d.join("out/main.acr")).unwrap()).unwrap();
+    assert!(acr.contains("\\glossentry{pdf}"), "{acr}");
+    assert!(d.join("out/main.glg").is_file() && d.join("out/main.alg").is_file());
+    assert_eq!(cy.dones.last().unwrap().str_field("cause"), Some("tools"));
+    // an unchanged compile runs nothing
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// makeglossaries pastes what it reads of the `.aux` into a shell command,
+/// so a document could run any command through it (options written with
+/// `\@gls@extramakeindexopts`, a style's name). The host refuses such a
+/// document, saying why, and hands makeglossaries a rebuilt `.aux`.
+#[test]
+fn a_glossary_cannot_run_a_command() {
+    if !tex_bin().is_some_and(|b| b.join("makeglossaries").is_file()) {
+        eprintln!("skipped: no TeX Live with makeglossaries");
+        return;
+    }
+    let host = start_host("glssh", &[]);
+    let d = scratch("glssh");
+    let mark = d.join("ran");
+    let doc = |line: &str| {
+        format!(
+            r"\documentclass{{article}}
+\usepackage{{glossaries}}
+\makeglossaries
+\newglossaryentry{{tex}}{{name=TeX,description={{typesetting}}}}
+\begin{{document}}
+\makeatletter\immediate\write\@auxout{{{line}}}\makeatother
+\gls{{tex}}.
+\printglossaries
+\end{{document}}
+"
+        )
+    };
+    let hostile = format!(
+        r"\string\@gls@extramakeindexopts{{; touch {} ;}}",
+        mark.display()
+    );
+    std::fs::write(d.join("main.tex"), doc(&hostile)).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let skips = cy.events("skip");
+    assert_eq!(skips.len(), 1, "{cy:?}");
+    assert_eq!(skips[0].str_field("tool"), Some("makeglossaries"));
+    assert!(!mark.exists());
+    // the same where only makeglossaries would see the line (not at its
+    // start): it runs, on an .aux without it
+    let hidden = format!("x{hostile}");
+    std::fs::write(d.join("main.tex"), doc(&hidden)).unwrap();
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert_eq!(cy.events("run").len(), 1, "{cy:?}");
+    assert_eq!(
+        cy.events("done")[0].str_field("status"),
+        Some("ok"),
+        "{cy:?}"
+    );
+    assert!(d.join("out/main.gls").is_file());
+    assert!(!mark.exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// glossaries' `numbers` glossary is `main.nlo` -> `main.nls`, nomencl's
+/// names: makeglossaries makes it, and no makeindex with nomencl.ist runs
+/// on it (it would write an empty `main.nls`, and the two rules would take
+/// turns until the round limit, #2640's review).
+#[test]
+fn a_glossaries_numbers_glossary_is_not_nomencls() {
+    if !tex_bin().is_some_and(|b| b.join("makeglossaries").is_file()) {
+        eprintln!("skipped: no TeX Live with makeglossaries");
+        return;
+    }
+    let host = start_host("glsnum", &[]);
+    let d = scratch("glsnum");
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\usepackage[numbers]{glossaries}
+\makeglossaries
+\newglossaryentry{tex}{name=TeX,description={typesetting}}
+\newglossaryentry{one}{type=numbers,name=1,description={unity}}
+\begin{document}
+\gls{tex} and \gls{one}.
+\printglossaries
+\end{document}
+",
+    )
+    .unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let runs = cy.events("run");
+    assert_eq!(runs.len(), 1, "{cy:?}");
+    assert_eq!(runs[0].str_field("tool"), Some("makeglossaries"));
+    let nls = String::from_utf8(std::fs::read(d.join("out/main.nls")).unwrap()).unwrap();
+    assert!(nls.contains("\\glossentry{one}"), "{nls}");
+    // an unchanged compile runs nothing
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A project's own `nomencl.ist` (nomencl's manual, §5.2) is the one
+/// makeindex uses, as latexmk runs it in the document's directory; kpathsea
+/// finds it as `./nomencl.ist`, relative to the host's directory, not the
+/// scratch directory makeindex runs in (#2640's review).
+#[test]
+fn a_projects_own_nomencl_ist_is_used() {
+    let Some(bin) = tex_bin() else {
+        eprintln!("skipped: no TeX Live");
+        return;
+    };
+    let host = start_host("nomist", &[]);
+    let d = scratch("nomist");
+    let ist = std::process::Command::new(bin.join("kpsewhich"))
+        .arg("nomencl.ist")
+        .output()
+        .unwrap();
+    let ist = String::from_utf8(ist.stdout).unwrap();
+    let mut style = std::fs::read_to_string(ist.trim()).unwrap();
+    style.push_str("\npreamble \"\\\\begin{thenomenclature}%local style\\n\"\n");
+    std::fs::write(d.join("nomencl.ist"), style).unwrap();
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\usepackage{nomencl}
+\makenomenclature
+\begin{document}
+Speed $v$\nomenclature{$v$}{speed}.
+\printnomenclature
+\end{document}
+",
+    )
+    .unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let dones = cy.events("done");
+    assert_eq!(dones[0].str_field("status"), Some("ok"), "{cy:?}");
+    let nls = String::from_utf8(std::fs::read(d.join("out/main.nls")).unwrap()).unwrap();
+    assert!(nls.contains("%local style"), "{nls}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// pythontex runs the document's Python code: the host never runs it, and
+/// says so once (`TOOL` `skip`), with external tools on or off.
+#[test]
+fn pythontex_is_refused_and_said_once() {
+    if tex_bin().is_none() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let host = start_host("pytx", &[]);
+    let d = scratch("pytx");
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\usepackage{pythontex}
+\begin{document}
+Two and two make \py{2+2}.
+\end{document}
+",
+    )
+    .unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let skips = cy.events("skip");
+    assert_eq!(skips.len(), 1, "{cy:?}");
+    assert_eq!(skips[0].str_field("tool"), Some("pythontex"));
+    assert_eq!(skips[0].str_field("file"), Some("main.pytxcode"));
+    assert!(skips[0]
+        .str_field("reason")
+        .is_some_and(|r| r.contains("does not run pythontex")));
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert!(cy.events("skip").is_empty(), "{cy:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
