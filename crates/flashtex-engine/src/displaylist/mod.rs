@@ -42,6 +42,7 @@
 pub mod fixed;
 pub mod interp;
 mod pdfdict;
+pub mod reads;
 
 use crate::generated::Globals;
 use crate::resolver::Format;
@@ -208,6 +209,9 @@ struct State {
     // Engine state as the writer saw it: dropped at every restore.
     font_keys: HashMap<u32, [u8; 32]>,
     image_keys: HashMap<u32, [u8; 32]>,
+    /// What an included PDF page reads where it is drawn (`dl_image_reads`),
+    /// by image key: the file's identity and the page.
+    image_reads: HashMap<[u8; 32], u32>,
     widths: HashMap<u32, Option<Box<[i64; 256]>>>,
     /// Type 3 (PK) fonts' advances: numerators and their denominator.
     advances: HashMap<u32, Advances>,
@@ -299,6 +303,7 @@ impl State {
             builtin_encodings: HashMap::new(),
             font_keys: HashMap::new(),
             image_keys: HashMap::new(),
+            image_reads: HashMap::new(),
             widths: HashMap::new(),
             advances: HashMap::new(),
             font_kinds: HashMap::new(),
@@ -2545,6 +2550,8 @@ enum Query {
     SoftMaskForm(u32),
     /// Whether image `/Im<n>` is a PDF page with a transparency group.
     ImageGroup(u32),
+    /// What image `/Im<n>`, an included PDF page, reads where it is drawn.
+    ImageReads(u32),
     /// A colour space of the stream's resources, by name (`cs`): a pattern
     /// space's base.
     PatternSpace(Vec<u8>),
@@ -2603,6 +2610,7 @@ enum Answer {
     ExtGState(GsAnswer),
     SoftMaskForm(Result<u32, String>),
     ImageGroup(Option<bool>),
+    ImageReads(u32),
     PatternSpace(ObjAnswer<Option<u8>>),
     Pattern(ObjAnswer<Result<Arc<interp::Pattern>, String>>),
 }
@@ -2645,6 +2653,7 @@ impl Query {
             Query::ExtGState(name) => Answer::ExtGState(env.ext_gstate_answer(&name)),
             Query::SoftMaskForm(n) => Answer::SoftMaskForm(env.soft_mask_form(n)),
             Query::ImageGroup(n) => Answer::ImageGroup(env.image_group(n)),
+            Query::ImageReads(n) => Answer::ImageReads(env.image_reads(n)),
             Query::PatternSpace(name) => {
                 Answer::PatternSpace(env.pattern_space_answer(&name, None))
             }
@@ -2784,6 +2793,15 @@ impl interp::Env for Recording<'_> {
         let v = a.value.clone();
         self.queries.insert(q, Answer::Pattern(a));
         v
+    }
+    fn image_reads(&mut self, image: u32) -> u32 {
+        let q = Query::ImageReads(image);
+        if let Some(Answer::ImageReads(a)) = self.queries.get(&q) {
+            return *a;
+        }
+        let a = self.env.image_reads(image);
+        self.queries.insert(q, Answer::ImageReads(a));
+        a
     }
 }
 
@@ -3049,6 +3067,12 @@ impl interp::Env for WidthEnv<'_> {
     }
     fn resname_prefix(&self) -> &[u8] {
         &self.prefix
+    }
+    /// What image `/Im<image>` reads of the state it is drawn in
+    /// (`Globals::dl_image_reads`): an included PDF page what its content
+    /// paints with before it sets it, a raster image nothing.
+    fn image_reads(&mut self, image: u32) -> u32 {
+        self.g.dl_image_reads(image)
     }
     /// From the stream's resources as pdfTeX will write them after it
     /// (`@<Print additional resources@>`): the form's `\pdfxform resources`
@@ -3688,6 +3712,143 @@ impl Globals {
             dpi,
             program,
         }
+    }
+
+    /// What image `/Im<n>` reads of the state it is drawn in
+    /// ([`interp::Env::image_reads`]): for an included PDF page, what its
+    /// content paints with before it sets it, read from the file (silently:
+    /// xpdf's messages are pdfTeX's only when pdfTeX reads). A file that
+    /// cannot be read may read anything.
+    fn dl_image_reads(&mut self, n: u32) -> u32 {
+        use crate::pdftex::images::ImageData;
+        use crate::pdftex::xpdf;
+        use reads::{Res, XObject};
+        let Some(key) = self.dl_image_key(n) else {
+            return interp::state::ALL;
+        };
+        if let Some(r) = with(|st| st.image_reads.get(&key).copied()).flatten() {
+            return r;
+        }
+        let Some(img) = self.dl_ximage(n) else {
+            return interp::state::ALL;
+        };
+        let pdf = crate::pdftex::with_state(|st| {
+            let e = st.img.images.get(img as usize)?;
+            match &e.data {
+                ImageData::Pdf(p) => Some((e.file.clone(), p.selected_page)),
+                _ => None,
+            }
+        });
+        let r = match pdf {
+            None => 0,
+            Some((None, _)) => interp::state::ALL,
+            Some((Some(file), page)) if xpdf::LINKED => {
+                xpdf::set_quiet(true);
+                let doc = xpdf::Doc::open(&file);
+                let r = if !doc.ok() || page < 1 || page > doc.num_pages() {
+                    interp::state::ALL
+                } else {
+                    let stream = |o: &xpdf::Obj| -> Vec<u8> {
+                        if o.is_stream() {
+                            o.stream_bytes(false)
+                        } else if o.is_array() {
+                            let mut v = Vec::new();
+                            for i in 0..o.array_len() {
+                                let s = o.array_get(i);
+                                if s.is_stream() {
+                                    v.extend_from_slice(&s.stream_bytes(false));
+                                    v.push(b'\n');
+                                }
+                            }
+                            v
+                        } else {
+                            Vec::new()
+                        }
+                    };
+                    let content = stream(&doc.page_contents(page));
+                    // resource dictionaries by handle: the page's, then the
+                    // forms' as they are drawn
+                    let mut res: Vec<Option<xpdf::Obj>> = vec![doc.page_resources(page)];
+                    let mut lookup = |h: usize, kind: Res, name: &[u8]| -> XObject {
+                        if kind == Res::Font {
+                            // (a font not found is taken as a Type 3 one)
+                            let f = match res.get(h) {
+                                Some(Some(r)) if r.is_dict() => r.dict_lookup(b"Font"),
+                                _ => return XObject::Unknown,
+                            };
+                            if !f.is_dict() {
+                                return XObject::Unknown;
+                            }
+                            let o = f.dict_lookup(name);
+                            if !o.is_dict() {
+                                return XObject::Unknown;
+                            }
+                            let sub = o.dict_lookup(b"Subtype");
+                            return XObject::Font {
+                                type3: !sub.is_name() || sub.get_name() == b"Type3",
+                            };
+                        }
+                        let x = match res.get(h) {
+                            Some(Some(r)) if r.is_dict() => r.dict_lookup(b"XObject"),
+                            _ => return XObject::Unknown,
+                        };
+                        if !x.is_dict() {
+                            return XObject::Unknown;
+                        }
+                        let o = x.dict_lookup(name);
+                        if !o.is_stream() {
+                            return XObject::Unknown;
+                        }
+                        let d = o.stream_dict();
+                        let sub = d.dict_lookup(b"Subtype");
+                        match sub.is_name().then(|| sub.get_name()).as_deref() {
+                            Some(b"Image") => {
+                                let m = d.dict_lookup(b"ImageMask");
+                                XObject::Image {
+                                    mask: m.is_bool() && m.get_bool(),
+                                }
+                            }
+                            Some(b"Form") => {
+                                let r = d.dict_lookup(b"Resources");
+                                let handle = if r.is_dict() {
+                                    res.push(Some(r));
+                                    res.len() - 1
+                                } else {
+                                    h
+                                };
+                                XObject::Form {
+                                    content: o.stream_bytes(false),
+                                    resources: handle,
+                                }
+                            }
+                            _ => XObject::Unknown,
+                        }
+                    };
+                    reads::page_reads(&content, 0, &mut lookup)
+                };
+                drop(doc);
+                xpdf::set_quiet(false);
+                r
+            }
+            Some(_) => interp::state::ALL,
+        };
+        with(|st| st.image_reads.insert(key, r));
+        r
+    }
+
+    /// The image number (`obj_ximage_data`) of `/Im<n>` in the page's
+    /// ximage list.
+    fn dl_ximage(&self, n: u32) -> Option<i32> {
+        let mut k = self.pdf_ximage_list;
+        while k != 0 {
+            let obj = self.m_lh(k);
+            if self.obj_tab[obj as usize].int0 as u32 == n {
+                let data_ptr = self.obj_tab[obj as usize].int4;
+                return Some(self.pdf_mem[(data_ptr + 4) as usize]);
+            }
+            k = self.m_rh(k);
+        }
+        None
     }
 
     /// The key of image `/Im<n>` as the engine has it now (describing it in

@@ -167,6 +167,12 @@ pub trait Env {
     fn pattern(&mut self, _name: &[u8]) -> Result<Arc<Pattern>, String> {
         Err("fill colour space".into())
     }
+    /// What image `/Im<image>` reads of the state it is drawn in, when it
+    /// is an included PDF page (a Form XObject): what its content paints
+    /// with before it sets it ([`super::reads`]). By default anything.
+    fn image_reads(&mut self, _image: u32) -> u32 {
+        state::ALL
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1402,17 +1408,22 @@ impl<'a, E: Env> Interp<'a, E> {
                             // (`Output::reads`), the drawer checks it.
                             // What this form inherits, it reads; a colour
                             // or mode among it, strictly (state::STRICT).
+                            // Only what the page reads matters: what its
+                            // content paints with before it sets it
+                            // (`Env::image_reads`, read from the file).
                             // (The alphas are the image's, below.)
                             let alphas = state::FILL_ALPHA | state::STROKE_ALPHA;
-                            if self.differs() & !self.rgb_black() & !self.gs.inherited & !alphas
-                                != 0
+                            let reads = self.env.image_reads(n) & !alphas;
+                            if self.differs() & !self.rgb_black() & !self.gs.inherited & reads != 0
                             {
                                 self.unsupported(
                                     "an included PDF page drawn in a state other than a new page's",
                                 );
                             }
-                            self.read(state::ALL);
-                            if self.gs.inherited & (state::FILL | state::STROKE | state::TR) != 0 {
+                            self.read(reads);
+                            if self.gs.inherited & (state::FILL | state::STROKE | state::TR) & reads
+                                != 0
+                            {
                                 self.reads |= state::STRICT;
                             }
                         }
@@ -2701,6 +2712,77 @@ mod tests {
         fn form_reads(&mut self, form: u32) -> Option<u32> {
             self.0.get(&form).copied()
         }
+    }
+
+    /// An environment whose image `/Im1` is an included PDF page that
+    /// fills with the colour it inherits.
+    struct PdfPageEnv;
+    impl Env for PdfPageEnv {
+        fn width(&mut self, font: u32, code: u8) -> Option<i64> {
+            TestEnv.width(font, code)
+        }
+        fn resname_prefix(&self) -> &[u8] {
+            b""
+        }
+        fn image_is_pdf_page(&mut self, image: u32) -> bool {
+            image == 1
+        }
+        fn image_reads(&mut self, image: u32) -> u32 {
+            if image == 1 {
+                state::FILL
+            } else {
+                0
+            }
+        }
+    }
+
+    #[test]
+    fn a_pdf_page_drawn_in_a_colour_it_reads_is_not_the_pdfs() {
+        // An included PDF page is a Form XObject: it takes the state where it
+        // is drawn, while the IMAGE item is drawn from a new page's.
+        let run = |kind: StreamKind, s: &str| {
+            interpret(
+                &mut PdfPageEnv,
+                kind,
+                0,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+        };
+        let flagged =
+            vec!["an included PDF page drawn in a state other than a new page's".to_string()];
+        assert!(run(StreamKind::Page, "/Im1 Do").page.unsupported.is_empty());
+        assert_eq!(
+            run(StreamKind::Page, "1 0 0 rg /Im1 Do").page.unsupported,
+            flagged
+        );
+        // what it does not read may differ; a raster image reads nothing
+        assert!(run(StreamKind::Page, "2 w 0 0 1 RG /Im1 Do")
+            .page
+            .unsupported
+            .is_empty());
+        assert!(run(StreamKind::Page, "1 0 0 rg /Im2 Do")
+            .page
+            .unsupported
+            .is_empty());
+        // xcolor's rgb black (`0 0 0 rg`) draws as a new page's gray black
+        assert!(run(StreamKind::Page, "0 0 0 rg /Im1 Do")
+            .page
+            .unsupported
+            .is_empty());
+        // in a form, what the page reads the form reads (a colour strictly:
+        // the IMAGE starts black, a FORM's inherited colour does not reach
+        // it), and the fill alpha the image is painted with
+        assert_eq!(
+            run(StreamKind::Form, "/Im1 Do").reads,
+            state::FILL | state::FILL_ALPHA | state::STRICT
+        );
+        assert_eq!(
+            run(StreamKind::Form, "0 g /Im1 Do").reads,
+            state::FILL_ALPHA
+        );
     }
 
     #[test]
