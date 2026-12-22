@@ -6077,6 +6077,145 @@ fn edits_after_a_reopen_from_s1_equal_scratch_compiles() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Lane REOPEN: an S₁ ladder (`FLASHTEX_S1_LADDER`, `host::s1`). A host
+/// stores rungs every 3 pages; a new host reopens from all of them, and an
+/// edit in the middle of the document, with no fill run yet, restarts at
+/// the rung before it and converges with the rung after it, as in the
+/// session that typeset the document (a single S₁ has no history before it
+/// to converge with: such an edit ran from S₀ to the end). The PDF and the
+/// log then equal a scratch compile's; and with the fills, every page the
+/// client holds does.
+#[test]
+fn an_edit_after_a_reopen_from_an_s1_ladder_converges_at_the_next_rung() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s1l");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(proj.join("main.tex"), &main).unwrap();
+    std::fs::write(proj.join("side.tex"), &side).unwrap();
+    s1_store_env(&proj, &out, &cache, "s1la", &[("FLASHTEX_S1_LADDER", "3")]);
+    let rungs = std::fs::read_dir(&cache)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".s1r"))
+        .count();
+    assert!(rungs >= 3, "{rungs} rungs stored");
+    let bak = base.join("bak");
+    for d in ["proj", "out", "s0"] {
+        copy_dir(&base.join(d), &bak.join(d));
+    }
+    let at = main.find("\\section{Part 3}").unwrap() + "\\section{Part 3}\n\n".len();
+    let edit = |id: i64| {
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: at as u64,
+            delete: 0,
+            insert: "Tiny ".into(),
+        }];
+        r
+    };
+    // No fill: the edit converges with the old run's rungs.
+    {
+        let env = [
+            ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+            ("FLASHTEX_S1_FILL", "off"),
+            ("FLASHTEX_S1_LADDER", "3"),
+        ];
+        let host = start_host_env("s1lb", &env);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        let mut r = req(1, &proj, &out, "main.tex");
+        r.viewport = Some(S1_VIEW);
+        let o = compile(&mut c, &mut view, &r);
+        assert!(o.done.get("s1_error").is_none(), "{}", o.done);
+        let n = o
+            .done
+            .int_field("s1_pages")
+            .unwrap_or_else(|| panic!("S1 not used: {}", o.done));
+        let o = compile(&mut c, &mut view, &edit(2));
+        assert_eq!(o.done.str_field("mode"), Some("incremental"), "{}", o.done);
+        let rp = o.done.int_field("restart_page").unwrap_or(-1);
+        let conv = o.done.int_field("converged_at");
+        assert!(
+            rp > 0 && rp < n,
+            "restart at page {rp}, last rung {n}: {}",
+            o.done
+        );
+        assert!(
+            conv.is_some_and(|k| k <= n),
+            "no convergence with a rung: {}",
+            o.done
+        );
+        let (pdf, log) = (
+            std::fs::read(out.join("main.pdf")).unwrap(),
+            std::fs::read(out.join("main.log")).unwrap(),
+        );
+        let _ = c.bye();
+        drop(host);
+        let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+        assert!(
+            pdf == pdf0,
+            "no fill: the PDF differs from a scratch compile's"
+        );
+        assert!(
+            log == log0,
+            "no fill: the log differs from a scratch compile's"
+        );
+    }
+    // With the fills: every page the client holds equals scratch's.
+    for d in ["proj", "out", "s0"] {
+        let _ = std::fs::remove_dir_all(base.join(d));
+        copy_dir(&bak.join(d), &base.join(d));
+    }
+    let env = [
+        ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+        ("FLASHTEX_S1_LADDER", "3"),
+    ];
+    let host = start_host_env("s1lc", &env);
+    let scratch = start_host("s1ls");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut r = req(1, &proj, &out, "main.tex");
+    r.viewport = Some(S1_VIEW);
+    let o = compile(&mut c, &mut view, &r);
+    assert!(o.done.int_field("s1_pages").is_some(), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "f0");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the reopen",
+    );
+    let o = compile(&mut c, &mut view, &edit(2));
+    assert!(o.done.int_field("converged_at").is_some(), "{}", o.done);
+    let (p2, o2) = snapshot(&base, &proj, &out, "f1");
+    compare_with_scratch(
+        &scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", "the edit",
+    );
+    let (pdf, log) = (
+        std::fs::read(out.join("main.pdf")).unwrap(),
+        std::fs::read(out.join("main.log")).unwrap(),
+    );
+    let _ = c.bye();
+    drop(host);
+    let (pdf0, log0) = s1_scratch_pdf_log(&proj, &out);
+    assert!(pdf == pdf0, "the PDF differs from a scratch compile's");
+    assert!(log == log0, "the log differs from a scratch compile's");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// The S₀/S₁ cache (`--s0-cache`) is pruned: a host prunes it in the
 /// background once it has opened its first document, least recently used
 /// first, to the performance mode's cap (`FLASHTEX_S0_CACHE_CAP` here).
@@ -7166,6 +7305,61 @@ impl edit_fuzz::FuzzHost for PdftexFuzz {
         }
         r
     }
+}
+
+/// Lane REOPEN: the pdfTeX host under the edit fuzz with a reopen: its
+/// hosts store S₀, S₁ and an S₁ ladder (`FLASHTEX_S1_LADDER`, a rung every
+/// 2 pages), and the fuzz reopens the document in a new host before its
+/// edits (`edit_fuzz::FuzzHost::start_cached`).
+struct PdftexReopenFuzz;
+
+impl edit_fuzz::FuzzHost for PdftexReopenFuzz {
+    fn start(&self, tag: &str, scratch: bool) -> (Box<dyn std::any::Any>, PathBuf) {
+        PdftexFuzz.start(tag, scratch)
+    }
+    fn request(&self, id: i64, proj: &Path, out: &Path, main: &str) -> CompileRequest {
+        let mut r = req(id, proj, out, main);
+        // (S₁ and the ladder are stored for a document with a viewport)
+        r.viewport = Some(0);
+        r
+    }
+    fn scratch(&self, proj: &Path, out: &Path, main: &str, tools: bool) -> CompileRequest {
+        PdftexFuzz.scratch(proj, out, main, tools)
+    }
+    fn start_cached(&self, tag: &str, cache: &Path) -> Option<(Box<dyn std::any::Any>, PathBuf)> {
+        let env = [
+            ("FLASHTEX_S0_CACHE", cache.to_str().unwrap()),
+            ("FLASHTEX_S1_LADDER", "2"),
+        ];
+        let h = start_host_env(tag, &env);
+        let sock = h.1.clone();
+        Some((Box::new(h), sock))
+    }
+}
+
+/// Lane REOPEN: random edit sequences after a reopen from an S₁ ladder
+/// against scratch compiles (`edit_fuzz`), on a 22-page article that reads
+/// a side file (`s1_doc`, written as the fixture `s1-ladder`) and on two
+/// real-world fixtures.
+#[test]
+fn random_edits_after_a_reopen_from_an_s1_ladder_equal_scratch_compiles() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let root = common::fresh_dir("flashtex-fuzz-s1l-docs");
+    let doc = root.join("s1-ladder");
+    std::fs::create_dir_all(&doc).unwrap();
+    let (main, side) = s1_doc();
+    std::fs::write(doc.join("main.tex"), &main).unwrap();
+    std::fs::write(doc.join("side.tex"), &side).unwrap();
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    edit_fuzz::run(
+        &PdftexReopenFuzz,
+        &[root.clone(), manifest.join("../../fixtures/real-world")],
+        &["s1-ladder", "hyperref-toc", "lecture-notes"],
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Lane TEST-GAPS: random edit sequences against scratch compiles

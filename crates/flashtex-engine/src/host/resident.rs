@@ -1051,18 +1051,30 @@ impl Engine {
                     std::time::Duration::from_secs(30),
                 );
             }
+            if s1_path.is_some() && super::s1::ladder_spacing().is_some() {
+                super::s0write::flush(None, std::time::Duration::from_secs(30));
+            }
         }
         let reopen = doc.compiles == 0 && s0_path.as_ref().is_some_and(|p| p.is_file());
         // A stored S₁ (lane COLD-OPEN): the pages a reopen from it ships
         // first are from S₁'s on, and the document had its run's count.
         // (read once: the open checks and loads this one)
-        let mut s1_file = s1_path
+        // (lane REOPEN: a stored ladder, `FLASHTEX_S1_LADDER`, else S₁)
+        let ladder = s1_path
             .as_ref()
-            .filter(|p| reopen && p.is_file())
-            .map(|p| super::s1::File::read(&p.to_string_lossy()));
+            .filter(|_| reopen && super::s1::ladder_spacing().is_some())
+            .and_then(|p| super::s1::read_ladder(p));
+        let mut s1_file: Option<Result<Vec<super::s1::File>, String>> = match ladder {
+            Some(l) => Some(l),
+            None => s1_path
+                .as_ref()
+                .filter(|p| reopen && p.is_file())
+                .map(|p| super::s1::File::read(&p.to_string_lossy()).map(|f| vec![f])),
+        };
         let s1_head = s1_file
             .as_ref()
             .and_then(|f| f.as_ref().ok())
+            .and_then(|f| f.last())
             .map(|f| f.head.total as usize);
         started(
             "resident",
@@ -1953,6 +1965,34 @@ impl Engine {
             Some(&p0.to_string_lossy()),
             std::time::Duration::from_secs(30),
         );
+        // Lane REOPEN: the ladder, rungs every `n` pages and at the last
+        // page's checkpoint, written before S₁ (whose message says both
+        // are).
+        if let Some(n) = super::s1::ladder_spacing() {
+            super::s1::remove_ladder(&p1);
+            let total = doc.session.pages.len();
+            let mut targets: Vec<usize> = (1..).map(|i| i * n).take_while(|&t| t < total).collect();
+            targets.push(total);
+            let mut done_pages = std::collections::BTreeSet::new();
+            for t in targets {
+                match doc.session.prepare_rung(t, &p0.to_string_lossy()) {
+                    Ok((k, image)) if done_pages.insert(k) => {
+                        let at = super::s1::rung_path(&p1, k);
+                        super::s0write::submit(
+                            &at.to_string_lossy(),
+                            image,
+                            Box::new(|r, _| {
+                                if let Err(e) = r {
+                                    eprintln!("flashtex-host: saving a rung: {e}");
+                                }
+                            }),
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(e) => eprintln!("flashtex-host: no rung at page {t}: {e}"),
+                }
+            }
+        }
         let t = Instant::now();
         let r = doc.session.prepare_s1(v, &p0.to_string_lossy());
         let engine_ms = (t.elapsed().as_secs_f64() * 1e4).round() / 10.0;
