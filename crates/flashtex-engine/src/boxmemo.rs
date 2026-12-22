@@ -627,6 +627,14 @@ struct Entry {
     voids: Vec<i32>,
     /// `line` when the recording read `\inputlineno` (LaTeX's `\begin`).
     line: Option<i32>,
+    /// The job name when the recording expanded `\jobname`: one run's
+    /// constant, but a host serves several documents on one thread, which
+    /// share the store and, from the same format, the fonts' first version
+    /// (lane REVIEW-BOXMEMO, BOX-MEMO.md §20).
+    job: Option<Vec<i32>>,
+    /// The names the call printed that a location does not always hold
+    /// (`flashtex_bm_print_cs`): location, name.
+    names: Vec<(i32, Vec<i32>)>,
     /// `cur_level` and `cur_group` at the call when the recording read
     /// `\currentgrouplevel` or `\currentgrouptype`.
     group: Option<(i32, i32)>,
@@ -798,10 +806,11 @@ struct SpanFile {
     lines: Vec<(Vec<u8>, u64)>,
 }
 
-/// Where a span left its file level (§19), counted from its `start`: the
-/// line in the buffer (`buffer[start..=limit]`), `loc`, `limit`, the state;
-/// `first` and, when the span read a line, `last` and the buffer's high
-/// mark; `line`.
+/// Where a span left its file level (§19), counted from its `start`: when
+/// the span read a line, the line in the buffer (`buffer[start..=limit]`;
+/// else empty: the buffer is as it was); `loc`, `limit`, the state; `first`
+/// and, when the span read a line, `last` and the buffer's high mark;
+/// `line`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SpanEnd {
     buf: Vec<i32>,
@@ -936,6 +945,8 @@ struct SpanRec {
     /// the normal path ran it with those at `new_graf`. All three must
     /// be the same (§19.3).
     params0: PageParams,
+    /// A file's F: e-TeX's `eof_seen` for it at the call.
+    eof0: bool,
 }
 
 struct Rec {
@@ -974,6 +985,10 @@ struct Rec {
     /// whether contributions waited at the call (`Entry::contrib`).
     built_page: bool,
     contrib_waits: bool,
+    /// The call expanded `\jobname` (`Entry::job`).
+    job_read: bool,
+    names: Vec<(i32, Vec<i32>)>,
+    names_seen: HashSet<i32>,
     group_read: bool,
     /// `cur_level` and `cur_group` at the call.
     group0: (i32, i32),
@@ -3931,6 +3946,8 @@ impl Globals {
                     || e.ctx != ctx
                     || e.k4 != k4_now
                     || !e.line.is_none_or(|l| l == self.line)
+                    || !e.job.as_ref().is_none_or(|j| *j == self.bm_job_name())
+                    || !e.names.iter().all(|(p, t)| self.bm_text_is(*p, t))
                     || !e
                         .group
                         .is_none_or(|g| g == (self.cur_level, self.cur_group))
@@ -4172,6 +4189,7 @@ impl Globals {
                 journal: crate::lineshift::journal_mark().0,
                 in_graf_page: false,
                 params0: self.bm_page_params(),
+                eof0: toks.is_none() && self.eof_seen[(index - 1) as usize],
             })
         } else {
             None
@@ -4205,6 +4223,9 @@ impl Globals {
             kr: vec![],
             gwritten: HashSet::new(),
             line_read: false,
+            job_read: false,
+            names: vec![],
+            names_seen: HashSet::new(),
             group_read: false,
             group0: (self.cur_level, self.cur_group),
             built_page: false,
@@ -4340,6 +4361,8 @@ impl Globals {
                     trailer: None,
                     voids: rec.voids,
                     line: (rec.line_read && rec.span.is_none()).then_some(self.line),
+                    job: rec.job_read.then(|| self.bm_job_name()),
+                    names: rec.names,
                     group: rec.group_read.then_some(rec.group0),
                     contrib: rec.built_page.then_some(rec.contrib_waits),
                     font_ptr: rec.start.fonts.0,
@@ -5351,8 +5374,80 @@ impl Globals {
             _ => false,
         };
         if !ok {
-            self.bm_abort("Expandable");
+            return self.bm_abort("Expandable");
         }
+        if c == k::convert && chr == k::job_name_code {
+            self.bm_with_rec(|r| r.job_read = true);
+        }
+    }
+
+    /// `print_cs` or `sprint_cs` prints control sequence `p` during a
+    /// recording (`\string`, `\meaning`, `\detokenize`, `\pdfstrcmp`'s
+    /// operands): its name joins the key. A token is a location, and the
+    /// key compares tokens by location, but the name there is not always
+    /// the same:
+    /// - a name entered after a restore point takes the location its hash
+    ///   and the order of entry give it (tex.web §259-260, web2c's
+    ///   `hash_extra`), so after the restore another new name can be there
+    ///   with the same meaning (`\qqXa` and `\qqaO` hash alike);
+    /// - a font identifier's name (`font_id_text`) is what the last `\font`
+    ///   of that font called it.
+    ///
+    /// A name the format entered is the same in every run from the format
+    /// (no restore goes before it, and the format names the fonts' first
+    /// version), and the call's own new names are `Op::NewCs`'s.
+    #[cold]
+    #[inline(never)]
+    pub fn flashtex_bm_print_cs(&mut self, p: i32) {
+        if p < k::hash_base
+            || (k::undefined_control_sequence..=k::eqtb_size).contains(&p)
+            || p > k::eqtb_top
+            || (k::prim_eqtb_base..k::frozen_null_font).contains(&p)
+        {
+            return;
+        }
+        let font_id = (k::font_id_base..=k::font_id_base + k::font_max).contains(&p);
+        let t = self.hash[(p - k::hash_base) as usize].rh();
+        if !font_id && (0..self.init_str_ptr).contains(&t) {
+            return;
+        }
+        let name = self.bm_str_key(t);
+        self.bm_with_rec(|r| {
+            if !r.created.contains(&p) && r.names_seen.insert(p) {
+                r.names.push((p, name));
+            }
+        });
+    }
+
+    /// Whether the name at `p` is `want` (`flashtex_bm_print_cs`'s,
+    /// compared in place).
+    fn bm_text_is(&self, p: i32, want: &[i32]) -> bool {
+        let s = self.hash[(p - k::hash_base) as usize].rh();
+        if s < 0 || s >= self.str_ptr {
+            return want == [-1];
+        }
+        let (a, b) = (
+            self.str_start[s as usize] as usize,
+            self.str_start[s as usize + 1] as usize,
+        );
+        self.str_pool[a..b] == *want
+    }
+
+    /// The characters of string `s` (`[-1]` for no string), as a key part.
+    fn bm_str_key(&self, s: i32) -> Vec<i32> {
+        if s < 0 || s >= self.str_ptr {
+            return vec![-1];
+        }
+        let (a, b) = (
+            self.str_start[s as usize] as usize,
+            self.str_start[s as usize + 1] as usize,
+        );
+        self.str_pool[a..b].to_vec()
+    }
+
+    /// The job name, as `\jobname` prints it (`Entry::job`).
+    fn bm_job_name(&self) -> Vec<i32> {
+        self.bm_str_key(self.job_name)
     }
 
     /// `scan_something_internal`, during a recording.
@@ -5809,8 +5904,20 @@ impl Globals {
             && end.mode == k::hmode
             && self.cur_list.eTeX_aux_field == 0
             && self.nest[start.nest_ptr as usize].aux_field.0 == start_aux;
+        // (a span that read to its file's end, which `\everyeof` keeps open
+        // with a fake empty line: its recorded lines do not say the file
+        // ends after them, and a replay would not set `eof_seen`)
+        let span_eof = span_f.is_some_and(|(_, index)| {
+            span_toks.is_none()
+                && self
+                    .bm_with_rec(|r| r.span.as_ref().map(|s| s.eof0))
+                    .flatten()
+                    .is_some_and(|e0| self.eof_seen[(index - 1) as usize] != e0)
+        });
         let why = if span_lost {
             Some("SpanFile")
+        } else if span_eof {
+            Some("SpanEof")
         } else if span_f.is_some() && self.force_eof {
             // (an `\endinput` inside the span: the file ends after the
             // line it is on, which the replay would not make so)
@@ -6427,6 +6534,8 @@ impl Globals {
                 trailer,
                 voids: rec.voids,
                 line: line_read.then_some(line),
+                job: rec.job_read.then(|| self.bm_job_name()),
+                names: rec.names,
                 group: rec.group_read.then_some(rec.group0),
                 contrib: rec.built_page.then_some(rec.contrib_waits),
                 font_ptr: rec.start.fonts.0,
@@ -7276,9 +7385,18 @@ impl Globals {
         let st = l.start_field;
         let read = !s.file.lines.is_empty();
         SpanEnd {
-            buf: (st..=l.limit_field)
-                .map(|j| self.buffer[j as usize])
-                .collect(),
+            // (the last line read, which `bm_span_pick` compared with the
+            // file; a span that read none leaves the line it began on as it
+            // was, and the text before the call is not in the key: a replay
+            // must not put the recorded run's back, which an error's context
+            // prints)
+            buf: if read {
+                (st..=l.limit_field)
+                    .map(|j| self.buffer[j as usize])
+                    .collect()
+            } else {
+                vec![]
+            },
             loc: l.loc_field - st,
             limit: l.limit_field - st,
             state: l.state_field,

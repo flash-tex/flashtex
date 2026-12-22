@@ -1459,6 +1459,18 @@ is the recording's high mark if it raised it; if not, the variant is taken only 
 `max_buf_stack` is at least what it was at the recording's call (a restored checkpoint can leave it
 lower), so a replay leaves the high mark the normal path would.
 
+A span that read no line (it ends on the line it began on) leaves the buffer's line alone: the
+text before the call is not in the key, and a replay that put the recorded run's back showed in
+the next error's context on that line (`\show`'s "l.1 ..."; lane AUDIT-SPANS,
+`spans_on_one_line_keep_the_text_before_them`).
+
+A span whose recording reached its file's end is not kept (`SpanEof`): e-TeX's `\everyeof` keeps
+the file open there (`eof_seen`, a fake empty line) and its tokens can end the picture, but the
+recorded lines do not say the file ends after them (rewritten with a line more, the normal path
+reads it inside the picture), and a replay would not set `eof_seen` (the normal path then closes
+the file; a replay read `\everyeof` again). Lane AUDIT-SPANS,
+`spans_that_reach_the_files_end_are_not_replayed`.
+
 ### 19.3 Paragraphs begun by a picture
 
 `\begin{tikzpicture}` in vertical mode begins a paragraph (`\leavevmode`), which is open at the
@@ -1665,3 +1677,81 @@ Measured on the NixOS PC at a111dee51, spans on, `FLASHTEX_BOXMEMO=verify`,
 | arXiv 2501.08950v2, a letter typed and deleted after "as we al" and "positive dampening factors", 3 times each | 14 | 14 | 4 | 0 |
 
 All calls verified on the whole state in the last row: 12 433 (`full_verified`), 0 differences.
+
+## 20. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
+
+An adversarial pass over the state a recorded call can read found four reads that §3's key did not
+hold. Each has a test that failed before the fix: BOX-MEMO on gave another log or page than off.
+
+**Landed form (2026-12-12, lane t-bma).** Only item 2, the job name, is this review's code. The
+others were fixed on main by other PRs before this one landed, and their code here was dropped:
+item 1 by #2272 (an exact font key, `bm_font_key`; K5 above), item 3 by #2188 (a call that runs
+`\font` is abandoned) and #2518 (a font identifier's name moves the fonts' version), item 4 by
+#2311 (a call that takes e-TeX's saved discards is never recorded). Both host tests are kept:
+`a_replay_in_another_document_names_its_fonts_by_what_they_are` checks #2272's key across documents.
+
+1. **Which font a number holds.** K5's version named the changes to the fonts' parameters, not the
+   fonts. A font is known by its number (`cur_font`, a font identifier's `set_font`, a char node),
+   and after a restore that loads fonts in another order, or in another document that the host
+   serves from the same format, the same number is another font under the same version. (The host
+   keeps one store for every document on its engine thread, and `format_version` gives every load
+   of a format the same first version.) Now the fonts made since the version was last named
+   (`font_ptr` past its count) join it before each offer (`bm_sync_fonts`). Each is named by what
+   it is (`bm_font_identity`):
+   - its names, sizes and TFM checksum, and its pdfTeX kind and expansion;
+   - its arrays' places and its block of `font_info`;
+   - an expanded font by its base and ratio.
+
+   The change is interned like §11.5's (`next_font_version`), so the same loads from the same
+   version reach the same version. Most of LaTeX's font loads already changed the version, through
+   the `\hyphenchar` or `\skewchar` that `\DeclareFontFamily` sets (belief: not measured, so the
+   hit rate after the change is not measured either). Test: `tests/host_incremental.rs`
+   `a_replay_in_another_document_names_its_fonts_by_what_they_are`.
+2. **The job name.** `\jobname` was allowed as a run's constant, unkeyed. In the host the store is
+   shared by documents of other names. Now it is keyed when a recording expands it (`Entry::job`).
+   Test: `a_replay_in_another_document_keys_the_job_name`.
+3. **A font identifier's name.** `\string` of `\the\font` prints `font_id_text(f)`. `\font` of a
+   font already loaded loads nothing and renames it there, writing `font_id_text` and
+   `eqtb[font_id_base+f]` itself, not through `eq_define`.
+   - Read: a font identifier a recording reads is keyed by its name (`Entry::font_texts`). The
+     tokens throughput.ch's loops read in place reach this hook once a recording reads them through
+     `get_next` (#2064).
+   - Written: a recording that runs `\font`, `\letterspacefont` or `\pdfcopyfont` is abandoned. Each
+     either loads a font (`Fonts`, as before) or renames one.
+
+   Tests: `tests/boxmemo.rs` `a_font_identifiers_name_is_part_of_the_key`,
+   `a_call_that_renames_a_font_is_never_replayed`.
+4. **e-TeX's discarded items.** `\pagediscards` and `\splitdiscards` move `disc_ptr[c]` into the
+   current list and forget it. §4.2's end check saw them change, but a call recorded while there
+   were none read their absence unkeyed. After a `\vsplit` saved a glue, it replayed an empty box
+   and left the glue saved. Now whether there are any is keyed (`Entry::discs`), and taking some
+   refuses the call. Test: `discarded_items_a_call_takes_are_part_of_the_key`.
+
+**Checked and held.** Each item below is held, or refused, by the code named:
+- `eqtb`'s regions 3 to 6: K2, and KR for the registers.
+- The meanings read: K3 and `Meaning::Name`. Box registers: K7, `kb` and the holes; the group hole
+  is #1927's and #2014's fix. Sparse registers: KR.
+- `\fontdimen`, `\hyphenchar` and the font codes: K5. Hyphenation exceptions: their version.
+- The free lists, `rover` and the `cur_*` scratch: §7's scratch list, or written before they are read.
+- The input stack: `Level` and `File`. `\endlinechar` and `\everyeof` act only on file levels.
+- `interaction` (K6), the error counts and `\deadcycles` (§4.2's frame); `\interactionmode` refused.
+- The marks: `\topmark` and its kind refused, and `cur_mark` and the sparse marks in the frame.
+- The page builder, `insert_penalties` and `output_active`: the frame and §4.1.
+- `\lastskip` and kin: of the call's own lists only.
+- The protrusion and expansion scalars: #1927's scratch.
+- Refused: `\pdflastxpos` and kin, `\pdfrandomseed`, the random and time primitives, `\badness`.
+  `\inputlineno` is keyed by `line`.
+- `\openin`, `\read` and `\ifeof`, `\input`, `\scantokens` and `\endinput`, `\immediate`, every
+  PDF object but a link, `\message`, and an `\openout` whatsit in a fragment (`WhatsitKind`).
+- The string pool and the hash: §4.2's counters and `NewCs`.
+
+**A name a recording prints (#2102).** A control sequence's name (`text(p)`) was held only for the
+names a `\csname` looks up (§11.6). A call that prints a token of its body or its arguments
+(`\string`, `\meaning`, `\detokenize`) reads the name at that token's location, and after a restore
+that enters names in another order a location in the hash's overflow (`hash_used`'s descent) can
+hold another name with the same meaning: `\qqXa` and `\qqaO` hash alike (1629 with `hash_prime`
+8501). Now `print_cs` and `sprint_cs` report the names a recording prints
+(`flashtex_bm_print_cs`), and their characters join the key, compared in place (`Entry::names`).
+The format's names, the frozen primitives' and the call's own new names are left out; a font
+identifier's name is always kept. Test: `tests/host_incremental.rs`
+`a_replay_keys_the_names_it_prints`.
