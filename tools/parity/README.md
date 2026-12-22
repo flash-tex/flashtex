@@ -77,6 +77,19 @@ Its P-T2 is measured.
   that the oracle's record names the oracle's time (`pin_written`). The
   contents stay the candidate's own. An entry made before this rule has no
   record and pins nothing; delete it to make it again.
+- **Convergence** (`tiers.Settle`, both engines, the P-T runs and the L
+  reference). A run has converged when a pass writes the previous pass's PDF
+  and its log asks for no rerun (`Rerun to get`), or when the pass is a
+  fixed point: the PDF and every other file the runs have written (all but
+  the log) are byte for byte what the previous pass left, so the next pass
+  would read the same input again. A rerun request that every pass repeats
+  is then not a reason to leave the document out: natbib's
+  `Citation(s) may have changed.` over a `.bbl` that never changes (arXiv
+  2205.05259v1, 2410.05156v1), or a manual whose text prints LaTeX's own
+  `Rerun to get` warning (TeX Live's leaflet and gamebooklib docs). The
+  record says `fixed_point`. A cached entry that did not converge under
+  the older rule is made again (`converge_v`). A run whose files keep
+  changing still does not converge (class e below).
 - **`-halt-on-error` for both, unless `--no-halt-on-error`.** By default
   pdflatex stops at a document's first `! ` error, so the document is
   excluded by the oracle. That happens to about a quarter of arXiv
@@ -496,7 +509,7 @@ not a full pass (P-T1, P-T2 and L4) a root-cause class:
 | b | an engine difference, with the first differing log, box or content line |
 | c | a harness issue in tools/parity |
 | d | pdflatex fails too, so the document is excluded |
-| e | excluded by the convergence rule: pdflatex compiles it, but its log asks for a rerun on every pass (natbib's `Rerun to get citations correct.`) |
+| e | excluded by the convergence rule: pdflatex compiles it, but no pass is a fixed point within the pass limit (its PDF or the files it writes change every pass) |
 
 The class comes from the run's records. A notes file adds what a person
 found by reading the logs: the pdftex.web section, the owner and the issue.

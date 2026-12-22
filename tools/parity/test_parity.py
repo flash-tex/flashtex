@@ -1739,6 +1739,31 @@ class PTWithOracle(unittest.TestCase):
             capture.SHELL_ESCAPE = saved[1]
         self.assertFalse(tiers.compare_pt1(ref, own)["log_equal"])
 
+    def test_a_fixed_point_converges_despite_a_rerun_request(self):
+        """A log that asks for a rerun on every pass (natbib's endless
+        `Citation(s) may have changed.`, or a listing that prints the text)
+        converges once the PDF and every file the run wrote repeat the
+        previous pass's (tiers.Settle); a run whose files keep changing does not."""
+        src = os.path.join(self.d, "src")
+        os.makedirs(src)
+        stable = ("\\documentclass{article}\\begin{document}Stable."
+                  "\\typeout{Rerun to get cross-references right}\\end{document}\n")
+        with open(os.path.join(src, "main.tex"), "w") as f:
+            f.write(stable)
+        doc = {"dir": src, "entry": "main.tex"}
+        meta, _, pdf = tiers.run_tex(doc, PDFTEX, os.path.join(self.d, "stable"), trace=False)
+        self.assertTrue(meta["ok"], meta.get("why"))
+        self.assertTrue(meta.get("fixed_point"))
+        self.assertEqual(meta["passes"], 2)  # pass 2 wrote what pass 1 did, PDF included
+        with open(os.path.join(src, "main.tex"), "w") as f:
+            f.write("\\newcount\\runs \\runs=0 \\IfFileExists{runs.tex}{\\input{runs.tex}}{}"
+                    "\\immediate\\openout9=runs.tex \\advance\\runs 1 "
+                    "\\immediate\\write9{\\runs=\\the\\runs\\relax}\\immediate\\closeout9 " + stable)
+        meta, _, pdf = tiers.run_tex(doc, PDFTEX, os.path.join(self.d, "moving"), trace=False)
+        self.assertFalse(meta["ok"])
+        self.assertEqual(meta["why"], f"did not converge in {tiers.PASSES} passes")
+        self.assertIsNone(pdf)
+
     def test_object_renumbering_is_invisible(self):
         _, _, p1 = self.build("a", "Hello world.")
         lin = os.path.join(self.d, "renumbered.pdf")

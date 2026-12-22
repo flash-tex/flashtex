@@ -17,8 +17,8 @@ L4) gets one root-cause class:
   c  a harness issue in tools/parity
   d  pdflatex fails too: excluded from the denominator
   e  excluded by the harness's convergence rule: pdflatex compiles it, but
-     its log asks for a rerun on every pass (e.g. natbib's endless
-     `Rerun to get citations correct.`), so no reference is recorded
+     no pass is a fixed point within the pass limit (its PDF or the files it
+     writes change every pass; tiers.Settle), so no reference is recorded
 
 The automatic rule reads only the run's records. `--notes` (JSON: document
 id -> {"class", "cause", "section", "owner", "issue"}) adds what a person
@@ -38,7 +38,7 @@ CLASSES = {"a": "package or font missing from the user's TeX Live (§4.4 bundle 
            "b": "engine difference",
            "c": "harness issue (tools/parity)",
            "d": "pdflatex fails too (excluded)",
-           "e": "excluded by the convergence rule: pdflatex compiles it but keeps asking for a rerun"}
+           "e": "excluded by the convergence rule: pdflatex compiles it but never reaches a fixed point"}
 MISSING_FILE = re.compile(r"File `([^']+)' not found|Font \\?(\S+)=?\S* not loadable|"
                           r"I can't find file `([^']+)'")
 

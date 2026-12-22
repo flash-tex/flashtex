@@ -329,9 +329,12 @@ def oracle_reference(doc, texbin, cache, log):
     if os.path.isfile(meta_path):
         with open(meta_path, encoding="utf-8") as f:
             meta = json.load(f)
-        meta["cached"] = True
-        pdf = os.path.join(odir, "reference.pdf")
-        return (pdf if meta.get("ok") and os.path.isfile(pdf) else None), meta
+        # one that did not converge under the old rule is made again (tiers.Settle)
+        if meta.get("ok") or "did not converge" not in (meta.get("why") or "") \
+                or meta.get("converge_v") == ptiers.CONVERGE_V:
+            meta["cached"] = True
+            pdf = os.path.join(odir, "reference.pdf")
+            return (pdf if meta.get("ok") and os.path.isfile(pdf) else None), meta
     work = os.path.join(odir, "work")
     shutil.rmtree(work, ignore_errors=True)
     shutil.copytree(doc["dir"], work)
@@ -341,10 +344,11 @@ def oracle_reference(doc, texbin, cache, log):
     logpath = os.path.join(work, stem + ".log")
     meta = {"ok": False, "key": key, "pdflatex": version, "argv": ["SOURCE_DATE_EPOCH=0", "FORCE_SOURCE_DATE=1",
             "pdflatex"] + argv[1:], "passes": 0, "seconds": 0.0}
-    previous = None
+    settle = ptiers.Settle(work, logpath)
     t0 = time.time()
     for _ in range(ORACLE_PASSES):
         ptiers.pcapture.drop_stale_pdf(produced)
+        settle.start()
         code, _, _, _, timed_out = harness.run(argv, env=env, timeout=ORACLE_TIMEOUT, cwd=work)
         meta["passes"] += 1
         if timed_out or not ptiers.pcapture.compiled_exit(code) or not os.path.isfile(produced):
@@ -353,15 +357,16 @@ def oracle_reference(doc, texbin, cache, log):
             meta["why"] = (f"pdflatex exit {code}" + (" (timeout)" if timed_out else "")
                            + (f": {m.group(1)[:160]}" if m else ""))
             break
-        cur = harness.sha256_file(produced)
         txt = harness.read_text(logpath)
         meta["exit"], meta["errors"] = code, ptiers.pcapture.error_count(txt, code)
-        if cur == previous and "Rerun to get" not in txt:
+        if settle.done(produced, txt):
             meta["ok"] = True
+            if settle.fixed_point:
+                meta["fixed_point"] = True
             break
-        previous = cur
     else:
         meta["why"] = f"did not converge in {ORACLE_PASSES} passes"
+    meta["converge_v"] = ptiers.CONVERGE_V
     meta["seconds"] = round(time.time() - t0, 2)
     os.makedirs(odir, exist_ok=True)
     pdf = os.path.join(odir, "reference.pdf")
