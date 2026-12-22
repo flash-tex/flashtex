@@ -6227,6 +6227,34 @@ fn a_continued_run_after_a_stop_equals_a_scratch_compile() {
     }
 }
 
+/// A file saved while a compile runs, after that compile read it: S₀'s key
+/// is taken after the run, and must key what the run read, not the disk
+/// then. The edit fuzz (lane edit-fuzz, `atc4`) found article-twocolumn,
+/// where a preamble line typed (step 3) and a line saved right after it
+/// (step 4) while the first compile was still running left the next pass
+/// restarting at S₀ with the old `\begin{document}` line in its lookahead
+/// under a key of the new text: it read `ip}{4pt plus 1pt}` (the rest of
+/// `\setlength{\parskip}...` from the old line's end), "Too many }'s",
+/// and 3 pages against a scratch compile's 2.
+#[test]
+fn a_file_saved_while_a_compile_runs_is_keyed_as_the_run_read_it() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let steps = r#"
+{"write":[["fzfile1.tex","\\section{Added 1}\\label{fzadd1}\nA paragraph of an added file, with a reference to Section~\\ref{fzadd1} and some words to wrap.\n"]],"splices":[["main.tex",1076,0,"\\input{fzfile1}\n"]]}
+{"file":"fzfile1.tex","at":32,"delete":0,"insert":"See~\\ref{fz1} on page~\\pageref{fz1}.\n","wire":false}
+{"file":"main.tex","at":453,"delete":0,"insert":"\\newcommand\\fuzzd{x}\n","wire":true}
+{"file":"main.tex","at":474,"delete":0,"insert":"\\setlength{\\parskip}{4pt plus 1pt}\n","wire":false}
+"#;
+    let src = manifest.join("../../fixtures/real-world/article-twocolumn");
+    if let Err(e) = edit_fuzz::replay_interleaved(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+}
+
 /// The pdfTeX host under the edit fuzz (`edit_fuzz`): a scratch compile is
 /// a fresh host's, of a copy of the directory.
 struct PdftexFuzz;

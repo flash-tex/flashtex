@@ -451,12 +451,18 @@ pub trait FuzzHost {
     fn scratch(&self, proj: &Path, out: &Path, main: &str, tools: bool) -> CompileRequest;
 }
 
-/// A directory of this process's own, `$TMPDIR/<prefix>-<pid>-<nanos>`.
+/// A directory of this process's own, `$TMPDIR/<prefix>-<pid>-<nanos>-<n>`.
+/// (`n` counts the calls: two replay tests on parallel threads asked in
+/// the same microsecond, macOS's clock resolution, got the same directory,
+/// and the second one's `remove_dir_all` took the first's files: "step 1:
+/// 7 pages, a scratch compile 0")
 fn fresh_dir(prefix: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()))
+    std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{n}", std::process::id()))
 }
 
 /// xorshift64*: the sequences are the seed's, on every machine.
@@ -1541,8 +1547,12 @@ fn fuzz_compare(
     let (proj, out) = (proj.as_path(), out.as_path());
     // (`b` and `c` by turns: the scratch host holds one document, so a
     // directory other than the last one's compiles cold)
-    static TURN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let copy = if TURN.fetch_xor(true, std::sync::atomic::Ordering::Relaxed) {
+    // (by thread: replays on parallel threads each have their own scratch
+    // host)
+    thread_local! {
+        static TURN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let copy = if TURN.with(|t| t.replace(!t.get())) {
         "c"
     } else {
         "b"
