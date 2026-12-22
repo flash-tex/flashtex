@@ -10,6 +10,14 @@ use flashtex_display_list::page::Page;
 use flashtex_engine::displaylist::fixed::Fx;
 use std::collections::{BTreeMap, HashMap};
 
+/// See [`Supplement::dpx_form`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct DpxForm {
+    pub fill: Vec<f64>,
+    pub stroke: Vec<f64>,
+    pub origin: (f64, f64),
+}
+
 /// A colour: DeviceGray, DeviceRGB or DeviceCMYK components.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Col(pub Vec<f64>);
@@ -105,6 +113,9 @@ pub struct Raw {
 /// What a page or form needs in its PDF beyond its display list.
 #[derive(Clone, Debug, Default)]
 pub struct Supplement {
+    /// Pages: the page's box at its size (bp), which the MediaBox rounds
+    /// to 0.01 bp (`pdf_doc_get_mediabox` gives it as it is).
+    pub media: [f64; 4],
     pub annots: Vec<Annot>,
     /// By `UNSUPPORTED` entry: the operators, or `None` for an entry that
     /// has nothing to write (a feature that was dropped).
@@ -126,6 +137,183 @@ pub struct Supplement {
     /// around a `pdf:bop` or `pdf:eop`, where they change what is drawn.
     pub start_colors: Option<(Col, Col)>,
     pub open_saves: usize,
+    /// By `GLYPH` item, in order: the glyph as dvipdfmx's text
+    /// positioning takes it (`super::pdfdev`).
+    pub glyphs: Vec<DevGlyph>,
+    /// Pages at `\mag` 1000: dvipdfmx's origin (`1 0 0 1 x y cm`), bp.
+    pub origin: Option<(f64, f64)>,
+    /// Pages: the colour stack's top at the page's start (fill, stroke),
+    /// which dvipdfmx sets after its origin (`pdf_dev_bop`).
+    pub bop_colors: Option<(Vec<f64>, Vec<f64>)>,
+    /// A `pdf:bxobj` form made only of specials' operators on a page at
+    /// `\mag` 1000, written as dvipdfmx writes it: the colour stack's top
+    /// when it began (fill, stroke), which `pdf_dev_reset_color(1)` writes
+    /// first, and its reference point (`pdf_doc_begin_grabbing`'s `ref_x`,
+    /// `ref_y`, bp), which its `/Matrix` moves to its origin.
+    pub dpx_form: Option<DpxForm>,
+    /// By `RULE` item, in order: the rule as `pdf_dev_set_rule` takes it.
+    pub rules: Vec<DevRule>,
+    /// By the index of a `SAVE` or `RESTORE` item: the start or end of a
+    /// coloured font's run, as dvipdfmx's `do_glyphs` writes it.
+    pub xtx: HashMap<usize, XtxRun>,
+    /// In item order: where dvipdfmx writes the colour stack's top.
+    pub color_writes: Vec<ColorWrite>,
+    /// The indices of `RESTORE` items that are dvipdfmx's own `Q`
+    /// (`pdf_dev_grestore`, which resets its text state's font).
+    pub dpx_restores: std::collections::BTreeSet<usize>,
+    /// Pages at `\mag` 1000, in item order: what dvipdfmx writes for a
+    /// special that writes page content (`pdf:code`, `pdf:literal`,
+    /// `pdf:content`, `pdf:bcontent`, `pdf:btrans`, `x:scale`, ...), as it
+    /// writes it. The items the special made are the display list's
+    /// reading of it; the writer writes these bytes in their place.
+    pub dpx: Vec<DpxOut>,
+    /// The indices of `SAVE` items that are dvipdfmx's own `q`
+    /// (`pdf_dev_gsave`), whose `Q` is in [`Supplement::dpx_restores`].
+    pub dpx_saves: std::collections::BTreeSet<usize>,
+    /// Pages: the background dvipdfmx fills at the page's end
+    /// (`doc_fill_page_background`), in a content stream of its own
+    /// before the page's, and the index of the display list's reading of
+    /// it (`SAVE`, `FILL_COLOR`, `PATH`, `RESTORE`), if it has one.
+    pub background: Option<(Paint, Option<usize>)>,
+    /// Pages at `\mag` 1000, by the index of a `PATH` item: a rule under a
+    /// transformation (which the display list draws as a path), as
+    /// `pdf_dev_set_rule` takes it.
+    pub path_rules: std::collections::BTreeMap<usize, DevRule>,
+}
+
+/// A colour a background is filled with, as the special gave it (not yet
+/// rounded: dvipdfmx rounds a colour when it writes it): device
+/// components (gray, RGB or CMYK by their number); the same with their
+/// colour space named (`pdf:bgcolor /DeviceRGB [r g b]`,
+/// `PDF_COLORSPACE_TYPE_DEVICE*`, written `/DeviceRGB cs r g b sc`); or
+/// a spot colour's name and tint (`spot NAME TINT`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Paint {
+    Device(Vec<f64>),
+    Typed(Vec<f64>),
+    Spot(Vec<u8>, f64),
+}
+
+impl Paint {
+    /// `pdf_color_is_white`, on the components as given: gray or RGB all
+    /// 1, CMYK all 0. A colour with its space named and a spot colour
+    /// never are (their types are not gray, RGB or CMYK there).
+    pub fn is_white(&self) -> bool {
+        match self {
+            Paint::Device(v) if v.len() == 4 => v.iter().all(|&x| x == 0.0),
+            Paint::Device(v) => v.iter().all(|&x| x == 1.0),
+            Paint::Typed(_) | Paint::Spot(..) => false,
+        }
+    }
+}
+
+/// A special's page content as dvipdfmx writes it: `bytes` in place of
+/// the items `start..end`, after the first `cw` entries of
+/// [`Supplement::color_writes`] (and before the rest).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DpxOut {
+    pub start: usize,
+    pub end: usize,
+    pub cw: usize,
+    pub bytes: Vec<u8>,
+    /// After the bytes, dvipdfmx's text state forgets its font
+    /// (`pdf_dev_reset_fonts`, as at `pdf:exobj`).
+    pub reset_fonts: bool,
+}
+
+/// `pdf_dev_reset_color` before the item `at`: the colour stack's top
+/// (rounded as dvipdfmx writes it), always written (forced or not: TeX
+/// Live 2026's `pdf_color_compare` never finds two colours equal).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColorWrite {
+    pub at: usize,
+    pub fill: Vec<f64>,
+    pub stroke: Vec<f64>,
+}
+
+impl Supplement {
+    /// `k` items were put in at index `at`: what is noted by the index of
+    /// an item at or after it moves with it.
+    pub fn shift_items(&mut self, at: usize, k: usize) {
+        let mv = |i: usize| if i >= at { i + k } else { i };
+        if let Some((_, Some(i))) = &mut self.background {
+            *i = mv(*i);
+        }
+        self.path_rules = std::mem::take(&mut self.path_rules)
+            .into_iter()
+            .map(|(i, r)| (mv(i), r))
+            .collect();
+        self.xtx = std::mem::take(&mut self.xtx)
+            .into_iter()
+            .map(|(i, r)| (mv(i), r))
+            .collect();
+        for w in &mut self.color_writes {
+            w.at = mv(w.at);
+        }
+        self.dpx_restores = std::mem::take(&mut self.dpx_restores)
+            .into_iter()
+            .map(mv)
+            .collect();
+        self.dpx_saves = std::mem::take(&mut self.dpx_saves)
+            .into_iter()
+            .map(mv)
+            .collect();
+        for d in &mut self.dpx {
+            d.start = mv(d.start);
+            d.end = mv(d.end);
+        }
+    }
+}
+
+/// A coloured native font's run of glyphs (`do_glyphs`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum XtxRun {
+    /// `pdf_color_push` of the font's RGB, `q`, and the `gs` of its
+    /// opacity named for the font's `loaded_fonts` index.
+    Begin {
+        rgb: Vec<f64>,
+        alpha: f64,
+        font: u32,
+    },
+    /// `Q`, and `pdf_color_pop`: the colour stack's top (fill, stroke).
+    End { fill: Vec<f64>, stroke: Vec<f64> },
+}
+
+/// A rule as `pdf_dev_set_rule` takes it: its lower left corner in
+/// dvipdfmx's user space and its size (DVI units), and the CTM relative
+/// to the origin as [`DevGlyph::ctm`] has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DevRule {
+    pub xpos: i32,
+    pub ypos: i32,
+    pub width: i32,
+    pub height: i32,
+    pub ctm: Option<[f64; 6]>,
+}
+
+/// A glyph as `pdf_dev_set_string` takes it: its position in dvipdfmx's
+/// user space (DVI units) and its advance (DVI units), its font's size (DVI units)
+/// and a native font's `extend`, `slant` and `embolden` (a TFM font's
+/// come from the font map).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DevGlyph {
+    /// The DVI font's device font ([`super::fonts::Fonts::dev_font`]).
+    pub font: u32,
+    pub xpos: i32,
+    pub ypos: i32,
+    pub width: i32,
+    pub size: i32,
+    pub extend: f64,
+    pub slant: f64,
+    pub bold: f64,
+    /// On a page (not in a form, at `\mag` 1000): the CTM relative to
+    /// dvipdfmx's origin (the specials' and literal code's `cm`s), the
+    /// positions being less `pdf:bcontent`'s origin (dvi.c's
+    /// `compensation`).
+    pub ctm: Option<[f64; 6]>,
+    /// A special came since the glyph before (dvipdfmx ends the text
+    /// object for every special, `dvi_do_special`'s `graphics_mode`).
+    pub after_special: bool,
 }
 
 /// A page or form as built.
@@ -236,10 +424,22 @@ pub enum Phantom {
 pub struct Doc {
     pub fonts: Fonts,
     pub images: Images,
+    /// dvipdfmx's XObject names (`Im%d` for a raster image, `Fm%d` for a
+    /// PDF page or a `pdf:bxobj` form), numbered in the order its image
+    /// cache gets them: by image id, and by form id.
+    pub image_names: HashMap<u32, String>,
+    pub form_names: HashMap<u32, String>,
+    pub ximages: u32,
     pub named: HashMap<Vec<u8>, Named>,
     /// Forms a `pdf:uxobj` used before their `pdf:bxobj` (dvipdfmx's
-    /// `pdf_ximage_reserve`): placed with no scaling, made when defined.
-    pub reserved_forms: std::collections::HashSet<u32>,
+    /// `pdf_ximage_reserve`): name to form id and XObject number. The id
+    /// holds an empty form until the form is made, under that id; until
+    /// then it is placed with no scaling.
+    pub reserved_forms: HashMap<Vec<u8>, (u32, u32)>,
+    /// Reserved forms a `pdf:image @name` filled (`pdf_ximage_load_image`
+    /// fills the reserved entry of its name): form id to image id. What
+    /// placed the form draws the image, under the reserved name.
+    pub form_images: HashMap<u32, u32>,
     /// Named objects closed by `pdf:close`.
     pub closed: Vec<Vec<u8>>,
     pub outlines: Vec<Outline>,
@@ -264,8 +464,8 @@ pub struct Doc {
     /// The page background (pdfdoc.c's static `bgcolor`): set by
     /// `background`, `pdf:bgcolor`, `x:backgroundcolor`, kept for the
     /// following pages, filled at the end of each page; `None` is white
-    /// (no fill).
-    pub bgcolor: Option<Col>,
+    /// (no fill, `pdf_doc_set_bgcolor`).
+    pub bgcolor: Option<Paint>,
     /// The stack's bottom entry (pdfcolor.c's `color_stack.fill[0]`): set
     /// by `color SPEC` and by `pdf:scolor` with nothing pushed; `None` is
     /// black.
@@ -344,11 +544,14 @@ impl Doc {
         true
     }
 
-    /// pdfcolor.c's pdf_color_pop: the bottom entry is not popped.
-    pub fn color_pop(&mut self) {
+    /// pdfcolor.c's pdf_color_pop: the bottom entry is not popped (and
+    /// then nothing is written: `false`).
+    pub fn color_pop(&mut self) -> bool {
         if self.colors.pop().is_none() {
             self.diag("Color stack underflow. Just ignore.".into());
+            return false;
         }
+        true
     }
 
     /// The colour stack's top: (fill, stroke), `None` for the black it

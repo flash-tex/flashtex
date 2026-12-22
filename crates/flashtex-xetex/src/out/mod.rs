@@ -41,6 +41,7 @@ pub mod images;
 pub mod num;
 pub mod page;
 pub mod pdf;
+pub mod pdfdev;
 pub mod pdfobj;
 pub mod pkfont;
 pub mod special;

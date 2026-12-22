@@ -2,8 +2,9 @@
 //! it) is written as one path, as the literal and so xdvipdfmx's content
 //! stream have it, where its matrix only moves it; the port wrote it twice,
 //! painted (`S`) and then clipping (`W n`), which renders the same but is
-//! two paths to a reader (tikznef's pages). With a scaling matrix the
-//! stroke cannot be written in stream space, and the two paths stay.
+//! two paths to a reader (tikznef's pages). On a page at `\mag` 1000 the
+//! literals are now copied as xdvipdfmx copies them, so the one under a
+//! scaling matrix is one path too.
 
 use flashtex_pdf::reader::PdfFile;
 use std::process::Command;
@@ -35,21 +36,15 @@ fn a_path_that_clips_and_is_painted_is_one_path() {
     let pdf = PdfFile::parse(&bytes).unwrap();
     let pages = pdf.pages().unwrap();
     let content = String::from_utf8(pdf.page_content(pages[0]).unwrap()).unwrap();
-    let lines: Vec<&str> = content.lines().collect();
-    // TL2026 xdvipdfmx: `0.4 w 0 0 m 10 10 l 20 0 l W S` under the page's
-    // `1 0 0 1 72 720 cm`
-    assert!(
-        lines.contains(
-            &"0.4 w 0 J 0 j 10 M [] 0 d 72 719.99999 m 82 729.99999 l 92 719.99999 l W S"
-        ),
-        "{content}"
+    // xdvipdfmx's stream (TL 2023's xetex + xdvipdfmx 20220710, `-z 0`):
+    // each literal as it is, under the page's `1 0 0 1 72 720 cm`, each
+    // path written once, the scaled one too
+    assert_eq!(
+        content,
+        " q 1 0 0 1 72 720 cm 0 G 0 g q 1 0 0 1 0 0 cm 0.4 w 0 0 m 10 10 l 20 0 l W S Q \
+         q 1 0 0 1 0 0 cm q 1 0 0 1 5 5 cm 0 0 m 10 10 l W* f Q Q \
+         q 1 0 0 1 0 0 cm 2 0 0 2 0 0 cm 0 0 m 10 10 l W S Q Q\n"
     );
-    assert!(
-        lines.contains(&"77 724.99999 m 87 734.99999 l W* f"),
-        "{content}"
-    );
-    // the scaled one: painted under its `cm`, then clipping
-    assert_eq!(content.matches("W n").count(), 1, "{content}");
-    assert_eq!(content.matches(" S Q").count(), 1, "{content}");
+    assert_eq!(content.matches("W n").count(), 0, "{content}");
     let _ = std::fs::remove_dir_all(&dir);
 }

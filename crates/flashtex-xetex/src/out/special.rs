@@ -12,7 +12,7 @@
 //! ([`Doc::unknown`]) and reported, never silently dropped.
 
 use super::cmap::{reencode, CMap, ToUnicode};
-use super::doc::{Col, Named, Outline, Phantom, Tracking};
+use super::doc::{Col, Named, Outline, Paint, Phantom, Tracking};
 use super::page::{fx, Builder, Metrics};
 use super::pdfobj::{Dict, Obj, Parser};
 use flashtex_display_list::page::{paint, Item, Path};
@@ -390,6 +390,11 @@ fn rounded(c: Col) -> Col {
 /// `hsb h s b` or a colour name ([`named_color`]). Nothing else: not
 /// `grey`, a bare number or an array.
 pub fn read_color(p: &mut Parser) -> Option<Col> {
+    read_color_exact(p).map(rounded)
+}
+
+/// [`read_color`]'s colour as given, not rounded.
+fn read_color_exact(p: &mut Parser) -> Option<Col> {
     let w = p.word()?.to_vec();
     let nums =
         |p: &mut Parser, n: usize| -> Option<Vec<f64>> { (0..n).map(|_| p.number()).collect() };
@@ -403,7 +408,22 @@ pub fn read_color(p: &mut Parser) -> Option<Col> {
         }
         _ => named_color(&w)?,
     };
-    Some(rounded(c))
+    Some(c)
+}
+
+/// `spot NAME TINT`, a spot colour of a `background` special (spc_util.c's
+/// spc_read_color_color; `NAME` a C identifier, `parse_c_ident`).
+fn read_spot(p: &mut Parser) -> Option<Paint> {
+    if p.word()? != b"spot" {
+        return None;
+    }
+    let name = p.word()?.to_vec();
+    let ident = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    if name.is_empty() || name[0].is_ascii_digit() || !name.iter().all(ident) {
+        return None;
+    }
+    let tint = p.number()?;
+    Some(Paint::Spot(name, tint))
 }
 
 /// A colour of a `pdf:` special (spc_util.c's spc_read_color_pdf): one,
@@ -412,6 +432,12 @@ pub fn read_color(p: &mut Parser) -> Option<Col> {
 /// components. What it tried to read is consumed when it fails, as the C
 /// leaves it.
 pub fn read_pdf_color(p: &mut Parser) -> Option<Col> {
+    read_pdf_color_exact(p).map(|(c, _)| rounded(c))
+}
+
+/// [`read_pdf_color`]'s colour as given, not rounded, and whether its
+/// colour space was named (`/DeviceRGB [...]`).
+fn read_pdf_color_exact(p: &mut Parser) -> Option<(Col, bool)> {
     p.skip_white();
     let mut n = None;
     if p.peek() == Some(b'/') {
@@ -446,7 +472,7 @@ pub fn read_pdf_color(p: &mut Parser) -> Option<Col> {
         }
         p.i += 1;
     }
-    Some(rounded(c))
+    Some((c, n.is_some()))
 }
 
 /// spc_util.c's rgb_color_from_hsv, as written (`h` = 1 is case 6).
@@ -549,8 +575,133 @@ fn named_color(w: &[u8]) -> Option<Col> {
 }
 
 impl<M: Metrics> Builder<'_, M> {
-    /// Carry out one special.
+    /// Carry out one special. On a page at `\mag` 1000, what it writes
+    /// into the page as dvipdfmx writes it is kept with the items it made
+    /// ([`super::doc::DpxOut`]).
     pub fn special(&mut self, s: &[u8]) {
+        // (in a form too: kept if the form is made only of these)
+        let depth = self.streams.len();
+        let on_page = self.mag == 1000;
+        let start = self.cur_ref().dl.items.len();
+        let cw = self.cur_ref().sup.color_writes.len();
+        self.dpx_buf = None;
+        self.dpx_reset_fonts = false;
+        self.special_inner(s);
+        if let Some(bytes) = self.dpx_buf.take() {
+            if on_page && self.streams.len() == depth {
+                let reset_fonts = self.dpx_reset_fonts;
+                let st = self.cur();
+                let end = st.dl.items.len();
+                st.sup.dpx.push(super::doc::DpxOut {
+                    start,
+                    end,
+                    cw,
+                    bytes,
+                    reset_fonts,
+                });
+            }
+        }
+    }
+
+    /// The special being carried out writes `b` into the page (claiming
+    /// the items it makes for these bytes).
+    fn dpx(&mut self, b: &[u8]) {
+        self.dpx_buf
+            .get_or_insert_with(Vec::new)
+            .extend_from_slice(b);
+    }
+
+    /// `pdf_dev_concat`'s ` a b c d e f cm` (none for the identity).
+    fn dpx_concat(&mut self, m: [f64; 6]) -> bool {
+        self.dpx(b"");
+        let eps = 2.5e-16;
+        // pdf_dev_concat refuses a matrix that is not invertible: no `cm`,
+        // its CTM kept (TeX Live 2026: `x:scale 1e-9 1e-9` writes none,
+        // `x:scale 1e-5 1e-5` does)
+        if (m[0] * m[3] - m[1] * m[2]).abs() < eps {
+            self.doc
+                .diag("Transformation matrix not invertible.".into());
+            return false;
+        }
+        if (m[0] - 1.0).abs() > eps
+            || m[1].abs() > eps
+            || m[2].abs() > eps
+            || (m[3] - 1.0).abs() > eps
+            || m[4].abs() > eps
+            || m[5].abs() > eps
+        {
+            let mut b = vec![b' '];
+            for (i, v) in m.iter().enumerate() {
+                if i > 0 {
+                    b.push(b' ');
+                }
+                super::pdfdev::p_dtoa(*v, if i < 4 { 5 } else { 3 }, &mut b);
+            }
+            b.extend_from_slice(b" cm");
+            self.dpx(&b);
+        }
+        true
+    }
+
+    /// `pdf_dev_put_image` on a page at `\mag` 1000: ` q`, `ti->matrix`
+    /// moved to the special's point (less `pdf:bcontent`'s origin) after
+    /// `pdf_ximage_scale_image`'s `m1`, the clip `r` (`pdf_dev_rectclip`
+    /// in the fitted space), ` /name Do` and ` Q`, which resets
+    /// dvipdfmx's fonts.
+    fn dpx_put(&mut self, ti: &Info, m1: &[f64; 6], r: Option<[f64; 4]>, name: &str) {
+        if self.mag != 1000 {
+            return;
+        }
+        let (_, (rx, ry)) = self.dpx_point();
+        let mut m = ti.matrix;
+        m[4] += rx;
+        m[5] += ry;
+        concat(&mut m, m1);
+        self.dpx(b" q");
+        let _ = self.dpx_concat(m);
+        if let Some(r) = r {
+            let mut b = b" n ".to_vec();
+            for (i, v) in [r[0], r[1], r[2] - r[0], r[3] - r[1]].iter().enumerate() {
+                if i > 0 {
+                    b.push(b' ');
+                }
+                super::pdfdev::p_dtoa(*v, 3, &mut b);
+            }
+            b.extend_from_slice(b" re W n");
+            self.dpx(&b);
+        }
+        self.dpx(format!(" /{name} Do Q").as_bytes());
+        self.dpx_reset_fonts = true;
+    }
+
+    /// `pdf_dev_gsave`: ` q`, and the SAVE item made, dvipdfmx's own.
+    fn dpx_gsave(&mut self) {
+        self.dpx(b" q");
+        let s = self.cur();
+        let at = s.dl.items.len();
+        s.dev_save();
+        s.sup.dpx_saves.insert(at);
+    }
+
+    /// The special's current point as dvipdfmx has it, `spe->x_user`,
+    /// `spe->y_user` (bp, from DVI units in double precision), and less
+    /// `pdf:bcontent`'s origin (`spc_get_current_point`). dvipdfmx's
+    /// coordinate stack is one for the document: in a form begun inside
+    /// the page's `pdf:bcontent`, the page's origin is its top.
+    pub(super) fn dpx_point(&self) -> ((f64, f64), (f64, f64)) {
+        let d = super::pdfdev::dvi2pts();
+        let (x, y) = (self.r.h as f64 * d, -(self.r.v as f64) * d);
+        // the coordinate as dvipdfmx pushed it, a point of DVI units in
+        // bp: the same point less itself is 0 exactly (so a `pdf:literal`
+        // there writes no `cm`)
+        let top = self.streams.iter().rev().find_map(|s| s.coords.last());
+        let (cx, cy) = top.map_or((0.0, 0.0), |&(x, y)| {
+            ((x.to_f64() / d).round() * d, (y.to_f64() / d).round() * d)
+        });
+        ((x, y), (x - cx, y - cy))
+    }
+
+    fn special_inner(&mut self, s: &[u8]) {
         let t = trim(s);
         if let Some(r) = t.strip_prefix(b"pdf:") {
             self.pdf_special(r);
@@ -560,9 +711,12 @@ impl<M: Metrics> Builder<'_, M> {
             self.color_special(&t[5..]);
         } else if let Some(r) = t.strip_prefix(b"background") {
             let mut p = Parser::new(r);
-            match read_color(&mut p) {
-                Some(c) => self.set_background(c),
-                None => self.doc.diag(format!("bad colour in `{}'", lossy(t))),
+            match read_spot(&mut Parser::new(r)) {
+                Some(spot) => self.set_bgcolor(spot),
+                None => match read_color_exact(&mut p) {
+                    Some(c) => self.set_bgcolor(Paint::Device(c.0)),
+                    None => self.doc.diag(format!("bad colour in `{}'", lossy(t))),
+                },
             }
         } else if let Some(r) = t.strip_prefix(b"html:") {
             self.html_special(r);
@@ -602,10 +756,12 @@ impl<M: Metrics> Builder<'_, M> {
             };
             if self.doc.color_push((c.clone(), c.clone())) {
                 self.set_colors(Some(c.clone()), Some(c));
+                self.note_color_write();
             }
         } else if p.keyword(b"pop") {
-            self.doc.color_pop();
-            self.reset_color();
+            if self.doc.color_pop() {
+                self.reset_color(true);
+            }
         } else {
             let Some(c) = read_color(&mut p) else {
                 self.doc.diag(format!("bad colour in `color{}'", lossy(r)));
@@ -616,6 +772,7 @@ impl<M: Metrics> Builder<'_, M> {
             self.doc.colors.clear();
             self.doc.color_base = Some((c.clone(), c.clone()));
             self.set_colors(Some(c.clone()), Some(c));
+            self.note_color_write();
         }
     }
 
@@ -658,37 +815,21 @@ impl<M: Metrics> Builder<'_, M> {
 
     /// `background SPEC`, `pdf:bgcolor SPEC`, `x:backgroundcolor SPEC`
     /// (pdf_doc_set_bgcolor): the background of this page, filled when it
-    /// ends, and of the pages after it until another; white is none
-    /// (pdf_color_is_white).
-    fn set_background(&mut self, c: Col) {
-        let white = match c.0.len() {
-            4 => c.0.iter().all(|&v| v == 0.0),
-            _ => c.0.iter().all(|&v| v == 1.0),
-        };
-        self.doc.bgcolor = (!white).then_some(c);
+    /// ends ([`super::page::Stream::fill_background`]), and of the pages
+    /// after it until another; white is none (pdf_color_is_white, on the
+    /// colour as given: `gray 0.9996` is a background, written `1 g`).
+    fn set_pdf_background(&mut self, p: &mut Parser) {
+        if let Some((c, typed)) = read_pdf_color_exact(p) {
+            self.set_bgcolor(if typed {
+                Paint::Typed(c.0)
+            } else {
+                Paint::Device(c.0)
+            });
+        }
     }
 
-    /// The page's background, a filled rectangle under everything else
-    /// (doc_fill_page_background, at the end of the page).
-    pub fn fill_background(&mut self, c: Col) {
-        let page = self.streams.first_mut().expect("the page");
-        let [x0, y0, x1, y1] = page.dl.pdf_box;
-        page.dl.paths.push(Path {
-            paint: paint::FILL,
-            matrix: 0,
-            stroke: None,
-            segs: super::page::rect_segs(x0, y0, x1 - x0, y1 - y0),
-        });
-        let n = page.dl.paths.len() as u32 - 1;
-        // After the page's opening SAVE: under everything, in its own state.
-        let items = [
-            Item::Save,
-            Item::FillColor(flashtex_display_list::page::Color(c.0)),
-            Item::Path(n),
-            Item::Restore,
-        ];
-        let at = 1.min(page.dl.items.len());
-        page.dl.items.splice(at..at, items);
+    fn set_bgcolor(&mut self, p: Paint) {
+        self.doc.bgcolor = if p.is_white() { None } else { Some(p) };
     }
 
     fn x_special(&mut self, r: &[u8]) {
@@ -698,41 +839,69 @@ impl<M: Metrics> Builder<'_, M> {
             return;
         };
         match cmd.as_slice() {
-            b"gsave" => self.cur().dev_save(),
+            b"gsave" => self.dpx_gsave(),
             b"grestore" => {
-                self.cur().dev_restore();
-                self.reset_color();
+                // `pdf_dev_grestore`, its fonts and the colour stack's top
+                let ok = self.cur().dev_restore();
+                self.dpx(if ok { b" Q" } else { b"" });
+                self.reset_color(false);
             }
             b"scale" => {
                 let (Some(sx), Some(sy)) = (p.number(), p.number()) else {
                     self.doc.diag(format!("bad `x:{}'", lossy(r)));
                     return;
                 };
-                let m = Mat([fx(sx), Fx::ZERO, Fx::ZERO, fx(sy), Fx::ZERO, Fx::ZERO]);
-                self.concat_about_point(m);
+                self.xtx_transform([sx, 0.0, 0.0, sy]);
             }
             b"rotate" => {
                 let Some(a) = p.number() else {
                     self.doc.diag(format!("bad `x:{}'", lossy(r)));
                     return;
                 };
-                self.concat_about_point(rotation(a));
+                let t = a * std::f64::consts::PI / 180.0;
+                self.xtx_transform([t.cos(), t.sin(), -t.sin(), t.cos()]);
             }
             b"fontmapline" => {
                 let line = trim(p.rest()).to_vec();
                 self.doc.fonts.map_line(&line);
             }
-            b"backgroundcolor" => {
-                if let Some(c) = read_pdf_color(&mut p) {
-                    self.set_background(c);
-                }
-            }
+            b"backgroundcolor" => self.set_pdf_background(&mut p),
             _ => self.doc.unknown_special(&format!("x:{}", lossy(&cmd))),
         }
     }
 
+    /// `x:scale`, `x:rotate` (spc_handler_xtx_do_transform): `[a b c d]`
+    /// about the special's point as dvipdfmx has it, `spe->x_user`, which
+    /// is not less `pdf:bcontent`'s origin.
+    fn xtx_transform(&mut self, [a, b, c, d]: [f64; 4]) {
+        let about = |(x, y): (f64, f64)| [a, b, c, d, (1.0 - a) * x - c * y, (1.0 - d) * y - b * x];
+        let ((x, y), _) = self.dpx_point();
+        if !self.dpx_concat(about((x, y))) {
+            return;
+        }
+        // The display list's CTM takes points relative to a form's origin
+        // (`rel`, as glyphs and literals take them; the form is written
+        // with no /Matrix) and magnified: so is the pivot. Under
+        // `pdf:bcontent` the stream's `cm` is about dvipdfmx's point, not
+        // less its origin, and the display list follows the stream.
+        let pivot = if self.cur_ref().coords.is_empty() {
+            let (ux, uy) = self.user_point();
+            let (rx, ry) = self.rel(ux, uy);
+            (rx.to_f64(), ry.to_f64())
+        } else {
+            (x, y)
+        };
+        let snap = |v: f64| if v.abs() < 1e-12 { 0.0 } else { v };
+        let m = Mat(about(pivot).map(|v| fx(snap(v))));
+        // dvipdfmx's own CTM, about its point
+        let md = Mat(about((x, y)).map(|v| fx(snap(v))));
+        let s = self.cur();
+        s.gs.ctm = m.then(&s.gs.ctm);
+        s.gs.dev_ctm = md.then(&s.gs.dev_ctm);
+    }
+
     /// Concatenate `m` to the CTM as a transformation about the current
-    /// point (dvipdfmx's `pdf:btrans`, `x:scale`, `x:rotate`).
+    /// point (dvipdfmx's `pdf:btrans`).
     /// A matrix that cannot be inverted is not applied, with a warning:
     /// `pdf_dev_concat` refuses it (`fabs(detP(M)) < OUR_EPSILON`, 2.5e-16)
     /// because Adobe Reader erases the page under one (`x:scale 0 0`, which
@@ -807,10 +976,17 @@ impl<M: Metrics> Builder<'_, M> {
                     self.doc.version.1 = m;
                 }
             }
-            b"code" | b"direct" => self.literal(p.rest()),
-            // `pdf:page:` and `pdf:direct:` (spc_pdfm.c's
-            // pdft_compat_handlers): operators written as they are
-            b"page:" | b"direct:" => self.literal(p.rest()),
+            // ` ` and the operators, written as they are
+            // (spc_handler_pdfm_code); `pdf:page:` and `pdf:direct:` are
+            // spc_pdfm.c's pdft_compat_handlers for the same
+            b"code" | b"direct" | b"page:" | b"direct:" => {
+                if !p.at_end() {
+                    let ops = p.rest();
+                    self.dpx(b" ");
+                    self.dpx(ops);
+                    self.literal(ops);
+                }
+            }
             // dvipdfmx reads it before the run (the trailer's /ID)
             b"trailerid" => self.doc.ignored_special("pdf:trailerid"),
             b"literal" => {
@@ -833,22 +1009,45 @@ impl<M: Metrics> Builder<'_, M> {
                 if p.at_end() {
                     return;
                 }
+                let ops = p.rest();
                 if direct {
-                    self.literal(p.rest());
+                    self.dpx(b" ");
+                    self.dpx(ops);
+                    self.literal(ops);
                 } else {
                     // the origin moved to the current point, and back
+                    let (_, (cx, cy)) = self.dpx_point();
+                    let _ = self.dpx_concat([1.0, 0.0, 0.0, 1.0, cx, cy]);
+                    self.dpx(b" ");
+                    self.dpx(ops);
+                    let _ = self.dpx_concat([1.0, 0.0, 0.0, 1.0, -cx, -cy]);
                     let (x, y) = self.user_point();
                     let (x, y) = self.rel(x, y);
                     {
                         let s = self.cur();
                         s.gs.ctm = Mat::translate(x, y).then(&s.gs.ctm);
                     }
-                    self.literal(p.rest());
+                    self.literal(ops);
                     let s = self.cur();
                     s.gs.ctm = Mat::translate(-x, -y).then(&s.gs.ctm);
                 }
             }
             b"content" => {
+                // ` q 1 0 0 1 x y cm `, the operators, ` Q`
+                // (spc_handler_pdfm_content), x y the current point
+                if p.at_end() {
+                    return;
+                }
+                let ops = p.rest();
+                let (_, (cx, cy)) = self.dpx_point();
+                let mut b = b" q 1 0 0 1 ".to_vec();
+                super::pdfdev::p_dtoa(cx, 3, &mut b);
+                b.push(b' ');
+                super::pdfdev::p_dtoa(cy, 3, &mut b);
+                b.extend_from_slice(b" cm ");
+                b.extend_from_slice(ops);
+                b.extend_from_slice(b" Q");
+                self.dpx(&b);
                 let (x, y) = self.user_point();
                 let (x, y) = self.rel(x, y);
                 {
@@ -856,34 +1055,48 @@ impl<M: Metrics> Builder<'_, M> {
                     s.save();
                     s.gs.ctm = Mat::translate(x, y).then(&s.gs.ctm);
                 }
-                self.literal(p.rest());
+                self.literal(ops);
                 self.cur().restore();
-                self.reset_color();
             }
             b"bcontent" => {
+                // `pdf_dev_gsave`, then the origin moved to the current
+                // point (from the coordinate stack's top), pushed
+                let (_, (cx, cy)) = self.dpx_point();
+                self.dpx_gsave();
+                let _ = self.dpx_concat([1.0, 0.0, 0.0, 1.0, cx, cy]);
                 let (x, y) = self.user_point();
                 let (tx, ty) = self.coord_top();
                 let (dx, dy) = self.dev_rel(x, y);
                 let s = self.cur();
-                s.dev_save();
                 s.coords.push((x, y));
                 s.gs.ctm = Mat::translate(x - tx, y - ty).then(&s.gs.ctm);
                 s.gs.dev_ctm = Mat::translate(dx, dy).then(&s.gs.dev_ctm);
             }
             b"econtent" => {
+                // the coordinate popped, `pdf_dev_grestore`, and the
+                // colour stack's top (`pdf_dev_reset_color(0)`)
                 let s = self.cur();
                 s.coords.pop();
-                s.dev_restore();
-                self.reset_color();
+                let ok = s.dev_restore();
+                self.dpx(if ok { b" Q" } else { b"" });
+                self.reset_color(false);
             }
             b"btrans" | b"begintransform" | b"begintrans" | b"bt" => {
-                let m = read_transform(&mut p);
-                self.cur().dev_save();
-                self.concat_about_point(m);
+                // spc_handler_pdfm_btrans: about the current point
+                let ti = read_dims(&mut p).info();
+                let (_, (cx, cy)) = self.dpx_point();
+                let mut m = ti.matrix;
+                m[4] += (1.0 - m[0]) * cx - m[2] * cy;
+                m[5] += (1.0 - m[3]) * cy - m[1] * cx;
+                self.dpx_gsave();
+                if self.dpx_concat(m) {
+                    self.concat_about_point(Mat(ti.matrix.map(fx)));
+                }
             }
             b"etrans" | b"endtransform" | b"endtrans" | b"et" => {
-                self.cur().dev_restore();
-                self.reset_color();
+                let ok = self.cur().dev_restore();
+                self.dpx(if ok { b" Q" } else { b"" });
+                self.reset_color(false);
             }
             b"bcolor" | b"begincolor" | b"bc" | b"begingray" | b"bgray" | b"bg" => {
                 let Some((f, s)) = self.pdf_colors(&mut p) else {
@@ -892,6 +1105,7 @@ impl<M: Metrics> Builder<'_, M> {
                 };
                 if self.doc.color_push((f.clone(), s.clone())) {
                     self.set_colors(Some(f), Some(s));
+                    self.note_color_write();
                 }
             }
             b"scolor" | b"setcolor" | b"sc" => {
@@ -906,16 +1120,14 @@ impl<M: Metrics> Builder<'_, M> {
                     None => self.doc.color_base = Some((f.clone(), s.clone())),
                 }
                 self.set_colors(Some(f), Some(s));
+                self.note_color_write();
             }
             b"ecolor" | b"endcolor" | b"ec" | b"endgray" | b"egray" | b"eg" => {
-                self.doc.color_pop();
-                self.reset_color();
-            }
-            b"bgcolor" | b"bgc" | b"bbc" | b"bbg" => {
-                if let Some(c) = read_pdf_color(&mut p) {
-                    self.set_background(c);
+                if self.doc.color_pop() {
+                    self.reset_color(true);
                 }
             }
+            b"bgcolor" | b"bgc" | b"bbc" | b"bbg" => self.set_pdf_background(&mut p),
             b"image" | b"img" | b"epdf" => self.image_special(&mut p, true),
             b"uxobj" | b"usexobj" => self.uxobj(&mut p),
             b"bxobj" | b"beginxobj" | b"bform" => self.bxobj(&mut p),
@@ -925,6 +1137,41 @@ impl<M: Metrics> Builder<'_, M> {
                     _ => None,
                 };
                 self.end_form(d);
+                // back on the page, `pdf_doc_end_grabbing` resets dvipdfmx's
+                // fonts and colour (`pdf_dev_reset_color(0)`); back in an
+                // outer form, the same is written into that form (a form
+                // made only of specials is written from these bytes)
+                if self.streams.len() > 1 && self.mag == 1000 {
+                    let (f, s) = self
+                        .doc
+                        .color_current()
+                        .unwrap_or((Col::black(), Col::black()));
+                    let mut bytes = Vec::new();
+                    super::pdf::dpx_color(&mut bytes, &s.0, true);
+                    super::pdf::dpx_color(&mut bytes, &f.0, false);
+                    let st = self.cur();
+                    let at = st.dl.items.len();
+                    let cw = st.sup.color_writes.len();
+                    st.sup.dpx.push(super::doc::DpxOut {
+                        start: at,
+                        end: at,
+                        cw,
+                        bytes,
+                        reset_fonts: true,
+                    });
+                } else if self.streams.len() == 1 && self.mag == 1000 {
+                    let s = self.cur();
+                    let at = s.dl.items.len();
+                    let cw = s.sup.color_writes.len();
+                    s.sup.dpx.push(super::doc::DpxOut {
+                        start: at,
+                        end: at,
+                        cw,
+                        bytes: Vec::new(),
+                        reset_fonts: true,
+                    });
+                    self.note_color_write();
+                }
             }
             b"obj" | b"object" => {
                 let Some(Obj::Named(name)) = p.object() else {
@@ -1727,7 +1974,7 @@ impl<M: Metrics> Builder<'_, M> {
                 let id = self.reserve_form(name);
                 self.place_form(id, &t);
             }
-            _ => self
+            Some(_) => self
                 .doc
                 .diag(format!("pdf:uxobj: no XObject @{}", lossy(&name))),
         }
@@ -1742,7 +1989,7 @@ impl<M: Metrics> Builder<'_, M> {
             return;
         };
         let ti = t.info();
-        let (m1, v) = if self.doc.reserved_forms.contains(&id) {
+        let (m1, v) = if self.doc.reserved_forms.values().any(|&(r, _)| r == id) {
             // pdf_ximage_scale_image's "maybe reserved" case: no scaling,
             // the user's bbox or the unit square
             let v = if ti.has_bbox {
@@ -1773,6 +2020,9 @@ impl<M: Metrics> Builder<'_, M> {
             });
             let n = s.dl.paths.len() as u32 - 1;
             s.push(Item::Clip(n));
+        }
+        if let Some(name) = self.doc.form_names.get(&id).cloned() {
+            self.dpx_put(&ti, &m1, ti.clip.then_some(v), &name);
         }
         self.draw_form(id, place);
         if ti.clip {
@@ -1842,11 +2092,45 @@ impl<M: Metrics> Builder<'_, M> {
                 return;
             }
         };
+        // a name a `pdf:uxobj` reserved: the image is that entry, with its
+        // number (`pdf_ximage_load_image`), and what placed it draws it
+        if let Some(n) = &name {
+            if !self.doc.image_names.contains_key(&id) {
+                if let Some((form, x)) = self.doc.reserved_forms.remove(n) {
+                    let pdf = self
+                        .doc
+                        .images
+                        .get(id)
+                        .is_some_and(|i| i.kind == super::images::Kind::Pdf);
+                    let prefix = if pdf { "Fm" } else { "Im" };
+                    self.doc.image_names.insert(id, format!("{prefix}{x}"));
+                    self.doc.form_images.insert(form, id);
+                }
+            }
+        }
+        self.name_image(id);
         if let Some(n) = name {
             self.doc.named.insert(n, Named::Image(id));
         }
         if draw && !t.hide {
             self.place_image(id, &t);
+        }
+    }
+
+    /// Image `id` takes the image cache's next number, the first time it
+    /// is loaded (`pdf_ximage_load_image`): its XObject's name.
+    fn name_image(&mut self, id: u32) {
+        if !self.doc.image_names.contains_key(&id) {
+            let pdf = self
+                .doc
+                .images
+                .get(id)
+                .is_some_and(|i| i.kind == super::images::Kind::Pdf);
+            let n = self.doc.ximages;
+            self.doc.ximages += 1;
+            self.doc
+                .image_names
+                .insert(id, format!("{}{n}", if pdf { "Fm" } else { "Im" }));
         }
     }
 
@@ -1882,7 +2166,10 @@ impl<M: Metrics> Builder<'_, M> {
             None => Err(format!("Failed to read image file: {f}")),
         };
         match loaded {
-            Ok(id) => self.place_image(id, &t),
+            Ok(id) => {
+                self.name_image(id);
+                self.place_image(id, &t);
+            }
             Err(e) => {
                 self.doc.diag(e.clone());
                 self.cur().unsupported(e, None);
@@ -1924,6 +2211,10 @@ impl<M: Metrics> Builder<'_, M> {
         let ctm = self.cur_ref().gs.ctm;
         let to_stream = place.then(&Mat::translate(x, y)).then(&ctm);
         let clip = ti.clip;
+        // (a BMP is an image XObject too, as main writes it)
+        let put = (raster || img.rotate == 0)
+            .then(|| self.doc.image_names.get(&id).cloned())
+            .flatten();
         let s = self.cur();
         if clip {
             s.save();
@@ -1946,6 +2237,9 @@ impl<M: Metrics> Builder<'_, M> {
         s.push(Item::Image { id, matrix: n });
         if clip {
             s.restore();
+        }
+        if let Some(name) = put {
+            self.dpx_put(&ti, &m1, clip.then_some(v), &name);
         }
         if self.doc.tracking.is_some() {
             // the image's box through the placement and dvipdfmx's own CTM
@@ -2162,21 +2456,6 @@ pub fn read_dims_dvips(s: &[u8]) -> Option<Dims> {
     let (c, sn) = (rot.cos(), rot.sin());
     t.matrix = Some([xs * c, xs * sn, -ys * sn, ys * c, xoff, yoff]);
     Some(t)
-}
-
-/// A rotation by `deg` degrees, counterclockwise (PDF space, y up).
-pub fn rotation(deg: f64) -> Mat {
-    let r = deg.to_radians();
-    let (s, c) = r.sin_cos();
-    let snap = |v: f64| if v.abs() < 1e-12 { 0.0 } else { v };
-    Mat([
-        fx(snap(c)),
-        fx(snap(s)),
-        fx(snap(-s)),
-        fx(snap(c)),
-        Fx::ZERO,
-        Fx::ZERO,
-    ])
 }
 
 /// dvipdfmx's dimension and transformation keywords.
@@ -2626,6 +2905,17 @@ fn utf8_to_utf16be(s: &[u8]) -> Option<Vec<u8>> {
 
 fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
+}
+
+/// `pdf_concatmatrix(M, N)`: M becomes N then M.
+fn concat(m: &mut [f64; 6], n: &[f64; 6]) {
+    let [a, b, c, d, _, _] = *m;
+    m[0] = n[0] * a + n[1] * c;
+    m[1] = n[0] * b + n[1] * d;
+    m[2] = n[2] * a + n[3] * c;
+    m[3] = n[2] * b + n[3] * d;
+    m[4] += n[4] * a + n[5] * c;
+    m[5] += n[4] * b + n[5] * d;
 }
 
 #[cfg(test)]
