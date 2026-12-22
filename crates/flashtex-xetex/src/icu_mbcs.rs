@@ -1,25 +1,27 @@
 //! ICU's multi-byte converters for `\XeTeXinputencoding` (GBK, GB 18030,
-//! EUC-KR, Big5, Shift_JIS, EUC-JP): the toUnicode loop of ICU's
-//! `ucnvmbcs.cpp` (`ucnv_MBCSToUnicodeWithOffsets`) over each converter's
-//! state table, as TeX Live 2026's xetex (ICU 78.2) runs it.
+//! EUC-KR, windows-949, cp949, Big5, Shift_JIS, EUC-JP): the toUnicode loop
+//! of ICU's `ucnvmbcs.cpp` (`ucnv_MBCSToUnicodeWithOffsets`) over each
+//! converter's state table, as TeX Live 2026's xetex (ICU 78.2) runs it.
 //!
 //! The state tables are the `<icu:state>` lines of the converters' `.ucm`
-//! files (ICU 78.2, `icu4c/source/data/mappings`; GBK and Big5 are
-//! extension tables on `ibm-1386` and `ibm-1373`, whose state lines these
-//! are). The code point of every complete sequence was read from ICU 78
-//! itself by `icu_mbcs/gen.py` (the files `icu_mbcs/*.bin`), so mappings,
-//! fallbacks and extension mappings are ICU's (ICU's data, under its licence,
-//! `third_party/icu/LICENSE`). Every one- and two-byte line (lead bytes
-//! 0x80..0xFF, every second byte) reads the same in TeX Live 2026's xetex
-//! as in that ICU (Homebrew's 78.3), and this decoder reads 300,000 random
-//! lines, every GB 18030 four-byte BMP sequence and every EUC-JP `8F xx yy`
+//! files (ICU 78.2, `icu4c/source/data/mappings`; GBK, Big5 and windows-949
+//! are extension tables on `ibm-1386`, `ibm-1373` and `ibm-1363`, whose
+//! state lines these are). The code point of every complete sequence was
+//! read from ICU 78 itself by `icu_mbcs/gen.py` (the files
+//! `icu_mbcs/*.bin`), so mappings, fallbacks and extension mappings are
+//! ICU's (ICU's data, under its licence, `third_party/icu/LICENSE`). Every
+//! one- and two-byte line (lead bytes 0x80..0xFF, every second byte) reads
+//! the same in TeX Live 2026's xetex as in that ICU (Homebrew's 78.3) for
+//! the first six converters, and 3,000 random lines do for windows-949 and
+//! cp949; this decoder reads 300,000 random lines, every one- and two-byte
+//! line, every GB 18030 four-byte BMP sequence and every EUC-JP `8F xx yy`
 //! as that ICU does (measured 2026-12-12).
 //!
 //! An illegal sequence is replaced as ICU replaces it (ticket 5691): with
 //! at least its first byte, less any later bytes from the first that could
 //! start a character, which are read again. The replacement is U+001A for
-//! one byte of a converter with a `<subchar1>` (EUC-KR, Shift_JIS, EUC-JP),
-//! U+FFFD otherwise; a sequence cut by the end of the line is one
+//! one byte of a converter with a `<subchar1>` (EUC-KR, cp949, Shift_JIS,
+//! EUC-JP), U+FFFD otherwise; a sequence cut by the end of the line is one
 //! replacement.
 //!
 //! The tables are decoded at compile time (`const fn`s below): the crate
@@ -82,6 +84,22 @@ pub const GBK: Mbcs = mbcs!(
     false,
     false,
     "icu_mbcs/gbk.bin"
+);
+/// `windows-949-2000` (an extension table on `ibm-1363`).
+pub const WINDOWS_949: Mbcs = mbcs!(
+    "WINDOWS_949",
+    ["0-80, 81-fe:1, ff", "40-7e, 80-fe"],
+    false,
+    false,
+    "icu_mbcs/win949.bin"
+);
+/// `ibm-949_P110-1999` (cp949).
+pub const CP949: Mbcs = mbcs!(
+    "CP949",
+    ["0-84, 8f-fe:1", "40-7e, 80-fe"],
+    true,
+    false,
+    "icu_mbcs/cp949.bin"
 );
 pub const BIG5: Mbcs = mbcs!(
     "BIG5",
@@ -447,6 +465,16 @@ mod tests {
             (&EUC_JP, b"\x8f\xa1\xa1\x8f\xb0\xa1", &[0xFFFD, 0x4E02]),
             (&EUC_JP, b"\x8e\xe0\x8f\xa1", &[0xA2, 0xFFFD]),
             (&BIG5, b"\x81\x40\xa1\x40", &[0xEEB8, 0x3000]),
+            (
+                &WINDOWS_949,
+                b"\x81\x30\xff\xc9\xa1",
+                &[0xFFFD, 0x30, 0xF8F7, 0xE000],
+            ),
+            (
+                &CP949,
+                b"\x81\x30\x85\x30\x8f\xc9\xa1",
+                &[0xAC, 0x30, 0x1A, 0x30, 0xE0E4, 0x1A],
+            ),
         ];
         for (m, input, want) in cases {
             assert_eq!(&decode(m, input), want, "{input:02x?}");
