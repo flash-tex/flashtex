@@ -3508,6 +3508,7 @@ impl Globals {
                                     n = n;
                                     self.flashtex_reg_read((count_base).wrapping_add(n));
                                     self.flashtex_reg_read((scaled_base).wrapping_add(n));
+                                    self.flashtex_reg_read((skip_base).wrapping_add(n));
                                     if (__av_mem[crate::ix::U((r) as usize)].hh_b1() != n) {
                                         // §1063
                                         {

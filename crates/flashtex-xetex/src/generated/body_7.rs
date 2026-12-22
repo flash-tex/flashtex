@@ -1893,6 +1893,9 @@ impl Globals {
             if ((q != register) && (!e)) {
                 self.flashtex_reg_read(l);
             }
+            if ((q != register) && e) {
+                self.flashtex_sa_read(l);
+            }
             if (p < glue_val) {
                 if e {
                     w = __av_mem[crate::ix::U(((l).wrapping_add(2i32)) as usize)].int();
@@ -2634,6 +2637,7 @@ impl Globals {
                                     self.back_input();
                                 }
                             }
+                            self.flashtex_cs_read(self.cur_cs);
                             if (self.cur_cmd >= call) {
                                 { let __ix1663 = self.cur_chr; let __v1664 = (__av_mem[crate::ix::U((self.cur_chr) as usize)].hh_lh()).wrapping_add(1i32); __av_mem[crate::ix::U((__ix1663) as usize)].set_hh_lh(__v1664); }
                             } else {
