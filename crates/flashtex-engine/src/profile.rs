@@ -128,8 +128,11 @@ pub struct Profile {
     pub pack_pages: bool,
 }
 
-/// Balanced's far spacing (`Profile::far`; FLASHTEX_FAR another).
-pub const BALANCED_FAR: usize = 4;
+/// Balanced's far spacing (`Profile::far`; FLASHTEX_FAR another). On a
+/// 1,000-page document (full-1000, typing on pages 0, 300, 600 and 990):
+/// 1 holds 569 MB, 2 446 MB, 4 375 MB; the first key after a far jump
+/// typesets about one page more with 2 and up to five with 4.
+pub const BALANCED_FAR: usize = 2;
 
 /// Balanced's budget: DESIGN.md §5.2's 1 GiB.
 pub const BALANCED_BUDGET: usize = 1 << 30;
