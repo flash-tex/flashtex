@@ -4729,6 +4729,40 @@ mod tests {
         assert_eq!(g[2], [0.0, 0.0, r(xm), r(t - hb), r(xm), r(t), r(wb)]);
     }
 
+    /// A path filled after `/cs cs ... /P scn` set a pattern colour by PDF
+    /// operators is filled with the pattern: no device colour is written
+    /// between (xdvipdfmx writes a colour only at a colour special). TL's
+    /// tkz-tab manual fills hatched cells under `color push gray 0` with
+    /// pgf's `/pgfprgb cs 0 0 0 /pgfpat4 scn`; the port wrote `0 g` after
+    /// the `scn` and filled them black. A device colour set after it is
+    /// written again.
+    #[test]
+    fn a_pattern_fill_set_by_pdf_operators_is_kept() {
+        use super::super::page::tests::{page_bytes, special, NoTfm};
+        use super::super::page::Builder;
+        let mut doc = Doc::new();
+        let mut body = special("color push rgb 1 0 0");
+        body.extend(special("pdf:code q /Pattern cs /P1 scn 0 0 10 10 re f"));
+        body.extend(special("pdf:code 0 0 1 rg 0 0 5 5 re f Q"));
+        body.extend(special("color pop"));
+        let built = Builder::page(&mut doc, &NoTfm, 1000, 1, &page_bytes(&body)).unwrap();
+        doc.pages.push(std::sync::Arc::new(built));
+        let opts = Options {
+            producer: "test".into(),
+            date: None,
+            compress: false,
+        };
+        let bytes = write(&doc, &opts).unwrap().0;
+        let text = String::from_utf8_lossy(&bytes);
+        let at = text.find("/P1 scn").expect("the pattern colour");
+        let rest = &text[at..];
+        // `q 1 0 0 1 72 720 cm 0 0 m ... h f Q`, the pattern still in effect
+        let first = rest.find(" f Q").expect("the pattern-filled path");
+        assert!(!rest[..first].contains(" rg"), "{rest}");
+        let second = rest[first + 4..].find(" f Q").expect("the blue path") + first + 4;
+        assert!(rest[first..second].contains("\n0 0 1 rg\n"), "{rest}");
+    }
+
     /// A form that only a named object refers to is written: pgf's soft
     /// mask is a `pdf:bxobj @pgfsmask5` form that no page draws, named
     /// only by `pdf:put @pgfextgs << /pgfsmask5 << /SMask << /G @pgfsmask5
