@@ -2963,6 +2963,9 @@ impl Globals {
                             match __av_mem[crate::ix::U((p) as usize)].hh_b0() {
                                 hlist_node | vlist_node | unset_node => {
                                     {
+                                        if self.bm_rec_on {
+                                            self.flashtex_bm_free_box(p);
+                                        }
                                         self.flush_node_list(__av_mem[crate::ix::U(((p).wrapping_add(5i32)) as usize)].hh_rh());
                                         self.free_node(p, box_node_size);
                                         break 'l_done_f;
@@ -3681,11 +3684,16 @@ impl Globals {
     /// a new (empty) list is begun; it does not change `mode` or `aux`.
     // §234
     pub fn push_nest(&mut self) {
-        if (self.nest_ptr > self.max_nest_stack) {
+        if (self.nest_ptr > self.pk_nest_stack) {
             {
-                self.max_nest_stack = self.nest_ptr;
-                if (self.nest_ptr == nest_size) {
-                    self.overflow(379i32, nest_size);
+                self.pk_nest_stack = self.nest_ptr;
+                if (self.nest_ptr > self.max_nest_stack) {
+                    {
+                        self.max_nest_stack = self.nest_ptr;
+                        if (self.nest_ptr == nest_size) {
+                            self.overflow(379i32, nest_size);
+                        }
+                    }
                 }
             }
         }
@@ -3713,6 +3721,9 @@ impl Globals {
         }
         self.nest_ptr = (self.nest_ptr).wrapping_sub(1i32);
         self.cur_list = self.nest[crate::ix::U((self.nest_ptr) as usize)];
+        if self.bm_rec_on {
+            self.flashtex_bm_pop_nest();
+        }
     }
 
     /// Here is a procedure that displays what \TeX\ is working on, at all levels.

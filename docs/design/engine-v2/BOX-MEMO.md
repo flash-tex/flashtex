@@ -1,7 +1,7 @@
 # BOX-MEMO: guarded replay of macro calls that typeset only what they throw away
 
 Lane **P6-INFDESC-PAGE** (Commander, 2026-10-06: "attributes Infinite Descent's 800 M-instruction
-page and builds picture/box memoisation"). Status: **revision 2 (T7-BEAMER, 2026-10-20): on in the engine host** (§11): it records in an
+page and builds picture/box memoisation"). Status: **revision 2 (T7-BEAMER, 2026-10-20): on in the engine host** (§11; revisions 3 to 9 are §12 to §18): it records in an
 edit's window and replays; the command-line engine keeps it off unless `FLASHTEX_BOXMEMO=on`.
 Revision 1 (the framed.sty prototype, off by default) is §2-§10.
 
@@ -36,7 +36,7 @@ A guard holds on main only once its PR merges. "No PR" means none was open then.
 | **Error count and history.** An error was seen only through what it leaves behind. | [#2234](https://github.com/flash-tex/flashtex/issues/2234), [#2294](https://github.com/flash-tex/flashtex/issues/2294) | An error answered at the terminal before the log opens, with `history` already `error_message_issued`, changes no output counter and no `history`. `end_graf` (§1096) sets `error_count:=0`, so the `(error_count, history)` end check holds after an error. | `error` (§82) abandons a D9 recording with `Why::Error` (`flashtex_intr_abort(5)`, [#2239](https://github.com/flash-tex/flashtex/pull/2239)). #2294: no PR | `tests/intrinsics.rs` `an_error_answered_at_the_terminal_is_not_pure` |
 | **Key truncation.** A value too long to keep collapsed to a marker or was cut at a bound. | [#2194](https://github.com/flash-tex/flashtex/issues/2194), [#2258](https://github.com/flash-tex/flashtex/issues/2258) | Lists over `MAX_LIST` (65,536 tokens) and K2 shapes over 65,536 words were all kept as `-2`, so any two compared equal (K1, KR, K2). The XeTeX walks stopped at 1,000,000 tokens. | Over-long values are a `Long` miss or abandon the recording; never a key ([#2195](https://github.com/flash-tex/flashtex/pull/2195)). XeTeX walks go to the list's end, bounded by `mem.len()` only to stop a cycle ([#2278](https://github.com/flash-tex/flashtex/pull/2278)) | `tests/boxmemo.rs` `long_token_lists_are_never_keys`, `long_shapes_are_never_keys`; xetex `tests/intrinsics_verify.rs` `a_value_longer_than_a_million_tokens_is_compared_to_its_end` |
 | **Identity by number or address.** A number or address names a thing only within one timeline or while it is held. | [#2219](https://github.com/flash-tex/flashtex/issues/2219), [#2227](https://github.com/flash-tex/flashtex/issues/2227) | A restore removes fonts made after its checkpoint, and the re-run may make another font at the same number; `bm_font_version` moved only when a loaded font changed. A sparse register's node freed by `delete_sa_ref` is reused for another register at the same address. | Every font creation calls `flashtex_bm_font_new(f)`, which changes the fonts' version ([#2272](https://github.com/flash-tex/flashtex/pull/2272)). A sparse-register watch record that stops holding is `WANT_NEVER` ([#2237](https://github.com/flash-tex/flashtex/pull/2237)) | `tests/incremental.rs` `a_call_measuring_a_font_loaded_at_another_fonts_number`; `tests/intrinsics.rs` `a_sparse_register_let_go_of_is_not_taken_back` |
-| **Stack-limit skips.** A replay does not run the normal path's overflow tests. | [#2265](https://github.com/flash-tex/flashtex/issues/2265) | Near a capacity limit (grouping levels, input stack) pdfTeX stops with `TeX capacity exceeded`; the replay went on. | The entry keeps how far the call takes the group level, `save_ptr`, `input_ptr`, `param_ptr` and `nest_ptr`; an offer replays only where every overflow test would hold ([#2281](https://github.com/flash-tex/flashtex/pull/2281)) | `tests/boxmemo.rs` `a_replay_keeps_the_normal_paths_capacity_errors` |
+| **Capacity-limit skips.** A replay does not run the normal path's overflow tests. | [#2265](https://github.com/flash-tex/flashtex/issues/2265), [#2308](https://github.com/flash-tex/flashtex/issues/2308) | Near a capacity limit (grouping levels, input stack; the buffer, the pool, the string table; D9's stacks too) pdfTeX stops with `TeX capacity exceeded`; the replay went on. | The entry keeps how far the call takes the group level, `save_ptr`, `input_ptr`, `param_ptr` and `nest_ptr`; an offer replays only where every overflow test would hold ([#2281](https://github.com/flash-tex/flashtex/pull/2281)). A recording puts markers in the dead memory above `first`, `pool_ptr` and `str_ptr`; the first one left bounds what the call wrote, and an offer needs that much room (`src/capacity.rs`); D9 keeps the stacks' bounds too ([#2318](https://github.com/flash-tex/flashtex/pull/2318)) | `tests/boxmemo.rs` `a_replay_keeps_the_normal_paths_capacity_errors`, `a_replay_keeps_the_buffers_and_the_pools_overflows`; `tests/intrinsics.rs` `a_replay_keeps_the_normal_paths_capacity_errors` |
 | **Span key gaps** (§17, default off). The span key held less than the replay writes back. | [#2185](https://github.com/flash-tex/flashtex/issues/2185), [#2201](https://github.com/flash-tex/flashtex/issues/2201), [#2202](https://github.com/flash-tex/flashtex/issues/2202) | `force_eof` (`\endinput`) was not in the key. A one-line span wrote the recorded line, including text before `\begin`, back to the buffer. A recording that reached its file's end under `\everyeof` did not record the end or set `eof_seen` on replay. | `force_eof` keyed ([#1997](https://github.com/flash-tex/flashtex/pull/1997) at `d9fc04dd6`). `SpanEnd::buf` kept only when the span read a line ([#2206](https://github.com/flash-tex/flashtex/pull/2206)). A changed `eof_seen` abandons the span, `SpanEof` ([#2207](https://github.com/flash-tex/flashtex/pull/2207)) | `tests/boxmemo.rs` `spans_after_an_endinput_on_their_line_are_not_replayed`, `spans_on_one_line_keep_the_text_before_them`, `spans_that_reach_the_files_end_are_not_replayed` |
 | **Verifier false negative** (a wrong replay passes). | [#2203](https://github.com/flash-tex/flashtex/issues/2203), [#2225](https://github.com/flash-tex/flashtex/issues/2225), [#2258](https://github.com/flash-tex/flashtex/issues/2258) | XeTeX's `flashtex_intr_switch` ran the check before looking at the call's own `rec.bad`. When both paths left an `eqtb` list at the same node (both `get_avail` from the same checkpointed free list), only its reference count was compared. | A check whose real path is not replayable is a `not_replayable` difference ([#2205](https://github.com/flash-tex/flashtex/pull/2205)). A list at the same node is compared by its tokens and count; the test-only fault `FLASHTEX_INTRINSICS_FAULT=token` proves the verifier catches a wrong replay ([#2235](https://github.com/flash-tex/flashtex/pull/2235)). #2258: see key truncation | xetex `tests/intrinsics_verify.rs` `a_check_whose_real_path_is_not_replayable_is_no_pass`; `tests/intrinsics.rs` `verify_compares_a_list_at_the_same_node_by_its_tokens` |
 | **Verifier false positive** (a correct replay fails). | [#2210](https://github.com/flash-tex/flashtex/issues/2210), [#2264](https://github.com/flash-tex/flashtex/issues/2264) | A body whose last tokens only expand is used up inside `big_switch`'s `get_x_token`, which ran the next command before the check's state N was taken (§15 is the pdfTeX side). `post_line_break`, `box_end` and displays leave `link(adjust_head)` dangling; `iso.rs` walked it. | XeTeX compares at the body's end ([#2212](https://github.com/flash-tex/flashtex/pull/2212)). The adjust heads' links are dead while both `adjust_tail` and `pre_adjust_tail` are null, as `temp_head`'s are (`scratch_heads_dead`, [#2289](https://github.com/flash-tex/flashtex/pull/2289)) | xetex `tests/intrinsics_verify.rs` `a_body_ending_in_an_expansion_is_compared_at_its_end`; `tests/boxmemo.rs` `material_left_at_the_adjust_heads_is_dead` |
@@ -161,11 +161,11 @@ offer, with no hashes, so it cannot collide (D8's lesson).
 |---|---|---|
 | K1 | the macro's meaning and its arguments | `eqtb[warning_index]` by content, and each argument's tokens |
 | K2 | every `eqtb` entry from `glue_base` to `eqtb_size` (glue, local, int and dimen regions) **except the box registers** | **conservatively**: all of them, at the call. Pointer values are taken by content: glue specs by their four fields, token lists by their tokens, `\parshape` by its words. Typesetting reads parameters directly (`hpack` reads `\hbadness`, `append_to_vlist` reads `\baselineskip`, ...); the conservative snapshot covers every such implicit read without a hook per site |
-| K3 | the meaning of every control sequence the recording read before writing it | precisely: `get_next`'s delivered `cur_cs`, `\csname`/`\ifcsname` look-ups (the D9 read points, with BOX-MEMO's own hooks). By content: macros by their tokens, the rest by `(eq_type, equiv)`. A control sequence read only as a token (the one being defined, an argument, a body not expanded, a skipped text) is kept by its kind only, and one assigned before anything read it is not kept: §17 |
+| K3 | the meaning of every control sequence the recording read before writing it | precisely: `get_next`'s delivered `cur_cs`, `\csname`/`\ifcsname` look-ups (the D9 read points, with BOX-MEMO's own hooks), and the active character a math character of math code `"8000` stands for (tex.web §1152 reads its meaning directly). By content: macros by their tokens, the rest by `(eq_type, equiv)`. A control sequence read only as a token (the one being defined, an argument, a body not expanded, a skipped text) is kept by its kind only, and one assigned before anything read it is not kept: §17 |
 | K4 | e-TeX's sparse registers (`\count`, `\dimen`, `\skip`, `\muskip` and `\toks` above 255) | conservatively: every entry of the sparse trees, by (type, number, value), values by content as in K2 |
-| K5 | the fonts and the hyphenation exceptions | two **version words** in the word space, `bm_font_version` and `bm_hyph_version`. Each gets a fresh, never-reused number at every `\fontdimen`, `\hyphenchar`, `\skewchar`, pdfTeX font-code (`\efcode`, `\lpcode`, `\rpcode`, ...), `\pdfcopyfont`/`\letterspacefont` and `\hyphenation`. A restore takes them back with the arrays they describe, and since a number is never reused, a version names exactly one state. A font made (`read_font_info`, pdfTeX's expanded, letter-spaced and copied fonts) at a number where this thread made another font before (another timeline: an edit's restore took that one away) is a change too, named by the number and by what the font is; the first font at each number is not (and stays the first), so a cold run's font loads cost no hits (lane AUDIT-SPANS, #2219; test `a_call_measuring_a_font_loaded_at_another_fonts_number`). **What a font is** is an exact key, compared in full and interned as the versions are, never a hash (`bm_font_key`, lane F-FONTKEY): its name and area by their characters; every entry the font arrays hold for it as its maker left it (sizes, check sum, the `\hyphenchar` and `\skewchar` a load takes from the defaults, boundary characters, the bases as places in `font_info`, pdfTeX's type and expansion entries, a virtual font's local fonts); and every word of `font_info` made for it, which for a font read or copied is all of it, the ligature and kerning program, the kerns and the extensible recipes included (neither a name nor a check sum pins those: test `a_call_kerning_in_a_copy_of_a_font_that_differs_only_in_its_kerns`), and for an expanded font its widths, italic corrections and kerns (the rest is its parent's, named by its place) |
+| K5 | the fonts and the hyphenation exceptions | two **version words** in the word space, `bm_font_version` and `bm_hyph_version`. Each gets a fresh, never-reused number at every `\fontdimen` assignment, every `\fontdimen` read that adds parameters to the last font loaded (tex.web §580: `\dimen0=\fontdimen30\f` grows `\f` as an assignment would; lane AUDIT-WRITES), `\hyphenchar`, `\skewchar`, pdfTeX font-code (`\efcode`, `\lpcode`, `\rpcode`, ...), `\pdfcopyfont`/`\letterspacefont` and `\hyphenation`. A restore takes them back with the arrays they describe, and since a number is never reused, a version names exactly one state. A font made (`read_font_info`, pdfTeX's expanded, letter-spaced and copied fonts) at a number where this thread made another font before (another timeline: an edit's restore took that one away) is a change too, named by the number and by what the font is; the first font at each number is not (and stays the first), so a cold run's font loads cost no hits (lane AUDIT-SPANS, #2219; test `a_call_measuring_a_font_loaded_at_another_fonts_number`). **What a font is** is an exact key, compared in full and interned as the versions are, never a hash (`bm_font_key`, lane F-FONTKEY): its name and area by their characters; every entry the font arrays hold for it as its maker left it (sizes, check sum, the `\hyphenchar` and `\skewchar` a load takes from the defaults, boundary characters, the bases as places in `font_info`, pdfTeX's type and expansion entries, a virtual font's local fonts); and every word of `font_info` made for it, which for a font read or copied is all of it, the ligature and kerning program, the kerns and the extensible recipes included (neither a name nor a check sum pins those: test `a_call_kerning_in_a_copy_of_a_font_that_differs_only_in_its_kerns`), and for an expanded font its widths, italic corrections and kerns (the rest is its parent's, named by its place). **Linking an expanded font into a font's list** (`get_expand_font`, when the list has no font of that ratio) is a change too, named by the two fonts and the ratio: `load_expand_font` may find the font another font of the same name and size made (a font and its `\pdfcopyfont` copy) and hand it over, back link and code tables, with no font made. A recording that links one is abandoned (`FontLinks`): the links are no operation a replay makes (lane F-FONTKEY; test `a_call_that_takes_over_another_fonts_expanded_fonts`) |
 | K7 | names `\ifcsname` looked up and did not find; box registers read while void | each is still absent or undefined, and still void |
-| K6 | the context | `\globaldefs = 0`, no pending `\afterassignment`, `error_count = 0` for a call that ends a paragraph and for any recording (§17), the mode, `interaction`, and pdfTeX's number of color stacks (`colorstackused`: `\pdfcolorstack <n>` checks `n` against it, and a restore can take a stack away). Tracing parameters are in K2, and a recording that printed anything is abandoned (§4.1) |
+| K6 | the context | `\globaldefs = 0`, no pending `\afterassignment`, `error_count = 0` for a call that ends a paragraph and for any recording (§17), the mode, `interaction`, and pdfTeX's number of color stacks (`colorstackused`: `\pdfcolorstack <n>` checks `n` against it, and a restore can take a stack away), and `font_ptr`. Tracing parameters are in K2, and a recording that printed anything is abandoned (§4.1). `font_ptr`: pdfTeX makes an expanded font when a line first needs its ratio (`auto_expand_font`), with no control sequence for K3 to see, so a call recorded after another paragraph made those fonts would otherwise replay after a restore took them away, skipping the fonts the normal path makes there (lane AUDIT-VF; test `a_call_that_makes_expanded_fonts_after_their_maker_is_gone`; an offer also needs at least the recording's `font_ptr`, `Entry::font_ptr`) |
 
 **Box registers** are not in the key. A box register the recording reads must be one of two kinds:
 - one it wrote first;
@@ -188,6 +188,21 @@ reads state only through:
 
 What it builds in `mem` is reachable only from those. Anything else it could read is refused in §4.1.
 
+**Room in the buffer, the pool and the string table** (lane AUDIT-OVERFLOW, #2308). A replay does
+not run the call, so it puts no `\csname` name in the buffer above `first`, and nothing in the pool
+or the string table for a moment (`\the`, `\meaning`, `\pdfstrcmp`). The key holds no position in
+them. A call recorded with room to spare would therefore replay where its normal path stops with
+`TeX capacity exceeded`.
+
+The call writes each of these arrays from its pointer up, with no gap. At its start, a recording
+puts a marker (a value TeX never stores there) 0, 1, 2, 4, ... places above each pointer, in dead
+memory. The first marker still there at the end bounds how far up the call went (`src/capacity.rs`).
+An offer replays only where each overflow test would pass with that bound on top of the pointers as
+they are now, with 64 characters to spare in the pool (a `str_room` may ask for more than is then
+written) and three strings in the string table (`end_name` asks for three whatever it makes). A
+recording that wrote an array's last place, or came within that slack of the pool's or the string
+table's top, is abandoned. D9 does the same, and also keeps #2265's bounds on the stacks.
+
 ## 4. Recording
 
 A recording is the normal expansion, observed. It starts at the hook when no valid entry's key holds,
@@ -204,7 +219,14 @@ later.
 - **The outer list.** Touching it at all: a node appended at the call's nest level, `\unskip`,
   `\unkern`, `\unpenalty` or `\lastbox` there, `\lastskip`, `\lastpenalty`, `\lastkern` or
   `\lastnodetype` read there, `\prevdepth`, `\spacefactor` or `\prevgraf` read or set at or below
-  it, or a mode change of that level.
+  it, or a mode change of that level. Any command run while a list below the call's level is the
+  current one, after the call ended its own paragraph (`\par\noindent` sets the enclosing vertical
+  list's `prev_graf` to 0 and may append `\parskip` there, with `nest_ptr`, the mode and `tail` back
+  as they were; #2449).
+  Leaving the call's nest level is refused where it happens
+  (`pop_nest`), even when the level is pushed again before the end: on an empty paragraph,
+  `init_math` pops it and `push_math` pushes the display at the same level, `after_math` appends the
+  display below and `resume_par` pushes the paragraph again, with the same head (#2495).
 - **The tail before the call.** `\/` reads the tail of its list (tex.web §1113). As the first thing a
   draw call appends, it reads a node from before the call, which no key holds (lane AUDIT-GROUPS,
   #2267). After the call's own nodes it reads only those. A space under `\pdfadjustinterwordglue`
@@ -575,6 +597,23 @@ How a draw call is recorded and replayed:
   - At replay, that node is spliced into the rebuilt fragment where the recording found it.
   - `\copy`, `\unhbox` and `\unvbox` of a box not made by the call abandon the recording, because
     they read its contents.
+  - So does anything else that reads the hole's contents or changes it, since a replay splices the
+    register's box in as it is (lane AUDIT-MATH):
+    - `\copy` or `\unhcopy` of a register the call wrote whose box is or holds the hole, and
+      `\unhbox` of the hole itself (`\setbox2\box9\unhbox2`);
+    - `\lastbox` taking the hole back off a list;
+    - the hole freed (`flush_node_list`, as when a register set to it or to a box around it is set
+      again): a box made later can take its address, and the end would take it for the hole
+      (lane DRAFTS-BM2);
+    - a hole the normal path left with other dimensions or another shift than the key's
+      (`\raise`, `\lower`, `\moveleft` and `\moveright` set its shift in `box_end`, tex.web
+      §1076);
+    - a box moved in math mode. It becomes a noad's `sub_box`: `make_scripts` widens and shifts
+      it (§756), `make_op` shifts it (§750), `clean_box` frees the kern of a box that is a
+      character and a kern (§721), and `rebox` frees it.
+
+    `\unhbox` and `\unvbox` of a box the call made around the hole still replay: they move the
+    hole node and don't read it.
 - **The rest of the outer list is untouched.** These are also recorded and replayed: `space_factor`
   (box_end sets it to 1000), the voided register, and the mode (unchanged).
 - **The page builder never runs.** In restricted horizontal mode it cannot.
@@ -1219,3 +1258,148 @@ revision; the higher hit rate of K3 by first access made a sweep reach it. Tests
   changes meaning, it hits;
 - a body's token, read in place, that turns into a `#`, which is a miss (`bm-inplace`);
 - a call that ends a paragraph, offered after 99 scrolled errors, which is not replayed.
+
+## 18. Revision 9: xkeyval's `\setkeys`, `\usebeamercolor`, and cheaper replays (lane BEAMER-FRAME, 2026-11-01)
+
+After #1907 the metropolis demo deck (T7's real document `beamer-metropolis`, PR #1889) still spent
+about 275 M instructions typesetting its Blocks frame, the letter@middle site, per keystroke
+(`typeset_instr_k`, from the engine's resumption to the edited page's shipout). A sampling profile
+of those windows alone (samply on the host, its samples cut to the `FLASHTEX_PERF_MARKS` intervals)
+and the macro profile showed where:
+
+- **xkeyval's `\setkeys`.** `\beamercolorbox` (metropolis's block titles and bodies, the frame
+  title) calls it twice for its defaults and options, and `\usebeamercolor` & co. more: 39 calls a
+  frame, 46 % of the window. Nothing offered it.
+- **BOX-MEMO's own hits**, once it was offered: 30 % of the window. The replays made every
+  operation of `\setkeys`' log (24 k a keystroke) and the offers' K3 checks went through a hash
+  map per meaning.
+- **`\usebeamercolor`** (eight `\colorlet`s and a `\color`) was refused: `\color` ends in
+  `\ignorespaces` after the call's own `\fi`, and saves `\aftergroup\reset@color` at the call's
+  level.
+
+### 18.1 A run of fresh local values at the call's level is made as one
+
+A replay at the call's own level made every assignment the call made. xkeyval defines its scratch
+macros (`\XKV@tempa`, `\XKV@resa`, the key's name and family, ...) again for every key it sets.
+`compress_call_level` (after §12.5's `compress_groups`) makes each run of local assignments of
+*fresh* values (a token list, a glue specification or a `\parshape` made for the assignment) to one
+location as its first assignment, with the value of the last. The first `eq_define` of the run
+decides the location's save-stack entry (`eq_save` when it was last assigned at another level, else
+`eq_destroy`); a fresh value is never e-TeX's "reassigning", so every later one finds the location at
+the call's level and only destroys the run's previous value. The run thus leaves the save entry of
+its first assignment, in its place among the others, and the value of its last; the values between
+are made and freed again, which changes only the free lists and the usage statistics, as §11.2's
+elision does. A run ends at anything else that touches or reads the location: an assignment of a
+word or of a value from the state (either may be "reassigning"), a global one, a `\let` of it or a
+glue it holds, a kept group that assigns it, a control sequence entered there, and an `End` or
+`Begin` of the caller's group. Unit test: `a_run_of_fresh_local_values_is_its_first_assignment_with_its_last_value`.
+
+### 18.2 `\fi`s before a trailing `\ignorespaces`
+
+§11's trailer ends a recording at an `\ignorespaces` that would read past the body. When the
+body's only tokens left are control sequences meaning `\fi` (`\else\color{#1}\fi`), the hook
+expands them first, as `\ignorespaces`' own `get_x_token` would (each a `get_next` and an `expand`,
+in the same order, with the recording's observers on), and then ends the recording; `main_control`
+goes on with the `\ignorespaces`. The same holds at `big_switch`, whose `get_x_token` would expand
+a body's last `\fi`s and read past it (`\usebeamercolor` without its optional argument): they are
+expanded there and the recording ends. Anything else left is the normal path, as before.
+
+### 18.3 `\aftergroup` at the call's level
+
+`save_for_after` reports to the recording (`flashtex_bm_after`, changes/boxmemo.ch). A token saved
+at the call's own level outlives the call (xcolor's `\set@color` saves `\reset@color`): it is
+`Op::AfterGroup(t)`, made again by the replay's `save_for_after` in its place among the save-stack
+entries, which `bm_saves_only` now accepts (`insert_token`). One saved in a group of the call is
+inserted at that group's end, inside the call, as before.
+
+### 18.4 Offers
+
+- K3 takes the entries of §12.4 once per variant, not once per meaning, and finds a location's
+  entry by index (`Seen::at`, a slot per location) instead of a hash map. Unit test:
+  `meanings_found_equal_are_kept_by_location_until_their_list_goes`.
+- KR is compared in place (`bm_reg_is`, a `\toks` register's tokens walked against the kept ones),
+  not by making each register's value. Debug builds check it against the old comparison.
+
+### 18.5 Names
+
+`XKV@setkeys` and `\beamer@usebeamercolor` (the macro `\usebeamercolor` calls after its optional
+argument) join `DEFAULT_NAMES`. Tried on the Blocks frame and left out (no gain, or refused):
+`\ifbeamercolorempty` and `hook_use:n` (their last tokens read past the body), `beamer@masterdecode`
+(a box register set at the call's level), `XC@mcolor`, `XC@display`, `colorlet`, `XC@colorlet`,
+`pgfsys@transformcm`, `color@b@x`, `beamer@decodefind`, `IfHookEmptyTF`, `selectfont`,
+`beamer@spacingcover`, `beamer@parsedactionenv`, `beamer@smuggle`, `pgf@sys@bp`, `beamer@colclose`,
+`metropolis@block` (`\prevdepth`); `pgfkeys@@set` and `beamer@setbeamercolor` gain under 2 %.
+Recording after the edited page as well (the pages re-typeset until convergence) was tried and
+left out: the next keystroke's window cost more (49 → 65 M at the start site) and its recordings
+did not settle.
+
+### 18.6 Measured
+
+M5 Pro, T7 `beamer-metropolis` (PR #1889's harness on a measure-only checkout), the engine thread's
+instructions, p50 of 19 measured keys. Instruction counts do not move with load; the machine ran at
+load 50-170 throughout, so every wall time here is non-reference.
+
+| site | main `df75c3a20` typeset / to the edited page | this revision | thread CPU to the edited page |
+|---|---:|---:|---:|
+| letter@middle (the Blocks frame) | 274.6 M / 287.3 M | **109.7 M / 122.4 M** (−57 %) | 27.5 ms (load 50) → 16.3 ms (load 105) |
+| letter@start (the first fragile frame) | 68.0 M / 81.3 M | **48.3 M / 61.8 M** (−24 %) | 10.7 → 10.3 ms |
+
+The steps, letter@middle, typesetting p50 of 5 keys: main 274.4 M; `XKV@setkeys` offered 147.9 M;
+§18.1 128.1 M; KR in place 124.3 M; §18.2, §18.3 and `\beamer@usebeamercolor` 113.8 M; §18.4's
+slots 110.0 M. Re-typeset pages and convergence are unchanged (2 and 5 pages; 19/19).
+
+**Correctness.** `cargo test` `--lib boxmemo` and `tests/boxmemo.rs` (debug and release, which runs
+off, on and verify and compares the logs and PDFs), `tests/incremental.rs` (87),
+`tests/host_incremental.rs`, `tests/intrinsics.rs`, `tests/checkpoint.rs`. The command line in
+verify mode (the whole engine state compared after every replay) on the metropolis deck: 4,390
+replays, 0 differences, the PDF and log byte-identical with BOX-MEMO off, on and verify; on 41
+copies of its Blocks frame: 15,310 replays, 0 differences. `soundness.py`, 20 trials (40 compiles)
+each, every compile byte-identical to a run from scratch: beamer-fragile, -overlays, -default,
+-visuals, -blocks-columns, -madrid and metropolis 0 bad (converged 19, 25, 20, 15, 1, 34, 21, as on
+main), metropolis interleaved 43 compiles, 32 checked, 11 interrupted, 0 bad.
+
+### 18.7 Runs inside kept groups, and overwritten global assignments
+
+§18.1 folded runs at the call's own level only. On long-deck (T7's `long-deck`, the BOX-MEMO
+coverage ranking of the edited page's window: checkpoints about 9 %, BOX-MEMO's own replays 9 %)
+the most-replayed calls were the headline and footline: `\@oddhead` replayed 3,034 operations, of
+which 1,940 made fresh token lists, most of them LaTeX's `\reserved@a` and `\reserved@b` defined
+again and again inside the groups the headline keeps; pgf's protocol (`\pgf@sys@...`) is `\xdef`'d
+again for every path command.
+
+`compress_call_level` now keeps one run map per depth of the call's groups (a `Begin` opens one, an
+`End` closes it; the `End` of the caller's group clears the call's level), so a run of fresh local
+values to one location in a kept group is made as one, by §18.1's argument at that group's level. An
+assignment of the location in a deeper group ends the runs outside it. A global assignment
+(`geq_define`, `geq_word_define`) that a later global one of the same kind to the same location
+overwrites is left out when nothing between them reads or assigns the location, enters a control
+sequence there, or begins or ends a group: `geq_define` destroys the value it finds and puts its own
+at level one with no save entry (tex.web §279; e-TeX's "reassigning" is the same in effect), so the
+second leaves the same location whether or not the first was made, and the first's value would only
+be made and freed. Unit test: `runs_inside_a_group_and_overwritten_global_assignments_are_left_out`.
+`FLASHTEX_BOXMEMO_DUMP=1` prints each recording's replayed operations.
+
+Operations a replay makes, before / after (the command line on long-deck): `\@oddhead` 3,034 → 1,262
+(fresh lists 1,940 → 297), `\@oddfoot` 792 → 350, `\beamer@typesetheadorfoot` 732 → 319,
+`\pgfusepath` 64 → 41.
+
+**Measured** (the PC, push-triggered `throughput-ab.yml` run 41371502334, T7 harness of #1889 on
+measure-only checkouts of `5a43b98f1` and `80c156610`, engines interleaved per site, edited-page
+instructions p50 over 11 keys; instruction counts, not wall times):
+
+| site | before | after | |
+|---|---:|---:|---:|
+| long-deck@middle | 42.4 M | 38.7 M | −8.7 % |
+| long-deck@start | 43.3 M | 39.6 M | −8.5 % |
+| beamer-madrid@middle | 67.7 M | 63.0 M | −6.9 % |
+| beamer-madrid@start | 37.5 M | 33.9 M | −9.6 % |
+| beamer-blocks-columns@end | 59.2 M | 56.6 M | −4.4 % |
+| beamer-visuals@start | 176.2 M | 172.9 M | −1.9 % |
+
+Re-typeset pages and BOX-MEMO's offers and hits are unchanged at every site.
+
+**Correctness.** Verify mode in the host (the same run): 18,079 replays, 0 log differences. The
+command line in verify mode, where every replay (of the folded operations) is followed by the whole
+engine state compared with the normal path's (`bm_verify_full`): long-deck 13,322, beamer-madrid 343,
+beamer-visuals 675, beamer-blocks-columns 25 replays, 0 differences; each PDF byte-identical with
+BOX-MEMO off, on and verify.

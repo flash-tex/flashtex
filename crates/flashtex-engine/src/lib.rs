@@ -38,6 +38,8 @@ pub mod bibtex;
 pub mod boxfrag;
 #[cfg(not(feature = "tex82"))]
 pub mod boxmemo;
+#[cfg(not(feature = "tex82"))]
+pub mod capacity;
 #[cfg(all(feature = "distribution", not(feature = "tex82")))]
 pub use flashtex_runtime::bundle;
 #[cfg(not(feature = "tex82"))]
@@ -91,6 +93,8 @@ pub mod readset;
 pub use flashtex_runtime::resolver;
 #[cfg(not(feature = "tex82"))]
 pub mod revalidate;
+#[cfg(not(feature = "tex82"))]
+pub mod stackpeak;
 #[cfg(not(feature = "tex82"))]
 pub mod statediff;
 #[cfg(not(feature = "tex82"))]

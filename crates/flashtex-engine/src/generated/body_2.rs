@@ -83,8 +83,13 @@ impl Globals {
                         r = r.wrapping_add(1);
                     }
                 }
-                if (self.last >= self.max_buf_stack) {
-                    self.max_buf_stack = (self.last).wrapping_add(1i32);
+                if (self.last >= self.pk_buf_stack) {
+                    {
+                        self.pk_buf_stack = (self.last).wrapping_add(1i32);
+                        if (self.last >= self.max_buf_stack) {
+                            self.max_buf_stack = (self.last).wrapping_add(1i32);
+                        }
+                    }
                 }
                 while ((self.last > self.first) && (self.buffer[crate::ix::U(((self.last).wrapping_sub(1i32)) as usize)] == 32i32)) {
                     self.last = (self.last).wrapping_sub(1i32);
@@ -464,11 +469,16 @@ impl Globals {
         let mut __av_mem = self.mem.view::<5000000>();
         if (self.cur_level != self.sa_level) {
             {
-                if (self.save_ptr > self.max_save_stack) {
+                if (self.save_ptr > self.pk_save_stack) {
                     {
-                        self.max_save_stack = self.save_ptr;
-                        if (self.max_save_stack > (save_size).wrapping_sub(7i32)) {
-                            self.overflow(630i32, save_size);
+                        self.pk_save_stack = self.save_ptr;
+                        if (self.save_ptr > self.max_save_stack) {
+                            {
+                                self.max_save_stack = self.save_ptr;
+                                if (self.max_save_stack > (save_size).wrapping_sub(7i32)) {
+                                    self.overflow(630i32, save_size);
+                                }
+                            }
                         }
                     }
                 }
@@ -745,11 +755,16 @@ impl Globals {
         if self.bm_rec_on {
             self.flashtex_bm_group(c);
         }
-        if (self.save_ptr > self.max_save_stack) {
+        if (self.save_ptr > self.pk_save_stack) {
             {
-                self.max_save_stack = self.save_ptr;
-                if (self.max_save_stack > (save_size).wrapping_sub(7i32)) {
-                    self.overflow(630i32, save_size);
+                self.pk_save_stack = self.save_ptr;
+                if (self.save_ptr > self.max_save_stack) {
+                    {
+                        self.max_save_stack = self.save_ptr;
+                        if (self.max_save_stack > (save_size).wrapping_sub(7i32)) {
+                            self.overflow(630i32, save_size);
+                        }
+                    }
                 }
             }
         }
@@ -820,11 +835,16 @@ impl Globals {
     pub fn eq_save(&mut self, mut p: halfword, mut l: quarterword) {
         #[allow(unused_mut)]
         let mut __av_eqtb = self.eqtb.view::<630192>();
-        if (self.save_ptr > self.max_save_stack) {
+        if (self.save_ptr > self.pk_save_stack) {
             {
-                self.max_save_stack = self.save_ptr;
-                if (self.max_save_stack > (save_size).wrapping_sub(7i32)) {
-                    self.overflow(630i32, save_size);
+                self.pk_save_stack = self.save_ptr;
+                if (self.save_ptr > self.max_save_stack) {
+                    {
+                        self.max_save_stack = self.save_ptr;
+                        if (self.max_save_stack > (save_size).wrapping_sub(7i32)) {
+                            self.overflow(630i32, save_size);
+                        }
+                    }
                 }
             }
         }
@@ -987,13 +1007,21 @@ impl Globals {
     /// Subroutine `save_for_after` puts a token on the stack for save-keeping.
     // §302
     pub fn save_for_after(&mut self, mut t: halfword) {
+        if self.bm_rec_on {
+            self.flashtex_bm_after(t);
+        }
         if (self.cur_level > level_one) {
             {
-                if (self.save_ptr > self.max_save_stack) {
+                if (self.save_ptr > self.pk_save_stack) {
                     {
-                        self.max_save_stack = self.save_ptr;
-                        if (self.max_save_stack > (save_size).wrapping_sub(7i32)) {
-                            self.overflow(630i32, save_size);
+                        self.pk_save_stack = self.save_ptr;
+                        if (self.save_ptr > self.max_save_stack) {
+                            {
+                                self.max_save_stack = self.save_ptr;
+                                if (self.max_save_stack > (save_size).wrapping_sub(7i32)) {
+                                    self.overflow(630i32, save_size);
+                                }
+                            }
                         }
                     }
                 }
@@ -1584,11 +1612,16 @@ impl Globals {
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
         {
-            if (self.input_ptr > self.max_in_stack) {
+            if (self.input_ptr > self.pk_in_stack) {
                 {
-                    self.max_in_stack = self.input_ptr;
-                    if (self.input_ptr == stack_size) {
-                        self.overflow(686i32, stack_size);
+                    self.pk_in_stack = self.input_ptr;
+                    if (self.input_ptr > self.max_in_stack) {
+                        {
+                            self.max_in_stack = self.input_ptr;
+                            if (self.input_ptr == stack_size) {
+                                self.overflow(686i32, stack_size);
+                            }
+                        }
                     }
                 }
             }
@@ -1735,11 +1768,16 @@ impl Globals {
             }
         }
         {
-            if (self.input_ptr > self.max_in_stack) {
+            if (self.input_ptr > self.pk_in_stack) {
                 {
-                    self.max_in_stack = self.input_ptr;
-                    if (self.input_ptr == stack_size) {
-                        self.overflow(686i32, stack_size);
+                    self.pk_in_stack = self.input_ptr;
+                    if (self.input_ptr > self.max_in_stack) {
+                        {
+                            self.max_in_stack = self.input_ptr;
+                            if (self.input_ptr == stack_size) {
+                                self.overflow(686i32, stack_size);
+                            }
+                        }
                     }
                 }
             }
@@ -1791,11 +1829,16 @@ impl Globals {
         }
         self.in_open = (self.in_open).wrapping_add(1i32);
         {
-            if (self.input_ptr > self.max_in_stack) {
+            if (self.input_ptr > self.pk_in_stack) {
                 {
-                    self.max_in_stack = self.input_ptr;
-                    if (self.input_ptr == stack_size) {
-                        self.overflow(686i32, stack_size);
+                    self.pk_in_stack = self.input_ptr;
+                    if (self.input_ptr > self.max_in_stack) {
+                        {
+                            self.max_in_stack = self.input_ptr;
+                            if (self.input_ptr == stack_size) {
+                                self.overflow(686i32, stack_size);
+                            }
+                        }
                     }
                 }
             }
@@ -1813,7 +1856,10 @@ impl Globals {
         self.cur_input.state_field = mid_line;
         self.cur_input.name_field = 0i32;
         // §1893
-        self.cur_input.synctex_tag_field = 0i32;
+        {
+            self.cur_input.synctex_tag_field = 0i32;
+            self.cur_input.synctex_node_tag_field = 0i32;
+        }
     }
 
     /// Conversely, the variables must be downdated when such a level of input
@@ -2400,6 +2446,12 @@ impl Globals {
                                                             {
                                                                 self.cur_input.limit_field = (self.first).wrapping_sub(1i32);
                                                                 { let __ix249 = self.cur_input.index_field; let __v250 = true; self.eof_seen[crate::ix::U(((__ix249) - 1) as usize)] = __v250; }
+                                                                if self.intr_rec_on {
+                                                                    self.flashtex_intr_next();
+                                                                }
+                                                                if self.bm_rec_on {
+                                                                    self.flashtex_bm_next();
+                                                                }
                                                                 self.begin_token_list(__av_eqtb[crate::ix::U(((every_eof_loc) - 1) as usize)].hh_rh(), every_eof_text);
                                                                 break 'l_restart_f;
                                                             }
@@ -2417,6 +2469,12 @@ impl Globals {
                                                             {
                                                                 self.cur_input.limit_field = (self.first).wrapping_sub(1i32);
                                                                 { let __ix251 = self.cur_input.index_field; let __v252 = true; self.eof_seen[crate::ix::U(((__ix251) - 1) as usize)] = __v252; }
+                                                                if self.intr_rec_on {
+                                                                    self.flashtex_intr_next();
+                                                                }
+                                                                if self.bm_rec_on {
+                                                                    self.flashtex_bm_next();
+                                                                }
                                                                 self.begin_token_list(__av_eqtb[crate::ix::U(((every_eof_loc) - 1) as usize)].hh_rh(), every_eof_text);
                                                                 break 'l_restart_f;
                                                             }
@@ -2644,20 +2702,28 @@ impl Globals {
                 if (self.cur_cmd <= car_ret) {
                     if (self.cur_cmd >= tab_mark) {
                         if (self.align_state == 0i32) {
-                            // §965
                             {
-                                if ((self.scanner_status == aligning) || (self.cur_align == null)) {
-                                    self.fatal_error(689i32);
+                                if self.intr_rec_on {
+                                    self.flashtex_intr_next();
                                 }
-                                self.cur_cmd = __av_mem[crate::ix::U(((self.cur_align).wrapping_add(5i32)) as usize)].hh_lh();
-                                { let __ix257 = (self.cur_align).wrapping_add(5i32); let __v258 = self.cur_chr; __av_mem[crate::ix::U((__ix257) as usize)].set_hh_lh(__v258); }
-                                if (self.cur_cmd == omit) {
-                                    self.begin_token_list(omit_template, v_template);
-                                } else {
-                                    self.begin_token_list(__av_mem[crate::ix::U(((self.cur_align).wrapping_add(2i32)) as usize)].int(), v_template);
+                                if self.bm_rec_on {
+                                    self.flashtex_bm_next();
                                 }
-                                self.align_state = 1000000i32;
-                                { __goto_1 = 0; continue 'l_dispatch_1; }
+                                // §965
+                                {
+                                    if ((self.scanner_status == aligning) || (self.cur_align == null)) {
+                                        self.fatal_error(689i32);
+                                    }
+                                    self.cur_cmd = __av_mem[crate::ix::U(((self.cur_align).wrapping_add(5i32)) as usize)].hh_lh();
+                                    { let __ix257 = (self.cur_align).wrapping_add(5i32); let __v258 = self.cur_chr; __av_mem[crate::ix::U((__ix257) as usize)].set_hh_lh(__v258); }
+                                    if (self.cur_cmd == omit) {
+                                        self.begin_token_list(omit_template, v_template);
+                                    } else {
+                                        self.begin_token_list(__av_mem[crate::ix::U(((self.cur_align).wrapping_add(2i32)) as usize)].int(), v_template);
+                                    }
+                                    self.align_state = 1000000i32;
+                                    { __goto_1 = 0; continue 'l_dispatch_1; }
+                                }
                             }
                         }
                     }
@@ -3471,11 +3537,16 @@ impl Globals {
             }
             if (n > 0i32) {
                 {
-                    if ((self.param_ptr).wrapping_add(n) > self.max_param_stack) {
+                    if ((self.param_ptr).wrapping_add(n) > self.pk_param_stack) {
                         {
-                            self.max_param_stack = (self.param_ptr).wrapping_add(n);
-                            if (self.max_param_stack > param_size) {
-                                self.overflow(734i32, param_size);
+                            self.pk_param_stack = (self.param_ptr).wrapping_add(n);
+                            if ((self.param_ptr).wrapping_add(n) > self.max_param_stack) {
+                                {
+                                    self.max_param_stack = (self.param_ptr).wrapping_add(n);
+                                    if (self.max_param_stack > param_size) {
+                                        self.overflow(734i32, param_size);
+                                    }
+                                }
                             }
                         }
                     }
@@ -3981,11 +4052,16 @@ impl Globals {
                                 p = __av_mem[crate::ix::U((r) as usize)].hh_rh();
                                 while (p != null) {
                                     {
-                                        if (j >= self.max_buf_stack) {
+                                        if (j >= self.pk_buf_stack) {
                                             {
-                                                self.max_buf_stack = (j).wrapping_add(1i32);
-                                                if (self.max_buf_stack == buf_size) {
-                                                    self.overflow(258i32, buf_size);
+                                                self.pk_buf_stack = (j).wrapping_add(1i32);
+                                                if (j >= self.max_buf_stack) {
+                                                    {
+                                                        self.max_buf_stack = (j).wrapping_add(1i32);
+                                                        if (self.max_buf_stack == buf_size) {
+                                                            self.overflow(258i32, buf_size);
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -4734,6 +4810,9 @@ impl Globals {
                                 self.fmem_ptr = (self.fmem_ptr).wrapping_add(1i32);
                                 { let __v313 = (self.font_params[crate::ix::U((f) as usize)]).wrapping_add(1i32); self.font_params[crate::ix::U((f) as usize)] = __v313; }
                                 if (n == self.font_params[crate::ix::U((f) as usize)]) { break; }
+                            }
+                            if self.bm_on {
+                                self.flashtex_bm_font_set((2i32).wrapping_neg(), f, n, 0i32);
                             }
                             self.cur_val = (self.fmem_ptr).wrapping_sub(1i32);
                         }

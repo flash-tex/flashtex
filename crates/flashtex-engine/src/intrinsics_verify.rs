@@ -32,7 +32,8 @@
 //!   `cur_chr`, `cur_cs`, `cur_tok`, `cur_val`, `cur_val_level`, `radix`,
 //!   `cur_order`, `def_ref`, `long_state`); memory-allocation state and
 //!   statistics (`avail`, `rover`, `dyn_used`, `var_used`, `lo_mem_max`,
-//!   `hi_mem_min`, `mem_end`, the `max_*` high-water marks), pseudo-printing
+//!   `hi_mem_min`, `mem_end`, the `max_*` high-water marks and their `pk_*`
+//!   shadows), pseudo-printing
 //!   scratch (`tally`, `first_count`, `trick_count`, `base_ptr`) and the
 //!   intrinsics' and checkpoints' own bookkeeping (`intr_*`, `ckpt_*`,
 //!   `macro_prof_on`). `EXCLUDED_SCALARS` is the list.
@@ -79,6 +80,12 @@ const EXCLUDED_SCALARS: &[&str] = &[
     "max_buf_stack",
     "max_save_stack",
     "max_nest_stack",
+    // their shadows (changes/stackpeak.ch)
+    "pk_in_stack",
+    "pk_param_stack",
+    "pk_buf_stack",
+    "pk_save_stack",
+    "pk_nest_stack",
     "tally",
     "first_count",
     "trick_count",
@@ -598,7 +605,7 @@ fn pop_used_up(g: &mut Globals) {
 
 /// The guard passed in a verifying run: checkpoint, then let the macro expand.
 pub(crate) fn begin(g: &mut Globals, slot: usize) {
-    let ck = match g.checkpoint() {
+    let ck = match g.checkpoint_nested() {
         Ok(id) => id,
         Err(e) => {
             STATS.with(|s| {
@@ -681,6 +688,11 @@ pub(crate) fn normal_path_done(g: &mut Globals, slot: usize) {
     }
     let ck = p.ck;
     g.drop_checkpoint(ck);
+    if std::env::var_os("FLASHTEX_INTRINSICS_DEBUG").is_some()
+        && g.arena.checkpoint_ids().contains(&ck)
+    {
+        eprintln!("verify: checkpoint {ck} kept after its check");
+    }
     let name = g.cs_name_string(g.intr_slot_cs(slot));
     if !diffs.is_empty() {
         eprintln!(

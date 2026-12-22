@@ -2105,6 +2105,12 @@ pub const hash_extra: i32 = 600000i32;
 pub const hash_top: i32 = 630192i32;
 // §1870
 pub const max_trie_op: i32 = 65535i32;
+// §1895
+pub const synctex_is_off: i32 = 2i32;
+// §1895
+pub const synctex_on: i32 = 1i32;
+// §1895
+pub const synctex_unknown: i32 = 0i32;
 // §1901
 pub const ssup_error_line: i32 = 255i32;
 // §1921

@@ -256,6 +256,7 @@ pub struct in_state_record {
     pub limit_field: halfword,
     pub name_field: halfword,
     pub synctex_tag_field: i32,
+    pub synctex_node_tag_field: i32,
 }
 // §574
 pub type internal_font_number = i32;

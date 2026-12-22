@@ -1190,6 +1190,10 @@ pub struct Globals {
     pub mltex_enabled_p: bool,
     // §1895
     pub synctex_tag_counter: i32,
+    // §1895
+    pub synctex_node_counter: i32,
+    // §1895
+    pub synctex_state: i32,
     // §1901
     pub error_line: i32,
     // §1901
@@ -1296,6 +1300,16 @@ pub struct Globals {
     pub seg_stack: crate::arena::Arr<halfword>,
     // §1928
     pub seg_ptr: i32,
+    // §1931
+    pub pk_in_stack: i32,
+    // §1931
+    pub pk_nest_stack: i32,
+    // §1931
+    pub pk_param_stack: i32,
+    // §1931
+    pub pk_buf_stack: i32,
+    // §1931
+    pub pk_save_stack: i32,
     /// The word space every `Arr` above lives in (crates/flashtex-engine/src/arena.rs).
     pub arena: crate::arena::Arena,
     /// The engine's state outside the word space (`--host-state`).
@@ -1786,6 +1800,8 @@ pub const SCALAR_BYTES: usize = 0
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
@@ -1819,6 +1835,11 @@ pub const SCALAR_BYTES: usize = 0
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
     + crate::arena::slot::<bool>()
+    + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
+    + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>()
     + crate::arena::slot::<i32>();
@@ -2596,6 +2617,8 @@ impl Globals {
             mltex_p: false,
             mltex_enabled_p: false,
             synctex_tag_counter: 0,
+            synctex_node_counter: 0,
+            synctex_state: 0,
             error_line: 0,
             half_error_line: 0,
             max_print_line: 0,
@@ -2649,6 +2672,11 @@ impl Globals {
             bm_hyph_version: 0,
             seg_stack: __arena.arr(__r_seg_stack, 16384),
             seg_ptr: 0,
+            pk_in_stack: 0,
+            pk_nest_stack: 0,
+            pk_param_stack: 0,
+            pk_buf_stack: 0,
+            pk_save_stack: 0,
             arena: __arena,
             host: Default::default(),
         })
@@ -3136,6 +3164,8 @@ impl Globals {
         v.pod(&mut self.mltex_p);
         v.pod(&mut self.mltex_enabled_p);
         v.pod(&mut self.synctex_tag_counter);
+        v.pod(&mut self.synctex_node_counter);
+        v.pod(&mut self.synctex_state);
         v.pod(&mut self.error_line);
         v.pod(&mut self.half_error_line);
         v.pod(&mut self.max_print_line);
@@ -3175,6 +3205,11 @@ impl Globals {
         v.pod(&mut self.bm_font_version);
         v.pod(&mut self.bm_hyph_version);
         v.pod(&mut self.seg_ptr);
+        v.pod(&mut self.pk_in_stack);
+        v.pod(&mut self.pk_nest_stack);
+        v.pod(&mut self.pk_param_stack);
+        v.pod(&mut self.pk_buf_stack);
+        v.pod(&mut self.pk_save_stack);
     }
 
     /// Every file global, in declaration order (the checkpoint's host-state record).
