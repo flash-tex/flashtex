@@ -968,13 +968,12 @@ impl<'a, M: Metrics> Builder<'a, M> {
     /// current font, which is a font program's glyph or a virtual font's
     /// packet.
     ///
-    /// The width it advances by has two rules, each its side's own, and
-    /// both are meant. A font of the XDV stream, virtual or not, advances
-    /// by the engine's width of the character: TeX's arithmetic, which
-    /// every later position of the stream assumes (the rule here for every
-    /// TFM font). A font a VF file names advances by `sqxfw(size, fix
-    /// word)` of its TFM file, xdvipdfmx's rule for every character: TeX
-    /// knows nothing of the inside of a packet. The two can differ by 1 sp.
+    /// The width it advances by is xdvipdfmx's for every character, of a
+    /// font of the XDV stream (virtual or not) as of a font a VF file
+    /// names: `sqxfw(size, fix word)` of its TFM file (`dvi_set`), which
+    /// can differ from the engine's width, TeX's arithmetic, by 1 sp; the
+    /// stream's positions then drift from TeX's as xdvipdfmx's do. A font
+    /// of the XDV stream keeps the engine's dimensions otherwise.
     fn set_char(&mut self, c: u32, advance: bool) {
         let Some(k) = self.font else {
             if self.vf_nest > 0 {
