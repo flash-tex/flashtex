@@ -1544,6 +1544,126 @@ fn a_newer_compile_preempts_the_running_one() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Issue #2808: an undo while the edit's long run is still shipping pages.
+/// The edit (a word replaced on every page) runs, ships several pages, and
+/// is stopped by the undo, which puts the text back as the complete run
+/// had it. The stopped run is abandoned for that complete run; the undo's
+/// run converged with it a page or two after its restart and kept its later
+/// pages, but the client (and the host's page cache) held the stopped run's
+/// versions of them: the preview kept the undone text, status "ok". Every
+/// page the client holds must equal a from-scratch compile afterwards.
+#[test]
+fn an_undo_during_a_long_run_leaves_none_of_its_pages() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-undo-stopped");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let text = article(300);
+    std::fs::write(proj.join(main), &text).unwrap();
+    let host = start_host("u");
+    let scratch = start_host("v");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    // `:%s/lorem/LOREMQ/g`: from the first occurrence to the end, as one edit
+    let from = text.find("lorem").expect("lorem");
+    let end = text.rfind("\\end{document}").unwrap();
+    let old = &text[from..end];
+    let new = old.replace("lorem", "LOREMQ");
+    assert!(new.matches("LOREMQ").count() > 40, "the word is on every page");
+    let (id1, id2) = (id + 1, id + 2);
+    let mut r1 = req(id1, &proj, &out, main);
+    r1.edits = vec![Edit {
+        path: main.into(),
+        offset: from as u64,
+        delete: old.len() as u64,
+        insert: new.clone(),
+    }];
+    let mut r2 = req(id2, &proj, &out, main);
+    r2.edits = vec![Edit {
+        path: main.into(),
+        offset: from as u64,
+        delete: new.len() as u64,
+        insert: old.to_string(),
+    }];
+    c.compile(&r1).unwrap();
+    // the undo once the edit's run has shipped some pages
+    let mut shipped = 0;
+    let mut undo_sent = false;
+    let mut dones = vec![];
+    while dones.len() < 2 {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Started(j) => {
+                if j.get("keep").and_then(Json::as_bool) != Some(true) {
+                    view = View::default();
+                }
+            }
+            Event::Font(f) => {
+                view.fonts.insert(f.id, f.key);
+            }
+            Event::Sources(s) => {
+                for (i, p) in s.files {
+                    view.files.insert(i, p);
+                }
+                for (i, f, l) in s.spans {
+                    view.spans.insert(i, (f, l));
+                }
+            }
+            Event::Page(p) => {
+                view.page_fonts.insert(p.index, view.fonts.clone());
+                view.pages.insert(p.index, p);
+                if !undo_sent {
+                    shipped += 1;
+                    if shipped == 8 {
+                        c.compile(&r2).unwrap();
+                        undo_sent = true;
+                    }
+                }
+            }
+            Event::Done(d) => {
+                if !undo_sent {
+                    // (the edit's run ended before the undo: send it now)
+                    c.compile(&r2).unwrap();
+                    undo_sent = true;
+                }
+                dones.push(d)
+            }
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+    assert_eq!(dones[0].int_field("id"), Some(id1));
+    assert_eq!(dones[1].int_field("id"), Some(id2));
+    assert_eq!(dones[1].str_field("status"), Some("ok"), "{}", dones[1]);
+    assert_eq!(
+        dones[0].str_field("status"),
+        Some("cancelled"),
+        "the edit's run was to be stopped by the undo: {}",
+        dones[0]
+    );
+    let count = dones[1].int_field("pages").unwrap_or(0) as usize;
+    view.count = count;
+    view.pages.retain(|&i, _| (i as usize) < count);
+    let (p2, o2) = snapshot(&base, &proj, &out, "undo");
+    compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, "after the undo");
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Typing during a document's first compile (lane recover, 2026-12-12): the
 /// app opened Infinite Descent x2 and typed on page 887 while its cold
 /// compile ran, and the book settled at 31 to 1,130 pages, "recovered",
