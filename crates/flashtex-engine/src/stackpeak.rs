@@ -19,6 +19,13 @@
 //! have taken them ([`Globals::peaks_raise`]), after checking the normal
 //! path would not have overflowed a stack there
 //! ([`Globals::peaks_overflow`]).
+//!
+//! The save stack's peak is only a bound: how much a local assignment at the
+//! call's own level saves depends on its location's level at the time
+//! (tex.web §276-§277). An intrinsic's replay makes every save itself, so it
+//! leaves that mark to `check_full_save_stack` (#2451). BOX-MEMO does not
+//! replay closed groups, so it still raises the mark by the recorded peak,
+//! which can print up to two words too many for each such assignment.
 
 use crate::generated::consts::{buf_size, nest_size, param_size, save_size, stack_size};
 use crate::generated::Globals;
