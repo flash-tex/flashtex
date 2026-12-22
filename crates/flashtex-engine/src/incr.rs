@@ -51,6 +51,10 @@ pub struct Page {
     /// The PDF bytes its interval wrote: hash and length.
     pub frame: [u64; 2],
     pub frame_len: u64,
+    /// A print of the page builder's lists and the boxes in `eqtb` at its
+    /// checkpoint (`iso::page_lists_print`), when the run that shipped it
+    /// took one.
+    pub lists: Option<u64>,
 }
 
 /// One changed input file of the user's: `old = A X B`, `new = A Y B`.
@@ -572,6 +576,9 @@ struct Obs {
     /// driver's `compile-interrupt`).
     newer_seen: bool,
     tests: usize,
+    /// FLASHTEX_VERIFY_LISTS: the page whose test is made although its
+    /// print differs from the old run's (`Page::lists`).
+    verify_lists_at: Option<usize>,
     test_s: f64,
     debug: bool,
     diffs: Vec<String>,
@@ -1463,6 +1470,12 @@ impl Obs {
             self.iso_nodes = nodes;
         })
     }
+}
+
+/// FLASHTEX_VERIFY_LISTS (`Page::lists`).
+fn verify_lists() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("FLASHTEX_VERIFY_LISTS").is_some())
 }
 
 /// PREAMBLE-PATCH: a preamble restart's comparison with the old run at the
@@ -3965,10 +3978,18 @@ impl Observer for Obs {
             Err(_) => return Action::Continue,
         };
         let (frame, frame_len) = self.frame(&rec);
+        // (only where the run may test: a run from scratch or without
+        // tests is never an old run that a test reads it from)
+        let lists = if self.converge {
+            crate::iso::page_lists_print(g)
+        } else {
+            None
+        };
         self.new_pages.push(Page {
             ckpt: Some(id),
             frame,
             frame_len,
+            lists,
         });
         let j = self.pages_so_far();
         self.taken.push((id, j));
@@ -4053,16 +4074,43 @@ impl Observer for Obs {
             None => j >= self.next_test,
         };
         if self.converge && due && !skip {
-            if let Some(old) = self
-                .old_pages
-                .get(j - self.base - 1)
+            let old_page = self.old_pages.get(j - self.base - 1);
+            if let Some(old) = old_page
                 .and_then(|p| p.ckpt)
                 .filter(|o| g.pending_ids().contains(o))
             {
+                // The page builder's lists or a box in `eqtb` differ from
+                // the old run's here (`iso::page_lists_print`): the
+                // comparison would fail, after a diff of the whole state.
+                // At the edited page that is the rule when the rest of the
+                // edited paragraph waits for the next page: on Infinite
+                // Descent x2's late page, every keystroke's first test, a
+                // quarter of its instructions in tests. It counts as the
+                // failed test it is.
+                let mut lists_differ = matches!(
+                    (old_page.and_then(|p| p.lists), lists),
+                    (Some(a), Some(b)) if a != b
+                );
+                // FLASHTEX_VERIFY_LISTS=1: the test is made all the same, and
+                // one that holds stops the process (the sweeps' check that
+                // the print reads only what the comparison compares exactly)
+                if lists_differ && verify_lists() {
+                    lists_differ = false;
+                    self.verify_lists_at = Some(j);
+                }
+                if lists_differ && self.debug {
+                    eprintln!("[incr] page {j}: the print of its lists differs from the old run's: no test");
+                }
                 // (interruptible at the requested page too: the page is out
                 // before its test, and an interrupted test only failed)
                 self.interruptible = true;
-                if self.converged(g, &rec, old) {
+                if !lists_differ && self.converged(g, &rec, old) {
+                    if self.verify_lists_at == Some(j) {
+                        eprintln!(
+                            "FLASHTEX_VERIFY_LISTS: page {j} converged with a print of its lists that differs"
+                        );
+                        std::process::abort();
+                    }
                     // Newer work came while the test ran: the jump (which
                     // cannot stop once it changes the state) waits; the run
                     // stops here as if the work had come before the test.
@@ -4862,6 +4910,7 @@ impl Session {
             .frames
             .iter()
             .map(|&(frame, frame_len)| Page {
+                lists: None,
                 ckpt: None,
                 frame,
                 frame_len,
@@ -7825,6 +7874,7 @@ impl Session {
             thin_due: false,
             newer_seen: false,
             tests: 0,
+            verify_lists_at: None,
             test_s: 0.0,
             debug: self.opts.debug,
             diffs: vec![],

@@ -728,6 +728,99 @@ fn int(w: u64) -> i32 {
     w as u32 as i32
 }
 
+/// A print of the page builder's two lists (the contribution list and the
+/// current page) and of every box in `eqtb` (the box registers), at a
+/// checkpoint: each node's type and subtype and the fields the structural
+/// comparison compares exactly (`Iso::node`: a box's dimensions, glue order
+/// and sign and glue set, a rule's dimensions, a kern's, math node's or
+/// penalty's value, a glue node's spec, a character node's font and
+/// character), the boxes' lists followed, in list order, without
+/// addresses. The comparison walks all of them (`roots`): two states whose
+/// prints differ differ there, and their comparison fails. A print that
+/// differs where the comparison would hold only costs a test (the run goes
+/// on to the next page); `FLASHTEX_VERIFY_LISTS` checks for one. `None`
+/// when a link leaves the variable-size memory or the lists hold more than
+/// 2^14 nodes (the comparison decides then; the print costs at most
+/// some 16,000 nodes' walk a page).
+pub fn page_lists_print(g: &Globals) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    struct W<'a> {
+        g: &'a Globals,
+        h: std::collections::hash_map::DefaultHasher,
+        budget: u32,
+    }
+    impl W<'_> {
+        fn word(&self, p: i32) -> Option<u64> {
+            ((MEM_BOT..=MEM_TOP).contains(&p) && (p as usize) < self.g.mem.len())
+                .then(|| self.g.mem[p as usize].to_bits())
+        }
+        fn list(&mut self, mut p: i32, depth: u32) -> Option<()> {
+            if depth > 64 {
+                return None;
+            }
+            let mut n = 0u32;
+            while p != NULL {
+                n += 1;
+                self.budget = self.budget.checked_sub(1)?;
+                let w0 = self.word(p)?;
+                if p >= self.g.hi_mem_min {
+                    (0u8, lh(w0)).hash(&mut self.h);
+                } else {
+                    let (t, st) = (b0(w0), b1(w0));
+                    (1u8, t, st).hash(&mut self.h);
+                    match t {
+                        HLIST | VLIST | UNSET => {
+                            for k in 1..=4 {
+                                int(self.word(p + k)?).hash(&mut self.h);
+                            }
+                            let w5 = self.word(p + 5)?;
+                            lh(w5).hash(&mut self.h);
+                            let gs = self.word(p + 6)?;
+                            if t == UNSET { int(gs) as u64 } else { gs }.hash(&mut self.h);
+                            self.list(rh(w5), depth + 1)?;
+                        }
+                        RULE => {
+                            for k in 1..=3 {
+                                int(self.word(p + k)?).hash(&mut self.h);
+                            }
+                        }
+                        MATH | KERN | PENALTY => int(self.word(p + 1)?).hash(&mut self.h),
+                        GLUE => {
+                            let q = lh(self.word(p + 1)?);
+                            lh(self.word(q)?).hash(&mut self.h);
+                            for k in 1..=3 {
+                                int(self.word(q + k)?).hash(&mut self.h);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                p = rh(w0);
+            }
+            (2u8, n).hash(&mut self.h);
+            Some(())
+        }
+    }
+    let mut w = W {
+        g,
+        h: std::collections::hash_map::DefaultHasher::new(),
+        budget: 1 << 14,
+    };
+    for head in [CONTRIB_HEAD, PAGE_HEAD] {
+        let p = rh(w.word(head)?);
+        w.list(p, 0)?;
+    }
+    // the box registers (and any other eqtb entry holding a box)
+    for p in LOCAL_BASE..INT_BASE {
+        let x = g.eqtb[(p - 1) as usize].to_bits();
+        if b0(x) == BOX_REF {
+            (3u8, p).hash(&mut w.h);
+            w.list(rh(x), 0)?;
+        }
+    }
+    Some(w.h.finish())
+}
+
 // ---------------------------------------------------------------------------
 // Reading the two states
 // ---------------------------------------------------------------------------

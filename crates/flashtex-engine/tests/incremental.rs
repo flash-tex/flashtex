@@ -2642,6 +2642,75 @@ fn a_longer_longest_line_converges() {
     }
 }
 
+/// An edit whose text also goes into a box register the next page uses:
+/// at the edited page's checkpoint the box differs from the old run's, so
+/// the convergence test there would fail after a diff of the whole state.
+/// The print of the page builder's lists and of `eqtb`'s boxes
+/// (`iso::page_lists_print`) differs there, and the run goes on to the next
+/// page without that test (on Infinite Descent x2's late page, the rest of
+/// the edited paragraph waits in a box: every keystroke's first test).
+/// The old run's pages need prints: the second edit's compile tests once
+/// (at the page after the box is used), where it tested three times
+/// before, as the first edit's still does.
+#[test]
+fn an_edit_carried_in_a_box_register_skips_the_test_sure_to_fail() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("carrybox");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str| -> String {
+        let mut s = String::from("\\documentclass{article}\n\\newbox\\carry\n\\begin{document}\n");
+        for k in 0..6 {
+            s.push_str(&para(k, "lead"));
+            if k == 2 {
+                s.push_str(&format!(
+                    "Seen {word}.\\setbox\\carry=\\vbox{{\\hsize=3in Kept {word} for the next page.}}\n\n"
+                ));
+            }
+            if k == 3 {
+                s.push_str("\\noindent\\box\\carry\n\n");
+            }
+            s.push_str("\\newpage\n");
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    // (no checkpoints spaced in engine time: which pages are tested
+    // depends on where the restart is)
+    let mut h = Host::start_env(&e, &dir, UNTIMED);
+    for k in 0..4 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc("alpha"))], "settle");
+        if r.contains("\"mode\":\"unchanged\"") || k == 3 {
+            break;
+        }
+    }
+    // (the first edit's old pages come from a run without tests, which
+    // took no prints)
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("aplha"))],
+        "first edit",
+    );
+    assert!(r.contains("\"mode\":\"incremental\""), "first edit: {r}");
+    assert_eq!(field(&r, "tests"), "3", "first edit: {r}");
+    // (the same letters: no character newly used in the font)
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("lapha"))],
+        "second edit",
+    );
+    assert!(r.contains("\"mode\":\"incremental\""), "second edit: {r}");
+    assert_eq!(field(&r, "converged_at"), "5", "second edit: {r}");
+    assert_eq!(field(&r, "tests"), "1", "second edit: {r}");
+}
+
 /// BEAMER-V3: a form (`\pdfxform`) is shipped after the page that first
 /// refers to it, which flushes its box and deletes (and nulls) its
 /// attribute and resource token lists; `pdf_mem` keeps the box pointer,
