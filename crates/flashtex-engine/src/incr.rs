@@ -6153,6 +6153,8 @@ impl Session {
             g.arena.drop_stopped_preparation();
             // (pages TeX cleared: `hash`'s and `font_info`'s unused parts)
             g.arena.release_zero_pages();
+            // (the undo-log slab's pages holding no chunk in use)
+            g.arena.release_free_slab();
         }
     }
 

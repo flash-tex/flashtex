@@ -219,6 +219,62 @@ impl Slab {
         self.live -= 1;
         self.free.push(p);
     }
+
+    /// Give the system back the resident pages of the blocks that hold
+    /// only free chunks (an idle trim: BOX-MEMO.md §19.20; the slab keeps
+    /// the most chunks a compile used, two to three times what the logs
+    /// hold between compiles). A chunk taken there again reads zero, as a
+    /// new block's do; its user writes all of it. The bytes given back.
+    fn give_back(&mut self) -> usize {
+        let page = os::page_size();
+        let block = SLAB_BLOCK_CHUNKS * CHUNK_BYTES;
+        if page < CHUNK_BYTES || !page.is_multiple_of(CHUNK_BYTES) || !block.is_multiple_of(page) {
+            return 0;
+        }
+        let (per, pages) = (page / CHUNK_BYTES, block / page);
+        let mut order: Vec<(usize, usize)> = self
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.addr(), i))
+            .collect();
+        order.sort_unstable();
+        // the free chunks of each page of each block
+        let mut free = vec![0u32; self.blocks.len() * pages];
+        for &p in &self.free {
+            let a = p as usize;
+            let k = order.partition_point(|&(b, _)| b <= a) - 1;
+            let (b, i) = order[k];
+            free[i * pages + (a - b) / page] += 1;
+        }
+        let mut given = 0;
+        for (i, &b) in self.blocks.iter().enumerate() {
+            // (pages given back earlier, or never touched, are not again)
+            let Some(res) = crate::memstat::resident_pages(b as *const u8, block) else {
+                return given;
+            };
+            let gone = |pg: usize| res[pg] && free[i * pages + pg] as usize == per;
+            let mut pg = 0;
+            while pg < pages {
+                if !gone(pg) {
+                    pg += 1;
+                    continue;
+                }
+                let start = pg;
+                while pg < pages && gone(pg) {
+                    pg += 1;
+                }
+                let len = (pg - start) * page;
+                // SAFETY: whole pages of a block of the slab's own mapping
+                // (`os::alloc_zeroed`) holding free chunks only, which
+                // nothing reads before taking and writing them.
+                if unsafe { os::zero_pages(b.add(start * page), len) } {
+                    given += len;
+                }
+            }
+        }
+        given
+    }
 }
 
 impl Drop for Slab {
@@ -3583,6 +3639,13 @@ impl Arena {
         core.set_also(None);
     }
 
+    /// Give back the undo-log slab's pages that hold no chunk in use
+    /// ([`Slab::give_back`]): the host does when it has been idle a while.
+    /// The bytes given back.
+    pub fn release_free_slab(&mut self) -> usize {
+        self.core_mut().slab.give_back()
+    }
+
     /// Bytes the old checkpoints' kept chunks hold.
     pub fn old_cache_bytes(&self) -> usize {
         self.old_cache.borrow().bytes()
@@ -6246,6 +6309,70 @@ mod tests {
             c.touch(1, 0);
         }
         assert!(c.get(2, 0, 2).is_none(), "an entry nobody used stayed");
+    }
+
+    #[test]
+    fn the_slabs_free_pages_are_given_back() {
+        // (§19.20) a compile's peak of undo-log chunks, then most given
+        // back: the pages of free chunks only go back to the system, those
+        // of a chunk in use stay, and a chunk taken again is whole
+        let mut s = Slab {
+            blocks: vec![],
+            free: vec![],
+            live: 0,
+        };
+        let n = 3 * SLAB_BLOCK_CHUNKS;
+        let cs: Vec<ChunkPtr> = (0..n).map(|_| s.take()).collect();
+        for (i, &c) in cs.iter().enumerate() {
+            // SAFETY: a slab chunk of CHUNK_WORDS words.
+            unsafe { std::slice::from_raw_parts_mut(c, CHUNK_WORDS).fill(i as u64 + 1) };
+        }
+        // (one chunk in 64 stays in use)
+        for (i, &c) in cs.iter().enumerate() {
+            if i % 64 != 0 {
+                s.give(c);
+            }
+        }
+        let resident = |s: &Slab| -> usize {
+            s.blocks
+                .iter()
+                .map(|&b| {
+                    crate::memstat::resident(b as *const u8, SLAB_BLOCK_CHUNKS * CHUNK_BYTES)
+                        .unwrap_or(0)
+                })
+                .sum()
+        };
+        let r0 = resident(&s);
+        let given = s.give_back();
+        if cfg!(unix) && !cfg!(miri) {
+            let page = os::page_size();
+            // every page but those of the chunks in use
+            let kept = (n / 64) * page;
+            assert!(given + kept >= n * CHUNK_BYTES, "given {given}");
+            assert!(
+                resident(&s) + given <= r0,
+                "{} + {given} > {r0}",
+                resident(&s)
+            );
+            // and nothing twice
+            assert_eq!(s.give_back(), 0);
+        }
+        for (i, &c) in cs.iter().enumerate().filter(|(i, _)| i % 64 == 0) {
+            // SAFETY: as above.
+            let w = unsafe { std::slice::from_raw_parts(c, CHUNK_WORDS) };
+            assert!(
+                w.iter().all(|&x| x == i as u64 + 1),
+                "chunk {i} in use kept"
+            );
+        }
+        let again: Vec<ChunkPtr> = (0..n - n / 64).map(|_| s.take()).collect();
+        for &c in &again {
+            // SAFETY: as above.
+            let w = unsafe { std::slice::from_raw_parts_mut(c, CHUNK_WORDS) };
+            w.fill(7);
+            assert!(w.iter().all(|&x| x == 7));
+        }
+        assert_eq!(s.blocks.len(), 3, "no block more");
     }
 
     #[test]
