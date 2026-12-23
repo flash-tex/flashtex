@@ -1605,7 +1605,11 @@ impl Globals {
     /// re-read of the `.aux` alone, `crate::incr`).
     /// Why `reattach_pending` cannot put the old run's files back (`None`:
     /// it can): a file whose first bytes its tail continues was changed by
-    /// another program; or a file the abandoned run opened for output
+    /// another program; a file it would write whole (or remove) that
+    /// another program has written since the engine last wrote it (the
+    /// user's `.toc`, written while the compile was stopped: then the
+    /// paused run is settled, and the next pass reads that file as it is);
+    /// or a file the abandoned run opened for output
     /// (truncated) that no tail holds -- the old run had it closed at the
     /// restore target and never opened it again (a temporary file an edit
     /// writes once more), so its old content is gone, and the record of
@@ -1633,12 +1637,18 @@ impl Globals {
 
     fn reattach_blocked_(&mut self) -> Option<String> {
         let p = self.layer_ref()?.pending.as_ref()?;
-        if let Some(why) = p
-            .tails
-            .iter()
-            .filter(|t| t.base > 0)
-            .find_map(|t| system::outside_change(&t.path))
-        {
+        // (a tail kept from 0 -- a file the old run opened after the
+        // restore target, or still empty there -- is written over whole, or
+        // removed (`TailBytes::Absent`): not one another program has
+        // written since the engine last did, whose bytes would be lost and
+        // which a run from scratch reads as it is; `system::written_by_other`)
+        if let Some(why) = p.tails.iter().find_map(|t| {
+            if t.base > 0 {
+                system::outside_change(&t.path)
+            } else {
+                system::written_by_other(&t.path)
+            }
+        }) {
             return Some(why);
         }
         let held: std::collections::HashSet<String> =

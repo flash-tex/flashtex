@@ -1447,8 +1447,8 @@ BOX-MEMO off, on and verify.
 
 ## 19. Revision 10: spans, a picture read from its file (lane PICTURE-MEMO, 2026-11-01)
 
-DESIGN.md §12 P6's picture memoisation for TikZ and pgfplots. On by default for `tikzcd` only
-(`DEFAULT_SPANS`, §19.13); `FLASHTEX_BOXMEMO_SPANS` names others (`tikzpicture,tikzcd`; empty: none);
+DESIGN.md §12 P6's picture memoisation for TikZ and pgfplots. On by default for `tikzpicture` and
+`tikzcd` (`DEFAULT_SPANS`, §19.13, §19.16); `FLASHTEX_BOXMEMO_SPANS` names others (empty: none);
 sweeps.yml takes it as `boxmemo_spans` (`none`: none). A measure call (§2) is one macro whose arguments are its whole input; a picture is
 not: `\begin{tikzpicture}` reads its body line by line from the file until `\end{tikzpicture}`.
 
@@ -1823,8 +1823,128 @@ and §19.13's real documents were not measured again.
 
 Open: `compress_groups_with` is still most of a first key's extra cost (3.1 of the 4.5 G on the
 pgfplots page, 2.9 of 3.7 on the TikZ one: its `net` recomputes the groups inside one it cannot fold
-at each level); a span whose F, a macro body, ends with `\end{..}` is still
+at each level; §19.15); a span whose F, a macro body, ends with `\end{..}` is still
 `SpanFile` (§19.9).
+
+### 19.15 A span that is not replayed is recorded less (2026-12-23, branch `claude/tikz-default`)
+
+§19.13's condition for `tikzpicture`. An edit inside a picture changes what its span reads at
+every key, so no recording of it is ever replayed while the edit goes on; each one costs a
+compression (100–300 ms a plot, §19.14) and store bytes. `bm_span_fruitful` now decides, at an
+offer that missed, whether the span is recorded. It decides only that: the normal path runs
+either way, so the output never depends on it, and it counts offers, never time.
+
+- **Place and read.** A span's *place* is `(cs, span_place)`: its F without the text, i.e. the
+  file's line, `loc - start`, `state`, `index` and `in_open` (a token list F: its name and
+  `index`), and the mode. What it *reads* is K1's hash with the hash of the lines `bm_span_pick`
+  peeked. Typing on a picture's line changes the read, not the place; a picture that begins a
+  paragraph in one mode and not in another is two places (`spans_begin_paragraphs` lost a hit
+  without the mode).
+- **The rule.** A place that has never been replayed is recorded at its first three misses
+  (`FRUITLESS_FREE`); after `r` recordings without a hit it lets 2, 4, 8, then 16
+  (`FRUITLESS_GAP`) offers go by between two recordings. So `n` missed offers at one place
+  record it at most about `7 + n/17` times, however the picture is edited.
+- **Settled.** When an offer reads what the previous offer at its place read, and not what its
+  last recording read, it is recorded at once, gap or not: an edit inside the picture has
+  stopped, and the next offer replays. This happens once until the place's next hit (an edit
+  that changes the picture every second key would otherwise record every second key).
+- **A hit forgets the place**, so a span that pays is recorded freely again. At most
+  `FRUITLESS_PLACES` (4 096) places are kept; past that all are forgotten (they start free).
+
+Why it keeps the spans that pay: a recording is replayed only at an offer that reads what it
+read. A picture outside the edit reads the same at every key: its first miss is recorded, at the
+first three, and the next key hits. Typing and deleting a letter inside a picture alternates two
+reads: the first two misses record both, and the third offer hits. An edit inside that stops is
+recorded at the second offer that reads its final text (settled). What it gives up: once a place
+has used its free recordings and its settle, a text held for exactly two offers before it changes
+again waits for the gap (`spans_whose_lines_settle_and_change_again_wait_for_the_gap`: 0 hits; 5
+without the rule).
+
+Tests (tests/boxmemo.rs), each failing when its condition is dropped:
+`spans_that_never_hit_are_recorded_less_and_less` (24 misses: 6 recordings; the whole rule),
+`spans_that_hit_are_always_recorded` (each value twice: 5 recordings, 5 hits; the hit that forgets
+the place), `spans_edited_in_their_lines_are_recorded_once_the_lines_settle` (settled),
+`spans_whose_settled_lines_miss_are_recorded_less_and_less` (twelve files with the same lines: the
+guard on the last recording's read), `spans_edited_on_their_line_are_one_place` (a one-line picture
+rewritten twelve times: 5 recordings; with K1's hash as the place, 12),
+`spans_whose_lines_settle_and_change_again_wait_for_the_gap` (settled once), and
+`spans_begin_paragraphs` (the mode). Over the other tests in tests/boxmemo.rs the stats with and
+without the rule are the same.
+
+Tried and not kept: making an abandoned span's place wait for the gap at once (a picture that
+loads a font is abandoned at every key, `Command`, then `Doomed`). `spans_begin_paragraphs` and
+`spans_where_the_page_breaks` lost hits: their first recordings are abandoned (`Fonts`, `Command`)
+and the later ones pay.
+
+**`compress_groups_with` keeps each group's net.** `net` was computed again for the groups inside
+a group it could not fold, at each level; each is now made once (a map from a group's start to
+its operations and the words they touch, `Done` or `Failed`; a folded group's inner entries are
+dropped). The compressed log is the same: `groups_compress_as_before_their_nets_were_kept` compares
+it with a copy of the old function on 20 000 random logs of nested groups (sparse and not), and a
+build that ran both on every recording compared 12 span logs of the scratch documents below
+(pgfplots, both TikZ ones, tikz-cd): the same. A plot's first key went from 8.51 to 5.97 G
+instructions.
+
+### 19.16 `tikzpicture` on by default (2026-12-23, branch `claude/tikz-default`)
+
+Measured at ffab78173 (the rule, without the default) with `FLASHTEX_BOXMEMO_SPANS=tikzpicture,tikzcd` against
+`FLASHTEX_BOXMEMO_SPANS=` (Linux, 4 shared cores; `flashtex-host iserve`, `FLASHTEX_TIMED_S=100000`,
+segments and preamble lines off). Callgrind instructions a compile, which do not depend on the
+machine's load. *Outside*: a letter typed and deleted at each place (first is the first key, which
+records; later every compile after it). *Inside*: ten letters typed one after another inside a
+picture (`--grow`; every key changes the picture), then deleted, then a letter typed and deleted.
+
+| Document | outside: first, off → on | outside: later, off → on | inside: 4th–10th letters, off → on | inside: all 10 letters |
+|---|---|---|---|---|
+| pgfplots, 6 plots on 3 pages (scratch) | 4.03 → 5.97 (1.48×) | 3.25–3.27 → 2.03–2.08 | 25.94 → 23.66 (−9 %) | +1 % |
+| TikZ, named nodes, 16 pictures (scratch) | 6.41 → 8.15 (1.27×) | 4.22–5.49 → 2.65–2.68 | 40.30 → 26.39 (−35 %) | −19 % |
+| tikz-cd, 3 pages (scratch) | 1.63 → 2.08 (1.27×) | 0.89–1.02 → 0.77–0.78 | 8.06 → 7.40 (−8 %) | +2 % |
+| fixtures/real-world/tikz-libraries | 1.18 → 1.19 | 0.44–0.50 → 0.45–1.07 (median 1.01×) | 5.31 → 5.42 (+2 %) | +8 % |
+| fixtures/preview-probes/pv-alpha | 0.44 → 0.44 | 0.24–0.29 → 0.25–0.32 (median 1.12×) | 1.71 → 1.81 (+6 %) | +8 % |
+| fixtures/preview-probes/pv-shading | — | — | 0.46 → 0.46 (+1 %) | +6 % |
+| fixtures/preview-probes/pv-smask | 0.44 → 0.43 | 0.20–0.30 → 0.20–0.30 (median 1.05×) | 1.07 → 1.06 (−1 %) | +1 % |
+| fixtures/real-world/framed-tikz-theorems | 1.63 → 1.62 | 0.76–1.20 → 0.77–1.22 (median 1.03×) | 3.58 → 3.70 (+3 %) | +3 % |
+| fixtures/real-world/tikzcd-shaded-notes | 2.80 → 3.21 (1.15×) | 1.64–1.89 → 1.21–1.52 (median 0.74×) | 11.76 → 11.22 (−5 %) | +3 % |
+| fixtures/beamer-v3/tikz-overlays | 1.49 → 1.54 | 0.98–2.22 → 0.99–2.24 (median 1.01×) | 26.63 → 27.25 (+2 %) | +5 % |
+
+The seven fixtures are every one under fixtures/ that uses TikZ, pgfplots or tikz-cd; all build here
+(framed-tikz-theorems with framed.sty, which TeX Live here lacks, added to `TEXINPUTS`). Spans off
+is off for `tikzcd` too. An edit
+inside a picture costs most at its first keys, which are recorded (the free three); from the
+fourth it is within −35 % to +6 %. The fixtures' pictures gain little: pv-alpha's is abandoned at
+every key (`Command`: `\font`, a font loaded inside it) and then `Doomed`; its later keys cost
+1–8 % more, in the incremental host's state comparison (`incr::free_cells`, `statediff::words`),
+not in BOX-MEMO (a belief from one profile of one key, not traced further). CPU time (the same
+runs without callgrind, two at once on the shared cores) follows the instructions outside a
+picture (pgfplots later keys 645 → 291 ms median, TikZ 907 → 411 ms); inside a picture it is
+noisy: two paired runs of the pgfplots document gave 4 022 → 3 621 and 3 748 → 3 812 ms for the
+4th–10th letters.
+
+Memory (peak RSS of the host, `VmHWM`, after the whole run; BOX-MEMO's store bytes and entries at
+its end):
+
+| Document | outside: RSS, store | inside: RSS, store |
+|---|---|---|
+| pgfplots (scratch) | 129 → 131 MB; 3.2 → 1.6 MB (726 → 4 entries) | 144 → 167 MB; 4.9 → 5.9 MB |
+| TikZ, own lines (scratch) | 142 → 129 MB; 14.1 → 1.9 MB | 177 → 225 MB; 31.7 → 25.4 MB |
+| TikZ, one line in `center` (scratch) | 145 → 127 MB; 14.1 → 1.9 MB | 176 → 237 MB; 31.7 → 25.4 MB |
+| tikz-cd (scratch) | 108 → 104 MB; 3.9 → 0.7 MB | 114 → 116 MB; 5.1 → 3.4 MB |
+| the seven fixtures | within +2 MB, except tikzcd-shaded-notes 124 → 115 MB | within +4 MB; store within +0.3 MB, or smaller |
+
+Editing inside a TikZ picture raises the peak RSS by 48–61 MB (of 177) though the store is smaller:
+the recordings' working memory, not what is kept (a belief; not traced).
+
+Correctness: verification mode (`FLASHTEX_BOXMEMO=verify`, `VERIFY_FAIL=1`, `--check`: each PDF
+compared with a scratch compile) on all of the runs above, eight letters inside: 0 PDF
+differences, 0 verification differences (35–26 633 calls verified a run). With
+`FLASHTEX_BOXMEMO_FULL_VERIFY_HOST=1` (whole state, four letters inside, one key outside) on the
+pgfplots and TikZ documents, tikz-cd, tikz-libraries, the notes, pv-alpha, framed and overlays:
+15–20 084 calls verified a run, 0 differences.
+
+So `tikzpicture` is on by default: later keys gain on picture-heavy documents (1.2–2.1× fewer
+instructions), an edit inside a picture costs at most a few percent from its fourth key, and the
+first key costs at most 1.48×. On the real fixtures measured here it gains little and costs up to
+a few percent; `FLASHTEX_BOXMEMO_SPANS=tikzcd` restores the former default.
 
 ## 20. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
 

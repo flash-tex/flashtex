@@ -3254,6 +3254,10 @@ struct CompileBase {
     /// Name, hash, and the bytes (`ReadLog::keep_content`).
     read: Vec<(String, [u64; 2], KeptBytes)>,
     created: Vec<String>,
+    /// The files another program wrote since, taken up as they are
+    /// (`take_up`), by `out_key`, with their signature then: not read again
+    /// while it holds.
+    taken_up: Vec<(String, Option<StatSig>)>,
 }
 
 impl CompileBase {
@@ -3271,7 +3275,63 @@ impl CompileBase {
             .into_iter()
             .filter(|k| !read_keys.contains(k))
             .collect();
-        CompileBase { read, created }
+        CompileBase {
+            read,
+            created,
+            taken_up: vec![],
+        }
+    }
+
+    /// Output file `k` (an `out_key`), which another program has written
+    /// since the engine last did (`system::written_by_other`): the directory
+    /// a run from scratch starts from has it as it is now, so that is what
+    /// the last complete compile's view of it becomes (read once, while its
+    /// signature holds).
+    fn take_up(&mut self, k: &str) {
+        let held = |p: &str| system::out_key(p) == k;
+        if !self.read.iter().any(|(p, ..)| held(p)) && !self.created.iter().any(|p| held(p)) {
+            return;
+        }
+        let sig = StatSig::of(k);
+        if self
+            .taken_up
+            .iter()
+            .any(|(p, s)| p == k && s.zip(sig).is_some_and(|(a, b)| a.same_fields(&b)))
+        {
+            return;
+        }
+        let Ok(bytes) = std::fs::read(k) else {
+            return;
+        };
+        let bytes = Some(std::sync::Arc::new(bytes));
+        let mut found = false;
+        for (p, hash, c) in self.read.iter_mut().filter(|(p, ..)| held(p)) {
+            system::file_trace(|| format!("compile base {p}: taken up as it is"));
+            (*hash, *c, found) = ([0, 0], bytes.clone(), true);
+        }
+        if !found {
+            self.created.retain(|p| !held(p));
+            self.read.push((k.to_string(), [0, 0], bytes));
+        }
+        self.taken_up.retain(|(p, _)| p != k);
+        self.taken_up.push((k.to_string(), sig));
+    }
+
+    /// The files the stopped run `j` read before writing them that the
+    /// compile's first pass wrote: what `j` read is that pass's output,
+    /// whether or not `j` had opened them for output yet (`own_outputs`).
+    fn rewritten(&self, j: &ReadLog) -> Vec<String> {
+        let ours = |p: &str| {
+            let k = system::out_key(p);
+            self.created.contains(&k) || self.read.iter().any(|(q, ..)| system::out_key(q) == k)
+        };
+        let mut v: Vec<String> = vec![];
+        for f in j.files.iter().filter(|f| !f.written_before) {
+            if !v.contains(&f.path) && ours(&f.path) {
+                v.push(f.path.clone());
+            }
+        }
+        v
     }
 
     /// The files of `fixed` (taken as the kept run `j` read them) that the
@@ -3461,6 +3521,12 @@ fn reread_same(
 /// engine's own output.
 fn put_back<'a>(bs: impl Iterator<Item = &'a Baseline>) -> Result<(), String> {
     for b in bs {
+        // (not over another program's file: `Session::take_up_outside_writes`
+        // dropped those it found before the pass)
+        if let Some(why) = system::written_by_other(&b.path) {
+            system::file_trace(|| format!("not put back: {why}"));
+            continue;
+        }
         let Some(bytes) = &b.bytes else {
             system::file_trace(|| format!("put back {}: removed", b.path));
             match std::fs::remove_file(&b.path) {
@@ -6356,7 +6422,15 @@ impl Session {
         self.journal = system::record_reads_into(None);
         if let Some(j) = &self.journal {
             self.lookup_dirs = j.dirs.clone();
-            self.fixed_inputs = with_carry(own_outputs(j), &obs.fixed_carry);
+            // (a later pass from the format took no fixed inputs, and may
+            // have stopped before it opened a file its compile rewrites:
+            // an index read at the start and written at the end holds the
+            // first pass's output, `CompileBase::rewritten`)
+            let mut own = with_carry(own_outputs(j), &obs.fixed_carry);
+            if let Some(b) = &self.compile_base {
+                own = with_carry(own, &b.rewritten(j));
+            }
+            self.fixed_inputs = own;
             self.fixed_created = with_carry(created_outputs(j), &obs.created_carry);
         }
         let g = self.g.as_mut().unwrap();
@@ -6841,6 +6915,57 @@ impl Session {
         Ok(rep)
     }
 
+    /// Before a pass: the output files another program has written since
+    /// the engine last wrote them (`system::written_by_other`: the user's
+    /// `.toc`, written by hand while a compile was stopped) are inputs as
+    /// they are now, as for a run from scratch on the directory. They are
+    /// not put back as an earlier run left them (`baseline`), nor taken as
+    /// a run read them (`fixed_inputs`, `fixed_created`, `base_redo`,
+    /// `base_force`), so that `changes` finds them changed and the pass
+    /// restarts before their reads; and the last complete compile's view of
+    /// them (`compile_base`) is what they hold now. Only the files those
+    /// name are looked at, by their metadata (none on most keys: the lists
+    /// are empty, or hold the few files the run rewrites); one is read only
+    /// when another program wrote it and `compile_base` holds it.
+    fn take_up_outside_writes(&mut self) {
+        let mut keys: Vec<String> = vec![];
+        {
+            let mut add = |p: &str| {
+                let k = system::out_key(p);
+                if !keys.contains(&k) {
+                    keys.push(k);
+                }
+            };
+            self.baseline.iter().for_each(|b| add(&b.path));
+            self.fixed_inputs.iter().for_each(|p| add(p));
+            self.fixed_created.iter().for_each(|p| add(p));
+            self.base_redo.iter().for_each(|(p, _)| add(p));
+            self.base_force.iter().for_each(|(p, _)| add(p));
+            if let Some(b) = &self.compile_base {
+                b.read.iter().for_each(|(p, ..)| add(p));
+                b.created.iter().for_each(|p| add(p));
+            }
+        }
+        keys.retain(|k| system::written_by_other(k).is_some());
+        if keys.is_empty() {
+            return;
+        }
+        if self.opts.debug {
+            eprintln!("[incr] written by another program, read as they are: {keys:?}");
+        }
+        let theirs = |p: &str| keys.contains(&system::out_key(p));
+        self.baseline.retain(|b| !theirs(&b.path));
+        self.fixed_inputs.retain(|p| !theirs(p));
+        self.fixed_created.retain(|p| !theirs(p));
+        self.base_redo.retain(|(p, _)| !theirs(p));
+        self.base_force.retain(|(p, _)| !theirs(p));
+        if let Some(b) = self.compile_base.as_mut() {
+            for k in &keys {
+                b.take_up(k);
+            }
+        }
+    }
+
     /// Before a compile's second pass: what its first pass found of the
     /// files the passes rewrite (`CompileBase`), which a stopped later pass
     /// does not see (`base_force`).
@@ -7308,6 +7433,7 @@ impl Session {
 
     fn compile_pass_once(&mut self, t0: Instant, stop_at: Option<usize>) -> Result<Report, String> {
         system::file_trace(|| format!("pass {}", self.pass));
+        self.take_up_outside_writes();
         self.before_pass = self
             .g
             .as_mut()
@@ -9291,7 +9417,8 @@ impl Session {
         system::forget_removed();
         if let Some(j) = &self.journal {
             for p in &fixed {
-                if force.iter().any(|(q, _)| q == p) {
+                // (not over another program's file: `take_up_outside_writes`)
+                if force.iter().any(|(q, _)| q == p) || system::written_by_other(p).is_some() {
                     continue;
                 }
                 if let Some(c) = j
@@ -9307,6 +9434,10 @@ impl Session {
         }
         let gone = made.into_iter().map(|p| (p, None));
         for (p, c) in force.into_iter().chain(gone) {
+            if let Some(why) = system::written_by_other(&p) {
+                system::file_trace(|| format!("force {p}: left, {why}"));
+                continue;
+            }
             match c {
                 Some(c) => {
                     std::fs::write(&p, c.as_slice()).map_err(|e| format!("{p}: {e}"))?;
@@ -9584,6 +9715,12 @@ impl Session {
                 .filter(|b| b.at >= rec.opens && !system::opened_before(rec.opens, &b.path)),
         )?;
         for (p, c) in &fixed_writes {
+            // (not over another program's file, nor removing it:
+            // `take_up_outside_writes`)
+            if let Some(why) = system::written_by_other(p) {
+                system::file_trace(|| format!("fixed {p}: left, {why}"));
+                continue;
+            }
             let Some(c) = c else {
                 // (a file the run it stands for found missing, `base_force`,
                 // `created_before`)
