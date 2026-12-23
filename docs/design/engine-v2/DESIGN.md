@@ -670,7 +670,7 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   change on the same document: 8 keys 150 ms apart, page 887 in 37 ms to 624 ms (p50
   238 ms); the final PDF and `.aux`, `.toc`, `.idx`, `.ind` match those of main's
   engine on the same keys byte for byte (the PDF's `/ID`, which hashes the output path,
-  aside). Socket host: on. `iserve`: `FLASHTEX_PROVISIONAL=1`. **Open:** the tools' follow-up
+  aside). Socket host: on. `iserve`: `FLASHTEX_PROVISIONAL=1`. **Was open, now built (below):** the tools' follow-up
   pass after a first open (its `.aux` appeared, so it restarts at S₀) is not abandoned
   for an edit typed while it runs: the host log shows each late key continuing it
   (`Some(false)`), so the edit waits for that pass to reach the edited page. The app's
@@ -682,22 +682,20 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   that cannot converge): keeping them holds two runs' undo logs, 2 × 807 MB on a
   1,072-page book. The next step needs a cheaper hold, such as only the checkpoints near
   the pages on screen.
-  Plan for that hold (lane COLD-TYPE, not built yet):
-  1. In `compile_pass_once`'s restore, a `no_tests` pass takes `g.restore(r)` instead of
-     `restore_discard`, then at once `g.retain_pending` keeps only the old run's
-     checkpoints within a few pages of the viewport and of the last edit (plus the pinned
-     ones `thin_pending` keeps). The cap is not a checkpoint count: `Arena::retain_branch`
-     merges the logs of the checkpoints it drops, never drops them, so a kept checkpoint
-     at page 887 holds every chunk the old run changed between `r` and page 887 (the
-     distinct chunks, not the 807 MB of per-page logs). That size is what to measure first
-     (`[incr] ... MB of logs`, the memory peak of the open on Infinite Descent ×2); if it is
-     near the word space's size, a hold needs a snapshot of the kept state instead.
-  2. Such a pass keeps `guard_every_output(true)`, since it still cannot converge; abandoning
-     it (`abandon_paused`) must put those guarded outputs back as `settle_paused` does, then
-     reattach the thinned branch; `can_abandon` then accepts it.
-  3. Proof: the host test with keys during the follow-up (`dl3-keys --open-once --delay-ms
-     1500` at the host level), the app gate on a fresh cache, the memory peak before and
-     after, and sound-first/sound-d sweeps with `FLASHTEX_PROVISIONAL=1`.
+  **Built (2026-12-22):** a pass from the anchor that runs no convergence tests (the tools'
+  follow-up after a first open, or a user's compile's first pass outside S₁) keeps the old run
+  as a pending branch while its logs fit a quarter of the undo budget (`HOLD_SHARE`). Over that
+  it keeps only the checkpoints within three pages of the pages on screen and the last edit, the
+  pinned ones, and one every N pages, with N doubling until the branch fits. If it still does not
+  fit, or another program changed an output the old run opened later, it keeps nothing, as
+  before. The held run is never a convergence target. An edit during the pass abandons it: the
+  guarded outputs are put back and a provisional pass starts at the edit. The pass's end frees the
+  branch. The first compile's own second pass keeps nothing (it would cost 135 MB on 900 pages for
+  no edit). `paused_how` reports "settled" whenever abandoning fell back to settling. Measured
+  (Linux, `dl3-keys --open-once`, an index in each document): the edited page during the
+  follow-up 2.5–2.7 s → 41–95 ms on 1,000 pages, 0.6–1.1 s → 35–91 ms on 300; the open's time
+  unchanged; its peak memory +85 MB on 1,000 pages, +10 MB on 300. Host test:
+  `a_key_during_the_tools_follow_up_abandons_it_and_gets_its_page_first`.
 - **Page-count shifts:** an edit that adds a page changes `\c@page` for the rest of
   the document, so the state never converges. That common case is handled by viewport
   first, not by convergence.
