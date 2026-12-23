@@ -33,14 +33,15 @@
 %   the names printed (|print_cs|, |sprint_cs|: \.{\\string}, \.{\\meaning},
 %   \.{\\detokenize}), and |prepare_mag|; src/boxmemo.rs abandons the recording at anything
 %   outside its model. While a recording is in progress, the tokens that
-%   changes/throughput.ch reads in place ([4] skipped conditional text, [5]
-%   a delimited argument, [6] a group, [7] a definition's body) are read
-%   so only where |flashtex_bm_quiet| says |flashtex_bm_next| would have
-%   nothing to do for them (a character, or a control sequence whose
-%   meaning the key already holds, at the body's level or above); every
-%   other token goes through |get_next| as before those changes, so that
-%   |flashtex_bm_next| sees each control sequence that matters ([10] tests
-%   |bm_rec_on| itself and reads none in place).
+%   changes/throughput.ch reads in place ([5] a delimited argument, [6] a
+%   group, [7] a definition's body) are read so only where
+%   |flashtex_bm_quiet| says |flashtex_bm_next| would have nothing to do
+%   for them (a character, or a control sequence whose meaning the key
+%   already holds, at the body's level or above); every other token goes
+%   through |get_next| as before those changes, so that |flashtex_bm_next|
+%   sees each control sequence that matters. [4] (skipped conditional
+%   text) reads none in place during a recording, and [10] tests
+%   |bm_rec_on| itself.
 %   A control sequence |get_next| delivers to a caller that looks only at
 %   the token (|intr_weak|, |matching|, |skipping|) is keyed by whether it
 %   is \.{\\outer}, a \.\# or an alignment tab, or an \.{\\if} or \.{\\fi}
@@ -284,12 +285,13 @@ exit:scanner_status:=save_scanner_status; warning_index:=save_warning_index;
 @z
 
 @x changes/throughput.ch [5] - a recording reads in place only the tokens |flashtex_bm_next| would let pass
-      if loc=null then goto continue;
-      tt:=info(loc);
+  begin if not intr_rec_on then if not write_noexpanding then
+    begin d:=info(r);
 @y
-      if loc=null then goto continue;
-      tt:=info(loc);
-      if bm_rec_on then if not flashtex_bm_quiet(tt) then goto continue;
+  begin if not intr_rec_on then if not write_noexpanding then if bm_rec_on then
+    @<Read in place the tokens of a delimited argument that |flashtex_bm_quiet| passes@>;
+  if not intr_rec_on then if not write_noexpanding then
+    begin d:=info(r);
 @z
 
 @x changes/throughput.ch [6] - ... and of a group
@@ -297,8 +299,9 @@ exit:scanner_status:=save_scanner_status; warning_index:=save_warning_index;
     if not wn then
     begin ft:=info(loc);
 @y
-  if state=token_list then if loc<>null then if not intr_rec_on then
-    if not wn then if not bm_rec_on or flashtex_bm_quiet(info(loc)) then
+  if state=token_list then if loc<>null then if not(intr_rec_on or bm_rec_on)or
+      ((not intr_rec_on)and flashtex_bm_quiet(info(loc))) then
+    if not wn then
     begin ft:=info(loc);
 @z
 
@@ -358,21 +361,22 @@ else  begin scan_register_num; cur_val_level:=m-mem_bot;
 @z
 
 @x changes/throughput.ch [7] - ... and of a body
-        if loc=null then goto done3;
-        tt:=info(loc);
+  else begin if not intr_rec_on then if not write_noexpanding then
+      loop@+  begin if state<>token_list then goto done3;
 @y
-        if loc=null then goto done3;
-        tt:=info(loc);
-        if bm_rec_on then if not flashtex_bm_quiet(tt) then goto done3;
+  else begin if not intr_rec_on then if not write_noexpanding then if bm_rec_on then
+      @<Read in place the tokens of a body that |flashtex_bm_quiet| passes@>;
+    if not intr_rec_on then if not write_noexpanding then
+      loop@+  begin if state<>token_list then goto done3;
 @z
 
-@x changes/throughput.ch [4] - ... and of the skipped text of a conditional
+@x changes/throughput.ch [4] - ... and the skipped text of a conditional
   if state=token_list then if loc<>null then if not intr_rec_on then
     if not wn then
     begin t:=info(loc);
 @y
-  if state=token_list then if loc<>null then if not intr_rec_on then
-    if not wn then if not bm_rec_on or flashtex_bm_quiet(info(loc)) then
+  if state=token_list then if loc<>null then if not(intr_rec_on or bm_rec_on) then
+    if not wn then
     begin t:=info(loc);
 @z
 
@@ -777,6 +781,82 @@ restore keeps them; the guard checks every value they depend on.
 bm_rec_on:=false; bm_at_switch:=false; bm_font_version:=0; bm_hyph_version:=0;
 bm_span_cs:=0;
 bm_on:=flashtex_bm_enabled;
+
+@ During a recording, changes/throughput.ch's loop [5] reads in place only
+the tokens for which |flashtex_bm_next| would have nothing to do once
+|get_next| had read them; at any other token it goes on as it does at a
+token it does not read in place. (A copy of that loop, so that the one
+outside a recording is as it was.)
+
+@<Read in place the tokens of a delimited argument that |flashtex_bm_quiet| passes@>=
+begin d:=info(r);
+  loop@+  begin if state<>token_list then goto continue;
+    if loc=null then goto continue;
+    tt:=info(loc);
+    if not flashtex_bm_quiet(tt) then goto continue;
+    if tt>=cs_token_flag then
+      begin c:=eq_type(tt-cs_token_flag);
+      if c>=outer_call then goto continue;
+      if (c<=car_ret)and(c>=tab_mark)and(align_state=0) then goto continue;
+      if (tt=d)or(tt=par_token) then
+        begin cur_cs:=tt-cs_token_flag; loc:=link(loc); cur_cmd:=c;
+        cur_chr:=equiv(cur_cs);
+        if rs_on then if not rs_seen[cur_cs] then flashtex_cs_read(cur_cs);
+        cur_tok:=tt; goto found1;
+        end;
+      loc:=link(loc);
+      if rs_on then if not rs_seen[tt-cs_token_flag] then
+        flashtex_cs_read(tt-cs_token_flag);
+      end
+    else  begin c:=tt div @'400;
+      if c=out_param then goto continue;
+      if (c=tab_mark)and(align_state=0) then goto continue;
+      if (tt=d)or(tt<right_brace_limit) then
+        begin cur_cs:=0; loc:=link(loc); cur_cmd:=c; cur_chr:=tt mod @'400;
+        if c=left_brace then incr(align_state)
+        else if c=right_brace then decr(align_state);
+        cur_tok:=tt; goto found1;
+        end;
+      loc:=link(loc);
+      end;
+    fast_store_new_token(tt); incr(m);
+    end;
+end
+
+@ The same for loop [7].
+
+@<Read in place the tokens of a body that |flashtex_bm_quiet| passes@>=
+  loop@+  begin if state<>token_list then goto done3;
+    if loc=null then goto done3;
+    tt:=info(loc);
+    if not flashtex_bm_quiet(tt) then goto done3;
+    if tt>=cs_token_flag then
+      begin c:=eq_type(tt-cs_token_flag);
+      if c>=outer_call then goto done3;
+      if (c<=car_ret)and(c>=tab_mark)and(align_state=0) then goto done3;
+      if c=mac_param then
+        begin cur_cs:=tt-cs_token_flag; loc:=link(loc); cur_cmd:=c;
+        cur_chr:=equiv(cur_cs);
+        if rs_on then if not rs_seen[cur_cs] then flashtex_cs_read(cur_cs);
+        cur_tok:=tt; goto found1;
+        end;
+      loc:=link(loc);
+      if rs_on then if not rs_seen[tt-cs_token_flag] then
+        flashtex_cs_read(tt-cs_token_flag);
+      end
+    else  begin c:=tt div @'400;
+      if c=out_param then goto done3;
+      if (c=tab_mark)and(align_state=0) then goto done3;
+      if (tt<right_brace_limit)or(c=mac_param) then
+        begin cur_cs:=0; loc:=link(loc); cur_cmd:=c; cur_chr:=tt mod @'400;
+        if c=left_brace then incr(align_state)
+        else if c=right_brace then decr(align_state);
+        cur_tok:=tt; goto found1;
+        end;
+      loc:=link(loc);
+      end;
+    fast_store_new_token(tt);
+    end
 
 @ @<Declare the routines of pdf\TeX's C parts@>=
 function flashtex_bm_enabled:boolean; external;

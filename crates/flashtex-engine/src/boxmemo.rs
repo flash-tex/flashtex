@@ -438,21 +438,31 @@ impl LocSet {
         }
     }
 
+    #[inline]
     fn insert(&mut self, p: i32) {
         if self.bits.is_empty() {
             self.list.push(p);
-            if self.list.len() < Self::LIST {
-                return;
-            }
-            self.bits = vec![0; (k::eqtb_top as usize + 1).div_ceil(64)];
-            for p in std::mem::take(&mut self.list) {
-                self.insert(p);
+            if self.list.len() >= Self::LIST {
+                self.to_bits();
             }
             return;
         }
+        self.set(p);
+    }
+
+    #[inline]
+    fn set(&mut self, p: i32) {
         match self.bits.get_mut((p as u32 as usize) >> 6) {
             Some(w) if p >= 0 => *w |= 1 << (p & 63),
             _ => self.other.push(p),
+        }
+    }
+
+    #[cold]
+    fn to_bits(&mut self) {
+        self.bits = vec![0; (k::eqtb_top as usize + 1).div_ceil(64)];
+        for p in std::mem::take(&mut self.list) {
+            self.set(p);
         }
     }
 
@@ -5303,8 +5313,10 @@ impl Globals {
     /// `get_next` had read it (`cur_cs` its control sequence or 0,
     /// `cur_cmd` its `eq_type`, the token list still the current level):
     /// changes/throughput.ch's loops that read a token list's tokens in
-    /// place ([4] [5] [6] [7]) read it so during a recording too, and give
-    /// every other token to `get_next` (changes/boxmemo.ch).
+    /// place ([5] [6] [7]) read it so during a recording too, and give
+    /// every other token to `get_next` (changes/boxmemo.ch; [5] and [7]
+    /// run a copy of their loop during a recording, so that the one
+    /// outside it is as it was).
     #[inline(always)]
     pub fn flashtex_bm_quiet(&self, t: i32) -> bool {
         let f = &self.host.bm;
