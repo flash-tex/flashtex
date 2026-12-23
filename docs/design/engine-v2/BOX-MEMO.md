@@ -2450,7 +2450,7 @@ four: 0 verification differences in 6,433, 14,371, 488 and 782 entries verified.
   850 changed lines in the log every replay is made from. Left out for that. (A first version counted
   `MAX_LOG_BYTES` on the log taken: a pgfplots axis given up at the bound ran to its end and was
   refused there, `GlobalBoxHole`, for 15 span replays instead of 42 and 8% more instructions on a
-  revert. Kept on branch `claude/engine-memory-span-log`.)
+  revert.)
 - Filtering the convergence test's word list in place, and making the state diff's words with their
   count: with and without them, the heap's peak and the test's own peak were the same to 0.1 MB.
 - Packing the diagnostics' def sites: 12.5% of their table, not worth the change.
