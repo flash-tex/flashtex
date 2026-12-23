@@ -1926,3 +1926,383 @@ Two and two make \py{2+2}.
     assert!(cy.events("skip").is_empty(), "{cy:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// `makeglossaries main` as latexmk's `glossaries_latexmkrc` runs it, in a
+/// directory of its own holding a copy of `names` from the output
+/// directory: the files in `made`, as TeX Live's makeglossaries makes them.
+fn makeglossaries_by_hand(bin: &Path, out: &Path, names: &[&str], made: &[&str]) -> Vec<Vec<u8>> {
+    let d = common::fresh_dir("flashtex-tools-glshand");
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    for n in names {
+        if out.join(n).is_file() {
+            std::fs::copy(out.join(n), d.join(n)).unwrap();
+        }
+    }
+    let st = Command::new(bin.join("makeglossaries"))
+        .arg("main")
+        .current_dir(&d)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st.success(), "makeglossaries by hand: {st}");
+    let v = made
+        .iter()
+        .map(|m| std::fs::read(d.join(m)).unwrap_or_else(|e| panic!("{m}: {e}")))
+        .collect();
+    let _ = std::fs::remove_dir_all(&d);
+    v
+}
+
+const GLS_DOC: &str = r"\documentclass{article}
+\usepackage[acronym]{glossaries}
+\newglossary[nlg]{notation}{not}{ntn}{Notation}
+\newglossary[slg]{symbols}{sym}{sbl}{Symbols}
+\makeglossaries
+\newglossaryentry{tex}{name=TeX,description={a typesetting program}}
+\newglossaryentry{latex}{name=LaTeX,description={a macro package}}
+\newglossaryentry{pi}{type=notation,name={$\pi$},sort=pi,description={a circle's ratio}}
+\newacronym{pdf}{PDF}{Portable Document Format}
+\newacronym{gpu}{GPU}{Graphics Processing Unit}
+\begin{document}
+\Gls{tex} writes a \gls{pdf}; \gls[format=textbf]{tex} and \gls{latex} too, and \gls{pi}.
+\newpage
+Again \gls{tex} and \glspl{gpu}.
+\printglossaries
+\end{document}
+";
+
+/// What [`GLS_DOC`]'s glossaries read and make.
+const GLS_FILES: [&str; 6] = [
+    "main.aux", "main.ist", "main.glo", "main.acn", "main.ntn", "main.sbl",
+];
+const GLS_MADE: [&str; 8] = [
+    "main.gls", "main.acr", "main.not", "main.sym", "main.glg", "main.alg", "main.nlg", "main.slg",
+];
+
+/// makeglossaries' work is the host's own (#2704): makeindex, in-process,
+/// once per glossary the `.aux` declares (here the main one, the acronyms,
+/// a `notation` glossary and an empty `symbols` one), with the style the
+/// package wrote, as TeX Live's makeglossaries 4.53 runs it, its repair of
+/// clashing formats included, so no Perl and no TeX Live program is needed
+/// (the host runs with TeX Live's directory alone on `PATH`, where its
+/// makeglossaries cannot find Perl). Every glossary and transcript is
+/// byte-identical to what makeglossaries makes from the final run's files.
+/// A keystroke in an entry's description or in the text runs nothing; a new
+/// use of an entry runs it again; an undefined entry and removing
+/// `\makeglossaries` run nothing and settle.
+#[test]
+fn glossaries_are_made_in_process_as_makeglossaries_makes_them() {
+    let Some(bin) = tex_bin().filter(|b| b.join("makeglossaries").is_file()) else {
+        eprintln!("skipped: no TeX Live with makeglossaries");
+        return;
+    };
+    let path = bin.display().to_string();
+    let host = start_host_env("glsip", &[], &[("PATH", &path)]);
+    let d = scratch("glsip");
+    let out = d.join("out");
+    let mut text = GLS_DOC.to_string();
+    std::fs::write(d.join("main.tex"), &text).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    assert_eq!(
+        c.hello
+            .get("texmf")
+            .and_then(|t| t.get("tools"))
+            .and_then(|t| t.str_field("makeglossaries")),
+        Some("built-in"),
+        "{:?}",
+        c.hello
+    );
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let runs = cy.events("run");
+    assert_eq!(runs.len(), 1, "{cy:?}");
+    assert_eq!(runs[0].str_field("tool"), Some("makeglossaries"));
+    let dones = cy.events("done");
+    assert_eq!(dones[0].str_field("status"), Some("ok"), "{cy:?}");
+    assert_eq!(dones[0].get("changed").and_then(Json::as_bool), Some(true));
+    assert_eq!(cy.dones.last().unwrap().str_field("cause"), Some("tools"));
+    let same_as_by_hand = |what: &str| {
+        let want = makeglossaries_by_hand(&bin, &out, &GLS_FILES, &GLS_MADE);
+        for (m, w) in GLS_MADE.iter().zip(want) {
+            let have = std::fs::read(out.join(m)).unwrap_or_default();
+            assert_eq!(
+                String::from_utf8_lossy(&have),
+                String::from_utf8_lossy(&w),
+                "{what}: {m}"
+            );
+        }
+    };
+    same_as_by_hand("first compile");
+    let gls = String::from_utf8(std::fs::read(out.join("main.gls")).unwrap()).unwrap();
+    // the clash of \gls and \gls[format=textbf] on page 1, repaired
+    assert!(gls.contains("\\textbf{1}"), "{gls}");
+    assert!(
+        std::fs::read(out.join("main.not")).is_ok_and(|n| n.windows(9).any(|w| w == b"glossentr"))
+    );
+    assert_eq!(std::fs::read(out.join("main.sym")).unwrap(), b"\\null\n");
+    let mut id = 1;
+    let mut edit = |c: &mut Client, text: &mut String, at: &str, delete: usize, insert: &str| {
+        id += 1;
+        let e = Edit {
+            path: "main.tex".into(),
+            offset: text.find(at).unwrap_or_else(|| panic!("{at}")) as u64,
+            delete: delete as u64,
+            insert: insert.into(),
+        };
+        apply(text, &e);
+        let mut r = req(id, &d, "auto");
+        r.edits = vec![e];
+        cycle(c, &r)
+    };
+    // a keystroke in an entry's description, and one in the text: the
+    // glossaries' input does not change, nothing runs
+    for (at, insert) in [("typesetting program", "fine "), ("Again", "And ")] {
+        let cy = edit(&mut c, &mut text, at, 0, insert);
+        assert!(cy.events("run").is_empty(), "{insert:?}: {cy:?}");
+        assert!(cy.events("skip").is_empty(), "{insert:?}: {cy:?}");
+    }
+    // a new use of an entry: the main glossary's input changed
+    let cy = edit(
+        &mut c,
+        &mut text,
+        "\\printglossaries",
+        0,
+        "Here \\gls{latex}.\n",
+    );
+    assert_eq!(cy.events("run").len(), 1, "{cy:?}");
+    same_as_by_hand("a new use");
+    // an undefined entry (an error in the document): nothing to run
+    let cy = edit(&mut c, &mut text, "\\printglossaries", 0, "\\gls{nosuch}\n");
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let cy = edit(&mut c, &mut text, "\\gls{nosuch}\n", 13, "");
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    same_as_by_hand("undefined entry removed");
+    // without \makeglossaries no glossary is written: nothing runs
+    let cy = edit(&mut c, &mut text, "\\makeglossaries\n", 16, "");
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    assert!(cy.events("skip").is_empty(), "{cy:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// `order=letter` (`\@glsorder{letter}` in the `.aux`): makeglossaries
+/// passes makeindex `-l`.
+#[test]
+fn glossaries_in_letter_order_pass_makeindex_l() {
+    let Some(bin) = tex_bin().filter(|b| b.join("makeglossaries").is_file()) else {
+        eprintln!("skipped: no TeX Live with makeglossaries");
+        return;
+    };
+    let path = bin.display().to_string();
+    let host = start_host_env("glsl", &[], &[("PATH", &path)]);
+    let d = scratch("glsl");
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\usepackage[order=letter]{glossaries}
+\makeglossaries
+\newglossaryentry{sea lion}{name={sea lion},description={an animal}}
+\newglossaryentry{seal}{name={seal},description={another}}
+\begin{document}
+\gls{sea lion}, \gls{seal}.
+\printglossaries
+\end{document}
+",
+    )
+    .unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    assert_eq!(cy.events("run").len(), 1, "{cy:?}");
+    assert_eq!(
+        cy.events("done")[0].str_field("status"),
+        Some("ok"),
+        "{cy:?}"
+    );
+    let out = d.join("out");
+    let want = makeglossaries_by_hand(
+        &bin,
+        &out,
+        &["main.aux", "main.ist", "main.glo"],
+        &["main.gls", "main.glg"],
+    );
+    let gls = std::fs::read(out.join("main.gls")).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&gls),
+        String::from_utf8_lossy(&want[0])
+    );
+    assert_eq!(std::fs::read(out.join("main.glg")).unwrap(), want[1]);
+    // letter order: "seal" before "sea lion"
+    let s = String::from_utf8_lossy(&gls);
+    assert!(
+        s.find("{seal}").unwrap() < s.find("{sea lion}").unwrap(),
+        "{s}"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A document that writes what the glossaries package writes for one entry
+/// used on page 1 (its `.aux` declarations, a style `main.<style>` and
+/// `main.glo`) and reads `main.gls` back. It needs no package, so it runs
+/// where the TeX Live has no glossaries (CI's image).
+fn gls_doc_by_hand(style: &str) -> String {
+    r#"\documentclass{article}
+\makeatletter
+\providecommand\@newglossary[4]{}
+\providecommand\@istfilename[1]{}
+\providecommand\@glsorder[1]{}
+\begin{document}
+\immediate\write\@auxout{\string\@newglossary{main}{glg}{gls}{glo}}
+\immediate\write\@auxout{\string\@istfilename{\jobname.STYLE}}
+\immediate\write\@auxout{\string\@glsorder{word}}
+\makeatother
+\newwrite\gls
+\immediate\openout\gls=\jobname.STYLE
+\immediate\write\gls{keyword "\string\\glossaryentry"}
+\immediate\closeout\gls
+\immediate\openout\gls=\jobname.glo
+\immediate\write\gls{\string\glossaryentry{TeX}{1}}
+\immediate\closeout\gls
+TeX.
+\InputIfFileExists{\jobname.gls}{}{No glossary yet.}
+\end{document}
+"#
+    .replace("STYLE", style)
+}
+
+/// makeglossaries' work done in-process on a document that needs no
+/// glossaries package ([`gls_doc_by_hand`]), with nothing on `PATH` but
+/// TeX Live's own directory: one run, the glossary made and typeset, then
+/// nothing more to run.
+#[test]
+fn a_glossary_is_made_without_the_package_installed() {
+    let Some(bin) = tex_bin() else {
+        eprintln!("skipped: no TeX Live");
+        return;
+    };
+    let path = bin.display().to_string();
+    let host = start_host_env("glshand", &[], &[("PATH", &path)]);
+    let d = scratch("glshand");
+    std::fs::write(d.join("main.tex"), gls_doc_by_hand("ist")).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let runs = cy.events("run");
+    assert_eq!(runs.len(), 1, "{cy:?}");
+    assert_eq!(runs[0].str_field("tool"), Some("makeglossaries"));
+    let dones = cy.events("done");
+    assert_eq!(dones[0].str_field("status"), Some("ok"), "{cy:?}");
+    assert_eq!(cy.dones.last().unwrap().str_field("cause"), Some("tools"));
+    assert_eq!(cy.dones.last().unwrap().str_field("status"), Some("ok"));
+    let gls = std::fs::read_to_string(d.join("out/main.gls")).unwrap();
+    assert!(gls.contains("\\item TeX, 1"), "{gls}");
+    let log = std::fs::read_to_string(d.join("out/main.log")).unwrap();
+    assert!(log.contains("main.gls"), "the glossary is read: {log}");
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// glossaries' `xindy` option and glossaries-extra's `record` option
+/// (bib2gls) need programs FlashTeX does not run: the host says so once
+/// (`TOOL` `skip`), so a missing glossary is not silent.
+#[test]
+fn xindy_and_bib2gls_glossaries_are_said_not_made() {
+    if tex_bin().is_none() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let host = start_host("glsx", &[]);
+    let d = scratch("glsx");
+    std::fs::write(d.join("main.tex"), gls_doc_by_hand("xdy")).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let skips = cy.events("skip");
+    assert_eq!(skips.len(), 1, "{cy:?}");
+    assert_eq!(skips[0].str_field("tool"), Some("makeglossaries"));
+    assert!(skips[0]
+        .str_field("reason")
+        .is_some_and(|r| r.contains("xindy")));
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert!(cy.events("skip").is_empty(), "{cy:?}");
+    // what glossaries-extra's `record` option writes and reads
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\begin{document}
+\makeatletter
+\immediate\write\@auxout{\string\glsxtr@resource{src={terms}}{\jobname}}
+\IfFileExists{\jobname.glstex}{\input{\jobname.glstex}}{No glossary yet.}
+\makeatother
+\end{document}
+",
+    )
+    .unwrap();
+    let cy = cycle(&mut c, &req(3, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let skips = cy.events("skip");
+    assert_eq!(skips.len(), 1, "{cy:?}");
+    assert_eq!(skips[0].str_field("tool"), Some("bib2gls"));
+    assert!(skips[0]
+        .str_field("reason")
+        .is_some_and(|r| r.contains("bib2gls")));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A document with glossaries of its own names only (`nomain`, a
+/// `\newglossary`): latexmk's rule, which knows `.glo` and `.acn`, would
+/// not run makeglossaries; the host does, as the `.aux` declares the
+/// glossary, and what it makes is what makeglossaries makes. With external
+/// tools off it says what it would have run.
+#[test]
+fn a_glossary_of_its_own_name_is_made() {
+    let Some(bin) = tex_bin().filter(|b| b.join("makeglossaries").is_file()) else {
+        eprintln!("skipped: no TeX Live with makeglossaries");
+        return;
+    };
+    let host = start_host("glsown", &[]);
+    let d = scratch("glsown");
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}
+\usepackage[nomain]{glossaries}
+\newglossary[nlg]{notation}{not}{ntn}{Notation}
+\makeglossaries
+\newglossaryentry{pi}{type=notation,name={$\pi$},sort=pi,description={a ratio}}
+\newglossaryentry{e}{type=notation,name={$e$},sort=e,description={a base}}
+\begin{document}
+\gls{pi} and \gls{e}.
+\printglossaries
+\end{document}
+",
+    )
+    .unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "off"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let skips = cy.events("skip");
+    assert_eq!(skips.len(), 1, "{cy:?}");
+    assert_eq!(skips[0].str_field("tool"), Some("makeglossaries"));
+    assert!(skips[0]
+        .str_field("reason")
+        .is_some_and(|r| r.contains("external tools are off")));
+    assert!(!d.join("out/main.not").exists());
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert_eq!(cy.events("run").len(), 1, "{cy:?}");
+    assert_eq!(
+        cy.events("done")[0].str_field("status"),
+        Some("ok"),
+        "{cy:?}"
+    );
+    let out = d.join("out");
+    let want = makeglossaries_by_hand(
+        &bin,
+        &out,
+        &["main.aux", "main.ist", "main.ntn"],
+        &["main.not", "main.nlg"],
+    );
+    assert_eq!(std::fs::read(out.join("main.not")).unwrap(), want[0]);
+    assert_eq!(std::fs::read(out.join("main.nlg")).unwrap(), want[1]);
+    let cy = cycle(&mut c, &req(3, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}

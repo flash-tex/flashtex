@@ -157,6 +157,23 @@ fn page(o: &mut String, tag: &str, p: &Page) {
             Item::Shading { matrix, dict } => {
                 writeln!(o, "sh {matrix} {}", String::from_utf8_lossy(dict))
             }
+            Item::SoftMask { form, matrix } => writeln!(o, "smask {form} {matrix}"),
+            Item::FillPattern {
+                dict,
+                content,
+                color,
+            } => {
+                let _ = write!(
+                    o,
+                    "pat {} {}",
+                    String::from_utf8_lossy(dict),
+                    String::from_utf8_lossy(content)
+                );
+                for c in color {
+                    let _ = write!(o, " {}", b(*c));
+                }
+                writeln!(o)
+            }
             Item::FillAlpha(a) => writeln!(o, "ca {}", b(*a)),
             Item::StrokeAlpha(a) => writeln!(o, "CA {}", b(*a)),
             Item::LineState(s) => {

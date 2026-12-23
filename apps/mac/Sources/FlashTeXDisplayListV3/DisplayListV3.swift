@@ -32,6 +32,21 @@ public enum DL3 {
     public static let formStateAccept = "form-state"
     /// The `HELLO` `accept` entry for SHADING items (§4.8).
     public static let shadingCapability = "shading"
+    /// The `HELLO` `accept` entry for FILL_ALPHA and STROKE_ALPHA alone
+    /// (§11.3): an ExtGState's `ca` and `CA` (pgf's opacity).
+    public static let alphaCapability = "alpha"
+    /// The `HELLO` `accept` entry for SOFT_MASK (§4.10): a luminosity
+    /// `/SMask` (pgf's fadings, beamer's shadows).
+    public static let softMaskCapability = "soft-mask"
+    /// The `HELLO` `accept` entry for FILL_PATTERN (§4.11): a fill in a
+    /// tiling pattern (pgf's `pattern=`).
+    public static let patternCapability = "pattern"
+    /// The `HELLO` `accept` entry for LINE_STATE (§11.4): the pen stroked
+    /// glyphs are drawn with (pdfrender's outlined text, bookcover's titles).
+    public static let lineStateCapability = "line-state"
+    /// The `HELLO` `accept` entry for FILL_PATTERN of a shading pattern
+    /// (§4.11): pgfplots' `shader=interp` meshes.
+    public static let shadingPatternCapability = "shading-pattern"
     /// The host capability (`HELLO.capabilities`) for `TRIM`: the client
     /// sends TRIM only to a host that lists it.
     public static let trimCapability = "trim-v1"
@@ -168,10 +183,31 @@ public enum DL3Item: Equatable, Sendable {
     /// Paint the clip with the PDF shading `dict` (its dictionary as the
     /// PDF has it) under matrix `matrix` (§4.8, `accept` `shading`).
     case shading(matrix: UInt32, dict: [UInt8])
+    /// The constant alpha of what is filled (`ca`) or stroked (`CA`) from
+    /// here on, graphics state as the colours are (§11.3, `accept` `alpha`).
+    case fillAlpha(Double)
+    case strokeAlpha(Double)
+    /// From here on, what is painted is masked by the luminosity of FORM
+    /// `form` drawn under matrix `matrix` on black, clipped to its box
+    /// (§4.10, `accept` `soft-mask`); graphics state.
+    case softMask(form: UInt32, matrix: UInt32)
+    /// From here on, PATHs fill with the tiling pattern whose stream
+    /// dictionary and cell content are `dict` and `content`, as the PDF has
+    /// them, in colour `color` (DeviceGray, DeviceRGB or DeviceCMYK by its
+    /// count; empty for a coloured pattern), in the stream's default space
+    /// (§4.11, `accept` `pattern`); graphics state, as the fill colour.
+    case fillPattern(dict: [UInt8], content: [UInt8], color: [Double])
+    /// From here on, glyphs drawn in text render mode 1 or 2 are stroked
+    /// with this pen, in stream space (§11.4, `accept` `line-state`);
+    /// graphics state. Until one, a new graphics state's pen.
+    case lineState(DL3Stroke)
 }
 
 public struct DL3Stroke: Equatable, Sendable {
     public var width: Double, cap: UInt8, join: UInt8, miter: Double, dash: [Double], phase: Double
+    public init(width: Double, cap: UInt8, join: UInt8, miter: Double, dash: [Double], phase: Double) {
+        self.width = width; self.cap = cap; self.join = join; self.miter = miter; self.dash = dash; self.phase = phase
+    }
 }
 
 public enum DL3Seg: Equatable, Sendable {
@@ -226,6 +262,9 @@ public struct DL3Page: Equatable, Sendable {
     /// The stream draws a form in a state other than a new page's (exact
     /// for a `form-state` client; the host sends it INCOMPLETE to others).
     public static let flagFormState: UInt32 = 8
+    /// A FORM that is a transparency group (bit 6, spec §4.9): composited
+    /// with alphas 1, then painted with the fill alpha where it is drawn.
+    public static let flagGroup: UInt32 = 0x40
 
     public var kind: StreamKind
     /// PAGE: 0-based ship-out index; FORM: the form's id.
@@ -268,6 +307,7 @@ public struct DL3Page: Equatable, Sendable {
     /// is a change to every bitmap and cache keyed by it. (The turn's byte,
     /// 0xF1–0xF3, is never a byte the keys built on it append: 0 or 1.)
     public var shownHash: [UInt8] { quarterTurns == 0 ? hash : hash + [0xF0 | UInt8(quarterTurns)] }
+    public var group: Bool { flags & Self.flagGroup != 0 }
     /// Box width/height in bp.
     public var boxWidth: Double { box[2] - box[0] }
     public var boxHeight: Double { box[3] - box[1] }
@@ -353,7 +393,7 @@ public struct DL3Page: Equatable, Sendable {
             switch it {
             case .path(let n), .clip(let n):
                 if Int(n) >= p.paths.count { throw DL3Error("item names path \(n) of \(p.paths.count)") }
-            case .matrix(let n), .image(_, let n), .form(_, let n), .shading(let n, _):
+            case .matrix(let n), .image(_, let n), .form(_, let n), .shading(let n, _), .softMask(_, let n):
                 if Int(n) > p.matrices.count { throw DL3Error("item names matrix \(n) of \(p.matrices.count)") }
             case .unsupported(let n):
                 if Int(n) >= p.unsupported.count { throw DL3Error("item names unsupported entry \(n)") }
@@ -366,6 +406,16 @@ public struct DL3Page: Equatable, Sendable {
         return p
     }
 
+    /// A path's stroke, or a LINE_STATE (§4.4, §11.4): width, cap, join,
+    /// miter limit, the dashes, the phase.
+    static func decodeStroke(_ d: inout DL3Reader) throws -> DL3Stroke {
+        let width = try d.f64(), cap = try d.u8(), join = try d.u8(), miter = try d.f64()
+        let nd = Int(try d.u16())
+        var dash: [Double] = []
+        for _ in 0 ..< nd { dash.append(try d.f64()) }
+        return DL3Stroke(width: width, cap: cap, join: join, miter: miter, dash: dash, phase: try d.f64())
+    }
+
     static func decodePaths(_ d: inout DL3Reader) throws -> [DL3Path] {
         let n = try d.count(9)
         var out: [DL3Path] = []
@@ -374,13 +424,7 @@ public struct DL3Page: Equatable, Sendable {
             let paint = try d.u8()
             let matrix = try d.u32()
             var stroke: DL3Stroke?
-            if paint & DL3Path.Paint.stroke != 0 {
-                let width = try d.f64(), cap = try d.u8(), join = try d.u8(), miter = try d.f64()
-                let nd = Int(try d.u16())
-                var dash: [Double] = []
-                for _ in 0 ..< nd { dash.append(try d.f64()) }
-                stroke = DL3Stroke(width: width, cap: cap, join: join, miter: miter, dash: dash, phase: try d.f64())
-            }
+            if paint & DL3Path.Paint.stroke != 0 { stroke = try decodeStroke(&d) }
             let ns = try d.count(1)
             var segs: [DL3Seg] = []
             segs.reserveCapacity(ns)
@@ -425,10 +469,22 @@ public struct DL3Page: Equatable, Sendable {
             case 0x0C: out.append(.span(try d.u32()))
             case 0x0D: out.append(.textRender(try d.u8()))
             case 0x0E: out.append(.unsupported(try d.u32()))
+            case 0x11: out.append(.fillAlpha(try d.f64()))
+            case 0x12: out.append(.strokeAlpha(try d.f64()))
+            case 0x15: out.append(.softMask(form: try d.u32(), matrix: try d.u32()))
             case 0x14:
                 let m = try d.u32()
                 let n = Int(try d.u32())
                 out.append(.shading(matrix: m, dict: Array(try d.take(n))))
+            case 0x13: out.append(.lineState(try decodeStroke(&d)))
+            case 0x16:
+                let dict = Array(try d.take(Int(try d.u32())))
+                let content = Array(try d.take(Int(try d.u32())))
+                let n = Int(try d.u8())
+                guard [0, 1, 3, 4].contains(n) else { throw DL3Error("pattern colour with \(n) components") }
+                var v: [Double] = []
+                for _ in 0 ..< n { v.append(try d.f64()) }
+                out.append(.fillPattern(dict: dict, content: content, color: v))
             default: throw DL3Error("unknown item opcode 0x\(String(o, radix: 16))")
             }
         }

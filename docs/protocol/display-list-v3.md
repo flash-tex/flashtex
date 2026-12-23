@@ -141,6 +141,19 @@ length 0, is a corrupt stream: the reader stops (§7).
   happens for a `COMPILE` that allowed tools, which a 3.1 client never sends.
 - **`shading`** (2026-12-12, lane ph-deck): the SHADING item (§4.8),
   sent only to a client that accepts it, so it needs no minor number.
+- **`alpha`** (2026-12-12, lane ph-deck): FILL_ALPHA and STROKE_ALPHA from
+  the LaTeX host (§4.9), for a client that accepts them alone, without the
+  rest of `color-spaces`; no minor number either.
+- **`soft-mask`** (2026-12-12, lane ph-deck): the SOFT_MASK item (§4.10),
+  for a client that accepts it; no minor number.
+- **`pattern`** (2026-12-13, lane pv-cover): the FILL_PATTERN item
+  (§4.11), for a client that accepts it; no minor number.
+- **`shading-pattern`** (2026-12-13, lane pv-cover): FILL_PATTERN of a
+  shading pattern whose shading is a triangle or patch mesh (pgfplots'
+  `shader=interp`, §4.11), for a client that accepts it; no minor number.
+- **`line-state`** from the LaTeX host (2026-12-13, lane pv-cover): the
+  3.3 LINE_STATE item (§11.4) for a client that accepts it alone, as
+  `alpha` is; no minor number.
 - **`progress-v1`** (2026-10-03): the `PROGRESS` heartbeat (§6.8),
   capability-gated like `diag-v1`, so it needs no minor number: a client
   that does not accept it sees nothing new.
@@ -191,7 +204,8 @@ u32     index        PAGE: 0-based index of the page in the document: the
                      full run
                      FORM: the form's id (pdfTeX's `/Fm<n>` number)
 u32     flags        bit 0 INCOMPLETE, bit 1 NO_GEOMETRY, bit 2 INHERITS,
-                     bit 3 FORM_STATE, bits 4–5 ROTATE (§4.7)
+                     bit 3 FORM_STATE, bits 4–5 ROTATE (§4.7),
+                     bit 6 GROUP (FORM: a transparency group, §4.9)
 i32     width        PAGE: TeX's page width (sp);  FORM: box width (sp)
 i32     height       PAGE: TeX's page height (sp); FORM: height + depth (sp)
 i32[10] counts       \count0 .. \count9 at ship-out (FORM: zeros)
@@ -293,14 +307,17 @@ executes them in order; the state they set is sticky:
 | `0x0E` | UNSUPPORTED | `u32 n` | entry n of `UNSUPPORTED` was skipped here |
 | `0x0F` | FILL_COLOR_CS | `u32 cs, u8 n, f64[n]` | 3.3 (`accept` `color-spaces`): the fill colour in colour space `cs` of `COLORSPACES` (§11.3) |
 | `0x10` | STROKE_COLOR_CS | `u32 cs, u8 n, f64[n]` | 3.3: the same, for stroking |
-| `0x11` | FILL_ALPHA | `f64 a` | 3.3 (`color-spaces`): constant fill alpha, the PDF's `ca` (§11.3) |
-| `0x12` | STROKE_ALPHA | `f64 a` | 3.3 (`color-spaces`): constant stroke alpha, the PDF's `CA` |
+| `0x11` | FILL_ALPHA | `f64 a` | 3.3 (`color-spaces` or `alpha`): constant fill alpha, the PDF's `ca` (§11.3, §4.9) |
+| `0x12` | STROKE_ALPHA | `f64 a` | 3.3 (`color-spaces` or `alpha`): constant stroke alpha, the PDF's `CA` |
 | `0x13` | LINE_STATE | `f64 width, u8 cap, u8 join, f64 miter, u16 k, f64[k] dash, f64 phase` | 3.3 (`accept` `line-state`): the line state stroked glyphs use (text render modes 1 and 2; §11.4) |
 | `0x14` | SHADING | `u32 matrix, u32 len, u8[len] dict` | (`accept` `shading`) paint the clip with a PDF shading, as `sh` does (§4.8) |
+| `0x15` | SOFT_MASK | `u32 form, u32 matrix` | (`accept` `soft-mask`) mask what is painted after it by a FORM's luminosity (§4.10) |
+| `0x16` | FILL_PATTERN | `u32 len, u8[len] dict, u32 len, u8[len] content, u8 n, f64[n] color` | (`accept` `pattern`) PATHs fill with a tiling pattern (§4.11) |
 
 The state at the start of every page and form: fill and stroke colour
 DeviceGray 0 (black), text render mode 0, glyph matrix unset, span 0, the
-clip the whole box; 3.3: fill and stroke alpha 1, the line state of a new
+clip the whole box; 3.3: fill and stroke alpha 1 (a FORM drawn by a
+`FORM` item: the alphas where it is drawn, §4.9), the line state of a new
 PDF graphics state (width 1, butt caps, miter joins, miter limit 10, no
 dash). SAVE/RESTORE scope the colours, the text render mode and the clip,
 as PDF's `q`/`Q` do, and in 3.3 the alphas and the line state; the glyph
@@ -473,8 +490,9 @@ keys it with the forms' hashes too.
 ### 4.7 Flags
 
 - **INCOMPLETE**: the stream used something v3 cannot express; the
-  `UNSUPPORTED` section says what (`gs` — transparency or other extended
-  graphics state, `sh` — a shading SHADING does not carry or a client did
+  `UNSUPPORTED` section says what (`gs` — an extended graphics state the
+  engine could not read, `gs /SMask` and the like — one with a key v3 does
+  not carry (§4.9), `sh` — a shading SHADING does not carry or a client did
   not accept (§4.8), `inline image`, a pattern or separation
   colour space, `Tr 4–7` — text clipping, an XObject that is not pdfTeX's
   `/Im` or `/Fm`, optional content — `/OC … BDC`, whose visibility is the
@@ -536,6 +554,172 @@ the streams it is sent each SHADING is an UNSUPPORTED item for `sh` and the
 stream is INCOMPLETE, as before; the header's `hash` is the full stream's
 (a function of it). A display-list file (`FLASHTEX_DISPLAY_LIST`) carries
 SHADING unless `FLASHTEX_DISPLAY_LIST_ACCEPT` is set and does not list it.
+
+### 4.9 Constant alpha from the LaTeX host (`alpha`)
+
+pgf (TikZ's `opacity`, beamer's transparent overlays) sets a constant alpha
+with `gs`: `/pgf@ca0.5 gs` selects an entry of the ExtGState dictionary the
+stream's resources name. The LaTeX host reads that entry and sends what it
+sets as §11.3's FILL_ALPHA (`ca`) and STROKE_ALPHA (`CA`), before the first
+item that paints with it: a glyph, rule or path with the fill or stroke
+colour, an IMAGE or a SHADING with the fill alpha. They are graphics state:
+SAVE/RESTORE scope them, and a page starts at 1. A FORM starts with the
+alphas where its `FORM` item is drawn, as the PDF's form XObject does
+(pgf draws its shadings as forms under `opacity`): the host tells the
+alphas before the `FORM` item, and a form that sets an alpha tells it,
+even 1. (A SOFT_MASK's FORM starts at 1, §4.10.)
+
+A FORM whose header has GROUP is a transparency group: its `\pdfxform
+attr` gives it `/Group` with `/S /Transparency` (pgf's `transparency
+group`). PDF composites such a form's content, which starts from alphas 1,
+and paints the result with the fill alpha, and under the soft mask, where
+it is drawn (PDF 32000-1 §11.6.6); painting its items with that alpha one by
+one differs wherever they overlap. A client that accepts `alpha` paints a
+GROUP form so: Core Graphics' transparency layer at the fill alpha, begun
+before the box clip, and the FORM inside it from alphas 1.
+
+An IMAGE that is an included PDF page is a form XObject too: with a group
+(§5.2's `group`) it is painted as a GROUP form is; without one, PDF paints
+each of its objects with `ca` or `CA`, which a client drawing the page
+whole cannot do, so such an image under an alpha other than 1 is
+UNSUPPORTED, and so is a FORM that draws one with an alpha it inherits.
+
+Of an ExtGState entry, v3 carries `ca` and `CA`, a luminosity `SMask`
+(§4.10), and the defaults of `Type`, `BM` (`/Normal`, `/Compatible`) and
+`AIS` (`false`). An entry with any other key or value (a blend mode, a line
+width, an alpha soft mask, ...) is UNSUPPORTED `gs /<key>`; an entry the
+host cannot read is `gs`.
+
+pgf writes its ExtGState dictionary as one `\pdfobj` at the end of the
+document (`/ExtGState n 0 R` in every page's resources), after the pages
+that use it. The host keeps the bytes of each raw object pdfTeX writes; a
+page or form shipped before its ExtGState object was written in that run is
+sent as the host can read it then (from the object as an earlier compile
+wrote it, else UNSUPPORTED `gs`), and **sent again when pdfTeX writes the
+object**, if that changes it (§6.4: a page that arrives again replaces the
+earlier one), before `DONE`. A compile stopped before the end of the
+document leaves its pages as first sent.
+
+**Negotiation.** The host lists `alpha` in its `capabilities`. A client
+that draws FILL_ALPHA and STROKE_ALPHA lists `alpha` (or `color-spaces`)
+in its `HELLO` `accept`; one that lists neither never receives the opcodes:
+each is an UNSUPPORTED item for `gs` and the stream is INCOMPLETE; the
+header's `hash` is the full stream's. A display-list file carries them
+unless `FLASHTEX_DISPLAY_LIST_ACCEPT` is set and lists neither.
+
+### 4.10 Soft masks: `SOFT_MASK` (`soft-mask`)
+
+pgf's fadings (TikZ `path fading`, `scope fading`) and beamer's shadowed
+blocks set a soft mask: an ExtGState entry `/SMask << /S /Luminosity /G n 0
+R >>` whose group, object `n`, is a form XObject (`\pdfxform`) that draws a
+grey shading. What is painted after that `gs` is masked by the luminosity
+of the group, drawn in the CTM of the `gs` on black (PDF 11.6.5.2).
+
+| Op | Name | Payload | Meaning |
+|---|---|---|---|
+| `0x15` | SOFT_MASK | `u32 form`, `u32 matrix` | from here on, what is painted is masked by the luminosity of FORM `form` drawn under `matrix` |
+
+SOFT_MASK is graphics state: RESTORE ends it. `form` is the group's FORM
+id (its `/Fm` number, as for `FORM` items), sent before `DONE` like any
+FORM a stream draws (§5); `matrix` the CTM at the `gs`. The FORM starts
+from a new page's state, as at `FORM`: a group that paints with what
+differs there (alpha apart: a group starts at alpha 1) is UNSUPPORTED
+`gs /SMask`. So are a mask set while another is in effect, `/SMask /None`
+under a mask (a client's mask is a clip it cannot widen), a group pdfTeX
+has not written, and an `/S /Alpha` mask or one with `/BC` or `/TR`
+(`gs /SMask /<key>`). The ExtGState is pgf's end-of-document `\pdfobj`
+(§4.9): pages are sent again with their masks when it is written.
+
+**Drawing.** The client draws the FORM into a device-pixel DeviceGray
+bitmap that starts black, under the device transform, `matrix`, and a clip
+to the FORM's box drawn without antialiasing; the bitmap is then a clip
+mask of the page in device space. That is how Core Graphics renders the
+PDF's soft mask (measured on pgf's fadings at 1, 2, 3.25, 4 and 4.25 px/pt).
+A page with a SOFT_MASK is not tiled by translation.
+
+**Negotiation.** The host lists `soft-mask` in its `capabilities`; a client
+that draws SOFT_MASK lists it in its `HELLO` `accept`. One that does not
+gets each as an UNSUPPORTED item for `gs /SMask`, the stream INCOMPLETE,
+the header's `hash` the full stream's. A display-list file carries them
+unless `FLASHTEX_DISPLAY_LIST_ACCEPT` is set without `soft-mask`.
+
+### 4.11 Tiling patterns: `FILL_PATTERN` (`pattern`)
+
+pgf's `pattern=` (and so any TikZ pattern fill: beautybook's page
+backgrounds, hatched regions in figures) fills a path in an uncoloured
+tiling pattern: `/pgfprgb cs r g b /pgfpatN scn` then the path and `f`,
+where `/pgfprgb` is `[/Pattern /DeviceRGB]` in the page's `/ColorSpace`
+resources and `/pgfpatN` an `\immediate\pdfobj stream` with `/PatternType
+1`, its resources `<< /Pattern << >> >>`. Both resource dictionaries are
+pgf's end-of-document `\pdfobj`s (§4.9): pages are sent again once they
+are written.
+
+| Op | Name | Payload | Meaning |
+|---|---|---|---|
+| `0x16` | FILL_PATTERN | `u32 len, u8[len] dict, u32 len, u8[len] content, u8 n, f64[n] color` | from here on, PATHs fill with the tiling pattern whose stream dictionary is `dict` and cell content stream `content`, in colour `color` |
+
+`dict` is the pattern stream's dictionary as the PDF has it, without
+`/Length` and `/Filter` (`<< /Type /Pattern /PatternType 1 … >>`);
+`content` the cell's content stream, unfiltered. `n` is 1, 3 or 4 for an
+uncoloured pattern (`/PaintType 2`: `color` is DeviceGray, DeviceRGB or
+DeviceCMYK, the pattern space's base) and 0 for a coloured one
+(`/Pattern cs /P scn`). FILL_PATTERN is fill-colour state: it lasts until
+a FILL_COLOR (or FILL_COLOR_CS) and RESTORE ends it. The pattern's space
+is the stream's default space, PDF 8.7.3.1: a page's, or a FORM's space
+where it is drawn (the CTM after the FORM item's matrix).
+
+Only a pattern whose dictionary has no keys but `/Type`, `/PatternType 1`,
+`/PaintType`, `/TilingType`, `/BBox`, `/XStep`, `/YStep`, `/Matrix` and
+`/Resources`, the resources naming nothing, is sent: its cell draws the
+same wherever it is carried. Any other pattern, a glyph or rule filled in
+a pattern and a stroke in a pattern space stay UNSUPPORTED `fill colour
+space`; a FORM that fills with the pattern it would inherit is unsupported
+as for any fill colour it reads that differs from a new page's.
+
+**Drawing.** The client fills the PATH as the PDF does, with the pattern
+in the stream's default space, keeping the clip and the fill alpha. The
+Mac preview draws a one-page PDF of the fill (`q /A0 gs /CS0 cs c… /P0 scn
+<matrix> cm <path> f Q`, the pattern as `/P0`, `[/Pattern /DeviceRGB]` or
+the like as `/CS0`, an ExtGState `/ca` as `/A0`) with the default space as
+that page's: Core Graphics' own pattern code then tiles the cell at the
+phase and resolution it does for the PDF (measured: 0 px apart at 1, 2,
+2.86, 4 and 4.25 px/pt, on the page, under a `cm`, in a form, at half
+alpha, coloured with its own `/Matrix`). A page with a FILL_PATTERN is not
+tiled by translation.
+
+**Negotiation.** The host lists `pattern` in its `capabilities`; a client
+that draws FILL_PATTERN lists it in its `HELLO` `accept`. One that does not
+gets each as an UNSUPPORTED item for `fill colour space`, the stream
+INCOMPLETE, the header's `hash` the full stream's. A display-list file
+carries them unless `FLASHTEX_DISPLAY_LIST_ACCEPT` is set without
+`pattern`.
+
+**Shading patterns (`shading-pattern`).** pgfplots draws a `surf` or
+`patch` plot with `shader=interp` (and its colour bars) as a form that
+fills a rectangle with `/Pattern cs /pgfpatPlotsurfaceN scn`: the pattern
+an `\immediate\pdfobj` dictionary `<< /Type /Pattern /PatternType 2
+/Matrix […] /Shading n 0 R >>`, the shading an `\immediate\pdfobj
+stream` of a lattice-form (type 5) or free-form (type 4) triangle mesh,
+binary, with pgfplots' colour map as its `/Function`. To a client that
+lists `shading-pattern` (with `pattern`) in its `accept`, the host sends
+that fill as FILL_PATTERN with `n` 0, `dict` written by the host as `<<
+/PatternType 2 /Matrix [a b c d e f] /Shading 6 0 R >>` (it starts `<<
+/PatternType 2 `; the matrix the identity when the pattern has none) and
+`content` the shading as an object, `<<attr /Length l >>\nstream\n` then
+its data (as pdfTeX was given it, before any compression) then
+`\nendstream`. The client draws it as a tiling FILL_PATTERN, with `dict`
+as the one-page PDF's object 5 (`/P0`) and `content` as its object 6. The
+host sends only a pattern with no keys but `/Type`, `/PatternType 2`,
+`/Matrix` and `/Shading`, whose shading is a stream with no keys but
+`/ShadingType` 4 to 7, `/ColorSpace` DeviceGray, DeviceRGB or DeviceCMYK,
+`/BitsPerCoordinate`, `/BitsPerComponent`, `/BitsPerFlag` (not type 5) or
+`/VerticesPerRow` (type 5), `/Decode`, a `/Function` as SHADING takes it
+(§4.8) and an `/ASCIIHexDecode` `/Filter`. A client that does not list
+`shading-pattern` gets such a FILL_PATTERN as an UNSUPPORTED item for
+`fill colour space`, the stream INCOMPLETE; tiling ones stay. The Mac
+preview's drawing is 0 px apart from Core Graphics' rendering of the PDF
+at 1, 2, 2.86, 4 and 4.25 px/pt, for lattices of 6 × 4 and 15 × 15
+vertices and free triangles, in a moved and a scaled form.
 
 ## 5. Resources
 
@@ -671,6 +855,12 @@ page with `/Rotate` 90, 180 or 270 also has pdfTeX's form `/Matrix` (the page
 turned clockwise about its box, the turned box keeping its lower-left
 corner). So: apply the matrix, then the form matrix if rotated, clip to the
 box, and draw the page's content stream as it is. All four values are bp.
+`group` is `true` when the form has a `/Group`: the `\pdfximage attr` gives
+it one (graphicx gives every included PDF `/Group <</S /Transparency /K
+false /I false>>`) or the page has one, which pdfTeX copies. Core Graphics
+paints such a form as a transparency layer, begun before the box clip;
+drawn without one, an included page's shadings and antialiased edges came
+out up to 4 levels off (beamer's lecture example's logo, on every page).
 *Note (2026-10-03, lane INFDESC-APP):* `flashtex-host` currently sends
 `width`, `height`, `orig_x` and `orig_y` of a PDF image in scaled points
 (pdfTeX's `bp2int`), not bp; the Mac client reads a box no PDF page can have
@@ -826,14 +1016,15 @@ The host answers with its own `HELLO`, or with `ERROR` `{"code":
            "formats": [{"name": "pdflatex", "status": "ready", "ms": 93.8}],
            "tools": {"bibtex": "built-in", "biber": "/Library/TeX/texbin/biber",
                      "makeindex": "built-in",
-                     "makeglossaries": "/Library/TeX/texbin/makeglossaries"},
+                     "makeglossaries": "built-in"},
            "external_tools": "off"}}
 ```
 
 A client may add `"accept": [...]` to its `HELLO`: the optional message
 families it wants, of those the host lists in `capabilities` (`diag-v1`,
-§6.7; `progress-v1`, §6.8; `span-shift-v1`, §5.3.1; `shading`, §4.8; 3.3's
-features, §11.7). The host ignores names
+§6.7; `progress-v1`, §6.8; `span-shift-v1`, §5.3.1; `shading`, §4.8;
+`alpha`, §4.9; `soft-mask`, §4.10; `pattern` and `shading-pattern`,
+§4.11; `line-state`, §11.4; 3.3's features, §11.7). The host ignores names
 it does not know.
 
 `texmf.texlive` is null when no TeX Live was found (the resolver is then
@@ -843,10 +1034,10 @@ the user compiles.
 
 `texmf.tools` says how the host runs each external tool (§6.4, "External
 tools"): `"built-in"` for its own port, run in-process with or without a TeX
-Live (bibtex and makeindex, lane RUST-TOOLS; `FLASHTEX_BIBTEX=external` or
-`FLASHTEX_MAKEINDEX=external` makes it TeX Live's program instead), else the
-path of TeX Live's program, else null (biber or makeglossaries without a TeX
-Live).
+Live (bibtex and makeindex, lane RUST-TOOLS, and makeglossaries' makeindex
+mode, #2704; `FLASHTEX_BIBTEX=external` or `FLASHTEX_MAKEINDEX=external`
+makes it TeX Live's program instead), else the path of TeX Live's program,
+else null (biber without a TeX Live).
 
 `texmf.bundle` is the configured bundle (DESIGN.md §4.4), null when none
 is: `FLASHTEX_BUNDLE_URL` and `FLASHTEX_BUNDLE_DIGEST`, else the first
@@ -1031,10 +1222,10 @@ painted it less the first of its own (`dl3-keys --interval-ms`,
 "auto"`, once its `DONE` is out (never before: the edited page is not
 delayed), the host decides as latexmk 4.87 does
 (`rdb_set_latex_deps`, `parse_aux`, `parse_bcf`) which programs the
-document needs, and runs them as `HELLO.texmf.tools` says: bibtex and
-makeindex are the host's own ports (in-process, so they need no TeX Live: in
-bundle mode their `.bst`, `.bib` and `.ist` files come from the bundle), biber
-is the user's TeX Live program;
+document needs, and runs them as `HELLO.texmf.tools` says: bibtex,
+makeindex and makeglossaries are the host's own ports (in-process, so they
+need no TeX Live: in bundle mode their `.bst`, `.bib` and `.ist` files come
+from the bundle), biber is the user's TeX Live program;
 on a worker thread, one at a time, each with a timeout (`--tool-timeout`,
 default 120 s):
 
@@ -1044,7 +1235,24 @@ default 120 s):
 | `bibtex BASE` | otherwise, for each `BASE.bbl` the run read or looked for whose `BASE.aux` the run wrote and names `\bibdata` | the `.aux` lines bibtex reads (`\citation`, `\bibdata`, `\bibstyle`, `\@input` and the `.aux` files it inputs), the `.bib` files, the `.bst` |
 | `makeindex -o X.ind X.idx` | for each `X.idx` the run wrote | the `.idx` |
 | `makeindex X.nlo -s nomencl.ist -o X.nls -t X.nlg` | for each `X.nls` the run read or looked for whose `X.nlo` it wrote (nomencl; latexmk's `nomenclature_latexmkrc`) | the `.nlo` |
-| `makeglossaries X` | for each `X.gls` or `X.acr` the run read or looked for whose `X.glo` or `X.acn` it wrote (glossaries; latexmk's `glossaries_latexmkrc`), with TeX Live's makeglossaries | what makeglossaries reads of `X.aux` (`\@newglossary`, `\@istfilename`, `\@glsorder`, `\@xdylanguage`, `\@gls@codepage`, `\@gls@extramakeindexopts`), each glossary's input file, the style the run wrote |
+| `makeglossaries X` | for each `X.gls` or `X.acr` the run read or looked for whose `X.glo` or `X.acn` it wrote (glossaries; latexmk's `glossaries_latexmkrc`), and for a glossary of another name (`\newglossary`) whose output the run read or looked for and whose input it wrote, when it wrote glossaries' style | what makeglossaries reads of `X.aux` (`\@newglossary`, `\@istfilename`, `\@glsorder`, `\@gls@extramakeindexopts`, `\glsxtr@makeglossaries`), each glossary's input file, the style the run wrote |
+
+makeglossaries is the host's port of TeX Live 2026's script (4.53) in its
+makeindex mode (`crate::makeglossaries`): for each glossary the `.aux`
+declares, `makeindex [-l] -s X.ist -t X.glg -o X.gls X.glo` (`-l` for
+`\@glsorder{letter}`, then the `\@gls@extramakeindexopts`; the log, output
+and input extensions are the `\@newglossary`'s) with the built-in makeindex;
+an input that does not exist is skipped and an empty one gets `\null` and a
+transcript saying so; after makeindex warns, the script's repair of clashing
+formats, illegal page numbers and commands in a location, and makeindex
+again; its transcript additions and exit statuses after a failure. On the
+host tests' documents (`tests/host_tools.rs`) its outputs and transcripts
+are byte-identical to the script's.
+`FLASHTEX_MAKEINDEX=external` runs TeX Live's script instead. A glossary
+made with xindy (`\@istfilename` naming an `.xdy`), and bib2gls
+(glossaries-extra's `record`: a `\glsxtr@resource` in the `.aux` and a
+`.glstex` looked for), are not run: each is a `TOOL` `skip` saying why,
+once per change of what the `.aux` says.
 
 A program runs when its sources differ from its last run's, or when its
 output is missing or not what that run made; bibtex and biber do not run
@@ -1590,13 +1798,23 @@ SAVE/RESTORE to `saveGState`/`restoreGState` and CLIP to `addPath` + `clip`.
 
 ## 10. Limits of version 3.3
 
-- Extended graphics state (`gs`: transparency), shadings, patterns,
-  separation colour spaces, inline images and text clipping are flagged
-  INCOMPLETE, not expressed (2 of the 82 parity fixtures use `gs`).
+- Extended graphics state (`gs`) other than constant alpha (§4.9) and
+  luminosity soft masks (§4.10), function shadings, patterns, separation
+  colour spaces, inline images and text clipping are flagged INCOMPLETE,
+  not expressed.
 - The LaTeX host also flags INCOMPLETE (lane RENDER-AUDIT,
   `fixtures/preview-probes`): a form drawn with a pen or text state other
   than a new page's, and for a client without `form-state` a form drawn in
-  another colour or text render mode (§4.3); stroked text (modes 1, 2) whose pen is not a new
+  another colour or text render mode (§4.3), when the form reads what
+  differs there. What a form reads is known once pdfTeX writes it, which
+  for a non-immediate `\pdfxform` is after the first page that draws it:
+  that page is sent as the host can tell then (as an earlier compile built
+  the form, else INCOMPLETE) and sent again when the form is written, if
+  that changes it (§6.4). It flags an included PDF page drawn in a colour,
+  text render mode, pen or text state other than a new page's (pdfTeX
+  writes it as a form: the `IMAGE` is drawn from §4.3's state), when the
+  page's content paints with what differs before it sets it (read from the
+  file; pdfTeX's own pages begin `0 g 0 G`). It also flags stroked text (modes 1, 2) whose pen is not a new
   graphics state's or whose CTM scales or turns it, for a client without
   `line-state` (§11.4); and a glyph a `\pdfliteral` shows in a code TeX has
   not typeset in that font (it is not in the PDF's font subset, and past
@@ -1614,10 +1832,10 @@ SAVE/RESTORE to `saveGState`/`restoreGState` and CLIP to `addPath` + `clip`.
   which the next compile then starts from).
 - External tools (3.2): bibtex, biber and makeindex (latexmk's defaults),
   and nomencl's makeindex and makeglossaries (the custom rules latexmk ships
-  for them); xindy (its style is a program; a glossary made with
-  it is a `skip`), splitindex, pythontex and
-  other custom latexmk rules are not run. makeglossaries is TeX Live's
-  program: without a TeX Live it is skipped, and says so. What a tool made is remembered per host process: a new host runs
+  for them; makeglossaries in its makeindex mode, built in); xindy (its
+  style is a program; a glossary made with it is a `skip`), bib2gls (a
+  `skip`), splitindex, pythontex and
+  other custom latexmk rules are not run. What a tool made is remembered per host process: a new host runs
   each needed tool once more (its unchanged output is not re-installed, so
   no recompile follows).
 - S₀ persisted with `--s0-cache` does not carry source spans: after a
@@ -1801,6 +2019,23 @@ multiplied by `s`; the cap, join and miter limit are unchanged. A client
 strokes the glyph's outline, mapped by the glyph matrix, with that pen in
 stream space. Under a CTM that is not a similarity (a non-uniform scale, a
 skew) the pen is no circle and has no one width: the page is INCOMPLETE.
+
+The LaTeX host sends LINE_STATE too (pdfrender's and bookcover's outlined
+text: `1 j 1 J 1 Tr 1.99252 w` under a scale), to a client that lists
+`line-state` in `accept`, 3.3 or not, as for `alpha` (§4.9). It reads
+the CTM as the viewer does (the ORIGINS reading, §4.2) and sends a pen
+only before stroked glyphs whose pen differs from the one the client has;
+a FORM starts with a new graphics state's. It sends only an undashed pen
+of width above 0 under a CTM whose linear part is a scale turned by a
+multiple of 90°, `[s 0 0 ±s]` or `[0 s ±s 0]`: Core Graphics dashes a
+PDF's stroked text otherwise than a context's stroked glyphs (up to 835 px
+apart in the Mac preview's test), and strokes it under other turns up to 9
+levels apart, so such pages stay INCOMPLETE. A client that does not accept `line-state` gets each
+LINE_STATE as an UNSUPPORTED item, the stream INCOMPLETE, as before. The
+Mac preview strokes with the pen in the stream's space (measured: 0 px
+apart from Core Graphics' rendering of the PDF at 1, 2, 2.86 and 4 px/pt
+for round, bevel and miter pens, mode 1 and 2, upright and a quarter
+turned).
 
 ### 11.5 Images from bytes and PDF islands (E5, E6; produced)
 
