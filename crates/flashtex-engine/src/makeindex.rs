@@ -38,6 +38,12 @@ pub fn command_args(cmd: &[u8], restricted: bool) -> Option<Vec<Vec<u8>>> {
 /// relative names, and kpathsea through `find`.
 pub struct EngineHost<'a> {
     pub cwd: Option<PathBuf>,
+    /// The output directory a `\write18` run's files are kept in, over the
+    /// working directory ([`crate::system::own_output_directory`]):
+    /// relative names are read there first, then in the working directory,
+    /// and written there. `None`: relative names are the working
+    /// directory's only, as the C program has them.
+    pub over: Option<PathBuf>,
     pub stdout: &'a mut dyn Write,
     pub stderr: &'a mut dyn Write,
     pub stdin: Option<Vec<u8>>,
@@ -96,11 +102,7 @@ impl flashtex_makeindex::Host for EngineHost<'_> {
         // Confined reads (FLASHTEX_CONFINE_READS, Live Share): the file, a
         // relative name in the tool's directory or a style kpathsea found,
         // must pass the engine's own confinement (system::tool_read_ok).
-        let p = Path::new(&name);
-        let path = match &self.cwd {
-            Some(d) if !p.is_absolute() => d.join(p),
-            _ => p.to_path_buf(),
-        };
+        let path = self.read_path(name.as_bytes());
         let searched = FOUND_STYLE.with(|f| f.borrow().as_deref() == Some(name.as_bytes()));
         let ok = crate::system::tool_read_ok(&name, &path, searched, self.cwd.as_deref())
             && crate::system::with_resolver(|r| r.name_ok_silent(&name, false));
@@ -146,6 +148,25 @@ impl flashtex_makeindex::Host for EngineHost<'_> {
     }
     fn cwd(&self) -> Option<&Path> {
         self.cwd.as_deref()
+    }
+    fn read_path(&mut self, name: &[u8]) -> PathBuf {
+        let here = flashtex_makeindex::host_path(self.cwd.as_deref(), name);
+        if let Some(d) = self.over.as_deref().filter(|_| here.is_relative()) {
+            let p = d.join(&here);
+            if p.exists() {
+                return p;
+            }
+            // (the answer rests on its absence there)
+            memo(|t| t.access.push((crate::system::abs_key(&p), false)));
+        }
+        here
+    }
+    fn write_path(&mut self, name: &[u8]) -> PathBuf {
+        let here = flashtex_makeindex::host_path(self.cwd.as_deref(), name);
+        match self.over.as_deref() {
+            Some(d) if here.is_relative() => d.join(here),
+            _ => here,
+        }
     }
     fn note_read(&mut self, path: &Path, read: Option<&Result<Vec<u8>, String>>) {
         // (`-p any` reads the transcript, which the engine is still
@@ -197,7 +218,7 @@ impl EngineHost<'_> {
                         _ => p,
                     })
                 }),
-            None => find_ist_kpathsea(&name),
+            None => find_ist_over(self.over.as_deref(), &name),
         }?;
         Some(path_bytes(&found))
     }
@@ -210,7 +231,30 @@ pub fn find_ist_now(name: &[u8]) -> Option<Vec<u8>> {
     if !crate::system::input_name_confined_ok(&String::from_utf8_lossy(name)) {
         return None;
     }
-    find_ist_kpathsea(&String::from_utf8_lossy(name)).map(|p| path_bytes(&p))
+    let over = crate::system::own_output_directory();
+    find_ist_over(over.as_deref(), &String::from_utf8_lossy(name)).map(|p| path_bytes(&p))
+}
+
+/// [`find_ist_kpathsea`] with the output directory `over` the working
+/// directory: a style the run wrote (`filecontents`) is there, where
+/// kpathsea's `.` would have it had the run been made in the project's
+/// directory, and has the name it would have there (`./x.ist`, which
+/// `EngineHost::read_path` opens in `over`).
+fn find_ist_over(over: Option<&Path>, name: &str) -> Option<PathBuf> {
+    let over = over.filter(|_| Path::new(name).is_relative());
+    over.and_then(|d| {
+        // (kpathsea tries the format's suffix first)
+        let suffixed = (!name.ends_with(".ist")).then(|| format!("{name}.ist"));
+        suffixed
+            .into_iter()
+            .chain([name.to_string()])
+            .find(|n| d.join(n).is_file())
+            .map(|n| match n.starts_with("./") || n.starts_with("../") {
+                true => PathBuf::from(n),
+                false => PathBuf::from(format!("./{n}")),
+            })
+    })
+    .or_else(|| find_ist_kpathsea(name))
 }
 
 /// `kpse_find_file(name, kpse_ist_format, 1)` with the engine's kpathsea.
@@ -229,11 +273,14 @@ fn path_bytes(p: &Path) -> Vec<u8> {
     p.to_string_lossy().as_bytes().to_vec()
 }
 
-/// [`run_in_process`], and what the run's result depends on and leaves
-/// (`system::ToolMemo`): `None` where that cannot be kept.
+/// A `\write18` run of makeindex: [`run_in_process`], in a host with its
+/// output directory over the working directory
+/// ([`crate::system::own_output_directory`]), and what the run's result
+/// depends on and leaves (`system::ToolMemo`): `None` where that cannot be
+/// kept.
 pub fn run_in_process_memo(args: &[Vec<u8>]) -> (i32, Option<crate::system::ToolMemo>) {
     MEMO.with(|m| *m.borrow_mut() = Some(Some(Default::default())));
-    let status = run_in_process(args);
+    let status = run_streams(args, crate::system::own_output_directory());
     let mut t = MEMO.with(|m| m.borrow_mut().take()).flatten();
     // (a run the C program would not have ended: no memo)
     if status < 0 {
@@ -277,6 +324,7 @@ pub fn run_captured(cwd: Option<&Path>, args: &[Vec<u8>], term: &mut Vec<u8>) ->
     let (mut o, mut e) = (Shared(&shared), Shared(&shared));
     let mut host = EngineHost {
         cwd: cwd.map(Path::to_path_buf),
+        over: None,
         stdout: &mut o,
         stderr: &mut e,
         stdin: Some(vec![]),
@@ -292,10 +340,17 @@ pub fn run_captured(cwd: Option<&Path>, args: &[Vec<u8>], term: &mut Vec<u8>) ->
 /// program would have been killed or never ended (what the shell route
 /// reports for a child killed by a signal).
 pub fn run_in_process(args: &[Vec<u8>]) -> i32 {
+    run_streams(args, None)
+}
+
+/// [`run_in_process`], with the output directory `over` the working
+/// directory (`EngineHost::over`).
+fn run_streams(args: &[Vec<u8>], over: Option<PathBuf>) -> i32 {
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
     let mut host = EngineHost {
         cwd: None,
+        over,
         stdout: &mut out,
         stderr: &mut err,
         stdin: None,

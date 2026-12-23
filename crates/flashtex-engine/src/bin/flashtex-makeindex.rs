@@ -19,6 +19,7 @@ fn main() {
     let mut err = std::io::stderr();
     let mut host = flashtex_engine::makeindex::EngineHost {
         cwd: None,
+        over: None,
         stdout: &mut out,
         stderr: &mut err,
         stdin: None,

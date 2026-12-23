@@ -420,6 +420,164 @@ fn makeindex_runs_and_the_index_is_typeset() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// What imakeidx does at `\printindex` (CI's TeX Live has no imakeidx): the
+/// index file closed, makeindex run on it through `\write18` with a style
+/// the document writes, and its output read back.
+const IDX_WRITE18_DOC: &str = r#"\begin{filecontents}[overwrite]{dots.ist}
+delim_0 " \\dotfill "
+\end{filecontents}
+\documentclass{article}
+\usepackage{makeidx}
+\makeindex
+\begin{document}
+Alpha\index{alpha} and beta\index{beta}.
+\newpage
+Gamma\index{gamma} and alpha again\index{alpha}.
+\clearpage
+\makeatletter\immediate\closeout\@indexfile\makeatother
+\immediate\write18{makeindex -s dots.ist \jobname.idx}
+\printindex
+\end{document}
+"#;
+
+/// A `\write18` makeindex works on the output directory's files, as it does
+/// where pdflatex runs in the project's directory (#2796): the first pass
+/// already prints its own index. It used to look in the project's directory
+/// only ("Input index file main.idx not found"), or index a stale `.idx`
+/// there and write beside it.
+#[test]
+fn a_write18_makeindex_works_in_the_output_directory() {
+    if tex_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let host = start_host("idxw18", &[]);
+    let d = scratch("idxw18");
+    std::fs::write(d.join("main.tex"), IDX_WRITE18_DOC).unwrap();
+    let stale = "\\indexentry{stale}{7}\n";
+    std::fs::write(d.join("main.idx"), stale).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "off"));
+    let ind = std::fs::read_to_string(d.join("out/main.ind")).unwrap();
+    assert!(ind.contains("\\item alpha \\dotfill 1, 2"), "{ind}");
+    assert!(ind.contains("gamma") && !ind.contains("stale"), "{ind}");
+    assert_eq!(std::fs::read_to_string(d.join("main.idx")).unwrap(), stale);
+    for f in ["main.ind", "main.ilg", "dots.ist"] {
+        assert!(!d.join(f).exists(), "{f} in the project's directory");
+    }
+    let log = std::fs::read_to_string(d.join("out/main.log")).unwrap();
+    assert!(!log.contains("No file main.ind"), "{log}");
+    assert_eq!(cy.dones[0].int_field("pages"), Some(3), "{cy:?}");
+
+    // an edit's new entry is in that compile's own index
+    std::fs::write(
+        d.join("main.tex"),
+        IDX_WRITE18_DOC.replace("again", "again\\index{delta}"),
+    )
+    .unwrap();
+    cycle(&mut c, &req(2, &d, "off"));
+    let ind = std::fs::read_to_string(d.join("out/main.ind")).unwrap();
+    assert!(ind.contains("\\item delta \\dotfill 2"), "{ind}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The host's own makeindex rule leaves an index the document's `\write18`
+/// made from the same entries: it would drop the document's style, and the
+/// two would make the `.ind` in turns. An index the document does not make
+/// itself, or makes from an unfinished `.idx`, is still the rule's.
+#[test]
+fn the_makeindex_rule_leaves_an_index_the_document_makes() {
+    if tex_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let host = start_host("idxrule", &[]);
+    let d = scratch("idxrule");
+    std::fs::write(d.join("main.tex"), IDX_WRITE18_DOC).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    assert_eq!(cy.dones.len(), 1, "{cy:?}");
+    let ind = std::fs::read_to_string(d.join("out/main.ind")).unwrap();
+    assert!(ind.contains("\\item alpha \\dotfill 1, 2"), "{ind}");
+
+    // makeindex run before the last entry is written: the rule's to finish
+    std::fs::write(
+        d.join("main.tex"),
+        IDX_DOC.replace(
+            "\\newpage",
+            "\\newpage\n\\immediate\\write18{makeindex \\jobname.idx}",
+        ),
+    )
+    .unwrap();
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert!(!cy.events("run").is_empty(), "{cy:?}");
+
+    // makeindex run after the index was printed: another pass prints it
+    let last = |doc: &str| {
+        doc.replace(
+            "\\printindex",
+            "\\printindex\n\\clearpage\\makeatletter\\immediate\\closeout\\@indexfile\n\
+             \\immediate\\write18{makeindex \\jobname.idx}",
+        )
+    };
+    let _ = std::fs::remove_file(d.join("out/main.ind"));
+    let doc = last(&IDX_DOC.replace("again", "again\\index{omega}"));
+    std::fs::write(d.join("main.tex"), doc).unwrap();
+    let cy = cycle(&mut c, &req(3, &d, "auto"));
+    let done = cy.dones.last().unwrap();
+    assert!(cy.dones.len() > 1, "{cy:?}");
+    assert_eq!(done.int_field("pages"), Some(3), "{cy:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The engine run as `pdftex` keeps TeX Live's behaviour: only TeX looks
+/// in `-output-directory` for its input, so makeindex does not find the
+/// `.idx` there. TeX Live's own makeindex says the same.
+#[test]
+fn makeindex_of_the_engine_run_as_pdftex_ignores_the_output_directory() {
+    let Some(bin) = tex_bin() else {
+        common::no_texlive();
+        return;
+    };
+    let d = scratch("idxcli");
+    // (without the style, which makeindex does not find there either)
+    let doc = IDX_WRITE18_DOC.replace("-s dots.ist ", "");
+    std::fs::write(d.join("main.tex"), doc).unwrap();
+    let run = |makeindex: &str| {
+        let _ = std::fs::remove_file(d.join("out/main.ind"));
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let o = Command::new(env!("CARGO_BIN_EXE_flashtex-initex"))
+            .args([
+                "-fmt=pdflatex",
+                "-interaction=nonstopmode",
+                "-output-directory=out",
+                "main.tex",
+            ])
+            .current_dir(&d)
+            .env("PATH", path)
+            .env("FLASHTEX_POOL", pool())
+            .env("FLASHTEX_FORMATS", fmt_dir())
+            .env("FLASHTEX_MAKEINDEX", makeindex)
+            .output()
+            .unwrap();
+        assert!(!d.join("out/main.ind").exists(), "{makeindex}");
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    for makeindex in ["in-process", "external"] {
+        let e = run(makeindex);
+        assert!(
+            e.contains("Input index file main.idx not found."),
+            "{makeindex}: {e}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// biblatex: the host runs the user's TeX Live biber on the `.bcf` and
 /// compiles again with its `.bbl`. On macOS that biber is a universal
 /// program whose loader needs `lipo -extract_family`, which macOS 26's
