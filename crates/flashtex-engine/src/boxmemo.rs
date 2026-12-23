@@ -416,22 +416,40 @@ thread_local! {
     static LISTS: RefCell<(HashSet<List>, usize)> = RefCell::new((HashSet::new(), 0));
 }
 
-/// A set of locations, as a bit for each of `eqtb`'s (any other value,
-/// which no location is, kept aside), read out in increasing order.
+/// A set of locations, read out in increasing order: a list while it is
+/// short; past [`LocSet::LIST`] values, a bit for each of `eqtb`'s
+/// locations (any other value, which no location is, kept aside). (A bit
+/// set costs its size to clear and to read, more than sorting a short list:
+/// a registered call's recording assigns a few locations.)
 struct LocSet {
+    list: Vec<i32>,
     bits: Vec<u64>,
     other: Vec<i32>,
 }
 
 impl LocSet {
+    const LIST: usize = 4096;
+
     fn new() -> LocSet {
         LocSet {
-            bits: vec![0; (k::eqtb_top as usize + 1).div_ceil(64)],
+            list: vec![],
+            bits: vec![],
             other: vec![],
         }
     }
 
     fn insert(&mut self, p: i32) {
+        if self.bits.is_empty() {
+            self.list.push(p);
+            if self.list.len() < Self::LIST {
+                return;
+            }
+            self.bits = vec![0; (k::eqtb_top as usize + 1).div_ceil(64)];
+            for p in std::mem::take(&mut self.list) {
+                self.insert(p);
+            }
+            return;
+        }
         match self.bits.get_mut((p as u32 as usize) >> 6) {
             Some(w) if p >= 0 => *w |= 1 << (p & 63),
             _ => self.other.push(p),
@@ -439,6 +457,10 @@ impl LocSet {
     }
 
     fn remove(&mut self, p: i32) {
+        if self.bits.is_empty() {
+            self.list.retain(|&q| q != p);
+            return;
+        }
         match self.bits.get_mut((p as u32 as usize) >> 6) {
             Some(w) if p >= 0 => *w &= !(1 << (p & 63)),
             _ => self.other.retain(|&q| q != p),
@@ -447,6 +469,13 @@ impl LocSet {
 
     /// Each location once, in increasing order, without spare room.
     fn into_sorted(self) -> Vec<i32> {
+        if self.bits.is_empty() {
+            let mut v = self.list;
+            v.sort_unstable();
+            v.dedup();
+            v.shrink_to_fit();
+            return v;
+        }
         let n = self
             .bits
             .iter()
@@ -5267,6 +5296,23 @@ impl Globals {
             return;
         }
         self.bm_next_slow();
+    }
+
+    /// Token `t`, next in the current token list, is one that
+    /// [`Self::flashtex_bm_next`] would let pass with nothing to do once
+    /// `get_next` had read it (`cur_cs` its control sequence or 0,
+    /// `cur_cmd` its `eq_type`, the token list still the current level):
+    /// changes/throughput.ch's loops that read a token list's tokens in
+    /// place ([4] [5] [6] [7]) read it so during a recording too, and give
+    /// every other token to `get_next` (changes/boxmemo.ch).
+    #[inline(always)]
+    pub fn flashtex_bm_quiet(&self, t: i32) -> bool {
+        let f = &self.host.bm;
+        self.input_ptr >= f.base
+            && (t < k::cs_token_flag || {
+                let p = t - k::cs_token_flag;
+                f.seen.get(p as usize) == Some(&f.stamp) && self.bm_eq(p).hh_b0() != k::top_bot_mark
+            })
     }
 
     /// [`Self::flashtex_bm_next`] for a token that may change something.

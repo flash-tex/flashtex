@@ -3609,42 +3609,44 @@ impl Globals {
                                                         in_place = false;
                                                         if (self.cur_input.state_field == token_list) {
                                                             if (self.cur_input.loc_field != null) {
-                                                                if (!(self.intr_rec_on || self.bm_rec_on)) {
+                                                                if (!self.intr_rec_on) {
                                                                     if (!wn) {
-                                                                        {
-                                                                            ft = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh_lh();
-                                                                            if (ft >= cs_token_flag) {
-                                                                                {
-                                                                                    if (ft != self.par_token) {
-                                                                                        {
-                                                                                            fq = (ft).wrapping_sub(4095i32);
-                                                                                            fc = __av_eqtb[crate::ix::U(((fq) - 1) as usize)].hh_b0();
-                                                                                            if ((fc < outer_call) && (((fc > car_ret) || (fc < tab_mark)) || (self.align_state != 0i32))) {
-                                                                                                {
-                                                                                                    self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh_rh();
-                                                                                                    in_place = true;
-                                                                                                    if self.rs_on {
-                                                                                                        if (!(*self.rs_seen.at::<630193>(crate::ix::U((fq) as usize)))) {
-                                                                                                            self.flashtex_cs_read(fq);
+                                                                        if ((!self.bm_rec_on) || self.flashtex_bm_quiet(__av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh_lh())) {
+                                                                            {
+                                                                                ft = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh_lh();
+                                                                                if (ft >= cs_token_flag) {
+                                                                                    {
+                                                                                        if (ft != self.par_token) {
+                                                                                            {
+                                                                                                fq = (ft).wrapping_sub(4095i32);
+                                                                                                fc = __av_eqtb[crate::ix::U(((fq) - 1) as usize)].hh_b0();
+                                                                                                if ((fc < outer_call) && (((fc > car_ret) || (fc < tab_mark)) || (self.align_state != 0i32))) {
+                                                                                                    {
+                                                                                                        self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh_rh();
+                                                                                                        in_place = true;
+                                                                                                        if self.rs_on {
+                                                                                                            if (!(*self.rs_seen.at::<630193>(crate::ix::U((fq) as usize)))) {
+                                                                                                                self.flashtex_cs_read(fq);
+                                                                                                            }
                                                                                                         }
                                                                                                     }
                                                                                                 }
                                                                                             }
                                                                                         }
                                                                                     }
-                                                                                }
-                                                                            } else {
-                                                                                {
-                                                                                    fc = (ft / 256i32);
-                                                                                    if ((fc != out_param) && ((fc != tab_mark) || (self.align_state != 0i32))) {
-                                                                                        {
-                                                                                            self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh_rh();
-                                                                                            in_place = true;
-                                                                                            if (fc == left_brace) {
-                                                                                                self.align_state = (self.align_state).wrapping_add(1i32);
-                                                                                            } else {
-                                                                                                if (fc == right_brace) {
-                                                                                                    self.align_state = (self.align_state).wrapping_sub(1i32);
+                                                                                } else {
+                                                                                    {
+                                                                                        fc = (ft / 256i32);
+                                                                                        if ((fc != out_param) && ((fc != tab_mark) || (self.align_state != 0i32))) {
+                                                                                            {
+                                                                                                self.cur_input.loc_field = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh_rh();
+                                                                                                in_place = true;
+                                                                                                if (fc == left_brace) {
+                                                                                                    self.align_state = (self.align_state).wrapping_add(1i32);
+                                                                                                } else {
+                                                                                                    if (fc == right_brace) {
+                                                                                                        self.align_state = (self.align_state).wrapping_sub(1i32);
+                                                                                                    }
                                                                                                 }
                                                                                             }
                                                                                         }
@@ -3799,7 +3801,7 @@ impl Globals {
                                 m = (m).wrapping_add(1i32);
                                 if ((__av_mem[crate::ix::U((r) as usize)].hh_lh() > end_match_token) || (__av_mem[crate::ix::U((r) as usize)].hh_lh() < match_token)) {
                                     {
-                                        if (!(self.intr_rec_on || self.bm_rec_on)) {
+                                        if (!self.intr_rec_on) {
                                             if (!self.write_noexpanding) {
                                                 {
                                                     d = __av_mem[crate::ix::U((r) as usize)].hh_lh();
@@ -3812,6 +3814,11 @@ impl Globals {
                                                                 { __goto_1 = 1; continue 'l_dispatch_1; }
                                                             }
                                                             tt = __av_mem[crate::ix::U((self.cur_input.loc_field) as usize)].hh_lh();
+                                                            if self.bm_rec_on {
+                                                                if (!self.flashtex_bm_quiet(tt)) {
+                                                                    { __goto_1 = 1; continue 'l_dispatch_1; }
+                                                                }
+                                                            }
                                                             if (tt >= cs_token_flag) {
                                                                 {
                                                                     c = __av_eqtb[crate::ix::U((((tt).wrapping_sub(4095i32)) - 1) as usize)].hh_b0();

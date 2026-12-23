@@ -3477,6 +3477,39 @@ fn spans_whose_paragraph_skip_shrinks_infinitely_are_read_normally() {
     );
 }
 
+#[test]
+fn spans_read_in_place_only_what_their_key_holds() {
+    // (§19.21) a picture in a macro's body reads tokens of a token list in
+    // place, as changes/throughput.ch's loops do outside a recording:
+    // skipped conditional text, a delimited argument, a group and a
+    // definition's body. A control sequence read there whose meaning the
+    // key does not yet hold goes to `get_next`, and joins the key: `\b`,
+    // read only in skipped text, an `\else` or not, and `\h`, read only in
+    // a definition's body, a `#` or not. Each changes what the picture
+    // does, so a replay of the call before is wrong. (`\c`, read in the
+    // arguments and then run, never changes)
+    let s = check_files(
+        "span-in-place",
+        &[(
+            "t.tex",
+            &[
+                SPAN_PRELUDE,
+                "\\def\\a{\\vrule width 2pt height 1pt}\\let\\b\\relax\\let\\c\\relax\\let\\h\\relax\n\
+                 \\def\\skipit{\\iffalse\\a\\b\\a\\fi\\kern1pt\\relax}\n\
+                 \\def\\delim#1.{\\hbox{#1}}\\def\\grp#1{\\hbox{#1}}\n\
+                 \\def\\one{\\n=0 x\\begin{pic}\\a\\skipit\\delim\\a\\c\\a.\\grp{\\a\\c\\a}\
+                 \\gdef\\e##1{\\a\\h1\\a}\\global\\advance\\n1 \\end{pic}y\
+                 \\message{[\\the\\n|\\the\\dimen1|\\meaning\\e]}}\n\
+                 \\one\\one\\one\\let\\b\\else\\one\\one\\one\\let\\b\\relax\\one\\one\
+                 \\let\\h=#\\one\\one\\one\\let\\h\\relax\\one\\one\\par\\showlists\\stop\n",
+            ]
+            .concat(),
+        )],
+        "pic",
+    );
+    assert!(stat(&s, "hits") >= 6, "{s}");
+}
+
 /// `t.tex`'s `\pfile` writes `p.tex` afresh from `\toks0`, `\toks2` and
 /// `\toks4`, one line each.
 const SPAN_PFILE: &str =

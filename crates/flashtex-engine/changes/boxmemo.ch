@@ -34,9 +34,13 @@
 %   \.{\\detokenize}), and |prepare_mag|; src/boxmemo.rs abandons the recording at anything
 %   outside its model. While a recording is in progress, the tokens that
 %   changes/throughput.ch reads in place ([4] skipped conditional text, [5]
-%   a delimited argument, [6] a group, [7] a definition's body; [10] tests
-%   |bm_rec_on| itself) go through |get_next| as they did before those
-%   changes, so that |flashtex_bm_next| sees each control sequence read.
+%   a delimited argument, [6] a group, [7] a definition's body) are read
+%   so only where |flashtex_bm_quiet| says |flashtex_bm_next| would have
+%   nothing to do for them (a character, or a control sequence whose
+%   meaning the key already holds, at the body's level or above); every
+%   other token goes through |get_next| as before those changes, so that
+%   |flashtex_bm_next| sees each control sequence that matters ([10] tests
+%   |bm_rec_on| itself and reads none in place).
 %   A control sequence |get_next| delivers to a caller that looks only at
 %   the token (|intr_weak|, |matching|, |skipping|) is keyed by whether it
 %   is \.{\\outer}, a \.\# or an alignment tab, or an \.{\\if} or \.{\\fi}
@@ -279,21 +283,22 @@ if bm_on then if bm_at_switch then if expand_depth_count=0 then
 exit:scanner_status:=save_scanner_status; warning_index:=save_warning_index;
 @z
 
-@x changes/throughput.ch [5] - a recording reads a delimited argument's tokens through |get_next|
-  begin if not intr_rec_on then if not write_noexpanding then
-    begin d:=info(r);
+@x changes/throughput.ch [5] - a recording reads in place only the tokens |flashtex_bm_next| would let pass
+      if loc=null then goto continue;
+      tt:=info(loc);
 @y
-  begin if not(intr_rec_on or bm_rec_on) then if not write_noexpanding then
-    begin d:=info(r);
+      if loc=null then goto continue;
+      tt:=info(loc);
+      if bm_rec_on then if not flashtex_bm_quiet(tt) then goto continue;
 @z
 
-@x changes/throughput.ch [6] - ... and a group's
+@x changes/throughput.ch [6] - ... and of a group
   if state=token_list then if loc<>null then if not intr_rec_on then
     if not wn then
     begin ft:=info(loc);
 @y
-  if state=token_list then if loc<>null then if not(intr_rec_on or bm_rec_on) then
-    if not wn then
+  if state=token_list then if loc<>null then if not intr_rec_on then
+    if not wn then if not bm_rec_on or flashtex_bm_quiet(info(loc)) then
     begin ft:=info(loc);
 @z
 
@@ -352,21 +357,22 @@ else  begin scan_register_num; cur_val_level:=m-mem_bot;
   if bm_rec_on then flashtex_bm_reg_read(cur_val_level,cur_val);
 @z
 
-@x changes/throughput.ch [7] - ... and a body's
-  else begin if not intr_rec_on then if not write_noexpanding then
-      loop@+  begin if state<>token_list then goto done3;
+@x changes/throughput.ch [7] - ... and of a body
+        if loc=null then goto done3;
+        tt:=info(loc);
 @y
-  else begin if not(intr_rec_on or bm_rec_on) then if not write_noexpanding then
-      loop@+  begin if state<>token_list then goto done3;
+        if loc=null then goto done3;
+        tt:=info(loc);
+        if bm_rec_on then if not flashtex_bm_quiet(tt) then goto done3;
 @z
 
-@x changes/throughput.ch [4] - ... and the skipped text of a conditional
+@x changes/throughput.ch [4] - ... and of the skipped text of a conditional
   if state=token_list then if loc<>null then if not intr_rec_on then
     if not wn then
     begin t:=info(loc);
 @y
-  if state=token_list then if loc<>null then if not(intr_rec_on or bm_rec_on) then
-    if not wn then
+  if state=token_list then if loc<>null then if not intr_rec_on then
+    if not wn then if not bm_rec_on or flashtex_bm_quiet(info(loc)) then
     begin t:=info(loc);
 @z
 
@@ -786,6 +792,7 @@ procedure flashtex_bm_after(@!t:halfword); external;
 procedure flashtex_bm_def(@!p:pointer;@!t:quarterword;@!e:integer;@!k:integer); external;
 procedure flashtex_bm_sa_def(@!p:pointer;@!e:integer;@!k:integer); external;
 procedure flashtex_bm_next; external;
+function flashtex_bm_quiet(@!t:halfword):boolean; external;
 procedure flashtex_bm_popped; external;
 procedure flashtex_bm_expand; external;
 procedure flashtex_bm_read(@!p:pointer); external;
