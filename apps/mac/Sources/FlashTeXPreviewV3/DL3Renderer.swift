@@ -881,7 +881,9 @@ public struct DL3Bindings: Sendable {
 /// every colour the page's own items set (text, rules, paths) with its
 /// lightness inverted and its hue and saturation kept (black ink becomes
 /// near-white, a dark blue link becomes a light blue, a pale box becomes a
-/// dark one). Images keep their own pixels.
+/// dark one). A dark area as wide as a title bar keeps its colour, and light
+/// text on a dark area contrasts with it (`DL3Renderer.DarkSurfaces`).
+/// Images keep their own pixels.
 public enum DL3Appearance: Sendable, Equatable {
     case light, dark
 
@@ -889,13 +891,18 @@ public enum DL3Appearance: Sendable, Equatable {
     public var background: CGColor {
         switch self {
         case .light: CGColor(gray: 1, alpha: 1)
-        case .dark: CGColor(gray: DL3Appearance.groundLightness, alpha: 1)
+        // In sRGB, as `darken`'s colours are: `CGColor(gray:)` is generic
+        // gray (gamma 1.8), which made a page's own white box a darker
+        // patch on the ground (0.125 was 43 of 255 there, 32 in the box).
+        case .dark: CGColor(srgbRed: Self.groundLightness, green: Self.groundLightness, blue: Self.groundLightness, alpha: 1)
         }
     }
 
     /// The dark ground's lightness: white ink maps onto it, so a page's own
-    /// white boxes (beamer's background) become the ground, not black.
-    public static let groundLightness = 0.125
+    /// white boxes (beamer's background) become the ground, not black. The
+    /// app's dark page (`DS.Preview.darkPage`), lighter than the ground
+    /// around the pages (`darkGround`, 0.12), so that a page has an edge.
+    public static let groundLightness = 0.16
 
     /// Lightness inversion in HSL onto [ground, 1], hue and saturation kept.
     /// `minLightness`: text keeps at least this lightness (a pure blue link,
@@ -930,18 +937,86 @@ public enum DL3Renderer {
     static let rgb = CGColorSpaceCreateDeviceRGB()
     static let cmyk = CGColorSpaceCreateDeviceCMYK()
 
+    /// A device colour as RGB (CMYK naively, as the dark appearance maps it).
+    static func rgbComponents(_ c: [Double]) -> (Double, Double, Double) {
+        switch c.count {
+        case 1: return (c[0], c[0], c[0])
+        case 3: return (c[0], c[1], c[2])
+        default: // CMYK → RGB (naive), then as RGB
+            let k = c[3]
+            return ((1 - c[0]) * (1 - k), (1 - c[1]) * (1 - k), (1 - c[2]) * (1 - k))
+        }
+    }
+
+    static func lightness(_ c: [Double]) -> Double {
+        let (r, g, b) = rgbComponents(c)
+        return (max(r, g, b) + min(r, g, b)) / 2
+    }
+
+    /// `c` as it is, in sRGB, as the dark appearance paints what it keeps.
+    static func kept(_ c: [Double]) -> CGColor {
+        let (r, g, b) = rgbComponents(c)
+        return CGColor(srgbRed: r, green: g, blue: b, alpha: 1)
+    }
+
+    /// Dark appearance: text's lightness is at least this on the ground.
+    static let textFloor = 0.72
+
+    /// Dark appearance: the large filled areas drawn so far, so that light
+    /// text stays readable on the one it sits on (#2806). `color` inverts a
+    /// dark area to a pale one, and light text, kept above `textFloor` for
+    /// the dark ground, vanished there: metropolis' frame titles, white text
+    /// in a black box. One for a page's draw, its forms included; none in the
+    /// light appearance.
+    final class DarkSurfaces {
+        /// Both sides at least this long (bp): an area text can sit on, not
+        /// a rule or a mark.
+        static let minSide = 8.0
+        /// The page's width (bp) times its scale in the context.
+        let pageWidth: Double
+        /// In device space, in drawing order; `original`, the lightness the
+        /// page gives it, and `shown`, the one it is drawn with.
+        private(set) var areas: [(box: CGRect, original: Double, shown: Double)] = []
+
+        init(pageWidth: Double, ctm: CGAffineTransform) { self.pageWidth = pageWidth * Self.scale(ctm) }
+
+        static func scale(_ m: CGAffineTransform) -> Double { Double(abs(m.a * m.d - m.b * m.c)).squareRoot() }
+
+        /// Whether an area of lightness `l` and this share of the page's width
+        /// keeps its colour: a title bar or a standout slide, dark but told
+        /// apart from the dark ground, is a dark-mode surface already. A
+        /// narrower one (a chart's bar, a chessboard's square) would sink into
+        /// the ground, and is inverted like ink; so is black.
+        static func keeps(_ l: Double, widthShare: Double) -> Bool { l >= 0.15 && l < 0.45 && widthShare >= 0.5 }
+
+        /// Notes an area filled with `color` at `alpha`: `box` in user space.
+        /// True: it keeps its colour.
+        func fill(_ box: CGRect, color c: [Double], alpha: CGFloat, ctm: CGAffineTransform) -> Bool {
+            let s = Self.scale(ctm)
+            // (at half its colour or less, the area is mostly what is under it)
+            guard box.width >= Self.minSide, box.height >= Self.minSide, alpha > 0.5, pageWidth > 0 else { return false }
+            let l = DL3Renderer.lightness(c), keep = Self.keeps(l, widthShare: Double(box.width) * s / pageWidth)
+            let inverted = DL3Appearance.groundLightness + (1 - DL3Appearance.groundLightness) * (1 - l)
+            areas.append((box.applying(ctm), l, keep ? l : inverted))
+            return keep
+        }
+
+        enum Ink { case onGround, inverted, kept }
+
+        /// How text of lightness `l` is painted at `p` (device space).
+        func ink(lightness l: Double, at p: CGPoint) -> Ink {
+            guard l >= DL3Renderer.textFloor, let area = areas.last(where: { $0.box.contains(p) }), area.original < DL3Renderer.textFloor else { return .onGround }
+            // The further of the two from the area: the inverted text is
+            // about the ground's lightness, the kept one nearly white.
+            let dark = DL3Appearance.groundLightness + (1 - DL3Appearance.groundLightness) * (1 - l)
+            return abs(area.shown - dark) > abs(l - area.shown) ? .inverted : .kept
+        }
+    }
+
     static func color(_ c: [Double], _ appearance: DL3Appearance = .light, text: Bool = false) -> CGColor {
         if appearance == .dark {
-            let (r, g, b): (Double, Double, Double) = {
-                switch c.count {
-                case 1: return (c[0], c[0], c[0])
-                case 3: return (c[0], c[1], c[2])
-                default: // CMYK → RGB (naive), then as RGB
-                    let k = c[3]
-                    return ((1 - c[0]) * (1 - k), (1 - c[1]) * (1 - k), (1 - c[2]) * (1 - k))
-                }
-            }()
-            let d = DL3Appearance.darken(r: r, g: g, b: b, minLightness: text ? 0.72 : 0)
+            let (r, g, b) = rgbComponents(c)
+            let d = DL3Appearance.darken(r: r, g: g, b: b, minLightness: text ? textFloor : 0)
             return CGColor(srgbRed: d.0, green: d.1, blue: d.2, alpha: 1)
         }
         let comps = c.map { CGFloat($0) } + [1]
@@ -967,6 +1042,11 @@ public enum DL3Renderer {
         /// stream dictionary, its cell, its colour as the PDF has it) until
         /// a FILL_COLOR.
         var fillPattern: (dict: [UInt8], content: [UInt8], color: [CGFloat])?
+        /// The fill colour as the stream gives it (as `strokeComponents`),
+        /// and the IMAGE_LINE_STATE (nil: a new graphics state's): what an
+        /// included PDF page starts from (`image-state`, spec §5.2).
+        var fillComponents: [Double] = [0]
+        var imagePen: DL3Stroke?
     }
 
     /// `c` with the constant alpha `a` (the PDF's range, 0...1).
@@ -1001,10 +1081,11 @@ public enum DL3Renderer {
     /// is drawn (spec §4.3, `form-state`), else from a new page's.
     /// `pageSize`: the page's (bp) when this is a form it draws; nil, this
     /// stream's box. `alphas`: the fill and stroke alpha it starts with (a
-    /// FORM's are those where it is drawn, spec §4.9).
+    /// FORM's are those where it is drawn, spec §4.9). `surfaces`: the page's,
+    /// when this is a form it draws.
     static func drawStream(_ prepared: DL3PreparedPage, forms: [UInt32: DL3PreparedPage], in ctx: CGContext, depth: Int,
                            appearance: DL3Appearance = .light, tile: Tile? = nil, cull: [CGRect] = [], inherited: GState? = nil,
-                           pageSize: CGSize? = nil, alphas: (fill: CGFloat, stroke: CGFloat) = (1, 1)) {
+                           pageSize: CGSize? = nil, alphas: (fill: CGFloat, stroke: CGFloat) = (1, 1), surfaces: DarkSurfaces? = nil) {
         let page = prepared.page
         let pageSize = pageSize ?? CGSize(width: page.box[2] - page.box[0], height: page.box[3] - page.box[1])
         let H = page.box[3]
@@ -1021,7 +1102,17 @@ public enum DL3Renderer {
             gs.strokeAlpha = alphas.stroke
             gs.stroke = alpha(gs.stroke.copy(alpha: 1) ?? gs.stroke, alphas.stroke)
         }
+        let surfaces = surfaces ?? (appearance == .dark ? DarkSurfaces(pageWidth: Double(pageSize.width), ctm: ctx.ctm) : nil)
         var inText = false // dark: the text fill is set on the context
+        var textInk = DarkSurfaces.Ink.onGround // which of the text's colours that is
+        /// Paints an area of the fill colour (`box`, in the stream's space).
+        func fillArea(_ box: CGRect, _ paint: () -> Void) {
+            guard let surfaces, gs.fillPattern == nil,
+                  surfaces.fill(box, color: gs.fillComponents, alpha: gs.fillAlpha, ctm: ctx.ctm) else { return paint() }
+            ctx.setFillColor(alpha(kept(gs.fillComponents), gs.fillAlpha))
+            paint()
+            ctx.setFillColor(gs.fill)
+        }
         var stack: [GState] = []
         var glyphMatrix = CGAffineTransform.identity
         var lastFont: DL3RenderFont?
@@ -1051,7 +1142,21 @@ public enum DL3Renderer {
                 let ox: Double, oy: Double
                 if gi < origins.count { ox = origins[gi].x; oy = origins[gi].y } else { ox = Double(x) / K; oy = snap(H - Double(y) / K) }
                 guard gs.textRender != 3, let font = prepared.fonts[f], font.draws(Int(code)) else { continue }
-                if let t = gs.textFill, !inText { ctx.setFillColor(t); inText = true }
+                if let t = gs.textFill {
+                    var on = DarkSurfaces.Ink.onGround
+                    if let surfaces, !surfaces.areas.isEmpty {
+                        on = surfaces.ink(lightness: lightness(gs.fillComponents), at: CGPoint(x: ox, y: oy).applying(ctx.ctm))
+                    }
+                    if !inText || on != textInk {
+                        switch on {
+                        case .onGround: ctx.setFillColor(t)
+                        case .inverted: ctx.setFillColor(gs.fill)
+                        case .kept: ctx.setFillColor(alpha(kept(gs.fillComponents), gs.fillAlpha))
+                        }
+                        inText = true
+                        textInk = on
+                    }
+                }
                 if let t3 = font.type3?[Int(code)], let mask = t3.mask {
                     // Type 3 (writet3): the glyph procedure's `w 0 0 h llx lly cm`
                     // image mask, through the FontMatrix and the text matrix.
@@ -1092,16 +1197,18 @@ public enum DL3Renderer {
                         // The page's edges: `re`'s corners through the CTM's translation.
                         let s = tile.scale
                         func edge(_ t: Double, _ v: Double) -> Double { Double(Float(s * v + s * t)) / s }
-                        tileRule(left: edge(g[0], g[2]), right: edge(g[0], g[2] + g[4]),
-                                 top: edge(g[1], g[3] + g[5]), bottom: edge(g[1], g[3]), tile: tile, in: ctx)
+                        fillArea(CGRect(x: g[0] + g[2], y: g[1] + g[3], width: g[4], height: g[5])) {
+                            tileRule(left: edge(g[0], g[2]), right: edge(g[0], g[2] + g[4]),
+                                     top: edge(g[1], g[3] + g[5]), bottom: edge(g[1], g[3]), tile: tile, in: ctx)
+                        }
                         continue
                     }
                     ctx.saveGState()
                     ctx.concatenate(CGAffineTransform(a: 1, b: 0, c: 0, d: 1, tx: g[0], ty: g[1]))
                     ctx.beginPath()
                     if kind == .fill {
-                        ctx.addRect(CGRect(x: g[2], y: g[3], width: g[4], height: g[5]))
-                        ctx.fillPath()
+                        let rect = CGRect(x: g[2], y: g[3], width: g[4], height: g[5])
+                        fillArea(rect) { ctx.addRect(rect); ctx.fillPath() }
                     } else {
                         ctx.setLineWidth(g[6]); ctx.setLineCap(.butt)
                         ctx.move(to: CGPoint(x: g[2], y: g[3])); ctx.addLine(to: CGPoint(x: g[4], y: g[5]))
@@ -1114,14 +1221,16 @@ public enum DL3Renderer {
                 // In Double: `x + w` overflows Int32 for a rule at the edge of the range.
                 let right = snap((Double(x) + Double(w)) / K), bottom = snap(H - (Double(y) + Double(h)) / K)
                 if let tile, kind == .fill { // (a tile by translation has only filled rules)
-                    tileRule(left: left, right: right, top: top, bottom: bottom, tile: tile, in: ctx)
+                    fillArea(CGRect(x: left, y: bottom, width: right - left, height: top - bottom)) {
+                        tileRule(left: left, right: right, top: top, bottom: bottom, tile: tile, in: ctx)
+                    }
                     continue
                 }
                 switch kind {
                 case .fill:
+                    let rect = CGRect(x: left, y: bottom, width: right - left, height: top - bottom)
                     ctx.beginPath()
-                    ctx.addRect(CGRect(x: left, y: bottom, width: right - left, height: top - bottom))
-                    ctx.fillPath()
+                    fillArea(rect) { ctx.addRect(rect); ctx.fillPath() }
                 case .strokeH:
                     let mid = (top + bottom) / 2
                     ctx.saveGState()
@@ -1153,16 +1262,24 @@ public enum DL3Renderer {
                     }
                     continue
                 }
+                /// `q`'s paint, its fill an area (dark appearance only: the
+                /// box is not worked out in the light one).
+                func paintPath(_ q: DL3Path) {
+                    guard surfaces != nil, q.paint & (DL3Path.Paint.fill | DL3Path.Paint.fillEvenOdd) != 0 else { return paint(q, page: page, in: ctx) }
+                    let box = cgPath(q.segs).boundingBoxOfPath
+                    guard !box.isNull else { return paint(q, page: page, in: ctx) }
+                    fillArea(box.applying(affine(page.matrix(q.matrix)))) { paint(q, page: page, in: ctx) }
+                }
                 if let pen = p.stroke, pen.width == 0, p.paint & DL3Path.Paint.stroke != 0 {
                     // A PDF's `0 w`: the thinnest line the device draws, which a
                     // context's line width of 0 does not draw at all.
                     var f = p
                     f.paint &= ~DL3Path.Paint.stroke
-                    paint(f, page: page, in: ctx)
+                    paintPath(f)
                     hairline(p, page: page, components: gs.strokeComponents, appearance: appearance, in: ctx)
                     continue
                 }
-                paint(p, page: page, in: ctx)
+                paintPath(p)
             case .clip(let n):
                 let p = page.paths[Int(n)]
                 var t = affine(page.matrix(p.matrix))
@@ -1202,7 +1319,20 @@ public enum DL3Renderer {
                     // A 1-bit image keeps them (measured; see `interpolation`).
                     if Self.axisAligned(ctx.ctm), img.interpolation != .high { ctx.setShouldAntialias(false) }
                     ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-                case .pdf(let pdfPage, let box, let matrix):
+                case .pdf(var pdfPage, let box, let matrix):
+                    // A page drawn in a colour, mode or pen other than a new
+                    // page's (IMAGE_STATE): the PDF's form inherits them, so
+                    // the page is drawn from a copy whose content sets them
+                    // first (`DL3PageIsland`).
+                    var island: DL3ShadingPage?
+                    if page.flags & DL3Page.flagImageState != 0 {
+                        let prefix = DL3PageIsland.prefix(fill: gs.fillComponents, stroke: gs.strokeComponents, textRender: gs.textRender, line: gs.imagePen)
+                        if !prefix.isEmpty, let p = DL3PageIsland.page(pdfPage, key: img.key, prefix: prefix) {
+                            island = p
+                            pdfPage = p.page
+                        }
+                    }
+                    defer { withExtendedLifetime(island) {} }
                     // pdfTeX includes a PDF page as a Form XObject: its space
                     // is the page's own coordinates (bp), its /BBox the
                     // selected page box there, its /Matrix the rotation (if
@@ -1252,8 +1382,11 @@ public enum DL3Renderer {
                 let alphas: (fill: CGFloat, stroke: CGFloat) = group ? (1, 1) : (gs.fillAlpha, gs.strokeAlpha)
                 ctx.setFillColor(alpha(gs.fill.copy(alpha: 1) ?? gs.fill, alphas.fill))
                 ctx.setStrokeColor(alpha(gs.stroke.copy(alpha: 1) ?? gs.stroke, alphas.stroke)); inText = false
+                // (a FORM inherits the colours and the mode, not the line state)
+                var formState = gs
+                formState.imagePen = nil
                 drawStream(form, forms: forms, in: ctx, depth: depth + 1, appearance: appearance,
-                           inherited: form.page.inherits ? gs : nil, pageSize: pageSize, alphas: alphas)
+                           inherited: form.page.inherits ? formState : nil, pageSize: pageSize, alphas: alphas, surfaces: surfaces)
                 if group { ctx.endTransparencyLayer() }
                 ctx.restoreGState()
                 lastFont = nil
@@ -1270,6 +1403,7 @@ public enum DL3Renderer {
             case .fillColor(let c):
                 gs.fillPattern = nil
                 gs.fill = alpha(color(c, appearance), gs.fillAlpha); ctx.setFillColor(gs.fill); inText = false
+                gs.fillComponents = c
                 if appearance == .dark { gs.textFill = alpha(color(c, appearance, text: true), gs.fillAlpha) }
             case .strokeColor(let c):
                 gs.stroke = alpha(color(c, appearance), gs.strokeAlpha); ctx.setStrokeColor(gs.stroke); gs.strokeComponents = c
@@ -1285,6 +1419,8 @@ public enum DL3Renderer {
                 // pen, in user space: the stream's (graphics state, so
                 // RESTORE gives the one before back).
                 setPen(pen, in: ctx)
+            case .imageLineState(let pen):
+                gs.imagePen = pen
             case .fillPattern(let dict, let content, let c):
                 // An uncoloured pattern's colour as a fill colour would be
                 // drawn (the dark appearance maps it alike).
@@ -1845,7 +1981,7 @@ public enum DL3Renderer {
 
     /// A PDF page's pixels in the dark appearance: every colour through
     /// `DL3Appearance.darken`, the mapping display-list pages draw their
-    /// colours with, as a colour cube. White becomes the dark ground (0.125)
+    /// colours with, as a colour cube. White becomes the dark ground (0.16)
     /// and black ink light. It was an inversion with the hue turned back
     /// (#2709): white went to pure black and colours came out lighter than
     /// on display-list pages, so a beamer frame drawn from its PDF (a block)

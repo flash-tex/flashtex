@@ -17,6 +17,7 @@
 //! This crate never links the engine (GPL-2.0-or-later); the engine links
 //! this crate. `scripts/check-license-boundary.sh` enforces the direction.
 
+pub mod border;
 pub mod canonical;
 pub mod client;
 pub mod diag;
@@ -79,6 +80,10 @@ pub mod accept {
     /// (§4.3); without it, a stream that draws a form in another colour or
     /// text render mode than a new page's comes INCOMPLETE.
     pub const FORM_STATE: &str = "form-state";
+    /// An IMAGE of an included PDF page starts from the colours, text
+    /// render mode and LINE_STATE where it is drawn (§5.2); without it, a
+    /// stream flagged IMAGE_STATE comes INCOMPLETE.
+    pub const IMAGE_STATE: &str = "image-state";
     /// SHADING items (spec §4.8); also the LaTeX host's capability.
     pub const SHADING: &str = "shading";
     /// FILL_ALPHA and STROKE_ALPHA alone (§11.3), for a reader that takes

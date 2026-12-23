@@ -189,6 +189,10 @@ pub(crate) struct Conn {
     /// from where they are drawn (spec §4.3); without it, a stream that
     /// relies on that comes INCOMPLETE.
     pub form_state: bool,
+    /// The client accepted `image-state`: an included PDF page starts from
+    /// where it is drawn (spec §5.2); without it, a stream that relies on
+    /// that comes INCOMPLETE.
+    pub image_state: bool,
     /// The client accepted `span-shift-v1`: moved lines reach it as
     /// `SPAN_SHIFT`s, not as every moved span re-declared (spec §5.3.1).
     pub span_shift: bool,
@@ -219,11 +223,13 @@ impl Conn {
     /// `FLASHTEX_DISPLAY_LIST_ACCEPT` lists them for an export's engine.
     fn accepts(&self) -> String {
         use flashtex_display_list::accept::{
-            ALPHA, FORM_STATE, LINE_STATE, PATTERN, SHADING, SHADING_PATTERN, SOFT_MASK,
+            ALPHA, FORM_STATE, IMAGE_STATE, LINE_STATE, PATTERN, SHADING, SHADING_PATTERN,
+            SOFT_MASK,
         };
         [
             (self.shading, SHADING),
             (self.form_state, FORM_STATE),
+            (self.image_state, IMAGE_STATE),
             (self.alpha, ALPHA),
             (self.soft_mask, SOFT_MASK),
             (self.pattern, PATTERN),
@@ -876,6 +882,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
     let diag;
     let progress;
     let form_state;
+    let image_state;
     let span_shift;
     let shading;
     let alpha;
@@ -912,6 +919,10 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
             form_state = j.get("accept").and_then(Json::as_array).is_some_and(|a| {
                 a.iter()
                     .any(|x| x.as_str() == Some(flashtex_display_list::accept::FORM_STATE))
+            });
+            image_state = j.get("accept").and_then(Json::as_array).is_some_and(|a| {
+                a.iter()
+                    .any(|x| x.as_str() == Some(flashtex_display_list::accept::IMAGE_STATE))
             });
             span_shift = j.get("accept").and_then(Json::as_array).is_some_and(|a| {
                 a.iter()
@@ -991,6 +1002,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
         diag,
         progress,
         form_state,
+        image_state,
         span_shift,
         shading,
         alpha,

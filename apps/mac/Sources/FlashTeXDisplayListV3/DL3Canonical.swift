@@ -104,6 +104,10 @@ public enum DL3Canonical {
                 o += "ls \(b(s.width)) \(s.cap) \(s.join) \(b(s.miter)) \(s.dash.count)"
                 for x in s.dash { o += " " + b(x) }
                 o += " \(b(s.phase))\n"
+            case .imageLineState(let s):
+                o += "ils \(b(s.width)) \(s.cap) \(s.join) \(b(s.miter)) \(s.dash.count)"
+                for x in s.dash { o += " " + b(x) }
+                o += " \(b(s.phase))\n"
             case .fillPattern(let d, let c, let v):
                 o += "pat \(String(decoding: d, as: UTF8.self)) \(String(decoding: c, as: UTF8.self))"
                 for x in v { o += " " + b(x) }
@@ -119,5 +123,12 @@ public enum DL3Canonical {
         for u in p.unsupported { o += "unsupported \(h(Array(u.utf8)))\n" }
         for g in p.origins { o += "o \(b(g.x)) \(b(g.y))\n" }
         for g in p.ruleGeometry { o += "rg " + g.map(b).joined(separator: " ") + "\n" }
+        for l in p.linkBorders {
+            o += "lb \(b(l.width)) \(l.style) \(l.dash.count)"
+            for d in l.dash { o += " " + b(d) }
+            o += " \(l.color.count)"
+            for c in l.color { o += " " + b(c) }
+            o += "\n"
+        }
     }
 }

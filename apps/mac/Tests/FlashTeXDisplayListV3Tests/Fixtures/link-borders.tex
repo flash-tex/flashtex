@@ -1,0 +1,14 @@
+\documentclass{article}
+\usepackage[]{hyperref}
+\begin{document}
+\tableofcontents
+\section{One}\label{s1}
+See section~\ref{s1}, \url{https://example.org/} and \cite{k}.
+\href{mailto:a@b.c}{mail}
+\begin{thebibliography}{1}\bibitem{k} K.\end{thebibliography}
+\newpage
+\leavevmode\pdfstartlink goto name{s1}plain\pdfendlink\par
+\leavevmode\pdfannot width 20pt height 10pt depth 0pt {/Subtype/Link/Border[0 0 .5]/C[.5]/A<</S/URI/URI(http://y.org/)>>}
+\newpage
+no links
+\end{document}

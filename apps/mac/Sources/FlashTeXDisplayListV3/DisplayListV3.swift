@@ -30,6 +30,10 @@ public enum DL3 {
     public static let progressCapability = "progress-v1"
     /// `HELLO.accept`: FORMs flagged INHERITS start from where they are drawn (spec §4.3).
     public static let formStateAccept = "form-state"
+    /// `HELLO.accept`: an included PDF page (IMAGE `pdf`) starts from the
+    /// colours, text render mode and IMAGE_LINE_STATE where it is drawn
+    /// (spec §5.2).
+    public static let imageStateAccept = "image-state"
     /// The `HELLO` `accept` entry for SHADING items (§4.8).
     public static let shadingCapability = "shading"
     /// The `HELLO` `accept` entry for FILL_ALPHA and STROKE_ALPHA alone
@@ -201,6 +205,12 @@ public enum DL3Item: Equatable, Sendable {
     /// with this pen, in stream space (§11.4, `accept` `line-state`);
     /// graphics state. Until one, a new graphics state's pen.
     case lineState(DL3Stroke)
+    /// From here on, an included PDF page (IMAGE `pdf`) starts from this
+    /// line state, as the PDF's `w`, `J`, `j`, `M`, `d` set it: in user
+    /// space, the page's form space under the IMAGE's matrix (§5.2,
+    /// `accept` `image-state`); graphics state. Not LINE_STATE, which is
+    /// the glyphs' pen in stream space. Until one, a new graphics state's.
+    case imageLineState(DL3Stroke)
 }
 
 public struct DL3Stroke: Equatable, Sendable {
@@ -245,6 +255,28 @@ public struct DL3Link: Equatable, Sendable {
     public var dataString: String { String(decoding: data, as: UTF8.self) }
 }
 
+/// The border a viewer draws round a link (spec §4.5 LINK_BORDERS), read
+/// from its annotation's `/Border`, `/BS` and `/C`: one per LINKS entry.
+public struct DL3LinkBorder: Equatable, Sendable {
+    /// `style`: `/BS /S` (ISO 32000-1 Table 166).
+    public static let solid: UInt8 = 0, dashed: UInt8 = 1, underline: UInt8 = 2, beveled: UInt8 = 3, inset: UInt8 = 4
+    /// The line width in default user space (bp); 0: no border.
+    public var width: Double
+    /// Solid, dashed, underline, beveled, inset (a client draws the last
+    /// two, and a style it does not know, solid).
+    public var style: UInt8
+    /// A dashed border's dash array (bp, phase 0).
+    public var dash: [Double]
+    /// DeviceGray (1), DeviceRGB (3) or DeviceCMYK (4) components; empty:
+    /// not drawn.
+    public var color: [Double]
+    public init(width: Double, style: UInt8, dash: [Double], color: [Double]) {
+        self.width = width; self.style = style; self.dash = dash; self.color = color
+    }
+    /// Whether a viewer draws anything for it.
+    public var visible: Bool { width > 0 && !color.isEmpty }
+}
+
 public struct DL3Dest: Equatable, Sendable {
     public var named: Bool
     public var name: [UInt8]
@@ -265,6 +297,10 @@ public struct DL3Page: Equatable, Sendable {
     /// A FORM that is a transparency group (bit 6, spec §4.9): composited
     /// with alphas 1, then painted with the fill alpha where it is drawn.
     public static let flagGroup: UInt32 = 0x40
+    /// The stream draws an included PDF page in a state other than a new
+    /// page's (bit 7, spec §4.7: exact for an `image-state` client; the
+    /// host sends it INCOMPLETE to others).
+    public static let flagImageState: UInt32 = 0x80
 
     public var kind: StreamKind
     /// PAGE: 0-based ship-out index; FORM: the form's id.
@@ -294,6 +330,11 @@ public struct DL3Page: Equatable, Sendable {
     /// translation e, f), `[e, f, x0, y0, x1, y1, lw]` for a stroked rule.
     /// Empty from a writer before it; otherwise one per rule, or decoding fails.
     public var ruleGeometry: [[Double]] = []
+    /// LINK_BORDERS (spec §4.5, section 11): the border a viewer draws round
+    /// each link, one per `links` entry. Empty when no link of the page has
+    /// one drawn (or from a writer before the section); otherwise one per
+    /// link, or decoding fails.
+    public var linkBorders: [DL3LinkBorder] = []
 
     public init(kind: StreamKind, index: UInt32) { self.kind = kind; self.index = index }
 
@@ -377,6 +418,22 @@ public struct DL3Page: Equatable, Sendable {
                 let m = try d.count(56)
                 p.ruleGeometry.reserveCapacity(m)
                 for _ in 0 ..< m { p.ruleGeometry.append(try (0 ..< 7).map { _ in try d.f64() }) }
+            case 11: // LINK_BORDERS (10 is Typst's COLORSPACES, 3.3)
+                let m = try d.count(12)
+                p.linkBorders.reserveCapacity(m)
+                for _ in 0 ..< m {
+                    let width = try d.f64()
+                    guard width >= 0, width.isFinite else { throw DL3Error("LINK_BORDERS width \(width)") }
+                    let style = try d.u8()
+                    let k = Int(try d.u16())
+                    var dash: [Double] = []
+                    for _ in 0 ..< k { dash.append(try d.f64()) }
+                    let nc = Int(try d.u8())
+                    guard [0, 1, 3, 4].contains(nc) else { throw DL3Error("LINK_BORDERS colour with \(nc) components") }
+                    var color: [Double] = []
+                    for _ in 0 ..< nc { color.append(try d.f64()) }
+                    p.linkBorders.append(DL3LinkBorder(width: width, style: style, dash: dash, color: color))
+                }
             default: break // a later minor version's section: skipped
             }
         }
@@ -387,6 +444,9 @@ public struct DL3Page: Equatable, Sendable {
         if !p.ruleGeometry.isEmpty {
             let rules = p.items.reduce(0) { n, it in if case .rule = it { return n + 1 }; return n }
             if p.ruleGeometry.count != rules { throw DL3Error("RULE_GEOMETRY has \(p.ruleGeometry.count) entries for \(rules) rules") }
+        }
+        if !p.linkBorders.isEmpty, p.linkBorders.count != p.links.count {
+            throw DL3Error("LINK_BORDERS has \(p.linkBorders.count) entries for \(p.links.count) links")
         }
         // Every reference must resolve (fail closed).
         for it in p.items {
@@ -477,6 +537,7 @@ public struct DL3Page: Equatable, Sendable {
                 let n = Int(try d.u32())
                 out.append(.shading(matrix: m, dict: Array(try d.take(n))))
             case 0x13: out.append(.lineState(try decodeStroke(&d)))
+            case 0x17: out.append(.imageLineState(try decodeStroke(&d)))
             case 0x16:
                 let dict = Array(try d.take(Int(try d.u32())))
                 let content = Array(try d.take(Int(try d.u32())))

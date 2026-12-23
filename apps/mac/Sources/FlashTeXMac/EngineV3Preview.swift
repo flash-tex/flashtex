@@ -287,6 +287,12 @@ final class EngineV3PageView: NSView {
         wantsLayer = true
         tiles.container.frame = l.bounds
         l.addSublayer(tiles.container)
+        // Link borders above the bitmap and its tiles, clipped to the page
+        // (`showLinkBorders`).
+        linkBorders.masksToBounds = true
+        linkBorders.zPosition = 1
+        linkBorders.frame = l.bounds
+        l.addSublayer(linkBorders)
         // Tiles are framed for the page layer's flip on screen, as the label is.
         tiles.pageShownFlipped = { [weak self] in self?.layerShownFlipped ?? true }
         // "page N" at the bottom right, under the page in the gap before the
@@ -301,6 +307,81 @@ final class EngineV3PageView: NSView {
 
     /// The page's "page N" label (`DS.Preview` label colours, for the page's appearance).
     let label = CATextLayer()
+
+    /// The borders PDF viewers draw round the page's links (hyperref's
+    /// boxes; `DL3LinkBorders`, display-list-v3 §4.5 LINK_BORDERS): shape
+    /// layers of their own over the page, never in its bitmap, which stays
+    /// the raster the parity gate checks (Core Graphics draws no
+    /// annotations). Built from the page the session holds, so a border
+    /// that changed while the page's pixels (and content hash) did not is
+    /// shown at once, and nothing is rasterised again for it; rebuilt only
+    /// when the strokes, the appearance or the page's size on screen change.
+    let linkBorders = CALayer()
+    /// The shown page's strokes (its points, y down) and width (bp).
+    private var linkBorderStrokes: [DL3LinkBorders.Stroke] = []
+    private var linkBorderShownWidth = 0.0
+    private var linkBorderAppearance: DL3Appearance = .light
+    private struct LinkBorderKey: Equatable {
+        var strokes: [DL3LinkBorders.Stroke], appearance: DL3Appearance, size: CGSize, shownWidth: Double, flipped: Bool, contentsScale: CGFloat
+    }
+    private var linkBorderKey: LinkBorderKey?
+
+    /// Shows `page`'s link borders (none: nil, a stored bitmap of an instant reopen).
+    /// O(links), and nothing more when they are what is shown.
+    func showLinkBorders(_ page: DL3Page?, appearance: DL3Appearance) {
+        linkBorderStrokes = page.map(DL3LinkBorders.strokes) ?? []
+        linkBorderShownWidth = page.map { $0.quarterTurns % 2 == 0 ? $0.boxWidth : $0.boxHeight } ?? 0
+        linkBorderAppearance = appearance
+        placeLinkBorders()
+    }
+
+    /// The border layers in this view's hosted-layer geometry: the strokes'
+    /// shown-page points scaled to the view (y down when the layer is shown
+    /// flipped, as `placeLabel`), line widths and dashes with them.
+    private func placeLinkBorders() {
+        let strokes = linkBorderStrokes, shownWidth = linkBorderShownWidth
+        let flipped = layerShownFlipped
+        let scale = window?.backingScaleFactor ?? label.contentsScale
+        let key = LinkBorderKey(strokes: strokes, appearance: linkBorderAppearance, size: bounds.size, shownWidth: shownWidth,
+                                flipped: flipped, contentsScale: scale)
+        guard key != linkBorderKey else { return }
+        linkBorderKey = key
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        linkBorders.frame = CGRect(origin: .zero, size: bounds.size)
+        guard !strokes.isEmpty, shownWidth > 0, bounds.width > 0 else {
+            if linkBorders.sublayers != nil { linkBorders.sublayers = nil }
+            return
+        }
+        let s = Double(bounds.width) / shownWidth
+        let flipY: Double? = flipped ? nil : Double(bounds.height)
+        // One shape layer per pen: hyperref's three colours make three.
+        var pens: [(stroke: DL3LinkBorders.Stroke, path: CGMutablePath)] = []
+        for st in strokes {
+            let p = DL3LinkBorders.path(st, scale: s, flipY: flipY)
+            if let k = pens.firstIndex(where: { $0.stroke.width == st.width && $0.stroke.dash == st.dash && $0.stroke.color == st.color }) {
+                pens[k].path.addPath(p)
+            } else {
+                let m = CGMutablePath()
+                m.addPath(p)
+                pens.append((st, m))
+            }
+        }
+        let look = linkBorderAppearance
+        linkBorders.sublayers = pens.map { pen in
+            let l = CAShapeLayer()
+            l.frame = CGRect(origin: .zero, size: bounds.size)
+            l.contentsScale = scale
+            l.path = pen.path
+            l.fillColor = nil
+            l.strokeColor = DL3LinkBorders.color(pen.stroke.color, appearance: look)
+            l.lineWidth = CGFloat(pen.stroke.width * s)
+            l.lineCap = .butt
+            l.lineJoin = .miter
+            l.lineDashPattern = pen.stroke.dash.isEmpty ? nil : pen.stroke.dash.map { NSNumber(value: $0 * s) }
+            return l
+        }
+    }
 
     func setLabel(number: Int, dark: Bool, contentsScale: CGFloat) {
         CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -330,6 +411,7 @@ final class EngineV3PageView: NSView {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         placeLabel()
         CATransaction.commit()
+        placeLinkBorders() // (flipped as the label is)
     }
 
     /// Whether the hosted layer is flipped on screen. Not read from the live
@@ -363,6 +445,7 @@ final class EngineV3PageView: NSView {
         tiles.container.frame = CGRect(origin: .zero, size: newSize)
         placeLabel()
         CATransaction.commit()
+        placeLinkBorders() // the page's new size on screen (a zoom, a relayout)
         axRescaled()
     }
 
@@ -1043,6 +1126,7 @@ final class EngineV3PagesView: NSView {
         for i in visible {
             let v = pageView(i)
             v.setStale(session.stale.contains(i))
+            v.showLinkBorders(session.pages[i]?.page, appearance: pageAppearance) // O(links); nothing when unchanged
             if v.rasterScale != whole || v.hashKey != currentHash(i) { raster(i, compileID: nil) } else { updateTiles(i, compileID: nil) }
         }
         EngineV3ScrollBench.startIfRequested(from: self)
@@ -1257,6 +1341,9 @@ final class EngineV3PagesView: NSView {
     @discardableResult
     func pageArrived(_ i: Int, changed: Bool, compileID: Int, image: EngineV3Raster? = nil) -> Bool {
         if changed { pendingCompile[i] = compileID; pageViews[i]?.axContentChanged() }
+        // Its link borders, whether or not its pixels changed: they are not
+        // in the content hash (a `linkbordercolor` edit changes them alone).
+        pageViews[i]?.showLinkBorders(session?.pages[i]?.page, appearance: pageAppearance)
         var image = image
         var redraw = false
         if let drawn = image, let session, drawn.smoothFonts != session.smoothFonts {

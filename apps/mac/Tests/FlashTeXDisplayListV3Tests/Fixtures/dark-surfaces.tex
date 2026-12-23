@@ -1,0 +1,16 @@
+\documentclass{article}
+\pdfoutput=1
+\usepackage{color}
+\hoffset=0pt \voffset=0pt \topskip=0pt \parindent=0pt \pagestyle{empty}
+\topmargin=0pt \headheight=0pt \headsep=0pt \oddsidemargin=0pt \textwidth=200bp \textheight=200bp
+\definecolor{teal}{RGB}{35,55,59}\definecolor{near}{RGB}{250,250,250}\definecolor{pale}{gray}{0.9}
+\AtBeginDocument{\pdfpagewidth=200bp \pdfpageheight=200bp \pdfhorigin=0bp \pdfvorigin=0bp }
+\begin{document}\fontsize{20}{20}\selectfont\setlength\unitlength{1bp}%
+\begin{picture}(200,0)
+\put(0,-30){\color{teal}\rule{200bp}{30bp}}\put(10,-22){\color{near}\bfseries HHHHHH}
+\put(10,-70){\color{black}\rule{90bp}{30bp}}\put(15,-62){\color{white}\bfseries HHHH}
+\put(110,-70){\color{teal}\rule{80bp}{30bp}}\put(115,-62){\color{near}\bfseries HHH}
+\put(10,-110){\color{pale}\rule{90bp}{30bp}}\put(15,-102){\color{black}\bfseries HHHH}
+\put(10,-150){\color{black}\bfseries HHHH}
+\end{picture}
+\end{document}

@@ -19,6 +19,7 @@
 //!   unsupported h(UTF-8 TEXT)
 //!   o b(X) b(Y)              (one per GLYPH, in item order, when the page has ORIGINS)
 //!   rg b(E) b(F) b(..) ×5    (one per RULE, in item order, when the page has RULE_GEOMETRY)
+//!   lb b(W) STYLE N b(dash).. M b(colour)..   (one per link, when the page has LINK_BORDERS)
 //!   3.3: fillcs CS N b(..).. | strokecs CS N b(..).. | ca b(A) | CA b(A)
 //!        | ls b(w) CAP JOIN b(miter) N b(dash).. b(phase)      (items)
 //!   meta h(JSON)             (when the page has PAGE_META)
@@ -176,10 +177,15 @@ fn page(o: &mut String, tag: &str, p: &Page) {
             }
             Item::FillAlpha(a) => writeln!(o, "ca {}", b(*a)),
             Item::StrokeAlpha(a) => writeln!(o, "CA {}", b(*a)),
-            Item::LineState(s) => {
+            Item::LineState(s) | Item::ImageLineState(s) => {
+                let name = if matches!(it, Item::LineState(_)) {
+                    "ls"
+                } else {
+                    "ils"
+                };
                 let _ = write!(
                     o,
-                    "ls {} {} {} {} {}",
+                    "{name} {} {} {} {} {}",
                     b(s.width),
                     s.cap,
                     s.join,
@@ -230,6 +236,17 @@ fn page(o: &mut String, tag: &str, p: &Page) {
     for g in &p.rule_geometry {
         let v: Vec<String> = g.iter().map(|x| b(*x)).collect();
         let _ = writeln!(o, "rg {}", v.join(" "));
+    }
+    for l in &p.link_borders {
+        let _ = write!(o, "lb {} {} {}", b(l.width), l.style, l.dash.len());
+        for d in &l.dash {
+            let _ = write!(o, " {}", b(*d));
+        }
+        let _ = write!(o, " {}", l.color.len());
+        for c in &l.color {
+            let _ = write!(o, " {}", b(*c));
+        }
+        let _ = writeln!(o);
     }
     if let Some(m) = &p.meta {
         let _ = writeln!(o, "meta {}", h(m.as_bytes()));

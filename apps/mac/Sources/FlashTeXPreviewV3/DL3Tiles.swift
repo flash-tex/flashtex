@@ -395,7 +395,7 @@ extension DL3Renderer {
             switch it {
             case .glyph, .save, .restore, .fillColor, .strokeColor, .matrix, .span, .unsupported: continue
             // (never measured by translation: cut from one raster)
-            case .fillAlpha, .strokeAlpha, .softMask, .fillPattern, .lineState: return false
+            case .fillAlpha, .strokeAlpha, .softMask, .fillPattern, .lineState, .imageLineState: return false
             case .rule(let kind, _, _, _, _): if kind != .fill { return false }
             case .textRender(let m): if m == 1 || m == 2 { return false }
             case .path, .clip, .image, .form, .shading: return false
