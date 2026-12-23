@@ -180,9 +180,10 @@ pub const DEFAULT_NAMES: &[&str] = &[
 ];
 
 /// The environments offered as spans (§19) when `FLASHTEX_BOXMEMO_SPANS`
-/// is unset: tikz-cd's diagrams. Not `tikzpicture`: a pgfplots page can
-/// record its plots again at every keystroke (§19.13).
-pub const DEFAULT_SPANS: &[&str] = &["tikzcd"];
+/// is unset: TikZ's pictures and tikz-cd's diagrams. A picture that is not
+/// replayed is recorded less and less (`bm_span_fruitful`, §19.15), which
+/// bounds what an edit inside one costs (§19.16).
+pub const DEFAULT_SPANS: &[&str] = &["tikzpicture", "tikzcd"];
 
 /// Whether BOX-MEMO is on when `FLASHTEX_BOXMEMO` does not say: in the
 /// engine host (`set_default_on`, where it records only in an edit's
