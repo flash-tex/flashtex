@@ -5391,10 +5391,14 @@ impl Globals {
         self.bm_with_rec(|r| r.pending_box = Some((n, p)));
     }
 
-    /// `flush_node_list` frees box `p` during a recording. A hole freed
-    /// leaves its address to the next node of its size: a box the call then
-    /// makes there would be taken for the hole at the end, and a replay
-    /// would splice the register's box in its place (lane DRAFTS-BM2).
+    /// `free_node` frees a node of a box's size at `p` during a recording,
+    /// by whatever path: `flush_node_list`, `\\unhbox` and `\\unvbox`
+    /// (`unpackage`, which moves the list out first), the math routines'
+    /// `rebox` and `make_op`, `vsplit` (which a recording refuses). A hole
+    /// or a copy freed leaves its address to the next node of its size: a
+    /// box the call then makes there would be taken for it at the end, and
+    /// a replay would splice the register's box, or a copy of it, in its
+    /// place (lane DRAFTS-BM2; BOX-MEMO.md §19.6).
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_free_box(&mut self, p: i32) {
@@ -5402,8 +5406,13 @@ impl Globals {
             .bm_with_rec(|r| r.holes.iter().any(|h| h.1 == p))
             .unwrap_or(false);
         if hole {
-            self.bm_abort("HoleFreed");
+            return self.bm_abort("HoleFreed");
         }
+        // A span's copy of a foreign box freed (pgfplots measures a label
+        // with amsmath's strut copied in it, and drops it): the replay has
+        // nothing to make again, and its address is the next box's of its
+        // size, which would be taken for the copy (§19.6).
+        self.bm_with_rec(|r| r.copies.retain(|c| c.1 != p));
     }
 
     /// `copy_node_list` made `c`, a `\copy` of box register `n`, during a

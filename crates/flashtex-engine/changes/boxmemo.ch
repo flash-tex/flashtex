@@ -58,19 +58,18 @@
 %
 % GPL-2.0-or-later, like the rest of crates/flashtex-engine.
 
+@x pdftex.web l.3293 - a box node a recording frees may be one of its holes or copies
+begin node_size(p):=s; link(p):=empty_flag;
+@y
+begin if s=box_node_size then if bm_rec_on then flashtex_bm_free_box(p);
+node_size(p):=s; link(p):=empty_flag;
+@z
+
 @x pdftex.web l.4513 (after changes/lineshift.ch) - a list freed takes BOX-MEMO's meanings found equal to it
   begin ls_free(p); flush_list(p);
 @y
   begin ls_free(p); if bm_on then flashtex_bm_freed(p);
   flush_list(p);
-@z
-
-@x pdftex.web l.4541 - a box a recording frees may be one of its holes
-    hlist_node,vlist_node,unset_node: begin flush_node_list(list_ptr(p));
-@y
-    hlist_node,vlist_node,unset_node: begin
-      if bm_rec_on then flashtex_bm_free_box(p);
-      flush_node_list(list_ptr(p));
 @z
 
 @x pdftex.web l.5044 - a recording that leaves its own semantic level is abandoned there
