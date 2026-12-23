@@ -12,7 +12,7 @@ the head named below. Re-check the code after they land.
 | Not re-testing while the object stream is being filled | #2850 | open | `8ee0ac7564` |
 | Going on from the old run's checkpoint inside `\end{document}` | #2859 | open, stacked on #2715 | `9f83f327ad` |
 | Tests that assert a restart path run without timed checkpoints | #2866 | merged (`441056730d`) | — |
-| The shipping's glue pointer `g` is dead (§5, added 2026-12-23) | branch `claude/converge-page-breaks` | not merged | — |
+| The shipping's glue pointer `g` is dead (§5, added 2026-12-23) | 2026-12-23, `0c8f62aeb` | in this tree | — |
 
 The terms (checkpoint, old and new run, convergence test, jump, barrier, read journal) are
 defined in [SHELL-COMMANDS.md §1](SHELL-COMMANDS.md#1-terms). One more:
