@@ -30,3 +30,10 @@ line on (TeX Live names the file `./p.tex`, the port's `cwd` resolver
   UTF-16 or UTF-32 (each line then ends in U+FFFD, the LF's other byte),
   CESU-8, ill-formed UTF-8, cp1252, CR line ends, and
   `\XeTeXdefaultencoding` for an `\input` file.
+- `utf7-imap` (made with TeX Live 2026's xetex on Linux x86_64, ICU 78.2,
+  2026-12-23): ICU's algorithmic UTF-7 and IMAP-mailbox-name converters
+  through `\XeTeXdefaultencoding` (well-formed base64 runs, `+-` and
+  `&-`, illegal bytes, left-over bits, truncated runs, surrogates, a name
+  ending in Unicode mode, aliases, `version=1` and a `version=2` that ICU
+  refuses), then a document line in UTF-7 that switches with
+  `\XeTeXinputencoding` and ends the run in UTF-7 (`+AFw-end`).

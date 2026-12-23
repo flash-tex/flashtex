@@ -24,10 +24,10 @@
 //! (ucnvlat1.cpp), the UTF-16 and UTF-32 families with their BOM and
 //! `version` handling (ucnv_u16.cpp, ucnv_u32.cpp), and every table of TeX
 //! Live's ICU data, single- and multi-byte (`crate::ucnv_mbcs`), whose
-//! `.cnv` files are vendored unmodified in third_party/icu/cnv. Not ported
-//! (S1): ICU's algorithmic UTF-7, IMAP-mailbox-name, SCSU, BOCU-1, ISO-2022,
-//! HZ, LMBCS, ISCII and x11-compound-text: [`open`] reports such a name as
-//! [`Opened::Unported`].
+//! `.cnv` files are vendored unmodified in third_party/icu/cnv, and UTF-7
+//! and IMAP-mailbox-name (ucnv_u7.cpp, `crate::ucnv_u7`). Not ported (S1):
+//! ICU's algorithmic SCSU, BOCU-1, ISO-2022, HZ, LMBCS, ISCII and
+//! x11-compound-text: [`open`] reports such a name as [`Opened::Unported`].
 //! For those `system.rs`'s `InputCnv::open` tries [`crate::icu_cnv`], which
 //! has the ISO-2022 converters.
 
@@ -58,6 +58,10 @@ enum Kind {
     Utf32Be,
     Utf32Le,
     Utf32,
+    /// `UTF-7` (crate::ucnv_u7).
+    Utf7,
+    /// `IMAP-mailbox-name` (crate::ucnv_u7).
+    Imap,
     /// A data converter (a `.cnv` table): its index in
     /// [`crate::ucnv_data::DATA`].
     Data(u16),
@@ -96,6 +100,8 @@ impl Converter {
             Kind::Utf32Be => 7,
             Kind::Utf32Le => 8,
             Kind::Utf32 => 9,
+            Kind::Utf7 => 10,
+            Kind::Imap => 11,
             Kind::Data(i) => 16 + i as i32,
         };
         (k << 16) | (self.options & 0xffff) as i32
@@ -117,6 +123,8 @@ impl Converter {
             7 => Kind::Utf32Be,
             8 => Kind::Utf32Le,
             9 => Kind::Utf32,
+            10 => Kind::Utf7,
+            11 => Kind::Imap,
             k if k >= 16 && ((k - 16) as usize) < crate::ucnv_data::DATA.len() => {
                 Kind::Data((k - 16) as u16)
             }
@@ -476,6 +484,8 @@ fn algorithmic_type(name: &[u8]) -> Option<Algorithmic> {
         "utf32be" | "utf32oppositeendian" => P(Kind::Utf32Be),
         "utf32le" | "utf32platformendian" => P(Kind::Utf32Le),
         "utf8" => P(Kind::Utf8),
+        "utf7" => P(Kind::Utf7),
+        "imapmailboxname" => P(Kind::Imap),
         _ => U,
     })
 }
@@ -529,6 +539,10 @@ pub fn open(name: &[u8]) -> Opened {
             return Opened::Failed(U_ILLEGAL_ARGUMENT_ERROR)
         }
         Kind::Utf16 if cnv.version() > 2 => return Opened::Failed(U_ILLEGAL_ARGUMENT_ERROR),
+        // `_UTF7Open`
+        Kind::Utf7 | Kind::Imap if cnv.version() > 1 => {
+            return Opened::Failed(U_ILLEGAL_ARGUMENT_ERROR)
+        }
         // `ucnv_MBCSLoad` (an error: `ucnv_open` fails) and `ucnv_MBCSOpen`
         Kind::Data(i) => {
             let opened = crate::ucnv_mbcs::table(i)
@@ -600,6 +614,8 @@ pub fn to_unicode(cnv: Converter, src: &[u8], out: &mut Vec<u32>) {
         Kind::Utf32Be => utf32_to_u(src, true, &mut p),
         Kind::Utf32Le => utf32_to_u(src, false, &mut p),
         Kind::Utf32 => utf32_bom_to_u(src, &mut p),
+        Kind::Utf7 => crate::ucnv_u7::utf7_to_u(src, &mut p),
+        Kind::Imap => crate::ucnv_u7::imap_to_u(src, &mut p),
         Kind::Data(i) => {
             if let Ok(t) = crate::ucnv_mbcs::table(i) {
                 crate::ucnv_mbcs::to_u(&t, cnv.options, src, &mut p);
@@ -881,7 +897,14 @@ mod tests {
         assert!(matches!(kind("windows-1252"), Some(Kind::Data(_))));
         assert_eq!(kind("no-such-encoding"), None);
         assert!(matches!(kind("Shift_JIS"), Some(Kind::Data(_))));
-        assert_eq!(open(b"UTF-7"), Opened::Unported);
+        assert_eq!(kind("UTF-7"), Some(Kind::Utf7));
+        assert_eq!(kind("unicode-1-1-utf-7"), Some(Kind::Utf7));
+        assert_eq!(kind("IMAP-mailbox-name"), Some(Kind::Imap));
+        assert_eq!(
+            open(b"UTF-7,version=2"),
+            Opened::Failed(U_ILLEGAL_ARGUMENT_ERROR)
+        );
+        assert_eq!(open(b"SCSU"), Opened::Unported);
     }
 
     #[test]

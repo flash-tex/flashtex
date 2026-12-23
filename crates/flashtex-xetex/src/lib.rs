@@ -72,6 +72,7 @@ pub mod system;
 pub mod ucnv;
 mod ucnv_data;
 mod ucnv_mbcs;
+mod ucnv_u7;
 mod undefined;
 pub mod xetex_ext;
 

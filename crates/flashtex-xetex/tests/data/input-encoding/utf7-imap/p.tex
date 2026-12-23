@@ -1,0 +1,14 @@
+\catcode`\{=1 \catcode`\}=2 \catcode`\#=6 \endlinechar=-1
+\def\p#1{\ifx#1\relax\else\message{\number`#1}\expandafter\p\fi}
+\def\l{\readline1 to\x \ifeof1 \else\message{[\x]}\expandafter\p\x\relax\expandafter\l\fi}
+\def\t#1#2{\message{☃☃#1☃☃}\XeTeXdefaultencoding "#1"\relax\openin1=#2\relax\XeTeXdefaultencoding "utf8"\relax\l\message{|}}
+\t{UTF-7}{d0.dat}
+\t{IMAP-mailbox-name}{d1.dat}
+\t{utf-7,version=1}{d2.dat}
+\t{unicode-1-1-utf-7}{d2.dat}
+\t{x-UTF-7}{d2.dat}
+\t{imapmailboxname}{d1.dat}
+\t{UTF-7,version=2}{d2.dat}
+\XeTeXinputencoding "UTF-7"\relax
++AOk- +- \message{+ZeVnLIqe-}
++AFw-message{+AOk-}+AFw-end

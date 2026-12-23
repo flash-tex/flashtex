@@ -101,7 +101,7 @@ fn multi_byte_converters_read_as_tex_live() {
 
 #[test]
 fn unicode_converters_read_as_tex_live() {
-    check(&["unicode", "cesu-real", "utf8-bad"]);
+    check(&["unicode", "cesu-real", "utf8-bad", "utf7-imap"]);
 }
 
 #[test]
