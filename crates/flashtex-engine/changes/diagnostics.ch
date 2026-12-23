@@ -17,6 +17,12 @@
 %   starts in the captured terminal.
 % * |dg_error|, as |error| starts (the message is printed; the input stack,
 %   the help lines and |use_err_help| are as the error left them).
+% * |dg_warning|, at each of the five places that raise |history| from
+%   |spotless| to |warning_issued| (|begin_diagnostic| when it turns the
+%   terminal off, |pdf_warning|, e-TeX's |group_warning|, |if_warning| and
+%   |file_warning|), whatever |history| is: how many times the run passed
+%   one, which a convergence needs where the new run's |history| is lower
+%   than the old run's (src/incr.rs's jump).
 % * |dg_mark| and |dg_pdf_warning| around |pdf_warning|'s message.
 % * |dg_box_begin(r)| and |dg_box_end(r)| around the report of an
 %   overfull, underfull, tight or loose box |r| (|hpack|, |vpackage|).
@@ -41,20 +47,30 @@ begin if history<error_message_issued then history:=error_message_issued;
 dg_error;
 @z
 
+@x pdftex.web l.6214 - begin_diagnostic: a place that raises history
+  begin decr(selector);
+  if history=spotless then history:=warning_issued;
+@y
+  begin decr(selector); dg_warning;
+  if history=spotless then history:=warning_issued;
+@z
+
 @x pdftex.web l.15646 - pdf_warning: the message starts
     print("pdfTeX warning");
 @y
     dg_mark; print("pdfTeX warning");
 @z
 
-@x pdftex.web l.15652 - pdf_warning: the message ends
+@x pdftex.web l.15652 - pdf_warning: the message ends, and it raises history
     print(": "); print(p);
     if append_nl then
         print_ln;
+  if history=spotless then history:=warning_issued;
 @y
     print(": "); print(p); dg_pdf_warning;
     if append_nl then
         print_ln;
+  dg_warning; if history=spotless then history:=warning_issued;
 @z
 
 @x pdftex.web l.21199 - hpack: a box report's position
@@ -103,6 +119,36 @@ token_show(def_ref); print_ln;
 dg_write_begin(j); token_show(def_ref); print_ln; dg_write_end(j);
 @z
 
+@x pdftex.web l.38811 - group_warning: a place that raises history
+  print(" of a different file"); print_ln;
+  if tracing_nesting>1 then show_context;
+  if history=spotless then history:=warning_issued;
+@y
+  print(" of a different file"); print_ln;
+  if tracing_nesting>1 then show_context;
+  dg_warning; if history=spotless then history:=warning_issued;
+@z
+
+@x pdftex.web l.38846 - if_warning: a place that raises history
+  print_if_line(if_line); print(" of a different file"); print_ln;
+  if tracing_nesting>1 then show_context;
+  if history=spotless then history:=warning_issued;
+@y
+  print_if_line(if_line); print(" of a different file"); print_ln;
+  if tracing_nesting>1 then show_context;
+  dg_warning; if history=spotless then history:=warning_issued;
+@z
+
+@x pdftex.web l.38882 - file_warning: a place that raises history
+print_ln;
+if tracing_nesting>1 then show_context;
+if history=spotless then history:=warning_issued;
+@y
+print_ln;
+if tracing_nesting>1 then show_context;
+dg_warning; if history=spotless then history:=warning_issued;
+@z
+
 @x the new sections go at the end of part 54
 @* \[55] Index.
 @y
@@ -112,6 +158,7 @@ changes/diagnostics.ch).
 @<Declare the routines of pdf\TeX's C parts@>=
 procedure dg_mark; external;
 procedure dg_error; external;
+procedure dg_warning; external;
 procedure dg_pdf_warning; external;
 procedure dg_box_begin(@!r:pointer); external;
 procedure dg_box_end(@!r:pointer); external;

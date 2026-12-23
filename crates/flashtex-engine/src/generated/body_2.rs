@@ -262,6 +262,7 @@ impl Globals {
                 if (__av_eqtb[crate::ix::U(((29383i32) - 1) as usize)].int() > 1i32) {
                     self.show_context();
                 }
+                self.dg_warning();
                 if (self.history == spotless) {
                     self.history = warning_issued;
                 }
@@ -320,6 +321,7 @@ impl Globals {
                 if (__av_eqtb[crate::ix::U(((29383i32) - 1) as usize)].int() > 1i32) {
                     self.show_context();
                 }
+                self.dg_warning();
                 if (self.history == spotless) {
                     self.history = warning_issued;
                 }
@@ -391,6 +393,7 @@ impl Globals {
         if (__av_eqtb[crate::ix::U(((29383i32) - 1) as usize)].int() > 1i32) {
             self.show_context();
         }
+        self.dg_warning();
         if (self.history == spotless) {
             self.history = warning_issued;
         }

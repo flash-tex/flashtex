@@ -819,6 +819,56 @@ fn the_help_an_error_leaves_behind_does_not_hold_convergence_back() {
     }
 }
 
+/// An error typed into a document that had no warning before it, and
+/// taken out again: the run without the error is `spotless` where the old
+/// run's `history` is `error_message_issued`, and converges as soon as the
+/// rest agrees. The old run's warning after the convergence point (an
+/// overfull box on page 9, `begin_diagnostic`) is counted
+/// (`ExtRecord::warnings`), so that the jump makes the new run's `history`
+/// `warning_issued` from there on.
+#[test]
+fn an_error_taken_out_of_a_spotless_document_converges() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |err: bool| {
+        let mut s =
+            String::from("\\documentclass{article}\n\\pagestyle{empty}\n\\begin{document}\n");
+        for p in 1..=12 {
+            // (a line on the terminal per page: `the_help_an_error_...`)
+            s.push_str(&format!("\\typeout{{page {p}}}"));
+            s.push_str(&para(p, "lorem"));
+            if p == 3 && err {
+                s.push_str("{\\def\\temp{\\nosuchmacro}\\temp}");
+            }
+            if p == 9 {
+                s.push_str("\\hbox to 1pt{an overfull box}\n");
+            }
+            s.push_str("Page end.\n\n\\newpage\n");
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    let dir = e.dir.join("spotless-error");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = Host::start_env(&e, &dir, UNTIMED);
+    for _ in 0..2 {
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(false))], "settle");
+    }
+    for (err, what) in [
+        (true, "an undefined control sequence"),
+        (false, "taken out"),
+    ] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(err))], what);
+        let at: usize = field(&r, "converged_at")
+            .parse()
+            .unwrap_or_else(|_| panic!("{what}: no convergence: {r}"));
+        assert!(at <= 5, "{what}: converged late: {r}");
+    }
+}
+
 fn para(i: usize, word: &str) -> String {
     format!(
         "Paragraph {i} with the word {word}, and enough text to fill a few lines \

@@ -43,8 +43,9 @@ use std::collections::HashMap;
 
 /// v1: the first; v2: the configuration (#2058); v3: the S₀ file's content
 /// by hash (`Head::s0_data`); v4: the records hold the error count
-/// (`ExtRecord::errors`).
-pub const MAGIC: &[u8] = b"flashtex S1 v4";
+/// (`ExtRecord::errors`); v5: and the warning count
+/// (`ExtRecord::warnings`).
+pub const MAGIC: &[u8] = b"flashtex S1 v5";
 
 /// Lane REOPEN: a ladder's rung stored over the rung before it: the chunks
 /// that differ from that rung's, and its header as a difference from that

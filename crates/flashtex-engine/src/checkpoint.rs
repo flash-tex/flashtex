@@ -66,6 +66,10 @@ pub struct ExtRecord {
     /// an old run issued one between two of its checkpoints, which its
     /// `history` cannot tell once an earlier error set it.
     pub errors: u64,
+    /// How many times the run had passed a place that raises `history` to
+    /// `warning_issued` (`crate::diag::warnings`): whether an old run would
+    /// have raised a spotless `history` between two of its checkpoints.
+    pub warnings: u64,
 }
 
 crate::codec_struct!(ExtRecord {
@@ -84,7 +88,8 @@ crate::codec_struct!(ExtRecord {
     opens,
     lines,
     dorm,
-    errors
+    errors,
+    warnings
 });
 
 /// Where an output position `x` of the old run goes when a convergence
@@ -1122,6 +1127,7 @@ impl Globals {
             lines: crate::lineshift::record(self),
             dorm: self.dorm_record(),
             errors: crate::diag::errors(),
+            warnings: crate::diag::warnings(),
         })
     }
 
@@ -1140,6 +1146,7 @@ impl Globals {
         system::truncate_terminal(rec.terminal_len);
         crate::diag::truncate(rec.notes);
         crate::diag::set_errors(rec.errors);
+        crate::diag::set_warnings(rec.warnings);
         system::truncate_external_effects(rec.effects_len);
         system::set_tex_input_type_flag(rec.tex_input_type);
         system::truncate_opens(rec.opens);
@@ -2045,6 +2052,7 @@ impl Globals {
         let rs_delta = now.rs as i64 - at_id.rs as i64;
         let notes_delta = now.notes as i64 - at_id.notes as i64;
         let errors_delta = now.errors as i64 - at_id.errors as i64;
+        let warnings_delta = now.warnings as i64 - at_id.warnings as i64;
         // The old run's output opens after `id` (opens_tail starts at the
         // restore target's count, which `id`'s is not below).
         let old_opens_after = |upto: usize| -> &[String] {
@@ -2082,6 +2090,7 @@ impl Globals {
             r.rs = (r.rs as i64 + rs_delta) as usize;
             r.notes = (r.notes as i64 + notes_delta) as usize;
             r.errors = (r.errors as i64 + errors_delta) as u64;
+            r.warnings = (r.warnings as i64 + warnings_delta) as u64;
             r
         };
         // The read-set: the new run's up to here, then the old run's after
