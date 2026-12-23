@@ -80,6 +80,13 @@ const MAX_BYTES: usize = 32 << 20;
 const MAX_SPAN_BYTES: usize = MAX_BYTES / 4;
 /// Recordings abandoned in a row before a macro is no longer recorded.
 const ABORT_BUDGET: u32 = 64;
+/// A span's place (§19.15): the recordings it makes without a hit before
+/// it is recorded only now and then, and the most offers it lets go by
+/// between two recordings then.
+const FRUITLESS_FREE: u32 = 3;
+const FRUITLESS_GAP: u32 = 16;
+/// The places kept, at most (all are forgotten past it).
+const FRUITLESS_PLACES: usize = 4096;
 
 // ---------------------------------------------------------------------------
 // Configuration and statistics
@@ -173,9 +180,10 @@ pub const DEFAULT_NAMES: &[&str] = &[
 ];
 
 /// The environments offered as spans (§19) when `FLASHTEX_BOXMEMO_SPANS`
-/// is unset: tikz-cd's diagrams. Not `tikzpicture`: a pgfplots page can
-/// record its plots again at every keystroke (§19.13).
-pub const DEFAULT_SPANS: &[&str] = &["tikzcd"];
+/// is unset: TikZ's pictures and tikz-cd's diagrams. A picture that is not
+/// replayed is recorded less and less (`bm_span_fruitful`, §19.15), which
+/// bounds what an edit inside one costs (§19.16).
+pub const DEFAULT_SPANS: &[&str] = &["tikzpicture", "tikzcd"];
 
 /// Whether BOX-MEMO is on when `FLASHTEX_BOXMEMO` does not say: in the
 /// engine host (`set_default_on`, where it records only in an edit's
@@ -221,6 +229,9 @@ pub struct Stats {
     /// [`Meaning::Token`]), BOX-MEMO.md §17.
     pub k3_written_first: u64,
     pub k3_tokens: u64,
+    /// Span offers not recorded because their place's recordings were
+    /// not replayed (§19.15).
+    pub fruitless: u64,
     pub abandoned: BTreeMap<String, u64>,
     pub misses: BTreeMap<String, u64>,
     pub verify_details: Vec<String>,
@@ -598,6 +609,26 @@ fn k2_hash_of(k2: &[i32]) -> u64 {
             .rotate_left(23);
     }
     h
+}
+
+/// A span's place (§19.15): its key from `bm_span_offer` without what an
+/// edit of its line changes, the line's end and its text after `\begin`
+/// (a picture on one line edited there is the same place), and the mode
+/// (the main vertical list's page builder can keep one place missing where
+/// the same lines in a box would hit).
+fn span_place(key: &[i32], mode: i32) -> u64 {
+    let kept = if key.first() == Some(&-7) {
+        // (-7, line, loc, limit, state, index, in_open, the buffer..)
+        [key[0], key[1], key[2], key[4], key[5], key[6], mode]
+    } else {
+        // (-8, line, index, name, in_open)
+        [key[0], key[1], key[2], key[3], key[4], 0, mode]
+    };
+    kept.iter().fold(0x9e37_79b9_7f4a_7c15u64, |h, &x| {
+        (h ^ x as u32 as u64)
+            .wrapping_mul(0x0100_0000_01b3)
+            .rotate_left(23)
+    })
 }
 
 /// A hash of K1, the context, K2 and K4: a variant is compared in full only
@@ -1101,11 +1132,32 @@ struct State {
     index: HashMap<i32, HashMap<u64, Vec<usize>>>,
     stale: HashSet<i32>,
     aborts: HashMap<i32, u32>,
+    /// A span's recordings since its place last hit (§19.15), by the
+    /// environment and [`span_place`].
+    fruit: HashMap<(i32, u64), Fruit>,
+    /// The offer's next lines of F, as `bm_span_pick` read them: their
+    /// hash (§19.15).
+    span_lines: Option<u64>,
     rec: Option<Rec>,
     clock: u64,
     bytes: usize,
     stats: Stats,
     stats_dirty: u64,
+}
+
+/// What a span's place did since it last hit (§19.15).
+#[derive(Default)]
+struct Fruit {
+    /// Recordings begun there since.
+    recorded: u32,
+    /// Offers not recorded since the last recording.
+    skipped: u32,
+    /// What the last offer read, and the last recording: K1 and the
+    /// context, and F's next lines if they were read (`State::span_lines`).
+    seen: Option<u64>,
+    seen_recorded: Option<u64>,
+    /// A recording made because the lines settled, since the last hit.
+    settled: bool,
 }
 
 /// The recording's hot state, outside `ST`'s `RefCell` borrow: the body's
@@ -1763,6 +1815,11 @@ fn sa_loc(t: i32, n: i32) -> i32 {
 /// is one more location, its net effect its last global assignment. (pgf's
 /// counters above 255 are sparse: every picture's serial is one.)
 fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
+    /// A group's `net`: its effect, or `None`.
+    enum Net {
+        Done(Vec<Op>, IntSet),
+        Failed,
+    }
     // (each `Begin`'s `End`)
     let n = ops.len();
     let mut end = vec![usize::MAX; n];
@@ -1780,8 +1837,41 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
     }
     // The net global assignments of the group ops[b] begins, in the order
     // of their last assignment, and every location it assigned; `None`
-    // when it is replayed as recorded.
-    fn net(ops: &[Op], end: &[usize], b: usize, sparse: bool) -> Option<(Vec<Op>, IntSet)> {
+    // when it is replayed as recorded. Each group's is made once (§19.15):
+    // `memo` keeps a group's until the group around it takes it, or, where
+    // that one is replayed as recorded, until `walk` does; and every group
+    // found `None`. (Made again at each level, a picture's groups inside
+    // one replayed as recorded cost their depth times over.)
+    fn net(ops: &[Op], end: &[usize], b: usize, sparse: bool, memo: &mut IntMap<Net>) -> bool {
+        if let Some(m) = memo.get(&(b as i32)) {
+            return matches!(m, Net::Done(..));
+        }
+        let mut inner = vec![];
+        let r = net_of(ops, end, b, sparse, memo, &mut inner);
+        let done = r.is_some();
+        if done {
+            // (taken: `walk` never reads inside a group taken by its effect)
+            for i in inner {
+                memo.remove(&(i as i32));
+            }
+        }
+        memo.insert(
+            b as i32,
+            match r {
+                Some((v, t)) => Net::Done(v, t),
+                None => Net::Failed,
+            },
+        );
+        done
+    }
+    fn net_of(
+        ops: &[Op],
+        end: &[usize],
+        b: usize,
+        sparse: bool,
+        memo: &mut IntMap<Net>,
+        inner: &mut Vec<usize>,
+    ) -> Option<(Vec<Op>, IntSet)> {
         let e = end[b];
         if e == usize::MAX {
             return None;
@@ -1859,9 +1949,15 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         while i < e {
             match &ops[i] {
                 Op::Begin(_) => {
-                    let (v, t) = net(ops, end, i, sparse)?;
+                    if !net(ops, end, i, sparse, memo) {
+                        return None;
+                    }
+                    inner.push(i);
+                    let Some(Net::Done(v, t)) = memo.get(&(i as i32)) else {
+                        unreachable!()
+                    };
                     for o in v {
-                        let o = resolve(&o, &touched, &cur)?;
+                        let o = resolve(o, &touched, &cur)?;
                         let p = match &o {
                             Op::Def { p, .. } => {
                                 cur.insert(*p, o.clone());
@@ -1881,7 +1977,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                     }
                     // (a location the inner group assigned only locally
                     // holds again what it held before it)
-                    touched.extend(t);
+                    touched.extend(t.iter().copied());
                     i = end[i] + 1;
                     continue;
                 }
@@ -1944,6 +2040,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
     // from the state reads anywhere in it (`None` at the call's level).
     // There a local assignment to any other location is left out: the
     // group's `unsave` takes it back, and nothing in the group reads it.
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         ops: &[Op],
         end: &[usize],
@@ -1952,14 +2049,16 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         kept: Option<&IntSet>,
         out: &mut Vec<Op>,
         sparse: bool,
+        memo: &mut IntMap<Net>,
     ) {
         let mut i = from;
         while i < to {
             match &ops[i] {
                 Op::Begin(_) if end[i] != usize::MAX => {
-                    match net(ops, end, i, sparse) {
-                        Some((v, _)) => out.extend(v),
-                        None => {
+                    net(ops, end, i, sparse, memo);
+                    match memo.remove(&(i as i32)) {
+                        Some(Net::Done(v, _)) => out.extend(v),
+                        _ => {
                             let read: IntSet = ops[i + 1..end[i]]
                                 .iter()
                                 .filter_map(|o| match o {
@@ -1974,7 +2073,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                                 })
                                 .collect();
                             out.push(ops[i].clone());
-                            walk(ops, end, i + 1, end[i], Some(&read), out, sparse);
+                            walk(ops, end, i + 1, end[i], Some(&read), out, sparse, memo);
                             out.push(Op::End);
                         }
                     }
@@ -1988,7 +2087,8 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         }
     }
     let mut out = Vec::with_capacity(n);
-    walk(ops, &end, 0, n, None, &mut out, sparse);
+    let mut memo = IntMap::default();
+    walk(ops, &end, 0, n, None, &mut out, sparse, &mut memo);
     if sparse {
         // (a list only one operation holds is its own)
         let mut uses: HashMap<u32, u32> = HashMap::new();
@@ -3981,6 +4081,9 @@ impl Globals {
             }
         });
         let spanning = span_key.is_some();
+        if spanning {
+            ST.with(|s| s.borrow_mut().span_lines = None);
+        }
         let (found, partial, fits, no_room) = ST.with(|s| {
             let s = s.borrow();
             let (Some(v), Some(ix)) = (
@@ -4092,6 +4195,9 @@ impl Globals {
             return self.bm_miss("Doomed");
         }
         if let Some(i) = found {
+            if let Some(place) = span_key.as_deref().map(|k| span_place(k, ctx.mode)) {
+                ST.with(|s| s.borrow_mut().fruit.remove(&(cs, place)));
+            }
             if m == Mode::Verify {
                 // the full verifier, on the command line only. Its
                 // admission checkpoint stays the base of the state the run
@@ -4194,8 +4300,53 @@ impl Globals {
         if refused {
             return;
         }
+        if let Some(place) = span_key.as_deref().map(|k| span_place(k, ctx.mode)) {
+            if !Self::bm_span_fruitful(cs, place, hash) {
+                return;
+            }
+        }
         let (k2, k4) = (self.bm_k2(), k4_now);
         self.bm_start(cs, call, spanning, scanner, k1, ctx, k2, k4, None);
+    }
+
+    /// Whether a span that missed at its place (environment `cs`, `place`:
+    /// [`span_place`]) is recorded (BOX-MEMO.md §19.15). A place whose
+    /// recordings are replayed is recorded every time: a hit forgets it. One
+    /// that made [`FRUITLESS_FREE`] recordings without a hit is recorded
+    /// again only once it has let 2, 4, 8 .. [`FRUITLESS_GAP`] offers go by;
+    /// or, once until its next hit, where what the offer read (`hash`, K1
+    /// and the context, and F's next lines if a variant's key held) is what
+    /// the offer before read (an edit in the picture is over) and not what
+    /// its last recording read. This chooses only whether to record; the
+    /// normal path runs either way.
+    fn bm_span_fruitful(cs: i32, place: u64, hash: u64) -> bool {
+        ST.with(|s| {
+            let mut s = s.borrow_mut();
+            let read = hash ^ s.span_lines.map_or(0, |l| l.rotate_left(29) | 1);
+            if s.fruit.len() >= FRUITLESS_PLACES && !s.fruit.contains_key(&(cs, place)) {
+                s.fruit.clear();
+            }
+            let f = s.fruit.entry((cs, place)).or_default();
+            let settled = !f.settled && Some(read) == f.seen && Some(read) != f.seen_recorded;
+            f.seen = Some(read);
+            let gap = if f.recorded < FRUITLESS_FREE {
+                0
+            } else {
+                (1u32 << (f.recorded - FRUITLESS_FREE + 1).min(5)).min(FRUITLESS_GAP)
+            };
+            let due = f.skipped >= gap;
+            if due || settled {
+                f.recorded += 1;
+                f.skipped = 0;
+                f.seen_recorded = Some(read);
+                f.settled |= !due;
+                true
+            } else {
+                f.skipped += 1;
+                s.stats.fruitless += 1;
+                false
+            }
+        })
     }
 
     fn bm_miss(&mut self, why: &str) {
@@ -7083,6 +7234,13 @@ impl Globals {
         let Some(next) = file.peek_lines(n) else {
             return Err(Some(most));
         };
+        let lines = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            next.hash(&mut h);
+            h.finish()
+        };
+        ST.with(|s| s.borrow_mut().span_lines = Some(lines));
         let found = ST.with(|s| {
             let s = s.borrow();
             let v = &s.store[&cs];
@@ -8066,6 +8224,261 @@ impl Globals {
 mod tests {
     use super::*;
 
+    /// `compress_groups_with` before §19.15 made each group's `net` once:
+    /// the memoized one must give the same log.
+    fn compress_groups_old(ops: &[Op], sparse: bool) -> Vec<Op> {
+        // (each `Begin`'s `End`)
+        let n = ops.len();
+        let mut end = vec![usize::MAX; n];
+        let mut stack = vec![];
+        for (i, o) in ops.iter().enumerate() {
+            match o {
+                Op::Begin(_) => stack.push(i),
+                Op::End => {
+                    if let Some(b) = stack.pop() {
+                        end[b] = i;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // The net global assignments of the group ops[b] begins, in the order
+        // of their last assignment, and every location it assigned; `None`
+        // when it is replayed as recorded.
+        fn net(ops: &[Op], end: &[usize], b: usize, sparse: bool) -> Option<(Vec<Op>, IntSet)> {
+            let e = end[b];
+            if e == usize::MAX {
+                return None;
+            }
+            // (in the order of each location's last assignment: a location's
+            // earlier one is left as `None`, found by `at`; a pgfplots group
+            // makes 10^5 assignments to a few thousand locations)
+            let mut last: Vec<Option<Op>> = vec![];
+            let mut at: IntMap<usize> = IntMap::default();
+            // (a value from the state is the group's entry state's when nothing
+            // in the group assigned what it reads before it: it is then made
+            // where the group was, before what the group assigns after it)
+            let mut touched = IntSet::default();
+            let from_entry = |o: &Op, touched: &IntSet| match o {
+                Op::Def {
+                    v: Val::LetCs(q), ..
+                } => !touched.contains(q),
+                Op::Def {
+                    v: Val::GlueFrom(a, _),
+                    ..
+                } => *a > 0 && !touched.contains(a),
+                _ => true,
+            };
+            let put = |p: i32, o: &Op, last: &mut Vec<Option<Op>>, at: &mut IntMap<usize>| {
+                if let Some(i) = at.insert(p, last.len()) {
+                    last[i] = None;
+                }
+                last.push(Some(o.clone()));
+            };
+            // (a span's, §19.5: `cur` holds what each control sequence the
+            // group assigned holds now, as a value; a `\let` from one of them
+            // takes that value, as the normal path's `\let` takes the meaning
+            // it has then. Two locations that shared a token list then hold
+            // equal lists: a memory difference only, DESIGN.md §1.1. pgfplots'
+            // `\global\let`s of macros its group defined kept every plot's
+            // outermost group whole)
+            let mut cur: IntMap<Op> = IntMap::default();
+            let resolve = |o: &Op, touched: &IntSet, cur: &IntMap<Op>| -> Option<Op> {
+                if from_entry(o, touched) {
+                    return Some(o.clone());
+                }
+                let Op::Def {
+                    p,
+                    kind,
+                    v: Val::LetCs(q),
+                    ..
+                } = o
+                else {
+                    return None;
+                };
+                if !sparse {
+                    return None;
+                }
+                let Some(Op::Def { t, v, .. }) = cur.get(q) else {
+                    return None;
+                };
+                let r = Op::Def {
+                    p: *p,
+                    t: *t,
+                    v: v.clone(),
+                    kind: *kind,
+                };
+                from_entry(&r, touched).then_some(r)
+            };
+            // (does the group assign box register `n`? a `BoxDim` changes the
+            // box it holds then)
+            let assigns_box = |n: i32| {
+                ops[b + 1..e].iter().any(|o| match o {
+                    Op::Def { p, .. } => n < 256 && *p == BOX_BASE + n,
+                    Op::Sa { t, n: m, .. } => *t == BOX_VAL && *m == n,
+                    _ => false,
+                })
+            };
+            let mut i = b + 1;
+            while i < e {
+                match &ops[i] {
+                    Op::Begin(_) => {
+                        let (v, t) = net(ops, end, i, sparse)?;
+                        for o in v {
+                            let o = resolve(&o, &touched, &cur)?;
+                            let p = match &o {
+                                Op::Def { p, .. } => {
+                                    cur.insert(*p, o.clone());
+                                    *p
+                                }
+                                Op::Sa { t, n, .. } => sa_loc(*t, *n),
+                                Op::BoxDim { n, .. } => {
+                                    if assigns_box(*n) {
+                                        return None;
+                                    }
+                                    last.push(Some(o.clone()));
+                                    continue;
+                                }
+                                _ => unreachable!(),
+                            };
+                            put(p, &o, &mut last, &mut at);
+                        }
+                        // (a location the inner group assigned only locally
+                        // holds again what it held before it)
+                        touched.extend(t);
+                        i = end[i] + 1;
+                        continue;
+                    }
+                    Op::Def { p, kind, t, v } => {
+                        // (a list made here: named by where, for its sharers)
+                        let made;
+                        let o = match v {
+                            Val::FreshList(l) if sparse => {
+                                made = Op::Def {
+                                    p: *p,
+                                    t: *t,
+                                    v: Val::Shared(i as u32, l.clone()),
+                                    kind: *kind,
+                                };
+                                &made
+                            }
+                            _ => &ops[i],
+                        };
+                        let r = resolve(o, &touched, &cur);
+                        if *kind > 1 {
+                            put(*p, r.as_ref()?, &mut last, &mut at);
+                        }
+                        match r {
+                            Some(r) if sparse => {
+                                cur.insert(*p, r);
+                            }
+                            _ => {
+                                cur.remove(p);
+                            }
+                        }
+                        touched.insert(*p);
+                    }
+                    Op::Sa { t, n, v, kind } if sparse => {
+                        if *kind > 1 {
+                            if !by_value(v) {
+                                return None;
+                            }
+                            put(sa_loc(*t, *n), &ops[i], &mut last, &mut at);
+                        }
+                        touched.insert(sa_loc(*t, *n));
+                    }
+                    Op::Sa { kind, .. } if *kind > 1 => return None,
+                    Op::Sa { .. } => {}
+                    Op::BoxDim { n, .. } => {
+                        // (no group takes it back: it stays, in its order
+                        // among the others, unless the group assigns the
+                        // register, whose box it changes)
+                        if assigns_box(*n) {
+                            return None;
+                        }
+                        last.push(Some(ops[i].clone()));
+                    }
+                    Op::NewCs { .. } | Op::End | Op::AfterGroup(_) => return None,
+                }
+                i += 1;
+            }
+            Some((last.into_iter().flatten().collect(), touched))
+        }
+        // `kept`: inside a group replayed as recorded, the locations a value
+        // from the state reads anywhere in it (`None` at the call's level).
+        // There a local assignment to any other location is left out: the
+        // group's `unsave` takes it back, and nothing in the group reads it.
+        fn walk(
+            ops: &[Op],
+            end: &[usize],
+            from: usize,
+            to: usize,
+            kept: Option<&IntSet>,
+            out: &mut Vec<Op>,
+            sparse: bool,
+        ) {
+            let mut i = from;
+            while i < to {
+                match &ops[i] {
+                    Op::Begin(_) if end[i] != usize::MAX => {
+                        match net(ops, end, i, sparse) {
+                            Some((v, _)) => out.extend(v),
+                            None => {
+                                let read: IntSet = ops[i + 1..end[i]]
+                                    .iter()
+                                    .filter_map(|o| match o {
+                                        Op::Def {
+                                            v: Val::LetCs(q), ..
+                                        } => Some(*q),
+                                        Op::Def {
+                                            v: Val::GlueFrom(a, _),
+                                            ..
+                                        } if *a > 0 => Some(*a),
+                                        _ => None,
+                                    })
+                                    .collect();
+                                out.push(ops[i].clone());
+                                walk(ops, end, i + 1, end[i], Some(&read), out, sparse);
+                                out.push(Op::End);
+                            }
+                        }
+                        i = end[i] + 1;
+                        continue;
+                    }
+                    Op::Def { p, kind, .. }
+                        if *kind <= 1 && kept.is_some_and(|k| !k.contains(p)) => {}
+                    o => out.push(o.clone()),
+                }
+                i += 1;
+            }
+        }
+        let mut out = Vec::with_capacity(n);
+        walk(ops, &end, 0, n, None, &mut out, sparse);
+        if sparse {
+            // (a list only one operation holds is its own)
+            let mut uses: HashMap<u32, u32> = HashMap::new();
+            for o in &out {
+                if let Op::Def {
+                    v: Val::Shared(id, _),
+                    ..
+                } = o
+                {
+                    *uses.entry(*id).or_default() += 1;
+                }
+            }
+            for o in &mut out {
+                if let Op::Def { v, .. } = o {
+                    if let Val::Shared(id, l) = v {
+                        if uses[id] == 1 {
+                            *v = Val::FreshList(std::mem::take(l));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     fn def(p: i32, w: i32, kind: i32) -> Op {
         Op::Def {
             p,
@@ -8073,6 +8486,90 @@ mod tests {
             v: Val::Word(w),
             kind,
         }
+    }
+
+    /// Random logs of nested groups, for [`compress_groups_old`].
+    fn random_log(seed: u64) -> Vec<Op> {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move |m: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % m) as i32
+        };
+        let len = 4 + next(120) as usize;
+        let (mut ops, mut depth) = (vec![], 0);
+        for _ in 0..len {
+            let p = 1 + next(12);
+            let kind = next(4);
+            let v = match next(5) {
+                0 => Val::LetCs(1 + next(12)),
+                1 => Val::GlueFrom(next(12), 0),
+                2 => Val::FreshList(vec![next(9)]),
+                _ => Val::Word(next(9)),
+            };
+            ops.push(match next(40) {
+                0..=7 if depth < 7 => {
+                    depth += 1;
+                    Op::Begin(1)
+                }
+                8..=14 if depth > 0 => {
+                    depth -= 1;
+                    Op::End
+                }
+                15..=17 => Op::Sa {
+                    t: if next(2) == 0 { BOX_VAL } else { INT_VAL },
+                    n: next(3),
+                    v,
+                    kind,
+                },
+                18 => Op::BoxDim {
+                    n: next(3),
+                    c: 0,
+                    v: next(9),
+                },
+                19 => Op::Def {
+                    p: BOX_BASE + next(3),
+                    t: 0,
+                    v,
+                    kind,
+                },
+                20 if next(4) == 0 => Op::NewCs { p, name: vec![p] },
+                21 if next(4) == 0 => Op::AfterGroup(p),
+                22 if next(8) == 0 => Op::End,
+                _ => Op::Def { p, t: 0, v, kind },
+            });
+        }
+        // (most logs close their groups; some do not)
+        if next(5) != 0 {
+            ops.extend((0..depth).map(|_| Op::End));
+        }
+        ops
+    }
+
+    #[test]
+    fn groups_compress_as_before_their_nets_were_kept() {
+        // (§19.15) each group's `net` made once gives the log that making
+        // it again at each level gave
+        let (mut folded, mut kept) = (0, 0);
+        for seed in 0..20_000 {
+            let ops = random_log(seed);
+            for sparse in [false, true] {
+                let new = compress_groups_with(&ops, sparse);
+                assert_eq!(
+                    new,
+                    compress_groups_old(&ops, sparse),
+                    "seed {seed}, {ops:?}"
+                );
+                if new.iter().any(|o| matches!(o, Op::Begin(_))) {
+                    kept += 1;
+                } else if ops.iter().any(|o| matches!(o, Op::Begin(_))) {
+                    folded += 1;
+                }
+            }
+        }
+        // (both kinds of group are common among them)
+        assert!(folded > 2_000 && kept > 2_000, "{folded} {kept}");
     }
 
     #[test]
