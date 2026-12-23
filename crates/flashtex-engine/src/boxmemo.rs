@@ -1367,8 +1367,15 @@ struct Fruit {
 /// - stamp`, one of [`SEEN_READ`], [`SEEN_TOKEN`], [`SEEN_WRITTEN`]; any
 /// other value: nothing yet), so that `get_next`'s hook costs a load and a
 /// compare. `stamp` moves on by 4 at each recording.
-#[derive(Default)]
-struct Fast {
+///
+/// It is the engine's (`Globals::host`, outside the word space, which no
+/// checkpoint restores, as no restore touched the thread's copy it was
+/// before), so that the hook's test of a token that changes nothing is
+/// made where `get_next` reads it ([`Globals::flashtex_bm_next`]), with no
+/// call and no thread-local look-up: some 10^7 tokens a first key at a
+/// picture, a third of what recording it cost (BOX-MEMO.md §19.21).
+#[derive(Default, Debug)]
+pub struct Fast {
     base: i32,
     /// A span's file level (`base - 1`), else -1: the one level below the
     /// body the recording may read (§19).
@@ -1401,7 +1408,6 @@ type KeyByLoc = Vec<(i32, Vec<i32>)>;
 thread_local! {
     /// Debugging misses: the key by location of the last recording, per macro.
     static LAST_KEY: RefCell<HashMap<i32, KeyByLoc>> = RefCell::new(HashMap::new());
-    static FAST: RefCell<Fast> = RefCell::new(Fast::default());
     static CONFIG: RefCell<Option<Config>> = const { RefCell::new(None) };
     static ST: RefCell<State> = RefCell::new(State::default());
 }
@@ -2538,7 +2544,7 @@ fn pop_used_up(g: &mut Globals) {
 /// (`SPAN_FORWARD`): else the replay alone asks for one, a difference of
 /// the whole-state verifier's (`ckpt_request`, §19.12).
 pub fn span_recording(g: &Globals) -> bool {
-    (g.bm_rec_on && FAST.with(|f| f.borrow().span_f >= 0)) || SPAN_FORWARD.with(|c| c.get())
+    (g.bm_rec_on && g.host.bm.span_f >= 0) || SPAN_FORWARD.with(|c| c.get())
 }
 
 thread_local! {
@@ -4774,8 +4780,8 @@ impl Globals {
         // the macro's own meaning is part of K1; mark it seen
         let base = self.input_ptr;
         let size = (k::eqtb_top + 1) as usize;
-        FAST.with(|f| {
-            let mut f = f.borrow_mut();
+        {
+            let f = &mut self.host.bm;
             f.base = base;
             f.span_f = span_f;
             f.stamp = f.stamp.wrapping_add(4);
@@ -4787,7 +4793,7 @@ impl Globals {
             f.seen[call as usize] = st + SEEN_READ;
             f.pre.clear();
             f.written_first = 0;
-        });
+        }
         ST.with(|s| {
             let mut s = s.borrow_mut();
             s.stats.recordings += 1;
@@ -4975,12 +4981,9 @@ impl Globals {
         }
     }
 
-    fn bm_set_seen(p: i32, state: u32) {
-        FAST.with(|f| {
-            let mut f = f.borrow_mut();
-            let st = f.stamp;
-            f.seen[p as usize] = st + state;
-        });
+    fn bm_set_seen(&mut self, p: i32, state: u32) {
+        let f = &mut self.host.bm;
+        f.seen[p as usize] = f.stamp + state;
     }
 
     /// The recording reads control sequence `p`'s meaning: in full, or only
@@ -4992,10 +4995,8 @@ impl Globals {
         if !Self::bm_is_cs(p) {
             return;
         }
-        let d = FAST.with(|f| {
-            let f = f.borrow();
-            f.seen[p as usize].wrapping_sub(f.stamp)
-        });
+        let f = &self.host.bm;
+        let d = f.seen[p as usize].wrapping_sub(f.stamp);
         self.bm_note_cs_seen(p, token, d);
     }
 
@@ -5008,7 +5009,7 @@ impl Globals {
         let (t, e) = (w.b0(), w.rh());
         if d == SEEN_WRITTEN {
             // the call's own value, unless it is the one from before
-            let back = FAST.with(|f| f.borrow().pre.get(&p).is_some_and(|x| *x == (t, e)));
+            let back = self.host.bm.pre.get(&p).is_some_and(|x| *x == (t, e));
             if !back {
                 return;
             }
@@ -5029,7 +5030,7 @@ impl Globals {
                 });
                 return;
             }
-            Self::bm_set_seen(p, SEEN_TOKEN);
+            self.bm_set_seen(p, SEEN_TOKEN);
             self.bm_with_rec(|r| {
                 r.k3_tokens.insert(p);
                 r.k3.push((p, Meaning::Token));
@@ -5038,7 +5039,7 @@ impl Globals {
         }
         match self.bm_meaning(p) {
             Some(m) => {
-                Self::bm_set_seen(p, SEEN_READ);
+                self.bm_set_seen(p, SEEN_READ);
                 self.bm_with_rec(|r| {
                     r.k3.push((p, m));
                 });
@@ -5063,24 +5064,22 @@ impl Globals {
     /// `\usebeamercolor`, a miss at every offer.
     fn bm_note_cs_write(&mut self, p: i32, fin: bool) {
         let w = self.bm_eq(p).hh();
-        FAST.with(|f| {
-            let mut f = f.borrow_mut();
-            let st = f.stamp;
-            let d = f.seen[p as usize].wrapping_sub(st);
-            if d == SEEN_READ {
-                return;
-            }
-            if d != SEEN_WRITTEN {
-                f.written_first += 1;
-            }
-            if fin {
-                f.seen[p as usize] = st + SEEN_WRITTEN;
-                f.pre.remove(&p);
-            } else if d != SEEN_WRITTEN {
-                f.seen[p as usize] = st + SEEN_WRITTEN;
-                f.pre.insert(p, (w.b0(), w.rh()));
-            }
-        });
+        let f = &mut self.host.bm;
+        let st = f.stamp;
+        let d = f.seen[p as usize].wrapping_sub(st);
+        if d == SEEN_READ {
+            return;
+        }
+        if d != SEEN_WRITTEN {
+            f.written_first += 1;
+        }
+        if fin {
+            f.seen[p as usize] = st + SEEN_WRITTEN;
+            f.pre.remove(&p);
+        } else if d != SEEN_WRITTEN {
+            f.seen[p as usize] = st + SEEN_WRITTEN;
+            f.pre.insert(p, (w.b0(), w.rh()));
+        }
     }
 
     /// `get_next` popped a used-up token list, during a recording. When it
@@ -5144,21 +5143,46 @@ impl Globals {
     }
 
     /// The end of `get_next`, during a recording.
-    #[cold]
-    #[inline(never)]
+    ///
+    /// Most tokens a recording reads change nothing here: a character or a
+    /// control sequence whose meaning the key already holds
+    /// ([`SEEN_READ`]), from a token list at the body's level or above.
+    /// That test is made in place (9 of 10 tokens, a first key at a
+    /// picture); every other token takes [`Self::bm_next_slow`], which makes
+    /// it again. It answers "nothing to do" only where `bm_next_slow` would:
+    /// `input_ptr >= base` and a token list (no `Level`, no `File`), and
+    /// either no control sequence or one that is not a mark whose `seen` is
+    /// the recording's stamp (`d == SEEN_READ`; a location that is not a
+    /// control sequence has no such `seen`, and `bm_next_slow` returns for
+    /// it too).
+    #[inline(always)]
     pub fn flashtex_bm_next(&mut self) {
         let p = self.cur_cs;
-        // the body's level, the span's file level, and (one borrow) what the
-        // recording did with `p`
-        let (base, span_f, d) = FAST.with(|f| {
-            let f = f.borrow();
-            let d = if Self::bm_is_cs(p) {
-                f.seen[p as usize].wrapping_sub(f.stamp)
-            } else {
-                SEEN_READ
-            };
-            (f.base, f.span_f, d)
-        });
+        let f = &self.host.bm;
+        if self.input_ptr >= f.base
+            && self.cur_input.state_field == TOKEN_LIST
+            && (p == 0
+                || (self.cur_cmd != k::top_bot_mark && f.seen.get(p as usize) == Some(&f.stamp)))
+        {
+            return;
+        }
+        self.bm_next_slow();
+    }
+
+    /// [`Self::flashtex_bm_next`] for a token that may change something.
+    #[cold]
+    #[inline(never)]
+    fn bm_next_slow(&mut self) {
+        let p = self.cur_cs;
+        // the body's level, the span's file level, and what the recording
+        // did with `p`
+        let f = &self.host.bm;
+        let d = if Self::bm_is_cs(p) {
+            f.seen[p as usize].wrapping_sub(f.stamp)
+        } else {
+            SEEN_READ
+        };
+        let (base, span_f) = (f.base, f.span_f);
         if self.input_ptr < base {
             // a span reads its file level (§19): its lines are the key's
             if self.input_ptr != span_f
@@ -7292,7 +7316,7 @@ impl Globals {
             insert_entry(&mut s, rec.cs, entry);
             s.stats.committed += 1;
             s.stats.k3_tokens += tokens;
-            s.stats.k3_written_first += FAST.with(|f| f.borrow().written_first) as u64;
+            s.stats.k3_written_first += self.host.bm.written_first as u64;
         });
         write_stats(false);
     }
