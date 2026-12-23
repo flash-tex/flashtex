@@ -10793,6 +10793,7 @@ impl Globals {
                                                 }
                                                 self.write_fontstuff();
                                                 // §803
+                                                self.dl_pages_tree();
                                                 a = (self.sys_obj_ptr).wrapping_add(1i32);
                                                 l = (*self.head_tab.at::<10>(crate::ix::U(((obj_type_pages) - 1) as usize)));
                                                 k = (*self.head_tab.at::<10>(crate::ix::U(((obj_type_page) - 1) as usize)));

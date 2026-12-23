@@ -47,6 +47,10 @@
 % * |dl_xform_attr(p)| as the header of a form's stream prints its
 %   \.{\\pdfxform attr}, token list |p|, which pdfTeX then frees: the
 %   writer notes whether the form is a transparency group (\.{/Group}).
+% * |dl_pages_tree| as the \.{/Pages} tree is written, at the end of the
+%   document: its root gets \.{\\pdfpagesattr} as it is then, so the writer
+%   sends again each page that shows another \.{/Rotate} from it than it
+%   was sent with.
 %
 % GPL-2.0-or-later, like the rest of crates/flashtex-engine.
 
@@ -159,6 +163,15 @@ begin dl_node(p); case type(p) of
     dl_obj(n, s);
 @z
 
+@x pdftex.web l.20135 - Output pages tree: the display list reads the final \pdfpagesattr
+@<Output pages tree@>=
+a := sys_obj_ptr + 1; {all Pages objects whose children are not Page objects
+@y
+@<Output pages tree@>=
+dl_pages_tree;
+a := sys_obj_ptr + 1; {all Pages objects whose children are not Page objects
+@z
+
 @x pdftex.web l.26183 - hyphenate: rebuilt nodes keep the word's position
   hyphenate;
 @y
@@ -183,6 +196,7 @@ procedure dl_list_token_begin; external;
 procedure dl_token_end; external;
 procedure dl_obj(@!n:integer; @!s:str_number); external;
 procedure dl_xform_attr(@!p:pointer); external;
+procedure dl_pages_tree; external;
 
 @ The side table: the source position of the node at each |mem| location,
 which only the display-list writer reads and writes. It is an array of the

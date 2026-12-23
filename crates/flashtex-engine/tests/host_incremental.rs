@@ -3902,6 +3902,58 @@ fn a_kept_page_follows_its_ext_gstate_object_written_again() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A `\pdfpagesattr` set at the end of the document, which pdfTeX writes
+/// into the root `/Pages` node then: every page without a `/Rotate` of its
+/// own shows its `/Rotate`, the pages shipped before it was set too, and
+/// after an edit that changes it a kept page (not shipped again) is sent
+/// again turned (#2473; spec §4.7 ROTATE).
+#[test]
+fn a_kept_page_turns_with_the_pdfpagesattr_set_at_the_end() {
+    use flashtex_display_list::page::flags;
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-pagesattr");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let doc = |rotate: u32| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\AtEndDocument{{\\clearpage\\edef\\x{{\\global\\pdfpagesattr{{/Rotate \\myrot}}}}\\x}}\n\
+             \\begin{{document}}\n\
+             Page one.\n\
+             \\newpage\n\
+             Page two.\n\
+             \\newpage\n\
+             \\gdef\\myrot{{{rotate}}}Page three.\n\
+             \\end{{document}}\n"
+        )
+    };
+    let turns = |view: &View| -> Vec<u32> {
+        (0..3)
+            .map(|i| flags::quarter_turns(view.pages[&i].flags) as u32)
+            .collect()
+    };
+    std::fs::write(proj.join(main), doc(90)).unwrap();
+    let host = start_host("pagesattr");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    assert_eq!(turns(&view), vec![1, 1, 1]);
+    std::fs::write(proj.join(main), doc(180)).unwrap();
+    let o = compile(&mut c, &mut view, &req(2, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    assert_eq!(o.done.str_field("mode"), Some("incremental"), "{}", o.done);
+    assert_eq!(turns(&view), vec![2, 2, 2], "{:?}", o.order);
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Protocol §5.2's `group`: graphicx gives every included PDF a
 /// transparency group through `\pdfximage attr{/Group ...}`, which the
 /// preview paints as a layer; a bare `\pdfximage` has none. pdfTeX frees

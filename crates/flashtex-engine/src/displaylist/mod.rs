@@ -285,6 +285,8 @@ struct Job {
     /// job is built again when pdfTeX writes a form (`dl_forms_written`);
     /// one that waits for an ExtGState alone waits for its object.
     forms: bool,
+    /// A page without a `/Rotate` of its own (`Memo::rotate_inherited`).
+    rotate_inherited: bool,
 }
 
 impl State {
@@ -2063,12 +2065,51 @@ impl Globals {
         frame.width = wsp;
         frame.height = hsp;
         frame.pdf_box = [0.0, 0.0, bw.to_f64(), bh.to_f64()];
+        // The top of the box, which page space is measured down from
+        // (spec §4.2): pdfTeX's page height, or the top of the MediaBox
+        // `\pdfpageattr` gives the page.
+        let mut top = bh;
+        let mut rotate_inherited = false;
         if !cap.form {
             for k in 0..10 {
                 frame.counts[k] = self.eqtb[COUNT_BASE + k - 1].int();
             }
             self.dl_links(&mut frame, mag);
-            frame.flags |= flags::rotate(self.dl_rotate());
+            let boxes = self.dl_page_boxes(bw, bh);
+            match boxes.media {
+                Some(m) => {
+                    frame.pdf_box = m.map(Fx::to_f64);
+                    top = m[3];
+                }
+                None => {
+                    frame.flags |= flags::INCOMPLETE;
+                    frame.unsupported.push("page /MediaBox".to_string());
+                }
+            }
+            if let Some(why) = boxes.problem {
+                frame.flags |= flags::INCOMPLETE;
+                frame.unsupported.push(why.to_string());
+            }
+            frame.flags |= flags::rotate(boxes.rotate);
+            rotate_inherited = boxes.rotate_inherited;
+            // The links and destinations are pdfTeX's, measured down from
+            // its own page height: from the box's top instead.
+            let d = (top - bh).to_sp() as i32;
+            if d != 0 {
+                for l in &mut frame.links {
+                    l.rect[1] = l.rect[1].saturating_add(d);
+                    l.rect[3] = l.rect[3].saturating_add(d);
+                }
+                for x in &mut frame.dests {
+                    // (only the words pdfTeX writes for the kind: `dl_links`)
+                    if matches!(x.kind, 0 | 2 | 5 | 7) {
+                        x.rect[1] = x.rect[1].saturating_add(d);
+                    }
+                    if x.kind == 7 {
+                        x.rect[3] = x.rect[3].saturating_add(d);
+                    }
+                }
+            }
         }
         // Everything the display list is a function of, but the engine's
         // answers to the interpreter (`Memo::queries`) and the resource keys.
@@ -2077,9 +2118,13 @@ impl Globals {
             m.push(cap.form as u8);
             m.push(cap.draft as u8);
             m.extend(cap.id.to_le_bytes());
-            for v in [bw.0, bh.0].into_iter().chain(ctm.0.iter().map(|f| f.0)) {
+            for v in [bw.0, bh.0, top.0]
+                .into_iter()
+                .chain(ctm.0.iter().map(|f| f.0))
+            {
                 m.extend(v.to_le_bytes());
             }
+            m.push(rotate_inherited as u8);
             m.extend((prefix.len() as u64).to_le_bytes());
             m.extend(&prefix);
             for mk in &cap.markers {
@@ -2101,7 +2146,7 @@ impl Globals {
             bytes: cap.bytes,
             markers: cap.markers,
             kind,
-            bh,
+            bh: top,
             ctm,
             prefix,
             frame,
@@ -2109,6 +2154,7 @@ impl Globals {
             hsp,
             digest,
             forms: false,
+            rotate_inherited,
         };
         // (FLASHTEX_NO_DL_MEMO=1 builds every display list, for A/B)
         static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2305,6 +2351,14 @@ impl Globals {
         page.pdf_box = frame.pdf_box;
         page.counts = frame.counts;
         page.flags |= frame.flags & flags::ROTATE_MASK;
+        // (a page box the display list cannot tell: `dl_page_boxes`; after
+        // the stream's own, whose UNSUPPORTED items number them)
+        page.flags |= frame.flags & flags::INCOMPLETE;
+        for u in &frame.unsupported {
+            if !page.unsupported.contains(u) {
+                page.unsupported.push(u.clone());
+            }
+        }
         debug_assert!(page.links.is_empty() && page.link_borders.is_empty());
         page.links.append(&mut frame.links);
         page.link_borders.append(&mut frame.link_borders);
@@ -2348,6 +2402,7 @@ impl Globals {
         }
         Memo {
             digest: job.digest,
+            rotate_inherited: job.rotate_inherited,
             queries: Arc::new(queries),
             image_keys: Arc::new(image_keys),
             reads: out.reads,
@@ -2541,6 +2596,10 @@ struct Memo {
     /// Of a form: the forms it drew before they were known
     /// (`interp::Output::deferred`).
     deferred: Deferred,
+    /// Of a page: it has no `/Rotate` of its own, so it shows the one of
+    /// the root `/Pages` node, which pdfTeX writes from `\pdfpagesattr` at
+    /// the end of the document (`Globals::dl_pages_tree`).
+    rotate_inherited: bool,
     emitted: Emitted,
 }
 
@@ -3219,21 +3278,109 @@ impl Globals {
         b
     }
 
-    /// The page's `/Rotate` as the PDF gives it: pdfTeX writes
-    /// `\pdfpageattr` into the page object and `\pdfpagesattr` into the
-    /// `/Pages` node the page inherits from; the last `/Rotate n` of the
-    /// page's own, else of the node's, else 0 (pdflscape adds `/Rotate 90`
-    /// to `\pdfpageattr` for a landscape page).
-    fn dl_rotate(&mut self) -> i64 {
-        for loc in [PAGE_ATTR_LOC, PAGES_ATTR_LOC] {
-            let p = self.eqtb[loc - 1].hh().rh();
-            if p != 0 {
-                if let Some(r) = last_rotate(&self.dl_tokens(p)) {
-                    return r;
-                }
+    /// The page's MediaBox and `/Rotate` as the PDF gives them (#2473).
+    /// pdfTeX writes `\pdfpageattr` into the page object as it is, after a
+    /// `/MediaBox [0 0 w h]` of its own unless the text contains `/MediaBox`
+    /// anywhere (`substr_of_str`: in a string, a comment, a nested
+    /// dictionary or a longer name too, which then leaves the page with no
+    /// MediaBox of its own); and `\pdfpagesattr` into the root `/Pages`
+    /// node, at the end of the document, which a page without its own
+    /// `/Rotate` takes it from (here as it is now; `dl_pages_tree` sends
+    /// again each page the end of the document turns otherwise). Of repeated
+    /// keys the last counts; a `/Rotate` that is not an integer does not
+    /// count (pdflscape adds `/Rotate 90` to `\pdfpageattr` for a
+    /// landscape page). A CropBox is not told: the client shows the
+    /// MediaBox, as its PDF reference does.
+    fn dl_page_boxes(&mut self, bw: Fx, bh: Fx) -> PageBoxes {
+        let own = self.dl_tokens(self.eqtb[PAGE_ATTR_LOC - 1].hh().rh());
+        let given = own.windows(9).any(|w| w == b"/MediaBox");
+        let mut b = PageBoxes {
+            media: (!given).then_some([Fx::ZERO, Fx::ZERO, bw, bh]),
+            rotate: 0,
+            rotate_inherited: true,
+            problem: None,
+        };
+        match pdfdict::page_entries(&own, b"MediaBox") {
+            // (a MediaBox pdfTeX wrote too, `/Media#42ox`: the last counts)
+            Some(m) if !m.is_empty() => {
+                b.media = pdfdict::rect(m[m.len() - 1]).and_then(page_box);
+            }
+            // none of its own: from the `/Pages` node, as pdfTeX writes it
+            // at the end of the document (not told), or none at all
+            Some(_) => {}
+            None => b.problem = Some("page attributes"),
+        }
+        match last_rotate(&own) {
+            Some(r) => {
+                b.rotate = r;
+                b.rotate_inherited = false;
+            }
+            None => {
+                let pages = self.dl_tokens(self.eqtb[PAGES_ATTR_LOC - 1].hh().rh());
+                b.rotate = last_rotate(&pages).unwrap_or(0);
             }
         }
-        0
+        b
+    }
+
+    /// The end of the document, as pdfTeX writes the `/Pages` tree
+    /// (changes/displaylist.ch): the root node gets `\pdfpagesattr` as it is
+    /// now, so every page without a `/Rotate` of its own shows this one. A
+    /// page shipped (in this run, or kept from the run a checkpoint was
+    /// taken in) with another is sent again, turned as the PDF turns it;
+    /// the flags are not in the content hash (spec §4.7), so only they
+    /// change.
+    pub fn dl_pages_tree(&mut self) {
+        if !enabled() {
+            return;
+        }
+        let pages = self.dl_tokens(self.eqtb[PAGES_ATTR_LOC - 1].hh().rh());
+        let want = flags::rotate(last_rotate(&pages).unwrap_or(0));
+        let n = self.total_pages.max(0) as u32;
+        let again: Vec<Emitted> = with(|st| {
+            let mut again = Vec::new();
+            // (a page still waiting is built again from its frame, below;
+            // what the memo holds of it is older)
+            let waiting: HashSet<u32> = st
+                .waiting
+                .iter()
+                .filter(|j| !j.form)
+                .map(|j| j.id)
+                .collect();
+            for i in 0..n {
+                let Some(m) = st.memo.get_mut(&(false, i)) else {
+                    continue;
+                };
+                if !m.rotate_inherited || waiting.contains(&i) {
+                    continue;
+                }
+                let plain = m.emitted.body.bytes();
+                let Some(f) = plain.get(4..8) else {
+                    continue;
+                };
+                let had = u32::from_le_bytes([f[0], f[1], f[2], f[3]]);
+                if had & flags::ROTATE_MASK == want {
+                    continue;
+                }
+                let mut body = plain.to_vec();
+                let now = (had & !flags::ROTATE_MASK) | want;
+                body[4..8].copy_from_slice(&now.to_le_bytes());
+                m.emitted.body = Arc::new(Body::new(body));
+                again.push(m.emitted.clone());
+            }
+            for j in st
+                .waiting
+                .iter_mut()
+                .filter(|j| !j.form && j.rotate_inherited)
+            {
+                j.frame.flags = (j.frame.flags & !flags::ROTATE_MASK) | want;
+            }
+            again
+        })
+        .unwrap_or_default();
+        for e in again {
+            with_sink(|s| s.emit(e));
+        }
     }
 
     fn dl_links(&mut self, page: &mut Page, mag: i32) {
@@ -4031,40 +4178,40 @@ impl Globals {
     }
 }
 
-/// The integer after the last `/Rotate` key in a PDF dictionary's text
-/// (`/Rotate 90`, `/Rotate -90`; a `/Rotate` that is not followed by an
-/// integer, or a name that only starts with it, is not one).
+/// A page's boxes as the PDF gives them (`Globals::dl_page_boxes`).
+struct PageBoxes {
+    /// The MediaBox, its corners ordered; `None` where the page has none
+    /// of its own (it inherits the `/Pages` node's, or has none) or one the
+    /// display list cannot read (an indirect reference, an empty box).
+    media: Option<[Fx; 4]>,
+    rotate: i64,
+    /// It has no `/Rotate` of its own.
+    rotate_inherited: bool,
+    /// What makes the page INCOMPLETE besides the MediaBox.
+    problem: Option<&'static str>,
+}
+
+/// A rectangle as a box: its corners ordered (a reader takes any two
+/// opposite corners, PDF 32000-1 §7.9.5); `None` if it has no area.
+fn page_box(r: [Fx; 4]) -> Option<[Fx; 4]> {
+    let b = [
+        r[0].min(r[2]),
+        r[1].min(r[3]),
+        r[0].max(r[2]),
+        r[1].max(r[3]),
+    ];
+    (b[0] < b[2] && b[1] < b[3]).then_some(b)
+}
+
+/// The value of the last top-level `/Rotate` key whose value is an integer,
+/// in a PDF dictionary's entries as `\pdfpageattr` or `\pdfpagesattr` gives
+/// them (`/Rotate 90`, `/Rotate -90`; not a key in a string or a nested
+/// dictionary, not a name that only starts with it).
 fn last_rotate(b: &[u8]) -> Option<i64> {
-    let key = b"/Rotate";
-    let mut found = None;
-    let mut i = 0;
-    while let Some(k) = b[i..].windows(key.len()).position(|w| w == key) {
-        let mut j = i + k + key.len();
-        i = j;
-        let delim = |c: u8| c.is_ascii_whitespace() || b"()<>[]{}/%".contains(&c);
-        if j < b.len() && !delim(b[j]) {
-            continue; // `/RotateX`, `/Rotate90`, `/Rotate-90`: other names
-        }
-        while j < b.len() && b[j].is_ascii_whitespace() {
-            j += 1;
-        }
-        let start = j;
-        if j < b.len() && (b[j] == b'-' || b[j] == b'+') {
-            j += 1;
-        }
-        while j < b.len() && b[j].is_ascii_digit() {
-            j += 1;
-        }
-        if let Ok(v) = std::str::from_utf8(&b[start..j])
-            .unwrap_or("")
-            .parse::<i64>()
-        {
-            if j == b.len() || delim(b[j]) {
-                found = Some(v);
-            }
-        }
-    }
-    found
+    pdfdict::page_entries(b, b"Rotate")?
+        .into_iter()
+        .filter_map(pdfdict::integer)
+        .next_back()
 }
 
 /// A file the resolver finds, without it counting as a read of the run:
