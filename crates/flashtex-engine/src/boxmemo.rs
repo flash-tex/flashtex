@@ -6383,7 +6383,18 @@ impl Globals {
             return self.bm_abort(w);
         }
         let gboxes = self.bm_with_rec(|r| r.gboxes.clone()).unwrap_or_default();
-        if gboxes.iter().any(|&n| self.bm_box_value(n) != 0) {
+        // A box a span leaves in a register it assigned globally is kept by
+        // value, if it is the register's value at level one (no local one
+        // on top) and one of `eqtb`'s 256 (§19.18); any other box left is
+        // refused.
+        let spanning = self.bm_with_rec(|r| r.span.is_some()).unwrap_or(false);
+        let kept = |g: &Self, n: i32| {
+            spanning && n < 256 && g.bm_eq(BOX_BASE + n).hh().b1() == k::level_one
+        };
+        if gboxes
+            .iter()
+            .any(|&n| self.bm_box_value(n) != 0 && !kept(self, n))
+        {
             if debug() {
                 let left: Vec<i32> = gboxes
                     .iter()
@@ -6403,10 +6414,19 @@ impl Globals {
         }
         for n in gboxes {
             if n < 256 {
+                let e = self.bm_box_value(n);
+                let v = if e == 0 {
+                    Val::Plain(0)
+                } else {
+                    match self.bm_global_box(&rec, n, e) {
+                        Ok(f) => Val::Box(std::rc::Rc::new(f)),
+                        Err(w) => return self.bm_abort_taken(rec, w),
+                    }
+                };
                 rec.ops.push(Op::Def {
                     p: BOX_BASE + n,
                     t: BOX_REF,
-                    v: Val::Plain(0),
+                    v,
                     kind: 2,
                 });
             } else {
@@ -6638,6 +6658,56 @@ impl Globals {
             }
         }
         Ok(())
+    }
+
+    /// The box `e` a span leaves in register `n`, which it assigned
+    /// globally, by value (BOX-MEMO.md §19.18): its replay's last
+    /// operation assigns a box made from it, globally, as the normal path's
+    /// last global assignment did; what the normal path's assignments did
+    /// on the way (each one's `eq_destroy` of the box before it) leaves no
+    /// word that differs but memory freed. Refused unless the box is the
+    /// span's own: none of its holes or copies of foreign boxes in it
+    /// (`GlobalBoxHole`), no object it made, glue, token list or action
+    /// shared with anything outside it ([`crate::boxfrag::self_contained`]),
+    /// every node of it made at the span's file level (`SyncTag`), and the
+    /// register's box before the span not read.
+    fn bm_global_box(
+        &self,
+        rec: &Rec,
+        n: i32,
+        e: i32,
+    ) -> Result<crate::boxfrag::Frag, &'static str> {
+        // (the register's box before the span is not read: not moved out,
+        // copied, keyed or altered. Its replay destroys that box at its end,
+        // where the normal path did at its first global assignment)
+        if rec
+            .ops
+            .iter()
+            .any(|o| matches!(o, Op::BoxDim { n: m, .. } if *m == n))
+            || rec.holes.iter().any(|h| h.0 == n)
+            || rec.copies.iter().any(|c| c.0 == n)
+            || rec.kb.iter().any(|b| b.0 == n)
+            || rec.kc.iter().any(|b| b.0 == n)
+        {
+            return Err("GlobalBox");
+        }
+        let s = rec.span.as_ref().ok_or("GlobalBox")?;
+        let tag = if self.input_ptr == s.f {
+            self.cur_input.synctex_node_tag_field
+        } else {
+            self.input_stack[s.f as usize].synctex_node_tag_field
+        };
+        let foreign: Vec<i32> = rec
+            .holes
+            .iter()
+            .map(|h| h.1)
+            .chain(rec.copies.iter().map(|c| c.1))
+            .collect();
+        let f = self.frag_take_own(e, self.bm_link(e), &foreign, &rec.new_objs, Some(tag))?;
+        if f.nodes.len() != 1 || !crate::boxfrag::self_contained(&f) {
+            return Err("GlobalBoxShared");
+        }
+        Ok(f)
     }
 
     /// The room a finished recording took on TeX's stacks ([`Room`]). What
