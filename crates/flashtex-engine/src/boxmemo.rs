@@ -378,6 +378,42 @@ fn ops_bytes(ops: &[Op]) -> usize {
         .sum()
 }
 
+/// How many more save-stack words than the recorded path another path of
+/// the same log may hold at once (`bm_room_of`): two for each local
+/// assignment made in a group still open, the call's own level included,
+/// at the point where those are most. A group's words are popped by its
+/// `unsave` on every path, so the assignments of a group that has ended
+/// count no more (pgfplots' and TikZ's pictures make thousands in inner
+/// groups: counted all at once, they asked for more than `save_size` and
+/// were never replayed, §19.14). A log whose groups do not nest (an `End`
+/// with no group open, which `flashtex_bm_unsave` abandons) counts every
+/// local assignment, as before.
+fn save_words_more(ops: &[Op]) -> i32 {
+    // (local assignments so far at the call's level, then in each open
+    // group; their sum, and its most)
+    let local = |o: &Op| matches!(o, Op::Def { kind, .. } | Op::Sa { kind, .. } if *kind < 2);
+    let mut open: Vec<i32> = vec![0];
+    let (mut now, mut most) = (0i32, 0i32);
+    for o in ops {
+        match o {
+            Op::Begin(_) => open.push(0),
+            Op::End => {
+                if open.len() < 2 {
+                    return 2 * ops.iter().filter(|o| local(o)).count() as i32;
+                }
+                now -= open.pop().unwrap_or(0);
+            }
+            o if local(o) => {
+                *open.last_mut().unwrap() += 2;
+                now += 2;
+                most = most.max(now);
+            }
+            _ => {}
+        }
+    }
+    most
+}
+
 /// Keep `entry` among `cs`'s variants: the least recently used is dropped
 /// past `MAX_VARIANTS`, and the least recently used of all past
 /// `MAX_BYTES`.
@@ -979,6 +1015,11 @@ struct Rec {
     k2: Vec<i32>,
     k4: Vec<i32>,
     k3: Vec<(i32, Meaning)>,
+    /// The locations `k3` holds a [`Meaning::Token`] for, and its
+    /// [`Meaning::Name`]s: whether it holds one already, without a search
+    /// (a span reads thousands, §19.14).
+    k3_tokens: IntSet,
+    k3_names: HashSet<(i32, Vec<i32>), IntHash>,
     absent: Vec<Vec<i32>>,
     voids: Vec<i32>,
     kr: Vec<(RegId, Vec<i32>)>,
@@ -1083,9 +1124,10 @@ struct Fast {
     /// The control sequences the recording assigned before it read their
     /// meaning ([`SEEN_WRITTEN`]), with what each held then, `(p, eq_type,
     /// equiv)`. A read that finds it there again (an `\endgroup` brought it
-    /// back) is a first read (BOX-MEMO.md §17). A call assigns a few: a
-    /// list searched from its end costs less than a hash.
-    pre: Vec<(i32, i32, i32)>,
+    /// back) is a first read (BOX-MEMO.md §17). (A list searched from its
+    /// end, once: a pgfplots span assigns thousands before it reads them,
+    /// and the search was a sixth of its recording, §19.14.)
+    pre: IntMap<(i32, i32)>,
     /// How many control sequences the recording assigned before it read
     /// them (`Stats::k3_written_first`).
     written_first: u32,
@@ -1739,7 +1781,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
     // The net global assignments of the group ops[b] begins, in the order
     // of their last assignment, and every location it assigned; `None`
     // when it is replayed as recorded.
-    fn net(ops: &[Op], end: &[usize], b: usize, sparse: bool) -> Option<(Vec<Op>, HashSet<i32>)> {
+    fn net(ops: &[Op], end: &[usize], b: usize, sparse: bool) -> Option<(Vec<Op>, IntSet)> {
         let e = end[b];
         if e == usize::MAX {
             return None;
@@ -1748,12 +1790,12 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         // earlier one is left as `None`, found by `at`; a pgfplots group
         // makes 10^5 assignments to a few thousand locations)
         let mut last: Vec<Option<Op>> = vec![];
-        let mut at: HashMap<i32, usize> = HashMap::new();
+        let mut at: IntMap<usize> = IntMap::default();
         // (a value from the state is the group's entry state's when nothing
         // in the group assigned what it reads before it: it is then made
         // where the group was, before what the group assigns after it)
-        let mut touched: HashSet<i32> = HashSet::new();
-        let from_entry = |o: &Op, touched: &HashSet<i32>| match o {
+        let mut touched = IntSet::default();
+        let from_entry = |o: &Op, touched: &IntSet| match o {
             Op::Def {
                 v: Val::LetCs(q), ..
             } => !touched.contains(q),
@@ -1763,7 +1805,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
             } => *a > 0 && !touched.contains(a),
             _ => true,
         };
-        let put = |p: i32, o: &Op, last: &mut Vec<Option<Op>>, at: &mut HashMap<i32, usize>| {
+        let put = |p: i32, o: &Op, last: &mut Vec<Option<Op>>, at: &mut IntMap<usize>| {
             if let Some(i) = at.insert(p, last.len()) {
                 last[i] = None;
             }
@@ -1776,8 +1818,8 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         // equal lists: a memory difference only, DESIGN.md §1.1. pgfplots'
         // `\global\let`s of macros its group defined kept every plot's
         // outermost group whole)
-        let mut cur: HashMap<i32, Op> = HashMap::new();
-        let resolve = |o: &Op, touched: &HashSet<i32>, cur: &HashMap<i32, Op>| -> Option<Op> {
+        let mut cur: IntMap<Op> = IntMap::default();
+        let resolve = |o: &Op, touched: &IntSet, cur: &IntMap<Op>| -> Option<Op> {
             if from_entry(o, touched) {
                 return Some(o.clone());
             }
@@ -1907,7 +1949,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         end: &[usize],
         from: usize,
         to: usize,
-        kept: Option<&HashSet<i32>>,
+        kept: Option<&IntSet>,
         out: &mut Vec<Op>,
         sparse: bool,
     ) {
@@ -1918,7 +1960,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                     match net(ops, end, i, sparse) {
                         Some((v, _)) => out.extend(v),
                         None => {
-                            let read: HashSet<i32> = ops[i + 1..end[i]]
+                            let read: IntSet = ops[i + 1..end[i]]
                                 .iter()
                                 .filter_map(|o| match o {
                                     Op::Def {
@@ -2172,6 +2214,10 @@ pub fn after_restore(g: &mut Globals) {
 // ---------------------------------------------------------------------------
 
 type IntHash = std::hash::BuildHasherDefault<crate::iso::FastHasher>;
+/// Sets and maps of locations (`compress_groups_with`, `Fast::pre`): a
+/// lookup only, never iterated where the order matters.
+type IntSet = HashSet<i32, IntHash>;
+type IntMap<V> = HashMap<i32, V, IntHash>;
 
 /// The macro bodies K3 found equal since the last restore (BOX-MEMO.md
 /// §12.4): location `p` held type `t` and the list at reference count `e`,
@@ -4233,6 +4279,8 @@ impl Globals {
             k2,
             k4,
             k3: vec![],
+            k3_tokens: IntSet::default(),
+            k3_names: HashSet::default(),
             absent: vec![],
             voids: vec![],
             kr: vec![],
@@ -4487,14 +4535,7 @@ impl Globals {
         let (t, e) = (w.b0(), w.rh());
         if d == SEEN_WRITTEN {
             // the call's own value, unless it is the one from before
-            let back = FAST.with(|f| {
-                f.borrow()
-                    .pre
-                    .iter()
-                    .rev()
-                    .find(|x| x.0 == p)
-                    .is_some_and(|x| x.1 == t && x.2 == e)
-            });
+            let back = FAST.with(|f| f.borrow().pre.get(&p).is_some_and(|x| *x == (t, e)));
             if !back {
                 return;
             }
@@ -4509,14 +4550,17 @@ impl Globals {
                 // local write pushed the call's value to `pre`, and the full
                 // read after the outer `\\endgroup` keyed nothing)
                 self.bm_with_rec(|r| {
-                    if !r.k3.contains(&(p, Meaning::Token)) {
+                    if r.k3_tokens.insert(p) {
                         r.k3.push((p, Meaning::Token));
                     }
                 });
                 return;
             }
             Self::bm_set_seen(p, SEEN_TOKEN);
-            self.bm_with_rec(|r| r.k3.push((p, Meaning::Token)));
+            self.bm_with_rec(|r| {
+                r.k3_tokens.insert(p);
+                r.k3.push((p, Meaning::Token));
+            });
             return;
         }
         match self.bm_meaning(p) {
@@ -4558,10 +4602,10 @@ impl Globals {
             }
             if fin {
                 f.seen[p as usize] = st + SEEN_WRITTEN;
-                f.pre.retain(|x| x.0 != p);
+                f.pre.remove(&p);
             } else if d != SEEN_WRITTEN {
                 f.seen[p as usize] = st + SEEN_WRITTEN;
-                f.pre.push((p, w.b0(), w.rh()));
+                f.pre.insert(p, (w.b0(), w.rh()));
             }
         });
     }
@@ -4593,14 +4637,29 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_popped(&mut self) {
-        // (a span reads its file level below `base` and ends at its
-        // environment's end, §19)
-        let Some(base) = self
-            .bm_with_rec(|r| r.span.is_none().then_some(r.base))
-            .flatten()
+        let Some((base, span_f, level)) =
+            self.bm_with_rec(|r| (r.base, r.span.as_ref().map(|s| s.f), r.start.cur_level))
         else {
             return;
         };
+        // A span reads its file level F below `base` and ends at its
+        // environment's end (§19): where `big_switch`'s own `get_x_token`
+        // pops the last level above F with the call's group level back, as
+        // `flashtex_bm_switch` would find it at the next command. Ended
+        // only there, a picture followed by a macro on its line
+        // (`\end{tikzpicture}\end{center}`) read on into that macro's
+        // expansion, whose `\par` refused it (§19.14).
+        if let Some(f) = span_f {
+            if self.input_ptr == f
+                && self.cur_level == level
+                && self.bm_at_switch
+                && self.expand_depth_count == 0
+                && self.scanner_status == k::normal
+            {
+                self.bm_finish(None);
+            }
+            return;
+        }
         if self.input_ptr < base {
             if self.bm_at_switch && self.expand_depth_count == 0 && self.scanner_status == k::normal
             {
@@ -4677,13 +4736,10 @@ impl Globals {
             // checks that it is absent and lands at `p`)
             let name: Vec<i32> = (j..j + l).map(|i| self.buffer[i as usize]).collect();
             self.bm_with_rec(|r| {
-                if !r.created.contains(&p)
-                    && !r
-                        .k3
-                        .iter()
-                        .any(|(q, m)| *q == p && matches!(m, Meaning::Name(n) if *n == name))
-                {
-                    r.k3.push((p, Meaning::Name(name)));
+                let key = (p, name);
+                if !r.created.contains(&p) && !r.k3_names.contains(&key) {
+                    r.k3.push((p, Meaning::Name(key.1.clone())));
+                    r.k3_names.insert(key);
                 }
             });
             return self.bm_note_cs(p, false);
@@ -6321,13 +6377,11 @@ impl Globals {
     /// again (`\\let\\a\\b` twice); one word for a location at
     /// `level_zero` (a control sequence never defined); two otherwise. So
     /// each local assignment, at the call's own level or in a group of its
-    /// own, may take up to two more words on another path.
+    /// own, may take up to two more words on another path, for as long as
+    /// that group is open: its `unsave` pops them on either path
+    /// ([`save_words_more`]).
     fn bm_room_of(&self, rec: &Rec) -> Room {
-        let more = 2 * rec
-            .ops
-            .iter()
-            .filter(|o| matches!(o, Op::Def { kind, .. } | Op::Sa { kind, .. } if *kind < 2))
-            .count() as i32;
+        let more = save_words_more(&rec.ops);
         let s = &rec.start;
         Room {
             level: rec.peak_level,
@@ -8019,6 +8073,35 @@ mod tests {
             v: Val::Word(w),
             kind,
         }
+    }
+
+    #[test]
+    fn save_words_more_counts_the_groups_open_at_once() {
+        // (§19.14) two words a local assignment, while its group is open:
+        // the call's own level (2), a group of 3 inside it ended before the
+        // next of 1 with a group of 2 inside it: at most 2 + 2 * (1 + 2)
+        let ops = vec![
+            def(1, 1, 0),
+            Op::Begin(1),
+            def(2, 1, 0),
+            def(3, 1, 0),
+            def(4, 1, 1),
+            Op::End,
+            Op::Begin(1),
+            def(2, 1, 0),
+            Op::Begin(1),
+            def(3, 1, 0),
+            def(4, 1, 0),
+            // (global assignments save nothing)
+            def(5, 1, 2),
+            def(6, 1, 3),
+            Op::End,
+            Op::End,
+        ];
+        assert_eq!(save_words_more(&ops), 2 + 2 * 3);
+        // an `End` with no group open: every local assignment
+        let odd = vec![def(1, 1, 0), Op::End, def(2, 1, 1)];
+        assert_eq!(save_words_more(&odd), 4);
     }
 
     #[test]
