@@ -213,7 +213,8 @@ test gets this far):
   test at page 403, and every later one, now fails on an e-TeX register (a sparse-array
   `\count`) that holds a value 4 higher in the new run (3883 vs 3887 at page 403, 10057 vs
   10061 at page 1075). That is a real difference the TeX side holds, not an object number;
-  #2834 does not converge until it is explained. It is outside this rule.
+  #2834 does not converge until it is explained. It is outside this rule. §8 explains it:
+  pgf's picture counter, which no sound rule built so far can set aside.
 
 The belief below was written before the build.
 
@@ -274,3 +275,146 @@ That was the position-override hole above; with the fix the two units pass (refs
 - Font, image, form, raw-object, outline and thread rows in R.
 - Permuted numbers held in a pending object stream (`pdf_os_*`): equality is required, so such
   a test waits for the flush.
+
+## 8. The e-TeX register behind #2834 (2026-12-23)
+
+Lane **converge-page-breaks** (2026-12-23), on Linux (main `7990cae61`, release builds,
+`flashtex-host iserve`, TeX Live 2026 as the oracle). *Infinite Descent* itself could not be
+fetched: this machine's network refuses `codeberg.org`. So everything **measured** here is on a
+synthetic book with the same packages for its theorem boxes; what is said of *Infinite Descent*
+is **belief**.
+
+### 8.1 The document
+
+Book class, T1, `tikz`, `framed`, `ntheorem` (`framed`, `thmmarks`, `hyperref`), `hyperref`.
+Theorems and exercises are `\newshadedtheorem`s whose `\theoremframecommand` is a
+`tikzpicture` with one unnamed node, as *Infinite Descent*'s are framed theorems with TikZ
+backgrounds (docs/evidence/infdesc-2026-10-03). Twelve chapter files are `\input`, 189 pages.
+The edit puts `\vspace{1cm}` in front of an `\begin{exercise}` line on page 31 (on the same
+line, so no line moves: the line shift of §9 stays out of the way). No `.aux` entry changes.
+
+### 8.2 What differs (measured)
+
+- **The oracle.** Two pdflatex runs, before and after the edit: the text of every page from 36
+  on is the same. `\pgf@picture@serial@count`, typed out after each page, is 3 lower in the new
+  run from page 31 to the end (130 vs 127 after page 31, 805 vs 802 after page 189).
+- **Why 3.** framed.sty draws the frame command more than once per box. Exercise 3.1.2 splits
+  over pages 31 and 32 in the old run, and the frame is evaluated 6 times: `\MakeFramed`
+  measures `\FrameCommand`, `\fb@put@frame` measures it again, then measures
+  `\FirstFrameCommand` and draws the first piece, and after the page break measures and draws
+  `\LastFrameCommand`. After the edit the box goes whole to page 32 (3 evaluations). Each
+  evaluation is a `tikzpicture`, and each picture advances the counter.
+- **The engine.** Once the test gets past `g` (CONVERGENCE-RULES.md §5), every test from page
+  40 on fails on one sparse `\count`: `sa value differs (166 vs 163)` at page 40,
+  `186 vs 183` at 48, `261 vs 258` at 64, `394 vs 391` at 96, `663 vs 660` at 160. These are
+  the oracle's `\pgf@picture@serial@count` after the same pages, and `\meaning` gives
+  `\count294`, the register in the message (iso.rs now names it).
+- **Nothing else.** A probe build, not committed, that let this one value differ passed the
+  test at page 40 (objects renumbered by §3), and its PDF was byte-identical to a scratch
+  compile of the edited document.
+
+*Infinite Descent* (belief): the same register. 3883 at page 403 is about 9.6 pictures a page,
+which framed theorems, exercises and proofs drawn three or six times each give; +4 is a frame
+that now splits (+3) and one more measurement, for example framed.sty's "box split at
+beginning" path. Checking it needs the book: `\showthe\pgf@picture@serial@count` after page 403
+in the two oracle runs.
+
+### 8.3 Who reads it
+
+pgf `basiclayer/pgfcorescopes.code.tex` l.19 allocates it; every `\pgfpicture` (l.209-210)
+does `\global\advance\pgf@picture@serial@count by1` and
+`\edef\pgfpictureid{pgfid\the\pgf@picture@serial@count}`. So the old run reads it at the next
+picture after the convergence point, a page later at most, and puts its digits into
+`\pgfpictureid`. From there the digits reach:
+
+- **Global state**, from every named node: `\pgfnode`, `\pgfcoordinate` and `\pgffakenode`
+  `\xdef\pgf@sh@pi@<name>{\pgfpictureid}` (`modules/pgfmoduleshapes.code.tex` l.76, 333, 439,
+  1154). tikz-cd names every cell of its matrix, and `label`, `pin`, `fit` and `matrix` name
+  nodes too.
+- **Comparisons**: a coordinate in another picture compares the two pictures' ids with `\ifx`
+  (l.561).
+- **The `.aux`**: `remember picture` writes `\pgfsyspdfmark{pgfidN}{x}{y}`, and
+  `\pgfsys@getposition` looks `\pgf@sys@pdf@mark@pos@pgfidN` up, as the `.aux` defined it
+  (`systemlayer/pgfsys-pdftex.def` l.249-264).
+
+The frame pictures above use none of these, so in this document the difference never shows. It
+is still real TeX state that the old run reads at every later picture, and whether it shows
+depends on what later pictures do.
+
+### 8.4 What a sound rule would need (not built)
+
+A rule exists only in a narrow form. Let the convergence test find that the states differ only
+in the values of sparse `\count` registers S, each by δ. The old run's future from *k* computes
+the same with the new values in, if every access to a register of S there is one of:
+
+- `\global\advance r by x`, with `x` not read from r. It reads and writes r, and
+  (v + δ) + x = (v + x) + δ. Its values must keep their sign and stay far from overflow in
+  both numberings: `delete_sa_ref` frees a leaf whose value is 0, and integer addition wraps.
+- `\the r` read by `scan_toks` itself in a definition's body, as lineshift.rs confines
+  `\the\inputlineno` (`ls_the_direct`): the digits go into that list and nowhere else. The
+  list is marked; expanding, comparing or showing it is a barrier, and a marked list alive at
+  a checkpoint makes the checkpoint dirty. The digits must have the same length in both
+  numberings, so that both runs allocate the same nodes.
+
+Anything else is a barrier, at the first checkpoint after it: `\the`, `\number` or `\ifnum` of
+r elsewhere, an assignment, `\multiply`, a local `\advance` (`sa_save`, `sa_restore`),
+`\tracingassigns` (`show_sa` prints the value), `\showthe`. At *k* no saved copy of r may be on
+the save stack. The jump adds δ to r in every old checkpoint it keeps, whenever one is restored
+(`incr::Reloc`), and later convergences carry it on.
+
+What it would take:
+
+- **A journal on every sparse `\count` access**, always on, because the old run cannot know
+  which register a later edit shifts: `scan_something_internal` (pdftex.web l.10100, 10109),
+  `do_register_command` (l.32075), `sa_w_def`, `gsa_w_def`, `sa_save`, `sa_restore`,
+  `show_sa` and `delete_sa_ref`. pgfmath's counts are sparse in a large preamble, so it is a
+  hot path. READ-TRACK.md §4 measured a one-bit read barrier on `eqtb` at +2-14 %.
+- **The native writers and readers**: BOX-MEMO replays sparse assignments itself
+  (`boxmemo.rs`, `sa_w_def`/`gsa_w_def` in its replay), and every intrinsic that reads a
+  register would have to note it or refuse.
+- **A persisted record field** for the journal (S₁ records), and the shift in `Reloc`.
+
+Why it is not built:
+
+- **Its payoff stops at every later named node.** Every tikz-cd diagram expands
+  `\pgfpictureid` into a global macro, so each one is a barrier, and the run hops from one to
+  the next instead of converging. How many *Infinite Descent* has after page 403 is not known
+  here. A rule that also followed the digits into `\pgf@sh@pi@<name>` and through `\ifx` would
+  need a proof that ids made before and after the convergence point never compare equal. That
+  is a property of pgf, not of the engine, and no engine-level check gives it.
+- **Its cost and its surface.** A new always-on journal on the register path, ten hook sites
+  and a shift carried through every later restore and S₁ record, for an uncertain gain.
+
+So for #2834 the difference is real: the edit changes how many pictures the frames draw, and
+the counter of pictures is read, at every later picture, into names that a document can make
+visible. The dispatcher decides whether the narrow rule earns its cost; this note records what
+it must check.
+
+## 9. The line-shift barrier of #2834 (not built)
+
+The first investigation of #2834 found a second obstacle for the edit as the issue made it, a
+new line: every page checkpoint of the edited file is dirty (`lineshift::Shift::dirty`),
+because a scratch macro (`\reserved@a` there) holds the digits of a moved line in a marked list
+until a later definition replaces it, and the old run reads a moved line at the end of the
+file (`LineRead { tag: 306, line: 778 }`). So `rerun_point` keeps no page, and the run goes on live past the end of the file. Which
+of *Infinite Descent*'s macros sets `\reserved@a` so could not be checked here; the synthetic
+book does not.
+
+**Could such a checkpoint be the place to go on from?** Let the barrier be the old run's first
+read or print of a moved line after the convergence point, and *m* a checkpoint before it whose
+marked lists are all freed before the barrier's interval. The journal already says a list was
+not used before the barrier: a use puts the list's line reads into the journal, and they are
+moved lines, so the first use is the barrier or later. Freeing is not journalled, but a list
+freed before checkpoint *c* is missing from *c*'s record (`Rec::taints`), so "missing from a
+later record, by head, first token and reads" is a sound test. Going on live from *m* is then
+correct for the pages after *m*: until the barrier the run does what the old run did, so it
+frees each list before reading it.
+
+**What that is not enough for.** The live run's checkpoints between *m* and the free hold the
+stale list too, and their records describe its reads in the old numbering. A later compile
+that restores one of them, for an edit before the free that reads the macro, would print the
+old line. So the rule needs those checkpoints dropped, or marked never to be restored (a new
+field in the record, persisted with S₁), and `rerun_point`, `old_end_dirty` and the
+retention code taught the difference. That is more than this lane could test properly after
+§8, and for #2834 it gains little alone: it would keep the pages up to the barrier, but §8
+still sends the run on to the end of the book.
