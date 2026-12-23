@@ -270,6 +270,10 @@ pub struct Stats {
     /// Of those, the ones whose recording ends by assigning a box the span
     /// left in a register globally, kept by value (§19.18).
     pub span_verified_boxes: u64,
+    /// Span logs whose compression, in verification, was made both from the
+    /// whole log and from the log taken as it was made (§19.20), and
+    /// compared.
+    pub span_early_compared: u64,
     pub span_committed: u64,
     pub span_refused: u64,
     /// Span misses not recorded because the host's edit window was closed
@@ -375,6 +379,22 @@ enum Op {
         c: i32,
         v: i32,
     },
+    /// A span's group taken by its effect as it ended (§19.20): never in
+    /// an entry's operations, only in a log being made ([`Early`]).
+    Net(Box<GroupNet>),
+}
+
+/// A span's group as [`compress_groups_with`] takes it by its effect, made
+/// where the group ended (§19.20): its net operations and the locations it
+/// assigned (`NetAcc`), the locations a value from the state reads in it
+/// (`walk`'s test for the groups around it), and how many operations of the
+/// whole log it stands for (the ids of the lists it made, `Val::Shared`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GroupNet {
+    ops: Vec<Op>,
+    touched: IntSet,
+    reads: Vec<i32>,
+    len: usize,
 }
 
 thread_local! {
@@ -1222,8 +1242,11 @@ struct Rec {
     /// (register, box node, key) of each box moved out of a foreign register
     holes: Vec<(i32, i32, Vec<i32>)>,
     ops: Vec<Op>,
-    /// The log's size, for its bound.
+    /// The whole log's size, for its bound (a span's `ops` is the log
+    /// taken as it is made, `early`).
     whole: WholeLog,
+    /// A span's log taken as it is made (§19.20).
+    early: Option<Box<Early>>,
     /// The control sequences the call entered (`Op::NewCs`), in order.
     created: Vec<i32>,
     /// The call packed a box (`hpack`, `vpackage`), so it set `last_badness`.
@@ -1246,27 +1269,262 @@ struct Rec {
 
 impl Rec {
     /// Log `o`; or, where the log would grow past [`MAX_LOG_BYTES`], log
-    /// nothing and say so: the caller gives the recording up (`Log`).
+    /// nothing and say so: the caller gives the recording up (`Log`). A
+    /// span's log is taken group by group as it is made ([`Early`]); the
+    /// bound is the whole log's, counted as it was before ([`WholeLog`]),
+    /// so that the same recordings are given up at the same operation.
     fn log(&mut self, o: Op) -> bool {
         let cap = self.whole.cap;
         if !self.whole.grow(&o) {
             return false;
         }
-        // (the log grows by doubling up to the bound, not past it)
-        if self.whole.cap != cap {
-            self.ops.reserve_exact(self.whole.cap - self.ops.len());
+        let Some(e) = self.early.as_deref_mut() else {
+            // (the log grows by doubling up to the bound, not past it)
+            if self.whole.cap != cap {
+                self.ops.reserve_exact(self.whole.cap - self.ops.len());
+            }
+            self.ops.push(o);
+            return true;
+        };
+        if let Some(mut sh) = e.shadow.take() {
+            // (verification: the whole log, and the log taken beside it)
+            e.take(&mut sh, o.clone());
+            e.shadow = Some(sh);
+            self.ops.push(o);
+        } else {
+            e.take(&mut self.ops, o);
+        }
+        true
+    }
+
+    /// An operation `bm_finish` adds at the log's end (a box left in a
+    /// register): logged as the others are, without the bound.
+    fn log_last(&mut self, o: Op) {
+        if let Some(e) = self.early.as_deref_mut() {
+            e.note(&o);
+            if let Some(sh) = e.shadow.as_mut() {
+                sh.push(o.clone());
+            }
         }
         self.ops.push(o);
-        true
+    }
+
+    /// The log as a replay makes it ([`compress_groups_with`] of the log
+    /// with its names first, `new_cs_first`), from the log taken as it was
+    /// made (`taken`: [`Rec::ops`] itself, else the verification's second
+    /// log) where there is one.
+    fn early_fast(&self) -> Option<Vec<Op>> {
+        let e = self.early.as_deref()?;
+        Some(e.fast(e.shadow.as_deref().unwrap_or(&self.ops)))
     }
 }
 
-/// The size of a recording's log, for its bound ([`Rec::log`]), counted as
-/// the log was kept when the bound was set (§19.18): its operations at
-/// [`WHOLE_OP_BYTES`] each, the room made for them (doubling up to the
-/// bound), and their lists as vectors grown token by token hold them. Its
-/// operations and lists smaller (§19.20), the log holds less; counted so,
-/// the same recordings are given up, at the same operation, as before.
+/// A span's log taken group by group as it is made (BOX-MEMO.md §19.20): at
+/// each group's `End`, the group is replaced by its effect ([`GroupNet`]),
+/// as [`compress_groups_with`]'s `net` would take it from the whole log,
+/// where it can be taken so; a group that cannot stays, as `walk` keeps it,
+/// and so do the groups around it. A pgfplots axis makes 10^5 to 10^6
+/// operations, of which a replay makes a tenth or less; the whole log was
+/// the peak of the host's memory (§19.19). What else the commit read from
+/// the whole log is noted here as it goes: the save-stack words
+/// (`save_words_more`), the fonts whose glue it shares, the read-set's
+/// locations and the `\ht`/`\wd`/`\dp` assignments of box registers.
+///
+/// Why the replay is the same: the commit compresses the log taken, whose
+/// groups are each either its effect, made from the same operations in the
+/// same order with the same ids as from the whole log (each operation
+/// counted in `seq`, the names apart, which the commit adds as the whole
+/// log's `new_cs_first` does), or replayed as recorded, which every group
+/// around such a group is too. `walk`'s test of a kept group's local
+/// assignments reads `GroupNet::reads` where the group was. In
+/// verification the whole log is kept and this one beside it (`shadow`),
+/// and the two compressions are compared at every commit.
+#[derive(Default)]
+struct Early {
+    /// In verification, the log taken (`Rec::ops` keeps the whole one);
+    /// else `None`, and `Rec::ops` is the log taken.
+    shadow: Option<Vec<Op>>,
+    /// The groups open: where each `Begin` is in the log taken, and whether
+    /// a group in it is replayed as recorded (so is it then).
+    open: Vec<(usize, bool)>,
+    /// The operations logged so far, the names left out: the whole log's
+    /// index, after its names, of the next one.
+    seq: usize,
+    /// The control sequences entered (`Op::NewCs`), in order.
+    names: Vec<Op>,
+    words: SaveWords,
+    /// The fonts whose interword glue an assignment shares
+    /// (`Val::GlueFrom(0, f)`), in the order of their first.
+    fonts: Vec<i32>,
+    /// Every location an assignment assigns or `\let`s from (the commit's
+    /// `rs_locs`).
+    rs: IntSet,
+    /// The box registers whose dimensions the log assigns (`Op::BoxDim`).
+    boxdims: Vec<i32>,
+    /// A box assigned at the call's level by its node (`Val::BoxNode`)
+    /// inside a group of the log (after an `End` of a group the call did
+    /// not open): `bm_outer_boxes` reads every one, and the group may have
+    /// been taken by its effect.
+    inner_box: bool,
+}
+
+impl Early {
+    fn new(verify: bool) -> Early {
+        Early {
+            shadow: verify.then(Vec::new),
+            ..Default::default()
+        }
+    }
+
+    /// Log `o` in `log`, the log taken: a name apart, the rest taken as
+    /// groups end ([`Early::pushed`]).
+    fn take(&mut self, log: &mut Vec<Op>, o: Op) {
+        self.note(&o);
+        if let Op::NewCs { .. } = o {
+            self.names.push(o);
+            return;
+        }
+        log.push(o);
+        self.pushed(log);
+    }
+
+    /// The whole log's [`compress_groups_with`] of its names first
+    /// (`new_cs_first`), from `log`, the log taken.
+    fn fast(&self, log: &[Op]) -> Vec<Op> {
+        let k = self.names.len();
+        let mut fast = self.names.clone();
+        let mut rest = compress_groups_in(log, true, true);
+        for o in &mut rest {
+            if let Op::Def {
+                v: Val::Shared(id, _),
+                ..
+            } = o
+            {
+                *id += k as u32;
+            }
+        }
+        fast.append(&mut rest);
+        fast.shrink_to_fit();
+        fast
+    }
+
+    /// `o` is logged (every operation of the whole log, in order).
+    fn note(&mut self, o: &Op) {
+        self.words.note(o);
+        if !matches!(o, Op::NewCs { .. }) {
+            self.seq += 1;
+        }
+        match o {
+            Op::Def { p, v, .. } => {
+                self.rs.insert(*p);
+                if let Val::LetCs(q) = v {
+                    self.rs.insert(*q);
+                }
+            }
+            Op::BoxDim { n, .. } if !self.boxdims.contains(n) => self.boxdims.push(*n),
+            _ => {}
+        }
+        if let Op::Def {
+            v: Val::BoxNode(_), ..
+        } = o
+        {
+            self.inner_box |= !self.open.is_empty();
+        }
+        if let Op::Def {
+            v: Val::GlueFrom(0, f),
+            ..
+        }
+        | Op::Sa {
+            v: Val::GlueFrom(0, f),
+            ..
+        } = o
+        {
+            if !self.fonts.contains(f) {
+                self.fonts.push(*f);
+            }
+        }
+    }
+
+    /// `log`'s last operation was just pushed: a `Begin` opens a group, an
+    /// `End` takes its group by its effect where it can.
+    fn pushed(&mut self, log: &mut Vec<Op>) {
+        let e = log.len() - 1;
+        match log[e] {
+            Op::Begin(_) => self.open.push((e, false)),
+            Op::End => {
+                let Some((b, failed)) = self.open.pop() else {
+                    return;
+                };
+                let taken = if failed {
+                    None
+                } else {
+                    Self::net(&log[b..], self.seq)
+                };
+                match taken {
+                    Some(g) => {
+                        log.truncate(b);
+                        log.push(Op::Net(Box::new(g)));
+                    }
+                    None => {
+                        if let Some(o) = self.open.last_mut() {
+                            o.1 = true;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The group `g` (its `Begin` to its `End`, no group in it but taken
+    /// ones) by its effect, `seq` being the whole log's index after its
+    /// `End`; `None` where it is replayed as recorded.
+    fn net(g: &[Op], seq: usize) -> Option<GroupNet> {
+        let n = g.len();
+        let len: usize = g
+            .iter()
+            .map(|o| match o {
+                Op::Net(x) => x.len,
+                _ => 1,
+            })
+            .sum();
+        let inner = &g[1..n - 1];
+        let assigns_box = |b: i32| inner.iter().any(|o| op_assigns_box(o, b));
+        let mut acc = NetAcc::new(true);
+        // (the index of the operation after the `Begin`)
+        let mut id = seq - len + 1;
+        for o in inner {
+            acc.op(id, o, &assigns_box)?;
+            id += match o {
+                Op::Net(x) => x.len,
+                _ => 1,
+            };
+        }
+        let (ops, touched) = acc.finish();
+        let mut reads = vec![];
+        for o in inner {
+            op_reads(o, &mut reads);
+        }
+        reads.sort_unstable();
+        reads.dedup();
+        Some(GroupNet {
+            ops,
+            touched,
+            reads,
+            len,
+        })
+    }
+}
+
+/// The size of a recording's log kept whole, for its bound ([`Rec::log`]),
+/// counted as the log was kept when the bound was set (§19.18): its
+/// operations at [`WHOLE_OP_BYTES`] each, the room made for them (doubling
+/// up to the bound), and their lists as vectors grown token by token hold
+/// them. Taken as it is made (§19.20), and its operations and lists
+/// smaller, a span's log holds a fraction of it; counted so, the same
+/// recordings are given up, at the same operation, as before (a pgfplots
+/// axis that never ends well, given up at the bound, ran to its end
+/// otherwise: 8% more instructions in a compile that records it).
 #[derive(Default)]
 struct WholeLog {
     len: usize,
@@ -1317,6 +1575,54 @@ impl WholeLog {
         self.heap += heap;
         self.len += 1;
         true
+    }
+}
+
+/// [`save_words_more`] of the whole log, as it is logged.
+#[derive(Default)]
+struct SaveWords {
+    open: Vec<i32>,
+    now: i32,
+    most: i32,
+    locals: i32,
+    /// An `End` with no group open: every local assignment counts.
+    unbalanced: bool,
+}
+
+impl SaveWords {
+    fn note(&mut self, o: &Op) {
+        if self.open.is_empty() {
+            self.open.push(0);
+        }
+        let local = matches!(o, Op::Def { kind, .. } | Op::Sa { kind, .. } if *kind < 2);
+        self.locals += i32::from(local);
+        if self.unbalanced {
+            return;
+        }
+        match o {
+            Op::Begin(_) => self.open.push(0),
+            Op::End => {
+                if self.open.len() < 2 {
+                    self.unbalanced = true;
+                    return;
+                }
+                self.now -= self.open.pop().unwrap_or(0);
+            }
+            _ if local => {
+                *self.open.last_mut().unwrap() += 2;
+                self.now += 2;
+                self.most = self.most.max(self.now);
+            }
+            _ => {}
+        }
+    }
+
+    fn more(&self) -> i32 {
+        if self.unbalanced {
+            2 * self.locals
+        } else {
+            self.most
+        }
     }
 }
 
@@ -2056,6 +2362,217 @@ fn sa_loc(t: i32, n: i32) -> i32 {
 /// is one more location, its net effect its last global assignment. (pgf's
 /// counters above 255 are sparse: every picture's serial is one.)
 fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
+    compress_groups_in(ops, sparse, false)
+}
+
+/// What a group's operations come to, taken in turn: `compress_groups_in`'s
+/// `net`, and a span's groups as each ends ([`Early`], §19.20). `last` holds,
+/// in the order of each location's last assignment, the net global
+/// assignments (a location's earlier one left as `None`, found by `at`: a
+/// pgfplots group makes 10^5 assignments to a few thousand locations);
+/// `touched` every location the group assigned.
+///
+/// A value from the state is the group's entry state's when nothing in the
+/// group assigned what it reads before it: it is then made where the group
+/// was, before what the group assigns after it. For a span (`sparse`, §19.5)
+/// `cur` holds what each control sequence the group assigned holds now, as a
+/// value: a `\let` from one of them takes that value, as the normal path's
+/// `\let` takes the meaning it has then. Two locations that shared a token
+/// list then hold equal lists: a memory difference only, DESIGN.md §1.1.
+/// (pgfplots' `\global\let`s of macros its group defined kept every plot's
+/// outermost group whole.)
+struct NetAcc {
+    last: Vec<Option<Op>>,
+    at: IntMap<usize>,
+    touched: IntSet,
+    cur: IntMap<Op>,
+    sparse: bool,
+}
+
+impl NetAcc {
+    fn new(sparse: bool) -> NetAcc {
+        NetAcc {
+            last: vec![],
+            at: IntMap::default(),
+            touched: IntSet::default(),
+            cur: IntMap::default(),
+            sparse,
+        }
+    }
+
+    fn kept_from_entry(&self, o: &Op) -> bool {
+        match o {
+            Op::Def {
+                v: Val::LetCs(q), ..
+            } => !self.touched.contains(q),
+            Op::Def {
+                v: Val::GlueFrom(a, _),
+                ..
+            } => *a > 0 && !self.touched.contains(a),
+            _ => true,
+        }
+    }
+
+    fn resolve(&self, o: &Op) -> Option<Op> {
+        if self.kept_from_entry(o) {
+            return Some(o.clone());
+        }
+        let Op::Def {
+            p,
+            kind,
+            v: Val::LetCs(q),
+            ..
+        } = o
+        else {
+            return None;
+        };
+        if !self.sparse {
+            return None;
+        }
+        let Some(Op::Def { t, v, .. }) = self.cur.get(q) else {
+            return None;
+        };
+        let r = Op::Def {
+            p: *p,
+            t: *t,
+            v: v.clone(),
+            kind: *kind,
+        };
+        self.kept_from_entry(&r).then_some(r)
+    }
+
+    fn put(&mut self, p: i32, o: &Op) {
+        if let Some(i) = self.at.insert(p, self.last.len()) {
+            self.last[i] = None;
+        }
+        self.last.push(Some(o.clone()));
+    }
+
+    /// An inner group taken by its effect (`v`, having assigned `t`);
+    /// `assigns_box(n)`: whether this group assigns box register `n`.
+    fn inner(&mut self, v: &[Op], t: &IntSet, assigns_box: &dyn Fn(i32) -> bool) -> Option<()> {
+        for o in v {
+            let o = self.resolve(o)?;
+            let p = match &o {
+                Op::Def { p, .. } => {
+                    self.cur.insert(*p, o.clone());
+                    *p
+                }
+                Op::Sa { t, n, .. } => sa_loc(*t, *n),
+                Op::BoxDim { n, .. } => {
+                    if assigns_box(*n) {
+                        return None;
+                    }
+                    self.last.push(Some(o.clone()));
+                    continue;
+                }
+                _ => unreachable!(),
+            };
+            self.put(p, &o);
+        }
+        // (a location the inner group assigned only locally holds again
+        // what it held before it)
+        self.touched.extend(t.iter().copied());
+        Some(())
+    }
+
+    /// Operation `o` of the group, the log's operation `id` (a list made
+    /// here is named by where, for its sharers).
+    fn op(&mut self, id: usize, o: &Op, assigns_box: &dyn Fn(i32) -> bool) -> Option<()> {
+        match o {
+            Op::Def { p, kind, t, v } => {
+                let made;
+                let o = match v {
+                    Val::FreshList(l) if self.sparse => {
+                        made = Op::Def {
+                            p: *p,
+                            t: *t,
+                            v: Val::Shared(id as u32, l.clone()),
+                            kind: *kind,
+                        };
+                        &made
+                    }
+                    _ => o,
+                };
+                let r = self.resolve(o);
+                if *kind > 1 {
+                    self.put(*p, r.as_ref()?);
+                }
+                match r {
+                    Some(r) if self.sparse => {
+                        self.cur.insert(*p, r);
+                    }
+                    _ => {
+                        self.cur.remove(p);
+                    }
+                }
+                self.touched.insert(*p);
+            }
+            Op::Sa { t, n, v, kind } if self.sparse => {
+                if *kind > 1 {
+                    if !by_value(v) {
+                        return None;
+                    }
+                    self.put(sa_loc(*t, *n), o);
+                }
+                self.touched.insert(sa_loc(*t, *n));
+            }
+            Op::Sa { kind, .. } if *kind > 1 => return None,
+            Op::Sa { .. } => {}
+            Op::BoxDim { n, .. } => {
+                // (no group takes it back: it stays, in its order among
+                // the others, unless the group assigns the register, whose
+                // box it changes)
+                if assigns_box(*n) {
+                    return None;
+                }
+                self.last.push(Some(o.clone()));
+            }
+            Op::Net(g) => return self.inner(&g.ops, &g.touched, assigns_box),
+            Op::Begin(_) | Op::NewCs { .. } | Op::End | Op::AfterGroup(_) => return None,
+        }
+        Some(())
+    }
+
+    fn finish(self) -> (Vec<Op>, IntSet) {
+        (self.last.into_iter().flatten().collect(), self.touched)
+    }
+}
+
+/// Whether operation `o` of a group assigns box register `n` (a group
+/// taken by its effect did if it touched the register).
+fn op_assigns_box(o: &Op, n: i32) -> bool {
+    match o {
+        Op::Def { p, .. } => n < 256 && *p == BOX_BASE + n,
+        Op::Sa { t, n: m, .. } => *t == BOX_VAL && *m == n,
+        Op::Net(g) => {
+            (n < 256 && g.touched.contains(&(BOX_BASE + n)))
+                || g.touched.contains(&sa_loc(BOX_VAL, n))
+        }
+        _ => false,
+    }
+}
+
+/// The locations a value from the state reads in `o` (`\let`'s meaning, a
+/// skip register's glue), for `walk`'s test of a group replayed as recorded.
+fn op_reads(o: &Op, out: &mut Vec<i32>) {
+    match o {
+        Op::Def {
+            v: Val::LetCs(q), ..
+        } => out.push(*q),
+        Op::Def {
+            v: Val::GlueFrom(a, _),
+            ..
+        } if *a > 0 => out.push(*a),
+        Op::Net(g) => out.extend(g.reads.iter().copied()),
+        _ => {}
+    }
+}
+
+/// [`compress_groups_with`]; with `failed`, `ops` is a span's log whose
+/// groups were taken by their effect as they ended ([`Early`]): each group
+/// still there is one that is replayed as recorded.
+fn compress_groups_in(ops: &[Op], sparse: bool, failed: bool) -> Vec<Op> {
     /// A group's `net`: its effect, or `None`.
     enum Net {
         Done(Vec<Op>, IntSet),
@@ -2070,6 +2587,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
     let mut end = vec![usize::MAX; n];
     let mut stack = vec![];
     let mut reads: IntMap<Vec<usize>> = IntMap::default();
+    let mut r = vec![];
     for (i, o) in ops.iter().enumerate() {
         match o {
             Op::Begin(_) => stack.push(i),
@@ -2078,14 +2596,17 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                     end[b] = i;
                 }
             }
-            Op::Def {
-                v: Val::LetCs(q), ..
-            } => reads.entry(*q).or_default().push(i),
-            Op::Def {
-                v: Val::GlueFrom(a, _),
-                ..
-            } if *a > 0 => reads.entry(*a).or_default().push(i),
-            _ => {}
+            o => {
+                op_reads(o, &mut r);
+                for q in r.drain(..) {
+                    let at = reads.entry(q).or_default();
+                    // (a group taken by its effect may read a location
+                    // more than once)
+                    if at.last() != Some(&i) {
+                        at.push(i);
+                    }
+                }
+            }
         }
     }
     // The net global assignments of the group ops[b] begins, in the order
@@ -2129,165 +2650,28 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         if e == usize::MAX {
             return None;
         }
-        // (in the order of each location's last assignment: a location's
-        // earlier one is left as `None`, found by `at`; a pgfplots group
-        // makes 10^5 assignments to a few thousand locations)
-        let mut last: Vec<Option<Op>> = vec![];
-        let mut at: IntMap<usize> = IntMap::default();
-        // (a value from the state is the group's entry state's when nothing
-        // in the group assigned what it reads before it: it is then made
-        // where the group was, before what the group assigns after it)
-        let mut touched = IntSet::default();
-        let from_entry = |o: &Op, touched: &IntSet| match o {
-            Op::Def {
-                v: Val::LetCs(q), ..
-            } => !touched.contains(q),
-            Op::Def {
-                v: Val::GlueFrom(a, _),
-                ..
-            } => *a > 0 && !touched.contains(a),
-            _ => true,
-        };
-        let put = |p: i32, o: &Op, last: &mut Vec<Option<Op>>, at: &mut IntMap<usize>| {
-            if let Some(i) = at.insert(p, last.len()) {
-                last[i] = None;
-            }
-            last.push(Some(o.clone()));
-        };
-        // (a span's, §19.5: `cur` holds what each control sequence the
-        // group assigned holds now, as a value; a `\let` from one of them
-        // takes that value, as the normal path's `\let` takes the meaning
-        // it has then. Two locations that shared a token list then hold
-        // equal lists: a memory difference only, DESIGN.md §1.1. pgfplots'
-        // `\global\let`s of macros its group defined kept every plot's
-        // outermost group whole)
-        let mut cur: IntMap<Op> = IntMap::default();
-        let resolve = |o: &Op, touched: &IntSet, cur: &IntMap<Op>| -> Option<Op> {
-            if from_entry(o, touched) {
-                return Some(o.clone());
-            }
-            let Op::Def {
-                p,
-                kind,
-                v: Val::LetCs(q),
-                ..
-            } = o
-            else {
-                return None;
-            };
-            if !sparse {
-                return None;
-            }
-            let Some(Op::Def { t, v, .. }) = cur.get(q) else {
-                return None;
-            };
-            let r = Op::Def {
-                p: *p,
-                t: *t,
-                v: v.clone(),
-                kind: *kind,
-            };
-            from_entry(&r, touched).then_some(r)
-        };
+        let mut acc = NetAcc::new(sparse);
         // (does the group assign box register `n`? a `BoxDim` changes the
         // box it holds then)
-        let assigns_box = |n: i32| {
-            ops[b + 1..e].iter().any(|o| match o {
-                Op::Def { p, .. } => n < 256 && *p == BOX_BASE + n,
-                Op::Sa { t, n: m, .. } => *t == BOX_VAL && *m == n,
-                _ => false,
-            })
-        };
+        let assigns_box = |n: i32| ops[b + 1..e].iter().any(|o| op_assigns_box(o, n));
         let mut i = b + 1;
         while i < e {
-            match &ops[i] {
-                Op::Begin(_) => {
-                    if !net(ops, end, i, sparse, memo) {
-                        return None;
-                    }
-                    inner.push(i);
-                    let Some(Net::Done(v, t)) = memo.get(&(i as i32)) else {
-                        unreachable!()
-                    };
-                    for o in v {
-                        let o = resolve(o, &touched, &cur)?;
-                        let p = match &o {
-                            Op::Def { p, .. } => {
-                                cur.insert(*p, o.clone());
-                                *p
-                            }
-                            Op::Sa { t, n, .. } => sa_loc(*t, *n),
-                            Op::BoxDim { n, .. } => {
-                                if assigns_box(*n) {
-                                    return None;
-                                }
-                                last.push(Some(o.clone()));
-                                continue;
-                            }
-                            _ => unreachable!(),
-                        };
-                        put(p, &o, &mut last, &mut at);
-                    }
-                    // (a location the inner group assigned only locally
-                    // holds again what it held before it)
-                    touched.extend(t.iter().copied());
-                    i = end[i] + 1;
-                    continue;
+            if let Op::Begin(_) = &ops[i] {
+                if !net(ops, end, i, sparse, memo) {
+                    return None;
                 }
-                Op::Def { p, kind, t, v } => {
-                    // (a list made here: named by where, for its sharers)
-                    let made;
-                    let o = match v {
-                        Val::FreshList(l) if sparse => {
-                            made = Op::Def {
-                                p: *p,
-                                t: *t,
-                                v: Val::Shared(i as u32, l.clone()),
-                                kind: *kind,
-                            };
-                            &made
-                        }
-                        _ => &ops[i],
-                    };
-                    let r = resolve(o, &touched, &cur);
-                    if *kind > 1 {
-                        put(*p, r.as_ref()?, &mut last, &mut at);
-                    }
-                    match r {
-                        Some(r) if sparse => {
-                            cur.insert(*p, r);
-                        }
-                        _ => {
-                            cur.remove(p);
-                        }
-                    }
-                    touched.insert(*p);
-                }
-                Op::Sa { t, n, v, kind } if sparse => {
-                    if *kind > 1 {
-                        if !by_value(v) {
-                            return None;
-                        }
-                        put(sa_loc(*t, *n), &ops[i], &mut last, &mut at);
-                    }
-                    touched.insert(sa_loc(*t, *n));
-                }
-                Op::Sa { kind, .. } if *kind > 1 => return None,
-                Op::Sa { .. } => {}
-                Op::BoxDim { n, .. } => {
-                    // (no group takes it back: it stays, in its order
-                    // among the others, unless the group assigns the
-                    // register, whose box it changes)
-                    if assigns_box(*n) {
-                        return None;
-                    }
-                    last.push(Some(ops[i].clone()));
-                }
-                Op::NewCs { .. } | Op::End | Op::AfterGroup(_) => return None,
+                inner.push(i);
+                let Some(Net::Done(v, t)) = memo.get(&(i as i32)) else {
+                    unreachable!()
+                };
+                acc.inner(v, t, &assigns_box)?;
+                i = end[i] + 1;
+                continue;
             }
+            acc.op(i, &ops[i], &assigns_box)?;
             i += 1;
         }
-        Some((last.into_iter().flatten().collect(), touched))
+        Some(acc.finish())
     }
     // `kept`: inside a group replayed as recorded, the group (its `Begin`
     // and its `End`; `None` at the call's level). There a local assignment
@@ -2304,13 +2688,16 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         kept: Option<(usize, usize)>,
         out: &mut Vec<Op>,
         sparse: bool,
+        failed: bool,
         memo: &mut IntMap<Net>,
     ) {
         let mut i = from;
         while i < to {
             match &ops[i] {
                 Op::Begin(_) if end[i] != usize::MAX => {
-                    net(ops, end, i, sparse, memo);
+                    if !failed {
+                        net(ops, end, i, sparse, memo);
+                    }
                     match memo.remove(&(i as i32)) {
                         Some(Net::Done(v, _)) => out.extend(v),
                         _ => {
@@ -2324,6 +2711,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                                 Some((i, end[i])),
                                 out,
                                 sparse,
+                                failed,
                                 memo,
                             );
                             out.push(Op::End);
@@ -2332,6 +2720,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                     i = end[i] + 1;
                     continue;
                 }
+                Op::Net(g) => out.extend(g.ops.iter().cloned()),
                 Op::Def { p, kind, .. }
                     if *kind <= 1
                         && kept.is_some_and(|(b, e)| {
@@ -2347,9 +2736,13 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
             i += 1;
         }
     }
-    let mut out = Vec::with_capacity(n);
+    // (a log taken as it was made replays a tenth of its operations or
+    // less: room for those, not for the log, §19.20)
+    let mut out = Vec::with_capacity(if failed { 0 } else { n });
     let mut memo = IntMap::default();
-    walk(ops, &end, &reads, 0, n, None, &mut out, sparse, &mut memo);
+    walk(
+        ops, &end, &reads, 0, n, None, &mut out, sparse, failed, &mut memo,
+    );
     if sparse {
         // (a list only one operation holds is its own)
         let mut uses: HashMap<u32, u32> = HashMap::new();
@@ -2509,6 +2902,7 @@ fn compress_call_level(ops: Vec<Op>) -> Vec<Op> {
             // (a span's: no `eqtb` location; `compress_call_level` runs on
             // macro calls only)
             Op::AfterGroup(_) | Op::BoxDim { .. } => {}
+            Op::Net(_) => unreachable!("a span's log taken as it is made"),
         }
         out.push(Some(o));
     }
@@ -4717,6 +5111,9 @@ impl Globals {
         SPAN_TOKS.with(|t| t.set(span.as_ref().is_some_and(|s| s.toks.is_some())));
         let pk_base = self.stack_levels();
         let pk_saved = self.peaks_begin();
+        let early = span
+            .is_some()
+            .then(|| Box::new(Early::new(mode() == Mode::Verify)));
         let rec = Rec {
             pk_saved,
             pk_base,
@@ -4764,6 +5161,7 @@ impl Globals {
             holes: vec![],
             ops: vec![],
             whole: WholeLog::default(),
+            early,
             created: vec![],
             packed: false,
             peak_level: -1,
@@ -6641,14 +7039,14 @@ impl Globals {
                         Err(w) => return self.bm_abort_taken(rec, w),
                     }
                 };
-                rec.ops.push(Op::Def {
+                rec.log_last(Op::Def {
                     p: BOX_BASE + n,
                     t: BOX_REF,
                     v,
                     kind: 2,
                 });
             } else {
-                rec.ops.push(Op::Sa {
+                rec.log_last(Op::Sa {
                     t: BOX_VAL,
                     n,
                     v: Val::Plain(0),
@@ -6657,11 +7055,20 @@ impl Globals {
             }
         }
         // (a span's foreign copies are holes too, §19.6)
-        if let Err(w) = self.bm_outer_boxes(
-            &mut rec.ops,
-            rec.holes.is_empty() && rec.new_objs.is_empty() && rec.copies.is_empty(),
-        ) {
+        let alone = rec.holes.is_empty() && rec.new_objs.is_empty() && rec.copies.is_empty();
+        if let Err(w) = self.bm_outer_boxes(&mut rec.ops, alone) {
             return self.bm_abort_taken(rec, w);
+        }
+        // (and in the log verification takes beside the whole one; a box
+        // by its node inside a group, which the log taken may hold no
+        // more, is not taken by value)
+        if rec.early.as_ref().is_some_and(|e| e.inner_box) {
+            return self.bm_abort_taken(rec, "OuterBox");
+        }
+        if let Some(sh) = rec.early.as_mut().and_then(|e| e.shadow.as_mut()) {
+            if let Err(w) = self.bm_outer_boxes(sh, alone) {
+                return self.bm_abort_taken(rec, w);
+            }
         }
         // a span's paragraph (§19.3): the paragraph skip appended to the
         // box's list, and the paragraph's own list, with the holes
@@ -6898,10 +7305,14 @@ impl Globals {
         // (the register's box before the span is not read: not moved out,
         // copied, keyed or altered. Its replay destroys that box at its end,
         // where the normal path did at its first global assignment)
-        if rec
-            .ops
-            .iter()
-            .any(|o| matches!(o, Op::BoxDim { n: m, .. } if *m == n))
+        let boxdim = match rec.early.as_deref() {
+            Some(e) => e.boxdims.contains(&n),
+            None => rec
+                .ops
+                .iter()
+                .any(|o| matches!(o, Op::BoxDim { n: m, .. } if *m == n)),
+        };
+        if boxdim
             || rec.holes.iter().any(|h| h.0 == n)
             || rec.copies.iter().any(|c| c.0 == n)
             || rec.kb.iter().any(|b| b.0 == n)
@@ -6941,7 +7352,10 @@ impl Globals {
     /// that group is open: its `unsave` pops them on either path
     /// ([`save_words_more`]).
     fn bm_room_of(&self, rec: &Rec) -> Room {
-        let more = save_words_more(&rec.ops);
+        let more = match rec.early.as_deref() {
+            Some(e) => e.words.more(),
+            None => save_words_more(&rec.ops),
+        };
         let s = &rec.start;
         Room {
             level: rec.peak_level,
@@ -6982,6 +7396,97 @@ impl Globals {
         self.bm_abort(why);
     }
 
+    /// Verification (§19.20): a span's log compressed from the whole log
+    /// (`late`, what the entry keeps) and from the log taken as it was made
+    /// (`early`) must be the same, and so must what the commit reads from
+    /// the log besides.
+    fn bm_compare_early(&self, cs: i32, rec: &Rec, early: &[Op], late: &[Op]) {
+        let Some(e) = rec.early.as_deref() else {
+            return;
+        };
+        let mut diffs = vec![];
+        if early.len() != late.len() {
+            diffs.push(format!(
+                "taken as made: {} operations, from the whole log {}",
+                early.len(),
+                late.len()
+            ));
+        }
+        if let Some(j) = early.iter().zip(late).position(|(a, b)| !same_op(a, b)) {
+            diffs.push(format!(
+                "op {j}: taken as made {:?}, from the whole log {:?}",
+                early[j], late[j]
+            ));
+        }
+        if e.words.more() != save_words_more(&rec.ops) {
+            diffs.push("save-stack words differ".into());
+        }
+        let mut rs: Vec<i32> = vec![];
+        let mut fonts: Vec<i32> = vec![];
+        let mut boxdims: Vec<i32> = vec![];
+        for o in &rec.ops {
+            if let Op::Def { p, v, .. } = o {
+                rs.push(*p);
+                if let Val::LetCs(q) = v {
+                    rs.push(*q);
+                }
+            }
+            if let Op::Def {
+                v: Val::GlueFrom(0, f),
+                ..
+            }
+            | Op::Sa {
+                v: Val::GlueFrom(0, f),
+                ..
+            } = o
+            {
+                if !fonts.contains(f) {
+                    fonts.push(*f);
+                }
+            }
+            if let Op::BoxDim { n, .. } = o {
+                if !boxdims.contains(n) {
+                    boxdims.push(*n);
+                }
+            }
+        }
+        rs.sort_unstable();
+        rs.dedup();
+        let mut ers: Vec<i32> = e.rs.iter().copied().collect();
+        ers.sort_unstable();
+        if rs != ers || fonts != e.fonts || boxdims != e.boxdims {
+            diffs.push("the log's locations, fonts or box dimensions differ".into());
+        }
+        let names: Vec<&Op> = rec
+            .ops
+            .iter()
+            .filter(|o| matches!(o, Op::NewCs { .. }))
+            .collect();
+        if names.len() != e.names.len() || names.iter().zip(&e.names).any(|(a, b)| *a != b) {
+            diffs.push("the names entered differ".into());
+        }
+        let name = self.cs_name_string(cs);
+        let fail = with_config(|c| c.verify_fail);
+        ST.with(|s| {
+            let mut s = s.borrow_mut();
+            s.stats.span_early_compared += 1;
+            if !diffs.is_empty() {
+                s.stats.verify_differences += 1;
+                eprintln!("boxmemo verify (log taken as made): \\{name}: {diffs:?}");
+                if s.stats.verify_details.len() < 20 {
+                    s.stats.verify_details.push(format!(
+                        "log taken as made \\{name}: {:?}",
+                        &diffs[..diffs.len().min(2)]
+                    ));
+                }
+                if fail {
+                    eprintln!("boxmemo verify: FLASHTEX_BOXMEMO_VERIFY_FAIL is set: exit 3");
+                }
+            }
+        });
+        fail_now();
+    }
+
     fn bm_commit(
         &mut self,
         rec: Rec,
@@ -6999,21 +7504,34 @@ impl Globals {
         // A span keeps its whole log only to be verified (§19.5): a
         // pgfplots axis makes some 10^5 to 10^6 operations.
         let keep_ops = span.is_none() || mode() == Mode::Verify;
+        // (a span's log taken as it was made, §19.20)
+        let early = if span.is_some() {
+            rec.early_fast()
+        } else {
+            None
+        };
         let fast = if span.is_some() {
             let t0 = std::time::Instant::now();
             // (what is read from the log below is the same in either order:
             // the names among themselves, the rest among themselves)
             let f = if keep_ops {
-                compress_groups_with(&new_cs_first(&rec.ops), true)
+                let f = compress_groups_with(&new_cs_first(&rec.ops), true);
+                if let Some(e) = &early {
+                    self.bm_compare_early(rec.cs, &rec, e, &f);
+                }
+                f
+            } else if let Some(f) = early {
+                f
             } else {
                 new_cs_first_in_place(&mut rec.ops);
                 compress_groups_with(&rec.ops, true)
             };
             if debug() {
                 eprintln!(
-                    "boxmemo: span log of {} operations ({} bytes as counted) compressed in {:?}",
-                    rec.ops.len(),
+                    "boxmemo: span log of {} operations ({} bytes as kept whole), {} as made, compressed in {:?}",
+                    rec.whole.len,
                     rec.whole.cap * WHOLE_OP_BYTES + rec.whole.heap,
+                    rec.ops.len(),
                     t0.elapsed()
                 );
             }
@@ -7057,7 +7575,12 @@ impl Globals {
             None
         };
         if std::env::var_os("FLASHTEX_BOXMEMO_DUMP").is_some() {
-            let fast = compress_call_level(compress_groups(&rec.ops));
+            // (a log taken as it was made is its compression already)
+            let fast = if rec.early.as_ref().is_some_and(|e| e.shadow.is_none()) {
+                fast.clone()
+            } else {
+                compress_call_level(compress_groups(&rec.ops))
+            };
             let mut d = String::new();
             for o in &fast {
                 let line = match o {
@@ -7080,6 +7603,7 @@ impl Globals {
                     Op::NewCs { name, .. } => format!("newcs {}", name.len()),
                     Op::AfterGroup(t) => format!("aftergroup {t}"),
                     Op::BoxDim { n, c, v } => format!("boxdim {n} {c} {v}"),
+                    Op::Net(g) => format!("net {} of {}", g.ops.len(), g.len),
                 };
                 d.push_str("  ");
                 d.push_str(&line);
@@ -7123,18 +7647,28 @@ impl Globals {
                 .unwrap_or_else(|| rec.k2.into());
             let font_glues: Vec<(i32, [i32; 5])> = {
                 let mut fs: Vec<i32> = frag.as_ref().map(|f| f.fonts.clone()).unwrap_or_default();
-                for o in &rec.ops {
-                    if let Op::Def {
-                        v: Val::GlueFrom(0, f),
-                        ..
+                let taken = rec.early.as_deref().filter(|e| e.shadow.is_none());
+                let mut add = |f: i32| {
+                    if !fs.contains(&f) {
+                        fs.push(f);
                     }
-                    | Op::Sa {
-                        v: Val::GlueFrom(0, f),
-                        ..
-                    } = o
-                    {
-                        if !fs.contains(f) {
-                            fs.push(*f);
+                };
+                match taken {
+                    // (noted as they were logged, in their order)
+                    Some(e) => e.fonts.iter().for_each(|&f| add(f)),
+                    None => {
+                        for o in &rec.ops {
+                            if let Op::Def {
+                                v: Val::GlueFrom(0, f),
+                                ..
+                            }
+                            | Op::Sa {
+                                v: Val::GlueFrom(0, f),
+                                ..
+                            } = o
+                            {
+                                add(*f);
+                            }
                         }
                     }
                 }
@@ -7149,7 +7683,12 @@ impl Globals {
                 // some 10^5 times: sorted down as it goes, the list stays
                 // near twice the locations, not one per assignment, §19.18)
                 let mut bound = 2 * v.len() + 4096;
-                for o in &rec.ops {
+                let taken = rec.early.as_deref().filter(|e| e.shadow.is_none());
+                // (noted as they were logged: the log taken holds fewer)
+                if let Some(e) = taken {
+                    v.extend(e.rs.iter().copied());
+                }
+                for o in rec.ops.iter().filter(|_| taken.is_none()) {
                     if let Op::Def { p, v: val, .. } = o {
                         v.push(*p);
                         if let Val::LetCs(s) = val {
@@ -7203,7 +7742,10 @@ impl Globals {
                 font_ptr: rec.start.fonts.0,
                 fast,
                 new_cs: rec
-                    .ops
+                    .early
+                    .as_deref()
+                    .filter(|e| e.shadow.is_none())
+                    .map_or(&rec.ops, |e| &e.names)
                     .iter()
                     .filter_map(|o| match o {
                         Op::NewCs { p, name } => Some((name.clone(), *p)),
@@ -8479,6 +9021,8 @@ impl Globals {
                         self.mem[(b + c) as usize].set_int(*v);
                     }
                 }
+                // (an entry's operations hold none: `walk` takes them apart)
+                Op::Net(_) => unreachable!("a group taken in a log being made"),
             }
         }
         if let Some(b) = last_badness {
@@ -8869,7 +9413,7 @@ mod tests {
                         }
                         last.push(Some(ops[i].clone()));
                     }
-                    Op::NewCs { .. } | Op::End | Op::AfterGroup(_) => return None,
+                    Op::NewCs { .. } | Op::End | Op::AfterGroup(_) | Op::Net(_) => return None,
                 }
                 i += 1;
             }
@@ -9044,7 +9588,97 @@ mod tests {
     }
 
     #[test]
-    fn a_log_is_given_up_where_it_was_with_vectors() {
+    fn a_log_taken_as_it_is_made_compresses_as_the_whole_log() {
+        // (§19.20) each group taken by its effect at its `End`, the names
+        // apart: the same compression as the whole log's with its names
+        // first, and the same save-stack words, fonts, locations and box
+        // dimensions as the commit reads from the whole log
+        let (mut taken, mut kept, mut names) = (0, 0, 0);
+        for seed in 0..20_000 {
+            let mut ops = random_log(seed);
+            // (and lists made in the groups, which a `\let` may share)
+            if seed % 3 == 0 {
+                for (i, o) in ops.iter_mut().enumerate() {
+                    if let Op::Def {
+                        v: v @ Val::Word(_),
+                        ..
+                    } = o
+                    {
+                        if i % 2 == 0 {
+                            *v = Val::FreshList(vec![i as i32, 7].into());
+                        }
+                    }
+                }
+            }
+            let mut e = Early::new(false);
+            let mut log = vec![];
+            for o in &ops {
+                e.take(&mut log, o.clone());
+            }
+            let want = compress_groups_with(&new_cs_first(&ops), true);
+            assert_eq!(e.fast(&log), want, "seed {seed}, {ops:?}");
+            assert_eq!(e.words.more(), save_words_more(&ops), "seed {seed}");
+            let mut rs = vec![];
+            let mut fonts = vec![];
+            let mut boxdims = vec![];
+            for o in &ops {
+                if let Op::Def { p, v, .. } = o {
+                    rs.push(*p);
+                    if let Val::LetCs(q) = v {
+                        rs.push(*q);
+                    }
+                }
+                if let Op::Def {
+                    v: Val::GlueFrom(0, f),
+                    ..
+                }
+                | Op::Sa {
+                    v: Val::GlueFrom(0, f),
+                    ..
+                } = o
+                {
+                    if !fonts.contains(f) {
+                        fonts.push(*f);
+                    }
+                }
+                if let Op::BoxDim { n, .. } = o {
+                    if !boxdims.contains(n) {
+                        boxdims.push(*n);
+                    }
+                }
+            }
+            rs.sort_unstable();
+            rs.dedup();
+            let mut ers: Vec<i32> = e.rs.iter().copied().collect();
+            ers.sort_unstable();
+            assert_eq!(
+                (ers, &e.fonts, &e.boxdims),
+                (rs, &fonts, &boxdims),
+                "seed {seed}"
+            );
+            taken += usize::from(log.iter().any(|o| matches!(o, Op::Net(_))));
+            kept += usize::from(log.iter().any(|o| matches!(o, Op::Begin(_))));
+            names += usize::from(!e.names.is_empty());
+        }
+        // (groups taken, groups kept and names are all common among them)
+        assert!(
+            taken > 2_000 && kept > 2_000 && names > 1_000,
+            "{taken} {kept} {names}"
+        );
+        // a pgfplots-like group of many assignments is one operation once
+        // it ends
+        let mut e = Early::new(false);
+        let mut log = vec![];
+        e.take(&mut log, Op::Begin(1));
+        for i in 0..1_000 {
+            e.take(&mut log, def(i % 7 + 1, i, if i % 10 == 0 { 2 } else { 0 }));
+        }
+        e.take(&mut log, Op::End);
+        assert!(matches!(&log[..], [Op::Net(g)] if g.ops.len() == 7 && g.len == 1_002));
+    }
+
+    #[test]
+    fn a_taken_log_is_given_up_where_the_whole_log_was() {
         // (§19.20) a list's size as `bm_tokens` made it, a vector grown
         // token by token
         for n in [1, 3, 4, 5, 17, 1000, 1024, 1025] {
@@ -9058,16 +9692,17 @@ mod tests {
             };
             assert_eq!(WholeLog::heap(&o), 16 + 4 * v.capacity(), "{n}");
         }
-        // groups of a list each: given up at the operation where the log,
-        // kept as it was, passed the bound
+        // groups of a list each: taken, the log holds one operation for a
+        // group, but the recording is given up at the operation where the
+        // whole log, kept as it was, passed the bound
         let list = |i: i32| Op::Def {
             p: 3,
             t: 0,
             v: Val::FreshList((0..1000).map(|j| i + j).collect::<Vec<_>>().into()),
             kind: 0,
         };
-        let mut whole = WholeLog::default();
-        // (the log as it was kept: its slots, 48 bytes each, grown by doubling up to
+        let (mut e, mut log, mut whole) = (Early::new(false), vec![], WholeLog::default());
+        // (the whole log: its slots, 48 bytes each, grown by doubling up to
         // the room the lists leave, and the lists' vectors)
         let (mut len, mut slots, mut lists) = (0usize, 0usize, 0usize);
         let op = |i: i32| match i % 3 {
@@ -9088,11 +9723,14 @@ mod tests {
                 break;
             }
             (len, lists) = (len + 1, lists + h);
-            assert!(whole.grow(&o), "given up at {i}, before the log was");
+            assert!(whole.grow(&o), "given up at {i}, before the whole log");
+            e.take(&mut log, o);
             i += 1;
         }
         assert!(i > 40_000, "{i}");
         assert!(!whole.grow(&op(i).0), "not given up at {i}");
+        // (the log taken: a third of it)
+        assert_eq!(log.len(), (i as usize).div_ceil(3));
     }
 
     #[test]
