@@ -650,7 +650,10 @@ impl Globals {
             e.colorspace_ref = colorspace;
             e.interpolate = interpolates(&g.ximage_attr_chars());
             let dest = (page_name != 0).then(|| g.c_string(page_name));
-            let found = g.find_input_file(s).map(|p| p.into_bytes());
+            // (the bytes of a name that is not UTF-8: `os::name_bytes`)
+            let found = g
+                .find_input_file(s)
+                .map(|p| crate::os::name_bytes(&p).into_owned());
             super::output::set_cur_file_name(found.as_deref());
             let Some(name) = found else {
                 let n = String::from_utf8_lossy(&g.c_string(s)).into_owned();
@@ -658,7 +661,7 @@ impl Globals {
             };
             e.name = Some(name.clone());
             e.file = Some(name.clone());
-            crate::system::recorder_record_input(&String::from_utf8_lossy(&name));
+            crate::system::recorder_record_input(&crate::os::name_from_bytes(&name));
             // type checks
             g.check_type_by_header(&mut e);
             Self::check_type_by_extension(&mut e, &name);

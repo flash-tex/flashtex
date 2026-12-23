@@ -686,7 +686,8 @@ pub fn metadata_and_change_time(path: &str) -> Option<(std::fs::Metadata, i128)>
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let m = std::fs::metadata(path).ok()?;
+        // (a name that is not UTF-8: `name_from_bytes`)
+        let m = std::fs::metadata(name_path(path)).ok()?;
         let c = m.ctime() as i128 * 1_000_000_000 + m.ctime_nsec() as i128;
         Some((m, c))
     }
@@ -963,6 +964,98 @@ pub fn path_from_bytes(name: &[u8]) -> std::path::PathBuf {
     #[cfg(not(unix))]
     {
         std::path::PathBuf::from(String::from_utf8_lossy(name).into_owned())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// File names that are not UTF-8
+// ---------------------------------------------------------------------------
+
+/// A file name's bytes as a `String`, losslessly (#2524): what is UTF-8 as
+/// it is, and each byte of a sequence that is not as a NUL and the byte's
+/// two hex digits (`caf\xE9.tex` is `"caf\0E9.tex"`). A valid UTF-8 name is
+/// unchanged. No path holds a NUL (TeX's name of a file ends at one,
+/// `raw_file_name`), so the escape names nothing else; a file-system call
+/// handed such a string unconverted fails (a NUL is refused) rather than
+/// open another file. [`name_bytes`] and [`name_path`] give the bytes back
+/// where the name reaches the OS; [`name_shown`] is the name for a person
+/// or the protocol (U+FFFD for each byte, as the protocol's UTF-8 fields
+/// carry it, spec §1).
+pub fn name_from_bytes(b: &[u8]) -> std::borrow::Cow<'_, str> {
+    if let Ok(s) = std::str::from_utf8(b) {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(b.len() + 8);
+    for chunk in b.utf8_chunks() {
+        out.push_str(chunk.valid());
+        for &x in chunk.invalid() {
+            out.push('\0');
+            out.push_str(&format!("{x:02X}"));
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// The bytes of a name [`name_from_bytes`] made (a NUL not followed by two
+/// hex digits stays a NUL).
+pub fn name_bytes(s: &str) -> std::borrow::Cow<'_, [u8]> {
+    if !s.contains('\0') {
+        return std::borrow::Cow::Borrowed(s.as_bytes());
+    }
+    let b = s.as_bytes();
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == 0 && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(h << 4 | l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// The path a name [`name_from_bytes`] made names: its bytes on Unix
+/// ([`path_from_bytes`]); elsewhere, where a path is not bytes, as it is
+/// (then a name that was not UTF-8 opens nothing).
+pub fn name_path(s: &str) -> std::borrow::Cow<'_, std::path::Path> {
+    if !s.contains('\0') || cfg!(not(unix)) {
+        return std::borrow::Cow::Borrowed(std::path::Path::new(s));
+    }
+    std::borrow::Cow::Owned(path_from_bytes(&name_bytes(s)))
+}
+
+/// A path as a name ([`name_from_bytes`] of its bytes on Unix; elsewhere
+/// with replacement characters, as a path that is not Unicode there
+/// cannot be named).
+pub fn path_name(p: &std::path::Path) -> std::borrow::Cow<'_, str> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        name_from_bytes(p.as_os_str().as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        p.to_string_lossy()
+    }
+}
+
+/// A name [`name_from_bytes`] made, to show (a message, a protocol field
+/// the client reads): a byte that is not UTF-8 as U+FFFD.
+pub fn name_shown(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains('\0') {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    match name_bytes(s) {
+        std::borrow::Cow::Owned(b) => {
+            std::borrow::Cow::Owned(String::from_utf8_lossy(&b).into_owned())
+        }
+        std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Borrowed(s),
     }
 }
 
@@ -2403,5 +2496,41 @@ mod tests {
         let mut got = vec![];
         r.read_to_end(&mut got).unwrap();
         assert_eq!(got, b"frames");
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    /// A name that is not UTF-8 comes back byte for byte; one that is, is
+    /// itself (#2524).
+    #[test]
+    fn a_name_keeps_its_bytes() {
+        for b in [
+            &b"caf\xe9.tex"[..],
+            b"\xff\xfe",
+            b"a\xc3",
+            b"\xe9\xc3\xa9x",
+            b"plain.tex",
+            "caf\u{e9}.tex".as_bytes(),
+            b"",
+        ] {
+            let s = name_from_bytes(b);
+            assert_eq!(&name_bytes(&s)[..], b, "{s:?}");
+            if let Ok(u) = std::str::from_utf8(b) {
+                assert_eq!(s, u);
+            }
+            assert_eq!(name_shown(&s), String::from_utf8_lossy(b));
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                assert_eq!(name_path(&s).as_os_str().as_bytes(), b);
+                assert_eq!(path_name(&name_path(&s)), s);
+            }
+        }
+        assert_eq!(name_from_bytes(b"caf\xe9.tex"), "caf\0E9.tex");
+        // (a NUL that is no escape stays one)
+        assert_eq!(&name_bytes("a\0zz")[..], b"a\0zz");
     }
 }

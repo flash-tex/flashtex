@@ -224,8 +224,12 @@ impl Ctxt {
     }
 
     fn put(&mut self, s: String) -> i32 {
+        self.put_bytes(s.as_bytes())
+    }
+
+    fn put_bytes(&mut self, s: &[u8]) -> i32 {
         match self.file.as_mut() {
-            Some(f) => f.put(s.as_bytes()),
+            Some(f) => f.put(s),
             None => 0,
         }
     }
@@ -1292,7 +1296,12 @@ fn st_record_preamble(c: &mut Ctxt) -> bool {
 
 /// `synctex_record_input`.
 fn st_record_input(c: &mut Ctxt, tag: i32, name: &str) -> bool {
-    let len = c.put(format!("Input:{tag}:{name}\n"));
+    // (a name that is not UTF-8 as its bytes, as pdfTeX writes it:
+    // `os::name_bytes`)
+    let mut line = format!("Input:{tag}:").into_bytes();
+    line.extend_from_slice(&crate::os::name_bytes(name));
+    line.push(b'\n');
+    let len = c.put_bytes(&line);
     if len > 0 {
         c.total_length += len;
         return true;

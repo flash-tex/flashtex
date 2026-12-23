@@ -2880,6 +2880,97 @@ fn a_file_under_the_documents_directory_that_changes_is_seen() {
     }
 }
 
+/// A file whose name is not UTF-8 (`caf\xE9.tex`, which pdfTeX opens by
+/// its bytes on Linux, #2524) is read, and watched like any other: a
+/// compile with nothing changed is `unchanged`, and one after the file is
+/// rewritten in place (same length, its time put back) or another file is
+/// renamed over it sees it and equals a scratch compile. Linux only (macOS
+/// refuses such names). No signature is racy (`FLASHTEX_RACY_MS=0`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_whose_name_is_not_utf8_is_read_and_watched() {
+    use std::os::unix::ffi::OsStrExt;
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let scratch = start_host("nu8s");
+    let base = common::fresh_dir("flashtex-host-nonutf8");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let cafe = proj.join(std::ffi::OsStr::from_bytes(b"caf\xe9.tex"));
+    std::fs::write(&cafe, "Body: BBBB.\n").unwrap();
+    std::fs::write(
+        proj.join(main),
+        "\\documentclass{article}\n\\begin{document}\nMain.\n\n\
+         {\\catcode`\\^^e9=11 \\csname @@input\\endcsname caf^^e9.tex }\n\
+         \\end{document}\n",
+    )
+    .unwrap();
+    let host = start_host_env("nu8", &[("FLASHTEX_RACY_MS", "0")]);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    let settle = |c: &mut Client, view: &mut View, id: &mut i64| -> Outcome {
+        let mut last = None;
+        for _ in 0..4 {
+            *id += 1;
+            let o = compile(c, view, &req(*id, &proj, &out, main));
+            if o.done.str_field("mode") == Some("unchanged") {
+                return o;
+            }
+            last = Some(o);
+        }
+        last.unwrap()
+    };
+    let o = settle(&mut c, &mut view, &mut id);
+    assert_eq!(o.done.str_field("mode"), Some("unchanged"), "{}", o.done);
+    let text = |view: &View| -> usize { view.pages.get(&0).map_or(0, |p| p.items.len()) };
+    let first = text(&view);
+    let rewrite = |from: &str, to: &str| {
+        let mtime = std::fs::metadata(&cafe).unwrap().modified().unwrap();
+        let t = std::fs::read_to_string(&cafe).unwrap().replace(from, to);
+        use std::io::Write;
+        let mut h = std::fs::File::options().write(true).open(&cafe).unwrap();
+        h.write_all(t.as_bytes()).unwrap();
+        h.set_modified(mtime).unwrap();
+    };
+    let steps: [(&str, &dyn Fn()); 2] = [
+        ("rewritten in place", &|| rewrite("BBBB", "CCCC")),
+        ("another file renamed over it", &|| {
+            std::fs::write(proj.join("new.tex"), "Body: renamed over, and longer.\n").unwrap();
+            std::fs::rename(proj.join("new.tex"), &cafe).unwrap();
+        }),
+    ];
+    for (k, (what, change)) in steps.iter().enumerate() {
+        change();
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        assert_ne!(
+            o.done.str_field("mode"),
+            Some("unchanged"),
+            "{what}: not seen: {}",
+            o.done
+        );
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("n{k}"));
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, what);
+        let o = settle(&mut c, &mut view, &mut id);
+        assert_eq!(
+            o.done.str_field("mode"),
+            Some("unchanged"),
+            "{what}: {}",
+            o.done
+        );
+    }
+    assert_ne!(text(&view), first, "the page never changed");
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// BOX-MEMO revision 3 (BOX-MEMO.md §12.3): a call that enters control
 /// sequences (`\csname` of names never made before) is recorded in an edit's
 /// window and replayed at the next keystroke, which restored to before the

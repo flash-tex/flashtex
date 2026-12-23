@@ -459,7 +459,8 @@ impl Globals {
             .into_iter()
             .filter(|&c| c != b'"')
             .collect();
-        let name = String::from_utf8_lossy(&name).into_owned();
+        // (its own bytes, also where they are not UTF-8: `os::name_from_bytes`)
+        let name = crate::os::name_from_bytes(&name).into_owned();
         crate::system::find_input(&name)
     }
 
@@ -469,7 +470,7 @@ impl Globals {
             return;
         };
         crate::system::recorder_record_input(&path);
-        let Ok(meta) = std::fs::metadata(&path) else {
+        let Ok(meta) = std::fs::metadata(crate::os::name_path(&path)) else {
             return;
         };
         let t = meta
@@ -495,7 +496,7 @@ impl Globals {
             return;
         };
         crate::system::recorder_record_input(&path);
-        let Ok(meta) = std::fs::metadata(&path) else {
+        let Ok(meta) = std::fs::metadata(crate::os::name_path(&path)) else {
             return;
         };
         // (the incremental journal: the size is the content's)
@@ -535,7 +536,7 @@ impl Globals {
         let Some(path) = self.find_input_file(s) else {
             return;
         };
-        let Ok(data) = std::fs::read(&path) else {
+        let Ok(data) = std::fs::read(crate::os::name_path(&path)) else {
             return;
         };
         // (texmfmp.c: once the file is open)
@@ -559,7 +560,7 @@ impl Globals {
             let Some(path) = self.find_input_file(s) else {
                 return;
             };
-            let Ok(data) = std::fs::read(&path) else {
+            let Ok(data) = std::fs::read(crate::os::name_path(&path)) else {
                 return;
             };
             // (texmfmp.c: once the file is open)
