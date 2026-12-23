@@ -94,10 +94,10 @@
 //! off until a compile ends below 7/8 (a host), so a document that stays
 //! near the limit is compiled once per edit, without replays.
 //! A compile that converges ends in the old run's allocator, so the check
-//! subtracts the debt its history carries ([`mem_debt`], BOX-MEMO.md §18):
+//! subtracts the debt its history carries ([`mem_debt`], BOX-MEMO.md §21):
 //! a converged pass is checked as one that ran to its end.
 //!
-//! Not covered (the residual the ruling accepts, BOX-MEMO.md K8 and §18): a
+//! Not covered (the residual the ruling accepts, BOX-MEMO.md K8 and §21): a
 //! document pdfTeX stops on only because the normal path's drift took more
 //! than an eighth of main memory, while the replaying run stays below 7/8.
 //!

@@ -3521,7 +3521,7 @@ fn a_run_that_replayed_and_runs_out_of_main_memory_is_compiled_again() {
 /// first compile that ends below that. (The page before the macros makes
 /// the second compile open the PDF too, which its fatal error then removes,
 /// as pdfTeX's does: a file the first compile wrote and the second never
-/// opens stays as the first left it, BOX-MEMO.md §18.)
+/// opens stays as the first left it, BOX-MEMO.md §21.)
 #[test]
 fn a_run_that_replayed_and_ends_near_main_memorys_end_is_compiled_again() {
     let Some(e) = env() else {
