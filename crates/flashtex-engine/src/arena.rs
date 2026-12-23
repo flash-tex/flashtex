@@ -795,6 +795,15 @@ impl Branch {
     pub fn ids(&self) -> &[CheckpointId] {
         &self.ids
     }
+    /// The bytes the branch holds: its logs (an open one's whole chunks,
+    /// the sealed ones' deltas) and its redo copies.
+    pub fn bytes(&self) -> usize {
+        self.logs
+            .iter()
+            .map(|l| l.sealed_bytes() + l.entries.len() * CHUNK_BYTES)
+            .sum::<usize>()
+            + self.redo.len() * CHUNK_BYTES
+    }
     pub fn redo_chunks(&self) -> usize {
         self.redo.len()
     }
