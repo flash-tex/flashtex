@@ -67,6 +67,8 @@ pub mod accept {
     pub const COLOR_SPACES: &str = "color-spaces";
     /// LINE_STATE for stroked glyphs (§11.4).
     pub const LINE_STATE: &str = "line-state";
+    /// FILL_PATTERN of a shading pattern, besides tiling ones (§4.11).
+    pub const SHADING_PATTERN: &str = "shading-pattern";
     /// IMAGE `data` + IMAGE_DATA, and PDF islands (§11.5).
     pub const IMAGE_DATA: &str = "image-data";
     /// FONT `program_from`: each font program once per connection (§11.1).
@@ -79,6 +81,13 @@ pub mod accept {
     pub const FORM_STATE: &str = "form-state";
     /// SHADING items (spec §4.8); also the LaTeX host's capability.
     pub const SHADING: &str = "shading";
+    /// FILL_ALPHA and STROKE_ALPHA alone (§11.3), for a reader that takes
+    /// no other part of `color-spaces`.
+    pub const ALPHA: &str = "alpha";
+    /// SOFT_MASK items (spec §4.10): an ExtGState's luminosity `/SMask`.
+    pub const SOFT_MASK: &str = "soft-mask";
+    /// FILL_PATTERN items (spec §4.11): a fill in a tiling pattern.
+    pub const PATTERN: &str = "pattern";
 }
 
 /// 3.3 host capability: the host answers RESOLVE and LOCATE (spec §11.6).

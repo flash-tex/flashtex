@@ -1043,6 +1043,11 @@ impl Engine {
         ps.peer.form_state = conn.form_state;
         ps.peer.span_shift = conn.span_shift;
         ps.peer.shading = conn.shading;
+        ps.peer.alpha = conn.alpha;
+        ps.peer.soft_mask = conn.soft_mask;
+        ps.peer.pattern = conn.pattern;
+        ps.peer.line_state = conn.line_state;
+        ps.peer.shading_pattern = conn.shading_pattern;
         // (a save of this S₀ still being written by this process: wait for it)
         // (`FLASHTEX_S1=off`: a reopen never uses a stored S₁, which is
         // still saved)

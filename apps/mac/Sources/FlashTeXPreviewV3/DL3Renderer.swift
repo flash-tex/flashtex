@@ -692,7 +692,7 @@ public struct DL3PreparedPage: @unchecked Sendable {
             case .span(let s): span = s
             case .glyph:
                 if added != span { set.insert(span); added = span }
-            case .form(let id, _):
+            case .form(let id, _), .softMask(let id, _):
                 if !ids.contains(id) { ids.append(id) }
             default: break
             }
@@ -959,6 +959,19 @@ public enum DL3Renderer {
         /// The stroke colour as the stream gives it (DeviceGray, RGB or CMYK
         /// components), for a hairline drawn as the PDF draws it.
         var strokeComponents: [Double] = [0]
+        /// FILL_ALPHA and STROKE_ALPHA (the PDF's `ca` and `CA`, §11.3):
+        /// the colours above carry them, as Core Graphics paints a PDF's
+        /// constant alpha; an image or a shading is drawn with the fill one.
+        var fillAlpha: CGFloat = 1, strokeAlpha: CGFloat = 1
+        /// FILL_PATTERN (§4.11): PATHs fill with this tiling pattern (its
+        /// stream dictionary, its cell, its colour as the PDF has it) until
+        /// a FILL_COLOR.
+        var fillPattern: (dict: [UInt8], content: [UInt8], color: [CGFloat])?
+    }
+
+    /// `c` with the constant alpha `a` (the PDF's range, 0...1).
+    static func alpha(_ c: CGColor, _ a: CGFloat) -> CGColor {
+        a == 1 ? c : (c.copy(alpha: min(max(a, 0), 1)) ?? c)
     }
 
     /// Draws `prepared` into `ctx`, whose user space is the page's PDF user
@@ -986,12 +999,28 @@ public enum DL3Renderer {
     /// handed over as the whole page rounds them. `cull`: see `draw`.
     /// `inherited`: a FORM flagged INHERITS starts from the state where it
     /// is drawn (spec §4.3, `form-state`), else from a new page's.
+    /// `pageSize`: the page's (bp) when this is a form it draws; nil, this
+    /// stream's box. `alphas`: the fill and stroke alpha it starts with (a
+    /// FORM's are those where it is drawn, spec §4.9).
     static func drawStream(_ prepared: DL3PreparedPage, forms: [UInt32: DL3PreparedPage], in ctx: CGContext, depth: Int,
-                           appearance: DL3Appearance = .light, tile: Tile? = nil, cull: [CGRect] = [], inherited: GState? = nil) {
+                           appearance: DL3Appearance = .light, tile: Tile? = nil, cull: [CGRect] = [], inherited: GState? = nil,
+                           pageSize: CGSize? = nil, alphas: (fill: CGFloat, stroke: CGFloat) = (1, 1)) {
         let page = prepared.page
+        let pageSize = pageSize ?? CGSize(width: page.box[2] - page.box[0], height: page.box[3] - page.box[1])
         let H = page.box[3]
         let black = color([0], appearance)
         var gs = inherited ?? GState(fill: black, stroke: black, textRender: 0, textFill: appearance == .dark ? color([0], appearance, text: true) : nil)
+        // (the alphas it starts with: a FORM's are those where it is drawn,
+        // 1 in a transparency group)
+        if gs.fillAlpha != alphas.fill {
+            gs.fillAlpha = alphas.fill
+            gs.fill = alpha(gs.fill.copy(alpha: 1) ?? gs.fill, alphas.fill)
+            if let t = gs.textFill { gs.textFill = alpha(t.copy(alpha: 1) ?? t, alphas.fill) }
+        }
+        if gs.strokeAlpha != alphas.stroke {
+            gs.strokeAlpha = alphas.stroke
+            gs.stroke = alpha(gs.stroke.copy(alpha: 1) ?? gs.stroke, alphas.stroke)
+        }
         var inText = false // dark: the text fill is set on the context
         var stack: [GState] = []
         var glyphMatrix = CGAffineTransform.identity
@@ -1006,6 +1035,13 @@ public enum DL3Renderer {
         ctx.setFillColor(gs.fill)
         ctx.setStrokeColor(gs.stroke)
         ctx.setTextDrawingMode(mode(gs.textRender))
+        // Stroked glyphs' pen: a new graphics state's until a LINE_STATE
+        // (§11.4); a FORM starts from it too, whatever pen draws it (one
+        // that inherits its mode is told its pen as a stroking one would).
+        setPen(DL3Stroke(width: 1, cap: 0, join: 0, miter: 10, dash: [], phase: 0), in: ctx)
+        // The stream's default space (a page's, or a form's where it is
+        // drawn): a pattern's space (§4.11).
+        let base = ctx.ctm
         for item in page.items {
             switch item {
             case .glyph(let f, let code, let x, let y, _):
@@ -1104,6 +1140,19 @@ public enum DL3Renderer {
             case .path(let n):
                 if inText { ctx.setFillColor(gs.fill); inText = false }
                 let p = page.paths[Int(n)]
+                if let pat = gs.fillPattern, p.paint & (DL3Path.Paint.fill | DL3Path.Paint.fillEvenOdd) != 0 {
+                    patternFill(p, pattern: pat, page: page, base: base, alpha: gs.fillAlpha, in: ctx)
+                    if p.paint & DL3Path.Paint.stroke != 0 {
+                        var s = p
+                        s.paint = DL3Path.Paint.stroke
+                        if let pen = s.stroke, pen.width == 0 {
+                            hairline(s, page: page, components: gs.strokeComponents, appearance: appearance, in: ctx)
+                        } else {
+                            paint(s, page: page, in: ctx)
+                        }
+                    }
+                    continue
+                }
                 if let pen = p.stroke, pen.width == 0, p.paint & DL3Path.Paint.stroke != 0 {
                     // A PDF's `0 w`: the thinnest line the device draws, which a
                     // context's line width of 0 does not draw at all.
@@ -1132,6 +1181,11 @@ public enum DL3Renderer {
                 case .pdf(_, let box, let matrix): if Self.outsideClip(box.applying(matrix), in: ctx) { ctx.restoreGState(); continue }
                 case .image: if Self.outsideClip(CGRect(x: 0, y: 0, width: 1, height: 1), in: ctx) { ctx.restoreGState(); continue }
                 }
+                // An image under a constant alpha: Core Graphics paints the
+                // PDF's XObject as a transparency group at that alpha (an
+                // included PDF page and an indexed PNG come out otherwise).
+                let layered = gs.fillAlpha != 1
+                if layered { ctx.setAlpha(min(max(gs.fillAlpha, 0), 1)); ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
                 switch img.payload {
                 case .image(let pdfPage):
                     // The XObject in the unit square, as the PDF's `cm` then `Do`.
@@ -1177,6 +1231,7 @@ public enum DL3Renderer {
                         ctx.endTransparencyLayer()
                     }
                 }
+                if layered { ctx.endTransparencyLayer() }
                 ctx.restoreGState()
                 lastFont = nil
             case .form(let id, let m):
@@ -1184,12 +1239,22 @@ public enum DL3Renderer {
                 ctx.saveGState()
                 ctx.concatenate(affine(page.matrix(m)))
                 let b = form.page.box
+                // A transparency group (§4.9): its content starts from alphas 1
+                // and is composited, and the result painted with the fill alpha
+                // (and under the soft mask) where it is drawn, as Core Graphics
+                // paints a group XObject: a transparency layer, begun before the
+                // box clip as for an included PDF's group (§5.2).
+                let group = form.page.group
+                if group { ctx.setAlpha(min(max(gs.fillAlpha, 0), 1)); ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
                 ctx.clip(to: CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1]))
                 // A form starts from the graphics state where it is drawn (PDF `Do`),
                 // but its items set their own colours; mirror the current ones.
-                ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
+                let alphas: (fill: CGFloat, stroke: CGFloat) = group ? (1, 1) : (gs.fillAlpha, gs.strokeAlpha)
+                ctx.setFillColor(alpha(gs.fill.copy(alpha: 1) ?? gs.fill, alphas.fill))
+                ctx.setStrokeColor(alpha(gs.stroke.copy(alpha: 1) ?? gs.stroke, alphas.stroke)); inText = false
                 drawStream(form, forms: forms, in: ctx, depth: depth + 1, appearance: appearance,
-                           inherited: form.page.inherits ? gs : nil)
+                           inherited: form.page.inherits ? gs : nil, pageSize: pageSize, alphas: alphas)
+                if group { ctx.endTransparencyLayer() }
                 ctx.restoreGState()
                 lastFont = nil
                 ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
@@ -1203,10 +1268,31 @@ public enum DL3Renderer {
                 ctx.setFillColor(gs.fill); ctx.setStrokeColor(gs.stroke); inText = false
                 ctx.setTextDrawingMode(mode(gs.textRender))
             case .fillColor(let c):
-                gs.fill = color(c, appearance); ctx.setFillColor(gs.fill); inText = false
-                if appearance == .dark { gs.textFill = color(c, appearance, text: true) }
+                gs.fillPattern = nil
+                gs.fill = alpha(color(c, appearance), gs.fillAlpha); ctx.setFillColor(gs.fill); inText = false
+                if appearance == .dark { gs.textFill = alpha(color(c, appearance, text: true), gs.fillAlpha) }
             case .strokeColor(let c):
-                gs.stroke = color(c, appearance); ctx.setStrokeColor(gs.stroke); gs.strokeComponents = c
+                gs.stroke = alpha(color(c, appearance), gs.strokeAlpha); ctx.setStrokeColor(gs.stroke); gs.strokeComponents = c
+            case .fillAlpha(let a):
+                gs.fillAlpha = a
+                gs.fill = alpha(gs.fill.copy(alpha: 1) ?? gs.fill, a); ctx.setFillColor(gs.fill); inText = false
+                if let t = gs.textFill { gs.textFill = alpha(t.copy(alpha: 1) ?? t, a) }
+            case .strokeAlpha(let a):
+                gs.strokeAlpha = a
+                gs.stroke = alpha(gs.stroke.copy(alpha: 1) ?? gs.stroke, a); ctx.setStrokeColor(gs.stroke)
+            case .lineState(let pen):
+                // Glyphs drawn in mode 1 or 2 are stroked with the context's
+                // pen, in user space: the stream's (graphics state, so
+                // RESTORE gives the one before back).
+                setPen(pen, in: ctx)
+            case .fillPattern(let dict, let content, let c):
+                // An uncoloured pattern's colour as a fill colour would be
+                // drawn (the dark appearance maps it alike).
+                let comps = c.isEmpty ? [] : Array((color(c, appearance).components ?? []).dropLast())
+                gs.fillPattern = (dict, content, comps)
+            case .softMask(let id, let m):
+                guard depth < 16, let form = forms[id] else { continue }
+                softMask(form, matrix: affine(page.matrix(m)), forms: forms, depth: depth, pageSize: pageSize, in: ctx)
             case .matrix(let n):
                 let m = page.matrix(n)
                 glyphMatrix = CGAffineTransform(a: m.a, b: m.b, c: m.c, d: m.d, tx: 0, ty: 0)
@@ -1220,6 +1306,7 @@ public enum DL3Renderer {
                 // shading code from a one-page PDF of `/Sh sh`.
                 guard let sh = shadingPage(dict) else { continue }
                 ctx.saveGState()
+                if gs.fillAlpha != 1 { ctx.setAlpha(min(max(gs.fillAlpha, 0), 1)) }
                 ctx.concatenate(affine(page.matrix(m)))
                 _ = drawPDFPage(sh.page, in: ctx)
                 ctx.restoreGState()
@@ -1229,8 +1316,141 @@ public enum DL3Renderer {
         }
     }
 
+    /// SOFT_MASK (§4.10): Core Graphics paints a PDF's luminosity soft mask
+    /// as the group drawn in device space on black, in DeviceGray, its box
+    /// clipped without antialiasing (what it draws inside is antialiased as
+    /// anywhere), the samples then the alpha of what is painted. Of the box,
+    /// it keeps no more than the page's width and height, in the group's
+    /// units, from the box's lower left corner: a group wider than the page
+    /// placed left of it (beamer's headline shadows) masks nothing past the
+    /// page's width from its left edge (measured against Core Graphics'
+    /// rendering of pgf's fadings and of synthetic masks at several CTMs).
+    /// Here that mask is a clip of the context (graphics state: RESTORE
+    /// ends it).
+    static func softMask(_ form: DL3PreparedPage, matrix: CGAffineTransform, forms: [UInt32: DL3PreparedPage], depth: Int,
+                         pageSize: CGSize, in ctx: CGContext) {
+        let dev = ctx.ctm
+        let (w, h) = (ctx.width, ctx.height)
+        guard w > 0, h > 0, let g = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                              space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
+        g.setFillColor(gray: 0, alpha: 1)
+        g.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        g.concatenate(dev)
+        g.concatenate(matrix)
+        g.setShouldAntialias(false)
+        let b = form.page.box
+        g.clip(to: CGRect(x: b[0], y: b[1], width: min(b[2] - b[0], pageSize.width), height: min(b[3] - b[1], pageSize.height)))
+        g.setShouldAntialias(true)
+        drawStream(form, forms: forms, in: g, depth: depth + 1, appearance: .light, pageSize: pageSize)
+        guard let mask = g.makeImage() else { return }
+        ctx.concatenate(dev.inverted())
+        ctx.clip(to: CGRect(x: 0, y: 0, width: w, height: h), mask: mask)
+        ctx.concatenate(dev)
+    }
+
     /// The one-page PDFs SHADING items are drawn from, by dictionary.
     private static let shadingPages = NSCache<NSData, DL3ShadingPage>()
+    private static let patternPages = NSCache<NSData, DL3ShadingPage>()
+
+    /// FILL_PATTERN (§4.11): fills `p` with `pattern` as Core Graphics fills
+    /// the PDF's path, by drawing a one-page PDF of the fill (`q … cm <path>
+    /// f Q` in the pattern's colour space) with the stream's default space
+    /// `base` as the page's: Core Graphics' own pattern code tiles the cell
+    /// there, at the phase and resolution it does for the PDF. The clip of
+    /// the context stays.
+    static func patternFill(_ p: DL3Path, pattern: (dict: [UInt8], content: [UInt8], color: [CGFloat]), page: DL3Page,
+                            base: CGAffineTransform, alpha: CGFloat, in ctx: CGContext) {
+        // The path's matrix in the default space: where the stream's own
+        // space is not that (never, for a writer's items), relative to it.
+        let here = ctx.ctm
+        var m = affine(page.matrix(p.matrix))
+        if here != base { m = m.concatenating(here).concatenating(base.inverted()) }
+        // A constant alpha as the PDF sets it, an ExtGState's `/ca` (on the
+        // context instead, the pattern's edges came out 2 levels off).
+        let a = min(max(alpha, 0), 1)
+        var c = a != 1 ? "q /A0 gs " : "q "
+        if !pattern.color.isEmpty { c += "/CS0 cs " + pattern.color.map { num(Double($0)) }.joined(separator: " ") + " " }
+        else { c += "/Pattern cs " }
+        c += "/P0 scn " + [m.a, m.b, m.c, m.d, m.tx, m.ty].map { num(Double($0)) }.joined(separator: " ") + " cm\n"
+        for s in p.segs {
+            switch s {
+            case .move(let x, let y): c += "\(num(x)) \(num(y)) m\n"
+            case .line(let x, let y): c += "\(num(x)) \(num(y)) l\n"
+            case .curve(let a, let b, let d, let e, let f, let g):
+                c += [a, b, d, e, f, g].map(num).joined(separator: " ") + " c\n"
+            case .close: c += "h\n"
+            }
+        }
+        c += p.paint & DL3Path.Paint.fillEvenOdd != 0 ? "f* Q" : "f Q"
+        let space = ["", "/DeviceGray", "", "/DeviceRGB", "/DeviceCMYK"][pattern.color.count]
+        guard let island = patternPage(pattern.dict, cell: pattern.content, space: space, alpha: a, content: Data(c.utf8))
+        else { return }
+        ctx.saveGState()
+        if here != base { ctx.concatenate(base.concatenating(here.inverted())) }
+        _ = drawPDFPage(island.page, in: ctx)
+        ctx.restoreGState()
+    }
+
+    /// A number as a PDF content stream writes it (no exponent).
+    static func num(_ v: Double) -> String {
+        guard v.isFinite, abs(v) >= 1e-12 else { return "0" }
+        var s = String(format: "%.12f", v)
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+        return s == "-0" ? "0" : s
+    }
+
+    /// The one-page PDF of a pattern fill (`patternFill`): `content` with
+    /// the pattern (`dict`, the stream's dictionary without its `/Length`,
+    /// and `cell`) as `/P0`, `[/Pattern <space>]` as `/CS0` and an
+    /// ExtGState of `/ca alpha` as `/A0`. A shading pattern's `dict` (`<<
+    /// /PatternType 2 … /Shading 6 0 R >>`) is object 5 as it is, and
+    /// `cell` its shading, object 6 (§4.11).
+    static func patternPage(_ dict: [UInt8], cell: [UInt8], space: String, alpha: CGFloat, content: Data) -> DL3ShadingPage? {
+        guard dict.count >= 2, dict[0] == UInt8(ascii: "<"), dict[1] == UInt8(ascii: "<") else { return nil }
+        var keyData = Data(dict)
+        keyData += Data([0]) + Data(cell) + Data([0]) + Data("\(space) \(Double(alpha))".utf8) + Data([0]) + content
+        let key = keyData as NSData
+        if let p = patternPages.object(forKey: key) { return p }
+        let cs = space.isEmpty ? "" : " /ColorSpace << /CS0 [/Pattern \(space)] >>"
+        let gs = alpha == 1 ? "" : " /ExtGState << /A0 << /ca \(num(Double(alpha))) >> >>"
+        let resources = Data("<< /Pattern << /P0 5 0 R >>\(cs)\(gs) >>".utf8)
+        let objects: [Data]
+        if dict.starts(with: Array("<< /PatternType 2 ".utf8)) {
+            objects = [Data(dict), Data(cell)]
+        } else {
+            objects = [Data("<< /Length \(cell.count)".utf8) + Data(dict[2...]) + Data("\nstream\n".utf8) + Data(cell)
+                + Data("\nendstream".utf8)]
+        }
+        guard let held = islandPDF(resources: resources, content: content, objects: objects) else { return nil }
+        patternPages.setObject(held, forKey: key)
+        return held
+    }
+
+    /// A one-page PDF of `content` with `resources`, objects 5… being
+    /// `objects`, opened with `openPDF` (so `drawPDFPage` draws it from this
+    /// thread's own document); its MediaBox covers any page.
+    static func islandPDF(resources: Data, content: Data, objects: [Data]) -> DL3ShadingPage? {
+        var out = Data("%PDF-1.4\n".utf8)
+        var offsets: [Int] = []
+        func object(_ body: Data) {
+            offsets.append(out.count)
+            out += Data("\(offsets.count) 0 obj\n".utf8) + body + Data("\nendobj\n".utf8)
+        }
+        object(Data("<< /Type /Catalog /Pages 2 0 R >>".utf8))
+        object(Data("<< /Type /Pages /Kids [3 0 R] /Count 1 >>".utf8))
+        object(Data("<< /Type /Page /Parent 2 0 R /MediaBox [-32000 -32000 32000 32000] /Resources ".utf8) + resources
+               + Data(" /Contents 4 0 R >>".utf8))
+        object(Data("<< /Length \(content.count) >>\nstream\n".utf8) + content + Data("\nendstream".utf8))
+        for o in objects { object(o) }
+        let xref = out.count
+        var tail = "xref\n0 \(offsets.count + 1)\n0000000000 65535 f \n"
+        for o in offsets { tail += String(format: "%010d 00000 n \n", o) }
+        tail += "trailer\n<< /Size \(offsets.count + 1) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n"
+        out += Data(tail.utf8)
+        guard let doc = openPDF(data: out), let p = Self.page(of: doc, at: 1) else { return nil }
+        return DL3ShadingPage(doc, p)
+    }
 
     /// A one-page PDF whose content is `/Sh sh` and whose resources hold
     /// `dict` as `/Sh` (§4.8), opened with `openPDF` (so `drawPDFPage` draws
@@ -1294,15 +1514,6 @@ public enum DL3Renderer {
             hairlinePages.setObject(island, forKey: key)
         }
         _ = drawPDFPage(island.page, in: ctx)
-    }
-
-    /// A number as a PDF content stream writes it (no exponent).
-    static func num(_ v: Double) -> String {
-        guard v.isFinite, abs(v) >= 1e-12 else { return "0" }
-        var s = String(format: "%.12f", v)
-        while s.hasSuffix("0") { s.removeLast() }
-        if s.hasSuffix(".") { s.removeLast() }
-        return s == "-0" ? "0" : s
     }
 
     static func shadingPage(_ dict: [UInt8]) -> DL3ShadingPage? {
@@ -1516,6 +1727,15 @@ public enum DL3Renderer {
         return p
     }
 
+    /// Sets `pen` (a LINE_STATE, §11.4) as the context's line state.
+    static func setPen(_ s: DL3Stroke, in ctx: CGContext) {
+        ctx.setLineWidth(s.width)
+        ctx.setLineCap(s.cap == 1 ? .round : s.cap == 2 ? .square : .butt)
+        ctx.setLineJoin(s.join == 1 ? .round : s.join == 2 ? .bevel : .miter)
+        ctx.setMiterLimit(s.miter)
+        ctx.setLineDash(phase: s.phase, lengths: s.dash.map { CGFloat($0) })
+    }
+
     static func paint(_ p: DL3Path, page: DL3Page, in ctx: CGContext) {
         let fill = p.paint & (DL3Path.Paint.fill | DL3Path.Paint.fillEvenOdd) != 0
         let evenOdd = p.paint & DL3Path.Paint.fillEvenOdd != 0
@@ -1525,13 +1745,7 @@ public enum DL3Renderer {
         ctx.concatenate(affine(page.matrix(p.matrix)))
         ctx.beginPath()
         ctx.addPath(cgPath(p.segs))
-        if let s = p.stroke {
-            ctx.setLineWidth(s.width)
-            ctx.setLineCap(s.cap == 1 ? .round : s.cap == 2 ? .square : .butt)
-            ctx.setLineJoin(s.join == 1 ? .round : s.join == 2 ? .bevel : .miter)
-            ctx.setMiterLimit(s.miter)
-            ctx.setLineDash(phase: s.phase, lengths: s.dash.map { CGFloat($0) })
-        }
+        if let s = p.stroke { setPen(s, in: ctx) }
         if fill && stroke { ctx.drawPath(using: evenOdd ? .eoFillStroke : .fillStroke) }
         else if fill { ctx.fillPath(using: evenOdd ? .evenOdd : .winding) }
         else { ctx.strokePath() }

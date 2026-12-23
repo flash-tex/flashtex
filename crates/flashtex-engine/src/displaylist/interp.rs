@@ -18,6 +18,15 @@ use flashtex_display_list::page::{
     flags, paint, Color, Item, Page, Path, RuleKind, Seg, StreamKind, Stroke, NO_COLUMN,
 };
 use std::collections::HashMap;
+use std::sync::Arc;
+
+/// A tiling pattern as the PDF has it (FILL_PATTERN, spec §4.11): its
+/// stream dictionary and its cell's content stream.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    pub dict: Vec<u8>,
+    pub content: Vec<u8>,
+}
 
 /// Where the traversal was in the stream when it output a node.
 #[derive(Clone, Copy, Debug)]
@@ -34,28 +43,49 @@ pub struct Marker {
 /// a form drawn in another state is the PDF's only when it reads none of
 /// what differs.
 pub mod state {
-    pub const FILL: u16 = 1 << 0;
-    pub const STROKE: u16 = 1 << 1;
-    pub const TR: u16 = 1 << 2;
-    pub const WIDTH: u16 = 1 << 3;
-    pub const CAP: u16 = 1 << 4;
-    pub const JOIN: u16 = 1 << 5;
-    pub const MITER: u16 = 1 << 6;
-    pub const DASH: u16 = 1 << 7;
-    pub const TC: u16 = 1 << 8;
-    pub const TW: u16 = 1 << 9;
-    pub const TZ: u16 = 1 << 10;
-    pub const TL: u16 = 1 << 11;
-    pub const TS: u16 = 1 << 12;
+    pub const FILL: u32 = 1 << 0;
+    pub const STROKE: u32 = 1 << 1;
+    pub const TR: u32 = 1 << 2;
+    pub const WIDTH: u32 = 1 << 3;
+    pub const CAP: u32 = 1 << 4;
+    pub const JOIN: u32 = 1 << 5;
+    pub const MITER: u32 = 1 << 6;
+    pub const DASH: u32 = 1 << 7;
+    pub const TC: u32 = 1 << 8;
+    pub const TW: u32 = 1 << 9;
+    pub const TZ: u32 = 1 << 10;
+    pub const TL: u32 = 1 << 11;
+    pub const TS: u32 = 1 << 12;
+    /// The constant alpha `ca` and `CA` (an ExtGState's, `gs`): whatever
+    /// paints with the fill or stroke colour paints with it too.
+    pub const FILL_ALPHA: u32 = 1 << 13;
+    pub const STROKE_ALPHA: u32 = 1 << 14;
     /// What a stroke paints with besides its colour.
-    pub const PEN: u16 = WIDTH | CAP | JOIN | MITER | DASH;
-    pub const ALL: u16 = (1 << 13) - 1;
+    pub const PEN: u32 = WIDTH | CAP | JOIN | MITER | DASH;
+    pub const ALL: u32 = (1 << 15) - 1;
     /// Not a part of the state: the form draws an included PDF page while
     /// it still inherits a colour or the text render mode. The page paints
     /// with what it is drawn in, while the client's IMAGE starts black, so
     /// the form is the PDF's only where those are black (a FORM's
     /// INHERITS does not reach into an IMAGE).
-    pub const STRICT: u16 = 1 << 13;
+    pub const STRICT: u32 = 1 << 15;
+    /// Not a part of the state: a form paints, with an alpha it inherits,
+    /// what cannot take that alpha item by item as a FORM does (§4.9): an
+    /// included PDF page without a group. Drawn under an alpha other than
+    /// 1, it is UNSUPPORTED ([`Output::reads`]).
+    pub const WHOLE_ALPHA: u32 = 1 << 16;
+}
+
+/// What an ExtGState sets that the display list carries (`gs`, spec
+/// §11.3): the constant alphas; a key it leaves out leaves the state as it
+/// is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExtG {
+    pub fill_alpha: Option<f64>,
+    pub stroke_alpha: Option<f64>,
+    /// `/SMask`: `Some(None)` for `/None`, `Some(Some(n))` for a luminosity
+    /// mask whose group is the form XObject of object `n`.
+    pub soft_mask: Option<Option<u32>>,
 }
 
 /// What the interpreter needs from the engine.
@@ -103,8 +133,45 @@ pub trait Env {
     /// What form `/Fm<form>` reads of the state it is drawn in
     /// ([`Output::reads`], [`state`]), when the engine has written the form
     /// and its display list is known; else `None`.
-    fn form_reads(&mut self, _form: u32) -> Option<u16> {
+    fn form_reads(&mut self, _form: u32) -> Option<u32> {
         None
+    }
+    /// What ExtGState `/<name>` of this stream's resources sets, or why the
+    /// display list cannot carry it (the reason the page gives: `gs` when
+    /// the engine does not know the dictionary).
+    fn ext_gstate(&mut self, _name: &[u8]) -> Result<ExtG, String> {
+        Err("gs".into())
+    }
+    /// The `/Fm` number of the form XObject that is object `obj` (a soft
+    /// mask's group, `/G obj 0 R`), when pdfTeX has written it; else why
+    /// the mask cannot be carried.
+    fn soft_mask_form(&mut self, _obj: u32) -> Result<u32, String> {
+        Err("gs /SMask".into())
+    }
+    /// Whether image `/Im<image>` is an included PDF page whose Form
+    /// XObject is a transparency group (`Some(true)`) or is not
+    /// (`Some(false)`); `None` for a raster image (or one not known).
+    fn image_group(&mut self, _image: u32) -> Option<bool> {
+        None
+    }
+    /// Colour space `/<name>` of this stream's resources, when it is a
+    /// pattern space v3 carries: `[/Pattern /DeviceGray]`, `/DeviceRGB` or
+    /// `/DeviceCMYK` (uncoloured patterns: the base's component count), or
+    /// `/Pattern` (coloured: 0). Else `None`.
+    fn pattern_space(&mut self, _name: &[u8]) -> Option<u8> {
+        None
+    }
+    /// Pattern `/<name>` of this stream's resources, when v3 carries it (a
+    /// tiling pattern whose cell needs no resources, spec §4.11), or why
+    /// not.
+    fn pattern(&mut self, _name: &[u8]) -> Result<Arc<Pattern>, String> {
+        Err("fill colour space".into())
+    }
+    /// What image `/Im<image>` reads of the state it is drawn in, when it
+    /// is an included PDF page (a Form XObject): what its content paints
+    /// with before it sets it ([`super::reads`]). By default anything.
+    fn image_reads(&mut self, _image: u32) -> u32 {
+        state::ALL
     }
 }
 
@@ -124,6 +191,11 @@ struct Col {
     /// 1, 3 or 4 components; 0 for an unsupported space.
     n: u8,
     v: Vec<Fx>,
+    /// In a pattern colour space (`cs`): the base's components (0 for a
+    /// coloured pattern), and the pattern once `scn` names one v3 carries
+    /// (`v` is then the uncoloured pattern's colour).
+    space: Option<u8>,
+    pat: Option<Arc<Pattern>>,
 }
 
 /// `Col::n` of the colour a form inherits from where it is drawn.
@@ -133,18 +205,20 @@ const TR_INHERITED: u8 = 0xFF;
 
 impl Col {
     fn black() -> Col {
+        Col::device(1, vec![Fx::ZERO])
+    }
+    fn device(n: u8, v: Vec<Fx>) -> Col {
         Col {
-            n: 1,
-            v: vec![Fx::ZERO],
+            n,
+            v,
+            space: None,
+            pat: None,
         }
     }
     /// A form's colour before it sets one: the colour where it is drawn
     /// (flags::INHERITS, spec §4.3).
     fn inherited() -> Col {
-        Col {
-            n: INHERITED,
-            v: vec![],
-        }
+        Col::device(INHERITED, vec![])
     }
     fn wire(&self) -> Color {
         Color(self.v.iter().map(|x| x.to_f64()).collect())
@@ -177,9 +251,19 @@ struct GState {
     told_fill: Col,
     told_stroke: Col,
     told_tr: u8,
+    /// The pen stroked glyphs are drawn with that the client has been told
+    /// (LINE_STATE, spec §11.4): a new graphics state's until one is sent.
+    told_pen: Stroke,
+    /// `ca` and `CA`, and what the client has been told of them.
+    fill_alpha: f64,
+    stroke_alpha: f64,
+    told_fill_alpha: f64,
+    told_stroke_alpha: f64,
+    /// A SOFT_MASK is in effect (the client clips to it).
+    soft_mask: bool,
     /// In a form: the parts of the state ([`state`]) it has not set, which
     /// the PDF takes from where the form is drawn. None on a page.
-    inherited: u16,
+    inherited: u32,
 }
 
 impl GState {
@@ -206,6 +290,12 @@ impl GState {
             told_fill: Col::black(),
             told_stroke: Col::black(),
             told_tr: 0,
+            told_pen: default_pen(),
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+            told_fill_alpha: 1.0,
+            told_stroke_alpha: 1.0,
+            soft_mask: false,
             inherited: 0,
         }
     }
@@ -219,7 +309,12 @@ pub struct Output {
     pub forms: Vec<u32>,
     /// Of a form: the parts of the state ([`state`]) it paints with before
     /// it sets them, which the PDF takes from where it is drawn.
-    pub reads: u16,
+    pub reads: u32,
+    /// Of a form: the forms it draws that were not known yet (pdfTeX
+    /// writes a nested form after the form that draws it), each with the
+    /// parts of the state it inherits there; what they read of those parts
+    /// this form reads too, once they are known.
+    pub deferred: Vec<(u32, u32)>,
 }
 
 struct Interp<'a, E: Env> {
@@ -253,7 +348,9 @@ struct Interp<'a, E: Env> {
     images: Vec<u32>,
     forms: Vec<u32>,
     /// [`Output::reads`].
-    reads: u16,
+    reads: u32,
+    /// [`Output::deferred`].
+    deferred: Vec<(u32, u32)>,
     unsupported: HashMap<String, u32>,
     /// The glyph advances of the current font at the current size.
     adv: AdvCache,
@@ -377,6 +474,10 @@ pub fn interpret<E: Env>(
         gs.told_tr = TR_INHERITED;
         // (what it paints with before setting it, it reads: `Output::reads`)
         gs.inherited = state::ALL;
+        // A FORM's alphas are those where it is drawn (spec §4.9): one it
+        // sets is told whatever it is.
+        gs.told_fill_alpha = f64::NAN;
+        gs.told_stroke_alpha = f64::NAN;
     }
     let mut it = Interp {
         env,
@@ -405,6 +506,7 @@ pub fn interpret<E: Env>(
         images: Vec::new(),
         forms: Vec::new(),
         reads: 0,
+        deferred: Vec::new(),
         unsupported: HashMap::new(),
         adv: AdvCache::new(),
         glyph_mat: None,
@@ -417,6 +519,7 @@ pub fn interpret<E: Env>(
         images: it.images,
         forms: it.forms,
         reads: it.reads,
+        deferred: it.deferred,
     }
 }
 
@@ -432,6 +535,19 @@ fn is_ws(c: u8) -> bool {
 /// position rounds, differs from it by a few ulps; at a pixel edge those
 /// ulps decide a pixel, so the preview draws this one.
 pub type F6 = [f64; 6];
+
+/// The pen a client strokes glyphs with until a LINE_STATE (spec §11.4): a
+/// new graphics state's, in stream space.
+fn default_pen() -> Stroke {
+    Stroke {
+        width: 1.0,
+        cap: 0,
+        join: 0,
+        miter: 10.0,
+        dash: vec![],
+        phase: 0.0,
+    }
+}
 
 pub const F6_IDENTITY: F6 = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
@@ -807,9 +923,40 @@ impl<'a, E: Env> Interp<'a, E> {
         col
     }
 
+    fn tell_fill_alpha(&mut self) {
+        // (an alpha a form inherits, the reader's FORM inherits too)
+        if self.gs.inherited & state::FILL_ALPHA == 0
+            && self.gs.fill_alpha != self.gs.told_fill_alpha
+        {
+            self.page.items.push(Item::FillAlpha(self.gs.fill_alpha));
+            self.gs.told_fill_alpha = self.gs.fill_alpha;
+        }
+    }
+
     fn tell_fill(&mut self) {
+        self.tell_fill_as(false);
+    }
+
+    /// The fill colour for what follows; `path`: a PATH fills with it, the
+    /// one item a fill in a pattern is sent for (spec §4.11: glyphs and
+    /// rules in a pattern stay UNSUPPORTED).
+    fn tell_fill_as(&mut self, path: bool) {
+        self.tell_fill_alpha();
+        if self.gs.fill.pat.is_some() && !path {
+            self.unsupported("fill colour space");
+            return;
+        }
         if self.gs.fill != self.gs.told_fill {
-            if self.gs.fill.n == 0 || self.gs.fill.n == INHERITED {
+            if let Some(p) = self.gs.fill.pat.clone() {
+                self.page.items.push(Item::FillPattern {
+                    dict: p.dict.clone(),
+                    content: p.content.clone(),
+                    color: self.gs.fill.v.iter().map(|x| x.to_f64()).collect(),
+                });
+            } else if self.gs.fill.n == 0
+                || self.gs.fill.n == INHERITED
+                || self.gs.fill.space.is_some()
+            {
                 self.unsupported("fill colour space");
             } else {
                 self.page.items.push(Item::FillColor(self.gs.fill.wire()));
@@ -818,7 +965,19 @@ impl<'a, E: Env> Interp<'a, E> {
         }
     }
 
+    fn tell_stroke_alpha(&mut self) {
+        if self.gs.inherited & state::STROKE_ALPHA == 0
+            && self.gs.stroke_alpha != self.gs.told_stroke_alpha
+        {
+            self.page
+                .items
+                .push(Item::StrokeAlpha(self.gs.stroke_alpha));
+            self.gs.told_stroke_alpha = self.gs.stroke_alpha;
+        }
+    }
+
     fn tell_stroke(&mut self) {
+        self.tell_stroke_alpha();
         if self.gs.stroke != self.gs.told_stroke {
             if self.gs.stroke.n == 0 || self.gs.stroke.n == INHERITED {
                 self.unsupported("stroke colour space");
@@ -906,7 +1065,34 @@ impl<'a, E: Env> Interp<'a, E> {
                 }
             }
             b"ri" | b"i" => {}
-            b"gs" => self.unsupported("gs"),
+            b"gs" => {
+                let g = match ops.last() {
+                    Some(Obj::Name(nm)) => self.env.ext_gstate(nm),
+                    _ => Err("gs".into()),
+                };
+                match g {
+                    Ok(g) => {
+                        if let Some(a) = g.fill_alpha {
+                            self.gs.fill_alpha = a;
+                            self.gs.inherited &= !state::FILL_ALPHA;
+                        }
+                        if let Some(a) = g.stroke_alpha {
+                            self.gs.stroke_alpha = a;
+                            self.gs.inherited &= !state::STROKE_ALPHA;
+                        }
+                        match g.soft_mask {
+                            None => {}
+                            // The client's mask is a clip: Q ends it, a
+                            // later `gs` cannot.
+                            Some(None) if self.gs.soft_mask => self.unsupported("gs /SMask /None"),
+                            Some(None) => {}
+                            Some(Some(_)) if self.gs.soft_mask => self.unsupported("gs /SMask"),
+                            Some(Some(obj)) => self.soft_mask(obj),
+                        }
+                    }
+                    Err(why) => self.unsupported(&why),
+                }
+            }
             // path construction
             b"m" | b"l" => {
                 if let Some([x, y]) = Self::nums::<2>(ops) {
@@ -990,7 +1176,7 @@ impl<'a, E: Env> Interp<'a, E> {
                     _ => Self::nums::<4>(ops).map(|a| a.to_vec()),
                 };
                 if let Some(v) = v {
-                    let c = Col { n, v };
+                    let c = Col::device(n, v);
                     if op[0].is_ascii_lowercase() {
                         self.gs.fill = c;
                         self.gs.inherited &= !state::FILL;
@@ -1007,6 +1193,23 @@ impl<'a, E: Env> Interp<'a, E> {
                     Some(Obj::Name(nm)) if nm == b"DeviceCMYK" => 4,
                     _ => 0,
                 };
+                // A pattern space (pgf's `/pgfprgb cs`, `/Pattern cs`): the
+                // fill's colour is the pattern `scn` names (spec §4.11).
+                if op == b"cs" && n == 0 {
+                    let space = match ops.last() {
+                        Some(Obj::Name(nm)) if nm == b"Pattern" => Some(0),
+                        Some(Obj::Name(nm)) => self.env.pattern_space(nm),
+                        _ => None,
+                    };
+                    if space.is_some() {
+                        self.gs.fill = Col {
+                            space,
+                            ..Col::device(0, vec![])
+                        };
+                        self.gs.inherited &= !state::FILL;
+                        return;
+                    }
+                }
                 // The space's initial colour: black.
                 let v = match n {
                     1 => vec![Fx::ZERO],
@@ -1014,7 +1217,7 @@ impl<'a, E: Env> Interp<'a, E> {
                     4 => vec![Fx::ZERO, Fx::ZERO, Fx::ZERO, Fx::ONE],
                     _ => vec![],
                 };
-                let c = Col { n, v };
+                let c = Col::device(n, v);
                 if op == b"cs" {
                     self.gs.fill = c;
                     self.gs.inherited &= !state::FILL;
@@ -1022,6 +1225,30 @@ impl<'a, E: Env> Interp<'a, E> {
                     self.gs.stroke = c;
                     self.gs.inherited &= !state::STROKE;
                 }
+            }
+            b"scn" if self.gs.fill.space.is_some() => {
+                // `c1 … cn /P scn` (uncoloured) or `/P scn` (coloured)
+                let base = self.gs.fill.space.unwrap_or(0);
+                let (name, nums) = match ops.split_last() {
+                    Some((Obj::Name(nm), rest)) => (Some(nm.clone()), rest),
+                    _ => (None, ops),
+                };
+                let v: Vec<Fx> = nums
+                    .iter()
+                    .filter_map(|o| if let Obj::Num(v) = o { Some(*v) } else { None })
+                    .collect();
+                let pat = match name {
+                    Some(nm) if v.len() == base as usize && nums.len() == v.len() => {
+                        self.env.pattern(&nm).ok()
+                    }
+                    _ => None,
+                };
+                self.gs.fill = Col {
+                    space: Some(base),
+                    pat,
+                    ..Col::device(base, v)
+                };
+                self.gs.inherited &= !state::FILL;
             }
             b"sc" | b"scn" | b"SC" | b"SCN" => {
                 let fill = op[0] == b's';
@@ -1035,9 +1262,9 @@ impl<'a, E: Env> Interp<'a, E> {
                     .filter_map(|o| if let Obj::Num(v) = o { Some(*v) } else { None })
                     .collect();
                 let c = if n != 0 && v.len() == n as usize && ops.len() == v.len() {
-                    Col { n, v }
+                    Col::device(n, v)
                 } else {
-                    Col { n: 0, v: vec![] }
+                    Col::device(0, vec![])
                 };
                 if fill {
                     self.gs.fill = c;
@@ -1181,16 +1408,46 @@ impl<'a, E: Env> Interp<'a, E> {
                             // (`Output::reads`), the drawer checks it.
                             // What this form inherits, it reads; a colour
                             // or mode among it, strictly (state::STRICT).
-                            if self.differs() & !self.rgb_black() & !self.gs.inherited != 0 {
+                            // Only what the page reads matters: what its
+                            // content paints with before it sets it
+                            // (`Env::image_reads`, read from the file).
+                            // (The alphas are the image's, below.)
+                            let alphas = state::FILL_ALPHA | state::STROKE_ALPHA;
+                            let reads = self.env.image_reads(n) & !alphas;
+                            if self.differs() & !self.rgb_black() & !self.gs.inherited & reads != 0
+                            {
                                 self.unsupported(
                                     "an included PDF page drawn in a state other than a new page's",
                                 );
                             }
-                            self.read(state::ALL);
-                            if self.gs.inherited & (state::FILL | state::STROKE | state::TR) != 0 {
+                            self.read(reads);
+                            if self.gs.inherited & (state::FILL | state::STROKE | state::TR) & reads
+                                != 0
+                            {
                                 self.reads |= state::STRICT;
                             }
                         }
+                        // A raster image is painted with the fill alpha, and
+                        // so is an included PDF page whose form is a
+                        // transparency group: composited, then painted with
+                        // `ca` (the client's layer). One without a group
+                        // paints each of its objects with `ca` (fills) or
+                        // `CA` (strokes), which the client cannot draw:
+                        // Core Graphics' drawPDFPage paints the page whole.
+                        if self.env.image_group(n) == Some(false) {
+                            self.read(state::FILL_ALPHA | state::STROKE_ALPHA);
+                            if self.gs.fill_alpha != 1.0 || self.gs.stroke_alpha != 1.0 {
+                                self.unsupported(
+                                    "an included PDF page without a group under an alpha",
+                                );
+                            }
+                            if self.gs.inherited & (state::FILL_ALPHA | state::STROKE_ALPHA) != 0 {
+                                self.reads |= state::WHOLE_ALPHA;
+                            }
+                        } else {
+                            self.read(state::FILL_ALPHA);
+                        }
+                        self.tell_fill_alpha();
                         let mi = self.matrix(&m);
                         if !self.images.contains(&n) {
                             self.images.push(n);
@@ -1204,8 +1461,12 @@ impl<'a, E: Env> Interp<'a, E> {
                         // mode (INHERITS): reading those, the stream says it
                         // relies on that (FORM_STATE), and a client without
                         // `form-state` gets it INCOMPLETE. The pen and the
-                        // text state are not inherited by a FORM.
-                        let mut reads = self.env.form_reads(n).unwrap_or(state::ALL);
+                        // text state are not inherited by a FORM. It inherits
+                        // the alphas too, item by item, as the PDF's form
+                        // does (told below), but for what cannot take them
+                        // so (`WHOLE_ALPHA`).
+                        let known = self.env.form_reads(n);
+                        let mut reads = known.unwrap_or(state::ALL);
                         // a form that reads the text render mode strokes its
                         // text where it is drawn in a stroking one
                         if reads & state::TR != 0
@@ -1214,11 +1475,14 @@ impl<'a, E: Env> Interp<'a, E> {
                         {
                             reads |= state::STROKE | state::PEN;
                         }
-                        let differs = self.differs() & !self.gs.inherited & reads;
+                        let alphas = state::FILL_ALPHA | state::STROKE_ALPHA;
+                        let differs = self.differs() & !self.gs.inherited & reads & !alphas;
                         let colours = state::FILL | state::STROKE | state::TR;
                         let g = &self.gs;
                         if differs & colours != 0 {
-                            if (differs & state::FILL != 0 && g.fill.n == 0)
+                            // (a pattern fill is not inherited by a FORM: §4.11)
+                            if (differs & state::FILL != 0
+                                && (g.fill.n == 0 || g.fill.space.is_some()))
                                 || (differs & state::STROKE != 0 && g.stroke.n == 0)
                             {
                                 self.unsupported(
@@ -1230,7 +1494,7 @@ impl<'a, E: Env> Interp<'a, E> {
                                 self.page.flags |= flags::FORM_STATE;
                             }
                         }
-                        if differs & !colours != 0 {
+                        if differs & !colours != 0 || !self.takes_alphas(reads) {
                             self.unsupported("a form drawn in a state other than a new page's");
                         }
                         if reads & state::STRICT != 0 {
@@ -1247,8 +1511,25 @@ impl<'a, E: Env> Interp<'a, E> {
                             }
                         }
                         // What it reads of what this form inherits, this
-                        // form reads too.
-                        self.read(reads);
+                        // form reads too; of a form not known yet, once it
+                        // is (`Output::deferred`; STRICT goes through where
+                        // this form passes on colours it inherits, and
+                        // WHOLE_ALPHA where it passes on alphas).
+                        match known {
+                            Some(_) => self.read(reads & !alphas),
+                            None => {
+                                let strict = if self.gs.inherited & colours != 0 {
+                                    state::STRICT
+                                } else {
+                                    0
+                                };
+                                let passed = self.gs.inherited & !alphas;
+                                self.defer(n, passed | self.whole_alpha() | strict);
+                            }
+                        }
+                        // (which the FORM inherits, so the reader is told them)
+                        self.tell_fill_alpha();
+                        self.tell_stroke_alpha();
                         let mi = self.matrix(&m);
                         if !self.forms.contains(&n) {
                             self.forms.push(n);
@@ -1288,6 +1569,8 @@ impl<'a, E: Env> Interp<'a, E> {
                 };
                 match dict {
                     Some(dict) => {
+                        self.read(state::FILL_ALPHA);
+                        self.tell_fill_alpha();
                         let m = self.gs.ctm;
                         let matrix = self.matrix(&m);
                         self.page.items.push(Item::Shading { matrix, dict });
@@ -1317,6 +1600,27 @@ impl<'a, E: Env> Interp<'a, E> {
         }
     }
 
+    /// `gs` sets a luminosity soft mask whose group is object `obj`: a
+    /// SOFT_MASK of the group's FORM under the CTM (spec §4.10). The FORM
+    /// starts from a new page's state, as at `Do`.
+    fn soft_mask(&mut self, obj: u32) {
+        let n = match self.env.soft_mask_form(obj) {
+            Ok(n) => n,
+            Err(why) => return self.unsupported(&why),
+        };
+        // (a group starts with alpha 1, whatever the state: PDF 11.6.6)
+        if !self.draws_form(n, state::FILL_ALPHA | state::STROKE_ALPHA) {
+            return self.unsupported("gs /SMask");
+        }
+        let m = self.gs.ctm;
+        let matrix = self.matrix(&m);
+        if !self.forms.contains(&n) {
+            self.forms.push(n);
+        }
+        self.page.items.push(Item::SoftMask { form: n, matrix });
+        self.gs.soft_mask = true;
+    }
+
     fn font_number(&self, name: &[u8]) -> Option<u32> {
         let rest = name.strip_prefix(b"F")?;
         let prefix = self.env.resname_prefix();
@@ -1330,6 +1634,38 @@ impl<'a, E: Env> Interp<'a, E> {
 
     /// The pen is a new graphics state's (width 1, miter joins, miter limit
     /// 10, no dash) under a CTM without scaling or rotation.
+    /// The pen glyphs are stroked with, in stream space (spec §11.4): the
+    /// line state's width times the scale `s` of a CTM whose linear part is
+    /// a similarity, `s = sqrt(a·a + b·b)` in binary64 (the CTM as the
+    /// viewer reads it); the cap, join and miter limit as they are. Only an
+    /// undashed pen under a scale turned by a multiple of 90° (`[s 0 0 ±s]`,
+    /// `[0 s ±s 0]`) is sent: Core Graphics dashes a PDF's stroked text
+    /// otherwise than a context's (measured: up to 835 px apart), and
+    /// strokes it turned by other angles up to 9 levels apart; those pages
+    /// stay INCOMPLETE.
+    fn glyph_pen(&self) -> Option<Stroke> {
+        if self.plain_pen() {
+            return Some(default_pen());
+        }
+        let g = &self.gs;
+        let [a, b, c, d, _, _] = g.ctm_f;
+        let axes = (b == 0.0 && c == 0.0 && d.abs() == a.abs())
+            || (a == 0.0 && d == 0.0 && c.abs() == b.abs());
+        if !axes || !g.dash.is_empty() {
+            return None;
+        }
+        let s = (a * a + b * b).sqrt();
+        let pen = Stroke {
+            width: g.line_width.viewer_f64() * s,
+            cap: g.cap,
+            join: g.join,
+            miter: g.miter.viewer_f64(),
+            dash: g.dash.iter().map(|x| x.viewer_f64() * s).collect(),
+            phase: g.phase.viewer_f64() * s,
+        };
+        (pen.width.is_finite() && pen.width > 0.0).then_some(pen)
+    }
+
     fn plain_pen(&self) -> bool {
         let g = &self.gs;
         g.line_width == Fx::ONE
@@ -1343,7 +1679,7 @@ impl<'a, E: Env> Interp<'a, E> {
     /// page's (spec §4.3); the CTM, the clip and the font are not among
     /// them. A PDF form inherits the state it is drawn in (`Do`), while a
     /// display-list FORM starts from a new page's.
-    fn differs(&self) -> u16 {
+    fn differs(&self) -> u32 {
         let g = &self.gs;
         let black = Col::black();
         let mut d = 0;
@@ -1361,6 +1697,8 @@ impl<'a, E: Env> Interp<'a, E> {
             (g.tz != Fx::from_int(100), state::TZ),
             (!g.tl.is_zero(), state::TL),
             (!g.ts.is_zero(), state::TS),
+            (g.fill_alpha != 1.0, state::FILL_ALPHA),
+            (g.stroke_alpha != 1.0, state::STROKE_ALPHA),
         ] {
             if differs {
                 d |= bit;
@@ -1372,7 +1710,7 @@ impl<'a, E: Env> Interp<'a, E> {
     /// The fill and the stroke ([`state`] bits) that are black in DeviceRGB
     /// (`0 0 0 rg`, as xcolor's rgb model writes it): drawn the same as a
     /// new page's DeviceGray black.
-    fn rgb_black(&self) -> u16 {
+    fn rgb_black(&self) -> u32 {
         let black = |c: &Col| c.n == 3 && c.v.iter().all(|x| x.is_zero());
         let mut b = 0;
         if black(&self.gs.fill) {
@@ -1384,9 +1722,67 @@ impl<'a, E: Env> Interp<'a, E> {
         b
     }
 
+    /// Form `n`, not known yet, is drawn where this stream has `inherited`
+    /// ([`state`]) from where it is drawn: what `n` reads of those, this
+    /// stream reads too, once `n` is known ([`Output::deferred`]).
+    fn defer(&mut self, n: u32, inherited: u32) {
+        if inherited != 0 && !self.deferred.contains(&(n, inherited)) {
+            self.deferred.push((n, inherited));
+        }
+    }
+
+    /// Form `n` is drawn here as a soft mask's group, which the client
+    /// draws from a new page's state: whether what it reads is as a new
+    /// page has it, apart from `free`, so that the FORM draws as the PDF
+    /// does. What it reads of what this stream inherits, this stream reads
+    /// too; a form not known yet may read anything here, and what it reads
+    /// of the inherited parts is known later ([`Output::deferred`]).
+    fn draws_form(&mut self, n: u32, free: u32) -> bool {
+        let differs = self.differs() & !self.gs.inherited & !free;
+        match self.env.form_reads(n) {
+            Some(reads) => {
+                self.read(reads & !free);
+                self.takes_alphas(reads) && reads & differs == 0
+            }
+            None => {
+                self.defer(n, (self.gs.inherited & !free) | self.whole_alpha());
+                differs == 0
+            }
+        }
+    }
+
+    /// What a form drawn here passes on of `WHOLE_ALPHA`: the alphas this
+    /// stream inherits.
+    fn whole_alpha(&self) -> u32 {
+        if self.gs.inherited & (state::FILL_ALPHA | state::STROKE_ALPHA) != 0 {
+            state::WHOLE_ALPHA
+        } else {
+            0
+        }
+    }
+
+    /// A form drawn here that `reads` paints, with the alphas it inherits,
+    /// what cannot take them item by item (`WHOLE_ALPHA`): whether the
+    /// alphas set here are 1, and this stream reads those it inherits so.
+    fn takes_alphas(&mut self, reads: u32) -> bool {
+        if reads & state::WHOLE_ALPHA == 0 {
+            return true;
+        }
+        self.reads |= self.whole_alpha();
+        let set = !self.gs.inherited;
+        !((set & state::FILL_ALPHA != 0 && self.gs.fill_alpha != 1.0)
+            || (set & state::STROKE_ALPHA != 0 && self.gs.stroke_alpha != 1.0))
+    }
+
     /// The stream paints with `parts` of the state: in a form, those it has
     /// not set come from where it is drawn ([`Output::reads`]).
-    fn read(&mut self, parts: u16) {
+    fn read(&mut self, mut parts: u32) {
+        if parts & state::FILL != 0 {
+            parts |= state::FILL_ALPHA;
+        }
+        if parts & state::STROKE != 0 {
+            parts |= state::STROKE_ALPHA;
+        }
         self.reads |= parts & self.gs.inherited;
     }
 
@@ -1463,13 +1859,25 @@ impl<'a, E: Env> Interp<'a, E> {
                 self.unsupported(&why);
             }
         }
-        // Stroked glyphs (Tr 1, 2) are drawn with the client's pen, which
-        // without LINE_STATE (spec §11.4) is a new graphics state's: width
-        // 1, miter joins, limit 10, no dash, in stream space. Any other pen,
-        // or a CTM that scales or turns it, cannot be expressed.
-        if matches!(self.gs.tr, 1 | 2 | TR_INHERITED) && !bytes.is_empty() && !self.plain_pen() {
-            self.set_span(offs.first().copied().unwrap_or(0));
-            self.unsupported("stroked text with a line state (LINE_STATE)");
+        // Stroked glyphs (Tr 1, 2) are drawn with the client's pen, a new
+        // graphics state's (width 1, miter joins, limit 10, no dash, in
+        // stream space) until a LINE_STATE (spec §11.4) sets another. A pen
+        // under a CTM that is not a similarity cannot be expressed. (In a
+        // FORM that inherits its mode, the pen is told as for a stroking
+        // one: the client strokes with it where it is drawn in one.)
+        if matches!(self.gs.tr, 1 | 2 | TR_INHERITED) && !bytes.is_empty() {
+            match self.glyph_pen() {
+                Some(pen) => {
+                    if pen != self.gs.told_pen {
+                        self.page.items.push(Item::LineState(pen.clone()));
+                        self.gs.told_pen = pen;
+                    }
+                }
+                None => {
+                    self.set_span(offs.first().copied().unwrap_or(0));
+                    self.unsupported("stroked text with a line state (LINE_STATE)");
+                }
+            }
         }
         let fs = self.gs.fs;
         // Nothing in the loop changes the graphics state, the font or the
@@ -1629,7 +2037,7 @@ impl<'a, E: Env> Interp<'a, E> {
         self.set_span(at);
         let ctm = self.gs.ctm;
         let mut done = false;
-        if bits != 0 && clip.is_none() && ctm.is_translation() {
+        if bits != 0 && clip.is_none() && ctm.is_translation() && self.gs.fill.pat.is_none() {
             if let Some(r) = self.as_rule(bits, &fx_path, only_re, &ctm) {
                 match r.0 {
                     RuleKind::Fill => self.tell_fill(),
@@ -1648,7 +2056,7 @@ impl<'a, E: Env> Interp<'a, E> {
         };
         if bits != 0 && !done {
             if bits & (paint::FILL | paint::FILL_EVEN_ODD) != 0 {
-                self.tell_fill();
+                self.tell_fill_as(true);
             }
             let stroke = if bits & paint::STROKE != 0 {
                 self.tell_stroke();
@@ -2293,7 +2701,7 @@ mod tests {
     }
 
     /// An environment that knows what each form reads.
-    struct FormsEnv(HashMap<u32, u16>);
+    struct FormsEnv(HashMap<u32, u32>);
     impl Env for FormsEnv {
         fn width(&mut self, font: u32, code: u8) -> Option<i64> {
             TestEnv.width(font, code)
@@ -2301,15 +2709,89 @@ mod tests {
         fn resname_prefix(&self) -> &[u8] {
             b""
         }
-        fn form_reads(&mut self, form: u32) -> Option<u16> {
+        fn form_reads(&mut self, form: u32) -> Option<u32> {
             self.0.get(&form).copied()
         }
+    }
+
+    /// An environment whose image `/Im1` is an included PDF page that
+    /// fills with the colour it inherits.
+    struct PdfPageEnv;
+    impl Env for PdfPageEnv {
+        fn width(&mut self, font: u32, code: u8) -> Option<i64> {
+            TestEnv.width(font, code)
+        }
+        fn resname_prefix(&self) -> &[u8] {
+            b""
+        }
+        fn image_is_pdf_page(&mut self, image: u32) -> bool {
+            image == 1
+        }
+        fn image_reads(&mut self, image: u32) -> u32 {
+            if image == 1 {
+                state::FILL
+            } else {
+                0
+            }
+        }
+    }
+
+    #[test]
+    fn a_pdf_page_drawn_in_a_colour_it_reads_is_not_the_pdfs() {
+        // An included PDF page is a Form XObject: it takes the state where it
+        // is drawn, while the IMAGE item is drawn from a new page's.
+        let run = |kind: StreamKind, s: &str| {
+            interpret(
+                &mut PdfPageEnv,
+                kind,
+                0,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+        };
+        let flagged =
+            vec!["an included PDF page drawn in a state other than a new page's".to_string()];
+        assert!(run(StreamKind::Page, "/Im1 Do").page.unsupported.is_empty());
+        assert_eq!(
+            run(StreamKind::Page, "1 0 0 rg /Im1 Do").page.unsupported,
+            flagged
+        );
+        // what it does not read may differ; a raster image reads nothing
+        assert!(run(StreamKind::Page, "2 w 0 0 1 RG /Im1 Do")
+            .page
+            .unsupported
+            .is_empty());
+        assert!(run(StreamKind::Page, "1 0 0 rg /Im2 Do")
+            .page
+            .unsupported
+            .is_empty());
+        // xcolor's rgb black (`0 0 0 rg`) draws as a new page's gray black
+        assert!(run(StreamKind::Page, "0 0 0 rg /Im1 Do")
+            .page
+            .unsupported
+            .is_empty());
+        // in a form, what the page reads the form reads (a colour strictly:
+        // the IMAGE starts black, a FORM's inherited colour does not reach
+        // it), and the fill alpha the image is painted with
+        assert_eq!(
+            run(StreamKind::Form, "/Im1 Do").reads,
+            state::FILL | state::FILL_ALPHA | state::STRICT
+        );
+        assert_eq!(
+            run(StreamKind::Form, "0 g /Im1 Do").reads,
+            state::FILL_ALPHA
+        );
     }
 
     #[test]
     fn a_form_reads_what_it_paints_with_before_setting_it() {
         // A PDF form takes from where it is drawn the parts of the state it
-        // has not set; `reads` says which of them it paints with.
+        // has not set; `reads` says which of them it paints with (here
+        // without the alphas, which go with the colours:
+        // `an_ext_gstate_sets_the_alphas_it_names`).
+        let alpha = state::FILL_ALPHA | state::STROKE_ALPHA;
         let reads = |s: &str, env: &mut FormsEnv| {
             interpret(
                 env,
@@ -2321,6 +2803,7 @@ mod tests {
                 &[],
             )
             .reads
+                & !alpha
         };
         let mut none = FormsEnv(HashMap::new());
         let pen = state::PEN;
@@ -2351,14 +2834,44 @@ mod tests {
             ("0 Tc 0 Tw 100 Tz 0 Ts 0 Tr 0 g BT /F1 10 Tf (o) Tj ET", 0),
             ("/Sh sh", 0),
             ("/Im3 Do", 0),
-            // A form not known yet may read anything it inherits.
-            ("/Fm2 Do", state::ALL),
-            (
-                "0 g 0 G /Fm2 Do",
-                state::ALL & !(state::FILL | state::STROKE),
-            ),
         ] {
             assert_eq!(reads(s, &mut none), want, "{s}");
+        }
+        // A form not known yet (pdfTeX writes a nested form after the one
+        // that draws it) may read anything it inherits: what it reads of
+        // that is known later (`Output::deferred`). Passing on a colour or
+        // the mode it inherits, it passes on STRICT too (the nested form may
+        // draw an included PDF page in them). (Not the alphas: a FORM
+        // inherits them, as the PDF's form does; but whether it paints what
+        // cannot take them item by item, `WHOLE_ALPHA`.)
+        for (s, inherited) in [
+            (
+                "/Fm2 Do",
+                state::ALL & !alpha | state::WHOLE_ALPHA | state::STRICT,
+            ),
+            (
+                "0 g 0 G /Fm2 Do",
+                state::ALL & !(state::FILL | state::STROKE | alpha)
+                    | state::WHOLE_ALPHA
+                    | state::STRICT,
+            ),
+            (
+                "0 g 0 G 0 Tr /Fm2 Do",
+                state::ALL & !(state::FILL | state::STROKE | state::TR | alpha)
+                    | state::WHOLE_ALPHA,
+            ),
+        ] {
+            let out = interpret(
+                &mut none,
+                StreamKind::Form,
+                1,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            );
+            assert_eq!(out.reads, 0, "{s}");
+            assert_eq!(out.deferred, vec![(2, inherited)], "{s}");
         }
         // A known form's reads pass through what this one inherits.
         let mut known = FormsEnv(HashMap::from([(2, state::FILL | state::WIDTH)]));
@@ -2497,6 +3010,289 @@ mod tests {
     }
 
     #[test]
+    fn an_ext_gstate_sets_the_alphas_it_names() {
+        // `gs`: the ExtGState's `ca`/`CA` (`Env::ext_gstate`) reach the
+        // client as FILL_ALPHA/STROKE_ALPHA before what paints with them,
+        // scoped by q/Q; one the engine cannot give is its reason.
+        struct GsEnv;
+        impl Env for GsEnv {
+            fn width(&mut self, _font: u32, _code: u8) -> Option<i64> {
+                Some(5000)
+            }
+            fn resname_prefix(&self) -> &[u8] {
+                b""
+            }
+            fn ext_gstate(&mut self, name: &[u8]) -> Result<ExtG, String> {
+                match name {
+                    b"a" => Ok(ExtG {
+                        fill_alpha: Some(0.5),
+                        ..ExtG::default()
+                    }),
+                    b"b" => Ok(ExtG {
+                        stroke_alpha: Some(0.25),
+                        ..ExtG::default()
+                    }),
+                    b"one" => Ok(ExtG {
+                        fill_alpha: Some(1.0),
+                        ..ExtG::default()
+                    }),
+                    _ => Err("gs /SMask".into()),
+                }
+            }
+            fn form_reads(&mut self, _form: u32) -> Option<u32> {
+                Some(state::FILL | state::FILL_ALPHA)
+            }
+        }
+        let out = interpret(
+            &mut GsEnv,
+            StreamKind::Page,
+            0,
+            b"q /a gs /b gs 0 0 5 5 re f 0 0 m 5 5 l S Q 0 0 5 5 re f /m gs",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        let alpha: Vec<&Item> = out
+            .page
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i,
+                    Item::FillAlpha(_) | Item::StrokeAlpha(_) | Item::Save | Item::Restore
+                )
+            })
+            .collect();
+        assert_eq!(
+            alpha,
+            vec![
+                &Item::Save,
+                &Item::FillAlpha(0.5),
+                &Item::StrokeAlpha(0.25),
+                &Item::Restore
+            ]
+        );
+        assert_eq!(out.page.unsupported, vec!["gs /SMask".to_string()]);
+        // A form reads the alpha of where it is drawn when it paints.
+        let form = interpret(
+            &mut GsEnv,
+            StreamKind::Form,
+            1,
+            b"1 0 0 rg 0 0 5 5 re f",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        assert_eq!(form.reads & state::FILL_ALPHA, state::FILL_ALPHA);
+        let set = interpret(
+            &mut GsEnv,
+            StreamKind::Form,
+            1,
+            b"/a gs 0 0 5 5 re f",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        assert_eq!(set.reads & state::FILL_ALPHA, 0);
+        // A FORM inherits the alphas where it is drawn (spec §4.9): one that
+        // paints with them tells none, one that sets one tells it, even 1.
+        let fills = |s: &[u8]| -> Vec<Item> {
+            interpret(
+                &mut GsEnv,
+                StreamKind::Form,
+                1,
+                s,
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+            .page
+            .items
+            .into_iter()
+            .filter(|i| matches!(i, Item::FillAlpha(_) | Item::StrokeAlpha(_)))
+            .collect()
+        };
+        assert_eq!(fills(b"0 0 5 5 re f 0 0 m 5 5 l S"), vec![]);
+        assert_eq!(fills(b"/a gs 0 0 5 5 re f"), vec![Item::FillAlpha(0.5)]);
+        assert_eq!(fills(b"/one gs 0 0 5 5 re f"), vec![Item::FillAlpha(1.0)]);
+        assert_eq!(fills(b"q /a gs Q 0 0 5 5 re f"), vec![]);
+        // ... so a form drawn under an alpha is drawn as the PDF draws it.
+        let page = interpret(
+            &mut GsEnv,
+            StreamKind::Page,
+            0,
+            b"/a gs /Fm2 Do",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        assert!(
+            page.page.unsupported.is_empty(),
+            "{:?}",
+            page.page.unsupported
+        );
+        // (the reader is told the alpha the FORM inherits)
+        assert!(page.page.items.contains(&Item::FillAlpha(0.5)));
+    }
+
+    #[test]
+    fn a_luminosity_soft_mask_is_its_group_form() {
+        // `gs` with `/SMask << /S /Luminosity /G n 0 R >>`: a SOFT_MASK of
+        // the form that object n is, under the CTM (spec §4.10); one whose
+        // group the engine does not know, or set again, is UNSUPPORTED.
+        struct SmEnv;
+        impl Env for SmEnv {
+            fn width(&mut self, _font: u32, _code: u8) -> Option<i64> {
+                Some(5000)
+            }
+            fn resname_prefix(&self) -> &[u8] {
+                b""
+            }
+            fn ext_gstate(&mut self, name: &[u8]) -> Result<ExtG, String> {
+                let obj = match name {
+                    b"m" => 12,
+                    b"none" => {
+                        return Ok(ExtG {
+                            soft_mask: Some(None),
+                            ..ExtG::default()
+                        })
+                    }
+                    _ => 99,
+                };
+                Ok(ExtG {
+                    soft_mask: Some(Some(obj)),
+                    ..ExtG::default()
+                })
+            }
+            fn soft_mask_form(&mut self, obj: u32) -> Result<u32, String> {
+                if obj == 12 {
+                    Ok(3)
+                } else {
+                    Err("gs /SMask".into())
+                }
+            }
+            fn form_reads(&mut self, _form: u32) -> Option<u32> {
+                Some(state::FILL_ALPHA)
+            }
+        }
+        let out = interpret(
+            &mut SmEnv,
+            StreamKind::Page,
+            0,
+            b"q 2 0 0 2 5 6 cm /m gs 0 0 5 5 re f Q q /none gs /x gs Q q /m gs /none gs Q",
+            fx("20"),
+            Mat::IDENTITY,
+            &[],
+        );
+        let masks: Vec<&Item> = out
+            .page
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::SoftMask { .. }))
+            .collect();
+        assert_eq!(masks.len(), 2);
+        let Item::SoftMask { form, matrix } = masks[0] else {
+            unreachable!()
+        };
+        assert_eq!(*form, 3);
+        assert_eq!(
+            out.page.matrices[*matrix as usize - 1],
+            [2.0, 0.0, 0.0, 2.0, 5.0, 6.0]
+        );
+        assert_eq!(out.forms, vec![3]);
+        assert_eq!(
+            out.page.unsupported,
+            vec!["gs /SMask".to_string(), "gs /SMask /None".to_string()]
+        );
+    }
+
+    #[test]
+    fn an_included_pdf_page_without_a_group_under_an_alpha_is_incomplete() {
+        // pdfTeX includes a PDF page as a Form XObject. With a /Group
+        // (graphicx gives every PDF one) it is composited, then painted
+        // with `ca`: the client's layer. Without one, each of its objects is
+        // painted with `ca` or `CA` (Core Graphics' rendering of the PDF);
+        // the client's drawPDFPage paints the page whole, 1177-2354 px off
+        // at 2 px/pt (review of #2634), so the page is INCOMPLETE.
+        struct ImEnv;
+        impl Env for ImEnv {
+            fn width(&mut self, _font: u32, _code: u8) -> Option<i64> {
+                Some(5000)
+            }
+            fn resname_prefix(&self) -> &[u8] {
+                b""
+            }
+            fn ext_gstate(&mut self, name: &[u8]) -> Result<ExtG, String> {
+                Ok(match name {
+                    b"a" => ExtG {
+                        fill_alpha: Some(0.5),
+                        ..ExtG::default()
+                    },
+                    _ => ExtG {
+                        stroke_alpha: Some(0.3),
+                        ..ExtG::default()
+                    },
+                })
+            }
+            fn image_group(&mut self, image: u32) -> Option<bool> {
+                match image {
+                    1 => Some(true),
+                    2 => Some(false),
+                    _ => None,
+                }
+            }
+            fn form_reads(&mut self, form: u32) -> Option<u32> {
+                (form == 5).then_some(state::WHOLE_ALPHA | state::FILL_ALPHA | state::STROKE_ALPHA)
+            }
+        }
+        let run = |kind: StreamKind, s: &str| {
+            interpret(
+                &mut ImEnv,
+                kind,
+                1,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+        };
+        for (s, incomplete) in [
+            ("/a gs /Im1 Do", false),
+            ("/b gs /Im1 Do", false),
+            ("/a gs /Im3 Do", false),
+            ("/Im2 Do", false),
+            ("/a gs /Im2 Do", true),
+            ("/b gs /Im2 Do", true),
+        ] {
+            let out = run(StreamKind::Page, s);
+            assert_eq!(!out.page.unsupported.is_empty(), incomplete, "{s}");
+        }
+        // In a form, the page without a group reads both alphas.
+        let both = state::FILL_ALPHA | state::STROKE_ALPHA;
+        assert_eq!(run(StreamKind::Form, "/Im2 Do").reads & both, both);
+        assert_eq!(
+            run(StreamKind::Form, "/Im1 Do").reads & both,
+            state::FILL_ALPHA
+        );
+        // A FORM takes the alphas where it is drawn item by item (§4.9): a
+        // form that draws such a page with an alpha it inherits says so
+        // (`WHOLE_ALPHA`), and is UNSUPPORTED under an alpha, as the page.
+        let whole = |out: &Output| out.reads & state::WHOLE_ALPHA != 0;
+        assert!(whole(&run(StreamKind::Form, "/Im2 Do")));
+        assert!(!whole(&run(StreamKind::Form, "/Im1 Do")));
+        assert!(!whole(&run(StreamKind::Form, "/a gs /b gs /Im2 Do")));
+        for (s, incomplete) in [
+            ("/Fm5 Do", false),
+            ("/a gs /Fm5 Do", true),
+            ("/b gs /Fm5 Do", true),
+        ] {
+            let out = run(StreamKind::Page, s);
+            assert_eq!(!out.page.unsupported.is_empty(), incomplete, "{s}");
+        }
+        assert!(whole(&run(StreamKind::Form, "/Fm5 Do")));
+    }
+
+    #[test]
     fn stroked_text_with_a_pen_is_incomplete() {
         // The pdfrender package's \pdfliteral{1 Tr 0.3 w}: the client
         // strokes with a new graphics state's pen (no LINE_STATE, §11.4).
@@ -2518,13 +3314,25 @@ mod tests {
         ] {
             assert!(text(pre).is_empty(), "{pre}");
         }
+        // Another undashed pen, or one an unturned scale scales, is a
+        // LINE_STATE in stream space (§11.4); dashes, a turn or any other
+        // CTM are not sent.
         for pre in [
             "1 Tr 0.3 w",
             "2 Tr 1.5 w",
             "1 Tr 1 j",
             "1 Tr 2 M",
-            "1 Tr [2 1] 0 d",
             "2 0 0 2 0 0 cm 1 Tr",
+            "2 0 0 -2 0 0 cm 1 Tr",
+            "0 -1 1 0 0 0 cm 1 Tr 1.99252 w",
+        ] {
+            assert!(text(pre).is_empty(), "{pre}");
+        }
+        for pre in [
+            "2 0 0 1 0 0 cm 1 Tr",
+            "1 0 0.5 1 0 0 cm 2 Tr",
+            "1 Tr 0 w",
+            "1 Tr [2 1] 0 d",
             "1 Tr 0.866 0.5 -0.5 0.866 0 0 cm",
         ] {
             assert_eq!(
@@ -2533,6 +3341,88 @@ mod tests {
                 "{pre}"
             );
         }
+    }
+
+    #[test]
+    fn stroked_glyphs_get_their_pen_in_stream_space() {
+        // bookcover's title: `q 1 j 1 J 1 Tr 1.99252 w` under a scale.
+        let items = |s: &str| {
+            interpret(
+                &mut TestEnv,
+                StreamKind::Page,
+                0,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+            .page
+            .items
+        };
+        let pens = |s: &str| -> Vec<Stroke> {
+            items(s)
+                .into_iter()
+                .filter_map(|i| match i {
+                    Item::LineState(p) => Some(p),
+                    _ => None,
+                })
+                .collect()
+        };
+        let s = 2.04861f64;
+        let got = pens(
+            "2.04861 0 0 2.04861 0 0 cm q 1 j 1 J 1 Tr 1.99252 w BT /F1 10 Tf 0 0 Td (o) Tj ET Q",
+        );
+        assert_eq!(
+            got,
+            vec![Stroke {
+                width: 1.99252 * s,
+                cap: 1,
+                join: 1,
+                miter: 10.0,
+                dash: vec![],
+                phase: 0.0,
+            }]
+        );
+        // Told once; back to the plain pen after RESTORE needs nothing,
+        // a plain pen after another needs it said again.
+        let got =
+            pens("1 Tr 2 w BT /F1 10 Tf 0 0 Td (o) Tj (o) Tj ET 1 w BT /F1 10 Tf 0 0 Td (o) Tj ET");
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1].width, 1.0);
+        let got =
+            pens("q 1 Tr 2 w BT /F1 10 Tf 0 0 Td (o) Tj ET Q 1 Tr BT /F1 10 Tf 0 0 Td (o) Tj ET");
+        assert_eq!(got.len(), 1);
+        // Filled glyphs need no pen.
+        assert!(pens("2 w BT /F1 10 Tf 0 0 Td (o) Tj ET").is_empty());
+        // A FORM that inherits its render mode (form-state, §4.3) tells its
+        // own pen: the client strokes with it where the form is drawn in a
+        // stroking mode, and fills, as the PDF does, where it is not.
+        let form = |s: &str| {
+            interpret(
+                &mut TestEnv,
+                StreamKind::Form,
+                0,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+        };
+        let out = form("2 w BT /F1 10 Tf 0 0 Td (o) Tj ET");
+        assert!(
+            out.page.unsupported.is_empty(),
+            "{:?}",
+            out.page.unsupported
+        );
+        assert!(out
+            .page
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::LineState(p) if p.width == 2.0)));
+        assert!(!form("[2 1] 0 d BT /F1 10 Tf 0 0 Td (o) Tj ET")
+            .page
+            .unsupported
+            .is_empty());
     }
 
     #[test]
@@ -2587,6 +3477,98 @@ mod tests {
             items(b"1 0 0 rg 0 0 1 put 0 0 5 5 re f"),
             items(b"1 0 0 rg 0 0 5 5 re f")
         );
+    }
+
+    #[test]
+    fn a_fill_in_a_pattern_is_a_fill_pattern() {
+        // pgf's `pattern=...`: `/pgfprgb cs r g b /pgfpat3 scn`, the space
+        // `[/Pattern /DeviceRGB]` and the pattern a tiling `\pdfobj stream`
+        // (beautybook's page backgrounds).
+        struct PatEnv;
+        impl Env for PatEnv {
+            fn width(&mut self, font: u32, code: u8) -> Option<i64> {
+                TestEnv.width(font, code)
+            }
+            fn resname_prefix(&self) -> &[u8] {
+                b""
+            }
+            fn pattern_space(&mut self, name: &[u8]) -> Option<u8> {
+                (name == b"pgfprgb").then_some(3)
+            }
+            fn pattern(&mut self, name: &[u8]) -> Result<Arc<Pattern>, String> {
+                if name == b"pgfpat3" {
+                    Ok(Arc::new(Pattern {
+                        dict: b"<< /PatternType 1 >>".to_vec(),
+                        content: b"0 0 1 1 re f".to_vec(),
+                    }))
+                } else {
+                    Err("fill colour space".into())
+                }
+            }
+        }
+        let run = |s: &str| {
+            interpret(
+                &mut PatEnv,
+                StreamKind::Page,
+                0,
+                s.as_bytes(),
+                fx("20"),
+                Mat::IDENTITY,
+                &[],
+            )
+        };
+        let out = run("/pgfprgb cs 0.5 0.25 1 /pgfpat3 scn 0 0 m 5 0 l 5 5 l h f 0 0 5 5 re f");
+        assert!(
+            out.page.unsupported.is_empty(),
+            "{:?}",
+            out.page.unsupported
+        );
+        let pat = Item::FillPattern {
+            dict: b"<< /PatternType 1 >>".to_vec(),
+            content: b"0 0 1 1 re f".to_vec(),
+            color: vec![0.5, 0.25, 1.0],
+        };
+        assert_eq!(out.page.items.iter().filter(|i| **i == pat).count(), 1);
+        // the rectangle stays a PATH (a RULE has no pattern)
+        assert_eq!(
+            out.page
+                .items
+                .iter()
+                .filter(|i| matches!(i, Item::Path(_)))
+                .count(),
+            2
+        );
+        assert!(!out
+            .page
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Rule { .. })));
+        // A coloured pattern (`/Pattern cs /P scn`) carries no colour.
+        let out = run("/Pattern cs /pgfpat3 scn 0 0 5 5 re f");
+        assert!(out.page.unsupported.is_empty());
+        assert!(out
+            .page
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::FillPattern { color, .. } if color.is_empty())));
+        // A pattern v3 does not carry, a glyph or a rule in one, a stroke
+        // in a pattern space: as before.
+        for s in [
+            "/pgfprgb cs 0.5 0.25 1 /other scn 0 0 5 5 re f",
+            "/pgfprgb cs 0.5 0.25 1 /pgfpat3 scn BT /F1 10 Tf 1 1 Td (o) Tj ET",
+            "/pgfprgb CS 0.5 0.25 1 /pgfpat3 SCN 0 0 m 5 5 l S",
+            "/pgfprgb cs 0.5 /pgfpat3 scn 0 0 5 5 re f",
+        ] {
+            assert!(!run(s).page.unsupported.is_empty(), "{s}");
+        }
+        // Back to a device colour: a plain fill again.
+        let out = run("/pgfprgb cs 0.5 0.25 1 /pgfpat3 scn 0 0 5 5 re f 1 0 0 rg 0 0 5 5 re f");
+        assert!(out.page.unsupported.is_empty());
+        assert!(out
+            .page
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::FillColor(_))));
     }
 
     #[test]

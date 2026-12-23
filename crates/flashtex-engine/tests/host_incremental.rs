@@ -3774,6 +3774,201 @@ fn a_pdf_image_box_is_sent_in_bp() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// pgf's `transparency group` is a form whose `\pdfxform attr` gives it
+/// `/Group << /S /Transparency ... >>`: PDF composites it, then paints it
+/// with the opacity where it is drawn, so its FORM says it is a group
+/// (spec §4.9's GROUP flag; the client paints it so) and the page that
+/// draws it under the opacity is complete; a form without the attr is no
+/// group (review of #2636).
+#[test]
+fn a_pgf_transparency_group_is_a_group_form() {
+    use flashtex_display_list::page::flags;
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-tgroup");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    std::fs::write(
+        proj.join(main),
+        "\\documentclass{article}\n\\usepackage{tikz}\n\\begin{document}\n\
+         \\begin{tikzpicture}\\begin{scope}[transparency group, opacity=0.5]\n\
+         \\fill[red] (0,0) rectangle (2,2); \\fill[blue] (1,1) rectangle (3,3);\n\
+         \\end{scope}\\end{tikzpicture}\n\
+         \\setbox0\\hbox{x}\\immediate\\pdfxform0 \\pdfrefxform\\pdflastxform\n\
+         \\end{document}\n",
+    )
+    .unwrap();
+    let host = start_host("tgroup");
+    let mut c =
+        Client::connect_accepting(&host.1, &[flashtex_display_list::accept::ALPHA]).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let p = &view.pages[&0];
+    assert!(p.unsupported.is_empty(), "{:?}", p.unsupported);
+    let groups: Vec<bool> = view
+        .forms
+        .values()
+        .map(|f| f.flags & flags::GROUP != 0)
+        .collect();
+    assert!(
+        groups.contains(&true) && groups.contains(&false),
+        "{groups:?}"
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// An ExtGState in an object (`\pdfobj`) written at the end of the
+/// document, after the pages whose `gs` names it, as pgf writes its own:
+/// an edit that resumes the compile past page 1 keeps page 1 (it is not
+/// shipped again), and when the object is written with other bytes page 1
+/// must follow them, as a scratch compile of the edited document draws it
+/// (review of #2634: every restore dropped the streams waiting for the
+/// object, and a stream that had read it was never built again).
+#[test]
+fn a_kept_page_follows_its_ext_gstate_object_written_again() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-gsobj");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let doc = |alpha: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\pdfobj reserveobjnum \\edef\\gsobj{{\\the\\pdflastobj}}\n\
+             \\edef\\x{{\\noexpand\\pdfpageresources{{/ExtGState \\gsobj\\space 0 R}}}}\\x\n\
+             \\AtEndDocument{{\\immediate\\pdfobj useobjnum \\gsobj{{<< /a << /ca \\myalpha >> >>}}}}\n\
+             \\begin{{document}}\n\
+             \\pdfliteral{{/a gs 1 0 0 rg 0 0 50 50 re f}}Page one.\n\
+             \\newpage\n\
+             Page two.\n\
+             \\newpage\n\
+             \\gdef\\myalpha{{{alpha}}}Page three.\n\
+             \\end{{document}}\n"
+        )
+    };
+    let fill_alpha = |p: &Page| -> Vec<f64> {
+        p.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::FillAlpha(a) => Some(*a),
+                _ => None,
+            })
+            .collect()
+    };
+    std::fs::write(proj.join(main), doc("0.2")).unwrap();
+    let host = start_host("gsobj");
+    let mut c =
+        Client::connect_accepting(&host.1, &[flashtex_display_list::accept::ALPHA]).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    assert_eq!(
+        fill_alpha(&view.pages[&0]),
+        vec![0.2],
+        "{:?}",
+        view.pages[&0].unsupported
+    );
+    std::fs::write(proj.join(main), doc("0.9")).unwrap();
+    let o = compile(&mut c, &mut view, &req(2, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    assert_eq!(o.done.str_field("mode"), Some("incremental"), "{}", o.done);
+    // (page 2 kept too: the run resumed past page 1; page 1 arrives again
+    // only as the object is written)
+    assert!(
+        !o.order.contains(&1),
+        "page 2 was shipped again: {:?}",
+        o.order
+    );
+    let p = &view.pages[&0];
+    assert!(p.unsupported.is_empty(), "{:?}", p.unsupported);
+    assert_eq!(
+        fill_alpha(p),
+        vec![0.9],
+        "page 1 kept the object's old bytes"
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Protocol §5.2's `group`: graphicx gives every included PDF a
+/// transparency group through `\pdfximage attr{/Group ...}`, which the
+/// preview paints as a layer; a bare `\pdfximage` has none. pdfTeX frees
+/// the attr once the XObject is written (with the first page that draws
+/// it), so a page typeset later, here after an edit resumes the compile
+/// past that page, must still send the group (a key without it would also
+/// be a new key for the same image).
+#[test]
+fn a_pdf_image_is_a_transparency_group_when_its_attr_gives_one() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-pdfgroup");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/images/pdf-hand.pdf"),
+        proj.join("hand.pdf"),
+    )
+    .unwrap();
+    let main = "main.tex";
+    let doc = |text: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{graphicx}}\n\\begin{{document}}\n\
+             \\includegraphics{{hand}}\n\\newpage\n\
+             \\pdfximage{{hand.pdf}}\\pdfrefximage\\pdflastximage\n\\newpage\n\
+             \\includegraphics{{hand}} {text}\n\\end{{document}}\n"
+        )
+    };
+    std::fs::write(proj.join(main), doc("One.")).unwrap();
+    let host = start_host("pdfgroup");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{:?}", o.done);
+    std::fs::write(proj.join(main), doc("Two.")).unwrap();
+    let o = compile(&mut c, &mut view, &req(2, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{:?}", o.done);
+    // graphicx's image is `/Im1`, the bare one `/Im2`
+    let groups = |id: i64| -> Vec<Option<bool>> {
+        view.images
+            .iter()
+            .filter(|m| matches!(m.get("id"), Some(Json::Int(i)) if *i == id))
+            .map(|m| match m.get("group") {
+                Some(Json::Bool(b)) => Some(*b),
+                _ => None,
+            })
+            .collect()
+    };
+    let (g1, g2) = (groups(1), groups(2));
+    assert!(
+        !g1.is_empty() && g1.iter().all(|g| *g == Some(true)),
+        "/Im1: {g1:?} in {:?}",
+        view.images
+    );
+    assert!(
+        !g2.is_empty() && g2.iter().all(|g| g.is_none()),
+        "/Im2: {g2:?} in {:?}",
+        view.images
+    );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// An image rewritten in place with other bytes of the same size and its
 /// old modification time put back (`cp -p`, an archive unpacked over it):
 /// its path, size, mtime and inode are the same, and only the status-change

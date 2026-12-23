@@ -1095,7 +1095,8 @@ final class EngineV3PagesView: NSView {
         guard depth < 8 else { return [] }
         var out: [UInt8] = []
         for it in page.page.items {
-            guard case .form(let id, _) = it else { continue }
+            let id: UInt32
+            switch it { case .form(let f, _), .softMask(let f, _): id = f; default: continue }
             withUnsafeBytes(of: id) { out.append(contentsOf: $0) }
             if let f = forms[id] { out += f.page.hash + formKey(f, forms, depth: depth + 1) } else { out.append(0) }
         }
@@ -1335,7 +1336,7 @@ final class EngineV3PagesView: NSView {
         guard let session else { return }
         // (a page holding an older run's forms does not draw this one)
         for (i, _) in pageViews where !session.holdsForms(page: i) {
-            if session.pages[i]?.page.items.contains(where: { if case .form(let f, _) = $0 { f == id } else { false } }) == true {
+            if session.pages[i]?.page.items.contains(where: { switch $0 { case .form(let f, _), .softMask(let f, _): f == id; default: false } }) == true {
                 raster(i, compileID: nil)
             }
         }
