@@ -12,6 +12,7 @@ the head named below. Re-check the code after they land.
 | Not re-testing while the object stream is being filled | #2850 | open | `8ee0ac7564` |
 | Going on from the old run's checkpoint inside `\end{document}` | #2859 | open, stacked on #2715 | `9f83f327ad` |
 | Tests that assert a restart path run without timed checkpoints | #2866 | merged (`441056730d`) | — |
+| The shipping's glue pointer `g` is dead (§5, added 2026-12-23) | branch `claude/converge-page-breaks` | not merged | — |
 
 The terms (checkpoint, old and new run, convergence test, jump, barrier, read journal) are
 defined in [SHELL-COMMANDS.md §1](SHELL-COMMANDS.md#1-terms). One more:
@@ -266,3 +267,44 @@ plain CPU contention the old test failed 1 of 25 and the new one passed 25 of 25
 Tests written later can miss the rule. The symptom is a path assertion (`revalidated`,
 `restart_pages`, `restart_mid_page`, `pass_modes`) that fails only on loaded runners while
 every output comparison passes.
+
+## 5. The shipping's glue pointer `g` (branch `claude/converge-page-breaks`, 2026-12-23)
+
+### What was wrong (#2834)
+
+An edit that moves page breaks (a `\vspace`, a framed theorem that splits on another page)
+leaves the two runs' memory allocated differently on the pages after it. Their states are then
+equal only up to addresses, which the structural comparison allows. One pointer is compared as
+a plain word: pdfTeX's global `g` (pdftex.web §620, "current glue specification"). Each page
+leaves the last glue spec it shipped there, already freed. A LaTeX page often ends with the
+interline glue before an empty footer, a spec allocated for that page, so after a reflow `g`
+differs at most later tests. On the synthetic book of OBJ-RENUMBER.md §8 it was the first
+difference at every test from page 40 on; on the same book with `\fbox` frames instead of TikZ
+(no picture counter), the edit converged at page 58 with the rule and at 68 without it, and an
+edit-and-revert on a 76-page version converged at pages 48 and 64 with it and never without it
+(measured; the 76-page runs with untimed checkpoints).
+
+### The rule (`incr::dead_word`)
+
+`g` is a dead word. pdftex.web sets it from the glue node being shipped before every read, in
+the same node's case: `round_glue` in `hlist_out`, `pdf_hlist_out` and `reverse` (then "Handle
+a glue node for mixed direction typesetting", which reads it), and "Move down without
+outputting leaders" in `vlist_out`, `pdf_vlist_out` and `get_vpos`. A scan of the generated
+code finds no other read of the global, and in each of those procedures the first use is the
+assignment. Checkpoints are taken only at `big_switch` (changes/checkpoint.ch), and a shipping
+runs to its end inside the one command that called `ship_out`, so at a checkpoint no case that
+reads `g` is under way.
+
+### Its test
+
+`the_last_glue_spec_shipped_does_not_hold_convergence_back` (tests/incremental.rs): each
+page's footer ends in `\hskip\myskip`, so `g` holds that register's spec, and the edit sets the
+register again to the same value on page 3, a new spec at another address. The edit and its
+revert converge at page 4; without the rule every test fails on `g` and neither converges. Each
+compile is compared with scratch runs.
+
+### Known gaps
+
+The other scratch globals of §620 (`c`, `f`, `rule_ht`, `rule_dp`, `rule_wd`, `lq`, `lr`) are
+values, not addresses, and are equal once the pages are; they are still compared. XeTeX's
+convergence test (crates/flashtex-xetex) was not changed.
