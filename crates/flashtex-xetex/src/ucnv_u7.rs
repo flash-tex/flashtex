@@ -5,7 +5,7 @@
 //! with `flush` set and the substitute callback. Both converters' static
 //! data have no `subChar1`, so every error is one U+FFFD.
 
-use crate::ucnv::Pivot;
+use crate::ucnv::{to_unicode_with_callback, Pivot, Stateful, Step};
 
 /// `fromBase64`: -1 for a legal character that is not base64 (CR, LF and
 /// TAB among the C0 controls), -2 for the minus sign, -3 for an illegal
@@ -64,14 +64,6 @@ impl State {
             byte_index: 0,
         }
     }
-}
-
-/// What a converter's `toUnicode` returns: success, or an error that the
-/// callback handles over the converter's `toULength` bytes.
-#[derive(PartialEq, Eq)]
-enum Step {
-    Ok,
-    Error,
 }
 
 /// `_UTF7ToUnicodeWithOffsets` over `src[*s..]` (the target never fills:
@@ -348,45 +340,42 @@ fn imap_step(st: &mut State, src: &[u8], s: &mut usize, p: &mut Pivot) -> Step {
     err
 }
 
-/// `_toUnicodeWithCallback` over a whole line with `flush`, for a
-/// converter with no m:n replay, the substitute callback writing one
-/// U+FFFD per error (`subChar1` is 0); then the converter is reset.
-fn drive(step: fn(&mut State, &[u8], &mut usize, &mut Pivot) -> Step, src: &[u8], p: &mut Pivot) {
-    let mut st = State::reset();
-    let mut s = 0;
-    loop {
-        let mut err = step(&mut st, src, &mut s, p);
-        let saw_end = err == Step::Ok && s == src.len() && st.byte_index == 0;
-        loop {
-            if err == Step::Ok {
-                if s < src.len() {
-                    break;
-                } else if st.byte_index == 0 {
-                    if !saw_end {
-                        break;
-                    }
-                    return;
-                }
-                // else the line ends inside a sequence:
-                // U_TRUNCATED_CHAR_FOUND, to the callback
-            }
-            // the callback: `toULength` is cleared, the substitute written
-            let len = st.byte_index;
-            st.byte_index = 0;
-            p.sub(len);
-            err = Step::Ok;
+/// The converter: its state and which of the two it is.
+struct Utf7 {
+    st: State,
+    imap: bool,
+}
+
+impl Stateful for Utf7 {
+    fn step(&mut self, src: &[u8], s: &mut usize, p: &mut Pivot) -> Step {
+        if self.imap {
+            imap_step(&mut self.st, src, s, p)
+        } else {
+            utf7_step(&mut self.st, src, s, p)
         }
+    }
+
+    fn to_u_length(&mut self) -> &mut usize {
+        &mut self.st.byte_index
     }
 }
 
 /// UTF-7 (`version` 0 or 1: they differ from Unicode only) to Unicode.
 pub(crate) fn utf7_to_u(src: &[u8], p: &mut Pivot) {
-    drive(utf7_step, src, p);
+    let mut c = Utf7 {
+        st: State::reset(),
+        imap: false,
+    };
+    to_unicode_with_callback(&mut c, src, p);
 }
 
 /// IMAP-mailbox-name to Unicode.
 pub(crate) fn imap_to_u(src: &[u8], p: &mut Pivot) {
-    drive(imap_step, src, p);
+    let mut c = Utf7 {
+        st: State::reset(),
+        imap: true,
+    };
+    to_unicode_with_callback(&mut c, src, p);
 }
 
 #[cfg(test)]

@@ -96,7 +96,7 @@ fn single_byte_converters_read_as_tex_live() {
 
 #[test]
 fn multi_byte_converters_read_as_tex_live() {
-    check(&["mbcs"]);
+    check(&["mbcs", "hz"]);
 }
 
 #[test]

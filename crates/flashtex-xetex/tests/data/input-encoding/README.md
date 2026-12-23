@@ -37,3 +37,9 @@ line on (TeX Live names the file `./p.tex`, the port's `cwd` resolver
   ending in Unicode mode, aliases, `version=1` and a `version=2` that ICU
   refuses), then a document line in UTF-7 that switches with
   `\XeTeXinputencoding` and ends the run in UTF-7 (`+AFw-end`).
+- `hz` (made with TeX Live 2026's xetex on Linux x86_64, ICU 78.2,
+  2026-12-23): ICU's HZ converter (and its alias `HZ-GB-2312`) through
+  `\XeTeXdefaultencoding`: `~~`, `~{`/`~}` segments with GB 2312 pairs
+  read through GBK (user-defined rows included), empty segments, bad
+  escapes, lead and trail bytes out of range, a lead byte or `~` left at a
+  line's end, then a document line in HZ.
