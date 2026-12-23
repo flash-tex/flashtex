@@ -258,6 +258,7 @@ impl Globals {
         if append_nl {
             self.print_ln();
         }
+        self.dg_warning();
         if (self.history == spotless) {
             self.history = warning_issued;
         }
@@ -4326,6 +4327,7 @@ impl Globals {
         if ((__av_eqtb[crate::ix::U(((29306i32) - 1) as usize)].int() <= 0i32) && (self.selector == term_and_log)) {
             {
                 self.selector = (self.selector).wrapping_sub(1i32);
+                self.dg_warning();
                 if (self.history == spotless) {
                     self.history = warning_issued;
                 }

@@ -115,6 +115,27 @@ pub fn set_errors(n: u64) {
     ERRORS.with(|e| e.set(n));
 }
 
+thread_local! {
+    /// How many times the run passed one of the five places that raise
+    /// `history` from `spotless` to `warning_issued` (changes/diagnostics.ch,
+    /// `dg_warning`), whatever `history` was: host state a checkpoint
+    /// records (`ExtRecord::warnings`), so that a convergence whose new run
+    /// is still spotless knows whether the old run would have raised it
+    /// after the convergence point (`crate::incr`'s jump).
+    static WARNINGS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this run passed a place that raises `history` to
+/// `warning_issued` (`WARNINGS`).
+pub fn warnings() -> u64 {
+    WARNINGS.with(|e| e.get())
+}
+
+/// Set the warning count (a restore puts a checkpoint's back).
+pub fn set_warnings(n: u64) {
+    WARNINGS.with(|e| e.set(n));
+}
+
 /// What reported the note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -471,6 +492,7 @@ pub fn move_def_lines(shifts: &[crate::lineshift::Shift]) {
 pub fn reset() {
     with(|s| *s = St::default());
     set_errors(0);
+    set_warnings(0);
     AT.with(|a| a.borrow_mut().clear());
 }
 
@@ -1049,6 +1071,11 @@ impl Globals {
             let n = crate::system::terminal_len();
             with(|s| s.mark = Some(n));
         }
+    }
+
+    /// A place that raises `history` to `warning_issued` (`WARNINGS`).
+    pub fn dg_warning(&mut self) {
+        WARNINGS.with(|e| e.set(e.get() + 1));
     }
 
     /// `error`: the message is on the terminal, the input stack and the

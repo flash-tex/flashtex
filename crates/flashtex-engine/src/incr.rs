@@ -755,9 +755,9 @@ struct Obs {
     /// At the convergence point: the characters the new run had shipped
     /// that the old run had not (`same_words`).
     char_or: Vec<(usize, u64)>,
-    /// At the convergence point: `history` differed, and the new run's is
-    /// at least `warning_issued` (`same_words`): the word's offset and the
-    /// new run's word, which the jump puts into the old run's states.
+    /// At the convergence point: `history` differed, neither run's past
+    /// `error_message_issued` (`same_words`): the word's offset and the new
+    /// run's word, which the jump puts into the old run's states.
     hist: Option<(usize, u64)>,
     /// A run from the format: newer work stops it only once S₀ is taken
     /// (`cold`), so that the next compile restarts from S₀ or later.
@@ -2453,12 +2453,19 @@ fn same_words_inner(
     // fatal error). So the old run's future from here, with the new run's
     // value in it, is the new run's: its value at a later state is the
     // larger of the new run's here and what the old run raised it to since,
-    // which the jump works out from the old run's error counts
-    // (`ExtRecord::errors`). That holds only while the new run's value is
-    // at least `warning_issued`: a warning in the old run leaves no count.
+    // which the jump works out from the old run's counts: of errors
+    // (`ExtRecord::errors`), and of the places that raise a spotless
+    // `history` to `warning_issued` (`ExtRecord::warnings`, counted
+    // whatever `history` is, so that a run whose `history` an error had
+    // already raised still says where it would have warned). (The places
+    // that test it, `if history=spotless then history:=warning_issued` and
+    // `error`'s `if history<error_message_issued`, only raise it, which the
+    // counts stand for; `confusion` tests it, but stops the run.)
     // One recoverable error in the middle of a book made every later
     // `history` differ from the old run's, and the run never converged
-    // (#2821); nor did the one that took the error out again.
+    // (#2821); nor did the one that took the error out again, and in a
+    // document with no warning before the error (spotless), taking the
+    // error out still ran to the end until the warnings were counted.
     if let Some(h) = hist.as_deref_mut() {
         *h = None;
     }
@@ -2468,7 +2475,10 @@ fn same_words_inner(
             if w.region == "pdf_char_used" && w.new & w.old == w.old {
                 char_or.push((w.off, w.new & !w.old));
                 false
-            } else if w.scalar == Some("history") && history_of(w.new) >= HISTORY_WARNING {
+            } else if w.scalar == Some("history")
+                && history_of(w.new) <= HISTORY_ERROR
+                && history_of(w.old) <= HISTORY_ERROR
+            {
                 match hist.as_deref_mut() {
                     Some(h) => {
                         *h = Some((w.off, w.new));
@@ -10679,29 +10689,44 @@ impl Session {
                 g.arena.or_from(old, off, bits)?;
             }
             // `history`, where it differed (see `same_words`): the new run's
-            // value from the convergence point on, and `error_message_issued`
+            // value from the convergence point on, `warning_issued` (if the
+            // new run's is `spotless`) from the first old state after the old
+            // run passed a place that raises it, and `error_message_issued`
             // from the first old state after an error the old run issued
-            // since.
+            // since (applied last: it holds over a later warning).
             if let Some((off, word)) = obs.hist {
                 let new = history_of(word);
                 let set = |h: i32| move |v: u64| (v & !0xffff_ffff) | u64::from(h as u32);
                 g.arena.map_from(old, off, &set(new))?;
                 let mut live = new;
                 if new < HISTORY_ERROR {
-                    let base = g.record_of(old)?.errors;
+                    let base = g.record_of(old)?;
+                    let (base_e, base_w) = (base.errors, base.warnings);
                     let chain = g.checkpoints();
                     let at = chain
                         .iter()
                         .position(|&i| i == old)
                         .ok_or("no convergence point")?;
-                    let first = chain[at + 1..]
-                        .iter()
-                        .copied()
-                        .find(|&i| g.record_of(i).is_ok_and(|r| r.errors > base));
-                    if let Some(e) = first {
+                    let mut first = |more: &dyn Fn(&crate::checkpoint::ExtRecord) -> bool| {
+                        chain[at + 1..]
+                            .iter()
+                            .copied()
+                            .find(|&i| g.record_of(i).is_ok_and(|r| more(&r)))
+                    };
+                    let first_w = first(&|r| r.warnings > base_w);
+                    let first_e = first(&|r| r.errors > base_e);
+                    if new < HISTORY_WARNING {
+                        if let Some(w) = first_w {
+                            g.arena.map_from(w, off, &set(HISTORY_WARNING))?;
+                        }
+                        if crate::diag::warnings() > base_w {
+                            live = HISTORY_WARNING;
+                        }
+                    }
+                    if let Some(e) = first_e {
                         g.arena.map_from(e, off, &set(HISTORY_ERROR))?;
                     }
-                    if crate::diag::errors() > base {
+                    if crate::diag::errors() > base_e {
                         live = HISTORY_ERROR;
                     }
                 }
