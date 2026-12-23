@@ -283,7 +283,7 @@ extension ShellModel {
     /// `FLASHTEX_NO_FILE_WATCH=1` (benches, automation that hammers the file).
     func watchOpenDocument() {
         if ProcessInfo.processInfo.environment["FLASHTEX_NO_FILE_WATCH"] == "1" { return }
-        guard let documentURL else { documentWatcher.stop(); return }
+        guard let documentURL, !engineV3.ended else { documentWatcher.stop(); return } // ended: the window closed (#2717)
         if documentWatcher.url != documentURL || !documentWatcher.isWatching { documentWatcher.watch(documentURL) }
     }
 }
