@@ -2,8 +2,9 @@
 //! bibtex, biber and makeindex, when latexmk's rules say a compile needs
 //! them, then a follow-up compile. bibtex and makeindex are the engine's
 //! own ports, run in a child of this program (`proc::builtin`), so they
-//! need no TeX Live, as in the pdfTeX host; biber is the user's TeX Live
-//! program.
+//! need no TeX Live, as in the pdfTeX host, and so is makeglossaries'
+//! makeindex mode (`flashtex_engine::makeglossaries`, #2704); biber is the
+//! user's TeX Live program.
 //!
 //! The rules (latexmk 4.87's, as the pdfTeX host applies them; the pdfTeX
 //! host's own implementation, `flashtex_engine::host::external`, is bound
@@ -46,6 +47,8 @@ struct Rule {
     /// `.bib` files it needs that do not exist.
     missing: Vec<String>,
     argv: Vec<String>,
+    /// Why it is never run (a `skip`): a glossary made with xindy.
+    refused: Option<&'static str>,
 }
 
 /// The hash of a rule's outputs as they are, or `None` when there is none.
@@ -116,6 +119,11 @@ fn glossaries_rule(job: &Job, aux: &str) -> Option<Rule> {
             state.extend_from_slice(&sha256(&d));
         }
     }
+    // xindy's style is a program the document writes: never run, said
+    // (as the pdfTeX host says it)
+    let xindy = ist
+        .as_deref()
+        .is_some_and(|s| s.trim_end_matches('"').ends_with(".xdy"));
     Some(Rule {
         tool: "makeglossaries",
         file: format!("{jn}.glo"),
@@ -124,6 +132,7 @@ fn glossaries_rule(job: &Job, aux: &str) -> Option<Rule> {
         log: format!("{jn}.glg"),
         missing: vec![],
         argv: vec![jn.clone()],
+        refused: xindy.then_some(external::XINDY_REFUSED),
     })
 }
 
@@ -267,6 +276,7 @@ fn bibtex_rule(job: &Job, base: &str, aux: &str) -> Option<Rule> {
         log: format!("{base}.blg"),
         missing,
         argv: vec![base.to_string()],
+        refused: None,
     })
 }
 
@@ -348,6 +358,7 @@ fn rules(job: &Job) -> Vec<Rule> {
                 out.to_string_lossy().into_owned(),
                 jn.clone(),
             ],
+            refused: None,
         });
     } else if let Some(aux) = &aux {
         v.extend(bibtex_rule(job, jn, aux));
@@ -392,6 +403,7 @@ fn rules(job: &Job) -> Vec<Rule> {
             log: format!("{jn}.ilg"),
             missing: vec![],
             argv: vec!["-o".into(), format!("{jn}.ind"), format!("{jn}.idx")],
+            refused: None,
         });
     }
     // nomencl, as latexmk's `nomenclature_latexmkrc` makes it
@@ -414,6 +426,7 @@ fn rules(job: &Job) -> Vec<Rule> {
                 "-t".into(),
                 format!("{jn}.nlg"),
             ],
+            refused: None,
         });
     }
     v
@@ -535,6 +548,10 @@ pub fn after_compile(
                 ]),
             );
         };
+        if let Some(why) = r.refused {
+            skip(why, memory);
+            continue;
+        }
         if !auto {
             skip("external tools are off for this project", memory);
             continue;
@@ -847,13 +864,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// makeglossaries runs `makeindex` (or `xindy`) through PATH, and an app
+    /// A TeX Live program may run TeX Live's others through PATH (TeX
+    /// Live's makeglossaries, with `FLASHTEX_MAKEINDEX=external`, runs
+    /// `makeindex` or `xindy`; biber's wrapper may run its own), and an app
     /// started from the Finder or the Dock has launchd's PATH, without TeX
     /// Live's bin: the tool's PATH starts with the TeX Live programs'
-    /// directory (as the pdfTeX host's `run_program` does). A fake
-    /// makeglossaries calls a program found only in its own directory.
+    /// directory (as the pdfTeX host's `run_program` does). A fake biber
+    /// calls a program found only in its own directory.
     #[test]
-    fn makeglossaries_finds_tex_lives_programs_on_path() {
+    fn tex_lives_programs_find_each_other_on_path() {
         let base = std::env::temp_dir().join(format!("ft-xetex-glspath-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let (bin, out) = (base.join("bin"), base.join("out"));
@@ -864,20 +883,15 @@ mod tests {
             std::fs::write(p, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
-        script(&bin.join("makeglossaries"), "ft-glspath-sentinel-makeindex");
+        script(&bin.join("biber"), "ft-glspath-sentinel-program");
         script(
-            &bin.join("ft-glspath-sentinel-makeindex"),
-            "echo made > main.gls",
+            &bin.join("ft-glspath-sentinel-program"),
+            "echo made > main.bbl",
         );
         // the host's `--run-tool PROGRAM ARG...`, without the host
         let exe = base.join("exe");
         script(&exe, "shift; exec \"$@\"");
-        std::fs::write(
-            out.join("main.aux"),
-            "\\relax\n\\@newglossary{main}{glg}{gls}{glo}\n\\@istfilename{main.ist}\n",
-        )
-        .unwrap();
-        std::fs::write(out.join("main.glo"), "\\glossaryentry{a}{1}\n").unwrap();
+        std::fs::write(out.join("main.bcf"), "<bcf:controlfile/>\n").unwrap();
         let j = Json::parse(&format!(
             r#"{{"id": 1, "root": "{}", "main": "main.tex", "output_dir": "{}"}}"#,
             base.display(),
@@ -887,6 +901,7 @@ mod tests {
         let job = Job::parse(&j, &out).unwrap();
         let programs = Programs {
             bin: Some(bin.clone()),
+            biber: Some(bin.join("biber")),
             ..Default::default()
         };
         let output: Out = Arc::new(Mutex::new(Box::new(std::io::sink())));
@@ -902,13 +917,92 @@ mod tests {
             &children,
             &running,
         );
-        let made = std::fs::read_to_string(out.join("main.gls")).ok();
+        let made = std::fs::read_to_string(out.join("main.bbl")).ok();
         let _ = std::fs::remove_dir_all(&base);
-        assert_eq!(
-            made.as_deref(),
-            Some("made\n"),
-            "makeglossaries found its makeindex"
+        assert_eq!(made.as_deref(), Some("made\n"), "biber found its program");
+        assert_eq!(r, (true, true));
+    }
+
+    /// A glossary made with xindy (`\@istfilename{JOB.xdy}`): its style is
+    /// a program the document writes, so the rule is refused, and said.
+    #[test]
+    fn a_xindy_glossary_is_refused() {
+        let base = std::env::temp_dir().join(format!("ft-xetex-glsxdy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let out = base.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(
+            out.join("main.aux"),
+            "\\relax\n\\@newglossary{main}{glg}{gls}{glo}\n\\@istfilename{main.xdy}\n",
+        )
+        .unwrap();
+        std::fs::write(out.join("main.glo"), "(indexentry)\n").unwrap();
+        let j = Json::parse(&format!(
+            r#"{{"id": 1, "root": "{}", "main": "main.tex", "output_dir": "{}"}}"#,
+            base.display(),
+            out.display()
+        ))
+        .unwrap();
+        let job = Job::parse(&j, &out).unwrap();
+        let r = rules(&job);
+        let gls = r.iter().find(|r| r.tool == "makeglossaries").unwrap();
+        assert!(gls.refused.is_some_and(|w| w.contains("xindy")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// makeglossaries' work is the engine's own (#2704), as bibtex's and
+    /// makeindex's: the host runs `--run-tool flashtex:makeglossaries JOB` in
+    /// the output directory (`flashtex_engine::makeglossaries`), with no TeX
+    /// Live at all.
+    #[test]
+    fn makeglossaries_is_built_in() {
+        if !super::super::proc::builtin("makeglossaries") {
+            eprintln!("skipped: FLASHTEX_MAKEINDEX=external");
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("ft-xetex-glsbuiltin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let out = base.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let exe = base.join("exe");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(
+                &exe,
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > ran.txt\necho made > main.gls\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(
+            out.join("main.aux"),
+            "\\relax\n\\@newglossary{main}{glg}{gls}{glo}\n\\@istfilename{main.ist}\n",
+        )
+        .unwrap();
+        std::fs::write(out.join("main.glo"), "\\glossaryentry{a}{1}\n").unwrap();
+        let j = Json::parse(&format!(
+            r#"{{"id": 1, "root": "{}", "main": "main.tex", "output_dir": "{}"}}"#,
+            base.display(),
+            out.display()
+        ))
+        .unwrap();
+        let job = Job::parse(&j, &out).unwrap();
+        let output: Out = Arc::new(Mutex::new(Box::new(std::io::sink())));
+        let children = Children::new(&exe).unwrap();
+        let running = Arc::new(Mutex::new(Running::default()));
+        let r = after_compile(
+            &job,
+            true,
+            &Programs::default(),
+            &mut Memory::default(),
+            &output,
+            Duration::from_secs(20),
+            &children,
+            &running,
         );
+        let ran = std::fs::read_to_string(out.join("ran.txt")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(ran, "--run-tool\nflashtex:makeglossaries\nmain\n");
         assert_eq!(r, (true, true));
     }
 
