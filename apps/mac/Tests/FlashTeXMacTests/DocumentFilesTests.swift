@@ -49,6 +49,11 @@ final class DocumentFilesTests: XCTestCase {
         return dir
     }
 
+    /// The app's own `helperTimeout`, for the steps that expect a prompt answer. The short limits
+    /// below are for the replies the fakes hold back: under one of those, a step that also starts
+    /// a new helper process fails wherever that start alone takes longer (a loaded runner).
+    private static let promptHelperTimeout: TimeInterval = 10
+
     private func fake(_ flags: [String]) -> DocumentFilesState.HelperPolicy {
         .executable(Self.python, arguments: [Self.fakeHelper.path] + flags)
     }
@@ -471,9 +476,9 @@ final class DocumentFilesTests: XCTestCase {
 
         let model = ShellModel()
         model.files.policy = fake([])
-        model.files.helperTimeout = 0.5
         XCTAssertEqual(model.openTex(at: url), .opened)
         XCTAssertEqual(model.files.backend, .helper(Self.python))
+        model.files.helperTimeout = 0.5
         model.updateActiveText("edited\n")
 
         // The helper reads the save request and never answers.
@@ -498,6 +503,7 @@ final class DocumentFilesTests: XCTestCase {
 
         // A responsive helper then saves the still-dirty buffer.
         model.files.policy = fake([])
+        model.files.helperTimeout = Self.promptHelperTimeout
         XCTAssertTrue(model.saveTex())
         XCTAssertEqual(try disk(url), "edited\n")
         XCTAssertFalse(model.isDirty)
@@ -554,8 +560,8 @@ final class DocumentFilesTests: XCTestCase {
 
         let model = ShellModel()
         model.files.policy = fake([])
-        model.files.helperTimeout = 0.4
         XCTAssertEqual(model.openTex(at: url), .opened)
+        model.files.helperTimeout = 0.4
         model.documentWatcher.stop() // as in the late-receipt test: the watcher is not what this pins
         model.files.policy = fake(["--mode", "late", "--delay", "1.2"])
 
@@ -573,6 +579,7 @@ final class DocumentFilesTests: XCTestCase {
         XCTAssertNil(model.files.conflict)
         // The deferred pass runs now and is no conflict: its expectation is the reconciled text.
         model.files.policy = fake([])
+        model.files.helperTimeout = Self.promptHelperTimeout
         model.flushPendingAutosave()
         XCTAssertNil(model.files.conflict, model.captureNote ?? "")
         XCTAssertEqual(try disk(url), "second\n")
@@ -594,8 +601,8 @@ final class DocumentFilesTests: XCTestCase {
 
         let model = ShellModel()
         model.files.policy = fake([])
-        model.files.helperTimeout = 0.4
         XCTAssertEqual(model.openTex(at: url), .opened)
+        model.files.helperTimeout = 0.4
         model.documentWatcher.stop()
         model.files.policy = fake(["--mode", "late", "--delay", "1.2"])
         model.autosaveSuppressed = false // the live path, as in the app
@@ -613,6 +620,7 @@ final class DocumentFilesTests: XCTestCase {
             model.savedText == "first\n"
         }
         model.files.policy = fake([])
+        model.files.helperTimeout = Self.promptHelperTimeout
         model.flushPendingAutosave() // the armed retry, now
         XCTAssertNil(model.files.conflict, model.captureNote ?? "")
         XCTAssertEqual(try disk(url), "second\n")
@@ -635,13 +643,13 @@ final class DocumentFilesTests: XCTestCase {
 
         let model = ShellModel()
         model.files.policy = fake([])
-        model.files.helperTimeout = 0.4 // the restart limit is max(2 x 0.4, 1) = 1 s
         // The retry stays armed for the test to run by hand, as in the test above. Left at
         // 0.25 s it fired on its own (`swift test` runs the live timers) 1 s into the new
         // deferral, which is the restart a helper that never answers is owed, so the
         // 4 s late receipt was dropped every run.
         model.autosaveRetryDelay = 600
         XCTAssertEqual(model.openTex(at: url), .opened)
+        model.files.helperTimeout = 0.4 // the restart limit is max(2 x 0.4, 1) = 1 s
         model.documentWatcher.stop()
         model.files.policy = fake(["--mode", "late", "--delay", "4"])
 
@@ -668,6 +676,7 @@ final class DocumentFilesTests: XCTestCase {
             model.savedText == "first\n"
         }
         model.files.policy = fake([])
+        model.files.helperTimeout = Self.promptHelperTimeout
         model.flushPendingAutosave()
         XCTAssertEqual(try disk(url), "third\n")
     }
@@ -679,8 +688,8 @@ final class DocumentFilesTests: XCTestCase {
 
         let model = ShellModel()
         model.files.policy = fake([])
-        model.files.helperTimeout = 0.4
         XCTAssertEqual(model.openTex(at: url), .opened)
+        model.files.helperTimeout = 0.4
         // The live file watcher cannot share the stage with the `late` fake, and
         // is not what this test pins. The fake writes the file before answering,
         // which fires the watcher (DocumentWatcher.swift); the status check it
@@ -753,9 +762,9 @@ final class DocumentFilesTests: XCTestCase {
 
         let model = ShellModel()
         model.files.policy = fake([])
-        model.files.helperTimeout = 0.4
         model.documentWatcher.debounce = 0.05
         XCTAssertEqual(model.openTex(at: url), .opened)
+        model.files.helperTimeout = 0.4
 
         // Slow save: the fake writes, then answers 1.2 s later (a late receipt).
         model.files.policy = fake(["--mode", "late", "--delay", "1.2"])
@@ -782,6 +791,7 @@ final class DocumentFilesTests: XCTestCase {
 
         // Prompt save, then a probe that fails outright (helper cannot launch).
         model.files.policy = fake([])
+        model.files.helperTimeout = Self.promptHelperTimeout
         model.updateActiveText("edited again\n")
         XCTAssertTrue(model.saveTex())
         XCTAssertEqual(model.captureNote, "Saved paper.tex")
@@ -818,15 +828,18 @@ final class DocumentFilesTests: XCTestCase {
 
         let model = ShellModel()
         model.files.policy = fake([])
-        model.files.helperTimeout = 0.4
         model.documentWatcher.debounce = 0.05
         XCTAssertEqual(model.openTex(at: url), .opened)
+        model.files.helperTimeout = 0.4
 
         model.files.policy = fake(["--mode", "late", "--delay", "3", "--once"])
         model.updateActiveText("edited\n")
         XCTAssertFalse(model.saveTex(), "no receipt within the wait")
         XCTAssertTrue(model.files.helperBusy, "the save's reply is still outstanding")
-        XCTAssertEqual(try disk(url), "edited\n", "the fake did write before sleeping")
+        // (it writes before it sleeps, once it has started)
+        try await waitUntil("the fake to have written", state: { "disk=\((try? self.disk(url)) ?? "nil")" }) {
+            (try? self.disk(url)) == "edited\n"
+        }
         // More typing (so the buffer stays dirty: a clean one would just
         // reload, #2597), then someone else replaces the file while the
         // receipt is outstanding.
@@ -1270,8 +1283,9 @@ final class DocumentFilesTests: XCTestCase {
         try "base\n".write(to: url, atomically: true, encoding: .utf8)
         let model = ShellModel()
         model.files.policy = fake([])
-        model.files.helperTimeout = 0.5
         XCTAssertEqual(model.openTex(at: url), .opened)
+        // (a line that is no reply does not end the wait: the save fails at the limit)
+        model.files.helperTimeout = 0.5
         model.files.policy = fake(["--mode", "garbage"])
         model.updateActiveText("edited\n")
         XCTAssertFalse(model.saveTex())
@@ -1279,8 +1293,13 @@ final class DocumentFilesTests: XCTestCase {
         XCTAssertNil(model.files.conflict)
         // The fake wrote before answering garbage: the shell cannot know, so it
         // stays dirty; a status check then reports the truth.
+        // (It writes once it has started, which the limit may not have waited
+        // for. Blocking, so that the file watcher does not check meanwhile.)
+        let started = Date()
+        while try disk(url) != "edited\n", Date().timeIntervalSince(started) < 30 { Thread.sleep(forTimeInterval: 0.02) }
         XCTAssertEqual(try disk(url), "edited\n")
         model.files.policy = fake([])
+        model.files.helperTimeout = Self.promptHelperTimeout
         XCTAssertEqual(model.checkDiskStatus(), .modified)
         XCTAssertEqual(model.files.conflict?.kind, .modifiedExternally)
         XCTAssertEqual(model.files.conflict?.theirs, SourceDigest.sha256Hex("edited\n"))
