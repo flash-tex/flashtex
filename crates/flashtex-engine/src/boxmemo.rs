@@ -5440,8 +5440,13 @@ impl Globals {
             .bm_with_rec(|r| r.holes.iter().any(|h| h.1 == p))
             .unwrap_or(false);
         if hole {
-            self.bm_abort("HoleFreed");
+            return self.bm_abort("HoleFreed");
         }
+        // A span's copy of a foreign box freed (pgfplots measures a label
+        // with amsmath's strut copied in it, and drops it): the replay has
+        // nothing to make again, and its address is the next box's of its
+        // size, which would be taken for the copy (§19.18).
+        self.bm_with_rec(|r| r.copies.retain(|c| c.1 != p));
     }
 
     /// `copy_node_list` made `c`, a `\copy` of box register `n`, during a

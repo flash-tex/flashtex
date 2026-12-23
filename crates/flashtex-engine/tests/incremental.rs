@@ -11946,6 +11946,82 @@ fn a_box_a_picture_leaves_in_a_register_globally_is_replayed() {
     assert_eq!(stat("verify_differences"), 0, "{s}");
 }
 
+/// A picture that copies a box it did not make into a box it then drops
+/// (pgfplots measures a label with amsmath's `\Mathstrutbox@` copied in it,
+/// BOX-MEMO.md §19.18) was never replayed: the copy was in neither its output
+/// nor its boxes (`Hole`). A freed copy is now left out: the replay has
+/// nothing to make again. Verified
+/// (`FLASHTEX_BOXMEMO=verify`, `VERIFY_FAIL`: a difference ends the host),
+/// every compile compared with scratch runs.
+#[test]
+fn a_picture_that_drops_a_copy_of_a_foreign_box_is_replayed() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("spans-dropped-copy");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let after: String = (12..20).map(|i| para(i, "beta")).collect();
+    let doc = |word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newbox\\fb \\setbox\\fb\\hbox{{\\vrule height 8pt depth 3pt}}\n\
+             \\newenvironment{{pic}}{{\\setbox0\\hbox\\bgroup}}\
+             {{\\setbox2\\hbox{{\\copy\\fb x}}\\kern\\wd2\\egroup\\box0 }}\n\
+             \\begin{{document}}\nSome {word} text.\n\n\
+             A \\begin{{pic}}Hello\\end{{pic}} then.\n\n\
+             B \\begin{{pic}}Again\\end{{pic}} \\copy\\fb.\n\n{after}\\end{{document}}\n"
+        )
+    };
+    let stats = dir.with_extension("stats");
+    let _ = std::fs::remove_file(&stats);
+    let stats_s = stats.to_string_lossy().into_owned();
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[
+            ("FLASHTEX_BOXMEMO", "verify"),
+            ("FLASHTEX_BOXMEMO_VERIFY_FAIL", "1"),
+            ("FLASHTEX_BOXMEMO_SPANS", "pic"),
+            ("FLASHTEX_BOXMEMO_NAMES", ""),
+            ("FLASHTEX_BOXMEMO_STATS", &stats_s),
+        ],
+    );
+    let first = doc("plain");
+    for _ in 0..3 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    for word in ["plainx", "plain", "plainx", "plain"] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], word);
+        assert!(
+            r.contains("\"mode\""),
+            "{word}: the host ended (a verification difference?): {r}"
+        );
+    }
+    drop(h);
+    let s = std::fs::read_to_string(&stats).unwrap_or_default();
+    let stat = |key: &str| -> u64 {
+        s.lines()
+            .find_map(|l| {
+                let (k, v) = l.trim().trim_end_matches(',').split_once(':')?;
+                (k.trim().trim_matches('"') == key).then(|| v.trim().parse().ok())?
+            })
+            .unwrap_or(0)
+    };
+    // (verification mode counts an admitted replay as `verified`; only the
+    // spans are offered)
+    assert!(
+        stat("span_verified") >= 4,
+        "the pictures that drop a copy never replayed:\n{s}"
+    );
+    assert_eq!(stat("Hole"), 0, "{s}");
+    assert_eq!(stat("verify_differences"), 0, "{s}");
+}
+
 /// #2870's case for a file that the stopped compile's own edit had changed
 /// already: one compile edits `doc.tex` near its start and `part.tex`
 /// (`\input` at the end) near its start, and is stopped before it opens
