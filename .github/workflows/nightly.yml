@@ -874,7 +874,7 @@ jobs:
       - name: TeX Live 2026 (MacTeX 2026, mactex-no-gui)
         run: |
           set -euo pipefail
-          brew install --cask mactex-no-gui >/dev/null
+          scripts/ci/install-mactex.sh
           echo /Library/TeX/texbin >> "$GITHUB_PATH"
           /Library/TeX/texbin/kpsewhich pdflatex.ini
       - uses: actions/cache@v4
