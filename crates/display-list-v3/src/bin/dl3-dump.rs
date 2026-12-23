@@ -124,6 +124,21 @@ fn page_json(tag: &str, p: &Page, summary: bool) -> Json {
                     Json::Int(*matrix as i64),
                     Json::Str(String::from_utf8_lossy(dict).into_owned()),
                 ]),
+                Item::SoftMask { form, matrix } => Json::Arr(vec![
+                    s("smask"),
+                    Json::Int(*form as i64),
+                    Json::Int(*matrix as i64),
+                ]),
+                Item::FillPattern {
+                    dict,
+                    content,
+                    color,
+                } => Json::Arr(vec![
+                    s("pat"),
+                    Json::Str(String::from_utf8_lossy(dict).into_owned()),
+                    Json::Str(String::from_utf8_lossy(content).into_owned()),
+                    Json::Arr(color.iter().map(|c| Json::Num(*c)).collect()),
+                ]),
                 // A later minor version's item.
                 _ => Json::Arr(vec![s("item")]),
             })

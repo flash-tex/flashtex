@@ -1,0 +1,43 @@
+% Preview probe pv-alpha (lane ph-deck, 2026-12-12): constant alpha, which
+% pgf sets with `gs` from an ExtGState dictionary it writes as one \pdfobj at
+% the end of the document, after the pages that use it
+% (pgfsys-pdftex.def). The display list sends FILL_ALPHA and STROKE_ALPHA
+% (display-list-v3 §4.9), the pages again once the object is written.
+%  p1  fill, draw and text opacity on filled and stroked paths, rules and
+%      glyphs, nested in scopes; opacity back to 1
+%  p2  transparent text and paths over a filled box
+%  p3  a shading under `opacity` (pgf draws it as a form, which inherits
+%      the alpha, §4.9); a soft mask (TikZ `path fading`, SOFT_MASK, §4.10)
+\documentclass{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{tikz}
+\usetikzlibrary{fadings}
+\pagestyle{empty}
+\begin{document}
+Opacity on page one.
+
+\begin{tikzpicture}
+\fill[red, opacity=0.5] (0,0) rectangle (2,1);
+\fill[blue, opacity=0.5] (1,0.5) rectangle (3,1.5);
+\draw[green!50!black, line width=4pt, draw opacity=0.3] (0,0) -- (3.3,2.1);
+\begin{scope}[opacity=0.7]
+  \draw[line width=2pt] (4,0) circle (0.8);
+  \node[fill=yellow, fill opacity=0.4, text opacity=0.9] at (4,0) {nested};
+\end{scope}
+\fill[black] (5.5,0) rectangle (6,1);
+\node[text opacity=0.35, font=\huge] at (1.5,-1) {Translucent};
+\end{tikzpicture}
+
+{\color{black!100}\rule{4cm}{2pt}}
+\newpage
+\begin{tikzpicture}
+\fill[orange] (0,0) rectangle (4,2);
+\fill[blue, opacity=0.6] (1,0.5) rectangle (6,1.5);
+\node[text opacity=0.5, font=\Large] at (2,1) {over a box};
+\end{tikzpicture}
+\newpage
+\begin{tikzpicture}
+\shade[left color=red, right color=blue, opacity=0.6] (1,0.5) rectangle (6,1.5);
+\fill[blue, path fading=east] (0,3) rectangle (4,5);
+\end{tikzpicture}
+\end{document}

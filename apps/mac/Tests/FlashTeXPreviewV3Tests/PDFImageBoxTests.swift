@@ -69,4 +69,16 @@ final class PDFImageBoxTests: XCTestCase {
         let t = try loadedBox(info(url, missing, pageBox: "trim"))
         XCTAssertEqual(t.width, 100, accuracy: 0.01, "no trim box: the crop box, as pdfTeX falls back")
     }
+
+    /// Spec §5.2 `group`: the form is a transparency group (graphicx gives
+    /// every included PDF one); absent, it is not.
+    func testGroupIsReadFromTheImageMessage() throws {
+        let media = CGRect(x: 0, y: 0, width: 50, height: 40)
+        let url = try makePDF(media: media)
+        guard case .object(var grouped) = info(url, media) else { return XCTFail("not an object") }
+        grouped["group"] = .bool(true)
+        XCTAssertTrue(try DL3RenderImage.load(.object(grouped)).get().group)
+        XCTAssertFalse(try DL3RenderImage.load(info(url, media)).get().group)
+    }
+
 }
