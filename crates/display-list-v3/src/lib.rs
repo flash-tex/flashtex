@@ -17,6 +17,7 @@
 //! This crate never links the engine (GPL-2.0-or-later); the engine links
 //! this crate. `scripts/check-license-boundary.sh` enforces the direction.
 
+pub mod border;
 pub mod canonical;
 pub mod client;
 pub mod diag;

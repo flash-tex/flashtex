@@ -255,6 +255,28 @@ public struct DL3Link: Equatable, Sendable {
     public var dataString: String { String(decoding: data, as: UTF8.self) }
 }
 
+/// The border a viewer draws round a link (spec §4.5 LINK_BORDERS), read
+/// from its annotation's `/Border`, `/BS` and `/C`: one per LINKS entry.
+public struct DL3LinkBorder: Equatable, Sendable {
+    /// `style`: `/BS /S` (ISO 32000-1 Table 166).
+    public static let solid: UInt8 = 0, dashed: UInt8 = 1, underline: UInt8 = 2, beveled: UInt8 = 3, inset: UInt8 = 4
+    /// The line width in default user space (bp); 0: no border.
+    public var width: Double
+    /// Solid, dashed, underline, beveled, inset (a client draws the last
+    /// two, and a style it does not know, solid).
+    public var style: UInt8
+    /// A dashed border's dash array (bp, phase 0).
+    public var dash: [Double]
+    /// DeviceGray (1), DeviceRGB (3) or DeviceCMYK (4) components; empty:
+    /// not drawn.
+    public var color: [Double]
+    public init(width: Double, style: UInt8, dash: [Double], color: [Double]) {
+        self.width = width; self.style = style; self.dash = dash; self.color = color
+    }
+    /// Whether a viewer draws anything for it.
+    public var visible: Bool { width > 0 && !color.isEmpty }
+}
+
 public struct DL3Dest: Equatable, Sendable {
     public var named: Bool
     public var name: [UInt8]
@@ -308,6 +330,11 @@ public struct DL3Page: Equatable, Sendable {
     /// translation e, f), `[e, f, x0, y0, x1, y1, lw]` for a stroked rule.
     /// Empty from a writer before it; otherwise one per rule, or decoding fails.
     public var ruleGeometry: [[Double]] = []
+    /// LINK_BORDERS (spec §4.5, section 11): the border a viewer draws round
+    /// each link, one per `links` entry. Empty when no link of the page has
+    /// one drawn (or from a writer before the section); otherwise one per
+    /// link, or decoding fails.
+    public var linkBorders: [DL3LinkBorder] = []
 
     public init(kind: StreamKind, index: UInt32) { self.kind = kind; self.index = index }
 
@@ -391,6 +418,22 @@ public struct DL3Page: Equatable, Sendable {
                 let m = try d.count(56)
                 p.ruleGeometry.reserveCapacity(m)
                 for _ in 0 ..< m { p.ruleGeometry.append(try (0 ..< 7).map { _ in try d.f64() }) }
+            case 11: // LINK_BORDERS (10 is Typst's COLORSPACES, 3.3)
+                let m = try d.count(12)
+                p.linkBorders.reserveCapacity(m)
+                for _ in 0 ..< m {
+                    let width = try d.f64()
+                    guard width >= 0, width.isFinite else { throw DL3Error("LINK_BORDERS width \(width)") }
+                    let style = try d.u8()
+                    let k = Int(try d.u16())
+                    var dash: [Double] = []
+                    for _ in 0 ..< k { dash.append(try d.f64()) }
+                    let nc = Int(try d.u8())
+                    guard [0, 1, 3, 4].contains(nc) else { throw DL3Error("LINK_BORDERS colour with \(nc) components") }
+                    var color: [Double] = []
+                    for _ in 0 ..< nc { color.append(try d.f64()) }
+                    p.linkBorders.append(DL3LinkBorder(width: width, style: style, dash: dash, color: color))
+                }
             default: break // a later minor version's section: skipped
             }
         }
@@ -401,6 +444,9 @@ public struct DL3Page: Equatable, Sendable {
         if !p.ruleGeometry.isEmpty {
             let rules = p.items.reduce(0) { n, it in if case .rule = it { return n + 1 }; return n }
             if p.ruleGeometry.count != rules { throw DL3Error("RULE_GEOMETRY has \(p.ruleGeometry.count) entries for \(rules) rules") }
+        }
+        if !p.linkBorders.isEmpty, p.linkBorders.count != p.links.count {
+            throw DL3Error("LINK_BORDERS has \(p.linkBorders.count) entries for \(p.links.count) links")
         }
         // Every reference must resolve (fail closed).
         for it in p.items {

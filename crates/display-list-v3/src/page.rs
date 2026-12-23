@@ -10,6 +10,7 @@
 //! y up. A client that draws in a top-left, y-down space in points composes
 //! every matrix with `[1 0 0 -1 0 H]`, H the box height in bp.
 
+pub use crate::border::LinkBorder;
 use crate::frame::{Cursor, Put};
 use crate::sha256::Sha256;
 
@@ -131,6 +132,10 @@ pub mod section {
     /// 3.3 (spec §11.3): the page's colour spaces, referenced 1..n by
     /// FILL_COLOR_CS / STROKE_COLOR_CS.
     pub const COLORSPACES: u32 = 10;
+    /// The border a viewer draws round each link (spec §4.5): `u32 n`, then
+    /// one entry per `LINKS` entry, in its order. Only on a page with a
+    /// link whose border is drawn.
+    pub const LINK_BORDERS: u32 = 11;
 }
 
 /// Item opcodes.
@@ -469,6 +474,11 @@ pub struct Page {
     pub meta: Option<String>,
     /// 3.3: the COLORSPACES section (spec §11.3), referenced 1..n.
     pub colorspaces: Vec<ColorSpace>,
+    /// LINK_BORDERS (spec §4.5): the border a viewer draws round each link,
+    /// one per `links` entry. Empty when no link of the page has a border
+    /// that is drawn (the section is then not sent); otherwise exactly one
+    /// per link (a decoder refuses any other count).
+    pub link_borders: Vec<LinkBorder>,
 }
 
 impl Page {
@@ -492,6 +502,7 @@ impl Page {
             rule_geometry: Vec::new(),
             meta: None,
             colorspaces: Vec::new(),
+            link_borders: Vec::new(),
         }
     }
 
@@ -540,6 +551,9 @@ impl Page {
         }
         if !self.colorspaces.is_empty() {
             sections.push((section::COLORSPACES, self.enc_colorspaces()));
+        }
+        if !self.link_borders.is_empty() {
+            sections.push((section::LINK_BORDERS, self.enc_link_borders()));
         }
         // The body is kept (the host's page cache holds every page's), so it
         // gets the bytes it needs, not the slack of a doubled vector.
@@ -835,6 +849,39 @@ impl Page {
         o
     }
 
+    fn enc_link_borders(&self) -> Vec<u8> {
+        let mut o = Vec::with_capacity(4 + self.link_borders.len() * 36);
+        o.put_u32(self.link_borders.len() as u32);
+        for b in &self.link_borders {
+            o.put_f64(b.width);
+            o.put_u8(b.style);
+            o.put_u16(b.dash.len() as u16);
+            for d in &b.dash {
+                o.put_f64(*d);
+            }
+            o.put_u8(b.color.len() as u8);
+            for c in &b.color {
+                o.put_f64(*c);
+            }
+        }
+        o
+    }
+
+    /// Sets `link_borders` from one border per link (`borders[i]` is
+    /// `links[i]`'s): kept only when some link's border is drawn, so that
+    /// a page without one is encoded as before the section existed.
+    pub fn set_link_borders(&mut self, borders: Vec<LinkBorder>) {
+        debug_assert_eq!(borders.len(), self.links.len());
+        self.link_borders = if borders.iter().any(LinkBorder::visible) {
+            borders
+                .into_iter()
+                .map(|b| if b.visible() { b } else { LinkBorder::none() })
+                .collect()
+        } else {
+            Vec::new()
+        };
+    }
+
     fn enc_dests(&self) -> Vec<u8> {
         let mut o = Vec::new();
         o.put_u32(self.dests.len() as u32);
@@ -868,7 +915,9 @@ impl Page {
     /// unsupported list, and the key of every font and image the items use
     /// (in order of first use), so that it is stable across compiles and
     /// sessions. Forms are referenced by id; a client caching a page that
-    /// draws forms keys it with the forms' own hashes too.
+    /// draws forms keys it with the forms' own hashes too. LINKS, DESTS and
+    /// LINK_BORDERS are not in it: a page's raster does not show them (a
+    /// client draws link borders above it, from the frame it holds).
     pub fn content_hash(
         &self,
         font_key: &dyn Fn(u16) -> [u8; 32],
@@ -1045,6 +1094,36 @@ impl Page {
                     );
                 }
                 section::COLORSPACES => p.colorspaces = dec_colorspaces(&mut d)?,
+                section::LINK_BORDERS => {
+                    let n = d.count(12)?;
+                    p.link_borders.reserve(n);
+                    for _ in 0..n {
+                        let width = d.f64()?;
+                        if !(width >= 0.0 && width.is_finite()) {
+                            return Err(format!("LINK_BORDERS width {width}"));
+                        }
+                        let style = d.u8()?;
+                        let k = d.u16()? as usize;
+                        let mut dash = Vec::with_capacity(k.min(d.left() / 8));
+                        for _ in 0..k {
+                            dash.push(d.f64()?);
+                        }
+                        let nc = d.u8()?;
+                        if !matches!(nc, 0 | 1 | 3 | 4) {
+                            return Err(format!("LINK_BORDERS colour with {nc} components"));
+                        }
+                        let mut color = Vec::with_capacity(nc as usize);
+                        for _ in 0..nc {
+                            color.push(d.f64()?);
+                        }
+                        p.link_borders.push(LinkBorder {
+                            width,
+                            style,
+                            dash,
+                            color,
+                        });
+                    }
+                }
                 _ => {} // a later minor version's section: skipped
             }
         }
@@ -1060,6 +1139,13 @@ impl Page {
                 "RULE_GEOMETRY has {} entries for {} rules",
                 p.rule_geometry.len(),
                 p.rule_count()
+            ));
+        }
+        if !p.link_borders.is_empty() && p.link_borders.len() != p.links.len() {
+            return Err(format!(
+                "LINK_BORDERS has {} entries for {} links",
+                p.link_borders.len(),
+                p.links.len()
             ));
         }
         // Every reference must resolve (fail closed).
@@ -1862,6 +1948,84 @@ mod tests {
         let mut bad = p.encode();
         bad.truncate(bad.len() - 3);
         assert!(Page::decode(StreamKind::Page, &bad).is_err());
+    }
+
+    /// LINK_BORDERS (spec §4.5): one entry per link, round trip, no section
+    /// on a page whose links draw no border (its bytes and hash as before),
+    /// not in the content hash, and refused when malformed.
+    #[test]
+    fn link_borders_round_trip_and_fail_closed() {
+        let link = |data: &[u8]| Link {
+            rect: [10, 20, 30, 40],
+            span: 3,
+            kind: LinkKind::GotoName,
+            file: vec![],
+            data: data.to_vec(),
+        };
+        let mut p = Page::new(StreamKind::Page, 0);
+        p.pdf_box = [0.0, 0.0, 612.0, 792.0];
+        p.links = vec![link(b"a"), link(b"b"), link(b"c")];
+        let k = |_: u16| [1u8; 32];
+        let ik = |_: u32| [2u8; 32];
+        let before = p.encode();
+        let hash = p.content_hash(&k, &ik);
+        // Borders that are not drawn leave the page as it was.
+        let hidden = LinkBorder::of_annot(b"/Border[0 0 0]/H/I/C[1 0 0]");
+        p.set_link_borders(vec![hidden.clone(), LinkBorder::none(), hidden]);
+        assert!(p.link_borders.is_empty());
+        assert_eq!(p.encode(), before);
+        // One drawn: every link has an entry, the undrawn ones none().
+        let red = LinkBorder::of_annot(b"/Border[0 0 1]/H/I/C[1 0 0]");
+        let dashed = LinkBorder::of_annot(b"/BS<</S/D/D[2 1]/W 0.5>>/C[0 0 0 1]");
+        p.set_link_borders(vec![
+            red.clone(),
+            LinkBorder::of_annot(b"/C[]"),
+            dashed.clone(),
+        ]);
+        assert_eq!(p.link_borders, vec![red, LinkBorder::none(), dashed]);
+        let body = p.encode();
+        let q = Page::decode(StreamKind::Page, &body).unwrap();
+        assert_eq!(q, p);
+        assert_eq!(q.encode(), body);
+        // Not in the hash: the raster is the same page.
+        assert_eq!(p.content_hash(&k, &ik), hash);
+        // A reader before the section skips it (tag 11 is unknown to it):
+        // LINKS is byte for byte what it was.
+        let links = |b: &[u8]| {
+            let mut c = Cursor::new(b);
+            c.take(124).unwrap();
+            let n = c.u32().unwrap();
+            let mut out = None;
+            for _ in 0..n {
+                let (tag, len) = (c.u32().unwrap(), c.u32().unwrap() as usize);
+                let d = c.take(len).unwrap();
+                if tag == section::LINKS {
+                    out = Some(d.to_vec());
+                }
+            }
+            out
+        };
+        assert_eq!(links(&body), links(&before));
+        // Malformed: a count other than the links', a colour of 2
+        // components, a negative width, a short section.
+        let mut r = p.clone();
+        r.link_borders.pop();
+        assert!(Page::decode(StreamKind::Page, &r.encode()).is_err());
+        let mut r = p.clone();
+        r.link_borders[0].color = vec![1.0, 0.0];
+        assert!(Page::decode(StreamKind::Page, &r.encode()).is_err());
+        let mut r = p.clone();
+        r.link_borders[0].width = -1.0;
+        assert!(Page::decode(StreamKind::Page, &r.encode()).is_err());
+        let mut bad = body.clone();
+        bad.truncate(bad.len() - 1);
+        assert!(Page::decode(StreamKind::Page, &bad).is_err());
+        // The canonical text lists them.
+        let text = crate::canonical::canonical(crate::kind::PAGE, body).unwrap();
+        assert!(text.contains(
+            "\nlb 3ff0000000000000 0 0 3 3ff0000000000000 0000000000000000 0000000000000000\n"
+        ));
+        assert!(text.contains("\nlb 0000000000000000 0 0 0\n"));
     }
 
     #[test]

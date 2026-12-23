@@ -167,6 +167,13 @@ length 0, is a corrupt stream: the reader stops (§7).
   A host without the capability ignores the client's `HELLO.profile` (an
   unknown key) and never receives a `PROFILE` from a client that checks the
   capability first.
+- **Link borders** (2026-12-23): page section 11 `LINK_BORDERS` (§4.1,
+  §4.5), the border a PDF viewer draws round each link. It follows the
+  minor rules above and needs no capability and no minor number: every
+  client gets it, and one that does not know the section skips it and
+  draws no borders, as before. A page none of whose links has a border
+  drawn (`colorlinks`, `hidelinks`, `pdfborder={0 0 0}`, or no links)
+  carries no section and is byte for byte what it was before.
 - **3.3** (§11; DESIGN.md §15.4, E1–E8) adds, all of it for the Typst
   host and none of it required of the LaTeX host: `FONT.format`
   `opentype` with glyph ids and variation coordinates (§11.1), page
@@ -235,6 +242,7 @@ The fixed header is 124 bytes. Section tags:
 | 8 | `PAGE_META` | 3.3: UTF-8 JSON, the page's metadata (§11.2) |
 | 9 | `RULE_GEOMETRY` | exact geometry (§3): `u32 n`, then n × `f64[7]`: what the PDF draws each RULE with, in item order (§4.4) |
 | 10 | `COLORSPACES` | 3.3: `u32 n`, then n colour spaces, referenced as 1..n (§11.3) |
+| 11 | `LINK_BORDERS` | `u32 n`, then n link borders, one per `LINKS` entry in its order (§4.5); only on a page where at least one link has a border drawn |
 
 Any other tag: skip `len` bytes (a later minor version's section).
 
@@ -473,6 +481,60 @@ both the same way.)
 
 A `goto name` link resolves to the page whose `DESTS` hold that name.
 
+**Link borders** (section 11, `LINK_BORDERS`): the border a PDF viewer
+draws round each link (plain `\usepackage{hyperref}`: a 1 bp box, red
+round internal links, green round citations, cyan round URLs, from
+`/Border[0 0 1]/H/I/C[1 0 0]`), one per `LINKS` entry, in its order:
+
+```
+f64    width    the line width in default user space (bp); 0: no border
+u8     style    0 solid, 1 dashed, 2 underline, 3 beveled, 4 inset (/BS /S)
+u16 k; f64[k]   dash: a dashed border's dash array (bp, phase 0), else k = 0
+u8  c; f64[c]   colour: c = 1 DeviceGray, 3 DeviceRGB, 4 DeviceCMYK, or
+                c = 0: transparent (not drawn)
+```
+
+It is read from the annotation dictionary as the engine writes it to the
+PDF (`attr` and the `user` action's dictionary of `\pdfstartlink`, the
+data of a `\pdfannot` link, §4.5 above), as ISO 32000-1 §12.5.2–§12.5.4
+reads it:
+
+- `/BS`, when present, overrides `/Border`: `/W` (default 1), `/S`
+  (`/S`, `/D`, `/U`, `/B`, `/I`; default solid; another name: solid),
+  `/D` (default `[3]`).
+- Else `/Border [hr vr w [dash]]`, default `[0 0 1]`: the width is `w`; a
+  dash array makes it dashed. The corner radii `hr`, `vr` are not carried
+  (a client draws square corners).
+- `/C` absent: black (`[0]`); `/C []`: transparent (c = 0).
+- A dash array that is empty, all zero or has a negative number: solid.
+- No border (written as width 0, solid, k = 0, c = 0): `/F` with Hidden
+  (2) or NoView (32) set, an `/AP` appearance stream (the viewer draws that instead; v3 does not
+  carry it), a `\pdfstartlink` whose `user` action makes it something
+  other than a `/Subtype /Link`, or a dictionary the reader cannot parse
+  (among them a `/C` of 2 or more than 4 numbers, a `/Border` of other
+  than 3 or 4 elements, a `/W` or `/S` of the wrong type).
+- A key given twice: the last one counts, as most viewers read it.
+
+Where it is drawn: inside the link's rectangle (`LINKS.rect`, which
+already includes pdfTeX's link margin), the stroke centred half its width
+in; an underline along the bottom edge, half its width up; dashes from
+phase 0; beveled and inset borders, and a style a client does not know,
+as solid. A page's `/Rotate` turns them with it. The PDF the engine writes
+is not changed: Core Graphics' `drawPDFPage` (the preview-parity
+reference) draws no annotations, so a client draws the borders
+**over** the page's raster, never into it, and that raster stays what the
+gate compares. The Mac preview draws them as a layer of their own over
+each page (`DL3LinkBorders`; in the dark appearance their colour is mapped
+as the page's own colours are).
+
+The section is sent only when at least one of the page's links has a
+border drawn (width > 0 and c > 0); then it has exactly one entry per
+link, and a section with any other count, a negative or non-finite width,
+or a colour of 2 or more than 4 components is refused (§7). A page
+without it has no borders drawn. `flashtex-host` sends it, and so does
+`flashtex-host-unicode` (from the dictionary of each `pdf:bann`/`pdf:ann`
+link, or of the named object it refers to).
+
 ### 4.6 Content hash
 
 `hash` is SHA-256 over what the page draws, so that a client can cache a
@@ -492,7 +554,13 @@ for each image id the items use, in order of first use:  u32 id, u8[32] key
 
 Source spans do not change the hash (editing a line above a page shifts its
 spans, not its pixels); resource *keys* (§5), not ids, identify what is
-drawn. Forms are referenced by id: a client caching a page that draws forms
+drawn. `LINKS`, `DESTS` and `LINK_BORDERS` are not hashed either: they are
+not in the PDF's content stream, and a client draws link borders over the
+cached raster from the page it holds, so a change to a border alone (a
+`\hypersetup{linkbordercolor=...}` edit) leaves the hash, and every raster
+cached under it, as it was; the host still sends the page again, with its
+new `LINK_BORDERS`, and a client takes the borders from each page it
+receives whether or not the hash changed. Forms are referenced by id: a client caching a page that draws forms
 keys it with the forms' hashes too.
 
 ### 4.7 Flags
@@ -1836,7 +1904,8 @@ SAVE/RESTORE to `saveGState`/`restoreGState` and CLIP to `addPath` + `clip`.
    through `CGPDFDocument`), forms as cached sub-lists.
 6. Pages flagged INCOMPLETE: render `DONE.pdf`'s page instead, or overlay.
 7. Cache rasters by `hash` (§4.6), links from `LINKS`/`DESTS`, SyncTeX from
-   `SOURCES` + SPAN/`col`.
+   `SOURCES` + SPAN/`col`; draw `LINK_BORDERS` over the raster, from the
+   page last received (§4.5).
 8. Keep this behind a flag next to v2 until the preview parity gate passes.
 9. Fonts beyond Type 1 (lane P3-FONTS-2): send `"font_formats": ["type3",
    "truetype", "opentype"]` in `COMPILE` once each is drawn. `type3`:

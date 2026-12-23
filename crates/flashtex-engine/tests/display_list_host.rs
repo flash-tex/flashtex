@@ -507,3 +507,344 @@ fn host_sends_alpha_and_soft_masks_once_pgf_writes_its_ext_gstate() {
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// What a viewer draws for a link annotation whose dictionary, as the PDF
+/// has it, is `d`: (width, style, dash, colour), read here on its own from
+/// the PDF's bytes (ISO 32000-1 §12.5.2, §12.5.4), none as `(0, 0, [], [])`.
+fn border_in_pdf(d: &str) -> (f64, u8, Vec<f64>, Vec<f64>) {
+    // The numbers of the `[...]` after the first `key` an array follows (a
+    // nested `[` ends them), and what follows them.
+    fn array_after<'a>(d: &'a str, key: &str) -> Option<(Vec<f64>, &'a str)> {
+        d.match_indices(key).find_map(|(at, _)| {
+            let rest = d[at + key.len()..].trim_start().strip_prefix('[')?;
+            let end = rest.find([']', '['])?;
+            let nums = rest[..end]
+                .split_whitespace()
+                .map(|t| t.parse().unwrap())
+                .collect();
+            Some((nums, &rest[end..]))
+        })
+    }
+    let none = (0.0, 0, vec![], vec![]);
+    if d.contains("/AP") {
+        return none;
+    }
+    let color = match array_after(d, "/C") {
+        Some((c, _)) => c,
+        None => vec![0.0],
+    };
+    let (width, style, dash) = if let Some(at) = d.find("/BS") {
+        let bs = &d[at..at + d[at..].find(">>").unwrap()];
+        let w = bs.split("/W").nth(1).map_or(1.0, |t| {
+            t.split_whitespace().next().unwrap().parse().unwrap()
+        });
+        let style = if bs.contains("/S/U") || bs.contains("/S /U") {
+            2
+        } else if bs.contains("/S/D") || bs.contains("/S /D") {
+            1
+        } else {
+            0
+        };
+        let dash = if style == 1 {
+            array_after(bs, "/D").map_or(vec![3.0], |a| a.0)
+        } else {
+            vec![]
+        };
+        (w, style, dash)
+    } else if let Some((b, rest)) = array_after(d, "/Border") {
+        // `[hr vr w [dash]]`: the dash array, when one follows `w`
+        let dash: Vec<f64> = rest
+            .strip_prefix('[')
+            .map(|r| {
+                r[..r.find(']').unwrap()]
+                    .split_whitespace()
+                    .map(|t| t.parse().unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if dash.iter().any(|x| *x > 0.0) {
+            (b[2], 1, dash)
+        } else {
+            (b[2], 0, vec![])
+        }
+    } else {
+        (1.0, 0, vec![])
+    };
+    if width <= 0.0 || color.is_empty() {
+        return none;
+    }
+    (width, style, dash, color)
+}
+
+/// The link annotations of each page of an uncompressed PDF, as its pages'
+/// `/Annots` list them: each one's `/Rect` and dictionary text.
+fn pdf_link_annots(pdf: &[u8]) -> Vec<Vec<([f64; 4], String)>> {
+    let s = String::from_utf8_lossy(pdf);
+    let mut objs = HashMap::new();
+    let mut order = vec![];
+    let mut at = 0;
+    while let Some(o) = s[at..].find(" 0 obj") {
+        let start = at + o;
+        let num_start = s[..start]
+            .rfind(|c: char| !c.is_ascii_digit())
+            .map_or(0, |i| i + 1);
+        let n: u32 = s[num_start..start].parse().unwrap_or(0);
+        let end = start + s[start..].find("endobj").unwrap();
+        objs.insert(n, s[start + 6..end].to_string());
+        order.push(n);
+        at = end;
+    }
+    let mut pages = vec![];
+    for n in order {
+        let o = &objs[&n];
+        if !o.contains("/Type /Page\n")
+            && !o.contains("/Type /Page/")
+            && !o.contains("/Type /Page ")
+        {
+            continue;
+        }
+        let mut annots = vec![];
+        if let Some(a) = o.find("/Annots [") {
+            let list = &o[a + 9..a + o[a..].find(']').unwrap()];
+            let refs: Vec<u32> = list
+                .split_whitespace()
+                .filter(|t| *t != "0" && *t != "R")
+                .map(|t| t.parse().unwrap())
+                .collect();
+            for r in refs {
+                let d = &objs[&r];
+                if !d.contains("/Subtype /Link") && !d.contains("/Subtype/Link") {
+                    continue;
+                }
+                let at = d.find("/Rect [").unwrap() + 7;
+                let v: Vec<f64> = d[at..at + d[at..].find(']').unwrap()]
+                    .split_whitespace()
+                    .map(|t| t.parse().unwrap())
+                    .collect();
+                annots.push(([v[0], v[1], v[2], v[3]], d.clone()));
+            }
+        }
+        pages.push(annots);
+    }
+    pages
+}
+
+/// LINK_BORDERS (spec §4.5): for a hyperref document in each of its border
+/// option sets, every page's section says what the `/Border`, `/BS` and
+/// `/C` of its `/Annots` in the PDF the engine wrote draw, link for link
+/// in their order; a page none of whose links has a border drawn has no
+/// section; and an edit that changes `linkbordercolor` sends the page
+/// again with the new colour, its content hash unchanged (the raster is
+/// the same).
+#[test]
+fn host_sends_link_borders_as_the_pdf_draws_them() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let engine = Path::new(env!("CARGO_BIN_EXE_flashtex-initex"));
+    let host_bin = Path::new(env!("CARGO_BIN_EXE_flashtex-host"));
+    let pool = Path::new(env!("CARGO_MANIFEST_DIR")).join("pdftex.pool");
+    let base = common::fresh_dir("flashtex-dl-borders");
+    let _ = std::fs::remove_dir_all(&base);
+    let fmt = base.join("fmt");
+    std::fs::create_dir_all(&fmt).unwrap();
+    let st = Command::new(engine)
+        .args([
+            "-ini",
+            "-jobname=pdflatex",
+            "-progname=pdflatex",
+            "-etex",
+            "-translate-file=cp227.tcx",
+            "pdflatex.ini",
+        ])
+        .current_dir(&fmt)
+        .env("FLASHTEX_POOL", &pool)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st.success(), "building pdflatex.fmt failed");
+    let sock = PathBuf::from(format!("/tmp/ftborder-{}.sock", std::process::id()));
+    let mut child = Command::new(host_bin)
+        .args([
+            "--socket",
+            sock.to_str().unwrap(),
+            "--engine",
+            engine.to_str().unwrap(),
+        ])
+        .env("FLASHTEX_POOL", &pool)
+        .env("FLASHTEX_FORMATS", &fmt)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    loop {
+        let mut line = String::new();
+        assert!(out.read_line(&mut line).unwrap() > 0, "the host exited");
+        if line.contains("listening") {
+            break;
+        }
+    }
+    let _host = Host(child, sock.clone());
+    // Page 1: hyperref's links (internal, URL, cite, mail); page 2:
+    // pdfTeX's own (no attr: the PDF default; a `user` link with a dashed
+    // `/Border` in CMYK; a `\pdfannot` link in grey).
+    let doc = |options: &str, body_setup: &str| {
+        format!(
+            "\\pdfcompresslevel=0 \\pdfobjcompresslevel=0\n\
+             \\documentclass{{article}}\n\\usepackage[{options}]{{hyperref}}\n\
+             \\begin{{document}}\n{body_setup}\n\
+             \\section{{One}}\\label{{s1}}\n\
+             See section~\\ref{{s1}}, \\url{{https://example.org/}} and \\cite{{k}}.\n\
+             \\href{{mailto:a@b.c}}{{mail}}\n\
+             \\begin{{thebibliography}}{{1}}\\bibitem{{k}} K.\\end{{thebibliography}}\n\
+             \\newpage\n\
+             \\leavevmode\\pdfstartlink goto name{{s1}}plain\\pdfendlink\\par\n\
+             \\leavevmode\\pdfstartlink attr{{/Border[0 0 2 [3 1]]/C[0 0 0 1]}} \
+             user{{/Subtype/Link/A<</S/URI/URI(http://x.org/)>>}}user\\pdfendlink\\par\n\
+             \\leavevmode\\pdfannot width 20pt height 10pt depth 0pt \
+             {{/Subtype/Link/Border[0 0 .5]/C[.5]/A<</S/URI/URI(http://y.org/)>>}}\n\
+             \\end{{document}}\n"
+        )
+    };
+    // Each page a compile sent, as it arrived last.
+    let compile = |c: &mut Client, id: i64, proj: &Path, text: &str| {
+        let mut req = CompileRequest::new(id, proj.to_str().unwrap(), "main.tex");
+        req.output_dir = Some(proj.join("out").to_str().unwrap().into());
+        req.incremental = true;
+        req.buffers = vec![("main.tex".into(), text.into())];
+        c.compile(&req).unwrap();
+        let mut pages = std::collections::BTreeMap::new();
+        loop {
+            match c.next_event().unwrap().expect("host closed the connection") {
+                Event::Page(p) => {
+                    pages.insert(p.index, p);
+                }
+                Event::Done(d) => {
+                    assert_eq!(d.str_field("status"), Some("ok"), "{d}");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        pages
+    };
+    type Seen = (f64, u8, Vec<f64>, Vec<f64>);
+    let options = [
+        "",
+        "colorlinks",
+        "hidelinks",
+        "pdfborder={0 0 0}",
+        "pdfborderstyle={/S/U/W 1}",
+        "pdfborderstyle={/S/D/D[2 1]/W 1.5},citebordercolor={0 0 1}",
+    ];
+    let mut first_pages: Vec<Vec<Seen>> = vec![];
+    for (n, o) in options.iter().enumerate() {
+        let proj = base.join(format!("p{n}"));
+        std::fs::create_dir_all(&proj).unwrap();
+        let text = doc(o, "");
+        std::fs::write(proj.join("main.tex"), &text).unwrap();
+        let mut c = Client::connect(&sock).unwrap();
+        // (an incremental compile sends only the pages that changed)
+        let mut pages = compile(&mut c, 1, &proj, &text);
+        pages.extend(compile(&mut c, 2, &proj, &text));
+        c.bye().unwrap();
+        let pdf = std::fs::read(proj.join("out/main.pdf")).unwrap();
+        let annots = pdf_link_annots(&pdf);
+        assert_eq!(annots.len(), pages.len(), "{o}");
+        let mut seen_first = vec![];
+        for (k, p) in pages.values().enumerate() {
+            let a = &annots[k];
+            assert_eq!(p.links.len(), a.len(), "{o}: page {k}");
+            let h = p.pdf_box[3];
+            let mut want = vec![];
+            for (l, (r, d)) in p.links.iter().zip(a) {
+                // the same annotation: its rectangle (sp, y down; bp, y up)
+                let bp = |v: i32| v as f64 / 65781.76;
+                for (got, pdf) in [
+                    bp(l.rect[0]),
+                    h - bp(l.rect[3]),
+                    bp(l.rect[2]),
+                    h - bp(l.rect[1]),
+                ]
+                .iter()
+                .zip(r)
+                {
+                    assert!((got - pdf).abs() < 2e-3, "{o}: {:?} against {r:?}", l.rect);
+                }
+                want.push(border_in_pdf(d));
+            }
+            let got: Vec<Seen> = if p.link_borders.is_empty() {
+                vec![(0.0, 0, vec![], vec![]); p.links.len()]
+            } else {
+                assert_eq!(p.link_borders.len(), p.links.len());
+                p.link_borders
+                    .iter()
+                    .map(|b| (b.width, b.style, b.dash.clone(), b.color.clone()))
+                    .collect()
+            };
+            assert_eq!(got, want, "{o}: page {k}: {a:?}");
+            // No section where no border is drawn.
+            let drawn = want.iter().any(|w| w.0 > 0.0);
+            assert_eq!(!p.link_borders.is_empty(), drawn, "{o}: page {k}");
+            if k == 0 {
+                seen_first = want;
+            }
+        }
+        // Page 2 is pdfTeX's own links, whatever hyperref's options.
+        let two = &pages[&1].link_borders;
+        assert_eq!(
+            two.iter()
+                .map(|b| (b.width, b.style, b.color.len()))
+                .collect::<Vec<_>>(),
+            vec![(0.5, 0, 1), (1.0, 0, 1), (2.0, 1, 4)],
+            "{o}"
+        );
+        first_pages.push(seen_first);
+    }
+    // hyperref's defaults: red internal, cyan URL and mail, green cite,
+    // 1 bp solid; colorlinks, hidelinks and pdfborder={0 0 0}: none;
+    // pdfborderstyle: underlined, dashed (its own citebordercolor).
+    let (red, cyan, green, blue) = (
+        vec![1.0, 0.0, 0.0],
+        vec![0.0, 1.0, 1.0],
+        vec![0.0, 1.0, 0.0],
+        vec![0.0, 0.0, 1.0],
+    );
+    let solid = |c: &Vec<f64>| (1.0, 0u8, vec![], c.clone());
+    assert_eq!(
+        first_pages[0],
+        vec![solid(&red), solid(&cyan), solid(&green), solid(&cyan)]
+    );
+    for f in &first_pages[1..4] {
+        assert!(f.iter().all(|b| b.0 == 0.0), "{f:?}");
+    }
+    assert!(first_pages[4].iter().all(|b| (b.0, b.1) == (1.0, 2)));
+    assert_eq!(first_pages[5][2], (1.5, 1, vec![2.0, 1.0], blue.clone()));
+
+    // An edit that changes `linkbordercolor`: the page arrives again with
+    // the new colour; its pixels, so its hash, are the same.
+    let proj = base.join("edit");
+    std::fs::create_dir_all(&proj).unwrap();
+    let text = doc("", "\\hypersetup{linkbordercolor={1 0 0}}");
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let mut c = Client::connect(&sock).unwrap();
+    let mut before = compile(&mut c, 1, &proj, &text);
+    before.extend(compile(&mut c, 2, &proj, &text));
+    let edited = text.replace("linkbordercolor={1 0 0}", "linkbordercolor={0 0 1}");
+    let after = compile(&mut c, 3, &proj, &edited);
+    c.bye().unwrap();
+    let (b, a) = (
+        &before[&0],
+        after.get(&0).expect("the edited page was not sent"),
+    );
+    assert_eq!(b.link_borders[0].color, red);
+    assert_eq!(a.link_borders[0].color, blue);
+    assert_eq!(a.link_borders[1..], b.link_borders[1..]);
+    assert_eq!(a.hash, b.hash);
+    let _ = std::fs::remove_dir_all(&base);
+}

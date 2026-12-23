@@ -154,6 +154,51 @@ final class DecoderParityTests: XCTestCase {
         XCTAssertThrowsError(try DL3Page.decode(kind: .page, body: Array(body([(72, 700), (80, 700)]).dropLast(1))))
     }
 
+    /// The Rust canonical text (`dl3-dump --canonical`) of `Fixtures/link-borders.dl3`.
+    static let linkBordersCanonicalSHA256 = "d88bfdb30d2e8eba9596aaaf2984a785810b1cd9a4fca0f704aecfde9dfbf7a6"
+
+    /// LINK_BORDERS (spec §4.5, section 11): `Fixtures/link-borders.dl3` is
+    /// the FONT and PAGE frames the engine wrote for `link-borders.tex`
+    /// beside it (`FLASHTEX_DISPLAY_LIST`, second run): page 1 hyperref's default
+    /// boxes (`/Border[0 0 1]`, red internal, cyan URL and mail, green cite),
+    /// page 2 a `\pdfannot` link (`/Border[0 0 .5]/C[.5]`) and a
+    /// `\pdfstartlink` without attr (the PDF's 1 bp black), page 3 no links
+    /// and no section. It decodes to the reference decoder's text; a count
+    /// other than the links' or a colour of 2 components is refused.
+    func testLinkBordersDecodeAndFailClosed() throws {
+        let bytes = try fixture("link-borders.dl3")
+        let text = try DL3Canonical.text(ofFile: bytes)
+        XCTAssertEqual(DL3Hex.string(DL3Canonical.sha256(Array(text.utf8))), Self.linkBordersCanonicalSHA256)
+        let frames = try DL3Frames.split(bytes).filter { $0.kind == DL3.Kind.page }
+        XCTAssertEqual(frames.count, 3)
+        let pages = try frames.map { try DL3Page.decode(kind: .page, body: $0.body) }
+        XCTAssertEqual(pages[0].linkBorders.count, pages[0].links.count)
+        XCTAssertEqual(pages[0].linkBorders.map(\.color), [[1, 0, 0], [1, 0, 0], [0, 1, 1], [0, 1, 0], [0, 1, 1]])
+        XCTAssertTrue(pages[0].linkBorders.allSatisfy { $0.width == 1 && $0.style == DL3LinkBorder.solid && $0.dash.isEmpty })
+        XCTAssertEqual(pages[1].linkBorders, [DL3LinkBorder(width: 0.5, style: DL3LinkBorder.solid, dash: [], color: [0.5]),
+                                              DL3LinkBorder(width: 1, style: DL3LinkBorder.solid, dash: [], color: [0])])
+        XCTAssertEqual(pages[2].links, [])
+        XCTAssertEqual(pages[2].linkBorders, [])
+        // Page 2's section, rewritten: its count, then its first colour's.
+        func le<T: FixedWidthInteger>(_ v: T) -> [UInt8] { withUnsafeBytes(of: v.littleEndian, Array.init) }
+        let body = frames[1].body
+        var r = DL3Reader(body, from: 120)
+        var at: Int?
+        for _ in 0 ..< Int(try r.u32()) {
+            let tag = try r.u32(), len = Int(try r.u32())
+            if tag == 11 { at = r.i }
+            _ = try r.take(len)
+        }
+        let s = try XCTUnwrap(at, "page 2 has LINK_BORDERS")
+        var short = body
+        short.replaceSubrange(s ..< s + 4, with: le(UInt32(1)))
+        XCTAssertThrowsError(try DL3Page.decode(kind: .page, body: short))
+        var two = body
+        two[s + 4 + 8 + 1 + 2] = 2 // width f64, style u8, dash count u16, then the colour's count
+        XCTAssertThrowsError(try DL3Page.decode(kind: .page, body: two))
+        XCTAssertThrowsError(try DL3Page.decode(kind: .page, body: Array(body.dropLast(1))))
+    }
+
     func testCompileRequestJSON() throws {
         var r = DL3CompileRequest(id: 7, root: "/p", main: "main.tex")
         r.viewport = 3

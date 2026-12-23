@@ -864,11 +864,36 @@ fn frame<'a>(doc: &Doc, b: &'a Built) -> &'a [u8] {
         // The glyphs, rules, paths, images and forms where FlashTeX's PDF
         // draws them (spec §4.2, §4.4).
         pdf::place(&mut page, geometry(doc, b));
+        // The border a viewer draws round each link (spec §4.5).
+        page.set_link_borders(link_borders(doc, b));
         let font_key = |id: u16| doc.fonts.resource(id).map_or([0; 32], |r| r.key);
         let image_key = |id: u32| doc.images.get(id).map_or([0; 32], |i| i.key);
         page.hash = page.content_hash(&font_key, &image_key);
         page.encode()
     })
+}
+
+/// One border per display-list link of `b` (`LINK_BORDERS`, spec §4.5):
+/// read from the dictionary its annotation is written with (a named one's
+/// as `pdf:put @name` has left it by now).
+fn link_borders(doc: &Doc, b: &Built) -> Vec<flashtex_display_list::page::LinkBorder> {
+    use flashtex_display_list::page::LinkBorder;
+    let mut out = vec![LinkBorder::none(); b.dl.links.len()];
+    for a in &b.sup.annots {
+        let Some(slot) = a.link.and_then(|i| out.get_mut(i)) else {
+            continue;
+        };
+        let named = a.name.as_ref().and_then(|n| match doc.named.get(n) {
+            Some(doc::Named::Obj(o @ pdfobj::Obj::Dict(_))) => Some(o.clone()),
+            _ => None,
+        });
+        let dict = named.unwrap_or_else(|| pdfobj::Obj::Dict(a.dict.clone()));
+        let mut bytes = Vec::new();
+        let mut none = |_: &[u8]| None;
+        pdfobj::Writer { named: &mut none }.write(&dict, &mut bytes);
+        *slot = LinkBorder::of_annot(&bytes);
+    }
+    out
 }
 
 /// Where FlashTeX's PDF draws a built page's or form's glyphs, rules,

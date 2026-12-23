@@ -144,3 +144,78 @@ fn pdf_mode_writes_the_display_list_of_a_page() {
     assert_eq!(rule_line, Some(8));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// LINK_BORDERS (display-list-v3 §4.5): the border a viewer draws round
+/// each link, from the annotation's `/Border`, `/BS` and `/C` as the PDF
+/// writes them. No `/Border`: the PDF's default, 1 bp solid black;
+/// `/Border[0 0 0]` (hyperref's `hidelinks`): none; and with every link's
+/// border invisible the page has no section at all.
+#[test]
+fn pdf_mode_sends_the_borders_of_links() {
+    use flashtex_display_list::page::LinkBorder;
+    let dir = run_dir().with_extension("borders");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let font =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/mac/Fonts/lmmono10-regular.otf");
+    std::fs::copy(&font, dir.join("lmmono10-regular.otf")).unwrap();
+    let input = r#"\catcode`\{=1 \catcode`\}=2 \catcode`\#=6
+\pdfpagewidth=612bp \pdfpageheight=792bp
+\font\x="[lmmono10-regular.otf]" at 10pt
+\shipout\hbox{\x
+\special{pdf:bann <</Type/Annot/Subtype/Link/A<</S/URI/URI(https://a.org/)>>>>}A\special{pdf:eann} %
+\special{pdf:bann <</Type/Annot/Subtype/Link/Border[0 0 0]/A<</S/URI/URI(https://b.org/)>>>>}B\special{pdf:eann} %
+\special{pdf:bann <</Type/Annot/Subtype/Link/Border[0 0 2]/C[0 1 1]/A<</S/URI/URI(https://c.org/)>>>>}C\special{pdf:eann}}
+\shipout\hbox{\x
+\special{pdf:bann <</Type/Annot/Subtype/Link/Border[0 0 0]/A<</S/URI/URI(https://d.org/)>>>>}D\special{pdf:eann}}
+\end
+"#;
+    std::fs::write(dir.join("t.tex"), input).unwrap();
+    let dl = dir.join("t.dl3");
+    let _ = Command::new(env!("CARGO_BIN_EXE_flashtex-xetex"))
+        .current_dir(&dir)
+        .env("SOURCE_DATE_EPOCH", "0")
+        .env("FORCE_SOURCE_DATE", "1")
+        .env("FLASHTEX_RESOLVER", "cwd")
+        .env("FLASHTEX_DISPLAY_LIST", &dl)
+        .args(["-ini", "-interaction=nonstopmode", "t.tex"])
+        .output()
+        .expect("run flashtex-xetex");
+    let log = std::fs::read_to_string(dir.join("t.log")).unwrap();
+    assert!(
+        log.contains("[0] [0]") || log.contains("[0][0]"),
+        "two pages not shipped:\n{log}"
+    );
+    let mut r = std::io::BufReader::new(std::fs::File::open(&dl).unwrap());
+    let mut pages = Vec::new();
+    while let Some((k, body)) = read_frame(&mut r).unwrap() {
+        if k == kind::PAGE {
+            pages.push(Page::decode(StreamKind::Page, &body).unwrap());
+        }
+    }
+    assert_eq!(pages.len(), 2);
+    let data: Vec<&[u8]> = pages[0].links.iter().map(|l| &l.data[..]).collect();
+    assert_eq!(
+        data,
+        [&b"https://a.org/"[..], b"https://b.org/", b"https://c.org/"]
+    );
+    let black = LinkBorder {
+        width: 1.0,
+        style: 0,
+        dash: vec![],
+        color: vec![0.0],
+    };
+    let cyan = LinkBorder {
+        width: 2.0,
+        style: 0,
+        dash: vec![],
+        color: vec![0.0, 1.0, 1.0],
+    };
+    assert_eq!(pages[0].link_borders, [black, LinkBorder::none(), cyan]);
+    assert_eq!(pages[1].links.len(), 1);
+    assert!(
+        pages[1].link_borders.is_empty(),
+        "{:?}",
+        pages[1].link_borders
+    );
+}
