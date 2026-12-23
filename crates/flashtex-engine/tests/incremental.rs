@@ -2280,6 +2280,44 @@ fn a_toc_written_by_hand_after_a_stopped_compile_is_read_as_it_is() {
     }
 }
 
+/// A file the engine writes and one of the document's own commands then
+/// writes again (`t.ind`: an `\openout`, then `\write18{makeindex -o t.ind}`)
+/// is the run's, not another program's: a compile stopped in its second
+/// pass, which read the `t.ind` its first pass made, then a fatal edit
+/// before the read. The next compile reads the `t.ind` the last complete
+/// compile left, as a scratch run on that directory does (its entry's
+/// `\typeout` is in the log; `system::note_changed_by_command`).
+#[test]
+fn a_file_the_documents_command_wrote_is_not_another_programs() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |intro: &str, word: &str, end: &str| {
+        let mut s = format!(
+            "\\documentclass{{article}}\n\\newwrite\\ix\n\\begin{{document}}\n{intro}\n\n\
+             \\IfFileExists{{t.ind}}{{\\input{{t.ind}}}}{{}}\n"
+        );
+        for i in 0..60 {
+            s += &format!(
+                "\\section*{{Section {i}}}\nText of section {i}, with a few words in it.\n\n"
+            );
+        }
+        s += &format!(
+            "\\immediate\\openout\\ix=t.ind \\immediate\\write\\ix{{Not yet.}}\\immediate\\closeout\\ix\n\
+             \\immediate\\openout\\ix=t.idx \\immediate\\write\\ix{{\\string\\indexentry{{{word}\\string\\typeout{{INDEX {word}}}}}{{1}}}}\\immediate\\closeout\\ix\n\
+             \\immediate\\write18{{makeindex -q -o t.ind t.idx}}\n"
+        );
+        s + end + "{document}\n"
+    };
+    let base = doc("Intro.", "apple", "\\end");
+    let first = doc("Intro.", "blackberries and more", "\\end");
+    let fatal = doc("Intro now.", "blackberries and more", "\\jend");
+    for (name, env) in [("command-wrote", UNTIMED), ("command-wrote-timed", TIMED)] {
+        interrupt_then_env(&e, name, &base, &first, "2 1", &fatal, env);
+    }
+}
+
 /// The same between two complete compiles: the `.toc` written by hand after
 /// a compile that converged, then an edit before `\tableofcontents` that
 /// ends in a fatal error. With provisional passes (DESIGN.md §5.4: the first
@@ -5181,7 +5219,7 @@ fn a_barrier_after_an_aux_patch_still_blocks_reuse() {
                 // `\write18` (makeindex) makes `t.ind` of, read pages later
                 60 => s.push_str(&format!(
                     "\\immediate\\openout\\tw=t.idx \
-                     \\immediate\\write\\tw{{\\string\\indexentry{{{word}}}{{1}}}}\
+                     \\immediate\\write\\tw{{\\string\\indexentry{{{word}\\string\\typeout{{INDEX {word}}}}}{{1}}}}\
                      \\immediate\\closeout\\tw\n\n"
                 )),
                 150 => s.push_str("\\immediate\\write18{makeindex -q -o t.ind t.idx}\n\n"),

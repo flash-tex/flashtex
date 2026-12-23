@@ -4342,8 +4342,8 @@ impl Globals {
     }
 
     /// texmfmp.c's `runsystem` on `str_pool[s..s+l-1]`. The output files
-    /// the run closed that the command removes are noted as its own
-    /// doing (`note_removed_by_command`).
+    /// the run closed that the command removes or changes are noted as its own
+    /// doing (`note_changed_by_command`).
     pub fn runsystem(&mut self, s: i32, l: i32) -> i32 {
         let cmd: Vec<u8> = (s..s + l)
             .map(|k| self.str_pool[k as usize] as u8)
@@ -4354,7 +4354,7 @@ impl Globals {
         let before = closed_outputs_as_left(&open);
         let r = runsystem(&cmd);
         if r == 1 || r == 2 {
-            note_removed_by_command(before);
+            note_changed_by_command(before);
         }
         r
     }
@@ -5268,18 +5268,24 @@ fn set_stamp(path: &str, st: Stamp) {
 
 thread_local! {
     /// Output files the run wrote and closed, which one of its own
-    /// `\write18` commands then removed (`note_removed_by_command`), by
+    /// `\write18` commands then removed (`note_changed_by_command`), by
     /// `out_key`, until the engine writes the file again: minted 3 writes
     /// `_<hash>.data.minted` for `latexminted`, which deletes it. Gone is
     /// how the run left such a file, not a change by another program.
     static REMOVED_BY_COMMAND: std::cell::RefCell<std::collections::HashSet<String>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
+    /// Output files the run wrote and closed, which one of its own commands
+    /// then changed (`\write18{makeindex -o x.ind}` on an `x.ind` the run
+    /// had opened), by `out_key`, with their stamp after it: as it left them
+    /// they are the run's, not another program's (`written_by_other`).
+    static CHANGED_BY_COMMAND: std::cell::RefCell<std::collections::HashMap<String, Stamp>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// The output files the engine wrote, has closed (not in `open`, the paths
 /// of the streams open for output) and that are on disk as it left them:
 /// what a `\write18` command about to run may remove
-/// (`note_removed_by_command`).
+/// (`note_changed_by_command`).
 pub fn closed_outputs_as_left(open: &[&str]) -> Vec<String> {
     let open: Vec<String> = open.iter().map(|p| out_key(p)).collect();
     let keys: Vec<(String, Stamp)> = STAMPS.with(|m| {
@@ -5297,18 +5303,24 @@ pub fn closed_outputs_as_left(open: &[&str]) -> Vec<String> {
 
 /// After a `\write18` command: those of `before`
 /// (`closed_outputs_as_left`, just before it ran) that are gone now were
-/// removed by it.
-pub fn note_removed_by_command(before: Vec<String>) {
+/// removed by it, and those that differ from what the engine left were
+/// changed by it.
+pub fn note_changed_by_command(before: Vec<String>) {
     for k in before {
         if std::fs::symlink_metadata(&k).is_err() {
             file_trace(|| format!("removed by a command: {k}"));
             REMOVED_BY_COMMAND.with(|g| g.borrow_mut().insert(k));
+        } else if let Some(now) = disk_stamp(&k) {
+            if STAMPS.with(|m| m.borrow().get(&k) != Some(&now)) {
+                file_trace(|| format!("changed by a command: {k}"));
+                CHANGED_BY_COMMAND.with(|g| g.borrow_mut().insert(k, now));
+            }
         }
     }
 }
 
 /// Whether output file `path` is gone because one of the run's own
-/// commands removed it after the run closed it (`note_removed_by_command`),
+/// commands removed it after the run closed it (`note_changed_by_command`),
 /// and nothing has put a file there since.
 pub fn removed_by_command(path: &str) -> bool {
     let k = out_key(path);
@@ -5470,7 +5482,8 @@ pub fn outside_change(path: &str) -> Option<String> {
 /// holds is that program's (the user's `.toc`, written by hand while a
 /// compile was stopped). Unlike [`outside_change`], a file that is gone
 /// holds nothing to lose: a fatal run removes its PDF, one of the run's
-/// commands removes a file it made. Only the file's metadata is compared
+/// commands removes a file it made; nor is one of the run's commands
+/// another program (`note_changed_by_command`). Only the file's metadata is compared
 /// (its stamp: length, modification time, file id), never its bytes. A
 /// file the engine has not written in this process is not its to judge,
 /// as for `outside_change`.
@@ -5481,7 +5494,7 @@ pub fn written_by_other(path: &str) -> Option<String> {
     }
     let st = STAMPS.with(|m| m.borrow().get(&k).copied())?;
     let now = disk_stamp(path)?;
-    if now == st {
+    if now == st || CHANGED_BY_COMMAND.with(|g| g.borrow().get(&k) == Some(&now)) {
         return None;
     }
     file_trace(|| format!("written by another program {path}: {st:?}, now {now:?}"));

@@ -3317,6 +3317,23 @@ impl CompileBase {
         self.taken_up.push((k.to_string(), sig));
     }
 
+    /// The files the stopped run `j` read before writing them that the
+    /// compile's first pass wrote: what `j` read is that pass's output,
+    /// whether or not `j` had opened them for output yet (`own_outputs`).
+    fn rewritten(&self, j: &ReadLog) -> Vec<String> {
+        let ours = |p: &str| {
+            let k = system::out_key(p);
+            self.created.contains(&k) || self.read.iter().any(|(q, ..)| system::out_key(q) == k)
+        };
+        let mut v: Vec<String> = vec![];
+        for f in j.files.iter().filter(|f| !f.written_before) {
+            if !v.contains(&f.path) && ours(&f.path) {
+                v.push(f.path.clone());
+            }
+        }
+        v
+    }
+
     /// The files of `fixed` (taken as the kept run `j` read them) that the
     /// first pass found otherwise: each with the first pass's content, or
     /// `None` where it found none. A file the first pass neither read nor
@@ -6405,7 +6422,15 @@ impl Session {
         self.journal = system::record_reads_into(None);
         if let Some(j) = &self.journal {
             self.lookup_dirs = j.dirs.clone();
-            self.fixed_inputs = with_carry(own_outputs(j), &obs.fixed_carry);
+            // (a later pass from the format took no fixed inputs, and may
+            // have stopped before it opened a file its compile rewrites:
+            // an index read at the start and written at the end holds the
+            // first pass's output, `CompileBase::rewritten`)
+            let mut own = with_carry(own_outputs(j), &obs.fixed_carry);
+            if let Some(b) = &self.compile_base {
+                own = with_carry(own, &b.rewritten(j));
+            }
+            self.fixed_inputs = own;
             self.fixed_created = with_carry(created_outputs(j), &obs.created_carry);
         }
         let g = self.g.as_mut().unwrap();
