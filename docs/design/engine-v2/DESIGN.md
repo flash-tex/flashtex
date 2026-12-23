@@ -1245,10 +1245,27 @@ Rules:
 | **P5 Switch-over** | New engine is the default per document (a per-document switch the scoreboard flips); then the old engine and everything in §10 are deleted (git keeps them) | **Scoreboard: new engine ≥ old on every tier; arXiv L1 ≥ 90%; retirement complete.** *Decision 3 (owner, 2026-09-30) replaces this with a stronger gate and no soak; its thresholds are **pending owner confirmation** (Q3, reviews/2026-10-02.md), so this text stands and the proposal is measured alongside it:* the scoreboard (#1299) all green on a complete nightly run, new ≥ old on every row; P-T2 ≥ 99 % and P-T1 ≥ 98 % of measured documents on the arXiv and T4 tiers; zero panics on T4; T2 with 0 unexpected failures; a no-TeX-Live (bundle) gate; the app feature-parity checklist (§10) closed; deletion at once |
 | **P6 Speed and polish** | L6 program; picture memoisation; contiguous tokens; multi-window and multi-project (decision 7) | Measured wins; P-T1 unchanged |
 
-**Gate status 2026-12-12 (main `1ac9f7b25`, unchanged since 2026-11-16).** This table is current;
-the per-phase notes below it are the history it supersedes where they differ. Evidence key:
-**V** = the run or artifact was read on 2026-12-12; **R** = reported by a PR, review or halt
-note, not re-checked.
+**Gate status 2026-12-23 (main `41833d8b3`).** This table is current; the 2026-12-12 table and
+the per-phase notes below it are the history it supersedes where they differ. Every row was read
+from the run it names on 2026-12-23. A run on an older commit says so.
+
+| Gate | Status | Source | Gap |
+|---|---|---|---|
+| P0–P2 | **Holds.** Lockstep, both engine-test shards and both P-T fixture shards are green; #2489 (engine tests that could not fail) is closed | ci 51263281992 | — |
+| P3 | **Holds.** Preview parity: 1,023 of 1,023 page renders identical, 0 differing pixels; PDF fallback 24/1,047 (2.3 %). P-T2 on the fixtures: 88/88 (board, below) | preview-parity 51263281979 | — |
+| P4 | **Stale.** Last met 2026-10-21 (#1876). `t7-reference.yml` reports success every night but measures nothing: no reference Mac is registered (`FLASHTEX_HEAVY_MAC` is unset). The real-doc gate is green | t7-reference 51049793937; ci 51263281992 | One `scripts/t7-reference.sh` run on the reference Mac |
+| P5 board | **All green** on `ab3f79459` (2026-12-22, before that day's later merges): T4 P-T2 3,821/3,821 and P-T1 195/195 of the 5,000-document corpus, 0 crashes; arXiv 127/127 on both; T2 1,732/1,732; package smoke 480/480; fonts 447/447 | p5-scoreboard 51084720116 | The next scheduled board covers the later merges |
+| P5 main green | **Holds.** Every job, the hosted Mac legs included; `main-red` #2903 is closed. nightly 51101204029 is red only because GitHub had no Mac for two of its jobs (cancelled, never started) | ci 51263281992 | — |
+| P5 no-TeX-Live | **Red since 2026-12-14.** The lock names `texbundle-tl2026-6`, which was never published: an app built from main cannot download its TeX files on a Mac without TeX Live. The bundle was packed and passed the gate on 2026-12-14, and its publish job has waited since for the required reviewer (`texbundle-release`). v0.2.0 is not affected: its lock names `-5`, which is published | notex-gate 50806821980; bundle-publish 49198573678 | The reviewer's approval, before the run's artifacts expire on 2026-12-28 (after that, a new run), then a green notex-gate |
+| P5 rest | App checklist and retirement S0–S8: met per review 2026-11-08, not re-checked | reviews/2026-11-08.md | — |
+| Unicode (owner's bar, not a §12 row) | Not re-measured since 2026-12-12 (425/467), before the 2026-12-22 merges. `unicode-m3.yml` is switched off in GitHub; Unicode preview parity is green | unicode-preview-parity 51263281917 | A new measurement |
+
+So on 2026-12-23 **P3 holds**, **P4 needs a reference run**, and **P5 is not met** only for the
+no-TeX-Live gate.
+
+**Gate status 2026-12-12 (main `1ac9f7b25`, unchanged since 2026-11-16).** History, superseded by
+the table above. Evidence key: **V** = the run or artifact was read on 2026-12-12; **R** = reported
+by a PR, review or halt note, not re-checked.
 
 | Gate | Status on `1ac9f7b25` | Source | Gap |
 |---|---|---|---|
@@ -1269,7 +1286,7 @@ So on 2026-12-12 **P3 does not hold on main** (its preview sweep is red), **P4 i
 reviews/2026-10-05.md §4).** By §13 R13, a gate is **met** only when it holds on main, measured
 by CI or by a named reference run. Lane runs are REPORTED evidence.
 - **P3: ✔ MET (2026-10-05); does not hold on main since 2026-11-02** (the preview sweep is red
-  on #2081's probes, #2214; see the 2026-12-12 table above). Verified on main `2e7203e03` by the post-merge CI job
+  on #2081's probes, #2214; see the 2026-12-12 table above; it holds again on 2026-12-23). Verified on main `2e7203e03` by the post-merge CI job
   `preview-parity.yml` (run 37381958089, #1596): zero-tolerance preview 669/669 page
   renders identical at 1×, 2× and 4× (223/223 each), glyph positions exact to 0 sp on 86/86,
   P-T2 86/86; PDF fallback 30/699 renders (4.3 %, the same 10 beamer shading pages as 10-02,
