@@ -18,8 +18,8 @@ final class LinkBorderTests: XCTestCase {
     static let sp = DL3.spPerBp
 
     /// A `w × h` bp page turned `q` quarter turns, with these links and borders.
-    func page(_ w: Double = 200, _ h: Double = 100, quarterTurns q: Int = 0,
-              _ links: [(rect: [Double], border: DL3LinkBorder)]) -> DL3Page {
+    func page(width w: Double = 200, height h: Double = 100, quarterTurns q: Int = 0,
+              links: [(rect: [Double], border: DL3LinkBorder)]) -> DL3Page {
         var p = DL3Page(kind: .page, index: 0)
         p.box = [0, 0, w, h]
         p.width = Int32((w * Self.sp).rounded()); p.height = Int32((h * Self.sp).rounded())
@@ -47,7 +47,7 @@ final class LinkBorderTests: XCTestCase {
     /// half a width up; dashed: its dash array; not drawn (width 0, no
     /// colour): nothing.
     func testStrokesSitHalfAWidthInsideTheLink() {
-        let p = page([
+        let p = page(links: [
             ([10, 20, 60, 40], border(2, [1, 0, 0])),
             ([80, 20, 150, 40], border(1, [0, 0, 1], style: DL3LinkBorder.underline)),
             ([10, 50, 60, 70], border(1, [0.5], style: DL3LinkBorder.dashed, dash: [3, 1])),
@@ -80,12 +80,12 @@ final class LinkBorderTests: XCTestCase {
     /// target does (`DL3Renderer.shownTurn`): on a 100 × 60 bp page turned
     /// clockwise, (x, y) is shown at (60 - y, x).
     func testARotatedPageTurnsItsBorders() {
-        let p = page(100, 60, quarterTurns: 1, [([10, 5, 30, 15], border(2, [1, 0, 0]))])
+        let p = page(width: 100, height: 60, quarterTurns: 1, links: [([10, 5, 30, 15], border(2, [1, 0, 0]))])
         let s = DL3LinkBorders.strokes(p)
         XCTAssertEqual(s.count, 1)
         // inset: (11, 6) – (29, 14); turned: x 60 - 14 ... 60 - 6, y 11 ... 29
         assertRect(s[0].shape, CGRect(x: 46, y: 11, width: 8, height: 18), "turned")
-        let half = page(100, 60, quarterTurns: 2, [([10, 5, 30, 15], border(2, [1, 0, 0]))])
+        let half = page(width: 100, height: 60, quarterTurns: 2, links: [([10, 5, 30, 15], border(2, [1, 0, 0]))])
         assertRect(DL3LinkBorders.strokes(half)[0].shape, CGRect(x: 71, y: 46, width: 18, height: 8), "upside down")
     }
 
@@ -101,7 +101,7 @@ final class LinkBorderTests: XCTestCase {
     /// and outside are the page; dark, the red is the page's red darkened
     /// (`DL3Appearance.darken`), on the dark ground.
     func testTheBoxIsDrawnWhereItIsInItsColourLightAndDark() throws {
-        let p = page(100, 60, [([10, 10, 50, 30], border(2, [1, 0, 0]))])
+        let p = page(width: 100, height: 60, links: [([10, 10, 50, 30], border(2, [1, 0, 0]))])
         let scale = 2.0
         for look in [DL3Appearance.light, .dark] {
             let ctx = try XCTUnwrap(DL3Renderer.bitmapContext(widthPt: 100, heightPt: 60, scale: scale, background: look.background))
