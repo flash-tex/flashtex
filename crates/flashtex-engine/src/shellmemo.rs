@@ -46,7 +46,7 @@
 //! The command stays an external effect, a barrier to the incremental
 //! engine (`system::record_effect`): only the process is saved. The files
 //! a replay removes are noted as the command's doing by the caller as a
-//! live run's are (`system::note_removed_by_command`), and its scratch
+//! live run's are (`system::note_changed_by_command`), and its scratch
 //! files are new to the directory listing taken before the run's first
 //! command (`system::ReadLog::scratch`) as a live run's are.
 //!
