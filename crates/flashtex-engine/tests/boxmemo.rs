@@ -2164,6 +2164,51 @@ fn a_run_that_replayed_and_ends_near_main_memorys_end_is_made_again() {
 }
 
 #[test]
+fn a_run_made_again_reads_the_files_the_first_attempt_read() {
+    // (#2309) the document reads `t.aux` and `t.new`, then writes both, as
+    // LaTeX does its `.aux` and `.toc`, and ends near main memory's end. The
+    // run made again without replays read what the first attempt had
+    // written, a pass ahead of pdfTeX; the files are now put back first:
+    // `t.aux` as it was, and `t.new`, which the first attempt made, gone
+    let mut src = common::memory_drift_case_to(
+        "measure",
+        "\\def\\kloop{\\ifnum\\count3<20000 \\advance\\count3 1 \\kern0.1pt \\expandafter\\kloop\\fi}\n\
+         \\def\\measure{\\begingroup\\setbox0\\hbox{\\count3=0 \\kloop}\\global\\dimen1=\\wd0 \\endgroup}",
+        "\\count3=0 \\setbox1\\hbox{\\kloop}",
+        "\\expandafter\\edef\\csname m\\the\\count1\\endcsname{\\T}",
+        460,
+    );
+    let at = src.find("\\def\\kloop").unwrap();
+    src.insert_str(
+        at,
+        "\\def\\try#1{\\openin1=#1 \\ifeof1 \\message{[no #1]}\\else\\closein1 \\input #1 \\fi}\n\
+         \\try{t.aux}\\try{t.new}\n\
+         \\immediate\\openout1=t.aux \\immediate\\openout2=t.new\n\
+         \\immediate\\write1{\\string\\message{[aux written]}}\n\
+         \\immediate\\write2{\\string\\message{[new written]}}\n",
+    );
+    let d = scratch("memory-near-aux");
+    std::fs::write(d.join("t.tex"), &src).unwrap();
+    let go = |mode: &str| {
+        std::fs::write(d.join("t.aux"), "\\message{[aux before]}\n").unwrap();
+        let _ = std::fs::remove_file(d.join("t.new"));
+        let r = run_spans(&d, mode, "measure", "");
+        let files = ["t.aux", "t.new"].map(|f| std::fs::read_to_string(d.join(f)).unwrap());
+        (r, files)
+    };
+    let (off, off_files) = go("off");
+    assert!(off.log.contains("[survived]"), "{}", off.log);
+    assert!(off.log.contains("[aux before]"), "{}", off.log);
+    assert!(off.log.contains("[no t.new]"), "{}", off.log);
+    assert!(!off.err.contains(common::MEMORY_AGAIN), "{}", off.err);
+    let (on, on_files) = go("on");
+    assert!(on.err.contains(common::MEMORY_NEARLY), "{}", on.err);
+    assert_eq!(off.log, on.log, "log with BOX-MEMO on differs");
+    assert_eq!(off_files, on_files);
+    assert!(on_files[0].contains("[aux written]"), "{on_files:?}");
+}
+
+#[test]
 fn negative_globaldefs_and_a_pending_afterassignment_are_misses() {
     // K6 (BOX-MEMO.md §3): `\globaldefs<0` makes the call's `\global`
     // assignments local (tex.web §1214), like `\globaldefs>0` makes its

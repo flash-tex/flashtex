@@ -5260,6 +5260,46 @@ fn why_changed_as(path: &str, foreign_too: bool, now: Option<Stamp>) -> Option<S
     })
 }
 
+thread_local! {
+    /// What each file a command-line run writes held before the run first
+    /// opened it for output (`None`: there was none), for a run that starts
+    /// over without replays (`crate::capacity`, #2309).
+    static FIRST: std::cell::RefCell<GuardedAll> =
+        std::cell::RefCell::new(GuardedAll::default());
+}
+
+/// Whether a document reads such a file of its own again (the `.aux`, the
+/// `.toc`, any `\openout` file), not the log or the run's PDF or DVI.
+fn read_by_a_run(path: &str) -> bool {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str());
+    !matches!(ext, Some("log" | "pdf" | "dvi"))
+}
+
+/// Before a command-line run starts over (`capacity::rerun_process`): the
+/// files the run wrote and a run reads are again what they were before it,
+/// and those it made are gone, so that the second run reads the `.aux` the
+/// first one read. Called again (the second run could not start), it puts
+/// the run's own back.
+pub fn put_back_first() {
+    FIRST.with(|g| {
+        for (path, was) in g.borrow_mut().iter_mut() {
+            let now = std::fs::read(path).ok().map(std::sync::Arc::new);
+            let done = match was {
+                Some(b) => std::fs::write(path, b.as_slice()),
+                None => std::fs::remove_file(path),
+            };
+            if let Err(e) = done {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("flashtex: {path}: {e}");
+                }
+            }
+            *was = now;
+        }
+    });
+}
+
 fn before_truncate(path: &str) {
     let k = out_key(path);
     // (what the file holds: its bytes up to its logical end)
@@ -5271,6 +5311,15 @@ fn before_truncate(path: &str) {
             d
         })
     };
+    // (a command-line run that may start over without replays, #2309:
+    // `put_back_first`)
+    if !is_resident() && crate::capacity::may_start_over() && read_by_a_run(path) {
+        FIRST.with(|g| {
+            g.borrow_mut()
+                .entry(k.clone())
+                .or_insert_with(|| content().map(std::sync::Arc::new));
+        });
+    }
     GUARD_ALL.with(|g| {
         if let Some(m) = g.borrow_mut().as_mut() {
             m.entry(k.clone())

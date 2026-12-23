@@ -72,7 +72,9 @@
 //!   ends with at most [`FULL_ROOM`] words of room, far below an eighth.
 //! - The command-line engine starts over at its end (`exit_process`): the
 //!   same command line with `FLASHTEX_BOXMEMO=off FLASHTEX_INTRINSICS=off`
-//!   ([`rerun_process`]). Its files are written again from their start.
+//!   ([`rerun_process`]). The files the first attempt wrote and a run
+//!   reads (the `.aux`) are first put back as they were before it
+//!   (`system::put_back_first`), so the second run reads what the first did.
 //!   What the first attempt printed on the terminal, the overflow's message
 //!   too, stays there.
 //! - A resident engine (the hosts) lets the run end and tells its host
@@ -299,6 +301,7 @@ fn rerun_process(why: &str) {
     let arg0 = args.next();
     eprintln!("flashtex: {why}; running again without replays");
     let _ = std::io::stdout().flush();
+    crate::system::put_back_first();
     let mut c = std::process::Command::new(exe);
     c.args(args)
         .env("FLASHTEX_BOXMEMO", "off")
@@ -320,6 +323,18 @@ fn rerun_process(why: &str) {
             std::process::exit(st.code().unwrap_or(1));
         }
     }
+    // (it could not: this run's result stands)
+    crate::system::put_back_first();
+}
+
+/// Whether a command-line run may start over at its end ([`rerun_process`]):
+/// not with BOX-MEMO and D9 both off, as in the run it starts.
+pub(crate) fn may_start_over() -> bool {
+    static MAY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MAY.get_or_init(|| {
+        let off = |v: &str| matches!(std::env::var(v).as_deref(), Ok("off") | Ok("0"));
+        rerun_enabled() && !(off("FLASHTEX_BOXMEMO") && off("FLASHTEX_INTRINSICS"))
+    })
 }
 
 impl Probe {

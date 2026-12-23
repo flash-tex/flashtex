@@ -232,8 +232,10 @@ log from the normal path.
   replay; no checkpoint records its history of replays yet, so this is "from the start".
 - **The command-line engine** has no checkpoint to go back to. It starts over at the run's end
   (`system::exit_process`): the same command line with `FLASHTEX_BOXMEMO=off FLASHTEX_INTRINSICS=off`
-  (`exec` on Unix, under the name it was called by), with one line on standard error. Its files are
-  written again from their start. What the first attempt printed on the terminal (the overflow's
+  (`exec` on Unix, under the name it was called by), with one line on standard error. The files the
+  first attempt wrote and a document reads again (all but the log, PDF and DVI) are first put back
+  as they were before it, and those it made are removed (`system::put_back_first`): the second run
+  reads the `.aux` the first one read, not the one it wrote. What the first attempt printed on the terminal (the overflow's
   message too), and what it ran through `\write18`, stays done.
 - `FLASHTEX_MEM_RERUN=0` turns the rule off. Verify mode is not covered: it reports the drift.
 
@@ -1903,9 +1905,9 @@ on (REVIEW-6's item 2).
   (625,000 words), while the replaying run stays below 7/8, compiles here and not in pdfTeX. The
   drift seen so far is a few calls' worth (the probe: 12 steps of 10,002 words). Option (b), to
   measure and perhaps build later: [#2532](https://github.com/flash-tex/flashtex/issues/2532).
-- Pieces 2 and 3 do not undo the first attempt's files. An output file the first attempt wrote that
-  the rerun never opens (the rerun stops before its first shipout, say) stays as the first attempt
-  left it; pdfTeX leaves it as it was before the compile. The command-line engine's first attempt
+- Pieces 2 and 3 do not undo all of the first attempt's files. A PDF or DVI the first attempt wrote
+  that the rerun never opens (it stops before its first shipout, say) stays as the first attempt
+  left it (in a host, any output file); pdfTeX leaves it as it was before the compile. The command-line engine's first attempt
   has also printed on the terminal, and what it ran through `\write18` stays done.
 - `FLASHTEX_MEM_RERUN=0` turns pieces 2 and 3 off; verify mode is not covered (it reports the
   drift).
