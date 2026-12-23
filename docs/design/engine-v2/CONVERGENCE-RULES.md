@@ -593,3 +593,7 @@ Apart from §6 and §7, the top reasons on ordinary documents are real state:
 The next candidate is the line-shift family. It is about 215 pages of 13 real documents in
 batchmode (153 for the line shift and 62 for the copied digits), and it needs a design
 decision (taint propagation, or OBJ-RENUMBER.md §9) rather than a dead-word rule.
+OBJ-RENUMBER.md §9.1-9.2 (2026-12-23) traces it on seven documents. The digits are tikz-cd's
+in 202 of 221 pages, and they are only copied. Only a rule that follows each digit token
+covers that, and its soundness needs an inventory of every reader of token nodes. That rule
+is not built; §9.2 gives the argument and the upper bound, at most 164 pages of 312.
