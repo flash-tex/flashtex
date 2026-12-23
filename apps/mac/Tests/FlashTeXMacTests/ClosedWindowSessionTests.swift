@@ -26,4 +26,30 @@ final class ClosedWindowSessionTests: XCTestCase {
         m.implicitFilesChanged()
         XCTAssertEqual(m.engineV3.phase, .idle)
     }
+
+    /// The open files, the entry and a member tab, are let go too: an outside
+    /// edit of `main.tex` made a closed window start a file helper and
+    /// reload it. A save whose reply comes after the close (its last step
+    /// watches the file again) changes nothing.
+    func testAClosedWindowDoesNotWatchItsOpenFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("closed-files-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "\\documentclass{book}\n\\begin{document}\n\\include{ch1}\n\\end{document}\n"
+            .write(to: root.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
+        try "Text.\n".write(to: root.appendingPathComponent("ch1.tex"), atomically: true, encoding: .utf8)
+        let m = ShellModel()
+        XCTAssertEqual(m.openTex(at: root.appendingPathComponent("main.tex")), .opened)
+        _ = await m.project.openDiscoveredIncludes()
+        XCTAssertTrue(m.documentWatcher.isWatching)
+        XCTAssertTrue(m.project.memberWatchedPaths.contains("ch1.tex"))
+
+        m.windowClosed()
+        XCTAssertFalse(m.documentWatcher.isWatching, "main.tex")
+        XCTAssertEqual(m.project.memberWatchedPaths, [], "ch1.tex")
+        m.watchOpenDocument()
+        m.project.armMemberWatchers()
+        XCTAssertFalse(m.documentWatcher.isWatching)
+        XCTAssertEqual(m.project.memberWatchedPaths, [])
+    }
 }
