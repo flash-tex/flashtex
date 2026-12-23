@@ -32,18 +32,19 @@ pub const RUN_TOOL: &str = "--run-tool";
 /// rather than as TeX Live's program.
 pub const BUILTIN: &str = "flashtex:";
 
-/// Whether the host runs `tool` as the engine's port: bibtex and makeindex,
+/// Whether the host runs `tool` as the engine's port: bibtex, makeindex and
+/// makeglossaries (its makeindex mode, `flashtex_engine::makeglossaries`),
 /// unless `FLASHTEX_BIBTEX=external` or `FLASHTEX_MAKEINDEX=external` asks for
 /// TeX Live's (the pdfTeX host's rule, `host::external::Programs`).
 pub fn builtin(tool: &str) -> bool {
     match tool {
         "bibtex" => flashtex_engine::bibtex::in_process(),
-        "makeindex" => flashtex_engine::makeindex::in_process(),
+        "makeindex" | "makeglossaries" => flashtex_engine::makeindex::in_process(),
         _ => false,
     }
 }
 
-/// `--run-tool flashtex:TOOL ARG...`: the engine's bibtex or makeindex in
+/// `--run-tool flashtex:TOOL ARG...`: the engine's bibtex, makeindex or makeglossaries in
 /// this process, with the working directory and standard streams the
 /// program would have, finding files through the engine's resolver (the
 /// bundle's when there is no TeX Live). bibtex searches the directories of
@@ -52,9 +53,17 @@ pub fn builtin(tool: &str) -> bool {
 /// rule does; the bundle's resolver does not read that variable itself.
 fn builtin_tool(tool: &str, args: &[String]) -> i32 {
     let argv: Vec<Vec<u8>> = args.iter().map(|a| a.as_bytes().to_vec()).collect();
-    flashtex_engine::system::with_resolver_for(tool, |_| ());
+    // (makeglossaries' makeindex is a child of its own: kpathsea's
+    // program name is makeindex's)
+    let prog = if tool == "makeglossaries" {
+        "makeindex"
+    } else {
+        tool
+    };
+    flashtex_engine::system::with_resolver_for(prog, |_| ());
     let status = match tool {
         "makeindex" => flashtex_engine::makeindex::run_in_process(&argv),
+        "makeglossaries" => flashtex_engine::makeglossaries::run_in_process(args),
         "bibtex" => {
             let first: Vec<PathBuf> = std::env::var_os("BIBINPUTS")
                 .map(|v| {

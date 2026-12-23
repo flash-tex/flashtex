@@ -1016,7 +1016,7 @@ The host answers with its own `HELLO`, or with `ERROR` `{"code":
            "formats": [{"name": "pdflatex", "status": "ready", "ms": 93.8}],
            "tools": {"bibtex": "built-in", "biber": "/Library/TeX/texbin/biber",
                      "makeindex": "built-in",
-                     "makeglossaries": "/Library/TeX/texbin/makeglossaries"},
+                     "makeglossaries": "built-in"},
            "external_tools": "off"}}
 ```
 
@@ -1034,10 +1034,10 @@ the user compiles.
 
 `texmf.tools` says how the host runs each external tool (§6.4, "External
 tools"): `"built-in"` for its own port, run in-process with or without a TeX
-Live (bibtex and makeindex, lane RUST-TOOLS; `FLASHTEX_BIBTEX=external` or
-`FLASHTEX_MAKEINDEX=external` makes it TeX Live's program instead), else the
-path of TeX Live's program, else null (biber or makeglossaries without a TeX
-Live).
+Live (bibtex and makeindex, lane RUST-TOOLS, and makeglossaries' makeindex
+mode, #2704; `FLASHTEX_BIBTEX=external` or `FLASHTEX_MAKEINDEX=external`
+makes it TeX Live's program instead), else the path of TeX Live's program,
+else null (biber without a TeX Live).
 
 `texmf.bundle` is the configured bundle (DESIGN.md §4.4), null when none
 is: `FLASHTEX_BUNDLE_URL` and `FLASHTEX_BUNDLE_DIGEST`, else the first
@@ -1222,10 +1222,10 @@ painted it less the first of its own (`dl3-keys --interval-ms`,
 "auto"`, once its `DONE` is out (never before: the edited page is not
 delayed), the host decides as latexmk 4.87 does
 (`rdb_set_latex_deps`, `parse_aux`, `parse_bcf`) which programs the
-document needs, and runs them as `HELLO.texmf.tools` says: bibtex and
-makeindex are the host's own ports (in-process, so they need no TeX Live: in
-bundle mode their `.bst`, `.bib` and `.ist` files come from the bundle), biber
-is the user's TeX Live program;
+document needs, and runs them as `HELLO.texmf.tools` says: bibtex,
+makeindex and makeglossaries are the host's own ports (in-process, so they
+need no TeX Live: in bundle mode their `.bst`, `.bib` and `.ist` files come
+from the bundle), biber is the user's TeX Live program;
 on a worker thread, one at a time, each with a timeout (`--tool-timeout`,
 default 120 s):
 
@@ -1235,7 +1235,24 @@ default 120 s):
 | `bibtex BASE` | otherwise, for each `BASE.bbl` the run read or looked for whose `BASE.aux` the run wrote and names `\bibdata` | the `.aux` lines bibtex reads (`\citation`, `\bibdata`, `\bibstyle`, `\@input` and the `.aux` files it inputs), the `.bib` files, the `.bst` |
 | `makeindex -o X.ind X.idx` | for each `X.idx` the run wrote | the `.idx` |
 | `makeindex X.nlo -s nomencl.ist -o X.nls -t X.nlg` | for each `X.nls` the run read or looked for whose `X.nlo` it wrote (nomencl; latexmk's `nomenclature_latexmkrc`) | the `.nlo` |
-| `makeglossaries X` | for each `X.gls` or `X.acr` the run read or looked for whose `X.glo` or `X.acn` it wrote (glossaries; latexmk's `glossaries_latexmkrc`), with TeX Live's makeglossaries | what makeglossaries reads of `X.aux` (`\@newglossary`, `\@istfilename`, `\@glsorder`, `\@xdylanguage`, `\@gls@codepage`, `\@gls@extramakeindexopts`), each glossary's input file, the style the run wrote |
+| `makeglossaries X` | for each `X.gls` or `X.acr` the run read or looked for whose `X.glo` or `X.acn` it wrote (glossaries; latexmk's `glossaries_latexmkrc`), and for a glossary of another name (`\newglossary`) whose output the run read or looked for and whose input it wrote, when it wrote glossaries' style | what makeglossaries reads of `X.aux` (`\@newglossary`, `\@istfilename`, `\@glsorder`, `\@gls@extramakeindexopts`, `\glsxtr@makeglossaries`), each glossary's input file, the style the run wrote |
+
+makeglossaries is the host's port of TeX Live 2026's script (4.53) in its
+makeindex mode (`crate::makeglossaries`): for each glossary the `.aux`
+declares, `makeindex [-l] -s X.ist -t X.glg -o X.gls X.glo` (`-l` for
+`\@glsorder{letter}`, then the `\@gls@extramakeindexopts`; the log, output
+and input extensions are the `\@newglossary`'s) with the built-in makeindex;
+an input that does not exist is skipped and an empty one gets `\null` and a
+transcript saying so; after makeindex warns, the script's repair of clashing
+formats, illegal page numbers and commands in a location, and makeindex
+again; its transcript additions and exit statuses after a failure. On the
+host tests' documents (`tests/host_tools.rs`) its outputs and transcripts
+are byte-identical to the script's.
+`FLASHTEX_MAKEINDEX=external` runs TeX Live's script instead. A glossary
+made with xindy (`\@istfilename` naming an `.xdy`), and bib2gls
+(glossaries-extra's `record`: a `\glsxtr@resource` in the `.aux` and a
+`.glstex` looked for), are not run: each is a `TOOL` `skip` saying why,
+once per change of what the `.aux` says.
 
 A program runs when its sources differ from its last run's, or when its
 output is missing or not what that run made; bibtex and biber do not run
@@ -1815,10 +1832,10 @@ SAVE/RESTORE to `saveGState`/`restoreGState` and CLIP to `addPath` + `clip`.
   which the next compile then starts from).
 - External tools (3.2): bibtex, biber and makeindex (latexmk's defaults),
   and nomencl's makeindex and makeglossaries (the custom rules latexmk ships
-  for them); xindy (its style is a program; a glossary made with
-  it is a `skip`), splitindex, pythontex and
-  other custom latexmk rules are not run. makeglossaries is TeX Live's
-  program: without a TeX Live it is skipped, and says so. What a tool made is remembered per host process: a new host runs
+  for them; makeglossaries in its makeindex mode, built in); xindy (its
+  style is a program; a glossary made with it is a `skip`), bib2gls (a
+  `skip`), splitindex, pythontex and
+  other custom latexmk rules are not run. What a tool made is remembered per host process: a new host runs
   each needed tool once more (its unchanged output is not re-installed, so
   no recompile follows).
 - S₀ persisted with `--s0-cache` does not carry source spans: after a
