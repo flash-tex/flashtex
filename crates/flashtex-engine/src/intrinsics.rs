@@ -1765,6 +1765,10 @@ impl Globals {
         if self.intr_rec_on || self.bm_rec_on || self.mltex_enabled_p || self.enctex_enabled_p {
             return false;
         }
+        // (a run made again after `main memory size`: `crate::capacity`)
+        if crate::capacity::replays_off() {
+            return false;
+        }
         let cs = self.cur_cs;
         let slot = if self.intr_cand[cs as usize] != 0 {
             (self.intr_cand[cs as usize] - 1) as usize
@@ -1824,6 +1828,7 @@ impl Globals {
                     {
                         return self.no_replay(Why::Stack);
                     }
+                    crate::capacity::note_replay();
                     self.replay(s);
                     return true;
                 }

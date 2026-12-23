@@ -5358,6 +5358,8 @@ impl Session {
         let first_line = self.first_line.clone();
         let mut clock = self.clock;
         let mut day = self.day;
+        // (whether the run that left S₀ or S₁ replayed is not known)
+        crate::capacity::unknown_history();
         let (g, s0, orep) = host::read_s0(path, &mut |key| {
             // (a state of another day holds another `\today`: checked
             // before the clock is pinned, so a refusal leaves it as it was)
@@ -5649,6 +5651,9 @@ impl Session {
             rep.passes = 1;
             rep.pass_modes.push(rep.mode.clone());
             self.more_passes(t0, &mut rep)?;
+        }
+        if let Some(again) = self.mem_rerun(&rep, stop_at) {
+            return again;
         }
         Ok(rep)
     }
@@ -6828,6 +6833,9 @@ impl Session {
             rep.pass_s.push(rep.total_s);
             self.more_passes(t0, &mut rep)?;
         }
+        if let Some(again) = self.mem_rerun(&rep, stop_at) {
+            return again;
+        }
         rep.cursor = self.cursor;
         self.reshipped_if_done();
         Ok(rep)
@@ -6848,6 +6856,30 @@ impl Session {
         if self.paused.is_none() {
             self.reemit_pages = 0;
         }
+    }
+
+    /// After a compile's runs ended (`rep`): a run that replayed calls and
+    /// then stopped with `main memory size` did not stop where pdfTeX
+    /// does, since a replay takes less of main memory than the call
+    /// (`crate::capacity`, #2309); one that ended within an eighth of main
+    /// memory's end may not have stopped where pdfTeX does. The document is
+    /// compiled again from the format with replays off, and that compile is
+    /// the result. Replays come back with the first compile that ends below
+    /// 7/8 of main memory.
+    fn mem_rerun(
+        &mut self,
+        rep: &Report,
+        stop_at: Option<usize>,
+    ) -> Option<Result<Report, String>> {
+        if rep.paused || !crate::capacity::take_rerun() {
+            return None;
+        }
+        let why = crate::capacity::rerun_why();
+        if self.opts.debug {
+            eprintln!("[incr] {why}: again without replays");
+        }
+        self.force_cold = Some(format!("{why}: again without replays (#2309)"));
+        Some(self.compile(stop_at))
     }
 
     /// DESIGN.md §5.5: while the last pass changed a file it read (its
@@ -9325,6 +9357,7 @@ impl Session {
         system::guard_every_output(true);
         system::record_reads_into(Some(ReadLog::keeping_content()));
         system::set_command_line(vec![self.first_line.clone()]);
+        crate::capacity::new_run();
         let mut g = Globals::new();
         crate::boxmemo::record_window(false);
         g.arm_begin_document();
@@ -10246,6 +10279,9 @@ impl Session {
         }
         rep.pass_s.push(rep.total_s);
         self.more_passes(p.t0, &mut rep)?;
+        if let Some(again) = self.mem_rerun(&rep, None) {
+            return again;
+        }
         Ok(rep)
     }
 
@@ -10434,6 +10470,11 @@ impl Session {
                 lines: obs.shifts.clone(),
             };
             let notes_new = g.record_of(new_id)?.notes;
+            // #2309 (the Commander's ruling on #2502's item 4): the room the
+            // old run's history had at the convergence point, and the new
+            // run's there (the convergence test does not compare
+            // `lo_mem_max` and `hi_mem_min`, `iso::scalar_covered`)
+            let rooms = (g.mem_room_of(old), g.mem_room_of(new_id));
             g.redo_to_remapped_with(old, &in_remap, adopt.take())?;
             // READ-TRACK (`crate::dormant`): the dormant line's new words in
             // every kept state from the convergence point on, before the
@@ -10527,6 +10568,17 @@ impl Session {
             if let Some(at) = chain.iter().position(|&i| i == old) {
                 for &id in &chain[at..] {
                     self.reloc.entry(id).or_default().push(&step);
+                }
+                // #2309: those checkpoints now stand for a history that had
+                // the new run's room at the convergence point, not the old
+                // run's: what the new run took more (or less) is their
+                // debt, so the end check of the run that finishes the
+                // compile from one of them (`Globals::flashtex_cap_run_end`)
+                // counts it, as the end check of a compile that did not
+                // converge would. (Unknown for a checkpoint read from S₁'s
+                // file: then none.)
+                if let (Some(o), Some(n)) = rooms {
+                    g.add_mem_debt(&chain[at..], o - n);
                 }
             }
             // The journal: the new run's so far, then the old run's after
