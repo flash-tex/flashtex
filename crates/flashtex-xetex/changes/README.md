@@ -65,8 +65,10 @@ show in a document that uses TFM fonts only and none of the features named;
 - ICU converters (`\XeTeXinputencoding`, `\XeTeXdefaultencoding`; issue
   #2382): `src/ucnv.rs` and `src/ucnv_mbcs.rs` have ICU 78.2's name lookup,
   all its data tables (single- and multi-byte) and its UTF-8, CESU-8,
-  ISO-8859-1, US-ASCII, UTF-16 and UTF-32 converters. A name of ICU's
-  UTF-7, IMAP-mailbox-name, SCSU, BOCU-1, ISO-2022, HZ, LMBCS, ISCII or
+  ISO-8859-1, US-ASCII, UTF-16, UTF-32, UTF-7 and IMAP-mailbox-name
+  (`src/ucnv_u7.rs`) and HZ (`src/ucnv_hz.rs`) converters;
+  `src/icu_iso2022.rs` has the ISO-2022 ones. A name of ICU's SCSU,
+  BOCU-1, LMBCS, ISCII or
   x11-compound-text converter is reported as an unknown encoding and the
   file read as bytes, as TeX Live does only for a name ICU does not know
   (S1). ICU line breaking (`\XeTeXlinebreaklocale`) serves native

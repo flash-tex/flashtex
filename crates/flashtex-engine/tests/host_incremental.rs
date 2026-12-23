@@ -7130,6 +7130,87 @@ fn an_edited_form_drawn_on_every_page_equals_a_scratch_compile() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The page typed on comes first, before the cached pages below it that the
+/// client lacks (`host::resident::emit`; spec §6.4). Two clients share a
+/// document: the first one's edit changes the first page, and the second
+/// then types on the last. Its compile used to send it the first page before
+/// the one it typed on. A keystroke that stops a pass which ships a page
+/// just then met the same (the stopped pass does not send it), so
+/// `a_key_during_the_tools_follow_up_abandons_it_and_gets_its_page_first`
+/// (tests/host_tools.rs) failed now and then.
+#[test]
+fn the_edited_page_comes_before_earlier_pages_the_client_lacks() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-edited-first");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let text = article(12);
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let host = start_host("edited-first");
+    let scratch = start_host("edited-firsts");
+    let (mut a, mut b) = (
+        Client::connect(&host.1).unwrap(),
+        Client::connect(&host.1).unwrap(),
+    );
+    let (mut va, mut vb) = (View::default(), View::default());
+    let mut id = 0;
+    let mut r = |edits: Vec<Edit>| {
+        id += 1;
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.incremental = true;
+        r.edits = edits;
+        r
+    };
+    for _ in 0..3 {
+        let o = compile(&mut a, &mut va, &r(vec![]));
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    }
+    compile(&mut b, &mut vb, &r(vec![]));
+    let type_at = |at: usize| Edit {
+        path: "main.tex".into(),
+        offset: at as u64,
+        delete: 0,
+        insert: "q".into(),
+    };
+    // (inside the first word of the first and of the last paragraph)
+    let first = text.find("Start}\n\n").unwrap() + "Start}\n\n".len() + 1;
+    let last = text.rfind(".\n\n").unwrap();
+    let last = text[..last].rfind("\n\n").unwrap() + 3;
+    compile(&mut a, &mut va, &r(vec![type_at(first)]));
+    let o = compile(&mut b, &mut vb, &r(vec![type_at(last + 1)]));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let (sent, count) = (&o.order, vb.count as u32);
+    assert!(count >= 8, "{count} pages");
+    assert!(
+        sent.first().is_some_and(|&f| f + 4 >= count),
+        "of {count} pages, not the edited page first: {sent:?}"
+    );
+    assert!(
+        sent.contains(&0),
+        "the page the other client changed was not sent: {sent:?}"
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "second");
+    compare_with_scratch(
+        &scratch.1,
+        &vb,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the second client",
+    );
+    let _ = a.bye();
+    let _ = b.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A `COMPILE` the host may refuse: the ERROR it sent, or the DONE of the
 /// compile it ran (its pages not kept).
 fn compile_or_error(c: &mut Client, r: &CompileRequest) -> Result<Json, Json> {
@@ -7707,6 +7788,11 @@ fn spans_into_a_tools_output_do_not_move() {
 "#;
     let src = manifest.join("tests/fuzz-fixtures/makeindex-write18-tikz");
     if let Err(e) = edit_fuzz::replay_interleaved_in_place(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+    // and with an output directory of its own, where the `.ind` then is
+    // (#2796)
+    if let Err(e) = edit_fuzz::replay_interleaved(&PdftexFuzz, &src, "main.tex", steps) {
         panic!("{e}");
     }
 }

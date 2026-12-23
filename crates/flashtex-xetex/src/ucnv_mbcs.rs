@@ -715,6 +715,79 @@ pub(crate) fn to_u(t: &Table, options: u32, src: &[u8], p: &mut Pivot) {
     }
 }
 
+/// `ucnv_MBCSSimpleGetNextUChar` (with fallbacks, as `TO_U_USE_FALLBACK`
+/// always is): the code point of exactly the bytes `src`, 0xfffe for
+/// unassigned or 0xffff for illegal; for HZ's GBK (`crate::ucnv_hz`).
+pub(crate) fn simple_get_next(t: &Table, src: &[u8]) -> u32 {
+    if src.is_empty() {
+        return 0xffff;
+    }
+    let mut offset: u32 = 0;
+    let mut state = t.dbcs_only_state as usize;
+    let mut i = 0;
+    let c;
+    loop {
+        let entry = t.states[state][src[i] as usize];
+        i += 1;
+        if is_transition(entry) {
+            state = transition_state(entry);
+            offset += entry as u32 & 0xffffff;
+            if i == src.len() {
+                // truncated character
+                return 0xffff;
+            }
+            continue;
+        }
+        match final_action(entry) {
+            STATE_VALID_16 => {
+                offset += entry as u32 & 0xffff;
+                let u = t.code_unit(offset) as u32;
+                c = if u != 0xfffe { u } else { t.fallback(offset) };
+            }
+            STATE_VALID_DIRECT_16 | STATE_FALLBACK_DIRECT_16 => c = entry as u32 & 0xffff,
+            STATE_VALID_16_PAIR => {
+                offset += entry as u32 & 0xffff;
+                let u = t.code_unit(offset) as u32;
+                offset += 1;
+                c = if u < 0xd800 {
+                    u
+                } else if u <= 0xdfff {
+                    ((u & 0x3ff) << 10) + t.code_unit(offset) as u32 + (0x10000 - 0xdc00)
+                } else if u & 0xfffe == 0xe000 {
+                    t.code_unit(offset) as u32
+                } else if u == 0xffff {
+                    return 0xffff;
+                } else {
+                    0xfffe
+                };
+            }
+            STATE_VALID_DIRECT_20 | STATE_FALLBACK_DIRECT_20 => {
+                c = 0x10000 + (entry as u32 & 0xfffff)
+            }
+            STATE_UNASSIGNED => c = 0xfffe,
+            // MBCS_STATE_CHANGE_ONLY, MBCS_STATE_ILLEGAL and reserved
+            _ => return 0xffff,
+        }
+        break;
+    }
+    if i != src.len() {
+        // not all input consumed
+        return 0xffff;
+    }
+    if c == 0xfffe {
+        // `ucnv_extSimpleMatchToU`
+        if let Some(cx) = t.ext {
+            return match ext_match_to_u(cx, -1, src, &[]) {
+                Some((len, value)) if len == src.len() && value <= EXT_TO_U_MAX_CODE_POINT => {
+                    value - EXT_TO_U_MIN_CODE_POINT
+                }
+                _ => 0xfffe,
+            };
+        }
+    }
+    c
+}
+
 /// `ucnv_MBCSSingleToBMPWithOffsets`, or `ucnv_MBCSSingleToUnicodeWithOffsets`
 /// for a table with supplementary code points.
 fn single_to_u(t: &Table, states: &[[i32; 256]], options: u32, src: &[u8], p: &mut Pivot) {
