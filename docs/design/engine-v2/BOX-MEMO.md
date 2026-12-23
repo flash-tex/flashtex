@@ -1706,8 +1706,8 @@ origin/main at f53095ff2 (BOX-MEMO on in both):
 
 A span whose F, a macro body, ends with `\end{..}` (F is popped before the span ends: `SpanFile`;
 llncs' ORCID icons); `\scantokens` inside a picture (TikZ's rescanning in `\scalebox` arguments);
-a global box left non-void (pgfplots, register 103 on 2501.08950v2); the plots' one group still kept
-whole.
+a global box left non-void (pgfplots, register 103 on 2501.08950v2; §19.18: kept by value when it
+is the span's own); the plots' one group still kept whole.
 
 ### 19.10 A picture in a macro's argument or body
 
@@ -2145,6 +2145,78 @@ A copy that `flush_node_list` frees during the recording is now dropped from the
 
 Test: `a_picture_that_drops_a_copy_of_a_foreign_box_is_replayed` (tests/incremental.rs), with the
 same verification setup.
+
+**Measured (after the code).** The documents and runs are §19.17's: two prose places × two keys,
+`--check`, jemalloc host. "4bd" is 4bd28839b (§19.17's end); "main" is 659505152.
+
+Span statistics on the beamer lecture, over its eight edits:
+
+| | offers | hits | recorded | left |
+|---|---|---|---|---|
+| 4bd | 52 | 25 | 6 | `GlobalBox` 2, `Doomed` 8, `Meanings` 6 |
+| with the box kept | 59 | 30 | 6 | `Hole` 2, `Doomed` 10, `Meanings` 6 |
+| with the dropped copy left out too | 59 | 40 | 8 | `Meanings` 6 |
+
+M3P17, the only other document measured again, is unchanged (85 offers, 61 hits).
+
+Callgrind instructions a compile at the lecture's first place, as in §19.17 (G; the first key
+typed and reverted, then the second).
+
+| | k0 typed | k0 revert | k1 typed | k1 revert |
+|---|---|---|---|---|
+| main | 9.77 | 9.20 | 9.21 | 9.17 |
+| 4bd (before §19.17's shrink, which does not change instructions) | 15.23 | 6.20 | 4.76 | 4.79 |
+| this branch | 14.37 | 6.47 | 3.18 | 3.17 |
+
+**Peak RSS** (MB, the host's `VmHWM` over the run):
+
+| | spans off | main | 4bd | this branch |
+|---|---|---|---|---|
+| DSP lecture 3 | 200 | 201 | 264 | 240 |
+| M3P17 | 159 | 147 | 144 | 147 |
+| §19.16's TikZ document, edited inside a picture | 178 | 215 | 193 | 181 |
+
+- DSP lecture 3: 230 MB with the in-place reordering alone. It records two more pgfplots pictures
+  with the box kept.
+- M3P17: the peak is the cold run's.
+
+Two things were tried and dropped:
+- Making the compressed log's room as it grows, not for the whole log: no change in peak RSS
+  (227 / 258 against 226 / 258 MB at the two places, measured with the read sets below). The room
+  left untouched is not resident, a belief.
+- A per-group set of reads made in the first pass: +25–28 MB at the peak, because each group holds
+  its descendants' reads.
+
+What the DSP peak still holds was not measured again. Before this branch (massif, §19.17) it was the
+log itself (26 MB), its compressed form and `diag`'s definition sites (17 MB), which is not BOX-MEMO's
+and was not looked at.
+
+**The first key's cost.** On M3P21's first place, callgrind gives the first key 5.215 G at 4bd,
+4.847 G here, 3.505 G on main (1.49× → 1.38× main). The revert is 1.047 / 1.062 / 2.369 G.
+
+- The cut is the kept groups' read sets: the walk itself 0.148 → 0.005 G, the set inserts
+  0.181 → 0.042 G. The in-place reordering adds 0.012 G.
+- What is left of the 1.34 G over main is recording the tail's pictures:
+  - `flashtex_bm_next` +0.62 G, the hook on every token a recording reads, which cannot be made much
+    cheaper;
+  - the commit +0.20 G, of which the compression is 0.15 G;
+  - recording the assignments (`flashtex_bm_def`) +0.16 G;
+  - running inside the pictures, for real, the registered calls that a replay would have served
+    (`pass_text` +0.31 G and `macro_call` +0.16 G inclusive). This is a belief: it follows from
+    recordings not nesting, and was not traced call by call.
+
+**Verification** (this branch's head):
+- Verification mode (`FLASHTEX_BOXMEMO=verify`, `VERIFY_FAIL=1`, `--check`) on the six documents
+  and the seven fixtures (in 13 runs): exit 0, 0 PDF and 0 verification differences.
+- The same with `FLASHTEX_BOXMEMO_FULL_VERIFY_HOST=1`: also 0 whole-state differences, 248–7 670
+  calls compared whole a run.
+- How many span replays verification compares on the beamer lecture:
+  - 8 in plain verification mode;
+  - 11 with only spans recorded (`FLASHTEX_BOXMEMO_NAMES=`);
+  - 21 with the whole-state verifier.
+- Verification keeps each log, and a pgfplots axis's log is of the order of the store's 32 MB (a
+  belief, from §19.17's massif), so few of the lecture's 40 hits are compared. Whether a picture that leaves its box was among those
+  compared was not identified. The two tests compare that case.
 
 ## 20. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
 
