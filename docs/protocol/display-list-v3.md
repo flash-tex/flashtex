@@ -59,7 +59,9 @@ produced by the pdfTeX-compatible engine and exact to the PDF. What changes:
   `edits[].path`) use `/` as the only separator, never `\`, and are
   resolved against `root`. A file name that is not valid Unicode on its OS
   (non-UTF-8 bytes on Unix, an unpaired surrogate on Windows) cannot be
-  carried by version 3.
+  carried by version 3: the engine opens and watches such a file by its
+  bytes, as pdfTeX does (#2524), and the host names it with U+FFFD in
+  place of what is not UTF-8, for display only.
 - Strings in binary bodies are byte strings with a length prefix; in JSON,
   UTF-8.
 - JSON bodies are RFC 8259 objects. A reader ignores keys it does not know.
@@ -68,8 +70,9 @@ produced by the pdfTeX-compatible engine and exact to the PDF. What changes:
 - **Stream space**: the PDF's user space of the page (or form) at the
   start of its content stream: points (bp), origin at the bottom-left corner
   of the box, y up.
-- **Page space** (for positions): sp, origin at the top-left corner of the
-  box, x right, y down.
+- **Page space** (for positions): sp, x right, y down, origin at the
+  top-left corner of the box when the box is `[0 0 w h]`; for any box, at
+  stream space's x = 0 and at the box's top, `box[3]` (§4.2, §4.7).
 
 ## 2. Framing
 
@@ -222,7 +225,9 @@ i32     width        PAGE: TeX's page width (sp);  FORM: box width (sp)
 i32     height       PAGE: TeX's page height (sp); FORM: height + depth (sp)
 i32[10] counts       \count0 .. \count9 at ship-out (FORM: zeros)
 f64[4]  box          the PDF box in bp: MediaBox (PAGE) or BBox (FORM),
-                     [0 0 w h] as pdfTeX writes it
+                     [0 0 w h] as pdfTeX writes it, or (PAGE) the
+                     MediaBox `\pdfpageattr` gives the page, its corners
+                     ordered (§4.7)
 u8[32]  hash         content hash (§4.6)
 u32     n            number of sections
 n × {  u32 tag;  u32 len;  u8[len] data  }
@@ -575,6 +580,25 @@ keys it with the forms' hashes too.
   catalog's, an unknown operator), and an `UNSUPPORTED` item marks
   where. The other items are still exact. A client that needs the page
   pixel-identical renders the PDF page instead (`DONE.pdf`).
+- **The page box** (PAGE, #2473): pdfTeX writes `\pdfpageattr` into the
+  page object as it is, after a `/MediaBox [0 0 w h]` of its own unless the
+  text contains `/MediaBox` anywhere. `box` is the MediaBox the PDF gives
+  the page: pdfTeX's, or the last top-level `/MediaBox` of `\pdfpageattr`,
+  an array of four numbers, its corners ordered; positions are measured
+  down from its top (`box[3]`, §4.2), links and destinations too. A page
+  whose PDF has no MediaBox of its own that the engine can read (the text
+  has `/MediaBox` only in a string, a comment, a nested dictionary or a
+  longer name, so it inherits the `/Pages` node's or has none; an indirect
+  reference; a box without area), or whose `\pdfpageattr` is not a
+  sequence of entries, is INCOMPLETE (`page /MediaBox`,
+  `page attributes`), with pdfTeX's `[0 0 w h]` as `box`. A `/CropBox`
+  (`\pdfpageattr` or `\pdfpagesattr`) is not carried: a viewer shows the
+  CropBox, the Mac client shows the MediaBox, as its PDF reference and its
+  PDF fallback do (§10). Page space's x is stream space's (§1, §4.2), not
+  measured from `box[0]`: where `box[0]` is not 0, a point at page-space
+  x is shown x/65781.76 − `box[0]` bp from the box's left edge. (The Mac
+  client's drawing does this; its links, glyph cells and sources measure
+  from the left edge, so on such a page they are `box[0]` off.)
 - **NO_GEOMETRY**: the page was shipped in `\pdfdraftmode` (no content
   stream exists): the header is valid, there are no items.
 - **INHERITS** (FORM): the form starts from the state where it is drawn
@@ -583,7 +607,13 @@ keys it with the forms' hashes too.
   page's `/Rotate` in quarter turns clockwise, 0–3: the last `/Rotate n`
   of `\pdfpageattr` at ship-out, else of `\pdfpagesattr` (the `/Pages`
   node the page inherits it from), n a multiple of 90 (another value is
-  0). pdflscape's landscape pages carry 90. The items stay in the unturned
+  0). Only top-level entries count (not a key in a string, a comment or a
+  nested dictionary), and only an integer value. pdfTeX writes
+  `\pdfpagesattr` into the root `/Pages` node at the end of the document,
+  so what a page inherits is the value there: a page is sent with the value
+  at its ship-out, and sent again at the end of the run (only its flags
+  change; a page kept from an earlier compile too) where the final value
+  turns it otherwise (#2473). pdflscape's landscape pages carry 90. The items stay in the unturned
   page's space; a client shows the page turned as a viewer does
   (PDF 32000-1 §7.7.3.3): for q quarter turns of a `w × h` box, the shown
   page is `h × w` for odd q, and a point (x, y) of the unturned page (y up,
@@ -1952,7 +1982,12 @@ SAVE/RESTORE to `saveGState`/`restoreGState` and CLIP to `addPath` + `clip`.
   file, and a PK font on the compile that first makes its PK file, are
   flagged INCOMPLETE (`problem`).
 - DVI mode (`\pdfoutput=0`) and `\pdfdraftmode` pages carry no geometry.
-- A `\pdfpageattr` that overrides `/MediaBox` is not reflected in `box`.
+- A `/CropBox` from `\pdfpageattr` or `\pdfpagesattr` is not carried
+  (§4.7): the Mac client shows the page's MediaBox where a viewer shows the
+  CropBox, in the display list's drawing and in its PDF fallback and
+  reference alike. Showing it needs a client change and a field for it.
+  A MediaBox that `\pdfpagesattr` alone gives a page (its `\pdfpageattr`
+  names `/MediaBox` without giving one) makes the page INCOMPLETE.
 - One resident engine per host process, for one document at a time (the
   app runs a host per open document); an `export` runs its own process.
 - The resident engine is not interrupted inside a page: a newer `COMPILE`

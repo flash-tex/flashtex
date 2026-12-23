@@ -468,7 +468,7 @@ pub fn cut_to_logical(path: &str) {
 /// `path`'s bytes up to its logical end (all of them for a file whose
 /// logical end is not tracked).
 pub fn read_logical(path: &str) -> std::io::Result<Vec<u8>> {
-    let mut d = std::fs::read(path)?;
+    let mut d = std::fs::read(crate::os::name_path(path))?;
     if let Some(n) = logical_len(path) {
         d.truncate(n as usize);
     }
@@ -544,7 +544,7 @@ fn open_bytes(path: &str) -> std::io::Result<InFile> {
     if let Some(b) = crate::hashcache::kept_bytes(path, m.as_ref()) {
         return Ok(InFile::Kept(std::io::Cursor::new(b)));
     }
-    File::open(path).map(InFile::Disk)
+    File::open(crate::os::name_path(path)).map(InFile::Disk)
 }
 
 /// A new engine: no file's logical end is known any more. Each file still
@@ -2170,7 +2170,8 @@ static REFUSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// for a million names fills neither memory nor the disk. The app reads
 /// at most that much of it.
 fn note_refused(name: &str, resolved: Option<&Path>) {
-    let name = name.trim_matches('"');
+    // (for a person: a name that is not UTF-8 shown, `os::name_shown`)
+    let name = crate::os::name_shown(name.trim_matches('"'));
     let mut line = match resolved {
         Some(r) => format!("{name}\t{}", r.display()),
         None => name.to_string(),
@@ -2285,9 +2286,11 @@ pub fn confined_found_ok(name: &str, found: &str, format: Format, searched: bool
             roots.push(d);
         }
     }
-    let ok = confined_path_ok(Path::new(found), &roots, searched);
+    // (a name that is not UTF-8: its own bytes, `os::name_path`)
+    let found = crate::os::name_path(found);
+    let ok = confined_path_ok(&found, &roots, searched);
     if !ok {
-        let real = std::fs::canonicalize(found).unwrap_or_else(|_| Path::new(found).to_path_buf());
+        let real = std::fs::canonicalize(&found).unwrap_or_else(|_| found.to_path_buf());
         note_refused(name, Some(&real));
     }
     ok
@@ -2467,7 +2470,8 @@ pub fn find_input(name: &str) -> Option<String> {
     if let Some(dir) = run().output_directory {
         if !name.starts_with('/') {
             let p = format!("{dir}/{name}");
-            if Path::new(&p).is_file() && confined_found_ok(name, &p, Format::Tex, false) {
+            if crate::os::name_path(&p).is_file() && confined_found_ok(name, &p, Format::Tex, false)
+            {
                 note_file(&p);
                 read_set_open(&p);
                 return Some(p);
@@ -2615,7 +2619,7 @@ fn resolve_ex(name: &str, format: Format, must_exist: bool) -> Option<String> {
         (found, made, deps)
     });
     let found = found
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|p| crate::os::path_name(&p).into_owned())
         .filter(|p| confined_found_ok(name, p, format, true));
     read_set_lookup(name, format, must_exist, found.as_deref());
     if made {
@@ -2845,7 +2849,11 @@ fn recorder_line(prefix: &str, listed: &str) {
         *g = Some(Recorder { name: fname, file });
     }
     if let Some(rec) = g.as_mut() {
-        let _ = writeln!(rec.file, "{prefix} {listed}");
+        // (a name that is not UTF-8 as its bytes, as pdfTeX lists it)
+        let mut line = format!("{prefix} ").into_bytes();
+        line.extend_from_slice(&crate::os::name_bytes(listed));
+        line.push(b'\n');
+        let _ = rec.file.write_all(&line);
         let _ = rec.file.flush();
     }
 }
@@ -3030,8 +3038,8 @@ pub fn abs_key(p: &Path) -> String {
 /// the working directory) with its links resolved where it exists
 /// (`std::fs::canonicalize`), else [`abs_key`]'s.
 pub fn file_key(p: &str) -> String {
-    match std::fs::canonicalize(p) {
-        Ok(c) => out_key(&c.to_string_lossy()),
+    match std::fs::canonicalize(crate::os::name_path(p)) {
+        Ok(c) => out_key(&crate::os::path_name(&c)),
         Err(_) => abs_key(Path::new(p)),
     }
 }
@@ -3073,7 +3081,9 @@ pub fn tool_read_hash(p: &str) -> Result<Option<[u64; 2]>, String> {
 
 /// A hash of what the file at `p` holds now (`None`: it cannot be read).
 pub fn disk_hash(p: &str) -> Option<[u64; 2]> {
-    std::fs::read(p).ok().map(|d| crate::persist::hash128(&d))
+    std::fs::read(crate::os::name_path(p))
+        .ok()
+        .map(|d| crate::persist::hash128(&d))
 }
 
 /// Keep `memo` with the last external effect recorded (the command just run).
@@ -3311,7 +3321,9 @@ impl Globals {
     /// is trimmed. A name with its length set keeps its spaces, as the C
     /// string does: `\openin1={ b}` looks for ` b.tex`, not `b.tex`.
     /// Its bytes are the file system's (UTF-8 names come out as they went
-    /// in); a name that is not UTF-8 is read with replacement characters.
+    /// in); a name that is not UTF-8 keeps its bytes, escaped
+    /// (`os::name_from_bytes`: `caf\0E9.tex`), which the calls that reach
+    /// the OS give back (`os::name_path`, #2524).
     ///
     /// This is the name as web2c's C side sees it (`nameoffile + 1`, a C
     /// string), so it ends at a NUL (`^^@`) in the name: pdfTeX's
@@ -3325,7 +3337,7 @@ impl Globals {
             &self.name_of_file[..]
         };
         let raw = raw.split(|&b| b == 0).next().unwrap_or_default();
-        let s = String::from_utf8_lossy(raw);
+        let s = crate::os::name_from_bytes(raw);
         if self.name_length > 0 {
             s.into_owned()
         } else {
@@ -3412,7 +3424,8 @@ impl Globals {
         if let Some(dir) = run().output_directory {
             if !base.starts_with('/') {
                 let p = format!("{dir}/{base}");
-                if Path::new(&p).is_file() && confined_found_ok(base, &p, format, false) {
+                if crate::os::name_path(&p).is_file() && confined_found_ok(base, &p, format, false)
+                {
                     found = Some(p);
                 }
             }
@@ -3469,10 +3482,12 @@ impl Globals {
 
     /// Replace `name_of_file` by `name`, as web2c does after opening a file.
     fn set_name_of_file(&mut self, name: &str) {
+        // (a name that is not UTF-8 by its own bytes: `raw_file_name`)
+        let name = crate::os::name_bytes(name);
         let n = name.len();
         if n <= self.name_of_file.len() {
             self.name_of_file.fill(b' ');
-            self.name_of_file[..n].copy_from_slice(name.as_bytes());
+            self.name_of_file[..n].copy_from_slice(&name);
             self.name_length = n as i32;
         }
     }
@@ -3588,7 +3603,7 @@ impl Globals {
         let Some(name) = self.input_path(Format::Tex, must_exist) else {
             return false;
         };
-        match File::open(&name) {
+        match File::open(crate::os::name_path(&name)) {
             Ok(h) => {
                 #[cfg(not(feature = "tex82"))]
                 if self.arena.extra.is_some() && name.ends_with(".aux") {
@@ -3766,7 +3781,7 @@ impl Globals {
         let Some(name) = self.input_path(format, must_exist) else {
             return false;
         };
-        match File::open(&name) {
+        match File::open(crate::os::name_path(&name)) {
             Ok(h) => {
                 f.input = Some(BufReader::new(InFile::Disk(h)));
                 f.path = Some(name);
@@ -3801,7 +3816,7 @@ impl Globals {
         let Some(name) = self.input_path(Format::Fmt, true) else {
             return false;
         };
-        match File::open(&name) {
+        match File::open(crate::os::name_path(&name)) {
             Ok(h) => {
                 {
                     let mut l = LOADED_FORMATS.lock().unwrap();
@@ -4303,7 +4318,8 @@ impl Globals {
         let full = FULL_NAME_OF_FILE
             .with(|f| f.borrow().clone())
             .unwrap_or_default();
-        self.make_tex_string(full.as_bytes())
+        // (a name that is not UTF-8 by its bytes: `raw_file_name`)
+        self.make_tex_string(&crate::os::name_bytes(&full))
     }
 
     /// texmfmp.c's `getjobname`: `-jobname`, else `s`.
@@ -7153,7 +7169,8 @@ pub fn lookup_again(l: &Lookup) -> Option<String> {
     if let Some(dir) = run().output_directory {
         if !l.name.starts_with('/') {
             let p = format!("{dir}/{}", l.name);
-            if Path::new(&p).is_file() && confined_found_ok(&l.name, &p, l.format, false) {
+            if crate::os::name_path(&p).is_file() && confined_found_ok(&l.name, &p, l.format, false)
+            {
                 return Some(p);
             }
         }
@@ -7162,8 +7179,9 @@ pub fn lookup_again(l: &Lookup) -> Option<String> {
         Some(m) => r.find_ex(&l.name, l.format, m).0,
         None => r.find(&l.name, l.format),
     });
+    // (as `resolve_ex` names it: a name that is not UTF-8 keeps its bytes)
     found
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|p| crate::os::path_name(&p).into_owned())
         .filter(|p| confined_found_ok(&l.name, p, l.format, true))
 }
 

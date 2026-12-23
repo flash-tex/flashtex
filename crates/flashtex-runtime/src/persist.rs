@@ -339,7 +339,8 @@ pub fn hash128(data: &[u8]) -> [u64; 2] {
 /// so the result is always the hash of bytes the file held.
 pub fn hash128_file(path: &str, limit: Option<u64>) -> std::io::Result<([u64; 2], u64)> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path)?;
+    // (a name that is not UTF-8 by its bytes: `os::name_from_bytes`)
+    let mut f = std::fs::File::open(crate::os::name_path(path))?;
     let len = f.metadata()?.len();
     let n = limit.map_or(len, |l| l.min(len));
     let mut h = Hash128::new(n);

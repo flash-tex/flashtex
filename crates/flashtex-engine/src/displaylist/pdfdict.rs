@@ -351,6 +351,76 @@ fn top(dict: &[u8]) -> Option<Vec<(Vec<u8>, V)>> {
     }
 }
 
+/// The top-level entries of `attr`, the text of `\pdfpageattr` or
+/// `\pdfpagesattr` (pdfTeX prints it as it is into the page object, or into
+/// the root `/Pages` node), whose key is `/<key>` as a PDF reader reads the
+/// name (`#xx` escapes decoded): the bytes of each value, in order. A key in
+/// a nested dictionary, a string or a comment is not one. `None` when the
+/// text is not a sequence of entries (what a reader makes of the dictionary
+/// is then not known).
+pub fn page_entries<'a>(attr: &'a [u8], key: &[u8]) -> Option<Vec<&'a [u8]>> {
+    let mut p = P { s: attr, i: 0 };
+    let mut out = vec![];
+    loop {
+        p.skip();
+        if p.i >= attr.len() {
+            return Some(out);
+        }
+        let V::Name(k) = p.value(0)? else {
+            return None;
+        };
+        p.skip();
+        let a = p.i;
+        p.value(0)?;
+        if name_bytes(&k) == key {
+            out.push(&attr[a..p.i]);
+        }
+    }
+}
+
+/// A name's bytes, its `#xx` escapes decoded (PDF 32000-1 §7.3.5).
+fn name_bytes(raw: &[u8]) -> Vec<u8> {
+    let hex = |c: u8| (c as char).to_digit(16);
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'#' && i + 2 < raw.len() {
+            if let (Some(h), Some(l)) = (hex(raw[i + 1]), hex(raw[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    out
+}
+
+/// A rectangle as a page box writes it: an array of four numbers, exactly
+/// (`[-20 -10 80 80]`, `[0 0 595.276 841.89]`); `None` for anything else (an
+/// indirect reference, another count).
+pub fn rect(v: &[u8]) -> Option<[super::fixed::Fx; 4]> {
+    let inner = v.strip_prefix(b"[")?.strip_suffix(b"]")?;
+    let mut out = [super::fixed::Fx::ZERO; 4];
+    let mut n = 0;
+    for t in inner.split(|&c| ws(c)).filter(|t| !t.is_empty()) {
+        *out.get_mut(n)? = super::fixed::Fx::parse(t)?;
+        n += 1;
+    }
+    (n == 4).then_some(out)
+}
+
+/// An integer as a PDF writes one (`90`, `-90`, `+180`); `None` for
+/// anything else (`90.0`, `5 0 R`).
+pub fn integer(v: &[u8]) -> Option<i64> {
+    let digits = v.strip_prefix(b"-").or(v.strip_prefix(b"+")).unwrap_or(v);
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(v).ok()?.parse().ok()
+}
+
 /// Whether a form's `\pdfxform attr` (entries of the form's dictionary, as
 /// pdfTeX prints them there) makes it a transparency group: `/Group` with
 /// `/S /Transparency` (PDF 32000-1 §11.6.6), as pgf's `transparency group`.
@@ -594,6 +664,84 @@ pub fn ext_gstate(dict: &[u8], name: &[u8]) -> Result<super::interp::ExtG, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `\pdfpageattr`'s entries as a reader reads the page dictionary
+    /// (#2473): top-level keys only, `#xx` decoded, every one in order.
+    #[test]
+    fn page_entries_are_the_top_level_keys() {
+        fn e<'a>(a: &'a [u8], k: &[u8]) -> Option<Vec<&'a [u8]>> {
+            page_entries(a, k)
+        }
+        assert_eq!(
+            e(b"/MediaBox [-20 -10 80 80] /Rotate 90", b"MediaBox"),
+            Some(vec![&b"[-20 -10 80 80]"[..]])
+        );
+        assert_eq!(
+            e(b"/Rotate 90 /Rotate 0", b"Rotate"),
+            Some(vec![&b"90"[..], b"0"])
+        );
+        // a string, a comment, a nested dictionary, another name: not it
+        for a in [
+            &b"/Foo (/MediaBox [1 2 3 4])"[..],
+            b"% /MediaBox [1 2 3 4]\n/Foo 1",
+            b"/Group << /MediaBox [1 2 3 4] >>",
+            b"/MediaBoxX [1 2 3 4]",
+        ] {
+            assert_eq!(
+                e(a, b"MediaBox"),
+                Some(vec![]),
+                "{}",
+                String::from_utf8_lossy(a)
+            );
+        }
+        assert_eq!(
+            e(b"/Media#42ox [0 0 1 1]", b"MediaBox"),
+            Some(vec![&b"[0 0 1 1]"[..]])
+        );
+        assert_eq!(
+            e(b"/MediaBox 12 0 R", b"MediaBox"),
+            Some(vec![&b"12 0 R"[..]])
+        );
+        assert_eq!(e(b"", b"MediaBox"), Some(vec![]));
+        // not a sequence of entries
+        for a in [
+            &b"/Rotate"[..],
+            b"\\the \\pdfpageattr /Rotate 90",
+            b"90 /Rotate",
+            b"/A 1 >>",
+        ] {
+            assert_eq!(e(a, b"Rotate"), None, "{}", String::from_utf8_lossy(a));
+        }
+    }
+
+    #[test]
+    fn a_page_box_is_four_numbers() {
+        use crate::displaylist::fixed::Fx;
+        let f = |s: &str| Fx::parse(s.as_bytes()).unwrap();
+        assert_eq!(
+            rect(b"[-20 -10 80 80]"),
+            Some([f("-20"), f("-10"), f("80"), f("80")])
+        );
+        assert_eq!(
+            rect(b"[ 0 0 595.276\n841.89 ]"),
+            Some([f("0"), f("0"), f("595.276"), f("841.89")])
+        );
+        for v in [
+            &b"[0 0 1]"[..],
+            b"[0 0 1 2 3]",
+            b"12 0 R",
+            b"[0 0 1 2 0 R]",
+            b"[0 0 a b]",
+        ] {
+            assert_eq!(rect(v), None, "{}", String::from_utf8_lossy(v));
+        }
+        assert_eq!(integer(b"90"), Some(90));
+        assert_eq!(integer(b"-90"), Some(-90));
+        assert_eq!(integer(b"+180"), Some(180));
+        for v in [&b"90.0"[..], b"5 0 R", b"/Foo", b"", b"-"] {
+            assert_eq!(integer(v), None, "{}", String::from_utf8_lossy(v));
+        }
+    }
 
     #[test]
     fn a_group_attr_is_a_transparency_group() {
