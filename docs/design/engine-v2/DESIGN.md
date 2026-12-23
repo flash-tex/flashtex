@@ -737,7 +737,11 @@ D8 specification; what landed differs, and D8's rewording is proposed to the own
   TeX Live's `bibtex.ch`, both unmodified, translated by web2rust (`crates/bibtex`), run the same
   way, with `.bib`/`.bst` files from kpathsea, byte-identical to TeX Live's bibtex on all 397
   TeX Live styles and 79 databases (3,168 cases) and 5,000 fuzz cases (VERIFIED,
-  `docs/evidence/rusttools-2026-10-09/bibtex/`). biber stays TeX Live's program (options for the
+  `docs/evidence/rusttools-2026-10-09/bibtex/`). So is makeglossaries' makeindex mode (#2704,
+  `src/makeglossaries.rs`: TeX Live 2026's script 4.53 ported, makeindex per `\@newglossary` with
+  the package's `.ist`, its format-clash repair included, through the built-in makeindex; outputs
+  and transcripts byte-identical to the script's on the host tests' documents, VERIFIED); xindy
+  and bib2gls are not run, and say so. biber stays TeX Live's program (options for the
   owner in that README). Both ports refuse non-regular and oversized inputs (64 MiB), where
   TeX Live's programs would read `/dev/zero` without end.
 - **tikz/pgfplots picture memoisation** comes later (P6). It needs epoch-level
