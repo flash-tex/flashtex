@@ -2880,6 +2880,97 @@ fn a_file_under_the_documents_directory_that_changes_is_seen() {
     }
 }
 
+/// A file whose name is not UTF-8 (`caf\xE9.tex`, which pdfTeX opens by
+/// its bytes on Linux, #2524) is read, and watched like any other: a
+/// compile with nothing changed is `unchanged`, and one after the file is
+/// rewritten in place (same length, its time put back) or another file is
+/// renamed over it sees it and equals a scratch compile. Linux only (macOS
+/// refuses such names). No signature is racy (`FLASHTEX_RACY_MS=0`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_whose_name_is_not_utf8_is_read_and_watched() {
+    use std::os::unix::ffi::OsStrExt;
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let scratch = start_host("nu8s");
+    let base = common::fresh_dir("flashtex-host-nonutf8");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let cafe = proj.join(std::ffi::OsStr::from_bytes(b"caf\xe9.tex"));
+    std::fs::write(&cafe, "Body: BBBB.\n").unwrap();
+    std::fs::write(
+        proj.join(main),
+        "\\documentclass{article}\n\\begin{document}\nMain.\n\n\
+         {\\catcode`\\^^e9=11 \\csname @@input\\endcsname caf^^e9.tex }\n\
+         \\end{document}\n",
+    )
+    .unwrap();
+    let host = start_host_env("nu8", &[("FLASHTEX_RACY_MS", "0")]);
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    let settle = |c: &mut Client, view: &mut View, id: &mut i64| -> Outcome {
+        let mut last = None;
+        for _ in 0..4 {
+            *id += 1;
+            let o = compile(c, view, &req(*id, &proj, &out, main));
+            if o.done.str_field("mode") == Some("unchanged") {
+                return o;
+            }
+            last = Some(o);
+        }
+        last.unwrap()
+    };
+    let o = settle(&mut c, &mut view, &mut id);
+    assert_eq!(o.done.str_field("mode"), Some("unchanged"), "{}", o.done);
+    let text = |view: &View| -> usize { view.pages.get(&0).map_or(0, |p| p.items.len()) };
+    let first = text(&view);
+    let rewrite = |from: &str, to: &str| {
+        let mtime = std::fs::metadata(&cafe).unwrap().modified().unwrap();
+        let t = std::fs::read_to_string(&cafe).unwrap().replace(from, to);
+        use std::io::Write;
+        let mut h = std::fs::File::options().write(true).open(&cafe).unwrap();
+        h.write_all(t.as_bytes()).unwrap();
+        h.set_modified(mtime).unwrap();
+    };
+    let steps: [(&str, &dyn Fn()); 2] = [
+        ("rewritten in place", &|| rewrite("BBBB", "CCCC")),
+        ("another file renamed over it", &|| {
+            std::fs::write(proj.join("new.tex"), "Body: renamed over, and longer.\n").unwrap();
+            std::fs::rename(proj.join("new.tex"), &cafe).unwrap();
+        }),
+    ];
+    for (k, (what, change)) in steps.iter().enumerate() {
+        change();
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, main));
+        assert_ne!(
+            o.done.str_field("mode"),
+            Some("unchanged"),
+            "{what}: not seen: {}",
+            o.done
+        );
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("n{k}"));
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, main, what);
+        let o = settle(&mut c, &mut view, &mut id);
+        assert_eq!(
+            o.done.str_field("mode"),
+            Some("unchanged"),
+            "{what}: {}",
+            o.done
+        );
+    }
+    assert_ne!(text(&view), first, "the page never changed");
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// BOX-MEMO revision 3 (BOX-MEMO.md §12.3): a call that enters control
 /// sequences (`\csname` of names never made before) is recorded in an edit's
 /// window and replayed at the next keystroke, which restored to before the
@@ -3898,6 +3989,122 @@ fn a_kept_page_follows_its_ext_gstate_object_written_again() {
         vec![0.9],
         "page 1 kept the object's old bytes"
     );
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A `\pdfpagesattr` set at the end of the document, which pdfTeX writes
+/// into the root `/Pages` node then: every page without a `/Rotate` of its
+/// own shows its `/Rotate`, the pages shipped before it was set too, and
+/// after an edit that changes it a kept page (not shipped again) is sent
+/// again turned (#2473; spec §4.7 ROTATE).
+#[test]
+fn a_kept_page_turns_with_the_pdfpagesattr_set_at_the_end() {
+    use flashtex_display_list::page::flags;
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-pagesattr");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let main = "main.tex";
+    let doc = |rotate: u32| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\AtEndDocument{{\\clearpage\\edef\\x{{\\global\\pdfpagesattr{{/Rotate \\myrot}}}}\\x}}\n\
+             \\begin{{document}}\n\
+             Page one.\n\
+             \\newpage\n\
+             Page two.\n\
+             \\newpage\n\
+             \\gdef\\myrot{{{rotate}}}Page three.\n\
+             \\end{{document}}\n"
+        )
+    };
+    let turns = |view: &View| -> Vec<u32> {
+        (0..3)
+            .map(|i| flags::quarter_turns(view.pages[&i].flags) as u32)
+            .collect()
+    };
+    std::fs::write(proj.join(main), doc(90)).unwrap();
+    let host = start_host("pagesattr");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    assert_eq!(turns(&view), vec![1, 1, 1]);
+    std::fs::write(proj.join(main), doc(180)).unwrap();
+    let o = compile(&mut c, &mut view, &req(2, &proj, &out, main));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    assert_eq!(o.done.str_field("mode"), Some("incremental"), "{}", o.done);
+    assert_eq!(turns(&view), vec![2, 2, 2], "{:?}", o.order);
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// An edit that converges before the last page, in a document whose
+/// `\pdfpagesattr` is set at its end: the page made again is shipped without
+/// that `/Rotate` and must show it like the kept pages (#2473).
+#[test]
+fn a_page_made_again_turns_with_the_pdfpagesattr_set_at_the_end() {
+    use flashtex_display_list::page::flags;
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-pagesattr2");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let text = article(8).replacen(
+        "\\begin{document}",
+        "\\AtEndDocument{\\clearpage\\global\\pdfpagesattr{/Rotate 90}}\n\\begin{document}",
+        1,
+    );
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let host = start_host("pa2");
+    let scratch = start_host("pa2s");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let at = text.find("\\frac{a}{b}$ ").unwrap() + "\\frac{a}{b}$ ".len();
+    for (k, (delete, insert, what)) in [(0, "x", "a letter"), (1, "", "its revert")]
+        .into_iter()
+        .enumerate()
+    {
+        id += 1;
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: at as u64,
+            delete,
+            insert: insert.into(),
+        }];
+        let o = compile(&mut c, &mut view, &r);
+        let pages = o.done.int_field("pages").unwrap_or(0);
+        assert!(
+            o.done.int_field("converged_at").is_some_and(|p| p < pages),
+            "{what}: no convergence before the last page: {}",
+            o.done
+        );
+        assert!(!o.order.is_empty(), "{what}: no page was sent");
+        for (i, p) in &view.pages {
+            assert_eq!(flags::quarter_turns(p.flags), 1, "{what}: page {i}");
+        }
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("pa{k}"));
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", what);
+    }
     let _ = c.bye();
     let _ = std::fs::remove_dir_all(&base);
 }

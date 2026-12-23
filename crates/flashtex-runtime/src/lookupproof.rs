@@ -314,7 +314,8 @@ impl Verifier {
         } else {
             (r.find(name, format), false)
         };
-        let found = found.map(|p| p.to_string_lossy().into_owned());
+        // (as `system::resolve_ex` names it: `os::path_name`)
+        let found = found.map(|p| crate::os::path_name(&p).into_owned());
         if mine && !made {
             let deps = r.lookup_dirs(name, format, must, found.as_deref().map(Path::new));
             note_in(name, format, must, true, found.as_deref(), &deps, None);

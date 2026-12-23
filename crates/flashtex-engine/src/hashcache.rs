@@ -56,7 +56,9 @@ struct Ident {
 
 impl Ident {
     fn of(path: &str) -> std::io::Result<Ident> {
-        Ok(Ident::of_metadata(&std::fs::metadata(path)?))
+        Ok(Ident::of_metadata(&std::fs::metadata(
+            crate::os::name_path(path),
+        )?))
     }
 
     fn of_metadata(m: &std::fs::Metadata) -> Ident {
@@ -197,7 +199,7 @@ fn hash_ident(path: &str, window: i128, before: Ident) -> std::io::Result<[u64; 
     #[cfg(test)]
     READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (h, n, bytes) = if keep && keeps_bytes(path, before.size) {
-        let d = std::fs::read(path)?;
+        let d = std::fs::read(crate::os::name_path(path))?;
         (crate::persist::hash128(&d), d.len() as u64, Some(d.into()))
     } else {
         let (h, n) = crate::persist::hash128_file(path, None)?;

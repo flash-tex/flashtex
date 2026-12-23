@@ -397,7 +397,8 @@ impl FileResolver for CwdResolver {
 
 impl CwdResolver {
     fn find_one(&self, name: &str, format: Format) -> Option<PathBuf> {
-        let p = Path::new(name);
+        // (a name that is not UTF-8 by its bytes: `os::name_from_bytes`)
+        let p = crate::os::name_path(name);
         // kpathsea opens a name that is absolute or explicitly relative
         // (`kpse_absolute_p`: `/x`, `./x`, `../x`; on Windows also `\x`,
         // `.\x`, `..\x`, `C:x`) as given and never along the path; it
@@ -407,9 +408,9 @@ impl CwdResolver {
         let as_given = kpse_absolute(name);
         if p.is_file() {
             if self.dot && !as_given {
-                return Some(PathBuf::from(format!("./{name}")));
+                return Some(crate::os::name_path(&format!("./{name}")).into_owned());
             }
-            return Some(p.to_path_buf());
+            return Some(p.into_owned());
         }
         if as_given {
             return None;
@@ -423,7 +424,7 @@ impl CwdResolver {
         // kpathsea's ENV_SEP: `;` on Windows, where `:` follows a drive.
         path.split(if cfg!(windows) { ';' } else { ':' })
             .filter(|d| !d.is_empty())
-            .map(|d| Path::new(d).join(name))
+            .map(|d| Path::new(d).join(&*crate::os::name_path(name)))
             .find(|c| c.is_file())
     }
 }
@@ -1067,7 +1068,13 @@ mod kpse {
     /// A name kpathsea looks up through its search path as given: no
     /// directory, no variable or `~` to expand.
     fn memo_name(name: &str) -> bool {
-        !name.is_empty() && !name.contains(['/', '\\', '$', '~', ':', '{', '}', '!'])
+        // (`\0`: a name that is not UTF-8, `os::name_from_bytes`)
+        !name.is_empty() && !name.contains(['/', '\\', '$', '~', ':', '{', '}', '!', '\0'])
+    }
+
+    /// A name as kpathsea takes it: its own bytes (`os::name_bytes`).
+    fn c_name(name: &str) -> Option<CString> {
+        CString::new(crate::os::name_bytes(name).into_owned()).ok()
     }
 
     // One kpathsea instance, used from one thread at a time.
@@ -1080,6 +1087,17 @@ mod kpse {
         let s = unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
         unsafe { flashtex_kpse_free(p as *mut c_void) };
         Some(s)
+    }
+
+    /// [`take`] of a path kpathsea found: its bytes, whether or not they
+    /// are UTF-8 (#2524).
+    fn take_path(p: *mut c_char) -> Option<PathBuf> {
+        if p.is_null() {
+            return None;
+        }
+        let b = unsafe { CStr::from_ptr(p) }.to_bytes().to_vec();
+        unsafe { flashtex_kpse_free(p as *mut c_void) };
+        Some(crate::os::path_from_bytes(&b))
     }
 
     impl KpathseaResolver {
@@ -1664,6 +1682,9 @@ mod kpse {
             if name.is_empty() || name.contains(['$', '~', '{', '}', '!']) {
                 return Err("a name kpathsea expands");
             }
+            if name.contains('\0') {
+                return Err("a name that is not UTF-8");
+            }
             if cfg!(windows) && name.contains(['\\', ':']) {
                 return Err("a Windows name");
             }
@@ -1756,10 +1777,10 @@ mod kpse {
     impl FileResolver for KpathseaResolver {
         fn find(&mut self, name: &str, format: Format) -> Option<PathBuf> {
             let f = *self.formats.get(&format)?;
-            let n = CString::new(name).ok()?;
+            let n = c_name(name)?;
             self.memo_lookup(name, f, 0, |r| {
-                let p = take(unsafe { flashtex_kpse_find(r.k, n.as_ptr(), f) });
-                (p.map(PathBuf::from), false)
+                let p = take_path(unsafe { flashtex_kpse_find(r.k, n.as_ptr(), f) });
+                (p, false)
             })
             .0
         }
@@ -1769,15 +1790,15 @@ mod kpse {
             format: Format,
             must_exist: bool,
         ) -> (Option<PathBuf>, bool) {
-            let (Some(&f), Ok(n)) = (self.formats.get(&format), CString::new(name)) else {
+            let (Some(&f), Some(n)) = (self.formats.get(&format), c_name(name)) else {
                 return (None, false);
             };
             self.memo_lookup(name, f, 1 + must_exist as u8, |r| {
                 let mut made: c_int = 0;
-                let p = take(unsafe {
+                let p = take_path(unsafe {
                     flashtex_kpse_find_ex(r.k, n.as_ptr(), f, must_exist as c_int, &mut made)
                 });
-                (p.map(PathBuf::from), made != 0)
+                (p, made != 0)
             })
         }
         fn find_on_path(
@@ -1788,7 +1809,7 @@ mod kpse {
             raw: Option<&str>,
         ) -> Option<Option<PathBuf>> {
             let f = *self.formats.get(&format)?;
-            let n = CString::new(name).ok()?;
+            let n = c_name(name)?;
             let raw = match raw {
                 Some(r) => Some(CString::new(r).ok()?),
                 None => None,
@@ -1797,10 +1818,10 @@ mod kpse {
             // SAFETY: `self.k` is the live kpathsea instance; the strings
             // are NUL-terminated (or null, which the shim checks) and
             // outlive the call, which restores the instance's own path.
-            let found = take(unsafe {
+            let found = take_path(unsafe {
                 flashtex_kpse_find_on_path(self.k, n.as_ptr(), f, must_exist as c_int, p)
             });
-            Some(found.map(PathBuf::from))
+            Some(found)
         }
         fn cnf_value(&mut self, var: &str) -> Option<String> {
             let v = CString::new(var).ok()?;
@@ -2024,13 +2045,13 @@ mod kpse {
             take(unsafe { flashtex_kpse_var_value_prog(self.k, v.as_ptr(), p.as_ptr()) })
         }
         fn name_ok(&mut self, name: &str, write: bool) -> bool {
-            let Ok(n) = CString::new(name) else {
+            let Some(n) = c_name(name) else {
                 return false;
             };
             unsafe { flashtex_kpse_name_ok(self.k, n.as_ptr(), write as c_int) != 0 }
         }
         fn name_ok_as(&mut self, name: &str, write: bool, invocation: &str) -> bool {
-            let (Ok(n), Ok(i)) = (CString::new(name), CString::new(invocation)) else {
+            let (Some(n), Ok(i)) = (c_name(name), CString::new(invocation)) else {
                 return self.name_ok(name, write);
             };
             // SAFETY: `self.k` is the live kpathsea instance; `n` and `i`
@@ -2039,7 +2060,7 @@ mod kpse {
             unsafe { flashtex_kpse_name_ok_as(self.k, n.as_ptr(), write as c_int, i.as_ptr()) != 0 }
         }
         fn name_ok_silent(&mut self, name: &str, write: bool) -> bool {
-            let Ok(n) = CString::new(name) else {
+            let Some(n) = c_name(name) else {
                 return false;
             };
             // SAFETY: `self.k` is the live kpathsea instance and `n` a

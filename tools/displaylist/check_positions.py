@@ -14,8 +14,8 @@ the text matrix through `Td`/`TD`/`Tm`/`T*`, each glyph's `/Widths` advance
 and every `TJ` adjustment, and the CTM through `cm`/`q`/`Q`. Positions are
 then rounded once to scaled points exactly as the spec says
 (docs/protocol/display-list-v3.md §4.2): x = round(X · 65781.76),
-y = round((H − Y) · 65781.76), halves away from zero, H the page's MediaBox
-height (a form's BBox height). Rules are recognised as the spec defines
+y = round((H − Y) · 65781.76), halves away from zero, H the top of the
+page's MediaBox (its height for pdfTeX's `[0 0 w h]`; a form's BBox height). Rules are recognised as the spec defines
 (§4.4). The comparison is exact (0 sp), in stream order, per page and per
 form XObject.
 
@@ -422,7 +422,8 @@ def reference(pdf, work):
         c = r(p.get("Contents"))
         refs = c if isinstance(c, list) else [p.get("Contents")]
         content = b"\n".join(doc.stream_of(x) for x in refs if isinstance(x, pdftext.Ref))
-        g, ru, x = interpret(content, mb[3] - mb[1], width_fn(p.get("Resources")))
+        # H: the MediaBox's top (spec §4.2), for a box not at the origin too
+        g, ru, x = interpret(content, max(mb[1], mb[3]), width_fn(p.get("Resources")))
         forms_of(p.get("Resources"), form_cache)
         pages.append({"glyphs": g, "rules": ru, "xobjects": x})
     os.remove(q)

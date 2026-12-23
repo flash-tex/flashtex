@@ -2802,7 +2802,7 @@ fn move_spans(doc: &mut Doc, written: &Written) {
 fn read_signed(path: &str) -> Option<(Vec<u8>, Option<crate::system::StatSig>)> {
     use crate::system::StatSig;
     let before = StatSig::of(path);
-    let d = std::fs::read(path).ok()?;
+    let d = std::fs::read(crate::os::name_path(path)).ok()?;
     let after = StatSig::of(path);
     let same = matches!((&before, &after), (Some(b), Some(a)) if b.same_fields(a));
     Some((d, if same { before } else { None }))
