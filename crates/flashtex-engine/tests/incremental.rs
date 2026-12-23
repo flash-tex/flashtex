@@ -12008,6 +12008,8 @@ fn a_box_a_picture_leaves_in_a_register_globally_is_replayed() {
         stat("span_verified") >= 4,
         "the pictures that leave a global box never replayed:\n{s}"
     );
+    // (every compared replay ends by assigning the box kept by value)
+    assert_eq!(stat("span_verified_boxes"), stat("span_verified"), "{s}");
     assert_eq!(stat("GlobalBox"), 0, "{s}");
     assert_eq!(stat("verify_differences"), 0, "{s}");
 }

@@ -78,6 +78,10 @@ const MAX_VARIANTS: usize = 1024;
 const MAX_BYTES: usize = 32 << 20;
 /// The most one span's entry may take of it (§19.5).
 const MAX_SPAN_BYTES: usize = MAX_BYTES / 4;
+/// In verification mode, the most the store may take with the span logs
+/// that only verification keeps (§19.18): within it, the store keeps the
+/// entries it would keep without verification.
+const MAX_VERIFY_BYTES: usize = 16 * MAX_BYTES;
 /// Recordings abandoned in a row before a macro is no longer recorded.
 const ABORT_BUDGET: u32 = 64;
 /// A span's place (§19.15): the recordings it makes without a hit before
@@ -241,6 +245,9 @@ pub struct Stats {
     /// Span replays admitted and compared with the normal path instead, in
     /// verification mode.
     pub span_verified: u64,
+    /// Of those, the ones whose recording ends by assigning a box the span
+    /// left in a register globally, kept by value (§19.18).
+    pub span_verified_boxes: u64,
     pub span_committed: u64,
     pub span_refused: u64,
     /// Span misses not recorded because the host's edit window was closed
@@ -441,11 +448,21 @@ fn save_words_more(ops: &[Op]) -> i32 {
     most
 }
 
+/// Whether a store of `bytes` (its pooled bodies included), of which
+/// `verify_bytes` are span logs only verification keeps, is over its
+/// budget: `MAX_BYTES` without those logs, so that verification keeps the
+/// entries a run without it keeps, and `MAX_VERIFY_BYTES` with them.
+/// Outside verification `verify_bytes` is 0 and this is `MAX_BYTES` alone.
+fn over_budget(bytes: usize, verify_bytes: usize) -> bool {
+    bytes - verify_bytes.min(bytes) > MAX_BYTES || bytes > MAX_VERIFY_BYTES
+}
+
 /// Keep `entry` among `cs`'s variants: the least recently used is dropped
-/// past `MAX_VARIANTS`, and the least recently used of all past
-/// `MAX_BYTES`.
+/// past `MAX_VARIANTS`, and the least recently used of all past the
+/// budget ([`over_budget`]).
 fn insert_entry(s: &mut State, cs: i32, entry: Entry) {
     s.bytes += entry.bytes;
+    s.verify_bytes += entry.verify_bytes;
     s.stale.insert(cs);
     let v = s.store.entry(cs).or_default();
     if v.len() >= MAX_VARIANTS {
@@ -456,14 +473,15 @@ fn insert_entry(s: &mut State, cs: i32, entry: Entry) {
             .unwrap();
         let old = v.remove(i);
         s.bytes = s.bytes.saturating_sub(old.bytes);
+        s.verify_bytes = s.verify_bytes.saturating_sub(old.verify_bytes);
     }
     s.store.entry(cs).or_default().push(entry);
     // over the budget: drop the least recently used entries (the pooled
     // bodies first pruned of the ones only dropped entries held)
-    if s.bytes + TOKEN_BYTES.with(|b| b.get()) > MAX_BYTES {
+    if over_budget(s.bytes + TOKEN_BYTES.with(|b| b.get()), s.verify_bytes) {
         prune_tokens();
     }
-    while s.bytes + TOKEN_BYTES.with(|b| b.get()) > MAX_BYTES {
+    while over_budget(s.bytes + TOKEN_BYTES.with(|b| b.get()), s.verify_bytes) {
         let victim = s
             .store
             .iter()
@@ -473,6 +491,7 @@ fn insert_entry(s: &mut State, cs: i32, entry: Entry) {
         s.stale.insert(cs);
         let e = s.store.get_mut(&cs).unwrap().remove(i);
         s.bytes = s.bytes.saturating_sub(e.bytes);
+        s.verify_bytes = s.verify_bytes.saturating_sub(e.verify_bytes);
         drop(e);
         prune_tokens();
     }
@@ -804,6 +823,8 @@ struct Entry {
     last_used: u64,
     hits: u64,
     bytes: usize,
+    /// Of `bytes`, a span's whole log, which only verification keeps.
+    verify_bytes: usize,
     /// The stack peaks the call's normal path reached, relative to where it
     /// was offered (`crate::stackpeak`): a replay raises the statistics'
     /// high-water marks to them.
@@ -1160,6 +1181,8 @@ struct State {
     rec: Option<Rec>,
     clock: u64,
     bytes: usize,
+    /// Of `bytes`, the entries' `verify_bytes`.
+    verify_bytes: usize,
     stats: Stats,
     stats_dirty: u64,
 }
@@ -4646,6 +4669,7 @@ impl Globals {
                         if i < v.len() {
                             let e = v.remove(i);
                             s.bytes = s.bytes.saturating_sub(e.bytes);
+                            s.verify_bytes = s.verify_bytes.saturating_sub(e.verify_bytes);
                         }
                     }
                 }
@@ -4734,6 +4758,7 @@ impl Globals {
                     last_used: now,
                     hits: 0,
                     bytes,
+                    verify_bytes: 0,
                 };
                 insert_entry(&mut s, rec.cs, entry);
             }
@@ -6803,6 +6828,8 @@ impl Globals {
             compress_call_level(compress_groups(&rec.ops))
         };
         let ops_cost = if keep_ops { ops_bytes(&rec.ops) } else { 0 };
+        // (a span's log is kept only to be verified)
+        let verify_bytes = if span.is_some() { ops_cost } else { 0 };
         let span_bytes = span.as_ref().map_or(0, |s| {
             s.file.lines.iter().map(|l| 40 + l.0.len()).sum::<usize>()
                 + 4 * s.end.buf.len()
@@ -6983,6 +7010,7 @@ impl Globals {
                 last_used: now,
                 hits: 0,
                 bytes,
+                verify_bytes,
             };
             if let Some(n) = &name {
                 // (what the replay makes: groups kept, assignments at the
@@ -7064,6 +7092,24 @@ impl Globals {
             let mut s = s.borrow_mut();
             s.stats.verified += 1;
             s.stats.span_verified += u64::from(span.is_some());
+            // (a replay that ends by assigning a box kept by value, §19.18)
+            let boxes = span.is_some()
+                && s.store
+                    .get(&rec.cs)
+                    .and_then(|v| v.get(i))
+                    .is_some_and(|e| {
+                        e.ops.iter().any(|o| {
+                            matches!(
+                                o,
+                                Op::Def {
+                                    v: Val::Box(_),
+                                    kind: 2,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+            s.stats.span_verified_boxes += u64::from(boxes);
             let Some(e) = s.store.get(&rec.cs).and_then(|v| v.get(i)) else {
                 return;
             };
@@ -8774,6 +8820,31 @@ mod tests {
         }
         // (both kinds of group are common among them)
         assert!(folded > 2_000 && kept > 2_000, "{folded} {kept}");
+    }
+
+    /// Verification keeps every span's whole log, which a run without it
+    /// drops: the store's budget leaves those logs out (§19.18), up to
+    /// `MAX_VERIFY_BYTES`, so that the store keeps the same entries and
+    /// about as many replays are compared as there are hits without
+    /// verification. Without logs (outside verification) it is
+    /// `MAX_BYTES` exactly.
+    #[test]
+    fn the_stores_budget_leaves_out_the_logs_only_verification_keeps() {
+        for b in [0, 1, MAX_BYTES - 1, MAX_BYTES] {
+            assert!(!over_budget(b, 0), "{b}");
+        }
+        for b in [MAX_BYTES + 1, MAX_VERIFY_BYTES, MAX_VERIFY_BYTES + 1] {
+            assert!(over_budget(b, 0), "{b}");
+        }
+        // (logs of three times the budget: the entries fit without them)
+        let logs = 3 * MAX_BYTES;
+        assert!(!over_budget(MAX_BYTES + logs, logs));
+        assert!(over_budget(MAX_BYTES + logs + 1, logs));
+        // (and the store's whole size stays bounded)
+        assert!(over_budget(MAX_VERIFY_BYTES + 1, MAX_VERIFY_BYTES));
+        assert!(!over_budget(MAX_VERIFY_BYTES, MAX_VERIFY_BYTES - MAX_BYTES));
+        // (more logs counted than bytes: never below 0)
+        assert!(!over_budget(10, 20));
     }
 
     #[test]
