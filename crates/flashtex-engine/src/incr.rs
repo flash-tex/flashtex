@@ -3240,6 +3240,9 @@ fn own_outputs(j: &ReadLog) -> Vec<String> {
     v
 }
 
+/// A file's bytes, `None` where there are none to put back.
+type KeptBytes = Option<std::sync::Arc<Vec<u8>>>;
+
 /// What a compile's first pass found of the files its passes rewrite
 /// (`Session::compile_base`): the files it read before writing them, as
 /// it read them, and those it wrote without reading them first, which it
@@ -3248,7 +3251,8 @@ fn own_outputs(j: &ReadLog) -> Vec<String> {
 /// `abandon_paused`), the next compile still starts from the directory as
 /// the last complete compile left it, which is what the first pass read.
 struct CompileBase {
-    read: Vec<(String, [u64; 2], Option<std::sync::Arc<Vec<u8>>>)>,
+    /// Name, hash, and the bytes (`ReadLog::keep_content`).
+    read: Vec<(String, [u64; 2], KeptBytes)>,
     created: Vec<String>,
 }
 
@@ -3274,11 +3278,7 @@ impl CompileBase {
     /// first pass found otherwise: each with the first pass's content, or
     /// `None` where it found none. A file the first pass neither read nor
     /// wrote is taken as the kept run read it.
-    fn differs(
-        &self,
-        j: &ReadLog,
-        fixed: &[String],
-    ) -> Vec<(String, Option<std::sync::Arc<Vec<u8>>>)> {
+    fn differs(&self, j: &ReadLog, fixed: &[String]) -> Vec<(String, KeptBytes)> {
         let mut v = vec![];
         for p in fixed {
             let Some(f) = j.files.iter().find(|f| f.path == *p) else {
@@ -3309,7 +3309,7 @@ impl CompileBase {
     /// Every file the first pass read before writing it, with what it read
     /// (`base_force` for the pass that reads the files as the last complete
     /// compile left them: the one before it rewrote them all).
-    fn all(&self) -> Vec<(String, Option<std::sync::Arc<Vec<u8>>>)> {
+    fn all(&self) -> Vec<(String, KeptBytes)> {
         self.read
             .iter()
             .filter_map(|(p, _, c)| Some((p.clone(), Some(c.clone()?))))
@@ -4950,11 +4950,11 @@ pub struct Session {
     /// before their reads and reads them as `compile_base` has them
     /// (`base_force`, `more_passes`). Any other end is a pass on what the
     /// one before it wrote, which a run from scratch reaches too.
-    base_redo: Vec<(String, Option<std::sync::Arc<Vec<u8>>>)>,
+    base_redo: Vec<(String, KeptBytes)>,
     /// The pass about to run is that one more pass: it restarts before the
     /// first read of each of these and reads them as `compile_base` has
     /// them.
-    base_force: Vec<(String, Option<std::sync::Arc<Vec<u8>>>)>,
+    base_force: Vec<(String, KeptBytes)>,
     /// The next pass is the first after a stopped compile was settled or
     /// abandoned: a file the kept run made after a lookup of it found
     /// nothing (`fixed_created`) is removed for a restart before that
@@ -7511,7 +7511,7 @@ impl Session {
         // (written after the restore, in `incremental`: the restore keeps
         // the old run's bytes of the files it wrote from the disk, and a
         // fixed input it rewrote holds them until then)
-        let mut fixed_writes: Vec<(String, Option<std::sync::Arc<Vec<u8>>>)> = vec![];
+        let mut fixed_writes: Vec<(String, KeptBytes)> = vec![];
         // (the fixed inputs the run from `r` reads from their start)
         let mut unread: Vec<String> = vec![];
         if !fixed.is_empty() {
@@ -9374,7 +9374,7 @@ impl Session {
         stop_at: Option<usize>,
         find_s: f64,
         patch: Option<std::sync::Arc<crate::readset::Patch>>,
-        fixed_writes: Vec<(String, Option<std::sync::Arc<Vec<u8>>>)>,
+        fixed_writes: Vec<(String, KeptBytes)>,
         before_s0: bool,
         probe: Option<crate::revalidate::Probe>,
     ) -> Result<Report, String> {
