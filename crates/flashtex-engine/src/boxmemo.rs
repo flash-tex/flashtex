@@ -612,6 +612,26 @@ fn k2_hash_of(k2: &[i32]) -> u64 {
 
 /// A hash of K1, the context, K2 and K4: a variant is compared in full only
 /// when its hash matches (a filter; the comparison decides).
+/// A span's place (§19.15): its key from `bm_span_offer` without what an
+/// edit of its line changes, the line's end and its text after `\begin`
+/// (a picture on one line edited there is the same place), and the mode
+/// (the main vertical list's page builder can keep one place missing where
+/// the same lines in a box would hit).
+fn span_place(key: &[i32], mode: i32) -> u64 {
+    let kept = if key.first() == Some(&-7) {
+        // (-7, line, loc, limit, state, index, in_open, the buffer..)
+        [key[0], key[1], key[2], key[4], key[5], key[6], mode]
+    } else {
+        // (-8, line, index, name, in_open)
+        [key[0], key[1], key[2], key[3], key[4], 0, mode]
+    };
+    kept.iter().fold(0x9e37_79b9_7f4a_7c15u64, |h, &x| {
+        (h ^ x as u32 as u64)
+            .wrapping_mul(0x0100_0000_01b3)
+            .rotate_left(23)
+    })
+}
+
 fn key_hash(k1: &[i32], ctx: &Context, k2: &[i32], k4: &[i32]) -> u64 {
     let mut h: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut mix = |x: i32| {
@@ -1112,7 +1132,7 @@ struct State {
     stale: HashSet<i32>,
     aborts: HashMap<i32, u32>,
     /// A span's recordings since its place last hit (§19.15), by the
-    /// environment and the hash of K1 and the context.
+    /// environment and [`span_place`].
     fruit: HashMap<(i32, u64), Fruit>,
     /// The offer's next lines of F, as `bm_span_pick` read them: their
     /// hash (§19.15).
@@ -1131,10 +1151,12 @@ struct Fruit {
     recorded: u32,
     /// Offers not recorded since the last recording.
     skipped: u32,
-    /// The hash of F's next lines at the last offer, and at the last
-    /// recording (`State::span_lines`).
+    /// What the last offer read, and the last recording: K1 and the
+    /// context, and F's next lines if they were read (`State::span_lines`).
     seen: Option<u64>,
     seen_recorded: Option<u64>,
+    /// A recording made because the lines settled, since the last hit.
+    settled: bool,
 }
 
 /// The recording's hot state, outside `ST`'s `RefCell` borrow: the body's
@@ -4172,8 +4194,8 @@ impl Globals {
             return self.bm_miss("Doomed");
         }
         if let Some(i) = found {
-            if spanning {
-                ST.with(|s| s.borrow_mut().fruit.remove(&(cs, hash)));
+            if let Some(place) = span_key.as_deref().map(|k| span_place(k, ctx.mode)) {
+                ST.with(|s| s.borrow_mut().fruit.remove(&(cs, place)));
             }
             if m == Mode::Verify {
                 // the full verifier, on the command line only. Its
@@ -4277,40 +4299,46 @@ impl Globals {
         if refused {
             return;
         }
-        if spanning && !Self::bm_span_fruitful(cs, hash) {
-            return;
+        if let Some(place) = span_key.as_deref().map(|k| span_place(k, ctx.mode)) {
+            if !Self::bm_span_fruitful(cs, place, hash) {
+                return;
+            }
         }
         let (k2, k4) = (self.bm_k2(), k4_now);
         self.bm_start(cs, call, spanning, scanner, k1, ctx, k2, k4, None);
     }
 
-    /// Whether a span that missed at its place (environment `cs`, `hash` of
-    /// K1 and the context) is recorded (BOX-MEMO.md §19.15). A place whose
+    /// Whether a span that missed at its place (environment `cs`, `place`:
+    /// [`span_place`]) is recorded (BOX-MEMO.md §19.15). A place whose
     /// recordings are replayed is recorded every time: a hit forgets it. One
     /// that made [`FRUITLESS_FREE`] recordings without a hit is recorded
-    /// again only once it has let 2, 4, 8 .. [`FRUITLESS_GAP`] offers go by,
-    /// or once F's next lines are the ones of the offer before (an edit in
-    /// the picture is over) and not those of its last recording. This
-    /// chooses only whether to record; the normal path runs either way.
-    fn bm_span_fruitful(cs: i32, hash: u64) -> bool {
+    /// again only once it has let 2, 4, 8 .. [`FRUITLESS_GAP`] offers go by;
+    /// or, once until its next hit, where what the offer read (`hash`, K1
+    /// and the context, and F's next lines if a variant's key held) is what
+    /// the offer before read (an edit in the picture is over) and not what
+    /// its last recording read. This chooses only whether to record; the
+    /// normal path runs either way.
+    fn bm_span_fruitful(cs: i32, place: u64, hash: u64) -> bool {
         ST.with(|s| {
             let mut s = s.borrow_mut();
-            let lines = s.span_lines;
-            if s.fruit.len() >= FRUITLESS_PLACES && !s.fruit.contains_key(&(cs, hash)) {
+            let read = hash ^ s.span_lines.map_or(0, |l| l.rotate_left(29) | 1);
+            if s.fruit.len() >= FRUITLESS_PLACES && !s.fruit.contains_key(&(cs, place)) {
                 s.fruit.clear();
             }
-            let f = s.fruit.entry((cs, hash)).or_default();
-            let settled = lines.is_some() && lines == f.seen && lines != f.seen_recorded;
-            f.seen = lines;
+            let f = s.fruit.entry((cs, place)).or_default();
+            let settled = !f.settled && Some(read) == f.seen && Some(read) != f.seen_recorded;
+            f.seen = Some(read);
             let gap = if f.recorded < FRUITLESS_FREE {
                 0
             } else {
                 (1u32 << (f.recorded - FRUITLESS_FREE + 1).min(5)).min(FRUITLESS_GAP)
             };
-            if f.skipped >= gap || settled {
+            let due = f.skipped >= gap;
+            if due || settled {
                 f.recorded += 1;
                 f.skipped = 0;
-                f.seen_recorded = lines;
+                f.seen_recorded = Some(read);
+                f.settled |= !due;
                 true
             } else {
                 f.skipped += 1;

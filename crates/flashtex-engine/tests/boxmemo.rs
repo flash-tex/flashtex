@@ -2694,7 +2694,10 @@ fn spans_begin_paragraphs() {
         ],
         "pic",
     );
-    assert!(stat(&s, "hits") >= 6, "{s}");
+    // (seven: the main vertical list's inputs miss, and are another place
+    // than the boxes' by their mode, which they would otherwise hold back,
+    // §19.15)
+    assert!(stat(&s, "hits") >= 7, "{s}");
 }
 
 #[test]
@@ -3180,6 +3183,65 @@ fn spans_whose_settled_lines_miss_are_recorded_less_and_less() {
     assert_eq!(stat(&s, "hits"), 0, "{s}");
     assert_eq!(stat(&s, "recordings"), 5, "{s}");
     assert_eq!(stat(&s, "fruitless"), 7, "{s}");
+}
+
+#[test]
+fn spans_edited_on_their_line_are_one_place() {
+    // (§19.15) a picture on one line, written anew before each of twelve
+    // inputs: K1 holds the line's text and is another each time, the place
+    // is not: recorded at the 1st to 3rd, 6th and 11th
+    let s = check_files(
+        "span-one-line",
+        &[
+            ("p.tex", "\\begin{pic}\\vrule width 1pt\\end{pic}\n"),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\def\\rw#1{\\immediate\\openout3=p.tex \\immediate\\write3{\\noexpand\\begin{pic}\
+                     \\vrule width #1pt height 2pt\\global\\advance\\n by 1 \\noexpand\\end{pic}}\
+                     \\immediate\\closeout3 }\n\
+                     \\rw1\\one\\rw2\\one\\rw3\\one\\rw4\\one\\rw5\\one\\rw6\\one\n\
+                     \\rw7\\one\\rw8\\one\\rw9\\one\\rw{10}\\one\\rw{11}\\one\\rw{12}\\one\\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert_eq!(stat(&s, "recordings"), 5, "{s}");
+}
+
+#[test]
+fn spans_whose_lines_settle_and_change_again_wait_for_the_gap() {
+    // (§19.15) seven inputs of new lines, then five pairs of inputs of the
+    // same lines: the 9th, the first pair's second, is recorded because the
+    // lines settled, and missed again; after that only the gap would record
+    // (the 18th), not each pair's second: the 1st to 3rd, 6th and 9th
+    let s = check_files(
+        "span-settle-again",
+        &[
+            ("p.tex", SPAN_PIC),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\toks0={\\begin{pic}\\vrule width 3pt height 2pt\\kern2pt}\\toks4={\\end{pic}}\n\
+                     \\def\\rw#1{\\immediate\\openout3=p.tex \\immediate\\write3{\\the\\toks0}\
+                     \\immediate\\write3{\\vrule height 5pt width #1pt\\global\\advance\\n by 1 }\
+                     \\immediate\\write3{\\the\\toks4}\\immediate\\closeout3 }\n\
+                     \\rw1\\one\\rw2\\one\\rw3\\one\\rw4\\one\\rw5\\one\\rw6\\one\\rw7\\one\n\
+                     \\rw8\\one\\one\\rw9\\one\\one\\rw{10}\\one\\one\\rw{11}\\one\\one\\rw{12}\\one\\one\
+                     \\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert_eq!(stat(&s, "recordings"), 5, "{s}");
 }
 
 #[test]
