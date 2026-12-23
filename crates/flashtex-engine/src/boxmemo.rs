@@ -6839,6 +6839,10 @@ impl Globals {
         } else {
             compress_call_level(compress_groups(&rec.ops))
         };
+        // (kept as long as the entry is: without the spare room it was
+        // made with, up to half of it, §19.18)
+        let mut fast = fast;
+        fast.shrink_to_fit();
         let ops_cost = if keep_ops { ops_bytes(&rec.ops) } else { 0 };
         // (a span's log is kept only to be verified)
         let verify_bytes = if span.is_some() { ops_cost } else { 0 };
@@ -6954,11 +6958,20 @@ impl Globals {
             let rs_locs = {
                 let mut v: Vec<i32> = rec.k3.iter().map(|(p, _)| *p).collect();
                 v.push(rec.call);
+                // (a pgfplots axis's log assigns a few thousand locations
+                // some 10^5 times: sorted down as it goes, the list stays
+                // near twice the locations, not one per assignment, §19.18)
+                let mut bound = 2 * v.len() + 4096;
                 for o in &rec.ops {
                     if let Op::Def { p, v: val, .. } = o {
                         v.push(*p);
                         if let Val::LetCs(s) = val {
                             v.push(*s);
+                        }
+                        if v.len() >= bound {
+                            v.sort_unstable();
+                            v.dedup();
+                            bound = 2 * v.len() + 4096;
                         }
                     }
                 }
@@ -6967,6 +6980,10 @@ impl Globals {
                 // (the ones it entered: the replay's `id_lookup` tells the
                 // read-set, as the normal path's did, once they exist)
                 v.retain(|p| !rec.created.contains(p));
+                // (it was one per assignment before `dedup`: a pgfplots
+                // axis's hundreds of thousands, kept as room, §19.18)
+                v.shrink_to_fit();
+                bytes += 4 * v.len();
                 v
             };
             let entry = Entry {
@@ -7014,7 +7031,12 @@ impl Globals {
                 obj_notes: crate::lineshift::objs_since(rec.start.obj_notes).unwrap_or_default(),
                 font_glues,
                 rs_locs,
-                ops: if keep_ops { rec.ops } else { vec![] },
+                ops: if keep_ops {
+                    rec.ops.shrink_to_fit();
+                    rec.ops
+                } else {
+                    vec![]
+                },
                 last_badness,
                 span,
                 room,
