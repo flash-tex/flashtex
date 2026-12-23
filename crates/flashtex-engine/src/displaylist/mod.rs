@@ -51,7 +51,9 @@ use fixed::{Fx, Mat};
 use flashtex_display_list::frame::write_frame;
 use flashtex_display_list::json::{s as js, Json};
 use flashtex_display_list::kind;
-use flashtex_display_list::page::{flags, Dest, Link, LinkKind, Page, StreamKind, NO_COLUMN};
+use flashtex_display_list::page::{
+    flags, Dest, Link, LinkBorder, LinkKind, Page, StreamKind, NO_COLUMN,
+};
 use flashtex_display_list::resource::{Font, Sources, SpanShifts};
 use flashtex_display_list::sha256::{hex, sha256, Sha256};
 use interp::Marker;
@@ -667,6 +669,10 @@ pub fn init_from_env() {
         form_state: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
             parse_font_formats(&s).contains(flashtex_display_list::accept::FORM_STATE)
         }),
+        // (the same for `image-state`)
+        image_state: std::env::var("FLASHTEX_DISPLAY_LIST_ACCEPT").map_or(true, |s| {
+            parse_font_formats(&s).contains(flashtex_display_list::accept::IMAGE_STATE)
+        }),
         // A file's reader is our own: it takes SHADING, unless
         // FLASHTEX_DISPLAY_LIST_ACCEPT is set and does not list it (the
         // socket host's export for a client that does not take it).
@@ -797,6 +803,10 @@ pub struct Peer {
     /// starts from the state where it is drawn. Without it, a stream flagged
     /// FORM_STATE is sent INCOMPLETE.
     pub form_state: bool,
+    /// The reader accepts `image-state` (spec §5.2): an included PDF page
+    /// starts from the state where it is drawn. Without it, a stream flagged
+    /// IMAGE_STATE is sent INCOMPLETE, without its LINE_STATE items.
+    pub image_state: bool,
     fonts: HashMap<u32, [u8; 32]>,
     images: HashMap<u32, [u8; 32]>,
     spans: HashMap<u32, (u32, u32)>,
@@ -886,8 +896,8 @@ impl Peer {
         // capability the reader lacks adapts the body in turn: what it does
         // not accept is UNSUPPORTED in what it gets)
         use flashtex_display_list::page::{
-            without_alpha, without_form_state, without_line_state, without_patterns,
-            without_shading_patterns, without_shadings, without_soft_masks,
+            without_alpha, without_form_state, without_image_state, without_line_state,
+            without_patterns, without_shading_patterns, without_shadings, without_soft_masks,
         };
         type Strip = fn(StreamKind, &[u8]) -> Option<Vec<u8>>;
         let plain = e.body.bytes();
@@ -897,6 +907,7 @@ impl Peer {
             (self.alpha, without_alpha),
             (self.soft_mask, without_soft_masks),
             (self.pattern, without_patterns),
+            (self.image_state, without_image_state),
             (self.line_state, without_line_state),
             (self.shading_pattern, without_shading_patterns),
             (self.form_state, |_, b| without_form_state(b)),
@@ -2294,7 +2305,9 @@ impl Globals {
         page.pdf_box = frame.pdf_box;
         page.counts = frame.counts;
         page.flags |= frame.flags & flags::ROTATE_MASK;
+        debug_assert!(page.links.is_empty() && page.link_borders.is_empty());
         page.links.append(&mut frame.links);
+        page.link_borders.append(&mut frame.link_borders);
         page.dests.append(&mut frame.dests);
         // The keys of the fonts and images the items use, then the spans
         // the items and links name.
@@ -3235,6 +3248,9 @@ impl Globals {
         // as the page's `/Annots` lists them (§771): a raw action whose
         // data is the annotation's dictionary as pdfTeX writes it (§781),
         // its rectangle the node's, with no margin (`do_annot`) (#2589).
+        // Each link's border (`LINK_BORDERS`): from the annotation's own
+        // dictionary, as pdfTeX writes it (§771-772).
+        let mut borders: Vec<LinkBorder> = Vec::new();
         let mut k = self.pdf_annot_list;
         let mut guard = 0;
         while k != 0 && guard < 1_000_000 {
@@ -3243,6 +3259,7 @@ impl Globals {
             let i = self.obj_tab[objnum as usize].int4; // obj_annot_ptr
             let data = self.dl_tokens(self.m_lh(i + 5)); // pdf_annot_data
             if pdfdict::is_link_annot(&data) {
+                borders.push(LinkBorder::of_annot(&data));
                 let rect = [
                     scale(self.m_int(i + 1), self),
                     scale(self.m_int(i + 2), self),
@@ -3276,11 +3293,13 @@ impl Globals {
                 scale(self.m_int(i + 4), self),
             ];
             let a = self.m_rh(i + 5); // pdf_link_action
+            let attr = self.dl_tokens(self.m_lh(i + 5)); // pdf_link_attr
             let span = loc_span(self.side_get(i));
             let typ = self.m_b0(a);
             let named = self.m_b1(a);
             let id = self.m_rh(a);
             let file = self.dl_tokens(self.m_lh(a + 1));
+            let mut user = None;
             let (lk, data) = match typ {
                 0 => {
                     // page: "N" + the page spec
@@ -3302,12 +3321,26 @@ impl Globals {
                 ),
                 _ => {
                     let raw = self.dl_tokens(self.m_lh(a + 2));
+                    // A `user` action is the rest of the annotation's
+                    // dictionary, its `/Subtype` included (pdfTeX writes
+                    // none for it): a widget (hyperref's form fields) has
+                    // no link border.
+                    let mut dict = attr.clone();
+                    dict.push(b'\n');
+                    dict.extend_from_slice(&raw);
+                    user = Some(if pdfdict::is_link_annot(&dict) {
+                        LinkBorder::of_annot(&dict)
+                    } else {
+                        LinkBorder::none()
+                    });
                     match uri_of(&raw) {
                         Some(u) => (LinkKind::Uri, u),
                         None => (LinkKind::Raw, raw),
                     }
                 }
             };
+            // `/Type /Annot /Subtype /Link`, the attr, `/Rect`, `/A <<…>>`
+            borders.push(user.unwrap_or_else(|| LinkBorder::of_annot(&attr)));
             page.links.push(Link {
                 rect,
                 span,
@@ -3317,6 +3350,7 @@ impl Globals {
             });
             k = self.m_rh(k);
         }
+        page.set_link_borders(borders);
         let mut k = self.pdf_dest_list;
         guard = 0;
         while k != 0 && guard < 1_000_000 {
@@ -4983,6 +5017,15 @@ mod tests {
             ]
         );
         assert!(page.links.iter().all(|l| l.file.is_empty()));
+        // Their borders (LINK_BORDERS): `/Border [0 0 0]` draws none; a
+        // dictionary without `/Border`, `/BS` or `/C`, and a
+        // `\pdfstartlink` without attr, the PDF's 1 bp solid black.
+        let black = LinkBorder::of_annot(b"");
+        assert_eq!((black.width, &black.color[..]), (1.0, &[0.0][..]));
+        assert_eq!(
+            page.link_borders,
+            vec![LinkBorder::none(), black.clone(), black]
+        );
         // \mag scales an annotation's rectangle as a link's.
         let mut page = Page::new(StreamKind::Page, 0);
         g.dl_links(&mut page, 2000);

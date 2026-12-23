@@ -46,12 +46,69 @@
 //!   that asks for more than is then written (`str_room(1)` before
 //!   `make_string`).
 //!
+//! **Main memory** (#2309). The call's nodes and tokens come out of `mem`,
+//! and a replay takes none of them, so a call could be replayed where its
+//! normal path stops with `main memory size`. No entry keeps a bound on
+//! the call's main memory: counting it would put work on every
+//! allocation (`get_avail`, `get_node`), in every compile, replaying or
+//! not. A whole run is checked instead, once, at its end ("Near the
+//! limit" below): where the normal path would have stopped at a replayed
+//! call, the room `hi_mem_min - lo_mem_max` there was less than the call
+//! takes, and the room only shrinks, so the run ends with less than that.
+//! A call that takes less than an eighth of main memory is therefore
+//! caught there, as part of the residual below.
+//!
+//! **A `main memory size` after replays** depends on whether calls were
+//! replayed: the normal path grows `lo_mem_max` for good and a replay does
+//! not, so a run that replayed stops later than pdfTeX does. Such a run is
+//! thrown away and made again without replays (#2309's second half, the
+//! Commander's ruling), so a `main memory size` that reaches the log only
+//! ever comes from the normal path:
+//! - Nothing is added to the allocator: that overflow is seen at the run's
+//!   end, by the check "Near the limit" describes
+//!   ([`Globals::flashtex_cap_run_end`]). `get_avail` stops with it when
+//!   `hi_mem_min <= lo_mem_max` (tex.web §120) and `get_node` when
+//!   `lo_mem_max+2 >= hi_mem_min` (§125), so a run that stopped with it
+//!   ends with at most [`FULL_ROOM`] words of room, far below an eighth.
+//! - The command-line engine starts over at its end (`exit_process`): the
+//!   same command line with `FLASHTEX_BOXMEMO=off FLASHTEX_INTRINSICS=off`
+//!   ([`rerun_process`]). The files the first attempt wrote and a run
+//!   reads (the `.aux`) are first put back as they were before it
+//!   (`system::put_back_first`), so the second run reads what the first did.
+//!   What the first attempt printed on the terminal, the overflow's message
+//!   too, stays there.
+//! - A resident engine (the hosts) lets the run end and tells its host
+//!   ([`take_rerun`]), which runs the document again from the format with
+//!   replays switched off ([`set_replays_off`]) until a compile ends
+//!   without that overflow.
+//!
+//! **Near the limit** (#2309's third piece, the Commander's ruling of
+//! 2026-11-15). A document pdfTeX stops on with `main memory size` can fit
+//! here because replays left it the room: then nothing overflows and the
+//! rule above never fires. So a run that replayed is also made again
+//! without replays, the same way, when it ends using more than 7/8 of main
+//! memory: when `hi_mem_min - lo_mem_max`, the room neither kind of node
+//! has taken yet, is below `mem_max/8` ([`Globals::flashtex_cap_run_end`]).
+//! That room only shrinks during a run (`get_avail` lowers `hi_mem_min`,
+//! tex.web §120, `get_node` raises `lo_mem_max`, §125, and nothing else
+//! writes them after `undump`), so its value at the end is the run's
+//! peak. The rerun's own result is shipped whatever it is, and replays stay
+//! off until a compile ends below 7/8 (a host), so a document that stays
+//! near the limit is compiled once per edit, without replays.
+//! A compile that converges ends in the old run's allocator, so the check
+//! subtracts the debt its history carries ([`mem_debt`], BOX-MEMO.md §21):
+//! a converged pass is checked as one that ran to its end.
+//!
+//! Not covered (the residual the ruling accepts, BOX-MEMO.md K8 and §21): a
+//! document pdfTeX stops on only because the normal path's drift took more
+//! than an eighth of main memory, while the replaying run stays below 7/8.
+//!
 //! Where a test would fail, or the bound is not tight enough to tell, the
 //! call runs for real, which is always right. A recording that wrote an
 //! array's last place, or came within the slack of the pool's or the string
 //! table's top, may have been cut short there, so it is abandoned.
 
-use crate::generated::consts::{buf_size, max_strings, pool_size};
+use crate::generated::consts::{buf_size, max_strings, mem_max, pool_size};
 use crate::generated::Globals;
 
 /// Never a character code (`buffer`, `str_pool`) or a pool position
@@ -64,6 +121,13 @@ const POOL_SLACK: i32 = 64;
 /// More strings than the call had at once, for `end_name`'s test, which
 /// asks for three whatever it then makes.
 const STR_SLACK: i32 = 3;
+
+/// The most room `hi_mem_min - lo_mem_max` a run can have left when
+/// `get_avail` or `get_node` stops it with `main memory size` (module
+/// documentation): the end check names a run that ends with no more
+/// [`RAN_OUT`]. (A run that took the room down to that and then ended
+/// would be named so too; only the message differs.)
+const FULL_ROOM: i32 = 2;
 
 /// Where a recording started: `first`, `pool_ptr`, `str_ptr`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -93,6 +157,186 @@ fn marks(lo: i32, top: i32) -> impl Iterator<Item = i32> {
         .chain((span >= 0).then_some(span))
 }
 
+thread_local! {
+    /// A run of this thread stopped with `main memory size`, or ended within
+    /// an eighth of it ([`Globals::flashtex_cap_run_end`]).
+    static MEM_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// [`MEM_FULL`] was set by the end check alone (the third piece, "Near
+    /// the limit"), not by an overflow.
+    static MEM_NEAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The last rerun [`take_rerun`] asked for was the third piece's
+    /// ([`rerun_why`]).
+    static RERUN_NEAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Calls replayed (BOX-MEMO and D9, not their verify modes) by the
+    /// engines of this thread since [`new_run`]. Never restored with a
+    /// checkpoint: it counts the replays of abandoned runs too, and a state
+    /// opened from disk counts as one ([`unknown_history`]), which only
+    /// errs towards running again.
+    static REPLAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Replays and recordings are switched off (`set_replays_off`).
+    static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How many words less room than `hi_mem_min - lo_mem_max` the run's
+    /// history had where the engine now is ([`mem_debt`]): set when a
+    /// checkpoint is restored, from what a convergence left in it.
+    static DEBT: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+
+/// The words of main memory a state's allocator shows free less than the
+/// history it stands for had ("Near the limit", converged compiles): a
+/// compile that converges keeps the old run's states from the convergence
+/// point on, whose `lo_mem_max` and `hi_mem_min` are the old run's,
+/// while the new run had taken more of main memory (or less) by that point.
+/// Each checkpoint keeps the debt the run had when it was taken
+/// (`Globals::checkpoint`); a convergence adds the difference to the old
+/// run's later ones (`crate::incr`), and a restore sets the debt to its
+/// checkpoint's. A run from the format has none.
+pub fn mem_debt() -> i32 {
+    DEBT.with(|d| d.get())
+}
+
+/// See [`mem_debt`].
+pub fn set_mem_debt(d: i32) {
+    DEBT.with(|c| c.set(d));
+}
+
+/// A call was replayed.
+pub(crate) fn note_replay() {
+    REPLAYS.with(|r| r.set(r.get() + 1));
+}
+
+/// A run from the format begins: no state it leaves has a replay behind it
+/// yet.
+pub fn new_run() {
+    REPLAYS.with(|r| r.set(0));
+    DEBT.with(|d| d.set(0));
+    MEM_FULL.with(|f| f.set(false));
+    MEM_NEAR.with(|f| f.set(false));
+}
+
+/// Why a run is made again without replays, in its message: the second
+/// piece (it stopped with `main memory size`) or the third (it ended within
+/// an eighth of main memory's end without stopping), so that a test can
+/// tell which one fired.
+pub const RAN_OUT: &str = "main memory ran out after replayed calls";
+/// See [`RAN_OUT`].
+pub const NEARLY_RAN_OUT: &str =
+    "main memory nearly ran out (less than an eighth left) after replayed calls";
+
+/// A host's report mode for the rerun: `cold-after-memory` (second
+/// piece) or `cold-after-memory-near` (third).
+pub fn rerun_mode() -> &'static str {
+    if RERUN_NEAR.with(|n| n.get()) {
+        "cold-after-memory-near"
+    } else {
+        "cold-after-memory"
+    }
+}
+
+/// Which of [`RAN_OUT`] and [`NEARLY_RAN_OUT`] the last rerun
+/// [`take_rerun`] asked for was for.
+pub fn rerun_why() -> &'static str {
+    if RERUN_NEAR.with(|n| n.get()) {
+        NEARLY_RAN_OUT
+    } else {
+        RAN_OUT
+    }
+}
+
+/// The engine goes on from a state another process left (S₀, S₁): whether
+/// a replay is behind it is not known.
+pub fn unknown_history() {
+    note_replay();
+}
+
+/// Whether offers are refused: BOX-MEMO and D9 neither replay nor record.
+pub fn replays_off() -> bool {
+    OFF.with(|o| o.get())
+}
+
+/// Switch replays and recordings off or back on, for every engine of this
+/// thread. Only between runs.
+pub fn set_replays_off(off: bool) {
+    OFF.with(|o| o.set(off));
+}
+
+/// Whether the rule is on (`FLASHTEX_MEM_RERUN=0` turns it off, to see the
+/// run it replaces).
+fn rerun_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FLASHTEX_MEM_RERUN").map_or(true, |v| v != "0"))
+}
+
+/// What a host does after a run of its engine ended (not one it stopped):
+/// `true` when the run stopped with `main memory size`, or ended within an
+/// eighth of it, after replays, and replays are now off: the host runs the
+/// document again from the format. A run that ended below that switches
+/// replays back on.
+pub fn take_rerun() -> bool {
+    let full = MEM_FULL.with(|f| f.replace(false));
+    let near = MEM_NEAR.with(|f| f.replace(false));
+    if !rerun_enabled() {
+        return false;
+    }
+    if !full {
+        set_replays_off(false);
+        return false;
+    }
+    if replays_off() || REPLAYS.with(|r| r.get()) == 0 {
+        // (the normal path's own overflow: pdfTeX's)
+        return false;
+    }
+    set_replays_off(true);
+    RERUN_NEAR.with(|n| n.set(near));
+    true
+}
+
+/// The command-line engine starts over without replays (module
+/// documentation). Returns only if it could not.
+fn rerun_process(why: &str) {
+    use std::io::Write;
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut args = std::env::args_os();
+    let arg0 = args.next();
+    eprintln!("flashtex: {why}; running again without replays");
+    let _ = std::io::stdout().flush();
+    crate::system::put_back_first();
+    let mut c = std::process::Command::new(exe);
+    c.args(args)
+        .env("FLASHTEX_BOXMEMO", "off")
+        .env("FLASHTEX_INTRINSICS", "off");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // (the name it was called by chooses the format: `pdflatex`)
+        if let Some(a) = arg0 {
+            c.arg0(a);
+        }
+        let e = c.exec();
+        eprintln!("flashtex: could not run again: {e}");
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = arg0;
+        if let Ok(st) = c.status() {
+            std::process::exit(st.code().unwrap_or(1));
+        }
+    }
+    // (it could not: this run's result stands)
+    crate::system::put_back_first();
+}
+
+/// Whether a command-line run may start over at its end ([`rerun_process`]):
+/// not with BOX-MEMO and D9 both off, as in the run it starts.
+pub(crate) fn may_start_over() -> bool {
+    static MAY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MAY.get_or_init(|| {
+        let off = |v: &str| matches!(std::env::var(v).as_deref(), Ok("off") | Ok("0"));
+        rerun_enabled() && !(off("FLASHTEX_BOXMEMO") && off("FLASHTEX_INTRINSICS"))
+    })
+}
+
 impl Probe {
     /// The probe of a recording that started with these pointers (D9 keeps
     /// them in the word space, so that a restore inside a recording finds
@@ -118,6 +362,40 @@ impl Probe {
 }
 
 impl Globals {
+    /// A run ended, or stopped (`exit_process` for the command-line engine,
+    /// `catch_exit` for a resident one, not a run its host paused): if it
+    /// came within an eighth of main memory's end, it is treated as one that
+    /// ran out (module documentation, "Near the limit"), and if it has no
+    /// more than [`FULL_ROOM`] words left, as one that stopped with `main
+    /// memory size` ("A `main memory size` after replays").
+    /// The room counts the run's history ([`mem_debt`]): a compile that
+    /// converged ends in the old run's allocator, less what the new run
+    /// had taken more by the convergence point.
+    pub fn flashtex_cap_run_end(&mut self) {
+        let room = self.cap_room();
+        if i64::from(room) - i64::from(mem_debt()) < i64::from(mem_max / 8) {
+            self.cap_mem_full(room > FULL_ROOM);
+        }
+    }
+
+    /// The words neither kind of node has taken yet, `hi_mem_min -
+    /// lo_mem_max` (module documentation, "Near the limit").
+    pub fn cap_room(&self) -> i32 {
+        self.hi_mem_min - self.lo_mem_max
+    }
+
+    /// `near`: the run did not stop with `main memory size` (a reason
+    /// already noted in this compile keeps its own).
+    fn cap_mem_full(&mut self, near: bool) {
+        if crate::system::is_resident() {
+            if !MEM_FULL.with(|f| f.replace(true)) {
+                MEM_NEAR.with(|f| f.set(near));
+            }
+        } else if rerun_enabled() && !replays_off() && REPLAYS.with(|r| r.get()) > 0 {
+            rerun_process(if near { NEARLY_RAN_OUT } else { RAN_OUT });
+        }
+    }
+
     fn cap_at(&self, a: usize, i: i32) -> i32 {
         let i = i as usize;
         match a {

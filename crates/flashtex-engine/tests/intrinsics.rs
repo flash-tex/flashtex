@@ -22,9 +22,18 @@ fn scratch(tag: &str) -> PathBuf {
     d
 }
 
+thread_local! {
+    /// More of the environment for this test's engines (each test runs on a
+    /// thread of its own).
+    static ENV: std::cell::RefCell<Vec<(&'static str, &'static str)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 struct Run {
     log: String,
     stats: String,
+    /// Standard error.
+    err: String,
 }
 
 /// Run `\input t` in INITEX with the intrinsics in `mode`.
@@ -57,6 +66,7 @@ fn run_args(dir: &Path, mode: &str, names: &str, args: &[&str]) -> Run {
         .env("FLASHTEX_INTRINSICS", mode)
         .env("FLASHTEX_INTRINSIC_NAMES", names)
         .env("FLASHTEX_INTRINSICS_STATS", &stats)
+        .envs(ENV.with(|e| e.borrow().clone()))
         .stdin(Stdio::null())
         .output()
         .expect("run flashtex-initex");
@@ -69,6 +79,7 @@ fn run_args(dir: &Path, mode: &str, names: &str, args: &[&str]) -> Run {
     Run {
         log: std::fs::read_to_string(dir.join("t.log")).unwrap(),
         stats: std::fs::read_to_string(&stats).unwrap_or_default(),
+        err: String::from_utf8_lossy(&out.stderr).into_owned(),
     }
 }
 
@@ -649,6 +660,135 @@ fn a_replay_raises_the_stack_statistics_as_its_normal_path() {
     assert_eq!(off.log, on.log, "level 0: log with intrinsics on differs");
     assert_eq!(off.log, verify.log, "level 0: log in verification mode");
     assert!(stat(&on.stats, "replays") >= 2, "{}", on.stats);
+}
+
+#[test]
+fn a_replay_keeps_main_memorys_overflow() {
+    // (#2309) a replay scans none of the call's tokens: a call whose
+    // `\pdfstrcmp` argument is 30,000 tokens long (`\romannumeral`'s `m`s,
+    // in a list and in the list `\pdfstrcmp` scans them into), recorded
+    // with room to spare, was replayed where about 18,000 words are left
+    // and its normal path stops with `main memory size`. No slot bounds a
+    // call's main memory (`src/capacity.rs`): the replaying run ends with
+    // less than an eighth of main memory left, so it is made again without
+    // replays, once, and the log is the normal path's
+    let src = common::memory_case(
+        "hook",
+        "\\def\\hook{\\begingroup\\global\\count2=1 \\ifnum\\pdfstrcmp{\\romannumeral30000000}{}=0 \\fi\\endgroup}",
+        "",
+        497,
+    );
+    let d = scratch("capacity-mem");
+    std::fs::write(d.join("t.tex"), &src).unwrap();
+    let off = run(&d, "off", "hook");
+    assert!(off.log.contains(common::MEMORY_FULL), "{}", off.log);
+    assert!(!off.err.contains(common::MEMORY_AGAIN), "{}", off.err);
+    let on = run(&d, "on", "hook");
+    assert_eq!(off.log, on.log, "capacity-mem: on differs");
+    // made again once, by the end check: the replay did not overflow
+    let again = on.err.matches(common::MEMORY_AGAIN).count();
+    assert_eq!(again, 1, "{}", on.err);
+    assert!(on.err.contains(common::MEMORY_NEARLY), "{}", on.err);
+    assert!(!on.err.contains(common::MEMORY_RAN_OUT), "{}", on.err);
+    let verify = run(&d, "verify", "hook");
+    assert_eq!(off.log, verify.log, "capacity-mem: verify differs");
+}
+
+#[test]
+fn a_run_that_replayed_and_runs_out_of_main_memory_is_made_again() {
+    // (#2309, the ruling's second half) `\keep`'s 60,000 tokens take up
+    // the one-word nodes the first calls freed (a `\def`, whose body is
+    // stored as it is read, with no list beside it), so the fourth call's
+    // normal path lowers `hi_mem_min` by 60,000 words for its own and a
+    // replay does not. Those words are free again after the call, but only
+    // for one-word nodes: the boxes that follow, six copies of a box of
+    // 1,000 kerns each (24,000 words of variable-size memory), ran out of
+    // memory later with the intrinsics on. The engine now starts over
+    // without replays
+    let src = common::memory_drift_case(
+        "hook",
+        "\\def\\kloop{\\ifnum\\count3<1000 \\advance\\count3 1 \\kern0.1pt \\expandafter\\kloop\\fi}\n\
+         \\setbox0\\hbox{\\count3=0 \\kloop}\n\
+         \\def\\hook{\\begingroup\\global\\count2=1 \\ifnum\\pdfstrcmp{\\romannumeral30000000}{}=0 \\fi\\endgroup}",
+        &format!("\\def\\keep{{{}}}", "k".repeat(60_000)),
+        "\\global\\setbox\\count1=\\hbox{\\copy0\\copy0\\copy0\\copy0\\copy0\\copy0}",
+    );
+    let d = scratch("memory-drift");
+    std::fs::write(d.join("t.tex"), &src).unwrap();
+    let off = run(&d, "off", "hook");
+    assert!(off.log.contains(common::MEMORY_FULL), "{}", off.log);
+    assert!(!off.err.contains(common::MEMORY_AGAIN), "{}", off.err);
+    let on = run(&d, "on", "hook");
+    assert_eq!(off.log, on.log, "log with intrinsics on differs");
+    // once: the run made again has no replays, so it is not made a third
+    // time, and its overflow is reported once
+    let again = on.err.matches(common::MEMORY_AGAIN).count();
+    assert_eq!(again, 1, "{}", on.err);
+    let full = on.log.matches(common::MEMORY_FULL).count();
+    assert_eq!(full, 1, "{}", on.log);
+    // the second piece fired (the replaying run overflowed), not the third
+    assert!(on.err.contains(common::MEMORY_RAN_OUT), "{}", on.err);
+    assert!(!on.err.contains(common::MEMORY_NEARLY), "{}", on.err);
+}
+
+#[test]
+fn a_run_that_replayed_and_ends_near_main_memorys_end_is_made_again() {
+    // (#2309, the ruling's third piece, with D9 on; REVIEW-6's item 2) the
+    // case above with its steps stopped one before the step a replaying run
+    // runs out at: the normal path runs out of memory earlier (pdfTeX
+    // too), but with the fourth call replayed the run had room for every
+    // step and said `[survived]`. Nothing overflowed, so the second piece
+    // did not fire; the run ended within an eighth of main memory's end,
+    // so it is made again without replays, and the log is the normal
+    // path's
+    let case = |steps: usize| {
+        common::memory_drift_case_to(
+            "hook",
+            "\\def\\kloop{\\ifnum\\count3<1000 \\advance\\count3 1 \\kern0.1pt \\expandafter\\kloop\\fi}\n\
+             \\setbox0\\hbox{\\count3=0 \\kloop}\n\
+             \\def\\hook{\\begingroup\\global\\count2=1 \\ifnum\\pdfstrcmp{\\romannumeral30000000}{}=0 \\fi\\endgroup}",
+            &format!("\\def\\keep{{{}}}", "k".repeat(60_000)),
+            "\\global\\setbox\\count1=\\hbox{\\copy0\\copy0\\copy0\\copy0\\copy0\\copy0}",
+            steps,
+        )
+    };
+    // the last step's number before the overflow
+    let last = |log: &str| -> usize {
+        let at = log.find(common::MEMORY_FULL).expect(log);
+        log[..at]
+            .split_whitespace()
+            .rev()
+            .find_map(|w| w.parse().ok())
+            .expect("the last step's number")
+    };
+    let d = scratch("memory-near");
+    std::fs::write(d.join("t.tex"), case(10_000)).unwrap();
+    let normal = last(&run(&d, "off", "hook").log);
+    // with replays and without the rule: the step the replaying run runs
+    // out at
+    ENV.with(|e| e.borrow_mut().push(("FLASHTEX_MEM_RERUN", "0")));
+    let replaying = last(&run(&d, "on", "hook").log);
+    assert!(replaying > normal, "{replaying} {normal}");
+    let src = case(replaying - 1);
+    std::fs::write(d.join("t.tex"), &src).unwrap();
+    let on = run(&d, "on", "hook");
+    assert!(on.log.contains("[survived]"), "{}", on.log);
+    ENV.with(|e| e.borrow_mut().clear());
+    let off = run(&d, "off", "hook");
+    assert!(off.log.contains(common::MEMORY_FULL), "{}", off.log);
+    assert!(!off.log.contains("[survived]"), "{}", off.log);
+    assert!(!off.err.contains(common::MEMORY_AGAIN), "{}", off.err);
+    let on = run(&d, "on", "hook");
+    assert_eq!(off.log, on.log, "log with intrinsics on differs");
+    // once: the run made again has no replays, so it is not made a third
+    // time, and its overflow is reported once
+    let again = on.err.matches(common::MEMORY_AGAIN).count();
+    assert_eq!(again, 1, "{}", on.err);
+    let full = on.log.matches(common::MEMORY_FULL).count();
+    assert_eq!(full, 1, "{}", on.log);
+    // the third piece fired (the replaying run survived), not the second
+    assert!(on.err.contains(common::MEMORY_NEARLY), "{}", on.err);
+    assert!(!on.err.contains(common::MEMORY_RAN_OUT), "{}", on.err);
 }
 
 /// `\globaldefs<0` turns every global assignment local (tex.web §1214): a

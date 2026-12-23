@@ -1890,10 +1890,31 @@ fn interleaved_edits_equal_scratch_runs() {
 /// the result must equal from-scratch runs on the directory as the last
 /// complete compile left it, with `second`.
 fn interrupt_then(e: &Env, name: &str, base: &str, first: &str, at: &str, second: &str) {
+    interrupt_then_env(e, name, base, first, at, second, &[])
+}
+
+/// A timed checkpoint between nearly every two input lines
+/// (`FLASHTEX_TIMED_S`): what a slow machine (a debug build) takes inside
+/// a short page, where a fast one takes none. A stopped run with
+/// checkpoints after its restart and before the next edit is settled, one
+/// without is abandoned (`Session::paused_vs_changes`): the two must give
+/// the same compile.
+const TIMED: &[(&str, &str)] = &[("FLASHTEX_TIMED_S", "0.000001")];
+
+/// `interrupt_then`, the host started with `env`.
+fn interrupt_then_env(
+    e: &Env,
+    name: &str,
+    base: &str,
+    first: &str,
+    at: &str,
+    second: &str,
+    env: &[(&str, &str)],
+) {
     let dir = e.dir.join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut h = Host::start(e, &dir);
+    let mut h = Host::start_env(e, &dir, env);
     for _ in 0..3 {
         let r = compile_and_check(e, &mut h, &dir, &[("doc.tex", base)], "settle");
         if r.contains("\"mode\":\"unchanged\"") {
@@ -2077,6 +2098,105 @@ fn a_fatal_edit_after_an_interrupted_aux_pass_keeps_the_pdf() {
     let label = base.replacen("the height", "the height\\label{lab:new}", 1);
     let fatal = label.replacen("\\end{document}", "\\jend{document}", 1);
     interrupt_then(&e, "fatal-after-interrupt", base, &label, "2 1", &fatal);
+    // With timed checkpoints in the `.aux` pass (a debug build had them on
+    // every machine: the test failed there, and passed in release), the
+    // stopped pass has a checkpoint after its restart and before the edit,
+    // and was settled: the next compile restarted from that checkpoint,
+    // with `\r@lab:new` read from the `.aux` the first pass had written,
+    // and the log lacked the undefined reference a scratch run on the
+    // directory as the last complete compile left it reports. A pass
+    // that would end a compile on files a stopped compile's later pass
+    // read is followed by one that reads them as the last complete
+    // compile left them (`Session::base_redo`).
+    interrupt_then_env(
+        &e,
+        "fatal-after-interrupt-timed",
+        base,
+        &label,
+        "2 1",
+        &fatal,
+        TIMED,
+    );
+}
+
+/// A document whose labels and contents take three passes to settle: a
+/// `\pageref` at the start to a label pushed down by the contents.
+fn three_pass_doc(sections: usize, fatal: bool) -> String {
+    let mut s = String::from(
+        "\\documentclass{article}\n\\begin{document}\nSee page~\\pageref{x}.\n\\tableofcontents\n",
+    );
+    for i in 0..sections {
+        s += &format!("\\section{{Section {i}}}\nText of section {i}, with a few words in it.\n\n");
+    }
+    s += "Here\\label{x} is the label.\n\n";
+    for i in 0..40 {
+        s += &format!("\\section{{Later {i}}}\nMore text in later section {i}.\n\n");
+    }
+    s + if fatal {
+        "\\jend{document}\n"
+    } else {
+        "\\end{document}\n"
+    }
+}
+
+/// The same hole in a third pass, whatever the checkpoints: forty new
+/// sections, a compile stopped in its third pass (which reads the `.toc`
+/// and `.aux` its second pass wrote), then an edit that ends in a fatal
+/// error. Abandoned, the third pass gave back the second, whose
+/// restart read the `.aux` and `.toc` the first pass had written as fixed
+/// inputs: the next compile typeset three pages of contents where a
+/// scratch run on the directory as the last complete compile left it
+/// typesets one. The fatal pass is followed by one that reads the files
+/// the passes rewrite as the stopped compile's first pass read them, from
+/// before their reads (`Session::base_redo`).
+#[test]
+fn a_fatal_edit_after_an_interrupted_third_pass() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let (base, first, fatal) = (
+        three_pass_doc(5, false),
+        three_pass_doc(45, false),
+        three_pass_doc(45, true),
+    );
+    for (name, env) in [("third-pass", UNTIMED), ("third-pass-timed", TIMED)] {
+        interrupt_then_env(&e, name, &base, &first, "3 1", &fatal, env);
+    }
+}
+
+/// A `.toc` the stopped compile made: `\tableofcontents` added, the
+/// compile stopped in its second pass (which read the `.toc` the first
+/// made), then an edit before `\tableofcontents` that ends in a fatal
+/// error. The run brought back is the first pass, which found no `.toc`,
+/// and its restart, before that lookup, found the unfinished compile's
+/// `.toc`: the next compile typeset the contents a scratch run on the
+/// directory as the last complete compile left it does not have. That
+/// `.toc` is removed for such a restart (`Session::created_before`).
+#[test]
+fn a_toc_an_interrupted_compile_made_is_not_read_before_its_lookup() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |toc: bool, intro: &str, end: &str| {
+        let mut s = format!("\\documentclass{{article}}\n\\begin{{document}}\n{intro}\n\n");
+        if toc {
+            s += "\\tableofcontents\n";
+        }
+        for i in 0..60 {
+            s += &format!(
+                "\\section{{Section {i}}}\nText of section {i}, with a few words in it.\n\n"
+            );
+        }
+        s + end + "{document}\n"
+    };
+    let base = doc(false, "Intro.", "\\end");
+    let first = doc(true, "Intro.", "\\end");
+    let fatal = doc(true, "Intro now.", "\\jend");
+    for (name, env) in [("toc-made", UNTIMED), ("toc-made-timed", TIMED)] {
+        interrupt_then_env(&e, name, &base, &first, "2 1", &fatal, env);
+    }
 }
 
 /// genvol.py's vol-closed, shorter: three blocks, each writes a file with
@@ -3420,6 +3540,295 @@ fn intrinsics_recorded_after_an_edit_converge() {
         assert!(r.contains("\"mode\":\"incremental\""), "{what}: {r}");
         assert_ne!(field(&r, "converged_at"), "null", "{what}: {r}");
     }
+}
+
+/// #2309 (the Commander's ruling, second half): a replay takes less of main
+/// memory than the call it stands for, so a run that replayed calls stops
+/// with `main memory size` later than pdfTeX does. After an edit before
+/// them, the four `\measure` calls are in the edit's window: the first is
+/// recorded and the others replayed, the fourth where its normal path grows
+/// variable-size memory by its 40,000 words of kerns. The macros that follow
+/// then ran out of memory about twelve later than in a scratch run, and the
+/// log said so. The host now throws such a run away and compiles from the
+/// format with replays off; the compile after that one has them again.
+#[test]
+fn a_run_that_replayed_and_runs_out_of_main_memory_is_compiled_again() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("memory");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, fill: &str| -> String {
+        format!(
+            "\\documentclass{{article}}\n\\newcount\\kc \\newcount\\fc\n\
+             \\def\\kloop{{\\ifnum\\kc<20000 \\advance\\kc 1 \\kern0.1pt \\expandafter\\kloop\\fi}}\n\
+             \\def\\measure{{\\begingroup\\setbox0\\hbox{{\\kc=0 \\kloop}}\\global\\dimen1=\\wd0 \\endgroup}}\n\
+             \\def\\T{{{}}}\n\
+             \\def\\fill{{\\ifnum\\fc<{fill} \\advance\\fc 1 \\message{{\\the\\fc}}\
+             \\expandafter\\edef\\csname m\\the\\fc\\endcsname{{\\T}}\\expandafter\\fill\\fi}}\n\
+             \\begin{{document}}\nA {word} paragraph.\\par\n\
+             \\measure\\measure\\measure\n\\kc=0 \\setbox1\\hbox{{\\kloop}}\n\\measure\n\
+             \\fill\nThe end.\n\\end{{document}}\n",
+            "t".repeat(10_000)
+        )
+    };
+    let env = [("FLASHTEX_BOXMEMO_NAMES", "measure")];
+    let mut h = Host::start_env(&e, &dir, &env);
+    let full = "TeX capacity exceeded, sorry [main memory size=5000000]";
+    // from the format: nothing is recorded outside an edit's window, so
+    // this is the normal path's overflow
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("first", "10000"))],
+        "cold",
+    );
+    assert!(!r.contains("without replays"), "{r}");
+    let log = std::fs::read_to_string(dir.join("doc.log")).unwrap();
+    assert!(log.contains(full), "{log}");
+    // an edit before the calls: recorded, replayed, and compiled again
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("second", "10000"))],
+        "the edit",
+    );
+    assert!(r.contains("again without replays"), "{r}");
+    // the second piece (the replaying run overflowed), not the third
+    assert!(r.contains(common::MEMORY_RAN_OUT), "{r}");
+    assert!(!r.contains(common::MEMORY_NEARLY), "{r}");
+    // the next one runs without replays (the last run ended in that
+    // overflow), and is right too
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("third", "10000"))],
+        "again",
+    );
+    assert!(!r.contains("without replays"), "{r}");
+    // a document that fits: compiled without replays, which then come back
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("fourth", "20"))],
+        "it fits",
+    );
+    assert!(!r.contains("without replays"), "{r}");
+    let log = std::fs::read_to_string(dir.join("doc.log")).unwrap();
+    assert!(!log.contains(full), "{log}");
+    compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("fifth", "20"))],
+        "with replays",
+    );
+}
+
+/// #2309 (the Commander's ruling, third piece): the document of the test
+/// above with its macros stopped a few after the step where a scratch run
+/// runs out of memory. With the calls replayed after an edit, the run had
+/// room for them and ended without that error, so nothing overflowed and the
+/// second piece did not fire; the log said what pdfTeX's does not. A run that
+/// replayed and ended within an eighth of main memory's end is now compiled
+/// again from the format without replays, and replays come back with the
+/// first compile that ends below that. (The page before the macros makes
+/// the second compile open the PDF too, which its fatal error then removes,
+/// as pdfTeX's does: a file the first compile wrote and the second never
+/// opens stays as the first left it, BOX-MEMO.md §21.)
+#[test]
+fn a_run_that_replayed_and_ends_near_main_memorys_end_is_compiled_again() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("memory-near");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, fill: &str| -> String {
+        format!(
+            "\\documentclass{{article}}\n\\newcount\\kc \\newcount\\fc\n\
+             \\def\\kloop{{\\ifnum\\kc<20000 \\advance\\kc 1 \\kern0.1pt \\expandafter\\kloop\\fi}}\n\
+             \\def\\measure{{\\begingroup\\setbox0\\hbox{{\\kc=0 \\kloop}}\\global\\dimen1=\\wd0 \\endgroup}}\n\
+             \\def\\T{{{}}}\n\
+             \\def\\fill{{\\ifnum\\fc<\\lim\\relax \\advance\\fc 1 \\message{{\\the\\fc}}\
+             \\expandafter\\edef\\csname m\\the\\fc\\endcsname{{\\T}}\\expandafter\\fill\\fi}}\n\
+             \\begin{{document}}\nA {word} paragraph.\\par\n\\def\\lim{{{fill}}}\n\
+             \\measure\\measure\\measure\n\\kc=0 \\setbox1\\hbox{{\\kloop}}\n\\measure\n\\newpage\n\
+             \\fill\nThe end.\n\\end{{document}}\n",
+            "t".repeat(10_000)
+        )
+    };
+    let env = [("FLASHTEX_BOXMEMO_NAMES", "measure")];
+    let mut h = Host::start_env(&e, &dir, &env);
+    let full = "TeX capacity exceeded, sorry [main memory size=5000000]";
+    // from the format, the normal path: the step it runs out at
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("first", "10000"))],
+        "cold",
+    );
+    assert!(!r.contains("without replays"), "{r}");
+    let log = std::fs::read_to_string(dir.join("doc.log")).unwrap();
+    let at = log.find(full).expect("the scratch run runs out");
+    let last: usize = log[..at]
+        .split_whitespace()
+        .rev()
+        .find_map(|w| w.parse().ok())
+        .expect("the last step's number");
+    // a document that fits, for a complete run to go on from
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("second", "20"))],
+        "it fits",
+    );
+    assert!(!r.contains("without replays"), "{r}");
+    // an edit before the calls, and five steps more than fit: recorded,
+    // replayed, ended near the end of main memory, and compiled again
+    let fill = (last + 5).to_string();
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("third", &fill))],
+        "the edit",
+    );
+    assert!(r.contains("again without replays"), "{r}");
+    // the third piece: the replaying run ended without overflowing (its
+    // drift is more than five steps), so it is not the second piece again
+    assert!(r.contains(common::MEMORY_NEARLY), "{r}");
+    assert!(!r.contains(common::MEMORY_RAN_OUT), "{r}");
+    let log = std::fs::read_to_string(dir.join("doc.log")).unwrap();
+    assert!(log.contains(full), "{log}");
+    // far from the limit again: no second compile, and replays back
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("fourth", "20"))],
+        "it fits again",
+    );
+    assert!(!r.contains("without replays"), "{r}");
+    compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("fifth", "20"))],
+        "with replays",
+    );
+}
+
+/// #2309 (the Commander's ruling on #2502's item 4): the near-limit check
+/// applies to a pass that converged too. The edit puts a box of 150,000
+/// kerns, dropped again at its group's end, on the first page: its words
+/// stay variable-size memory (66 of the macros' worth, about 660,000, in
+/// pdfTeX 1.40.29), so the macros that follow (100 fewer than the ones a
+/// scratch run runs out at) leave less than an eighth of main memory where
+/// the previous compile left more. The state is the same
+/// after the page (the convergence test does not compare `lo_mem_max` and
+/// `hi_mem_min`), so both passes of the edit's compile (the `.aux` line
+/// changes with the word) converge with the previous run and keep its
+/// later pages, and the run that finishes each one from the previous run's
+/// last checkpoint ends with that run's room. The replayed `\measure`
+/// calls make it a pass that replayed: the check now counts what the new
+/// run took more by the convergence point, and the compile is made again
+/// from the format without replays.
+#[test]
+fn a_converged_pass_that_replayed_and_ends_near_main_memorys_end_is_compiled_again() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("memory-near-converged");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let doc = |word: &str, extra: bool, fill: &str| -> String {
+        format!(
+            "\\documentclass{{article}}\n\\newcount\\kc \\newcount\\fc\n\
+             \\def\\klim{{20000}}\n\
+             \\def\\kloop{{\\ifnum\\kc<\\klim\\relax \\advance\\kc 1 \\kern0.1pt \\expandafter\\kloop\\fi}}\n\
+             \\def\\measure{{\\begingroup\\setbox0\\hbox{{\\kc=0 \\kloop}}\\global\\dimen1=\\wd0 \\endgroup}}\n\
+             \\def\\T{{{}}}\n\
+             \\def\\fill{{\\ifnum\\fc<\\lim\\relax \\advance\\fc 1 \\message{{\\the\\fc}}\
+             \\expandafter\\edef\\csname m\\the\\fc\\endcsname{{\\T}}\\expandafter\\fill\\fi}}\n\
+             \\begin{{document}}\nA {word} paragraph.\\par\n\
+             \\immediate\\write\\csname @auxout\\endcsname{{\\string\\@gobble{{{word}}}}}\n\
+             {}\
+             \\def\\lim{{{fill}}}\n\
+             \\measure\\measure\\measure\n\\kc=0 \\setbox1\\hbox{{\\kloop}}\n\\measure\n\
+             \\fill\n\\newpage\nPage two.\\newpage\nPage three.\\newpage\nPage four.\n\
+             \\end{{document}}\n",
+            "t".repeat(10_000),
+            if extra {
+                "\\begingroup\\def\\klim{150000}\\kc=0 \\setbox9\\hbox{\\kloop}\\endgroup\n"
+            } else {
+                ""
+            },
+        )
+    };
+    let env = [("FLASHTEX_BOXMEMO_NAMES", "measure")];
+    let mut h = Host::start_env(&e, &dir, &env);
+    let full = "TeX capacity exceeded, sorry [main memory size=5000000]";
+    // from the format: the step a scratch run runs out at
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("first", false, "10000"))],
+        "cold",
+    );
+    assert!(!r.contains("without replays"), "{r}");
+    let log = std::fs::read_to_string(dir.join("doc.log")).unwrap();
+    let at = log.find(full).expect("the scratch run runs out");
+    let last: usize = log[..at]
+        .split_whitespace()
+        .rev()
+        .find_map(|w| w.parse().ok())
+        .expect("the last step's number");
+    // 100 macros fewer (about 1,000,000 words of room at the end): below
+    // 7/8, a complete run for the edit to converge with
+    let fill = (last - 100).to_string();
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("tale", false, &fill))],
+        "it fits",
+    );
+    assert!(!r.contains("without replays"), "{r}");
+    // the edit: the calls replayed, the box's words taken, the
+    // passes converged, and the compile made again
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("late", true, &fill))],
+        "the edit",
+    );
+    assert!(r.contains("again without replays"), "{r}");
+    assert!(r.contains(common::MEMORY_NEARLY), "{r}");
+    assert!(!r.contains(common::MEMORY_RAN_OUT), "{r}");
+    let log = std::fs::read_to_string(dir.join("doc.log")).unwrap();
+    assert!(!log.contains(full), "{log}");
+    // without the box: below 7/8 again, no second compile
+    let r = compile_and_check(
+        &e,
+        &mut h,
+        &dir,
+        &[("doc.tex", &doc("teal", false, &fill))],
+        "it fits again",
+    );
+    assert!(!r.contains("without replays"), "{r}");
 }
 
 /// P4-EDIT-LATENCY: every converged compile adds a PDF-position correction

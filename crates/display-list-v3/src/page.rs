@@ -10,6 +10,7 @@
 //! y up. A client that draws in a top-left, y-down space in points composes
 //! every matrix with `[1 0 0 -1 0 H]`, H the box height in bp.
 
+pub use crate::border::LinkBorder;
 use crate::frame::{Cursor, Put};
 use crate::sha256::Sha256;
 
@@ -57,6 +58,42 @@ pub mod flags {
     /// group XObject, composited with alphas 1, then painted with the fill
     /// alpha (and under the soft mask) where it is drawn.
     pub const GROUP: u32 = 0x40;
+
+    /// PAGE or FORM, bit 7: the stream draws an included PDF page (an IMAGE
+    /// of type `pdf`) in a fill or stroke colour, text render mode or line
+    /// state other than a new page's, which the page reads; each is told
+    /// before the IMAGE (the line state by IMAGE_LINE_STATE). Exact for a
+    /// client that takes `image-state`; to one that does not, the host
+    /// sends the stream with INCOMPLETE ([`without_image_state`]).
+    /// (Bits 4–5 are ROTATE, bit 6 GROUP.)
+    pub const IMAGE_STATE: u32 = 0x80;
+}
+
+/// The body of a PAGE or FORM as a host sends it to a client that does not
+/// accept `image-state` (spec §5.2): without its IMAGE_LINE_STATE items
+/// (only an included page reads them, and that client draws one from a
+/// new page's state), and INCOMPLETE when the stream draws an included
+/// PDF page in a state other than a new page's ([`flags::IMAGE_STATE`]);
+/// `None` when neither applies (send the body as it is). LINE_STATE, the
+/// glyphs' pen, stays. The content hash stays: it names the full stream.
+pub fn without_image_state(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
+    let f = u32::from_le_bytes(body.get(4..8)?.try_into().ok()?);
+    let flagged = f & flags::IMAGE_STATE != 0 && f & flags::INCOMPLETE == 0;
+    if item_ops(body).ok()? & (1u64 << op::IMAGE_LINE_STATE) == 0 {
+        if !flagged {
+            return None;
+        }
+        // (only the header's flags change)
+        let mut out = body.to_vec();
+        out[4..8].copy_from_slice(&(f | flags::INCOMPLETE).to_le_bytes());
+        return Some(out);
+    }
+    let mut p = Page::decode(kind, body).ok()?;
+    p.items.retain(|it| !matches!(it, Item::ImageLineState(_)));
+    if flagged {
+        p.flags |= flags::INCOMPLETE;
+    }
+    Some(p.encode())
 }
 
 /// The body of a PAGE or FORM as a host sends it to a client that does not
@@ -95,6 +132,10 @@ pub mod section {
     /// 3.3 (spec §11.3): the page's colour spaces, referenced 1..n by
     /// FILL_COLOR_CS / STROKE_COLOR_CS.
     pub const COLORSPACES: u32 = 10;
+    /// The border a viewer draws round each link (spec §4.5): `u32 n`, then
+    /// one entry per `LINKS` entry, in its order. Only on a page with a
+    /// link whose border is drawn.
+    pub const LINK_BORDERS: u32 = 11;
 }
 
 /// Item opcodes.
@@ -126,6 +167,8 @@ pub mod op {
     pub const SOFT_MASK: u8 = 0x15;
     /// Sent only to a client that accepts `pattern` (spec §4.11).
     pub const FILL_PATTERN: u8 = 0x16;
+    /// Sent only to a client that accepts `image-state` (spec §5.2).
+    pub const IMAGE_LINE_STATE: u8 = 0x17;
 }
 
 /// Unknown column (the node was not made while reading a file line).
@@ -222,8 +265,14 @@ pub enum Item {
     FillAlpha(f64),
     /// 3.3: constant stroke alpha (the PDF's `CA`).
     StrokeAlpha(f64),
-    /// 3.3: the line state for stroked glyphs (text render modes 1, 2).
+    /// 3.3: the line state for stroked glyphs (text render modes 1, 2):
+    /// their pen in stream space (spec §11.4).
     LineState(Stroke),
+    /// The line state an included PDF page (an IMAGE of type `pdf`) drawn
+    /// after it starts from, as the PDF's `w`, `J`, `j`, `M`, `d` set it:
+    /// in user space, which the page's form space is under the IMAGE's
+    /// matrix (spec §5.2, `image-state`). Graphics state; not LINE_STATE.
+    ImageLineState(Stroke),
     /// Paint the clip with a PDF shading (`sh`, spec §4.8): `dict` is the
     /// shading dictionary as the PDF has it, `matrix` the CTM at `sh` (it
     /// maps the shading's space to stream space).
@@ -425,6 +474,11 @@ pub struct Page {
     pub meta: Option<String>,
     /// 3.3: the COLORSPACES section (spec §11.3), referenced 1..n.
     pub colorspaces: Vec<ColorSpace>,
+    /// LINK_BORDERS (spec §4.5): the border a viewer draws round each link,
+    /// one per `links` entry. Empty when no link of the page has a border
+    /// that is drawn (the section is then not sent); otherwise exactly one
+    /// per link (a decoder refuses any other count).
+    pub link_borders: Vec<LinkBorder>,
 }
 
 impl Page {
@@ -448,6 +502,7 @@ impl Page {
             rule_geometry: Vec::new(),
             meta: None,
             colorspaces: Vec::new(),
+            link_borders: Vec::new(),
         }
     }
 
@@ -496,6 +551,9 @@ impl Page {
         }
         if !self.colorspaces.is_empty() {
             sections.push((section::COLORSPACES, self.enc_colorspaces()));
+        }
+        if !self.link_borders.is_empty() {
+            sections.push((section::LINK_BORDERS, self.enc_link_borders()));
         }
         // The body is kept (the host's page cache holds every page's), so it
         // gets the bytes it needs, not the slack of a doubled vector.
@@ -702,6 +760,10 @@ impl Page {
                     o.put_u8(op::LINE_STATE);
                     enc_stroke(&mut o, s);
                 }
+                Item::ImageLineState(s) => {
+                    o.put_u8(op::IMAGE_LINE_STATE);
+                    enc_stroke(&mut o, s);
+                }
                 Item::Shading { matrix, dict } => {
                     o.put_u8(op::SHADING);
                     o.put_u32(*matrix);
@@ -787,6 +849,39 @@ impl Page {
         o
     }
 
+    fn enc_link_borders(&self) -> Vec<u8> {
+        let mut o = Vec::with_capacity(4 + self.link_borders.len() * 36);
+        o.put_u32(self.link_borders.len() as u32);
+        for b in &self.link_borders {
+            o.put_f64(b.width);
+            o.put_u8(b.style);
+            o.put_u16(b.dash.len() as u16);
+            for d in &b.dash {
+                o.put_f64(*d);
+            }
+            o.put_u8(b.color.len() as u8);
+            for c in &b.color {
+                o.put_f64(*c);
+            }
+        }
+        o
+    }
+
+    /// Sets `link_borders` from one border per link (`borders[i]` is
+    /// `links[i]`'s): kept only when some link's border is drawn, so that
+    /// a page without one is encoded as before the section existed.
+    pub fn set_link_borders(&mut self, borders: Vec<LinkBorder>) {
+        debug_assert_eq!(borders.len(), self.links.len());
+        self.link_borders = if borders.iter().any(LinkBorder::visible) {
+            borders
+                .into_iter()
+                .map(|b| if b.visible() { b } else { LinkBorder::none() })
+                .collect()
+        } else {
+            Vec::new()
+        };
+    }
+
     fn enc_dests(&self) -> Vec<u8> {
         let mut o = Vec::new();
         o.put_u32(self.dests.len() as u32);
@@ -820,7 +915,9 @@ impl Page {
     /// unsupported list, and the key of every font and image the items use
     /// (in order of first use), so that it is stable across compiles and
     /// sessions. Forms are referenced by id; a client caching a page that
-    /// draws forms keys it with the forms' own hashes too.
+    /// draws forms keys it with the forms' own hashes too. LINKS, DESTS and
+    /// LINK_BORDERS are not in it: a page's raster does not show them (a
+    /// client draws link borders above it, from the frame it holds).
     pub fn content_hash(
         &self,
         font_key: &dyn Fn(u16) -> [u8; 32],
@@ -997,6 +1094,36 @@ impl Page {
                     );
                 }
                 section::COLORSPACES => p.colorspaces = dec_colorspaces(&mut d)?,
+                section::LINK_BORDERS => {
+                    let n = d.count(12)?;
+                    p.link_borders.reserve(n);
+                    for _ in 0..n {
+                        let width = d.f64()?;
+                        if !(width >= 0.0 && width.is_finite()) {
+                            return Err(format!("LINK_BORDERS width {width}"));
+                        }
+                        let style = d.u8()?;
+                        let k = d.u16()? as usize;
+                        let mut dash = Vec::with_capacity(k.min(d.left() / 8));
+                        for _ in 0..k {
+                            dash.push(d.f64()?);
+                        }
+                        let nc = d.u8()?;
+                        if !matches!(nc, 0 | 1 | 3 | 4) {
+                            return Err(format!("LINK_BORDERS colour with {nc} components"));
+                        }
+                        let mut color = Vec::with_capacity(nc as usize);
+                        for _ in 0..nc {
+                            color.push(d.f64()?);
+                        }
+                        p.link_borders.push(LinkBorder {
+                            width,
+                            style,
+                            dash,
+                            color,
+                        });
+                    }
+                }
                 _ => {} // a later minor version's section: skipped
             }
         }
@@ -1012,6 +1139,13 @@ impl Page {
                 "RULE_GEOMETRY has {} entries for {} rules",
                 p.rule_geometry.len(),
                 p.rule_count()
+            ));
+        }
+        if !p.link_borders.is_empty() && p.link_borders.len() != p.links.len() {
+            return Err(format!(
+                "LINK_BORDERS has {} entries for {} links",
+                p.link_borders.len(),
+                p.links.len()
             ));
         }
         // Every reference must resolve (fail closed).
@@ -1122,7 +1256,7 @@ pub fn item_ops(body: &[u8]) -> Result<u64, String> {
                     }
                     8 * k as usize
                 }
-                op::LINE_STATE => {
+                op::LINE_STATE | op::IMAGE_LINE_STATE => {
                     // width, cap, join, miter, the dashes, the phase
                     d.take(8 + 1 + 1 + 8)?;
                     let nd = d.u16()? as usize;
@@ -1443,6 +1577,7 @@ fn dec_items(d: &mut Cursor) -> Result<Vec<Item>, String> {
             op::FILL_ALPHA => Item::FillAlpha(d.f64()?),
             op::STROKE_ALPHA => Item::StrokeAlpha(d.f64()?),
             op::LINE_STATE => Item::LineState(dec_stroke(d)?),
+            op::IMAGE_LINE_STATE => Item::ImageLineState(dec_stroke(d)?),
             op::SHADING => {
                 let matrix = d.u32()?;
                 let n = d.u32()? as usize;
@@ -1508,6 +1643,7 @@ mod tests {
                     Item::FillAlpha(_) => op::FILL_ALPHA,
                     Item::StrokeAlpha(_) => op::STROKE_ALPHA,
                     Item::LineState(_) => op::LINE_STATE,
+                    Item::ImageLineState(_) => op::IMAGE_LINE_STATE,
                     Item::Shading { .. } => op::SHADING,
                     Item::SoftMask { .. } => op::SOFT_MASK,
                     Item::FillPattern { .. } => op::FILL_PATTERN,
@@ -1814,6 +1950,84 @@ mod tests {
         assert!(Page::decode(StreamKind::Page, &bad).is_err());
     }
 
+    /// LINK_BORDERS (spec §4.5): one entry per link, round trip, no section
+    /// on a page whose links draw no border (its bytes and hash as before),
+    /// not in the content hash, and refused when malformed.
+    #[test]
+    fn link_borders_round_trip_and_fail_closed() {
+        let link = |data: &[u8]| Link {
+            rect: [10, 20, 30, 40],
+            span: 3,
+            kind: LinkKind::GotoName,
+            file: vec![],
+            data: data.to_vec(),
+        };
+        let mut p = Page::new(StreamKind::Page, 0);
+        p.pdf_box = [0.0, 0.0, 612.0, 792.0];
+        p.links = vec![link(b"a"), link(b"b"), link(b"c")];
+        let k = |_: u16| [1u8; 32];
+        let ik = |_: u32| [2u8; 32];
+        let before = p.encode();
+        let hash = p.content_hash(&k, &ik);
+        // Borders that are not drawn leave the page as it was.
+        let hidden = LinkBorder::of_annot(b"/Border[0 0 0]/H/I/C[1 0 0]");
+        p.set_link_borders(vec![hidden.clone(), LinkBorder::none(), hidden]);
+        assert!(p.link_borders.is_empty());
+        assert_eq!(p.encode(), before);
+        // One drawn: every link has an entry, the undrawn ones none().
+        let red = LinkBorder::of_annot(b"/Border[0 0 1]/H/I/C[1 0 0]");
+        let dashed = LinkBorder::of_annot(b"/BS<</S/D/D[2 1]/W 0.5>>/C[0 0 0 1]");
+        p.set_link_borders(vec![
+            red.clone(),
+            LinkBorder::of_annot(b"/C[]"),
+            dashed.clone(),
+        ]);
+        assert_eq!(p.link_borders, vec![red, LinkBorder::none(), dashed]);
+        let body = p.encode();
+        let q = Page::decode(StreamKind::Page, &body).unwrap();
+        assert_eq!(q, p);
+        assert_eq!(q.encode(), body);
+        // Not in the hash: the raster is the same page.
+        assert_eq!(p.content_hash(&k, &ik), hash);
+        // A reader before the section skips it (tag 11 is unknown to it):
+        // LINKS is byte for byte what it was.
+        let links = |b: &[u8]| {
+            let mut c = Cursor::new(b);
+            c.take(124).unwrap();
+            let n = c.u32().unwrap();
+            let mut out = None;
+            for _ in 0..n {
+                let (tag, len) = (c.u32().unwrap(), c.u32().unwrap() as usize);
+                let d = c.take(len).unwrap();
+                if tag == section::LINKS {
+                    out = Some(d.to_vec());
+                }
+            }
+            out
+        };
+        assert_eq!(links(&body), links(&before));
+        // Malformed: a count other than the links', a colour of 2
+        // components, a negative width, a short section.
+        let mut r = p.clone();
+        r.link_borders.pop();
+        assert!(Page::decode(StreamKind::Page, &r.encode()).is_err());
+        let mut r = p.clone();
+        r.link_borders[0].color = vec![1.0, 0.0];
+        assert!(Page::decode(StreamKind::Page, &r.encode()).is_err());
+        let mut r = p.clone();
+        r.link_borders[0].width = -1.0;
+        assert!(Page::decode(StreamKind::Page, &r.encode()).is_err());
+        let mut bad = body.clone();
+        bad.truncate(bad.len() - 1);
+        assert!(Page::decode(StreamKind::Page, &bad).is_err());
+        // The canonical text lists them.
+        let text = crate::canonical::canonical(crate::kind::PAGE, body).unwrap();
+        assert!(text.contains(
+            "\nlb 3ff0000000000000 0 0 3 3ff0000000000000 0000000000000000 0000000000000000\n"
+        ));
+        assert!(text.contains("\nlb 0000000000000000 0 0 0\n"));
+    }
+
     #[test]
     fn origins_round_trip_hash_and_fail_closed() {
         let mut p = Page::new(StreamKind::Page, 0);
@@ -1999,5 +2213,71 @@ mod tests {
         assert_eq!(d.items, p.items);
         assert_eq!(d.hash, Page::decode(StreamKind::Page, &body).unwrap().hash);
         assert_eq!(without_form_state(&old), None);
+    }
+
+    #[test]
+    fn an_image_state_stream_is_incomplete_without_its_line_states() {
+        let mut p = Page::new(StreamKind::Page, 3);
+        let pen = Stroke {
+            width: 4.0,
+            cap: 0,
+            join: 0,
+            miter: 10.0,
+            dash: vec![],
+            phase: 0.0,
+        };
+        // the glyphs' pen (LINE_STATE, stream space) and the included
+        // page's (IMAGE_LINE_STATE, user space): two items, two opcodes
+        let glyphs = Item::LineState(Stroke {
+            width: 8.0,
+            ..pen.clone()
+        });
+        p.items.push(glyphs.clone());
+        p.items.push(Item::ImageLineState(pen.clone()));
+        p.items.push(Item::Image { id: 1, matrix: 0 });
+        let body = p.encode();
+        assert_eq!(
+            Page::decode(StreamKind::Page, &body).unwrap().items,
+            p.items
+        );
+        assert_ne!(item_ops(&body).unwrap() & (1u64 << op::IMAGE_LINE_STATE), 0);
+        assert_eq!(ops_of(&p.items), item_ops(&body).unwrap());
+        // Not flagged: the page pen is left out, nothing else changes.
+        let old = without_image_state(StreamKind::Page, &body).expect("patched");
+        let d = Page::decode(StreamKind::Page, &old).unwrap();
+        assert_eq!(d.flags, 0);
+        assert_eq!(
+            d.items,
+            vec![glyphs.clone(), Item::Image { id: 1, matrix: 0 }]
+        );
+        p.flags = flags::IMAGE_STATE;
+        let body = p.encode();
+        let old = without_image_state(StreamKind::Page, &body).expect("patched");
+        let d = Page::decode(StreamKind::Page, &old).unwrap();
+        assert_eq!(d.flags, flags::IMAGE_STATE | flags::INCOMPLETE);
+        // (a client without `image-state` does not take IMAGE_LINE_STATE;
+        // LINE_STATE, the glyphs' pen, is not the page's and stays)
+        assert_eq!(d.items, vec![glyphs, Item::Image { id: 1, matrix: 0 }]);
+        assert_eq!(d.hash, Page::decode(StreamKind::Page, &body).unwrap().hash);
+        // Flagged without a pen: only the header changes.
+        let mut q = Page::new(StreamKind::Page, 3);
+        q.items.push(Item::FillColor(Color(vec![1.0, 0.0, 0.0])));
+        q.items.push(Item::Image { id: 1, matrix: 0 });
+        assert_eq!(without_image_state(StreamKind::Page, &q.encode()), None);
+        q.flags = flags::IMAGE_STATE;
+        let old = without_image_state(StreamKind::Page, &q.encode()).expect("patched");
+        let d = Page::decode(StreamKind::Page, &old).unwrap();
+        assert_eq!(d.flags, flags::IMAGE_STATE | flags::INCOMPLETE);
+        assert_eq!(d.items, q.items);
+        assert_eq!(old[8..], q.encode()[8..]);
+        // A pen alone (no IMAGE_STATE) is not a reason for INCOMPLETE, and
+        // a stream already INCOMPLETE stays so.
+        let mut r = Page::new(StreamKind::Page, 3);
+        r.items.push(Item::ImageLineState(pen));
+        r.flags = flags::IMAGE_STATE | flags::INCOMPLETE;
+        let old = without_image_state(StreamKind::Page, &r.encode()).expect("patched");
+        let d = Page::decode(StreamKind::Page, &old).unwrap();
+        assert_eq!(d.flags, flags::IMAGE_STATE | flags::INCOMPLETE);
+        assert!(d.items.is_empty());
     }
 }

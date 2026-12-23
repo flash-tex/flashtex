@@ -36,7 +36,7 @@ A guard holds on main only once its PR merges. "No PR" means none was open then.
 | **Error count and history.** An error was seen only through what it leaves behind. | [#2234](https://github.com/flash-tex/flashtex/issues/2234), [#2294](https://github.com/flash-tex/flashtex/issues/2294) | An error answered at the terminal before the log opens, with `history` already `error_message_issued`, changes no output counter and no `history`. `end_graf` (§1096) sets `error_count:=0`, so the `(error_count, history)` end check holds after an error. | `error` (§82) abandons a D9 recording with `Why::Error` (`flashtex_intr_abort(5)`, [#2239](https://github.com/flash-tex/flashtex/pull/2239)). #2294: no PR | `tests/intrinsics.rs` `an_error_answered_at_the_terminal_is_not_pure` |
 | **Key truncation.** A value too long to keep collapsed to a marker or was cut at a bound. | [#2194](https://github.com/flash-tex/flashtex/issues/2194), [#2258](https://github.com/flash-tex/flashtex/issues/2258) | Lists over `MAX_LIST` (65,536 tokens) and K2 shapes over 65,536 words were all kept as `-2`, so any two compared equal (K1, KR, K2). The XeTeX walks stopped at 1,000,000 tokens. | Over-long values are a `Long` miss or abandon the recording; never a key ([#2195](https://github.com/flash-tex/flashtex/pull/2195)). XeTeX walks go to the list's end, bounded by `mem.len()` only to stop a cycle ([#2278](https://github.com/flash-tex/flashtex/pull/2278)) | `tests/boxmemo.rs` `long_token_lists_are_never_keys`, `long_shapes_are_never_keys`; xetex `tests/intrinsics_verify.rs` `a_value_longer_than_a_million_tokens_is_compared_to_its_end` |
 | **Identity by number or address.** A number or address names a thing only within one timeline or while it is held. | [#2219](https://github.com/flash-tex/flashtex/issues/2219), [#2227](https://github.com/flash-tex/flashtex/issues/2227) | A restore removes fonts made after its checkpoint, and the re-run may make another font at the same number; `bm_font_version` moved only when a loaded font changed. A sparse register's node freed by `delete_sa_ref` is reused for another register at the same address. | Every font creation calls `flashtex_bm_font_new(f)`, which changes the fonts' version ([#2272](https://github.com/flash-tex/flashtex/pull/2272)). A sparse-register watch record that stops holding is `WANT_NEVER` ([#2237](https://github.com/flash-tex/flashtex/pull/2237)) | `tests/incremental.rs` `a_call_measuring_a_font_loaded_at_another_fonts_number`; `tests/intrinsics.rs` `a_sparse_register_let_go_of_is_not_taken_back` |
-| **Capacity-limit skips.** A replay does not run the normal path's overflow tests. | [#2265](https://github.com/flash-tex/flashtex/issues/2265), [#2308](https://github.com/flash-tex/flashtex/issues/2308) | Near a capacity limit (grouping levels, input stack; the buffer, the pool, the string table; D9's stacks too) pdfTeX stops with `TeX capacity exceeded`; the replay went on. | The entry keeps how far the call takes the group level, `save_ptr`, `input_ptr`, `param_ptr` and `nest_ptr`; an offer replays only where every overflow test would hold ([#2281](https://github.com/flash-tex/flashtex/pull/2281)). A recording puts markers in the dead memory above `first`, `pool_ptr` and `str_ptr`; the first one left bounds what the call wrote, and an offer needs that much room (`src/capacity.rs`); D9 keeps the stacks' bounds too ([#2318](https://github.com/flash-tex/flashtex/pull/2318)) | `tests/boxmemo.rs` `a_replay_keeps_the_normal_paths_capacity_errors`, `a_replay_keeps_the_buffers_and_the_pools_overflows`; `tests/intrinsics.rs` `a_replay_keeps_the_normal_paths_capacity_errors` |
+| **Capacity-limit skips.** A replay does not run the normal path's overflow tests. | [#2265](https://github.com/flash-tex/flashtex/issues/2265), [#2308](https://github.com/flash-tex/flashtex/issues/2308), [#2309](https://github.com/flash-tex/flashtex/issues/2309) (main memory: §3, 'Room in main memory') | Near a capacity limit (grouping levels, input stack; the buffer, the pool, the string table; D9's stacks too) pdfTeX stops with `TeX capacity exceeded`; the replay went on. | The entry keeps how far the call takes the group level, `save_ptr`, `input_ptr`, `param_ptr` and `nest_ptr`; an offer replays only where every overflow test would hold ([#2281](https://github.com/flash-tex/flashtex/pull/2281)). A recording puts markers in the dead memory above `first`, `pool_ptr` and `str_ptr`; the first one left bounds what the call wrote, and an offer needs that much room (`src/capacity.rs`); D9 keeps the stacks' bounds too ([#2318](https://github.com/flash-tex/flashtex/pull/2318)) | `tests/boxmemo.rs` `a_replay_keeps_the_normal_paths_capacity_errors`, `a_replay_keeps_the_buffers_and_the_pools_overflows`; `tests/intrinsics.rs` `a_replay_keeps_the_normal_paths_capacity_errors` |
 | **Span key gaps** (§19, default off). The span key held less than the replay writes back. | [#2185](https://github.com/flash-tex/flashtex/issues/2185), [#2201](https://github.com/flash-tex/flashtex/issues/2201), [#2202](https://github.com/flash-tex/flashtex/issues/2202) | `force_eof` (`\endinput`) was not in the key. A one-line span wrote the recorded line, including text before `\begin`, back to the buffer. A recording that reached its file's end under `\everyeof` did not record the end or set `eof_seen` on replay. | `force_eof` keyed ([#1997](https://github.com/flash-tex/flashtex/pull/1997) at `d9fc04dd6`). `SpanEnd::buf` kept only when the span read a line ([#2206](https://github.com/flash-tex/flashtex/pull/2206)). A changed `eof_seen` abandons the span, `SpanEof` ([#2207](https://github.com/flash-tex/flashtex/pull/2207)) | `tests/boxmemo.rs` `spans_after_an_endinput_on_their_line_are_not_replayed`, `spans_on_one_line_keep_the_text_before_them`, `spans_that_reach_the_files_end_are_not_replayed` |
 | **Verifier false negative** (a wrong replay passes). | [#2203](https://github.com/flash-tex/flashtex/issues/2203), [#2225](https://github.com/flash-tex/flashtex/issues/2225), [#2258](https://github.com/flash-tex/flashtex/issues/2258) | XeTeX's `flashtex_intr_switch` ran the check before looking at the call's own `rec.bad`. When both paths left an `eqtb` list at the same node (both `get_avail` from the same checkpointed free list), only its reference count was compared. | A check whose real path is not replayable is a `not_replayable` difference ([#2205](https://github.com/flash-tex/flashtex/pull/2205)). A list at the same node is compared by its tokens and count; the test-only fault `FLASHTEX_INTRINSICS_FAULT=token` proves the verifier catches a wrong replay ([#2235](https://github.com/flash-tex/flashtex/pull/2235)). #2258: see key truncation | xetex `tests/intrinsics_verify.rs` `a_check_whose_real_path_is_not_replayable_is_no_pass`; `tests/intrinsics.rs` `verify_compares_a_list_at_the_same_node_by_its_tokens` |
 | **Verifier false positive** (a correct replay fails). | [#2210](https://github.com/flash-tex/flashtex/issues/2210), [#2264](https://github.com/flash-tex/flashtex/issues/2264) | A body whose last tokens only expand is used up inside `big_switch`'s `get_x_token`, which ran the next command before the check's state N was taken (§15 is the pdfTeX side). `post_line_break`, `box_end` and displays leave `link(adjust_head)` dangling; `iso.rs` walked it. | XeTeX compares at the body's end ([#2212](https://github.com/flash-tex/flashtex/pull/2212)). The adjust heads' links are dead while both `adjust_tail` and `pre_adjust_tail` are null, as `temp_head`'s are (`scratch_heads_dead`, [#2289](https://github.com/flash-tex/flashtex/pull/2289)) | xetex `tests/intrinsics_verify.rs` `a_body_ending_in_an_expansion_is_compared_at_its_end`; `tests/boxmemo.rs` `material_left_at_the_adjust_heads_is_dead` |
@@ -166,6 +166,7 @@ offer, with no hashes, so it cannot collide (D8's lesson).
 | K5 | the fonts and the hyphenation exceptions | two **version words** in the word space, `bm_font_version` and `bm_hyph_version`. Each gets a fresh, never-reused number at every `\fontdimen` assignment, every `\fontdimen` read that adds parameters to the last font loaded (tex.web §580: `\dimen0=\fontdimen30\f` grows `\f` as an assignment would; lane AUDIT-WRITES), `\hyphenchar`, `\skewchar`, pdfTeX font-code (`\efcode`, `\lpcode`, `\rpcode`, ...), `\pdfcopyfont`/`\letterspacefont` and `\hyphenation`. A restore takes them back with the arrays they describe, and since a number is never reused, a version names exactly one state. A font made (`read_font_info`, pdfTeX's expanded, letter-spaced and copied fonts) at a number where this thread made another font before (another timeline: an edit's restore took that one away) is a change too, named by the number and by what the font is; the first font at each number is not (and stays the first), so a cold run's font loads cost no hits (lane AUDIT-SPANS, #2219; test `a_call_measuring_a_font_loaded_at_another_fonts_number`). **What a font is** is an exact key, compared in full and interned as the versions are, never a hash (`bm_font_key`, lane F-FONTKEY): its name and area by their characters; every entry the font arrays hold for it as its maker left it (sizes, check sum, the `\hyphenchar` and `\skewchar` a load takes from the defaults, boundary characters, the bases as places in `font_info`, pdfTeX's type and expansion entries, a virtual font's local fonts); and every word of `font_info` made for it, which for a font read or copied is all of it, the ligature and kerning program, the kerns and the extensible recipes included (neither a name nor a check sum pins those: test `a_call_kerning_in_a_copy_of_a_font_that_differs_only_in_its_kerns`), and for an expanded font its widths, italic corrections and kerns (the rest is its parent's, named by its place). **Linking an expanded font into a font's list** (`get_expand_font`, when the list has no font of that ratio) is a change too, named by the two fonts and the ratio: `load_expand_font` may find the font another font of the same name and size made (a font and its `\pdfcopyfont` copy) and hand it over, back link and code tables, with no font made. A recording that links one is abandoned (`FontLinks`): the links are no operation a replay makes (lane F-FONTKEY; test `a_call_that_takes_over_another_fonts_expanded_fonts`) |
 | K7 | names `\ifcsname` looked up and did not find; box registers read while void | each is still absent or undefined, and still void |
 | K6 | the context | `\globaldefs = 0`, no pending `\afterassignment`, `error_count = 0` for a call that ends a paragraph and for any recording (§17), the mode, `interaction`, and pdfTeX's number of color stacks (`colorstackused`: `\pdfcolorstack <n>` checks `n` against it, and a restore can take a stack away), and `font_ptr`. Tracing parameters are in K2, and a recording that printed anything is abandoned (§4.1). `font_ptr`: pdfTeX makes an expanded font when a line first needs its ratio (`auto_expand_font`), with no control sequence for K3 to see, so a call recorded after another paragraph made those fonts would otherwise replay after a restore took them away, skipping the fonts the normal path makes there (lane AUDIT-VF; test `a_call_that_makes_expanded_fonts_after_their_maker_is_gone`; an offer also needs at least the recording's `font_ptr`, `Entry::font_ptr`) |
+| K8 | room in main memory (#2309) | **not keyed, checked at the run's end**: the free lists are in no key, and no entry bounds a call's main memory ("Room in main memory" below). A `main memory size` is kept by running again without replays when a run that replayed stops with it or ends within an eighth of main memory's end. **Known divergence** (the Commander's ruling, §21): a drift over `mem_max/8` while the replaying run stays below 7/8 is not caught ([#2532](https://github.com/flash-tex/flashtex/issues/2532)) |
 
 **Box registers** are not in the key. A box register the recording reads must be one of two kinds:
 - one it wrote first;
@@ -202,6 +203,45 @@ they are now, with 64 characters to spare in the pool (a `str_room` may ask for 
 written) and three strings in the string table (`end_name` asks for three whatever it makes). A
 recording that wrote an array's last place, or came within that slack of the pool's or the string
 table's top, is abandoned. D9 does the same, and also keeps #2265's bounds on the stacks.
+
+**Room in main memory** (#2309, the Commander's ruling there). A replay builds none of the call's
+nodes and scans none of its tokens, so a call recorded with room to spare could replay where its
+normal path stops with `main memory size`. No entry bounds the call's main memory: what the normal
+path needs depends on the free lists, which no key holds, and a bound that holds whatever they are
+needs counts kept at every allocation (`get_avail`, `get_node`), which every compile would pay for,
+replaying or not (#2502's first piece, dropped). The run is checked instead, once, at its end
+(§21): where the normal path would have stopped at a replayed call, `hi_mem_min - lo_mem_max` there
+was less than the call takes, and that room only shrinks, so the run ends with less. A call that
+takes less than an eighth of main memory is caught that way; a larger one is part of §21's residual.
+
+A *later* `main memory size` does not fire where pdfTeX's does either: the normal path grows
+`lo_mem_max` (or lowers `hi_mem_min`) for good and a replay does not, in verify mode too. The
+ruling's second half covers that: a run that replayed anything and then stops with `main memory
+size` is thrown away and made again without replays, so that this overflow only ever reaches the
+log from the normal path.
+- Nothing is added to the allocator. The overflow is seen at the run's end, by §21's check:
+  `get_avail` stops with it when `hi_mem_min <= lo_mem_max` (tex.web §120), `get_node` when
+  `lo_mem_max+2 >= hi_mem_min` (§125), so such a run ends with at most two words of room, far below
+  an eighth (`capacity::FULL_ROOM`, which also picks the message: "ran out", not "nearly ran out").
+- **The hosts** (`incr::Session`, `host::Session`): when a run ended with that overflow and the
+  thread's engines had replayed anything since the last run from the format (a state opened from S₀
+  or S₁ counts as "had"), the document is compiled again from the format with replays and
+  recordings off (`capacity::take_rerun`; the report's `cold_reason` says so). Replays come back
+  with the first compile that ends without that overflow, so a document that keeps failing is not
+  compiled twice each time. The ruling allows a rerun from the last checkpoint before the first
+  replay; no checkpoint records its history of replays yet, so this is "from the start".
+- **The command-line engine** has no checkpoint to go back to. It starts over at the run's end
+  (`system::exit_process`): the same command line with `FLASHTEX_BOXMEMO=off FLASHTEX_INTRINSICS=off`
+  (`exec` on Unix, under the name it was called by), with one line on standard error. The files the
+  first attempt wrote and a document reads again (all but the log, PDF and DVI) are first put back
+  as they were before it, and those it made are removed (`system::put_back_first`): the second run
+  reads the `.aux` the first one read, not the one it wrote. What the first attempt printed on the terminal (the overflow's
+  message too), and what it ran through `\write18`, stays done.
+- `FLASHTEX_MEM_RERUN=0` turns the rule off. Verify mode is not covered: it reports the drift.
+
+A document pdfTeX stops on with `main memory size` can fit here because replays left it the room:
+then nothing overflows. The ruling's third piece, the near-limit fallback, and the divergence it
+leaves are in §21 (K8).
 
 ## 4. Recording
 
@@ -1863,3 +1903,79 @@ hold another name with the same meaning: `\qqXa` and `\qqaO` hash alike (1629 wi
 The format's names, the frozen primitives' and the call's own new names are left out; a font
 identifier's name is always kept. Test: `tests/host_incremental.rs`
 `a_replay_keys_the_names_it_prints`.
+
+## 21. Revision 11: main memory near its end (#2309's ruling, lane DRAFTS-BM1, 2026-11-15)
+
+§3's "Room in main memory" keeps a later overflow of a run that replayed (piece 2). #2502's piece 1,
+a bound on each call's own main memory, is not built: its counts sat on every allocation, and this
+section's end check covers a call smaller than an eighth of main memory. Piece 2 does not catch a document that
+pdfTeX stops on with `main memory size` while a run with replays fits: a replay does not grow
+`lo_mem_max` or lower `hi_mem_min` as the call's normal path does, so the replaying run uses less
+of main memory and nothing overflows. The Commander's ruling on #2309 (2026-11-15) rejected
+replaying the allocator's trace (option (b)) for now and added a third piece and a documented
+residual.
+
+**Piece 3, the near-limit fallback.** A run that replayed anything (as for piece 2: BOX-MEMO and D9
+replays since the last run from the format, a state opened from S₀ or S₁ counting as one) and that
+ends within an eighth of main memory's end is treated as one that ran out: it is made again from
+the format with replays and recordings off, by piece 2's path, and that run is shipped.
+- "Within an eighth": `hi_mem_min - lo_mem_max < mem_max/8` when the run ends
+  (`Globals::flashtex_cap_run_end`, `src/capacity.rs`). That room only shrinks during a run:
+  `get_avail` lowers `hi_mem_min` (tex.web §120), `get_node` raises `lo_mem_max` (§125), and
+  nothing else writes them after `undump`. Its value at the end is therefore the run's peak use,
+  `mem_max - (hi_mem_min - lo_mem_max)`, with nothing counted on the allocator's path.
+- Where: the command-line engine checks in `system::exit_process`, the way out of a run's end, of
+  `jump_out` and of `-halt-on-error` (not of the few that exit at once, a broken image say), and
+  starts over as for piece 2; a resident engine checks
+  in `catch_exit` after `run_to_end`/`resume_to_end` (not for a run its host paused), and the host
+  runs the document again (`capacity::take_rerun`).
+- Which piece fired is visible: piece 2's rerun (a run that ends with at most two words of room,
+  `capacity::FULL_ROOM`) says "main memory ran out after replayed calls", piece 3's "main memory nearly ran out (less than an eighth left) after replayed calls"
+  (`capacity::RAN_OUT`, `NEARLY_RAN_OUT`), on standard error for the command-line engine, in the
+  report's `cold_reason` for `incr`, and in `host`'s report mode (`cold-after-memory`,
+  `cold-after-memory-near`). The tests assert the reason, so a near-limit test cannot pass on
+  piece 2 by accident (REVIEW-6 on #2502).
+- A compile that converges (the Commander's ruling on #2502's item 4). The host stops the new run
+  at the convergence point and keeps the old run's later states, whose `lo_mem_max` and
+  `hi_mem_min` are the old run's: the structural comparison does not require them to be equal
+  (`iso::scalar_covered` counts them as the allocator's bookkeeping). The run that finishes the pass
+  from the old run's last checkpoint therefore ends with the old run's room, though the new run may
+  have taken more of main memory by the convergence point. Each checkpoint now keeps its room and
+  the run's *debt*, the words less room its history had than its allocator shows
+  (`Globals::checkpoint`, `capacity::mem_debt`). A convergence adds the old run's room less the new
+  run's at the convergence point to the debt of the old run's checkpoints from there on (`crate::incr`),
+  a restore sets the run's debt to its checkpoint's, and the end check counts it
+  (`hi_mem_min - lo_mem_max - debt < mem_max/8`). So a converged pass that replayed and came within
+  an eighth of main memory's end is made again without replays, as one that did not converge is,
+  and so is every later pass of the compile. A checkpoint read from S₀'s or S₁'s file has no room on
+  record; a convergence with one of those adds nothing (the estimate a run from the format avoids).
+- Replays stay off until a compile ends below 7/8 of main memory (as after piece 2's overflow), so a
+  document that stays near the limit is compiled once per edit, without replays, not twice.
+- Cost: one extra compile from the format, once, for a document that uses more than 7/8 of main
+  memory (4,375,000 of 5,000,000 words) after replays; one comparison per run otherwise.
+
+**Tests.** `tests/boxmemo.rs` `a_run_that_replayed_and_ends_near_main_memorys_end_is_made_again`:
+#2309's `memdrift` probe (`common::memory_drift_case_to`) stopped at step 480. With BOX-MEMO off it
+stops at step 475 with `! TeX capacity exceeded, sorry [main memory size=5000000]`, exit 1; with the
+fourth call replayed and without piece 3 it said `[survived]` and exited 0 (it would have run out at
+487). With piece 3 the log and the exit status are the normal path's. `tests/incremental.rs`
+`a_run_that_replayed_and_ends_near_main_memorys_end_is_compiled_again` is the host's case: without
+piece 3 the edit's compile ends with status 0 and a PDF where the scratch run stops and removes it.
+`a_converged_pass_that_replayed_and_ends_near_main_memorys_end_is_compiled_again` is the converged
+case: the edit adds a box of about 660,000 words dropped again, so its two passes converge with a previous
+run that ended with about 1,000,000 words of room; without the debt neither pass is checked against
+the new run's room. `tests/intrinsics.rs`
+`a_run_that_replayed_and_ends_near_main_memorys_end_is_made_again` is the command-line case with D9
+on (REVIEW-6's item 2).
+
+**Known divergences (accepted by the ruling).**
+- A document that pdfTeX overflows only through a drift larger than an eighth of main memory
+  (625,000 words), while the replaying run stays below 7/8, compiles here and not in pdfTeX. The
+  drift seen so far is a few calls' worth (the probe: 12 steps of 10,002 words). Option (b), to
+  measure and perhaps build later: [#2532](https://github.com/flash-tex/flashtex/issues/2532).
+- Pieces 2 and 3 do not undo all of the first attempt's files. A PDF or DVI the first attempt wrote
+  that the rerun never opens (it stops before its first shipout, say) stays as the first attempt
+  left it (in a host, any output file); pdfTeX leaves it as it was before the compile. The command-line engine's first attempt
+  has also printed on the terminal, and what it ran through `\write18` stays done.
+- `FLASHTEX_MEM_RERUN=0` turns pieces 2 and 3 off; verify mode is not covered (it reports the
+  drift).
