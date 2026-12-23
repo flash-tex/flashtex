@@ -3240,6 +3240,83 @@ fn own_outputs(j: &ReadLog) -> Vec<String> {
     v
 }
 
+/// What a compile's first pass found of the files its passes rewrite
+/// (`Session::compile_base`): the files it read before writing them, as
+/// it read them, and those it wrote without reading them first, which it
+/// found missing. A later pass reads what an earlier one wrote; when it is
+/// stopped and kept, or the pass before it comes back (`settle_paused`,
+/// `abandon_paused`), the next compile still starts from the directory as
+/// the last complete compile left it, which is what the first pass read.
+struct CompileBase {
+    read: Vec<(String, [u64; 2], Option<std::sync::Arc<Vec<u8>>>)>,
+    created: Vec<String>,
+}
+
+impl CompileBase {
+    fn of(j: &ReadLog) -> CompileBase {
+        let own = own_outputs(j);
+        let read = own
+            .iter()
+            .filter_map(|p| {
+                let f = j.files.iter().find(|f| f.path == *p)?;
+                Some((p.clone(), f.hash, f.content.clone()))
+            })
+            .collect();
+        let read_keys: Vec<String> = own.iter().map(|p| system::out_key(p)).collect();
+        let created = created_outputs(j)
+            .into_iter()
+            .filter(|k| !read_keys.contains(k))
+            .collect();
+        CompileBase { read, created }
+    }
+
+    /// The files of `fixed` (taken as the kept run `j` read them) that the
+    /// first pass found otherwise: each with the first pass's content, or
+    /// `None` where it found none. A file the first pass neither read nor
+    /// wrote is taken as the kept run read it.
+    fn differs(
+        &self,
+        j: &ReadLog,
+        fixed: &[String],
+    ) -> Vec<(String, Option<std::sync::Arc<Vec<u8>>>)> {
+        let mut v = vec![];
+        for p in fixed {
+            let Some(f) = j.files.iter().find(|f| f.path == *p) else {
+                continue;
+            };
+            match self.read.iter().find(|(q, ..)| q == p) {
+                Some((_, hash, content)) => {
+                    let same = match (content, &f.content) {
+                        (Some(a), Some(b)) => {
+                            std::sync::Arc::ptr_eq(a, b) || a.as_slice() == b.as_slice()
+                        }
+                        _ => *hash == f.hash && *hash != [0, 0],
+                    };
+                    // (without its bytes, outside the working directory
+                    // (`ReadLog::keep_content`), it cannot be put back: as
+                    // before, the kept run's read stands)
+                    if let (false, Some(c)) = (same, content) {
+                        v.push((p.clone(), Some(c.clone())));
+                    }
+                }
+                None if self.created.contains(&system::out_key(p)) => v.push((p.clone(), None)),
+                None => {}
+            }
+        }
+        v
+    }
+
+    /// Every file the first pass read before writing it, with what it read
+    /// (`base_force` for the pass that reads the files as the last complete
+    /// compile left them: the one before it rewrote them all).
+    fn all(&self) -> Vec<(String, Option<std::sync::Arc<Vec<u8>>>)> {
+        self.read
+            .iter()
+            .filter_map(|(p, _, c)| Some((p.clone(), Some(c.clone()?))))
+            .collect()
+    }
+}
+
 /// `v` with the files of `carry` (`Obs::fixed_carry`), sorted, once each.
 fn with_carry(mut v: Vec<String>, carry: &[String]) -> Vec<String> {
     v.extend(carry.iter().cloned());
@@ -4856,6 +4933,33 @@ pub struct Session {
     /// taken as that run made it, not as finding the unfinished output; the
     /// pass after it sees the change (`dirty`).
     fixed_created: Vec<String>,
+    /// What the first pass of the compiles since the last complete one
+    /// found of the files their passes rewrite: the directory as the last
+    /// complete compile left them (`CompileBase`; taken before a compile's
+    /// second pass, kept while compiles are stopped, dropped once one is
+    /// complete).
+    compile_base: Option<CompileBase>,
+    /// After a stopped compile was settled or abandoned (`compile`): the
+    /// fixed inputs the kept run read otherwise than `compile_base` has
+    /// them, with what it has (`None`: no file). The next pass reads them
+    /// as the kept run did, so that it restarts at the edit (the pages
+    /// before it are the kept run's); one before their read reads them as
+    /// `compile_base` has them instead. Should that pass end the compile
+    /// (a fatal error, the tools due) with any of them read as the kept
+    /// run did, the compile does not end on it: one more pass restarts
+    /// before their reads and reads them as `compile_base` has them
+    /// (`base_force`, `more_passes`). Any other end is a pass on what the
+    /// one before it wrote, which a run from scratch reaches too.
+    base_redo: Vec<(String, Option<std::sync::Arc<Vec<u8>>>)>,
+    /// The pass about to run is that one more pass: it restarts before the
+    /// first read of each of these and reads them as `compile_base` has
+    /// them.
+    base_force: Vec<(String, Option<std::sync::Arc<Vec<u8>>>)>,
+    /// The next pass is the first after a stopped compile was settled or
+    /// abandoned: a file the kept run made after a lookup of it found
+    /// nothing (`fixed_created`) is removed for a restart before that
+    /// lookup, which then finds nothing again (`created_before`).
+    stopped_base: bool,
     /// `changes` found an `.aux` where the last run found none (a first
     /// compile's next pass), and the pass about to run restarts at the
     /// anchor for it: no convergence tests (`incremental`).
@@ -5074,6 +5178,10 @@ impl Session {
             pass: 1,
             fixed_inputs: vec![],
             fixed_created: vec![],
+            compile_base: None,
+            base_redo: vec![],
+            base_force: vec![],
+            stopped_base: false,
             user_edit: false,
             on_provisional: None,
             provisional_due: false,
@@ -6496,10 +6604,17 @@ impl Session {
         // §13, 2026-11-01): every state holds the old day's `\today`, so
         // this compile runs from the format with the clock of now, and its
         // S₀ replaces the stored one (`host::same_day`).
+        // (no compile stopped: the last one was complete)
+        if self.paused.is_none() {
+            self.compile_base = None;
+            self.base_redo.clear();
+        }
         let now = host::clock_now();
+        let mut day_stop = false;
         if host::same_day(self.day, now).is_err() {
             if self.paused.is_some() {
                 self.abandon_paused(false)?;
+                day_stop = true;
             }
             self.clock = now;
             self.day = crate::pdftex::utils::calendar_day(now.0);
@@ -6620,6 +6735,21 @@ impl Session {
                 }
             }
         }
+        // The compile a stopped run was part of is not complete: the next
+        // one starts from the directory as the last complete compile left
+        // it. Its first pass read the files the passes rewrite as that
+        // compile left them; the run kept (settled, or the pass before it
+        // brought back) read them as an earlier pass of its own wrote them
+        // when it is a later pass, or a compile's after such a stop
+        // (`CompileBase`, `base_redo`).
+        self.base_force.clear();
+        self.stopped_base = !paused_how.is_empty() || day_stop;
+        if self.stopped_base {
+            self.base_redo = match (self.compile_base.as_ref(), self.journal.as_ref()) {
+                (Some(base), Some(j)) => base.differs(j, &self.fixed_inputs),
+                _ => vec![],
+            };
+        }
         let paused_s = t0.elapsed().as_secs_f64();
         let paused_instr = i0.zip(crate::os::thread_counts()).map(|(a, b)| b.0 - a.0);
         let paused_flt = f0
@@ -6703,6 +6833,15 @@ impl Session {
         Ok(rep)
     }
 
+    /// Before a compile's second pass: what its first pass found of the
+    /// files the passes rewrite (`CompileBase`), which a stopped later pass
+    /// does not see (`base_force`).
+    fn keep_compile_base(&mut self) {
+        if self.compile_base.is_none() {
+            self.compile_base = self.journal.as_ref().map(CompileBase::of);
+        }
+    }
+
     /// A compile whose runs ended (none paused) has shipped again what
     /// abandoned runs had shipped (`reemit_pages`, #2808).
     fn reshipped_if_done(&mut self) {
@@ -6726,8 +6865,69 @@ impl Session {
         self.reemit_from = self.earlier_ck(self.reemit_from, later);
         // (a provisional first pass took nothing up: not one of the passes
         // a document from scratch has)
-        let max = MAX_PASSES + usize::from(rep.provisional);
+        let mut max = MAX_PASSES + usize::from(rep.provisional);
         while rep.passes < max {
+            // After a stopped compile (`base_redo`): a pass that would end
+            // the compile on files read as the stopped compile's kept run
+            // read them, not as the last complete compile left them, is
+            // followed by one more, which reads them as that compile left
+            // them, from before their reads (`base_force`); it takes
+            // nothing else up, so it is not one of the passes a document
+            // from scratch has. (A fatal error or the tools due: what a run
+            // from scratch would end on is that compile's files.)
+            let fatal = self
+                .g
+                .as_ref()
+                .is_some_and(|g| g.history == FATAL_ERROR_STOP);
+            let ends = !self.base_redo.is_empty()
+                && (fatal
+                    || self.dirty().is_some()
+                        && self
+                            .defer
+                            .as_ref()
+                            .is_some_and(|d| d(self.journal.as_ref())));
+            if ends {
+                // (every one of them: the pass before rewrote them all;
+                // and what that compile made after finding none is not
+                // found, `created_before`)
+                self.base_redo.clear();
+                let base = self.compile_base.as_ref();
+                self.base_force = base.map(CompileBase::all).unwrap_or_default();
+                self.fixed_inputs = self.base_force.iter().map(|(p, _)| p.clone()).collect();
+                self.fixed_created = base.map(|b| b.created.clone()).unwrap_or_default();
+                self.stopped_base = true;
+                if self.opts.debug {
+                    eprintln!(
+                        "[incr] the compile would end on a stopped compile's files: one more pass"
+                    );
+                }
+                max += 1;
+                self.pass = rep.passes + 1;
+                self.pass_user = false;
+                let p = self.compile_pass(Instant::now(), None)?;
+                rep.passes += 1;
+                rep.pass_modes.push(p.mode.clone());
+                if p.paused {
+                    rep.paused = true;
+                    rep.preempted = p.preempted;
+                    rep.pages = p.pages;
+                    rep.total_s = t0.elapsed().as_secs_f64();
+                    if let Some(pp) = self.paused.as_mut() {
+                        pp.report = rep.clone();
+                    }
+                    return Ok(());
+                }
+                rep.pass_s.push(p.total_s);
+                rep.status = p.status;
+                rep.pages = p.pages;
+                rep.log_bytes = p.log_bytes;
+                rep.checkpoints = p.checkpoints;
+                rep.tests += p.tests;
+                rep.test_s += p.test_s;
+                rep.rerun_pages += p.rerun_pages;
+                seen.clear();
+                continue;
+            }
             // A pass that stopped on a fatal error (`history` is
             // `fatal_error_stop`: a missing `\input` file in nonstop mode,
             // `\end` never reached, an emergency stop) ends the compile, as
@@ -6769,6 +6969,10 @@ impl Session {
                     break;
                 }
             }
+            // (this pass reads what the one before wrote: `base_redo` was
+            // that one's)
+            self.keep_compile_base();
+            self.base_redo.clear();
             self.pass = rep.passes + 1;
             self.pass_user = false;
             let p = self.compile_pass(Instant::now(), None)?;
@@ -6805,6 +7009,9 @@ impl Session {
         if !self.s1_fill(t0, rep)? {
             return Ok(());
         }
+        // (the compile is complete: the next one starts from what it left)
+        self.compile_base = None;
+        self.base_redo.clear();
         rep.total_s = t0.elapsed().as_secs_f64();
         if let Some(g) = self.g.as_mut() {
             rep.ck_stats = g.layer().stats.json();
@@ -6867,6 +7074,8 @@ impl Session {
         // window until a changed page -- none, here: all 880 pages of
         // *Infinite Descent ×2*'s fill -- and is protected from newer work
         // until one ships: `Obs::protect_edit`)
+        self.keep_compile_base();
+        self.base_redo.clear();
         self.pass = rep.passes.max(1) + 1;
         self.pass_user = false;
         let p = self.compile_pass(Instant::now(), None);
@@ -7174,10 +7383,34 @@ impl Session {
         }
         // (cleared when this pass has run; a cold run below uses them)
         let fixed = self.fixed_inputs.clone();
-        let (edits, changed, bad_lookup) = match changes {
+        let (edits, mut changed, bad_lookup) = match changes {
             Ok(x) => x,
             Err(why) => return self.cold(t0, stop_at, Some(why)),
         };
+        // A pass that may not end a compile on a stopped one's view
+        // (`base_force`): the files the kept run read otherwise than the
+        // last complete compile left them are changed files to it. It
+        // restarts before their first read (not from the `.aux` point's
+        // re-read, `l5_restart`, which reads the disk), and they are put
+        // back as that compile left them. (Cleared when this pass has run,
+        // as the fixed inputs; a cold run below takes them.)
+        let force = self.base_force.clone();
+        let stopped = self.stopped_base;
+        let forced = !force.is_empty();
+        for (p, _) in &force {
+            if !changed.contains(p) {
+                changed.push(p.clone());
+            }
+        }
+        if self.opts.debug && forced {
+            let what: Vec<(&str, bool)> = force
+                .iter()
+                .map(|(p, c)| (p.as_str(), c.is_some()))
+                .collect();
+            eprintln!(
+                "[incr] as the last complete compile left them, from before their reads: {what:?}"
+            );
+        }
         let changes_s = t0.elapsed().as_secs_f64() - key_s;
         // S₀'s key was checked before `changes` looked again: a file open
         // at S₀ saved in between (an editor's save racing the compile) has
@@ -7204,6 +7437,7 @@ impl Session {
         if changed.is_empty() && bad_lookup.is_none() && reemit.is_none() && self.reemit_pages == 0
         {
             self.fixed_created.clear();
+            self.stopped_base = false;
             return Ok(Report {
                 mode: "unchanged".into(),
                 pages: self.pages.len(),
@@ -7217,6 +7451,7 @@ impl Session {
             // (S₁ opened from disk: the read-set before it is not this
             // process's; a changed `.aux` restarts at S₀)
             None if self.s1_open.is_some() => None,
+            None if forced => None,
             None => self.l5_restart(&edits, &changed, bad_lookup, &mut l5),
         };
         let mut ordinary = None;
@@ -7276,7 +7511,9 @@ impl Session {
         // (written after the restore, in `incremental`: the restore keeps
         // the old run's bytes of the files it wrote from the disk, and a
         // fixed input it rewrote holds them until then)
-        let mut fixed_writes: Vec<(String, std::sync::Arc<Vec<u8>>)> = vec![];
+        let mut fixed_writes: Vec<(String, Option<std::sync::Arc<Vec<u8>>>)> = vec![];
+        // (the fixed inputs the run from `r` reads from their start)
+        let mut unread: Vec<String> = vec![];
         if !fixed.is_empty() {
             if let (Some(j), Some(g)) = (self.journal.as_ref(), self.g.as_mut()) {
                 let rr = g.record_of(r)?.reads.0;
@@ -7323,11 +7560,34 @@ impl Session {
                     }
                     if (open || later) && !written {
                         if let Some(c) = content {
-                            fixed_writes.push((p.clone(), c));
+                            fixed_writes.push((p.clone(), Some(c)));
+                        }
+                        if !open
+                            && !j.files[..rr.min(j.files.len())]
+                                .iter()
+                                .any(|f| f.path == *p)
+                        {
+                            unread.push(p.clone());
                         }
                     }
                 }
             }
+        }
+        // (the restart is before their first read)
+        for (p, c) in force {
+            fixed_writes.retain(|(q, _)| *q != p);
+            fixed_writes.push((p, c));
+        }
+        // A file of `base_redo` the run from `r` reads from its start: as
+        // the last complete compile left it (no pass more for it)
+        let mut resolved: Vec<String> = vec![];
+        for (p, c) in self.base_redo.iter().filter(|(p, _)| unread.contains(p)) {
+            fixed_writes.retain(|(q, _)| q != p);
+            fixed_writes.push((p.clone(), c.clone()));
+            resolved.push(p.clone());
+        }
+        if stopped && !self.fixed_created.is_empty() {
+            fixed_writes.extend(self.created_before(Some(r))?.into_iter().map(|p| (p, None)));
         }
         // A pass from the anchor because an `.aux` appeared where the last
         // run found none (a first compile's second pass, lane COLD-OPEN):
@@ -7370,6 +7630,7 @@ impl Session {
         // back left nothing behind (`crate::revalidate`)
         let probe = if ordinary == Some(r)
             && patch.is_none()
+            && !forced
             && !self.no_tests
             && !s1_open
             && self.reemit_pages == 0
@@ -7436,11 +7697,62 @@ impl Session {
         };
         self.fixed_inputs.clear();
         self.fixed_created.clear();
+        self.base_force.clear();
+        self.stopped_base = false;
+        self.base_redo.retain(|(p, _)| !resolved.contains(p));
         let mut rep = rep?;
         rep.key_s = key_s;
         rep.changes_s = changes_s;
         rep.l5 = l5;
         Ok(rep)
+    }
+
+    /// The files of `fixed_created` (made by the run this pass stands for,
+    /// after a lookup of them found nothing) that the run from `r` looks
+    /// for again: on disk they hold that unfinished compile's output, and
+    /// the lookup must find nothing again, as the run it stands for found
+    /// (a `.toc` a stopped compile's first pass made, `\tableofcontents`
+    /// before the edit). `stopped_base`. `None`: a run from the format.
+    fn created_before(&mut self, r: Option<CheckpointId>) -> Result<Vec<String>, String> {
+        let from = match (r, self.g.as_mut()) {
+            (Some(r), Some(g)) => g.record_of(r)?.reads.1,
+            (Some(_), None) => return Ok(vec![]),
+            (None, _) => 0,
+        };
+        let Some(j) = self.journal.as_ref() else {
+            return Ok(vec![]);
+        };
+        let name_of = |p: &str| {
+            std::path::Path::new(p)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        };
+        let names: std::collections::HashSet<String> = self
+            .fixed_created
+            .iter()
+            .filter_map(|k| name_of(k))
+            .collect();
+        let mut verify = crate::lookupproof::Verifier::new();
+        let mut v: Vec<String> = vec![];
+        for l in j.lookups.iter().skip(from) {
+            if l.found.is_some()
+                || !name_of(&l.name)
+                    .is_some_and(|n| names.contains(&n) || names.contains(&format!("{n}.tex")))
+            {
+                continue;
+            }
+            if let Some(p) = verify.lookup_again_deps(l).0 {
+                if self.fixed_created.contains(&system::out_key(&p)) && !v.contains(&p) {
+                    v.push(p);
+                }
+            }
+        }
+        if self.opts.debug && !v.is_empty() {
+            eprintln!(
+                "[incr] made by the stopped compile after a lookup the restart is before: {v:?}"
+            );
+        }
+        Ok(v)
     }
 
     /// L5 (DESIGN.md §5.5; `crate::readset`): when files only the `.aux`
@@ -8923,12 +9235,28 @@ impl Session {
         // pass stands for read them (`fixed_inputs`): put back for a run
         // from scratch, which reads them all
         let fixed = std::mem::take(&mut self.fixed_inputs);
+        // (after a stopped compile: as its first pass found them,
+        // `base_force`, and what it made after finding nothing, removed)
+        let mut force = std::mem::take(&mut self.base_force);
+        for (p, c) in std::mem::take(&mut self.base_redo) {
+            if !force.iter().any(|(q, _)| *q == p) {
+                force.push((p, c));
+            }
+        }
+        let made = if std::mem::take(&mut self.stopped_base) && !self.fixed_created.is_empty() {
+            self.created_before(None)?
+        } else {
+            vec![]
+        };
         self.fixed_created.clear();
         put_back(self.baseline.iter())?;
         // (no checkpoint before this run is restored again)
         system::forget_removed();
         if let Some(j) = &self.journal {
             for p in &fixed {
+                if force.iter().any(|(q, _)| q == p) {
+                    continue;
+                }
                 if let Some(c) = j
                     .files
                     .iter()
@@ -8938,6 +9266,21 @@ impl Session {
                     std::fs::write(p, c.as_slice()).map_err(|e| format!("{p}: {e}"))?;
                     system::stamp_output(p);
                 }
+            }
+        }
+        let gone = made.into_iter().map(|p| (p, None));
+        for (p, c) in force.into_iter().chain(gone) {
+            match c {
+                Some(c) => {
+                    std::fs::write(&p, c.as_slice()).map_err(|e| format!("{p}: {e}"))?;
+                    system::stamp_output(&p);
+                }
+                None => match std::fs::remove_file(&p) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(format!("{p}: {e}"));
+                    }
+                    _ => {}
+                },
             }
         }
         self.s0 = None;
@@ -9026,7 +9369,7 @@ impl Session {
         stop_at: Option<usize>,
         find_s: f64,
         patch: Option<std::sync::Arc<crate::readset::Patch>>,
-        fixed_writes: Vec<(String, std::sync::Arc<Vec<u8>>)>,
+        fixed_writes: Vec<(String, Option<std::sync::Arc<Vec<u8>>>)>,
         before_s0: bool,
         probe: Option<crate::revalidate::Probe>,
     ) -> Result<Report, String> {
@@ -9203,6 +9546,17 @@ impl Session {
                 .filter(|b| b.at >= rec.opens && !system::opened_before(rec.opens, &b.path)),
         )?;
         for (p, c) in &fixed_writes {
+            let Some(c) = c else {
+                // (a file the run it stands for found missing, `base_force`,
+                // `created_before`)
+                system::file_trace(|| format!("fixed {p}: removed"));
+                match std::fs::remove_file(p) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(format!("{p}: {e}"));
+                    }
+                    _ => continue,
+                }
+            };
             std::fs::write(p, c.as_slice()).map_err(|e| format!("{p}: {e}"))?;
             // (the run's own output again, not another program's)
             system::stamp_output(p);
