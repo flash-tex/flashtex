@@ -232,6 +232,18 @@ pub struct Stats {
     /// Span offers not recorded because their place's recordings were
     /// not replayed (§19.15).
     pub fruitless: u64,
+    /// The spans' own share of the counts above (§19.17): offers, hits,
+    /// recordings kept, misses and abandoned recordings by reason, and the
+    /// offers not recorded because their environment's recordings were
+    /// abandoned [`ABORT_BUDGET`] times, or outside the host's edit window.
+    pub span_offers: u64,
+    pub span_hits: u64,
+    pub span_committed: u64,
+    pub span_refused: u64,
+    /// Span misses not recorded because the host's edit window was closed.
+    pub span_outside: u64,
+    pub span_misses: BTreeMap<String, u64>,
+    pub span_abandoned: BTreeMap<String, u64>,
     pub abandoned: BTreeMap<String, u64>,
     pub misses: BTreeMap<String, u64>,
     pub verify_details: Vec<String>,
@@ -1138,6 +1150,9 @@ struct State {
     /// The offer's next lines of F, as `bm_span_pick` read them: their
     /// hash (§19.15).
     span_lines: Option<u64>,
+    /// The offer under way is a span's (its misses are counted as the
+    /// spans' too).
+    span_offer: bool,
     rec: Option<Rec>,
     clock: u64,
     bytes: usize,
@@ -4030,12 +4045,22 @@ impl Globals {
                 }
                 Err(None) => return,
                 Err(Some(why)) => {
-                    ST.with(|s| s.borrow_mut().stats.offers += 1);
+                    ST.with(|s| {
+                        let mut s = s.borrow_mut();
+                        s.stats.offers += 1;
+                        s.stats.span_offers += 1;
+                        s.span_offer = true;
+                    });
                     return self.bm_miss(why);
                 }
             }
         }
-        ST.with(|s| s.borrow_mut().stats.offers += 1);
+        ST.with(|s| {
+            let mut s = s.borrow_mut();
+            s.stats.offers += 1;
+            s.span_offer = span_key.is_some();
+            s.stats.span_offers += u64::from(s.span_offer);
+        });
         // preconditions (K6). `error_count` (BOX-MEMO.md §17, errors): a
         // call that ends a paragraph (a `\parbox`, a `\vbox` of text) sets
         // it to 0 (`end_graf`, tex.web §1096), which a replay does not.
@@ -4294,9 +4319,18 @@ impl Globals {
             LAST_KEY.with(|l| l.borrow_mut().insert(cs, now));
         }
         if WINDOW.with(|w| w.get()) == Some(false) && !self.bm_name_is(cs, record_anywhere()) {
+            ST.with(|s| {
+                let mut s = s.borrow_mut();
+                s.stats.span_outside += u64::from(s.span_offer);
+            });
             return;
         }
-        let refused = ST.with(|s| s.borrow().aborts.get(&cs).copied().unwrap_or(0) >= ABORT_BUDGET);
+        let refused = ST.with(|s| {
+            let mut s = s.borrow_mut();
+            let refused = s.aborts.get(&cs).copied().unwrap_or(0) >= ABORT_BUDGET;
+            s.stats.span_refused += u64::from(refused && s.span_offer);
+            refused
+        });
         if refused {
             return;
         }
@@ -4351,7 +4385,11 @@ impl Globals {
 
     fn bm_miss(&mut self, why: &str) {
         ST.with(|s| {
-            *s.borrow_mut().stats.misses.entry(why.into()).or_default() += 1;
+            let mut s = s.borrow_mut();
+            *s.stats.misses.entry(why.into()).or_default() += 1;
+            if s.span_offer {
+                *s.stats.span_misses.entry(why.into()).or_default() += 1;
+            }
         });
     }
 
@@ -4518,6 +4556,9 @@ impl Globals {
         ST.with(|s| {
             let mut s = s.borrow_mut();
             *s.stats.abandoned.entry(why.into()).or_default() += 1;
+            if rec.span.is_some() {
+                *s.stats.span_abandoned.entry(why.into()).or_default() += 1;
+            }
             if rec.verify.is_some() {
                 s.stats.verified += 1;
                 s.stats.verify_differences += 1;
@@ -6840,6 +6881,7 @@ impl Globals {
                 .iter()
                 .filter(|(_, m)| matches!(m, Meaning::Token))
                 .count() as u64;
+            s.stats.span_committed += u64::from(entry.span.is_some());
             insert_entry(&mut s, rec.cs, entry);
             s.stats.committed += 1;
             s.stats.k3_tokens += tokens;
@@ -8183,12 +8225,15 @@ impl Globals {
         let clear_save_tail = ST.with(|s| {
             let mut s = s.borrow_mut();
             let mut clear = false;
+            let mut span = false;
             if let Some(e) = s.store.get_mut(&cs).and_then(|v| v.get_mut(i)) {
                 e.fast = ops;
                 e.rs_locs = rs_locs;
                 clear = e.clear_save_tail;
+                span = e.span.is_some();
             }
             s.stats.hits += 1;
+            s.stats.span_hits += u64::from(span);
             s.stats.replayed_ops += n;
             clear
         });
