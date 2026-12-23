@@ -2246,7 +2246,8 @@ place. "On" is without verification; "verify" is `FLASHTEX_BOXMEMO=verify` with 
 
 - Before, at the lecture's two prose places: 8 of 40 hits compared (11 with only spans recorded).
 - The 18 the lecture does not compare: its verification run recorded more pictures than the run
-  without it (62 against 43) and missed more on `Meanings` (88 against 62). Why was not traced.
+  without it (62 against 43) and missed more on `Meanings` (88 against 62). Traced and fixed in
+  §19.19: verification now compares all of them.
 - The verification store reached 312 MB, of the 512 MB it may take.
 - The seven fixtures in verification mode (13 runs): exit 0, 0 PDF and 0 verification differences,
   110 span replays compared. None has a kept box: no fixture uses pgfplots.
@@ -2259,11 +2260,97 @@ place. "On" is without verification; "verify" is `FLASHTEX_BOXMEMO=verify` with 
 its first place: `free_node` 0.021 → 0.023 G, the total 4.845 → 4.855 G. The rest of the difference
 is in the restore (`Delta::apply_needed`, `memcpy`), which the change does not touch.
 
-**Peak RSS with the axis edits** (not looked at further). On the same six places, spans off peak at
-246 MB, and on at 433 MB, of which the store is 32 MB. The rise comes at the reverts of the edits
-inside the first axis: 237 → 324 → 411 MB. Those two compiles offered 28 and 26 pictures and
-replayed 4 and 10 of them. Whether the rest is the logs being made, the allocator keeping freed
-memory, or something else was not measured.
+**Peak RSS with the axis edits**: 433 MB on against 246 MB with spans off, the store being 32 MB.
+The rise comes at the reverts of the edits inside the first axis: 237 → 324 → 411 MB. Traced and
+bounded in §19.19.
+
+### 19.19 What a picture's recording holds; verification's order of use (2026-12-23, branch `claude/plot-reuse`)
+
+The two open points of §19.18, measured on the DSP lecture with the place inside the first axis
+(the y label of `figs/pole_zero_freq_resp.tex`), with 10 keys there: 20 alternating edits and
+reverts, without `--check`, unless a run says otherwise. Peak RSS is the host's `VmHWM` (MB).
+
+**Where the peak is.** The same peak ships on main: `VmHWM` after each revert, in MB.
+
+| build | 1st revert | 2nd | 3rd | 4th | 5th–10th |
+|---|---|---|---|---|---|
+| main before the span work (659505152) | 251 | 251 | 251 | 251 | 251 (no span offered at these edits) |
+| 4bd28839b (PR #2954's head) | 364 | 364 | 431 | 431 | 432–443 |
+| main b841725e7 | 370 | 370 | 428 | 428 | 428–442 |
+| this branch, before (3acb55832) | 363 | 363 | 418 | 418 | 432–442 |
+| spans off | 240 | | | | 240 |
+
+- Not a leak: it levels, and the RSS after each compile does not grow (280–360 MB on, 191–204 MB
+  with spans off).
+- The allocator keeps part of it: with jemalloc returning freed pages at once
+  (`dirty_decay_ms:0,muzzy_decay_ms:0`), the RSS after each compile is 256–267 MB, 30–100 MB lower.
+  The peak barely moves (410–415 MB), so the peak itself is live memory.
+- Massif (glibc build, 2 keys): the live heap peaks at 203 MB on, about 90 MB with spans off.
+- DHAT (same run): the heap peaks at 264 MB live, of which 170 MB is one recording's log being
+  made: 100.7 MB of operation slots (a `Vec<Op>` of capacity 2^21) and 73 MB of the lists its
+  assignments made (`bm_val`, 0.64·10^6 blocks).
+- That recording is a picture whose global box ends up refused (`GlobalBoxHole`, found when the box
+  is taken by value at the span's end). Its log had reached 1.8·10^6 operations; another refused
+  so had reached 0.8·10^6. The logs that compress to entries reach 0.5·10^6 operations (40 MB), and
+  their entries hold 2 MB.
+- At commit, beside the log: the read-set locations, one per assignment before they were sorted
+  down (22 MB at massif's peak), and the compression's copies (17 MB).
+- Not the cause: checkpoints or pages kept because of spans (their sites are the same in both
+  modes), and copies made while serializing (under 1 MB).
+
+**The fix** (three commits):
+- A recording's log is bounded as it is made: past `MAX_LOG_BYTES`, the room of its operations and
+  the lists they made, the recording is given up (`Log`). The bound is twice the store's 32 MB
+  budget. The log grows by doubling up to that room, not past it.
+- At commit, the read-set locations are sorted down as they go, and are counted in the entry's
+  bytes, which they were not. The compressed log and a call's kept log are kept without the spare
+  room their making left.
+- The cost in replays, on the 20 edits: 233 picture replays, against 241 before. All 8 come from
+  counting the read-set locations: a full store evicts a little more. The bound itself moves none.
+
+| | span replays | peak RSS on (MB) |
+|---|---|---|
+| before | 241 | 442 |
+| the bound at 64 MB (shipped) | 233 | 327 |
+| the bound at 48 MB | 233 | 321 |
+| the bound at 32 MB | 200 | 301 |
+
+- At 32 MB the logs of the larger axes (0.3–0.5·10^6 operations) are given up as well: on the six
+  places of §19.18, 87 of the 239 replays are lost, for a peak of 302 MB.
+- The aim of 250–280 MB is not reached without losing those replays. What is left is the logs that
+  do compress to entries (up to 40 MB, live until the compression ends), the compression's copies,
+  and a store that is full, where spans off keeps 4 MB.
+- Reaching it without the loss would need a log that does not grow with the picture: compressing
+  each inner group as it ends. That changes what the compression sees (its positions and its
+  `touched` sets) and was not attempted.
+
+**Verification's order of use.** In the host an admitted entry is re-recorded and compared, never
+replayed: the full verifier, whose replay counted as a use, runs on the command line only. So the
+entry's last use stayed where it was, and the store's LRU order went another way than without
+verification. A full store then evicted other entries, and other variants were found. An admitted
+entry is now marked used at admission, as a replay marks it. On the six places, the counters of
+the two runs are now equal: 341 offers, 41 recorded, 58 `Meanings` misses, 37 `NotRecorded`,
+7 `Doomed`.
+
+**The runs after** (jemalloc host, `--check`):
+
+| | hits (on) | compared (verify) | with a kept box | PDF differences | verify differences | peak RSS on / verify (MB) |
+|---|---|---|---|---|---|---|
+| DSP lecture 3, six places | 239 | 239 | 42 | 0 | 0 | 321 / 726 |
+| M3P17 | 61 | 61 | 0 | 0 | 0 | 149 / 173 |
+| M3P21 | 26 | 26 | 0 | 0 | 0 | 187 / 211 |
+
+The 20 edits in the first axis: peak 327 MB, level from the fifth revert. The RSS after each compile
+stays in 229–273 MB from the first revert on.
+
+Tests:
+- `a_picture_whose_log_outgrows_the_bound_is_given_up_as_it_is_made`: twenty thousand
+  1000-token `\edef`s in a group, and a small picture beside it.
+- `verification_in_the_host_keeps_the_variants_a_run_without_it_keeps`: 1024 variants of a macro,
+  the first used again, then one more made.
+
+Each fails without its change. The read-set and spare-room change has no such test: it changes
+what memory is held, not what is kept or replayed.
 
 ## 20. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
 
