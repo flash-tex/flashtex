@@ -891,13 +891,18 @@ public enum DL3Appearance: Sendable, Equatable {
     public var background: CGColor {
         switch self {
         case .light: CGColor(gray: 1, alpha: 1)
-        case .dark: CGColor(gray: DL3Appearance.groundLightness, alpha: 1)
+        // In sRGB, as `darken`'s colours are: `CGColor(gray:)` is generic
+        // gray (gamma 1.8), which made a page's own white box a darker
+        // patch on the ground (0.125 was 43 of 255 there, 32 in the box).
+        case .dark: CGColor(srgbRed: Self.groundLightness, green: Self.groundLightness, blue: Self.groundLightness, alpha: 1)
         }
     }
 
     /// The dark ground's lightness: white ink maps onto it, so a page's own
-    /// white boxes (beamer's background) become the ground, not black.
-    public static let groundLightness = 0.125
+    /// white boxes (beamer's background) become the ground, not black. The
+    /// app's dark page (`DS.Preview.darkPage`), lighter than the ground
+    /// around the pages (`darkGround`, 0.12), so that a page has an edge.
+    public static let groundLightness = 0.16
 
     /// Lightness inversion in HSL onto [ground, 1], hue and saturation kept.
     /// `minLightness`: text keeps at least this lightness (a pure blue link,
@@ -1976,7 +1981,7 @@ public enum DL3Renderer {
 
     /// A PDF page's pixels in the dark appearance: every colour through
     /// `DL3Appearance.darken`, the mapping display-list pages draw their
-    /// colours with, as a colour cube. White becomes the dark ground (0.125)
+    /// colours with, as a colour cube. White becomes the dark ground (0.16)
     /// and black ink light. It was an inversion with the hue turned back
     /// (#2709): white went to pure black and colours came out lighter than
     /// on display-list pages, so a beamer frame drawn from its PDF (a block)

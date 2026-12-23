@@ -64,7 +64,9 @@ final class DarkAppearanceTests: XCTestCase {
         XCTAssertGreaterThan(black.map { Int($0) }.min() ?? 0, 240, "a black box is inverted: \(black)")
         XCTAssertGreaterThan(narrow.map { Int($0) }.min() ?? 0, 150, "a narrow dark box is inverted: \(narrow)")
         XCTAssertLessThan(pale.map { Int($0) }.max() ?? 255, 70, "a pale box is dark: \(pale)")
-        XCTAssertLessThan(ground.map { Int($0) }.max() ?? 255, 40, "the ground is dark: \(ground)")
+        // The ground is exactly the colour white ink takes, or a page's own white box is a patch on it.
+        let want = Int((DL3Appearance.groundLightness * 255).rounded())
+        XCTAssertTrue(ground.allSatisfy { abs(Int($0) - want) <= 1 }, "the ground is what white becomes, \(want): \(ground)")
         for (name, rect, lightText) in [("title bar", CGRect(x: 2, y: 4, width: 190, height: 22), true),
                                         ("black box", CGRect(x: 12, y: 44, width: 86, height: 22), false),
                                         ("narrow dark box", CGRect(x: 112, y: 44, width: 76, height: 22), false),
