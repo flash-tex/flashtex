@@ -1878,10 +1878,15 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         Done(Vec<Op>, IntSet),
         Failed,
     }
-    // (each `Begin`'s `End`)
+    // (each `Begin`'s `End`; and, for each location a value from the
+    // state reads, where those operations are, in order: `walk`'s `kept`
+    // asks of an assignment whether one is in its group, not by a set made
+    // of the group's operations, which a picture's nested groups cost
+    // their depth times over, §19.18)
     let n = ops.len();
     let mut end = vec![usize::MAX; n];
     let mut stack = vec![];
+    let mut reads: IntMap<Vec<usize>> = IntMap::default();
     for (i, o) in ops.iter().enumerate() {
         match o {
             Op::Begin(_) => stack.push(i),
@@ -1890,6 +1895,13 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                     end[b] = i;
                 }
             }
+            Op::Def {
+                v: Val::LetCs(q), ..
+            } => reads.entry(*q).or_default().push(i),
+            Op::Def {
+                v: Val::GlueFrom(a, _),
+                ..
+            } if *a > 0 => reads.entry(*a).or_default().push(i),
             _ => {}
         }
     }
@@ -2094,17 +2106,19 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         }
         Some((last.into_iter().flatten().collect(), touched))
     }
-    // `kept`: inside a group replayed as recorded, the locations a value
-    // from the state reads anywhere in it (`None` at the call's level).
-    // There a local assignment to any other location is left out: the
-    // group's `unsave` takes it back, and nothing in the group reads it.
+    // `kept`: inside a group replayed as recorded, the group (its `Begin`
+    // and its `End`; `None` at the call's level). There a local assignment
+    // to a location no value from the state reads anywhere in the group is
+    // left out: the group's `unsave` takes it back, and nothing in the
+    // group reads it.
     #[allow(clippy::too_many_arguments)]
     fn walk(
         ops: &[Op],
         end: &[usize],
+        reads: &IntMap<Vec<usize>>,
         from: usize,
         to: usize,
-        kept: Option<&IntSet>,
+        kept: Option<(usize, usize)>,
         out: &mut Vec<Op>,
         sparse: bool,
         memo: &mut IntMap<Net>,
@@ -2117,28 +2131,34 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                     match memo.remove(&(i as i32)) {
                         Some(Net::Done(v, _)) => out.extend(v),
                         _ => {
-                            let read: IntSet = ops[i + 1..end[i]]
-                                .iter()
-                                .filter_map(|o| match o {
-                                    Op::Def {
-                                        v: Val::LetCs(q), ..
-                                    } => Some(*q),
-                                    Op::Def {
-                                        v: Val::GlueFrom(a, _),
-                                        ..
-                                    } if *a > 0 => Some(*a),
-                                    _ => None,
-                                })
-                                .collect();
                             out.push(ops[i].clone());
-                            walk(ops, end, i + 1, end[i], Some(&read), out, sparse, memo);
+                            walk(
+                                ops,
+                                end,
+                                reads,
+                                i + 1,
+                                end[i],
+                                Some((i, end[i])),
+                                out,
+                                sparse,
+                                memo,
+                            );
                             out.push(Op::End);
                         }
                     }
                     i = end[i] + 1;
                     continue;
                 }
-                Op::Def { p, kind, .. } if *kind <= 1 && kept.is_some_and(|k| !k.contains(p)) => {}
+                Op::Def { p, kind, .. }
+                    if *kind <= 1
+                        && kept.is_some_and(|(b, e)| {
+                            // (no read of `p` between the group's `Begin`
+                            // and its `End`)
+                            reads.get(p).is_none_or(|at| {
+                                let k = at.partition_point(|&j| j <= b);
+                                k == at.len() || at[k] >= e
+                            })
+                        }) => {}
                 o => out.push(o.clone()),
             }
             i += 1;
@@ -2146,7 +2166,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
     }
     let mut out = Vec::with_capacity(n);
     let mut memo = IntMap::default();
-    walk(ops, &end, 0, n, None, &mut out, sparse, &mut memo);
+    walk(ops, &end, &reads, 0, n, None, &mut out, sparse, &mut memo);
     if sparse {
         // (a list only one operation holds is its own)
         let mut uses: HashMap<u32, u32> = HashMap::new();
