@@ -2053,6 +2053,70 @@ Open, by value: pgfplots' global box (`GlobalBox`, then `Doomed`: the beamer lec
 `SpanFile`, `BoxContent` (framed) and `Command` (a font loaded inside a picture). None was changed
 here.
 
+### 19.18 A box a picture leaves in a register; the tail's cost (2026-12-23, branch `claude/plot-reuse`)
+
+**A box a picture leaves in a register by a global assignment (design, written before the code).**
+pgfplots assigns some of its boxes globally inside an axis and leaves one of them non-void when the
+picture ends (§19.9: register 103 on 2501.08950v2). That was refused (`GlobalBox`). An abandoned
+recording is kept under what it read as `Doomed`, so the same picture is not recorded again: on
+§19.17's beamer lecture, 2 recordings abandoned and then 8 `Doomed` misses. A void one was already
+replayed as a global void assignment at the end of the log.
+
+The box is now kept by value, under five conditions; any other box left is still refused.
+
+1. The recording is a span (registered calls keep the old rule).
+2. The register is one of `eqtb`'s 256 (a sparse register's box is not kept by value).
+3. At the span's end the register's value is at level one. A local value over it at the call's
+   level would leave the global one in the caller's save stack.
+4. The box is the span's own (`boxfrag::self_contained`):
+   - none of the span's holes or copies of foreign boxes is in it (`GlobalBoxHole`);
+   - no object the span made, and no glue specification an `eqtb` entry, a sparse register or a
+     font holds, is in it;
+   - no token list or action in it is shared with anything outside it;
+   - every node carries the span's SyncTeX tag (`SyncTag`), as the span's output must.
+5. The span did not read the register's box from before it: no hole, copy, box key or dimension
+   assignment (`Op::BoxDim`) of that register.
+
+The replay's log ends with one operation: `geq_define(box_base + n, box_ref, b)`, `b` a box made from
+the kept fragment as the span's output is made (`frag_make`).
+
+Why the state is equal.
+- `geq_define` (tex.web §279) destroys the value it replaces and stores the new one at level one.
+  On the normal path each global assignment of the register inside the span destroyed the box
+  before it. A local assignment inside a group was undone at the group's end, its box destroyed by
+  `unsave`, or kept back if a later global one made it level one.
+- So after the span the register holds the last box at level one. Every box it held before, the
+  one from before the span included, is freed, and nothing else holds one (5: not read; 4: the
+  last box shares nothing).
+- The replay frees the box from before the span at its end instead of at the first global
+  assignment, and makes the box fresh. Only memory addresses and the free lists differ (DESIGN.md
+  §1.1). What the span did with the box on the way (`\wd`, `\copy`, `\box`) is inside the span and
+  replayed as its output and operations.
+- e-TeX's "reassigning" never applies: the box is fresh.
+- Terminal and log output (`\tracingassigns`) already abandons a recording (`Output`).
+- The save stack is the same: the span's groups are all closed, and the caller's saved entries
+  for the register are the same on both paths. `geq_define` leaves them, and their `unsave`
+  retains the level-one value as it does after the normal path.
+
+Test: `a_box_a_picture_leaves_in_a_register_globally_is_replayed` (tests/incremental.rs). Two
+pictures assign a box register globally and leave it; the text copies it, reads its width and
+consumes it. The test runs in verification mode with `VERIFY_FAIL`, each compile compared with a
+scratch run.
+
+**A copy the span drops (design).** With the box kept, the beamer lecture's two pictures were
+refused at the next check (`Hole`). The span's copies of foreign boxes must each be in its output
+exactly once (§19.6). pgfplots measures a label with amsmath's `\Mathstrutbox@` copied into it, and
+then drops the measuring box, so the copy is in neither the output nor a box.
+
+A copy that `flush_node_list` frees during the recording is now dropped from the span's copies.
+- The normal path made the copy and freed it, which changes memory only. The replay makes nothing.
+- The copy is still keyed by its contents (`kc`), which is only stricter.
+- Dropping the copy also matters for soundness: its address goes to the next box of its size, which
+  would otherwise be taken for the copy when the output is taken.
+
+Test: `a_picture_that_drops_a_copy_of_a_foreign_box_is_replayed` (tests/incremental.rs), with the
+same verification setup.
+
 ## 20. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
 
 An adversarial pass over the state a recorded call can read found four reads that §3's key did not
