@@ -1911,6 +1911,24 @@ fn interrupt_then_env(
     second: &str,
     env: &[(&str, &str)],
 ) {
+    interrupt_then_written(e, name, base, first, at, second, env, &[])
+}
+
+/// `interrupt_then_env`, with `written` (name, content) written by another
+/// program between the stopped compile and the next, in the directory and
+/// in the reference alike: after the next compile each must be as a
+/// scratch run on the reference leaves it.
+#[allow(clippy::too_many_arguments)]
+fn interrupt_then_written(
+    e: &Env,
+    name: &str,
+    base: &str,
+    first: &str,
+    at: &str,
+    second: &str,
+    env: &[(&str, &str)],
+    written: &[(&str, &str)],
+) {
     let dir = e.dir.join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1926,10 +1944,20 @@ fn interrupt_then_env(
     std::fs::write(dir.join("doc.tex"), first).unwrap();
     let r = h.cmd(&format!("compile-interrupt {at}"));
     assert!(r.contains("\"preempted\":true"), "not interrupted: {r}");
+    for (f, c) in written {
+        std::fs::write(dir.join(f), c).unwrap();
+        std::fs::write(reference.join(f), c).unwrap();
+    }
     std::fs::write(dir.join("doc.tex"), second).unwrap();
     std::fs::write(reference.join("doc.tex"), second).unwrap();
     let r2 = h.cmd("compile");
     check_against(e, &dir, &reference, &r2, name);
+    for (f, _) in written {
+        assert!(
+            std::fs::read(dir.join(f)).ok() == std::fs::read(reference.join(f)).ok(),
+            "{name}: {f} differs from a scratch run's\n{r2}"
+        );
+    }
 }
 
 /// A beamer deck of 8 frames; frame 2 defines `\later`, which every later
@@ -2196,6 +2224,117 @@ fn a_toc_an_interrupted_compile_made_is_not_read_before_its_lookup() {
     let fatal = doc(true, "Intro now.", "\\jend");
     for (name, env) in [("toc-made", UNTIMED), ("toc-made-timed", TIMED)] {
         interrupt_then_env(&e, name, &base, &first, "2 1", &fatal, env);
+    }
+}
+
+/// A `.toc` another program writes while a compile is stopped: the stopped
+/// compile (an edit before `\tableofcontents`) had opened the `.toc` for
+/// output again, then the user (or a script) writes one by hand, and the
+/// next compile ends in a fatal error. A scratch run on the directory reads
+/// that `.toc` as it is (its `\typeout` is in the log). Abandoning the
+/// stopped compile put the last complete run's `.toc` back over it: the
+/// hand-written file was lost and the next compile read the old one. The
+/// engine never writes over an output file that is not what it last wrote
+/// there (`system::written_by_other`).
+#[test]
+fn a_toc_written_by_hand_after_a_stopped_compile_is_read_as_it_is() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |intro: &str, end: &str| {
+        let mut s = format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n{intro}\n\n\\tableofcontents\n"
+        );
+        for i in 0..60 {
+            s += &format!(
+                "\\section{{Section {i}}}\nText of section {i}, with a few words in it.\n\n"
+            );
+        }
+        s + end + "{document}\n"
+    };
+    let base = doc("Intro.", "\\end");
+    let first = doc("Intro first.", "\\end");
+    let fatal = doc("Intro now.", "\\jend");
+    let toc = "\\typeout{A TOC WRITTEN BY HAND}\n\\contentsline {section}{\\numberline {1}By hand}{7}{}%\n";
+    // Stopped on the contents' first page, before the stopped compile's
+    // `\openout` of the `.toc` (its tail is the last complete run's whole
+    // `.toc`, put back over the hand-written one), and on the page after
+    // the contents, after it (the stopped compile had emptied it).
+    for (name, at, env) in [
+        ("toc-by-hand", "1 1", UNTIMED),
+        ("toc-by-hand-timed", "1 1", TIMED),
+        ("toc-by-hand-opened", "1 3", UNTIMED),
+        ("toc-by-hand-opened-timed", "1 3", TIMED),
+    ] {
+        interrupt_then_written(
+            &e,
+            name,
+            &base,
+            &first,
+            at,
+            &fatal,
+            env,
+            &[("doc.toc", toc)],
+        );
+    }
+}
+
+/// The same between two complete compiles: the `.toc` written by hand after
+/// a compile that converged, then an edit before `\tableofcontents` that
+/// ends in a fatal error. With provisional passes (DESIGN.md §5.4: the first
+/// pass takes the last run's own outputs as that run read them) the `.toc`
+/// was a fixed input, put back as the last run read it for the restart
+/// before its read; one another program wrote is an input as it is.
+#[test]
+fn a_toc_written_by_hand_between_compiles_is_read_as_it_is() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |intro: &str, end: &str| {
+        let mut s = format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n{intro}\n\n\\tableofcontents\n"
+        );
+        for i in 0..60 {
+            s += &format!(
+                "\\section{{Section {i}}}\nText of section {i}, with a few words in it.\n\n"
+            );
+        }
+        s + end + "{document}\n"
+    };
+    let (base, fatal) = (doc("Intro.", "\\end"), doc("Intro now.", "\\jend"));
+    let toc = "\\typeout{A TOC WRITTEN BY HAND}\n\\contentsline {section}{\\numberline {1}By hand}{7}{}%\n";
+    for (name, env) in [
+        ("toc-by-hand-between", &[][..]),
+        (
+            "toc-by-hand-between-provisional",
+            &[("FLASHTEX_PROVISIONAL", "1")][..],
+        ),
+    ] {
+        let dir = e.dir.join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut h = Host::start_env(&e, &dir, env);
+        for _ in 0..3 {
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &base)], "settle");
+            if r.contains("\"mode\":\"unchanged\"") {
+                break;
+            }
+        }
+        let reference = dir.with_extension("ref");
+        copy_dir(&dir, &reference);
+        for d in [&dir, &reference] {
+            std::fs::write(d.join("doc.toc"), toc).unwrap();
+            std::fs::write(d.join("doc.tex"), &fatal).unwrap();
+        }
+        let r = h.cmd("compile");
+        check_against(&e, &dir, &reference, &r, name);
+        assert!(
+            std::fs::read(dir.join("doc.toc")).ok()
+                == std::fs::read(reference.join("doc.toc")).ok(),
+            "{name}: doc.toc differs from a scratch run's\n{r}"
+        );
     }
 }
 

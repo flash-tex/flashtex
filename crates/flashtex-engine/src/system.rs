@@ -5465,6 +5465,29 @@ pub fn outside_change(path: &str) -> Option<String> {
     why_changed(path, true)
 }
 
+/// Why the engine may not write over output file `path` (`None`: it may):
+/// another program wrote it since the engine last wrote it, so what it
+/// holds is that program's (the user's `.toc`, written by hand while a
+/// compile was stopped). Unlike [`outside_change`], a file that is gone
+/// holds nothing to lose: a fatal run removes its PDF, one of the run's
+/// commands removes a file it made. Only the file's metadata is compared
+/// (its stamp: length, modification time, file id), never its bytes. A
+/// file the engine has not written in this process is not its to judge,
+/// as for `outside_change`.
+pub fn written_by_other(path: &str) -> Option<String> {
+    let k = out_key(path);
+    if FOREIGN.with(|f| f.borrow().contains(&k)) {
+        return Some(format!("{path} was changed by another program"));
+    }
+    let st = STAMPS.with(|m| m.borrow().get(&k).copied())?;
+    let now = disk_stamp(path)?;
+    if now == st {
+        return None;
+    }
+    file_trace(|| format!("written by another program {path}: {st:?}, now {now:?}"));
+    Some(format!("{path} was written by another program"))
+}
+
 fn why_changed(path: &str, foreign_too: bool) -> Option<String> {
     why_changed_as(path, foreign_too, None)
 }
@@ -5510,14 +5533,20 @@ fn read_by_a_run(path: &str) -> bool {
 /// files the run wrote and a run reads are again what they were before it,
 /// and those it made are gone, so that the second run reads the `.aux` the
 /// first one read. Called again (the second run could not start), it puts
-/// the run's own back.
+/// the run's own back. A file another program has written since the run
+/// last wrote it (`written_by_other`) is left as it is, for the second run
+/// to read so, as a run from scratch would.
 #[cfg(not(feature = "tex82"))]
 pub fn put_back_first() {
     FIRST.with(|g| {
         for (path, was) in g.borrow_mut().iter_mut() {
+            if let Some(why) = written_by_other(path) {
+                eprintln!("flashtex: {why}: left as it is");
+                continue;
+            }
             let now = std::fs::read(path).ok().map(std::sync::Arc::new);
             let done = match was {
-                Some(b) => std::fs::write(path, b.as_slice()),
+                Some(b) => std::fs::write(path, b.as_slice()).map(|()| stamp_output(path)),
                 None => std::fs::remove_file(path),
             };
             if let Err(e) = done {
