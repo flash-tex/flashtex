@@ -86,6 +86,10 @@ const EXCLUDED_SCALARS: &[&str] = &[
     "pk_buf_stack",
     "pk_save_stack",
     "pk_nest_stack",
+    // the counts of main memory a recording's start sets (src/capacity.rs)
+    "cap_dyn_peak",
+    "cap_var",
+    "cap_var_max",
     "tally",
     "first_count",
     "trick_count",

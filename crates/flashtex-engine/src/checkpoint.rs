@@ -572,6 +572,12 @@ pub struct Layer {
     /// retained (or pending) are kept: the others go once they are as many
     /// as those (`hook_checkpoint`), so a long session does not grow it.
     pub taken: Vec<(CheckpointId, Point)>,
+    /// Per checkpoint: `hi_mem_min - lo_mem_max` there, and the run's
+    /// `capacity::mem_debt` when it was taken (raised by a convergence
+    /// that keeps it, `crate::incr`). Pruned as `taken` is.
+    mem_rooms: std::collections::HashMap<CheckpointId, (i32, i32)>,
+    /// The debt of the run a `restore` left (pending), for a reattach.
+    pending_debt: i32,
     /// S₀, once taken.
     pub s0: Option<CheckpointId>,
     /// The read-set when S₀ was taken.
@@ -1231,7 +1237,51 @@ impl Globals {
             *l.stats.dirty_by_region.entry(k).or_default() += v as u64;
         }
         l.records.push((id, ext));
+        // (#2309: the room there, and the debt the run carries, for a
+        // later convergence's near-limit check; only the retained and
+        // pending ones are kept, as for `taken`)
+        let room = (self.cap_room(), crate::capacity::mem_debt());
+        let pending = self
+            .layer_ref()
+            .and_then(|l| l.pending.as_ref())
+            .map_or(0, |p| p.branch.ids().len());
+        if self.layer().mem_rooms.len() >= 2 * (self.arena.checkpoint_ids().len() + pending) + 64 {
+            let mut keep: std::collections::HashSet<CheckpointId> =
+                self.arena.checkpoint_ids().iter().copied().collect();
+            keep.extend(self.pending_ids());
+            self.layer().mem_rooms.retain(|i, _| keep.contains(i));
+        }
+        self.layer().mem_rooms.insert(id, room);
         Ok(id)
+    }
+
+    /// #2309: the room a checkpoint's history had, `hi_mem_min -
+    /// lo_mem_max` there less the debt it carries (`capacity::mem_debt`);
+    /// `None` for one this process did not take (S₀ or S₁ opened from a
+    /// file).
+    pub fn mem_room_of(&self, id: CheckpointId) -> Option<i32> {
+        let (room, debt) = *self.layer_ref()?.mem_rooms.get(&id)?;
+        Some(room - debt)
+    }
+
+    /// #2309: checkpoints `ids` now stand for a history that had `d` words
+    /// less room than their allocator shows (a convergence kept them).
+    pub fn add_mem_debt(&mut self, ids: &[CheckpointId], d: i32) {
+        let l = self.layer();
+        for id in ids {
+            if let Some(r) = l.mem_rooms.get_mut(id) {
+                r.1 = r.1.saturating_add(d);
+            }
+        }
+    }
+
+    /// A restore to `id`: the run goes on with its debt.
+    fn restore_mem_debt(&mut self, id: CheckpointId) {
+        let d = self
+            .layer_ref()
+            .and_then(|l| l.mem_rooms.get(&id))
+            .map_or(0, |r| r.1);
+        crate::capacity::set_mem_debt(d);
     }
 
     /// Memory accounting (`crate::memstat`, lane P4-MEMORY): the word
@@ -1349,6 +1399,7 @@ impl Globals {
             self.arena.checkpoint_ids().iter().copied().collect();
         self.layer().records.retain(|(i, _)| keep.contains(i));
         self.restore_ext(&rec)?;
+        self.restore_mem_debt(id);
         system::put_back_instances(&put)
     }
 
@@ -1515,6 +1566,8 @@ impl Globals {
             opens_tail,
             effects_tail,
         });
+        self.layer().pending_debt = crate::capacity::mem_debt();
+        self.restore_mem_debt(id);
         let r = self
             .restore_ext(&rec)
             .and_then(|()| system::put_back_instances(&put));
@@ -1672,6 +1725,7 @@ impl Globals {
                 }
             }
             layer.rs = rs_old;
+            crate::capacity::set_mem_debt(layer.pending_debt);
         }
         // Before `restore_ext`, which drops the abandoned run's output
         // buffers unwritten: the files are the old run's again.
@@ -2416,6 +2470,7 @@ impl Globals {
         let l = self.layer();
         l.records.clear();
         l.taken.clear();
+        l.mem_rooms.clear();
         l.midlines.clear();
         l.s0 = None;
         l.s0_polling = false;
@@ -3235,6 +3290,11 @@ impl Globals {
         l.timed_held_at = None;
         l.shipout_times.clear();
         let r = std::panic::catch_unwind(AssertUnwindSafe(|| f(self)));
+        // (#2309: a run that replayed and ended near main memory's end is
+        // made again by its host; not a run the host paused)
+        if !matches!(&r, Err(p) if p.is::<StopRun>()) {
+            self.flashtex_cap_run_end();
+        }
         match r {
             Ok(()) => Ok(self.exit_status()),
             Err(p) if p.is::<StopRun>() => Ok(STOPPED),

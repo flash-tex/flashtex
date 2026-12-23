@@ -3845,6 +3845,10 @@ impl Globals {
         if self.bm_rec_on || self.intr_rec_on || self.mltex_enabled_p || self.enctex_enabled_p {
             return;
         }
+        // (a run made again after `main memory size`: `crate::capacity`)
+        if crate::capacity::replays_off() {
+            return;
+        }
         let call = self.warning_index;
         // the body must be the top level, as `Feed` left it
         if self.cur_input.state_field != TOKEN_LIST || self.cur_input.index_field != k::macro_ {
@@ -4068,6 +4072,7 @@ impl Globals {
             if self.peaks_overflow(self.stack_levels(), peaks) {
                 return self.bm_miss("Stack");
             }
+            crate::capacity::note_replay();
             if let Some(t) = self.bm_replay(cs, i) {
                 self.cur_tok = t;
                 self.back_input();
