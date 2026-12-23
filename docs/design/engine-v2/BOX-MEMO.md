@@ -1628,6 +1628,35 @@ Compared with `synctex_tag`, every span in such a file was refused, as in `spans
 `\ht\Mathstrutbox@\ht\z@`) is the operation `BoxDim`, with the box keyed as it was before; a
 `BoxDim` after a copy of the same register is refused.
 
+**A copy or a hole freed (2026-12-23, branch `claude/plot-reuse`).** Each hole and each copy must
+be in the span's output exactly once, found there by its address (`Hole` otherwise). `free_node`
+now calls `flashtex_bm_free_box` for every node of a box's size freed during a recording
+(changes/boxmemo.ch); before, only `flush_node_list` did. A hole freed is refused (`HoleFreed`, as
+before). A copy freed is left out of the span's copies.
+
+- *The address gap.* A box node can be freed by `free_node` without `flush_node_list`:
+  `\unhbox`/`\unvbox` of a register holding the copy (`unpackage` moves the list out and frees
+  the box node, tex.web §1110), `rebox` in a formula (§715, for an operator's limits), and the other
+  sites of `free_node(..., box_node_size)` (`hpack`'s font expansion, `make_op`, `make_scripts`,
+  `\vsplit`, `fire_up`, the display routines, `\insert`/`\vadjust`). The next box node of that
+  size takes the address, at once when the copy was the last node taken from the top of `rover`'s
+  block (`get_node` merges the freed node back, tex.web §127). The output's box there was taken for the
+  copy, and the replay put a fresh copy of the foreign box in its place, with the new box's words.
+  `\setbox1\copy\fb \unhbox1 \hbox{y}` in a span gave a PDF different from a scratch run; on main
+  too. A copy freed and not reused gave `Hole` (no replay).
+- *Leaving the copy out is sound.* The normal path made the copy and freed it. That changed memory
+  only, or moved the copy's list into the output, where its nodes are taken by value like any other.
+  The copied contents stay keyed (`kc`), and a glue specification shared with the foreign box is
+  refused (`SharedGlue`). The replay makes nothing for the freed copy.
+- A hole cannot be moved out this way: `\unhbox` of a register that holds a hole is `BoxContent`,
+  a hole in a formula is `MathHole`, `\lastbox` does not take a hole, and `\vsplit` is refused.
+  The `HoleFreed` check on every path is a backstop.
+
+Tests (tests/incremental.rs): `a_picture_whose_copy_of_a_foreign_box_frees_its_node_is_replayed`
+(`\unhbox` and `rebox`, `on` mode, every compile compared with scratch runs; it fails without the
+change, first with a PDF difference) and `a_picture_that_drops_a_copy_of_a_foreign_box_is_replayed`
+(a copy freed by `flush_node_list` at a group's end; verification mode; `Hole` without the change).
+
 A box register the call assigned is its own only while it holds the box the call put there
 (`r.boxes` holds (register, box) pairs): after the group that assigned it ends it holds the caller's
 box again, which is read and keyed as a foreign one. (Before, it stayed "the call's own", so a later

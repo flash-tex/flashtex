@@ -4212,6 +4212,11 @@ impl Globals {
         let mut q: halfword = 0; // §148
         #[allow(unused_mut)]
         let mut __av_mem = self.mem.view::<5000000>();
+        if (s == box_node_size) {
+            if self.bm_rec_on {
+                self.flashtex_bm_free_box(p);
+            }
+        }
         __av_mem[crate::ix::U((p) as usize)].set_hh_lh(s);
         __av_mem[crate::ix::U((p) as usize)].set_hh_rh(empty_flag);
         q = __av_mem[crate::ix::U(((self.rover).wrapping_add(1i32)) as usize)].hh_lh();
