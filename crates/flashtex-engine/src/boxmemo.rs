@@ -96,7 +96,8 @@ const MAX_LOG_BYTES: usize = 2 * MAX_BYTES;
 fn op_heap_bytes(o: &Op) -> usize {
     match o {
         Op::Def { v, .. } | Op::Sa { v, .. } => match v {
-            Val::FreshList(l) | Val::Shared(_, l) | Val::FreshShape(l) => 16 + 4 * l.capacity(),
+            Val::FreshList(l) | Val::Shared(_, l) => 16 + 4 * l.len(),
+            Val::FreshShape(l) => 16 + 4 * l.len(),
             _ => 0,
         },
         Op::NewCs { name, .. } => 16 + 4 * name.capacity(),
@@ -287,6 +288,11 @@ pub struct Stats {
 // Recordings
 // ---------------------------------------------------------------------------
 
+/// A token list a log holds ([`Val::FreshList`], [`Val::Shared`]): one
+/// copy of each list the store's entries hold, however many hold it
+/// ([`intern_lists`], §19.20).
+type List = std::rc::Rc<[i32]>;
+
 /// A value an assignment stored, kept by value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Val {
@@ -301,17 +307,18 @@ enum Val {
     /// stretch order, shrink order.
     FreshGlue([i32; 5]),
     /// A token list made for the assignment (`\def`, `\edef`, `\toks`).
-    FreshList(Vec<i32>),
+    FreshList(List),
     /// A span's compressed log (§19.5): the token list the log's operation
     /// `.0` made, which a `\let` may have shared; a replay makes it at the
     /// first operation with this `.0` and shares it at the others, so the
     /// lists are shared as on the normal path (their reference counts).
-    Shared(u32, Vec<i32>),
+    Shared(u32, List),
     /// The meaning of a control sequence as it is when the assignment is
     /// made (`\let`, `\futurelet`).
     LetCs(i32),
     /// A `\parshape` specification made for the assignment, by its words.
-    FreshShape(Vec<i32>),
+    /// (Not a vector: an operation's size is its largest value's, §19.20.)
+    FreshShape(Box<[i32]>),
     /// The glue specification a skip register holds when the assignment is
     /// made (`\skip1=\skip2` shares it): an `eqtb` location, or a sparse
     /// register (type, number) as `(-type, number)`, or font `f`'s
@@ -399,8 +406,62 @@ fn intern_tokens(v: Vec<i32>) -> std::rc::Rc<[i32]> {
     })
 }
 
-/// Drop the pooled bodies no entry holds.
+thread_local! {
+    /// The token lists the store's entries hold (`Val::FreshList`,
+    /// `Val::Shared`), each once, and the pool's size when last pruned.
+    /// The budget counts each where it is held, as before the pool: what
+    /// the store keeps is the same, in less memory. (A pgfplots axis's
+    /// entries held 122,000 lists, 2.8 M tokens, of 2,800 distinct lists
+    /// of 400,000; §19.20.)
+    static LISTS: RefCell<(HashSet<List>, usize)> = RefCell::new((HashSet::new(), 0));
+}
+
+/// The lists of `ops` and the names of `k3` ([`Meaning::Name`]), shared
+/// with the pool's equal ones.
+fn intern_lists(ops: &mut [Op], k3: &mut [(i32, Meaning)]) {
+    LISTS.with(|t| {
+        let mut t = t.borrow_mut();
+        let (pool, pruned) = &mut *t;
+        let mut intern = |l: &mut List| match pool.get(&l[..]) {
+            Some(r) => *l = r.clone(),
+            None => {
+                pool.insert(l.clone());
+            }
+        };
+        for o in ops {
+            if let Op::Def {
+                v: Val::FreshList(l) | Val::Shared(_, l),
+                ..
+            }
+            | Op::Sa {
+                v: Val::FreshList(l) | Val::Shared(_, l),
+                ..
+            } = o
+            {
+                intern(l);
+            }
+        }
+        for (_, m) in k3 {
+            if let Meaning::Name(l) = m {
+                intern(l);
+            }
+        }
+        // (the lists only dropped entries held: out now and then, the pool
+        // never more than twice what the entries hold and a little)
+        if pool.len() > 2 * *pruned + 4096 {
+            pool.retain(|r| std::rc::Rc::strong_count(r) > 1);
+            *pruned = pool.len();
+        }
+    });
+}
+
+/// Drop the pooled bodies and lists no entry holds.
 fn prune_tokens() {
+    LISTS.with(|t| {
+        let mut t = t.borrow_mut();
+        t.0.retain(|r| std::rc::Rc::strong_count(r) > 1);
+        t.1 = t.0.len();
+    });
     TOKENS.with(|t| {
         let mut t = t.borrow_mut();
         t.retain(|r| std::rc::Rc::strong_count(r) > 1);
@@ -538,7 +599,7 @@ enum Meaning {
     /// the same `\csname` then names another location, which the meaning
     /// at the recorded location cannot show (sweep C, framed-tikz-theorems,
     /// verify mode).
-    Name(Vec<i32>),
+    Name(List),
     /// A macro's type and its tokens, shared by every variant that read
     /// the same body (`intern_tokens`).
     Macro(i32, std::rc::Rc<[i32]>),
@@ -1161,8 +1222,8 @@ struct Rec {
     /// (register, box node, key) of each box moved out of a foreign register
     holes: Vec<(i32, i32, Vec<i32>)>,
     ops: Vec<Op>,
-    /// What `ops` holds outside the log ([`op_heap_bytes`]).
-    log_bytes: usize,
+    /// The log's size, for its bound.
+    whole: WholeLog,
     /// The control sequences the call entered (`Op::NewCs`), in order.
     created: Vec<i32>,
     /// The call packed a box (`hpack`, `vpackage`), so it set `last_badness`.
@@ -1187,22 +1248,74 @@ impl Rec {
     /// Log `o`; or, where the log would grow past [`MAX_LOG_BYTES`], log
     /// nothing and say so: the caller gives the recording up (`Log`).
     fn log(&mut self, o: Op) -> bool {
-        let size = std::mem::size_of::<Op>();
-        let heap = op_heap_bytes(&o);
-        // (the operations that fit beside the lists: the log grows by
-        // doubling up to them, not past them)
-        let room = MAX_LOG_BYTES.saturating_sub(self.log_bytes + heap) / size;
-        if self.ops.len() == self.ops.capacity() {
-            if room <= self.ops.len() {
-                return false;
-            }
-            let want = (2 * self.ops.capacity()).max(4).min(room);
-            self.ops.reserve_exact(want - self.ops.len());
-        } else if self.ops.capacity() > room {
+        let cap = self.whole.cap;
+        if !self.whole.grow(&o) {
             return false;
         }
-        self.log_bytes += heap;
+        // (the log grows by doubling up to the bound, not past it)
+        if self.whole.cap != cap {
+            self.ops.reserve_exact(self.whole.cap - self.ops.len());
+        }
         self.ops.push(o);
+        true
+    }
+}
+
+/// The size of a recording's log, for its bound ([`Rec::log`]), counted as
+/// the log was kept when the bound was set (§19.18): its operations at
+/// [`WHOLE_OP_BYTES`] each, the room made for them (doubling up to the
+/// bound), and their lists as vectors grown token by token hold them. Its
+/// operations and lists smaller (§19.20), the log holds less; counted so,
+/// the same recordings are given up, at the same operation, as before.
+#[derive(Default)]
+struct WholeLog {
+    len: usize,
+    cap: usize,
+    heap: usize,
+}
+
+/// An operation's size when the bound was set (a list's vector in it).
+const WHOLE_OP_BYTES: usize = 48;
+
+impl WholeLog {
+    /// What `o` held outside the log when the bound was set: a list as a
+    /// vector grown by `push` holds it (the vectors `bm_tokens` made).
+    fn heap(o: &Op) -> usize {
+        let pushed = |n: usize| {
+            if n == 0 {
+                0
+            } else {
+                n.next_power_of_two().max(4)
+            }
+        };
+        match o {
+            Op::Def {
+                v: Val::FreshList(l) | Val::Shared(_, l),
+                ..
+            }
+            | Op::Sa {
+                v: Val::FreshList(l) | Val::Shared(_, l),
+                ..
+            } => 16 + 4 * pushed(l.len()),
+            _ => op_heap_bytes(o),
+        }
+    }
+
+    /// One operation more: whether the whole log stays within
+    /// [`MAX_LOG_BYTES`].
+    fn grow(&mut self, o: &Op) -> bool {
+        let (heap, size) = (Self::heap(o), WHOLE_OP_BYTES);
+        let room = MAX_LOG_BYTES.saturating_sub(self.heap + heap) / size;
+        if self.len == self.cap {
+            if room <= self.len {
+                return false;
+            }
+            self.cap = (2 * self.cap).max(4).min(room);
+        } else if self.cap > room {
+            return false;
+        }
+        self.heap += heap;
+        self.len += 1;
         true
     }
 }
@@ -2253,7 +2366,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
             if let Op::Def { v, .. } = o {
                 if let Val::Shared(id, l) = v {
                     if uses[id] == 1 {
-                        *v = Val::FreshList(std::mem::take(l));
+                        *v = Val::FreshList(l.clone());
                     }
                 }
             }
@@ -4650,7 +4763,7 @@ impl Globals {
             copying: None,
             holes: vec![],
             ops: vec![],
-            log_bytes: 0,
+            whole: WholeLog::default(),
             created: vec![],
             packed: false,
             peak_level: -1,
@@ -5098,7 +5211,7 @@ impl Globals {
             self.bm_with_rec(|r| {
                 let key = (p, name);
                 if !r.created.contains(&p) && !r.k3_names.contains(&key) {
-                    r.k3.push((p, Meaning::Name(key.1.clone())));
+                    r.k3.push((p, Meaning::Name(key.1.as_slice().into())));
                     r.k3_names.insert(key);
                 }
             });
@@ -5247,7 +5360,7 @@ impl Globals {
                 return Err("PenaltyShape");
             }
             return match self.bm_shape_words(e) {
-                Some(w) if !w.is_empty() => Ok(Val::FreshShape(w)),
+                Some(w) if !w.is_empty() => Ok(Val::FreshShape(w.into())),
                 Some(_) => Ok(Val::Plain(0)),
                 None => Err("LongShape"),
             };
@@ -5258,7 +5371,7 @@ impl Globals {
                 if !self.bm_tokens(self.bm_link(e), &mut v) {
                     return Err("LongList");
                 }
-                return Ok(Val::FreshList(v));
+                return Ok(Val::FreshList(v.into()));
             }
             let src = self.cur_cs;
             if src != 0 {
@@ -6898,9 +7011,9 @@ impl Globals {
             };
             if debug() {
                 eprintln!(
-                    "boxmemo: span log of {} operations ({} bytes) compressed in {:?}",
+                    "boxmemo: span log of {} operations ({} bytes as counted) compressed in {:?}",
                     rec.ops.len(),
-                    rec.ops.capacity() * std::mem::size_of::<Op>() + rec.log_bytes,
+                    rec.whole.cap * WHOLE_OP_BYTES + rec.whole.heap,
                     t0.elapsed()
                 );
             }
@@ -6909,9 +7022,14 @@ impl Globals {
             compress_call_level(compress_groups(&rec.ops))
         };
         // (kept as long as the entry is: without the spare room it was
-        // made with, up to half of it, §19.18)
+        // made with, up to half of it, §19.18; its lists the store's own)
         let mut fast = fast;
         fast.shrink_to_fit();
+        rec.k3.shrink_to_fit();
+        intern_lists(&mut fast, &mut rec.k3);
+        if keep_ops {
+            intern_lists(&mut rec.ops, &mut []);
+        }
         let ops_cost = if keep_ops { ops_bytes(&rec.ops) } else { 0 };
         // (a span's log is kept only to be verified)
         let verify_bytes = if span.is_some() { ops_cost } else { 0 };
@@ -8823,7 +8941,7 @@ mod tests {
                 if let Op::Def { v, .. } = o {
                     if let Val::Shared(id, l) = v {
                         if uses[id] == 1 {
-                            *v = Val::FreshList(std::mem::take(l));
+                            *v = Val::FreshList(l.clone());
                         }
                     }
                 }
@@ -8858,7 +8976,7 @@ mod tests {
             let v = match next(5) {
                 0 => Val::LetCs(1 + next(12)),
                 1 => Val::GlueFrom(next(12), 0),
-                2 => Val::FreshList(vec![next(9)]),
+                2 => Val::FreshList(vec![next(9)].into()),
                 _ => Val::Word(next(9)),
             };
             ops.push(match next(40) {
@@ -8923,6 +9041,102 @@ mod tests {
         }
         // (both kinds of group are common among them)
         assert!(folded > 2_000 && kept > 2_000, "{folded} {kept}");
+    }
+
+    #[test]
+    fn a_log_is_given_up_where_it_was_with_vectors() {
+        // (§19.20) a list's size as `bm_tokens` made it, a vector grown
+        // token by token
+        for n in [1, 3, 4, 5, 17, 1000, 1024, 1025] {
+            let mut v: Vec<i32> = vec![];
+            (0..n).for_each(|i| v.push(i));
+            let o = Op::Def {
+                p: 3,
+                t: 0,
+                v: Val::FreshList(v.as_slice().into()),
+                kind: 0,
+            };
+            assert_eq!(WholeLog::heap(&o), 16 + 4 * v.capacity(), "{n}");
+        }
+        // groups of a list each: given up at the operation where the log,
+        // kept as it was, passed the bound
+        let list = |i: i32| Op::Def {
+            p: 3,
+            t: 0,
+            v: Val::FreshList((0..1000).map(|j| i + j).collect::<Vec<_>>().into()),
+            kind: 0,
+        };
+        let mut whole = WholeLog::default();
+        // (the log as it was kept: its slots, 48 bytes each, grown by doubling up to
+        // the room the lists leave, and the lists' vectors)
+        let (mut len, mut slots, mut lists) = (0usize, 0usize, 0usize);
+        let op = |i: i32| match i % 3 {
+            0 => (Op::Begin(1), 0),
+            1 => (list(i), 16 + 4 * 1024),
+            _ => (Op::End, 0),
+        };
+        let mut i = 0;
+        loop {
+            let (o, h) = op(i);
+            let room = MAX_LOG_BYTES.saturating_sub(lists + h) / 48;
+            if len == slots {
+                if room <= len {
+                    break;
+                }
+                slots = (2 * slots).max(4).min(room);
+            } else if slots > room {
+                break;
+            }
+            (len, lists) = (len + 1, lists + h);
+            assert!(whole.grow(&o), "given up at {i}, before the log was");
+            i += 1;
+        }
+        assert!(i > 40_000, "{i}");
+        assert!(!whole.grow(&op(i).0), "not given up at {i}");
+    }
+
+    #[test]
+    fn the_stores_lists_are_held_once() {
+        // (§19.20) equal lists in two entries' operations, and equal names
+        // in their K3, are one allocation; the pool lets go of the lists
+        // no entry holds
+        let mk = |tok: i32| Op::Def {
+            p: 3,
+            t: 0,
+            v: Val::FreshList(vec![tok, 1, 2].into()),
+            kind: 0,
+        };
+        let (mut a, mut b) = (vec![mk(5), mk(6)], vec![mk(5)]);
+        let name = |n: i32| (1, Meaning::Name(vec![n, n].into()));
+        let (mut ka, mut kb) = (vec![name(4)], vec![name(4)]);
+        intern_lists(&mut a, &mut ka);
+        intern_lists(&mut b, &mut kb);
+        let list = |o: &Op| match o {
+            Op::Def {
+                v: Val::FreshList(l),
+                ..
+            } => l.clone(),
+            _ => unreachable!(),
+        };
+        assert!(std::rc::Rc::ptr_eq(&list(&a[0]), &list(&b[0])));
+        assert!(!std::rc::Rc::ptr_eq(&list(&a[0]), &list(&a[1])));
+        let (Meaning::Name(x), Meaning::Name(y)) = (&ka[0].1, &kb[0].1) else {
+            unreachable!()
+        };
+        assert!(std::rc::Rc::ptr_eq(x, y));
+        let held = |l: &[i32]| LISTS.with(|t| t.borrow().0.contains(l));
+        assert!(held(&[6, 1, 2]));
+        drop(a);
+        prune_tokens();
+        assert!(!held(&[6, 1, 2]) && held(&[5, 1, 2]));
+        // (an operation holds no more than its largest value: a list's
+        // vector no longer sets it)
+        assert!(
+            std::mem::size_of::<Op>() <= 40,
+            "{}",
+            std::mem::size_of::<Op>()
+        );
+        assert!(std::mem::size_of::<(i32, Meaning)>() <= 32);
     }
 
     /// Verification keeps every span's whole log, which a run without it
@@ -9094,7 +9308,7 @@ mod tests {
         Op::Def {
             p,
             t: 111,
-            v: Val::FreshList(vec![tok]),
+            v: Val::FreshList(vec![tok].into()),
             kind: 0,
         }
     }
@@ -9130,7 +9344,7 @@ mod tests {
         let global = Op::Def {
             p: 1,
             t: 111,
-            v: Val::FreshList(vec![9]),
+            v: Val::FreshList(vec![9].into()),
             kind: 2,
         };
         let ops = vec![
@@ -9197,7 +9411,7 @@ mod tests {
         Op::Def {
             p,
             t: 111,
-            v: Val::FreshList(vec![tok]),
+            v: Val::FreshList(vec![tok].into()),
             kind: 2,
         }
     }
@@ -9284,7 +9498,7 @@ mod tests {
         let list = |p: i32, kind: i32, l: Vec<i32>| Op::Def {
             p,
             t: 111,
-            v: Val::FreshList(l),
+            v: Val::FreshList(l.into()),
             kind,
         };
         let let_ = |p: i32, q: i32, kind: i32| Op::Def {
@@ -9308,7 +9522,7 @@ mod tests {
         let shared = |p: i32| Op::Def {
             p,
             t: 111,
-            v: Val::Shared(1, vec![1, 2]),
+            v: Val::Shared(1, vec![1, 2].into()),
             kind: 2,
         };
         assert_eq!(
