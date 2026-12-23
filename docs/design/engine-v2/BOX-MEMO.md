@@ -2352,6 +2352,113 @@ Tests:
 Each fails without its change. The read-set and spare-room change has no such test: it changes
 what memory is held, not what is kept or replayed.
 
+### 19.20 Where the resident engine's memory goes; four cuts (2026-12-23, branch `claude/engine-memory`)
+
+Measured on three documents in the socket host (jemalloc, release), driven as in §19.19:
+- the DSP lecture with the place in the first axis (10 keys, 20 edits), and its six places (2 keys
+  each);
+- the DSP lecture with spans off (`FLASHTEX_BOXMEMO_SPANS=`), 10 keys;
+- a long set of lecture notes (`gant17`, 3 keys at 2 places);
+- an article-like paper (`ra`, 3 keys at 2 places).
+
+"Settled" is the RSS after the host's idle trim (`trim_caches`, then the allocator's purge) at the
+end of the edits.
+
+**Where it goes.** Attributed with a counting allocator by owner (a measurement build, not kept),
+plus the host's own counters for the mappings; that build's RSS is about 10 MB above a plain one's.
+In MB, after the edits:
+
+| owner | DSP settled | DSP heap at its peak | gant17 settled | ra settled |
+|---|---|---|---|---|
+| binary and libraries (file-backed) | 16.0 | | 16.0 | 16.0 |
+| TeX's arrays (word space, resident) | 32.7 | | 23.8 | 23.3 |
+| undo-log slab (resident; chunks in use) | 14.6 (5.7) | | 7.7 | 9.4 |
+| sealed undo logs (own mappings) | 26.1 | 36.4 (both rows) | 9.2 | 12.8 |
+| undo logs, small (heap) | 1.5 | | 1.6 | 3.4 |
+| prepared restore | 11.5 | 5.8 | 2.6 | 6.3 |
+| branch, records, copy-on-write | 0.8 | 0.7 | 5.3 | 3.8 |
+| convergence test (old chunks kept) | 0 | 12.2 | 0 | 0 |
+| BOX-MEMO recording and store | 31.0 | 71.4 | 10.6 | 12.2 |
+| BOX-MEMO commit and store | 28.5 | 57.5 | 1.1 | 2.3 |
+| diagnostics (def sites, notes) | 23.2 | 23.2 | 12.7 | 8.6 |
+| engine, other | 15.9 | 16.6 | 12.2 | 10.6 |
+| allocator: C parts and headers | 12.0 | | 3.6 | 4.1 |
+| allocator: held but free | 20.5 | | 7.3 | 7.6 |
+| sum | 234.3 | 225.0 | 113.7 | 120.4 |
+| RSS | 228 | (RSS peak 324) | 104 | 113 |
+
+- The sums exceed the RSS by 6–10 MB: the attribution counts some pages twice (the counting
+  allocator's tags against the allocator's own totals). Nothing large is unattributed.
+- On ra the heap's peak (104.6 MB) is the convergence test's: 39.8 MB, 24 MB of it the spare room of
+  the old checkpoints' kept chunks, one vector per checkpoint grown by doubling.
+- On the DSP lecture the store held 122,000 token lists of 2.8 M tokens, of only 2,848 distinct ones
+  (0.4 M tokens); the logs being made, up to 0.5 M operations, were the rest of the peak.
+
+**The four changes** (one commit each):
+1. The old checkpoints' kept chunks grow by blocks of 64, each made with room for them, and outside
+   verification are kept from the rewind's own buffer; that buffer goes before the next is made.
+2. When the host is idle, the undo-log slab gives the system back its pages whose chunks are all free
+   (`Slab::give_back`, the pages mincore finds resident).
+3. A log's token lists and K3's names are `Rc<[i32]>`, made without spare room and shared with every
+   equal one of the store (`intern_lists`, pruned with the token bodies); an operation is 40 bytes,
+   not 48. The store's budget still counts each list where it is held: it keeps the same entries.
+4. A span's log is taken group by group as it is made (`Early`): a group the compression folds is one
+   `Op::Net` when it ends, so the commit's compression gives what it gave from the whole log. The
+   commit's other reads of the whole log (save-stack words, read-set locations, shared font glue, box
+   dimensions) are kept as it is made. A box assigned by its node inside a group is not taken by value
+   from it: such a span is given up (`OuterBox`). Verification keeps the whole log and compares both
+   at each commit (`span_early_compared`).
+
+The bound on a recording's log (§19.18) is counted as the log was kept when it was set
+(`WholeLog`: 48-byte slots, lists as vectors grown by `push`), so the same recordings are given up at
+the same operation. Counted on the log taken (a first version), a pgfplots axis given up at the bound
+ran to its end and was refused there (`GlobalBoxHole`): on the DSP lecture 15 span replays instead of
+42 and 8% more instructions on a revert. With `WholeLog` every counter of the stats is the base's.
+
+**Measured** (peak = `VmHWM` over the run / settled, MB; one run each, the DSP axis three runs at the
+last two):
+
+| build | DSP axis | DSP six places | DSP spans off | gant17 | ra |
+|---|---|---|---|---|---|
+| main 4fd1c2591 | 315 / 217 | 313 / 217 | 239 / 165 | 144 / 105 | 171 / 111 |
+| 1. old chunks in blocks | 310 / 217 | 301 / 217 | 224 / 165 | 141 / 105 | 156 / 110 |
+| 2. slab given back | 310 / 215 | 302 / 215 | 224 / 163 | 147 / 102 | 159 / 107 |
+| 3. lists held once | 273–275 / 194 | 271 / 193 | 222 / 161 | 146 / 101 | 159 / 105 |
+| 4. log taken as made | 263–269 / 188 | 268 / 188 | 223 / 161 | 140 / 100 | 160 / 105 |
+
+- Peaks of runs that keep and replay the same move by about ±4 MB between runs (gant17: 140–147).
+- The store's bytes and entries are the same in every build, on every document.
+
+Instructions (callgrind, main against all four; "k0" is the first key at a new place, "k1" the next):
+
+| document | p0 k0 typed | p0 k0 revert | p0 k1 typed | p0 k1 revert | p1 k0 typed | p1 k1 typed |
+|---|---|---|---|---|---|---|
+| DSP axis | −1.13% | +0.21% | −0.98% | +0.12% | | |
+| gant17 | −0.74% | −1.86% | −1.42% | −0.38% | −1.24% | −1.34% |
+| ra | −0.48% | −0.22% | −0.49% | −0.01% | −0.50% | −0.02% |
+
+The rest, gant17's p1 k1 revert at +2.1% and ra's p1 k0 revert at +0.5%, is the idle preparation's
+share (`apply_needed`, `prepare_go_on`), which moves with timing between runs of one build.
+
+**Correctness.** `--check` (every compile against a scratch one) on the DSP axis (3 keys), its six
+places, gant17 and ra: 0 PDF differences. Verification (`FLASHTEX_BOXMEMO=verify`, `--check`) on the
+DSP axis, its six places, gant17 and ra: 0 verification differences, with 29, 41, 22 and 0 span logs
+compared both ways.
+
+**Tried and dropped.**
+- Filtering the convergence test's word list in place, and making the state diff's words with their
+  count: the heap's peak and the test's own peak were the same to 0.1 MB (185.2 MB, 32.1 MB).
+- Packing the diagnostics' def sites: 12.5% of their table, not worth the change.
+- Forgetting stale def sites: changes what a later error message names.
+
+Tests:
+- `kept_old_chunks_hold_no_more_than_a_block_besides`
+- `the_slabs_free_pages_are_given_back`
+- `the_stores_lists_are_held_once`
+- `a_log_taken_as_it_is_made_compresses_as_the_whole_log`: 20,000 random logs against the whole log's
+  compression and reads.
+- `a_taken_log_is_given_up_where_the_whole_log_was`
+
 ## 20. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
 
 An adversarial pass over the state a recorded call can read found four reads that §3's key did not
