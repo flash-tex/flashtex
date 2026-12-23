@@ -238,9 +238,13 @@ pub struct Stats {
     /// abandoned [`ABORT_BUDGET`] times, or outside the host's edit window.
     pub span_offers: u64,
     pub span_hits: u64,
+    /// Span replays admitted and compared with the normal path instead, in
+    /// verification mode.
+    pub span_verified: u64,
     pub span_committed: u64,
     pub span_refused: u64,
-    /// Span misses not recorded because the host's edit window was closed.
+    /// Span misses not recorded because the host's edit window was closed
+    /// (and the run was not in the pages after the edited one, `TAIL`).
     pub span_outside: u64,
     pub span_misses: BTreeMap<String, u64>,
     pub span_abandoned: BTreeMap<String, u64>,
@@ -1502,20 +1506,41 @@ thread_local! {
     /// Where BOX-MEMO may record (replays are allowed everywhere): `None`
     /// (the command line) anywhere; in the host, only in an edit's window,
     /// from the engine's resumption to the edited page's shipout -- the
-    /// calls the next keystroke runs again. A cold pass's calls never hit
+    /// calls the next keystroke runs again -- and for spans in the pages
+    /// after it (`TAIL`). A cold pass's calls never hit
     /// (pgf's picture serial is in their key, BOX-MEMO.md §9), so
     /// recording them would only cost.
     static WINDOW: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// The window was closed at the edited page of the run going on: the
+    /// pages after it are typeset again until the run converges, and the
+    /// next keystroke's run usually typesets them again with the same
+    /// state. Spans are recorded there too (BOX-MEMO.md §19.17); a cold
+    /// pass, or a pass after the first, has no window and records none.
+    static TAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The host: an edit's window opens (`true`) or closes. At a close the
-/// statistics are written (`FLASHTEX_BOXMEMO_STATS`): the host does not
-/// end the process where the command line writes them.
+/// The host: an edit's window opens (`true`) or closes (a run with none:
+/// a cold one, a pass after the first). At a close the statistics are
+/// written (`FLASHTEX_BOXMEMO_STATS`): the host does not end the process
+/// where the command line writes them.
 pub fn record_window(open: bool) {
     WINDOW.with(|w| w.set(Some(open)));
+    TAIL.with(|t| t.set(false));
     if !open {
         write_stats(true);
     }
+}
+
+/// The host: the run's edited page is out. Its window closes; if it was
+/// open, the pages after it are the run's tail (`TAIL`), where spans are
+/// still recorded.
+pub fn record_window_at_edited_page() {
+    let was = WINDOW.with(|w| w.replace(Some(false)));
+    // (an edited page found again in the run keeps it the tail: beamer's)
+    if was == Some(true) {
+        TAIL.with(|t| t.set(true));
+    }
+    write_stats(true);
 }
 
 /// `incr::same_state` settled a full-state comparison by the restricted
@@ -4318,7 +4343,10 @@ impl Globals {
             }
             LAST_KEY.with(|l| l.borrow_mut().insert(cs, now));
         }
-        if WINDOW.with(|w| w.get()) == Some(false) && !self.bm_name_is(cs, record_anywhere()) {
+        if WINDOW.with(|w| w.get()) == Some(false)
+            && !(spanning && TAIL.with(|t| t.get()))
+            && !self.bm_name_is(cs, record_anywhere())
+        {
             ST.with(|s| {
                 let mut s = s.borrow_mut();
                 s.stats.span_outside += u64::from(s.span_offer);
@@ -6905,6 +6933,7 @@ impl Globals {
         ST.with(|s| {
             let mut s = s.borrow_mut();
             s.stats.verified += 1;
+            s.stats.span_verified += u64::from(span.is_some());
             let Some(e) = s.store.get(&rec.cs).and_then(|v| v.get(i)) else {
                 return;
             };
