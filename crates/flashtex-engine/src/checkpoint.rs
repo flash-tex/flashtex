@@ -1011,6 +1011,13 @@ impl Globals {
             .unwrap_or_default()
     }
 
+    /// The bytes the pending branch holds (`arena::Branch::bytes`; 0: none).
+    pub fn pending_bytes(&self) -> usize {
+        self.layer_ref()
+            .and_then(|l| l.pending.as_ref())
+            .map_or(0, |p| p.branch.bytes())
+    }
+
     /// Is a restore's branch (the old run's future) pending?
     pub fn has_pending(&self) -> bool {
         self.layer_ref().is_some_and(|l| l.pending.is_some())
@@ -1309,6 +1316,22 @@ impl Globals {
             self.arena.drop_branch(p.branch);
         }
         system::guard_outputs(vec![]);
+    }
+
+    /// Whether `restore(id)` would refuse what `restore_discard(id)` takes:
+    /// an output file the run opened after `id` that another program changed
+    /// or removed since (`changed_outside`'s `also`). For a restart that
+    /// may keep the run or not (`incr`'s hold of the old run).
+    pub fn later_outputs_changed(&mut self, id: CheckpointId) -> bool {
+        let Ok(rec) = self.record_of(id) else {
+            return true;
+        };
+        let mut later = system::opens_since(rec.opens);
+        later.extend(system::outputs_since(rec.reads.2));
+        later
+            .iter()
+            .filter(|p| !p.is_empty() && !system::removed_by_command(p))
+            .any(|p| system::outside_change(p).is_some())
     }
 
     /// Restore checkpoint `id` and drop every later one: the plain restart.

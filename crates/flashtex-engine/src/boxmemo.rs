@@ -95,8 +95,8 @@ pub enum Mode {
 struct Config {
     mode: Mode,
     names: Vec<Vec<u8>>,
-    /// The environments offered as spans (§19): `FLASHTEX_BOXMEMO_SPANS`,
-    /// none by default.
+    /// The environments offered as spans (§19): `FLASHTEX_BOXMEMO_SPANS`
+    /// (empty: none), [`DEFAULT_SPANS`] when it is unset.
     spans: Vec<Vec<u8>>,
     stats_out: Option<String>,
     debug: bool,
@@ -171,6 +171,11 @@ pub const DEFAULT_NAMES: &[&str] = &[
     // trailing `\ignorespaces` a recording now takes (§18.2, §18.3)
     "\\beamer@usebeamercolor",
 ];
+
+/// The environments offered as spans (§19) when `FLASHTEX_BOXMEMO_SPANS`
+/// is unset: tikz-cd's diagrams. Not `tikzpicture`: a pgfplots page can
+/// record its plots again at every keystroke (§19.13).
+pub const DEFAULT_SPANS: &[&str] = &["tikzcd"];
 
 /// Whether BOX-MEMO is on when `FLASHTEX_BOXMEMO` does not say: in the
 /// engine host (`set_default_on`, where it records only in an edit's
@@ -1134,7 +1139,12 @@ fn with_config<R>(f: impl FnOnce(&Config) -> R) -> R {
                         .map(|s| s.as_bytes().to_vec())
                         .collect()
                 })
-                .unwrap_or_default();
+                .unwrap_or_else(|_| {
+                    DEFAULT_SPANS
+                        .iter()
+                        .map(|s| s.as_bytes().to_vec())
+                        .collect()
+                });
             *c = Some(Config {
                 mode,
                 names,

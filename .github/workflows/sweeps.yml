@@ -89,7 +89,7 @@ on:
         required: false
         default: ""
       boxmemo_spans:
-        description: "environments BOX-MEMO offers as spans (FLASHTEX_BOXMEMO_SPANS, e.g. tikzpicture,tikzcd; BOX-MEMO.md §18; empty: the product's default, none)"
+        description: "environments BOX-MEMO offers as spans (FLASHTEX_BOXMEMO_SPANS, e.g. tikzpicture,tikzcd; BOX-MEMO.md §18; none: no environment; empty: the product's default, tikzcd)"
         required: false
         default: ""
       host:
