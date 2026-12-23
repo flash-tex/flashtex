@@ -2140,6 +2140,67 @@ fn glossaries_in_letter_order_pass_makeindex_l() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A document that writes what the glossaries package writes for one entry
+/// used on page 1 (its `.aux` declarations, a style `main.<style>` and
+/// `main.glo`) and reads `main.gls` back. It needs no package, so it runs
+/// where the TeX Live has no glossaries (CI's image).
+fn gls_doc_by_hand(style: &str) -> String {
+    r#"\documentclass{article}
+\makeatletter
+\providecommand\@newglossary[4]{}
+\providecommand\@istfilename[1]{}
+\providecommand\@glsorder[1]{}
+\begin{document}
+\immediate\write\@auxout{\string\@newglossary{main}{glg}{gls}{glo}}
+\immediate\write\@auxout{\string\@istfilename{\jobname.STYLE}}
+\immediate\write\@auxout{\string\@glsorder{word}}
+\makeatother
+\newwrite\gls
+\immediate\openout\gls=\jobname.STYLE
+\immediate\write\gls{keyword "\string\\glossaryentry"}
+\immediate\closeout\gls
+\immediate\openout\gls=\jobname.glo
+\immediate\write\gls{\string\glossaryentry{TeX}{1}}
+\immediate\closeout\gls
+TeX.
+\InputIfFileExists{\jobname.gls}{}{No glossary yet.}
+\end{document}
+"#
+    .replace("STYLE", style)
+}
+
+/// makeglossaries' work done in-process on a document that needs no
+/// glossaries package ([`gls_doc_by_hand`]), with nothing on `PATH` but
+/// TeX Live's own directory: one run, the glossary made and typeset, then
+/// nothing more to run.
+#[test]
+fn a_glossary_is_made_without_the_package_installed() {
+    let Some(bin) = tex_bin() else {
+        eprintln!("skipped: no TeX Live");
+        return;
+    };
+    let path = bin.display().to_string();
+    let host = start_host_env("glshand", &[], &[("PATH", &path)]);
+    let d = scratch("glshand");
+    std::fs::write(d.join("main.tex"), gls_doc_by_hand("ist")).unwrap();
+    let mut c = Client::connect(&host.1).unwrap();
+    let cy = cycle(&mut c, &req(1, &d, "auto"));
+    let runs = cy.events("run");
+    assert_eq!(runs.len(), 1, "{cy:?}");
+    assert_eq!(runs[0].str_field("tool"), Some("makeglossaries"));
+    let dones = cy.events("done");
+    assert_eq!(dones[0].str_field("status"), Some("ok"), "{cy:?}");
+    assert_eq!(cy.dones.last().unwrap().str_field("cause"), Some("tools"));
+    assert_eq!(cy.dones.last().unwrap().str_field("status"), Some("ok"));
+    let gls = std::fs::read_to_string(d.join("out/main.gls")).unwrap();
+    assert!(gls.contains("\\item TeX, 1"), "{gls}");
+    let log = std::fs::read_to_string(d.join("out/main.log")).unwrap();
+    assert!(log.contains("main.gls"), "the glossary is read: {log}");
+    let cy = cycle(&mut c, &req(2, &d, "auto"));
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// glossaries' `xindy` option and glossaries-extra's `record` option
 /// (bib2gls) need programs FlashTeX does not run: the host says so once
 /// (`TOOL` `skip`), so a missing glossary is not silent.
@@ -2151,19 +2212,7 @@ fn xindy_and_bib2gls_glossaries_are_said_not_made() {
     }
     let host = start_host("glsx", &[]);
     let d = scratch("glsx");
-    std::fs::write(
-        d.join("main.tex"),
-        r"\documentclass{article}
-\usepackage[xindy]{glossaries}
-\makeglossaries
-\newglossaryentry{tex}{name=TeX,description={typesetting}}
-\begin{document}
-\gls{tex}.
-\printglossaries
-\end{document}
-",
-    )
-    .unwrap();
+    std::fs::write(d.join("main.tex"), gls_doc_by_hand("xdy")).unwrap();
     let mut c = Client::connect(&host.1).unwrap();
     let cy = cycle(&mut c, &req(1, &d, "auto"));
     assert!(cy.events("run").is_empty(), "{cy:?}");
