@@ -4,8 +4,9 @@
 //! compile when latexmk would run them, and folded into the incremental
 //! compile (DESIGN.md §4.4, §4.5, §5.5). bibtex and makeindex are the
 //! engine's own ports, run in-process (lane RUST-TOOLS: `crate::bibtex`,
-//! `crate::makeindex`), so they need no TeX Live and work from the bundle
-//! alone; biber is the user's TeX Live program.
+//! `crate::makeindex`), and so is makeglossaries' makeindex mode
+//! (`crate::makeglossaries`, #2704), so they need no TeX Live and work from
+//! the bundle alone; biber is the user's TeX Live program.
 //!
 //! **When (latexmk's rules, `latexmk.pl` 4.87 `rdb_set_latex_deps`,
 //! `parse_aux`, `parse_bcf`, `rdb_rerun_needed`).** After a compile:
@@ -26,10 +27,17 @@
 //!   `glossaries_latexmkrc`): for each `X.nls` the run read or looked for
 //!   whose `X.nlo` it wrote, `makeindex X.nlo -s nomencl.ist -o X.nls -t
 //!   X.nlg`; for each `X.gls` or `X.acr` whose `X.glo` or `X.acn` it wrote,
-//!   TeX Live's `makeglossaries X`, which makes every glossary the `.aux`
-//!   names (`\@newglossary`) with makeindex. makeglossaries puts what the
-//!   `.aux` says into a shell command, so it gets a rebuilt one, of checked
-//!   names only (`glossary_aux`); xindy's styles are programs, and refused.
+//!   `makeglossaries X`, which makes every glossary the `.aux` names
+//!   (`\@newglossary`) with makeindex: the engine's port of its makeindex
+//!   mode, `makeindex [-l] -s X.ist -t X.glg -o X.gls X.glo` for each
+//!   (`crate::makeglossaries`), or TeX Live's script with
+//!   `FLASHTEX_MAKEINDEX=external`. A glossary of another name the run read
+//!   or looked for (`\newglossary`, glossaries' `.ist` written) is
+//!   makeglossaries' too, where latexmk's rule covers the main glossary and
+//!   the acronyms only. makeglossaries puts what the `.aux` says into a
+//!   shell command, so it gets a rebuilt one, of checked names only
+//!   (`glossary_aux`); xindy's styles are programs, and refused. bib2gls
+//!   (glossaries-extra's `record`) is not run, only reported.
 //!
 //! A rule runs when its sources' state differs from the state of its last
 //! run (latexmk compares checksums the same way), or its output is missing
@@ -119,6 +127,9 @@ pub enum Tool {
     /// pythontex's `X.pytxcode`: never run (it executes the document's
     /// code, which restricted shell escape refuses too), only reported.
     Pythontex,
+    /// bib2gls on glossaries-extra's `\glsxtr@resource`: not run (a Java
+    /// program FlashTeX does not have), only reported.
+    Bib2gls,
 }
 
 impl Tool {
@@ -129,6 +140,7 @@ impl Tool {
             Tool::Makeindex | Tool::Nomencl => "makeindex",
             Tool::Makeglossaries => "makeglossaries",
             Tool::Pythontex => "pythontex",
+            Tool::Bib2gls => "bib2gls",
         }
     }
 
@@ -142,6 +154,7 @@ impl Tool {
             Tool::Nomencl => ("nls", "nlg"),
             Tool::Makeglossaries => ("gls", "glg"),
             Tool::Pythontex => ("pytxmcr", "plg"),
+            Tool::Bib2gls => ("glstex", "glg"),
         }
     }
 }
@@ -181,17 +194,20 @@ impl Programs {
             Tool::Biber => self.biber.as_ref(),
             Tool::Makeindex | Tool::Nomencl => self.makeindex.as_ref(),
             Tool::Makeglossaries => self.makeglossaries.as_ref(),
-            Tool::Pythontex => None,
+            Tool::Pythontex | Tool::Bib2gls => None,
         }
     }
 
-    /// Whether rules of `t` run in-process: makeindex (`crate::makeindex`)
-    /// and bibtex (`crate::bibtex`) unless `FLASHTEX_MAKEINDEX=external` or
+    /// Whether rules of `t` run in-process: makeindex (`crate::makeindex`),
+    /// makeglossaries (`crate::makeglossaries`, with that makeindex) and
+    /// bibtex (`crate::bibtex`) unless `FLASHTEX_MAKEINDEX=external` or
     /// `FLASHTEX_BIBTEX=external`, with or without a TeX Live.
     fn in_process(t: Tool) -> bool {
         match t {
             #[cfg(feature = "makeindex")]
-            Tool::Makeindex | Tool::Nomencl => crate::makeindex::in_process(),
+            Tool::Makeindex | Tool::Nomencl | Tool::Makeglossaries => {
+                crate::makeindex::in_process()
+            }
             #[cfg(feature = "bibtex")]
             Tool::Bibtex => crate::bibtex::in_process(),
             _ => false,
@@ -237,10 +253,10 @@ impl Programs {
                         "FLASHTEX_MAKEINDEX=external asks for TeX Live's makeindex"
                     }
                     Tool::Makeglossaries => {
-                        "makeglossaries is TeX Live's program (install TeX Live to \
-                         make glossaries with it)"
+                        "FLASHTEX_MAKEINDEX=external asks for TeX Live's makeglossaries"
                     }
                     Tool::Pythontex => PYTHONTEX_REFUSED,
+                    Tool::Bib2gls => BIB2GLS_REFUSED,
                 };
                 format!(
                     "{} is not available: no TeX Live is installed, and {why}",
@@ -313,6 +329,7 @@ impl RuleKey {
             Tool::Nomencl => "nlo",
             Tool::Makeglossaries => "glo",
             Tool::Pythontex => "pytxcode",
+            Tool::Bib2gls => "aux",
         };
         format!("{}.{ext}", self.base)
     }
@@ -668,6 +685,29 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
             glossary_bases.push(base.to_string());
         }
     }
+    // A glossary of another name (`\newglossary`): latexmk's rule knows the
+    // main glossary's and the acronyms' files only, makeglossaries makes
+    // every glossary the .aux declares. When the run wrote glossaries' style
+    // and looked for a declared glossary's output whose input it wrote,
+    // makeglossaries is due as well (a refused .aux is said, as above).
+    let aux = format!("{jobname}.aux");
+    let wrote = |ext: &str| written.contains(&format!("{jobname}.{ext}"));
+    if !glossary_bases.iter().any(|b| b == jobname)
+        && written.contains(&aux)
+        && (wrote("ist") || wrote("xdy"))
+    {
+        let due = match read(&out.join(&aux)).map(|a| glossary_aux(&a)) {
+            Some(Ok(g)) => g
+                .exts
+                .iter()
+                .any(|[_, o, i]| looked.contains(&format!("{jobname}.{o}")) && wrote(i)),
+            Some(Err(_)) => true,
+            None => false,
+        };
+        if due {
+            glossary_bases.push(jobname.to_string());
+        }
+    }
     for base in glossary_bases {
         if let Some(r) = glossaries_rule(root, &out, &base) {
             // A glossary whose files are nomencl's or makeindex's names
@@ -681,6 +721,29 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
                     && x.made.iter().any(|m| r.made.contains(m)))
             });
             rules.push(r);
+        }
+    }
+    // bib2gls (glossaries-extra's `record`): said, never run, when the run
+    // looked for what it makes (`\jobname.glstex`, `\jobname-1.glstex`...)
+    // and the .aux asks for it (`\glsxtr@resource`)
+    if written.contains(&aux) && looked.iter().any(|n| n.ends_with(".glstex")) {
+        if let Some(a) = read(&out.join(&aux)) {
+            let mut relevant = vec![];
+            for l in a.split_inclusive(|&c| c == b'\n') {
+                if l.windows(16).any(|w| w == b"\\glsxtr@resource") {
+                    relevant.extend_from_slice(l);
+                }
+            }
+            if !relevant.is_empty() {
+                let key = RuleKey {
+                    tool: Tool::Bib2gls,
+                    base: jobname.to_string(),
+                };
+                rules.push(Rule {
+                    refused: Some(BIB2GLS_REFUSED.to_string()),
+                    ..Rule::single(key, relevant, vec![])
+                });
+            }
         }
     }
     // pythontex: said, never run
@@ -1076,7 +1139,8 @@ impl Job {
         }
         self.snap.rules.iter().any(|r| {
             let (state, missing) = self.state(r);
-            missing.is_empty()
+            r.refused.is_none()
+                && missing.is_empty()
                 && self.cfg.programs.runner(r.key.tool).is_some()
                 && self.reason(r, state).is_some()
         })
@@ -1234,7 +1298,7 @@ impl Job {
             Tool::Makeindex | Tool::Nomencl => {
                 cmd.args(makeindex_args(r.key.tool, base));
             }
-            Tool::Pythontex => {} // never run (`PYTHONTEX_REFUSED`)
+            Tool::Pythontex | Tool::Bib2gls => {} // never run (`PYTHONTEX_REFUSED`)
             Tool::Makeglossaries => {
                 // as latexmk's glossaries_latexmkrc runs it, in the
                 // directory of the .aux; a style in the project is found
@@ -1311,9 +1375,11 @@ impl Job {
         let diags = match r.key.tool {
             Tool::Bibtex => bibtex_messages(&log_text),
             Tool::Biber => biber_messages(&log_text),
-            Tool::Makeindex | Tool::Nomencl | Tool::Makeglossaries | Tool::Pythontex => {
-                makeindex_messages(&log_text)
-            }
+            Tool::Makeindex
+            | Tool::Nomencl
+            | Tool::Makeglossaries
+            | Tool::Pythontex
+            | Tool::Bib2gls => makeindex_messages(&log_text),
         };
         let (mut warnings, mut errors) = (0, 0);
         for d in &diags {
@@ -1494,33 +1560,31 @@ impl Job {
                     .map(String::into_bytes)
                     .collect();
                 // One buffer for both streams, as the program's share one file.
-                let term = std::cell::RefCell::new(Vec::new());
-                struct Shared<'a>(&'a std::cell::RefCell<Vec<u8>>);
-                impl std::io::Write for Shared<'_> {
-                    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-                        self.0.borrow_mut().extend_from_slice(b);
-                        Ok(b.len())
-                    }
-                    fn flush(&mut self) -> std::io::Result<()> {
-                        Ok(())
-                    }
-                }
-                let (mut o, mut e) = (Shared(&term), Shared(&term));
-                let mut host = crate::makeindex::EngineHost {
-                    cwd: Some(scratch.to_path_buf()),
-                    stdout: &mut o,
-                    stderr: &mut e,
-                    stdin: Some(vec![]),
-                };
-                let status = flashtex_makeindex::run(&args, &mut host);
+                let mut term = vec![];
+                let status = crate::makeindex::run_captured(Some(scratch), &args, &mut term);
                 let result = match status {
                     flashtex_makeindex::LOOPS_FOREVER => Ok(None),
                     s if s < 0 => Ok(Some(-1)),
                     s => Ok(Some(s)),
                 };
-                drop(host);
-                let terminal = String::from_utf8_lossy(&term.borrow()).into_owned();
-                (result, terminal)
+                (result, String::from_utf8_lossy(&term).into_owned())
+            }
+            #[cfg(feature = "makeindex")]
+            Tool::Makeglossaries => {
+                // `makeglossaries X` in the directory of the .aux, as
+                // latexmk's glossaries_latexmkrc runs it (`-d DIR X`), on
+                // the rebuilt .aux, each glossary's input and the style
+                let mut host = crate::makeglossaries::DirHost {
+                    dir: Some(scratch.to_path_buf()),
+                };
+                let (status, term) =
+                    crate::makeglossaries::run(std::slice::from_ref(base), &mut host);
+                let result = match status {
+                    crate::makeglossaries::LOOPS_FOREVER => Ok(None),
+                    s if s < 0 => Ok(Some(-1)),
+                    s => Ok(Some(s)),
+                };
+                (result, String::from_utf8_lossy(&term).into_owned())
             }
             #[cfg(feature = "bibtex")]
             Tool::Bibtex => {
@@ -1557,8 +1621,14 @@ const PYTHONTEX_REFUSED: &str = "FlashTeX does not run pythontex: it executes th
      document's Python code, which pdflatex's restricted shell escape refuses as well, \
      so the pythontex output stays missing (??)";
 
-/// Why a glossary made with xindy is not (a `TOOL` `skip`).
-const XINDY_REFUSED: &str = "FlashTeX does not run xindy for a glossary: its style file, \
+/// Why bib2gls is not run (a `TOOL` `skip`).
+const BIB2GLS_REFUSED: &str = "FlashTeX does not run bib2gls (glossaries-extra's `record` \
+     option), a Java program, so the glossaries it would make stay empty (without \
+     `record`, \\makeglossaries' glossaries are made)";
+
+/// Why a glossary made with xindy is not (a `TOOL` `skip`; the Unicode
+/// host's too).
+pub const XINDY_REFUSED: &str = "FlashTeX does not run xindy for a glossary: its style file, \
      which the document writes, is a program, and pdflatex's restricted shell escape \
      does not allow xindy either (without the package's xindy option, makeindex makes \
      the glossary)";

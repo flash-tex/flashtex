@@ -257,6 +257,36 @@ pub fn run_in_process_memo(args: &[Vec<u8>]) -> (i32, Option<crate::system::Tool
     (status, t)
 }
 
+/// Run makeindex with `cwd` as its directory (`None`: the process's), its
+/// standard output and error both into `term`, as a child whose two streams
+/// share one file (`2>&1`), and standard input empty: the port's status
+/// ([`flashtex_makeindex::run`]). The host's external tools run it so
+/// (`host::external`, `crate::makeglossaries`).
+pub fn run_captured(cwd: Option<&Path>, args: &[Vec<u8>], term: &mut Vec<u8>) -> i32 {
+    let shared = std::cell::RefCell::new(std::mem::take(term));
+    struct Shared<'a>(&'a std::cell::RefCell<Vec<u8>>);
+    impl Write for Shared<'_> {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let (mut o, mut e) = (Shared(&shared), Shared(&shared));
+    let mut host = EngineHost {
+        cwd: cwd.map(Path::to_path_buf),
+        stdout: &mut o,
+        stderr: &mut e,
+        stdin: Some(vec![]),
+    };
+    let status = flashtex_makeindex::run(args, &mut host);
+    drop(host);
+    *term = shared.into_inner();
+    status
+}
+
 /// Run makeindex on the process's streams and working directory, as the
 /// child of `\write18` would run: its exit status, or -1 where the C
 /// program would have been killed or never ended (what the shell route
