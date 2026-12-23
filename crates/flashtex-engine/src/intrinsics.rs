@@ -207,12 +207,10 @@ const S_REC_INPUT: usize = 25;
 const S_REC_PARAM: usize = 26;
 const S_REC_SAVE: usize = 27;
 const S_REC_PEAK_LEVEL: usize = 28;
-// (`dyn_used` at the call: the main memory it takes, #2309)
-const S_REC_DYN: usize = 29;
 /// For the convergence test (`crate::incr`): the slot being recorded,
 /// and the scratch a recording sets at its start.
 pub(crate) const REC_SLOT: usize = S_REC_SLOT;
-pub(crate) const REC_SCRATCH: (usize, usize) = (S_REC_BASE, S_REC_DYN);
+pub(crate) const REC_SCRATCH: (usize, usize) = (S_REC_BASE, S_REC_PEAK_LEVEL);
 /// The stack high-water shadows a recording lowered when it was fed
 /// (`crate::stackpeak`), and its levels then: scratch like the above.
 const S_PK_SAVED: usize = 34; // five
@@ -274,8 +272,6 @@ const F_ROOM_PARAM: usize = 24;
 /// The stack peaks the recorded run reached, relative to where it was fed
 /// (five fields, 25..29, `crate::stackpeak`).
 const F_PEAK: usize = 25;
-// The main memory the call takes (#2309, `crate::capacity::Need::mem`).
-const F_NEED_MEM: usize = 30;
 
 const SEEN_DEP: i32 = 1;
 const SEEN_WRITTEN: i32 = 2;
@@ -1185,8 +1181,7 @@ impl Globals {
         self.set_st(S_REC_PEAK_LEVEL, -1);
         // (the markers `cap_need` reads at the end; their places follow from
         // the pointers just kept)
-        let probe = self.cap_probe();
-        self.set_st(S_REC_DYN, probe.dyn0());
+        self.cap_probe();
         self.set_st(S_REC_VERIFY, verify as i32);
         self.set_st(S_REC_CATCODES, 0);
         let len = self.log_len();
@@ -1626,7 +1621,6 @@ impl Globals {
             self.st(S_REC_FIRST),
             self.st(S_REC_POOL_PTR),
             self.st(S_REC_STR_PTR),
-            self.st(S_REC_DYN),
         );
         let Some(need) = self.cap_need(&probe) else {
             return self.rec_abort(Why::Room);
@@ -1719,7 +1713,6 @@ impl Globals {
         self.set_sf(slot, F_NEED_BUF, need.buf);
         self.set_sf(slot, F_NEED_POOL, need.pool);
         self.set_sf(slot, F_NEED_STR, need.strings);
-        self.set_sf(slot, F_NEED_MEM, need.mem);
         self.set_sf(slot, F_ROOM_LEVEL, self.st(S_REC_PEAK_LEVEL));
         let ops = self.sf(slot, F_NOPS);
         self.set_sf(
@@ -1757,7 +1750,6 @@ impl Globals {
                 buf: self.sf(slot, F_NEED_BUF),
                 pool: self.sf(slot, F_NEED_POOL),
                 strings: self.sf(slot, F_NEED_STR),
-                mem: self.sf(slot, F_NEED_MEM),
             })
     }
 

@@ -166,7 +166,7 @@ offer, with no hashes, so it cannot collide (D8's lesson).
 | K5 | the fonts and the hyphenation exceptions | two **version words** in the word space, `bm_font_version` and `bm_hyph_version`. Each gets a fresh, never-reused number at every `\fontdimen` assignment, every `\fontdimen` read that adds parameters to the last font loaded (tex.web §580: `\dimen0=\fontdimen30\f` grows `\f` as an assignment would; lane AUDIT-WRITES), `\hyphenchar`, `\skewchar`, pdfTeX font-code (`\efcode`, `\lpcode`, `\rpcode`, ...), `\pdfcopyfont`/`\letterspacefont` and `\hyphenation`. A restore takes them back with the arrays they describe, and since a number is never reused, a version names exactly one state. A font made (`read_font_info`, pdfTeX's expanded, letter-spaced and copied fonts) at a number where this thread made another font before (another timeline: an edit's restore took that one away) is a change too, named by the number and by what the font is; the first font at each number is not (and stays the first), so a cold run's font loads cost no hits (lane AUDIT-SPANS, #2219; test `a_call_measuring_a_font_loaded_at_another_fonts_number`). **What a font is** is an exact key, compared in full and interned as the versions are, never a hash (`bm_font_key`, lane F-FONTKEY): its name and area by their characters; every entry the font arrays hold for it as its maker left it (sizes, check sum, the `\hyphenchar` and `\skewchar` a load takes from the defaults, boundary characters, the bases as places in `font_info`, pdfTeX's type and expansion entries, a virtual font's local fonts); and every word of `font_info` made for it, which for a font read or copied is all of it, the ligature and kerning program, the kerns and the extensible recipes included (neither a name nor a check sum pins those: test `a_call_kerning_in_a_copy_of_a_font_that_differs_only_in_its_kerns`), and for an expanded font its widths, italic corrections and kerns (the rest is its parent's, named by its place). **Linking an expanded font into a font's list** (`get_expand_font`, when the list has no font of that ratio) is a change too, named by the two fonts and the ratio: `load_expand_font` may find the font another font of the same name and size made (a font and its `\pdfcopyfont` copy) and hand it over, back link and code tables, with no font made. A recording that links one is abandoned (`FontLinks`): the links are no operation a replay makes (lane F-FONTKEY; test `a_call_that_takes_over_another_fonts_expanded_fonts`) |
 | K7 | names `\ifcsname` looked up and did not find; box registers read while void | each is still absent or undefined, and still void |
 | K6 | the context | `\globaldefs = 0`, no pending `\afterassignment`, `error_count = 0` for a call that ends a paragraph and for any recording (§17), the mode, `interaction`, and pdfTeX's number of color stacks (`colorstackused`: `\pdfcolorstack <n>` checks `n` against it, and a restore can take a stack away), and `font_ptr`. Tracing parameters are in K2, and a recording that printed anything is abandoned (§4.1). `font_ptr`: pdfTeX makes an expanded font when a line first needs its ratio (`auto_expand_font`), with no control sequence for K3 to see, so a call recorded after another paragraph made those fonts would otherwise replay after a restore took them away, skipping the fonts the normal path makes there (lane AUDIT-VF; test `a_call_that_makes_expanded_fonts_after_their_maker_is_gone`; an offer also needs at least the recording's `font_ptr`, `Entry::font_ptr`) |
-| K8 | room in main memory (#2309) | **not keyed, bounded**: the free lists are in no key, so an offer needs the room the call's normal path could take, `Need::mem` ("Room in main memory" below). A later `main memory size` is kept by running again without replays when a run that replayed stops with it or ends within an eighth of main memory's end. **Known divergence** (the Commander's ruling, §21): a drift over `mem_max/8` while the replaying run stays below 7/8 is not caught ([#2532](https://github.com/flash-tex/flashtex/issues/2532)) |
+| K8 | room in main memory (#2309) | **not keyed, checked at the run's end**: the free lists are in no key, and no entry bounds a call's main memory ("Room in main memory" below). A `main memory size` is kept by running again without replays when a run that replayed stops with it or ends within an eighth of main memory's end. **Known divergence** (the Commander's ruling, §21): a drift over `mem_max/8` while the replaying run stays below 7/8 is not caught ([#2532](https://github.com/flash-tex/flashtex/issues/2532)) |
 
 **Box registers** are not in the key. A box register the recording reads must be one of two kinds:
 - one it wrote first;
@@ -205,21 +205,16 @@ recording that wrote an array's last place, or came within that slack of the poo
 table's top, is abandoned. D9 does the same, and also keeps #2265's bounds on the stacks.
 
 **Room in main memory** (#2309, the Commander's ruling there). A replay builds none of the call's
-nodes and scans none of its tokens, so a call recorded with room to spare would replay where its
-normal path stops with `main memory size`. What the normal path needs depends on the free lists,
-which no key holds, so an entry keeps a bound that holds whatever they are (`Need::mem`):
-- the most one-word nodes the call has in use at once above its start, the peak of `dyn_used`
-  (`get_avail` takes the call's own freed words again first);
-- twice the words `get_node` gave it, plus its largest node. `get_node` grows `lo_mem_max` by 1000
-  words only when no free run holds the node, and every word of a grown block but a remainder
-  smaller than that node has been given out since;
-- a 128th of the second and 4096 words on top.
+nodes and scans none of its tokens, so a call recorded with room to spare could replay where its
+normal path stops with `main memory size`. No entry bounds the call's main memory: what the normal
+path needs depends on the free lists, which no key holds, and a bound that holds whatever they are
+needs counts kept at every allocation (`get_avail`, `get_node`), which every compile would pay for,
+replaying or not (#2502's first piece, dropped). The run is checked instead, once, at its end
+(§21): where the normal path would have stopped at a replayed call, `hi_mem_min - lo_mem_max` there
+was less than the call takes, and that room only shrinks, so the run ends with less. A call that
+takes less than an eighth of main memory is caught that way; a larger one is part of §21's residual.
 
-changes/boxmemo.ch keeps the three counts (`cap_dyn_peak`, `cap_var`, `cap_var_max`). An offer
-replays only where `hi_mem_min - lo_mem_max` is at least the bound. Then the normal path cannot
-stop there, so leaving it out is exact. D9 keeps the same bound in its slot.
-
-This does not make a *later* `main memory size` fire where pdfTeX's does: the normal path grows
+A *later* `main memory size` does not fire where pdfTeX's does either: the normal path grows
 `lo_mem_max` (or lowers `hi_mem_min`) for good and a replay does not, in verify mode too. The
 ruling's second half covers that: a run that replayed anything and then stops with `main memory
 size` is thrown away and made again without replays, so that this overflow only ever reaches the
@@ -1837,8 +1832,9 @@ identifier's name is always kept. Test: `tests/host_incremental.rs`
 
 ## 21. Revision 11: main memory near its end (#2309's ruling, lane DRAFTS-BM1, 2026-11-15)
 
-§3's "Room in main memory" keeps a call's own overflow
-(piece 1) and a later overflow of a run that replayed (piece 2). Neither catches a document that
+§3's "Room in main memory" keeps a later overflow of a run that replayed (piece 2). #2502's piece 1,
+a bound on each call's own main memory, is not built: its counts sat on every allocation, and this
+section's end check covers a call smaller than an eighth of main memory. Piece 2 does not catch a document that
 pdfTeX stops on with `main memory size` while a run with replays fits: a replay does not grow
 `lo_mem_max` or lower `hi_mem_min` as the call's normal path does, so the replaying run uses less
 of main memory and nothing overflows. The Commander's ruling on #2309 (2026-11-15) rejected

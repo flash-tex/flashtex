@@ -2061,11 +2061,11 @@ fn a_replay_keeps_main_memorys_overflow() {
     // (#2309) a replay builds none of the call's nodes: a call that makes a
     // box of 20,000 kerns (40,000 words), recorded with room to spare, was
     // replayed where about 18,000 words are left and its normal path stops
-    // with `main memory size` (on main: `[survived]`, exit 0). `\box1`
-    // takes up the words the first calls freed
-    // (the offer's own test, without the rule that would then start the run
-    // over because calls were replayed before: `src/capacity.rs`)
-    ENV.with(|e| e.borrow_mut().push(("FLASHTEX_MEM_RERUN", "0")));
+    // with `main memory size` (before #2309: `[survived]`, exit 0). `\box1`
+    // takes up the words the first calls freed. No entry bounds a call's
+    // main memory (`src/capacity.rs`): the replaying run ends with less
+    // than an eighth of main memory left, so it is made again without
+    // replays, once, and the log is the normal path's
     let src = common::memory_case(
         "measure",
         "\\def\\kloop{\\ifnum\\count3<20000 \\advance\\count3 1 \\kern0.1pt \\expandafter\\kloop\\fi}\n\
@@ -2075,10 +2075,19 @@ fn a_replay_keeps_main_memorys_overflow() {
     );
     let d = scratch("capacity-mem");
     std::fs::write(d.join("t.tex"), &src).unwrap();
-    let off = run(&d, "off", "measure");
+    let off = run_spans(&d, "off", "measure", "");
     assert!(off.log.contains(common::MEMORY_FULL), "{}", off.log);
-    let s = check("capacity-mem", &src);
-    assert!(stat(&s, "hits") >= 2, "{s}");
+    assert!(!off.err.contains(common::MEMORY_AGAIN), "{}", off.err);
+    let on = run_spans(&d, "on", "measure", "");
+    assert_eq!(off.log, on.log, "capacity-mem: on differs");
+    assert_eq!(off.code, on.code, "{}", on.err);
+    // made again once, by the end check: the replay did not overflow
+    let again = on.err.matches(common::MEMORY_AGAIN).count();
+    assert_eq!(again, 1, "{}", on.err);
+    assert!(on.err.contains(common::MEMORY_NEARLY), "{}", on.err);
+    assert!(!on.err.contains(common::MEMORY_RAN_OUT), "{}", on.err);
+    let verify = run_spans(&d, "verify", "measure", "");
+    assert_eq!(off.log, verify.log, "capacity-mem: verify differs");
 }
 
 #[test]
@@ -2099,12 +2108,17 @@ fn a_run_that_replayed_and_runs_out_of_main_memory_is_made_again() {
     );
     let d = scratch("memory-drift");
     std::fs::write(d.join("t.tex"), &src).unwrap();
-    let off = run(&d, "off", "measure");
+    let off = run_spans(&d, "off", "measure", "");
     assert!(off.log.contains(common::MEMORY_FULL), "{}", off.log);
     assert!(!off.err.contains(common::MEMORY_AGAIN), "{}", off.err);
-    let on = run(&d, "on", "measure");
+    let on = run_spans(&d, "on", "measure", "");
     assert_eq!(off.log, on.log, "log with BOX-MEMO on differs");
-    assert!(on.err.contains(common::MEMORY_AGAIN), "{}", on.err);
+    // once: the run made again has no replays, so it is not made a third
+    // time, and its overflow is reported once
+    let again = on.err.matches(common::MEMORY_AGAIN).count();
+    assert_eq!(again, 1, "{}", on.err);
+    let full = on.log.matches(common::MEMORY_FULL).count();
+    assert_eq!(full, 1, "{}", on.log);
     // the second piece fired (the replaying run overflowed), not the third
     assert!(on.err.contains(common::MEMORY_RAN_OUT), "{}", on.err);
     assert!(!on.err.contains(common::MEMORY_NEARLY), "{}", on.err);
@@ -2130,15 +2144,20 @@ fn a_run_that_replayed_and_ends_near_main_memorys_end_is_made_again() {
     );
     let d = scratch("memory-near");
     std::fs::write(d.join("t.tex"), &src).unwrap();
-    let off = run(&d, "off", "measure");
+    let off = run_spans(&d, "off", "measure", "");
     assert!(off.log.contains(common::MEMORY_FULL), "{}", off.log);
     assert!(!off.log.contains("[survived]"), "{}", off.log);
     assert_eq!(off.code, Some(1), "{}", off.err);
     assert!(!off.err.contains(common::MEMORY_AGAIN), "{}", off.err);
-    let on = run(&d, "on", "measure");
+    let on = run_spans(&d, "on", "measure", "");
     assert_eq!(off.log, on.log, "log with BOX-MEMO on differs");
     assert_eq!(on.code, Some(1), "{}", on.err);
-    assert!(on.err.contains(common::MEMORY_AGAIN), "{}", on.err);
+    // once: the run made again has no replays, so it is not made a third
+    // time, and its overflow is reported once
+    let again = on.err.matches(common::MEMORY_AGAIN).count();
+    assert_eq!(again, 1, "{}", on.err);
+    let full = on.log.matches(common::MEMORY_FULL).count();
+    assert_eq!(full, 1, "{}", on.log);
     // the third piece fired (the replaying run survived), not the second
     assert!(on.err.contains(common::MEMORY_NEARLY), "{}", on.err);
     assert!(!on.err.contains(common::MEMORY_RAN_OUT), "{}", on.err);

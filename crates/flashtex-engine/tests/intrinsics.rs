@@ -668,10 +668,10 @@ fn a_replay_keeps_main_memorys_overflow() {
     // `\pdfstrcmp` argument is 30,000 tokens long (`\romannumeral`'s `m`s,
     // in a list and in the list `\pdfstrcmp` scans them into), recorded
     // with room to spare, was replayed where about 18,000 words are left
-    // and its normal path stops with `main memory size`
-    // (the offer's own test, without the rule that would then start the run
-    // over because calls were replayed before: `src/capacity.rs`)
-    ENV.with(|e| e.borrow_mut().push(("FLASHTEX_MEM_RERUN", "0")));
+    // and its normal path stops with `main memory size`. No slot bounds a
+    // call's main memory (`src/capacity.rs`): the replaying run ends with
+    // less than an eighth of main memory left, so it is made again without
+    // replays, once, and the log is the normal path's
     let src = common::memory_case(
         "hook",
         "\\def\\hook{\\begingroup\\global\\count2=1 \\ifnum\\pdfstrcmp{\\romannumeral30000000}{}=0 \\fi\\endgroup}",
@@ -682,8 +682,16 @@ fn a_replay_keeps_main_memorys_overflow() {
     std::fs::write(d.join("t.tex"), &src).unwrap();
     let off = run(&d, "off", "hook");
     assert!(off.log.contains(common::MEMORY_FULL), "{}", off.log);
-    let s = check("capacity-mem", &src);
-    assert!(stat(&s, "replays") >= 2, "{s}");
+    assert!(!off.err.contains(common::MEMORY_AGAIN), "{}", off.err);
+    let on = run(&d, "on", "hook");
+    assert_eq!(off.log, on.log, "capacity-mem: on differs");
+    // made again once, by the end check: the replay did not overflow
+    let again = on.err.matches(common::MEMORY_AGAIN).count();
+    assert_eq!(again, 1, "{}", on.err);
+    assert!(on.err.contains(common::MEMORY_NEARLY), "{}", on.err);
+    assert!(!on.err.contains(common::MEMORY_RAN_OUT), "{}", on.err);
+    let verify = run(&d, "verify", "hook");
+    assert_eq!(off.log, verify.log, "capacity-mem: verify differs");
 }
 
 #[test]
@@ -712,7 +720,12 @@ fn a_run_that_replayed_and_runs_out_of_main_memory_is_made_again() {
     assert!(!off.err.contains(common::MEMORY_AGAIN), "{}", off.err);
     let on = run(&d, "on", "hook");
     assert_eq!(off.log, on.log, "log with intrinsics on differs");
-    assert!(on.err.contains(common::MEMORY_AGAIN), "{}", on.err);
+    // once: the run made again has no replays, so it is not made a third
+    // time, and its overflow is reported once
+    let again = on.err.matches(common::MEMORY_AGAIN).count();
+    assert_eq!(again, 1, "{}", on.err);
+    let full = on.log.matches(common::MEMORY_FULL).count();
+    assert_eq!(full, 1, "{}", on.log);
     // the second piece fired (the replaying run overflowed), not the third
     assert!(on.err.contains(common::MEMORY_RAN_OUT), "{}", on.err);
     assert!(!on.err.contains(common::MEMORY_NEARLY), "{}", on.err);
@@ -767,7 +780,12 @@ fn a_run_that_replayed_and_ends_near_main_memorys_end_is_made_again() {
     assert!(!off.err.contains(common::MEMORY_AGAIN), "{}", off.err);
     let on = run(&d, "on", "hook");
     assert_eq!(off.log, on.log, "log with intrinsics on differs");
-    assert!(on.err.contains(common::MEMORY_AGAIN), "{}", on.err);
+    // once: the run made again has no replays, so it is not made a third
+    // time, and its overflow is reported once
+    let again = on.err.matches(common::MEMORY_AGAIN).count();
+    assert_eq!(again, 1, "{}", on.err);
+    let full = on.log.matches(common::MEMORY_FULL).count();
+    assert_eq!(full, 1, "{}", on.log);
     // the third piece fired (the replaying run survived), not the second
     assert!(on.err.contains(common::MEMORY_NEARLY), "{}", on.err);
     assert!(!on.err.contains(common::MEMORY_RAN_OUT), "{}", on.err);
