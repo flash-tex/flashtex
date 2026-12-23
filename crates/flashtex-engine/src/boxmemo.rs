@@ -2150,6 +2150,11 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                 }
             }
         }
+        // (a span's log, kept as long as its entry: without the room made
+        // for every operation of the log, §19.17. A log of 10^4 to 10^5
+        // operations replays a tenth of them or less; on a TikZ document
+        // edited inside a picture that room was half the heap, 146 MB)
+        out.shrink_to_fit();
     }
     out
 }
@@ -8644,6 +8649,19 @@ mod tests {
         }
         // (both kinds of group are common among them)
         assert!(folded > 2_000 && kept > 2_000, "{folded} {kept}");
+    }
+
+    #[test]
+    fn a_spans_compressed_log_keeps_no_room_for_what_it_left_out() {
+        // (§19.17) a group of 1 000 local assignments folds to nothing; the
+        // global one after it stays
+        let mut ops = vec![Op::Begin(1)];
+        ops.extend((0..1_000).map(|i| def(i % 7 + 1, 1, 0)));
+        ops.push(Op::End);
+        ops.push(def(9, 1, 2));
+        let out = compress_groups_with(&ops, true);
+        assert_eq!(out, vec![def(9, 1, 2)]);
+        assert_eq!(out.capacity(), out.len());
     }
 
     #[test]
