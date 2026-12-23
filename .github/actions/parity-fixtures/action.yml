@@ -37,7 +37,7 @@ runs:
       run: |
         set -euo pipefail
         if [ ! -x /Library/TeX/texbin/pdftex ] && [ "$(uname -s)" = Darwin ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
-          brew install --cask mactex-no-gui >/dev/null
+          scripts/ci/install-mactex.sh
         fi
         if [ -x /Library/TeX/texbin/pdftex ]; then
           echo /Library/TeX/texbin >> "$GITHUB_PATH"

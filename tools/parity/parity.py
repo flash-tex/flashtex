@@ -1852,6 +1852,8 @@ def main(argv=None):
         pt = r.get("pt") or {}
         ptxt = " ".join(f"{k}={PT_MARK[pt.get(k)]}" for k in PT_TIERS) if pt else ""
         log(f"[{done[0]}/{len(jobs)}] {t}/{d['id']}: {ptxt} {lvl} ({r.get('seconds', '?')} s)")
+        if pt and False in (pt.get("P-T1"), pt.get("P-T2")):
+            log(f"    {t}/{d['id']}: {pt_where(pt)}")  # (a run whose level holds prints no other trace of it)
 
     died = run_jobs(jobs, cfg, args.jobs, report, initargs=(args.shell_escape_flag, max_log, args.pt1_timeout, kpse, True,
                                                              not args.no_halt_on_error),
