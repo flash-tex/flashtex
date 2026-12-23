@@ -7709,6 +7709,11 @@ fn spans_into_a_tools_output_do_not_move() {
     if let Err(e) = edit_fuzz::replay_interleaved_in_place(&PdftexFuzz, &src, "main.tex", steps) {
         panic!("{e}");
     }
+    // and with an output directory of its own, where the `.ind` then is
+    // (#2796)
+    if let Err(e) = edit_fuzz::replay_interleaved(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
 }
 
 /// The output directory the project's own (the `.aux` and `.toc` beside

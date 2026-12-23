@@ -21,7 +21,9 @@
 //!   and the `.bst` of `\bibstyle`. Only the lines bibtex reads
 //!   (`\citation`, `\bibdata`, `\bibstyle`, `\@input`) count: bibtex ignores
 //!   the rest, so its `.bbl` is a function of them and of the files.
-//! * **makeindex** for each `.idx` the run wrote: `makeindex -o X.ind X.idx`.
+//! * **makeindex** for each `.idx` the run wrote: `makeindex -o X.ind X.idx`,
+//!   unless the document made and read that index itself (imakeidx's
+//!   `\write18`, [`made_by_the_run`]).
 //! * **nomencl and glossaries**, as the custom rules latexmk ships for them
 //!   (TeX Live 2026 `example_rcfiles/nomenclature_latexmkrc`,
 //!   `glossaries_latexmkrc`): for each `X.nls` the run read or looked for
@@ -646,6 +648,42 @@ pub fn bcf_sources(d: &[u8], confined: bool) -> Vec<String> {
     v
 }
 
+/// Whether the run's own `\write18{makeindex ...}` (imakeidx's at
+/// `\printindex`) made the `X.ind` that is in `out` from the `X.idx` the
+/// run left there, `idx`, and the run read it. The index it typeset is then
+/// current and has the options the document gave (a style, `-r`), and the
+/// rule is not due. latexmk ends with that `.ind` too: it runs its own
+/// makeindex, without those options, and then the document, whose
+/// `\write18` makes it again. Here the rule would find the file is not what
+/// it made, and run every round.
+fn made_by_the_run(j: &ReadLog, out: &Path, base: &str, idx: &[u8]) -> bool {
+    let key = |ext: &str| {
+        let p = out.join(format!("{base}.{ext}"));
+        crate::system::file_key(&p.to_string_lossy())
+    };
+    let (idx_key, ind_key, idx) = (key("idx"), key("ind"), Some(hash128(idx)));
+    let named = |p: &str, k: &str| crate::system::file_key(p) == k;
+    crate::system::external_effects()
+        .iter()
+        .rev()
+        .filter_map(|e| e.memo.as_ref())
+        .find(|m| m.writes.iter().any(|(p, _)| named(p, &ind_key)))
+        .is_some_and(|m| {
+            m.status == 0
+                && m.reads.iter().any(|(p, h)| *h == idx && named(p, &idx_key))
+                && m.writes.iter().any(|(p, h)| {
+                    named(p, &ind_key)
+                        && h.is_some()
+                        && *h == crate::system::disk_hash(p)
+                        && j.files.iter().any(|f| {
+                            f.closed_at.is_none()
+                                && (Some(f.hash) == *h || f.seen == *h)
+                                && named(&f.path, &ind_key)
+                        })
+                })
+        })
+}
+
 /// What the tools may need after a compile of `jobname` whose output
 /// directory is `out` (relative paths are the project's), from the run's
 /// journal: the files it wrote and the `.bbl` files it read or looked for.
@@ -739,6 +777,9 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
             continue;
         };
         if let Some(d) = read(&out.join(w)) {
+            if made_by_the_run(j, &out, base, &d) {
+                continue;
+            }
             let key = RuleKey {
                 tool: Tool::Makeindex,
                 base: base.to_string(),
