@@ -3954,6 +3954,70 @@ fn a_kept_page_turns_with_the_pdfpagesattr_set_at_the_end() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// An edit that converges before the last page, in a document whose
+/// `\pdfpagesattr` is set at its end: the page made again is shipped without
+/// that `/Rotate` and must show it like the kept pages (#2473).
+#[test]
+fn a_page_made_again_turns_with_the_pdfpagesattr_set_at_the_end() {
+    use flashtex_display_list::page::flags;
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-pagesattr2");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let text = article(8).replacen(
+        "\\begin{document}",
+        "\\AtEndDocument{\\clearpage\\global\\pdfpagesattr{/Rotate 90}}\n\\begin{document}",
+        1,
+    );
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let host = start_host("pa2");
+    let scratch = start_host("pa2s");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let mut id = 0;
+    for _ in 0..4 {
+        id += 1;
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    let at = text.find("\\frac{a}{b}$ ").unwrap() + "\\frac{a}{b}$ ".len();
+    for (k, (delete, insert, what)) in [(0, "x", "a letter"), (1, "", "its revert")]
+        .into_iter()
+        .enumerate()
+    {
+        id += 1;
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.edits = vec![Edit {
+            path: "main.tex".into(),
+            offset: at as u64,
+            delete,
+            insert: insert.into(),
+        }];
+        let o = compile(&mut c, &mut view, &r);
+        let pages = o.done.int_field("pages").unwrap_or(0);
+        assert!(
+            o.done.int_field("converged_at").is_some_and(|p| p < pages),
+            "{what}: no convergence before the last page: {}",
+            o.done
+        );
+        assert!(!o.order.is_empty(), "{what}: no page was sent");
+        for (i, p) in &view.pages {
+            assert_eq!(flags::quarter_turns(p.flags), 1, "{what}: page {i}");
+        }
+        let (p2, o2) = snapshot(&base, &proj, &out, &format!("pa{k}"));
+        compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", what);
+    }
+    let _ = c.bye();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// Protocol §5.2's `group`: graphicx gives every included PDF a
 /// transparency group through `\pdfximage attr{/Group ...}`, which the
 /// preview paints as a layer; a bare `\pdfximage` has none. pdfTeX frees

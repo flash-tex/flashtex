@@ -2403,6 +2403,7 @@ impl Globals {
         Memo {
             digest: job.digest,
             rotate_inherited: job.rotate_inherited,
+            turn: job.frame.flags & flags::ROTATE_MASK,
             queries: Arc::new(queries),
             image_keys: Arc::new(image_keys),
             reads: out.reads,
@@ -2600,6 +2601,9 @@ struct Memo {
     /// the root `/Pages` node, which pdfTeX writes from `\pdfpagesattr` at
     /// the end of the document (`Globals::dl_pages_tree`).
     rotate_inherited: bool,
+    /// Of a page: the turn its body carries (`flags::ROTATE_MASK`), here so
+    /// that `dl_pages_tree` need not unpack every page to read it.
+    turn: u32,
     emitted: Emitted,
 }
 
@@ -3351,17 +3355,16 @@ impl Globals {
                 let Some(m) = st.memo.get_mut(&(false, i)) else {
                     continue;
                 };
-                if !m.rotate_inherited || waiting.contains(&i) {
+                if !m.rotate_inherited || m.turn == want || waiting.contains(&i) {
                     continue;
                 }
+                // (unpacked, if the host packed it, only where it turns)
                 let plain = m.emitted.body.bytes();
                 let Some(f) = plain.get(4..8) else {
                     continue;
                 };
                 let had = u32::from_le_bytes([f[0], f[1], f[2], f[3]]);
-                if had & flags::ROTATE_MASK == want {
-                    continue;
-                }
+                m.turn = want;
                 let mut body = plain.to_vec();
                 let now = (had & !flags::ROTATE_MASK) | want;
                 body[4..8].copy_from_slice(&now.to_le_bytes());
