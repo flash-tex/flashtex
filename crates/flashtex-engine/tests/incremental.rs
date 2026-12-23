@@ -1890,10 +1890,31 @@ fn interleaved_edits_equal_scratch_runs() {
 /// the result must equal from-scratch runs on the directory as the last
 /// complete compile left it, with `second`.
 fn interrupt_then(e: &Env, name: &str, base: &str, first: &str, at: &str, second: &str) {
+    interrupt_then_env(e, name, base, first, at, second, &[])
+}
+
+/// A timed checkpoint between nearly every two input lines
+/// (`FLASHTEX_TIMED_S`): what a slow machine (a debug build) takes inside
+/// a short page, where a fast one takes none. A stopped run with
+/// checkpoints after its restart and before the next edit is settled, one
+/// without is abandoned (`Session::paused_vs_changes`): the two must give
+/// the same compile.
+const TIMED: &[(&str, &str)] = &[("FLASHTEX_TIMED_S", "0.000001")];
+
+/// `interrupt_then`, the host started with `env`.
+fn interrupt_then_env(
+    e: &Env,
+    name: &str,
+    base: &str,
+    first: &str,
+    at: &str,
+    second: &str,
+    env: &[(&str, &str)],
+) {
     let dir = e.dir.join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut h = Host::start(e, &dir);
+    let mut h = Host::start_env(e, &dir, env);
     for _ in 0..3 {
         let r = compile_and_check(e, &mut h, &dir, &[("doc.tex", base)], "settle");
         if r.contains("\"mode\":\"unchanged\"") {
@@ -2077,6 +2098,105 @@ fn a_fatal_edit_after_an_interrupted_aux_pass_keeps_the_pdf() {
     let label = base.replacen("the height", "the height\\label{lab:new}", 1);
     let fatal = label.replacen("\\end{document}", "\\jend{document}", 1);
     interrupt_then(&e, "fatal-after-interrupt", base, &label, "2 1", &fatal);
+    // With timed checkpoints in the `.aux` pass (a debug build had them on
+    // every machine: the test failed there, and passed in release), the
+    // stopped pass has a checkpoint after its restart and before the edit,
+    // and was settled: the next compile restarted from that checkpoint,
+    // with `\r@lab:new` read from the `.aux` the first pass had written,
+    // and the log lacked the undefined reference a scratch run on the
+    // directory as the last complete compile left it reports. A pass
+    // that would end a compile on files a stopped compile's later pass
+    // read is followed by one that reads them as the last complete
+    // compile left them (`Session::base_redo`).
+    interrupt_then_env(
+        &e,
+        "fatal-after-interrupt-timed",
+        base,
+        &label,
+        "2 1",
+        &fatal,
+        TIMED,
+    );
+}
+
+/// A document whose labels and contents take three passes to settle: a
+/// `\pageref` at the start to a label pushed down by the contents.
+fn three_pass_doc(sections: usize, fatal: bool) -> String {
+    let mut s = String::from(
+        "\\documentclass{article}\n\\begin{document}\nSee page~\\pageref{x}.\n\\tableofcontents\n",
+    );
+    for i in 0..sections {
+        s += &format!("\\section{{Section {i}}}\nText of section {i}, with a few words in it.\n\n");
+    }
+    s += "Here\\label{x} is the label.\n\n";
+    for i in 0..40 {
+        s += &format!("\\section{{Later {i}}}\nMore text in later section {i}.\n\n");
+    }
+    s + if fatal {
+        "\\jend{document}\n"
+    } else {
+        "\\end{document}\n"
+    }
+}
+
+/// The same hole in a third pass, whatever the checkpoints: forty new
+/// sections, a compile stopped in its third pass (which reads the `.toc`
+/// and `.aux` its second pass wrote), then an edit that ends in a fatal
+/// error. Abandoned, the third pass gave back the second, whose
+/// restart read the `.aux` and `.toc` the first pass had written as fixed
+/// inputs: the next compile typeset three pages of contents where a
+/// scratch run on the directory as the last complete compile left it
+/// typesets one. The fatal pass is followed by one that reads the files
+/// the passes rewrite as the stopped compile's first pass read them, from
+/// before their reads (`Session::base_redo`).
+#[test]
+fn a_fatal_edit_after_an_interrupted_third_pass() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let (base, first, fatal) = (
+        three_pass_doc(5, false),
+        three_pass_doc(45, false),
+        three_pass_doc(45, true),
+    );
+    for (name, env) in [("third-pass", UNTIMED), ("third-pass-timed", TIMED)] {
+        interrupt_then_env(&e, name, &base, &first, "3 1", &fatal, env);
+    }
+}
+
+/// A `.toc` the stopped compile made: `\tableofcontents` added, the
+/// compile stopped in its second pass (which read the `.toc` the first
+/// made), then an edit before `\tableofcontents` that ends in a fatal
+/// error. The run brought back is the first pass, which found no `.toc`,
+/// and its restart, before that lookup, found the unfinished compile's
+/// `.toc`: the next compile typeset the contents a scratch run on the
+/// directory as the last complete compile left it does not have. That
+/// `.toc` is removed for such a restart (`Session::created_before`).
+#[test]
+fn a_toc_an_interrupted_compile_made_is_not_read_before_its_lookup() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |toc: bool, intro: &str, end: &str| {
+        let mut s = format!("\\documentclass{{article}}\n\\begin{{document}}\n{intro}\n\n");
+        if toc {
+            s += "\\tableofcontents\n";
+        }
+        for i in 0..60 {
+            s += &format!(
+                "\\section{{Section {i}}}\nText of section {i}, with a few words in it.\n\n"
+            );
+        }
+        s + end + "{document}\n"
+    };
+    let base = doc(false, "Intro.", "\\end");
+    let first = doc(true, "Intro.", "\\end");
+    let fatal = doc(true, "Intro now.", "\\jend");
+    for (name, env) in [("toc-made", UNTIMED), ("toc-made-timed", TIMED)] {
+        interrupt_then_env(&e, name, &base, &first, "2 1", &fatal, env);
+    }
 }
 
 /// genvol.py's vol-closed, shorter: three blocks, each writes a file with
