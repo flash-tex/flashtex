@@ -46,7 +46,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ ! -x /Library/TeX/texbin/pdftex ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
-            brew install --cask mactex-no-gui >/dev/null
+            scripts/ci/install-mactex.sh
           fi
           echo /Library/TeX/texbin >> "$GITHUB_PATH"
           export PATH="/Library/TeX/texbin:$PATH"
