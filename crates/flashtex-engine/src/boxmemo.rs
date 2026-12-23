@@ -611,8 +611,6 @@ fn k2_hash_of(k2: &[i32]) -> u64 {
     h
 }
 
-/// A hash of K1, the context, K2 and K4: a variant is compared in full only
-/// when its hash matches (a filter; the comparison decides).
 /// A span's place (§19.15): its key from `bm_span_offer` without what an
 /// edit of its line changes, the line's end and its text after `\begin`
 /// (a picture on one line edited there is the same place), and the mode
@@ -633,6 +631,8 @@ fn span_place(key: &[i32], mode: i32) -> u64 {
     })
 }
 
+/// A hash of K1, the context, K2 and K4: a variant is compared in full only
+/// when its hash matches (a filter; the comparison decides).
 fn key_hash(k1: &[i32], ctx: &Context, k2: &[i32], k4: &[i32]) -> u64 {
     let mut h: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut mix = |x: i32| {
