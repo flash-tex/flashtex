@@ -4331,6 +4331,18 @@ impl Globals {
                         FULL.with(|f| *f.borrow_mut() = Some(FullVerify { ck, warn }));
                     }
                 }
+                // (used now, as a replay would use it: the store's order
+                // of eviction, and which variant is found, stay those of a
+                // run without verification, §19.18)
+                ST.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.clock += 1;
+                    let now = s.clock;
+                    if let Some(e) = s.store.get_mut(&cs).and_then(|v| v.get_mut(i)) {
+                        e.last_used = now;
+                        e.hits += 1;
+                    }
+                });
                 let (k2, k4) = (self.bm_k2(), k4_now);
                 return self.bm_start(cs, call, spanning, scanner, k1, ctx, k2, k4, Some(i));
             }

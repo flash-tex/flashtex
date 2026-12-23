@@ -12163,3 +12163,78 @@ fn a_picture_whose_copy_of_a_foreign_box_frees_its_node_is_replayed() {
         "the pictures that free a copy were not replayed:\n{s}"
     );
 }
+
+/// In the host a replay verification compares is a use of its entry, as
+/// the replay is without verification (on the command line the full
+/// verifier's own replay made it one): with `\measure`'s variants full,
+/// the one made next drops the least recently used, and both runs keep
+/// the variant just used again (BOX-MEMO.md §19.18: verification had kept
+/// other entries than the run it checks, and recorded and missed more).
+#[test]
+fn verification_in_the_host_keeps_the_variants_a_run_without_it_keeps() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    // (`MAX_VARIANTS`, 1024, of them; the first used again; one more; the
+    // first again)
+    let mut calls = String::new();
+    for w in 0..1024 {
+        calls += &format!("\\measure{{{w}sp}}\n");
+    }
+    calls += "\\measure{0sp}\\measure{1024sp}\\measure{0sp}\n";
+    let doc = |word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\def\\measure#1{{\\begingroup\\setbox0\\hbox{{\\vrule width #1}}\\endgroup}}\n\
+             \\begin{{document}}\n{word}.\n{calls}\\end{{document}}\n"
+        )
+    };
+    let run = |mode: &str| -> String {
+        let dir = e.dir.join(format!("variants-lru-{mode}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stats = dir.with_extension("stats");
+        let _ = std::fs::remove_file(&stats);
+        let stats_s = stats.to_string_lossy().into_owned();
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                ("FLASHTEX_BOXMEMO", mode),
+                ("FLASHTEX_BOXMEMO_VERIFY_FAIL", "1"),
+                ("FLASHTEX_BOXMEMO_SPANS", ""),
+                ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+                ("FLASHTEX_BOXMEMO_STATS", &stats_s),
+            ],
+        );
+        let first = doc("Text");
+        for _ in 0..3 {
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+            if r.contains("\"mode\":\"unchanged\"") {
+                break;
+            }
+        }
+        for word in ["Textx", "Text", "Textx"] {
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], word);
+        }
+        drop(h);
+        std::fs::read_to_string(&stats).unwrap_or_default()
+    };
+    let stat = |s: &str, key: &str| -> u64 {
+        s.lines()
+            .find_map(|l| {
+                let (k, v) = l.trim().trim_end_matches(',').split_once(':')?;
+                (k.trim().trim_matches('"') == key).then(|| v.trim().parse().ok())?
+            })
+            .unwrap_or(0)
+    };
+    let (on, verify) = (run("on"), run("verify"));
+    assert!(stat(&on, "hits") >= 2, "{on}");
+    assert_eq!(stat(&verify, "verify_differences"), 0, "{verify}");
+    assert_eq!(
+        stat(&verify, "verified"),
+        stat(&on, "hits"),
+        "verification kept other variants than the run without it:\n{verify}\n{on}"
+    );
+}
