@@ -728,6 +728,34 @@ impl Globals {
         new_objs: &[i32],
         tag: Option<i32>,
     ) -> Result<Frag, &'static str> {
+        self.frag_take_with(first, stop, holes, copies, new_objs, tag, false)
+    }
+
+    /// [`Globals::frag_take_span`] for a box a span leaves in a register by
+    /// a global assignment (BOX-MEMO.md §19.18): none of `foreign`, the
+    /// span's holes and copies, may be in it (`GlobalBoxHole`).
+    pub(crate) fn frag_take_own(
+        &self,
+        first: i32,
+        stop: i32,
+        foreign: &[i32],
+        new_objs: &[i32],
+        tag: Option<i32>,
+    ) -> Result<Frag, &'static str> {
+        self.frag_take_with(first, stop, foreign, &[], new_objs, tag, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn frag_take_with(
+        &self,
+        first: i32,
+        stop: i32,
+        holes: &[i32],
+        copies: &[i32],
+        new_objs: &[i32],
+        tag: Option<i32>,
+        none_of: bool,
+    ) -> Result<Frag, &'static str> {
         let mut s = Ser {
             g: self,
             holes,
@@ -746,7 +774,11 @@ impl Globals {
         if s.bad_tag {
             return Err("SyncTag");
         }
-        if s.found.iter().any(|&n| n != 1) {
+        if none_of {
+            if s.found.iter().any(|&n| n != 0) {
+                return Err("GlobalBoxHole");
+            }
+        } else if s.found.iter().any(|&n| n != 1) {
             return Err("Hole");
         }
         // A list or specification used from outside the fragment too

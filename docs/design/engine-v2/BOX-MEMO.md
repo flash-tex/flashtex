@@ -1706,8 +1706,8 @@ origin/main at f53095ff2 (BOX-MEMO on in both):
 
 A span whose F, a macro body, ends with `\end{..}` (F is popped before the span ends: `SpanFile`;
 llncs' ORCID icons); `\scantokens` inside a picture (TikZ's rescanning in `\scalebox` arguments);
-a global box left non-void (pgfplots, register 103 on 2501.08950v2); the plots' one group still kept
-whole.
+a global box left non-void (pgfplots, register 103 on 2501.08950v2; §19.18: kept by value when it
+is the span's own); the plots' one group still kept whole.
 
 ### 19.10 A picture in a macro's argument or body
 
@@ -2081,6 +2081,276 @@ Open, by value: pgfplots' global box (`GlobalBox`, then `Doomed`: the beamer lec
 §19.9); the first key's recording cost, now larger since it records the tail; on the fixtures,
 `SpanFile`, `BoxContent` (framed) and `Command` (a font loaded inside a picture). None was changed
 here.
+
+### 19.18 A box a picture leaves in a register; the tail's cost (2026-12-23, branch `claude/plot-reuse`)
+
+**A box a picture leaves in a register by a global assignment (design, written before the code).**
+pgfplots assigns some of its boxes globally inside an axis and leaves one of them non-void when the
+picture ends (§19.9: register 103 on 2501.08950v2). That was refused (`GlobalBox`). An abandoned
+recording is kept under what it read as `Doomed`, so the same picture is not recorded again: on
+§19.17's beamer lecture, 2 recordings abandoned and then 8 `Doomed` misses. A void one was already
+replayed as a global void assignment at the end of the log.
+
+The box is now kept by value, under five conditions; any other box left is still refused.
+
+1. The recording is a span (registered calls keep the old rule).
+2. The register is one of `eqtb`'s 256 (a sparse register's box is not kept by value).
+3. At the span's end the register's value is at level one. A local value over it at the call's
+   level would leave the global one in the caller's save stack.
+4. The box is the span's own (`boxfrag::self_contained`):
+   - none of the span's holes or copies of foreign boxes is in it (`GlobalBoxHole`);
+   - no object the span made, and no glue specification an `eqtb` entry, a sparse register or a
+     font holds, is in it;
+   - no token list or action in it is shared with anything outside it;
+   - every node carries the span's SyncTeX tag (`SyncTag`), as the span's output must.
+5. The span did not read the register's box from before it: no hole, copy, box key or dimension
+   assignment (`Op::BoxDim`) of that register.
+
+The replay's log ends with one operation: `geq_define(box_base + n, box_ref, b)`, `b` a box made from
+the kept fragment as the span's output is made (`frag_make`).
+
+Why the state is equal.
+- `geq_define` (tex.web §279) destroys the value it replaces and stores the new one at level one.
+  On the normal path each global assignment of the register inside the span destroyed the box
+  before it. A local assignment inside a group was undone at the group's end, its box destroyed by
+  `unsave`, or kept back if a later global one made it level one.
+- So after the span the register holds the last box at level one. Every box it held before, the
+  one from before the span included, is freed, and nothing else holds one (5: not read; 4: the
+  last box shares nothing).
+- The replay frees the box from before the span at its end instead of at the first global
+  assignment, and makes the box fresh. Only memory addresses and the free lists differ (DESIGN.md
+  §1.1). What the span did with the box on the way (`\wd`, `\copy`, `\box`) is inside the span and
+  replayed as its output and operations.
+- e-TeX's "reassigning" never applies: the box is fresh.
+- Terminal and log output (`\tracingassigns`) already abandons a recording (`Output`).
+- The save stack is the same: the span's groups are all closed, and the caller's saved entries
+  for the register are the same on both paths. `geq_define` leaves them, and their `unsave`
+  retains the level-one value as it does after the normal path.
+
+Test: `a_box_a_picture_leaves_in_a_register_globally_is_replayed` (tests/incremental.rs). Two
+pictures assign a box register globally and leave it; the text copies it, reads its width and
+consumes it. The test runs in verification mode with `VERIFY_FAIL`, each compile compared with a
+scratch run.
+
+**A copy the span drops (design).** With the box kept, the beamer lecture's two pictures were
+refused at the next check (`Hole`). The span's copies of foreign boxes must each be in its output
+exactly once (§19.6). pgfplots measures a label with amsmath's `\Mathstrutbox@` copied into it, and
+then drops the measuring box, so the copy is in neither the output nor a box.
+
+A copy freed during the recording is now dropped from the span's copies, on every path that frees
+a box node. §19.6 ("A copy or a hole freed") gives the reasons and the tests. This was written
+first for `flush_node_list` alone. The review asked about the other paths, and they had the address
+gap: a wrong replay, on main too. That change now comes first on this branch, so that it can land
+on its own.
+
+**Measured (after the code).** The documents and runs are §19.17's: two prose places × two keys,
+`--check`, jemalloc host. "4bd" is 4bd28839b (§19.17's end); "main" is 659505152.
+
+Span statistics on the beamer lecture, over its eight edits:
+
+| | offers | hits | recorded | left |
+|---|---|---|---|---|
+| 4bd | 52 | 25 | 6 | `GlobalBox` 2, `Doomed` 8, `Meanings` 6 |
+| with the box kept, no copy dropped (a tree that is no longer a commit) | 59 | 30 | 6 | `Hole` 2, `Doomed` 10, `Meanings` 6 |
+| with the dropped copy left out too | 59 | 40 | 8 | `Meanings` 6 |
+
+M3P17, the only other document measured again, is unchanged (85 offers, 61 hits).
+
+Callgrind instructions a compile at the lecture's first place, as in §19.17 (G; the first key
+typed and reverted, then the second).
+
+| | k0 typed | k0 revert | k1 typed | k1 revert |
+|---|---|---|---|---|
+| main | 9.77 | 9.20 | 9.21 | 9.17 |
+| 4bd (before §19.17's shrink, which does not change instructions) | 15.23 | 6.20 | 4.76 | 4.79 |
+| this branch | 14.37 | 6.47 | 3.18 | 3.17 |
+
+**Peak RSS** (MB, the host's `VmHWM` over the run):
+
+| | spans off | main | 4bd | this branch |
+|---|---|---|---|---|
+| DSP lecture 3 | 200 | 201 | 264 | 240 |
+| M3P17 | 159 | 147 | 144 | 147 |
+| §19.16's TikZ document, edited inside a picture | 178 | 215 | 193 | 181 |
+
+- DSP lecture 3: 230 MB with the in-place reordering alone. It records two more pgfplots pictures
+  with the box kept.
+- M3P17: the peak is the cold run's.
+
+Two things were tried and dropped:
+- Making the compressed log's room as it grows, not for the whole log: no change in peak RSS
+  (227 / 258 against 226 / 258 MB at the two places, measured with the read sets below). The room
+  left untouched is not resident, a belief.
+- A per-group set of reads made in the first pass: +25–28 MB at the peak, because each group holds
+  its descendants' reads.
+
+What the DSP peak still holds was not measured again. Before this branch (massif, §19.17) it was the
+log itself (26 MB), its compressed form and `diag`'s definition sites (17 MB), which is not BOX-MEMO's
+and was not looked at.
+
+**The first key's cost.** On M3P21's first place, callgrind gives the first key 5.215 G at 4bd,
+4.847 G here, 3.505 G on main (1.49× → 1.38× main). The revert is 1.047 / 1.062 / 2.369 G.
+
+- The cut is the kept groups' read sets: the walk itself 0.148 → 0.005 G, the set inserts
+  0.181 → 0.042 G. The in-place reordering adds 0.012 G.
+- What is left of the 1.34 G over main is recording the tail's pictures:
+  - `flashtex_bm_next` +0.62 G, the hook on every token a recording reads, which cannot be made much
+    cheaper;
+  - the commit +0.20 G, of which the compression is 0.15 G;
+  - recording the assignments (`flashtex_bm_def`) +0.16 G;
+  - running inside the pictures, for real, the registered calls that a replay would have served
+    (`pass_text` +0.31 G and `macro_call` +0.16 G inclusive). This is a belief: it follows from
+    recordings not nesting, and was not traced call by call.
+
+**Verification** (the branch's head before the review below):
+- Verification mode (`FLASHTEX_BOXMEMO=verify`, `VERIFY_FAIL=1`, `--check`) on the six documents
+  and the seven fixtures (in 13 runs): exit 0, 0 PDF and 0 verification differences.
+- The same with `FLASHTEX_BOXMEMO_FULL_VERIFY_HOST=1`: also 0 whole-state differences, 248–7 670
+  calls compared whole a run.
+- How many span replays verification compares on the beamer lecture:
+  - 8 in plain verification mode;
+  - 11 with only spans recorded (`FLASHTEX_BOXMEMO_NAMES=`);
+  - 21 with the whole-state verifier.
+- Verification kept each span's log within the store's 32 MB, so few of the lecture's 40 hits were
+  compared. That is the next part.
+
+**Verification compares the lecture's replays (review).** Verification keeps each span's whole log,
+which a run without it drops. The store counted those logs against its 32 MB, and a pgfplots axis's
+log is of that order (a belief, from §19.17's massif), so the store evicted most of the lecture's
+pictures. Now:
+- each entry notes the part of its size that only verification keeps (`verify_bytes`, a span's log);
+- the store's budget is 32 MB without those logs, and 16 × 32 MB with them (`over_budget`), so a
+  verification run keeps the entries a run without it keeps;
+- outside verification `verify_bytes` is 0 and the budget is 32 MB, as before;
+- a new statistic, `span_verified_boxes`, counts the compared span replays whose log ends by
+  assigning a box kept by value.
+
+Tests: `the_stores_budget_leaves_out_the_logs_only_verification_keeps` (lib); the global-box test
+also asserts that every replay it compares ends with the kept box.
+
+The runs: jemalloc host, `--check` (each compile's PDF compared with a scratch run), two keys a
+place. "On" is without verification; "verify" is `FLASHTEX_BOXMEMO=verify` with `VERIFY_FAIL=1`.
+- The lecture at six places, 24 edits:
+  - the two prose places;
+  - typing inside an axis: the y label of `figs/pole_zero_freq_resp.tex`, and of
+    `figs/pole_zero_freq_resp_pole.tex`;
+  - the text right before each of those figures: the frame's question, and
+    `\textbf{Effect of a pole:}`.
+- M3P17 and M3P21 at §19.17's two places, 8 edits each.
+
+| | hits (on) | compared (verify) | with a kept box | PDF differences | verify differences | peak RSS on / verify (MB) |
+|---|---|---|---|---|---|---|
+| DSP lecture 3 | 238 | 220 | 36 | 0 | 0 | 433 / 805 |
+| M3P17 | 61 | 61 | 0 | 0 | 0 | 146 / 176 |
+| M3P21 | 26 | 26 | 0 | 0 | 0 | 188 / 209 |
+
+- Before, at the lecture's two prose places: 8 of 40 hits compared (11 with only spans recorded).
+- The 18 the lecture does not compare: its verification run recorded more pictures than the run
+  without it (62 against 43) and missed more on `Meanings` (88 against 62). Traced and fixed in
+  §19.19: verification now compares all of them.
+- The verification store reached 312 MB, of the 512 MB it may take.
+- The seven fixtures in verification mode (13 runs): exit 0, 0 PDF and 0 verification differences,
+  110 span replays compared. None has a kept box: no fixture uses pgfplots.
+- A random-edit sweep in verification mode (`soundness.py`, replace, insert and delete, 30 trials)
+  on a five-frame beamer document with four pgfplots axes, one of them `\input` from a file, and
+  overlays: 60 compiles, all equal to scratch runs. The host compared 74 picture replays and
+  19 112 replays of registered calls, with no difference.
+
+**The address gap's cost** (§19.6's hook in `free_node`). Callgrind on M3P21's first key, typed at
+its first place: `free_node` 0.021 → 0.023 G, the total 4.845 → 4.855 G. The rest of the difference
+is in the restore (`Delta::apply_needed`, `memcpy`), which the change does not touch.
+
+**Peak RSS with the axis edits**: 433 MB on against 246 MB with spans off, the store being 32 MB.
+The rise comes at the reverts of the edits inside the first axis: 237 → 324 → 411 MB. Traced and
+bounded in §19.19.
+
+### 19.19 What a picture's recording holds; verification's order of use (2026-12-23, branch `claude/plot-reuse`)
+
+The two open points of §19.18, measured on the DSP lecture with the place inside the first axis
+(the y label of `figs/pole_zero_freq_resp.tex`), with 10 keys there: 20 alternating edits and
+reverts, without `--check`, unless a run says otherwise. Peak RSS is the host's `VmHWM` (MB).
+
+**Where the peak is.** The same peak ships on main: `VmHWM` after each revert, in MB.
+
+| build | 1st revert | 2nd | 3rd | 4th | 5th–10th |
+|---|---|---|---|---|---|
+| main before the span work (659505152) | 251 | 251 | 251 | 251 | 251 (no span offered at these edits) |
+| 4bd28839b (PR #2954's head) | 364 | 364 | 431 | 431 | 432–443 |
+| main b841725e7 | 370 | 370 | 428 | 428 | 428–442 |
+| this branch, before (3acb55832) | 363 | 363 | 418 | 418 | 432–442 |
+| spans off | 240 | | | | 240 |
+
+- Not a leak: it levels, and the RSS after each compile does not grow (280–360 MB on, 191–204 MB
+  with spans off).
+- The allocator keeps part of it: with jemalloc returning freed pages at once
+  (`dirty_decay_ms:0,muzzy_decay_ms:0`), the RSS after each compile is 256–267 MB, 30–100 MB lower.
+  The peak barely moves (410–415 MB), so the peak itself is live memory.
+- Massif (glibc build, 2 keys): the live heap peaks at 203 MB on, about 90 MB with spans off.
+- DHAT (same run): the heap peaks at 264 MB live, of which 170 MB is one recording's log being
+  made: 100.7 MB of operation slots (a `Vec<Op>` of capacity 2^21) and 73 MB of the lists its
+  assignments made (`bm_val`, 0.64·10^6 blocks).
+- That recording is a picture whose global box ends up refused (`GlobalBoxHole`, found when the box
+  is taken by value at the span's end). Its log had reached 1.8·10^6 operations; another refused
+  so had reached 0.8·10^6. The logs that compress to entries reach 0.5·10^6 operations (40 MB), and
+  their entries hold 2 MB.
+- At commit, beside the log: the read-set locations, one per assignment before they were sorted
+  down (22 MB at massif's peak), and the compression's copies (17 MB).
+- Not the cause: checkpoints or pages kept because of spans (their sites are the same in both
+  modes), and copies made while serializing (under 1 MB).
+
+**The fix** (three commits):
+- A recording's log is bounded as it is made: past `MAX_LOG_BYTES`, the room of its operations and
+  the lists they made, the recording is given up (`Log`). The bound is twice the store's 32 MB
+  budget. The log grows by doubling up to that room, not past it.
+- At commit, the read-set locations are sorted down as they go, and are counted in the entry's
+  bytes, which they were not. The compressed log and a call's kept log are kept without the spare
+  room their making left.
+- The cost in replays, on the 20 edits: 233 picture replays, against 241 before. All 8 come from
+  counting the read-set locations: a full store evicts a little more. The bound itself moves none.
+
+| | span replays | peak RSS on (MB) |
+|---|---|---|
+| before | 241 | 442 |
+| the bound at 64 MB (shipped) | 233 | 327 |
+| the bound at 48 MB | 233 | 321 |
+| the bound at 32 MB | 200 | 301 |
+
+- At 32 MB the logs of the larger axes (0.3–0.5·10^6 operations) are given up as well: on the six
+  places of §19.18, 87 of the 239 replays are lost, for a peak of 302 MB.
+- The aim of 250–280 MB is not reached without losing those replays. What is left is the logs that
+  do compress to entries (up to 40 MB, live until the compression ends), the compression's copies,
+  and a store that is full, where spans off keeps 4 MB.
+- Reaching it without the loss would need a log that does not grow with the picture: compressing
+  each inner group as it ends. That changes what the compression sees (its positions and its
+  `touched` sets) and was not attempted.
+
+**Verification's order of use.** In the host an admitted entry is re-recorded and compared, never
+replayed: the full verifier, whose replay counted as a use, runs on the command line only. So the
+entry's last use stayed where it was, and the store's LRU order went another way than without
+verification. A full store then evicted other entries, and other variants were found. An admitted
+entry is now marked used at admission, as a replay marks it. On the six places, the counters of
+the two runs are now equal: 341 offers, 41 recorded, 58 `Meanings` misses, 37 `NotRecorded`,
+7 `Doomed`.
+
+**The runs after** (jemalloc host, `--check`):
+
+| | hits (on) | compared (verify) | with a kept box | PDF differences | verify differences | peak RSS on / verify (MB) |
+|---|---|---|---|---|---|---|
+| DSP lecture 3, six places | 239 | 239 | 42 | 0 | 0 | 321 / 726 |
+| M3P17 | 61 | 61 | 0 | 0 | 0 | 149 / 173 |
+| M3P21 | 26 | 26 | 0 | 0 | 0 | 187 / 211 |
+
+The 20 edits in the first axis: peak 327 MB, level from the fifth revert. The RSS after each compile
+stays in 229–273 MB from the first revert on.
+
+Tests:
+- `a_picture_whose_log_outgrows_the_bound_is_given_up_as_it_is_made`: twenty thousand
+  1000-token `\edef`s in a group, and a small picture beside it.
+- `verification_in_the_host_keeps_the_variants_a_run_without_it_keeps`: 1024 variants of a macro,
+  the first used again, then one more made.
+
+Each fails without its change. The read-set and spare-room change has no such test: it changes
+what memory is held, not what is kept or replayed.
 
 ## 20. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
 

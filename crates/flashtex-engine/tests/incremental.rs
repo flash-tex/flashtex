@@ -12093,6 +12093,85 @@ fn a_continued_run_keeps_no_old_page_after_a_second_edit_of_an_edited_file() {
     );
 }
 
+/// A picture that leaves a box in a register it assigned globally
+/// (pgfplots' `\global\setbox` of its axis' parts, BOX-MEMO.md §19.18) was
+/// never replayed: `GlobalBox`, then `Doomed`. Its box is now kept by value
+/// and assigned again, globally, at the end of the replay; the text after the
+/// first picture copies it and reads its width, the text after the second
+/// consumes it. Verified
+/// (`FLASHTEX_BOXMEMO=verify`, `VERIFY_FAIL`: a difference ends the host),
+/// every compile compared with scratch runs.
+#[test]
+fn a_box_a_picture_leaves_in_a_register_globally_is_replayed() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("spans-global-box");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let after: String = (12..20).map(|i| para(i, "beta")).collect();
+    let doc = |word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newbox\\gb\n\
+             \\newenvironment{{pic}}{{\\setbox0\\hbox\\bgroup}}\
+             {{\\global\\setbox\\gb\\hbox{{G\\vrule width 2pt}}\\egroup\\box0 }}\n\
+             \\begin{{document}}\nSome {word} text.\n\n\
+             A \\begin{{pic}}Hello\\end{{pic}} then \\copy\\gb\\ and \\the\\wd\\gb.\n\n\
+             B \\begin{{pic}}Again\\end{{pic}} \\box\\gb.\n\n{after}\\end{{document}}\n"
+        )
+    };
+    let stats = dir.with_extension("stats");
+    let _ = std::fs::remove_file(&stats);
+    let stats_s = stats.to_string_lossy().into_owned();
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[
+            ("FLASHTEX_BOXMEMO", "verify"),
+            ("FLASHTEX_BOXMEMO_VERIFY_FAIL", "1"),
+            ("FLASHTEX_BOXMEMO_SPANS", "pic"),
+            ("FLASHTEX_BOXMEMO_NAMES", ""),
+            ("FLASHTEX_BOXMEMO_STATS", &stats_s),
+        ],
+    );
+    let first = doc("plain");
+    for _ in 0..3 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    for word in ["plainx", "plain", "plainx", "plain"] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], word);
+        assert!(
+            r.contains("\"mode\""),
+            "{word}: the host ended (a verification difference?): {r}"
+        );
+    }
+    drop(h);
+    let s = std::fs::read_to_string(&stats).unwrap_or_default();
+    let stat = |key: &str| -> u64 {
+        s.lines()
+            .find_map(|l| {
+                let (k, v) = l.trim().trim_end_matches(',').split_once(':')?;
+                (k.trim().trim_matches('"') == key).then(|| v.trim().parse().ok())?
+            })
+            .unwrap_or(0)
+    };
+    // (verification mode counts an admitted replay as `verified`; only the
+    // spans are offered)
+    assert!(
+        stat("span_verified") >= 4,
+        "the pictures that leave a global box never replayed:\n{s}"
+    );
+    // (every compared replay ends by assigning the box kept by value)
+    assert_eq!(stat("span_verified_boxes"), stat("span_verified"), "{s}");
+    assert_eq!(stat("GlobalBox"), 0, "{s}");
+    assert_eq!(stat("verify_differences"), 0, "{s}");
+}
+
 /// A picture that copies a box it did not make into a box it then drops
 /// (pgfplots measures a label with amsmath's `\Mathstrutbox@` copied in it,
 /// BOX-MEMO.md §19.6) was never replayed: the copy was in neither its output
@@ -12240,5 +12319,154 @@ fn a_picture_whose_copy_of_a_foreign_box_frees_its_node_is_replayed() {
     assert!(
         stat("hits") >= 8,
         "the pictures that free a copy were not replayed:\n{s}"
+    );
+}
+
+/// A picture whose recording's log grows past the bound on what one
+/// recording may hold (`MAX_LOG_BYTES`, BOX-MEMO.md §19.18) is given up
+/// there, as it is made (`Log`), not kept whole to its end; a small picture
+/// beside it is still replayed, and every compile is the scratch one.
+#[test]
+fn a_picture_whose_log_outgrows_the_bound_is_given_up_as_it_is_made() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("spans-log-bound");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let after: String = (12..20).map(|i| para(i, "beta")).collect();
+    // (each `\edef` logs a list of a thousand tokens, some 4 kB: twenty
+    // thousand of them, undone by the group, compress to nothing but pass
+    // the bound on the way)
+    let body = "x".repeat(1000);
+    let doc = |word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newcount\\nn \\def\\tk{{{body}}}\n\
+             \\newenvironment{{pic}}{{\\setbox0\\hbox\\bgroup}}{{\\egroup\\box0 }}\n\
+             \\newenvironment{{plot}}{{\\setbox0\\hbox\\bgroup\\begingroup\\nn=0 \
+             \\loop\\edef\\bb{{\\tk}}\\advance\\nn 1 \\ifnum\\nn<20000 \\repeat\
+             \\endgroup}}{{\\egroup\\box0 }}\n\
+             \\begin{{document}}\nSome {word} text.\n\n\
+             A \\begin{{pic}}Hello\\end{{pic}} then \\begin{{plot}}Big\\end{{plot}}.\n\n\
+             {after}\\end{{document}}\n"
+        )
+    };
+    let stats = dir.with_extension("stats");
+    let _ = std::fs::remove_file(&stats);
+    let stats_s = stats.to_string_lossy().into_owned();
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[
+            ("FLASHTEX_BOXMEMO", "on"),
+            ("FLASHTEX_BOXMEMO_SPANS", "pic,plot"),
+            ("FLASHTEX_BOXMEMO_NAMES", ""),
+            ("FLASHTEX_BOXMEMO_STATS", &stats_s),
+        ],
+    );
+    let first = doc("plain");
+    for _ in 0..3 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    for word in ["plainx", "plain", "plainx"] {
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], word);
+    }
+    drop(h);
+    let s = std::fs::read_to_string(&stats).unwrap_or_default();
+    let stat = |key: &str| -> u64 {
+        s.lines()
+            .find_map(|l| {
+                let (k, v) = l.trim().trim_end_matches(',').split_once(':')?;
+                (k.trim().trim_matches('"') == key).then(|| v.trim().parse().ok())?
+            })
+            .unwrap_or(0)
+    };
+    assert!(
+        stat("Log") >= 1,
+        "the picture whose log outgrew the bound was not given up:\n{s}"
+    );
+    assert!(
+        stat("hits") >= 2,
+        "the small picture was not replayed:\n{s}"
+    );
+}
+
+/// In the host a replay verification compares is a use of its entry, as
+/// the replay is without verification (on the command line the full
+/// verifier's own replay made it one): with `\measure`'s variants full,
+/// the one made next drops the least recently used, and both runs keep
+/// the variant just used again (BOX-MEMO.md §19.18: verification had kept
+/// other entries than the run it checks, and recorded and missed more).
+#[test]
+fn verification_in_the_host_keeps_the_variants_a_run_without_it_keeps() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    // (`MAX_VARIANTS`, 1024, of them; the first used again; one more; the
+    // first again)
+    let mut calls = String::new();
+    for w in 0..1024 {
+        calls += &format!("\\measure{{{w}sp}}\n");
+    }
+    calls += "\\measure{0sp}\\measure{1024sp}\\measure{0sp}\n";
+    let doc = |word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\def\\measure#1{{\\begingroup\\setbox0\\hbox{{\\vrule width #1}}\\endgroup}}\n\
+             \\begin{{document}}\n{word}.\n{calls}\\end{{document}}\n"
+        )
+    };
+    let run = |mode: &str| -> String {
+        let dir = e.dir.join(format!("variants-lru-{mode}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stats = dir.with_extension("stats");
+        let _ = std::fs::remove_file(&stats);
+        let stats_s = stats.to_string_lossy().into_owned();
+        let mut h = Host::start_env(
+            &e,
+            &dir,
+            &[
+                ("FLASHTEX_BOXMEMO", mode),
+                ("FLASHTEX_BOXMEMO_VERIFY_FAIL", "1"),
+                ("FLASHTEX_BOXMEMO_SPANS", ""),
+                ("FLASHTEX_BOXMEMO_NAMES", "measure"),
+                ("FLASHTEX_BOXMEMO_STATS", &stats_s),
+            ],
+        );
+        let first = doc("Text");
+        for _ in 0..3 {
+            let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+            if r.contains("\"mode\":\"unchanged\"") {
+                break;
+            }
+        }
+        for word in ["Textx", "Text", "Textx"] {
+            compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], word);
+        }
+        drop(h);
+        std::fs::read_to_string(&stats).unwrap_or_default()
+    };
+    let stat = |s: &str, key: &str| -> u64 {
+        s.lines()
+            .find_map(|l| {
+                let (k, v) = l.trim().trim_end_matches(',').split_once(':')?;
+                (k.trim().trim_matches('"') == key).then(|| v.trim().parse().ok())?
+            })
+            .unwrap_or(0)
+    };
+    let (on, verify) = (run("on"), run("verify"));
+    assert!(stat(&on, "hits") >= 2, "{on}");
+    assert_eq!(stat(&verify, "verify_differences"), 0, "{verify}");
+    assert_eq!(
+        stat(&verify, "verified"),
+        stat(&on, "hits"),
+        "verification kept other variants than the run without it:\n{verify}\n{on}"
     );
 }

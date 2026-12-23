@@ -78,6 +78,31 @@ const MAX_VARIANTS: usize = 1024;
 const MAX_BYTES: usize = 32 << 20;
 /// The most one span's entry may take of it (§19.5).
 const MAX_SPAN_BYTES: usize = MAX_BYTES / 4;
+/// In verification mode, the most the store may take with the span logs
+/// that only verification keeps (§19.18): within it, the store keeps the
+/// entries it would keep without verification.
+const MAX_VERIFY_BYTES: usize = 16 * MAX_BYTES;
+/// The most a recording's log may hold while it is made: the room of its
+/// operations and the lists they made; past it the recording is given up
+/// (`Log`, §19.18). On the DSP lecture the largest log that compresses to
+/// an entry holds 40 MB (5·10^5 assignments, 2 MB once compressed); two
+/// pictures whose global box ends up refused (`GlobalBoxHole`) had grown
+/// to 0.8·10^6 and 1.8·10^6 operations, some 170 MB, before the refusal at
+/// their end. Half of it, as the store's budget, costs 87 of 239 replays
+/// there.
+const MAX_LOG_BYTES: usize = 2 * MAX_BYTES;
+
+/// What `o` holds outside the log (its lists), roughly.
+fn op_heap_bytes(o: &Op) -> usize {
+    match o {
+        Op::Def { v, .. } | Op::Sa { v, .. } => match v {
+            Val::FreshList(l) | Val::Shared(_, l) | Val::FreshShape(l) => 16 + 4 * l.capacity(),
+            _ => 0,
+        },
+        Op::NewCs { name, .. } => 16 + 4 * name.capacity(),
+        _ => 0,
+    }
+}
 /// Recordings abandoned in a row before a macro is no longer recorded.
 const ABORT_BUDGET: u32 = 64;
 /// A span's place (§19.15): the recordings it makes without a hit before
@@ -241,6 +266,9 @@ pub struct Stats {
     /// Span replays admitted and compared with the normal path instead, in
     /// verification mode.
     pub span_verified: u64,
+    /// Of those, the ones whose recording ends by assigning a box the span
+    /// left in a register globally, kept by value (§19.18).
+    pub span_verified_boxes: u64,
     pub span_committed: u64,
     pub span_refused: u64,
     /// Span misses not recorded because the host's edit window was closed
@@ -441,11 +469,21 @@ fn save_words_more(ops: &[Op]) -> i32 {
     most
 }
 
+/// Whether a store of `bytes` (its pooled bodies included), of which
+/// `verify_bytes` are span logs only verification keeps, is over its
+/// budget: `MAX_BYTES` without those logs, so that verification keeps the
+/// entries a run without it keeps, and `MAX_VERIFY_BYTES` with them.
+/// Outside verification `verify_bytes` is 0 and this is `MAX_BYTES` alone.
+fn over_budget(bytes: usize, verify_bytes: usize) -> bool {
+    bytes - verify_bytes.min(bytes) > MAX_BYTES || bytes > MAX_VERIFY_BYTES
+}
+
 /// Keep `entry` among `cs`'s variants: the least recently used is dropped
-/// past `MAX_VARIANTS`, and the least recently used of all past
-/// `MAX_BYTES`.
+/// past `MAX_VARIANTS`, and the least recently used of all past the
+/// budget ([`over_budget`]).
 fn insert_entry(s: &mut State, cs: i32, entry: Entry) {
     s.bytes += entry.bytes;
+    s.verify_bytes += entry.verify_bytes;
     s.stale.insert(cs);
     let v = s.store.entry(cs).or_default();
     if v.len() >= MAX_VARIANTS {
@@ -456,14 +494,15 @@ fn insert_entry(s: &mut State, cs: i32, entry: Entry) {
             .unwrap();
         let old = v.remove(i);
         s.bytes = s.bytes.saturating_sub(old.bytes);
+        s.verify_bytes = s.verify_bytes.saturating_sub(old.verify_bytes);
     }
     s.store.entry(cs).or_default().push(entry);
     // over the budget: drop the least recently used entries (the pooled
     // bodies first pruned of the ones only dropped entries held)
-    if s.bytes + TOKEN_BYTES.with(|b| b.get()) > MAX_BYTES {
+    if over_budget(s.bytes + TOKEN_BYTES.with(|b| b.get()), s.verify_bytes) {
         prune_tokens();
     }
-    while s.bytes + TOKEN_BYTES.with(|b| b.get()) > MAX_BYTES {
+    while over_budget(s.bytes + TOKEN_BYTES.with(|b| b.get()), s.verify_bytes) {
         let victim = s
             .store
             .iter()
@@ -473,6 +512,7 @@ fn insert_entry(s: &mut State, cs: i32, entry: Entry) {
         s.stale.insert(cs);
         let e = s.store.get_mut(&cs).unwrap().remove(i);
         s.bytes = s.bytes.saturating_sub(e.bytes);
+        s.verify_bytes = s.verify_bytes.saturating_sub(e.verify_bytes);
         drop(e);
         prune_tokens();
     }
@@ -804,6 +844,8 @@ struct Entry {
     last_used: u64,
     hits: u64,
     bytes: usize,
+    /// Of `bytes`, a span's whole log, which only verification keeps.
+    verify_bytes: usize,
     /// The stack peaks the call's normal path reached, relative to where it
     /// was offered (`crate::stackpeak`): a replay raises the statistics'
     /// high-water marks to them.
@@ -1119,6 +1161,8 @@ struct Rec {
     /// (register, box node, key) of each box moved out of a foreign register
     holes: Vec<(i32, i32, Vec<i32>)>,
     ops: Vec<Op>,
+    /// What `ops` holds outside the log ([`op_heap_bytes`]).
+    log_bytes: usize,
     /// The control sequences the call entered (`Op::NewCs`), in order.
     created: Vec<i32>,
     /// The call packed a box (`hpack`, `vpackage`), so it set `last_badness`.
@@ -1137,6 +1181,30 @@ struct Rec {
     pk_saved: crate::stackpeak::Marks,
     pk_base: crate::stackpeak::Marks,
     pk_rel: Option<crate::stackpeak::Marks>,
+}
+
+impl Rec {
+    /// Log `o`; or, where the log would grow past [`MAX_LOG_BYTES`], log
+    /// nothing and say so: the caller gives the recording up (`Log`).
+    fn log(&mut self, o: Op) -> bool {
+        let size = std::mem::size_of::<Op>();
+        let heap = op_heap_bytes(&o);
+        // (the operations that fit beside the lists: the log grows by
+        // doubling up to them, not past them)
+        let room = MAX_LOG_BYTES.saturating_sub(self.log_bytes + heap) / size;
+        if self.ops.len() == self.ops.capacity() {
+            if room <= self.ops.len() {
+                return false;
+            }
+            let want = (2 * self.ops.capacity()).max(4).min(room);
+            self.ops.reserve_exact(want - self.ops.len());
+        } else if self.ops.capacity() > room {
+            return false;
+        }
+        self.log_bytes += heap;
+        self.ops.push(o);
+        true
+    }
 }
 
 #[derive(Default)]
@@ -1160,6 +1228,8 @@ struct State {
     rec: Option<Rec>,
     clock: u64,
     bytes: usize,
+    /// Of `bytes`, the entries' `verify_bytes`.
+    verify_bytes: usize,
     stats: Stats,
     stats_dirty: u64,
 }
@@ -1805,6 +1875,24 @@ fn new_cs_first(ops: &[Op]) -> Vec<Op> {
     v
 }
 
+/// [`new_cs_first`] in the log's own buffer, for a log that is not kept
+/// (§19.18): no copy of its 10^5 operations and their token lists, and no
+/// buffer larger than the log's. The names are few; the rest move down in
+/// their order.
+fn new_cs_first_in_place(ops: &mut Vec<Op>) {
+    let names: Vec<Op> = ops
+        .iter()
+        .filter(|o| matches!(o, Op::NewCs { .. }))
+        .cloned()
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    ops.retain(|o| !matches!(o, Op::NewCs { .. }));
+    // (in the room the names left)
+    ops.splice(0..0, names);
+}
+
 /// The operations a replay makes: `ops` with every group (`Begin` .. its
 /// `End`) whose net effect can be told from its operations alone replaced
 /// by that effect (BOX-MEMO.md §11.2, §12.5).
@@ -1860,10 +1948,15 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         Done(Vec<Op>, IntSet),
         Failed,
     }
-    // (each `Begin`'s `End`)
+    // (each `Begin`'s `End`; and, for each location a value from the
+    // state reads, where those operations are, in order: `walk`'s `kept`
+    // asks of an assignment whether one is in its group, not by a set made
+    // of the group's operations, which a picture's nested groups cost
+    // their depth times over, §19.18)
     let n = ops.len();
     let mut end = vec![usize::MAX; n];
     let mut stack = vec![];
+    let mut reads: IntMap<Vec<usize>> = IntMap::default();
     for (i, o) in ops.iter().enumerate() {
         match o {
             Op::Begin(_) => stack.push(i),
@@ -1872,6 +1965,13 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                     end[b] = i;
                 }
             }
+            Op::Def {
+                v: Val::LetCs(q), ..
+            } => reads.entry(*q).or_default().push(i),
+            Op::Def {
+                v: Val::GlueFrom(a, _),
+                ..
+            } if *a > 0 => reads.entry(*a).or_default().push(i),
             _ => {}
         }
     }
@@ -2076,17 +2176,19 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         }
         Some((last.into_iter().flatten().collect(), touched))
     }
-    // `kept`: inside a group replayed as recorded, the locations a value
-    // from the state reads anywhere in it (`None` at the call's level).
-    // There a local assignment to any other location is left out: the
-    // group's `unsave` takes it back, and nothing in the group reads it.
+    // `kept`: inside a group replayed as recorded, the group (its `Begin`
+    // and its `End`; `None` at the call's level). There a local assignment
+    // to a location no value from the state reads anywhere in the group is
+    // left out: the group's `unsave` takes it back, and nothing in the
+    // group reads it.
     #[allow(clippy::too_many_arguments)]
     fn walk(
         ops: &[Op],
         end: &[usize],
+        reads: &IntMap<Vec<usize>>,
         from: usize,
         to: usize,
-        kept: Option<&IntSet>,
+        kept: Option<(usize, usize)>,
         out: &mut Vec<Op>,
         sparse: bool,
         memo: &mut IntMap<Net>,
@@ -2099,28 +2201,34 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                     match memo.remove(&(i as i32)) {
                         Some(Net::Done(v, _)) => out.extend(v),
                         _ => {
-                            let read: IntSet = ops[i + 1..end[i]]
-                                .iter()
-                                .filter_map(|o| match o {
-                                    Op::Def {
-                                        v: Val::LetCs(q), ..
-                                    } => Some(*q),
-                                    Op::Def {
-                                        v: Val::GlueFrom(a, _),
-                                        ..
-                                    } if *a > 0 => Some(*a),
-                                    _ => None,
-                                })
-                                .collect();
                             out.push(ops[i].clone());
-                            walk(ops, end, i + 1, end[i], Some(&read), out, sparse, memo);
+                            walk(
+                                ops,
+                                end,
+                                reads,
+                                i + 1,
+                                end[i],
+                                Some((i, end[i])),
+                                out,
+                                sparse,
+                                memo,
+                            );
                             out.push(Op::End);
                         }
                     }
                     i = end[i] + 1;
                     continue;
                 }
-                Op::Def { p, kind, .. } if *kind <= 1 && kept.is_some_and(|k| !k.contains(p)) => {}
+                Op::Def { p, kind, .. }
+                    if *kind <= 1
+                        && kept.is_some_and(|(b, e)| {
+                            // (no read of `p` between the group's `Begin`
+                            // and its `End`)
+                            reads.get(p).is_none_or(|at| {
+                                let k = at.partition_point(|&j| j <= b);
+                                k == at.len() || at[k] >= e
+                            })
+                        }) => {}
                 o => out.push(o.clone()),
             }
             i += 1;
@@ -2128,7 +2236,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
     }
     let mut out = Vec::with_capacity(n);
     let mut memo = IntMap::default();
-    walk(ops, &end, 0, n, None, &mut out, sparse, &mut memo);
+    walk(ops, &end, &reads, 0, n, None, &mut out, sparse, &mut memo);
     if sparse {
         // (a list only one operation holds is its own)
         let mut uses: HashMap<u32, u32> = HashMap::new();
@@ -3539,10 +3647,13 @@ impl Globals {
             self.str_start[t as usize + 1] as usize,
         );
         let name: Vec<i32> = self.str_pool[a..b].to_vec();
-        self.bm_with_rec(|r| {
+        let logged = self.bm_with_rec(|r| {
             r.created.push(p);
-            r.ops.push(Op::NewCs { p, name });
+            r.log(Op::NewCs { p, name })
         });
+        if logged == Some(false) {
+            self.bm_abort("Log");
+        }
     }
 
     /// At a recording's end, with the string or hash counters moved: whether
@@ -4270,6 +4381,18 @@ impl Globals {
                         FULL.with(|f| *f.borrow_mut() = Some(FullVerify { ck, warn }));
                     }
                 }
+                // (used now, as a replay would use it: the store's order
+                // of eviction, and which variant is found, stay those of a
+                // run without verification, §19.18)
+                ST.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.clock += 1;
+                    let now = s.clock;
+                    if let Some(e) = s.store.get_mut(&cs).and_then(|v| v.get_mut(i)) {
+                        e.last_used = now;
+                        e.hits += 1;
+                    }
+                });
                 let (k2, k4) = (self.bm_k2(), k4_now);
                 return self.bm_start(cs, call, spanning, scanner, k1, ctx, k2, k4, Some(i));
             }
@@ -4527,6 +4650,7 @@ impl Globals {
             copying: None,
             holes: vec![],
             ops: vec![],
+            log_bytes: 0,
             created: vec![],
             packed: false,
             peak_level: -1,
@@ -4575,7 +4699,7 @@ impl Globals {
         }
         if dbg {
             eprintln!(
-                "boxmemo: recording of \\{} abandoned: {why} (cmd {} chr {} cs {})",
+                "boxmemo: recording of \\{} abandoned: {why} (cmd {} chr {} cs {}), {} operations",
                 self.cs_name_string(rec.cs),
                 self.cur_cmd,
                 self.cur_chr,
@@ -4583,7 +4707,8 @@ impl Globals {
                     self.cs_name_string(self.cur_cs)
                 } else {
                     String::new()
-                }
+                },
+                rec.ops.len()
             );
         }
         ST.with(|s| {
@@ -4608,6 +4733,7 @@ impl Globals {
                         if i < v.len() {
                             let e = v.remove(i);
                             s.bytes = s.bytes.saturating_sub(e.bytes);
+                            s.verify_bytes = s.verify_bytes.saturating_sub(e.verify_bytes);
                         }
                     }
                 }
@@ -4696,6 +4822,7 @@ impl Globals {
                     last_used: now,
                     hits: 0,
                     bytes,
+                    verify_bytes: 0,
                 };
                 insert_entry(&mut s, rec.cs, entry);
             }
@@ -4725,6 +4852,14 @@ impl Globals {
 
     fn bm_with_rec<R>(&self, f: impl FnOnce(&mut Rec) -> R) -> Option<R> {
         ST.with(|s| s.borrow_mut().rec.as_mut().map(f))
+    }
+
+    /// Log `o` in the recording, or give the recording up where its log
+    /// would grow past [`MAX_LOG_BYTES`].
+    fn bm_log(&mut self, o: Op) {
+        if self.bm_with_rec(|r| r.log(o)) == Some(false) {
+            self.bm_abort("Log");
+        }
     }
 
     fn bm_set_seen(p: i32, state: u32) {
@@ -4981,12 +5116,15 @@ impl Globals {
     #[inline(never)]
     pub fn flashtex_bm_group(&mut self, c: i32) {
         let level = self.cur_level;
-        self.bm_with_rec(|r| {
+        let logged = self.bm_with_rec(|r| {
             // (`new_save_level` tests `cur_level` before it raises it)
             r.peak_level = r.peak_level.max(level - r.start.cur_level);
             r.box_stack.push(r.boxes.clone());
-            r.ops.push(Op::Begin(c));
+            r.log(Op::Begin(c))
         });
+        if logged == Some(false) {
+            self.bm_abort("Log");
+        }
     }
 
     /// The box registers the `unsave` about to run puts back (tex.web §282,
@@ -5037,14 +5175,17 @@ impl Globals {
         // taken for the call's, and the register's box of before the call
         // read unkeyed.
         let restored = self.bm_restored_boxes();
-        self.bm_with_rec(|r| {
+        let logged = self.bm_with_rec(|r| {
             let before = r.box_stack.pop().unwrap_or_default();
             for n in restored {
                 r.boxes.retain(|&(m, _)| m != n);
                 r.boxes.extend(before.iter().filter(|&&(m, _)| m == n));
             }
-            r.ops.push(Op::End)
+            r.log(Op::End)
         });
+        if logged == Some(false) {
+            self.bm_abort("Log");
+        }
     }
 
     /// `save_for_after(t)` (`\\aftergroup`), during a recording: a token
@@ -5058,7 +5199,7 @@ impl Globals {
     pub fn flashtex_bm_after(&mut self, t: i32) {
         let level = self.bm_with_rec(|r| r.start.cur_level).unwrap_or(0);
         if self.cur_level == level {
-            self.bm_with_rec(|r| r.ops.push(Op::AfterGroup(t)));
+            self.bm_log(Op::AfterGroup(t));
         }
     }
 
@@ -5231,7 +5372,7 @@ impl Globals {
             } else {
                 Val::BoxNode(e)
             };
-            self.bm_with_rec(|r| r.ops.push(Op::Def { p, t, v, kind }));
+            self.bm_log(Op::Def { p, t, v, kind });
             return;
         }
         if (BOX_BASE..BOX_BASE + 256).contains(&p) {
@@ -5287,7 +5428,7 @@ impl Globals {
                 Err(w) => return self.bm_abort(w),
             }
         };
-        self.bm_with_rec(|r| r.ops.push(Op::Def { p, t, v, kind }));
+        self.bm_log(Op::Def { p, t, v, kind });
     }
 
     /// e-TeX's `sa_def` (0), `sa_w_def` (1), `gsa_def` (2), `gsa_w_def` (3).
@@ -5339,7 +5480,7 @@ impl Globals {
                 Err(w) => return self.bm_abort(w),
             }
         };
-        self.bm_with_rec(|r| r.ops.push(Op::Sa { t, n, v, kind }));
+        self.bm_log(Op::Sa { t, n, v, kind });
     }
 
     /// `fetch_box`: box register `n` is read. One the call wrote is its
@@ -5433,11 +5574,13 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_box_dimen(&mut self, c: i32, v: i32) {
-        self.bm_with_rec(|r| {
-            if let Some(n) = r.alter.take() {
-                r.ops.push(Op::BoxDim { n, c, v });
-            }
+        let logged = self.bm_with_rec(|r| match r.alter.take() {
+            Some(n) => r.log(Op::BoxDim { n, c, v }),
+            None => true,
         });
+        if logged == Some(false) {
+            self.bm_abort("Log");
+        }
     }
 
     /// The box register a recording just fetched is used: `k` 1 for a
@@ -6345,7 +6488,18 @@ impl Globals {
             return self.bm_abort(w);
         }
         let gboxes = self.bm_with_rec(|r| r.gboxes.clone()).unwrap_or_default();
-        if gboxes.iter().any(|&n| self.bm_box_value(n) != 0) {
+        // A box a span leaves in a register it assigned globally is kept by
+        // value, if it is the register's value at level one (no local one
+        // on top) and one of `eqtb`'s 256 (§19.18); any other box left is
+        // refused.
+        let spanning = self.bm_with_rec(|r| r.span.is_some()).unwrap_or(false);
+        let kept = |g: &Self, n: i32| {
+            spanning && n < 256 && g.bm_eq(BOX_BASE + n).hh().b1() == k::level_one
+        };
+        if gboxes
+            .iter()
+            .any(|&n| self.bm_box_value(n) != 0 && !kept(self, n))
+        {
             if debug() {
                 let left: Vec<i32> = gboxes
                     .iter()
@@ -6365,10 +6519,19 @@ impl Globals {
         }
         for n in gboxes {
             if n < 256 {
+                let e = self.bm_box_value(n);
+                let v = if e == 0 {
+                    Val::Plain(0)
+                } else {
+                    match self.bm_global_box(&rec, n, e) {
+                        Ok(f) => Val::Box(std::rc::Rc::new(f)),
+                        Err(w) => return self.bm_abort_taken(rec, w),
+                    }
+                };
                 rec.ops.push(Op::Def {
                     p: BOX_BASE + n,
                     t: BOX_REF,
-                    v: Val::Plain(0),
+                    v,
                     kind: 2,
                 });
             } else {
@@ -6602,6 +6765,56 @@ impl Globals {
         Ok(())
     }
 
+    /// The box `e` a span leaves in register `n`, which it assigned
+    /// globally, by value (BOX-MEMO.md §19.18): its replay's last
+    /// operation assigns a box made from it, globally, as the normal path's
+    /// last global assignment did; what the normal path's assignments did
+    /// on the way (each one's `eq_destroy` of the box before it) leaves no
+    /// word that differs but memory freed. Refused unless the box is the
+    /// span's own: none of its holes or copies of foreign boxes in it
+    /// (`GlobalBoxHole`), no object it made, glue, token list or action
+    /// shared with anything outside it ([`crate::boxfrag::self_contained`]),
+    /// every node of it made at the span's file level (`SyncTag`), and the
+    /// register's box before the span not read.
+    fn bm_global_box(
+        &self,
+        rec: &Rec,
+        n: i32,
+        e: i32,
+    ) -> Result<crate::boxfrag::Frag, &'static str> {
+        // (the register's box before the span is not read: not moved out,
+        // copied, keyed or altered. Its replay destroys that box at its end,
+        // where the normal path did at its first global assignment)
+        if rec
+            .ops
+            .iter()
+            .any(|o| matches!(o, Op::BoxDim { n: m, .. } if *m == n))
+            || rec.holes.iter().any(|h| h.0 == n)
+            || rec.copies.iter().any(|c| c.0 == n)
+            || rec.kb.iter().any(|b| b.0 == n)
+            || rec.kc.iter().any(|b| b.0 == n)
+        {
+            return Err("GlobalBox");
+        }
+        let s = rec.span.as_ref().ok_or("GlobalBox")?;
+        let tag = if self.input_ptr == s.f {
+            self.cur_input.synctex_node_tag_field
+        } else {
+            self.input_stack[s.f as usize].synctex_node_tag_field
+        };
+        let foreign: Vec<i32> = rec
+            .holes
+            .iter()
+            .map(|h| h.1)
+            .chain(rec.copies.iter().map(|c| c.1))
+            .collect();
+        let f = self.frag_take_own(e, self.bm_link(e), &foreign, &rec.new_objs, Some(tag))?;
+        if f.nodes.len() != 1 || !crate::boxfrag::self_contained(&f) {
+            return Err("GlobalBoxShared");
+        }
+        Ok(f)
+    }
+
     /// The room a finished recording took on TeX's stacks ([`Room`]). What
     /// a local assignment saves depends on its location's level and on
     /// whether it holds that very value already, which the key does not
@@ -6665,17 +6878,29 @@ impl Globals {
         trailer: Option<i32>,
         span: Option<Box<SpanEntry>>,
     ) {
+        let mut rec = rec;
         // (a span's `\inputlineno` reads are of the lines its key holds)
         let line = self.line;
         let room = self.bm_room_of(&rec);
         let line_read = rec.line_read && span.is_none();
+        // A span keeps its whole log only to be verified (§19.5): a
+        // pgfplots axis makes some 10^5 to 10^6 operations.
+        let keep_ops = span.is_none() || mode() == Mode::Verify;
         let fast = if span.is_some() {
             let t0 = std::time::Instant::now();
-            let f = compress_groups_with(&new_cs_first(&rec.ops), true);
+            // (what is read from the log below is the same in either order:
+            // the names among themselves, the rest among themselves)
+            let f = if keep_ops {
+                compress_groups_with(&new_cs_first(&rec.ops), true)
+            } else {
+                new_cs_first_in_place(&mut rec.ops);
+                compress_groups_with(&rec.ops, true)
+            };
             if debug() {
                 eprintln!(
-                    "boxmemo: span log of {} operations compressed in {:?}",
+                    "boxmemo: span log of {} operations ({} bytes) compressed in {:?}",
                     rec.ops.len(),
+                    rec.ops.capacity() * std::mem::size_of::<Op>() + rec.log_bytes,
                     t0.elapsed()
                 );
             }
@@ -6683,10 +6908,13 @@ impl Globals {
         } else {
             compress_call_level(compress_groups(&rec.ops))
         };
-        // A span keeps its whole log only to be verified (§19.5): a
-        // pgfplots axis makes some 10^5 to 10^6 operations.
-        let keep_ops = span.is_none() || mode() == Mode::Verify;
+        // (kept as long as the entry is: without the spare room it was
+        // made with, up to half of it, §19.18)
+        let mut fast = fast;
+        fast.shrink_to_fit();
         let ops_cost = if keep_ops { ops_bytes(&rec.ops) } else { 0 };
+        // (a span's log is kept only to be verified)
+        let verify_bytes = if span.is_some() { ops_cost } else { 0 };
         let span_bytes = span.as_ref().map_or(0, |s| {
             s.file.lines.iter().map(|l| 40 + l.0.len()).sum::<usize>()
                 + 4 * s.end.buf.len()
@@ -6799,11 +7027,20 @@ impl Globals {
             let rs_locs = {
                 let mut v: Vec<i32> = rec.k3.iter().map(|(p, _)| *p).collect();
                 v.push(rec.call);
+                // (a pgfplots axis's log assigns a few thousand locations
+                // some 10^5 times: sorted down as it goes, the list stays
+                // near twice the locations, not one per assignment, §19.18)
+                let mut bound = 2 * v.len() + 4096;
                 for o in &rec.ops {
                     if let Op::Def { p, v: val, .. } = o {
                         v.push(*p);
                         if let Val::LetCs(s) = val {
                             v.push(*s);
+                        }
+                        if v.len() >= bound {
+                            v.sort_unstable();
+                            v.dedup();
+                            bound = 2 * v.len() + 4096;
                         }
                     }
                 }
@@ -6812,6 +7049,10 @@ impl Globals {
                 // (the ones it entered: the replay's `id_lookup` tells the
                 // read-set, as the normal path's did, once they exist)
                 v.retain(|p| !rec.created.contains(p));
+                // (it was one per assignment before `dedup`: a pgfplots
+                // axis's hundreds of thousands, kept as room, §19.18)
+                v.shrink_to_fit();
+                bytes += 4 * v.len();
                 v
             };
             let entry = Entry {
@@ -6859,7 +7100,12 @@ impl Globals {
                 obj_notes: crate::lineshift::objs_since(rec.start.obj_notes).unwrap_or_default(),
                 font_glues,
                 rs_locs,
-                ops: if keep_ops { rec.ops } else { vec![] },
+                ops: if keep_ops {
+                    rec.ops.shrink_to_fit();
+                    rec.ops
+                } else {
+                    vec![]
+                },
                 last_badness,
                 span,
                 room,
@@ -6867,6 +7113,7 @@ impl Globals {
                 last_used: now,
                 hits: 0,
                 bytes,
+                verify_bytes,
             };
             if let Some(n) = &name {
                 // (what the replay makes: groups kept, assignments at the
@@ -6948,6 +7195,24 @@ impl Globals {
             let mut s = s.borrow_mut();
             s.stats.verified += 1;
             s.stats.span_verified += u64::from(span.is_some());
+            // (a replay that ends by assigning a box kept by value, §19.18)
+            let boxes = span.is_some()
+                && s.store
+                    .get(&rec.cs)
+                    .and_then(|v| v.get(i))
+                    .is_some_and(|e| {
+                        e.ops.iter().any(|o| {
+                            matches!(
+                                o,
+                                Op::Def {
+                                    v: Val::Box(_),
+                                    kind: 2,
+                                    ..
+                                }
+                            )
+                        })
+                    });
+            s.stats.span_verified_boxes += u64::from(boxes);
             let Some(e) = s.store.get(&rec.cs).and_then(|v| v.get(i)) else {
                 return;
             };
@@ -8658,6 +8923,47 @@ mod tests {
         }
         // (both kinds of group are common among them)
         assert!(folded > 2_000 && kept > 2_000, "{folded} {kept}");
+    }
+
+    /// Verification keeps every span's whole log, which a run without it
+    /// drops: the store's budget leaves those logs out (§19.18), up to
+    /// `MAX_VERIFY_BYTES`, so that the store keeps the same entries and
+    /// about as many replays are compared as there are hits without
+    /// verification. Without logs (outside verification) it is
+    /// `MAX_BYTES` exactly.
+    #[test]
+    fn the_stores_budget_leaves_out_the_logs_only_verification_keeps() {
+        for b in [0, 1, MAX_BYTES - 1, MAX_BYTES] {
+            assert!(!over_budget(b, 0), "{b}");
+        }
+        for b in [MAX_BYTES + 1, MAX_VERIFY_BYTES, MAX_VERIFY_BYTES + 1] {
+            assert!(over_budget(b, 0), "{b}");
+        }
+        // (logs of three times the budget: the entries fit without them)
+        let logs = 3 * MAX_BYTES;
+        assert!(!over_budget(MAX_BYTES + logs, logs));
+        assert!(over_budget(MAX_BYTES + logs + 1, logs));
+        // (and the store's whole size stays bounded)
+        assert!(over_budget(MAX_VERIFY_BYTES + 1, MAX_VERIFY_BYTES));
+        assert!(!over_budget(MAX_VERIFY_BYTES, MAX_VERIFY_BYTES - MAX_BYTES));
+        // (more logs counted than bytes: never below 0)
+        assert!(!over_budget(10, 20));
+    }
+
+    #[test]
+    fn a_log_not_kept_puts_its_names_first_in_its_own_buffer() {
+        // (§19.18) the order `new_cs_first` makes, with no second buffer
+        let mut with_names = 0;
+        for seed in 0..5_000 {
+            let mut ops = random_log(seed);
+            let want = new_cs_first(&ops);
+            with_names += usize::from(want.first().is_some_and(|o| matches!(o, Op::NewCs { .. })));
+            let (at, cap) = (ops.as_ptr(), ops.capacity());
+            new_cs_first_in_place(&mut ops);
+            assert_eq!(ops, want, "seed {seed}");
+            assert_eq!((ops.as_ptr(), ops.capacity()), (at, cap), "seed {seed}");
+        }
+        assert!(with_names > 100, "{with_names}");
     }
 
     #[test]
