@@ -463,6 +463,17 @@ impl Live {
         self.pay_forms(&mut t);
         t.emitted += 1;
         t.forms_after = false;
+        // The first page an incremental compile typesets goes before the
+        // cached pages below it that the client lacks: they are not what
+        // was typed (a page another client's compile changed, or one that a
+        // pass stopped by this keystroke shipped after the keystroke had
+        // arrived, which it did not send; spec §6.4). A client that holds
+        // them all, the usual case, is sent the same either way.
+        let first = t.incremental && t.first_index.is_none() && (i as u32) > t.next && !t.quiet();
+        if first {
+            self.deliver(&mut t, i as u32, false);
+            t.changed_sent |= changed;
+        }
         self.catch_up(&mut t, i as u32);
         let quiet = t.quiet();
         // Superseded before its first changed page: send that page anyway

@@ -1254,7 +1254,8 @@ engine is still typesetting later ones, **in page order**: the first page
 the compile re-typesets (the edited one) first; pages it did not
 re-typeset (before the restart point, or after convergence) are sent from
 the host's cache in their place, unless the client holds them already
-(`incremental`). When the run's `.aux` (or a file it reads again) changed, the
+(`incremental`: those before the restart point that it lacks come right
+after that first page). When the run's `.aux` (or a file it reads again) changed, the
 compile runs further passes (DESIGN.md §5.5) before `DONE`; each pass sends
 the pages it typesets again, in page order, from where it restarts, which may
 be before pages already sent: **a page that arrives again replaces the earlier
