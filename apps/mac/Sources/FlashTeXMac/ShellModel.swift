@@ -1147,11 +1147,14 @@ final class ShellModel {
     /// Its window closed (ProjectWindows.closed, #2717): the watchers stop
     /// and the engine session ends for good, so an outside edit of an
     /// included file no longer starts a host and a whole-document compile
-    /// for a window that is gone.
+    /// for a window that is gone, and one of an open file no longer starts
+    /// a file helper to reload a buffer nobody sees. The session ends first:
+    /// that keeps a save's late reply from watching again.
     func windowClosed() {
+        engineV3.end()
         project.stopWatching()
         manifest.stopWatching()
-        engineV3.end()
+        watchOpenDocument()
     }
 
     /// An unopened file the project reads changed on disk (ProjectDocuments'

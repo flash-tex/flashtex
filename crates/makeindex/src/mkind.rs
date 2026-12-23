@@ -2,7 +2,7 @@
 
 use crate::io::{mk_getc, InFile, Out, EOF};
 use crate::locale::c_isdigit;
-use crate::{host_path, Exit, Host, R};
+use crate::{Exit, Host, R};
 use std::io::Write;
 use std::rc::Rc;
 
@@ -541,16 +541,12 @@ impl<'h> Mk<'h> {
 
     // ---- files ----------------------------------------------------------
 
-    fn path(&self, name: &[u8]) -> std::path::PathBuf {
-        host_path(self.host.cwd(), name)
-    }
-
     /// `fopen(name, "rb")`, read whole, within [`crate::read_input`]'s
     /// limits: a device, a FIFO or a file over [`crate::MAX_INPUT`] bytes is
     /// refused with a message (the C program would read `/dev/zero`
     /// without end), and then the open fails as for a missing file.
     pub fn open_in(&mut self, name: &[u8]) -> Option<InFile> {
-        let path = self.path(name);
+        let path = self.host.read_path(name);
         let read = crate::read_input(&path);
         self.host.note_read(&path, read.as_ref());
         match read? {
@@ -567,7 +563,7 @@ impl<'h> Mk<'h> {
 
     /// `fopen(name, "wb")`.
     fn open_out(&mut self, name: &[u8]) -> Option<Out> {
-        let path = self.path(name);
+        let path = self.host.write_path(name);
         let f = std::fs::File::create(&path).ok();
         self.host.note_write(&path, f.is_some());
         f.map(|f| Out::File(f, Vec::new()))
@@ -575,7 +571,7 @@ impl<'h> Mk<'h> {
 
     /// `access(name, R_OK) == 0`.
     fn access_r(&mut self, name: &[u8]) -> bool {
-        let p = self.path(name);
+        let p = self.host.read_path(name);
         let ok = Self::access_path(&p);
         self.host.note_access(&p, ok);
         ok

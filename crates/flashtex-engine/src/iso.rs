@@ -1604,7 +1604,18 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             let Some(&(off, bytes)) = l.regions.get(n) else {
                 continue;
             };
-            for k in 0..bytes / 4 {
+            // tex.web §79: `help_line[k]` is read only for `k < help_ptr`,
+            // and `help1`..`help6` set the lines below the `help_ptr` they
+            // set (`incr::dead_word`): the lines at and above it are the
+            // last error's help, left behind, and another text, or none, in
+            // a run without that error
+            let live = if n == "help_line" {
+                let p = self.o.sc("help_ptr").max(self.n.sc("help_ptr"));
+                (p.clamp(0, 6) as usize).min(bytes / 4)
+            } else {
+                bytes / 4
+            };
+            for k in 0..live {
                 let (a, b) = (self.o.i32_at(off, k), self.n.i32_at(off, k));
                 if a == b && a < from {
                     continue;
@@ -2533,7 +2544,18 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             self.cover(a, b, WORD_NODE_SIZE);
             self.eq("sa register number", rh(x), rh(y));
             let (x, y) = w(self, 2);
-            self.eq("sa value", int(x), int(y));
+            if int(x) != int(y) {
+                // (the register by its number: which one a document's
+                // package allocated it as is for `\meaning` to say)
+                let kind = if i < 0x10 { "count" } else { "dimen" };
+                fail!(
+                    self,
+                    "sa value differs ({} vs {}): \\{kind}{}",
+                    int(x),
+                    int(y),
+                    rh(w(self, 1).0)
+                );
+            }
         } else {
             self.cover(a, b, POINTER_NODE_SIZE);
             let k = match i / 16 {

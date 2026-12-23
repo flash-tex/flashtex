@@ -71,6 +71,24 @@ changed.
 - Kept effects go back on the effects list with their memos (the reattach in
   `checkpoint.rs`), so the next keystroke tests them again.
 
+### Where the names lead (#2796)
+
+In the hosts, whose output directory is their own, a `\write18` makeindex works on the
+output directory laid over the project's (`system::own_output_directory`,
+`makeindex::EngineHost::over`): a relative name is read there first, then in the project's
+directory, and written there. That is what `pdflatex` run in the project's directory
+gives: the `.idx` the run just wrote, and an `.ind` the same pass reads. Each name not
+found in the output directory is noted in the memo.
+
+The engine run as `pdftex` does not do this, because TeX Live does not. With
+`-output-directory=out`, TeX Live 2026's makeindex says "Input index file main.idx not
+found.": it opens its files with `fopen`, and uses `TEXMF_OUTPUT_DIRECTORY` only to decide
+which absolute names it may write.
+
+The host's own makeindex rule (`host::external`) leaves an `.ind` the run's command made
+from the final `.idx` and the run then read (`made_by_the_run`). Its makeindex has none of
+the document's options, so the two would otherwise make the file in turns.
+
 ### Why it is sound
 
 The rest of the convergence test already establishes that, from the checkpoint, the new

@@ -12,6 +12,10 @@ the head named below. Re-check the code after they land.
 | Not re-testing while the object stream is being filled | #2850 | open | `8ee0ac7564` |
 | Going on from the old run's checkpoint inside `\end{document}` | #2859 | open, stacked on #2715 | `9f83f327ad` |
 | Tests that assert a restart path run without timed checkpoints | #2866 | merged (`441056730d`) | — |
+| The shipping's glue pointer `g` is dead (§5, added 2026-12-23) | 2026-12-23, `0c8f62aeb` | in this tree | — |
+| The help lines at and above `help_ptr` are dead under the strings rule (§6) | 2026-12-23, `f30774f78` | in this tree | — |
+| The places that raise `history` to `warning_issued` are counted (§7) | 2026-12-23, `55660dc0e` | in this tree | — |
+| What still delays convergence on ordinary documents: a survey (§8) | 2026-12-23 | measured | — |
 
 The terms (checkpoint, old and new run, convergence test, jump, barrier, read journal) are
 defined in [SHELL-COMMANDS.md §1](SHELL-COMMANDS.md#1-terms). One more:
@@ -266,3 +270,330 @@ plain CPU contention the old test failed 1 of 25 and the new one passed 25 of 25
 Tests written later can miss the rule. The symptom is a path assertion (`revalidated`,
 `restart_pages`, `restart_mid_page`, `pass_modes`) that fails only on loaded runners while
 every output comparison passes.
+
+## 5. The shipping's glue pointer `g` (branch `claude/converge-page-breaks`, 2026-12-23)
+
+### What was wrong (#2834)
+
+An edit that moves page breaks (a `\vspace`, a framed theorem that splits on another page)
+leaves the two runs' memory allocated differently on the pages after it. Their states are then
+equal only up to addresses, which the structural comparison allows. One pointer is compared as
+a plain word: pdfTeX's global `g` (pdftex.web §620, "current glue specification"). Each page
+leaves the last glue spec it shipped there, already freed. A LaTeX page often ends with the
+interline glue before an empty footer, a spec allocated for that page, so after a reflow `g`
+differs at most later tests. On the synthetic book of OBJ-RENUMBER.md §8 it was the first
+difference at every test from page 40 on; on the same book with `\fbox` frames instead of TikZ
+(no picture counter), the edit converged at page 58 with the rule and at 68 without it, and an
+edit-and-revert on a 76-page version converged at pages 48 and 64 with it and never without it
+(measured; the 76-page runs with untimed checkpoints).
+
+### The rule (`incr::dead_word`)
+
+`g` is a dead word. pdftex.web sets it from the glue node being shipped before every read, in
+the same node's case: `round_glue` in `hlist_out`, `pdf_hlist_out` and `reverse` (then "Handle
+a glue node for mixed direction typesetting", which reads it), and "Move down without
+outputting leaders" in `vlist_out`, `pdf_vlist_out` and `get_vpos`. A scan of the generated
+code finds no other read of the global, and in each of those procedures the first use is the
+assignment. Checkpoints are taken only at `big_switch` (changes/checkpoint.ch), and a shipping
+runs to its end inside the one command that called `ship_out`, so at a checkpoint no case that
+reads `g` is under way.
+
+### Its test
+
+`the_last_glue_spec_shipped_does_not_hold_convergence_back` (tests/incremental.rs): each
+page's footer ends in `\hskip\myskip`, so `g` holds that register's spec, and the edit sets the
+register again to the same value on page 3, a new spec at another address. The edit and its
+revert converge at page 4; without the rule every test fails on `g` and neither converges. Each
+compile is compared with scratch runs.
+
+### Known gaps
+
+The other scratch globals of §620 (`c`, `f`, `rule_ht`, `rule_dp`, `rule_wd`, `lq`, `lr`) are
+values, not addresses, and are equal once the pages are; they are still compared. XeTeX's
+convergence test (crates/flashtex-xetex) was not changed.
+
+## 6. The help lines left behind (branch `claude/converge-survey`, 2026-12-23)
+
+### What was wrong
+
+`help_line[0..5]` (tex.web §79) holds string numbers. `dead_word` already ignored them when
+`help_ptr` is 0, but when the string pools differ the strings rule of §1 (`Iso::strings_after`)
+compared all six entries by text. An error leaves its help text in the entries at and above
+`help_ptr` once the next `help`*n* lowers it. A run without that error has other text there,
+or none. On the lecture notes `dsp03` (83 pages), a word edit that turned `\underline` into an
+undefined name never converged: every later test failed on "help_line differs (string 0 vs
+722)" (measured).
+
+### The rule (`Iso::strings_after`)
+
+Only `help_line[k]` for `k < max(help_ptr)` of the two runs is compared. The proof is from
+pdftex.web:
+
+- The readers are the two loops in `error` (lines 2157 and 2173). Both run `k` down from
+  `help_ptr` and decrement before reading. `diag.rs` reads `0..help_ptr` too.
+- `help1` to `help6` set `help_ptr` and write every line below it. `help0` sets it to 0.
+- The direct writes `help_line[0]` and `help_line[2]` (lines 8428, 30113, 30115, 31646 and
+  31661) each follow a `help`*n* call that set `help_ptr` above the index.
+
+So a line at or above `help_ptr` is written again before any read can reach it.
+
+### Its test
+
+`the_help_an_error_leaves_behind_does_not_hold_convergence_back` (tests/incremental.rs). The
+document has 12 pages and an overfull box first, so `history` is `warning_issued` in both runs.
+The edit adds `{\def\temp{\nosuchmacro}\temp}` on page 3; the group makes the undefined name a
+hash entry and a string. The edit and its revert both converge at page 4. Without the rule the
+edit never converges (help_line differs). Each compile is compared with scratch runs.
+
+## 7. Counting the warnings: an error taken out of a spotless document (2026-12-23)
+
+### What was wrong
+
+The history rule (#2821) accepts a differing `history` and fixes it up at the jump from the old
+run's error counts (`ExtRecord::errors`). It required the new run's value to be at least
+`warning_issued`, because nothing counted the old run's warnings. If a document has no warning
+before an error (`history` is `spotless` there), taking the error out again ran to the end on
+"history: 0x2 -> 0x0". In the product's mode (`-interaction=nonstopmode`, where box warnings
+raise `history`), this was the second largest reason in the survey of §8: 154 pages in 32 tests.
+Every error revert in `gant11` failed this way (measured, engine at `f30774f78`).
+
+### The rule
+
+- **The counter.** changes/diagnostics.ch calls `dg_warning` at the five places that raise
+  `history` from `spotless` to `warning_issued`, whatever `history` is. They are
+  `begin_diagnostic` (inside its `tracing_online<=0` and `selector=term_and_log` branch, the
+  only place it raises), `pdf_warning`, and e-TeX's `group_warning`, `if_warning` and
+  `file_warning` (pdftex.web lines 6214, 15655, 38811, 38846 and 38882; no change file adds
+  another).
+- **Where the count goes.** Each checkpoint records it as `ExtRecord::warnings`, which is
+  restored, persisted (S₀ v14, S₁ v5) and remapped at a jump like `errors`.
+- **The jump.** At the jump, `history` takes the new run's value from the convergence point on.
+  If that value is `spotless`, it becomes `warning_issued` from the first old checkpoint whose
+  warning count exceeds the convergence point's. It becomes `error_message_issued` from the
+  first old checkpoint after an error, applied last. The live value follows the same counts.
+- **Bounds.** Both runs' values must be at most `error_message_issued`.
+
+### Why it is sound
+
+`history` is only raised (tex.web §76), and only at those five places and in `error`. Nothing
+reads it before the end of the run except `confusion`, which stops the run. A place that raises
+it tests `history=spotless`; `error` tests `history<error_message_issued`. In the old run's
+future with the new run's value, the value at each later state is therefore the larger of the
+new value and the raises since. The counts record those raises, whatever `history` was in the
+old run.
+
+A recorded span that passed one of the places is not replayed (BOX-MEMO's `Frame::outputs`,
+the intrinsics' `Why::Output`), because each place prints. So a replay cannot skip a count. This
+last point is a belief from reading the callers, not tested.
+
+### Its test
+
+`an_error_taken_out_of_a_spotless_document_converges` (tests/incremental.rs). The document has
+12 pages, no warning before page 9, and an overfull box on page 9. An undefined name on page 3
+is added and taken out. Both compiles converge at page 4. Without the rule the revert runs to
+page 12 on "history: 0x2 -> 0x0" (measured). Each compile is compared with scratch runs.
+
+The final `history` is not visible in the PDF or the log. It was checked with
+`FLASHTEX_INCR_DEBUG` against what the scratch run must end with, in four edit-and-revert
+sequences:
+
+| Sequence | `history` after the jump | Correct? |
+|---|---|---|
+| Spotless document, error added then taken out | 0 | yes |
+| Warning on page 9, error added then taken out | 1 | yes |
+| Error and warning, error taken out then put back | 1, then 2 | yes |
+| Warning on page 9 taken out | did not converge (the next paragraph) | — |
+
+### Known gaps
+
+When an edit removes a document's only box report, the next difference is `depth_threshold`
+(and `breadth_max`). These are `show_box`'s scratch values, left at -1 by a run that never
+showed a box. They are dead too: every compiled entry to `show_node_list` from outside it
+(`show_box`, `show_eqtb`'s box registers at line 5575, and e-TeX's `show_sa` at line 39708)
+sets both first, and their other readers, `print_subsidiary_data` and `show_info`, are called
+only from inside `show_node_list`. This rule was not built, because the survey did not rank it.
+XeTeX was not changed.
+
+## 8. What still delays convergence on ordinary documents: a survey (2026-12-23)
+
+All numbers in this section are measured unless a line says "belief". They are not verified
+anywhere but this one Linux machine.
+
+### Method
+
+The survey used an engine at `65b1ff3a8` (§5) and the TeX Live 2026 oracle. The scripts lived
+in the session's scratch space and are not committed.
+
+**The documents.** There were 18 documents:
+
+- Six lecture notes (`gant11`, `gant17`, `gant21`, `gant54` and `gant63` from one course, and
+  `dsp03` from another; 27 to 83 pages).
+- One small TikZ test document, `tikz4n`.
+- Seven fixtures under fixtures/real-world: conf-paper, framed-tikz-theorems, hyperref-toc,
+  lmodern-report, thesis-chapter and tikzcd-shaded-notes, and also proof-practice and the
+  beamer fixtures, below.
+- Five synthetic documents: the books of OBJ-RENUMBER.md §8 (`b2-ch03`, `b2-ch08` and
+  `b3-ch05`, 189 to 191 pages, and `b5-ch02`, 76 pages) and `glueflow`, 11 pages.
+
+Each document was settled and then edited at three prose lines, each at the start of a
+paragraph, spread through the document. There were three kinds of edit:
+
+- `vspace` puts `\vspace{1cm}` before the line, which moves page breaks.
+- `newline` inserts a sentence line, which changes a line count.
+- `word` changes a vowel in a word of five letters or more, which only retypes a word.
+
+Each edit was compiled, then its revert. Every compile was compared byte for byte with a
+scratch compile (DESIGN.md §5.5's pass rule, `FLASHTEX_PREVIEW=1`), and per page (the page's
+content streams and annotations) with the settled output.
+
+**The measures.**
+
+- `t` is the first page of the identical tail: the page from which every page equals the
+  settled document's, from either end. It is taken against the edit's own scratch output.
+- `need = max(t, restart page + 1)` is the earliest page at which a convergence could be
+  correct.
+- `wasted = (converged page, or the last page) - need` is the pages typeset past it.
+- Each failed test at or after `need` is charged the pages until the next test, by its first
+  difference. The pages from `need` to the first failed test go to that test.
+- Compiles that ran more than one pass (40 of them) and compiles that changed the page count
+  are left out of the ranking.
+
+**Modes.** The first survey ran in `-interaction=batchmode`, as incr-bench does. The product
+runs `-interaction=nonstopmode -file-line-error` (host/server.rs), where box warnings reach
+the terminal and raise `history`. Four lecture notes were surveyed again in that mode, with a
+fourth edit kind, `error`, which puts an undefined `\nosuchmacro` before the line.
+
+**Not surveyed.** proof-practice, beamer-overlays and beamer-polish had no candidate line: every
+page ends in `\newpage`, and every frame line starts with a command. The beamer fixtures were
+exercised by the soundness sweeps instead. Infinite Descent is not on this machine. The other
+fixtures were not tried.
+
+**Equality.** There were 0 mismatches with scratch in 238 compiles in batchmode (the first
+survey and a rerun with looser line choice on glueflow, tikz4n and tikzcd-shaded-notes), and
+0 in 94 in product mode.
+
+### Ranked reasons: real documents, batchmode
+
+13 documents, 180 single-pass compiles, engine `65b1ff3a8`:
+
+| Pages wasted | Tests | First difference | Verdict |
+|---:|---:|---|---|
+| 153 | 44 | line shift: "the old run reads a moved line number next" (tikz-cd `\arrow` lines, `\item`) | real until taint follows the copy (below) |
+| 141 | 28 | `OS_PENDING`: `pdf_os_buf` | real |
+| 65 | 23 | `OS_PENDING`: `pdf_ptr` | real |
+| 62 | 16 | token differs: digits of `\tikzcd@savedpaths`, a moved line number | line-shift family (below) |
+| 60 | 52 | the test schedule: no failed test at or after `need` | not a difference |
+| 16 | 2 | `history` 2 → 0 | fixed in §7 (product mode) |
+| 13 | 2 | `help_line` (dsp03) | dead, fixed in §6 |
+| 6 | 4 | a glue component | not analysed |
+| 4 | 2 | the `.toc` read | real |
+| 4 | 4 | `pdf_char_used` lost a character (tikz4n) | real |
+| 3 | 2 | `pdf_ptr` not covered | real |
+| 3 | 2 | `save_ptr` (group depth) | real |
+| 2 | 2 | C-part state (img) | not analysed |
+| 1 | 2 | aux meanings | not analysed |
+| 1 | 1 | `file_offset` | real |
+
+By kind: `newline` wasted 314 pages over 68 compiles (24 converged), `vspace` 147 over 68
+(40), `word` 73 over 66 (55). By document, in wasted pages: gant21 209, gant11 88, gant54 64,
+dsp03 56, gant17 34, gant63 33, conf-paper 17, hyperref-toc 10, tikz4n 7, thesis-chapter 6,
+lmodern-report 5, tikzcd-shaded-notes 3, framed-tikz-theorems 2.
+
+### Ranked reasons: synthetic documents, batchmode
+
+5 documents, engine `65b1ff3a8`:
+
+| Pages wasted | First difference | Verdict |
+|---:|---|---|
+| 718 | `pdf_char_used` lost a character (on `newline` reverts only: a small alphabet) | real |
+| 391 | sparse register `\count294` (pgf's picture counter) | OBJ-RENUMBER.md §8, not built |
+| 104 | `pdf_ptr` not covered | real |
+| 96 | `OS_PENDING`: `pdf_ptr` | real |
+| 83 | line shift (known: false) | real |
+| 72 | `pdf_os_buf` not covered | real |
+| 48 | `OS_PENDING`: `pdf_os_buf` | real |
+| 48 | object lists of a type differ | not analysed |
+| 32 | `file_offset` | real |
+| 29 | `eqtb[30104]` | not analysed |
+| 25 | renumbered objects touched | OBJ-RENUMBER.md |
+| 23 | the test schedule | not a difference |
+| 11 | aux meanings | not analysed |
+| 8 | token differs | line-shift family |
+
+By kind: `newline` 1223, `vspace` 436, `word` 29.
+
+### Ranked reasons: product mode
+
+gant11, gant17, gant21 and dsp03, engine `f30774f78` (§6 built, §7 not yet), 94 compiles:
+
+| Pages wasted | Tests | First difference | Verdict |
+|---:|---:|---|---|
+| 170 | 54 | `term_offset` | real |
+| 154 | 32 | `history` 2 → 0 (error reverts: gant11 has no warning) | fixed in §7 |
+| 143 | 38 | line shift | as above |
+| 85 | — | `OS_PENDING`: `pdf_os_buf` | real |
+| 56 | — | token differs | line-shift family |
+| 29 | — | the test schedule | not a difference |
+| 24 | — | `OS_PENDING`: `pdf_ptr` | real |
+| 22 | — | `eqtb[90240]` (dsp03) | not analysed |
+| 21 | — | a control sequence's name differs (dsp03) | not analysed |
+| 11 | — | the `.toc` read | real |
+
+By kind: `vspace` 98, `newline` 242, `word` 41, `error` 348.
+
+With §7 built (engine `55660dc0e`), the 24 `error` compiles of the same four documents:
+
+- **Converged:** 20, up from 11.
+- **Wasted pages:** 196, down from 348.
+- **Pages typeset after the restart:** 220, down from 372.
+- **Equal to scratch:** all 24.
+
+All nine gant reverts converge, at the same page as their edit or earlier. The four dsp03 error
+compiles that still fail stop on the C-part image state, `eqtb[90340]` and a control
+sequence's name.
+
+### Verdicts, from the code
+
+- **`OS_PENDING`: real.** The pending object stream's bytes (`pdf_os_buf`, and `pdf_ptr`
+  into it) are written out by the old run's future, and the jump splices the old run's PDF.
+  The test already waits for the stream to be written (`os_wait`, §2), which is the earliest
+  it can pass.
+- **The line shift and `\tikzcd@savedpaths`: real for now, possibly relocatable.**
+  `\tikzcd@arrow` stores `\the\inputlineno` in an `\edef` and copies it with
+  `\pgfutil@g@addto@macro` into the global `\tikzcd@savedpaths` (tikzlibrarycd.code.tex lines
+  142, 164 and 175-176). The copy loses the line-shift taint, so the test sees "token differs
+  (digit)". The next diagram's start resets the macro with `\global\let` before reading it, so
+  the old future overwrites it. Accepting it needs either taint that follows expansion and
+  `\xdef`, or the "overwritten before read" barrier of OBJ-RENUMBER.md §9. Every `\arrow`,
+  and every `\item` read by a moved line, is such a barrier. Not built: item 3 is deferred.
+- **`term_offset` and `file_offset`: real.** Every `print` reads them. They decide where a line
+  wraps and whether a space goes before a page's `[`. They agree again only after both runs
+  print a newline at the same point. In product mode, box warnings and error messages also go
+  to the terminal, which is where `term_offset` led the ranking (belief: the cause of each case
+  was not traced).
+- **`pdf_char_used` lost a character: real.** The old future would leave out of the font
+  subset a character that only the new run used. Accepting it would need a record of each
+  character's last use. It matters mainly on the synthetic books with their small alphabet;
+  among the real documents only tikz4n showed it.
+- **`\count294`: real in the sense of OBJ-RENUMBER.md §8.** It is pgf's picture serial, and it
+  was decided earlier not to build it.
+- **The page total in a multi-pass compile ("of 47"): real.**
+- **`save_ptr`: real.**
+- **`help_line`: dead (§6).** **`history` with a spotless new run: handled by counting (§7).**
+- **`depth_threshold`: dead (§7, known gaps).** It was not ranked here.
+
+### Conclusion
+
+Apart from §6 and §7, the top reasons on ordinary documents are real state:
+
+- the object stream being filled;
+- the line shift, and the tikz-cd copy of a moved line number;
+- the log and terminal columns.
+
+The next candidate is the line-shift family. It is about 215 pages of 13 real documents in
+batchmode (153 for the line shift and 62 for the copied digits), and it needs a design
+decision (taint propagation, or OBJ-RENUMBER.md §9) rather than a dead-word rule.
+OBJ-RENUMBER.md §9.1-9.2 (2026-12-23) traces it on seven documents. The digits are tikz-cd's
+in 202 of 221 pages, and they are only copied. Only a rule that follows each digit token
+covers that, and its soundness needs an inventory of every reader of token nodes. That rule
+is not built; §9.2 gives the argument and the upper bound, at most 164 pages of 312.

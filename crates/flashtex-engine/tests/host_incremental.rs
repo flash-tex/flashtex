@@ -5414,6 +5414,146 @@ fn s1_compare_from(
     let _ = s.bye();
 }
 
+/// The magic of a stored S₀ or S₁ file (after the header's length: its own
+/// length, then its bytes, `Vec<u8>`'s encoding), and where its bytes start.
+fn stored_magic(d: &[u8]) -> (usize, Vec<u8>) {
+    let n = u64::from_le_bytes(d[8..16].try_into().unwrap()) as usize;
+    (16, d[16..16 + n].to_vec())
+}
+
+/// The magic of the version before `m` (`flashtex S0 v14` → `v13`), as
+/// long as `m`, so that the rest of the file's layout holds.
+fn earlier_magic(m: &[u8]) -> Vec<u8> {
+    let s = std::str::from_utf8(m).unwrap();
+    let at = s.rfind(" v").unwrap() + 2;
+    let v: u32 = s[at..].parse().unwrap();
+    let e = format!("{}{}", &s[..at], v - 1);
+    assert_eq!(
+        e.len(),
+        s.len(),
+        "{s}: the earlier magic {e} is not as long"
+    );
+    e.into_bytes()
+}
+
+/// A stored S₀ of the engine version before this one (its magic,
+/// `host::MAGIC`, the earlier version's: S₀ v14 added the warning count to
+/// the record, `ExtRecord::warnings`, which an earlier file does not hold)
+/// is refused; the compile equals a scratch compile, and the host stores
+/// S₀ again in the current version.
+#[test]
+fn a_persisted_s0_of_the_earlier_version_is_refused_and_stored_again() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-s0-version");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out, cache) = (base.join("proj"), base.join("out"), base.join("s0"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(
+        proj.join("main.tex"),
+        "\\documentclass{article}\n\\begin{document}\nA page.\\newpage\nAnother.\n\\end{document}\n",
+    )
+    .unwrap();
+    let cache_env = [("FLASHTEX_S0_CACHE", cache.to_str().unwrap())];
+    let s0_file = || {
+        std::fs::read_dir(&cache).ok().and_then(|d| {
+            d.flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|x| x == "s0"))
+        })
+    };
+    // the stored S₀'s magic once it is `want` (or what it is after 120 s)
+    let wait_magic = |want: &[u8]| {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let m = s0_file()
+                .and_then(|p| std::fs::read(p).ok())
+                .filter(|d| d.len() > 16)
+                .map(|d| stored_magic(&d).1);
+            if m.as_deref() == Some(want) || Instant::now() > deadline {
+                return m;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    {
+        let host = start_host_env("va", &cache_env);
+        let mut c = Client::connect(&host.1).unwrap();
+        let mut view = View::default();
+        for id in 1..=4 {
+            let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+            if o.done.str_field("mode") == Some("unchanged") {
+                break;
+            }
+        }
+        // (the writer thread writes S0 after DONE; a host that ends does
+        // not wait for it)
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !stored(&cache, "s0") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = c.bye();
+    }
+    let p = s0_file().expect("no S0 was stored");
+    let mut d = std::fs::read(&p).unwrap();
+    let (at, m) = stored_magic(&d);
+    assert!(
+        m.starts_with(b"flashtex S0 v"),
+        "{:?}",
+        String::from_utf8_lossy(&m)
+    );
+    let old = earlier_magic(&m);
+    d[at..at + old.len()].copy_from_slice(&old);
+    std::fs::write(&p, &d).unwrap();
+    drop(d);
+    let host = start_host_env("vb", &cache_env);
+    let scratch = start_host("vs");
+    let mut c = Client::connect(&host.1).unwrap();
+    let mut view = View::default();
+    let o = compile(&mut c, &mut view, &req(1, &proj, &out, "main.tex"));
+    assert_ne!(
+        o.done.str_field("mode"),
+        Some("open"),
+        "the earlier version's S0 was opened: {}",
+        o.done
+    );
+    assert!(
+        o.done
+            .str_field("s0_error")
+            .is_some_and(|e| e.contains("not an S0 file")),
+        "refused for another reason: {}",
+        o.done
+    );
+    for id in 2..=4 {
+        let o = compile(&mut c, &mut view, &req(id, &proj, &out, "main.tex"));
+        if o.done.str_field("mode") == Some("unchanged") {
+            break;
+        }
+    }
+    assert_eq!(
+        wait_magic(&m).as_deref(),
+        Some(&m[..]),
+        "S0 was not stored again in the current version"
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "x");
+    compare_with_scratch(
+        &scratch.1,
+        &view,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "after the earlier version's S0",
+    );
+    let _ = c.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// What a case does to the stored state before the reopen.
 #[derive(Clone, Copy, Debug)]
 enum S1Change {
@@ -5435,6 +5575,10 @@ enum S1Change {
     /// `host::s1::File::read`'s refusals).
     S1Short,
     S1Magic,
+    /// The stored S₁ file written by the engine version before this one
+    /// (its magic, `host::s1::MAGIC`, the earlier version's: S₁ v5 added
+    /// the warning count to the records, `ExtRecord::warnings`).
+    S1Older,
 }
 
 /// Lane COLD-OPEN: a reopen from a persisted S₁ (`host::s1`). A host with
@@ -5472,7 +5616,7 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
     let scratch = start_host("s1s");
     let early = main.find("Start}\n\n").unwrap() + "Start}\n\n".len();
     let late = main.find("\\section{Last}").unwrap();
-    let cases: [(S1Change, bool, Option<&str>); 11] = [
+    let cases: [(S1Change, bool, Option<&str>); 12] = [
         (S1Change::Nothing, true, None),
         (S1Change::MainLate, true, None),
         (S1Change::Side, false, Some("side.tex changed")),
@@ -5492,6 +5636,7 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
         (S1Change::Build, false, Some("another engine build")),
         (S1Change::S1Short, false, Some("S1 file truncated")),
         (S1Change::S1Magic, false, Some("not an S1 file")),
+        (S1Change::S1Older, false, Some("not an S1 file")),
     ];
     for (k, (change, from_s1, why)) in cases.into_iter().enumerate() {
         let what = format!("{change:?}");
@@ -5505,6 +5650,7 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
             .map(|e| e.path())
             .find(|p| p.extension().is_some_and(|x| x == "s1"))
             .unwrap();
+        let s1_magic = stored_magic(&std::fs::read(&s1_file).unwrap()).1;
         let edit = |at: usize, text: &str| {
             let mut m = main.clone();
             m.insert_str(at, text);
@@ -5571,6 +5717,14 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
                 d[8 + 8] ^= 0x20;
                 std::fs::write(&s1_file, d).unwrap();
             }
+            S1Change::S1Older => {
+                let mut d = std::fs::read(&s1_file).unwrap();
+                let (at, m) = stored_magic(&d);
+                assert!(m.starts_with(b"flashtex S1 v"), "{what}: {m:?}");
+                let old = earlier_magic(&m);
+                d[at..at + old.len()].copy_from_slice(&old);
+                std::fs::write(&s1_file, d).unwrap();
+            }
         }
         let host = start_host_env(&format!("s1b{k}"), &cache_env);
         let mut c = Client::connect(&host.1).unwrap();
@@ -5610,6 +5764,23 @@ fn a_reopen_from_a_stored_s1_equals_a_scratch_compile() {
         }
         let (p2, o2) = snapshot(&base, &proj, &out, &format!("s1x{k}"));
         compare_with_scratch(&scratch.1, &view, &proj, &out, &p2, &o2, "main.tex", &what);
+        if matches!(change, S1Change::S1Older) {
+            // the host, idle, stores S₁ again in the current version
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let current = || {
+                std::fs::read(&s1_file)
+                    .ok()
+                    .filter(|d| d.len() > 16)
+                    .is_some_and(|d| stored_magic(&d).1 == s1_magic)
+            };
+            while !current() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(
+                current(),
+                "{what}: S1 was not stored again in the current version"
+            );
+        }
         let (pdf, log) = (
             std::fs::read(out.join("main.pdf")).unwrap(),
             std::fs::read(out.join("main.log")).unwrap(),
@@ -7130,6 +7301,87 @@ fn an_edited_form_drawn_on_every_page_equals_a_scratch_compile() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The page typed on comes first, before the cached pages below it that the
+/// client lacks (`host::resident::emit`; spec §6.4). Two clients share a
+/// document: the first one's edit changes the first page, and the second
+/// then types on the last. Its compile used to send it the first page before
+/// the one it typed on. A keystroke that stops a pass which ships a page
+/// just then met the same (the stopped pass does not send it), so
+/// `a_key_during_the_tools_follow_up_abandons_it_and_gets_its_page_first`
+/// (tests/host_tools.rs) failed now and then.
+#[test]
+fn the_edited_page_comes_before_earlier_pages_the_client_lacks() {
+    if find_texlive_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let base = common::fresh_dir("flashtex-host-edited-first");
+    let _ = std::fs::remove_dir_all(&base);
+    let (proj, out) = (base.join("proj"), base.join("out"));
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let text = article(12);
+    std::fs::write(proj.join("main.tex"), &text).unwrap();
+    let host = start_host("edited-first");
+    let scratch = start_host("edited-firsts");
+    let (mut a, mut b) = (
+        Client::connect(&host.1).unwrap(),
+        Client::connect(&host.1).unwrap(),
+    );
+    let (mut va, mut vb) = (View::default(), View::default());
+    let mut id = 0;
+    let mut r = |edits: Vec<Edit>| {
+        id += 1;
+        let mut r = req(id, &proj, &out, "main.tex");
+        r.incremental = true;
+        r.edits = edits;
+        r
+    };
+    for _ in 0..3 {
+        let o = compile(&mut a, &mut va, &r(vec![]));
+        assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    }
+    compile(&mut b, &mut vb, &r(vec![]));
+    let type_at = |at: usize| Edit {
+        path: "main.tex".into(),
+        offset: at as u64,
+        delete: 0,
+        insert: "q".into(),
+    };
+    // (inside the first word of the first and of the last paragraph)
+    let first = text.find("Start}\n\n").unwrap() + "Start}\n\n".len() + 1;
+    let last = text.rfind(".\n\n").unwrap();
+    let last = text[..last].rfind("\n\n").unwrap() + 3;
+    compile(&mut a, &mut va, &r(vec![type_at(first)]));
+    let o = compile(&mut b, &mut vb, &r(vec![type_at(last + 1)]));
+    assert_eq!(o.done.str_field("status"), Some("ok"), "{}", o.done);
+    let (sent, count) = (&o.order, vb.count as u32);
+    assert!(count >= 8, "{count} pages");
+    assert!(
+        sent.first().is_some_and(|&f| f + 4 >= count),
+        "of {count} pages, not the edited page first: {sent:?}"
+    );
+    assert!(
+        sent.contains(&0),
+        "the page the other client changed was not sent: {sent:?}"
+    );
+    let (p2, o2) = snapshot(&base, &proj, &out, "second");
+    compare_with_scratch(
+        &scratch.1,
+        &vb,
+        &proj,
+        &out,
+        &p2,
+        &o2,
+        "main.tex",
+        "the second client",
+    );
+    let _ = a.bye();
+    let _ = b.bye();
+    drop(host);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A `COMPILE` the host may refuse: the ERROR it sent, or the DONE of the
 /// compile it ran (its pages not kept).
 fn compile_or_error(c: &mut Client, r: &CompileRequest) -> Result<Json, Json> {
@@ -7707,6 +7959,11 @@ fn spans_into_a_tools_output_do_not_move() {
 "#;
     let src = manifest.join("tests/fuzz-fixtures/makeindex-write18-tikz");
     if let Err(e) = edit_fuzz::replay_interleaved_in_place(&PdftexFuzz, &src, "main.tex", steps) {
+        panic!("{e}");
+    }
+    // and with an output directory of its own, where the `.ind` then is
+    // (#2796)
+    if let Err(e) = edit_fuzz::replay_interleaved(&PdftexFuzz, &src, "main.tex", steps) {
         panic!("{e}");
     }
 }

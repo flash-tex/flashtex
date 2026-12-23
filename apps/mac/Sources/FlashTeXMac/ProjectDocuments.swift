@@ -726,10 +726,11 @@ final class ProjectDocuments {
         return out
     }
 
-    /// The window closed (#2717): no unopened include, and no image the
-    /// engine read (#2828), is watched any more.
+    /// The window closed (#2717): no unopened include, no open member, and
+    /// no image the engine read (#2828), is watched any more.
     func stopWatching() {
         rearmImplicitWatchers([:])
+        armMemberWatchers()
         watchGraphics([])
     }
 
@@ -1002,7 +1003,7 @@ final class ProjectDocuments {
 
     func armMemberWatchers() {
         var current: [String: URL] = [:]
-        if let root = projectRoot {
+        if let root = projectRoot, !model.engineV3.ended {
             for doc in model.documents where doc.path != entryPath && readOnlyNote(for: doc.path) == nil {
                 if case .file(let url) = Self.rootedFile(doc.path, under: root) { current[doc.path] = url }
             }

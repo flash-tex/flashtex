@@ -67,6 +67,16 @@ pub trait Host {
     fn cwd(&self) -> Option<&Path> {
         None
     }
+    /// The path `fopen(name, "rb")` or `access(name, R_OK)` opens; by
+    /// default `name` in [`Host::cwd`], as the C program has it.
+    fn read_path(&mut self, name: &[u8]) -> PathBuf {
+        host_path(self.cwd(), name)
+    }
+    /// The path `fopen(name, "wb")` opens; by default as
+    /// [`Host::read_path`]'s.
+    fn write_path(&mut self, name: &[u8]) -> PathBuf {
+        host_path(self.cwd(), name)
+    }
     /// Each file the run tries to read, by the path it opens: its bytes,
     /// `None` where the open fails as `fopen`'s would, or why it is
     /// refused ([`read_input`]). For a host that keeps what the run's
@@ -169,7 +179,7 @@ pub(crate) struct Exit(pub i32);
 pub(crate) type R<T> = Result<T, Exit>;
 
 /// A file name as the C program has it, joined to the host's directory.
-pub(crate) fn host_path(cwd: Option<&Path>, name: &[u8]) -> PathBuf {
+pub fn host_path(cwd: Option<&Path>, name: &[u8]) -> PathBuf {
     let p = bytes_path(name);
     match cwd {
         Some(d) if !p.is_absolute() => d.join(p),
