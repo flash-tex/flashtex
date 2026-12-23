@@ -80,6 +80,13 @@ const MAX_BYTES: usize = 32 << 20;
 const MAX_SPAN_BYTES: usize = MAX_BYTES / 4;
 /// Recordings abandoned in a row before a macro is no longer recorded.
 const ABORT_BUDGET: u32 = 64;
+/// A span's place (§19.15): the recordings it makes without a hit before
+/// it is recorded only now and then, and the most offers it lets go by
+/// between two recordings then.
+const FRUITLESS_FREE: u32 = 3;
+const FRUITLESS_GAP: u32 = 16;
+/// The places kept, at most (all are forgotten past it).
+const FRUITLESS_PLACES: usize = 4096;
 
 // ---------------------------------------------------------------------------
 // Configuration and statistics
@@ -221,6 +228,9 @@ pub struct Stats {
     /// [`Meaning::Token`]), BOX-MEMO.md §17.
     pub k3_written_first: u64,
     pub k3_tokens: u64,
+    /// Span offers not recorded because their place's recordings were
+    /// not replayed (§19.15).
+    pub fruitless: u64,
     pub abandoned: BTreeMap<String, u64>,
     pub misses: BTreeMap<String, u64>,
     pub verify_details: Vec<String>,
@@ -1101,11 +1111,30 @@ struct State {
     index: HashMap<i32, HashMap<u64, Vec<usize>>>,
     stale: HashSet<i32>,
     aborts: HashMap<i32, u32>,
+    /// A span's recordings since its place last hit (§19.15), by the
+    /// environment and the hash of K1 and the context.
+    fruit: HashMap<(i32, u64), Fruit>,
+    /// The offer's next lines of F, as `bm_span_pick` read them: their
+    /// hash (§19.15).
+    span_lines: Option<u64>,
     rec: Option<Rec>,
     clock: u64,
     bytes: usize,
     stats: Stats,
     stats_dirty: u64,
+}
+
+/// What a span's place did since it last hit (§19.15).
+#[derive(Default)]
+struct Fruit {
+    /// Recordings begun there since.
+    recorded: u32,
+    /// Offers not recorded since the last recording.
+    skipped: u32,
+    /// The hash of F's next lines at the last offer, and at the last
+    /// recording (`State::span_lines`).
+    seen: Option<u64>,
+    seen_recorded: Option<u64>,
 }
 
 /// The recording's hot state, outside `ST`'s `RefCell` borrow: the body's
@@ -3981,6 +4010,9 @@ impl Globals {
             }
         });
         let spanning = span_key.is_some();
+        if spanning {
+            ST.with(|s| s.borrow_mut().span_lines = None);
+        }
         let (found, partial, fits, no_room) = ST.with(|s| {
             let s = s.borrow();
             let (Some(v), Some(ix)) = (
@@ -4092,6 +4124,9 @@ impl Globals {
             return self.bm_miss("Doomed");
         }
         if let Some(i) = found {
+            if spanning {
+                ST.with(|s| s.borrow_mut().fruit.remove(&(cs, hash)));
+            }
             if m == Mode::Verify {
                 // the full verifier, on the command line only. Its
                 // admission checkpoint stays the base of the state the run
@@ -4194,8 +4229,47 @@ impl Globals {
         if refused {
             return;
         }
+        if spanning && !Self::bm_span_fruitful(cs, hash) {
+            return;
+        }
         let (k2, k4) = (self.bm_k2(), k4_now);
         self.bm_start(cs, call, spanning, scanner, k1, ctx, k2, k4, None);
+    }
+
+    /// Whether a span that missed at its place (environment `cs`, `hash` of
+    /// K1 and the context) is recorded (BOX-MEMO.md §19.15). A place whose
+    /// recordings are replayed is recorded every time: a hit forgets it. One
+    /// that made [`FRUITLESS_FREE`] recordings without a hit is recorded
+    /// again only once it has let 2, 4, 8 .. [`FRUITLESS_GAP`] offers go by,
+    /// or once F's next lines are the ones of the offer before (an edit in
+    /// the picture is over) and not those of its last recording. This
+    /// chooses only whether to record; the normal path runs either way.
+    fn bm_span_fruitful(cs: i32, hash: u64) -> bool {
+        ST.with(|s| {
+            let mut s = s.borrow_mut();
+            let lines = s.span_lines;
+            if s.fruit.len() >= FRUITLESS_PLACES && !s.fruit.contains_key(&(cs, hash)) {
+                s.fruit.clear();
+            }
+            let f = s.fruit.entry((cs, hash)).or_default();
+            let settled = lines.is_some() && lines == f.seen && lines != f.seen_recorded;
+            f.seen = lines;
+            let gap = if f.recorded < FRUITLESS_FREE {
+                0
+            } else {
+                (1u32 << (f.recorded - FRUITLESS_FREE + 1).min(5)).min(FRUITLESS_GAP)
+            };
+            if f.skipped >= gap || settled {
+                f.recorded += 1;
+                f.skipped = 0;
+                f.seen_recorded = lines;
+                true
+            } else {
+                f.skipped += 1;
+                s.stats.fruitless += 1;
+                false
+            }
+        })
     }
 
     fn bm_miss(&mut self, why: &str) {
@@ -7083,6 +7157,13 @@ impl Globals {
         let Some(next) = file.peek_lines(n) else {
             return Err(Some(most));
         };
+        let lines = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            next.hash(&mut h);
+            h.finish()
+        };
+        ST.with(|s| s.borrow_mut().span_lines = Some(lines));
         let found = ST.with(|s| {
             let s = s.borrow();
             let v = &s.store[&cs];

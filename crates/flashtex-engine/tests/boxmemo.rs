@@ -3066,6 +3066,123 @@ fn spans_fall_back_when_the_file_changed() {
 }
 
 #[test]
+fn spans_that_never_hit_are_recorded_less_and_less() {
+    // (§19.15) the picture reads `\count3`, another at every input: no
+    // recording is ever replayed. After three, the place is recorded only
+    // once it let 2, 4, 8 .. offers go by: of 24 offers, the 1st to 3rd,
+    // 6th, 11th and 20th
+    let s = check_files(
+        "span-fruitless",
+        &[
+            (
+                "p.tex",
+                "\\begin{pic}\\vrule width \\count3 sp height 2pt\\kern2pt\n\
+                 \\vrule height 5pt width 1pt\\global\\advance\\n by 1 \\def\\x{y}\n\
+                 \\end{pic}\n",
+            ),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\count3=65536 \\def\\two{\\global\\advance\\count3 by 1 \\one}\n\
+                     \\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\n\
+                     \\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\two\\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert_eq!(stat(&s, "recordings"), 6, "{s}");
+    assert_eq!(stat(&s, "fruitless"), 18, "{s}");
+}
+
+#[test]
+fn spans_that_hit_are_always_recorded() {
+    // (§19.15) the picture reads `\count3`, which keeps each value for two
+    // inputs: each recording is replayed at the next input, and a hit
+    // forgets the place's count, so all five values are recorded
+    let s = check_files(
+        "span-fruitful",
+        &[
+            (
+                "p.tex",
+                "\\begin{pic}\\vrule width \\count3 sp height 2pt\\kern2pt\n\
+                 \\vrule height 5pt width 1pt\\global\\advance\\n by 1 \\def\\x{y}\n\
+                 \\end{pic}\n",
+            ),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\count3=65536 \\def\\two{\\global\\advance\\count3 by 1 \\one\\one}\n\
+                     \\two\\two\\two\\two\\two\\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert_eq!(stat(&s, "recordings"), 5, "{s}");
+    assert_eq!(stat(&s, "hits"), 5, "{s}");
+}
+
+#[test]
+fn spans_edited_in_their_lines_are_recorded_once_the_lines_settle() {
+    // (§19.15) the picture's second line is written anew before each of
+    // seven inputs, then kept for three: recorded at the 1st to 3rd and
+    // 6th input, not at the 7th; at the 8th its lines are those of the 7th
+    // and not of the last recording: it is recorded, and the 9th and 10th
+    // replay it. (Waiting for the gap alone, the 8th to 10th would not be
+    // recorded)
+    let s = check_files(
+        "span-settle",
+        &[
+            ("p.tex", SPAN_PIC),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\toks0={\\begin{pic}\\vrule width 3pt height 2pt\\kern2pt}\\toks4={\\end{pic}}\n\
+                     \\def\\rw#1{\\immediate\\openout3=p.tex \\immediate\\write3{\\the\\toks0}\
+                     \\immediate\\write3{\\vrule height 5pt width #1pt\\global\\advance\\n by 1 }\
+                     \\immediate\\write3{\\the\\toks4}\\immediate\\closeout3 }\n\
+                     \\rw1\\one\\rw2\\one\\rw3\\one\\rw4\\one\\rw5\\one\\rw6\\one\\rw7\\one\n\
+                     \\one\\one\\one\\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert_eq!(stat(&s, "recordings"), 5, "{s}");
+    assert_eq!(stat(&s, "hits"), 2, "{s}");
+}
+
+#[test]
+fn spans_whose_settled_lines_miss_are_recorded_less_and_less() {
+    // (§19.15) twelve files of the same lines: each input's are those of
+    // the one before, but a variant is taken only from its own file, and
+    // none is. Lines that settle on those of the last recording do not
+    // record it again: the 1st to 3rd, 6th and 11th
+    let names: Vec<String> = (1..=12).map(|i| format!("p{i}.tex")).collect();
+    let mut files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), SPAN_PIC)).collect();
+    let main = [
+        SPAN_PRELUDE,
+        "\\def\\in#1{\\n=0 x \\input #1 y \\message{[\\the\\n|\\the\\dimen1]}}\n\
+         \\in{p1}\\in{p2}\\in{p3}\\in{p4}\\in{p5}\\in{p6}\n\
+         \\in{p7}\\in{p8}\\in{p9}\\in{p10}\\in{p11}\\in{p12}\\par\\showlists\\stop\n",
+    ]
+    .concat();
+    files.push(("t.tex", &main));
+    let s = check_files("span-settled-miss", &files, "pic");
+    assert_eq!(stat(&s, "hits"), 0, "{s}");
+    assert_eq!(stat(&s, "recordings"), 5, "{s}");
+    assert_eq!(stat(&s, "fruitless"), 7, "{s}");
+}
+
+#[test]
 fn spans_on_one_line_keep_the_text_before_them() {
     // (lane AUDIT-SPANS) a picture that ends on the line it began on reads
     // no line, and its key holds the line from `\begin{pic}` on, not the
