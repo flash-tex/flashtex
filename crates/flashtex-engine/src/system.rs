@@ -5260,6 +5260,7 @@ fn why_changed_as(path: &str, foreign_too: bool, now: Option<Stamp>) -> Option<S
     })
 }
 
+#[cfg(not(feature = "tex82"))]
 thread_local! {
     /// What each file a command-line run writes held before the run first
     /// opened it for output (`None`: there was none), for a run that starts
@@ -5270,6 +5271,7 @@ thread_local! {
 
 /// Whether a document reads such a file of its own again (the `.aux`, the
 /// `.toc`, any `\openout` file), not the log or the run's PDF or DVI.
+#[cfg(not(feature = "tex82"))]
 fn read_by_a_run(path: &str) -> bool {
     let ext = std::path::Path::new(path)
         .extension()
@@ -5282,6 +5284,7 @@ fn read_by_a_run(path: &str) -> bool {
 /// and those it made are gone, so that the second run reads the `.aux` the
 /// first one read. Called again (the second run could not start), it puts
 /// the run's own back.
+#[cfg(not(feature = "tex82"))]
 pub fn put_back_first() {
     FIRST.with(|g| {
         for (path, was) in g.borrow_mut().iter_mut() {
@@ -5313,6 +5316,7 @@ fn before_truncate(path: &str) {
     };
     // (a command-line run that may start over without replays, #2309:
     // `put_back_first`)
+    #[cfg(not(feature = "tex82"))]
     if !is_resident() && crate::capacity::may_start_over() && read_by_a_run(path) {
         FIRST.with(|g| {
             g.borrow_mut()
