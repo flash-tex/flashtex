@@ -384,7 +384,8 @@ tests check them:
 - `save_ptr`, `input_ptr`, `param_ptr` and `nest_ptr`, bounded by the statistics' high-water marks
   at the call's end (`max_save_stack` & co.): exact when the call raised the mark, more than enough
   when it did not. `save_ptr` gets two words more for each local assignment, at the call's own
-  level or in one of its groups. Such an assignment saves nothing where the location's level is
+  level or in one of its groups, for as long as that group is open (§19.14: the most at once,
+  `save_words_more`). Such an assignment saves nothing where the location's level is
   the current one or the same pointer is assigned again (e-TeX's "reassigning"), one word for a
   location at `level_zero` (a control sequence never defined) and two for any other (tex.web
   §276–§277). The key holds no location's level and no pointer.
@@ -1596,8 +1597,10 @@ group's `unsave` puts back); merged, both hold: an `unsave` sets a restored regi
 of where its group began, so a register made void by the call and given back its caller's void is
 foreign again too. A box left at the call's own level (§16's `Val::Box`) is taken by value only if
 the span copied no foreign box (its copies are holes).
-A span is not ended where its last level is popped (§15's `flashtex_bm_popped`): it reads its file
-level, below the recording's base, and ends at its environment's end.
+A span is not ended where a level above the recording's base is popped (§15's `flashtex_bm_popped`):
+it reads its file level, below the base, and ends at its environment's end, at the next command
+(`flashtex_bm_switch`) or, since §19.14, where `big_switch`'s own `get_x_token` pops its last level
+above F.
 
 The full-state verifier now also compares the math
 scratch scalars `cur_style`, `cur_size`, `cur_mu`, `mlist_penalties` and `head_info` (a push_nest
@@ -1717,6 +1720,71 @@ deleted, ms to the edited page, spans off → on):
 A pgfplots picture is recorded again at every keystroke and no recording is ever replayed there; a
 picture with named nodes defines global macros and is refused. So `tikzpicture` stays off by default.
 Before it can be on, a span whose recordings are not replayed has to stop being recorded.
+
+### 19.14 Pictures recorded at every key (2026-12-23, branch `claude/tikz-spans`)
+
+§19.13 left `tikzpicture` off because its recordings were not replayed. Measured on main at
+714bffe9f (Linux, 4 cores; callgrind instructions per compile of `flashtex-host iserve`, a letter
+typed and deleted at each place, `FLASHTEX_TIMED_S=100000`, segments and preamble lines off,
+`FLASHTEX_BOXMEMO_SPANS=tikzpicture,tikzcd`, `FLASHTEX_BOXMEMO_DEBUG=1`), there were two causes,
+neither the named nodes:
+
+- **`Room`, every key.** A pgfplots plot makes 1.4–1.8·10^5 local assignments, and a TikZ picture
+  with named nodes enough to pass the same limit. §5's bound gave two words of `save_ptr` to each,
+  for the whole call: more than `save_size` (200 000). Every offer was a `Room` miss, the normal path did not
+  overflow, and the call was recorded again (§5), 100–300 ms of compression a picture, at every key.
+  The words an assignment may save on another path are popped by its group's `unsave` on either
+  path, so the bound is now the most such words in the groups open at once (`save_words_more`):
+  each local assignment counts two while its group, or the call's own level, is open. A log whose
+  `End`s do not nest keeps the old count. Tests: `a_call_whose_inner_groups_save_much_replays`
+  (fails with the old count) and `a_replay_keeps_the_save_stacks_overflow_of_nested_groups` (4 000
+  assignments in two nested groups at 189 grouping levels of 1 024 saved words: the normal path
+  overflows; fails with a bound that counts only the innermost group).
+- **`Page`, a picture followed by a macro on its line.** `\end{tikzpicture}\end{center}`: the span
+  ended only at the next command, after `big_switch`'s `get_x_token` had expanded `\end{center}`
+  from F; its `\par` abandoned the recording (`Page`), and the next offers were `Doomed`. A span now
+  also ends in `flashtex_bm_popped`, where that `get_x_token` pops the last level above F: F is the
+  current level, `cur_level` is the call's, the pop is `big_switch`'s own read (`bm_at_switch`), no
+  expansion is under way (`expand_depth_count` 0) and the scanner is normal. That is the state
+  `flashtex_bm_switch` would find at the next command, with nothing read from F yet; a replay
+  returns to the same `get_x_token`, which reads on from F. Tests:
+  `spans_followed_by_a_macro_on_their_line_end_before_it` and
+  `spans_end_only_where_nothing_reads_on`, whose four cases (`\end`'s last tokens read by an
+  argument, a command's scan, `\romannumeral`'s expansion, and a macro around `\end{..}`) each fail
+  when one of the five conditions is dropped: `full_differences` or the log, or no hit.
+
+Recording a span also cost more than reading it. Three searches that a registered call keeps short
+were linear in a picture's thousands of control sequences: `Fast::pre` (the values assigned before
+they were read), K3's `Meaning::Token` and `Meaning::Name` look-ups, and `compress_groups_with`'s
+sets (now `FastHasher`, never iterated where the order matters). Each is a set or map with the same
+answers; together they took a plot's first key from 14.7 to 8.5 G instructions.
+
+Measured (G instructions a compile; "first" is the first key typed, which records; "later" every
+compile after it, a type and a delete at two places, two keys each; spans off is
+`FLASHTEX_BOXMEMO_SPANS=` on main):
+
+| Document, places | main, spans off: first, later | main, spans on | this branch, spans on |
+|---|---|---|---|
+| pgfplots, 6 plots on 3 pages; before a plot, between two | 4.03, 3.24–3.28 | 14.74, 14.62–14.64 | 8.51, 2.03–2.09 |
+| TikZ, named nodes and edges, 16 pictures on 4 pages, `\begin`/`\end` on their own lines; before a picture, between two | 6.59, 4.22–5.52 | 15.70, 15.63–15.64 | 10.34, 2.65–2.68 |
+| the same, each picture on one line inside `center` | 6.59, 4.21–5.52 | 10.13, 4.22–6.52 | 10.34, 2.65–2.68 |
+| tikz-cd, 3 pages | 1.66, 0.89–1.03 | 4.08, 0.77–0.78 (`tikzcd` is on by default) | 2.75, 0.77–0.78 |
+| fixtures/real-world/tikz-libraries (a `fit`/`backgrounds` figure) | 1.20, 0.45–0.50 | 1.86, 0.44–1.11 | 1.19, 0.44–1.07 |
+
+The last picture is abandoned (`Command`: `font=\small\itshape` loads a font) and then `Doomed`,
+cheap, on main as here. Verification mode (`FLASHTEX_BOXMEMO=verify`, `VERIFY_FAIL=1`) on these
+documents, two keys at each place, each PDF compared with a scratch compile by main's engine: 0
+differences, no verification difference; with `FLASHTEX_BOXMEMO_FULL_VERIFY_HOST=1` (one key a
+place, the first four documents) 5–9 spans a compile verified on the whole state, 0 differences.
+
+`tikzpicture` stays off by default here: on these documents it pays from the second (TikZ) or fourth
+(pgfplots) key, but the first key at a place still costs 1.6× (TikZ) to 2.1× (pgfplots) spans off,
+and §19.13's real documents were not measured again.
+
+Open: `compress_groups_with` is still most of a first key's extra cost (3.1 of the 4.5 G on the
+pgfplots page, 2.9 of 3.7 on the TikZ one: its `net` recomputes the groups inside one it cannot fold
+at each level); a span whose F, a macro body, ends with `\end{..}` is still
+`SpanFile` (§19.9).
 
 ## 20. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
 
