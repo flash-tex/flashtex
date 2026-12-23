@@ -996,8 +996,10 @@ pub fn name_from_bytes(b: &[u8]) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
-/// The bytes of a name [`name_from_bytes`] made (a NUL not followed by two
-/// hex digits stays a NUL).
+/// The bytes of a name [`name_from_bytes`] made. A NUL that is no escape it
+/// makes stays a NUL: one not followed by two hex digits, or followed by
+/// those of an ASCII byte (always UTF-8, so never escaped), which must not
+/// put a `/` or a `.` in a name that was checked without one.
 pub fn name_bytes(s: &str) -> std::borrow::Cow<'_, [u8]> {
     if !s.contains('\0') {
         return std::borrow::Cow::Borrowed(s.as_bytes());
@@ -1008,7 +1010,7 @@ pub fn name_bytes(s: &str) -> std::borrow::Cow<'_, [u8]> {
     let mut i = 0;
     while i < b.len() {
         if b[i] == 0 && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+            if let (Some(h @ 8..), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
                 out.push(h << 4 | l);
                 i += 3;
                 continue;
@@ -2532,5 +2534,6 @@ mod name_tests {
         assert_eq!(name_from_bytes(b"caf\xe9.tex"), "caf\0E9.tex");
         // (a NUL that is no escape stays one)
         assert_eq!(&name_bytes("a\0zz")[..], b"a\0zz");
+        assert_eq!(&name_bytes("a\x002Fb")[..], b"a\x002Fb");
     }
 }
