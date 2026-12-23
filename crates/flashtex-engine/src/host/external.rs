@@ -78,7 +78,7 @@ use crate::system::ReadLog;
 use flashtex_display_list::json::{obj, s as js, Json};
 use flashtex_display_list::kind;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -393,6 +393,16 @@ impl Snapshot {
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
     }
+
+    /// Every file the snapshot read and hashes for its rules' state, as
+    /// each rule names it (relative to the output directory, or as the
+    /// `.aux` named it), in order (tests check what a confined host read).
+    pub fn files_read(&self) -> Vec<&str> {
+        self.rules
+            .iter()
+            .flat_map(|r| r.files.iter().map(|(n, _)| n.as_str()))
+            .collect()
+    }
 }
 
 /// The largest file a rule reads or hashes (an `.aux`, a `.bib`, an
@@ -471,7 +481,28 @@ fn rel_to(root: &Path, out: &Path, path: &str) -> Option<String> {
 /// The `.aux` lines bibtex reads, and the files it `\@input`s, from `out`.
 /// `\@input` paths are relative to the directory bibtex runs in (the
 /// output directory).
+///
+/// Confined (`FLASHTEX_CONFINE_READS`), each `.aux` passes the engine's
+/// confinement rules for a tool's input (`system::tool_input_ok`, with the
+/// project `root` and the output directory for roots) before it is read or
+/// hashed: an `\@input` name that is absolute, starts with `~`, has `$` or
+/// a `..` component, or resolves (links followed) outside the output
+/// directory, the project and the allowed roots is not read, as if
+/// missing, and is listed with the other refused reads
+/// (`FLASHTEX_CONFINE_REFUSED`). So a
+/// document cannot make the host read a file outside the project by
+/// writing its name into the `.aux` (#2057's survey; this runs after every
+/// compile, before the tools' policy is looked at). Unconfined, nothing
+/// changes: bibtex itself (`openin_any = a`) reads such names.
+///
+/// A file is read once however it is spelled (`a.aux`, `./a.aux`, a link
+/// to it: repeats are found by canonical path), and the chain reads at
+/// most [`MAX_INPUT`] bytes in all: otherwise one `.aux` that `\@input`s
+/// itself under many spellings would make the host hold a full copy per
+/// spelling (REVIEW-SEC on #2324).
+#[allow(clippy::too_many_arguments)]
 fn aux_chain(
+    root: &Path,
     out: &Path,
     rel: &str,
     relevant: &mut Vec<u8>,
@@ -480,13 +511,53 @@ fn aux_chain(
     bst: &mut Option<String>,
     depth: usize,
 ) {
+    let mut seen = vec![];
+    aux_chain_in(root, out, rel, relevant, files, &mut seen, bib, bst, depth);
+}
+
+/// [`aux_chain`], with `seen`: the canonical paths of `files`.
+#[allow(clippy::too_many_arguments)]
+fn aux_chain_in(
+    root: &Path,
+    out: &Path,
+    rel: &str,
+    relevant: &mut Vec<u8>,
+    files: &mut Vec<(String, Vec<u8>)>,
+    seen: &mut Vec<PathBuf>,
+    bib: &mut Vec<String>,
+    bst: &mut Option<String>,
+    depth: usize,
+) {
     if depth > 20 || files.iter().any(|(r, _)| r == rel) {
         return;
     }
-    let Some(d) = read(&out.join(rel)) else {
+    let path = out.join(rel);
+    let total: u64 = files.iter().map(|(_, d)| d.len() as u64).sum();
+    if total >= MAX_INPUT {
+        return;
+    }
+    // The confinement rule and the repeat check run on the canonical path
+    // of the file actually opened, and the bytes come from that handle, so
+    // a link swapped between check and read is refused (REVIEW-SEC2 on
+    // #2324).
+    let mut checked = None;
+    let Some(d) = read_checked(&path, |real| {
+        if seen.iter().any(|s| s == real)
+            || !crate::system::tool_input_ok(rel, real, false, &[root, out])
+        {
+            return false;
+        }
+        checked = Some(real.to_path_buf());
+        true
+    }) else {
         return;
     };
+    let Some(real) = checked else { return };
+    if total + d.len() as u64 > MAX_INPUT {
+        return;
+    }
     // (listed before the files it inputs: a cycle stops here)
+    seen.push(real);
     files.push((rel.to_string(), d.clone()));
     for line in d.split(|&c| c == b'\n') {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
@@ -513,21 +584,53 @@ fn aux_chain(
         } else if let Some(a) = arg(b"\\@input{") {
             relevant.extend_from_slice(line);
             relevant.push(b'\n');
-            aux_chain(out, &a, relevant, files, bib, bst, depth + 1);
+            aux_chain_in(root, out, &a, relevant, files, seen, bib, bst, depth + 1);
         }
     }
 }
 
-/// The data sources a `.bcf` names (`parse_bcf`).
-pub fn bcf_sources(d: &[u8]) -> Vec<String> {
+/// Copy a rule's files (`Rule::files`, named as the `.aux` named them)
+/// into the tool's scratch directory; the last write error, if any.
+///
+/// A name that is absolute or has a `..` component would place the write
+/// outside `scratch` (a write `openout_any = p` refuses): it is never
+/// copied, confined or not, so the tool sees it as missing (REVIEW-SEC on
+/// #2324).
+fn copy_to_scratch(scratch: &Path, files: &[(String, Vec<u8>)]) -> Option<String> {
+    let mut problem = None;
+    for (rel, d) in files {
+        if !Path::new(rel)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            continue;
+        }
+        let p = scratch.join(rel);
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(e) = std::fs::write(&p, d) {
+            problem = Some(format!("{}: {e}", p.display()));
+        }
+    }
+    problem
+}
+
+/// The data sources a `.bcf` names (`parse_bcf`): its local BibTeX files.
+/// `confined` (a confined host, `FLASHTEX_CONFINE_READS`; #2026 review):
+/// every data source, of every type (`file` or `url`, as biblatex writes
+/// for `location=remote`) and data type (`biblatexml`, `ris`, ...), so
+/// each must be found where confinement allows (`Job::find`) or biber does
+/// not run: a `.bltxml` named outside the roots, or a URL, is missing.
+pub fn bcf_sources(d: &[u8], confined: bool) -> Vec<String> {
     let t = String::from_utf8_lossy(d);
     let mut v = vec![];
     for l in t.lines() {
         let l = l.trim();
-        if !l.starts_with("<bcf:datasource") || !l.contains("type=\"file\"") {
+        if !l.starts_with("<bcf:datasource") {
             continue;
         }
-        if !l.contains("datatype=\"bibtex\"") {
+        if !confined && (!l.contains("type=\"file\"") || !l.contains("datatype=\"bibtex\"")) {
             continue;
         }
         let (Some(a), Some(b)) = (l.find('>'), l.rfind("</bcf:datasource>")) else {
@@ -568,7 +671,7 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
     let bcf = format!("{jobname}.bcf");
     if written.contains(&bcf) {
         if let Some(d) = read(&out.join(&bcf)) {
-            let bib = bcf_sources(&d);
+            let bib = bcf_sources(&d, crate::system::reads_are_confined());
             let key = RuleKey {
                 tool: Tool::Biber,
                 base: jobname.to_string(),
@@ -607,7 +710,16 @@ pub fn snapshot(root: &Path, out: &Path, jobname: &str, journal: Option<&ReadLog
                 continue; // a foreign .bbl (latexmk: not this run's .aux)
             }
             let (mut relevant, mut files, mut bib, mut bst) = (vec![], vec![], vec![], None);
-            aux_chain(&out, &aux, &mut relevant, &mut files, &mut bib, &mut bst, 0);
+            aux_chain(
+                root,
+                &out,
+                &aux,
+                &mut relevant,
+                &mut files,
+                &mut bib,
+                &mut bst,
+                0,
+            );
             if bib.is_empty() {
                 continue; // no \bibdata: nothing for bibtex
             }
@@ -933,8 +1045,13 @@ fn glossaries_rule(root: &Path, out: &Path, base: &str) -> Option<Rule> {
         logs.push(format!("{base}.{log}"));
     }
     if let Some(s) = g.style {
-        // (`\noist` with `\setStyleFile`: the project's own style)
-        let d = read(&out.join(&s)).or_else(|| read(&root.join(&s)));
+        // (`\noist` with `\setStyleFile`: the project's own style). A
+        // confined host reads it only within the roots (`tool_input_ok`,
+        // checked on the file opened): a project's `x.ist` that is a link
+        // out of them is missing, and listed as refused, as a `.bib` is.
+        let confined = |real: &Path| crate::system::tool_input_ok(&s, real, false, &[root, out]);
+        let d = read_checked(&out.join(&s), confined)
+            .or_else(|| read_checked(&root.join(&s), confined));
         add(s, d);
     }
     Some(Rule {
@@ -942,6 +1059,24 @@ fn glossaries_rule(root: &Path, out: &Path, base: &str) -> Option<Rule> {
         logs,
         ..Rule::single(key, relevant, files)
     })
+}
+
+/// A biber data source `b` as biber finds it first: relative to its
+/// `--input-directory` (the project `root`), or absolute. `None` when no
+/// file is there (biber then asks kpathsea, `Job::find`); `Some(None)` when
+/// one is there but a confined host may not read it (`system::tool_input_ok`
+/// with `root` and `out` for roots, as `Job::confined_ok`: a project file
+/// that is a link out of the roots, #2295's review note L1), which is
+/// listed as refused; else `Some(Some(path))`.
+fn biber_source_in_project(root: &Path, out: &Path, b: &str) -> Option<Option<PathBuf>> {
+    let p = Path::new(b);
+    let c = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        root.join(p)
+    };
+    c.is_file()
+        .then(|| Some(c).filter(|c| crate::system::tool_input_ok(b, c, false, &[root, out])))
 }
 
 /// The hash of what a rule made, or `None` when it made none of its files.
@@ -1016,7 +1151,24 @@ impl Job {
     /// runs bibtex there with `BIBINPUTS` starting with the project), then
     /// kpathsea's path for `format`, through the engine's resolver (the
     /// bundle's without a TeX Live).
+    ///
+    /// A confined host (`FLASHTEX_CONFINE_READS`) finds only what read
+    /// confinement allows (`system::tool_input_ok`, #2057): a refused file is
+    /// missing, so it is neither read for the rule's state nor given to the
+    /// tool.
     fn find(&self, name: &str, ext: &str, format: &str) -> Option<PathBuf> {
+        let (p, searched) = self.find_any(name, ext, format)?;
+        self.confined_ok(name, &p, searched).then_some(p)
+    }
+
+    /// `system::tool_input_ok` with the project and the output directory
+    /// for roots.
+    fn confined_ok(&self, name: &str, p: &Path, searched: bool) -> bool {
+        crate::system::tool_input_ok(name, p, searched, &[&self.snap.root, &self.snap.out])
+    }
+
+    /// `find` before confinement; whether the answer is kpathsea's.
+    fn find_any(&self, name: &str, ext: &str, format: &str) -> Option<(PathBuf, bool)> {
         let with = if name.ends_with(&format!(".{ext}")) {
             name.to_string()
         } else {
@@ -1024,12 +1176,12 @@ impl Job {
         };
         let p = Path::new(&with);
         if p.is_absolute() {
-            return Some(p.to_path_buf()).filter(|p| p.is_file());
+            return Some((p.to_path_buf(), false)).filter(|(p, _)| p.is_file());
         }
         for d in [&self.snap.root, &self.snap.out] {
             let c = d.join(p);
             if c.is_file() {
-                return Some(c);
+                return Some((c, false));
             }
         }
         let key = (format.to_string(), with.clone());
@@ -1041,7 +1193,7 @@ impl Job {
             .get(&key)
         {
             if r.as_ref().is_none_or(|p| p.is_file()) {
-                return r.clone();
+                return r.clone().map(|p| (p, true));
             }
         }
         let fmt = match format {
@@ -1057,7 +1209,7 @@ impl Job {
             .unwrap_or_else(|e| e.into_inner())
             .found
             .insert(key, r.clone());
-        r
+        r.map(|p| (p, true))
     }
 
     /// The state of a rule's sources, and the `.bib` files that are
@@ -1081,16 +1233,9 @@ impl Job {
             let found = if r.key.tool == Tool::Biber {
                 // biber: relative to --input-directory (the project), then
                 // kpathsea
-                let p = Path::new(b);
-                let c = if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    self.snap.root.join(p)
-                };
-                if c.is_file() {
-                    Some(c)
-                } else {
-                    self.find(b, "bib", "bib")
+                match biber_source_in_project(&self.snap.root, &self.snap.out, b) {
+                    Some(found) => found,
+                    None => self.find(b, "bib", "bib"),
                 }
             } else {
                 self.find(b, "bib", "bib")
@@ -1236,16 +1381,7 @@ impl Job {
         let scratch =
             std::env::temp_dir().join(format!("flashtex-tools-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&scratch);
-        let mut problem = None;
-        for (rel, d) in &r.files {
-            let p = scratch.join(rel);
-            if let Some(parent) = p.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Err(e) = std::fs::write(&p, d) {
-                problem = Some(format!("{}: {e}", p.display()));
-            }
-        }
+        let problem = copy_to_scratch(&scratch, &r.files);
         let (result, terminal) = match prog {
             Runner::Program(prog) => self.run_program(r, prog, &scratch, problem),
             Runner::InProcess => self.run_in_process(r, &scratch, problem),
@@ -1850,6 +1986,139 @@ pub fn makeindex_messages(log: &str) -> Vec<Message> {
 mod tests {
     use super::*;
 
+    /// The child of [`in_confined_child`]: the scratch directory.
+    #[cfg(unix)]
+    const CONFINED_CHILD: &str = "FLASHTEX_TEST_EXTERNAL_CONFINED_CHILD";
+
+    /// Read confinement is settled once per process, so a case runs this
+    /// test binary again: test `name` in a child, confined to `base/proj`
+    /// or not, its refusals listed in `base/refused`. The refusals file's
+    /// lines (empty when it was not written).
+    #[cfg(unix)]
+    fn in_confined_child(name: &str, base: &Path, confine: bool) -> Vec<String> {
+        let refused = base.join("refused");
+        let _ = std::fs::remove_file(&refused);
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args([name, "--exact", "--nocapture", "--test-threads=1"])
+            .env(CONFINED_CHILD, base)
+            .env("FLASHTEX_CONFINE_REFUSED", &refused)
+            .env_remove("FLASHTEX_CONFINE_SEARCH");
+        if confine {
+            c.env("FLASHTEX_CONFINE_READS", "1")
+                .env("FLASHTEX_CONFINE_ROOTS", base.join("proj"));
+        } else {
+            c.env_remove("FLASHTEX_CONFINE_READS")
+                .env_remove("FLASHTEX_CONFINE_ROOTS");
+        }
+        let o = c.output().unwrap();
+        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert!(
+            o.status.success() && text.contains("CONFINED-CHILD-CHECKED"),
+            "{name} (confined: {confine}): {text}{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        std::fs::read_to_string(&refused)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// A scratch project `base/proj` (output directory `proj/out`) and
+    /// `base/outside`, holding `file` (`SECRET-OUTSIDE`), which the
+    /// project's `link` leads to. The canonical path of the outside file.
+    #[cfg(unix)]
+    fn linked_out(base: &Path, link: &str, file: &str) -> PathBuf {
+        let _ = std::fs::remove_dir_all(base);
+        std::fs::create_dir_all(base.join("proj/out")).unwrap();
+        std::fs::create_dir_all(base.join("outside")).unwrap();
+        std::fs::write(base.join("outside").join(file), "SECRET-OUTSIDE\n").unwrap();
+        std::os::unix::fs::symlink(
+            base.join("outside").join(file),
+            base.join("proj").join(link),
+        )
+        .unwrap();
+        std::fs::canonicalize(base.join("outside").join(file)).unwrap()
+    }
+
+    /// makeglossaries' style from the project (`\@istfilename` of a file
+    /// that is not in the output directory, `\noist` with `\setStyleFile`):
+    /// a confined host neither reads nor hashes nor copies a project
+    /// `my.ist` that is a link out of the roots, and lists the refusal.
+    /// Unconfined it is read (the negative control). Scratch files only.
+    #[cfg(unix)]
+    #[test]
+    fn a_confined_glossaries_rule_reads_no_style_linked_outside() {
+        const NAME: &str =
+            "host::external::tests::a_confined_glossaries_rule_reads_no_style_linked_outside";
+        if let Some(base) = std::env::var_os(CONFINED_CHILD) {
+            let proj = PathBuf::from(base).join("proj");
+            let r = glossaries_rule(&proj, &proj.join("out"), "doc").expect("a rule");
+            let names: Vec<&str> = r.files.iter().map(|(n, _)| n.as_str()).collect();
+            let secret = r.relevant.windows(14).any(|w| w == b"SECRET-OUTSIDE");
+            if std::env::var_os("FLASHTEX_CONFINE_READS").is_some() {
+                assert_eq!(names, vec!["doc.aux", "doc.glo"]);
+                assert!(!secret);
+            } else {
+                assert_eq!(names, vec!["doc.aux", "doc.glo", "my.ist"]);
+                assert!(secret);
+            }
+            println!("CONFINED-CHILD-CHECKED");
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("ext-gls-ist-{}", std::process::id()));
+        let real = linked_out(&base, "my.ist", "secret.ist");
+        let out = base.join("proj/out");
+        std::fs::write(
+            out.join("doc.aux"),
+            "\\@newglossary{main}{glg}{gls}{glo}\n\\@istfilename{my.ist}\n",
+        )
+        .unwrap();
+        std::fs::write(out.join("doc.glo"), "\\glossaryentry{x}{1}\n").unwrap();
+        assert_eq!(in_confined_child(NAME, &base, false), Vec::<String>::new());
+        let refused = in_confined_child(NAME, &base, true);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(refused, vec![format!("my.ist\t{}", real.display())]);
+    }
+
+    /// #2295's review note L1: biber's data source found in the project
+    /// (`--input-directory`) is checked as `Job::find`'s are. A project
+    /// `refs.bib` that is a link out of the roots is refused (missing, so
+    /// biber does not run) and listed; the project's own file and a name
+    /// that is not there (kpathsea's to find) are as before. Unconfined the
+    /// link is followed, as biber follows it. Scratch files only.
+    #[cfg(unix)]
+    #[test]
+    fn a_confined_biber_source_linked_out_of_the_project_is_refused() {
+        const NAME: &str =
+            "host::external::tests::a_confined_biber_source_linked_out_of_the_project_is_refused";
+        if let Some(base) = std::env::var_os(CONFINED_CHILD) {
+            let proj = PathBuf::from(base).join("proj");
+            let out = proj.join("out");
+            let confined = std::env::var_os("FLASHTEX_CONFINE_READS").is_some();
+            let linked = biber_source_in_project(&proj, &out, "refs.bib");
+            if confined {
+                assert_eq!(linked, Some(None));
+            } else {
+                assert_eq!(linked, Some(Some(proj.join("refs.bib"))));
+            }
+            assert_eq!(
+                biber_source_in_project(&proj, &out, "own.bib"),
+                Some(Some(proj.join("own.bib")))
+            );
+            assert_eq!(biber_source_in_project(&proj, &out, "none.bib"), None);
+            println!("CONFINED-CHILD-CHECKED");
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("ext-biber-src-{}", std::process::id()));
+        let real = linked_out(&base, "refs.bib", "refs.bib");
+        std::fs::write(base.join("proj/own.bib"), "@misc{a}\n").unwrap();
+        assert_eq!(in_confined_child(NAME, &base, false), Vec::<String>::new());
+        let refused = in_confined_child(NAME, &base, true);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(refused, vec![format!("refs.bib\t{}", real.display())]);
+    }
+
     /// The lines glossaries.sty writes pass, written again as they were;
     /// anything a shell, Perl's `open` or xindy could run is refused.
     #[test]
@@ -1919,7 +2188,9 @@ mod tests {
         )
         .unwrap();
         let (mut rel, mut files, mut bib, mut bst) = (vec![], vec![], vec![], None);
-        aux_chain(&d, "main.aux", &mut rel, &mut files, &mut bib, &mut bst, 0);
+        aux_chain(
+            &d, &d, "main.aux", &mut rel, &mut files, &mut bib, &mut bst, 0,
+        );
         assert_eq!(
             String::from_utf8(rel).unwrap(),
             "\\citation{a}\n\\@input{ch/one.aux}\n\\citation{b}\n\\bibstyle{plain}\n\\bibdata{refs,more}\n"
@@ -1931,6 +2202,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// REVIEW-SEC on #2324: a `.aux` that `\@input`s itself under many
+    /// spellings is read once (repeats by canonical path, not spelling),
+    /// and a chain holds at most `MAX_INPUT` bytes in all. Scratch files
+    /// only.
+    #[test]
+    fn aux_chain_reads_each_file_once_and_caps_its_bytes() {
+        let d = std::env::temp_dir().join(format!("ext-aux-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("ch")).unwrap();
+        std::fs::write(
+            d.join("main.aux"),
+            "\\@input{main.aux}\n\\@input{./main.aux}\n\\@input{.//main.aux}\n\
+             \\@input{ch/../main.aux}\n\\@input{self.aux}\n\\@input{ch/one.aux}\n\
+             \\@input{./ch/one.aux}\n\\@input{big1.aux}\n\\@input{big2.aux}\n\
+             \\bibdata{refs}\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(d.join("main.aux"), d.join("self.aux")).unwrap();
+        std::fs::write(d.join("ch/one.aux"), "\\citation{b}\n").unwrap();
+        // two files of 40 MiB each (sparse): the second would pass the cap
+        for n in ["big1.aux", "big2.aux"] {
+            std::fs::File::create(d.join(n))
+                .unwrap()
+                .set_len(40 << 20)
+                .unwrap();
+        }
+        let (mut rel, mut files, mut bib, mut bst) = (vec![], vec![], vec![], None);
+        aux_chain(
+            &d, &d, "main.aux", &mut rel, &mut files, &mut bib, &mut bst, 0,
+        );
+        let _ = std::fs::remove_dir_all(&d);
+        let names: Vec<&str> = files.iter().map(|(r, _)| r.as_str()).collect();
+        assert_eq!(names, vec!["main.aux", "ch/one.aux", "big1.aux"]);
+        let total: usize = files.iter().map(|(_, d)| d.len()).sum();
+        assert!(total as u64 <= MAX_INPUT, "{total}");
+        assert_eq!(bib, vec!["refs"]);
+    }
+
+    /// REVIEW-SEC on #2324: an absolute or `..` name from the `.aux` is
+    /// never copied into the tool's scratch directory, so the copy cannot
+    /// write outside it. Scratch files only.
+    #[test]
+    fn copy_to_scratch_writes_nothing_outside_scratch() {
+        let base = std::env::temp_dir().join(format!("ext-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let scratch = base.join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let abs = base.join("abs-SENTINEL.aux");
+        let files = vec![
+            ("main.aux".to_string(), b"m".to_vec()),
+            ("./ch/one.aux".to_string(), b"o".to_vec()),
+            ("../dots-SENTINEL.aux".to_string(), b"x".to_vec()),
+            ("ch/../../dots2-SENTINEL.aux".to_string(), b"x".to_vec()),
+            (abs.to_string_lossy().into_owned(), b"x".to_vec()),
+        ];
+        assert_eq!(copy_to_scratch(&scratch, &files), None);
+        let made = |p: &Path| p.exists();
+        assert!(made(&scratch.join("main.aux")));
+        assert!(made(&scratch.join("ch/one.aux")));
+        assert!(!made(&base.join("dots-SENTINEL.aux")));
+        assert!(!made(&base.join("dots2-SENTINEL.aux")));
+        assert!(!made(&abs));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn bcf_datasources() {
         let bcf = br#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1939,7 +2276,32 @@ mod tests {
     <bcf:datasource type="file" datatype="bibtex" glob="false">sub/more.bib</bcf:datasource>
   </bcf:bibdata>
 "#;
-        assert_eq!(bcf_sources(bcf), vec!["refs.bib", "sub/more.bib"]);
+        assert_eq!(bcf_sources(bcf, false), vec!["refs.bib", "sub/more.bib"]);
+        assert_eq!(bcf_sources(bcf, true), vec!["refs.bib", "sub/more.bib"]);
+    }
+
+    /// A confined host counts every data source biber would read (#2026
+    /// review): the other data types and remote ones too. The negative
+    /// control: unconfined, only the local BibTeX files, as before.
+    #[test]
+    fn bcf_datasources_of_every_type_when_confined() {
+        let bcf = br#"  <bcf:bibdata section="0">
+    <bcf:datasource type="file" datatype="bibtex" glob="false">refs.bib</bcf:datasource>
+    <bcf:datasource type="file" datatype="biblatexml" glob="false">/outside/secret.bltxml</bcf:datasource>
+    <bcf:datasource type="file" datatype="ris" glob="false">more.ris</bcf:datasource>
+    <bcf:datasource type="url" datatype="bibtex">https://example.invalid/r.bib</bcf:datasource>
+  </bcf:bibdata>
+"#;
+        assert_eq!(bcf_sources(bcf, false), vec!["refs.bib"]);
+        assert_eq!(
+            bcf_sources(bcf, true),
+            vec![
+                "refs.bib",
+                "/outside/secret.bltxml",
+                "more.ris",
+                "https://example.invalid/r.bib"
+            ]
+        );
     }
 
     #[test]

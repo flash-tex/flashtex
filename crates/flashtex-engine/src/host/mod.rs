@@ -143,6 +143,10 @@ const ENGINE_ENV: &[&str] = &[
     "FLASHTEX_FORMAT_CACHE_DIR",
     "FLASHTEX_CONFINE_READS",
     "FLASHTEX_CONFINE_ROOTS",
+    // (whether a search-path hit must lie in a root: an untrusted
+    // project's host, #2026; not FLASHTEX_CONFINE_REFUSED, which names only
+    // where refusals are listed and is each host's own)
+    "FLASHTEX_CONFINE_SEARCH",
     "FLASHTEX_BIBTEX",
     "FLASHTEX_MAKEINDEX",
 ];
@@ -1898,6 +1902,26 @@ mod key_tests {
         let (a, b) = (build_or_unique(None), build_or_unique(None));
         assert_ne!(a, b);
         assert_ne!(a, [0, 0]);
+    }
+
+    /// A persisted S0 or S1 made under one read confinement is never opened
+    /// under another (#2026): a trusted project's state, made with every
+    /// file readable, would show a confined compile what it may not read,
+    /// and a confined one would keep its refusals after the project is
+    /// trusted. The key holds each variable that decides what a run may
+    /// read; the refusals file is each host's own, and is not one.
+    #[test]
+    fn the_keys_configuration_holds_the_read_confinement() {
+        let (config, _) = config_now();
+        let names: Vec<&str> = config.iter().map(|(n, _)| n.as_str()).collect();
+        for v in [
+            "FLASHTEX_CONFINE_READS",
+            "FLASHTEX_CONFINE_ROOTS",
+            "FLASHTEX_CONFINE_SEARCH",
+        ] {
+            assert!(names.contains(&format!("${v}").as_str()), "{v}: {names:?}");
+        }
+        assert!(!names.contains(&"$FLASHTEX_CONFINE_REFUSED"));
     }
 
     /// #2058: a stored key's configuration is compared with this process's:
