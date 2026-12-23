@@ -6959,6 +6959,27 @@ pub fn set_output_subdirs(on: bool) {
     OUTPUT_SUBDIRS.store(on, Ordering::Relaxed);
 }
 
+/// The run's output directory where it is the host's own
+/// ([`set_output_subdirs`]) and not the working directory. The run there
+/// stands for the one pdflatex makes in the project's directory, so what
+/// `\write18{makeindex main.idx}` names is what the run wrote (#2796).
+/// `None` for the engine run as `pdftex`: with `-output-directory` TeX
+/// Live's makeindex says "Input index file main.idx not found", as only
+/// TeX itself looks in `TEXMF_OUTPUT_DIRECTORY` for its input.
+pub fn own_output_directory() -> Option<std::path::PathBuf> {
+    if !output_subdirs() {
+        return None;
+    }
+    output_directory()
+        .filter(|d| !d.is_empty() && out_key(d) != ".")
+        .map(Into::into)
+}
+
+fn output_subdirs() -> bool {
+    OUTPUT_SUBDIRS.load(Ordering::Relaxed)
+        || std::env::var_os(OUTPUT_SUBDIRS_ENV).is_some_and(|v| v == "1")
+}
+
 /// A relative output name with a directory part (`chapters/one.aux`, which
 /// `\include{chapters/one}` opens) could not be created under the output
 /// directory `dir` because `dir/chapters` does not exist: make it, so the
@@ -6973,9 +6994,7 @@ pub fn set_output_subdirs(on: bool) {
 /// a name with `..`, a root or a prefix makes nothing. Returns whether a
 /// directory was made.
 pub fn make_output_subdir(dir: &str, name: &str) -> bool {
-    if !OUTPUT_SUBDIRS.load(Ordering::Relaxed)
-        && std::env::var_os(OUTPUT_SUBDIRS_ENV).is_none_or(|v| v != "1")
-    {
+    if !output_subdirs() {
         return false;
     }
     output_subdir(dir, name)

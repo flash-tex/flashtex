@@ -11953,6 +11953,80 @@ fn a_font_loaded_at_another_fonts_number_is_another_font() {
     compile_and_check(&e, &mut h, &dir, &[("doc.tex", &sans)], "sans");
 }
 
+/// BOX-MEMO.md §19.17: a picture on a page after the edited one. The host
+/// typesets the pages after the edited page again until the run converges,
+/// and here it never does (the edit's `\gdef` holds to the end), so the
+/// picture is typeset at every keystroke with the same state. The window
+/// closed at the edited page, so it was never recorded (`span_outside`) and
+/// never replayed; spans are now recorded in that tail too. Verified
+/// (`FLASHTEX_BOXMEMO=verify`, `VERIFY_FAIL`: a difference ends the host),
+/// every compile compared with scratch runs.
+#[test]
+fn spans_after_the_edited_page_are_recorded_and_replayed() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("spans-tail");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let before: String = (0..6).map(|i| para(i, "alpha")).collect();
+    let after: String = (12..30).map(|i| para(i, "beta")).collect();
+    let doc = |word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newenvironment{{pic}}{{\\setbox0\\hbox\\bgroup}}{{\\egroup\\box0 }}\n\
+             \\begin{{document}}\n\\begin{{pic}}x\\end{{pic}}\n{before}\\gdef\\word{{{word}}}Some {word} text.\n\
+             \\newpage\nA \\begin{{pic}}Hello\\end{{pic}} end.\n\n{after}\\end{{document}}\n"
+        )
+    };
+    let stats = dir.with_extension("stats");
+    let _ = std::fs::remove_file(&stats);
+    let stats_s = stats.to_string_lossy().into_owned();
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[
+            ("FLASHTEX_BOXMEMO", "verify"),
+            ("FLASHTEX_BOXMEMO_VERIFY_FAIL", "1"),
+            ("FLASHTEX_BOXMEMO_SPANS", "pic"),
+            ("FLASHTEX_BOXMEMO_NAMES", ""),
+            ("FLASHTEX_BOXMEMO_STATS", &stats_s),
+        ],
+    );
+    let first = doc("plain");
+    for _ in 0..3 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    for word in ["plainx", "plain", "plainx", "plain"] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], word);
+        assert!(
+            r.contains("\"mode\""),
+            "{word}: the host ended (a verification difference?): {r}"
+        );
+    }
+    drop(h);
+    let s = std::fs::read_to_string(&stats).unwrap_or_default();
+    let stat = |key: &str| -> u64 {
+        s.lines()
+            .find_map(|l| {
+                let (k, v) = l.trim().trim_end_matches(',').split_once(':')?;
+                (k.trim().trim_matches('"') == key).then(|| v.trim().parse().ok())?
+            })
+            .unwrap_or(0)
+    };
+    // (verification mode counts an admitted replay as `verified`; only the
+    // spans are offered)
+    assert!(
+        stat("verified") >= 2,
+        "the picture after the edited page never replayed:\n{s}"
+    );
+    assert_eq!(stat("verify_differences"), 0, "{s}");
+}
+
 /// #2870's case for a file that the stopped compile's own edit had changed
 /// already: one compile edits `doc.tex` near its start and `part.tex`
 /// (`\input` at the end) near its start, and is stopped before it opens

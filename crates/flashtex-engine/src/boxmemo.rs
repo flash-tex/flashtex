@@ -232,6 +232,22 @@ pub struct Stats {
     /// Span offers not recorded because their place's recordings were
     /// not replayed (§19.15).
     pub fruitless: u64,
+    /// The spans' own share of the counts above (§19.17): offers, hits,
+    /// recordings kept, misses and abandoned recordings by reason, and the
+    /// offers not recorded because their environment's recordings were
+    /// abandoned [`ABORT_BUDGET`] times, or outside the host's edit window.
+    pub span_offers: u64,
+    pub span_hits: u64,
+    /// Span replays admitted and compared with the normal path instead, in
+    /// verification mode.
+    pub span_verified: u64,
+    pub span_committed: u64,
+    pub span_refused: u64,
+    /// Span misses not recorded because the host's edit window was closed
+    /// (and the run was not in the pages after the edited one, `TAIL`).
+    pub span_outside: u64,
+    pub span_misses: BTreeMap<String, u64>,
+    pub span_abandoned: BTreeMap<String, u64>,
     pub abandoned: BTreeMap<String, u64>,
     pub misses: BTreeMap<String, u64>,
     pub verify_details: Vec<String>,
@@ -1138,6 +1154,9 @@ struct State {
     /// The offer's next lines of F, as `bm_span_pick` read them: their
     /// hash (§19.15).
     span_lines: Option<u64>,
+    /// The offer under way is a span's (its misses are counted as the
+    /// spans' too).
+    span_offer: bool,
     rec: Option<Rec>,
     clock: u64,
     bytes: usize,
@@ -1487,20 +1506,41 @@ thread_local! {
     /// Where BOX-MEMO may record (replays are allowed everywhere): `None`
     /// (the command line) anywhere; in the host, only in an edit's window,
     /// from the engine's resumption to the edited page's shipout -- the
-    /// calls the next keystroke runs again. A cold pass's calls never hit
+    /// calls the next keystroke runs again -- and for spans in the pages
+    /// after it (`TAIL`). A cold pass's calls never hit
     /// (pgf's picture serial is in their key, BOX-MEMO.md §9), so
     /// recording them would only cost.
     static WINDOW: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// The window was closed at the edited page of the run going on: the
+    /// pages after it are typeset again until the run converges, and the
+    /// next keystroke's run usually typesets them again with the same
+    /// state. Spans are recorded there too (BOX-MEMO.md §19.17); a cold
+    /// pass, or a pass after the first, has no window and records none.
+    static TAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The host: an edit's window opens (`true`) or closes. At a close the
-/// statistics are written (`FLASHTEX_BOXMEMO_STATS`): the host does not
-/// end the process where the command line writes them.
+/// The host: an edit's window opens (`true`) or closes (a run with none:
+/// a cold one, a pass after the first). At a close the statistics are
+/// written (`FLASHTEX_BOXMEMO_STATS`): the host does not end the process
+/// where the command line writes them.
 pub fn record_window(open: bool) {
     WINDOW.with(|w| w.set(Some(open)));
+    TAIL.with(|t| t.set(false));
     if !open {
         write_stats(true);
     }
+}
+
+/// The host: the run's edited page is out. Its window closes; if it was
+/// open, the pages after it are the run's tail (`TAIL`), where spans are
+/// still recorded.
+pub fn record_window_at_edited_page() {
+    let was = WINDOW.with(|w| w.replace(Some(false)));
+    // (an edited page found again in the run keeps it the tail: beamer's)
+    if was == Some(true) {
+        TAIL.with(|t| t.set(true));
+    }
+    write_stats(true);
 }
 
 /// `incr::same_state` settled a full-state comparison by the restricted
@@ -2110,6 +2150,11 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                 }
             }
         }
+        // (a span's log, kept as long as its entry: without the room made
+        // for every operation of the log, §19.17. A log of 10^4 to 10^5
+        // operations replays a tenth of them or less; on a TikZ document
+        // edited inside a picture that room was half the heap, 146 MB)
+        out.shrink_to_fit();
     }
     out
 }
@@ -4030,12 +4075,22 @@ impl Globals {
                 }
                 Err(None) => return,
                 Err(Some(why)) => {
-                    ST.with(|s| s.borrow_mut().stats.offers += 1);
+                    ST.with(|s| {
+                        let mut s = s.borrow_mut();
+                        s.stats.offers += 1;
+                        s.stats.span_offers += 1;
+                        s.span_offer = true;
+                    });
                     return self.bm_miss(why);
                 }
             }
         }
-        ST.with(|s| s.borrow_mut().stats.offers += 1);
+        ST.with(|s| {
+            let mut s = s.borrow_mut();
+            s.stats.offers += 1;
+            s.span_offer = span_key.is_some();
+            s.stats.span_offers += u64::from(s.span_offer);
+        });
         // preconditions (K6). `error_count` (BOX-MEMO.md §17, errors): a
         // call that ends a paragraph (a `\parbox`, a `\vbox` of text) sets
         // it to 0 (`end_graf`, tex.web §1096), which a replay does not.
@@ -4293,10 +4348,22 @@ impl Globals {
             }
             LAST_KEY.with(|l| l.borrow_mut().insert(cs, now));
         }
-        if WINDOW.with(|w| w.get()) == Some(false) && !self.bm_name_is(cs, record_anywhere()) {
+        if WINDOW.with(|w| w.get()) == Some(false)
+            && !(spanning && TAIL.with(|t| t.get()))
+            && !self.bm_name_is(cs, record_anywhere())
+        {
+            ST.with(|s| {
+                let mut s = s.borrow_mut();
+                s.stats.span_outside += u64::from(s.span_offer);
+            });
             return;
         }
-        let refused = ST.with(|s| s.borrow().aborts.get(&cs).copied().unwrap_or(0) >= ABORT_BUDGET);
+        let refused = ST.with(|s| {
+            let mut s = s.borrow_mut();
+            let refused = s.aborts.get(&cs).copied().unwrap_or(0) >= ABORT_BUDGET;
+            s.stats.span_refused += u64::from(refused && s.span_offer);
+            refused
+        });
         if refused {
             return;
         }
@@ -4351,7 +4418,11 @@ impl Globals {
 
     fn bm_miss(&mut self, why: &str) {
         ST.with(|s| {
-            *s.borrow_mut().stats.misses.entry(why.into()).or_default() += 1;
+            let mut s = s.borrow_mut();
+            *s.stats.misses.entry(why.into()).or_default() += 1;
+            if s.span_offer {
+                *s.stats.span_misses.entry(why.into()).or_default() += 1;
+            }
         });
     }
 
@@ -4518,6 +4589,9 @@ impl Globals {
         ST.with(|s| {
             let mut s = s.borrow_mut();
             *s.stats.abandoned.entry(why.into()).or_default() += 1;
+            if rec.span.is_some() {
+                *s.stats.span_abandoned.entry(why.into()).or_default() += 1;
+            }
             if rec.verify.is_some() {
                 s.stats.verified += 1;
                 s.stats.verify_differences += 1;
@@ -6840,6 +6914,7 @@ impl Globals {
                 .iter()
                 .filter(|(_, m)| matches!(m, Meaning::Token))
                 .count() as u64;
+            s.stats.span_committed += u64::from(entry.span.is_some());
             insert_entry(&mut s, rec.cs, entry);
             s.stats.committed += 1;
             s.stats.k3_tokens += tokens;
@@ -6863,6 +6938,7 @@ impl Globals {
         ST.with(|s| {
             let mut s = s.borrow_mut();
             s.stats.verified += 1;
+            s.stats.span_verified += u64::from(span.is_some());
             let Some(e) = s.store.get(&rec.cs).and_then(|v| v.get(i)) else {
                 return;
             };
@@ -8183,12 +8259,15 @@ impl Globals {
         let clear_save_tail = ST.with(|s| {
             let mut s = s.borrow_mut();
             let mut clear = false;
+            let mut span = false;
             if let Some(e) = s.store.get_mut(&cs).and_then(|v| v.get_mut(i)) {
                 e.fast = ops;
                 e.rs_locs = rs_locs;
                 clear = e.clear_save_tail;
+                span = e.span.is_some();
             }
             s.stats.hits += 1;
+            s.stats.span_hits += u64::from(span);
             s.stats.replayed_ops += n;
             clear
         });
@@ -8570,6 +8649,19 @@ mod tests {
         }
         // (both kinds of group are common among them)
         assert!(folded > 2_000 && kept > 2_000, "{folded} {kept}");
+    }
+
+    #[test]
+    fn a_spans_compressed_log_keeps_no_room_for_what_it_left_out() {
+        // (§19.17) a group of 1 000 local assignments folds to nothing; the
+        // global one after it stays
+        let mut ops = vec![Op::Begin(1)];
+        ops.extend((0..1_000).map(|i| def(i % 7 + 1, 1, 0)));
+        ops.push(Op::End);
+        ops.push(def(9, 1, 2));
+        let out = compress_groups_with(&ops, true);
+        assert_eq!(out, vec![def(9, 1, 2)]);
+        assert_eq!(out.capacity(), out.len());
     }
 
     #[test]

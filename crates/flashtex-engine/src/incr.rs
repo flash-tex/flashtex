@@ -4692,7 +4692,7 @@ impl Observer for Obs {
         }
         if self.edited.is_none() && !unchanged {
             self.edited = Some((j, self.page_s, cpu));
-            crate::boxmemo::record_window(false);
+            crate::boxmemo::record_window_at_edited_page();
             let now = crate::os::thread_counts();
             if self.first_incremental {
                 crate::os::perf_mark(false);
