@@ -289,7 +289,8 @@ pub fn sig(path: &str) -> Option<StatSig> {
 /// vouched for like [`sig`].
 pub fn readable(path: &str) -> bool {
     readable_as(path, Readable::Open, |p| {
-        std::fs::metadata(p).is_ok_and(|m| !m.is_dir()) && std::fs::File::open(p).is_ok()
+        let p = crate::os::name_path(p);
+        std::fs::metadata(&p).is_ok_and(|m| !m.is_dir()) && std::fs::File::open(&p).is_ok()
     })
 }
 
@@ -468,7 +469,9 @@ impl Watch {
     /// every event or only those about itself (`Dep::whole`, [`Watch::walk`]).
     /// `None`: the path is not watched, or a watch could not be made.
     fn arm(&mut self, path: &str) -> Option<Vec<Dep>> {
-        if !path.starts_with('/') {
+        // (a name that is not UTF-8, `os::name_from_bytes`, is not watched:
+        // it is looked at again at every check)
+        if !path.starts_with('/') || path.contains('\0') {
             return None;
         }
         if self.excluded.iter().any(|x| under(path, x)) {

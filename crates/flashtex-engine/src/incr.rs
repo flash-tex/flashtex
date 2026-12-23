@@ -2023,7 +2023,7 @@ impl Obs {
             }
             let same = *seen.entry(r.path.as_str()).or_insert_with(|| {
                 StatSig::of(&r.path).as_ref() == Some(&r.stat)
-                    || std::fs::read(&r.path)
+                    || std::fs::read(crate::os::name_path(&r.path))
                         .ok()
                         .is_some_and(|d| match &r.content {
                             // (a user's file: `changes` keeps its content and
@@ -3321,7 +3321,7 @@ impl CompileBase {
         {
             return;
         }
-        let Ok(bytes) = std::fs::read(k) else {
+        let Ok(bytes) = std::fs::read(crate::os::name_path(k)) else {
             return;
         };
         let bytes = Some(std::sync::Arc::new(bytes));
@@ -4891,7 +4891,7 @@ pub fn thread_cpu_s() -> f64 {
 
 fn read_range(path: &str, from: u64, to: u64) -> Option<Vec<u8>> {
     use std::io::{Read, Seek};
-    let mut f = std::fs::File::open(path).ok()?;
+    let mut f = std::fs::File::open(crate::os::name_path(path)).ok()?;
     f.seek(std::io::SeekFrom::Start(from)).ok()?;
     let mut b = vec![0u8; to.saturating_sub(from) as usize];
     f.read_exact(&mut b).ok()?;

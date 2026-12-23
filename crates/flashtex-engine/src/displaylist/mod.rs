@@ -3630,7 +3630,12 @@ impl Globals {
                 ("tex_size".into(), Json::Int(tex_size as i64)),
                 ("ps_name".into(), js(lossy(&ps_name))),
                 ("format".into(), js(format)),
-                ("file".into(), file.map(js).unwrap_or(Json::Null)),
+                // (a name that is not UTF-8 shown, spec §1: `os::name_shown`)
+                (
+                    "file".into(),
+                    file.map(|f| js(crate::os::name_shown(&f).into_owned()))
+                        .unwrap_or(Json::Null),
+                ),
                 ("program_sha256".into(), js(hex(&program_sha))),
                 ("program_bytes".into(), Json::Int(program.len() as i64)),
                 ("slant".into(), Json::Int(slant as i64)),

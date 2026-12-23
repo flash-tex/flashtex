@@ -59,7 +59,9 @@ produced by the pdfTeX-compatible engine and exact to the PDF. What changes:
   `edits[].path`) use `/` as the only separator, never `\`, and are
   resolved against `root`. A file name that is not valid Unicode on its OS
   (non-UTF-8 bytes on Unix, an unpaired surrogate on Windows) cannot be
-  carried by version 3.
+  carried by version 3: the engine opens and watches such a file by its
+  bytes, as pdfTeX does (#2524), and the host names it with U+FFFD in
+  place of what is not UTF-8, for display only.
 - Strings in binary bodies are byte strings with a length prefix; in JSON,
   UTF-8.
 - JSON bodies are RFC 8259 objects. A reader ignores keys it does not know.
