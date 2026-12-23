@@ -1805,6 +1805,24 @@ fn new_cs_first(ops: &[Op]) -> Vec<Op> {
     v
 }
 
+/// [`new_cs_first`] in the log's own buffer, for a log that is not kept
+/// (§19.18): no copy of its 10^5 operations and their token lists, and no
+/// buffer larger than the log's. The names are few; the rest move down in
+/// their order.
+fn new_cs_first_in_place(ops: &mut Vec<Op>) {
+    let names: Vec<Op> = ops
+        .iter()
+        .filter(|o| matches!(o, Op::NewCs { .. }))
+        .cloned()
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    ops.retain(|o| !matches!(o, Op::NewCs { .. }));
+    // (in the room the names left)
+    ops.splice(0..0, names);
+}
+
 /// The operations a replay makes: `ops` with every group (`Begin` .. its
 /// `End`) whose net effect can be told from its operations alone replaced
 /// by that effect (BOX-MEMO.md §11.2, §12.5).
@@ -6656,13 +6674,24 @@ impl Globals {
         trailer: Option<i32>,
         span: Option<Box<SpanEntry>>,
     ) {
+        let mut rec = rec;
         // (a span's `\inputlineno` reads are of the lines its key holds)
         let line = self.line;
         let room = self.bm_room_of(&rec);
         let line_read = rec.line_read && span.is_none();
+        // A span keeps its whole log only to be verified (§19.5): a
+        // pgfplots axis makes some 10^5 to 10^6 operations.
+        let keep_ops = span.is_none() || mode() == Mode::Verify;
         let fast = if span.is_some() {
             let t0 = std::time::Instant::now();
-            let f = compress_groups_with(&new_cs_first(&rec.ops), true);
+            // (what is read from the log below is the same in either order:
+            // the names among themselves, the rest among themselves)
+            let f = if keep_ops {
+                compress_groups_with(&new_cs_first(&rec.ops), true)
+            } else {
+                new_cs_first_in_place(&mut rec.ops);
+                compress_groups_with(&rec.ops, true)
+            };
             if debug() {
                 eprintln!(
                     "boxmemo: span log of {} operations compressed in {:?}",
@@ -6674,9 +6703,6 @@ impl Globals {
         } else {
             compress_call_level(compress_groups(&rec.ops))
         };
-        // A span keeps its whole log only to be verified (§19.5): a
-        // pgfplots axis makes some 10^5 to 10^6 operations.
-        let keep_ops = span.is_none() || mode() == Mode::Verify;
         let ops_cost = if keep_ops { ops_bytes(&rec.ops) } else { 0 };
         let span_bytes = span.as_ref().map_or(0, |s| {
             s.file.lines.iter().map(|l| 40 + l.0.len()).sum::<usize>()
@@ -8649,6 +8675,22 @@ mod tests {
         }
         // (both kinds of group are common among them)
         assert!(folded > 2_000 && kept > 2_000, "{folded} {kept}");
+    }
+
+    #[test]
+    fn a_log_not_kept_puts_its_names_first_in_its_own_buffer() {
+        // (§19.18) the order `new_cs_first` makes, with no second buffer
+        let mut with_names = 0;
+        for seed in 0..5_000 {
+            let mut ops = random_log(seed);
+            let want = new_cs_first(&ops);
+            with_names += usize::from(want.first().is_some_and(|o| matches!(o, Op::NewCs { .. })));
+            let (at, cap) = (ops.as_ptr(), ops.capacity());
+            new_cs_first_in_place(&mut ops);
+            assert_eq!(ops, want, "seed {seed}");
+            assert_eq!((ops.as_ptr(), ops.capacity()), (at, cap), "seed {seed}");
+        }
+        assert!(with_names > 100, "{with_names}");
     }
 
     #[test]
