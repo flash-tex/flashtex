@@ -11637,6 +11637,55 @@ fn renumbered_objects_converge() {
     }
 }
 
+/// #2834: pdfTeX's `g` (pdftex.web §620, "current glue specification") is
+/// the shipping's scratch: every page leaves the last glue spec it shipped
+/// there. Each page's footer here ends in `\hskip\myskip`, so `g` holds the
+/// register's spec, and the edit sets the register again to the same value
+/// on page 3: a new spec at another address, equal to the old one. The
+/// states then differ in `g` alone, on every later page. With `g` dead
+/// (`incr::dead_word`) the edit and its revert converge on the next test;
+/// without, neither converges. Every compile equals scratch runs.
+#[test]
+fn the_last_glue_spec_shipped_does_not_hold_convergence_back() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let doc = |edit: bool| {
+        let mut s = String::from(
+            "\\documentclass{article}\n\\newskip\\myskip \\myskip=3pt plus 1pt\n\
+             \\pagestyle{empty}\n\\makeatletter\\def\\@oddfoot{\\hskip\\myskip}\\makeatother\n\
+             \\begin{document}\n",
+        );
+        for p in 1..=12 {
+            s.push_str(&para(p, "lorem"));
+            if p == 3 {
+                if edit {
+                    s.push_str("\\myskip=3pt plus 1pt\\relax ");
+                }
+                s.push_str("Page three.\n\n");
+            }
+            s.push_str("\\newpage\n");
+        }
+        s.push_str("\\end{document}\n");
+        s
+    };
+    let dir = e.dir.join("last-glue-spec");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = Host::start_env(&e, &dir, UNTIMED);
+    for _ in 0..2 {
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(false))], "settle");
+    }
+    for (edit, what) in [(true, "the register set again"), (false, "back")] {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(edit))], what);
+        let at: usize = field(&r, "converged_at")
+            .parse()
+            .unwrap_or_else(|_| panic!("{what}: no convergence: {r}"));
+        assert!(at <= 5, "{what}: converged late: {r}");
+    }
+}
+
 /// BOX-MEMO spans (BOX-MEMO.md §19.4) in the host, with a timed checkpoint
 /// asked for at every input line (`FLASHTEX_TIMED_S` near 0; 20 ms by
 /// default, which a tikz-cd diagram often takes). A timed checkpoint taken

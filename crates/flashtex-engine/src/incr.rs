@@ -3090,6 +3090,17 @@ fn dead_word(g: &Globals, w: &crate::statediff::WordDiff) -> bool {
         // in the mode `pdf_ptr` is it (the way out sets it again), and once
         // the stream is written (`os_stream_done`) the next one starts at 0
         Some("pdf_os_ptr") => return g.pdf_os_mode || os_stream_done(g),
+        // pdftex.web §620 (`@!g:pointer; {current glue specification}`):
+        // set from the glue node being shipped before every read, in the
+        // same node's case (`round_glue` in `hlist_out`, `pdf_hlist_out`
+        // and `reverse`, then "Handle a glue node for mixed direction
+        // typesetting"; "Move down without outputting leaders" in
+        // `vlist_out`, `pdf_vlist_out` and `get_vpos`). No checkpoint is
+        // taken inside a shipping (`\shipout` runs to its end within one
+        // command), so the last page's last glue spec stays behind in it,
+        // and a page whose nodes were allocated elsewhere leaves another
+        // address there.
+        Some("g") => return true,
         Some(_) => return false,
         None => {}
     }
