@@ -1016,6 +1016,9 @@ mod tests {
             println!("CONFINED-CHILD-CHECKED");
             return;
         }
+        let refused =
+            std::env::temp_dir().join(format!("ft-xetex-tools-refused-{}", std::process::id()));
+        let _ = std::fs::remove_file(&refused);
         let o = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -1025,6 +1028,7 @@ mod tests {
             ])
             .env(CHILD, "1")
             .env("FLASHTEX_CONFINE_READS", "1")
+            .env("FLASHTEX_CONFINE_REFUSED", &refused)
             .env_remove("FLASHTEX_CONFINE_ROOTS")
             .output()
             .unwrap();
@@ -1034,6 +1038,21 @@ mod tests {
             "confined child failed: {text}{}",
             String::from_utf8_lossy(&o.stderr)
         );
+        // Each refusal is listed for the app's Problems rows, the link with
+        // where it leads (`host_tool_read_ok` notes it, as the pdfTeX host's
+        // `tool_input_ok` does); the over-limit file is not a refusal.
+        let lines = std::fs::read_to_string(&refused).unwrap_or_default();
+        let _ = std::fs::remove_file(&refused);
+        let lines: Vec<&str> = lines.lines().collect();
+        assert_eq!(lines.len(), if cfg!(unix) { 3 } else { 2 }, "{lines:?}");
+        assert!(lines[0].ends_with("/outside/secret.bib"), "{lines:?}");
+        assert_eq!(lines[1], "../outside/secret.bib");
+        if cfg!(unix) {
+            assert!(
+                lines[2].starts_with("link.bib\t") && lines[2].ends_with("/outside/secret.bib"),
+                "{lines:?}"
+            );
+        }
     }
 
     /// The control: unconfined (pdfTeX's own rules), every sentinel is

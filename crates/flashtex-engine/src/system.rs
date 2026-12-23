@@ -2310,6 +2310,7 @@ pub(crate) fn tool_read_ok(
         return true;
     }
     if !searched && !confined_name_ok(name) {
+        note_refused(name, None);
         return false;
     }
     let mut roots: Vec<std::path::PathBuf> = confine_roots().to_vec();
@@ -2324,7 +2325,20 @@ pub(crate) fn tool_read_ok(
     if let Some(d) = tool_dir.and_then(|d| std::fs::canonicalize(d).ok()) {
         roots.push(d);
     }
-    confined_path_ok(path, &roots, searched)
+    path_ok_noted(name, path, &roots, searched)
+}
+
+/// [`confined_path_ok`], noting a refusal (`note_refused`: the name, and
+/// where it led) for the app's Problems rows. A path that does not exist
+/// is missing, not refused, and is not noted.
+fn path_ok_noted(name: &str, path: &Path, roots: &[std::path::PathBuf], searched: bool) -> bool {
+    let ok = confined_path_ok(path, roots, searched);
+    if !ok {
+        if let Ok(real) = std::fs::canonicalize(path) {
+            note_refused(name, Some(&real));
+        }
+    }
+    ok
 }
 
 /// Both confinement rules for a data file the host finds for an external
@@ -2344,29 +2358,27 @@ pub(crate) fn tool_input_ok(name: &str, path: &Path, searched: bool, dirs: &[&Pa
     }
     let mut roots: Vec<std::path::PathBuf> = confine_roots().to_vec();
     roots.extend(dirs.iter().filter_map(|d| std::fs::canonicalize(d).ok()));
-    let ok = confined_path_ok(path, &roots, searched);
-    if !ok {
-        let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        note_refused(name, Some(&real));
-    }
-    ok
+    path_ok_noted(name, path, &roots, searched)
 }
 
 /// [`tool_read_ok`]'s rules for a host outside this crate (the XeTeX host's
 /// tool rules, `flashtex-xetex` `host::tools`), whose job directories need
 /// not be this process's directory or output directory: `dirs` (the
 /// project and the output directory) are the roots besides
-/// `FLASHTEX_CONFINE_ROOTS`. True when confinement is off.
+/// `FLASHTEX_CONFINE_ROOTS`. A refusal is noted (`FLASHTEX_CONFINE_REFUSED`),
+/// as the pdfTeX host's `tool_input_ok` notes its own. True when
+/// confinement is off.
 pub fn host_tool_read_ok(name: &str, path: &Path, searched: bool, dirs: &[&Path]) -> bool {
     if !reads_confined() {
         return true;
     }
     if !searched && !confined_name_ok(name) {
+        note_refused(name, None);
         return false;
     }
     let mut roots: Vec<std::path::PathBuf> = confine_roots().to_vec();
     roots.extend(dirs.iter().filter_map(|d| std::fs::canonicalize(d).ok()));
-    confined_path_ok(path, &roots, searched)
+    path_ok_noted(name, path, &roots, searched)
 }
 
 /// The second rule on its own (tests call it directly).
