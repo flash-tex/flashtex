@@ -2772,8 +2772,16 @@ struct OldCache {
 }
 
 /// One checkpoint's kept chunks: (checkpoint, history_gen, chunk -> index
-/// into the words / CHUNK_WORDS, the words).
-type OldAt = (CheckpointId, u64, ChunkMap<usize>, Vec<u64>);
+/// into the words / CHUNK_WORDS, the words in blocks of
+/// [`OLD_CACHE_BLOCK`] chunks).
+type OldAt = (CheckpointId, u64, ChunkMap<usize>, Vec<Vec<u64>>);
+
+/// Chunks of one block of [`OldAt`]'s words, each block made with room for
+/// them. The words grow by blocks, never by moving what is kept: one
+/// vector of them, grown by doubling, held up to twice the cap (24 MB for
+/// at most 16 MB kept, on a textbook) and moved it while the test that
+/// grew it held its own buffers (BOX-MEMO.md §19.20).
+const OLD_CACHE_BLOCK: usize = 64;
 
 /// Checkpoints `OldCache` keeps, and the chunks it keeps in all (1 KB each).
 const OLD_CACHE_CHECKPOINTS: usize = 4;
@@ -2782,8 +2790,19 @@ const OLD_CACHE_CHUNKS: usize = 16 * 1024;
 impl OldCache {
     fn get(&self, id: CheckpointId, gen: u64, c: u32) -> Option<&[u64]> {
         let (_, _, ix, w) = self.at.iter().find(|e| e.0 == id && e.1 == gen)?;
-        ix.get(&c)
-            .map(|&i| &w[i * CHUNK_WORDS..(i + 1) * CHUNK_WORDS])
+        ix.get(&c).map(|&i| {
+            let k = (i % OLD_CACHE_BLOCK) * CHUNK_WORDS;
+            &w[i / OLD_CACHE_BLOCK][k..k + CHUNK_WORDS]
+        })
+    }
+
+    /// Bytes the kept words hold.
+    fn bytes(&self) -> usize {
+        self.at
+            .iter()
+            .flat_map(|e| &e.3)
+            .map(|b| b.capacity() * 8)
+            .sum()
     }
 
     /// A comparison took chunks of `id`'s entry: it becomes the most
@@ -2833,8 +2852,13 @@ impl OldCache {
             if e.2.contains_key(&c) {
                 continue;
             }
-            e.2.insert(c, e.3.len() / CHUNK_WORDS);
-            e.3.extend_from_slice(&buf[i * CHUNK_WORDS..(i + 1) * CHUNK_WORDS]);
+            let k = e.2.len();
+            if k.is_multiple_of(OLD_CACHE_BLOCK) {
+                e.3.push(Vec::with_capacity(OLD_CACHE_BLOCK * CHUNK_WORDS));
+            }
+            e.3[k / OLD_CACHE_BLOCK]
+                .extend_from_slice(&buf[i * CHUNK_WORDS..(i + 1) * CHUNK_WORDS]);
+            e.2.insert(c, k);
             added += 1;
         }
     }
@@ -3561,12 +3585,7 @@ impl Arena {
 
     /// Bytes the old checkpoints' kept chunks hold.
     pub fn old_cache_bytes(&self) -> usize {
-        self.old_cache
-            .borrow()
-            .at
-            .iter()
-            .map(|e| e.3.capacity() * 8)
-            .sum()
+        self.old_cache.borrow().bytes()
     }
 
     pub fn forget_checkpoints(&mut self) {
@@ -3835,11 +3854,16 @@ impl Arena {
             cache.touch(old, gen);
         }
         if !misses.is_empty() {
-            let mut mb = Vec::with_capacity(misses.len() * CHUNK_WORDS);
-            for c in &misses {
-                mb.extend_from_slice(&out[c]);
+            if verify {
+                let mut mb = Vec::with_capacity(misses.len() * CHUNK_WORDS);
+                for c in &misses {
+                    mb.extend_from_slice(&out[c]);
+                }
+                cache.put(old, gen, &misses, &mb);
+            } else {
+                // (rewound in their order: no copy of the copy)
+                cache.put(old, gen, &misses, &o);
             }
-            cache.put(old, gen, &misses, &mb);
         }
         Ok(Some(out))
     }
@@ -3985,13 +4009,23 @@ impl Arena {
         // (kept: the misses and the unstated ones rewound with them, none
         // kept yet)
         if !keep.is_empty() {
-            let mut mb = Vec::with_capacity(keep.len() * CHUNK_WORDS);
-            for &c in &keep {
-                let i = rewind.binary_search(&c).expect("a rewound chunk");
-                mb.extend_from_slice(&rew[i * CHUNK_WORDS..(i + 1) * CHUNK_WORDS]);
+            if verify {
+                let mut mb = Vec::with_capacity(keep.len() * CHUNK_WORDS);
+                for &c in &keep {
+                    let i = rewind.binary_search(&c).expect("a rewound chunk");
+                    mb.extend_from_slice(&rew[i * CHUNK_WORDS..(i + 1) * CHUNK_WORDS]);
+                }
+                self.old_cache.borrow_mut().put(old, gen, &keep, &mb);
+            } else {
+                // (the rewound ones are the kept ones, in their order: no
+                // copy of the copy)
+                debug_assert!(rewind == keep);
+                self.old_cache.borrow_mut().put(old, gen, &keep, &rew);
             }
-            self.old_cache.borrow_mut().put(old, gen, &keep, &mb);
         }
+        // (their values are in `old_buf` now: given back before the rewind
+        // at the restart point makes its own)
+        drop(rew);
         let t_old = t.elapsed();
         let live = |c: u32| core.chunk_ptr(c as usize) as *const u64;
         let r_buf = rewound(n, &at_r, &live, &core.logs[kr..]);
@@ -6212,6 +6246,26 @@ mod tests {
             c.touch(1, 0);
         }
         assert!(c.get(2, 0, 2).is_none(), "an entry nobody used stayed");
+    }
+
+    #[test]
+    fn kept_old_chunks_hold_no_more_than_a_block_besides() {
+        // (§19.20) the words grow by blocks: a vector grown by doubling
+        // held up to twice the chunks kept
+        let mut c = OldCache::default();
+        let one: Vec<u64> = (0..CHUNK_WORDS as u64).collect();
+        for k in 0..1_000u32 {
+            c.put(1, 0, &[k], &one);
+            let n = k as usize + 1;
+            assert!(
+                c.bytes() <= (n + OLD_CACHE_BLOCK) * CHUNK_BYTES,
+                "{} bytes for {n} chunks",
+                c.bytes()
+            );
+        }
+        for k in [0, 63, 64, 500, 999] {
+            assert_eq!(c.get(1, 0, k), Some(&one[..]), "chunk {k}");
+        }
     }
 
     /// P4-TYPING-200WPM (b): a convergence test rewinds the `UNSTATED`
