@@ -2533,7 +2533,18 @@ impl<'a, O: Space, N: Space> Iso<'a, O, N> {
             self.cover(a, b, WORD_NODE_SIZE);
             self.eq("sa register number", rh(x), rh(y));
             let (x, y) = w(self, 2);
-            self.eq("sa value", int(x), int(y));
+            if int(x) != int(y) {
+                // (the register by its number: which one a document's
+                // package allocated it as is for `\meaning` to say)
+                let kind = if i < 0x10 { "count" } else { "dimen" };
+                fail!(
+                    self,
+                    "sa value differs ({} vs {}): \\{kind}{}",
+                    int(x),
+                    int(y),
+                    rh(w(self, 1).0)
+                );
+            }
         } else {
             self.cover(a, b, POINTER_NODE_SIZE);
             let k = match i / 16 {
