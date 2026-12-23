@@ -378,6 +378,42 @@ fn ops_bytes(ops: &[Op]) -> usize {
         .sum()
 }
 
+/// How many more save-stack words than the recorded path another path of
+/// the same log may hold at once (`bm_room_of`): two for each local
+/// assignment made in a group still open, the call's own level included,
+/// at the point where those are most. A group's words are popped by its
+/// `unsave` on every path, so the assignments of a group that has ended
+/// count no more (pgfplots' and TikZ's pictures make thousands in inner
+/// groups: counted all at once, they asked for more than `save_size` and
+/// were never replayed, §19.14). A log whose groups do not nest (an `End`
+/// with no group open, which `flashtex_bm_unsave` abandons) counts every
+/// local assignment, as before.
+fn save_words_more(ops: &[Op]) -> i32 {
+    // (local assignments so far at the call's level, then in each open
+    // group; their sum, and its most)
+    let local = |o: &Op| matches!(o, Op::Def { kind, .. } | Op::Sa { kind, .. } if *kind < 2);
+    let mut open: Vec<i32> = vec![0];
+    let (mut now, mut most) = (0i32, 0i32);
+    for o in ops {
+        match o {
+            Op::Begin(_) => open.push(0),
+            Op::End => {
+                if open.len() < 2 {
+                    return 2 * ops.iter().filter(|o| local(o)).count() as i32;
+                }
+                now -= open.pop().unwrap_or(0);
+            }
+            o if local(o) => {
+                *open.last_mut().unwrap() += 2;
+                now += 2;
+                most = most.max(now);
+            }
+            _ => {}
+        }
+    }
+    most
+}
+
 /// Keep `entry` among `cs`'s variants: the least recently used is dropped
 /// past `MAX_VARIANTS`, and the least recently used of all past
 /// `MAX_BYTES`.
@@ -4588,14 +4624,29 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_popped(&mut self) {
-        // (a span reads its file level below `base` and ends at its
-        // environment's end, §19)
-        let Some(base) = self
-            .bm_with_rec(|r| r.span.is_none().then_some(r.base))
-            .flatten()
+        let Some((base, span_f, level)) =
+            self.bm_with_rec(|r| (r.base, r.span.as_ref().map(|s| s.f), r.start.cur_level))
         else {
             return;
         };
+        // A span reads its file level F below `base` and ends at its
+        // environment's end (§19): where `big_switch`'s own `get_x_token`
+        // pops the last level above F with the call's group level back, as
+        // `flashtex_bm_switch` would find it at the next command. Ended
+        // only there, a picture followed by a macro on its line
+        // (`\end{tikzpicture}\end{center}`) read on into that macro's
+        // expansion, whose `\par` refused it (§19.14).
+        if let Some(f) = span_f {
+            if self.input_ptr == f
+                && self.cur_level == level
+                && self.bm_at_switch
+                && self.expand_depth_count == 0
+                && self.scanner_status == k::normal
+            {
+                self.bm_finish(None);
+            }
+            return;
+        }
         if self.input_ptr < base {
             if self.bm_at_switch && self.expand_depth_count == 0 && self.scanner_status == k::normal
             {
@@ -6316,13 +6367,11 @@ impl Globals {
     /// again (`\\let\\a\\b` twice); one word for a location at
     /// `level_zero` (a control sequence never defined); two otherwise. So
     /// each local assignment, at the call's own level or in a group of its
-    /// own, may take up to two more words on another path.
+    /// own, may take up to two more words on another path, for as long as
+    /// that group is open: its `unsave` pops them on either path
+    /// ([`save_words_more`]).
     fn bm_room_of(&self, rec: &Rec) -> Room {
-        let more = 2 * rec
-            .ops
-            .iter()
-            .filter(|o| matches!(o, Op::Def { kind, .. } | Op::Sa { kind, .. } if *kind < 2))
-            .count() as i32;
+        let more = save_words_more(&rec.ops);
         let s = &rec.start;
         Room {
             level: rec.peak_level,
@@ -8014,6 +8063,35 @@ mod tests {
             v: Val::Word(w),
             kind,
         }
+    }
+
+    #[test]
+    fn save_words_more_counts_the_groups_open_at_once() {
+        // (§19.14) two words a local assignment, while its group is open:
+        // the call's own level (2), a group of 3 inside it ended before the
+        // next of 1 with a group of 2 inside it: at most 2 + 2 * (1 + 2)
+        let ops = vec![
+            def(1, 1, 0),
+            Op::Begin(1),
+            def(2, 1, 0),
+            def(3, 1, 0),
+            def(4, 1, 1),
+            Op::End,
+            Op::Begin(1),
+            def(2, 1, 0),
+            Op::Begin(1),
+            def(3, 1, 0),
+            def(4, 1, 0),
+            // (global assignments save nothing)
+            def(5, 1, 2),
+            def(6, 1, 3),
+            Op::End,
+            Op::End,
+        ];
+        assert_eq!(save_words_more(&ops), 2 + 2 * 3);
+        // an `End` with no group open: every local assignment
+        let odd = vec![def(1, 1, 0), Op::End, def(2, 1, 1)];
+        assert_eq!(save_words_more(&odd), 4);
     }
 
     #[test]

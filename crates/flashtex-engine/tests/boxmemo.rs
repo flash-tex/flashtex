@@ -275,6 +275,74 @@ fn a_replay_keeps_the_normal_paths_capacity_errors() {
 }
 
 #[test]
+fn a_call_whose_inner_groups_save_much_replays() {
+    // (§19.14) a local assignment may save two more words on another path
+    // than on the recorded one, but only while its group is open: the
+    // group's `unsave` pops them on either path. Counted all at once, the
+    // call's 200 inner groups of 766 local assignments each (153,401 in
+    // all, two words each: more than the save stack holds) were a `Room`
+    // miss at every offer, and the call was recorded again each time, as
+    // pgfplots' and TikZ's pictures were
+    let s = check(
+        "save-inner-groups",
+        "\\catcode`\\{=1 \\catcode`\\}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\setall{\\ifnum\\count255<255 \\count\\count255=1 \\dimen\\count255=1sp \\advance\\count255 1 \\expandafter\\setall\\fi}\n\
+         \\def\\inner{\\begingroup\\count255=0 \\setall\\endgroup}\n\
+         \\def\\many{\\ifnum\\count254<200 \\advance\\count254 1 \\inner\\expandafter\\many\\fi}\n\
+         \\def\\measure{\\begingroup\\count254=0 \\many\\setbox0\\hbox{\\vrule width 2pt}\\global\\dimen255=\\wd0 \\endgroup}\n\
+         \\measure\\measure\\measure\\message{[\\the\\dimen255]}\\end\n",
+    );
+    assert_eq!(stat(&s, "Room"), 0, "{s}");
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+/// `n` control sequence names, `\qaaa` on.
+fn names(n: usize) -> Vec<String> {
+    (0..n)
+        .map(|i| {
+            let l = |d: usize| (b'a' + ((i / d) % 26) as u8) as char;
+            format!("\\q{}{}{}", l(676), l(26), l(1))
+        })
+        .collect()
+}
+
+#[test]
+fn a_replay_keeps_the_save_stacks_overflow_of_nested_groups() {
+    // (§19.14) the words another path may save beyond the recorded one add
+    // up over every group open at once, not only the innermost: the call
+    // `\let`s 2000 names in its group and 2000 more in a group inside it.
+    // Recorded where each `\let` assigns the meaning the name has (e-TeX's
+    // "reassigning": no word saved; the key holds the names only as
+    // tokens), it is offered 189 groups and 193,536 words deep in the save
+    // stack (1,024 a group, as in `a_replay_keeps_the_normal_paths_capacity_errors`)
+    // after the names were given another meaning. The normal path then
+    // saves two words for each, 8,004 in all, and stops with `TeX capacity
+    // exceeded` (save size=200000); the 4,004 of its inner group alone
+    // fit. A replay admitted by that count went on (`[survived ..]`)
+    let n = names(4000);
+    let lets = |v: &[String]| -> String { v.iter().map(|c| format!("\\let{c}\\relax")).collect() };
+    let glet: String = n.iter().map(|c| format!("\\global\\let{c}\\par")).collect();
+    let src = format!(
+        "\\catcode`\\{{=1 \\catcode`\\}}=2 \\catcode`\\#=6 \\scrollmode\n\
+         \\def\\setall{{\\ifnum\\count255<255 \\count\\count255=1 \\dimen\\count255=1sp \\advance\\count255 1 \\expandafter\\setall\\fi}}\n\
+         \\def\\zeroall{{\\ifnum\\count255<255 \\count\\count255=0 \\dimen\\count255=0sp \\advance\\count255 1 \\expandafter\\zeroall\\fi}}\n\
+         \\def\\measure{{\\begingroup{a}\\begingroup{b}\\global\\dimen1=2pt\\endgroup\\endgroup}}\n\
+         {r}\\measure\\measure\\measure\n{glet}\n\
+         \\def\\nest{{\\begingroup\\count255=0 \\setall\\count255=0 \\zeroall\\count255=0 \\ifnum\\currentgrouplevel<189 \\expandafter\\nest\\fi}}\n\
+         \\nest\\measure\\message{{[survived \\the\\currentgrouplevel]}}\\end\n",
+        a = lets(&n[..2000]),
+        b = lets(&n[2000..]),
+        r = n
+            .iter()
+            .map(|c| format!("\\let{c}\\relax"))
+            .collect::<String>(),
+    );
+    let s = check("save-nested-groups", &src);
+    assert_eq!(stat(&s, "hits"), 2, "{s}");
+    assert_eq!(stat(&s, "Room"), 1, "{s}");
+}
+
+#[test]
 fn outside_the_model_never_replays() {
     // output, the contents of a box register it did not make (`\\copy`),
     // and the main vertical list: recorded calls are abandoned, so nothing
@@ -2857,6 +2925,76 @@ fn spans_on_one_line_keep_the_text_before_them() {
     );
     // the second input before the rewrite, both after it
     assert_eq!(stat(&s, "hits"), 3, "{s}");
+}
+
+#[test]
+fn spans_followed_by_a_macro_on_their_line_end_before_it() {
+    // (§19.14) LaTeX's `\end` leaves expandable tokens after its
+    // `\endgroup` (`\if@endpe..\fi`, `\if@ignore..\fi`), so no command
+    // finds the body used up before the next token is read: with a macro
+    // next on the line (`\end{tikzpicture}\end{center}`) the recording read
+    // on into that macro and its command (here `\message`) refused it. A span
+    // ends where `big_switch`'s `get_x_token` pops its last level with the
+    // call's group level back, before the macro
+    const P: &str = "\\begin{pic}\\vrule width 3pt height 2pt\\kern2pt\n\
+        \\vrule height 5pt width 1pt\\global\\advance\\n by 1 \\def\\x{y}\n\
+        \\end{pic}\\after\n";
+    let s = check_files(
+        "span-macro-after",
+        &[
+            ("p.tex", P),
+            (
+                "t.tex",
+                &[
+                    SPAN_PRELUDE,
+                    "\\def\\end#1{\\csname end#1\\endcsname\\endgroup\\ifnum0=1 \\fi}\n\
+                     \\def\\after{\\message{[after \\the\\n]}}\n\
+                     \\one\\one\\one\\one\\par\\showlists\\stop\n",
+                ]
+                .concat(),
+            ),
+        ],
+        "pic",
+    );
+    assert!(stat(&s, "hits") >= 2, "{s}");
+}
+
+#[test]
+fn spans_end_only_where_nothing_reads_on() {
+    // (§19.14) a span ends where its last level above the file is popped
+    // only when that pop is `big_switch`'s own `get_x_token` reading the
+    // next command, as at the end of `\\end{pic}\\after`. `\\end`'s body
+    // here ends with something that reads on into the file, and pops the
+    // body while it does: a macro's argument (`\\eat x`: `macro_call`
+    // matching), a command's dimension (`\\kern 2pt`: `scan_dimen`, after
+    // `big_switch`), an expansion's number (`\\romannumeral 0`: `expand`).
+    // Ended there, a replay would skip the macro, the command or the
+    // expansion. Nor where a macro of the file's that called `\\end` has
+    // tokens left (`\\stoppic`: its `\\count9=7`)
+    for (tag, tail, end) in [
+        ("span-end-arg", "\\eat", "\\end{pic}x"),
+        ("span-end-command", "\\kern", "\\end{pic}2pt "),
+        ("span-end-expand", "\\romannumeral", "\\end{pic}0 "),
+        ("span-end-wrapped", "", "\\stoppic"),
+    ] {
+        let p = format!(
+            "\\begin{{pic}}\\vrule width 3pt height 2pt\\kern2pt\n\
+             \\vrule height 5pt width 1pt\\global\\advance\\n by 1 \\def\\x{{y}}\n\
+             {end}\\message{{[after \\the\\n|\\the\\count9]}}\n"
+        );
+        let t = [
+            SPAN_PRELUDE,
+            &format!(
+                "\\def\\end#1{{\\csname end#1\\endcsname\\endgroup{tail}}}\\def\\eat#1{{}}\n\
+                 \\def\\stoppic{{\\end{{pic}}\\count9=7 }}\n"
+            ),
+            "\\one\\one\\one\\one\\par\\showlists\\stop\n",
+        ]
+        .concat();
+        let s = check_files(tag, &[("p.tex", &p), ("t.tex", &t)], "pic");
+        // (each still a span: it ends at the next command)
+        assert!(stat(&s, "hits") >= 2, "{tag}: {s}");
+    }
 }
 
 /// The bracketed messages of a log, its lines joined.
