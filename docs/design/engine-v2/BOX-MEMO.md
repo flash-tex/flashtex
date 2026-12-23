@@ -1932,7 +1932,8 @@ its end):
 | the seven fixtures | within +2 MB, except tikzcd-shaded-notes 124 → 115 MB | within +4 MB; store within +0.3 MB, or smaller |
 
 Editing inside a TikZ picture raises the peak RSS by 48–61 MB (of 177) though the store is smaller:
-the recordings' working memory, not what is kept (a belief; not traced).
+the recordings' working memory, not what is kept (a belief; not traced). Traced in §19.17: it was
+kept, each span's compressed log with room for its whole log.
 
 Correctness: verification mode (`FLASHTEX_BOXMEMO=verify`, `VERIFY_FAIL=1`, `--check`: each PDF
 compared with a scratch compile) on all of the runs above, eight letters inside: 0 PDF
@@ -1945,6 +1946,112 @@ So `tikzpicture` is on by default: later keys gain on picture-heavy documents (1
 instructions), an edit inside a picture costs at most a few percent from its fourth key, and the
 first key costs at most 1.48×. On the real fixtures measured here it gains little and costs up to
 a few percent; `FLASHTEX_BOXMEMO_SPANS=tikzcd` restores the former default.
+
+### 19.17 Real documents; pictures after the edited page; a span's log without its spare room (2026-12-23, branch `claude/tikz-real`)
+
+§19.16 measured scratch documents and the seven fixtures, not a real document. arXiv is not
+reachable from this machine; these are lecture notes from two MIT-licensed GitHub repositories,
+fetched for local measurement only (not committed): five of Multramate/IC-GANT's Imperial College
+notes (article, amsthm, TikZ and tikz-cd: M3P11, 27 pages, 27 diagrams; M3P17, 52 pages, 61
+TikZ pictures; M3P21, 49 pages, 10 pictures and 51 diagrams; M4P54, 46 pages, 7 and 27; M4P63,
+46 pages, 54 diagrams) and lecture 3 of jkperin/DSP (beamer, 83 pages, 23 pictures with 44
+pgfplots axes, 17 of them `\input` from files of their own; its `\def\EXTERNALIZE{1}` commented out,
+its own `sign` function, which pgfmath now has, left out, one EPS image replaced by a rule).
+TeX Live 2026 here lacks tikz-cd, pgfplots, beamer and a few packages; TeX Live 2023's were added
+to `TEXINPUTS`. `flashtex-host iserve`, `FLASHTEX_TIMED_S=100000`, segments and preamble lines
+off; a letter typed and deleted at two prose places a little before pictures, two keys each.
+
+**What keeps pictures from being reused.** The statistics now count the spans' own offers, hits,
+recordings, misses and abandoned recordings by reason (`span_*`), and `span_outside`, a miss not
+recorded because the host's record window (`boxmemo::record_window`) was closed.
+On main (659505152, with the counters only), over the eight edits of each document:
+
+| Document | offers | hits | recorded | missed and not recorded: outside the window | other reasons |
+|---|---|---|---|---|---|
+| M3P17 (61 pictures) | 85 | 38 | 14 | 33 | none |
+| M3P21 | 39 | 12 | 4 | 23 | none |
+| M4P63 | 36 | 14 | 6 | 16 | none |
+| M4P54 | 48 | 14 | 6 | 28 | none |
+| M3P11 | 16 | 12 | 4 | 0 | none |
+| DSP lecture 3 (beamer) | 65 | 0 | 0 | 65 | none |
+
+The window closes at the edited page's shipout, but the host typesets the pages after it again until
+the run converges (here 1–5 pages; on beamer every overlay of a frame), and the next keystroke
+typesets them again with the same state. Those pictures were never recorded, so never replayed: on
+the beamer lecture none of its pictures ever was. The known gaps (a font loaded inside a picture,
+`Command`; a macro body ending with `\end{..}`, `SpanFile`) did not occur in these documents. They
+do in the fixtures: framed-tikz-theorems abandons 21 recordings for `BoxContent`, 27 for `SpanFile`
+and 3 for `Command` in two edits; pv-alpha, tikz-libraries, pv-smask and tikz-overlays 1–3 each for
+`Command`, then `Doomed`; tikz-overlays 4 for `WhatsitKind`. By instructions, outside the window
+is first by far on the real documents (below).
+
+**The fix: spans are recorded after the edited page too.** `boxmemo::record_window_at_edited_page`
+(incr.rs, where the edited page is out) closes the window and, if it was open, marks the rest of
+the run as its tail (`TAIL`), where a span that missed is recorded as in the window; registered
+calls are not. A cold run, an S₁ open and a pass after the first have no window (`record_window`
+clears the tail). Beamer finds its edited page more than once in a run; a second find keeps the
+tail. Recording changes only what is kept: the normal path runs either way. §19.15's rule still
+bounds a place recorded without hits. Test: `spans_after_the_edited_page_are_recorded_and_replayed`
+(tests/incremental.rs; a `\gdef` in the edit keeps the run from converging, the picture is on the
+next page; verification mode with `VERIFY_FAIL`, every compile compared with scratch runs): 0
+`verified` and 5 `span_outside` without the fix.
+
+After it (same runs): M3P17 85 offers, 61 hits, 22 recorded, 2 outside; M3P21 39, 26, 9, 4; M4P63
+36, 26, 10, 0; M4P54 48, 30, 14, 4; M3P11 unchanged; DSP 52 offers, 25 hits, 6 recorded, 9 outside,
+and what is left there: pgfplots' global box (`GlobalBox`, §19.9) 2 abandoned and then 8 `Doomed`,
+6 `Meanings`. The rest of the misses are each picture's first offer, which records it.
+
+Callgrind instructions a compile (G; "first" is the first key typed at the first place, "later" the
+median of the other seven; off is `FLASHTEX_BOXMEMO_SPANS=`, main is 659505152):
+
+| Document | first: off, main, this | later: off, main, this |
+|---|---|---|
+| M3P17 | 2.28, 2.75, 3.59 | 1.74, 1.28, 0.53 |
+| M3P21 | 3.26, 3.49, 5.20 | 2.62, 2.25, 0.92 |
+| M4P63 | 9.51, 11.19, 15.05 | 3.24, 3.33, 0.67 |
+| M4P54 | 7.58, 9.53, 10.72 | 4.42, 2.10, 1.06 |
+| DSP lecture 3 | 9.75, 9.77, 15.23 | 9.20, 9.20, 4.79 (first place only) |
+
+Later keys take 2–5× fewer instructions than main and than off (M4P63's first place: 10.1 off,
+3.7 main, 0.65 here); the first key at a place costs 1.1–1.6× main's (1.4–1.6× off): it records
+the tail's pictures too. On M4P54 the first key's revert still took 3.9 (main 4.8), the keys after
+it 0.6–1.1. Measured with this branch before the shrink below, which changes no recording.
+
+**Memory: a span's compressed log kept its room for the whole log.** Editing inside a picture of
+§19.16's TikZ document (16 pictures with named nodes; ten letters typed, deleted, a letter typed and
+deleted twice) took the peak RSS from 178 MB (spans off) to 214 MB on main and 296 MB with the tail
+recorded, the store being 26–31 MB in all three. Massif on a build without jemalloc (heap 276 MB at
+its peak, at the end, so kept, not working memory): 146 MB of it was allocated in
+`compress_groups_with` under `bm_commit`, the span's `fast` log, whose `Vec::with_capacity` made room
+for every operation of the recorded log, 10^4–10^5 a picture, of which a replay keeps a tenth or
+less (`ops_bytes`, the store's count, sees only the length). A span's compressed log now drops that
+room (`shrink_to_fit`; unit test `a_spans_compressed_log_keeps_no_room_for_what_it_left_out`). Peak
+RSS of the same run: 191 MB (−105 MB; 23 MB below main, 13 above spans off). The rest of the
+difference without jemalloc (226 MB) is jemalloc's retention, not traced further. On the real
+documents the peak RSS with this branch is within ±13 MB of main's and 1–16 MB below spans off's,
+except the beamer lecture: 201 MB on main, 200 off, 263 here (store 2.8 → 8.6 MB), 312 MB on a
+build without jemalloc. Massif there (one place, two keys) puts the heap's peak, 178 MB, at the
+commit of a pgfplots recording (main records none there), working memory: the recording's log (26 MB), `new_cs_first`'s whole
+copy of it (25 MB), the compressed log (17 MB, then shrunk), and 17 MB of `diag`'s definition
+sites. The rest of the 312 MB is not heap (the undo logs' own mappings, the allocator's): not
+traced. Reordering the log in place where it is not kept (outside verification) would save the
+copy: not done.
+
+**Correctness.** Verification mode (`FLASHTEX_BOXMEMO=verify`, `VERIFY_FAIL=1`, every PDF compared
+with a scratch compile with BOX-MEMO off) on the six documents and the seven fixtures (two keys at a
+prose place, and for the fixtures four letters typed inside a picture): 0 PDF differences, 0
+verification differences (before the shrink; with it, M3P17 and M3P21 again: 0, 61 and 26 span
+replays compared, as many as the hits without verification). With
+`FLASHTEX_BOXMEMO_FULL_VERIFY_HOST=1` as well (§19.12) on the six documents and the fixtures: 0 PDF, verification and whole-state differences, 953–7 670
+calls compared whole a run. That mode's restart points change the runs: it compares only 3–64 span
+replays a document, 0 on five of the fixtures (35 and 51 inside tikzcd-shaded-notes' and
+tikz-overlays' pictures). The command-line verifier (`FLASHTEX_BOXMEMO=verify`, `--check`, no
+host) was not run.
+
+Open, by value: pgfplots' global box (`GlobalBox`, then `Doomed`: the beamer lecture's plots,
+§19.9); the first key's recording cost, now larger since it records the tail; on the fixtures,
+`SpanFile`, `BoxContent` (framed) and `Command` (a font loaded inside a picture). None was changed
+here.
 
 ## 20. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
 
