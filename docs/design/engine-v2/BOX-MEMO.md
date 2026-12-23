@@ -2137,14 +2137,11 @@ refused at the next check (`Hole`). The span's copies of foreign boxes must each
 exactly once (§19.6). pgfplots measures a label with amsmath's `\Mathstrutbox@` copied into it, and
 then drops the measuring box, so the copy is in neither the output nor a box.
 
-A copy that `flush_node_list` frees during the recording is now dropped from the span's copies.
-- The normal path made the copy and freed it, which changes memory only. The replay makes nothing.
-- The copy is still keyed by its contents (`kc`), which is only stricter.
-- Dropping the copy also matters for soundness: its address goes to the next box of its size, which
-  would otherwise be taken for the copy when the output is taken.
-
-Test: `a_picture_that_drops_a_copy_of_a_foreign_box_is_replayed` (tests/incremental.rs), with the
-same verification setup.
+A copy freed during the recording is now dropped from the span's copies, on every path that frees
+a box node. §19.6 ("A copy or a hole freed") gives the reasons and the tests. This was written
+first for `flush_node_list` alone. The review asked about the other paths, and they had the address
+gap: a wrong replay, on main too. That change now comes first on this branch, so that it can land
+on its own.
 
 **Measured (after the code).** The documents and runs are §19.17's: two prose places × two keys,
 `--check`, jemalloc host. "4bd" is 4bd28839b (§19.17's end); "main" is 659505152.
@@ -2154,7 +2151,7 @@ Span statistics on the beamer lecture, over its eight edits:
 | | offers | hits | recorded | left |
 |---|---|---|---|---|
 | 4bd | 52 | 25 | 6 | `GlobalBox` 2, `Doomed` 8, `Meanings` 6 |
-| with the box kept | 59 | 30 | 6 | `Hole` 2, `Doomed` 10, `Meanings` 6 |
+| with the box kept, no copy dropped (a tree that is no longer a commit) | 59 | 30 | 6 | `Hole` 2, `Doomed` 10, `Meanings` 6 |
 | with the dropped copy left out too | 59 | 40 | 8 | `Meanings` 6 |
 
 M3P17, the only other document measured again, is unchanged (85 offers, 61 hits).
@@ -2205,7 +2202,7 @@ and was not looked at.
     (`pass_text` +0.31 G and `macro_call` +0.16 G inclusive). This is a belief: it follows from
     recordings not nesting, and was not traced call by call.
 
-**Verification** (this branch's head):
+**Verification** (the branch's head before the review below):
 - Verification mode (`FLASHTEX_BOXMEMO=verify`, `VERIFY_FAIL=1`, `--check`) on the six documents
   and the seven fixtures (in 13 runs): exit 0, 0 PDF and 0 verification differences.
 - The same with `FLASHTEX_BOXMEMO_FULL_VERIFY_HOST=1`: also 0 whole-state differences, 248–7 670
@@ -2214,9 +2211,59 @@ and was not looked at.
   - 8 in plain verification mode;
   - 11 with only spans recorded (`FLASHTEX_BOXMEMO_NAMES=`);
   - 21 with the whole-state verifier.
-- Verification keeps each log, and a pgfplots axis's log is of the order of the store's 32 MB (a
-  belief, from §19.17's massif), so few of the lecture's 40 hits are compared. Whether a picture that leaves its box was among those
-  compared was not identified. The two tests compare that case.
+- Verification kept each span's log within the store's 32 MB, so few of the lecture's 40 hits were
+  compared. That is the next part.
+
+**Verification compares the lecture's replays (review).** Verification keeps each span's whole log,
+which a run without it drops. The store counted those logs against its 32 MB, and a pgfplots axis's
+log is of that order (a belief, from §19.17's massif), so the store evicted most of the lecture's
+pictures. Now:
+- each entry notes the part of its size that only verification keeps (`verify_bytes`, a span's log);
+- the store's budget is 32 MB without those logs, and 16 × 32 MB with them (`over_budget`), so a
+  verification run keeps the entries a run without it keeps;
+- outside verification `verify_bytes` is 0 and the budget is 32 MB, as before;
+- a new statistic, `span_verified_boxes`, counts the compared span replays whose log ends by
+  assigning a box kept by value.
+
+Tests: `the_stores_budget_leaves_out_the_logs_only_verification_keeps` (lib); the global-box test
+also asserts that every replay it compares ends with the kept box.
+
+The runs: jemalloc host, `--check` (each compile's PDF compared with a scratch run), two keys a
+place. "On" is without verification; "verify" is `FLASHTEX_BOXMEMO=verify` with `VERIFY_FAIL=1`.
+- The lecture at six places, 24 edits:
+  - the two prose places;
+  - typing inside an axis: the y label of `figs/pole_zero_freq_resp.tex`, and of
+    `figs/pole_zero_freq_resp_pole.tex`;
+  - the text right before each of those figures: the frame's question, and
+    `\textbf{Effect of a pole:}`.
+- M3P17 and M3P21 at §19.17's two places, 8 edits each.
+
+| | hits (on) | compared (verify) | with a kept box | PDF differences | verify differences | peak RSS on / verify (MB) |
+|---|---|---|---|---|---|---|
+| DSP lecture 3 | 238 | 220 | 36 | 0 | 0 | 433 / 805 |
+| M3P17 | 61 | 61 | 0 | 0 | 0 | 146 / 176 |
+| M3P21 | 26 | 26 | 0 | 0 | 0 | 188 / 209 |
+
+- Before, at the lecture's two prose places: 8 of 40 hits compared (11 with only spans recorded).
+- The 18 the lecture does not compare: its verification run recorded more pictures than the run
+  without it (62 against 43) and missed more on `Meanings` (88 against 62). Why was not traced.
+- The verification store reached 312 MB, of the 512 MB it may take.
+- The seven fixtures in verification mode (13 runs): exit 0, 0 PDF and 0 verification differences,
+  110 span replays compared. None has a kept box: no fixture uses pgfplots.
+- A random-edit sweep in verification mode (`soundness.py`, replace, insert and delete, 30 trials)
+  on a five-frame beamer document with four pgfplots axes, one of them `\input` from a file, and
+  overlays: 60 compiles, all equal to scratch runs. The host compared 74 picture replays and
+  19 112 replays of registered calls, with no difference.
+
+**The address gap's cost** (§19.6's hook in `free_node`). Callgrind on M3P21's first key, typed at
+its first place: `free_node` 0.021 → 0.023 G, the total 4.845 → 4.855 G. The rest of the difference
+is in the restore (`Delta::apply_needed`, `memcpy`), which the change does not touch.
+
+**Peak RSS with the axis edits** (not looked at further). On the same six places, spans off peak at
+246 MB, and on at 433 MB, of which the store is 32 MB. The rise comes at the reverts of the edits
+inside the first axis: 237 → 324 → 411 MB. Those two compiles offered 28 and 26 pictures and
+replayed 4 and 10 of them. Whether the rest is the logs being made, the allocator keeping freed
+memory, or something else was not measured.
 
 ## 20. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
 
