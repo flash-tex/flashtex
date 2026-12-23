@@ -56,27 +56,7 @@
 %   font loaded before gives it the new identifier's name
 %   (|flashtex_bm_font_named|).
 %
-% * |flashtex_cap_mem_full| before each |overflow("main memory size",...)|:
-%   where that overflow fires depends on whether calls were replayed, so
-%   a run that replayed is made again without replays (src/capacity.rs).
-%
 % GPL-2.0-or-later, like the rest of crates/flashtex-engine.
-
-@x pdftex.web l.3126 - get_avail: a run that replayed and runs out of main memory is made again
-    begin runaway; {if memory is exhausted, display possible runaway text}
-    overflow("main memory size",mem_max+1-mem_min);
-@y
-    begin flashtex_cap_mem_full;
-    runaway; {if memory is exhausted, display possible runaway text}
-    overflow("main memory size",mem_max+1-mem_min);
-@z
-
-@x pdftex.web l.3224 - get_node: ... and here
-overflow("main memory size",mem_max+1-mem_min);
-@y
-flashtex_cap_mem_full;
-overflow("main memory size",mem_max+1-mem_min);
-@z
 
 @x pdftex.web l.4513 (after changes/lineshift.ch) - a list freed takes BOX-MEMO's meanings found equal to it
   begin ls_free(p); flush_list(p);
@@ -837,7 +817,6 @@ procedure flashtex_bm_new_obj(@!n:integer); external;
 procedure flashtex_bm_print_cs(@!p:integer); external;
 procedure flashtex_bm_line_read; external;
 procedure flashtex_bm_new_graf(@!k:integer); external;
-procedure flashtex_cap_mem_full; external;
 
 @* \[55] Index.
 @z

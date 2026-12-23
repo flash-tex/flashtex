@@ -219,7 +219,10 @@ A *later* `main memory size` does not fire where pdfTeX's does either: the norma
 ruling's second half covers that: a run that replayed anything and then stops with `main memory
 size` is thrown away and made again without replays, so that this overflow only ever reaches the
 log from the normal path.
-- `get_avail` and `get_node` call `flashtex_cap_mem_full` before `overflow("main memory size", ...)`.
+- Nothing is added to the allocator. The overflow is seen at the run's end, by §21's check:
+  `get_avail` stops with it when `hi_mem_min <= lo_mem_max` (tex.web §120), `get_node` when
+  `lo_mem_max+2 >= hi_mem_min` (§125), so such a run ends with at most two words of room, far below
+  an eighth (`capacity::FULL_ROOM`, which also picks the message: "ran out", not "nearly ran out").
 - **The hosts** (`incr::Session`, `host::Session`): when a run ended with that overflow and the
   thread's engines had replayed anything since the last run from the format (a state opened from S₀
   or S₁ counts as "had"), the document is compiled again from the format with replays and
@@ -227,10 +230,11 @@ log from the normal path.
   with the first compile that ends without that overflow, so a document that keeps failing is not
   compiled twice each time. The ruling allows a rerun from the last checkpoint before the first
   replay; no checkpoint records its history of replays yet, so this is "from the start".
-- **The command-line engine** has no checkpoint to go back to. It starts over: the same command
-  line with `FLASHTEX_BOXMEMO=off FLASHTEX_INTRINSICS=off` (`exec` on Unix, under the name it was
-  called by), with one line on standard error. Its files are written again from their start. What
-  the first attempt printed on the terminal, and what it ran through `\write18`, stays done.
+- **The command-line engine** has no checkpoint to go back to. It starts over at the run's end
+  (`system::exit_process`): the same command line with `FLASHTEX_BOXMEMO=off FLASHTEX_INTRINSICS=off`
+  (`exec` on Unix, under the name it was called by), with one line on standard error. Its files are
+  written again from their start. What the first attempt printed on the terminal (the overflow's
+  message too), and what it ran through `\write18`, stays done.
 - `FLASHTEX_MEM_RERUN=0` turns the rule off. Verify mode is not covered: it reports the drift.
 
 A document pdfTeX stops on with `main memory size` can fit here because replays left it the room:
@@ -1855,8 +1859,8 @@ the format with replays and recordings off, by piece 2's path, and that run is s
   starts over as for piece 2; a resident engine checks
   in `catch_exit` after `run_to_end`/`resume_to_end` (not for a run its host paused), and the host
   runs the document again (`capacity::take_rerun`).
-- Which piece fired is visible: piece 2's rerun says "main memory ran out after replayed calls",
-  piece 3's "main memory nearly ran out (less than an eighth left) after replayed calls"
+- Which piece fired is visible: piece 2's rerun (a run that ends with at most two words of room,
+  `capacity::FULL_ROOM`) says "main memory ran out after replayed calls", piece 3's "main memory nearly ran out (less than an eighth left) after replayed calls"
   (`capacity::RAN_OUT`, `NEARLY_RAN_OUT`), on standard error for the command-line engine, in the
   report's `cold_reason` for `incr`, and in `host`'s report mode (`cold-after-memory`,
   `cold-after-memory-near`). The tests assert the reason, so a near-limit test cannot pass on

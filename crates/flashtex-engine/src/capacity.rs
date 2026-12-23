@@ -64,12 +64,17 @@
 //! thrown away and made again without replays (#2309's second half, the
 //! Commander's ruling), so a `main memory size` that reaches the log only
 //! ever comes from the normal path:
-//! - `get_avail` and `get_node` call [`Globals::flashtex_cap_mem_full`]
-//!   before `overflow("main memory size", ...)` (changes/boxmemo.ch).
-//! - The command-line engine starts over there: the same command line
-//!   with `FLASHTEX_BOXMEMO=off FLASHTEX_INTRINSICS=off` ([`rerun_process`]).
-//!   Its files are written again from their start. What the first attempt
-//!   printed on the terminal stays there.
+//! - Nothing is added to the allocator: that overflow is seen at the run's
+//!   end, by the check "Near the limit" describes
+//!   ([`Globals::flashtex_cap_run_end`]). `get_avail` stops with it when
+//!   `hi_mem_min <= lo_mem_max` (tex.web §120) and `get_node` when
+//!   `lo_mem_max+2 >= hi_mem_min` (§125), so a run that stopped with it
+//!   ends with at most [`FULL_ROOM`] words of room, far below an eighth.
+//! - The command-line engine starts over at its end (`exit_process`): the
+//!   same command line with `FLASHTEX_BOXMEMO=off FLASHTEX_INTRINSICS=off`
+//!   ([`rerun_process`]). Its files are written again from their start.
+//!   What the first attempt printed on the terminal, the overflow's message
+//!   too, stays there.
 //! - A resident engine (the hosts) lets the run end and tells its host
 //!   ([`take_rerun`]), which runs the document again from the format with
 //!   replays switched off ([`set_replays_off`]) until a compile ends
@@ -114,6 +119,13 @@ const POOL_SLACK: i32 = 64;
 /// More strings than the call had at once, for `end_name`'s test, which
 /// asks for three whatever it then makes.
 const STR_SLACK: i32 = 3;
+
+/// The most room `hi_mem_min - lo_mem_max` a run can have left when
+/// `get_avail` or `get_node` stops it with `main memory size` (module
+/// documentation): the end check names a run that ends with no more
+/// [`RAN_OUT`]. (A run that took the room down to that and then ended
+/// would be named so too; only the message differs.)
+const FULL_ROOM: i32 = 2;
 
 /// Where a recording started: `first`, `pool_ptr`, `str_ptr`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -335,19 +347,19 @@ impl Probe {
 }
 
 impl Globals {
-    /// `get_avail` and `get_node`, about to stop with `main memory size`
-    /// (changes/boxmemo.ch; module documentation, "A later `main memory
-    /// size`").
     /// A run ended, or stopped (`exit_process` for the command-line engine,
     /// `catch_exit` for a resident one, not a run its host paused): if it
     /// came within an eighth of main memory's end, it is treated as one that
-    /// ran out (module documentation, "Near the limit").
+    /// ran out (module documentation, "Near the limit"), and if it has no
+    /// more than [`FULL_ROOM`] words left, as one that stopped with `main
+    /// memory size` ("A `main memory size` after replays").
     /// The room counts the run's history ([`mem_debt`]): a compile that
     /// converged ends in the old run's allocator, less what the new run
     /// had taken more by the convergence point.
     pub fn flashtex_cap_run_end(&mut self) {
-        if i64::from(self.cap_room()) - i64::from(mem_debt()) < i64::from(mem_max / 8) {
-            self.cap_mem_full(true);
+        let room = self.cap_room();
+        if i64::from(room) - i64::from(mem_debt()) < i64::from(mem_max / 8) {
+            self.cap_mem_full(room > FULL_ROOM);
         }
     }
 
@@ -357,12 +369,8 @@ impl Globals {
         self.hi_mem_min - self.lo_mem_max
     }
 
-    pub fn flashtex_cap_mem_full(&mut self) {
-        self.cap_mem_full(false);
-    }
-
-    /// `near`: the end check, not an overflow (an overflow already noted
-    /// keeps its reason).
+    /// `near`: the run did not stop with `main memory size` (a reason
+    /// already noted in this compile keeps its own).
     fn cap_mem_full(&mut self, near: bool) {
         if crate::system::is_resident() {
             if !MEM_FULL.with(|f| f.replace(true)) {
