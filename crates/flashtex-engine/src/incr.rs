@@ -7742,7 +7742,12 @@ impl Session {
                 continue;
             }
             if let Some(p) = verify.lookup_again_deps(l).0 {
-                if self.fixed_created.contains(&system::out_key(&p)) && !v.contains(&p) {
+                // (one another program has written since is not that
+                // output, and is not the engine's to remove)
+                if self.fixed_created.contains(&system::out_key(&p))
+                    && !v.contains(&p)
+                    && system::outside_change(&p).is_none()
+                {
                     v.push(p);
                 }
             }
