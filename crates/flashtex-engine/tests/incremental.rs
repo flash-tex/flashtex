@@ -12164,6 +12164,80 @@ fn a_picture_whose_copy_of_a_foreign_box_frees_its_node_is_replayed() {
     );
 }
 
+/// A picture whose recording's log grows past the bound on what one
+/// recording may hold (`MAX_LOG_BYTES`, BOX-MEMO.md §19.18) is given up
+/// there, as it is made (`Log`), not kept whole to its end; a small picture
+/// beside it is still replayed, and every compile is the scratch one.
+#[test]
+fn a_picture_whose_log_outgrows_the_bound_is_given_up_as_it_is_made() {
+    let Some(e) = env() else {
+        common::no_texlive();
+        return;
+    };
+    let dir = e.dir.join("spans-log-bound");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let after: String = (12..20).map(|i| para(i, "beta")).collect();
+    // (each `\edef` logs a list of a thousand tokens, some 4 kB: twenty
+    // thousand of them, undone by the group, compress to nothing but pass
+    // the bound on the way)
+    let body = "x".repeat(1000);
+    let doc = |word: &str| {
+        format!(
+            "\\documentclass{{article}}\n\
+             \\newcount\\nn \\def\\tk{{{body}}}\n\
+             \\newenvironment{{pic}}{{\\setbox0\\hbox\\bgroup}}{{\\egroup\\box0 }}\n\
+             \\newenvironment{{plot}}{{\\setbox0\\hbox\\bgroup\\begingroup\\nn=0 \
+             \\loop\\edef\\bb{{\\tk}}\\advance\\nn 1 \\ifnum\\nn<20000 \\repeat\
+             \\endgroup}}{{\\egroup\\box0 }}\n\
+             \\begin{{document}}\nSome {word} text.\n\n\
+             A \\begin{{pic}}Hello\\end{{pic}} then \\begin{{plot}}Big\\end{{plot}}.\n\n\
+             {after}\\end{{document}}\n"
+        )
+    };
+    let stats = dir.with_extension("stats");
+    let _ = std::fs::remove_file(&stats);
+    let stats_s = stats.to_string_lossy().into_owned();
+    let mut h = Host::start_env(
+        &e,
+        &dir,
+        &[
+            ("FLASHTEX_BOXMEMO", "on"),
+            ("FLASHTEX_BOXMEMO_SPANS", "pic,plot"),
+            ("FLASHTEX_BOXMEMO_NAMES", ""),
+            ("FLASHTEX_BOXMEMO_STATS", &stats_s),
+        ],
+    );
+    let first = doc("plain");
+    for _ in 0..3 {
+        let r = compile_and_check(&e, &mut h, &dir, &[("doc.tex", &first)], "settle");
+        if r.contains("\"mode\":\"unchanged\"") {
+            break;
+        }
+    }
+    for word in ["plainx", "plain", "plainx"] {
+        compile_and_check(&e, &mut h, &dir, &[("doc.tex", &doc(word))], word);
+    }
+    drop(h);
+    let s = std::fs::read_to_string(&stats).unwrap_or_default();
+    let stat = |key: &str| -> u64 {
+        s.lines()
+            .find_map(|l| {
+                let (k, v) = l.trim().trim_end_matches(',').split_once(':')?;
+                (k.trim().trim_matches('"') == key).then(|| v.trim().parse().ok())?
+            })
+            .unwrap_or(0)
+    };
+    assert!(
+        stat("Log") >= 1,
+        "the picture whose log outgrew the bound was not given up:\n{s}"
+    );
+    assert!(
+        stat("hits") >= 2,
+        "the small picture was not replayed:\n{s}"
+    );
+}
+
 /// In the host a replay verification compares is a use of its entry, as
 /// the replay is without verification (on the command line the full
 /// verifier's own replay made it one): with `\measure`'s variants full,

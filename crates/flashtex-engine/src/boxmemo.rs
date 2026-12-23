@@ -82,6 +82,27 @@ const MAX_SPAN_BYTES: usize = MAX_BYTES / 4;
 /// that only verification keeps (§19.18): within it, the store keeps the
 /// entries it would keep without verification.
 const MAX_VERIFY_BYTES: usize = 16 * MAX_BYTES;
+/// The most a recording's log may hold while it is made: the room of its
+/// operations and the lists they made; past it the recording is given up
+/// (`Log`, §19.18). On the DSP lecture the largest log that compresses to
+/// an entry holds 40 MB (5·10^5 assignments, 2 MB once compressed); two
+/// pictures whose global box ends up refused (`GlobalBoxHole`) had grown
+/// to 0.8·10^6 and 1.8·10^6 operations, some 170 MB, before the refusal at
+/// their end. Half of it, as the store's budget, costs 87 of 239 replays
+/// there.
+const MAX_LOG_BYTES: usize = 2 * MAX_BYTES;
+
+/// What `o` holds outside the log (its lists), roughly.
+fn op_heap_bytes(o: &Op) -> usize {
+    match o {
+        Op::Def { v, .. } | Op::Sa { v, .. } => match v {
+            Val::FreshList(l) | Val::Shared(_, l) | Val::FreshShape(l) => 16 + 4 * l.capacity(),
+            _ => 0,
+        },
+        Op::NewCs { name, .. } => 16 + 4 * name.capacity(),
+        _ => 0,
+    }
+}
 /// Recordings abandoned in a row before a macro is no longer recorded.
 const ABORT_BUDGET: u32 = 64;
 /// A span's place (§19.15): the recordings it makes without a hit before
@@ -1140,6 +1161,8 @@ struct Rec {
     /// (register, box node, key) of each box moved out of a foreign register
     holes: Vec<(i32, i32, Vec<i32>)>,
     ops: Vec<Op>,
+    /// What `ops` holds outside the log ([`op_heap_bytes`]).
+    log_bytes: usize,
     /// The control sequences the call entered (`Op::NewCs`), in order.
     created: Vec<i32>,
     /// The call packed a box (`hpack`, `vpackage`), so it set `last_badness`.
@@ -1158,6 +1181,30 @@ struct Rec {
     pk_saved: crate::stackpeak::Marks,
     pk_base: crate::stackpeak::Marks,
     pk_rel: Option<crate::stackpeak::Marks>,
+}
+
+impl Rec {
+    /// Log `o`; or, where the log would grow past [`MAX_LOG_BYTES`], log
+    /// nothing and say so: the caller gives the recording up (`Log`).
+    fn log(&mut self, o: Op) -> bool {
+        let size = std::mem::size_of::<Op>();
+        let heap = op_heap_bytes(&o);
+        // (the operations that fit beside the lists: the log grows by
+        // doubling up to them, not past them)
+        let room = MAX_LOG_BYTES.saturating_sub(self.log_bytes + heap) / size;
+        if self.ops.len() == self.ops.capacity() {
+            if room <= self.ops.len() {
+                return false;
+            }
+            let want = (2 * self.ops.capacity()).max(4).min(room);
+            self.ops.reserve_exact(want - self.ops.len());
+        } else if self.ops.capacity() > room {
+            return false;
+        }
+        self.log_bytes += heap;
+        self.ops.push(o);
+        true
+    }
 }
 
 #[derive(Default)]
@@ -3600,10 +3647,13 @@ impl Globals {
             self.str_start[t as usize + 1] as usize,
         );
         let name: Vec<i32> = self.str_pool[a..b].to_vec();
-        self.bm_with_rec(|r| {
+        let logged = self.bm_with_rec(|r| {
             r.created.push(p);
-            r.ops.push(Op::NewCs { p, name });
+            r.log(Op::NewCs { p, name })
         });
+        if logged == Some(false) {
+            self.bm_abort("Log");
+        }
     }
 
     /// At a recording's end, with the string or hash counters moved: whether
@@ -4600,6 +4650,7 @@ impl Globals {
             copying: None,
             holes: vec![],
             ops: vec![],
+            log_bytes: 0,
             created: vec![],
             packed: false,
             peak_level: -1,
@@ -4648,7 +4699,7 @@ impl Globals {
         }
         if dbg {
             eprintln!(
-                "boxmemo: recording of \\{} abandoned: {why} (cmd {} chr {} cs {})",
+                "boxmemo: recording of \\{} abandoned: {why} (cmd {} chr {} cs {}), {} operations",
                 self.cs_name_string(rec.cs),
                 self.cur_cmd,
                 self.cur_chr,
@@ -4656,7 +4707,8 @@ impl Globals {
                     self.cs_name_string(self.cur_cs)
                 } else {
                     String::new()
-                }
+                },
+                rec.ops.len()
             );
         }
         ST.with(|s| {
@@ -4800,6 +4852,14 @@ impl Globals {
 
     fn bm_with_rec<R>(&self, f: impl FnOnce(&mut Rec) -> R) -> Option<R> {
         ST.with(|s| s.borrow_mut().rec.as_mut().map(f))
+    }
+
+    /// Log `o` in the recording, or give the recording up where its log
+    /// would grow past [`MAX_LOG_BYTES`].
+    fn bm_log(&mut self, o: Op) {
+        if self.bm_with_rec(|r| r.log(o)) == Some(false) {
+            self.bm_abort("Log");
+        }
     }
 
     fn bm_set_seen(p: i32, state: u32) {
@@ -5056,12 +5116,15 @@ impl Globals {
     #[inline(never)]
     pub fn flashtex_bm_group(&mut self, c: i32) {
         let level = self.cur_level;
-        self.bm_with_rec(|r| {
+        let logged = self.bm_with_rec(|r| {
             // (`new_save_level` tests `cur_level` before it raises it)
             r.peak_level = r.peak_level.max(level - r.start.cur_level);
             r.box_stack.push(r.boxes.clone());
-            r.ops.push(Op::Begin(c));
+            r.log(Op::Begin(c))
         });
+        if logged == Some(false) {
+            self.bm_abort("Log");
+        }
     }
 
     /// The box registers the `unsave` about to run puts back (tex.web §282,
@@ -5112,14 +5175,17 @@ impl Globals {
         // taken for the call's, and the register's box of before the call
         // read unkeyed.
         let restored = self.bm_restored_boxes();
-        self.bm_with_rec(|r| {
+        let logged = self.bm_with_rec(|r| {
             let before = r.box_stack.pop().unwrap_or_default();
             for n in restored {
                 r.boxes.retain(|&(m, _)| m != n);
                 r.boxes.extend(before.iter().filter(|&&(m, _)| m == n));
             }
-            r.ops.push(Op::End)
+            r.log(Op::End)
         });
+        if logged == Some(false) {
+            self.bm_abort("Log");
+        }
     }
 
     /// `save_for_after(t)` (`\\aftergroup`), during a recording: a token
@@ -5133,7 +5199,7 @@ impl Globals {
     pub fn flashtex_bm_after(&mut self, t: i32) {
         let level = self.bm_with_rec(|r| r.start.cur_level).unwrap_or(0);
         if self.cur_level == level {
-            self.bm_with_rec(|r| r.ops.push(Op::AfterGroup(t)));
+            self.bm_log(Op::AfterGroup(t));
         }
     }
 
@@ -5306,7 +5372,7 @@ impl Globals {
             } else {
                 Val::BoxNode(e)
             };
-            self.bm_with_rec(|r| r.ops.push(Op::Def { p, t, v, kind }));
+            self.bm_log(Op::Def { p, t, v, kind });
             return;
         }
         if (BOX_BASE..BOX_BASE + 256).contains(&p) {
@@ -5362,7 +5428,7 @@ impl Globals {
                 Err(w) => return self.bm_abort(w),
             }
         };
-        self.bm_with_rec(|r| r.ops.push(Op::Def { p, t, v, kind }));
+        self.bm_log(Op::Def { p, t, v, kind });
     }
 
     /// e-TeX's `sa_def` (0), `sa_w_def` (1), `gsa_def` (2), `gsa_w_def` (3).
@@ -5414,7 +5480,7 @@ impl Globals {
                 Err(w) => return self.bm_abort(w),
             }
         };
-        self.bm_with_rec(|r| r.ops.push(Op::Sa { t, n, v, kind }));
+        self.bm_log(Op::Sa { t, n, v, kind });
     }
 
     /// `fetch_box`: box register `n` is read. One the call wrote is its
@@ -5508,11 +5574,13 @@ impl Globals {
     #[cold]
     #[inline(never)]
     pub fn flashtex_bm_box_dimen(&mut self, c: i32, v: i32) {
-        self.bm_with_rec(|r| {
-            if let Some(n) = r.alter.take() {
-                r.ops.push(Op::BoxDim { n, c, v });
-            }
+        let logged = self.bm_with_rec(|r| match r.alter.take() {
+            Some(n) => r.log(Op::BoxDim { n, c, v }),
+            None => true,
         });
+        if logged == Some(false) {
+            self.bm_abort("Log");
+        }
     }
 
     /// The box register a recording just fetched is used: `k` 1 for a
@@ -6830,8 +6898,9 @@ impl Globals {
             };
             if debug() {
                 eprintln!(
-                    "boxmemo: span log of {} operations compressed in {:?}",
+                    "boxmemo: span log of {} operations ({} bytes) compressed in {:?}",
                     rec.ops.len(),
+                    rec.ops.capacity() * std::mem::size_of::<Op>() + rec.log_bytes,
                     t0.elapsed()
                 );
             }
