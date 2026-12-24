@@ -415,17 +415,17 @@ pub fn replay_page(
         Ok(mut b) => {
             b.forms_at = out.doc.forms.len();
             b.replay = Some(r);
-            if let (Some(f), Some(k)) = (old.frame.get(), keys) {
+            if let (Some(f), Some(k), Some(at)) = (old.frame.get(), keys, old.geometry.get()) {
                 // (the frame has the glyphs where the PDF draws them, which
                 // the page's supplement and fonts decide too)
-                if b.dl == old.dl
-                    && k.agree(&out.doc)
-                    && old
-                        .geometry
-                        .get()
-                        .is_some_and(|g| g == geometry(&out.doc, &b))
-                {
-                    let _ = b.frame.set(f.clone());
+                if b.dl == old.dl && k.agree(&out.doc) {
+                    let seen = pdf::geometry(&out.doc, &b);
+                    let _ = b.geometry.set(seen.digest());
+                    let _ = b.frame.set(if b.geometry.get() == Some(at) {
+                        f.clone()
+                    } else {
+                        make_frame(&out.doc, &b, &seen)
+                    });
                 }
             }
             send_page(&mut out, &b, |spans, sent, files| {
@@ -862,17 +862,24 @@ pub fn digest(b: &[u8]) -> u64 {
 /// (made once a page: `Built::frame`), without a copy.
 fn frame<'a>(doc: &Doc, b: &'a Built) -> &'a [u8] {
     b.frame.get_or_init(|| {
-        let mut page = b.dl.clone();
-        // The glyphs, rules, paths, images and forms where FlashTeX's PDF
-        // draws them (spec §4.2, §4.4).
-        pdf::place(&mut page, geometry(doc, b));
-        // The border a viewer draws round each link (spec §4.5).
-        page.set_link_borders(link_borders(doc, b));
-        let font_key = |id: u16| doc.fonts.resource(id).map_or([0; 32], |r| r.key);
-        let image_key = |id: u32| doc.images.get(id).map_or([0; 32], |i| i.key);
-        page.hash = page.content_hash(&font_key, &image_key);
-        page.encode()
+        let seen = pdf::geometry(doc, b);
+        let _ = b.geometry.set(seen.digest());
+        make_frame(doc, b, &seen)
     })
+}
+
+/// [`frame`]'s body, for a page or form drawn as `seen` says.
+fn make_frame(doc: &Doc, b: &Built, seen: &viewer::Seen) -> Vec<u8> {
+    let mut page = b.dl.clone();
+    // The glyphs, rules, paths, images and forms where FlashTeX's PDF
+    // draws them (spec §4.2, §4.4).
+    pdf::place(&mut page, seen);
+    // The border a viewer draws round each link (spec §4.5).
+    page.set_link_borders(link_borders(doc, b));
+    let font_key = |id: u16| doc.fonts.resource(id).map_or([0; 32], |r| r.key);
+    let image_key = |id: u32| doc.images.get(id).map_or([0; 32], |i| i.key);
+    page.hash = page.content_hash(&font_key, &image_key);
+    page.encode()
 }
 
 /// One border per display-list link of `b` (`LINK_BORDERS`, spec §4.5):
@@ -896,13 +903,6 @@ fn link_borders(doc: &Doc, b: &Built) -> Vec<flashtex_display_list::page::LinkBo
         *slot = LinkBorder::of_annot(&bytes);
     }
     out
-}
-
-/// Where FlashTeX's PDF draws a built page's or form's glyphs, rules,
-/// paths, images and forms ([`pdf::geometry`]), made once
-/// (`Built::geometry`).
-pub fn geometry<'a>(doc: &Doc, b: &'a Built) -> &'a viewer::Seen {
-    b.geometry.get_or_init(|| pdf::geometry(doc, b))
 }
 
 /// A built page's or form's `PAGE`/`FORM` body ([`frame`]), copied.

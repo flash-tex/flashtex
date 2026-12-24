@@ -267,12 +267,12 @@ pub enum Item {
     StrokeAlpha(f64),
     /// 3.3: the line state for stroked glyphs (text render modes 1, 2):
     /// their pen in stream space (spec §11.4).
-    LineState(Stroke),
+    LineState(Box<Stroke>),
     /// The line state an included PDF page (an IMAGE of type `pdf`) drawn
     /// after it starts from, as the PDF's `w`, `J`, `j`, `M`, `d` set it:
     /// in user space, which the page's form space is under the IMAGE's
     /// matrix (spec §5.2, `image-state`). Graphics state; not LINE_STATE.
-    ImageLineState(Stroke),
+    ImageLineState(Box<Stroke>),
     /// Paint the clip with a PDF shading (`sh`, spec §4.8): `dict` is the
     /// shading dictionary as the PDF has it, `matrix` the CTM at `sh` (it
     /// maps the shading's space to stream space).
@@ -287,16 +287,23 @@ pub enum Item {
         form: u32,
         matrix: u32,
     },
-    /// The fill colour is a tiling pattern (spec §4.11): `dict` is the
-    /// pattern's stream dictionary and `content` its cell's content stream,
-    /// as the PDF has them; `color` the colour an uncoloured pattern
-    /// (`/PaintType 2`) paints in, DeviceGray, DeviceRGB or DeviceCMYK by
-    /// its length (empty for a coloured one).
-    FillPattern {
-        dict: Vec<u8>,
-        content: Vec<u8>,
-        color: Vec<f64>,
-    },
+    /// The fill colour is a tiling pattern (spec §4.11).
+    FillPattern(Box<FillPattern>),
+}
+
+// A page has thousands of glyphs, and a host keeps its document's pages: the
+// wide items are boxed.
+const _: () = assert!(std::mem::size_of::<Item>() <= 32);
+
+/// A tiling pattern (spec §4.11): its stream dictionary and its cell's
+/// content stream, as the PDF has them, and the colour an uncoloured one
+/// (`/PaintType 2`) paints in, DeviceGray, DeviceRGB or DeviceCMYK by its
+/// length (empty for a coloured one).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FillPattern {
+    pub dict: Vec<u8>,
+    pub content: Vec<u8>,
+    pub color: Vec<f64>,
 }
 
 /// Alternate spaces of a Separation (spec §11.3): the Device spaces by
@@ -775,18 +782,14 @@ impl Page {
                     o.put_u32(*form);
                     o.put_u32(*matrix);
                 }
-                Item::FillPattern {
-                    dict,
-                    content,
-                    color,
-                } => {
+                Item::FillPattern(p) => {
                     o.put_u8(op::FILL_PATTERN);
-                    o.put_u32(dict.len() as u32);
-                    o.extend_from_slice(dict);
-                    o.put_u32(content.len() as u32);
-                    o.extend_from_slice(content);
-                    o.put_u8(color.len() as u8);
-                    for &c in color {
+                    o.put_u32(p.dict.len() as u32);
+                    o.extend_from_slice(&p.dict);
+                    o.put_u32(p.content.len() as u32);
+                    o.extend_from_slice(&p.content);
+                    o.put_u8(p.color.len() as u8);
+                    for &c in &p.color {
                         o.put_f64(c);
                     }
                 }
@@ -1329,7 +1332,7 @@ pub fn without_patterns(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>> {
         body,
         1u64 << op::FILL_PATTERN,
         PATTERN_UNSUPPORTED,
-        |i| matches!(i, Item::FillPattern { .. }),
+        |i| matches!(i, Item::FillPattern(_)),
     )
 }
 
@@ -1348,7 +1351,7 @@ pub fn without_shading_patterns(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>
     let any = p
         .items
         .iter()
-        .any(|i| matches!(i, Item::FillPattern { dict, .. } if is_shading_pattern(dict)));
+        .any(|i| matches!(i, Item::FillPattern(p) if is_shading_pattern(&p.dict)));
     if !any {
         return None;
     }
@@ -1357,7 +1360,7 @@ pub fn without_shading_patterns(kind: StreamKind, body: &[u8]) -> Option<Vec<u8>
         body,
         1u64 << op::FILL_PATTERN,
         PATTERN_UNSUPPORTED,
-        |i| matches!(i, Item::FillPattern { dict, .. } if is_shading_pattern(dict)),
+        |i| matches!(i, Item::FillPattern(p) if is_shading_pattern(&p.dict)),
     )
 }
 
@@ -1576,8 +1579,8 @@ fn dec_items(d: &mut Cursor) -> Result<Vec<Item>, String> {
             }
             op::FILL_ALPHA => Item::FillAlpha(d.f64()?),
             op::STROKE_ALPHA => Item::StrokeAlpha(d.f64()?),
-            op::LINE_STATE => Item::LineState(dec_stroke(d)?),
-            op::IMAGE_LINE_STATE => Item::ImageLineState(dec_stroke(d)?),
+            op::LINE_STATE => Item::LineState(Box::new(dec_stroke(d)?)),
+            op::IMAGE_LINE_STATE => Item::ImageLineState(Box::new(dec_stroke(d)?)),
             op::SHADING => {
                 let matrix = d.u32()?;
                 let n = d.u32()? as usize;
@@ -1603,11 +1606,11 @@ fn dec_items(d: &mut Cursor) -> Result<Vec<Item>, String> {
                 for _ in 0..k {
                     color.push(d.f64()?);
                 }
-                Item::FillPattern {
+                Item::FillPattern(Box::new(FillPattern {
                     dict,
                     content,
                     color,
-                }
+                }))
             }
             _ => return Err(format!("unknown item opcode {o:#04x} at byte {}", d.i - 1)),
         });
@@ -1646,7 +1649,7 @@ mod tests {
                     Item::ImageLineState(_) => op::IMAGE_LINE_STATE,
                     Item::Shading { .. } => op::SHADING,
                     Item::SoftMask { .. } => op::SOFT_MASK,
-                    Item::FillPattern { .. } => op::FILL_PATTERN,
+                    Item::FillPattern(_) => op::FILL_PATTERN,
                 }
         })
     }
@@ -1737,17 +1740,17 @@ mod tests {
             segs: vec![Seg::Move(0.0, 0.0), Seg::Line(5.0, 0.0), Seg::Close],
         });
         p.items = vec![
-            Item::FillPattern {
+            Item::FillPattern(Box::new(FillPattern {
                 dict: dict.clone(),
                 content: b"0 0 2 2 re f".to_vec(),
                 color: vec![0.5, 0.25, 1.0],
-            },
+            })),
             Item::Path(0),
-            Item::FillPattern {
+            Item::FillPattern(Box::new(FillPattern {
                 dict,
                 content: b"1 0 0 rg 0 0 2 2 re f".to_vec(),
                 color: vec![],
-            },
+            })),
             Item::Path(0),
         ];
         let body = p.encode();
@@ -1782,17 +1785,17 @@ mod tests {
             segs: vec![Seg::Move(0.0, 0.0), Seg::Line(5.0, 0.0), Seg::Close],
         });
         p.items = vec![
-            Item::FillPattern {
+            Item::FillPattern(Box::new(FillPattern {
                 dict: tiling,
                 content: b"0 0 2 2 re f".to_vec(),
                 color: vec![],
-            },
+            })),
             Item::Path(0),
-            Item::FillPattern {
+            Item::FillPattern(Box::new(FillPattern {
                 dict: shading,
                 content: b"<< /ShadingType 4 /Length 1 >>\nstream\n\x00\nendstream".to_vec(),
                 color: vec![],
-            },
+            })),
             Item::Path(0),
         ];
         let body = p.encode();
@@ -1821,7 +1824,7 @@ mod tests {
             dash: vec![],
             phase: 0.0,
         };
-        p.items = vec![Item::TextRender(1), Item::LineState(pen)];
+        p.items = vec![Item::TextRender(1), Item::LineState(Box::new(pen))];
         let body = p.encode();
         assert_eq!(Page::decode(StreamKind::Page, &body).unwrap(), p);
         let q = Page::decode(
@@ -2133,14 +2136,14 @@ mod tests {
                 },
                 Item::FillAlpha(0.5019607843137255),
                 Item::StrokeAlpha(1.0),
-                Item::LineState(Stroke {
+                Item::LineState(Box::new(Stroke {
                     width: 0.5,
                     cap: 1,
                     join: 2,
                     miter: 4.0,
                     dash: vec![1.0, 2.0],
                     phase: 0.25,
-                }),
+                })),
                 Item::TextRender(2),
                 Item::Restore,
             ],
@@ -2228,12 +2231,12 @@ mod tests {
         };
         // the glyphs' pen (LINE_STATE, stream space) and the included
         // page's (IMAGE_LINE_STATE, user space): two items, two opcodes
-        let glyphs = Item::LineState(Stroke {
+        let glyphs = Item::LineState(Box::new(Stroke {
             width: 8.0,
             ..pen.clone()
-        });
+        }));
         p.items.push(glyphs.clone());
-        p.items.push(Item::ImageLineState(pen.clone()));
+        p.items.push(Item::ImageLineState(Box::new(pen.clone())));
         p.items.push(Item::Image { id: 1, matrix: 0 });
         let body = p.encode();
         assert_eq!(
@@ -2273,7 +2276,7 @@ mod tests {
         // A pen alone (no IMAGE_STATE) is not a reason for INCOMPLETE, and
         // a stream already INCOMPLETE stays so.
         let mut r = Page::new(StreamKind::Page, 3);
-        r.items.push(Item::ImageLineState(pen));
+        r.items.push(Item::ImageLineState(Box::new(pen)));
         r.flags = flags::IMAGE_STATE | flags::INCOMPLETE;
         let old = without_image_state(StreamKind::Page, &r.encode()).expect("patched");
         let d = Page::decode(StreamKind::Page, &old).unwrap();
