@@ -237,7 +237,7 @@ function shown(d) {
   size();
   $("all").textContent = "/ " + pages.length;
   $("empty").hidden = pages.length > 0;
-  if (!pages.length) $("empty").textContent = d.version ? "No pages yet." : "Typesetting for the first time…";
+  if (!pages.length) $("empty").textContent = !d.version ? "Typesetting for the first time…" : d.messages.some(m => m.error) ? "TeX stopped before the first page." : "The document has no pages.";
   pages.filter(p => p.near).forEach(fill);
   if (d.edited && !first && $("follow").ariaPressed === "true") {
     const [n, , y] = d.edited, p = pages[n];
@@ -257,6 +257,7 @@ function shown(d) {
   say();
   layAll();
 }
+let wasAlone = false;
 function messages(d) {
   const sort = m => m.error ? 0 : m.fit ? 2 : 1, n = [0, 0, 0];
   d.messages.forEach(m => n[sort(m)]++);
@@ -266,12 +267,16 @@ function messages(d) {
   c.className = n[0] ? "bad" : "";
   c.textContent = [some(n[0], "error", "errors"), some(n[1], "warning", "warnings")].filter(Boolean).join(", ")
     || some(n[2], "bad box", "bad boxes");
+  // (nothing else to see: opened here, and closed again when there is)
+  const alone = !pages.length && n[0] > 0;
+  if (alone !== wasAlone) { list(alone); wasAlone = alone; }
   if (c.hidden) list(false);
   ol.replaceChildren(...d.messages.map((m, n) => [m, n]).sort((a, b) => sort(a[0]) - sort(b[0])).map(([m, n]) => {
     const li = document.createElement("li"), b = document.createElement("button");
     const at = document.createElement("span"), t = document.createElement("b");
     li.className = m.error ? "error" : "";
-    at.textContent = m.at || ""; t.textContent = m.text;
+    at.textContent = (m.at || "").replace(/^(\/|[A-Z]:).*[\/\\]/, "");  // (TeX's own files)
+    at.title = m.at || ""; t.textContent = m.text;
     if (m.detail) { const s = document.createElement("small"); s.textContent = m.detail; t.append(s); }
     b.append(at, t);
     if (m.at) b.onclick = () => source(`message/${n}`);
