@@ -18,7 +18,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case completion, completionList, toggleComment, duplicateLine, duplicateLineUp, moveLineUp, moveLineDown, deleteLine, joinLines, sortLinesAscending, sortLinesDescending, trimTrailingWhitespace, reindentLines, reindentDocument, signatureHelp, toggleVimKeybindings
     case fold, unfold, foldAll, unfoldAll
     case goToMatching, nextDiagnostic, previousDiagnostic, nextOccurrence, previousOccurrence, copyDiagnosticsAsText, revealCaretInPreview
-    case goToDefinition, goToSymbol, goToLine, selectEnvironment, wrapInEnvironment, changeEnvironment, renameSymbol
+    case goToDefinition, goToSymbol, goToLine, selectEnvironment, wrapInEnvironment, changeEnvironment, editTable, renameSymbol
     case boldSelection, emphasizeSelection, underlineSelection, wrapInCommand
     case selectPreviewItemSource
     case accessibilityHelp
@@ -309,6 +309,10 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
             return Entry(command: self, title: "Change environment", shortcuts: ["⌃⌘E"], menu: "Editor",
                          description: "Opens a field prefilled with the innermost environment name around the caret; Return rewrites both the \\begin{name} and matching \\end{name} as one undoable edit, preserving a trailing star, optional arguments and any following arguments. Typing inside either name updates the partner live. Refused (beep and VoiceOver) in a verbatim body or when the pair is unbalanced.",
                          menuItem: "Change Environment…")
+        case .editTable:
+            return Entry(command: self, title: "Edit table", shortcuts: ["⌃⌘B"], menu: "Editor",
+                         description: "Inside a tabular, tabular*, tabularx, tabulary, array or longtable, opens it as a grid: edit cells (Tab, Shift-Tab, Return and the up and down arrows move between cells), add, delete and move rows and columns, set a column's alignment, toggle the rule above or below a row, and paste tab- or comma-separated text. Text the grid does not understand (comments, \\multirow, \\rowcolor, \\cline, \\\\[2pt]) is kept as written. Apply is one undoable edit that changes only what you changed. Elsewhere it inserts a new table of the size you choose. Refused in a read-only file and for a Live Share viewer.",
+                         menuItem: "Edit Table…")
         case .texpandCommand:
             return Entry(command: self, title: "Expand abbreviation or edit structure", shortcuts: ["⌃⌘T"], menu: "Editor",
                          description: "Inside a matrix, tabular, cases or align environment, toggles TeXpand's grid editor over it; elsewhere opens the abbreviation prompt at the caret (type enum3 or fig>img+cap and press Return). With a selection the prompt wraps it; a bare * makes one item per selected line. Needs TeXpand on in Settings › Abbreviations.",

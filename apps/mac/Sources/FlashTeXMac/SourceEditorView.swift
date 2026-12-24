@@ -1325,7 +1325,7 @@ struct SourceEditorView: NSViewRepresentable {
                     }
                 }
                 let selection = parent.selection?.nsRange ?? NSRange(location: edit.nsRange.location, length: (edit.text as NSString).length)
-                applyLineEdits(edit.groupedEdits, to: tv, actionName: "Change Environment", selection: selection, pushBinding: false)
+                applyLineEdits(edit.groupedEdits, to: tv, actionName: edit.actionName ?? "Change Environment", selection: selection, pushBinding: false)
                 awaitingEditDelivery = true
                 let s = lastKnownText
                 let onEditApplied = parent.onEditApplied
@@ -1346,7 +1346,7 @@ struct SourceEditorView: NSViewRepresentable {
                     programmaticChanges += 1
                     tv.textStorage?.replaceCharacters(in: ns, with: edit.text)
                     tv.didChangeText() // registers undo, fires textDidChange
-                    tv.undoManager?.setActionName("Insert Capture")
+                    tv.undoManager?.setActionName(edit.actionName ?? "Insert Capture")
                     tv.breakUndoCoalescing() // following typing starts a new step
                     let inserted = NSRange(location: ns.location, length: (edit.text as NSString).length)
                     // With vim on, a selection is VISUAL mode, where `u` lowercases

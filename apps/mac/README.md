@@ -818,6 +818,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌘U | Underline: wrap the selection in `\underline{…}` |
 | ⌘⌥W | Wrap selection in command… (asks for a command name; common commands first, then the document's own macros) |
 | ⌃⌘E | Change environment… (innermost pair; rewrites both `\begin` and `\end` names as one undo step; typing in either name updates the partner) |
+| ⌃⌘B | Edit table… (the `tabular`/`tabularx`/`array`/`longtable`… around the caret as a grid: cells, rows, columns, alignment, rules, pasted spreadsheet text; Apply is one undo step and changes only what you changed; with no table at the caret, inserts a new one) |
 | ⌃⌘T | Expand abbreviation or edit structure… (TeXpand: the grid editor inside a matrix/tabular/cases/align, the abbreviation prompt elsewhere; wraps a selection) |
 | ⌘⇧R | Rename symbol: the `\label` key or user command under the caret across the open documents (Plan → Apply; one undoable edit per document); on a citation key, the `.bib` entry and every `\cite`-family use across the project's files |
 | ⌘⇧] / ⌘⇧[ | Next / previous diagnostic (refused if its span was edited since the compile) |

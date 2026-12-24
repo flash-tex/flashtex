@@ -491,6 +491,7 @@ struct EditorNavigationSheets: ViewModifier {
             .sheet(isPresented: $model.editorNavigation.wrapShown) { WrapEnvironmentSheet().environment(model) }
             .sheet(isPresented: $model.editorNavigation.wrapCommandShown) { WrapCommandSheet().environment(model) }
             .sheet(isPresented: $model.editorNavigation.changeShown) { ChangeEnvironmentSheet().environment(model) }
+            .sheet(isPresented: Binding(get: { model.tableEditor.shown }, set: { model.tableEditor.shown = $0 })) { TableEditorSheet().environment(model) } // Edit Table (EditorTableEditor.swift)
             .sheet(isPresented: $model.editorNavigation.symbolPickerShown) { SymbolPickerSheet().environment(model) }
             .sheet(isPresented: $model.editorNavigation.goToLineShown, onDismiss: {
                 if model.editorNavigation.goToLineRestore != nil { model.cancelGoToLine() }
