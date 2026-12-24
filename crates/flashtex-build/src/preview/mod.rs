@@ -26,6 +26,7 @@
 pub(crate) mod doc;
 pub(crate) mod files;
 mod http;
+mod shade;
 mod svg;
 pub(crate) mod web;
 
