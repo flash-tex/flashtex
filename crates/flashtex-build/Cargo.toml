@@ -24,6 +24,11 @@ path = "src/main.rs"
 flashtex-display-list = { path = "../display-list-v3" }
 # `[project] mode` (MIT, platform-free).
 flashtex-project-manifest = { path = "../project-manifest" }
+# `flashtex diff` reads the PDFs it compares (fonts' widths, the page tree)
+# and appends its marks: the MIT PDF reader (crates/pdf, no dependencies;
+# not the engine, which check A of scripts/check-license-boundary.sh keeps
+# out of this crate's graph).
+flashtex-pdf = { path = "../pdf" }
 
 # Signals (clean-up on Ctrl-C/SIGTERM) and pid checks; MIT OR Apache-2.0.
 [target.'cfg(unix)'.dependencies]
