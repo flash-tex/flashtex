@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{TITLE}</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M9 1 3 9h4l-1 6 7-9H8z' fill='%23d9822b'/%3E%3C/svg%3E">
+<style nonce="{NONCE}">
+:root {
+  color-scheme: light dark;
+  --back: #e9e8e5; --bar: #f8f7f5; --ink: #25231f; --soft: #6d6960; --line: #d5d2cb;
+  --accent: #b45f10; --bad: #b3261e; --shade: 0 1px 2px #0002, 0 6px 20px #0001;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --back: #1c1b1a; --bar: #262422; --ink: #ece8e1; --soft: #a39d92; --line: #3a3733;
+    --accent: #efa04b; --bad: #ff8a80; --shade: 0 1px 3px #0009;
+  }
+}
+* { box-sizing: border-box; }
+html { background: var(--back); scroll-padding-top: 60px; }
+body { margin: 0; color: var(--ink); font: 13px/1.4 system-ui, sans-serif; }
+header {
+  position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 4px;
+  height: 44px; padding: 0 12px; background: var(--bar); border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+h1 { margin: 0 12px 0 0; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+#said { flex: 1; min-width: 0; color: var(--soft); overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+button, .field {
+  font: inherit; color: inherit; background: none; border: 1px solid transparent; border-radius: 6px;
+  height: 28px; padding: 0 8px; cursor: pointer;
+}
+button:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button[aria-pressed="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.field { display: inline-flex; align-items: center; gap: 4px; cursor: default; color: var(--soft); font-variant-numeric: tabular-nums; }
+.field input {
+  width: 4.2ch; font: inherit; text-align: right; color: var(--ink); background: none;
+  border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 0;
+}
+#size { min-width: 52px; font-variant-numeric: tabular-nums; }
+#count.bad { color: var(--bad); font-weight: 600; }
+main { padding: 20px 0 40vh; }
+.page {
+  position: relative; margin: 0 auto 16px; background: #fff; box-shadow: var(--shade);
+  width: calc(var(--w) * var(--z) * 1px); height: calc(var(--h) * var(--z) * 1px);
+}
+.page img { position: absolute; inset: 0; width: 100%; height: 100%; user-select: none; }
+.over { position: absolute; left: 0; top: 0; transform-origin: 0 0; transform: scale(var(--z)); }
+.over div {
+  position: absolute; white-space: pre; line-height: 1; color: transparent; cursor: text;
+  font-family: serif; transform-origin: 0 80%;
+}
+.over div::selection { background: #2b6fd64d; }
+.over a { position: absolute; border-radius: 1px; }
+.over a:hover { background: #2b6fd61f; }
+#mark {
+  position: absolute; left: 0; width: 3px; height: 1.6em; background: var(--accent);
+  transform: translateY(-1.2em); opacity: 0; pointer-events: none; animation: mark 1.6s ease-out;
+}
+@keyframes mark { 0%, 40% { opacity: 1; } 100% { opacity: 0; } }
+aside {
+  position: fixed; right: 0; left: 0; bottom: 0; z-index: 2; max-height: 40vh; overflow: auto;
+  background: var(--bar); border-top: 1px solid var(--line);
+}
+aside ol { list-style: none; margin: 0; padding: 6px 0; }
+aside li button {
+  display: grid; grid-template-columns: 16ch 1fr; gap: 12px; width: 100%; height: auto;
+  padding: 5px 14px; border-radius: 0; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+aside li span { color: var(--soft); }
+aside li.error b { color: var(--bad); }
+aside b { font-weight: 500; }
+aside small { display: block; font: 12px/1.4 ui-monospace, monospace; color: var(--soft); }
+#told {
+  position: fixed; left: 50%; bottom: 24px; z-index: 4; transform: translateX(-50%); max-width: min(90vw, 720px);
+  padding: 9px 14px; background: var(--ink); color: var(--back); border-radius: 8px; box-shadow: var(--shade);
+}
+#told code { display: block; opacity: .75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#empty { padding: 22vh 24px 0; text-align: center; color: var(--soft); font-size: 15px; }
+[hidden] { display: none !important; }
+@media (max-width: 720px) { .wide { display: none; } header { gap: 0; padding: 0 6px; } }
+@media (prefers-reduced-motion: reduce) { #mark { animation-timing-function: steps(1); } }
+@media print { header, aside, #told, #mark { display: none; } main { padding: 0; } .page { box-shadow: none; margin: 0; break-after: page; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>{TITLE}</h1>
+  <span id="said" role="status"></span>
+  <button id="count" aria-expanded="false" aria-controls="list" hidden></button>
+  <label class="field"><input id="here" inputmode="numeric" aria-label="Page" value="1"><span id="all"></span></label>
+  <button id="less" class="wide" title="Smaller (−)" aria-label="Smaller">−</button>
+  <button id="size" class="wide" title="Fit the width (0)" aria-label="Fit the width"></button>
+  <button id="more" class="wide" title="Larger (+)" aria-label="Larger">+</button>
+  <button id="follow" aria-pressed="true" title="Show the place of each edit">Follow edits</button>
+  <button id="pdf" title="Download the PDF">PDF</button>
+</header>
+<p id="empty">Typesetting for the first time…</p>
+<main></main>
+<aside id="list" aria-label="Errors and warnings" hidden><ol></ol></aside>
+<div id="told" role="alert" hidden></div>
+<script nonce="{NONCE}">
+"use strict";
+const $ = id => document.getElementById(id);
+const main = document.querySelector("main");
+const pages = [];            // {el, over, w, h, looks, sent, shows, lies, near}
+let zoom = 0, z = 1, first = true, busy = null, timer = 0, last = "";
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+
+const seen = new IntersectionObserver(es => {
+  for (const e of es) {
+    const p = pages[+e.target.dataset.n];
+    if (p) { p.near = e.isIntersecting; if (p.near) fill(p); }
+  }
+}, { rootMargin: "120% 0px" });
+
+function size() {
+  const widest = Math.max(...pages.map(p => p.w), 1);
+  z = zoom || Math.min((document.documentElement.clientWidth - 32) / widest, 1.75);
+  main.style.setProperty("--z", z);
+  $("size").textContent = Math.round(z * 75) + "%";
+}
+function resize(to) {
+  // (what is in the middle of the window stays there)
+  const p = pages[here()], y = p ? (innerHeight / 2 - p.el.getBoundingClientRect().top) / z : 0;
+  zoom = to; size();
+  if (p) scrollBy(0, p.el.getBoundingClientRect().top + y * z - innerHeight / 2);
+}
+function here() {
+  const at = innerHeight * 0.4;
+  let lo = 0, hi = pages.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (pages[mid].el.getBoundingClientRect().bottom < at) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
+/* A page's picture, and then its words and links. The old picture stays
+   until the new one is ready, so nothing flashes. */
+async function fill(p) {
+  const looks = p.looks, n = pages.indexOf(p);
+  if (p.shows !== looks && p.asked !== looks) {
+    p.asked = looks;
+    const img = new Image();
+    img.alt = ""; img.draggable = false;
+    img.src = `page/${n}/${looks}`;
+    try { await img.decode(); } catch { p.asked = null; return; }
+    if (p.looks !== looks) return;
+    p.shows = looks;
+    p.el.querySelector("img")?.remove();
+    p.el.prepend(img);
+  }
+  if (p.near) await lay(p);
+}
+const pen = document.createElement("canvas").getContext("2d");
+pen.font = "100px serif";
+async function lay(p) {
+  const sent = p.sent + p.looks;
+  if (p.lies === sent || p.laying === sent) return;
+  p.laying = sent;
+  let o;
+  try {
+    const r = await fetch(`over/${pages.indexOf(p)}/${p.looks}`);
+    if (!r.ok) throw r;
+    o = await r.json();
+  } catch { p.laying = null; return; }
+  if (p.sent + p.looks !== sent || !o) return;
+  p.lies = sent;
+  const over = document.createElement("div");
+  over.className = "over";
+  for (const [x, y, turn, em, width, text] of o.rows) {
+    const d = document.createElement("div");
+    d.textContent = text;
+    d.style.left = x + "px"; d.style.top = (y - 0.8 * em) + "px"; d.style.fontSize = em + "px";
+    const natural = pen.measureText(text).width * em / 100;
+    d.style.transform = `rotate(${turn}deg) scaleX(${natural > 0 ? width / natural : 1})`;
+    over.append(d);
+  }
+  for (const [x, y, w, h, to, border] of o.links) {
+    const a = document.createElement("a");
+    a.style.cssText = border;
+    a.style.left = x + "px"; a.style.top = y + "px"; a.style.width = w + "px"; a.style.height = h + "px";
+    if (typeof to === "string") { a.href = to; a.target = "_blank"; a.rel = "noopener noreferrer"; a.title = to; }
+    else { a.href = "#"; a.dataset.to = to; }
+    a.tabIndex = -1;
+    over.append(a);
+  }
+  p.over?.remove();
+  p.over = over;
+  p.el.append(over);
+}
+/* The rest of the document's words, when there is time: find searches it all. */
+let laying = false;
+async function layAll() {
+  if (laying || pages.length > 400) return;
+  laying = true;
+  await new Promise(r => setTimeout(r, 400));
+  for (let i = 0; i < pages.length; i++) {
+    await lay(pages[i]);
+  }
+  laying = false;
+}
+
+function go(n, y, how) {
+  const p = pages[Math.max(0, Math.min(n, pages.length - 1))];
+  if (p) scrollTo({ top: scrollY + p.el.getBoundingClientRect().top + y * z - 60, behavior: how || "auto" });
+}
+function mark(n, y) {
+  $("mark")?.remove();
+  const m = document.createElement("div");
+  m.id = "mark"; m.style.top = y * z + "px";
+  pages[n].el.append(m);
+}
+
+function shown(d) {
+  // (as many boxes as pages; the ones that stay keep their pictures)
+  while (pages.length > d.pages.length) {
+    const p = pages.pop(); seen.unobserve(p.el); p.el.remove();
+  }
+  d.pages.forEach(([w, h, looks, sent], n) => {
+    let p = pages[n];
+    if (!p) {
+      p = pages[n] = { el: document.createElement("section") };
+      p.el.className = "page"; p.el.dataset.n = n;
+      p.el.setAttribute("aria-label", `Page ${n + 1}`);
+      main.append(p.el); seen.observe(p.el);
+    }
+    if (p.w !== w || p.h !== h) {
+      p.w = w; p.h = h;
+      p.el.style.setProperty("--w", w); p.el.style.setProperty("--h", h);
+    }
+    p.looks = looks; p.sent = sent;
+  });
+  size();
+  $("all").textContent = "/ " + pages.length;
+  $("empty").hidden = pages.length > 0;
+  if (!pages.length) $("empty").textContent = !d.version ? "Typesetting for the first time…" : d.messages.some(m => m.error) ? "TeX stopped before the first page." : "The document has no pages.";
+  pages.filter(p => p.near).forEach(fill);
+  if (d.edited && !first && $("follow").ariaPressed === "true") {
+    const [n, , y] = d.edited, p = pages[n];
+    if (p) {
+      const top = p.el.getBoundingClientRect().top + y * z;
+      if (top < 70 || top > innerHeight - 40) {
+        const far = Math.abs(top) > 2 * innerHeight;
+        go(n, y - (innerHeight * 0.35 - 60) / z, far || still.matches ? "auto" : "smooth");
+      }
+      mark(n, y);
+    }
+  }
+  if (d.version) first = false;
+  messages(d);
+  last = d.old ? (pages.length ? "TeX made no pages; these are the last ones" : "TeX made no pages")
+    : d.version ? `Updated in ${d.ms < 1000 ? d.ms + " ms" : (d.ms / 1000).toFixed(1) + " s"}` : "";
+  say();
+  layAll();
+}
+let wasAlone = false;
+function messages(d) {
+  const sort = m => m.error ? 0 : m.fit ? 2 : 1, n = [0, 0, 0];
+  d.messages.forEach(m => n[sort(m)]++);
+  const some = (n, what, more) => n ? `${n} ${n > 1 ? more : what}` : "";
+  const c = $("count"), ol = document.querySelector("aside ol");
+  c.hidden = !d.messages.length;
+  c.className = n[0] ? "bad" : "";
+  c.textContent = [some(n[0], "error", "errors"), some(n[1], "warning", "warnings")].filter(Boolean).join(", ")
+    || some(n[2], "bad box", "bad boxes");
+  // (nothing else to see: opened here, and closed again when there is)
+  const alone = !pages.length && n[0] > 0;
+  if (alone !== wasAlone) { list(alone); wasAlone = alone; }
+  if (c.hidden) list(false);
+  ol.replaceChildren(...d.messages.map((m, n) => [m, n]).sort((a, b) => sort(a[0]) - sort(b[0])).map(([m, n]) => {
+    const li = document.createElement("li"), b = document.createElement("button");
+    const at = document.createElement("span"), t = document.createElement("b");
+    li.className = m.error ? "error" : "";
+    at.textContent = (m.at || "").replace(/^(\/|[A-Z]:).*[\/\\]/, "");  // (TeX's own files)
+    at.title = m.at || ""; t.textContent = m.text;
+    if (m.detail) { const s = document.createElement("small"); s.textContent = m.detail; t.append(s); }
+    b.append(at, t);
+    if (m.at) b.onclick = () => source(`message/${n}`);
+    li.append(b);
+    return li;
+  }));
+}
+function list(open) { $("list").hidden = !open; $("count").ariaExpanded = open; }
+
+/* (said only when it takes long enough to read) */
+function say() {
+  clearTimeout(timer);
+  if (busy === null) { $("said").textContent = last; return; }
+  timer = setTimeout(() => { $("said").textContent = "Typesetting" + (busy ? ` (${busy})` : "") + "…"; }, 250);
+}
+let telling = 0;
+function tell(text, code) {
+  const t = $("told");
+  t.textContent = text;
+  if (code) { const c = document.createElement("code"); c.textContent = code; t.append(c); }
+  t.hidden = false;
+  clearTimeout(telling);
+  telling = setTimeout(() => t.hidden = true, 3500);
+}
+async function source(path) {
+  const r = await fetch(path, { method: "POST" }).catch(() => null);
+  const s = r?.ok ? await r.json() : null;
+  if (!s) return tell("No source is known for this place");
+  tell(`${s.file}, line ${s.line}` + (s.opened ? ` (opened in ${s.opened})` : ""), s.text);
+}
+
+main.addEventListener("dblclick", e => {
+  const el = e.target.closest(".page");
+  if (!el || e.target.closest("a")) return;
+  const r = el.getBoundingClientRect();
+  source(`source/${el.dataset.n}?x=${(e.clientX - r.left) / z}&y=${(e.clientY - r.top) / z}`);
+});
+main.addEventListener("click", async e => {
+  const a = e.target.closest("a[data-to]");
+  if (!a) return;
+  e.preventDefault();
+  const r = await fetch(`link/${a.closest(".page").dataset.n}/${a.dataset.to}`).catch(() => null);
+  const to = r?.ok && await r.json();
+  if (to) go(to[0], to[1] - 24 / z); else tell("The place this link goes to is not in the document");
+});
+$("count").onclick = () => list($("list").hidden);
+$("less").onclick = () => resize(Math.max(z / 1.15, 0.2));
+$("more").onclick = () => resize(Math.min(z * 1.15, 8));
+$("size").onclick = () => resize(0);
+$("follow").onclick = e => { e.target.ariaPressed = e.target.ariaPressed !== "true"; };
+$("here").onchange = e => { const n = parseInt(e.target.value, 10); if (n > 0) go(n - 1, 0); at(); };
+$("here").onfocus = e => e.target.select();
+$("pdf").onclick = async e => {
+  const b = e.target;
+  b.disabled = true;
+  const r = await fetch("pdf").catch(() => null);
+  b.disabled = false;
+  if (!r?.ok) return tell(r ? await r.text() : "The preview has ended");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(await r.blob());
+  a.download = /filename="(.*)"/.exec(r.headers.get("content-disposition") || "")?.[1] || "document.pdf";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+};
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input")) return;
+  const b = { "+": "more", "=": "more", "-": "less", "0": "size" }[e.key];
+  if (b) $(b).click();
+  if (e.key === "Escape") { list(false); $("told").hidden = true; }
+});
+function at() { if (document.activeElement !== $("here")) $("here").value = pages.length ? here() + 1 : ""; }
+let due = 0;
+addEventListener("scroll", () => { if (!due) due = requestAnimationFrame(() => { due = 0; at(); }); }, { passive: true });
+addEventListener("resize", () => { if (!zoom) resize(0); });
+
+const news = new EventSource("news");
+news.addEventListener("shown", e => { shown(JSON.parse(e.data)); at(); });
+news.addEventListener("busy", e => { busy = JSON.parse(e.data); say(); });
+news.onerror = () => { busy = null; last = "The preview has ended; these are its last pages"; say(); };
+</script>
+</body>
+</html>

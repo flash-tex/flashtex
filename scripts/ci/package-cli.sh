@@ -15,6 +15,8 @@
 #                                 fetch with the user's consent
 #                                 (tools/bundle/tl2026, as the app ships it)
 #     share/flashtex/LICENSE     the CLI's licence (MIT)
+#     share/flashtex/THIRD-PARTY-NOTICES
+#                                the licences of the crates the CLI links
 #     share/flashtex/engine/LICENSE, THIRD-PARTY-NOTICES
 #                                flashtex-host's licence (GPL-2.0) and the
 #                                 notices of what it links (jemalloc, on Linux)
@@ -62,7 +64,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --bin) BINS+=("${2:?--bin needs a path}"); shift 2 ;;
     --require) REQUIRE="${2:?--require needs a list}"; shift 2 ;;
-    -h|--help) sed -n '2,44p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,46p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "package-cli.sh: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -99,6 +101,7 @@ fi
 has() { [[ " ${INCLUDED[*]} " == *" $1 "* ]]; }
 has flashtex || echo "package-cli.sh: warning: flashtex (the CLI) is not among the binaries" >&2
 cp "$REPO_ROOT/LICENSE" "$ROOT/share/flashtex/LICENSE"
+cp "$REPO_ROOT/crates/flashtex-build/THIRD-PARTY-NOTICES" "$ROOT/share/flashtex/THIRD-PARTY-NOTICES"
 
 # The engine hosts (GPL-2.0-or-later, separate programs: DESIGN.md §3) go
 # with what they read beside them and their licences and notices, as
@@ -198,7 +201,7 @@ fi
     echo "- \`bin/flashtex-bundle.lock\` — the pinned TeX bundle a host may download when there is no TeX Live (only with \`FLASHTEX_BUNDLE_ALLOW_FETCH=1\`)"
     echo "- \`share/flashtex/engine/\` — the engine hosts' licences (GNU GPL version 2 or later) and the notices of the code they are built with"
   fi
-  echo "- \`share/flashtex/LICENSE\` — \`flashtex\`'s licence (MIT)"
+  echo "- \`share/flashtex/LICENSE\` — \`flashtex\`'s licence (MIT), and \`share/flashtex/THIRD-PARTY-NOTICES\`, those of the crates it links"
   echo "- \`SOURCE.md\` — where the source of all of it is"
   echo
   echo "## Usage"
@@ -208,6 +211,7 @@ fi
   echo "bin/flashtex build main.tex --mode unicode  # Unicode mode (XeTeX): fontspec, unicode-math, system fonts"
   echo "bin/flashtex check main.tex --json          # TeX's diagnostics; exit 1 on an error"
   echo "bin/flashtex watch main.tex                 # rebuild on every change, one warm engine; Ctrl-C stops"
+  echo "bin/flashtex preview main.tex --open        # the pages in a web browser, updated as you save"
   echo "bin/flashtex licenses                       # the licences and the source offer"
   echo "bin/flashtex --help"
   echo '```'

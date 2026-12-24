@@ -54,6 +54,7 @@ if tarball="$("$PKG" 9.9.9 selftest "$WORK/out1" "${ALL[@]}" --require flashtex,
   check "bin/pdftex.pool is the engine's pool, beside the host" cmp -s "$d/bin/pdftex.pool" "$ENGINE/pdftex.pool"
   check "bin/flashtex-bundle.lock is the pinned bundle's lock" cmp -s "$d/bin/flashtex-bundle.lock" "$LOCK"
   check "share/flashtex/LICENSE is the CLI's (MIT)" cmp -s "$d/share/flashtex/LICENSE" "$ROOT/LICENSE"
+  check "share/flashtex/THIRD-PARTY-NOTICES is of the crates the CLI links" cmp -s "$d/share/flashtex/THIRD-PARTY-NOTICES" "$ROOT/crates/flashtex-build/THIRD-PARTY-NOTICES"
   check "share/flashtex/engine/LICENSE is the engine's licence" cmp -s "$d/share/flashtex/engine/LICENSE" "$ENGINE/LICENSE"
   check "share/flashtex/engine/THIRD-PARTY-NOTICES is the engine's notices" cmp -s "$d/share/flashtex/engine/THIRD-PARTY-NOTICES" "$ENGINE/THIRD-PARTY-NOTICES"
   check "the notices carry jemalloc's" grep -q 'Copyright (C) 2002-present Jason Evans' "$d/share/flashtex/engine/THIRD-PARTY-NOTICES"
