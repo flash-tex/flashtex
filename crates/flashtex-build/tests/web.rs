@@ -182,6 +182,51 @@ fn a_paper_is_one_page_that_needs_nothing() {
     );
 }
 
+/// Slides without beamer, which not every TeX Live has.
+const TALK: &str = "\\documentclass{article}
+\\usepackage[paperwidth=16cm,paperheight=9cm,margin=1cm]{geometry}
+\\let\\frame\\relax\\newenvironment{frame}{\\clearpage}{}\\newcommand\\note[1]{}
+\\begin{document}
+\\begin{frame} One \\note{Say {PAGES} </script> \\emph{hello}.} \\end{frame}
+\\begin{frame} Two \\end{frame}
+\\note{After it.}
+\\begin{frame} Three \\end{frame}
+\\end{document}
+";
+
+#[test]
+fn a_talks_notes_are_in_it_only_when_asked() {
+    let Some(host) = ready() else { return };
+    let d = dir("talk");
+    put(&d, &[("talk.tex", TALK)]);
+    let told = |html: &str| {
+        let said = between(
+            html,
+            "<script id=\"notes\" type=\"application/json\">",
+            "</script>",
+        );
+        said[0].to_string()
+    };
+    let (code, said) = web(&host, &d, &["talk.tex"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("(3 pages, ") && said.contains("--notes"),
+        "{said}"
+    );
+    let html = std::fs::read_to_string(d.join("talk.html")).unwrap();
+    assert_eq!(told(&html), "[]");
+    assert!(!html.contains("After it"));
+
+    let (code, said) = web(&host, &d, &["talk.tex", "--notes"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("speaker"), "{said}");
+    let html = std::fs::read_to_string(d.join("talk.html")).unwrap();
+    assert_eq!(
+        told(&html),
+        r#"["Say \u007bPAGES} \u003c/script> hello.","After it.",""]"#
+    );
+}
+
 /// Unicode mode's host, as `ready`.
 fn unicode_ready() -> Option<PathBuf> {
     use std::io::Write;
