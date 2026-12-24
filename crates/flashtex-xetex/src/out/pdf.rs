@@ -270,6 +270,11 @@ struct Writer<'a> {
     /// For a native font with CID-keyed CFF outlines: each glyph id's CID
     /// (the font's charset), which the content stream writes as the code.
     cids: BTreeMap<u16, BTreeMap<u16, u16>>,
+    /// The CIDFonts written, by the PDF font that owns them
+    /// ([`super::fonts::Fonts::cid_owner`]): the CIDFont's object and its
+    /// Type 0 fonts' `BaseFont` (without the CMap's name) and `ToUnicode`
+    /// entry, for a CFF font's Type 0 font of its other writing mode.
+    cid_fonts: BTreeMap<u16, (u32, String, String)>,
     /// For a `Type1C` font: its subset and `BaseFont`, made before any font
     /// is written because it drops codes from `used` that the encodings
     /// the fonts share then leave out (`pdf_close_fonts` loads every font
@@ -327,6 +332,7 @@ impl<'a> Writer<'a> {
             encodings: BTreeMap::new(),
             page_group: Vec::new(),
             cids: BTreeMap::new(),
+            cid_fonts: BTreeMap::new(),
             type1c: BTreeMap::new(),
             agl: None,
             faces: HashMap::new(),
@@ -446,6 +452,28 @@ impl<'a> Writer<'a> {
                     g += 1;
                     let f = doc.fonts.pdf_font(*font, dev);
                     self.used.entry(f).or_default().insert(*code);
+                }
+            }
+        }
+        // A CFF font's two Type 0 fonts (its writing modes) share one
+        // CIDFont, whose glyphs are both's (type0.c: `usedchars` shared).
+        let mut shared: BTreeMap<u16, BTreeSet<u16>> = BTreeMap::new();
+        for &id in self.used.keys() {
+            let owner = doc.fonts.cid_owner(id);
+            if owner != id {
+                shared.insert(owner, BTreeSet::new());
+            }
+        }
+        if !shared.is_empty() {
+            for (&id, used) in &self.used {
+                if let Some(all) = shared.get_mut(&doc.fonts.cid_owner(id)) {
+                    all.extend(used);
+                }
+            }
+            for (&id, used) in self.used.iter_mut() {
+                let owner = doc.fonts.cid_owner(id);
+                if let Some(all) = shared.get(&owner) {
+                    used.extend(all);
                 }
             }
         }
@@ -1318,6 +1346,7 @@ impl<'a> Writer<'a> {
                     res.fonts.insert(pf);
                     let fr = doc.fonts.resource(*font);
                     let two_byte = matches!(fr.map(|r| &r.kind), Some(ResKind::Native { .. }));
+                    let gid = *code;
                     let code = if two_byte {
                         self.cids
                             .get(&pf)
@@ -1364,6 +1393,7 @@ impl<'a> Writer<'a> {
                                 slant,
                                 bold: g.bold,
                                 composite: two_byte,
+                                vertical: g.vertical,
                             })
                         });
                     if let (Some(g), Some(f)) = (dg, dev_font) {
@@ -1373,6 +1403,9 @@ impl<'a> Writer<'a> {
                         }
                         if g.after_special || group != want_group {
                             leave(&mut c, &mut dev, &mut in_text, &mut group, false);
+                        }
+                        if g.angle_reset {
+                            dev.set_dirmode(0);
                         }
                         // (outside the group's `q`, which would restore it)
                         if st.pdf_tr != 0 && !dev.in_text() {
@@ -1486,9 +1519,21 @@ impl<'a> Writer<'a> {
                             c.push(b' ');
                         }
                     }
-                    push_num(&mut c, x_of(*x), 5);
+                    // a vertical font's glyph is drawn with its vertical
+                    // origin at the text position: the display list's
+                    // origin plus the position vector
+                    let (mut tx, mut ty) = (x_of(*x), y_of(*y));
+                    if let Some(vm) = vertical_metrics(doc, pf) {
+                        let (_, vx, vy) = vm.position(gid, true);
+                        // (the text rendering matrix is [a b cc d], `Tf`
+                        // size or `Tm`)
+                        let (u, w) = (vx / 1000.0, vy / 1000.0);
+                        tx += u * a + w * cc;
+                        ty += u * b + w * d;
+                    }
+                    push_num(&mut c, tx, 5);
                     c.push(b' ');
-                    push_num(&mut c, y_of(*y), 5);
+                    push_num(&mut c, ty, 5);
                     c.extend_from_slice(b" Tm");
                     // `<code>Tj`, four hex digits (Identity-H) or two
                     if let Some(m) = marks.as_deref_mut() {
@@ -2119,7 +2164,7 @@ impl<'a> Writer<'a> {
                 ..
             } => {
                 let data = self.face(sha, &r.program, *index);
-                self.native_font(num, &r, &data, *index, *cff, ps_name, &used)
+                self.native_font(id, num, &r, &data, *index, *cff, ps_name, &used)
             }
             ResKind::Type1 {
                 ps_name,
@@ -2167,6 +2212,7 @@ impl<'a> Writer<'a> {
     #[allow(clippy::too_many_arguments)]
     fn native_font(
         &mut self,
+        id: u16,
         num: u32,
         r: &FontRes,
         data: &FaceData,
@@ -2176,10 +2222,18 @@ impl<'a> Writer<'a> {
         used: &BTreeSet<u16>,
     ) -> Result<(), String> {
         let font = data.font.as_ref().map_err(String::clone)?;
+        // `/Identity-V` (`pdf_font_open_type0`'s `wmode`)
+        let vertical = self.doc.fonts.is_vertical(id);
+        let owner = self.doc.fonts.cid_owner(id);
+        if let Some((cid, base, tu)) = self.cid_fonts.get(&owner).cloned() {
+            // the other writing mode's Type 0 font of a CIDFont written
+            self.type0(num, &base, cff, vertical, cid, &tu);
+            return Ok(());
+        }
         let info = FaceInfo::read(&r.program, index);
         // the codes of the content stream: glyph ids, or the CIDs of a
         // CID-keyed CFF font (its charset)
-        let cids = self.cids.get(&r.id).cloned();
+        let cids = self.cids.get(&id).cloned();
         let code_of = |g: u16| cids.as_ref().and_then(|m| m.get(&g)).copied().unwrap_or(g);
         // the program, whatever the font's licence says: XeTeX runs
         // `xdvipdfmx -q -E`, and `-E` (ignore_font_license) makes
@@ -2279,14 +2333,30 @@ impl<'a> Writer<'a> {
             }
             None => "<</Registry (Adobe) /Ordering (Identity) /Supplement 0>>".to_string(),
         };
+        // the vertical metrics of a CIDFont a vertical Type 0 font was
+        // opened on (`cid.need_vmetrics`: every one of a TrueType font's,
+        // which are each of one font map key; any of a CFF font's, whose
+        // modes share it)
+        let need_vmetrics = if cff {
+            self.doc.fonts.needs_vmetrics(r.id)
+        } else {
+            vertical
+        };
+        let (dw2, w2) = if need_vmetrics {
+            data.vmetrics(&r.program, index).dw2_w2(&by_code)
+        } else {
+            (None, None)
+        };
         let cid = self.alloc();
         let mut d = String::new();
         let _ = write!(
             d,
-            "<</Type /Font /Subtype /{} /BaseFont /{base} /CIDSystemInfo {csi} /FontDescriptor {fd} 0 R /DW {}{}{}>>",
+            "<</Type /Font /Subtype /{} /BaseFont /{base} /CIDSystemInfo {csi} /FontDescriptor {fd} 0 R /DW {}{}{}{}{}>>",
             if cff { "CIDFontType0" } else { "CIDFontType2" },
             fmt_num(dw, 8),
             wa.map(|w| format!(" /W {w}")).unwrap_or_default(),
+            dw2.map(|w| format!(" /DW2 {w}")).unwrap_or_default(),
+            w2.map(|w| format!(" /W2 {w}")).unwrap_or_default(),
             if cff { "" } else { " /CIDToGIDMap /Identity" }
         );
         self.object(cid, d.as_bytes());
@@ -2320,15 +2390,25 @@ impl<'a> Writer<'a> {
             }
             None => String::new(),
         };
+        self.cid_fonts
+            .insert(owner, (cid, base.clone(), tu.clone()));
+        self.type0(num, &base, cff, vertical, cid, &tu);
+        Ok(())
+    }
+
+    /// A native font's Type 0 font (`pdf_font_open_type0`): its CIDFont
+    /// `cid` named `base`, in writing mode `vertical`, with its ToUnicode
+    /// entry `tu` (the CIDFont's, one stream for its Type 0 fonts).
+    fn type0(&mut self, num: u32, base: &str, cff: bool, vertical: bool, cid: u32, tu: &str) {
+        let cmap = if vertical { "Identity-V" } else { "Identity-H" };
         let mut d = String::new();
         let _ = write!(
             d,
-            "<</Type /Font /Subtype /Type0 /BaseFont /{base}{} /Encoding /Identity-H /DescendantFonts [{cid} 0 R]{tu}>>",
+            "<</Type /Font /Subtype /Type0 /BaseFont /{base}{} /Encoding /{cmap} /DescendantFonts [{cid} 0 R]{tu}>>",
             // a CIDFontType0's Type0 font is named with its CMap (type0.c)
-            if cff { "-Identity-H" } else { "" }
+            if cff { format!("-{cmap}") } else { String::new() }
         );
         self.object(num, d.as_bytes());
-        Ok(())
     }
 
     fn type1_font(
@@ -4754,7 +4834,11 @@ pub fn geometry(doc: &Doc, b: &Built) -> Seen {
     let c = w.content_marked(&b.dl, &b.sup, &mut res, Some(&mut marks));
     // by PDF font and display-list font: its widths, and its map entry's
     // extend and slant
-    type Kept<'a> = (Option<PdfWidths<'a>>, Option<(Fx, Fx)>);
+    type Kept<'a> = (
+        Option<PdfWidths<'a>>,
+        Option<(Fx, Fx)>,
+        Option<Arc<super::vmetrics::VMetrics>>,
+    );
     let mut fonts: HashMap<(u16, u16), Kept> = HashMap::new();
     let agl_kept = std::cell::OnceCell::new();
     let agl = || {
@@ -4766,9 +4850,19 @@ pub fn geometry(doc: &Doc, b: &Built) -> Seen {
             .clone()
     };
     super::viewer::read(&c, &marks, Mat::IDENTITY, |m| {
-        let (f, extend_slant) = fonts
-            .entry((m.font, m.res))
-            .or_insert_with(|| (pdf_widths(doc, m.font), extend_slant(doc, m.res)));
+        let (f, extend_slant, vm) = fonts.entry((m.font, m.res)).or_insert_with(|| {
+            (
+                pdf_widths(doc, m.font),
+                extend_slant(doc, m.res),
+                vertical_metrics(doc, m.font),
+            )
+        });
+        // a vertical font's glyph: its CIDFont has vertical metrics (its
+        // own Type 0 font asked for them)
+        let vertical = vm.as_ref().map(|vm| {
+            let (w1y, vx, vy) = vm.position(m.code, true);
+            [w1y, vx, vy].map(written)
+        });
         let width = match f.as_ref() {
             Some(PdfWidths::Cid(face)) => face
                 .font
@@ -4787,8 +4881,28 @@ pub fn geometry(doc: &Doc, b: &Built) -> Seen {
         super::viewer::GlyphFont {
             width,
             extend_slant: *extend_slant,
+            vertical,
         }
     })
+}
+
+/// The vertical metrics of PDF font `pf`, when it is a vertical font's.
+fn vertical_metrics(doc: &Doc, pf: u16) -> Option<Arc<super::vmetrics::VMetrics>> {
+    if !doc.fonts.is_vertical(pf) {
+        return None;
+    }
+    let r = doc.fonts.resource(doc.fonts.pdf_base(pf))?;
+    let ResKind::Native { index, sha, .. } = &r.kind else {
+        return None;
+    };
+    let face = match &doc.fonts.cache {
+        Some(c) => c.face(sha, &r.program, *index),
+        None => doc
+            .fonts
+            .parsed_face(sha, *index)
+            .unwrap_or_else(|| Arc::new(FaceData::new(&r.program, *index))),
+    };
+    Some(face.vmetrics(&r.program, *index))
 }
 
 /// A TFM font's map entry's ExtendFont and SlantFont, when it has either
