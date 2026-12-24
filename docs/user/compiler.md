@@ -56,6 +56,8 @@ subcommands, its `--font-dir`, `--v2`, `--timing` and `--strict` flags, its
   is built next, and a host that crashes is started again at the next build.
 - `diff` typesets two versions and shows what changed on the pages; see
   [Comparing two versions](#comparing-two-versions).
+- `pack` makes the archive to submit a paper with, and typesets it to prove
+  it; see [Packing a paper for submission](#packing-a-paper-for-submission).
 - `licenses` prints this program's licence, the hosts' licences and where
   their source is.
 - `--version` prints `flashtex <version> (<revision>)`.
@@ -182,6 +184,61 @@ warnings on stderr and the comparison goes ahead with what was typeset.
 The comparison costs little next to the two builds, which run in parallel:
 for two 510-page versions it took about 0.1–0.2 s of a 10 s run, against
 about 9.5 s for one `build`.
+
+### Packing a paper for submission
+
+```sh
+flashtex pack                                  # paper.zip next to paper.tex
+flashtex pack paper.tex -o source.tar.gz       # a .zip, .tar.gz or .tgz
+flashtex pack --strip-comments                 # without the comments
+flashtex pack --add README.md --add data.csv   # with files the paper does not read
+```
+
+`pack` makes the archive arXiv and journals ask for: the paper's source,
+with the files its compile really read and nothing else. It typesets the
+paper as `build` does, asks TeX for the list of files it read, and packs:
+
+- the project's own files, under their paths, `.bib` and `.bst` included;
+- what bibtex, biber and makeindex made (`.bbl`, `.ind`), so that nobody
+  needs to run them again;
+- styles and other files from your own TeX tree (`~/texmf`), which others
+  do not have. TeX Live's own files are left out.
+
+Then it **typesets the archive's files by themselves** in a private
+directory, without running bibtex or any other tool, and writes the archive
+only if that gives the same pages, no new error, and reads nothing else
+from this computer. So a paper that depends on a file outside the project,
+by its full path say, is caught here and not by the submission system.
+
+The list on stdout names every file packed, then those of the project the
+paper does not use. Warnings go to stderr: comments left in the source,
+names with characters arXiv refuses, a program the paper runs through
+`\write18` (submission systems do not run any), LaTeX asking for another
+run.
+
+`--strip-comments` takes the comments out of the project's `.tex` files:
+
+- a comment on a line of its own goes with its line; one after text leaves
+  its `%`, which TeX needs to skip the line's end;
+- the `comment` environment (of the `comment` and `verbatim` packages) and
+  anything after `\end{document}` go too;
+- a `%` that is not a comment stays: `\%`, and those in `\verb`, `\url`,
+  `verbatim`, `lstlisting`, `minted` and environments the paper defines like
+  them; so do `% !TEX` lines;
+- a file that gives `%` another meaning (`\catcode`) is left as it is, with
+  a warning. Text inside `\iffalse … \fi` stays.
+
+Your own files are never changed. If the paper comes out different without
+its comments, nothing is written.
+
+Files above the paper's folder (`../figures/plot.pdf`) are packed with
+their paths, so the main file then sits in a folder of the archive; `pack`
+says so, as some systems want it at the top.
+
+`--json` prints one object: `archive`, `bytes`, `pages`, `files` (each a
+`path`, `bytes` and `from`: `project`, `tool`, `tree` or `added`),
+`left_out`, `comments`, `comments_removed` and `warnings`. The exit status
+is 0 when the archive was written, 1 when not, 2 for a usage error.
 
 ### The mode
 

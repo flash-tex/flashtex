@@ -4,6 +4,7 @@
 //! flashtex build [<main.tex>|<dir>] [-o out.pdf] [--no-tools] [--host PATH] [--mode classic|unicode]
 //! flashtex check [<main.tex>|<dir>] [--json] [--no-tools] [--host PATH]
 //! flashtex watch [<main.tex>|<dir>] [-o out.pdf] [--interval MS] [--no-tools] [--host PATH]
+//! flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]...
 //! flashtex licenses
 //! flashtex --version
 //! ```
@@ -55,6 +56,7 @@
 mod diff;
 mod licenses;
 mod mode;
+mod pack;
 mod progress;
 
 use flashtex_display_list::client::{Client, CompileRequest, Event};
@@ -68,7 +70,7 @@ use std::time::{Duration, Instant, SystemTime};
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().cloned() else {
-        return usage("a command: build, check, watch or diff");
+        return usage("a command: build, check, watch, diff or pack");
     };
     if matches!(cmd.as_str(), "-h" | "--help" | "help") {
         println!("{USAGE}");
@@ -87,6 +89,11 @@ fn main() -> ExitCode {
         leftovers::sweep();
         return diff::run(&args[1..]);
     }
+    if cmd == "pack" {
+        leftovers::on_signal_clean_up();
+        leftovers::sweep();
+        return pack::run(&args[1..]);
+    }
     let opts = match Opts::parse(&args[1..]) {
         Ok(o) => o,
         Err(e) => return usage(&e),
@@ -100,7 +107,7 @@ fn main() -> ExitCode {
         "watch" => watch(&opts, &p),
         other => {
             return usage(&format!(
-                "unknown command {other:?} (use build, check, watch, diff or licenses)"
+                "unknown command {other:?} (use build, check, watch, diff, pack or licenses)"
             ))
         }
     };
@@ -114,7 +121,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex licenses   (the licences and the GPL source offer)\n       flashtex --version";
+const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex licenses   (the licences and the GPL source offer)\n       flashtex --version";
 
 fn usage(why: &str) -> ExitCode {
     eprintln!("flashtex: {why}\n{USAGE}");

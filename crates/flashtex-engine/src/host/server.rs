@@ -845,6 +845,9 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     // COMPILE `includeonly` is honoured (`Job::includeonly`): a client's
     // chapter focus through LaTeX's own `\includeonly` (lane FOCUS-CHAPTER).
     "includeonly",
+    // An export's `recorder` is honoured: `-recorder`, JOBNAME.fls beside
+    // the log (`flashtex pack`).
+    "recorder",
     flashtex_display_list::diag::CAPABILITY,
     flashtex_display_list::PROGRESS_CAPABILITY,
     // HELLO `profile` and the PROFILE message: performance modes (spec §6.9).
@@ -1615,7 +1618,10 @@ fn start_export(
     }
     let have_fonts = have_fonts(req);
     let font_formats = font_formats(req);
-    let argv = job.argv();
+    let mut argv = job.argv();
+    if req.get("recorder").and_then(Json::as_bool) == Some(true) {
+        argv.insert(1, "-recorder".into());
+    }
     let (root, out_dir, jobname) = (job.root.clone(), job.out_dir.clone(), job.jobname.clone());
 
     let channel = crate::os::ExportChannel::open().map_err(|e| e.to_string())?;

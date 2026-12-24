@@ -493,6 +493,7 @@ fn connection(host: &Arc<Host>, conn: UnixStream, n: u64) {
         "font-formats",
         "have-fonts",
         "export",
+        "recorder",
         "external-tools",
         "halt-on-error",
         "incremental",
