@@ -748,3 +748,94 @@ fn the_files_on_disk_are_followed() {
     );
     e.end();
 }
+
+#[test]
+fn what_a_proofreader_would_say_is_said_while_writing() {
+    let Some(host) = ready() else { return };
+    let main = "\\documentclass{article}
+\\begin{document}
+\\input{one}
+\\begin{figure}
+  \\label{fig:a}
+  \\caption{Größe [0,1)}
+\\end{figure}
+See figure~\\ref{fig:a}, the
+the \"best\" one. TODO
+\\end{document}
+";
+    let one = "\\begin{table}x\\caption{y}\\label{tab:b}\\end{table}\n";
+    let files = [("main.tex", main), ("one.tex", one), ("old.tex", "a a")];
+    let mut e = Editor::start("notes", Some(&host), &files);
+    let can = r#""capabilities":{"textDocument":{"codeAction":{"codeActionLiteralSupport":{}}}}"#;
+    e.ask("initialize", json(&format!("{{{can}}}")));
+    e.open("main.tex");
+    // (of a file that is not open, too; not of one the paper does not read)
+    let mut list = Vec::new();
+    while list.is_empty() {
+        let m = e.next("diagnostics");
+        let p = m.get("params").unwrap();
+        if p.str_field("uri") == Some(&e.uri("main.tex")) {
+            list = p.get("diagnostics").unwrap().as_array().unwrap().to_vec();
+        } else if let Some(u) = p.str_field("uri") {
+            assert_eq!(u, e.uri("one.tex"));
+        }
+    }
+    let said: Vec<String> = (list.iter())
+        .map(|d| {
+            let level = d.int_field("severity").unwrap();
+            let code = d.str_field("code").unwrap();
+            format!("{level} {} {code}", span(d.get("range").unwrap()))
+        })
+        .collect();
+    let mut fixed = |n: usize| {
+        let one = &list[n];
+        let at = one.get("range").unwrap();
+        let uri = e.uri("main.tex");
+        let got = e.ask(
+            "textDocument/codeAction",
+            json(&format!(
+                r#"{{"textDocument":{{"uri":"{uri}"}},"range":{at},"context":{{"diagnostics":[{one}]}}}}"#
+            )),
+        );
+        let mut t = main.to_string();
+        let [fix] = got.as_array().unwrap() else {
+            panic!("{got}")
+        };
+        let Some(Json::Obj(files)) = fix.get("edit").and_then(|e| e.get("changes")) else {
+            panic!("{fix}")
+        };
+        let place = |p: &Json| {
+            let line = p.int_field("line").unwrap() as usize;
+            let start: usize = main.split_inclusive('\n').take(line).map(str::len).sum();
+            let units = p.int_field("character").unwrap() as usize;
+            let mut n = 0;
+            let on = main[start..].char_indices().find(|(_, c)| {
+                n += c.len_utf16();
+                n > units
+            });
+            start + on.unwrap().0
+        };
+        let edits = files[0].1.as_array().unwrap();
+        for e in edits.iter().rev() {
+            let r = e.get("range").unwrap();
+            let (from, to) = (r.get("start").unwrap(), r.get("end").unwrap());
+            t.replace_range(place(from)..place(to), e.str_field("newText").unwrap());
+        }
+        t
+    };
+    assert_eq!(
+        said,
+        [
+            "3 4:2-15 proofread/label-before-caption",
+            "3 7:24-3 proofread/repeated-word",
+            "3 8:4-10 proofread/quotation-mark",
+            "4 8:16-20 proofread/leftover",
+        ]
+    );
+    assert!(
+        fixed(0).contains("{figure}\n  \\caption{Größe [0,1)}\n  \\label{fig:a}\n\\end{figure}")
+    );
+    assert!(fixed(1).contains("{fig:a}, the \"best\" one"));
+    assert!(fixed(2).contains("the ``best'' one"));
+    e.end();
+}

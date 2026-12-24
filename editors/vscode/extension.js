@@ -62,7 +62,7 @@ async function start() {
     { command, args },
     {
       documentSelector: LANGUAGES.map((language) => ({ scheme: "file", language })),
-      initializationOptions: { pictures: true },
+      initializationOptions: { pictures: true, proofread: settings.get("proofread") !== false },
       middleware: {
         window: {
           // (next to the preview, not over it)

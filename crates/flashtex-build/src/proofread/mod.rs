@@ -20,7 +20,7 @@
 
 mod bib;
 mod pdf;
-mod source;
+pub(crate) mod source;
 
 use crate::diff::overlay;
 use crate::pack::{bibliography, of_the_distribution, strip::Rules, tidy, typeset, Typeset};

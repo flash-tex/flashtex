@@ -115,6 +115,11 @@
           "type": "boolean",
           "default": true,
           "description": "Run BibTeX, Biber and MakeIndex when the document needs them."
+        },
+        "flashtex.proofread": {
+          "type": "boolean",
+          "default": true,
+          "description": "Mark what TeX does not say: a word written twice, a label before its caption, figures the text never mentions, notes left in."
         }
       }
     }

@@ -15,6 +15,8 @@
 //!   completed; labels and keys are found and renamed across the project
 //!   (`index.rs`, `words.rs`). What a message is about can often be put
 //!   right by itself (`fixes.rs`).
+//! - What `flashtex proofread` finds in the text is told while it is written
+//!   (`notes.rs`).
 //!
 //! TeX reads a mirror of the project (`mirror.rs`): nothing is written into
 //! the project but by `flashtex.build`, which writes the PDF.
@@ -23,6 +25,7 @@ mod fixes;
 mod folds;
 pub(crate) mod index;
 pub(crate) mod mirror;
+mod notes;
 mod rpc;
 mod text;
 mod words;
@@ -140,6 +143,8 @@ struct Server {
     fixes: bool,
     /// It shows a picture in what it shows of a place (`pictures`).
     pictures: bool,
+    /// What `flashtex proofread` finds is told too (`notes.rs`).
+    proofread: bool,
 }
 
 /// An answer, or why there is none.
@@ -159,6 +164,7 @@ impl Server {
             nested: false,
             fixes: false,
             pictures: false,
+            proofread: true,
         }
     }
 
@@ -256,6 +262,7 @@ impl Server {
             self.options.open |= on("preview") == Some(true);
             self.options.build.tools &= on("tools") != Some(false);
             self.pictures = on("pictures") == Some(true);
+            self.proofread = on("proofread") != Some(false);
             if let Some(m) = o.str_field("mode") {
                 self.options.build.mode = Some(m.into());
             }
@@ -524,7 +531,10 @@ impl Server {
         std::thread::spawn(move || preview::watch(&sh, &own, seen));
         let (sh, out, uris) = (shared.clone(), self.out.clone(), self.uris.clone());
         let main = main.to_path_buf();
-        threads.push(std::thread::spawn(move || report(&sh, &main, &out, &uris)));
+        let proofread = self.proofread;
+        threads.push(std::thread::spawn(move || {
+            report(&sh, &main, &out, &uris, proofread)
+        }));
         Ok(Typeset {
             shared,
             threads,
@@ -1320,8 +1330,9 @@ impl Work {
     }
 }
 
-/// Gives the editor TeX's messages, each time they are of what it has.
-fn report(shared: &Shared, main: &Path, out: &Out, uris: &Uris) {
+/// Gives the editor TeX's messages, each time they are of what it has, and
+/// what there is to say of the text itself.
+fn report(shared: &Shared, main: &Path, out: &Out, uris: &Uris, proofread: bool) {
     let Some(live) = &shared.live else { return };
     let mut told = 0;
     let mut said: BTreeSet<PathBuf> = BTreeSet::new();
@@ -1364,6 +1375,11 @@ fn report(shared: &Shared, main: &Path, out: &Out, uris: &Uris) {
             // (a character a font lacks is said each time it is wanted)
             if !list.contains(&j) {
                 list.push(j);
+            }
+        }
+        if proofread {
+            for (file, j) in notes::notes(shared, main) {
+                by_file.entry(file).or_default().push(j);
             }
         }
         for gone in said.iter().filter(|f| !by_file.contains_key(*f)) {

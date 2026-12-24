@@ -127,6 +127,49 @@ pub fn fixes(
                 }
             }
         }
+        "proofread/repeated-word" => {
+            // (`the the`: from the end of the first; a comment between them
+            // stays)
+            let first = part.find(|c: char| !c.is_alphanumeric());
+            let second = part.rfind(|c: char| !c.is_alphanumeric());
+            if let (Some(a), Some(b)) = (first, second) {
+                let next = b + part[b..].chars().next().map_or(0, char::len_utf8);
+                if part[a..next].chars().all(|c| c.is_whitespace() || c == '~') {
+                    let title = format!("Remove the second \u{201c}{}\u{201d}", &part[next..]);
+                    out.push(one(title, edit(at.0 + a, at.1, "")));
+                }
+            }
+        }
+        "proofread/quotation-mark" => {
+            if let Some(inside) = (part.strip_prefix('"')).and_then(|p| p.strip_suffix('"')) {
+                out.push(Fix {
+                    title: "Write `` and ''".into(),
+                    edits: vec![
+                        edit(at.0, at.0 + 1, "``"),
+                        edit(at.0 + 1 + inside.len(), at.1, "''"),
+                    ],
+                });
+            }
+        }
+        "proofread/label-before-caption" => {
+            if let Some(end) = caption(t, at.1) {
+                // (its line, where it has one to itself)
+                let line = t[..at.0].rfind('\n').map_or(0, |n| n + 1);
+                let blank = &t[line..at.0];
+                let next = at.1 + t[at.1..].find('\n').map_or(0, |n| n + 1);
+                let alone = blank.trim().is_empty() && t[at.1..next].trim().is_empty();
+                let edits = if alone && next > at.1 && next <= end {
+                    vec![
+                        edit(line, next, ""),
+                        edit(end, end, &format!("\n{blank}{part}")),
+                    ]
+                } else {
+                    vec![edit(at.0, at.1, ""), edit(end, end, part)]
+                };
+                let title = "Put the \\label after the \\caption".into();
+                out.push(Fix { title, edits });
+            }
+        }
         // (in a formula they mean something: the message is of its package)
         _ if ["_", "^", "&", "#"].contains(&part) && words::formula(t, at.0).is_none() => {
             // (`\^` is an accent)
@@ -140,6 +183,34 @@ pub fn fixes(
         _ => {}
     }
     out
+}
+
+/// Where the next `\caption[…]{…}` after `from` ends.
+fn caption(t: &str, from: usize) -> Option<usize> {
+    let mut i = from + t[from..].find("\\caption")? + "\\caption".len();
+    let mut depth = 0;
+    // (in the short caption, `[…]`)
+    let mut short = false;
+    let b = t.as_bytes();
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 1,
+            b'%' => i += t[i..].find('\n')?,
+            b'[' if depth == 0 => short = true,
+            b']' if depth == 0 => short = false,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 && !short {
+                    return Some(i + 1);
+                }
+            }
+            b'\n' if b[i - 1] == b'\n' => return None,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Loading the package that has the command or environment `name`.
@@ -334,6 +405,20 @@ mod tests {
         let all = ["beta", "alpha", "aleph", "alph"];
         assert_eq!(like("alhpa", all.into_iter()), ["alpha", "aleph", "alph"]);
         assert!(like("ab", all.into_iter()).is_empty());
+    }
+
+    #[test]
+    fn a_caption_is_found_to_its_end() {
+        for (t, rest) in [
+            ("\\caption{a {b} \\} c}d", "d"),
+            ("x\n\\caption[s {t}]{[0,1) % }\n} end", " end"),
+            ("\\caption*{a}", ""),
+        ] {
+            assert_eq!(caption(t, 0).map(|i| &t[i..]), Some(rest), "{t}");
+        }
+        for t in ["\\label{a}", "\\caption{a\n\nb}", "\\caption{a % }"] {
+            assert_eq!(caption(t, 0), None, "{t}");
+        }
     }
 
     #[test]
