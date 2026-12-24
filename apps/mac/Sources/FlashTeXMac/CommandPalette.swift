@@ -146,6 +146,7 @@ enum CommandPaletteModel {
         case .changeEnvironment: model.presentChangeEnvironment()
         case .texpandCommand: TeXpandCommandAction.run() // TeXpandPrompt.swift
         case .renameSymbol: model.presentRenameSymbol()
+        case .addCitation: model.addCitation.present() // AddCitation.swift
         case .fold: EditorFoldAction.fold()
         case .unfold: EditorFoldAction.unfold()
         case .foldAll: EditorFoldAction.foldAll()

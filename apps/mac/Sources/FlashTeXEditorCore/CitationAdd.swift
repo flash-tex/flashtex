@@ -125,6 +125,13 @@ public enum CitationAdd {
         /// needs a `\bibliography` or `\addbibresource` line).
         public var toCreateIsDeclared: Bool
 
+        public init(files: [String], declared: [String], toCreate: String?, toCreateIsDeclared: Bool) {
+            self.files = files
+            self.declared = declared
+            self.toCreate = toCreate
+            self.toCreateIsDeclared = toCreateIsDeclared
+        }
+
         /// The file chosen by default.
         public var preferred: String? { files.first }
     }

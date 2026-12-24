@@ -348,6 +348,64 @@ without leaving the app, or open an existing `.tex` file.
   case (`Knuth84` for `knuth84`); so is a key given to a command FlashTeX
   does not know to be a citation, such as your own `\mycite`. *Plan Rename*
   names the file and line of each of these, and any file it could not read.
+- **Add citation** (⌃⌘C, *Editor › Add Citation…*, also in the command
+  palette): copy a DOI (`10.1145/3313831.3376147`, `doi:…`,
+  `https://doi.org/…`, or a publisher link with the DOI in it such as
+  `https://dl.acm.org/doi/…`), an arXiv identifier or link
+  (`arXiv:2101.00001v2`, `https://arxiv.org/abs/…` or `/pdf/…`,
+  old-style `hep-th/9901001`) or a whole BibTeX entry, then choose the
+  command: the sheet opens with it filled in (you can also type or paste into
+  the field). Pasting into the editor is not changed: a pasted link is still
+  just the link. **Look Up** (Return) fetches the entry and shows it as it
+  will be written, with its key (editable) and the `.bib` file it goes to —
+  a pop-up when the project has several, the ones the document names with
+  `\bibliography{…}` or `\addbibresource{…}` first. **Add** (Return again)
+  appends the entry to that file and puts `\cite{key}` at the caret; with the
+  caret inside a cite command's braces (`\citep[p.~2]{knuth1984literate,|}`)
+  it adds only the key to that list. If the project already has the work
+  (an entry with the same DOI or arXiv identifier), nothing is fetched or
+  added and **Cite Existing** cites that entry's key instead.
+  - *The key* reads like `knuth1984literate` (first author, year, first
+    title word). If most of the project's keys follow another pattern that
+    is easy to tell (`Knuth1984`, `knuth:84`, `Knuth_1984`), the new key does
+    too. It never repeats a key the project already uses, compared without
+    case as BibTeX does (a `b`, `c`, … is appended).
+  - *The file*: the entry is added at the end, after a blank line, with the
+    file's own line endings (CRLF stays CRLF); nothing else in the file
+    changes. An open `.bib` gets one undoable edit; one that is not open is
+    rewritten only if it has not changed since it was read. When the project
+    has no `.bib`, Add creates the one the document names, or `refs.bib`,
+    and says what the document needs to print it (`\bibliographystyle{plain}`
+    and `\bibliography{refs}` for BibTeX, or `\addbibresource{refs.bib}` and
+    `\printbibliography` for biblatex). A Live Share viewer cannot add
+    citations, and a read-only package file is never changed.
+  - *What is kept*: the answer is read as exactly one entry (a reply with
+    `@string`, `@preamble`, a second entry or unbalanced braces is refused)
+    and only the usual fields are kept (author, editor, title, journal,
+    booktitle, volume, number, pages, publisher, year, month, DOI, URL,
+    eprint and a few more; the abstract, keywords and file links are left
+    out and named). No field can hold TeX that does anything: an entry using
+    `\input`, `\write`, `\csname`, `\catcode`, `\def` or the like, or TeX's
+    `^^` notation, is refused; any other unknown command is written out as
+    text. `&`, `%`, `#`, `_` and the HTML the services put in titles (`<i>`,
+    `&amp;`, MathML) are turned into proper LaTeX, and capitals inside a title
+    word (`DNA`, `LaTeX`, `COVID-19`) are braced so a style does not
+    lower-case them. Accented names stay as the service sends them (UTF-8):
+    LaTeX reads UTF-8 by default and biber handles it fully; with classic
+    BibTeX and a style that abbreviates first names, an initial such as `É`
+    may come out wrong, in which case write it as `{\'E}` in the `.bib`.
+  - *What is sent where*: nothing leaves the Mac when the sheet opens, when
+    you paste, or for a pasted BibTeX entry. **Look Up** sends one HTTPS
+    request holding only the identifier — for a DOI to `https://doi.org/`
+    (which hands it to the DOI's registration agency, usually Crossref or
+    DataCite, asking for BibTeX), for an arXiv identifier to
+    `https://export.arxiv.org/api/query?id_list=…` (the version number is
+    dropped: the entry is for the paper). The request carries a generic
+    User-Agent (`FlashTeX (citation lookup)`), no cookies, no account and
+    no e-mail address; redirects that leave HTTPS are refused, the answer is
+    read up to 256 KB, and the lookup gives up after 15 seconds (**Stop**
+    ends it sooner). Not found, offline, a timeout and a busy or
+    rate-limiting service each get their own message.
 - **Outline** (sidebar): parts, chapters, sections and subsections nest by
   depth; theorem-like environments and figures/tables show their caption or
   first line; the row of the caret's section is highlighted and clicking any
@@ -664,6 +722,7 @@ you trust.
 | ⌘⇧B / ⌘I / ⌘U | Bold / emphasize / underline: wrap the selection in `\textbf{}` / `\emph{}` / `\underline{}` (`\mathbf` / `\mathit` in math mode) |
 | ⌘⌥W | Wrap selection in command… |
 | ⌘⇧R | Rename symbol (`\label` key or user command across the open documents and the include tree; a citation key across the project's files) |
+| ⌃⌘C | Add citation… (a DOI, arXiv link or BibTeX entry from the clipboard: looked up, added to the project's `.bib`, `\cite{key}` at the caret) |
 | ⌘⇧] / ⌘⇧[ | Next / previous diagnostic |
 | ⌘⌥] / ⌘⌥[ | Next / previous occurrence within the selected Problems group |
 | ⌘⇧M | Toggle Problems panel |
