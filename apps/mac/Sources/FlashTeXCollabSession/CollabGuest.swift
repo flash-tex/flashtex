@@ -23,7 +23,13 @@ public final class CollabGuest {
     public let invite: CollabInvite
     public let displayName: String
     public let deviceKind: String
-    public private(set) var state: State = .connecting { didSet { if state != oldValue { onStateChange(state) } } }
+    public private(set) var state: State = .connecting {
+        didSet {
+            guard state != oldValue else { return }
+            if case .ended = state { blobTimer?.invalidate(); blobTimer = nil }
+            onStateChange(state)
+        }
+    }
     public private(set) var session: CollabSession?
     public private(set) var joinAck: CollabControl.JoinAck?
     public var onStateChange: (State) -> Void = { _ in }
@@ -44,10 +50,93 @@ public final class CollabGuest {
     /// on reconnect recovers them from the CRDT anyway).
     static let maxOutboxSections = 4096
 
-    public init(invite: CollabInvite, displayName: String, deviceKind: String = "mac") {
+    // MARK: Figures (collab-v1 §7.7)
+
+    /// What the copy takes of the host's figures and the download in
+    /// progress. Nothing is asked for until `enableBlobs`.
+    public let blobs: CollabBlobFetcher
+    /// Writes a verified figure into the copy (true if written). Only paths
+    /// the fetcher accepted reach it.
+    public var storeBlob: ((String, [UInt8]) -> Bool)?
+    /// Deletes a figure the host no longer shares from the copy.
+    public var removeBlob: ((String) -> Void)?
+    /// Progress changed (a figure arrived, more were announced).
+    public var onBlobsChanged: () -> Void = {}
+    /// A batch of figures finished arriving (or some were removed): the
+    /// preview compiles once.
+    public var onBlobBatch: () -> Void = {}
+    private var blobsEnabled = false
+    private var blobReserved: Set<String> = []
+    private var blobRemovals = false
+    private var blobTimer: Timer?
+
+    /// SHA-256 (CryptoKit).
+    public static func sha256(_ bytes: [UInt8]) -> [UInt8] { Array(SHA256.hash(data: bytes)) }
+
+    public init(invite: CollabInvite, displayName: String, deviceKind: String = "mac", blobLimits: CollabBlobs.Limits = .init()) {
         self.invite = invite
         self.displayName = displayName
         self.deviceKind = deviceKind
+        blobs = CollabBlobFetcher(limits: blobLimits, hash: CollabGuest.sha256)
+    }
+
+    /// Starts taking the host's figures into the copy (once it exists):
+    /// `reserved` are the folded keys of the text sources it holds, which no
+    /// figure may twin.
+    public func enableBlobs(reserved: Set<String>) {
+        blobsEnabled = true
+        blobReserved = reserved
+        if blobTimer == nil {
+            let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.blobs.tick() else { return }
+                    self.pumpBlobs()
+                }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            blobTimer = t
+        }
+        refreshBlobs()
+    }
+
+    /// The file map's figures changed: take the new manifest, delete what
+    /// is no longer shared, ask for what is missing.
+    private func refreshBlobs() {
+        guard blobsEnabled, let s = session else { return }
+        let gone = blobs.update(announced: s.blobFiles.map { ($0.path, $0.blob) }, reserved: blobReserved)
+        for path in gone { removeBlob?(path) }
+        if !gone.isEmpty { blobRemovals = true }
+        finishBlobBatch()
+        pumpBlobs()
+    }
+
+    private func pumpBlobs() {
+        defer { onBlobsChanged() }
+        guard blobsEnabled, state == .joined, let c = connection else { return }
+        for w in blobs.wants() { c.send(.blobWant(w)) }
+    }
+
+    private func finishBlobBatch() {
+        let done = blobs.finishBatchIfIdle()
+        guard done || (blobRemovals && blobs.isIdle) else { return }
+        blobRemovals = false
+        onBlobBatch()
+    }
+
+    private func receiveBlob(sha256: [UInt8], offset: UInt64, data: [UInt8]) {
+        guard blobsEnabled else { return }
+        switch blobs.receive(sha256: sha256, offset: offset, data: data) {
+        case .ignored:
+            return
+        case .progress, .failed:
+            pumpBlobs()
+        case let .completed(sha, bytes, paths):
+            for path in paths {
+                if storeBlob?(path, bytes) == true { blobs.stored(path, sha256: sha) } else { blobs.storeFailed(path) }
+            }
+            finishBlobBatch()
+            pumpBlobs()
+        }
     }
 
     /// Where to try, in order: loopback when the invite was made on this
@@ -161,6 +250,9 @@ public final class CollabGuest {
             c.send(.syncRequest(s.project.stateVectors))
             for item in outbox { c.send(.update(seq: item.seq, sections: item.sections)) }
             c.send(.awareness(s.localAwareness))
+            // A new connection: the hub forgot the figure ranges asked for.
+            blobs.connectionReset()
+            pumpBlobs()
             if first { onJoined(s, ack) }
         case let .syncRequest(vectors):
             guard let s = session else { return }
@@ -186,14 +278,20 @@ public final class CollabGuest {
                 leaving = true
                 state = .ended(e.message)
                 session?.stopTimers()
+            case CollabBlobs.unavailableCode:
+                guard blobsEnabled, let sha = e.sha256 else { break }
+                blobs.unavailable(sha)
+                pumpBlobs()
             default: break
             }
         case .join:
             c.send(.error(.init(code: "unexpected", message: "join is the guest's")))
         case let .unknown(kind, _):
             c.send(.error(.init(code: "unknown_kind", message: "unknown message kind \(kind)")))
-        case .blobWant, .blobChunk, .previewSubscribe, .previewFrame, .compileReport:
-            break
+        case let .blobChunk(sha, offset, data):
+            receiveBlob(sha256: sha, offset: offset, data: data)
+        case .blobWant, .previewSubscribe, .previewFrame, .compileReport:
+            break // a guest serves nothing
         }
     }
 
@@ -214,6 +312,7 @@ public final class CollabGuest {
         if errors.contains(where: { if case .pendingFull = $0 { return true } else { return false } }) {
             c.send(.syncRequest(s.project.stateVectors))
         }
+        if sections.contains(where: { if case .fileMap = $0 { return true } else { return false } }) { refreshBlobs() }
     }
 
     private func endForRefusal(_ why: String) {

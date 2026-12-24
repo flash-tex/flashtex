@@ -33,6 +33,8 @@ public final class CollabHub {
         /// File-map operations from a guest, all dropped: in P1 only the hub
         /// creates, renames or deletes files.
         case fileOpsDropped(participant: UInt64, count: Int)
+        /// A `blob_want` the hub would not serve (collab-v1 §7.7), and why.
+        case blobRefused(participant: UInt64, reason: String)
     }
 
     /// Caps, as nearby-v1's table.
@@ -91,6 +93,11 @@ public final class CollabHub {
     public var onEvent: (Event) -> Void = { _ in }
     /// How long a new invitation stays valid (tests shorten it).
     public var inviteLifetime: TimeInterval = CollabInvite.lifetime
+    /// Serves the figures the host announces in the file map (collab-v1
+    /// §7.7): only to joined participants, by SHA-256 on its manifest, never
+    /// by a path a guest names. Nil: `blob_want` is ignored, as in P1.
+    public var blobServer: CollabBlobServer?
+    private var blobRetry: Set<ObjectIdentifier> = []
 
     private var listener: NWListener?
     public private(set) var port: UInt16?
@@ -191,6 +198,7 @@ public final class CollabHub {
         if let k = m.link, let link = links[k] {
             link.connection.refuse(code: "removed", message: "The host removed you from the session.")
         }
+        blobServer?.disconnected(participant)
         session.dropPresence(participant)
     }
 
@@ -235,11 +243,13 @@ public final class CollabHub {
         }
         c.onMessage = { [weak self] msg in self?.handle(msg, on: key) }
         c.onClosed = { [weak self] reason in self?.closed(key, reason: reason) }
+        c.onSent = { [weak self] in self?.pumpBlobs(key) }
         c.start()
     }
 
     private func closed(_ key: ObjectIdentifier, reason: String) {
         guard let link = links.removeValue(forKey: key) else { return }
+        if let id = link.member { blobServer?.disconnected(id) }
         if let id = link.member, var m = members[id], m.link == key {
             m.link = nil
             members[id] = m
@@ -282,7 +292,17 @@ public final class CollabHub {
             v.colourIndex = member.colourIndex
             session.receivePresence(v)
             for (k, other) in links where k != key && other.member != nil { other.connection.send(.awareness(v)) }
-        case .ack, .compileReport, .blobWant, .blobChunk, .previewSubscribe, .previewFrame:
+        case let .blobWant(w):
+            guard let server = blobServer else { break } // P1: ignored
+            if let refusal = server.want(id, w) {
+                link.connection.send(.error(.init(code: CollabBlobs.unavailableCode, message: refusal.message,
+                                                  sha256: String(w.sha256.prefix(64)))))
+                onEvent(.blobRefused(participant: id, reason: refusal.message))
+            }
+            pumpBlobs(key)
+        case .blobChunk:
+            break // guests never send figures: dropped unread
+        case .ack, .compileReport, .previewSubscribe, .previewFrame:
             break // not used by P1; harmless
         case .leave:
             link.connection.close(reason: "left")
@@ -403,6 +423,35 @@ public final class CollabHub {
         refuseRefused(errors)
         if errors.contains(where: { if case .pendingFull = $0 { return true } else { return false } }) {
             link.connection.send(.syncRequest(session.project.stateVectors))
+        }
+    }
+
+    /// Sends `key`'s guest the figure chunks it asked for while the
+    /// connection's send queue holds less than `hubSendWindowBytes` (text
+    /// frames in it count too, so they never wait behind more than that),
+    /// paced by the server's rate limit. Called on a want and whenever a
+    /// frame leaves the queue.
+    private func pumpBlobs(_ key: ObjectIdentifier) {
+        guard let server = blobServer, let link = links[key], let id = link.member, members[id]?.removed == false else { return }
+        let c = link.connection
+        while !c.isClosed, c.unsentBytes + server.limits.chunkBytes <= server.limits.hubSendWindowBytes {
+            switch server.next(id) {
+            case let .chunk(sha, offset, data):
+                c.send(.blobChunk(sha256: sha, offset: offset, data: data))
+            case let .unavailable(sha):
+                c.send(.error(.init(code: CollabBlobs.unavailableCode, message: "the figure changed on the host", sha256: sha)))
+            case let .wait(seconds):
+                guard blobRetry.insert(key).inserted else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.blobRetry.remove(key)
+                        self?.pumpBlobs(key)
+                    }
+                }
+                return
+            case .idle:
+                return
+            }
         }
     }
 

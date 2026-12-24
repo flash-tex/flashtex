@@ -13,6 +13,9 @@ final class CollabConnection {
     var onMessage: (CollabMessage) -> Void = { _ in }
     /// Called once, whatever ended the connection.
     var onClosed: (String) -> Void = { _ in }
+    /// A frame left the send queue (`unsentBytes` fell): the hub sends the
+    /// next figure chunk if the queue has room (collab-v1 §7.7).
+    var onSent: () -> Void = {}
     private var buffer: [UInt8] = []
     private(set) var isReady = false
     private(set) var isClosed = false
@@ -120,7 +123,11 @@ final class CollabConnection {
         }
         unsentBytes += bytes.count
         nw.send(content: Data(bytes), completion: .contentProcessed { [weak self] _ in
-            MainActor.assumeIsolated { self?.unsentBytes -= bytes.count }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.unsentBytes -= bytes.count
+                if !self.isClosed { self.onSent() }
+            }
         })
     }
 
