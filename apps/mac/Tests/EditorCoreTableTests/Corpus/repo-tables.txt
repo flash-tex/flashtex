@@ -1,0 +1,537 @@
+%%%%TABLE crates/flashtex-engine/tests/diagnostics/cases/extra-alignment-tab.tex
+\begin{tabular}{ll}
+a & b & c \\
+\end{tabular}
+%%%%TABLE crates/flashtex-engine/tests/diagnostics/cases/overfull-in-table.tex
+\begin{tabular}{p{1cm}}
+Incomprehensibilities \\
+\end{tabular}
+%%%%TABLE crates/flashtex-engine/tests/diagnostics/cases/undefined-cs-in-table.tex
+\begin{tabular}{ll}
+a & b \\
+c & \foo \\
+\end{tabular}
+%%%%TABLE docs/evidence/f12-float-tabular-2026-09-16T1354Z/probes/a-tabinline-10/main.tex
+\begin{tabular}{|l|l|}
+\hline
+Problem & Proposed Fix \\
+\hline
+Duplicate work & A shared task register \\
+Stale information & A single decision log \\
+Bottlenecks & Rotating point-of-contact duty \\
+\hline
+\end{tabular}
+%%%%TABLE docs/evidence/f12-float-tabular-2026-09-16T1354Z/probes/n2-C-10/main.tex
+\begin{tabular}{|l|l|}
+Duplicate work0 & A shared task register \\
+Duplicate work1 & A shared task register \\
+\end{tabular}
+%%%%TABLE docs/evidence/f12-float-tabular-2026-09-16T1354Z/probes/n4-C-10/main.tex
+\begin{tabular}{|l|l|}
+Duplicate work0 & A shared task register \\
+Duplicate work1 & A shared task register \\
+Duplicate work2 & A shared task register \\
+Duplicate work3 & A shared task register \\
+\end{tabular}
+%%%%TABLE docs/evidence/f12-float-tabular-2026-09-16T1354Z/probes/n4b-C-10/main.tex
+\begin{tabular}[b]{|l|l|}
+Duplicate work0 & A shared task register \\
+Duplicate work1 & A shared task register \\
+Duplicate work2 & A shared task register \\
+Duplicate work3 & A shared task register \\
+\end{tabular}
+%%%%TABLE docs/evidence/f12-float-tabular-2026-09-16T1354Z/probes/n4t-C-10/main.tex
+\begin{tabular}[t]{|l|l|}
+Duplicate work0 & A shared task register \\
+Duplicate work1 & A shared task register \\
+Duplicate work2 & A shared task register \\
+Duplicate work3 & A shared task register \\
+\end{tabular}
+%%%%TABLE docs/evidence/f12-float-tabular-2026-09-16T1354Z/probes/n6-C-10/main.tex
+\begin{tabular}{|l|l|}
+Duplicate work0 & A shared task register \\
+Duplicate work1 & A shared task register \\
+Duplicate work2 & A shared task register \\
+Duplicate work3 & A shared task register \\
+Duplicate work4 & A shared task register \\
+Duplicate work5 & A shared task register \\
+\end{tabular}
+%%%%TABLE fixtures/beamer-v3/metropolis/main.tex
+\begin{tabular}{@{} lr @{}}
+    \toprule
+    Fruit & Price \\
+    \midrule
+    Apples & 2.50 \\
+    Pears & 3.10 \\
+    \bottomrule
+  \end{tabular}
+%%%%TABLE fixtures/beamer-v3/warsaw-beaver/main.tex
+\begin{tabular}{lrr}
+    \hline
+    Engine & Pages & Time (ms) \\
+    \hline
+    pdflatex & 12 & 410 \\
+    flashtex & 12 & 4 \\
+    \hline
+  \end{tabular}
+%%%%TABLE fixtures/divergence-probes/min-float-table/main.tex
+\begin{tabular}{lrr}
+\hline
+Method & Time & Error \\
+\hline
+Baseline & 12 & 0.41 \\
+Improved & 7 & 0.09 \\
+\hline
+\end{tabular}
+%%%%TABLE fixtures/divergence-probes/min-tabular/main.tex
+\begin{tabular}{|l|r|r|}
+\hline
+Method & Time & Error \\
+\hline
+Baseline & 12 & 0.41 \\
+Improved & 7 & 0.09 \\
+\hline
+\end{tabular}
+%%%%TABLE fixtures/multipass/float-package-h-and-lists/main.tex
+\begin{tabular}{|l|c|c|}
+    \hline
+    Reagent & Concentration & Volume \\
+    \hline
+    KMnO$_4$ & 0.02\,mol/L & 2\,L \\
+    Oxalic acid & 0.05\,mol/L & 1\,L \\
+    Sulfuric acid & 1\,mol/L & 500\,mL \\
+    \hline
+  \end{tabular}
+%%%%TABLE fixtures/multipass/hyperref-nameref/main.tex
+\begin{tabular}{|c|c|c|c|}
+    \hline
+    Unit & Site & $a$ & $b$ ($^{\circ}$C) \\
+    \hline
+    U01 & A1 & 1.004 & $-0.83$ \\
+    U02 & A2 & 0.998 & $-0.41$ \\
+    U03 & B1 & 1.011 & $+0.22$ \\
+    U04 & B2 & 0.996 & $-1.05$ \\
+    \hline
+  \end{tabular}
+%%%%TABLE fixtures/multipass/longtable-widths/main.tex
+\begin{longtable}{@{}clrrl@{}}
+  \caption{Catalog of reference springs\label{tab:springs}} \\
+  \toprule
+  ID & Material & Length (mm) & $k$ (N/m) & Comment \\
+  \midrule
+  \endfirsthead
+  \caption[]{Catalog of reference springs (continued)} \\
+  \toprule
+  ID & Material & Length (mm) & $k$ (N/m) & Comment \\
+  \midrule
+  \endhead
+  \midrule
+  \multicolumn{5}{r@{}}{\emph{continued on next page}} \\
+  \endfoot
+  \bottomrule
+  \endlastfoot
+  S01 & Steel & 100 & 12.4 & light duty \\
+  S02 & Steel & 150 & 8.1 & light duty \\
+  S03 & Steel & 200 & 5.9 & demonstration set \\
+  S04 & Brass & 100 & 9.7 & non-magnetic \\
+  S05 & Brass & 150 & 6.3 & non-magnetic \\
+  S06 & Brass & 200 & 4.4 & demonstration set \\
+  S07 & Phosphor bronze & 100 & 11.2 & corrosion resistant \\
+  S08 & Phosphor bronze & 150 & 7.5 & corrosion resistant \\
+  S09 & Phosphor bronze & 200 & 5.1 & demonstration set \\
+  S10 & Music wire & 80 & 24.8 & high stiffness \\
+  S11 & Music wire & 120 & 16.2 & high stiffness \\
+  S12 & Music wire & 160 & 11.9 & high stiffness \\
+  S13 & Stainless 302 & 100 & 13.1 & humid environments \\
+  S14 & Stainless 302 & 150 & 8.8 & humid environments \\
+  S15 & Stainless 302 & 200 & 6.2 & demonstration set \\
+  S16 & Beryllium copper & 100 & 10.4 & spark-free \\
+  S17 & Beryllium copper & 150 & 6.9 & spark-free \\
+  S18 & Beryllium copper & 200 & 4.8 & demonstration set \\
+  S19 & Titanium & 100 & 7.8 & lightweight rigs \\
+  S20 & Titanium & 150 & 5.2 & lightweight rigs \\
+  S21 & Titanium & 200 & 3.6 & demonstration set \\
+  S22 & Inconel & 100 & 14.5 & high temperature \\
+  S23 & Inconel & 150 & 9.6 & high temperature \\
+  S24 & Inconel & 200 & 6.8 & demonstration set \\
+  S25 & Elgiloy & 100 & 12.9 & fatigue resistant \\
+  S26 & Elgiloy & 150 & 8.5 & fatigue resistant \\
+  S27 & Elgiloy & 200 & 6.0 & demonstration set \\
+  S28 & Carbon steel & 100 & 15.2 & general purpose \\
+  S29 & Carbon steel & 150 & 10.1 & general purpose \\
+  S30 & Carbon steel & 200 & 7.3 & demonstration set \\
+  S31 & Zinc-plated steel & 100 & 12.1 & general purpose \\
+  S32 & Zinc-plated steel & 150 & 8.0 & general purpose \\
+  S33 & Zinc-plated steel & 200 & 5.7 & demonstration set \\
+  S34 & Hastelloy & 100 & 11.8 & corrosive atmospheres \\
+  S35 & Hastelloy & 150 & 7.9 & corrosive atmospheres \\
+  S36 & Hastelloy & 200 & 5.5 & demonstration set \\
+\end{longtable}
+%%%%TABLE fixtures/multipass/toc-lof-lot-forward-refs/main.tex
+\begin{tabular}{|l|r|r|}
+\hline
+Workload & Files & Time (s) \\
+\hline
+Small & 120 & 1.2 \\
+Medium & 1400 & 4.8 \\
+Large & 12000 & 17.3 \\
+\hline
+\end{tabular}
+%%%%TABLE fixtures/real-world/article-twocolumn/main.tex
+\begin{tabular}{lrrr}
+    \toprule
+    Corpus & Keystrokes & Moved & Rate \\
+    \midrule
+    Homework      & 12\,480 & 41  & 0.33\% \\
+    Lecture notes & 30\,112 & 208 & 0.69\% \\
+    Articles      & 8\,930  & 97  & 1.09\% \\
+    \bottomrule
+  \end{tabular}
+%%%%TABLE fixtures/real-world/beamer-blocks-columns/main.tex
+\begin{tabular}{lrr}
+      \toprule
+      stage & time (ms) & share \\
+      \midrule
+      parse   &  12 &  8\,\% \\
+      shape   &  95 & 63\,\% \\
+      break   &  31 & 21\,\% \\
+      export  &  12 &  8\,\% \\
+      \bottomrule
+    \end{tabular}
+%%%%TABLE fixtures/real-world/conf-paper/main.tex
+\begin{tabular}{@{}llr@{}}
+\toprule
+Parameter & Description & Value \\
+\midrule
+$k$ & Embedding dimension & 16 \\
+$\alpha$ & Decay factor & 0.98 \\
+$W$ & Window length (s) & 30 \\
+$\tau$ & Refresh interval (s) & 5 \\
+\bottomrule
+\end{tabular}
+%%%%TABLE fixtures/real-world/cv/main.tex
+\begin{tabular*}{\textwidth}{@{\extracolsep{\fill}}ll}
+  Languages & Rust, Swift, Python, C, Standard ML \\
+  Tools     & Git, Cargo, Xcode, LLVM, \LaTeX \\
+  Spoken    & English (native), Spanish (conversational) \\
+\end{tabular*}
+%%%%TABLE fixtures/real-world/hw1/HW1.tex
+\begin{array}{ll}
+\text{(a)} & \forall m\,\exists n\; D(m,n),\\[2pt]
+\text{(b)} & \exists n\,\forall m\; D(m,n),\\[2pt]
+\text{(c)} & \forall n\,\exists m\; D(m,n),\\[2pt]
+\text{(d)} & \exists m\,\forall n\; D(m,n).
+\end{array}
+%%%%TABLE fixtures/real-world/hyperref-toc/main.tex
+\begin{tabular}{|l|l|l|}
+    \hline
+    Stage & Input & Output \\
+    \hline
+    Parsing & \texttt{.tex} source & Token stream \\
+    Layout & Token stream & Box tree \\
+    Shaping & Box tree & Glyph runs \\
+    Emission & Glyph runs & PDF bytes \\
+    \hline
+  \end{tabular}
+%%%%TABLE fixtures/real-world/hyperref-toc/main.tex
+\begin{tabular}{|c|l|}
+    \hline
+    Code & Meaning \\
+    \hline
+    0 & Escape character \\
+    1 & Begin group \\
+    2 & End group \\
+    6 & Parameter \\
+    \hline
+  \end{tabular}
+%%%%TABLE fixtures/real-world/lab-report/main.tex
+\begin{tabular}{S[table-format=1.2] S[table-format=2.2] S[table-format=1.3] S[table-format=1.3]}
+    \toprule
+    {$L$ (\si{\metre})} & {$t_{20}$ (\si{\second})} & {$T$ (\si{\second})} & {$T^2$ (\si{\second\squared})} \\
+    \midrule
+    0.20 & 17.92 & 0.896 & 0.803 \\
+    0.40 & 25.36 & 1.268 & 1.608 \\
+    0.60 & 31.05 & 1.553 & 2.410 \\
+    0.80 & 35.88 & 1.794 & 3.218 \\
+    1.00 & 40.11 & 2.006 & 4.024 \\
+    \bottomrule
+  \end{tabular}
+%%%%TABLE fixtures/real-world/lmodern-report/main.tex
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Facility & Baseline & Current & Change \\
+\midrule
+Northgate    & 14.2 & 9.8  & $-31\%$ \\
+Riverside    & 11.5 & 10.9 & $-5\%$  \\
+Fairview     & 16.0 & 10.1 & $-37\%$ \\
+Union Yard   & 12.8 & 12.1 & $-5\%$  \\
+Crestline    & 15.4 & 9.2  & $-40\%$ \\
+\bottomrule
+\end{tabular}
+%%%%TABLE fixtures/real-world/proof-practice-21242/21-242-raw-proof-practice.tex
+\begin{tabular}{@{}rl@{}}\toprule
+1 & Fields, axioms, and abstract vector spaces\\[4pt]
+2 & Span, independence, bases, and dimension\\[4pt]
+3 & Constructing linear maps and representing them by matrices\\[4pt]
+4 & Kernels, images, inverses, and factorizations\\[4pt]
+5 & Gauss--Jordan elimination and rigorous RREF proofs\\[4pt]
+6 & Subspaces, intersections, sums, and projections\\[4pt]
+7 & Rank-nullity, restrictions, compositions, and powers\\[4pt]
+8 & Change of basis, invariants, and adapted bases\\[4pt]
+9 & Mixed proofs: choosing the method yourself\\\bottomrule\end{tabular}
+%%%%TABLE fixtures/real-world/siunitx-tables/main.tex
+\begin{tabular}{l S[table-format=1.3] S[table-format=1.3] S[table-format=1.3]}
+\toprule
+{Batch} & {\qty{25}{\celsius}} & {\qty{75}{\celsius}} & {\qty{125}{\celsius}} \\
+\midrule
+A1 & 0.842 & 0.901 & 0.958 \\
+A2 & 0.831 & 0.889 & 0.947 \\
+B1 & 0.917 & 0.972 & 1.034 \\
+B2 & 0.905 & 0.963 & 1.021 \\
+\bottomrule
+\end{tabular}
+%%%%TABLE fixtures/real-world/siunitx-tables/main.tex
+\begin{tabular}{l ccc ccc ccc}
+\toprule
+& \multicolumn{3}{c}{\qty{25}{\celsius}} & \multicolumn{3}{c}{\qty{75}{\celsius}} & \multicolumn{3}{c}{\qty{125}{\celsius}} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7} \cmidrule(lr){8-10}
+{} & {$n$} & {Mean} & {SD} & {$n$} & {Mean} & {SD} & {$n$} & {Mean} & {SD} \\
+\midrule
+All batches & 4 & 0.874 & 0.041 & 4 & 0.931 & 0.040 & 4 & 0.990 & 0.041 \\
+\bottomrule
+\end{tabular}
+%%%%TABLE fixtures/real-world/siunitx-tables/main.tex
+\begin{tabular}{l S[table-format=3.1] S[table-format=1.2]}
+\toprule
+{Batch} & {Strength (\si{\mega\pascal})} & {Elongation (\si{\percent})} \\
+\midrule
+A1 & 142.3 & 2.11 \\
+A2 & 138.7 & 2.04 \\
+B1 & 156.9 & 1.87 \\
+B2 & 151.2 & 1.92 \\
+\bottomrule
+\end{tabular}
+%%%%TABLE tools/displaylist/unicode-cases/u14-realdoc-system.tex
+\begin{tabular}{ll}
+Script & Font \\ \hline
+Latin & Georgia \\
+Hebrew & Times New Roman: \texthebrew{עברית} \\
+Arabic & Times New Roman: \textarabic{عربي} \\
+Chinese & Songti SC: 中文 \\
+\end{tabular}
+%%%%TABLE tools/package-smoke/array.tex
+\begin{tabular}{>{\bfseries}l m{5cm}}
+Name & Description \\
+\hline
+Ada & Wrote notes on the analytical engine \\
+Grace & Built an early compiler \\
+\end{tabular}
+%%%%TABLE tools/package-smoke/arydshln.tex
+\begin{tabular}{|l:c:r|}
+\hline
+left & center & right \\
+\hdashline
+one & two & three \\
+\hdashline
+four & five & six \\
+\hline
+\end{tabular}
+%%%%TABLE tools/package-smoke/bigdelim.tex
+\begin{tabular}{cl}
+\ldelim\{{3}{*}[left brace] & first row \\
+& second row \\
+& third row \\
+\end{tabular}
+%%%%TABLE tools/package-smoke/bigstrut.tex
+\begin{tabular}{|l|}
+\hline
+Row with a top strut\bigstrut[t]\\
+\hline
+Row with a bottom strut\bigstrut[b]\\
+\hline
+\end{tabular}
+%%%%TABLE tools/package-smoke/booktabs.tex
+\begin{tabular}{lcc}
+\toprule
+Animal & Legs & Wings \\
+\midrule
+Cat & 4 & 0 \\
+Bee & 6 & 2 \\
+\cmidrule{2-3}
+Spider & 8 & 0 \\
+\bottomrule
+\end{tabular}
+%%%%TABLE tools/package-smoke/caption.tex
+\begin{tabular}{cc}
+a & b \\
+\end{tabular}
+%%%%TABLE tools/package-smoke/colortbl.tex
+\begin{tabular}{|l|c|}
+\hline
+\rowcolor{gray!25} Name & Score \\
+\hline
+Ann & 91 \\
+\rowcolor{yellow!30} Bob & 87 \\
+\hline
+\end{tabular}
+%%%%TABLE tools/package-smoke/dcolumn.tex
+\begin{tabular}{|d{-1}|d{2}|}
+\hline
+12.3 & 4.56 \\
+123.45 & 78.9 \\
+\hline
+\end{tabular}
+%%%%TABLE tools/package-smoke/delarray.tex
+\begin{array}[c]({rcl})
+x + y & = & 7 \\
+x - y & = & 1
+\end{array}
+%%%%TABLE tools/package-smoke/diagbox.tex
+\begin{tabular}{|l|c|}
+\hline
+\diagbox{Row}{Col} & A \\
+\hline
+B & C \\
+\hline
+\end{tabular}
+%%%%TABLE tools/package-smoke/footnote.tex
+\begin{tabular}{ll}
+Apple & red\footnote{A table footnote.} \\
+Pear & green\footnote{Another table footnote.} \\
+\end{tabular}
+%%%%TABLE tools/package-smoke/hhline.tex
+\begin{tabular}{|c|c|c|}\hline
+a & b & c \\\hhline{|=|=|=|}
+1 & 2 & 3 \\\hhline{|-|-|-|}
+4 & 5 & 6 \\\hline
+\end{tabular}
+%%%%TABLE tools/package-smoke/longtable.tex
+\begin{longtable}{ll}
+\caption{A long table} \\
+\hline
+Item & Value \\
+\hline
+\endfirsthead
+Apples & 12 \\
+Pears & 7 \\
+Plums & 9 \\
+\hline
+\end{longtable}
+%%%%TABLE tools/package-smoke/lscape-smoke.tex
+\begin{tabular}{|c|c|c|c|c|c|}
+\hline
+A & B & C & D & E & F \\
+\hline
+1 & 2 & 3 & 4 & 5 & 6 \\
+\hline
+\end{tabular}
+%%%%TABLE tools/package-smoke/makecell.tex
+\begin{tabular}{|c|c|}
+\hline
+\makecell{First line \\ Second line} & \makecell[r]{Right \\ aligned} \\
+\hline
+\thead{Name} & \thead{Value} \\
+\hline
+\end{tabular}
+%%%%TABLE tools/package-smoke/mathdots-smoke.tex
+\begin{array}{ccc}
+a_{11} & \cdots & a_{1n} \\
+\vdots & \ddots & \vdots \\
+a_{n1} & \cdots & a_{nn}
+\end{array}
+%%%%TABLE tools/package-smoke/multirow.tex
+\begin{tabular}{|c|c|c|}
+\hline
+\multirow{2}{*}{Shared} & Top left & Top right \\
+& Bottom left & Bottom right \\
+\hline
+Plain row & spans & once \\
+\hline
+\end{tabular}
+%%%%TABLE tools/package-smoke/pbox.tex
+\begin{tabular}{ll}
+\pbox{\textwidth}{First line \\ second line} & right side \\
+left side & \pbox[t]{\textwidth}{Top aligned \\ text here} \\
+\end{tabular}
+%%%%TABLE tools/package-smoke/pdflscape.tex
+\begin{tabular}{cccc}
+a1 & b1 & c1 & d1 \\
+a2 & b2 & c2 & d2 \\
+\end{tabular}
+%%%%TABLE tools/package-smoke/tablefootnote.tex
+\begin{tabular}{ll}
+Apple\tablefootnote{A round fruit.} & Red \\
+Stone\tablefootnote{A hard mineral.} & Gray \\
+\end{tabular}
+%%%%TABLE tools/package-smoke/tabls.tex
+\begin{tabular}{ll}
+\hline
+Apple & red \\
+\cline{1-2}
+Pear & green \\
+\hline
+\end{tabular}
+%%%%TABLE tools/package-smoke/tabularx.tex
+\begin{tabularx}{\linewidth}{lXr}
+Left & This middle column stretches to fill the line width. & Right \\
+One & Two with more words to show wrapping. & Three \\
+\end{tabularx}
+%%%%TABLE tools/package-smoke/tabulary.tex
+\begin{tabulary}{\linewidth}{|L|C|R|}
+\hline
+Left aligned text & Centered & Right \\
+\hline
+A longer paragraph cell & mid & end \\
+\hline
+\end{tabulary}
+%%%%TABLE tools/package-smoke/threeparttable.tex
+\begin{tabular}{cc}
+\hline
+Trial & Value \\
+\hline
+A\tnote{a} & 3.1 \\
+B & 2.7 \\
+\hline
+\end{tabular}
+%%%%TABLE tools/unicode-m3/cases/u13-realdoc-paper.tex
+\begin{tabular}{llr}
+\toprule
+Script & Font & Sample \\
+\midrule
+Latin   & TeX Gyre Pagella & Ågård \\
+Greek   & Libertinus Serif & \textgreek{λόγος} \\
+Hebrew  & David CLM        & \texthebrew{עברית} \\
+Arabic  & Amiri            & \textarabic{عربي} \\
+Chinese & Fandol Song      & 中文 \\
+Code    & JetBrains Mono   & \texttt{a->b} \\
+\bottomrule
+\end{tabular}
+%%%%TABLE tools/xetex-corpus/docs/f03-fontspec-libertinus/main.tex
+\begin{tabular}{lrr}\toprule
+Item & Count & Price\\\midrule
+Apples & 12 & 3.40\\
+Pears & 7 & 2.10\\\bottomrule
+\end{tabular}
+%%%%TABLE tools/xetex-corpus/docs/t01-report-typography/main.tex
+\begin{tabular}{l S[table-format=3.2] S[table-format=1.2]}\toprule
+Sample & {Length (\si{\milli\metre})} & {Error}\\\midrule
+A & 123.45 & 0.05\\ B & 98.70 & 0.10\\ C & 101.00 & 0.02\\\bottomrule
+\end{tabular}
+%%%%TABLE tools/xetex-corpus/docs/t02-thesis-system-times/main.tex
+\begin{tabular}{|c|c|}\hline a & b\\\hline 1 & 2\\\hline\end{tabular}
+%%%%TABLE tools/xetex-lockstep/latex-cases/l005-multipage.tex
+\begin{tabular}{lrr}
+\toprule
+Item & Count & Share \\
+\midrule
+Office & 12 & 0.4 \\
+Efficient & 3 & 0.1 \\
+Affluent & 15 & 0.5 \\
+\bottomrule
+\end{tabular}
+%%%%TABLE tools/xetex-lockstep/latex-cases/l007-unicode-math-lm.tex
+\begin{array}{ll} x & x\ge 0 \\ -x & x<0 \end{array}
+%%%%TABLE tools/xetex-pdfparity/vf-cases/v03-mathptmx-ot1.tex
+\begin{array}{cc} a & b\\ c & d\end{array}
+%%%%TABLE tools/xetex-pdfparity/vf-cases/v10-mathptmx-mathpage.tex
+\begin{array}{ll} \displaystyle\frac{\partial u}{\partial t}=\Delta u & \mbox{in } \Omega\times(0,T),\\[2mm] u=0 & \mbox{on } \partial\Omega\times(0,T), \end{array}
