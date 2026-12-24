@@ -763,6 +763,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌘. | Stop compile: ends a compile that runs too long |
 | ⌘⇧E | Export PDF… — the app's one export route: the PDF pdflatex would write for the editor's text, from the engine's export run. Progress and Cancel in the status bar; the file is written atomically, and a file changed on disk since you chose it is kept |
 | ⌘P | Print… (the same bytes Export PDF… writes; system print panel; page size follows the PDF) |
+| ⌃⌘P | Present (View): the PDF as slides on a full screen, the speaker's window (current and next slide, the slide's `\note`s, a clock) on the other display or with S (`Presentation.swift`) |
 | File > Print Source… | Print Source… (editor text with line numbers, monospaced, from a copy so the live editor is untouched) |
 | ⌘⌥P | Pin insertion point at caret (capture destination anchor) |
 | Edit > Open Capture Proposal… | Open capture proposal… file (review sheet; ⏎ approves, inserts one undoable edit; no shortcut since ⌘⇧I moved to the Captures inspector) |
@@ -821,6 +822,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌃⌘B | Edit table… (the `tabular`/`tabularx`/`array`/`longtable`… around the caret as a grid: cells, rows, columns, alignment, rules, pasted spreadsheet text; Apply is one undo step and changes only what you changed; with no table at the caret, inserts a new one) |
 | ⌃⌘T | Expand abbreviation or edit structure… (TeXpand: the grid editor inside a matrix/tabular/cases/align, the abbreviation prompt elsewhere; wraps a selection) |
 | ⌘⇧R | Rename symbol: the `\label` key or user command under the caret across the open documents (Plan → Apply; one undoable edit per document); on a citation key, the `.bib` entry and every `\cite`-family use across the project's files |
+| ⌃⌘C | Add citation… (Editor menu, command palette; `AddCitation.swift`, rules in FlashTeXEditorCore's `CitationLookup`/`CitationAdd`): the sheet is prefilled from the clipboard when it holds a DOI (`10.1145/…`, `doi:…`, a doi.org or publisher link), an arXiv id or link (`arXiv:2101.00001v2`, `/abs/…`, `/pdf/…`, `hep-th/9901001`) or a BibTeX entry; ordinary Paste is unchanged. Look Up sends only the identifier over HTTPS (doi.org content negotiation, or export.arxiv.org's API; a pasted entry is read locally) and shows the cleaned entry with an editable key (`knuth1984literate`, or the project's own key style) and the `.bib` it goes to; Add appends it there (one undoable edit if open, else rewritten only if unchanged) and puts `\cite{key}` at the caret, or only the key inside a cite command's braces. A work already in the project (same DOI or arXiv id) is cited with its existing key |
 | ⌘⇧] / ⌘⇧[ | Next / previous diagnostic (refused if its span was edited since the compile) |
 | ⌘⌥] / ⌘⌥[ | Next / previous occurrence within the diagnostics panel's selected group (wrapping; the row reads "k of n") |
 | ⌘⌥C | Copy diagnostics as text (`path:line: error/warning: message` lines for the selected row, all when none; ⌘C while the list has the keyboard) |

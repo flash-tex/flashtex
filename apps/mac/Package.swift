@@ -118,6 +118,11 @@ let package = Package(
             dependencies: ["FlashTeXEditorCore"],
             exclude: ["Corpus"]
         ),
+        // View > Present's rules (SlideShow, SlideNotes), headless.
+        .testTarget(
+            name: "EditorCoreSlidesTests",
+            dependencies: ["FlashTeXEditorCore"]
+        ),
         // TeXpand (docs/texpand/): the abbreviation engine in
         // FlashTeXEditorCore, tested headlessly -- no app, no window, no
         // AppKit.

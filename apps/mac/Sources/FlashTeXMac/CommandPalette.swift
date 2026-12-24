@@ -106,6 +106,7 @@ enum CommandPaletteModel {
         case .stopCompile: model.engineV3.stopCompile()
         case .exportPDF: model.exportPDF()
         case .printDocument: model.printDocument()
+        case .present: Presentation.shared.present(model)
         case .printSource: model.printSource()
         case .pinInsertionPoint: model.pinAnchorAtCaret()
         case .openCaptureProposal: model.openProposalPanel()
@@ -147,6 +148,7 @@ enum CommandPaletteModel {
         case .editTable: model.presentTableEditor() // EditorTableEditor.swift
         case .texpandCommand: TeXpandCommandAction.run() // TeXpandPrompt.swift
         case .renameSymbol: model.presentRenameSymbol()
+        case .addCitation: model.addCitation.present() // AddCitation.swift
         case .fold: EditorFoldAction.fold()
         case .unfold: EditorFoldAction.unfold()
         case .foldAll: EditorFoldAction.foldAll()
