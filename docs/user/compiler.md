@@ -17,6 +17,7 @@ flashtex lsp                            # a language server: FlashTeX in VS Code
 flashtex diff old.tex new.tex [-o d.pdf] # what changed, marked on the new PDF; exit 0 same, 1 different
 flashtex diff --git HEAD~3 [main.tex]   # a revision against the working tree, the repository untouched
 flashtex web main.tex                   # the paper as one web page, main.html
+flashtex count [main.tex]               # how many words, by section; no TeX needed
 flashtex fmt [main.tex|dir] [--check]   # indent and tidy the source, without changing the PDF
 flashtex build main.tex --no-progress   # no progress line (also: --progress, -q/--quiet)
 flashtex licenses                       # the licences and the engine's GPL source offer
@@ -68,6 +69,8 @@ subcommands, its `--font-dir`, `--v2`, `--timing` and `--strict` flags, its
   it; see [Packing a paper for submission](#packing-a-paper-for-submission).
 - `proofread` lists what to look at before a paper goes out that TeX does
   not say; see [Proofreading a paper](#proofreading-a-paper).
+- `count` counts the words, by section; see
+  [Counting words](#counting-words).
 - `fmt` indents and tidies `.tex` files in place; see
   [Formatting the source](#formatting-the-source).
 - `licenses` prints this program's licence, the hosts' licences and where
@@ -81,7 +84,8 @@ The target is a `.tex` file, a directory (its one file with
 Exit status: 0 on success, 1 on a TeX error or when no PDF was written, 2
 for a usage error. `diff` follows diff(1) instead: 0 when the versions are
 the same, 1 when they differ, 2 for trouble; `fmt --check` and `proofread`
-likewise: 1 when a file would change, or when something was found.
+likewise: 1 when a file would change, or when something was found; `count`
+gives 1 when there are more words than `--limit`.
 
 ### A live preview in the browser
 
@@ -182,7 +186,7 @@ also gives:
   off; citations made by biblatex have none;
 - **go to definition**, **find references** and **rename** for labels and
   citation keys, across all files of the document;
-- an **outline** of sections, figures, tables and slides, and **folding** of
+- an **outline** of sections, with each one's words, figures, tables and slides, and **folding** of
   the preamble, sections, environments and long comments;
 - **links** from the names of files (chapters, pictures, bibliographies, your
   own packages) to the files;
@@ -513,6 +517,54 @@ prove there is nothing left; spelling and grammar are not looked at.
 reads some files' unsaved text, as `diff` does, and `--progress` prints
 `flashtex: proofread: typesetting` and `flashtex: proofread: reading` on
 stderr.
+
+### Counting words
+
+```sh
+flashtex count                      # the paper in this folder
+flashtex count main.tex --limit 8000 --without tables,captions,appendix
+```
+
+```text
+21  words
+11    in the text
+ 2    in tables
+ 4    in headings
+ 2    in captions
+ 2    in footnotes
+ 3  in the abstract (of these)
+ 5  in the appendix (of these)
+ 1  formula
+
+ 9  First
+ 5    Inside
+ 4  Second
+ 5  Proofs
+```
+
+The sources are read and nothing is typeset, so no TeX is needed. Files that
+the paper reads with `\input`, `\include`, `\subfile`, `\import` and
+`\subimport` are counted where they stand; one that is not found is named on
+stderr. A section's number has those of its subsections in it.
+
+What prints as prose counts. These do not: the preamble, with its `\title`;
+comments; formulas, which are counted by themselves; listings and `\verb`; TikZ
+drawings; the bibliography; and what a command only sets, such as `\label`,
+`\vspace` or the columns of a table. What your own commands are given counts
+once, whatever they do with it. `don't`, `well-known`, `3.14` and `G\"odel` are
+one word each, and every Chinese, Japanese or Korean character is one, as
+texcount has it. (texcount leaves tables out unless told otherwise; here they
+count, and `--without tables` leaves them out.)
+
+`--without` leaves out any of `tables`, `headings`, `captions`, `footnotes`,
+`abstract` and `appendix` (all that is after `\appendix`). With `--limit N` the exit
+status is 1 when there are more words than that. `-q` prints the one number,
+and `--json` one object: `words`, `text`, `tables`, `headings`, `captions`, `footnotes`,
+`formulas`, `displayed`, `abstract`, `appendix`, `sections` (each with its
+`title`, `level`, `file`, `line` and `words`) and `files`.
+
+In an editor, [the language server](#in-your-editor) shows each section's
+words in the outline.
 
 ### Formatting the source
 
