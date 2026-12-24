@@ -968,7 +968,10 @@ fn classify_warning(d: &mut Diag) {
     let r = rest.trim_end_matches('.');
     let code = if r.starts_with("Reference `") && r.contains("undefined") {
         "undefined-reference".to_string()
-    } else if r.starts_with("Citation `") && r.contains("undefined") {
+    } else if (r.starts_with("Citation `") || r.starts_with("Citation '"))
+        && r.contains("undefined")
+    {
+        // (biblatex writes 'a' for LaTeX's `a')
         "undefined-citation".to_string()
     } else if r.starts_with("Label `") && r.contains("multiply defined") {
         "multiply-defined-label".to_string()
@@ -1152,6 +1155,18 @@ mod tests {
         };
         classify_warning(&mut d);
         assert_eq!(d.code, "latex/undefined-reference");
+        // LaTeX's own quotation marks, and biblatex's
+        for message in [
+            "LaTeX Warning: Citation `a' on page 1 undefined on input line 5.",
+            "LaTeX Warning: Citation 'a' on page 1 undefined on input line 5.",
+        ] {
+            let mut d = Diag {
+                message: message.into(),
+                ..Diag::default()
+            };
+            classify_warning(&mut d);
+            assert_eq!(d.code, "latex/undefined-citation");
+        }
         let mut d = Diag {
             message: "LaTeX Font Warning: Font shape `OT1/cmr/zz/n' undefined".into(),
             ..Diag::default()

@@ -113,6 +113,23 @@ final class EngineV3DiagPresentTests: XCTestCase {
         XCTAssertTrue(fixed(r[1], texts)["main.tex"]!.contains("\\cite{knuth1984,lamport}"))
     }
 
+    /// natbib reports it under its own name, with a summary of its own, and
+    /// biblatex between other quotation marks.
+    func testUndefinedCitationsOfNatbibAndBiblatex() throws {
+        let text = "\\documentclass{article}\n\\begin{document}\nSee \\citep{knuth84}.\n\\end{document}\n"
+        let texts = ["main.tex": text, "refs.bib": "@book{knuth1984, title={The TeXbook}}\n"]
+        let natbib = try diag(#""severity":"warning","code":"package/natbib/undefined-citation","origin":"package","message":"Package natbib Warning: Citation `knuth84' on page 1 undefined on input line 3.","file":"/tmp/copy/src/main.tex","line":3,"range":[4,19]"#)
+        let summary = try diag(#""severity":"warning","code":"package/natbib/there-were-undefined-citations","origin":"package","message":"Package natbib Warning: There were undefined citations.","file":"/tmp/copy/src/main.tex","line":4"#)
+        let biblatex = try diag(#""severity":"warning","code":"latex/undefined-citation","origin":"latex","message":"LaTeX Warning: Citation 'knuth84' on page 1 undefined on input line 3.","file":"/tmp/copy/src/main.tex","line":3,"range":[4,19]"#)
+        for diags in [[natbib, summary], [biblatex]] {
+            let r = rows(diags, texts)
+            XCTAssertEqual(r.count, 1, r.map(\.message).description)
+            XCTAssertEqual(r[0].help?.message, "did you mean knuth1984?")
+            XCTAssertTrue(fixed(r[0], texts)["main.tex"]!.contains("\\citep{knuth1984}"))
+            XCTAssertTrue(r[0].notes?.first?.hasPrefix("No bibliography entry has the key knuth84,") ?? false, "\(r[0].notes ?? [])")
+        }
+    }
+
     /// multiply-defined-label: LaTeX reports it while reading the .aux; the
     /// row goes to the second \label, the first is a secondary label.
     func testADuplicateLabelPointsAtBothLabels() throws {
