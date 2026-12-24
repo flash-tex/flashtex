@@ -21,7 +21,7 @@
 
 mod fixes;
 mod folds;
-mod index;
+pub(crate) mod index;
 pub(crate) mod mirror;
 mod rpc;
 mod text;
