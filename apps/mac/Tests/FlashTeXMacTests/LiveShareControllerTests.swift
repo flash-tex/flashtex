@@ -140,6 +140,7 @@ final class LiveShareControllerTests: XCTestCase {
         try await waitUntil("figures") { self.contents(root, "plots/a.pdf") == self.figure(200_000, seed: 1) && self.contents(root, "figure.png") != nil }
         XCTAssertNil(contents(root, "main.pdf"), "the document's own output is not a figure")
         XCTAssertEqual(host.liveShare.figureStatus, "Sharing 2 figures.")
+        XCTAssertEqual(host.liveShare.figuresShared.count, 2, "named in the panel")
         XCTAssertEqual(host.liveShare.figuresLeftOut, [])
         try await waitUntil("batch") { guest.liveShare.figureBatches == 1 }
         XCTAssertNil(guest.liveShare.figureStatus, "nothing left to receive")

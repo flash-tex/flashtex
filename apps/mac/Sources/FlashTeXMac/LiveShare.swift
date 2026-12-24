@@ -101,6 +101,9 @@ final class LiveShareController {
     /// guest: "Receiving figures: 3 of 12" while they arrive. Nil when
     /// there is nothing to say.
     private(set) var figureStatus: String?
+    /// The host's figures that guests get, used by the document or not: the
+    /// panel lists them, so a private PDF in the folder is seen.
+    private(set) var figuresShared: [String] = []
     /// The host's figures left out by the caps (each with why), shown in
     /// the session panel.
     private(set) var figuresLeftOut: [String] = []
@@ -306,6 +309,8 @@ final class LiveShareController {
             figuresLeftOut = leftOut
             if !leftOut.isEmpty { FlashTeXLog.write("liveshare: figures not shared: \(leftOut.joined(separator: "; "))") }
         }
+        let shared = served.map(\.path)
+        if shared != figuresShared { figuresShared = shared }
         let status = served.isEmpty ? nil : "Sharing \(served.count) figure\(served.count == 1 ? "" : "s")."
         if status != figureStatus { figureStatus = status }
         if figureScanAgain {
@@ -599,6 +604,7 @@ final class LiveShareController {
         figureScanInFlight = false
         figureScanAgain = false
         figureStatus = nil
+        figuresShared = []
         figuresLeftOut = []
         if !keepPhase { phase = .idle }
         canEdit = true

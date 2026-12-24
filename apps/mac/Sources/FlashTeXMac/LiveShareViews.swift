@@ -124,25 +124,40 @@ private struct FiguresBlock: View {
     var body: some View {
         let ls = model.liveShare
         VStack(alignment: .leading, spacing: DS.Space.xs) {
-            if let status = ls.figureStatus {
+            if ls.isHost, !ls.figuresShared.isEmpty {
+                // Every figure in the folder goes to guests: name them.
+                FileList(title: ls.figureStatus ?? "", lines: ls.figuresShared, id: "liveshare.figures")
+            } else if let status = ls.figureStatus {
                 Text(status).font(.callout).foregroundStyle(.secondary)
                     .accessibilityIdentifier("liveshare.figures")
             }
             if ls.isHost, !ls.figuresLeftOut.isEmpty {
-                DisclosureGroup("Figures not shared (\(ls.figuresLeftOut.count))") {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(ls.figuresLeftOut.prefix(50).enumerated()), id: \.offset) { _, line in
-                            Text(line).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        if ls.figuresLeftOut.count > 50 {
-                            Text("and \(ls.figuresLeftOut.count - 50) more").font(.caption).foregroundStyle(.secondary)
-                        }
+                FileList(title: "Figures not shared (\(ls.figuresLeftOut.count))", lines: ls.figuresLeftOut,
+                         id: "liveshare.figuresLeftOut")
+            }
+        }
+    }
+
+    /// A closed list of files, at most 50 of them.
+    private struct FileList: View {
+        let title: String
+        let lines: [String]
+        let id: String
+
+        var body: some View {
+            DisclosureGroup(title) {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(lines.prefix(50).enumerated()), id: \.offset) { _, line in
+                        Text(line).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if lines.count > 50 {
+                        Text("and \(lines.count - 50) more").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                .font(.callout)
-                .accessibilityIdentifier("liveshare.figuresLeftOut")
             }
+            .font(.callout)
+            .accessibilityIdentifier(id)
         }
     }
 }

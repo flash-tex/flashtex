@@ -737,7 +737,9 @@ preview; a guest works in a copy of the project under Application Support.
 
 The host's figures (PDF, PNG, JPEG, JBIG2 and MetaPost `.mps` files in the
 project folder) go to every guest, and again whenever the host changes,
-adds or removes one. The guest's session panel shows **Receiving figures: 3
+adds or removes one. All of them go, used by the document or not: the
+host's panel names them under **Sharing 12 figures**, so move a private PDF
+out of the folder before you start. The guest's session panel shows **Receiving figures: 3
 of 12** while they arrive, and its preview compiles once when a batch is
 complete. Guests never send files to the host. Not shared: EPS and SVG
 (converting them needs shell escape, which is off in sessions), dotfiles,
