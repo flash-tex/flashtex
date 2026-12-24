@@ -123,6 +123,15 @@ let package = Package(
             name: "EditorCoreSlidesTests",
             dependencies: ["FlashTeXEditorCore"]
         ),
+        // File > Compare With…'s rules (VersionCompare): the Git and
+        // `flashtex diff` command lines, the overlay list, reading their
+        // output; a hostile repository read with real Git where it is
+        // installed, and the command line end to end with
+        // FLASHTEX_COMPARE_CLI. Headless.
+        .testTarget(
+            name: "EditorCoreCompareTests",
+            dependencies: ["FlashTeXEditorCore"]
+        ),
         // TeXpand (docs/texpand/): the abbreviation engine in
         // FlashTeXEditorCore, tested headlessly -- no app, no window, no
         // AppKit.
