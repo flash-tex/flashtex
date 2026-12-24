@@ -159,6 +159,17 @@ final class VersionHistorySheetTests: XCTestCase {
         state.close()
     }
 
+    /// A replace in a file that is not open cannot be undone: its text from
+    /// before is a version.
+    func testARewriteOfAClosedFileKeepsItsTextFromBefore() async throws {
+        let m = try paper(["main.tex": main, "part.tex": "A part.\n"])
+        let plan = try XCTUnwrap(ProjectSearch.FileEdits.make(path: "part.tex", text: "A part.\n", edits: [.init(location: 0, length: 1, text: "The")]))
+        let outcome = await m.applyProjectEdits([plan])
+        XCTAssertEqual(outcome.onDisk, ["part.tex"])
+        let versions = await kept(m, "part.tex")
+        XCTAssertEqual(versions, ["The part.\n", "A part.\n"])
+    }
+
     func testAnUnsavedDocumentHasNoHistory() {
         let m = ShellModel()
         XCTAssertNil(m.historyURL)

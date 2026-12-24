@@ -290,7 +290,8 @@ without leaving the app, or open an existing `.tex` file.
   group, `$&` (or `$0`) the whole match and `$$` a dollar sign; a backslash
   is always literal, so `\textit{$1}` means what it says. Open documents get
   one undoable edit each (⌘Z in that document undoes the whole replace);
-  files that are not open are rewritten on disk, which ⌘Z cannot undo. A file
+  files that are not open are rewritten on disk, which ⌘Z cannot undo: open
+  one and use *File › Version History…*, which has its text from before. A file
   that changed since the search — edited in the meantime, or on disk — is
   skipped and named, never overwritten; run the search again. In a Live Share
   session, files that are not open open as tabs so the change reaches the
@@ -940,7 +941,8 @@ as you type it; the caret is a block outside insert mode.
 
 - Durable (ledger) undo history: it needed the preview-controller helper,
   which the app no longer runs. ⌘Z undoes within a session only, and a
-  Find in Project replace in files that were not open has no undo.
+  Find in Project replace in files that were not open is undone from
+  *File › Version History…*, a file at a time.
 - Notarization: the app is ad-hoc signed, hence the right-click › Open step on
   first launch of a browser download.
 - Capture-conversion providers other than xAI (the provider seam is documented
