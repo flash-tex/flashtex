@@ -32,9 +32,8 @@ mod archive;
 pub(crate) mod strip;
 
 use crate::diff::overlay;
-use crate::{compile, is_error, line_of, progress, rerun_warned, Opts, Project, Session, WorkDir};
+use crate::{is_error, line_of, progress, rerun_warned, Opts, Project, Session, WorkDir};
 use archive::{Entry, Format};
-use flashtex_display_list::client::CompileRequest;
 use flashtex_display_list::diag::Diag;
 use flashtex_display_list::json::Json;
 use flashtex_pdf::reader::PdfFile;
@@ -432,26 +431,20 @@ pub(crate) fn typeset(
     out: &Path,
     tools: bool,
 ) -> Result<Typeset, String> {
-    let req = |s: &mut Session, export: bool| -> CompileRequest {
-        let mut r = s.request(tools, export);
-        r.root = root.to_string_lossy().into_owned();
-        r.main = main.into();
-        r.output_dir = Some(out.to_string_lossy().into_owned());
-        r.recorder = export;
-        r
-    };
-    let r = req(s, false);
-    let first = compile(&mut s.client, &r, p, None)?;
-    let r = req(s, true);
-    let export = compile(&mut s.client, &r, p, None)?;
-    let errors: Vec<String> = first
+    let mut r = s.request(tools, false);
+    r.root = root.to_string_lossy().into_owned();
+    r.main = main.into();
+    r.output_dir = Some(out.to_string_lossy().into_owned());
+    r.recorder = true; // (an export's)
+    let export = s.typeset(r, p)?;
+    let errors: Vec<String> = export
         .diags
         .iter()
         .filter(|d| is_error(d))
         .map(|d| line_of(d, root))
         .collect();
-    let mut warnings = first.tool_failures;
-    warnings.extend(first.tool_notes);
+    let mut warnings = export.tool_failures;
+    warnings.extend(export.tool_notes);
     if rerun_warned(export.log.as_deref()) {
         warnings.push(
             "LaTeX asks for another run (\"Rerun\" in the log); cross-references may be off".into(),
@@ -478,7 +471,7 @@ pub(crate) fn typeset(
         pages,
         errors,
         warnings,
-        diags: first.diags,
+        diags: export.diags,
         file,
         fls: Fls::parse(&fls),
         out: log.parent().unwrap_or(out).to_path_buf(),
@@ -525,13 +518,7 @@ fn pack(o: &PackOpts, p: &Progress) -> Result<(), String> {
     }
     o.stage("typesetting");
     let mut s = Session::open(&build, false, p)?;
-    let has_recorder = s
-        .client
-        .hello
-        .get("capabilities")
-        .and_then(Json::as_array)
-        .is_some_and(|c| c.iter().any(|c| c.as_str() == Some("recorder")));
-    if !has_recorder {
+    if !s.host_takes("recorder") {
         return Err(
             "the engine host is older than this program and cannot list the files a paper reads"
                 .into(),

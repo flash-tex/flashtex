@@ -145,11 +145,14 @@ Medians. The factors in brackets are against pdflatex for one pass, and against 
 The engine is faster than pdflatex on every document, by 1.2× to 3.3× per pass, and its latexmk
 build is faster on 10 of the 11.
 
-**Known issue: `flashtex build` is slower than latexmk on a cold build of anything over about
-100 pages.** It is 0.34× on plain-1000 and 0.61× on *Infinite Descent*. It runs the live preview's
-resident compile, which keeps checkpoints, before the export compile; a one-shot build does not need
-those checkpoints. The lane CLI-COLD is fixing it. On both books it also exits 1 with
-"makeindex: errors" (marked †), although the PDF it writes is pdflatex's.
+**The `flashtex build` column is from before 2026-12-24.** It ran the live preview's resident
+compile, which keeps checkpoints, before the export compile, so it was slower than latexmk on a cold
+build of anything over about 100 pages: 0.34× on plain-1000, 0.61× on *Infinite Descent*. It now makes
+latexmk's passes with the engine alone, each writing the PDF, so its time should be near the
+"latexmk with the engine" column. These documents have not been measured again. On a Linux machine
+(x86-64, 4 cores), a 500-page book of three passes went from 13.0 s to 6.8 s (latexmk with pdfTeX:
+6.7 s), and the peak memory from 287 to 85 MB. On both books in the table, the older `flashtex build`
+also exits 1 with "makeindex: errors" (marked †), although the PDF it writes is pdflatex's.
 
 **Overleaf** was not measured: it needs an account and compiles remotely. Overleaf runs pdflatex
 through latexmk, so a full Overleaf compile takes at least the latexmk time above, plus upload and

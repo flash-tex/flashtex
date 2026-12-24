@@ -161,6 +161,8 @@ length 0, is a corrupt stream: the reader stops (§7).
   `0x17`, 2026-12-22): the IMAGE_STATE flag and IMAGE_LINE_STATE (§4.7,
   §5.2), for a client that accepts them; others never receive `0x17`, and
   get an IMAGE_STATE stream INCOMPLETE. No minor number.
+- **`settled-export`** (2026-12-24): COMPILE's `settle` (§6.3), a whole
+  build without the resident engine.
 - **`progress-v1`** (2026-10-03): the `PROGRESS` heartbeat (§6.8),
   capability-gated like `diag-v1`, so it needs no minor number: a client
   that does not accept it sees nothing new.
@@ -1177,7 +1179,7 @@ The host answers with its own `HELLO`, or with `ERROR` `{"code":
  "engine": "pdfTeX 3.141592653-2.6-1.40.29 (FlashTeX engine)",
  "capabilities": ["compile", "cancel", "diagnostics", "font-programs", "font-formats", "have-fonts",
                   "resident", "incremental", "buffers", "edits", "viewport",
-                  "pages-status", "export", "recorder", "external-tools", "exact-geometry", "halt-on-error", "includeonly", "diag-v1"],
+                  "pages-status", "export", "recorder", "settled-export", "external-tools", "exact-geometry", "halt-on-error", "includeonly", "diag-v1"],
  "texmf": {"texlive": "/Library/TeX/texbin (PATH) -> /usr/local/texlive/2026/bin/universal-darwin",
            "resolver": "kpathsea (/Library/TeX/texbin)",
            "bundle": null,
@@ -1260,6 +1262,7 @@ demand later) the host prints progress lines
 | `edits` | no | 3.1: `[{"path", "offset", "delete", "insert"}]`: byte splices of files under `root` (path relative to `root`, `/`-separated, §1), applied in order, before compiling |
 | `export` | no | `true`: a one-shot run of the engine as a child process instead of the resident engine: `DONE.pdf` is the compressed PDF pdflatex would write (P-T2), not the preview's |
 | `recorder` | no | (capability `recorder`; an older host ignores the field) with `export`: `true` runs the engine with `-recorder`: `JOBNAME.fls`, beside the log (`DONE.log`), lists every file the run read (`INPUT`) and wrote (`OUTPUT`). Without `export` it does nothing |
+| `settle` | no | (capability `settled-export`; an older host ignores the field) with `export`: `true` makes it the whole build (below, "A settled export"). Without `export` it does nothing |
 | `external_tools` | no | 3.2: `auto`: after the compile, run bibtex, biber and makeindex when latexmk would (`HELLO.texmf.tools`), then compile again (§6.4, "External tools"); `off`: never. Default: the host's `--external-tools` (`off` unless the host was started with `auto`). The app sends `auto` only for a **trusted** project (DESIGN.md §4.5): an untrusted project runs no external program |
 
 The engine runs as pdflatex would:
@@ -1278,6 +1281,19 @@ One run: the client decides when to rerun (e.g. after `\label` changes:
 when nothing changed).
 With `"external_tools": "auto"` the client needs no second `COMPILE` for
 a bibliography or an index: see "External tools" in §6.4.
+**A settled export** (`export` and `settle`) is a build from start to
+finish without the resident engine: runs of the engine as `export` makes
+them, one after the other, each writing the PDF, until a run read nothing
+that changed since (the `.aux` files) and, with `external_tools`, no tool has
+anything to do. The passes and the tools' rounds have the resident
+compile's limits, and a state that repeats ends them. It keeps no
+checkpoints and sends no pages, so it is the quicker way to a PDF for a
+client that does not show the document or edit it (`flashtex build`). The
+host sends `STARTED` (`mode` `settled-export`), `PROGRESS` for each run
+(§6.8), `TOOL` for the tools as in §6.4 but no `settled`, the last run's
+diagnostics (positions as `export`'s), and one `DONE`, which also carries
+`passes`, the runs made. `status` is `ok` when the last run exited 0,
+`error` when it exited otherwise and `failed` when it died.
 **A `COMPILE` while one is running supersedes it**: the running compile
 goes on (a page is never interrupted) without sending, its `DONE` says
 `cancelled`, and the next compile sends what is current; a compile
@@ -1307,7 +1323,7 @@ be before pages already sent: **a page that arrives again replaces the earlier
 one** (the pages of the last pass are the document's).
 
 `STARTED`: `{"id", "pid", "argv", "output_dir", "mode", "keep",
-"incremental"}`. `mode`: `resident` or `export`. `keep` (3.1): `true` when
+"incremental"}`. `mode`: `resident`, `export` or `settled-export`. `keep` (3.1): `true` when
 the client's pages and resource ids from earlier compiles on this
 connection stay valid; `false`: drop them first.
 
@@ -1466,9 +1482,9 @@ tools made, and asks again when it is done).
 
 ### 6.5 `CANCEL`, `BYE`
 
-`CANCEL {"id"}` stops that compile: an `export` process is killed; the
-resident engine finishes the page it is on and the rest of the run without
-sending (its checkpoints stay valid for the next compile). Its `DONE` says
+`CANCEL {"id"}` stops that compile: an `export` process is killed (a settled
+export starts no other); the resident engine finishes the page it is on and
+the rest of the run without sending (its checkpoints stay valid for the next compile). Its `DONE` says
 `cancelled`. A `CANCEL` for an id that is not running is ignored. `BYE`
 (or closing the socket) ends the connection and cancels a running compile.
 

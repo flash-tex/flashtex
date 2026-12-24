@@ -804,12 +804,13 @@ pub(crate) fn say(line: &str) {
     let _ = o.flush();
 }
 
-/// One running export (a child engine process).
-struct Running {
-    id: i64,
-    child: Arc<Mutex<Option<Child>>>,
-    cancelled: Arc<Mutex<bool>>,
-    thread: std::thread::JoinHandle<()>,
+/// One running export (a child engine process; `super::passes`: one after
+/// the other).
+pub(super) struct Running {
+    pub id: i64,
+    pub child: Arc<Mutex<Option<Child>>>,
+    pub cancelled: Arc<Mutex<bool>>,
+    pub thread: std::thread::JoinHandle<()>,
 }
 
 impl Running {
@@ -848,6 +849,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     // An export's `recorder` is honoured: `-recorder`, JOBNAME.fls beside
     // the log (`flashtex pack`).
     "recorder",
+    super::passes::CAPABILITY,
     flashtex_display_list::diag::CAPABILITY,
     flashtex_display_list::PROGRESS_CAPABILITY,
     // HELLO `profile` and the PROFILE message: performance modes (spec §6.9).
@@ -1022,6 +1024,7 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
         });
     }
     let mut export: Option<Running> = None;
+    let mut memories = super::passes::Memories::new();
     loop {
         let (k, body) = match read_frame(&mut r) {
             Ok(Some(f)) => f,
@@ -1044,7 +1047,12 @@ fn connection(stream: Stream, cfg: &Config, tx: mpsc::Sender<Req>) {
                 if let Some(run) = export.take() {
                     run.cancel();
                 }
-                if req.get("export").and_then(Json::as_bool) == Some(true) {
+                if super::passes::asked(&req) {
+                    match super::passes::start(cfg, &conn, &req, &mut memories) {
+                        Ok(run) => export = Some(run),
+                        Err(e) => error(&out, req.int_field("id"), "request", &e),
+                    }
+                } else if req.get("export").and_then(Json::as_bool) == Some(true) {
                     match start_export(cfg, &out, &req, id, conn.diag, conn.accepts()) {
                         Ok(run) => export = Some(run),
                         Err(e) => error(&out, req.int_field("id"), "request", &e),

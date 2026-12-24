@@ -117,6 +117,10 @@ pub struct CompileRequest {
     pub edits: Vec<Edit>,
     /// A one-shot export run (the compressed PDF as pdflatex writes it).
     pub export: bool,
+    /// Host capability `settled-export`, with `export`: the whole build in
+    /// plain runs, each writing its PDF: the `.aux` passes and the tools
+    /// (`external_tools`) until nothing changes, then one `DONE`. Spec §6.3.
+    pub settle: bool,
     /// Host capability `recorder`, with `export`: pdfTeX's `-recorder`, the
     /// list of the files the run read and wrote, `JOBNAME.fls` beside the
     /// log (`DONE.log`). Spec §6.3.
@@ -161,6 +165,7 @@ impl CompileRequest {
             buffers: vec![],
             edits: vec![],
             export: false,
+            settle: false,
             recorder: false,
             external_tools: None,
             includeonly: None,
@@ -240,6 +245,9 @@ impl CompileRequest {
         }
         if self.export {
             kv.push(("export".into(), Json::Bool(true)));
+            if self.settle {
+                kv.push(("settle".into(), Json::Bool(true)));
+            }
             if self.recorder {
                 kv.push(("recorder".into(), Json::Bool(true)));
             }

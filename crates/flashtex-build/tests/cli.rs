@@ -562,7 +562,8 @@ fn without_a_terminal_progress_prints_nothing_unless_asked() {
     );
     let lines: Vec<&str> = asked.lines().collect();
     assert!(lines.contains(&"flashtex: pass 1"), "{asked}");
-    assert!(lines.contains(&"flashtex: writing the PDF"), "{asked}");
+    // (every pass writes the PDF: no run of its own for it)
+    assert!(!lines.contains(&"flashtex: writing the PDF"), "{asked}");
     assert!(
         lines
             .last()

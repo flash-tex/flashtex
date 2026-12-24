@@ -2598,3 +2598,198 @@ fn a_glossary_of_its_own_name_is_made() {
     assert!(cy.events("run").is_empty(), "{cy:?}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A settled export (spec §6.3, `settle`): everything up to its `DONE`.
+fn settled_export(c: &mut Client, mut r: CompileRequest) -> (Json, Cycle) {
+    (r.export, r.settle) = (true, true);
+    c.compile(&r).unwrap();
+    let mut cy = Cycle::default();
+    loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            Event::Done(d) => return (d, cy),
+            Event::Diagnostic(d) => cy.diagnostics.push(d),
+            Event::Diag(d) => cy.diags.push(d),
+            Event::Tool(t) => cy.tools.push(t),
+            Event::Error(e) => panic!("host error: {e}"),
+            _ => {}
+        }
+    }
+}
+
+/// The PDF of `root/out` by the way a settled export replaces: the resident
+/// compile to its `settled`, then an export.
+fn two_step_pdf(c: &mut Client, root: &Path) -> Vec<u8> {
+    cycle(c, &req(900, root, "auto"));
+    let mut r = req(901, root, "off");
+    (r.export, r.external_tools) = (true, None);
+    c.compile(&r).unwrap();
+    loop {
+        if let Event::Done(d) = c.next_event().unwrap().unwrap() {
+            assert_eq!(d.str_field("status"), Some("ok"), "{d:?}");
+            return std::fs::read(d.str_field("pdf").unwrap()).unwrap();
+        }
+    }
+}
+
+/// A PDF without its `/ID`, which hashes the path it was written to (an
+/// export's is a directory of its own).
+fn no_id(pdf: &[u8]) -> Vec<u8> {
+    let at = pdf.windows(4).rposition(|w| w == b"/ID ").expect("an /ID");
+    let end = at + pdf[at..].iter().position(|&b| b == b']').unwrap();
+    [&pdf[..at], &pdf[end..]].concat()
+}
+
+const REFS_DOC: &str = r"\documentclass{article}
+\begin{document}
+\tableofcontents
+\section{One}
+See \ref{end} on page \pageref{end}, and \cite{knuth84}.
+\newpage
+\section{Two}\label{end}
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}
+";
+
+/// The passes and bibtex of a build in one request: the PDF is byte for
+/// byte the two-step way's, and only what the last pass said is told.
+#[test]
+fn a_settled_export_is_the_two_step_build() {
+    if tex_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let host = start_host("settle", &[]);
+    let mut c =
+        Client::connect_accepting(&host.1, &[flashtex_display_list::diag::CAPABILITY]).unwrap();
+    let d = scratch("settle");
+    let write = || {
+        std::fs::write(d.join("main.tex"), REFS_DOC).unwrap();
+        std::fs::write(d.join("refs.bib"), BIB).unwrap();
+    };
+    write();
+    let (done, cy) = settled_export(&mut c, req(1, &d, "auto"));
+    assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+    // The first pass, bibtex, the one that reads its .bbl, and the one that
+    // reads the .aux that one wrote.
+    assert_eq!(done.int_field("passes"), Some(3), "{done:?} {cy:?}");
+    assert_eq!(cy.events("run").len(), 1, "{cy:?}");
+    assert_eq!(done.int_field("pages"), Some(2));
+    // (the first pass's undefined references are not the document's)
+    assert!(cy.diags.is_empty(), "{cy:?}");
+    let settled = std::fs::read(d.join("out/main.pdf")).unwrap();
+
+    // Again: nothing changed, one pass, no tool.
+    let (done, cy) = settled_export(&mut c, req(2, &d, "auto"));
+    assert_eq!(done.int_field("passes"), Some(1), "{cy:?}");
+    assert!(cy.events("run").is_empty(), "{cy:?}");
+    assert!(std::fs::read(d.join("out/main.pdf")).unwrap() == settled);
+
+    std::fs::remove_dir_all(&d).unwrap();
+    std::fs::create_dir_all(d.join("out")).unwrap();
+    write();
+    let two = two_step_pdf(&mut c, &d);
+    assert!(no_id(&two) == no_id(&settled), "the PDFs differ");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// An `.aux` that no pass leaves alone ends the build all the same, with a
+/// PDF; errors do not stop the passes, and a missing `.bib` is said.
+#[test]
+fn a_settled_export_ends_and_tells_what_is_wrong() {
+    if tex_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let host = start_host("settle-ends", &[]);
+    let d = scratch("settle-ends");
+    let mut c =
+        Client::connect_accepting(&host.1, &[flashtex_display_list::diag::CAPABILITY]).unwrap();
+    // The page of `x` is what the last pass did not say.
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}\begin{document}\makeatletter
+\@ifundefined{r@x}{\count@=1\relax}{\count@=\expandafter\expandafter\expandafter\@secondoftwo\csname r@x\endcsname\relax}%
+\number\count@
+\advance\count@ 1 \ifnum\count@>2 \count@=1 \fi
+\immediate\write\@auxout{\string\newlabel{x}{{}{\number\count@}}}
+\end{document}
+",
+    )
+    .unwrap();
+    let (done, _) = settled_export(&mut c, req(1, &d, "auto"));
+    assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+    // (the third pass leaves the files the second read, so the fourth is the
+    // last; without that it would take the limit of five and one more)
+    assert_eq!(done.int_field("passes"), Some(4), "{done:?}");
+    assert!(d.join("out/main.pdf").is_file());
+
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}\begin{document}
+\nosuchcommand See \ref{b}.\section{B}\label{b}\cite{q}
+\bibliographystyle{plain}\bibliography{absent}
+\end{document}
+",
+    )
+    .unwrap();
+    let (done, cy) = settled_export(&mut c, req(2, &d, "auto"));
+    assert_eq!(done.str_field("status"), Some("error"), "{done:?}");
+    assert_eq!(done.int_field("exit_code"), Some(1));
+    assert_eq!(done.int_field("diagnostics"), Some(cy.diags.len() as i64));
+    let errors = cy.diags.iter().filter(|x| x.message.contains("Undefined"));
+    assert_eq!(errors.count(), 1, "{cy:?}");
+    assert!(cy.diags.iter().all(|x| x.id == 2), "{cy:?}");
+    assert!(cy.events("skip")[0]
+        .str_field("reason")
+        .is_some_and(|s| s.contains("absent")));
+    // `b` resolved: a later pass read the .aux of the one with the error.
+    let log = std::fs::read_to_string(d.join("out/main.log")).unwrap();
+    assert!(!log.contains("Reference `b'"), "{log}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// `CANCEL` stops a settled export in whichever pass it is.
+#[test]
+fn a_settled_export_is_cancelled() {
+    if tex_bin().is_none() {
+        common::no_texlive();
+        return;
+    }
+    let host = start_host("settle-cancel", &[]);
+    let d = scratch("settle-cancel");
+    // A run that does not end by itself.
+    std::fs::write(
+        d.join("main.tex"),
+        r"\documentclass{article}\begin{document}\loop x\newpage\iftrue\repeat\end{document}",
+    )
+    .unwrap();
+    let mut c =
+        Client::connect_accepting(&host.1, &[flashtex_display_list::PROGRESS_CAPABILITY]).unwrap();
+    let mut r = req(1, &d, "auto");
+    (r.export, r.settle) = (true, true);
+    c.compile(&r).unwrap();
+    let mut cancelled = false;
+    let done = loop {
+        match c.next_event().unwrap().expect("host closed the connection") {
+            // (a pass's own heartbeat, so it runs)
+            Event::Other(flashtex_display_list::kind::PROGRESS, b) if !cancelled => {
+                let p = Json::parse(std::str::from_utf8(&b).unwrap()).unwrap();
+                if p.int_field("page").is_some_and(|n| n > 0) {
+                    assert_eq!(p.int_field("pass"), Some(1));
+                    c.cancel(1).unwrap();
+                    cancelled = true;
+                }
+            }
+            Event::Done(d) => break d,
+            _ => {}
+        }
+    };
+    assert!(cancelled, "{done:?}");
+    assert_eq!(done.str_field("status"), Some("cancelled"), "{done:?}");
+    // The connection goes on.
+    std::fs::write(d.join("main.tex"), IDX_DOC).unwrap();
+    let (done, _) = settled_export(&mut c, req(2, &d, "off"));
+    assert_eq!(done.str_field("status"), Some("ok"), "{done:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}

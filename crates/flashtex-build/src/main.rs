@@ -830,7 +830,8 @@ fn compile(
     c.compile(req).map_err(|e| format!("{HOST_LOST}{e}"))?;
     let mut out = Outcome::default();
     let tools = req.external_tools.as_deref() == Some("auto");
-    let (mut done, mut settled) = (false, !tools);
+    // (a settled export runs the tools before its `DONE`)
+    let (mut done, mut settled) = (false, !tools || req.settle);
     while !(done && settled) {
         let Some(ev) = c.next_event().map_err(|e| format!("{HOST_LOST}{e}"))? else {
             return Err(format!("{HOST_LOST}the host closed the connection"));
@@ -1045,7 +1046,38 @@ impl Session {
         r
     }
 
-    /// `build`: the resident compile (with the tools), then the export.
+    /// The host takes COMPILE's `what` (one of HELLO's `capabilities`).
+    fn host_takes(&self, what: &str) -> bool {
+        let caps = self.client.hello.get("capabilities");
+        caps.and_then(Json::as_array)
+            .is_some_and(|c| c.iter().any(|c| c.as_str() == Some(what)))
+    }
+
+    /// The document of `r` (a `request` without `export`), from nothing to
+    /// its PDF: a settled export, or from a host that has none (Unicode
+    /// mode's) a resident compile and then the export. The diagnostics and
+    /// what the tools said are the finished document's either way.
+    fn typeset(&mut self, mut r: CompileRequest, p: &Progress) -> Result<Outcome, String> {
+        let off = std::env::var("FLASHTEX_SETTLED_EXPORT").is_ok_and(|v| v == "off");
+        if self.host_takes("settled-export") && !off {
+            (r.export, r.settle) = (true, true);
+            return compile(&mut self.client, &r, p, None);
+        }
+        let first = compile(&mut self.client, &r, p, None)?;
+        r.id = self.next_id;
+        self.next_id += 1;
+        (r.export, r.external_tools) = (true, None);
+        let export = compile(&mut self.client, &r, p, None)?;
+        Ok(Outcome {
+            status: export.status,
+            pdf: export.pdf,
+            log: export.log,
+            pages: export.pages,
+            ..first
+        })
+    }
+
+    /// `build`: the document's passes and tools, and its PDF.
     /// The progress line goes whatever the result.
     fn build(&mut self, o: &Opts, p: &Progress) -> Result<ExitCode, String> {
         let r = self.build_with(o, p);
@@ -1054,7 +1086,28 @@ impl Session {
     }
 
     /// The resident compile, with the tools; what went wrong is printed.
+    /// (`web` needs the pages, which a settled export does not send.)
     fn settle(&mut self, o: &Opts, p: &Progress) -> Result<Outcome, String> {
+        let req = self.request(o.tools, false);
+        let first = compile(&mut self.client, &req, p, None)?;
+        self.say_what_went_wrong(&first, p);
+        Ok(first)
+    }
+
+    fn say_what_went_wrong(&self, out: &Outcome, p: &Progress) {
+        for n in &out.tool_failures {
+            p.eprintln(&format!("flashtex: {n}"));
+        }
+        for n in &out.tool_notes {
+            p.eprintln(&format!("flashtex: warning: {n}"));
+        }
+        for d in out.diags.iter().filter(|d| is_error(d)) {
+            p.eprintln(&line_of(d, &self.project.root));
+        }
+    }
+
+    fn build_with(&mut self, o: &Opts, p: &Progress) -> Result<ExitCode, String> {
+        let t0 = Instant::now();
         // A watch session's later builds (`open` began the first).
         p.begin_if_idle(
             &self.project.main,
@@ -1062,30 +1115,14 @@ impl Session {
             self.project.expected_pages(p),
         );
         let req = self.request(o.tools, false);
-        let first = compile(&mut self.client, &req, p, None)?;
-        for n in &first.tool_failures {
-            p.eprintln(&format!("flashtex: {n}"));
-        }
-        for n in &first.tool_notes {
-            p.eprintln(&format!("flashtex: warning: {n}"));
-        }
-        for d in first.diags.iter().filter(|d| is_error(d)) {
-            p.eprintln(&line_of(d, &self.project.root));
-        }
-        Ok(first)
-    }
-
-    fn build_with(&mut self, o: &Opts, p: &Progress) -> Result<ExitCode, String> {
-        let t0 = Instant::now();
-        let first = self.settle(o, p)?;
-        let errors = first.errors();
-        let warnings = first
+        let export = self.typeset(req, p)?;
+        self.say_what_went_wrong(&export, p);
+        let errors = export.errors();
+        let warnings = export
             .diags
             .iter()
             .filter(|d| d.severity.is_some_and(|s| s.as_str() == "warning"))
             .count();
-        let req = self.request(false, true);
-        let export = compile(&mut self.client, &req, p, None)?;
         let (passes, elapsed) = p.end();
         let target = self.project.target(o.out.as_deref());
         // `ok`, or `error`: TeX reported errors and wrote its PDF anyway, as
@@ -1131,7 +1168,7 @@ impl Session {
                         }
                     );
                 }
-                Ok(if errors == 0 && first.tool_failures.is_empty() {
+                Ok(if errors == 0 && export.tool_failures.is_empty() {
                     ExitCode::SUCCESS
                 } else {
                     ExitCode::from(1)

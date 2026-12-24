@@ -3134,7 +3134,7 @@ fn lf_count_words(b: &[u8]) -> usize {
 /// The innermost file the engine reads (`\input`, `\include`, a package),
 /// as TeX opened it: `full_source_filename_stack[in_open]`, which
 /// `-file-line-error` names too. `None` at the terminal level.
-fn reading(g: &crate::generated::Globals) -> Option<String> {
+pub(super) fn reading(g: &crate::generated::Globals) -> Option<String> {
     let level = g.in_open;
     if level <= 0 {
         return None;

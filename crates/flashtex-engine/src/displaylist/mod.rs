@@ -1974,6 +1974,7 @@ pub fn tap(g: &Globals) {
 impl Globals {
     /// From `pdfshipoutbegin`: the page's (or form's) content stream starts.
     pub fn dl_shipout_begin(&mut self, shipping_page: bool) {
+        crate::host::passreport::shipping(self);
         if !enabled() {
             return;
         }

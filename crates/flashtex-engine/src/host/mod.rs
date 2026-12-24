@@ -35,6 +35,8 @@ pub mod diag;
 pub mod export_stage;
 pub mod external;
 pub mod macho;
+mod passes;
+pub mod passreport;
 mod resident;
 pub(crate) use resident::line_change;
 pub mod s0cache;
