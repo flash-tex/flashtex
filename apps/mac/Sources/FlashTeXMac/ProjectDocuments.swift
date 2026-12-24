@@ -414,6 +414,18 @@ final class ProjectDocuments {
         if let disk = diskBaselines.removeValue(forKey: path) { diskBaselines[newPath] = disk }
         carets[newPath] = carets.removeValue(forKey: path)
         saveConflicts[newPath] = saveConflicts.removeValue(forKey: path)
+        model.liveShareRenamed(path, to: newPath)
+    }
+
+    /// The open member `path` is `newPath` now, on disk already: its tab,
+    /// caret and unsaved edits go with it. No reference is rewritten.
+    func followRename(_ path: String, to newPath: String) {
+        guard let i = model.documents.firstIndex(where: { $0.path == path }) else { return }
+        model.documents[i].path = newPath
+        if model.activePath == path { model.activePath = newPath }
+        retarget(path, to: newPath)
+        if saveConflicts[newPath]?.kind == .deletedExternally { saveConflicts[newPath] = nil } // it was not deleted: it moved
+        armMemberWatchers()
     }
 
     // MARK: membership view
@@ -1035,13 +1047,8 @@ final class ProjectDocuments {
         let target = to.resolvingSymlinksInPath().standardizedFileURL.path
         guard target.hasPrefix(prefix) else { return false } // moved out of the project: reported as gone
         let newPath = String(target.dropFirst(prefix.count))
-        guard newPath != path, !isOpen(newPath), case .file = Self.rootedFile(newPath, under: root),
-              let i = model.documents.firstIndex(where: { $0.path == path }) else { return false }
-        model.documents[i].path = newPath
-        if model.activePath == path { model.activePath = newPath }
-        retarget(path, to: newPath)
-        if saveConflicts[newPath]?.kind == .deletedExternally { saveConflicts[newPath] = nil } // it was not deleted: it moved
-        armMemberWatchers()
+        guard newPath != path, !isOpen(newPath), case .file = Self.rootedFile(newPath, under: root) else { return false }
+        followRename(path, to: newPath)
         // The active document's references are rewritten (one undoable edit);
         // another tab is not switched to under the user's typing, so its
         // reference is named instead.

@@ -17,6 +17,7 @@ flashtex lsp                            # a language server: FlashTeX in VS Code
 flashtex diff old.tex new.tex [-o d.pdf] # what changed, marked on the new PDF; exit 0 same, 1 different
 flashtex diff --git HEAD~3 [main.tex]   # a revision against the working tree, the repository untouched
 flashtex web main.tex                   # the paper as one web page, main.html
+flashtex accessible main.tex            # a tagged PDF for screen readers, and what is left for you to do
 flashtex bib main.tex [-o cited.bib]     # what is wrong with the works it cites; a .bib of just those
 flashtex count [main.tex]               # how many words, by section; no TeX needed
 flashtex fmt [main.tex|dir] [--check]   # indent and tidy the source, without changing the PDF
@@ -70,6 +71,8 @@ subcommands, its `--font-dir`, `--v2`, `--timing` and `--strict` flags, its
   it; see [Packing a paper for submission](#packing-a-paper-for-submission).
 - `proofread` lists what to look at before a paper goes out that TeX does
   not say; see [Proofreading a paper](#proofreading-a-paper).
+- `accessible` writes a PDF that a screen reader can read; see
+  [An accessible PDF](#an-accessible-pdf).
 - `count` counts the words, by section; see
   [Counting words](#counting-words).
 - `fmt` indents and tidies `.tex` files in place; see
@@ -84,8 +87,8 @@ The target is a `.tex` file, a directory (its one file with
 
 Exit status: 0 on success, 1 on a TeX error or when no PDF was written, 2
 for a usage error. `diff` follows diff(1) instead: 0 when the versions are
-the same, 1 when they differ, 2 for trouble; `fmt --check` and `proofread`
-likewise: 1 when a file would change, or when something was found; `count`
+the same, 1 when they differ, 2 for trouble; `fmt --check`, `proofread`
+and `accessible` likewise: 1 when a file would change, or when something was found; `count`
 gives 1 when there are more words than `--limit`.
 
 ### A live preview in the browser
@@ -207,7 +210,10 @@ also gives:
   `"quotes"` that print the wrong way round are marked, each with a quick
   fix; figures the text never mentions and notes left in are only hinted at,
   as a paper being written has some. The initialization option
-  `"proofread": false` turns it off;
+  `"proofread": false` turns it off, and this too:
+- **the bibliography checked as you write it**: in the `.bib` files, what
+  [`flashtex bib`](#checking-the-bibliography) finds, with quick fixes for a missing
+  comma, a bare `&` and `et al.`;
 - **hover** on a reference, a citation or a command to see what it is, and on
   a formula or a reference to one to see it typeset, or on a picture's file
   name or a reference to its figure to see the picture and its size, where
@@ -552,6 +558,60 @@ reads some files' unsaved text, as `diff` does, and `--progress` prints
 `flashtex: proofread: typesetting` and `flashtex: proofread: reading` on
 stderr.
 
+### An accessible PDF
+
+```sh
+flashtex accessible paper.tex       # paper-accessible.pdf
+flashtex accessible paper.tex -o out.pdf --title "On trees" --header-rows 1
+```
+
+An ordinary PDF is only marks on a page. In a *tagged* one each heading, list,
+table, formula and picture is named as what it is, so that a screen reader can
+read the paper out in order and jump about in it. Many universities, funders and
+public bodies ask for one, usually by the name of the standard, PDF/UA.
+
+LaTeX can write such a PDF, when a paper opens with the right
+`\DocumentMetadata`. `accessible` typesets the paper so from a private copy: the
+paper itself is not changed. It marks the lines that LaTeX leaves without a tag
+(in tables, over footnotes) as decoration, writes the PDF, and lists what only
+you can give:
+
+```text
+the PDF has no title, which is what a reader hears first: \title{…} and \maketitle give it one, or --title
+paper.tex:31: plot.pdf has no description: \includegraphics[alt={what it shows}]… (or artifact, when it is only decoration)
+page 2: a heading of level 3 right after one of level 1: a reader who goes by headings looks for the missing one
+pages 3 and 4: nothing says which cells of this table are its headings: --header-rows 1 when each table's first row is
+4 things left to do.
+```
+
+- **Pictures** need a description in words, `alt={…}`, for `\includegraphics` and
+  for `\begin{tikzpicture}` alike. It stays in the paper; an ordinary build
+  ignores it. `artifact` in its place says that a picture is only decoration.
+- **Tables**: `--header-rows N` says that the first N rows of every table are its
+  headings.
+- **The language** is the one the paper gives to babel or polyglossia, else
+  English; `--lang en-GB` says another. A reader's voice depends on it.
+- It also names errors that only this PDF has (some packages do not know of tags
+  yet), text or drawings left without a tag, and fonts that are not embedded or
+  do not say which characters they have.
+
+A paper that has a `\DocumentMetadata` of its own is typeset as that says, and
+then `--lang`, `--title`, `--header-rows` and `--standard` belong there. The PDF
+is meant for PDF/UA-1; `--standard ua-2` is the newer standard, for PDF 2.0.
+LaTeX spaces some things a little differently with tags on, so lines and pages
+can break elsewhere than in the ordinary PDF.
+
+No program can tell whether a description is a good one, or whether the order
+makes sense, so an empty list does not prove that a PDF is accessible. A checker
+such as veraPDF or PAC says whether it keeps to the standard. This takes TeX Live
+2025 or later, or FlashTeX's own packages, and Beamer's slides cannot be tagged yet.
+
+`--json` prints one object a line: `kind`, `message`, and where it is known
+`file` and `line`, or `page`. The kinds are `error`, `no-title`,
+`no-description`, `heading-level`, `table-headings`, `untagged`,
+`font-not-embedded` and `font-without-text`. The exit status is 0 when nothing
+is left to do, 1 when something is, and 2 when no PDF was written.
+
 ### Checking the bibliography
 
 ```sh
@@ -591,9 +651,10 @@ and a database it reads is refused as `FILE`. `--unused` lists the works that
 are not cited, which are no fault and do not count as one.
 
 `--json` prints one object a line: `kind`, `message`, and where it is known
-`file` and `line`. The kinds are `undefined`, `syntax`, `key-twice`,
-`same-work`, `missing-field`, `special-character`, `names` and `unused`. The exit status is 0
-when nothing was found, 1 when something was, and 2 in trouble.
+`file` and `line`. The kinds are `undefined`, `syntax`, `missing-comma`,
+`key-twice`, `same-work`, `missing-field`, `special-character`, `names` and
+`unused`. The exit status is 0 when nothing was found, 1 when something was, and
+2 in trouble.
 
 ### Counting words
 

@@ -170,8 +170,17 @@ pub fn fixes(
                 out.push(Fix { title, edits });
             }
         }
+        "bib/missing-comma" => {
+            out.push(one("Put a comma after it".into(), edit(at.1, at.1, ",")));
+        }
+        "bib/names" if part.to_ascii_lowercase().contains("et al") && part.len() < 12 => {
+            out.push(one(
+                "Write \u{201c}and others\u{201d}".into(),
+                edit(at.0, at.1, " and others"),
+            ));
+        }
         // (in a formula they mean something: the message is of its package)
-        _ if ["_", "^", "&", "#"].contains(&part) && words::formula(t, at.0).is_none() => {
+        _ if ["_", "^", "&", "#", "%"].contains(&part) && words::formula(t, at.0).is_none() => {
             // (`\^` is an accent)
             let new = if part == "^" {
                 "\\textasciicircum{}".to_string()

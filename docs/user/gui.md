@@ -851,6 +851,17 @@ into *File › Join Live Share Session…* and the host approves them for editin
 or viewing. Everyone edits the same text sources and each Mac compiles its own
 preview; a guest works in a copy of the project under Application Support.
 
+The project's files follow the host's folder while the session runs. A
+source the host adds, renames, moves or deletes, in FlashTeX or with any
+other program, is added, renamed or removed in every guest's copy within a
+second or two, open tabs included, and a file changed on the host's disk (a
+`git pull`, a script) reaches everyone too. That means every new `.tex`,
+`.bib`, `.txt` or other source put in the folder is shared; the session
+panel says so each time. Guests edit the shared files but cannot rename,
+move or delete them, and a file a guest creates stays in that guest's copy.
+If the host adds one with the same name, the guest's own is kept beside it
+as `notes (my copy).tex`.
+
 The host's figures (PDF, PNG, JPEG, JBIG2 and MetaPost `.mps` files in the
 project folder) go to every guest, and again whenever the host changes,
 adds or removes one. All of them go, used by the document or not: the
