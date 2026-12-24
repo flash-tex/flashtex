@@ -70,6 +70,7 @@ public enum AccessiblePDF {
         ("untagged", "Text or drawings left without a tag"),
         ("font-not-embedded", "Fonts that are not embedded"),
         ("font-without-text", "Fonts that do not say which characters they have"),
+        ("low-contrast", "Text that is hard to read against what is behind it"),
     ]
 
     /// What is left to do under its headings, in the order it is shown.

@@ -262,6 +262,33 @@ fn a_paper_for_a_screen_reader() {
     );
 }
 
+#[test]
+fn text_too_pale_to_read() {
+    let Some(h) = ready() else { return };
+    let d = dir("pale");
+    let paper = "\\documentclass{article}\\usepackage{color}\\title{T}
+\\begin{document}\\maketitle
+Black, \\textcolor[gray]{.7}{pale one} and \\colorbox{black}{\\color{white}fine}.
+\\newpage
+\\textcolor[gray]{.7}{Another}, \\textcolor[gray]{.4}{grey enough}.
+\\end{document}
+";
+    put(&d, &[("paper.tex", paper)]);
+    let (code, lines, err) = accessible(&h, &d, &[]);
+    assert_eq!(code, Some(1), "{lines:#?}\n{err}");
+    let pale = "\u{201c}pale one\u{201d} is #b3b3b3 on white, a contrast of 2.0 to 1, and small text needs 4.5: #767676 has it";
+    assert_eq!(
+        lines,
+        [&format!("pages 1 and 2: {pale}"), "1 thing left to do."]
+    );
+    let (_, lines, _) = accessible(&h, &d, &["--json"]);
+    assert_eq!(lines.len(), 2, "{lines:#?}");
+    assert!(
+        lines[1].starts_with("{\"kind\":\"low-contrast\",") && lines[1].ends_with("\"page\":2}"),
+        "{lines:#?}"
+    );
+}
+
 /// A paper that opens with `\DocumentMetadata` says for itself what it
 /// wants.
 #[test]
