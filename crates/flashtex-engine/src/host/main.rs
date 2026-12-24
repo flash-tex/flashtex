@@ -104,6 +104,7 @@ fn engine(argv: &[String]) -> ! {
     if std::env::var_os("FLASHTEX_DIAGNOSTICS").is_some_and(|v| v == "1") {
         flashtex_engine::diag::set_enabled(true);
     }
+    flashtex_engine::host::passreport::start_from_env();
     let mut g = flashtex_engine::Globals::new();
     g.tex_body();
     flashtex_engine::displaylist::finish();

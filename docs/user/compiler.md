@@ -43,8 +43,8 @@ subcommands, its `--font-dir`, `--v2`, `--timing` and `--strict` flags, its
 
 - `build` compiles as latexmk would. It runs bibtex, biber and makeindex
   when the document needs them, and as many passes as the `.aux` asks for.
-  It then writes the PDF of an `export` run, which is byte-identical to
-  pdflatex's apart from the dates and the document ID. Only the PDF goes
+  The PDF is byte-identical to pdflatex's apart from the dates and the
+  document ID. Only the PDF goes
   into the project: the `.aux`, `.log` and the rest go to a fresh private
   directory under the system's temporary directory (mode 0700 on Unix),
   removed at the end, so concurrent runs never share one. The PDF goes to
@@ -596,17 +596,16 @@ on stderr, redrawn in place about ten times a second, and a summary at the end:
     Starting the engine host  0.7s
    Compiling thesis.tex  pass 2  [===========>                  ] 210/~541 pages  chapters/ch6.tex  8.8s  ETA 5.1s
      Running bibtex thesis.aux
-     Writing thesis.pdf  [=====================>        ] 386/541 pages  19.6s  ETA 2.9s
-    Finished thesis.pdf — 541 pages, 2 passes, 21.7s
+    Finished thesis.pdf — 541 pages, 3 passes, 11.2s
 ```
 
 - **pass**: the engine's passes over the document, counting a further pass
   for the `.aux` and the passes after bibtex, biber or makeindex (each tool
-  has a `Running` line of its own). **Writing** is the export run that
-  writes the PDF pdflatex writes.
+  has a `Running` line of its own). Every pass writes the PDF. In Unicode
+  mode a run of its own does that at the end, with the line **Writing**.
 - **pages**: the pages the pass has shipped out, out of the last build's
   count (`~541`, kept in `flashtex/progress/` in the user's cache
-  directory) or, for the export, the exact count. Without a last build, a
+  directory) or, for Unicode mode's **Writing**, the exact count. Without a last build, a
   spinner and a count. The ETA is shown when the total is known.
 - **the file**: the innermost `\input`, `\include` or package TeX is reading,
   relative to the project.
@@ -618,7 +617,8 @@ on stderr, redrawn in place about ten times a second, and a summary at the end:
 - **Not a terminal** (a pipe, CI, a script): no progress at all, so the
   output is byte for byte what it was without it (one `flashtex: wrote …`
   line). `--progress` asks for plain lines there instead (`flashtex:
-  pass 2`, at most one more every 5 s, and the tools and the export).
+  pass 2`, at most one more every 5 s, the tools, and in Unicode mode the
+  writing of the PDF).
   `--no-progress` turns it off on a terminal; `-q`/`--quiet` turns it off and
   drops the line for a successful build (errors and warnings still print).
 - Progress never goes to stdout (where `check` prints its diagnostics) and

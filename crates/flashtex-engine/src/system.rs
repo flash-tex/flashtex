@@ -4547,7 +4547,10 @@ pub fn exit_process(g: &mut Globals, code: i32) -> ! {
     }
     g.dvi_file.flush();
     #[cfg(not(feature = "tex82"))]
-    g.pdf_file.flush();
+    {
+        g.pdf_file.flush();
+        crate::host::passreport::finish(g);
+    }
     #[cfg(feature = "bench-count-writes")]
     {
         let v = g.arena.write_counts_by_region();

@@ -303,6 +303,45 @@ fn fetch_biber(t: Tool) -> Option<Result<PathBuf, String>> {
     None
 }
 
+// (a snapshot crosses from a settled export's pass to the host:
+// `super::passreport`)
+crate::codec_enum!(Tool {
+    Bibtex,
+    Biber,
+    Makeindex,
+    Nomencl,
+    Makeglossaries,
+    Pythontex,
+    Bib2gls,
+});
+crate::codec_struct!(RuleKey { tool, base });
+crate::codec_struct!(Rule {
+    key,
+    relevant,
+    files,
+    bib,
+    bst,
+    made,
+    logs,
+    refused,
+});
+
+impl crate::persist::Codec for Snapshot {
+    fn enc(&self, w: &mut Vec<u8>) {
+        for p in [&self.root, &self.out] {
+            p.as_os_str().as_encoded_bytes().to_vec().enc(w);
+        }
+        self.rules.enc(w);
+    }
+    fn dec(r: &mut crate::persist::Reader) -> Result<Snapshot, String> {
+        Ok(Snapshot {
+            root: crate::os::path_from_bytes(&Vec::<u8>::dec(r)?),
+            out: crate::os::path_from_bytes(&Vec::<u8>::dec(r)?),
+            rules: Vec::dec(r)?,
+        })
+    }
+}
+
 /// The host's settings for external tools.
 #[derive(Clone, Debug)]
 pub struct Config {

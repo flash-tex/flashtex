@@ -2062,7 +2062,7 @@ mod tests {
             b.set(CHUNK_WORDS, 3);
         }
         assert_eq!(b.slow_path, 2, "two chunks touched, so two saves");
-        assert_eq!(b.log_bytes() >= 2 * CHUNK_WORDS * 8, true);
+        assert!(b.log_bytes() >= 2 * CHUNK_WORDS * 8);
     }
 
     #[test]
