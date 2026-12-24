@@ -203,6 +203,31 @@ public final class CollabSession {
         return id
     }
 
+    /// The hub renames a shared file, with the next flush.
+    public func renameFile(_ file: FileID, to path: String) throws {
+        guard role == .hub else { throw ShareError.notHub }
+        enqueue(try project.fileOp { try $0.rename(file, to: path) })
+    }
+
+    /// The hub stops sharing a file (it is gone), with the next flush. Its
+    /// text stays in the session's history, where `restoreFile` finds it.
+    public func removeFile(_ file: FileID) throws {
+        guard role == .hub else { throw ShareError.notHub }
+        enqueue(try project.fileOp { try $0.setDeleted(file, true) })
+    }
+
+    /// The hub shares a removed file again, at `path` with `text`.
+    public func restoreFile(_ file: FileID, path: String, text: String) throws {
+        guard role == .hub else { throw ShareError.notHub }
+        if project.files.isDeleted(file) == true { enqueue(try project.fileOp { try $0.setDeleted(file, false) }) }
+        if self.path(of: file) != path { try renameFile(file, to: path) }
+        adopt(text, in: file)
+    }
+
+    /// Makes `text` the file's, as an edit of this participant's: only what
+    /// differs is replaced, so the others' carets stay.
+    public func adopt(_ text: String, in file: FileID) { binding(for: file)?.adopt(text: text) }
+
     // MARK: Figures (collab-v1 §7.7)
 
     /// Live figures as the file map announces them: id, materialised path

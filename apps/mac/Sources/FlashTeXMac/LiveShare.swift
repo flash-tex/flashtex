@@ -12,7 +12,9 @@ import Observation
 ///
 /// Hosting shares every text source under the project folder (the open
 /// buffers as they are, the rest as on disk) and its figures (PDF, PNG,
-/// JPEG, JBIG2, MetaPost; collab-v1 §7.7), host to guests only. A guest's
+/// JPEG, JBIG2, MetaPost; collab-v1 §7.7), host to guests only. Files the
+/// host adds, renames or deletes meanwhile, in the app or outside it, reach
+/// the guests (§7.8); a guest's own new files stay in its copy. A guest's
 /// copy lives in its own folder under Application Support (per
 /// `FLASHTEX_INSTANCE`), opened as a normal project, so each Mac compiles
 /// the converged text and the figures locally (§5.2).
@@ -82,9 +84,9 @@ final class LiveShareController {
     @ObservationIgnored private(set) var guest: CollabGuest?
     @ObservationIgnored private var links: [FileID: LiveShareFileLink] = [:]
     /// The only files this side ever writes or binds, at the only paths it
-    /// writes them to: what the host shared (its own disk paths), or what
-    /// the guest's copy held when it opened. Never a path read later from
-    /// the CRDT (security review of #1540).
+    /// writes them to: on the host, what it shares, at the paths its own
+    /// disk has (never a path from the CRDT; security review of #1540); on
+    /// a guest, what its copy holds, at paths that passed `safeTarget`.
     @ObservationIgnored private(set) var allowed: [FileID: String] = [:]
     @ObservationIgnored private var defaultsObserver: NSObjectProtocol?
     @ObservationIgnored private var replies: [UUID: (CollabHub.Decision) -> Void] = [:]
@@ -107,6 +109,11 @@ final class LiveShareController {
     /// The host's figures left out by the caps (each with why), shown in
     /// the session panel.
     private(set) var figuresLeftOut: [String] = []
+    /// The host's folder against what the session shares (§7.8).
+    @ObservationIgnored private var sources = CollabSourceTracker()
+    @ObservationIgnored private var sourceScanScheduled = false
+    @ObservationIgnored private var sourceScanInFlight = false
+    @ObservationIgnored private var sourceScanAgain = false
     @ObservationIgnored private var blobServer: CollabBlobServer?
     @ObservationIgnored private var blobWatcher: EngineV3ProjectWatcher?
     @ObservationIgnored private var blobScan = CollabBlobFiles.Scan()
@@ -223,8 +230,144 @@ final class LiveShareController {
         phase = .hosting
         note = "Sharing \(shared) source file\(shared == 1 ? "" : "s") from \(root.lastPathComponent)."
         sheetShown = true
+        sources = CollabSourceTracker(allowed)
         startSharingFigures(hub: hub, root: root)
+        scheduleSourceScan(after: 0)
         model.liveShareRebind()
+    }
+
+    // MARK: The project's files (host)
+
+    /// Looks at the shared folder's text sources (off the main thread) and
+    /// makes the session follow: files added, renamed, deleted, or changed
+    /// on disk while no editor has them open (`git pull`, a script).
+    private func scheduleSourceScan(after delay: TimeInterval = 0.1) {
+        guard isHost, rootFD >= 0 else { return }
+        if sourceScanInFlight { sourceScanAgain = true; return }
+        guard !sourceScanScheduled else { return }
+        sourceScanScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            MainActor.assumeIsolated { self?.runSourceScan() }
+        }
+    }
+
+    private func runSourceScan() {
+        sourceScanScheduled = false
+        guard isHost, rootFD >= 0 else { return }
+        let fd = openat(rootFD, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        sourceScanInFlight = true
+        let generation = figureGeneration
+        let previous = sources.identities, known = sources.paths
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let scan = CollabSources.scan(rootFD: fd, known: known, previous: previous)
+            close(fd)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.applySourceScan(scan, generation: generation) }
+            }
+        }
+    }
+
+    /// Shared files whose text on disk is the app's business: open in a tab,
+    /// or about to be written.
+    private var busyFiles: Set<FileID> {
+        let open = Set((model?.documents ?? []).map { Self.foldedKey($0.path) })
+        return Set(allowed.filter { open.contains(Self.foldedKey($0.value)) }.keys).union(pendingWrites)
+    }
+
+    private func applySourceScan(_ scan: CollabSources.Scan, generation: Int) {
+        guard generation == figureGeneration, isHost, let session, rootFD >= 0 else { return }
+        sourceScanInFlight = false
+        defer {
+            if sourceScanAgain {
+                sourceScanAgain = false
+                scheduleSourceScan()
+            }
+        }
+        // Written since it was read (this app writes them too): look again.
+        guard scan.files.allSatisfy({ $0.text == nil || CollabSources.identity(rootFD: rootFD, path: $0.path) == $0.identity }) else {
+            sourceScanAgain = true
+            return
+        }
+        var said: [String] = []
+        var filesChanged = false
+        for change in sources.follow(scan, open: busyFiles, now: ProcessInfo.processInfo.systemUptime, text: { session.text(of: $0) }) {
+            do {
+                switch change {
+                case let .renamed(file, to):
+                    let from = allowed[file] ?? ""
+                    try session.renameFile(file, to: to)
+                    allowed[file] = to
+                    said.append("\(from) is now \(to)")
+                case let .removed(file):
+                    try session.removeFile(file)
+                    if let path = allowed.removeValue(forKey: file) { said.append("\(path) was deleted") }
+                    links.removeValue(forKey: file)?.binding.attach(nil)
+                case let .edited(file, text):
+                    session.adopt(text, in: file)
+                    if let path = allowed[file] { FlashTeXLog.write("liveshare: \(path) changed on disk; shared") }
+                    continue
+                case let .added(path, text), let .restored(_, path, text):
+                    let bytes = allowed.keys.reduce(text.utf8.count) { $0 + (session.text(of: $1)?.utf8.count ?? 0) }
+                    guard allowed.count < Self.maxSharedFiles, bytes <= Self.maxSharedBytes else {
+                        if sources.leaveOut(path) { said.append("\(path) is not shared (the session has as much as it can)") }
+                        continue
+                    }
+                    let file: FileID
+                    if case let .restored(old, _, _) = change {
+                        try session.restoreFile(old, path: path, text: text)
+                        file = old
+                    } else {
+                        file = try session.shareFile(path: path, text: text)
+                    }
+                    allowed[file] = path
+                    sources.shared(file, path: path, identity: scan.files.first { $0.path == path }?.identity)
+                    said.append("\(path) was added")
+                }
+                filesChanged = true
+            } catch {
+                if case let .added(path, _) = change, sources.leaveOut(path) { said.append("\(path) could not be shared") }
+                FlashTeXLog.write("liveshare: could not follow a change on disk: \(error)")
+            }
+        }
+        session.flush()
+        if !said.isEmpty { note = Self.summary(said) }
+        if filesChanged { model?.liveShareRebind() }
+    }
+
+    /// "a.tex was added, b.tex is now c.tex and 3 more changes."
+    private static func summary(_ said: [String]) -> String {
+        let shown = said.prefix(3).joined(separator: ", ")
+        let more = said.count - 3
+        return "Shared files: " + shown + (more > 0 ? " and \(more) more change\(more == 1 ? "" : "s")." : ".")
+    }
+
+    /// The app renamed a file of the project: the session follows at once,
+    /// so that nothing is written at the old name and the tab stays shared.
+    func hostRenamed(_ path: String, to newPath: String) {
+        guard isHost, let session else { return }
+        if let model { hub?.pins.main = model.project.entryPath }
+        defer { scheduleSourceScan() }
+        guard CollabSources.safeParts(newPath) != nil, let file = allowed.first(where: { $0.value == path })?.key else { return }
+        do {
+            // A scan may have taken the new name for another file.
+            if let twin = allowed.first(where: { $0.value == newPath && $0.key != file })?.key {
+                try session.removeFile(twin)
+                allowed[twin] = nil
+                sources.forget(twin)
+                links.removeValue(forKey: twin)?.binding.attach(nil)
+            }
+            try session.renameFile(file, to: newPath)
+            allowed[file] = newPath
+            sources.renamed(file, to: newPath)
+        } catch { FlashTeXLog.write("liveshare: could not rename \(path): \(error)") }
+    }
+
+    /// Why a guest may not rename, move or delete `path`: the session's
+    /// files are the host's. Nil when it may.
+    func changeRefusal(for path: String) -> String? {
+        guard isActive, !isHost, allowed.values.contains(path) else { return nil }
+        return "it is shared in a Live Share session; only the host can rename, move or delete it"
     }
 
     // MARK: Figures (host)
@@ -250,12 +393,12 @@ final class LiveShareController {
         scheduleFigureScan(after: 0)
     }
 
-    /// Files changed in the shared folder: a figure, or a folder (no
-    /// extension), means a rescan. Text sources are the CRDT's business.
+    /// Files changed in the shared folder: a figure or a text source, or a
+    /// folder (no extension), means a look at those.
     private func projectFilesChanged(_ paths: [String]) {
-        guard paths.contains(where: { let e = CollabBlobs.pathExtension($0); return e.isEmpty || CollabBlobs.mediaTypes[e] != nil })
-        else { return }
-        scheduleFigureScan()
+        let kinds = Set(paths.map(CollabBlobs.pathExtension))
+        if kinds.contains(where: { $0.isEmpty || CollabBlobs.mediaTypes[$0] != nil }) { scheduleFigureScan() }
+        if kinds.contains(where: { $0.isEmpty || CollabSources.extensions.contains($0) }) { scheduleSourceScan() }
     }
 
     /// Scans the host's folder for figures now (the watcher does it on its
@@ -502,6 +645,7 @@ final class LiveShareController {
     }
 
     @ObservationIgnored private var mainPath: String?
+    @ObservationIgnored private var mainFile: FileID?
 
     private func openGuestProjectIfReady() {
         guard !opened, let session, let root, let main = mainPath, let file = session.file(atPath: main),
@@ -518,9 +662,9 @@ final class LiveShareController {
                 rootFD = open(root.resolvingSymlinksInPath().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
                 guard rootFD >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             }
-            // The copy is exactly the files present now, each at a safe path
-            // that collides with no other (a hostile host cannot name
-            // dotfiles, links or case twins); nothing is added later.
+            // The files present now, each at a safe path that collides with
+            // no other (a hostile host cannot name dotfiles, links or case
+            // twins); `followHostFiles` holds later ones to the same rules.
             var keys = Set<String>()
             var allowed: [FileID: String] = [:]
             // The main file first, so it wins a case collision.
@@ -538,6 +682,7 @@ final class LiveShareController {
                 return
             }
             self.allowed = allowed
+            mainFile = session.file(atPath: main)
             for (f, path) in allowed { try write(f, path: path, session: session, root: root) }
         } catch {
             note = "Could not write the shared files: \(error.localizedDescription)"
@@ -552,6 +697,136 @@ final class LiveShareController {
         model.liveShareRebind()
         startTakingFigures()
         LiveShareAutomation.guestOpened(model: model)
+    }
+
+    // MARK: The project's files (guest)
+
+    /// The host added, renamed or deleted files: the copy follows, by the
+    /// rules it was opened with. The main file is never deleted, and only
+    /// renamed within its folder.
+    private func followHostFiles() {
+        guard !isHost, opened, rootFD >= 0, let session, let model, let root else { return }
+        let live = session.textFiles
+        let paths = Dictionary(live.map { ($0.file, $0.path) }, uniquingKeysWith: { a, _ in a })
+        func folder(_ p: String) -> String { (p as NSString).deletingLastPathComponent }
+        var said: [String] = []
+        var gone: [(FileID, String)] = []
+        var renames: [(file: FileID, from: String, to: String)] = []
+        var keys = Set(allowed.filter { paths[$0.key] == $0.value }.map { Self.foldedKey($0.value) })
+        // The main file first: no other takes its name, nor one that differs
+        // in case alone.
+        for (file, path) in allowed.sorted(by: { a, b in b.key != mainFile && (a.key == mainFile || a.value < b.value) }) where paths[file] != path {
+            if let to = paths[file], Self.safeTarget(root: root, path: to) != nil, file != mainFile || folder(to) == folder(path),
+               keys.insert(Self.foldedKey(to)).inserted {
+                renames.append((file, path, to))
+            } else if file != mainFile {
+                gone.append((file, path))
+            } else {
+                keys.insert(Self.foldedKey(path))
+            }
+        }
+        let before = Set(allowed.values.map(Self.foldedKey))
+        for (file, path) in gone {
+            allowed[file] = nil
+            links.removeValue(forKey: file)?.binding.attach(nil)
+            said.append("the host deleted \(path)")
+        }
+        for r in renames {
+            allowed[r.file] = r.to
+            said.append("the host renamed \(r.from) to \(r.to)")
+        }
+        // A name the guest gave a file of its own is freed first.
+        for r in renames where !before.contains(Self.foldedKey(r.to)) { setAside(r.to) }
+        for (_, path) in gone { drop(path) }
+        let moved = CollabSources.rename(rootFD: rootFD, renames.map { ($0.from, $0.to) })
+        for (i, r) in renames.enumerated() where !moved.contains(i) {
+            // Its text is the session's: written anew, the old name goes.
+            scheduleWrite(r.file)
+            if !isShared(r.from) { CollabSources.remove(rootFD: rootFD, path: r.from) }
+        }
+        // The tabs go with their files; two that swap names pass each other.
+        let tabs = renames.enumerated().filter { $0.element.file != mainFile && model.project.isOpen($0.element.from) }
+        let swap = tabs.contains { t in tabs.contains { $0.element.from == t.element.to } }
+        func passing(_ i: Int) -> String { ".renaming-\(i)" }
+        if swap { for (i, r) in tabs { model.project.followRename(r.from, to: passing(i)) } }
+        for (i, r) in tabs {
+            let from = swap ? passing(i) : r.from
+            model.project.followRename(from, to: r.to)
+        }
+        if let r = renames.first(where: { $0.file == mainFile }) { model.openDocumentRenamed(to: root.appendingPathComponent(r.to)) }
+        var bytes = allowed.keys.reduce(0) { $0 + (session.text(of: $1)?.utf8.count ?? 0) }
+        for (file, path) in live where allowed[file] == nil && !gone.contains(where: { $0.0 == file }) {
+            let n = session.text(of: file)?.utf8.count ?? 0
+            guard Self.safeTarget(root: root, path: path) != nil, !keys.contains(Self.foldedKey(path)),
+                  allowed.count < Self.maxGuestFiles, bytes + n <= Self.maxSharedBytes else { continue }
+            setAside(path)
+            allowed[file] = path
+            do { try write(file, path: path, session: session, root: root) } catch {
+                allowed[file] = nil
+                FlashTeXLog.write("liveshare: could not write \(path): \(error)")
+                continue
+            }
+            keys.insert(Self.foldedKey(path))
+            bytes += n
+            said.append("the host added \(path)")
+        }
+        guard !said.isEmpty else { return }
+        guest?.reserveBlobNames(Set(allowed.values.map(Self.foldedKey)))
+        note = Self.summary(said)
+        model.liveShareRebind()
+        scheduleRemoteCompile()
+    }
+
+    /// Whether `path` is a shared file's name, as a disk that ignores case
+    /// compares names.
+    private func isShared(_ path: String) -> Bool { allowed.values.contains { Self.foldedKey($0) == Self.foldedKey(path) } }
+
+    /// The tab that `link(for:)` would bind to the shared file `path`.
+    private func tab(at path: String) -> String? {
+        model?.documents.first { Self.foldedKey($0.path) == Self.foldedKey(path) }?.path
+    }
+
+    /// A file that is no longer shared leaves the copy, its tab first (what
+    /// it held unsaved is kept as any discarded buffer is). When another
+    /// shared file takes the name, the tab gives it up at once: bound to
+    /// that file, its text would count as an edit of it.
+    private func drop(_ path: String) {
+        guard let model, var tab = tab(at: path) else {
+            CollabSources.remove(rootFD: rootFD, path: path)
+            return
+        }
+        if isShared(path) {
+            let other = Self.sibling(path, "deleted")
+            model.project.followRename(tab, to: other)
+            tab = other
+            CollabSources.remove(rootFD: rootFD, path: path)
+        }
+        Task { @MainActor [weak self] in
+            _ = await model.project.detachDocument(tab, discardingEdits: true)
+            guard let self, self.rootFD >= 0, self.tab(at: path) == nil, !self.isShared(path) else { return }
+            CollabSources.remove(rootFD: self.rootFD, path: path)
+        }
+    }
+
+    /// A file of the guest's own stands where one of the host's comes: it
+    /// is kept beside it, as "notes (my copy).tex", its tab too.
+    private func setAside(_ path: String) {
+        guard let model else { return }
+        let onDisk = CollabSources.identity(rootFD: rootFD, path: path) != nil, tab = tab(at: path)
+        guard onDisk || tab != nil else { return }
+        for n in 1...20 {
+            let other = Self.sibling(path, n == 1 ? "my copy" : "my copy \(n)")
+            guard self.tab(at: other) == nil, CollabSources.identity(rootFD: rootFD, path: other) == nil,
+                  !onDisk || CollabSources.rename(rootFD: rootFD, [(path, other)]).contains(0) else { continue }
+            if let tab { model.project.followRename(tab, to: other) }
+            FlashTeXLog.write("liveshare: kept the guest's own \(path) as \(other)")
+            return
+        }
+    }
+
+    /// "a/notes.tex" → "a/notes (tag).tex".
+    private static func sibling(_ path: String, _ tag: String) -> String {
+        "\((path as NSString).deletingPathExtension) (\(tag)).\((path as NSString).pathExtension)"
     }
 
     // MARK: Leaving
@@ -595,6 +870,11 @@ final class LiveShareController {
         participants = []
         reconcileTimer?.invalidate()
         reconcileTimer = nil
+        sources = CollabSourceTracker()
+        sourceScanScheduled = false
+        sourceScanInFlight = false
+        sourceScanAgain = false
+        mainFile = nil
         blobWatcher?.stop()
         blobWatcher = nil
         blobServer = nil
@@ -625,7 +905,7 @@ final class LiveShareController {
         }
         session.onFilesChanged = { [weak self] in
             guard let self else { return }
-            if !self.opened { self.openGuestProjectIfReady() } // P1 shares no files created later
+            if self.opened { self.followHostFiles() } else { self.openGuestProjectIfReady() }
         }
         session.onPresenceChanged = { [weak self] in
             guard let self else { return }
@@ -683,6 +963,12 @@ final class LiveShareController {
 
     private func write(_ file: FileID, path: String, session: CollabSession, root: URL) throws {
         guard allowed[file] == path, let text = session.text(of: file) else { return }
+        // On the host a file that is gone was renamed or deleted a moment
+        // ago: writing would bring the old name back.
+        if isHost, CollabSources.identity(rootFD: rootFD, path: path) == nil {
+            scheduleSourceScan()
+            return
+        }
         // Only to skip an unchanged file; the write itself is confined.
         if let url = Self.safeTarget(root: root, path: path),
            let existing = (try? Data(contentsOf: url)).flatMap(String.init(exactUTF8:)), existing == text { return }
@@ -826,6 +1112,7 @@ final class LiveShareController {
     /// CRDT is local, since remote text reaches those buffers at once.
     private func reconcile() {
         guard let model, let session, opened, canEdit else { return }
+        if isHost, sources.isUnsettled(open: busyFiles) { scheduleSourceScan() }
         for doc in model.documents {
             guard let file = allowed.first(where: { $0.value == doc.path })?.key, let b = session.binding(for: file), b.host == nil,
                   let text = session.text(of: file), text != doc.text else { continue }
@@ -842,16 +1129,8 @@ final class LiveShareController {
         path.precomposedStringWithCanonicalMapping.folding(options: [.caseInsensitive], locale: nil)
     }
 
-    /// The segments of `path` when its text may name a shared file:
-    /// `FileMap.isValidPath`, no segment starting with `.`, a text-source
-    /// extension. Nil otherwise.
-    static func safeParts(_ path: String) -> [String]? {
-        guard FileMap.isValidPath(path) else { return nil }
-        let parts = path.split(separator: "/").map(String.init)
-        guard !parts.contains(where: { $0.hasPrefix(".") }),
-              let last = parts.last, sharedExtensions.contains((last as NSString).pathExtension.lowercased()) else { return nil }
-        return parts
-    }
+    /// The segments of `path` when its text may name a shared file.
+    static func safeParts(_ path: String) -> [String]? { CollabSources.safeParts(path) }
 
     /// Where `path` may be written under `root`, or nil. Refused: anything
     /// `FileMap.isValidPath` refuses; any segment starting with `.` (no
@@ -922,11 +1201,6 @@ final class LiveShareController {
         return base.appendingPathComponent("\(instance ?? "default")/\(safe.isEmpty ? "session" : safe)", isDirectory: true)
     }
 
-    /// Sources shared in a session. Never `.toml`: `flashtex.toml` decides
-    /// package sources and fetching, fonts and the engine, and is the
-    /// host's own for the session (a guest must not make the host fetch
-    /// code); `texpand.toml` is per user too.
-    static let sharedExtensions: Set<String> = ["tex", "sty", "cls", "bib", "bst", "txt", "ltx", "dtx", "ins", "cfg", "def", "clo", "bbx", "cbx", "lbx"]
     /// Most files and bytes a guest takes from a session (as the host shares).
     static var maxGuestFiles = maxSharedFiles
     static let maxSharedFiles = 200
@@ -954,7 +1228,7 @@ final class LiveShareController {
             if ["build", "out", "output", "node_modules"].contains(rel.split(separator: "/").first.map(String.init) ?? "") {
                 e.skipDescendants(); continue
             }
-            guard sharedExtensions.contains(url.pathExtension.lowercased()), !seen.contains(foldedKey(rel)), FileMap.isValidPath(rel),
+            guard CollabSources.extensions.contains(url.pathExtension.lowercased()), !seen.contains(foldedKey(rel)), FileMap.isValidPath(rel),
                   out.count < maxSharedFiles,
                   let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), values.isRegularFile == true,
                   (values.fileSize ?? 0) <= CollabLimits.maxDocumentBytes, bytes + (values.fileSize ?? 0) <= maxSharedBytes,
@@ -1006,6 +1280,18 @@ extension ShellModel {
     /// A Live Share session runs in this window (without making the
     /// controller: a window that never used Live Share has none).
     var liveShareActive: Bool { (objc_getAssociatedObject(self, &Self.liveShareKey) as? LiveShareController)?.isActive ?? false }
+
+    /// The project's `path` is `newPath` now, renamed in the app or followed
+    /// by it.
+    func liveShareRenamed(_ path: String, to newPath: String) { if liveShareActive { liveShare.hostRenamed(path, to: newPath) } }
+
+    /// Why Live Share keeps `path` from being renamed, moved or deleted.
+    func liveShareChangeRefusal(for path: String) -> String? { liveShareActive ? liveShare.changeRefusal(for: path) : nil }
+
+    /// Said of a file a guest makes: the session's files are the host's.
+    var liveShareNewFileNote: String {
+        liveShareActive && !liveShare.isHost ? " in your copy only; in a Live Share session the host adds the shared files" : ""
+    }
 
     /// The editor's session link changed (a session started, ended or its
     /// project opened): nudge the editor pane to re-read it.
