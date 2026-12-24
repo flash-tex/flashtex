@@ -502,6 +502,9 @@ enum DS {
         static let compareOutlineWidth: CGFloat = 2
         static let compareScrollMarginX: CGFloat = 24
         static let compareScrollMarginY: CGFloat = 48
+        /// File > Version History…: the versions beside what changed since.
+        static let historyListWidth: CGFloat = 220
+        static let historyLineNumberWidth: CGFloat = 44
         /// File > Package for Submission…: the sheet, and its list of files.
         static let packageSheetWidth: CGFloat = 520
         static let packageListHeight: CGFloat = 240

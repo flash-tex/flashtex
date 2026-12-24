@@ -1,0 +1,130 @@
+import XCTest
+import FlashTeXEditorCore
+@testable import FlashTeXMac
+
+/// File › Version History…: when a version is kept, what the sheet lists and
+/// how one is restored (the store itself: Tests/EditorCoreHistoryTests).
+@MainActor
+final class VersionHistorySheetTests: XCTestCase {
+    private var dir = URL(fileURLWithPath: "/")
+
+    override func setUp() async throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("version-history-\(UUID().uuidString)").resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("paper"), withIntermediateDirectories: true)
+        VersionHistoryRecorder.shared.directoryOverride = dir.appendingPathComponent("kept")
+        VersionHistoryRecorder.shared.enabled = true
+    }
+
+    override func tearDown() async throws {
+        await VersionHistoryRecorder.shared.after {}
+        VersionHistoryRecorder.shared.directoryOverride = nil
+        VersionHistoryRecorder.shared.enabled = true
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func paper(_ files: [String: String]) throws -> ShellModel {
+        for (name, text) in files {
+            try text.write(to: dir.appendingPathComponent("paper/\(name)"), atomically: true, encoding: .utf8)
+        }
+        let m = ShellModel()
+        m.files.policy = .disabled(reason: "test: no helper binary")
+        XCTAssertEqual(m.openTex(at: dir.appendingPathComponent("paper/main.tex")), .opened)
+        return m
+    }
+
+    private func kept(_ m: ShellModel, _ name: String) async -> [String] {
+        let h = VersionHistoryRecorder.shared.history(for: dir.appendingPathComponent("paper/\(name)"))
+        return await VersionHistoryRecorder.shared.after { h.versions().compactMap { h.text($0) } }
+    }
+
+    private func assertSaved(_ outcome: ProjectDocuments.SaveOutcome, line: UInt = #line) {
+        guard case .saved = outcome else { return XCTFail("\(outcome)", line: line) }
+    }
+
+    private let main = "\\documentclass{article}\n\\begin{document}\nOne.\n\nTwo.\n\\end{document}\n"
+
+    func testOpeningAndSavingKeepsVersionsOutsideTheProject() async throws {
+        let m = try paper(["main.tex": main, "part.tex": "A part.\n"])
+        XCTAssertEqual(m.historyURL?.lastPathComponent, "main.tex")
+        var versions = await kept(m, "main.tex")
+        XCTAssertEqual(versions, [main], "the text it was opened with")
+        let edited = main.replacingOccurrences(of: "Two.\n", with: "")
+        m.updateActiveText(edited)
+        XCTAssertTrue(m.saveTex())
+        XCTAssertTrue(m.saveTex(), "saved again, unchanged")
+        versions = await kept(m, "main.tex")
+        XCTAssertEqual(versions, [edited, main])
+
+        // another file of the project, its own history
+        _ = await m.project.openDocument("part.tex", role: .opened)
+        _ = m.project.switchDocument(to: "part.tex")
+        XCTAssertEqual(m.activePath, "part.tex")
+        XCTAssertEqual(m.historyURL?.lastPathComponent, "part.tex")
+        m.updateActiveText("A better part.\n")
+        assertSaved(m.project.saveDocumentNow("part.tex"))
+        versions = await kept(m, "part.tex")
+        XCTAssertEqual(versions, ["A better part.\n", "A part.\n"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("paper").path).sorted(), ["main.tex", "part.tex"])
+
+        VersionHistoryRecorder.shared.enabled = false
+        m.updateActiveText("Not kept.\n")
+        assertSaved(m.project.saveDocumentNow("part.tex"))
+        versions = await kept(m, "part.tex")
+        XCTAssertEqual(versions.count, 2)
+    }
+
+    func testRestoringIsOneUndoableEditAndTouchesNoFile() async throws {
+        let m = try paper(["main.tex": main])
+        let edited = main.replacingOccurrences(of: "One.\n\nTwo.", with: "One and two.")
+        m.updateActiveText(edited)
+        XCTAssertTrue(m.saveTex())
+        let state = m.versionHistory
+        m.showVersionHistory()
+        XCTAssertTrue(state.shown)
+        await state.load()
+        XCTAssertEqual(state.versions.count, 2)
+        XCTAssertEqual(state.selected, state.versions.last?.id, "the newest that is not the text on screen")
+        XCTAssertEqual(state.days.flatMap(\.versions), state.versions)
+        XCTAssertEqual(state.summary, "+1 −3 lines")
+        XCTAssertTrue(state.canRestore)
+        await state.restore()
+        let edit = try XCTUnwrap(m.pendingEdit)
+        XCTAssertEqual((edited as NSString).replacingCharacters(in: edit.nsRange, with: edit.text), main)
+        XCTAssertFalse(state.shown)
+        XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent("paper/main.tex"), encoding: .utf8), edited)
+    }
+
+    /// Unsaved text is what is compared, and is kept before it is replaced.
+    func testUnsavedTextIsKeptBeforeARestore() async throws {
+        let m = try paper(["main.tex": main])
+        m.updateActiveText(main + "% unsaved\n")
+        let state = m.versionHistory
+        m.showVersionHistory()
+        await state.load()
+        XCTAssertEqual(state.summary, "+1 −0 line")
+        await state.restore()
+        let versions = await kept(m, "main.tex")
+        XCTAssertEqual(versions, [main + "% unsaved\n", main])
+    }
+
+    func testForgettingDeletesTheVersionsOnly() async throws {
+        let m = try paper(["main.tex": main])
+        let state = m.versionHistory
+        m.showVersionHistory()
+        await state.load()
+        XCTAssertFalse(state.canRestore, "the only version is the text on screen")
+        XCTAssertEqual(state.summary, "No changes")
+        await state.forget()
+        XCTAssertEqual(state.versions, [])
+        let versions = await kept(m, "main.tex")
+        XCTAssertEqual(versions, [])
+        XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent("paper/main.tex"), encoding: .utf8), main)
+    }
+
+    func testAnUnsavedDocumentHasNoHistory() {
+        let m = ShellModel()
+        XCTAssertNil(m.historyURL)
+        m.showVersionHistory()
+        XCTAssertFalse(m.versionHistory.shown)
+    }
+}

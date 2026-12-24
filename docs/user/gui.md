@@ -655,6 +655,29 @@ typeset without the read limits the editor's own compiles use; trust the
 project first). Only open files under the main file's folder are compared
 with their unsaved text; others are compared as saved.
 
+## Going back to an earlier version
+
+FlashTeX keeps a version of each file every time you open or save it
+(autosave included), so a paragraph deleted yesterday is not gone, with or
+without Git. *File › Version History…* (also in the command palette) lists
+the versions of the file you are editing, by day. Choose one to see what has
+changed since, line by line: − was in that version, + is in the editor now;
+*Whole text* shows the unchanged lines too, and any line can be selected and
+copied. **Restore This Version** puts the whole text back into the editor as
+one edit: ⌘Z takes it back, and the text it replaced is kept as a version.
+
+Fewer versions are kept as they get older: one every two minutes for the last
+hour, every quarter of an hour for the last day, hourly for a month, daily
+for a year, then weekly; and the first one. A file's versions take 64 MB at
+most.
+
+Versions stay on your Mac, readable by your account only, in
+`~/Library/Application Support/FlashTeX/version-history`; nothing is written
+in the project. The checkbox in the sheet stops keeping new ones, and *Delete
+Versions…* deletes the ones of that file. A file you rename or move starts a
+new history. Figures and other files that are not text are not kept, nor is
+what you edit as a guest in someone else's Live Share session.
+
 ## Packaging a paper for submission
 
 *File › Package for Submission…* (also in the command palette) saves the
@@ -819,6 +842,7 @@ you trust.
 | ⌘P | Print… (the same bytes) |
 | ⌃⌘P | Present: the PDF as slides (see *Presenting slides*) |
 | File › Compare With… | The editor's text against the last commit, another commit, or another file or folder, the changes listed beside the marked PDF (see *Comparing with an earlier version*) |
+| File › Version History… | Earlier saved versions of this file, what changed since, and restoring one (see *Going back to an earlier version*) |
 | File › Package for Submission… | The paper's source as an archive for arXiv or a journal (see *Packaging a paper for submission*) |
 | ⌘Z | Undo (including an applied fix or capture insertion) |
 | Esc / ⌃Space | Open the completion list explicitly (it also opens on its own — see below) |
