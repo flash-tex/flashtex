@@ -677,6 +677,26 @@ fn a_file_is_laid_out_by_whitespace_alone() {
     e.end();
 }
 
+#[test]
+fn a_database_is_laid_out_in_the_editor() {
+    let bib = "@book{a, title={T},\n  year=1984}\n";
+    let mut e = Editor::start(
+        "format-bib",
+        None,
+        &[("main.tex", "x\n"), ("refs.bib", bib)],
+    );
+    e.open("refs.bib");
+    let asked = format!(
+        r#"{{"textDocument":{{"uri":"{}"}},"options":{{"tabSize":2,"insertSpaces":true}}}}"#,
+        e.uri("refs.bib")
+    );
+    let edits = e.ask("textDocument/formatting", json(&asked));
+    let texts = edits.as_array().unwrap().iter();
+    let texts: Vec<_> = texts.map(|j| j.str_field("newText").unwrap()).collect();
+    assert_eq!(texts, ["\n  ", " ", " ", " ", " ", "\n"]);
+    e.end();
+}
+
 /// A message that has a fix, and a formula as it is typeset.
 #[test]
 fn mistakes_are_put_right_and_formulas_shown() {

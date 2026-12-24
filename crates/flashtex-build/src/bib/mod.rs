@@ -14,6 +14,7 @@
 //! No database is ever changed. Exit status: 0 nothing found, 1 something
 //! to look at, 2 trouble.
 
+pub mod layout;
 pub mod read;
 
 use crate::pack::{bibliography, of_the_distribution, tidy, typeset};

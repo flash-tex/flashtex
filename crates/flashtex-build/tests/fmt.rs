@@ -98,9 +98,27 @@ fn files_are_written_in_place() {
     assert_eq!((code, &*out), (Some(0), ""));
     assert!(err.contains("0 files to format, 2 already right"), "{err}");
 
-    let (code, _, err) = fmt(&d.0, &["refs.bib"], "");
+    std::fs::write(d.0.join("refs.txt"), "x").unwrap();
+    let (code, _, err) = fmt(&d.0, &["refs.txt"], "");
     assert_eq!(code, Some(2));
-    assert!(err.contains("refs.bib: not a LaTeX file"), "{err}");
+    assert!(err.contains("refs.txt: not a LaTeX or .bib file"), "{err}");
+}
+
+#[test]
+fn a_database_is_laid_out_when_it_is_named() {
+    let d = dir("bib");
+    let refs = d.0.join("refs.bib");
+    let src = "@book{a, title={The  {T}},year=1984 }\n\n@misc{b,\n title={x}\n year=1}\n";
+    std::fs::write(&refs, src).unwrap();
+    let (code, out, _) = fmt(&d.0, &["--check", "refs.bib"], "");
+    assert_eq!((code, &*out), (Some(1), "refs.bib\n"));
+    assert_eq!(std::fs::read_to_string(&refs).unwrap(), src);
+    let (code, out, _) = fmt(&d.0, &["--indent", "4", "refs.bib"], "");
+    assert_eq!((code, &*out), (Some(0), "refs.bib\n"));
+    // (the second lacks a comma, so it is left alone)
+    let want =
+        "@book{a,\n    title = {The  {T}},\n    year = 1984\n}\n\n@misc{b,\n title={x}\n year=1}\n";
+    assert_eq!(std::fs::read_to_string(&refs).unwrap(), want);
 }
 
 #[test]
