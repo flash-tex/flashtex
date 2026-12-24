@@ -45,10 +45,7 @@ final class ProofreadState {
     @ObservationIgnored private weak var model: ShellModel?
     /// The paper the findings are of: its main file.
     @ObservationIgnored private var checked: URL?
-    @ObservationIgnored private var mainDirectory = ""
-    /// The open documents as they were checked: a finding's line is found
-    /// again after edits.
-    @ObservationIgnored private var texts: [String: String] = [:]
+    @ObservationIgnored private var places = FindingPlaces()
 
     init(model: ShellModel) {
         self.model = model
@@ -123,8 +120,7 @@ final class ProofreadState {
             let arguments = Proofread.arguments(main: paper.path, overlayList: try run.unsavedText(of: model, main: main),
                                                 mode: mode.rawValue, host: host.path)
             checked = paper
-            mainDirectory = (main as NSString).deletingLastPathComponent
-            texts = Dictionary(model.documents.map { ($0.path, $0.text) }, uniquingKeysWith: { a, _ in a })
+            places = FindingPlaces(of: model, main: main)
             selected = nil
             generation += 1
             let generation = self.generation
@@ -164,44 +160,62 @@ final class ProofreadState {
 
     // MARK: going to one
 
-    /// The project's file `finding` is in and its line there now; nil for
-    /// one with no line of the project.
-    func place(of finding: Proofread.Finding) -> (path: String, line: Int)? {
-        guard let model, let file = finding.file, let line = finding.line,
-              let path = Proofread.projectPath(file, mainDirectory: mainDirectory) else { return nil }
-        guard let was = texts[path], let now = model.documents.first(where: { $0.path == path })?.text else { return (path, line) }
-        return (path, Proofread.line(line, of: was, in: now))
-    }
-
     func canGo(to finding: Proofread.Finding) -> Bool {
-        finding.page != nil || place(of: finding) != nil
+        model.map { places.canGo(to: finding, in: $0) } ?? false
     }
 
     /// Closes the sheet and goes to `finding`: its line selected in the
     /// editor (its file opened if it is not), or its page in the preview.
     func go(to finding: Proofread.Finding) {
-        guard let model, let task = target(of: finding, in: model) else { return }
+        guard let model, places.canGo(to: finding, in: model) else { return }
         selected = finding.id
         shown = false
-        task()
+        places.go(to: finding, in: model)
+    }
+}
+
+/// Where the findings of a run are now, for this sheet's list and Export
+/// Accessible PDF…'s.
+@MainActor
+struct FindingPlaces {
+    /// The main file's folder, which the findings' files are named from.
+    private var mainDirectory = ""
+    /// The open documents as they were read: a finding's line is found
+    /// again after edits.
+    private var texts: [String: String] = [:]
+
+    init() {}
+
+    init(of model: ShellModel, main: String) {
+        mainDirectory = (main as NSString).deletingLastPathComponent
+        texts = Dictionary(model.documents.map { ($0.path, $0.text) }, uniquingKeysWith: { a, _ in a })
     }
 
-    private func target(of finding: Proofread.Finding, in model: ShellModel) -> (() -> Void)? {
-        if let (path, line) = place(of: finding) {
-            return {
-                if model.documents.contains(where: { $0.path == path }) {
-                    model.revealLine(line, in: path, note: finding.message)
-                    return
-                }
-                Task { @MainActor in
-                    let opened = await model.openAndSwitch(path, role: .included(from: model.project.entryPath)) { model.navigationNote = $0 }
-                    guard opened, model.activePath == path else { return }
-                    model.revealLine(line, in: path, note: finding.message)
-                }
+    /// The project's file `finding` is in and its line there now; nil for
+    /// one with no line of the project.
+    func place(of finding: Proofread.Finding, in model: ShellModel) -> (path: String, line: Int)? {
+        guard let file = finding.file, let line = finding.line,
+              let path = Proofread.projectPath(file, mainDirectory: mainDirectory) else { return nil }
+        guard let was = texts[path], let now = model.documents.first(where: { $0.path == path })?.text else { return (path, line) }
+        return (path, Proofread.line(line, of: was, in: now))
+    }
+
+    func canGo(to finding: Proofread.Finding, in model: ShellModel) -> Bool {
+        finding.page != nil || place(of: finding, in: model) != nil
+    }
+
+    func go(to finding: Proofread.Finding, in model: ShellModel) {
+        if let (path, line) = place(of: finding, in: model) {
+            if model.documents.contains(where: { $0.path == path }) {
+                model.revealLine(line, in: path, note: finding.message)
+                return
             }
-        }
-        guard let page = finding.page else { return nil }
-        return {
+            Task { @MainActor in
+                let opened = await model.openAndSwitch(path, role: .included(from: model.project.entryPath)) { model.navigationNote = $0 }
+                guard opened, model.activePath == path else { return }
+                model.revealLine(line, in: path, note: finding.message)
+            }
+        } else if let page = finding.page {
             if model.narrowLayout, !model.narrowPreviewShown { model.narrowPreviewShown = true }
             model.caretFollow.show(CaretFollow.Target(page: page - 1, rect: CGRect(x: 0, y: 0, width: 1, height: 12)))
             model.navigationNote = "Page \(page): \(finding.message)"
@@ -316,30 +330,45 @@ struct ProofreadSheet: View {
         if found.isEmpty {
             secondary("The checks stay silent where they cannot be sure, and do not look at spelling or grammar.")
         } else {
-            List {
-                ForEach(Proofread.groups(found)) { group in
-                    Section {
-                        ForEach(group.findings) { row(state, $0) }
-                    } header: {
-                        Text("\(group.title) (\(group.findings.count))")
-                            .font(DS.Fonts.header).foregroundStyle(DS.Colors.textSecondary)
-                    }
-                }
-            }
-            .listStyle(.plain)
-            .frame(height: DS.Layout.proofreadListHeight)
-            .accessibilityLabel("What to look at")
-            .accessibilityIdentifier(Self.identifier + ".findings")
+            FindingList(groups: Proofread.groups(found), selected: state.selected, height: DS.Layout.proofreadListHeight,
+                        canGo: { state.canGo(to: $0) }, go: { state.go(to: $0) })
+                .accessibilityIdentifier(Self.identifier + ".findings")
         }
         buttons(state, check: "Check Again")
     }
+}
 
-    private func row(_ state: ProofreadState, _ f: Proofread.Finding) -> some View {
-        Button { state.go(to: f) } label: {
+/// Findings under their headings; a click goes to one.
+struct FindingList: View {
+    let groups: [Proofread.Group]
+    /// The one last gone to.
+    let selected: Proofread.Finding.ID?
+    let height: CGFloat
+    let canGo: @MainActor (Proofread.Finding) -> Bool
+    let go: @MainActor (Proofread.Finding) -> Void
+
+    var body: some View {
+        List {
+            ForEach(groups) { group in
+                Section {
+                    ForEach(group.findings) { row($0) }
+                } header: {
+                    Text("\(group.title) (\(group.findings.count))")
+                        .font(DS.Fonts.header).foregroundStyle(DS.Colors.textSecondary)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .frame(height: height)
+        .accessibilityLabel("What to look at")
+    }
+
+    private func row(_ f: Proofread.Finding) -> some View {
+        Button { go(f) } label: {
             HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
                 Image(systemName: "arrow.right").accessibilityHidden(true)
                     .foregroundStyle(DS.Colors.textSecondary)
-                    .opacity(state.selected == f.id ? 1 : 0) // the one last gone to
+                    .opacity(selected == f.id ? 1 : 0)
                 VStack(alignment: .leading, spacing: DS.Space.xxs) {
                     Text(f.message).fixedSize(horizontal: false, vertical: true)
                     if !f.place.isEmpty {
@@ -352,9 +381,9 @@ struct ProofreadSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!state.canGo(to: f))
+        .disabled(!canGo(f))
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(state.selected == f.id ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAddTraits(selected == f.id ? [.isButton, .isSelected] : .isButton)
         .accessibilityHint(f.page == nil ? "Goes to the line in the editor" : "Goes to the page in the preview")
     }
 }

@@ -36,7 +36,7 @@ use progress::Progress;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-pub const USAGE: &str = "flashtex accessible [<main.tex>|<dir>] [-o out.pdf] [--lang TAG] [--title TITLE] [--header-rows N] [--standard ua-1|ua-2] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n         (exit 0: nothing left to do, 1: something for the author, 2: trouble)";
+pub const USAGE: &str = "flashtex accessible [<main.tex>|<dir>] [-o out.pdf] [--lang TAG] [--title TITLE] [--header-rows N] [--standard ua-1|ua-2] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [--overlay LIST] [--progress] [-q]\n         (exit 0: nothing left to do, 1: something for the author, 2: trouble)";
 
 const METADATA: &str = "\\DocumentMetadata";
 
@@ -129,6 +129,10 @@ struct AccessOpts {
     header_rows: usize,
     /// PDF/UA-2, for PDF 2.0; else PDF/UA-1.
     two: bool,
+    /// `--overlay LIST`: files of the project replaced, as `diff` has it.
+    overlay: Option<PathBuf>,
+    /// `--progress`: a line on stderr when a stage begins.
+    stages: bool,
 }
 
 impl AccessOpts {
@@ -169,6 +173,12 @@ impl AccessOpts {
                         _ => return Err("--standard needs ua-1 or ua-2".into()),
                     }
                 }
+                "--overlay" => o.overlay = Some(v.ok_or("--overlay needs a list file")?.into()),
+                "--progress" => {
+                    o.stages = true;
+                    i += 1;
+                    continue;
+                }
                 "--interval" => return Err("unknown option --interval".into()),
                 a => {
                     rest.push(a.to_string());
@@ -185,6 +195,12 @@ impl AccessOpts {
         }
         o.build = Opts::parse(&rest)?;
         Ok(o)
+    }
+
+    fn stage(&self, what: &str) {
+        if self.stages && !self.build.quiet {
+            eprintln!("flashtex: accessible: {what}");
+        }
     }
 
     /// Whether anything that goes into `\DocumentMetadata` is asked for.
@@ -344,14 +360,22 @@ fn first_line(text: &[u8]) -> usize {
 
 fn accessible(o: &AccessOpts, p: &Progress) -> Result<(Vec<Finding>, String), String> {
     let mine = Project::resolve(o.build.target.as_deref())?;
-    let at = mine.root.join(&mine.main);
+    let mut entries = match &o.overlay {
+        Some(list) => {
+            overlay::parse(&std::fs::read(list).map_err(|e| format!("{}: {e}", list.display()))?)?
+        }
+        None => Vec::new(),
+    };
+    let is_main = |e: &overlay::Entry| e.rel == Path::new(&mine.main);
+    let at = (entries.iter().find(|e| is_main(e)))
+        .map_or_else(|| mine.root.join(&mine.main), |e| e.from.clone());
     let text = std::fs::read(&at).map_err(|e| format!("{}: {e}", at.display()))?;
     let mut rules = Rules::default();
     rules.learn(&text);
     let plain = mask(&text, &rules, false);
     let mut build = o.build.clone();
     let mut language = String::new();
-    let copy;
+    let copy = WorkDir::new()?;
     let own = !find(&plain, METADATA.as_bytes()).is_empty();
     if own {
         if o.sets_metadata() {
@@ -370,20 +394,23 @@ fn accessible(o: &AccessOpts, p: &Progress) -> Result<(Vec<Finding>, String), St
             (None, None) => ("en", " (the paper names none; --lang says another)"),
         };
         language = format!(", language {tag}{how}");
-        copy = WorkDir::new()?;
         let i = first_line(&text);
         let text = [&text[..i], opening(o, tag).as_bytes(), &text[i..]].concat();
         let from = copy.0.join("main");
         std::fs::write(&from, text).map_err(|e| format!("{}: {e}", from.display()))?;
-        let entry = overlay::Entry {
+        entries.retain(|e| !is_main(e));
+        entries.push(overlay::Entry {
             rel: PathBuf::from(&mine.main),
             from,
-        };
+        });
+    }
+    if !entries.is_empty() {
         build.project = Some(Project {
-            root: overlay::shadow(&mine.root, &[entry], &copy.0.join("p"))?,
+            root: overlay::shadow(&mine.root, &entries, &copy.0.join("p"))?,
             main: mine.main.clone(),
         });
     }
+    o.stage("typesetting");
     let mut s = Session::open(&build, false, p)?;
     let project = s.project.clone();
     let out = s.work.out();
@@ -396,6 +423,7 @@ fn accessible(o: &AccessOpts, p: &Progress) -> Result<(Vec<Finding>, String), St
             false => d.message.clone(),
         });
     }
+    o.stage("reading");
     let tree = pdf::tree(&paper.file);
     if tree.is_empty() {
         let first = paper.errors.first().map(|e| format!(": {e}"));

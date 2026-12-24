@@ -762,6 +762,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌘B | Compile now (and restart the engine after it stopped; with auto-compile on, edits also compile as they are typed) |
 | ⌘. | Stop compile: ends a compile that runs too long |
 | ⌘⇧E | Export PDF… — the app's one export route: the PDF pdflatex would write for the editor's text, from the engine's export run. Progress and Cancel in the status bar; the file is written atomically, and a file changed on disk since you chose it is kept |
+| File > Export Accessible PDF… | Export Accessible PDF…: the paper as a tagged PDF (PDF/UA) for screen readers, through `flashtex accessible` (unsaved changes included), with a title, a language and tables' headings if you give them; then what only its author can add, such as descriptions of the pictures: a click goes to the line, found again after edits, or to the page, and the list is kept until the next export (`AccessiblePDFSheet.swift`, `AccessiblePDF.swift`) |
 | ⌘P | Print… (the same bytes Export PDF… writes; system print panel; page size follows the PDF) |
 | ⌃⌘P | Present (View): the PDF as slides on a full screen, the speaker's window (current and next slide, the slide's `\note`s, a clock) on the other display or with S (`Presentation.swift`) |
 | File > Print Source… | Print Source… (editor text with line numbers, monospaced, from a copy so the live editor is untouched) |

@@ -299,3 +299,63 @@ fn a_paper_with_metadata_of_its_own() {
     }
     assert!(!d.join("b-accessible.pdf").exists());
 }
+
+/// The text of an editor, not saved yet: a paper with and without a
+/// `\DocumentMetadata` of its own.
+#[test]
+fn text_that_is_not_saved() {
+    let Some(h) = ready() else { return };
+    let d = dir("overlay");
+    let saved = "\\documentclass{article}\n\\title{T}\n\\begin{document}\\maketitle\n\\input{part}\n\\end{document}\n";
+    put(
+        &d,
+        &[
+            ("a.tex", saved),
+            ("part.tex", "Saved.\n"),
+            ("new/a", &saved.replace("\\input", "\\nope\\input")),
+            ("new/part", "Typed.\n\n\\nada\n"),
+        ],
+    );
+    let list = d.join("new/list");
+    let of = |names: &[(&str, &str)]| {
+        let l: String = (names.iter())
+            .map(|(n, f)| format!("{n}\0{}\0", d.join(f).display()))
+            .collect();
+        std::fs::write(&list, l).unwrap();
+        let list = list.to_string_lossy().into_owned();
+        accessible(
+            &h,
+            &d,
+            &["a.tex", "--json", "--progress", "--overlay", &list],
+        )
+    };
+    let at = |f: &str, l: u32| {
+        format!(
+            r#"{{"kind":"error","message":"Undefined control sequence","file":"{f}","line":{l}}}"#
+        )
+    };
+    let (code, lines, err) = of(&[("a.tex", "new/a"), ("part.tex", "new/part")]);
+    assert_eq!(code, Some(1), "{lines:#?}\n{err}");
+    assert_eq!(lines, [at("a.tex", 4), at("part.tex", 3)]);
+    for stage in ["typesetting", "reading"] {
+        assert!(
+            err.contains(&format!("flashtex: accessible: {stage}\n")),
+            "{err}"
+        );
+    }
+    let (_, lines, err) = of(&[("part.tex", "new/part")]);
+    assert_eq!(lines, [at("part.tex", 3)], "{err}");
+    let own = format!("\\DocumentMetadata{{lang=fr,tagging=on}}\n{saved}");
+    put(&d, &[("a.tex", &own)]);
+    let (_, lines, err) = of(&[("part.tex", "new/part")]);
+    assert_eq!(lines, [at("part.tex", 3)], "{err}");
+    let (f, _) = contents(&d.join("a-accessible.pdf"));
+    assert_eq!(
+        f.get(f.catalog().unwrap(), "Lang"),
+        Some(&Obj::String(b"fr".to_vec()))
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.join("part.tex")).unwrap(),
+        "Saved.\n"
+    );
+}

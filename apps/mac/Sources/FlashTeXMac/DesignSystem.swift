@@ -511,6 +511,9 @@ enum DS {
         /// File > Check Before Submitting…: the sheet, and its list.
         static let proofreadSheetWidth: CGFloat = 560
         static let proofreadListHeight: CGFloat = 360
+        /// File > Export Accessible PDF…: the sheet, and its list.
+        static let accessibleSheetWidth: CGFloat = 560
+        static let accessibleListHeight: CGFloat = 300
         /// The v2 pane's inline diagnostics strip.
         static let v2DiagnosticsMaxHeight: CGFloat = 160
     }
