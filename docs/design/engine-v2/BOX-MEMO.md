@@ -2462,6 +2462,126 @@ Tests:
 - `the_stores_lists_are_held_once`
 - `a_log_is_given_up_where_it_was_with_vectors`
 
+### 19.21 The first key at a picture: what it costs and four cuts (2026-12-24)
+
+A first key at a new place records the pictures it re-typesets (§19.14, and the tail's, §19.17): on
+§19.17's M3P21 it took 4.86 G instructions against 3.28 spans off (1.48×). Measured in the socket
+host (release, callgrind, driven as in §19.19), two places of two keys each, spans on and off
+(`FLASHTEX_BOXMEMO_SPANS=`), on four documents:
+- the DSP lecture (beamer, pgfplots), at two places in its text;
+- M3P21 (article, TikZ and tikz-cd), two places;
+- a scratch article of 16 TikZ pictures (`tikz4n`, 282 lines), two places;
+- the real-analysis book (`ra`, §19.20), no pictures: the control.
+
+**Where the first key's extra goes** (spans on less spans off, first key at the first place, the
+code before these changes; G instructions and share of the extra):
+
+| cause | DSP | M3P21 | tikz4n |
+|---|---|---|---|
+| first key, off → on | 9.75 → 14.38 | 3.28 → 4.86 | 6.46 → 10.40 |
+| the hook at every token read (`flashtex_bm_next`, inclusive) | 1.83 | 0.69 | 1.58 |
+| tokens throughput.ch reads in place, read by `get_next` during a recording | ≈0.55 | ≈0.22 | ≈0.94 |
+| (the two above) | 52% | 57% | 64% |
+| the commit (`bm_finish`) | 0.81 (18%) | 0.34 (21%) | 0.73 (18%) |
+| – of which `compress_groups_with` | 0.47 | 0.23 | 0.53 |
+| – of which sorting the read set's locations | 0.17 | 0.06 | 0.13 |
+| assignments (`flashtex_bm_def`) | 0.72 (16%) | 0.22 (14%) | 0.49 (13%) |
+| – of which copying macro lists (`bm_val`, a vector grown token by token) | 0.45 | 0.12 | 0.26 |
+| – of which registers already known (`bm_note_reg`, SipHash and a search of the key) | 0.18 | 0.05 | 0.11 |
+| meanings read (`bm_note_cs_seen`, K3) | 0.33 | 0.10 | 0.20 |
+| names looked up (`flashtex_bm_id`) | 0.26 | 0.07 | 0.12 |
+| box fragments, commands, expansions, the rest | ≈0.3 | ≈0.1 | ≈0 |
+
+- On M3P21 the hook ran 14.7 M times at the first key; 8.1 M were characters and 5.1 M control
+  sequences whose meaning the key already held, so 90% changed nothing; 46 instructions each, out
+  of line, through a thread-local `RefCell`.
+- §19.18's belief that `pass_text`'s and `macro_call`'s extra is the registered calls run for real
+  inside the pictures is not borne out: both are called as often spans on as off (within 1%). Their
+  extra is their own: the tokens throughput.ch reads in place go through `get_next` and the hook
+  during a recording (the table's second row).
+
+**The changes** (each keeps every recorded entry, every give-up point and every counter of the
+stats: on all four documents, on and off, every compile's counters and the store's entries and
+bytes are the base's):
+1. The hook's test in place. Its state (`Fast`) is the engine's (`Globals::host`, outside the
+   word space, which no restore or state diff touches), and `flashtex_bm_next` is inlined: a
+   token from a token list at the body's level or above that is a character, or a control sequence
+   that is not a mark and whose meaning the key holds, returns there; every other token takes the
+   out-of-line `bm_next_slow`, the old body.
+2. The bookkeeping at its cost: a macro's list counted, then made in one allocation (`bm_list`,
+   which gives up where `bm_tokens` does); a name `id_lookup` found noted by its location (the
+   name that leads to p is text(p)'s), copied only the first time; the registers written globally
+   and those the key holds as sets of one word each (`RegId::key`); the read set's locations a
+   list sorted once, or past 4,096 a bit set of eqtb's locations read in order (`LocSet`).
+3. During a recording, throughput.ch's loops read a delimited argument [5], a group [6] and a
+   definition's body [7] in place again, giving `get_next` every token `flashtex_bm_quiet` does
+   not pass: it passes exactly those `flashtex_bm_next` would let go with nothing to do. [5] and
+   [7] run a copy of their loop during a recording (a module of changes/boxmemo.ch), so that the
+   loop outside one is the one it was; [6]'s test is written so that outside a recording it is
+   the old one.
+
+First key, G instructions (the idle restore preparation, the allocator and memset/memcpy left out:
+they move with timing between runs of one build):
+
+| | DSP p0 | DSP p1 | M3P21 p0 | M3P21 p1 | tikz4n p0 | ra p0 |
+|---|---|---|---|---|---|---|
+| base | 13.74 | 8.42 | 4.56 | 3.50 | 10.03 | 0.98 |
+| 1. hook in place | 12.49 (−9.1%) | 7.75 | 4.03 (−11.8%) | 3.07 | 8.56 (−14.7%) | 0.97 |
+| 2. bookkeeping | 11.91 (−13.3%) | 7.41 | 3.83 (−16.2%) | 2.92 | 8.04 (−19.9%) | 0.97 |
+| 3. in-place loops | 11.60 (−15.6%) | 7.23 (−14.2%) | 3.72 (−18.5%) | 2.82 (−19.3%) | 7.84 (−21.8%) | 0.96 (−2.8%) |
+
+In whole instructions, spans on against off: DSP 14.38 → 12.01 (off 9.75 → 9.71), 1.48× → 1.24×;
+M3P21 4.86 → 3.94 (off 3.28 → 3.18), 1.48× → 1.24×; tikz4n 10.40 → 8.04 (off 6.46 → 5.91),
+1.61× → 1.36×. The revert after the first key: DSP 6.50 → 5.65 (−13%).
+
+**Later keys and reverts** (the same accounting; every compile after the first key at a place):
+largest change +0.36% (M3P21 spans on, the first revert), the others +0.06% to +0.30% (DSP
++0.06–0.08%, tikz4n +0.10–0.13%, ra +0.15–0.20%, on and off); tikz4n spans off −3.9%, its
+registered calls recording less. What remains is `macro_call`'s and `scan_toks`' one more test per
+call and [6]'s per token (ra: +5.9 M of 713 M in `macro_call`). In whole instructions later keys
+move by −5% to +4% between runs of any one build, all of it in the idle preparation's
+`apply_needed`, the allocator, memset and memcpy.
+
+**Memory** (`VmHWM` / settled after the idle trim, MB; one run each, the DSP lecture's two places
+twice; "DSP axis" is 10 keys in a pgfplots axis's options):
+
+| | DSP axis | DSP | M3P21 | tikz4n | ra |
+|---|---|---|---|---|---|
+| base | 231 / 167 | 205–209 / 163–164 | 164 / 116 | 94 / 70 | 160 / 105 |
+| these changes | 231 / 167 | 207–208 / 163–164 | 164 / 116 | 92 / 69 | 158 / 105 |
+
+The store's entries and bytes are the base's on every document.
+
+**Correctness.** `--check` (every compile against a scratch one) on the DSP lecture, M3P21,
+tikz4n and ra, two places of two keys: 0 PDF differences. Verification (`FLASHTEX_BOXMEMO=verify`,
+`VERIFY_FAIL=1`, `--check`) on the same four: 0 PDF, 0 verification and 0 whole-state differences,
+in 4,477, 188, 75 and 532 entries verified (40, 26, 54 and 0 of them spans).
+
+**Tried and dropped.**
+- Skipped conditional text [4] read in place during a recording, as [5]–[7]: 1–2% more off a first
+  key (tikz4n 2.3%), but `pass_text`'s test, per token, cost 0.3–0.6% on every later key of every
+  document, ra's included, even with the in-place block as a module written twice so that the code
+  outside a recording was the old one's (the compiler keeps less of the loop in registers). With a
+  test per token in [5] and [7] instead of a copy of the loop, later keys cost +0.6–0.9%.
+- The read set as a bit set at every commit: ra's registered calls, many and small, paid 18.6 M a
+  revert for clearing and reading it (+0.2%); hence the list below 4,096.
+- A unit test of the hook's predicate alone: it would restate the code; the integration test below
+  fails, through the verifier, when the predicate ignores what the key holds.
+
+**Candidates** (each under about 3% of a first key, or a large rewrite of the log):
+- `compress_groups_with`: 0.46 G of DSP's remaining 2.30 G extra (20%, 3.8% of the first key),
+  0.22 of M3P21's 0.75, 0.52 of tikz4n's 2.14: the touched sets and per-group maps of `net_of`.
+  Making it cheaper means compressing as the log is made, the rewrite §19.20 dropped.
+- What remains per token: skipped text through `get_next` (`pass_text` +0.30 G on DSP) and the
+  slow hook (0.35 G, K3's meanings 0.21 G of it).
+- The registered calls' K3 meanings (`bm_meaning`'s vectors grown by push): about 1%.
+
+Tests:
+- `spans_read_in_place_only_what_their_key_holds`
+- `the_read_set_locations_are_the_list_sorted_down_as_before`
+- `a_registers_key_names_it_alone`
+- `a_list_made_at_its_size_holds_what_bm_tokens_reads`
+
 ## 20. Review 2026-11-01: four state reads no key held (lane REVIEW-BOXMEMO)
 
 An adversarial pass over the state a recorded call can read found four reads that §3's key did not
