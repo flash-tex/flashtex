@@ -409,11 +409,12 @@ fn unused(root: &Path, copy: &Path, plan: &Plan, pdf: &str) -> Vec<String> {
 /// A typeset version: each page's content, the errors and the files read.
 pub(crate) struct Typeset {
     pages: Vec<Vec<u8>>,
-    errors: Vec<String>,
+    pub errors: Vec<String>,
     warnings: Vec<String>,
     /// What the last compile before the export reported.
     pub diags: Vec<Diag>,
     /// The export's PDF.
+    pub bytes: Vec<u8>,
     pub file: PdfFile,
     pub fls: Fls,
     /// The log's folder, where the export ran.
@@ -472,6 +473,7 @@ pub(crate) fn typeset(
         errors,
         warnings,
         diags: export.diags,
+        bytes,
         file,
         fls: Fls::parse(&fls),
         out: log.parent().unwrap_or(out).to_path_buf(),
