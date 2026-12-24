@@ -33,7 +33,7 @@ pub(crate) use svg::{base64, look};
 
 pub(crate) use doc::Message;
 
-use crate::lsp::mirror::Mirror;
+use crate::lsp::{mirror::Mirror, numbers::Numbers};
 use crate::{
     compile, is_error, progress, relative, usage, Opts, Progress, Project, Session, HOST_LOST,
 };
@@ -111,6 +111,8 @@ pub(crate) struct State {
     /// Counts up each time what is below changes.
     pub version: u64,
     pub messages: Vec<Message>,
+    /// What references print (for `flashtex lsp`).
+    pub numbers: Numbers,
     /// How many of the editor's changes (`Live::changes`) this is after.
     pub after: u64,
     /// The last compile made no pages: the ones shown are older.
@@ -589,14 +591,22 @@ fn typeset(
         done = true;
         let made = matches!(j.str_field("status"), Some("ok" | "error"));
         let pdf = (j.str_field("pdf").filter(|_| made)).and_then(|p| std::fs::read(p).ok());
+        let numbers =
+            (shared.live.as_ref()).map(|_| Numbers::read(&s.work.out(), &s.project.jobname()));
         let mut guard = shared.state();
         let st = &mut *guard;
+        // (TeX that failed leaves half of them)
+        if let Some(n) = numbers.filter(|_| made) {
+            st.numbers = n;
+        }
         for u in updates.drain(..) {
             st.doc.kept.apply(u);
         }
         st.old = !pdf.is_some_and(|b| st.doc.show(b));
         st.took = began.elapsed();
-        st.messages.clone_from(&messages);
+        // (what the next pass may put right is said when there is none)
+        let said = (messages.iter()).filter(|m| settled || !m.passes());
+        st.messages = said.cloned().collect();
         st.edited = (places.iter()).find_map(|(f, line, col)| st.doc.shown(f, *line, *col));
         st.asked = false;
         st.after = after;
@@ -654,6 +664,13 @@ impl Message {
             place,
             until: d.range.and_then(|r| usize::try_from(r.1).ok()),
         })
+    }
+
+    /// Whether another pass of TeX can put it right by itself.
+    fn passes(&self) -> bool {
+        ["latex/undefined-reference", "latex/undefined-citation"].contains(&self.code.as_str())
+            || self.text.contains("There were undefined")
+            || self.text.contains("may have changed")
     }
 
     pub fn plain(text: String) -> Message {

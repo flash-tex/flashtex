@@ -17,6 +17,7 @@
 //!   right by itself (`fixes.rs`).
 //! - What `flashtex proofread` finds in the text is told while it is written
 //!   (`notes.rs`).
+//! - What references and citations print is shown after them (`numbers.rs`).
 //!
 //! TeX reads a mirror of the project (`mirror.rs`): nothing is written into
 //! the project but by `flashtex.build`, which writes the PDF.
@@ -26,6 +27,7 @@ mod folds;
 pub(crate) mod index;
 pub(crate) mod mirror;
 mod notes;
+pub(crate) mod numbers;
 mod rpc;
 mod text;
 mod words;
@@ -145,6 +147,10 @@ struct Server {
     pictures: bool,
     /// What `flashtex proofread` finds is told too (`notes.rs`).
     proofread: bool,
+    /// What references print is shown after them (`numbers.rs`); and the
+    /// editor can be told that it changed.
+    numbers: bool,
+    refresh: bool,
 }
 
 /// An answer, or why there is none.
@@ -165,6 +171,8 @@ impl Server {
             fixes: false,
             pictures: false,
             proofread: true,
+            numbers: true,
+            refresh: false,
         }
     }
 
@@ -212,6 +220,7 @@ impl Server {
             "textDocument/documentSymbol" => self.outline(p),
             "textDocument/foldingRange" => self.folds(p),
             "textDocument/documentLink" => self.links(p),
+            "textDocument/inlayHint" => self.hints(p),
             "workspace/symbol" => Ok(self.find(p.str_field("query").unwrap_or(""))),
             "workspace/executeCommand" => self.command(p),
             _ => {
@@ -237,6 +246,7 @@ impl Server {
         self.snippets =
             can(&[document, "completion", "completionItem", "snippetSupport"]) == Some(true);
         self.show = can(&["window", "showDocument", "support"]) == Some(true);
+        self.refresh = can(&["workspace", "inlayHint", "refreshSupport"]) == Some(true);
         self.nested = can(&[
             document,
             "documentSymbol",
@@ -263,6 +273,7 @@ impl Server {
             self.options.build.tools &= on("tools") != Some(false);
             self.pictures = on("pictures") == Some(true);
             self.proofread = on("proofread") != Some(false);
+            self.numbers = on("numbers") != Some(false);
             if let Some(m) = o.str_field("mode") {
                 self.options.build.mode = Some(m.into());
             }
@@ -291,6 +302,7 @@ impl Server {
             ("documentLinkProvider", obj([])),
             ("documentFormattingProvider", yes()),
             ("documentRangeFormattingProvider", yes()),
+            ("inlayHintProvider", Json::Bool(self.numbers)),
             ("workspaceSymbolProvider", yes()),
             ("renameProvider", obj([("prepareProvider", yes())])),
             (
@@ -531,9 +543,9 @@ impl Server {
         std::thread::spawn(move || preview::watch(&sh, &own, seen));
         let (sh, out, uris) = (shared.clone(), self.out.clone(), self.uris.clone());
         let main = main.to_path_buf();
-        let proofread = self.proofread;
+        let (proofread, refresh) = (self.proofread, self.numbers && self.refresh);
         threads.push(std::thread::spawn(move || {
-            report(&sh, &main, &out, &uris, proofread)
+            report(&sh, &main, &out, &uris, proofread, refresh)
         }));
         Ok(Typeset {
             shared,
@@ -609,7 +621,11 @@ impl Server {
                     let parts = parts
                         .entry(d.source.file)
                         .or_insert_with(|| index::outline(t));
-                    list.add(&n, 18, &about(t, d.source.start_byte, parts).0);
+                    let mut what = about(t, d.source.start_byte, parts).0;
+                    if let Some(n) = self.number(w, &n) {
+                        what = format!("{what} ({n})");
+                    }
+                    list.add(&n, 18, &what);
                 }
             }
             Want::Citation => {
@@ -801,8 +817,10 @@ impl Server {
         Some(match (sym.kind.category(), found) {
             (Category::Label, Some(((t, i), d))) => {
                 let (what, code) = about(t, i, &index::outline(t));
+                let number = self.number(w, &sym.name);
                 format!(
-                    "{what} ({}, line {})\n\n{}",
+                    "{what} ({}{}, line {})\n\n{}",
+                    number.map_or(String::new(), |n| format!("{n}; ")),
                     w.index.shown(&d.source.file),
                     text::place(t, i).0 + 1,
                     fenced(code)
@@ -928,6 +946,45 @@ impl Server {
         };
         let all = words::files(&open.text).into_iter().filter_map(link);
         Ok(Json::Arr(all.collect()))
+    }
+
+    /// The numbers that references, citations and labels print.
+    fn hints(&mut self, p: &Json) -> Answer {
+        let uri = p.get("textDocument").and_then(|d| d.str_field("uri"));
+        let path = uri.and_then(named).ok_or("no file")?;
+        self.follow(&path);
+        let Some(w) = self.works.last() else {
+            return Ok(Json::Null);
+        };
+        let (Some(typeset), Some(name)) = (&w.typeset, w.index.name(&path)) else {
+            return Ok(Json::Null);
+        };
+        let t = w.index.text(&name).unwrap_or("");
+        let place = |k| text::at(t, p.get("range")?.get(k)?);
+        let (from, to) = (place("start").unwrap_or(0), place("end").unwrap_or(t.len()));
+        let lines = Lines::of(t);
+        let hints = typeset.shared.state().numbers.hints(&w.index, &name);
+        let hint = |(at, shown): (usize, String)| {
+            let place = lines.range(at, at).get("start").cloned();
+            obj([
+                ("position", place.unwrap_or(Json::Null)),
+                ("label", s(shown)),
+                ("paddingLeft", Json::Bool(true)),
+            ])
+        };
+        let near = hints.into_iter().filter(|h| from <= h.0 && h.0 <= to);
+        Ok(Json::Arr(near.map(hint).collect()))
+    }
+
+    /// What a label prints: `3, page 5`.
+    fn number(&self, w: &Work, label: &str) -> Option<String> {
+        let state = w.typeset.as_ref()?.shared.state();
+        Some(match state.numbers.label(label)? {
+            ("", "") => return None,
+            ("", page) => format!("page {page}"),
+            (number, "") => number.to_string(),
+            (number, page) => format!("{number}, page {page}"),
+        })
     }
 
     fn folds(&mut self, p: &Json) -> Answer {
@@ -1332,9 +1389,10 @@ impl Work {
 
 /// Gives the editor TeX's messages, each time they are of what it has, and
 /// what there is to say of the text itself.
-fn report(shared: &Shared, main: &Path, out: &Out, uris: &Uris, proofread: bool) {
+fn report(shared: &Shared, main: &Path, out: &Out, uris: &Uris, proofread: bool, refresh: bool) {
     let Some(live) = &shared.live else { return };
     let mut told = 0;
+    let mut shown = numbers::Numbers::default();
     let mut said: BTreeSet<PathBuf> = BTreeSet::new();
     let say = |file: &Path, list: Vec<Json>| {
         let params = obj([
@@ -1380,6 +1438,13 @@ fn report(shared: &Shared, main: &Path, out: &Out, uris: &Uris, proofread: bool)
         if proofread {
             for (file, j) in notes::notes(shared, main) {
                 by_file.entry(file).or_default().push(j);
+            }
+        }
+        if refresh {
+            let now = shared.state().numbers.clone();
+            if now != shown {
+                shown = now;
+                out.ask("workspace/inlayHint/refresh", Json::Null);
             }
         }
         for gone in said.iter().filter(|f| !by_file.contains_key(*f)) {

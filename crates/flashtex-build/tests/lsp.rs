@@ -839,3 +839,84 @@ the \"best\" one. TODO
     assert!(fixed(2).contains("the ``best'' one"));
     e.end();
 }
+
+#[test]
+fn what_references_print_is_shown_after_them() {
+    let Some(host) = ready() else { return };
+    let main = "\\documentclass{article}
+\\begin{document}
+\\section{One}\\label{sec:one}
+\\include{two}
+See \\ref{sec:one}, \\eqref{eq:b} and \\pageref{eq:b}, \\cite{a, b}; \\ref{none}.
+\\begin{thebibliography}{9}
+\\bibitem{a} A. \\bibitem{b} B.
+\\end{thebibliography}
+\\end{document}
+";
+    // (`\\eqref` is of a package)
+    let main = main.replacen("}\n", "}\n\\usepackage{amsmath}\n", 1);
+    let two = "\\begin{equation}\\label{eq:b} x \\end{equation}\n";
+    let mut e = Editor::start(
+        "numbers",
+        Some(&host),
+        &[("main.tex", &main), ("two.tex", two)],
+    );
+    let can = r#"{"capabilities":{"workspace":{"inlayHint":{"refreshSupport":true}}}}"#;
+    let got = e.ask("initialize", json(can));
+    let can = got.get("capabilities").unwrap();
+    assert_eq!(can.get("inlayHintProvider"), Some(&Json::Bool(true)));
+    e.open("main.tex");
+    let mut shown = |file: &str, want: &[&str]| loop {
+        let whole = r#"{"start":{"line":0,"character":0},"end":{"line":99,"character":0}}"#;
+        let uri = e.uri(file);
+        let list = e.ask(
+            "textDocument/inlayHint",
+            json(&format!(
+                r#"{{"textDocument":{{"uri":"{uri}"}},"range":{whole}}}"#
+            )),
+        );
+        let list: Vec<String> = (list.as_array().unwrap().iter())
+            .map(|h| {
+                let at = h.get("position").unwrap();
+                let n = |k| at.int_field(k).unwrap();
+                format!(
+                    "{}:{} {}",
+                    n("line"),
+                    n("character"),
+                    h.str_field("label").unwrap()
+                )
+            })
+            .collect();
+        if list == want {
+            return;
+        }
+        // (asked again when the editor is told to)
+        while e.next(&format!("{list:?}")).str_field("method")
+            != Some("workspace/inlayHint/refresh")
+        {}
+    };
+    shown(
+        "main.tex",
+        &[
+            "3:28 1",
+            "5:17 1",
+            "5:31 (1)",
+            "5:50 2",
+            "5:63 [1, 2]",
+            "7:11 [1]",
+            "7:26 [2]",
+        ],
+    );
+    e.edit("main.tex", 3, 0, 0, "\\section{New}\n");
+    let mut shown = |line: usize, letter: usize, want: &str| loop {
+        let at = e.at("main.tex", line, letter);
+        let hover = e.ask("textDocument/hover", at);
+        let said = hover.get("contents").unwrap().str_field("value").unwrap();
+        if said.starts_with(want) {
+            return;
+        }
+        while e.next(said).str_field("method") != Some("workspace/inlayHint/refresh") {}
+    };
+    shown(6, 10, "One (2, page 1; main.tex, line 5)");
+    e.end();
+}

@@ -120,6 +120,11 @@
           "type": "boolean",
           "default": true,
           "description": "Mark what TeX does not say: a word written twice, a label before its caption, figures the text never mentions, notes left in."
+        },
+        "flashtex.numbers": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show what references, citations and labels print after them: 3 for \\ref{fig:growth}, [4] for \\cite{knuth}."
         }
       }
     }

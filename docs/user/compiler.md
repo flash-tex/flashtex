@@ -175,6 +175,11 @@ also gives:
   name or a reference to its figure to see the picture and its size, where
   the editor shows pictures (VS Code; another client asks for them with the initialization
   option `"pictures": true`);
+- **the printed numbers**: what a reference, a citation or a label prints
+  (`3`, `(2.1)`, `[4]`, `Knuth 1984`) is shown after it, where the editor
+  shows inlay hints, and with the page on hover and in completion. It follows
+  the typing. The initialization option `"numbers": false` turns the hints
+  off; citations made by biblatex have none;
 - **go to definition**, **find references** and **rename** for labels and
   citation keys, across all files of the document;
 - an **outline** of sections, figures, tables and slides, and **folding** of
