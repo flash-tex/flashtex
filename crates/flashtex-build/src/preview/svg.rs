@@ -14,18 +14,21 @@ use hayro_svg::hayro_interpret::hayro_syntax::object::dict::keys::{
 };
 use hayro_svg::hayro_interpret::hayro_syntax::object::{Name, Object};
 use hayro_svg::hayro_interpret::hayro_syntax::page::Page;
-use hayro_svg::hayro_interpret::hayro_syntax::Filter;
+use hayro_svg::hayro_interpret::hayro_syntax::{Filter, Pdf};
 use hayro_svg::hayro_interpret::{
     interpret_page, BlendMode, CacheKey, ClipPath, Context, Device, FillRule, GlyphDrawMode, Image,
     ImageData, InterpreterSettings, LumaData, Paint, PathDrawMode, SoftMask, StrokeProps,
     TransformExt,
 };
 use hayro_svg::{RenderCache, SvgRenderSettings};
+use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{DynamicImage, ImageBuffer};
 use kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape};
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
 
 /// Text in a row on the page: words, each with where it starts and its
 /// width along the row.
@@ -439,6 +442,84 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// A picture file: its size in words, and itself small enough for a hint
+/// that an editor shows (a `data:` address).
+pub(crate) struct Look {
+    pub size: String,
+    pub picture: Option<String>,
+}
+
+/// None: no picture of a kind known here, or one too large to read for this.
+pub(crate) fn look(file: &Path) -> Option<Look> {
+    let kind = file.extension()?.to_str()?.to_ascii_lowercase();
+    if std::fs::metadata(file).ok()?.len() > 40_000_000 {
+        return None;
+    }
+    let bytes = std::fs::read(file).ok()?;
+    // (VS Code cuts what is longer)
+    let short = |p: &String| p.len() < 90_000;
+    if kind == "pdf" {
+        let see = || {
+            let pdf = Pdf::new(bytes).ok()?;
+            let page = pdf.pages().first()?;
+            let (w, h) = size(page);
+            let more = match pdf.pages().len() {
+                1 => String::new(),
+                n => format!(", {n} pages"),
+            };
+            let svg = draw(page).svg;
+            Some(Look {
+                size: format!("{:.1} × {:.1} cm{more}", w / 72.0 * 2.54, h / 72.0 * 2.54),
+                picture: Some(format!(
+                    "data:image/svg+xml;base64,{}",
+                    base64(svg.as_bytes())
+                ))
+                .filter(short),
+            })
+        };
+        return catch_unwind(AssertUnwindSafe(see)).ok()?;
+    }
+    if !["png", "jpg", "jpeg"].contains(&kind.as_str()) {
+        return None;
+    }
+    let read = || {
+        image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .ok()
+    };
+    let (w, h) = read()?.into_dimensions().ok()?;
+    let see = || {
+        let mut image = read()?;
+        let mut most = image::Limits::default();
+        most.max_alloc = Some(256 << 20);
+        image.limits(most);
+        let image = image.decode().ok()?;
+        // (one full of detail has to be smaller)
+        [(360, 270), (200, 150), (100, 75)]
+            .iter()
+            .filter_map(|(w, h)| {
+                hint(image.thumbnail(*w.min(&image.width()), *h.min(&image.height())))
+            })
+            .find(short)
+    };
+    Some(Look {
+        size: format!("{w} × {h} pixels"),
+        picture: catch_unwind(AssertUnwindSafe(see)).ok()?,
+    })
+}
+
+/// `image` as a `data:` address: a JPEG, or a PNG if one can see through it.
+fn hint(image: DynamicImage) -> Option<String> {
+    if image.color().has_alpha() {
+        let size = (image.width(), image.height());
+        return png(image, size);
+    }
+    let mut out = Vec::new();
+    let e = JpegEncoder::new_with_quality(&mut out, 85);
+    image.to_rgb8().write_with_encoder(e).ok()?;
+    Some(format!("data:image/jpeg;base64,{}", base64(&out)))
+}
+
 /// `image` as a PNG, no finer than `most` pixels a side.
 fn png(image: DynamicImage, most: (u32, u32)) -> Option<String> {
     let image = if image.width() > most.0 || image.height() > most.1 {
@@ -763,7 +844,6 @@ fn plain_jpeg(r: &hayro_svg::hayro_interpret::RasterImage) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hayro_svg::hayro_interpret::hayro_syntax::Pdf;
 
     /// A PDF of one 200 by 100 page with this content and these resources
     /// (objects from 5 on).

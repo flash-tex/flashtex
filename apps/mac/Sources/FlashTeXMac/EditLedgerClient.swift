@@ -121,7 +121,10 @@ enum EditLedgerV1 {
     struct ReplaceRequest: Encodable {
         var id: String; var operation = "replace_document"
         var expectedRevision: Int; var expectedSha256: String; var text: String
-        enum CodingKeys: String, CodingKey { case id, operation, expectedRevision = "expected_revision", expectedSha256 = "expected_sha256", text }
+        /// The revision the document is then at, when edits to the project's
+        /// other files moved the editor's past the next one; nil is the next.
+        var revision: Int?
+        enum CodingKeys: String, CodingKey { case id, operation, expectedRevision = "expected_revision", expectedSha256 = "expected_sha256", text, revision }
     }
     struct ConfirmRequest: Encodable { var id: String; var operation = "confirm"; var receipt: TransferV1.CaptureApplied }
 
@@ -276,5 +279,17 @@ final class EditLedgerClient {
         let key = documentURL.map { "file-" + SourceDigest.sha256Hex($0.standardizedFileURL.path).prefix(32) }
             ?? "unsaved-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString.lowercased())"
         return root.appendingPathComponent("documents").appendingPathComponent(String(key))
+    }
+
+    /// The stores to try for the project's file `path`, in order. A store
+    /// holds one file: the entry's is the project's own (`storeDirectory`),
+    /// any other file has one beside it. Before #2782 the project's own could
+    /// be taken by a member the bridge was attached on; the entry then has one
+    /// beside it too.
+    static func storeDirectories(under root: URL, documentURL: URL?, path: String, isEntry: Bool) -> [URL] {
+        let own = storeDirectory(under: root, documentURL: documentURL)
+        let beside = own.deletingLastPathComponent()
+            .appendingPathComponent(own.lastPathComponent + "-" + SourceDigest.sha256Hex(path).prefix(16))
+        return isEntry ? [own, beside] : [beside]
     }
 }

@@ -394,6 +394,110 @@ fn names_are_completed_found_and_renamed() {
 }
 
 #[test]
+fn pictures_files_and_folds_are_shown() {
+    let main = "\\documentclass{article}
+\\graphicspath{{img/}}
+\\begin{document}
+\\begin{figure}
+\\includegraphics[width=3cm]{photo}
+\\caption{A photo}\\label{fig:photo}
+\\end{figure}
+See \\ref{fig:photo}, \\includegraphics{plot} \\includegraphics{clear.png}.
+\\input{ch/two} \\input{nowhere}
+\\includegraphics{broken}
+\\end{document}
+";
+    let files = [("main.tex", main), ("ch/two.tex", "Two.\n")];
+    let mut e = Editor::start("pictures", None, &files);
+    let img = e.dir.join("doc/img");
+    std::fs::create_dir_all(&img).unwrap();
+    let grey = |x: u32, y: u32| ((x * 7 + y * 13) % 256) as u8;
+    image::RgbImage::from_fn(1200, 800, |x, y| image::Rgb([grey(x, y), grey(y, x), 90]))
+        .save(img.join("photo.jpg"))
+        .unwrap();
+    image::RgbaImage::from_pixel(20, 10, image::Rgba([200, 0, 0, 100]))
+        .save(img.join("clear.png"))
+        .unwrap();
+    std::fs::write(img.join("broken.png"), "\u{1}no picture").unwrap();
+    std::fs::write(
+        img.join("plot.pdf"),
+        "%PDF-1.4
+1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj
+2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj
+3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 144 72]/Contents 4 0 R>> endobj
+4 0 obj <</Length 14>> stream
+0 0 50 50 re f
+endstream endobj
+trailer <</Root 1 0 R>>
+",
+    )
+    .unwrap();
+    e.open("main.tex");
+    let hover = |e: &mut Editor, line, letter| {
+        let at = e.at("main.tex", line, letter);
+        let hover = e.ask("textDocument/hover", at);
+        let said = hover.get("contents").and_then(|c| c.str_field("value"));
+        (said.unwrap_or("").to_string(), hover)
+    };
+    // (an editor that has not asked for pictures is told the size)
+    assert_eq!(hover(&mut e, 4, 30).0, "1200 × 800 pixels");
+    e.ask(
+        "initialize",
+        json(r#"{"capabilities":{},"initializationOptions":{"pictures":true}}"#),
+    );
+    let (said, all) = hover(&mut e, 4, 30);
+    assert!(
+        said.starts_with("1200 × 800 pixels\n\n![](data:image/jpeg;base64,/9j/"),
+        "{said}"
+    );
+    assert_eq!(span(all.get("range").unwrap()), "4:28-33");
+    // What a reference to the figure is to, and how that looks.
+    let (said, _) = hover(&mut e, 7, 10);
+    assert!(said.contains("A photo"), "{said}");
+    assert!(said.contains("](data:image/jpeg;base64,/9j/"), "{said}");
+    let (said, _) = hover(&mut e, 7, 40);
+    assert!(
+        said.starts_with("5.1 × 2.5 cm\n\n![](data:image/svg+xml;base64,"),
+        "{said}"
+    );
+    let (said, _) = hover(&mut e, 7, 65);
+    assert!(
+        said.starts_with("20 × 10 pixels\n\n![](data:image/png;base64,iVBOR"),
+        "{said}"
+    );
+    assert_eq!(hover(&mut e, 9, 20).0, "");
+
+    let file = json(&format!(
+        r#"{{"textDocument":{{"uri":"{}"}}}}"#,
+        e.uri("main.tex")
+    ));
+    let links = e.ask("textDocument/documentLink", file.clone());
+    let link = |l: &Json| {
+        let to = l.str_field("target").unwrap();
+        let to = to.strip_prefix(&e.uri("")).unwrap().to_string();
+        format!("{} {to}", span(l.get("range").unwrap()))
+    };
+    let links: Vec<_> = links.as_array().unwrap().iter().map(link).collect();
+    assert_eq!(
+        links,
+        [
+            "4:28-33 img/photo.jpg",
+            "7:38-42 img/plot.pdf",
+            "7:61-70 img/clear.png",
+            "8:7-13 ch/two.tex",
+            "9:17-23 img/broken.png"
+        ]
+    );
+    let folds = e.ask("textDocument/foldingRange", file);
+    let line = |f: &Json, k| f.int_field(k).unwrap();
+    let folds: Vec<_> = (folds.as_array().unwrap().iter())
+        .map(|f| (line(f, "startLine"), line(f, "endLine")))
+        .collect();
+    assert_eq!(folds, [(0, 1), (2, 9), (3, 5)]);
+    e.end();
+}
+
+#[test]
 fn what_is_typed_is_typeset_and_never_written() {
     let Some(host) = ready() else { return };
     let mut e = Editor::start("typed", Some(&host), &FILES);
@@ -509,6 +613,41 @@ fn a_chapter_finds_its_document() {
     assert_eq!(bad, ["2:20-27 Undefined control sequence."]);
     e.edit("ch/two.tex", 2, 20, 27, "altered");
     e.told("ch/two.tex", <[_]>::is_empty);
+    e.end();
+}
+
+#[test]
+fn a_file_is_laid_out_by_whitespace_alone() {
+    let main = "\\documentclass{article}
+\\newenvironment{code}{\\verbatim}{\\endverbatim}
+\\begin{document}
+\\input{ch/two}
+\\end{document}
+";
+    let two = "\\begin{quote}\r\n\u{1F600} a  \r\n\\begin{code}\r\n  x\r\n\\end{code}\r\n  \\end{quote}\r\n";
+    let mut e = Editor::start("format", None, &[("main.tex", main), ("ch/two.tex", two)]);
+    e.open("ch/two.tex");
+    let mut format = |method: &str, more: &str| {
+        let asked = format!(
+            r#"{{"textDocument":{{"uri":"{}"}},"options":{{"tabSize":4,"insertSpaces":true}}{more}}}"#,
+            e.uri("ch/two.tex")
+        );
+        let edits = e.ask(&format!("textDocument/{method}"), json(&asked));
+        let one = |j: &Json| {
+            let text = j.str_field("newText").unwrap();
+            format!("{} {text:?}", span(j.get("range").unwrap()))
+        };
+        (edits.as_array().unwrap().iter().map(one)).collect::<Vec<_>>()
+    };
+    let all = [
+        "1:0-0 \"    \"",
+        "1:4-6 \"\"",
+        "2:0-0 \"    \"",
+        "5:0-2 \"\"",
+    ];
+    assert_eq!(format("formatting", ""), all);
+    let range = r#","range":{"start":{"line":1,"character":3},"end":{"line":2,"character":0}}"#;
+    assert_eq!(format("rangeFormatting", range), all[..2]);
     e.end();
 }
 

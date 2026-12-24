@@ -229,7 +229,8 @@ step_tests() {
   if (( SHARD_K == 0 )); then
     { cargo build --release --locked -p flashtex-engine --bin flashtex-host &&
       FLASHTEX_REQUIRE_TEXLIVE=1 cargo test --release --locked -p flashtex-build --no-fail-fast \
-        --test cli --test diff -- --skip unicode; } || rc=$?
+        --test cli --test diff --test pack --test preview --test web --test lsp --test fmt --test proofread \
+        -- --skip unicode; } || rc=$?
   fi
   return "$rc"
 }

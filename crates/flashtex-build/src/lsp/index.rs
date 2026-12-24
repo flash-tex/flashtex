@@ -461,6 +461,18 @@ const SECTIONS: [&str; 7] = [
     "subparagraph",
 ];
 
+/// The document's `\title`, as it is printed.
+pub fn title(t: &str) -> Option<String> {
+    let named = |(i, _): (usize, &str)| {
+        let line = &t[t[..i].rfind('\n').map_or(0, |n| n + 1)..i];
+        let said = braced(after_options(&t[i + 6..]))?;
+        let said = &said[..said.find("\\thanks").unwrap_or(said.len())];
+        let said = plain(&said.replace("\\\\", " "));
+        (words::comment(line).is_none() && !said.is_empty()).then_some(said)
+    };
+    t.match_indices("\\title").find_map(named)
+}
+
 /// The parts of a text, those of a part inside it.
 pub fn outline(t: &str) -> Vec<Part> {
     /// Ends the sections that a new one of `depth` ends.
@@ -521,8 +533,7 @@ pub fn outline(t: &str) -> Vec<Part> {
                 let float = ["figure", "table", "algorithm", "listing"]
                     .contains(&env.trim_end_matches('*'));
                 let inner = &body[..stop.map_or(0, |e| e - (t.len() - body.len()))];
-                if env.starts_with("verbatim") || ["lstlisting", "minted", "comment"].contains(&env)
-                {
+                if is_verbatim(env) {
                     verbatim = Some(env.to_string());
                     break;
                 }
@@ -565,6 +576,11 @@ pub fn outline(t: &str) -> Vec<Part> {
     }
     end(&mut open, &mut done, 0, t.len());
     done
+}
+
+/// Whether an environment's text is not read as LaTeX.
+pub fn is_verbatim(env: &str) -> bool {
+    env.starts_with("verbatim") || ["lstlisting", "minted", "comment"].contains(&env)
 }
 
 fn after_options(t: &str) -> &str {
@@ -619,6 +635,13 @@ mod tests {
         assert_eq!(o[0].end, o[1].line.0);
         let fig = &o[0].inside[1].inside[0];
         assert!(t[..fig.end].ends_with("\\end{figure}\n"));
+    }
+
+    #[test]
+    fn the_title_is_found() {
+        let t = "% \\title{No}\n\\titlepage \\title[Short]{On {\\TeX}\\\\ and us\\thanks{You}}";
+        assert_eq!(title(t).as_deref(), Some("On TeX and us"));
+        assert_eq!(title("\\section{A}"), None);
     }
 
     #[test]

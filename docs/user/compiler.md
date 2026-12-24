@@ -16,6 +16,8 @@ flashtex preview main.tex --open        # the pages in a web browser, updated as
 flashtex lsp                            # a language server: FlashTeX in VS Code, Neovim, Helix, Emacs…
 flashtex diff old.tex new.tex [-o d.pdf] # what changed, marked on the new PDF; exit 0 same, 1 different
 flashtex diff --git HEAD~3 [main.tex]   # a revision against the working tree, the repository untouched
+flashtex web main.tex                   # the paper as one web page, main.html
+flashtex fmt [main.tex|dir] [--check]   # indent and tidy the source, without changing the PDF
 flashtex build main.tex --no-progress   # no progress line (also: --progress, -q/--quiet)
 flashtex licenses                       # the licences and the engine's GPL source offer
 flashtex --version
@@ -66,6 +68,8 @@ subcommands, its `--font-dir`, `--v2`, `--timing` and `--strict` flags, its
   it; see [Packing a paper for submission](#packing-a-paper-for-submission).
 - `proofread` lists what to look at before a paper goes out that TeX does
   not say; see [Proofreading a paper](#proofreading-a-paper).
+- `fmt` indents and tidies `.tex` files in place; see
+  [Formatting the source](#formatting-the-source).
 - `licenses` prints this program's licence, the hosts' licences and where
   their source is; `licenses --third-party` prints the licences of the Rust
   crates `flashtex` links.
@@ -76,8 +80,8 @@ The target is a `.tex` file, a directory (its one file with
 
 Exit status: 0 on success, 1 on a TeX error or when no PDF was written, 2
 for a usage error. `diff` follows diff(1) instead: 0 when the versions are
-the same, 1 when they differ, 2 for trouble; `proofread` likewise: 0 when it
-found nothing, 1 when it did, 2 for trouble.
+the same, 1 when they differ, 2 for trouble; `fmt --check` and `proofread`
+likewise: 1 when a file would change, or when something was found.
 
 ### A live preview in the browser
 
@@ -122,6 +126,28 @@ It shows what is saved, not what is typed and not yet saved: turning on your
 editor's auto-save makes it follow your typing, and so does running it from
 the editor itself:
 
+### As a web page
+
+```sh
+flashtex web                           # paper.html next to paper.tex
+flashtex web paper.tex -o site/index.html --title "My paper"
+```
+
+`flashtex web` writes the document as one web page: a single file to put on
+your site, send by e-mail or open on a phone. The pages look as in the PDF,
+since they are drawn from the one `flashtex build` writes, sharp at any zoom,
+and as wide as the screen allows. Their text can be selected, copied and
+found; links and references work; with `hyperref`, a **Contents** menu lists
+the sections. Printing it gives the document's own pages.
+
+The file holds everything it needs: it loads nothing over the network, and
+it works where scripts are turned off. It is larger than the PDF (a page of
+text is 70 to 150 KB, a third of that as web servers send it). The title is
+the PDF's own (`pdftitle`), else what `\title` says, else the file's name.
+
+To put a paper on GitHub Pages, for instance, run
+`flashtex web paper.tex -o docs/index.html` and commit the file.
+
 ### In your editor
 
 `flashtex lsp` puts the engine into any editor that speaks the Language
@@ -132,16 +158,22 @@ also gives:
 - **completion** of labels (with the section or caption they stand for),
   citation keys (with author, year and title), commands and environments of
   LaTeX, of the packages you load and of your own, files and packages;
+- **format document** (and selection): what `flashtex fmt` does, by the
+  editor's own indentation settings;
 - **quick fixes**: load the package a command or environment is of, change a
   misspelled command, environment, label or citation key to the one that was
   meant, write `\_` for a `_` in the text;
 - **hover** on a reference, a citation or a command to see what it is, and on
-  a formula or a reference to one to see it typeset, where the editor shows
-  pictures (VS Code; another client asks for them with the initialization
+  a formula or a reference to one to see it typeset, or on a picture's file
+  name or a reference to its figure to see the picture and its size, where
+  the editor shows pictures (VS Code; another client asks for them with the initialization
   option `"pictures": true`);
 - **go to definition**, **find references** and **rename** for labels and
   citation keys, across all files of the document;
-- an **outline** of sections, figures, tables and slides;
+- an **outline** of sections, figures, tables and slides, and **folding** of
+  the preamble, sections, environments and long comments;
+- **links** from the names of files (chapters, pictures, bibliographies, your
+  own packages) to the files;
 - the **live preview**, in the browser as with `flashtex preview`, but
   following what you type and not only what you save. A double click on the
   page goes to the place in the editor.
@@ -469,6 +501,35 @@ prove there is nothing left; spelling and grammar are not looked at.
 reads some files' unsaved text, as `diff` does, and `--progress` prints
 `flashtex: proofread: typesetting` and `flashtex: proofread: reading` on
 stderr.
+
+### Formatting the source
+
+```sh
+flashtex fmt                       # every .tex file in this folder and those in it
+flashtex fmt main.tex chapters     # these files and folders
+flashtex fmt --check               # writes nothing; exit 1 if a file would change (for CI)
+flashtex fmt --indent 4            # 4 spaces a step, or `tab`; 2 unless said
+flashtex fmt - < in.tex > out.tex  # as a filter
+```
+
+It names each file it changes. Only white space that TeX does not read is
+changed, so the PDF stays the same:
+
+- each line is indented by what it is in, as the Mac app's *Re-indent
+  Document* does: one step in an environment (not `document`) and in a group
+  that is left open, and one more for the lines under an `\item`;
+- spaces at the ends of lines go, and of several blank lines one stays.
+
+Lines are never broken or joined. Listings and other text that is typeset as
+it stands is left alone, with the line of its `\end`; environments of your own
+made of such ones (`\lstnewenvironment`, `\newtcblisting`,
+`\newenvironment{code}{\verbatim}…`) are found when the `.tex`, `.sty` or
+`.cls` file that makes them is in the file's folder or the one above. A file
+that changes what a space means (`\obeyspaces`, `\catcode`) is left as it is,
+and `fmt` says so. Files are UTF-8 or any other encoding that has ASCII in it.
+
+In an editor, [the language server](#in-your-editor) does the same for Format
+Document.
 
 ### The mode
 

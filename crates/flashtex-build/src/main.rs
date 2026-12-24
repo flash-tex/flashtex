@@ -7,6 +7,7 @@
 //! flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH]
 //! flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH]
 //! flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]...
+//! flashtex fmt [FILE|DIR]... [--check] [--indent N|tab]
 //! flashtex licenses [--third-party]
 //! flashtex --version
 //! ```
@@ -57,6 +58,7 @@
 //! connected, the connection's end ends it.
 
 mod diff;
+mod fmt;
 mod licenses;
 mod lsp;
 mod mode;
@@ -76,7 +78,7 @@ use std::time::{Duration, Instant, SystemTime};
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().cloned() else {
-        return usage("a command: build, check, watch, preview, diff, pack or proofread");
+        return usage("a command: build, check, watch, preview, web, diff, pack, proofread or fmt");
     };
     if matches!(cmd.as_str(), "-h" | "--help" | "help") {
         println!("{USAGE}");
@@ -109,10 +111,18 @@ fn main() -> ExitCode {
         leftovers::sweep();
         return proofread::run(&args[1..]);
     }
+    if cmd == "fmt" {
+        return fmt::run(&args[1..]);
+    }
     if cmd == "lsp" {
         leftovers::on_signal_clean_up();
         leftovers::sweep();
         return lsp::run(&args[1..]);
+    }
+    if cmd == "web" {
+        leftovers::on_signal_clean_up();
+        leftovers::sweep();
+        return preview::web::run(&args[1..]);
     }
     if cmd == "preview" {
         leftovers::on_signal_clean_up();
@@ -132,7 +142,7 @@ fn main() -> ExitCode {
         "watch" => watch(&opts, &p),
         other => {
             return usage(&format!(
-            "unknown command {other:?} (use build, check, watch, preview, lsp, diff, pack, proofread or licenses)"
+            "unknown command {other:?} (use build, check, watch, preview, web, lsp, diff, pack, proofread, fmt or licenses)"
         ))
         }
     };
@@ -146,7 +156,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH] [--mode classic|unicode]   (a language server, for editors)\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex proofread [<main.tex>|<dir>] [--dpi N] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (exit 0 nothing found, 1 something, 2 trouble)\n       flashtex licenses [--third-party]   (the licences and the GPL source offer)\n       flashtex --version";
+const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex web [<main.tex>|<dir>] [-o paper.html] [--title TITLE] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (one web page, to put anywhere)\n       flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH] [--mode classic|unicode]   (a language server, for editors)\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex proofread [<main.tex>|<dir>] [--dpi N] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (exit 0 nothing found, 1 something, 2 trouble)\n       flashtex fmt [FILE|DIR]... [--check] [--indent N|tab] [-q]   (- : standard input to standard output)\n       flashtex licenses [--third-party]   (the licences and the GPL source offer)\n       flashtex --version";
 
 fn usage(why: &str) -> ExitCode {
     eprintln!("flashtex: {why}\n{USAGE}");
@@ -750,6 +760,13 @@ struct Outcome {
     tool_notes: Vec<String>,
 }
 
+impl Outcome {
+    /// How many errors TeX told of.
+    fn errors(&self) -> usize {
+        self.diags.iter().filter(|d| is_error(d)).count()
+    }
+}
+
 /// The export's log (`DONE.log`) asks for another run.
 fn rerun_warned(log: Option<&Path>) -> bool {
     log.and_then(|f| std::fs::read_to_string(f).ok())
@@ -993,8 +1010,8 @@ impl Session {
         r
     }
 
-    fn build_with(&mut self, o: &Opts, p: &Progress) -> Result<ExitCode, String> {
-        let t0 = Instant::now();
+    /// The resident compile, with the tools; what went wrong is printed.
+    fn settle(&mut self, o: &Opts, p: &Progress) -> Result<Outcome, String> {
         // A watch session's later builds (`open` began the first).
         p.begin_if_idle(
             &self.project.main,
@@ -1009,10 +1026,16 @@ impl Session {
         for n in &first.tool_notes {
             p.eprintln(&format!("flashtex: warning: {n}"));
         }
-        let errors: Vec<&Diag> = first.diags.iter().filter(|d| is_error(d)).collect();
-        for d in &errors {
+        for d in first.diags.iter().filter(|d| is_error(d)) {
             p.eprintln(&line_of(d, &self.project.root));
         }
+        Ok(first)
+    }
+
+    fn build_with(&mut self, o: &Opts, p: &Progress) -> Result<ExitCode, String> {
+        let t0 = Instant::now();
+        let first = self.settle(o, p)?;
+        let errors = first.errors();
         let warnings = first
             .diags
             .iter()
@@ -1050,7 +1073,7 @@ impl Session {
                         passes,
                         elapsed,
                         warnings,
-                        errors.len(),
+                        errors,
                         &format!("flashtex check {}", self.project.main),
                     ));
                 } else if !o.quiet || p.on() {
@@ -1058,14 +1081,14 @@ impl Session {
                         "flashtex: wrote {} ({} ms){}",
                         target.display(),
                         t0.elapsed().as_millis(),
-                        if errors.is_empty() {
+                        if errors == 0 {
                             String::new()
                         } else {
-                            format!(", {} error(s)", errors.len())
+                            format!(", {} error(s)", errors)
                         }
                     );
                 }
-                Ok(if errors.is_empty() && first.tool_failures.is_empty() {
+                Ok(if errors == 0 && first.tool_failures.is_empty() {
                     ExitCode::SUCCESS
                 } else {
                     ExitCode::from(1)
@@ -1075,7 +1098,7 @@ impl Session {
                 eprintln!(
                     "flashtex: no PDF ({}){}",
                     export.status,
-                    if errors.is_empty() {
+                    if errors == 0 {
                         ""
                     } else {
                         "; see the errors above"
