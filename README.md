@@ -55,8 +55,9 @@ writer) was retired in October 2026; `flashtex` now runs the pdfTeX port. See
 - **The `flashtex` CLI** — `build` (as latexmk would: bibtex, biber and
   makeindex when the document needs them; the PDF pdflatex writes), `check
   [--json]` (TeX's diagnostics as `file:line:col`), `watch` (one warm engine
-  for the session) and `--mode unicode` for fontspec documents. It needs TeX
-  Live 2026.
+  for the session), `diff` (what changed between two versions, or since a Git
+  revision, marked on the typeset PDF) and `--mode unicode` for fontspec
+  documents. It needs TeX Live 2026.
 - **Workspace and multi-file projects** — a `.tex` file and its folder are the
   project; `\input`/`\include` targets appear in the sidebar with an outline of
   sections, environments and labels.
@@ -277,6 +278,8 @@ flashtex build main.tex                 # main.pdf next to it: the PDF pdflatex 
 flashtex build main.tex --mode unicode  # Unicode mode (XeTeX): fontspec, unicode-math, system fonts
 flashtex check main.tex --json          # TeX's diagnostics; exit 1 on an error
 flashtex watch main.tex                 # rebuild on every change, one warm engine; Ctrl-C stops
+flashtex diff old.tex new.tex           # what changed, marked on new.tex's PDF; exit 1 when they differ
+flashtex diff --git HEAD~3 main.tex     # since a Git revision, the repository untouched
 ```
 
 Diagnostics are `file:line:col: severity: message` lines (one JSON object a
@@ -317,7 +320,7 @@ on screen.
 crates/
   flashtex-engine/   the pdfTeX port and its host (flashtex-host); GPL-2.0-or-later
   flashtex-xetex/    the XeTeX port, Unicode mode (flashtex-host-unicode); GPL-2.0-or-later
-  flashtex-build/    the `flashtex` command line: build / check / watch
+  flashtex-build/    the `flashtex` command line: build / check / watch / diff
   display-list-v3/   the page protocol the hosts speak (MIT)
   bridge/            iPad capture receipt, conversion, reviewed edits (flashtex-bridge)
   project-files/, edit-ledger/, project-index/, …
