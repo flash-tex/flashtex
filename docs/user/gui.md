@@ -527,14 +527,15 @@ when you save. Developer details:
   makes TeX stop like `pdflatex -halt-on-error`; off, an error pdfLaTeX
   recovers from is shown as a warning and every page is shown. The
   keystroke-to-page latency is in the status bar.
-- **Bibliographies and indexes.** In a trusted project the engine runs
-  bibtex, biber and makeindex from your TeX Live as latexmk would, and
-  compiles again with what they made; their progress shows in the pane and
-  the status bar.
+- **Bibliographies, indexes and glossaries.** In a trusted project the
+  engine runs its own bibtex, makeindex and makeglossaries, and biber, as
+  latexmk would, and compiles again with what they made; their progress shows
+  in the pane and the status bar.
 - **Project trust.** A project downloaded or received from another computer
   compiles with shell escape off until you click *Trust This Project* above
   the pages; a project made on this Mac compiles with pdflatex's restricted
-  shell escape.
+  shell escape. Until you trust it, it can read only its own folder, the TeX
+  installation and installed fonts; Problems names each file it was refused.
 - **Classic and Unicode mode.** Classic mode is pdfLaTeX-compatible; Unicode
   mode is XeLaTeX-compatible (`flashtex-host-unicode`, fontspec, system
   fonts, `[fonts]`). The status bar's mode item and *View › Mode for This
