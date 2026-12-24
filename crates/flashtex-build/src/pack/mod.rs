@@ -29,12 +29,13 @@
 //!    TeX distribution.
 
 mod archive;
-mod strip;
+pub(crate) mod strip;
 
 use crate::diff::overlay;
 use crate::{compile, is_error, line_of, progress, rerun_warned, Opts, Project, Session, WorkDir};
 use archive::{Entry, Format};
 use flashtex_display_list::client::CompileRequest;
+use flashtex_display_list::diag::Diag;
 use flashtex_display_list::json::Json;
 use flashtex_pdf::reader::PdfFile;
 use progress::Progress;
@@ -144,8 +145,8 @@ impl From {
 
 /// A run's `.fls`: the files it read, and those it wrote, as written there.
 #[derive(Debug, Default, PartialEq)]
-struct Fls {
-    read: Vec<String>,
+pub(crate) struct Fls {
+    pub read: Vec<String>,
     wrote: BTreeSet<String>,
 }
 
@@ -167,7 +168,7 @@ impl Fls {
 }
 
 /// `a/./b/../c` → `a/c`, by the names alone.
-fn tidy(p: &Path) -> PathBuf {
+pub(crate) fn tidy(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {
@@ -185,7 +186,7 @@ fn tidy(p: &Path) -> PathBuf {
 }
 
 /// A TeX distribution's file: every installation has it, or makes its own.
-fn of_the_distribution(p: &Path) -> bool {
+pub(crate) fn of_the_distribution(p: &Path) -> bool {
     let has = |names: &[&str]| {
         p.components()
             .any(|c| names.iter().any(|n| c.as_os_str() == *n))
@@ -407,19 +408,23 @@ fn unused(root: &Path, copy: &Path, plan: &Plan, pdf: &str) -> Vec<String> {
 }
 
 /// A typeset version: each page's content, the errors and the files read.
-struct Typeset {
+pub(crate) struct Typeset {
     pages: Vec<Vec<u8>>,
     errors: Vec<String>,
     warnings: Vec<String>,
-    fls: Fls,
+    /// What the last compile before the export reported.
+    pub diags: Vec<Diag>,
+    /// The export's PDF.
+    pub file: PdfFile,
+    pub fls: Fls,
     /// The log's folder, where the export ran.
-    out: PathBuf,
+    pub out: PathBuf,
     log: String,
 }
 
 /// Typesets `main` in `root` into `out`, as `build` does, and reads the
 /// export's PDF and `.fls`.
-fn typeset(
+pub(crate) fn typeset(
     s: &mut Session,
     p: &Progress,
     root: &Path,
@@ -473,6 +478,8 @@ fn typeset(
         pages,
         errors,
         warnings,
+        diags: first.diags,
+        file,
         fls: Fls::parse(&fls),
         out: log.parent().unwrap_or(out).to_path_buf(),
         log: lossy(&log).unwrap_or_default(),

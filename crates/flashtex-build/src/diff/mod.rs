@@ -61,7 +61,7 @@ mod git;
 mod glyphs;
 pub(crate) mod overlay;
 mod pdfdoc;
-mod pdftext;
+pub(crate) mod pdftext;
 mod words;
 
 pub use words::Capture;

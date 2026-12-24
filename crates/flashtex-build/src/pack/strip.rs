@@ -67,7 +67,7 @@ impl Rules {
         }
     }
 
-    fn is_verbatim(&self, name: &[u8]) -> bool {
+    pub fn is_verbatim(&self, name: &[u8]) -> bool {
         let plain = name.strip_suffix(b"*").unwrap_or(name);
         VERBATIM.iter().any(|v| v.as_bytes() == plain)
             || self.verbatim.iter().any(|v| v == name || v == plain)
@@ -190,7 +190,7 @@ fn is_magic(text: &[u8]) -> bool {
 
 /// Past the text `\verb`, `\url` and their like take as it stands; `name`
 /// is where the command's name starts, `at` its end.
-fn literal(src: &[u8], name: usize, at: usize) -> Option<usize> {
+pub fn literal(src: &[u8], name: usize, at: usize) -> Option<usize> {
     let mut i = at;
     let spaces = |i: usize| i + src[i..].iter().take_while(|b| **b == b' ').count();
     if src.get(i) == Some(&b'*') {
@@ -219,7 +219,7 @@ fn literal(src: &[u8], name: usize, at: usize) -> Option<usize> {
 }
 
 /// The group at `i` (after spaces): what is in it, and where it ends.
-fn braced(src: &[u8], i: usize) -> Option<(&[u8], usize)> {
+pub fn braced(src: &[u8], i: usize) -> Option<(&[u8], usize)> {
     let i = i + src.get(i..)?.iter().take_while(|b| **b == b' ').count();
     if src.get(i) != Some(&b'{') {
         return None;
@@ -244,14 +244,14 @@ fn braced(src: &[u8], i: usize) -> Option<(&[u8], usize)> {
 }
 
 /// Past `\end{name}`, from `at` on.
-fn end_of(src: &[u8], at: usize, name: &[u8]) -> Option<usize> {
+pub fn end_of(src: &[u8], at: usize, name: &[u8]) -> Option<usize> {
     let close = [b"\\end{", name, b"}"].concat();
     let n = src[at..].windows(close.len()).position(|w| w == close)?;
     Some(at + n + close.len())
 }
 
 /// Where the line at `i` ends, before its `\n` or `\r\n`.
-fn line_end(src: &[u8], i: usize) -> usize {
+pub fn line_end(src: &[u8], i: usize) -> usize {
     let n = src[i..]
         .iter()
         .position(|&b| b == b'\n')
@@ -276,7 +276,7 @@ fn blank(b: &[u8]) -> bool {
     b.iter().all(u8::is_ascii_whitespace)
 }
 
-fn find_all(src: &[u8], what: &[u8]) -> Vec<usize> {
+pub fn find_all(src: &[u8], what: &[u8]) -> Vec<usize> {
     if src.len() < what.len() {
         return vec![];
     }
