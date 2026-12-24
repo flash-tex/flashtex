@@ -672,11 +672,15 @@ pub struct Session {
 }
 
 /// The first line `system::configure` makes of the arguments (texmfmp.c's
-/// `topenin`).
+/// `topenin`), a plain file name in front quoted as it quotes it
+/// (`get_input_file_name`): TeX reads `my paper.tex` as `my` without.
 pub fn first_line_of(o: &RunOptions) -> Vec<u8> {
     let mut line: Vec<u8> = vec![];
-    for a in &o.args {
-        line.extend_from_slice(a.as_bytes());
+    for (i, a) in o.args.iter().enumerate() {
+        let name = (i == 0 && !a.starts_with(['&', '\\']))
+            .then(|| system::normalize_quotes(a))
+            .flatten();
+        line.extend_from_slice(name.as_ref().unwrap_or(a).as_bytes());
         line.push(b' ');
     }
     while matches!(line.last(), Some(b' ' | b'\r' | b'\n')) {

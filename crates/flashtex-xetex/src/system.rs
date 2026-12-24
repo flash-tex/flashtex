@@ -1075,6 +1075,7 @@ Not implemented by this engine yet: -kpathsea-debug, -mktex, -no-mktex,
 pub const CLI: flashtex_engine::cli::Program = flashtex_engine::cli::Program {
     without: &["draftmode", "enc", "ipc", "ipc-start", "output-format"],
     with: &[("no-pdf", 0), ("output-driver", 1), ("papersize", 1)],
+    quote_jobname: false,
     help: HELP,
     version: version_text,
 };
