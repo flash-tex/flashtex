@@ -24,24 +24,28 @@
 //! `--port 8000` there.
 
 mod doc;
-mod files;
+pub(crate) mod files;
 mod http;
 mod svg;
 
+pub(crate) use doc::Message;
+
+use crate::lsp::mirror::Mirror;
 use crate::{
     compile, is_error, progress, relative, usage, Opts, Progress, Project, Session, HOST_LOST,
 };
-use doc::{Doc, Message, Update};
+use doc::{Doc, Update};
 use flashtex_display_list::client::Event;
 use flashtex_display_list::diag::Diag;
 use flashtex_display_list::json::{obj, s, Json};
 use flashtex_display_list::kind;
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -68,11 +72,11 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 #[derive(Default)]
-struct Options {
-    build: Opts,
-    port: u16,
-    open: bool,
-    editor: Option<String>,
+pub(crate) struct Options {
+    pub build: Opts,
+    pub port: u16,
+    pub open: bool,
+    pub editor: Option<String>,
 }
 
 fn options(args: &[String]) -> Result<Options, String> {
@@ -99,43 +103,207 @@ fn options(args: &[String]) -> Result<Options, String> {
 
 /// What the browsers are shown, under one lock.
 #[derive(Default)]
-struct State {
+pub(crate) struct State {
     doc: Doc,
     /// Counts up each time what is below changes.
-    version: u64,
-    messages: Vec<Message>,
+    pub version: u64,
+    pub messages: Vec<Message>,
+    /// How many of the editor's changes (`Live::changes`) this is after.
+    pub after: u64,
     /// The last compile made no pages: the ones shown are older.
     old: bool,
     took: Duration,
     /// Where the last edit shows: a page and a place on it.
     edited: Option<(usize, f64, f64)>,
+    /// `edited` is a place someone asked to be shown.
+    asked: bool,
     /// TeX is running: how far it is, when it says.
     busy: Option<String>,
 }
 
-enum Job {
+pub(crate) enum Job {
     /// Files changed; where in each, when it is known.
     Changed(Vec<(PathBuf, u32, usize)>),
     /// The PDF `build` writes.
     Export(Sender<Result<Vec<u8>, String>>),
+    /// The document is closed.
+    End,
 }
 
-struct Shared {
+/// A document open in an editor that says what is typed as it is typed
+/// (`flashtex lsp`): TeX reads it from a mirror of the project.
+pub(crate) struct Live {
+    pub mirror: Mutex<Mirror>,
+    /// What the editor has in its open files, by the user's path, that the
+    /// mirror has not yet (`None`: closed).
+    pub typed: Mutex<BTreeMap<PathBuf, Option<String>>>,
+    /// How many changes `typed` was ever given.
+    pub changes: AtomicU64,
+}
+
+impl Live {
+    pub fn mirror(&self) -> MutexGuard<'_, Mirror> {
+        self.mirror.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn typed(&self) -> MutexGuard<'_, BTreeMap<PathBuf, Option<String>>> {
+        self.typed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Gives TeX what the editor has; how many changes that is.
+    fn hand_over(&self) -> Result<u64, String> {
+        let (typed, changes) = {
+            let mut t = self.typed();
+            (std::mem::take(&mut *t), self.changes.load(Ordering::SeqCst))
+        };
+        let mut m = self.mirror();
+        for (path, text) in typed {
+            let done = match text {
+                Some(t) => m.put(&path, &t),
+                None => m.close(&path),
+            };
+            done.map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        m.follow().map_err(|e| e.to_string())?;
+        Ok(changes)
+    }
+}
+
+/// Shows a place in an editor (a letter of a line, from 1): the editor's
+/// name, when it was asked to.
+pub(crate) type Opener = Box<dyn Fn(&Path, u32, usize) -> Option<String> + Send + Sync>;
+
+pub(crate) struct Shared {
     state: Mutex<State>,
     /// `state` changed.
-    news: Condvar,
+    pub news: Condvar,
     /// Pages drawn lately, by what they look like.
     drawn: Mutex<Vec<(String, Arc<svg::Drawn>)>>,
+    /// As TeX has it: in the mirror, when there is one.
     project: Project,
+    /// The user's folder.
+    root: PathBuf,
     key: String,
-    editor: Option<Editor>,
+    open: Opener,
+    pub live: Option<Live>,
     jobs: Mutex<Sender<Job>>,
     clients: AtomicUsize,
+    ended: AtomicBool,
 }
 
 impl Shared {
-    fn state(&self) -> MutexGuard<'_, State> {
+    /// For `project` of the user's; the jobs are for `typesetter`.
+    pub fn new(project: Project, open: Opener, live: Option<Live>) -> (Arc<Shared>, Receiver<Job>) {
+        let (jobs, todo) = channel();
+        let root = project.root.clone();
+        let project = match &live {
+            Some(l) => Project {
+                root: l.mirror().here(&root),
+                main: project.main,
+            },
+            None => project,
+        };
+        let shared = Shared {
+            state: Mutex::default(),
+            news: Condvar::new(),
+            drawn: Mutex::default(),
+            key: http::secret(),
+            project,
+            root,
+            open,
+            live,
+            jobs: Mutex::new(jobs),
+            clients: AtomicUsize::new(0),
+            ended: AtomicBool::new(false),
+        };
+        (Arc::new(shared), todo)
+    }
+
+    pub fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether there is anyone to do it.
+    pub fn job(&self, j: Job) -> bool {
+        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        jobs.send(j).is_ok()
+    }
+
+    pub fn end(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+        self.job(Job::End);
+        // (one that waits must not miss it)
+        drop(self.state());
+        self.news.notify_all();
+    }
+
+    /// How many browsers show it.
+    pub fn watched(&self) -> usize {
+        self.clients.load(Ordering::SeqCst)
+    }
+
+    pub fn ended(&self) -> bool {
+        self.ended.load(Ordering::SeqCst)
+    }
+
+    /// The user's file for one TeX names.
+    pub fn there(&self, file: &Path) -> PathBuf {
+        match &self.live {
+            Some(l) => l.mirror().there(file),
+            None => self.project.root.join(file),
+        }
+    }
+
+    /// TeX's name for one of the user's.
+    pub fn here(&self, file: &Path) -> PathBuf {
+        match &self.live {
+            Some(l) => l.mirror().here(file),
+            None => file.to_path_buf(),
+        }
+    }
+
+    /// Shows the page a line is on (its byte `column`); whether there is one.
+    pub fn show(&self, file: &Path, line: u32, column: usize) -> bool {
+        let file = self.here(file);
+        let mut st = self.state();
+        let Some(at) = st.doc.shown(&file, line, column) else {
+            return false;
+        };
+        st.edited = Some(at);
+        st.asked = true;
+        st.version += 1;
+        drop(st);
+        self.news.notify_all();
+        true
+    }
+
+    /// Answers browsers from now on, at the address it returns.
+    pub fn serve(self: &Arc<Self>, port: u16) -> Result<String, String> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            .map_err(|e| format!("port {port}: {e}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let shared = self.clone();
+        std::thread::spawn(move || {
+            for s in listener.incoming().flatten() {
+                if shared.ended() {
+                    return;
+                }
+                let shared = shared.clone();
+                std::thread::spawn(move || shared.answer(s));
+            }
+        });
+        Ok(format!("http://localhost:{port}/{}/", self.key))
+    }
+
+    /// The document as `flashtex build` writes it.
+    pub fn pdf(&self) -> Result<Vec<u8>, String> {
+        let (to, made) = channel();
+        let made = if self.job(Job::Export(to)) {
+            made.recv().ok()
+        } else {
+            None
+        };
+        made.unwrap_or_else(|| Err("the preview is ending".into()))
     }
 
     fn busy(&self, how: Option<String>) {
@@ -146,24 +314,11 @@ impl Shared {
 
 fn start(o: Options) -> Result<ExitCode, String> {
     let project = Project::resolve(o.build.target.as_deref())?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, o.port))
-        .map_err(|e| format!("port {}: {e}", o.port))?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let editor = Editor::choose(o.editor.as_deref())?;
-    let (jobs, todo) = channel();
     let own = project.target(None);
     let seen = files::scan(&project.root, &own);
-    let shared = Arc::new(Shared {
-        state: Mutex::default(),
-        news: Condvar::new(),
-        drawn: Mutex::default(),
-        key: http::secret(),
-        editor,
-        jobs: Mutex::new(jobs.clone()),
-        clients: AtomicUsize::new(0),
-        project,
-    });
-    let url = format!("http://localhost:{port}/{}/", shared.key);
+    let (shared, todo) = Shared::new(project, opener(editor), None);
+    let url = shared.serve(o.port)?;
     if !o.build.quiet {
         eprintln!(
             "flashtex: previewing {} at this address (Ctrl-C ends it):",
@@ -172,30 +327,38 @@ fn start(o: Options) -> Result<ExitCode, String> {
     }
     println!("{url}");
     let _ = std::io::stdout().flush();
-    let server = shared.clone();
-    std::thread::spawn(move || {
-        for s in listener.incoming().flatten() {
-            let shared = server.clone();
-            std::thread::spawn(move || shared.answer(s));
-        }
-    });
     if o.open {
         open_browser(&url);
     }
-    let root = shared.project.root.clone();
-    std::thread::spawn(move || watch(&root, &own, seen, &jobs));
+    let watcher = shared.clone();
+    std::thread::spawn(move || watch(&watcher, &own, seen));
     typesetter(&o, &shared, &todo)
 }
 
-/// Sends a job each time files of the project have changed.
-fn watch(root: &Path, own: &Path, mut seen: files::Seen, jobs: &Sender<Job>) {
+/// Opens places in `editor`.
+pub(crate) fn opener(editor: Option<Editor>) -> Opener {
+    Box::new(move |file, line, column| {
+        let e = editor.as_ref()?;
+        match e.open(file, line, column) {
+            Ok(()) => Some(e.name.clone()),
+            Err(why) => {
+                eprintln!("flashtex: {}: {why}", e.name);
+                None
+            }
+        }
+    })
+}
+
+/// Has the document typeset each time files of the project have changed.
+pub(crate) fn watch(shared: &Shared, own: &Path, mut seen: files::Seen) {
     use std::collections::HashMap;
+    let root = &shared.root;
     let mut texts: HashMap<PathBuf, String> = seen
         .keys()
         .filter(|p| files::typed_in(p))
         .filter_map(|p| Some((p.clone(), files::text(p)?)))
         .collect();
-    loop {
+    while !shared.ended() {
         // (a large project is looked at less often, not all the time)
         let t = Instant::now();
         let mut now = files::scan(root, own);
@@ -212,18 +375,28 @@ fn watch(root: &Path, own: &Path, mut seen: files::Seen, jobs: &Sender<Job>) {
             }
             now = again;
         }
+        let changed = files::changed(&seen, &now);
         let mut places = Vec::new();
-        for p in files::changed(&seen, &now) {
-            let Some(text) = files::text(&p).filter(|_| files::typed_in(&p)) else {
+        // (what is open in the editor is as it is there, saved or not)
+        let mut open = 0;
+        for p in &changed {
+            if let Some(l) = &shared.live {
+                if l.mirror().text(p).is_some() || l.typed().contains_key(p) {
+                    open += 1;
+                    continue;
+                }
+            }
+            let Some(text) = files::text(p).filter(|_| files::typed_in(p)) else {
                 continue;
             };
-            if let Some((line, column)) = texts.get(&p).and_then(|was| files::edited(was, &text)) {
-                places.push((p.clone(), line, column));
+            if let Some((line, column)) = texts.get(p).and_then(|was| files::edited(was, &text)) {
+                places.push((shared.here(p), line, column));
             }
-            texts.insert(p, text);
+            texts.insert(p.clone(), text);
         }
+        let same = open > 0 && open == changed.len() && now.len() == seen.len();
         seen = now;
-        if jobs.send(Job::Changed(places)).is_err() {
+        if !same && !shared.job(Job::Changed(places)) {
             return;
         }
     }
@@ -231,9 +404,17 @@ fn watch(root: &Path, own: &Path, mut seen: files::Seen, jobs: &Sender<Job>) {
 
 /// Typesets the document, then does each job as it comes, with one warm
 /// host for as long as it lives.
-fn typesetter(o: &Options, shared: &Shared, todo: &Receiver<Job>) -> Result<ExitCode, String> {
+pub(crate) fn typesetter(
+    o: &Options,
+    shared: &Shared,
+    todo: &Receiver<Job>,
+) -> Result<ExitCode, String> {
     let quiet = Progress::new(progress::Mode::Off);
-    let open = || Session::open_telling(&o.build, true, &quiet, true);
+    let build = Opts {
+        target: Some(shared.project.root.join(&shared.project.main)),
+        ..o.build.clone()
+    };
+    let open = || Session::open_telling(&build, true, &quiet, true);
     shared.busy(Some(String::new()));
     let mut session = Some(open()?);
     let mut told = Vec::new();
@@ -242,6 +423,7 @@ fn typesetter(o: &Options, shared: &Shared, todo: &Receiver<Job>) -> Result<Exit
     while let Some(job) = next.take().or_else(|| todo.recv().ok()) {
         let mut places = match job {
             Job::Changed(places) => places,
+            Job::End => break,
             Job::Export(to) => {
                 let made = match session.as_mut() {
                     Some(s) => export(s, &quiet),
@@ -289,6 +471,9 @@ fn typesetter(o: &Options, shared: &Shared, todo: &Receiver<Job>) -> Result<Exit
             }
             let mut st = shared.state();
             st.messages = vec![Message::plain(e)];
+            if let Some(l) = &shared.live {
+                st.after = l.changes.load(Ordering::SeqCst);
+            }
             st.old = true;
             st.version += 1;
         }
@@ -321,6 +506,10 @@ fn typeset(
     places: &[(PathBuf, u32, usize)],
     number: u64,
 ) -> Result<(), String> {
+    let after = match &shared.live {
+        Some(l) => l.hand_over()?,
+        None => 0,
+    };
     let mut req = s.request(tools, false);
     req.incremental = true;
     let mut began = Instant::now();
@@ -393,6 +582,8 @@ fn typeset(
         st.took = began.elapsed();
         st.messages.clone_from(&messages);
         st.edited = (places.iter()).find_map(|(f, line, col)| st.doc.shown(f, *line, *col));
+        st.asked = false;
+        st.after = after;
         st.version += 1;
         drop(guard);
         shared.news.notify_all();
@@ -402,6 +593,8 @@ fn typeset(
     if st.messages != messages {
         st.messages = messages;
         st.version += 1;
+        drop(st);
+        shared.news.notify_all();
     }
     Ok(())
 }
@@ -441,17 +634,21 @@ impl Message {
                 }),
             text: d.message.clone(),
             detail: d.detail.clone().unwrap_or_default(),
+            code: d.code.clone(),
             place,
+            until: d.range.and_then(|r| usize::try_from(r.1).ok()),
         })
     }
 
-    fn plain(text: String) -> Message {
+    pub fn plain(text: String) -> Message {
         Message {
             error: true,
             fit: false,
             text,
             detail: String::new(),
+            code: String::new(),
             place: None,
+            until: None,
         }
     }
 
@@ -500,6 +697,7 @@ impl Shared {
             ("messages", Json::Arr(messages)),
             ("old", Json::Bool(st.old)),
             ("ms", Json::Int(st.took.as_millis() as i64)),
+            ("asked", Json::Bool(st.asked)),
             (
                 "edited",
                 st.edited.map_or(Json::Null, |(p, x, y)| {
@@ -588,31 +786,23 @@ impl Shared {
                 });
                 self.source(c, place);
             }
-            ("GET", ["pdf"]) => {
-                let (to, made) = channel();
-                let asked = self
-                    .jobs
-                    .lock()
-                    .is_ok_and(|j| j.send(Job::Export(to)).is_ok());
-                let made = if asked { made.recv().ok() } else { None };
-                match made.unwrap_or_else(|| Err("the preview is ending".into())) {
-                    Ok(pdf) => {
-                        let name: String = (self.project.jobname().chars())
-                            .map(|c| {
-                                if c.is_ascii_alphanumeric() || "-_. ".contains(c) {
-                                    c
-                                } else {
-                                    '_'
-                                }
-                            })
-                            .collect();
-                        let more =
-                            format!("Content-Disposition: attachment; filename=\"{name}.pdf\"\r\n");
-                        http::reply(&mut c, "200 OK", "application/pdf", &more, &pdf);
-                    }
-                    Err(e) => no("500 Internal Server Error", &format!("No PDF: {e}\n")),
+            ("GET", ["pdf"]) => match self.pdf() {
+                Ok(pdf) => {
+                    let name: String = (self.project.jobname().chars())
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() || "-_. ".contains(c) {
+                                c
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect();
+                    let more =
+                        format!("Content-Disposition: attachment; filename=\"{name}.pdf\"\r\n");
+                    http::reply(&mut c, "200 OK", "application/pdf", &more, &pdf);
                 }
-            }
+                Err(e) => no("500 Internal Server Error", &format!("No PDF: {e}\n")),
+            },
             _ => no("404 Not Found", "Not here.\n"),
         }
     }
@@ -664,7 +854,7 @@ impl Shared {
 
     fn tell(&self, c: &mut TcpStream) -> std::io::Result<()> {
         let mut knows: (Option<u64>, Option<Option<String>>) = (None, None);
-        loop {
+        while !self.ended() {
             let mut news = String::new();
             {
                 let mut st = self.state();
@@ -691,37 +881,23 @@ impl Shared {
             }
             c.write_all(news.as_bytes())?;
         }
+        Ok(())
     }
 
     /// Says where something was typed, and opens it in the editor.
     fn source(&self, mut c: TcpStream, place: Option<(PathBuf, u32, Option<usize>)>) {
         let said = place.map_or(Json::Null, |(file, line, column)| {
-            let file = if file.is_absolute() {
-                file
-            } else {
-                self.project.root.join(file)
-            };
-            let text = files::text(&file).unwrap_or_default();
+            // (as TeX read it: that is what `line` is of)
+            let text = files::text(&self.project.root.join(&file)).unwrap_or_default();
             let text = text.lines().nth(line as usize - 1).unwrap_or_default();
             // (editors count letters, TeX bytes)
             let column =
                 column.map(|n| 1 + text.char_indices().take_while(|(i, _)| *i < n).count());
-            let opened = match &self.editor {
-                Some(e) => match e.open(&file, line, column.unwrap_or(1)) {
-                    Ok(()) => s(e.name.as_str()),
-                    Err(why) => {
-                        eprintln!("flashtex: {}: {why}", e.name);
-                        Json::Null
-                    }
-                },
-                None => Json::Null,
-            };
+            let file = self.there(&file);
+            let opened = (self.open)(&file, line, column.unwrap_or(1)).map_or(Json::Null, s);
             let text: String = text.trim().chars().take(160).collect();
             obj([
-                (
-                    "file",
-                    s(relative(&file.to_string_lossy(), &self.project.root)),
-                ),
+                ("file", s(relative(&file.to_string_lossy(), &self.root))),
                 ("line", Json::Int(line as i64)),
                 ("text", s(text)),
                 ("opened", opened),
@@ -746,7 +922,7 @@ fn escaped(t: &str) -> String {
 
 /// The command that shows a line of a file.
 #[derive(Debug, PartialEq)]
-struct Editor {
+pub(crate) struct Editor {
     name: String,
     /// The program and its arguments, `{file}`, `{line}` and `{column}` in them.
     words: Vec<String>,
@@ -755,7 +931,7 @@ struct Editor {
 impl Editor {
     /// `--editor`, else VS Code (or one made from it) when this runs in its
     /// terminal; `none` for no editor.
-    fn choose(asked: Option<&str>) -> Result<Option<Editor>, String> {
+    pub fn choose(asked: Option<&str>) -> Result<Option<Editor>, String> {
         let Some(asked) = asked else {
             let inside = std::env::var("TERM_PROGRAM").is_ok_and(|t| t == "vscode");
             return Ok(["cursor", "windsurf", "code", "codium"]
@@ -842,7 +1018,7 @@ fn on_path(program: &str) -> bool {
     })
 }
 
-fn open_browser(url: &str) {
+pub(crate) fn open_browser(url: &str) {
     let (program, before): (&str, &[&str]) = if cfg!(target_os = "macos") {
         ("open", &[])
     } else if cfg!(windows) {

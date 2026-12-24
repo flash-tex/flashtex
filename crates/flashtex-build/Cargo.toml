@@ -35,6 +35,14 @@ kurbo = "0.13"
 # out of this crate's graph).
 flashtex-pdf = { path = "../pdf" }
 
+# `flashtex lsp`: labels, citations and commands across the project (MIT, no
+# dependencies).
+flashtex-project-index = { path = "../project-index" }
+
+# (build.rs reads the vocabulary's JSON with it)
+[build-dependencies]
+flashtex-display-list = { path = "../display-list-v3" }
+
 # Signals (clean-up on Ctrl-C/SIGTERM) and pid checks; MIT OR Apache-2.0.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

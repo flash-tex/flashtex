@@ -360,6 +360,7 @@ version = "0.1.0"
 dependencies = [
  "flashtex-display-list",
  "flashtex-pdf",
+ "flashtex-project-index",
  "flashtex-project-manifest",
  "hayro-svg",
  "image",
