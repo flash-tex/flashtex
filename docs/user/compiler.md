@@ -155,6 +155,36 @@ main language you load with babel, polyglossia or ctex.
 To put a paper on GitHub Pages, for instance, run
 `flashtex web paper.tex -o docs/index.html` and commit the file.
 
+**A talk** (pages wider than high, as beamer makes them) has a **Present**
+button: one slide at a time, full screen, in any browser, with nothing to
+install and no network. Links between slides work, a presenter's remote does,
+and so do taps and swipes on a phone. `talk.html#slide-5` opens the show at
+the fifth slide.
+
+| Key | |
+|---|---|
+| Space, →, ↓, Page Down, Return, click | Next |
+| ⇧Space, ←, ↑, Page Up, Delete, right click | Previous |
+| Home / End | First / last slide |
+| a number, then Return | Go to that slide |
+| B or . / W or , | Black / white screen; the next key brings the slide back |
+| S | Open or close the speaker's window |
+| T / R | Pause / reset its clock |
+| F | Full screen on or off |
+| Esc | End the show |
+
+The speaker's window has this slide, the next one, a clock and your notes.
+With a projector: press S, drag the window with the slides to the projector
+and press F there; the keys work in both windows. The notes are the
+`\note{…}`s in the source, matched to slides as in the
+[Mac app](gui.md#presenting-slides), and are in the file only when you ask:
+whoever has the page could read them.
+
+```sh
+flashtex web talk.tex                  # to give away: no notes in it
+flashtex web talk.tex --notes -o my-talk.html   # to speak from
+```
+
 ### In your editor
 
 `flashtex lsp` puts the engine into any editor that speaks the Language

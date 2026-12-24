@@ -2,17 +2,18 @@
 //!
 //! ```text
 //! flashtex web [<main.tex>|<dir>] [-o paper.html] [--title TITLE]
-//!              [--no-tools] [--host PATH] [--mode classic|unicode] [-q]
+//!              [--notes] [--no-tools] [--host PATH]
+//!              [--mode classic|unicode] [-q]
 //! ```
 //!
 //! The pages look as in the PDF: each is a drawing made from the very PDF
 //! `flashtex build` writes (`svg.rs`), with its words over it, to find and
 //! copy, and its links. The file needs nothing else, asks for nothing over
-//! the network and works without scripts (they only fit the words to the
-//! letters they lie on).
+//! the network and works without scripts (they fit the words to the letters
+//! they lie on, and show slides one at a time).
 
 use super::doc::{Doc, Kept};
-use super::{escaped, svg};
+use super::{escaped, files, svg, talk};
 use crate::lsp::{index, words};
 use crate::{compile, progress, usage, Keep, Opts, Progress, Session};
 use flashtex_display_list::json::Json;
@@ -26,7 +27,7 @@ const PAGE: &str = include_str!("web.html");
 
 pub fn run(args: &[String]) -> ExitCode {
     let mut rest = Vec::new();
-    let mut title = None;
+    let (mut title, mut notes) = (None, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -34,6 +35,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 Some(t) => title = Some(t.clone()),
                 None => return usage("--title needs a title"),
             },
+            "--notes" => notes = true,
             "--json" | "--interval" => return usage(&format!("web takes no {a}")),
             _ => rest.push(a.clone()),
         }
@@ -43,7 +45,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Err(e) => return usage(&e),
     };
     let p = Progress::new(progress::Mode::detect(o.progress, o.quiet));
-    let made = Session::open(&o, false, &p).and_then(|mut s| write(&mut s, &o, title, &p));
+    let made = Session::open(&o, false, &p).and_then(|mut s| write(&mut s, &o, title, notes, &p));
     p.end();
     made.unwrap_or_else(|e| {
         eprintln!("flashtex: {e}");
@@ -55,6 +57,7 @@ fn write(
     s: &mut Session,
     o: &Opts,
     title: Option<String>,
+    with_notes: bool,
     p: &Progress,
 ) -> Result<ExitCode, String> {
     let target = match &o.out {
@@ -80,7 +83,15 @@ fn write(
         .or_else(|| index::title(&main))
         .unwrap_or_else(|| s.project.jobname());
     let lang = said_language(pdf).or_else(|| Some(language(&main)?.into()));
-    let html = page(&doc, pdf, &title, lang.as_deref());
+    let notes = notes(s, &doc);
+    let some = notes.iter().any(|n| !n.is_empty());
+    let html = page(
+        &doc,
+        pdf,
+        &title,
+        lang.as_deref(),
+        if with_notes { &notes } else { &[] },
+    );
     std::fs::write(&target, &html).map_err(|e| format!("{}: {e}", target.display()))?;
     p.end();
     let errors = first.errors();
@@ -99,6 +110,14 @@ fn write(
                 n => format!(", {n} error(s)"),
             }
         );
+        // (whoever gets the page could read them)
+        if some && !with_notes {
+            eprintln!(
+                "flashtex: the notes for the speaker are not in it (--notes puts them there)"
+            );
+        } else if with_notes && !some {
+            eprintln!("flashtex: no slide has a \\note for the speaker");
+        }
     }
     Ok(if errors == 0 && first.tool_failures.is_empty() {
         ExitCode::SUCCESS
@@ -131,6 +150,24 @@ fn exported(s: &mut Session, told: Kept, p: &Progress) -> Result<Doc, String> {
     Ok(doc)
 }
 
+/// What `\note` says of each page.
+fn notes(s: &Session, doc: &Doc) -> Vec<Vec<String>> {
+    let marks = doc.kept.marks();
+    let mut paths: Vec<_> = marks.iter().flat_map(|m| m.keys().map(|k| &k.0)).collect();
+    paths.sort();
+    paths.dedup();
+    let sources: Vec<_> = (paths.into_iter())
+        .filter(|p| files::typed_in(p))
+        .filter_map(|p| Some((p.clone(), files::text(&s.project.root.join(p))?)))
+        .collect();
+    let job = s.project.jobname();
+    let job = job.rsplit('/').next().unwrap_or(&job);
+    let nav = s.work.out().join(format!("{job}.nav"));
+    let nav = std::fs::read(nav).unwrap_or_default();
+    let groups = talk::frame_pages(&String::from_utf8_lossy(&nav));
+    talk::notes(&marks, &groups, &sources)
+}
+
 fn number(j: &Json) -> f64 {
     match j {
         Json::Num(n) => *n,
@@ -144,7 +181,7 @@ fn share(v: f64, all: f64) -> f64 {
     (v / all * 1e4).round() / 100.0
 }
 
-fn page(doc: &Doc, pdf: &Pdf, title: &str, lang: Option<&str>) -> String {
+fn page(doc: &Doc, pdf: &Pdf, title: &str, lang: Option<&str>, notes: &[Vec<String>]) -> String {
     let pages = pdf.pages();
     let drawn: Vec<svg::Drawn> = pages.iter().map(svg::draw).collect();
     // What links and contents go to: a page, and a height on it.
@@ -264,11 +301,17 @@ fn page(doc: &Doc, pdf: &Pdf, title: &str, lang: Option<&str>) -> String {
         1 => "1 page".into(),
         n => format!("{n} pages"),
     };
+    let notes = Json::Arr((notes.iter()).map(|n| Json::Str(n.join("\n\n"))).collect()).to_string();
     // (the document's own words last: what they say is not looked at)
     let lang = lang.map_or(String::new(), |l| format!(" lang=\"{l}\""));
     PAGE.replace("{LANG}", &lang)
         .replace("{SIZE}", &format!("{w}pt {h}pt"))
         .replace("{COUNT}", &count)
+        // (as good in JSON, and no end of the script)
+        .replace(
+            "{NOTES}",
+            &notes.replace('<', "\\u003c").replace('{', "\\u007b"),
+        )
         .replace("{TITLE}", &escaped(title).replace('{', "&#123;"))
         .replace("{CONTENTS}", &contents.replace('{', "&#123;"))
         .replace("{PAGES}", &body)

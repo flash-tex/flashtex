@@ -2,6 +2,7 @@
 //! place on them was typed as, and TeX's messages.
 
 use super::svg;
+use super::talk::Marks;
 use flashtex_display_list::border::{style, LinkBorder};
 use flashtex_display_list::client::Event;
 use flashtex_display_list::json::{obj, s, Json};
@@ -95,6 +96,27 @@ impl Kept {
 
     pub fn len(&self) -> usize {
         self.pages.len()
+    }
+
+    /// How much of each page comes from each line of the sources.
+    pub fn marks(&self) -> Vec<Marks> {
+        let of = |p: &Arc<Held>| {
+            let mut spans: HashMap<u32, usize> = HashMap::new();
+            for s in &p.spots {
+                *spans.entry(s.span).or_default() += 1;
+            }
+            let mut marks = Marks::new();
+            for (span, n) in spans {
+                let Some((file, line)) = self.spans.get(&span) else {
+                    continue;
+                };
+                if let Some(file) = self.files.get(file) {
+                    *marks.entry((file.clone(), *line)).or_default() += n;
+                }
+            }
+            marks
+        };
+        self.pages.values().map(of).collect()
     }
 
     /// The file and line `(x, y)` of the page was typed in (the PDF's
