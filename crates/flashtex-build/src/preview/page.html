@@ -239,7 +239,7 @@ function shown(d) {
   $("empty").hidden = pages.length > 0;
   if (!pages.length) $("empty").textContent = !d.version ? "Typesetting for the first time…" : d.messages.some(m => m.error) ? "TeX stopped before the first page." : "The document has no pages.";
   pages.filter(p => p.near).forEach(fill);
-  if (d.edited && !first && $("follow").ariaPressed === "true") {
+  if (d.edited && (d.asked || !first && $("follow").ariaPressed === "true")) {
     const [n, , y] = d.edited, p = pages[n];
     if (p) {
       const top = p.el.getBoundingClientRect().top + y * z;

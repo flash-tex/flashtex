@@ -221,7 +221,12 @@ pub struct Message {
     pub fit: bool,
     pub text: String,
     pub detail: String,
+    /// The host's name for its kind: `tex/undefined-control-sequence`.
+    pub code: String,
+    /// The file as TeX names it, the line, the byte column in it.
     pub place: Option<(PathBuf, u32, Option<usize>)>,
+    /// The byte column where what it is about ends.
+    pub until: Option<usize>,
 }
 
 /// The document as the browsers see it.
