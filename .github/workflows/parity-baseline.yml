@@ -54,37 +54,12 @@ jobs:
           pdftex --version | head -1
       - name: build the new engine and its formats (release)
         run: scripts/engine-parity.sh --work "$RUNNER_TEMP/W" build
-      - name: fixtures tier, writing the baseline
+      - name: diagnosis (throwaway branch)
         run: |
           set -o pipefail
           W="$RUNNER_TEMP/W"
-          mkdir -p "$RUNNER_TEMP/out"
-          cp tools/parity/baseline-fixtures.json "$RUNNER_TEMP/out/baseline-fixtures.before.json"
-          python3 tools/parity/parity.py --tier fixtures --raster none -j 3 \
+          sw_vers; uname -a
+          python3 tools/parity/pt1_diag.py --oracle /Library/TeX/texbin/pdftex \
             --engine "$W/eng/flashtex-initex" --engine-env "FLASHTEX_FORMATS=$W/fmt" \
-            --engine-env "FLASHTEX_POOL=$W/eng/pdftex.pool" \
-            --out "$RUNNER_TEMP/out/parity" --work "$RUNNER_TEMP/parity-work" \
-            --write-baseline "$RUNNER_TEMP/out/baseline-fixtures.json"
-      - name: the new levels against the committed ones (report only)
-        if: always()
-        run: |
-          set -o pipefail
-          python3 - "$RUNNER_TEMP/out/baseline-fixtures.before.json" "$RUNNER_TEMP/out/baseline-fixtures.json" <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
-          import collections, json, sys
-          old = json.load(open(sys.argv[1]))["levels"]
-          new = json.load(open(sys.argv[2]))["levels"]
-          print("before:", dict(collections.Counter(map(str, old.values()))))
-          print("after: ", dict(collections.Counter(map(str, new.values()))))
-          for k in sorted(set(old) | set(new)):
-              a, b = old.get(k), new.get(k)
-              if a != b:
-                  tag = "REGRESSION" if (a is not None and (b is None or b < a)) else "change"
-                  print(f"{tag} {k}: {a} -> {b}")
-          EOF
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: parity-baseline-fixtures
-          path: ${{ runner.temp }}/out
-          if-no-files-found: error
-          retention-days: 30
+            --engine-env "FLASHTEX_POOL=$W/eng/pdftex.pool" --work "$RUNNER_TEMP/diag" --runs 10 -j 3 \
+            beamer-blocks-columns beamer-fragile beamer-visuals listings-manual proof-practice-21242
