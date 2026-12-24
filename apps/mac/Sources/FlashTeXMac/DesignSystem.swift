@@ -502,6 +502,9 @@ enum DS {
         static let compareOutlineWidth: CGFloat = 2
         static let compareScrollMarginX: CGFloat = 24
         static let compareScrollMarginY: CGFloat = 48
+        /// File > Package for Submission…: the sheet, and its list of files.
+        static let packageSheetWidth: CGFloat = 520
+        static let packageListHeight: CGFloat = 240
         /// The v2 pane's inline diagnostics strip.
         static let v2DiagnosticsMaxHeight: CGFloat = 160
     }

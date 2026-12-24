@@ -457,6 +457,9 @@ struct ProjectCommands: Commands {
             // The editor's text against an earlier version, marked (CompareVersions.swift).
             Button("Compare With…") { model.compareWith() }
                 .disabled(!model.compareAvailable)
+            // The paper's source as an archive for arXiv or a journal (PackageSubmission.swift).
+            Button("Package for Submission…") { model.packageForSubmission() }
+                .disabled(!model.packageAvailable)
             Divider()
             Button("Compile") { model.compileCommand() } // the engine (EngineV3Session)
                 .keyboardShortcut("b")

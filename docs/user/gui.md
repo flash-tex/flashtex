@@ -655,6 +655,28 @@ typeset without the read limits the editor's own compiles use; trust the
 project first). Only open files under the main file's folder are compared
 with their unsaved text; others are compared as saved.
 
+## Packaging a paper for submission
+
+*File › Package for Submission…* (also in the command palette) saves the
+paper's source as one archive, the way arXiv and journals ask for it. Choose
+a ZIP or a `.tar.gz`, and whether to **remove the comments** (anyone who
+downloads a paper's source can read them; your own files keep them), then
+where to save it.
+
+The archive holds the files the paper really reads, with the bibliography
+and index already made and any styles from your own TeX tree, and nothing
+else. Before it is saved, its files are typeset by themselves: if they do
+not give the same pages, or still need something from your Mac, nothing is
+saved and the sheet says why. Afterwards the sheet lists what went in, which
+files of the project were left out because the paper does not use them, and
+anything to know before submitting, such as file names arXiv refuses.
+
+The paper is packed as it is in the editor, unsaved changes included, and
+nothing in the project is written. It runs `flashtex pack`; see
+[the command line](compiler.md#packing-a-paper-for-submission) for the
+details. Like Compare With…, it is not available for an unsaved new
+document, an untrusted project or a Live Share session.
+
 ## Presenting slides
 
 *View › Present* (⌃⌘P) shows the document's PDF full screen, one page at a
@@ -797,6 +819,7 @@ you trust.
 | ⌘P | Print… (the same bytes) |
 | ⌃⌘P | Present: the PDF as slides (see *Presenting slides*) |
 | File › Compare With… | The editor's text against the last commit, another commit, or another file or folder, the changes listed beside the marked PDF (see *Comparing with an earlier version*) |
+| File › Package for Submission… | The paper's source as an archive for arXiv or a journal (see *Packaging a paper for submission*) |
 | ⌘Z | Undo (including an applied fix or capture insertion) |
 | Esc / ⌃Space | Open the completion list explicitly (it also opens on its own — see below) |
 | ↑ ↓ / Tab ⇧Tab / Return / Esc | While the list is open: choose / insert / close |

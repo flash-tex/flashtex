@@ -8,7 +8,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case editorPreferences, checkForUpdates
     case openLaTeXFile, newProject, newWindow, newFile, moveFile, projectFonts, save, saveAs, showInFinder
     case compile, stopCompile
-    case exportPDF, printDocument, printSource, compareWith
+    case exportPDF, printDocument, printSource, compareWith, packageForSubmission
     case pinInsertionPoint, openCaptureProposal, submitSampleCapture, convertCapture, nearbyCompanion
     case restoreDiscardedBuffer
     case undo
@@ -129,6 +129,11 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Compares the document as it is in the editor, unsaved changes included, with the last commit, another commit that touched the project, or another file or folder: the changes are listed (added, removed, changed; renumbered and moved apart) beside the PDF with them marked, a click scrolls to one, and Save Marked PDF… keeps the PDF. Nothing in the project is written.",
                          requires: "a saved document",
                          menuItem: "Compare With…")
+        case .packageForSubmission:
+            return Entry(command: self, title: "Package for submission", shortcuts: ["File > Package for Submission…"], menu: "File",
+                         description: "Saves the paper's source as a ZIP or .tar.gz for arXiv or a journal: the files the paper reads as it is in the editor, the bibliography bibtex made and styles from your own TeX tree, without the comments if you like. The archive is typeset by itself first and saved only if it gives the same pages; the sheet then lists what went in, what was left out and anything to know before submitting.",
+                         requires: "a saved document",
+                         menuItem: "Package for Submission…")
         case .pinInsertionPoint:
             return Entry(command: self, title: "Pin insertion point", shortcuts: ["⌘⌥P"], menu: "Edit",
                          description: "Records the caret as the destination anchor for capture proposals; the capture bar reads it back.",
