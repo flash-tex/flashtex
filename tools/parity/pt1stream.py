@@ -55,6 +55,7 @@ import gzip
 import hashlib
 import os
 import stat
+import tempfile
 import threading
 
 import capture
@@ -356,6 +357,68 @@ def fingerprint_text(log):
     return s.close()
 
 
+DUMPS = []  # throwaway diagnosis: (raw log, workdir) of this process's traced passes
+
+
+def dumps_diff(limit=6):
+    """Where the last two raw logs differ, normalised by workdir only; then all dumps are removed."""
+    import difflib
+    out = []
+    try:
+        if len(DUMPS) < 2:
+            return [f"diag: {len(DUMPS)} dumps"]
+        (a, wa), (b, wb) = DUMPS[-2:]
+
+        def lines(path, wd):
+            subs = [(x.encode("latin-1"), y.encode("latin-1")) for x, y in capture.workdir_subs(wd)]
+            seen = False
+            with open(path, "rb") as f:
+                for ln in f:
+                    seen = seen or ln.startswith(b"**")
+                    if seen:
+                        for x, y in subs:
+                            ln = ln.replace(x, y)
+                        yield ln
+        out.append(f"diag: raw sizes oracle {os.path.getsize(a)} candidate {os.path.getsize(b)}")
+        ia, ib, n = lines(a, wa), lines(b, wb), 0
+        prev = []
+        import itertools
+        while limit:
+            x, y = next(ia, None), next(ib, None)
+            n += 1
+            if x is None and y is None:
+                break
+            if x == y:
+                prev = (prev + [x])[-2:]
+                continue
+            wx = [x] + list(itertools.islice(ia, 3000))
+            wy = [y] + list(itertools.islice(ib, 3000))
+            wx, wy = [w for w in wx if w is not None], [w for w in wy if w is not None]
+            # resynchronise: the first place where 40 lines agree again
+            hit = None
+            idx = {}
+            for j in range(len(wy) - 40):
+                idx.setdefault(tuple(wy[j:j + 40]), j)
+            for i in range(len(wx) - 40):
+                j = idx.get(tuple(wx[i:i + 40]))
+                if j is not None:
+                    hit = (i, j)
+                    break
+            i, j = hit or (12, 12)
+            out.append(f"diag: line {n}: oracle {i} lines / {sum(map(len, wx[:i]))} bytes, candidate {j} lines / "
+                       f"{sum(map(len, wy[:j]))} bytes before they agree again ({'yes' if hit else 'NO within 3000'})")
+            out += ["   = " + repr(q[:160]) for q in prev]
+            out += ["   o " + repr(q[:220]) for q in wx[:i][:8]] + ["   c " + repr(q[:220]) for q in wy[:j][:8]]
+            limit -= 1
+            if not hit:
+                break
+            ia, ib = itertools.chain(wx[i:], ia), itertools.chain(wy[j:], ib)
+            n += i - 1
+    except Exception as e:  # noqa: BLE001
+        out.append(f"diag: {e!r}")
+    return out
+
+
 class LogPipe:
     """The traced pass's log as a named pipe at `path`, read by a thread
     while the engine writes it, so the log never reaches the disk. Up to
@@ -373,6 +436,11 @@ class LogPipe:
         self.raw = self.fingerprint = self.error = None
         self.replaced = False
         self._buf = bytearray()
+        self.tee = None
+        if os.environ.get("PT1_DUMP"):
+            fd, name = tempfile.mkstemp(dir=os.environ["PT1_DUMP"])
+            self.tee = os.fdopen(fd, "wb", buffering=0)
+            DUMPS.append((name, workdir))
         self._stream = Stream(workdir) if budget is None else None
 
     def __enter__(self):
@@ -402,6 +470,8 @@ class LogPipe:
             self.error = f"reading the traced log: {e!r}"
 
     def _take(self, b):
+        if self.tee is not None:
+            self.tee.write(b)
         if self._stream is not None:
             self._stream.feed(b)
             return
@@ -417,6 +487,8 @@ class LogPipe:
     def __exit__(self, *exc):
         os.close(self._wfd)  # the engine has exited: the log ends when its writers are gone
         self._thread.join(JOIN_S)
+        if self.tee is not None:
+            self.tee.close()
         if self._thread.is_alive():
             self.error = self.error or f"the traced log was still open {JOIN_S} s after the engine exited"
         try:

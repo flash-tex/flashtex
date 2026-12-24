@@ -1001,6 +1001,13 @@ def score_run(doc, cfg, res, ref, out_dir, t0):
     res["candidate"] = {k: v for k, v in cand.items() if k not in ("pdf", "capture")}
     res["candidate"]["pdf"] = bool(cand["pdf"])
     res["pt"] = score_pt(doc, cfg, cand, out_dir)
+    ds = ptiers.pt1stream
+    if ds.DUMPS:
+        if res["pt"].get("P-T1") is False:
+            print("\n".join([f"DIAG {doc['id']} {[w for _, w in ds.DUMPS]}"] + ds.dumps_diff()), flush=True)
+        for n, _ in ds.DUMPS:
+            os.remove(n)
+        ds.DUMPS.clear()
     cand.pop("capture", None)
     checks = res["checks"]
     layout = cand["pdf"]  # what L1-L3 read the candidate's glyphs from
