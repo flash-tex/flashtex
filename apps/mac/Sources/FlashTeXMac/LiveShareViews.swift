@@ -34,6 +34,7 @@ struct LiveShareSheet: View {
             ForEach(ls.approvals) { a in ApprovalRow(approval: a) }
             if ls.isHost { InviteBlock() }
             if ls.isActive { ParticipantsBlock() }
+            if ls.isActive { FiguresBlock() }
             if let note = ls.note {
                 Text(note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("liveshare.note")
@@ -111,6 +112,52 @@ private struct InviteBlock: View {
             } else {
                 HStack { ProgressView().controlSize(.small); Text("Starting…").foregroundStyle(.secondary) }
             }
+        }
+    }
+}
+
+/// Figures (collab-v1 §7.7): a guest's "Receiving figures: 3 of 12"; the
+/// host's count and the files the caps left out, each with why.
+private struct FiguresBlock: View {
+    @Environment(ShellModel.self) var model
+
+    var body: some View {
+        let ls = model.liveShare
+        VStack(alignment: .leading, spacing: DS.Space.xs) {
+            if ls.isHost, !ls.figuresShared.isEmpty {
+                // Every figure in the folder goes to guests: name them.
+                FileList(title: ls.figureStatus ?? "", lines: ls.figuresShared, id: "liveshare.figures")
+            } else if let status = ls.figureStatus {
+                Text(status).font(.callout).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("liveshare.figures")
+            }
+            if ls.isHost, !ls.figuresLeftOut.isEmpty {
+                FileList(title: "Figures not shared (\(ls.figuresLeftOut.count))", lines: ls.figuresLeftOut,
+                         id: "liveshare.figuresLeftOut")
+            }
+        }
+    }
+
+    /// A closed list of files, at most 50 of them.
+    private struct FileList: View {
+        let title: String
+        let lines: [String]
+        let id: String
+
+        var body: some View {
+            DisclosureGroup(title) {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(lines.prefix(50).enumerated()), id: \.offset) { _, line in
+                        Text(line).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if lines.count > 50 {
+                        Text("and \(lines.count - 50) more").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .font(.callout)
+            .accessibilityIdentifier(id)
         }
     }
 }
@@ -238,7 +285,7 @@ struct LiveShareSettingsSection: View {
         Section {
             Toggle("Live Share (preview)", isOn: $enabled)
                 .accessibilityIdentifier("settings.liveShare")
-            Text("Edit a project together with other Macs on the same network, or with a second FlashTeX on this Mac. Adds File ▸ Start Live Share Session… and Join Live Share Session…. Sources are shared; figures are not yet. Each Mac compiles its own preview.")
+            Text("Edit a project together with other Macs on the same network, or with a second FlashTeX on this Mac. Adds File ▸ Start Live Share Session… and Join Live Share Session…. Sources and figures (PDF, PNG, JPEG) are shared from the host. Each Mac compiles its own preview.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }

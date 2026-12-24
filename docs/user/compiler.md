@@ -12,6 +12,8 @@ flashtex build main.tex --mode unicode  # Unicode mode (XeTeX): fontspec, unicod
 flashtex build main.tex --no-tools      # without bibtex, biber and makeindex
 flashtex check main.tex [--json]        # TeX's diagnostics: file:line:col: severity: message; exit 1 on an error
 flashtex watch main.tex [--interval MS] # rebuild on every change, one warm engine; Ctrl-C stops
+flashtex preview main.tex --open        # the pages in a web browser, updated as you save
+flashtex lsp                            # a language server: FlashTeX in VS Code, Neovim, Helix, Emacs…
 flashtex diff old.tex new.tex [-o d.pdf] # what changed, marked on the new PDF; exit 0 same, 1 different
 flashtex diff --git HEAD~3 [main.tex]   # a revision against the working tree, the repository untouched
 flashtex build main.tex --no-progress   # no progress line (also: --progress, -q/--quiet)
@@ -54,6 +56,10 @@ subcommands, its `--font-dir`, `--v2`, `--timing` and `--strict` flags, its
   source changes (checked every `--interval` ms, default 500, settled for
   200 ms); the PDF it writes is not a source. A save made while a build runs
   is built next, and a host that crashes is started again at the next build.
+- `preview` shows the document in a web browser and updates it as you save;
+  see [A live preview in the browser](#a-live-preview-in-the-browser).
+- `lsp` is for editors to start, not people; see
+  [In your editor](#in-your-editor).
 - `diff` typesets two versions and shows what changed on the pages; see
   [Comparing two versions](#comparing-two-versions).
 - `pack` makes the archive to submit a paper with, and typesets it to prove
@@ -61,7 +67,8 @@ subcommands, its `--font-dir`, `--v2`, `--timing` and `--strict` flags, its
 - `proofread` lists what to look at before a paper goes out that TeX does
   not say; see [Proofreading a paper](#proofreading-a-paper).
 - `licenses` prints this program's licence, the hosts' licences and where
-  their source is.
+  their source is; `licenses --third-party` prints the licences of the Rust
+  crates `flashtex` links.
 - `--version` prints `flashtex <version> (<revision>)`.
 
 The target is a `.tex` file, a directory (its one file with
@@ -71,6 +78,136 @@ Exit status: 0 on success, 1 on a TeX error or when no PDF was written, 2
 for a usage error. `diff` follows diff(1) instead: 0 when the versions are
 the same, 1 when they differ, 2 for trouble; `proofread` likewise: 0 when it
 found nothing, 1 when it did, 2 for trouble.
+
+### A live preview in the browser
+
+```sh
+flashtex preview                       # prints the address to open
+flashtex preview paper.tex --open      # and opens it in the default browser
+flashtex preview --editor "subl"       # a double click opens the place in Sublime Text
+flashtex preview --port 8000           # the same port each time, for an SSH tunnel
+```
+
+`preview` is the Mac app's preview for every other system: keep your own
+editor, save, and the page changes in the browser, on Linux, Windows and
+macOS and over SSH. It keeps one engine host for the session and typesets
+again from the page you edited, so most edits show in well under a second,
+in long documents too. Nothing is written into the project. Ctrl-C ends it.
+
+- **The pages** are drawn from the PDF the engine wrote, sharp at any zoom.
+  Their text can be selected, copied and found with the browser's own find,
+  and links and references work.
+- **Double-click a word** to see the file and line it was typed in, and to
+  open it in your editor. `--editor` takes a command: `code`, `cursor`,
+  `subl`, `zed`, `emacsclient`, `gvim`, `kate`, `texstudio` and JetBrains'
+  are given the line in their own way; any other gets `+LINE FILE`, or
+  whatever you write with `{file}`, `{line}` and `{column}`
+  (`--editor "my-open {file} {line}"`). Without `--editor`, a preview started
+  in VS Code's terminal opens VS Code. `--editor none` opens nothing.
+- **Follow edits** (on by default) scrolls to the place you just changed and
+  marks it.
+- **Errors and warnings** are listed with their file and line; click one to
+  go there. While TeX cannot make a page, the last good pages stay.
+- **PDF** downloads the file `flashtex build` would write.
+
+The preview answers only this computer (127.0.0.1), and only at the address
+it prints, which holds a random key; anyone who has that address on this
+computer can read the document, so do not share it. The address changes each
+time.
+From another machine, use a tunnel: `ssh -L 8000:localhost:8000 server`, run
+`flashtex preview --port 8000` there, and open the address it prints in the
+browser here.
+
+It shows what is saved, not what is typed and not yet saved: turning on your
+editor's auto-save makes it follow your typing, and so does running it from
+the editor itself:
+
+### In your editor
+
+`flashtex lsp` puts the engine into any editor that speaks the Language
+Server Protocol. The document is typeset while you type, before you save, so
+that TeX's own errors and warnings appear on the lines they are about. It
+also gives:
+
+- **completion** of labels (with the section or caption they stand for),
+  citation keys (with author, year and title), commands and environments of
+  LaTeX, of the packages you load and of your own, files and packages;
+- **quick fixes**: load the package a command or environment is of, change a
+  misspelled command, environment, label or citation key to the one that was
+  meant, write `\_` for a `_` in the text;
+- **hover** on a reference, a citation or a command to see what it is, and on
+  a formula or a reference to one to see it typeset, where the editor shows
+  pictures (VS Code; another client asks for them with the initialization
+  option `"pictures": true`);
+- **go to definition**, **find references** and **rename** for labels and
+  citation keys, across all files of the document;
+- an **outline** of sections, figures, tables and slides;
+- the **live preview**, in the browser as with `flashtex preview`, but
+  following what you type and not only what you save. A double click on the
+  page goes to the place in the editor.
+
+The document's main file is the one with `\documentclass`: the file itself,
+or one in its folder or the four above it. When it is not found or it is the
+wrong one, start the file with a line such as `% !TEX root = ../main.tex`.
+
+Three commands can be bound to keys: `flashtex.preview` opens the preview,
+`flashtex.showInPreview` goes to the cursor's place in it, and
+`flashtex.build` writes the PDF next to the main file. Nothing else is ever
+written into your project. The options are those of `build` (`--mode`,
+`--no-tools`, `--host`), `--port N` for the preview's port, and `--preview`
+to open the preview with each document.
+
+**Neovim** (0.11 or later), in `init.lua`:
+
+```lua
+vim.lsp.config('flashtex', {
+  cmd = { 'flashtex', 'lsp' },
+  filetypes = { 'tex', 'plaintex', 'bib' },
+  root_markers = { '.git' },
+})
+vim.lsp.enable('flashtex')
+
+local function flashtex(command)
+  return function()
+    local at = vim.lsp.util.make_position_params(0, 'utf-16')
+    vim.lsp.buf_request(0, 'workspace/executeCommand', { command = command, arguments = { at } })
+  end
+end
+vim.keymap.set('n', '<leader>lv', flashtex('flashtex.preview'))
+vim.keymap.set('n', '<leader>ls', flashtex('flashtex.showInPreview'))
+```
+
+**Helix**, in `languages.toml`:
+
+```toml
+[language-server.flashtex]
+command = "flashtex"
+args = ["lsp", "--preview"]
+
+[[language]]
+name = "latex"
+language-servers = ["flashtex"]
+```
+
+**Emacs** (29 or later, with Eglot), in `init.el`; `M-x eglot` in a `.tex`
+file then starts it:
+
+```elisp
+(with-eval-after-load 'eglot
+  (add-to-list 'eglot-server-programs
+               '((latex-mode LaTeX-mode tex-mode bibtex-mode) . ("flashtex" "lsp" "--preview"))))
+```
+
+**VS Code** has an extension, [`editors/vscode`](../../editors/vscode/README.md),
+with the preview in a panel beside the source. It is not in the Marketplace
+yet; build and install it with:
+
+```sh
+cd editors/vscode
+npm ci
+npm run package
+code --install-extension flashtex-*.vsix
+```
 
 ### Comparing two versions
 
