@@ -17,6 +17,7 @@ flashtex lsp                            # a language server: FlashTeX in VS Code
 flashtex diff old.tex new.tex [-o d.pdf] # what changed, marked on the new PDF; exit 0 same, 1 different
 flashtex diff --git HEAD~3 [main.tex]   # a revision against the working tree, the repository untouched
 flashtex web main.tex                   # the paper as one web page, main.html
+flashtex bib main.tex [-o cited.bib]     # what is wrong with the works it cites; a .bib of just those
 flashtex count [main.tex]               # how many words, by section; no TeX needed
 flashtex fmt [main.tex|dir] [--check]   # indent and tidy the source, without changing the PDF
 flashtex build main.tex --no-progress   # no progress line (also: --progress, -q/--quiet)
@@ -550,6 +551,49 @@ prove there is nothing left; spelling and grammar are not looked at.
 reads some files' unsaved text, as `diff` does, and `--progress` prints
 `flashtex: proofread: typesetting` and `flashtex: proofread: reading` on
 stderr.
+
+### Checking the bibliography
+
+```sh
+flashtex bib                      # the paper in this folder
+flashtex bib paper.tex -o cited.bib
+flashtex bib refs.bib             # a database alone; no TeX needed
+```
+
+With a paper, `bib` typesets it as `build` does, so that TeX itself says what
+is cited, and looks at the works in the `.bib` files the paper reads:
+
+```text
+paper.tex:7: knuht84 is cited and in no database: is it knuth84?
+refs.bib:12: a comma is missing after the title of lamport94
+refs.bib:20: jones01 and jones2001 are the same work
+refs.bib:31: smith99 has no journal and no year
+refs.bib:42: the title of hopper52 has a bare &: write \&
+80 works, 68 of them cited; 5 things to look at.
+```
+
+- works cited that no database has, with the key that was probably meant, and
+  a key cited in two spellings (`Knuth84` and `knuth84`), of which BibTeX takes
+  one; and works that a `crossref` names and no database has;
+- what cannot be read: a comma, a brace or a value that is missing, or a `%`
+  comment inside an entry, which stops BibTeX (Biber reads past it);
+- a key that is there twice, also in two files, and one work under two keys:
+  the same DOI, or the same kind, title, authors and year;
+- in the works cited: fields that both BibTeX's styles and biblatex need for a
+  work of that kind; `&`, `%`, `#`, `_` or `^` without a backslash in what is
+  printed; and lists of names with `et al.` or commas in place of `and`.
+
+`-o FILE` writes a database of just the works the paper cites, for a
+co-author or a journal: each as it is typed and in the same order, with the
+works they refer to (`crossref`, `xref`, `xdata`, `related`) and the
+`@string`s and `@preamble`s they need. The paper's own files are never changed,
+and a database it reads is refused as `FILE`. `--unused` lists the works that
+are not cited, which are no fault and do not count as one.
+
+`--json` prints one object a line: `kind`, `message`, and where it is known
+`file` and `line`. The kinds are `undefined`, `syntax`, `key-twice`,
+`same-work`, `missing-field`, `special-character`, `names` and `unused`. The exit status is 0
+when nothing was found, 1 when something was, and 2 in trouble.
 
 ### Counting words
 

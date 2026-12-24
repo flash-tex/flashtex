@@ -3,16 +3,8 @@
 //! that is in the list twice, under two keys.
 
 use super::{Finding, Kind};
-use std::collections::{BTreeMap, BTreeSet};
-
-/// One entry of a `.bib` file.
-#[derive(Debug, PartialEq)]
-struct Entry {
-    kind: String,
-    key: String,
-    line: usize,
-    fields: BTreeMap<String, String>,
-}
+use crate::bib::read::{entries, same, Entry};
+use std::collections::BTreeSet;
 
 /// A database the paper reads: the name BibTeX has for it, its name from
 /// the project's folder, and its text.
@@ -20,137 +12,6 @@ pub struct Database {
     pub reported: String,
     pub name: String,
     pub text: Vec<u8>,
-}
-
-/// A `.bib` file's entries, read as leniently as BibTeX does: what it does
-/// not understand is passed over.
-fn entries(text: &[u8]) -> Vec<Entry> {
-    let mut out = Vec::new();
-    let mut p = Parser {
-        b: text,
-        i: 0,
-        line: 1,
-    };
-    while p.to(|c| c == b'@') {
-        p.step();
-        let kind = p.word().to_ascii_lowercase();
-        p.space();
-        let close = match p.peek() {
-            Some(b'{') => b'}',
-            Some(b'(') => b')',
-            _ => continue,
-        };
-        p.step();
-        if matches!(kind.as_str(), "comment" | "preamble" | "string") {
-            continue; // (an `@` inside starts an entry, for BibTeX too)
-        }
-        p.space();
-        let line = p.line;
-        let key = p.until(|c| c == b',' || c == close || c.is_ascii_whitespace());
-        let mut fields = BTreeMap::new();
-        loop {
-            p.space();
-            if p.peek() != Some(b',') {
-                break;
-            }
-            p.step();
-            p.space();
-            let name = p.word().to_ascii_lowercase();
-            p.space();
-            if name.is_empty() || p.peek() != Some(b'=') {
-                break;
-            }
-            p.step();
-            let value = p.value();
-            fields.entry(name).or_insert(value);
-        }
-        if !key.is_empty() {
-            out.push(Entry {
-                kind,
-                key,
-                line,
-                fields,
-            });
-        }
-    }
-    out
-}
-
-struct Parser<'a> {
-    b: &'a [u8],
-    i: usize,
-    line: usize,
-}
-
-impl Parser<'_> {
-    fn peek(&self) -> Option<u8> {
-        self.b.get(self.i).copied()
-    }
-
-    fn step(&mut self) {
-        if self.peek() == Some(b'\n') {
-            self.line += 1;
-        }
-        self.i += 1;
-    }
-
-    /// On to a byte `at` holds for; false at the end.
-    fn to(&mut self, at: impl Fn(u8) -> bool) -> bool {
-        while let Some(c) = self.peek() {
-            if at(c) {
-                return true;
-            }
-            self.step();
-        }
-        false
-    }
-
-    fn space(&mut self) {
-        self.to(|c| !c.is_ascii_whitespace());
-    }
-
-    fn until(&mut self, at: impl Fn(u8) -> bool) -> String {
-        let from = self.i;
-        self.to(at);
-        String::from_utf8_lossy(&self.b[from..self.i]).into_owned()
-    }
-
-    fn word(&mut self) -> String {
-        self.until(|c| c.is_ascii_whitespace() || b"{}()\"=,#%'@".contains(&c))
-    }
-
-    /// `{…}`, `"…"`, a number or a string's name, joined by `#`.
-    fn value(&mut self) -> String {
-        let mut out = String::new();
-        loop {
-            self.space();
-            match self.peek() {
-                Some(q @ (b'{' | b'"')) => {
-                    self.step();
-                    let from = self.i;
-                    let mut depth = 0;
-                    while let Some(c) = self.peek() {
-                        match c {
-                            b'"' if q == b'"' && depth == 0 => break,
-                            b'}' if depth == 0 => break,
-                            b'{' => depth += 1,
-                            b'}' => depth -= 1,
-                            _ => {}
-                        }
-                        self.step();
-                    }
-                    out.push_str(&String::from_utf8_lossy(&self.b[from..self.i]));
-                    self.step();
-                }
-                _ => out.push_str(&self.word()),
-            }
-            self.space();
-            if self.peek() != Some(b'#') {
-                return out;
-            }
-            self.step();
-        }
-    }
 }
 
 /// The keys in the list as printed, from the `.bbl`: `\bibitem{key}`,
@@ -188,44 +49,6 @@ fn cited(bbl: &[u8]) -> BTreeSet<String> {
         }
     }
     out
-}
-
-/// A title or a name to compare: its letters and digits, without commands,
-/// braces and case.
-fn plain(s: &str) -> String {
-    let mut out = String::new();
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            // `\emph{x}`, `\"o`: the command goes, its text stays
-            while chars.peek().is_some_and(char::is_ascii_alphabetic) {
-                chars.next();
-            }
-        } else if c.is_alphanumeric() {
-            out.extend(c.to_lowercase());
-        }
-    }
-    out
-}
-
-fn doi(e: &Entry) -> Option<String> {
-    let d = e.fields.get("doi")?.trim().to_ascii_lowercase();
-    let at = d.find("10.")?;
-    Some(d[at..].trim_end_matches(['/', '.']).to_string())
-}
-
-/// The same work beyond doubt: one DOI, or title, authors, year and kind
-/// alike (a talk and the article made of it are two works).
-fn same(a: &Entry, b: &Entry) -> bool {
-    if let (Some(x), Some(y)) = (doi(a), doi(b)) {
-        return x == y;
-    }
-    let alike = |k: &str| {
-        let of = |e: &Entry| e.fields.get(k).map(|v| plain(v)).unwrap_or_default();
-        let v = of(a);
-        !v.is_empty() && v == of(b)
-    };
-    a.kind == b.kind && alike("title") && alike("author") && alike("year")
 }
 
 /// What is wrong with the bibliography. `report`: the `.blg`.
@@ -342,27 +165,6 @@ mod tests {
     const BIB: &str = "% notes\n@article{one, author={A. {Kn}uth}, title={The {TeX}book, \\emph{again}}, year=1984}\n\
         @comment{x}\n@Article (two,\n  author = \"A. Knuth\",\n  title = \"The TeXbook, \" # {Again},\n  year={1984},)\n\
         @book{three, title={No {author}}, publisher={P}}\n@misc{four}\n";
-
-    #[test]
-    fn a_database_is_read() {
-        let e = entries(BIB.as_bytes());
-        let keys: Vec<_> = e
-            .iter()
-            .map(|e| (e.kind.as_str(), e.key.as_str(), e.line))
-            .collect();
-        assert_eq!(
-            keys,
-            [
-                ("article", "one", 2),
-                ("article", "two", 4),
-                ("book", "three", 8),
-                ("misc", "four", 9)
-            ]
-        );
-        assert_eq!(e[1].fields["title"], "The TeXbook, Again");
-        assert_eq!(e[1].fields["year"], "1984");
-        assert_eq!(e[2].fields["title"], "No {author}");
-    }
 
     #[test]
     fn what_bibtex_said() {
