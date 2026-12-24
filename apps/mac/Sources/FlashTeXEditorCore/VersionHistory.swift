@@ -88,10 +88,11 @@ public struct VersionHistory: Sendable {
         return String(validatingUTF8Bytes: d)
     }
 
-    /// Keeps `text`, saved at `date`, unless it is what the newest version
-    /// already holds; then thins the rest out. Returns whether it was kept.
+    /// Keeps `text`, saved at `date` in the file `path`, unless it is what
+    /// the newest version already holds; then thins the rest out. Returns
+    /// whether it was kept.
     @discardableResult
-    public func record(_ text: String, at date: Date = Date()) throws -> Bool {
+    public func record(_ text: String, of path: String? = nil, at date: Date = Date()) throws -> Bool {
         let data = Data(text.utf8)
         guard data.count <= Self.maxTextBytes else { return false }
         let fm = FileManager.default
@@ -99,6 +100,12 @@ public struct VersionHistory: Sendable {
         if let last = before.first, last.bytes == data.count, (try? Data(contentsOf: file(last))) == data { return false }
         // (0700 and 0600: a paper before it is out is nobody else's)
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if let path {
+            let whose = folder.appendingPathComponent(Self.pathFile).path
+            if !fm.fileExists(atPath: whose) {
+                _ = fm.createFile(atPath: whose, contents: Data(path.utf8), attributes: [.posixPermissions: 0o600])
+            }
+        }
         // Later than the newest one, whatever the clock did.
         let id = max(Int64(date.timeIntervalSince1970 * 1000), (before.first?.id ?? 0) + 1)
         let v = Version(id: id, bytes: data.count)
@@ -120,6 +127,55 @@ public struct VersionHistory: Sendable {
     public func clear() throws {
         for v in versions() { try FileManager.default.removeItem(at: file(v)) }
         try? FileManager.default.removeItem(at: folder)
+    }
+
+    // MARK: a project's files together
+
+    /// The file that says whose versions a folder holds.
+    static let pathFile = "path"
+
+    /// A file of a project and its versions.
+    public struct Kept: Sendable {
+        /// Relative to the project's folder.
+        public var path: String
+        public var history: VersionHistory
+        /// The newest first.
+        public var versions: [Version]
+    }
+
+    /// The files under the folder `root` with versions in `directory` (which
+    /// holds one folder a file), by path.
+    public static func kept(in directory: URL, under root: String) -> [Kept] {
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return [] }
+        return names.compactMap { name -> Kept? in
+            let h = VersionHistory(folder: directory.appendingPathComponent(name, isDirectory: true))
+            guard let d = try? Data(contentsOf: h.folder.appendingPathComponent(pathFile)),
+                  let path = String(validatingUTF8Bytes: d), path.utf8.starts(with: prefix.utf8) else { return nil }
+            let versions = h.versions()
+            return versions.isEmpty ? nil : Kept(path: String(decoding: path.utf8.dropFirst(prefix.utf8.count), as: UTF8.self), history: h, versions: versions)
+        }.sorted { $0.path < $1.path }
+    }
+
+    /// A time one of the project's files was saved.
+    public struct Moment: Equatable, Hashable, Sendable, Identifiable {
+        public var path: String
+        public var version: Version
+        public var id: String { "\(version.id) \(path)" }
+    }
+
+    /// Every such time, the newest first.
+    public static func moments(_ kept: [Kept]) -> [Moment] {
+        kept.flatMap { k in k.versions.map { Moment(path: k.path, version: $0) } }
+            .sorted { $0.version.id != $1.version.id ? $0.version.id > $1.version.id : $0.path < $1.path }
+    }
+
+    /// Each file's version as of `time` (a version's id): the last one no
+    /// later, else its first (what it was when versions began to be kept).
+    public static func asOf(_ time: Int64, _ kept: [Kept]) -> [(kept: Kept, version: Version)] {
+        kept.compactMap { k in
+            (k.versions.first { $0.id <= time } ?? k.versions.last).map { (k, $0) }
+        }
     }
 
     // MARK: the difference

@@ -181,7 +181,7 @@ file), `--json`, `--mode`, `--no-tools`, `--host` as for `build`, and
 versions must each build to a PDF; TeX errors in either are reported as
 warnings on stderr and the comparison goes ahead with what was typeset.
 
-For an editor (the Mac app's **File › Compare With…** uses both):
+For an editor (the Mac app's **File › Compare With…** uses them):
 
 - `--overlay LIST` compares the new version as an editor holds it, unsaved
   edits included. LIST is a file of pairs, each part ended by a NUL byte:
@@ -192,6 +192,9 @@ For an editor (the Mac app's **File › Compare With…** uses both):
   A path that is absolute, has `..` or names `.git` is an error (exit 2);
   one not on disk is added (a file not saved yet). With `--git`, REV still
   comes from the project's repository.
+- `--old-overlay LIST` does the same for the old version. Naming the project
+  twice, `flashtex diff paper.tex paper.tex --old-overlay LIST`, compares it
+  with earlier texts of its own files. Not with `--git`.
 - `--progress` prints a line on stderr as each stage starts or ends:
   `flashtex: diff: preparing`, `typesetting`, `typeset OLD` and
   `typeset NEW` (in the order they finish), `comparing`, `marking`.

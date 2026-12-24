@@ -42,6 +42,27 @@ final class VersionHistoryTests: XCTestCase {
         XCTAssertEqual(h.versions(), [])
     }
 
+    /// The files of one project as they were at a time.
+    func testAProjectAsItWas() throws {
+        let all = folder.deletingLastPathComponent()
+        let main = VersionHistory(folder: all.appendingPathComponent("a")), chapter = VersionHistory(folder: all.appendingPathComponent("b"))
+        try main.record("main 1", of: "/p/paper/main.tex", at: t0)
+        try chapter.record("one 1", of: "/p/paper/ch/one.tex", at: t0 + 1000)
+        try main.record("main 2", of: "/p/paper/main.tex", at: t0 + 2000)
+        try chapter.record("one 2", of: "/p/paper/ch/one.tex", at: t0 + 3000)
+        try VersionHistory(folder: all.appendingPathComponent("c")).record("other", of: "/p/paper 2/main.tex", at: t0)
+        try VersionHistory(folder: all.appendingPathComponent("d")).record("whose?", at: t0)
+        let kept = VersionHistory.kept(in: all, under: "/p/paper")
+        XCTAssertEqual(kept.map(\.path), ["ch/one.tex", "main.tex"])
+        let moments = VersionHistory.moments(kept)
+        XCTAssertEqual(moments.map(\.path), ["ch/one.tex", "main.tex", "ch/one.tex", "main.tex"])
+        let texts = moments.map { m in VersionHistory.asOf(m.version.id, kept).map { $0.kept.history.text($0.version) } }
+        XCTAssertEqual(texts, [["one 2", "main 2"], ["one 1", "main 2"], ["one 1", "main 1"], ["one 1", "main 1"]])
+        try main.clear()
+        XCTAssertEqual(VersionHistory.kept(in: all, under: "/p/paper/").map(\.path), ["ch/one.tex"])
+        XCTAssertEqual(VersionHistory.kept(in: all.appendingPathComponent("none"), under: "/p").count, 0)
+    }
+
     /// A save every ten seconds for three days, looked at along the way.
     func testVersionsThinOutWithAge() {
         var kept: [VersionHistory.Version] = []

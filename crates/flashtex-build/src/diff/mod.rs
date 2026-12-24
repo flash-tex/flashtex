@@ -75,7 +75,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 use words::{Doc, Rect, Word};
 
-pub const USAGE: &str = "flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [--overlay LIST] [--progress] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]\n         (exit 0: no difference, 1: differences, 2: trouble)";
+pub const USAGE: &str = "flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [--overlay LIST] [--old-overlay LIST] [--progress] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]\n         (exit 0: no difference, 1: differences, 2: trouble)";
 
 #[derive(Debug, Default)]
 struct DiffOpts {
@@ -89,6 +89,8 @@ struct DiffOpts {
     quiet: bool,
     /// `--overlay LIST`: files of NEW replaced (`overlay.rs`).
     overlay: Option<PathBuf>,
+    /// `--old-overlay LIST`: files of OLD replaced.
+    old_overlay: Option<PathBuf>,
     /// `--progress` (Some(true)) or `--no-progress`: the stage lines.
     progress: Option<bool>,
 }
@@ -120,6 +122,9 @@ impl DiffOpts {
                 "--mode" => o.mode = Some(v.ok_or("--mode needs classic or unicode")?.clone()),
                 "--git" => o.git = Some(v.ok_or("--git needs a revision")?.clone()),
                 "--overlay" => o.overlay = Some(v.ok_or("--overlay needs a list file")?.into()),
+                "--old-overlay" => {
+                    o.old_overlay = Some(v.ok_or("--old-overlay needs a list file")?.into())
+                }
                 "--json" | "--no-tools" | "-q" | "--quiet" | "--no-progress" | "--progress" => {
                     match s {
                         "--json" => o.json = true,
@@ -133,6 +138,9 @@ impl DiffOpts {
                 _ => return Err(format!("unknown option {s}")),
             }
             i += 2;
+        }
+        if o.git.is_some() && o.old_overlay.is_some() {
+            return Err("--old-overlay goes with OLD NEW, not with --git".into());
         }
         match (&o.git, o.targets.len()) {
             (None, 2) | (Some(_), 0) | (Some(_), 1) => Ok(o),
@@ -878,6 +886,15 @@ fn summary(cs: &[Change]) -> String {
     out
 }
 
+/// `project` as a private copy at `to`, with the files of `list` replaced.
+fn overlaid(project: &Project, list: &Path, to: &Path) -> Result<Project, String> {
+    let bytes = std::fs::read(list).map_err(|e| format!("{}: {e}", list.display()))?;
+    Ok(Project {
+        root: overlay::shadow(&project.root, &overlay::parse(&bytes)?, to)?,
+        main: project.main.clone(),
+    })
+}
+
 /// Runs the comparison; `Ok(true)` when the versions differ.
 fn diff(o: &DiffOpts) -> Result<bool, String> {
     let new_target = match &o.git {
@@ -905,20 +922,24 @@ fn diff(o: &DiffOpts) -> Result<bool, String> {
     let overlay_dir;
     let new_from = match &o.overlay {
         Some(list) => {
-            let bytes = std::fs::read(list).map_err(|e| format!("{}: {e}", list.display()))?;
-            let entries = overlay::parse(&bytes)?;
             overlay_dir = WorkDir::new()?;
-            let root = overlay::shadow(&new_project.root, &entries, &overlay_dir.0.join("new"))?;
-            Some(Project {
-                root,
-                main: new_project.main.clone(),
-            })
+            Some(overlaid(&new_project, list, &overlay_dir.0.join("new"))?)
+        }
+        None => None,
+    };
+    // --old-overlay: the same for OLD.
+    let old_overlay_dir;
+    let old_from = match &o.old_overlay {
+        Some(list) => {
+            old_overlay_dir = WorkDir::new()?;
+            let project = Project::resolve(Some(&old_target))?;
+            Some(overlaid(&project, list, &old_overlay_dir.0.join("old"))?)
         }
         None => None,
     };
     o.stage("typesetting");
     let (old, new) = std::thread::scope(|sc| {
-        let old = sc.spawn(|| typeset(&old_target, None, o, "OLD"));
+        let old = sc.spawn(|| typeset(&old_target, old_from, o, "OLD"));
         let new = typeset(&new_main, new_from, o, "NEW");
         (
             old.join()
@@ -1035,6 +1056,9 @@ mod tests {
             Some(false)
         );
         assert!(DiffOpts::parse(&args("a b --overlay")).is_err());
+        let o = DiffOpts::parse(&args("p.tex p.tex --old-overlay l")).unwrap();
+        assert_eq!(o.old_overlay, Some(PathBuf::from("l")));
+        assert!(DiffOpts::parse(&args("--git HEAD --old-overlay l")).is_err());
     }
 
     fn word(t: &str, page: u32, x: f64) -> Word {

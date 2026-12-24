@@ -84,7 +84,7 @@ final class VersionHistorySheetTests: XCTestCase {
         await state.load()
         XCTAssertEqual(state.versions.count, 2)
         XCTAssertEqual(state.selected, state.versions.last?.id, "the newest that is not the text on screen")
-        XCTAssertEqual(state.days.flatMap(\.versions), state.versions)
+        XCTAssertEqual(state.days.flatMap(\.items), state.versions)
         XCTAssertEqual(state.summary, "+1 −3 lines")
         XCTAssertTrue(state.canRestore)
         await state.restore()
@@ -119,6 +119,44 @@ final class VersionHistorySheetTests: XCTestCase {
         let versions = await kept(m, "main.tex")
         XCTAssertEqual(versions, [])
         XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent("paper/main.tex"), encoding: .utf8), main)
+    }
+
+    /// Compare With… › An earlier time: every file as it was then reaches
+    /// the command line (a fake one, which keeps what it is given).
+    func testComparingWithAnEarlierTime() async throws {
+        let m = try paper(["main.tex": main])
+        m.updateActiveText(main + "% later\n")
+        XCTAssertTrue(m.saveTex())
+        let cli = dir.appendingPathComponent("flashtex")
+        try """
+        #!/bin/sh
+        printf '%s\\n' "$@" > '\(dir.path)/args'
+        while [ $# -gt 0 ]; do
+          [ "$1" = --old-overlay ] && cp "$(dirname "$2")"/earlier-* '\(dir.path)/'
+          shift
+        done
+        exit 0
+        """.write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+        let state = m.compare
+        state.cliOverride = cli
+        state.hostOverride = cli // any executable: the fake never starts it
+        state.open()
+        XCTAssertNil(state.refusal)
+        for _ in 0 ..< 500 where state.moments.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(state.moments.map(\.path), ["main.tex", "main.tex"])
+        XCTAssertEqual(state.selectedMoment, state.moments.last?.id, "nothing is from before today: the first")
+        state.choice = .earlier
+        XCTAssertTrue(state.canStart)
+        state.start()
+        for _ in 0 ..< 500 where state.isRunning { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(state.phase, .same)
+        let args = try String(contentsOf: dir.appendingPathComponent("args"), encoding: .utf8).split(separator: "\n").map(String.init)
+        let file = dir.appendingPathComponent("paper/main.tex").path
+        XCTAssertEqual(Array(args.suffix(3)), ["--", file, file])
+        XCTAssertFalse(args.contains("--git"))
+        XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent("earlier-0"), encoding: .utf8), main)
+        state.close()
     }
 
     func testAnUnsavedDocumentHasNoHistory() {

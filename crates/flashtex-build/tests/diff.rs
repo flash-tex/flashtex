@@ -596,6 +596,32 @@ fn unsaved_text_through_an_overlay() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    // The other way round: the project against its own earlier text.
+    let out = diff(
+        &host,
+        &d,
+        &[
+            "my paper/main.tex",
+            "my paper/main.tex",
+            "--old-overlay",
+            "list",
+            "-o",
+            "out.pdf",
+            "--json",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("\"old\":\"sleepy\",\"new\":\"lazy\""),
+        "{stdout}"
+    );
+    assert_eq!(listing(&proj), before, "nothing written in the project");
     // A list naming a path outside the project is trouble.
     std::fs::write(d.join("bad"), b"../old.tex\0/x\0").unwrap();
     let out = diff(

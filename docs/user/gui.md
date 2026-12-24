@@ -631,6 +631,12 @@ compare with:
   that touched the project's folder (subject, short hash, date). Outside a Git
   repository, or without Git installed, these two are not offered and the
   sheet says why.
+- **An earlier time**: a list of the times you opened or saved one of the
+  project's files, by day. Every file is taken as it was then, from the
+  versions FlashTeX keeps (see *Going back to an earlier version*), so "what
+  have I changed since yesterday?" needs no Git. The end of the last day
+  before today is chosen at first. Figures, and files never opened in
+  FlashTeX, are taken as they are now.
 - **Another file or folder**: an older copy of the main file, or a folder
   holding a copy of the project (its file at the same path as your main file is
   used when there is one).

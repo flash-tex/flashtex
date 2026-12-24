@@ -33,7 +33,7 @@ import FlashTeXEditorCore
 @Observable
 @MainActor
 final class CompareState {
-    enum Choice: Hashable { case lastCommit, commit, path }
+    enum Choice: Hashable { case lastCommit, commit, earlier, path }
 
     enum GitStatus: Equatable, Sendable {
         case checking
@@ -54,6 +54,11 @@ final class CompareState {
     var choice: Choice = .lastCommit
     var gitStatus: GitStatus = .checking
     var selectedCommit: String?
+    /// The project's files with kept versions, and every time one was saved
+    /// (VersionHistorySheet.swift), the newest first.
+    @ObservationIgnored private var kept: [VersionHistory.Kept] = []
+    private(set) var moments: [VersionHistory.Moment] = []
+    var selectedMoment: String?
     var chosenPath: URL?
     /// Why Compare cannot run for this window at all (nil: it can).
     var refusal: String?
@@ -101,6 +106,7 @@ final class CompareState {
         switch choice {
         case .lastCommit: return !commits.isEmpty
         case .commit: return commits.contains { $0.hash == selectedCommit }
+        case .earlier: return moments.contains { $0.id == selectedMoment }
         case .path: return chosenPath != nil
         }
     }
@@ -174,17 +180,33 @@ final class CompareState {
         gitGeneration += 1
         let generation = gitGeneration
         Task { @MainActor [weak self] in
-            let status = await CompareGit.statusOffMain(directory: root.path)
+            let kept = await VersionHistoryRecorder.shared.kept(under: root)
             guard let self, self.gitGeneration == generation else { return }
+            self.take(kept)
+            let status = await CompareGit.statusOffMain(directory: root.path)
+            guard self.gitGeneration == generation else { return }
             self.gitStatus = status
             if case .available(let commits) = status {
                 if self.selectedCommit == nil || !commits.contains(where: { $0.hash == self.selectedCommit }) {
                     self.selectedCommit = commits.dropFirst().first?.hash ?? commits.first?.hash
                 }
-            } else if self.choice != .path {
-                self.choice = .path
+            } else if self.choice != .path, self.choice != .earlier {
+                self.choice = self.moments.isEmpty ? .path : .earlier
             }
         }
+    }
+
+    // MARK: earlier times
+
+    /// The times to choose from; what the last day but today ended with is
+    /// chosen at first ("what have I changed since yesterday?"), else the first.
+    func take(_ kept: [VersionHistory.Kept]) {
+        self.kept = kept
+        moments = VersionHistory.moments(kept)
+        if !moments.contains(where: { $0.id == selectedMoment }) {
+            selectedMoment = (moments.first { !Calendar.current.isDateInToday($0.version.date) } ?? moments.last)?.id
+        }
+        if moments.isEmpty, choice == .earlier { choice = gitUsable ? .lastCommit : .path }
     }
 
     // MARK: choosing a file or folder
@@ -209,11 +231,16 @@ final class CompareState {
         if let why = Self.refusalReason(for: model) { refusal = why; return }
         guard let root = model.project.projectRoot else { return }
         let baseline: VersionCompare.Baseline
+        var earlier: Int64?
         switch choice {
         case .lastCommit: baseline = .lastCommit
         case .commit:
             guard let c = commits.first(where: { $0.hash == selectedCommit }) else { return }
             baseline = .commit(c)
+        case .earlier:
+            guard let m = moments.first(where: { $0.id == selectedMoment }) else { return }
+            earlier = m.version.id
+            baseline = .earlier(VersionHistoryState.when(m.version.date))
         case .path:
             guard let p = chosenPath else { return }
             baseline = .path(p.path)
@@ -245,6 +272,21 @@ final class CompareState {
             }
             let list = run.directory.appendingPathComponent("overlay")
             try VersionCompare.overlayList(entries).write(to: list)
+            // An earlier time: each file's text as of then, copied (its
+            // version may be thinned out meanwhile).
+            var oldList: URL?
+            if let earlier {
+                var old: [VersionCompare.OverlayEntry] = []
+                for (i, k) in VersionHistory.asOf(earlier, kept).enumerated() {
+                    guard let rel = VersionCompare.path(k.kept.path, under: mainDirectory), let text = k.kept.history.text(k.version) else { continue }
+                    let file = run.directory.appendingPathComponent("earlier-\(i)")
+                    try Data(text.utf8).write(to: file)
+                    old.append(.init(path: rel, file: file.path))
+                }
+                let list = run.directory.appendingPathComponent("old-overlay")
+                try VersionCompare.overlayList(old).write(to: list)
+                oldList = list
+            }
             let output = run.directory.appendingPathComponent("marked.pdf")
             var oldTarget: String?
             if case .path(let p) = baseline {
@@ -255,7 +297,7 @@ final class CompareState {
             }
             let arguments = VersionCompare.diffArguments(
                 baseline: baseline, oldTarget: oldTarget, newMain: root.appendingPathComponent(main).path,
-                overlayList: list.path, output: output.path, mode: mode.rawValue, host: host.path, tools: true)
+                oldOverlayList: oldList?.path, overlayList: list.path, output: output.path, mode: mode.rawValue, host: host.path, tools: true)
             let git = VersionCompare.Git.locate(environment: ProcessInfo.processInfo.environment,
                                                 isExecutable: { fm.isExecutableFile(atPath: $0) })
             let environment = VersionCompare.Git.environment(
@@ -699,6 +741,9 @@ struct CompareChooser: View {
                         Text("The last commit").tag(CompareState.Choice.lastCommit)
                         Text("Another commit").tag(CompareState.Choice.commit)
                     }
+                    if !state.moments.isEmpty {
+                        Text("An earlier time").tag(CompareState.Choice.earlier)
+                    }
                     Text("Another file or folder").tag(CompareState.Choice.path)
                 }
                 .pickerStyle(.radioGroup)
@@ -709,6 +754,8 @@ struct CompareChooser: View {
                     if let c = state.commits.first { commitRow(c).padding(.leading, DS.Space.xl) }
                 case .commit:
                     commitList
+                case .earlier:
+                    momentList
                 case .path:
                     HStack(spacing: DS.Space.m) {
                         Text(state.chosenPath?.path ?? "No file or folder chosen")
@@ -761,6 +808,30 @@ struct CompareChooser: View {
         .frame(minHeight: DS.Layout.sheetListMaxHeight)
         .accessibilityLabel("Commits that touched the project")
         .accessibilityIdentifier(CompareSheet.identifier + ".commits")
+    }
+
+    private var momentList: some View {
+        List(selection: $state.selectedMoment) {
+            ForEach(VersionHistoryState.byDay(state.moments) { $0.version.date }) { day in
+                Section {
+                    ForEach(day.items) { m in // selected by its id
+                        HStack(spacing: DS.Space.m) {
+                            Text(VersionHistoryState.timeFormatter.string(from: m.version.date)).font(DS.Fonts.base)
+                            Spacer()
+                            Text(m.path).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                } header: {
+                    Text(VersionHistoryState.dayFormatter.string(from: day.id)).font(DS.Fonts.header).foregroundStyle(DS.Colors.textSecondary)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .frame(minHeight: DS.Layout.sheetListMaxHeight)
+        .accessibilityLabel("Times one of the project's files was saved")
+        .accessibilityIdentifier(CompareSheet.identifier + ".times")
     }
 
     private func commitRow(_ c: VersionCompare.Commit) -> some View {

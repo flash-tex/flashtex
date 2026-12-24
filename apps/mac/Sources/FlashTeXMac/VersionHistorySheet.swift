@@ -56,14 +56,20 @@ final class VersionHistoryRecorder {
     func note(_ url: URL, _ text: String) {
         guard enabled else { return }
         let history = history(for: url)
-        let name = url.lastPathComponent
+        let name = url.lastPathComponent, path = url.standardizedFileURL.path
         queue.async {
             do {
-                try history.record(text)
+                try history.record(text, of: path)
             } catch {
                 FlashTeXLog.write("version history: \(name) was not kept: \(error.localizedDescription)")
             }
         }
+    }
+
+    /// The versions kept of the files under `root`, once written.
+    func kept(under root: URL) async -> [VersionHistory.Kept] {
+        let directory = directory, root = root.standardizedFileURL.path
+        return await after { VersionHistory.kept(in: directory, under: root) }
     }
 
     /// `work` after every version noted so far is written.
@@ -224,17 +230,21 @@ final class VersionHistoryState {
         return f
     }()
 
-    struct Day: Identifiable {
+    /// What was saved on one day (`id` is its start).
+    struct Day<T>: Identifiable {
         var id: Date
-        var versions: [VersionHistory.Version]
+        var items: [T]
     }
 
     /// The versions by day, the newest first.
-    var days: [Day] {
-        var out: [Day] = []
-        for v in versions {
-            let day = Calendar.current.startOfDay(for: v.date)
-            if out.last?.id == day { out[out.count - 1].versions.append(v) } else { out.append(Day(id: day, versions: [v])) }
+    var days: [Day<VersionHistory.Version>] { Self.byDay(versions) { $0.date } }
+
+    /// `items`, in the order of their dates, cut where the day changes.
+    static func byDay<T>(_ items: [T], _ date: (T) -> Date) -> [Day<T>] {
+        var out: [Day<T>] = []
+        for v in items {
+            let day = Calendar.current.startOfDay(for: date(v))
+            if out.last?.id == day { out[out.count - 1].items.append(v) } else { out.append(Day(id: day, items: [v])) }
         }
         return out
     }
@@ -317,7 +327,7 @@ struct VersionHistorySheet: View {
         return List(selection: $state.selected) {
             ForEach(state.days) { day in
                 Section {
-                    ForEach(day.versions) { v in // selected by its id
+                    ForEach(day.items) { v in // selected by its id
                         HStack {
                             Text(VersionHistoryState.timeFormatter.string(from: v.date))
                             Spacer()
