@@ -454,6 +454,9 @@ struct ProjectCommands: Commands {
             Button("Export PDF…") { model.exportPDF() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(!model.exportAvailable) // the engine's export (ShellModel.exportAvailable)
+            // The editor's text against an earlier version, marked (CompareVersions.swift).
+            Button("Compare With…") { model.compareWith() }
+                .disabled(!model.compareAvailable)
             Divider()
             Button("Compile") { model.compileCommand() } // the engine (EngineV3Session)
                 .keyboardShortcut("b")

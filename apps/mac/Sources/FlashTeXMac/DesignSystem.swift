@@ -112,6 +112,8 @@ enum DS {
         /// The pairing code: 52 characters in groups of four, wrapped beside the
         /// QR image; the fallback when the companion cannot scan.
         static let pairingCode = Font.system(.title3, design: .monospaced).weight(.semibold)
+        /// The symbol over a sheet's outcome (Compare With…'s "No differences").
+        static let outcomeSymbol = Font.system(.largeTitle)
     }
 
     // MARK: colour — the JetBrains Islands palette (context/PROMPT-appearance-overhaul.md §3)
@@ -488,6 +490,18 @@ enum DS {
         static let searchPreviewMinHeight: CGFloat = 60
         static let searchPreviewMaxHeight: CGFloat = 160
         static let searchPathColumnWidth: CGFloat = 140
+        /// File > Compare With…: the list of changes beside the marked PDF.
+        static let compareWindowMinWidth: CGFloat = 860
+        static let compareWindowIdealWidth: CGFloat = 1040
+        static let compareWindowMinHeight: CGFloat = 520
+        static let compareWindowIdealHeight: CGFloat = 700
+        static let compareListWidth: CGFloat = 320
+        /// The outline round the selected change's marks (PDF points), and
+        /// the margin kept round it when the PDF scrolls to it.
+        static let compareOutlineInset: CGFloat = 3
+        static let compareOutlineWidth: CGFloat = 2
+        static let compareScrollMarginX: CGFloat = 24
+        static let compareScrollMarginY: CGFloat = 48
         /// The v2 pane's inline diagnostics strip.
         static let v2DiagnosticsMaxHeight: CGFloat = 160
     }

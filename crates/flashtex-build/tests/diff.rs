@@ -533,6 +533,151 @@ fn against_a_git_revision() {
     assert_eq!(out.status.code(), Some(2));
 }
 
+/// `--overlay LIST`: NEW as an editor holds it (main.tex and a chapter
+/// replaced, from files elsewhere), compiled from a private copy: the files
+/// on disk, and the folder, are untouched; with `--git` the repository is
+/// still the project's. `--progress` names each stage on stderr.
+#[test]
+fn unsaved_text_through_an_overlay() {
+    let Some(host) = ready() else {
+        return;
+    };
+    let d = dir("overlay");
+    let proj = d.join("my paper");
+    std::fs::create_dir_all(proj.join("ch")).unwrap();
+    let main = "\\documentclass{article}\n\\begin{document}\n\\input{ch/one}\n\\end{document}\n";
+    std::fs::write(proj.join("main.tex"), main).unwrap();
+    std::fs::write(proj.join("ch/one.tex"), TEXT).unwrap();
+    std::fs::write(d.join("old.tex"), doc(TEXT)).unwrap();
+    let buffers = d.join("buffers");
+    std::fs::create_dir_all(&buffers).unwrap();
+    std::fs::write(buffers.join("1"), TEXT.replace("lazy", "sleepy")).unwrap();
+    let mut list = b"ch/one.tex\0".to_vec();
+    list.extend_from_slice(buffers.join("1").to_string_lossy().as_bytes());
+    list.push(0);
+    std::fs::write(d.join("list"), &list).unwrap();
+    let listing = |p: &Path| -> Vec<String> {
+        let mut v: Vec<String> = walk(p)
+            .into_iter()
+            .map(|f| f.display().to_string())
+            .collect();
+        v.sort();
+        v
+    };
+    let before = listing(&proj);
+    let out = diff(
+        &host,
+        &d,
+        &[
+            "old.tex",
+            "my paper/main.tex",
+            "--overlay",
+            "list",
+            "-o",
+            "out.pdf",
+            "--progress",
+            "--json",
+        ],
+    );
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("\"old\":\"lazy\",\"new\":\"sleepy\""),
+        "{stdout}"
+    );
+    for stage in [
+        "preparing",
+        "typesetting",
+        "typeset OLD",
+        "typeset NEW",
+        "comparing",
+        "marking",
+    ] {
+        assert!(
+            stderr.contains(&format!("flashtex: diff: {stage}\n")),
+            "{stage}: {stderr}"
+        );
+    }
+    assert_eq!(listing(&proj), before, "nothing written in the project");
+    assert_eq!(
+        std::fs::read_to_string(proj.join("ch/one.tex")).unwrap(),
+        TEXT
+    );
+    assert!(d.join("out.pdf").is_file());
+    // Without the overlay the two are the same text.
+    let out = diff(
+        &host,
+        &d,
+        &["old.tex", "my paper/main.tex", "-o", "out.pdf"],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // A list naming a path outside the project is trouble.
+    std::fs::write(d.join("bad"), b"../old.tex\0/x\0").unwrap();
+    let out = diff(
+        &host,
+        &d,
+        &["old.tex", "my paper/main.tex", "--overlay", "bad"],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    // With --git: REV from the project's repository, NEW from the overlay.
+    if !git(&proj, &["init", "-q"]) {
+        eprintln!("SKIPPED the --git part: no git");
+        return;
+    }
+    assert!(git(&proj, &["add", "main.tex", "ch/one.tex"]));
+    assert!(git(&proj, &["commit", "-q", "-m", "one"]));
+    let out = diff(
+        &host,
+        &d,
+        &[
+            "--git",
+            "HEAD",
+            "--overlay",
+            "list",
+            "-o",
+            "out.pdf",
+            "my paper/main.tex",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("changed: \"lazy\" → \"sleepy\""),
+        "{stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(proj.join("ch/one.tex")).unwrap(),
+        TEXT
+    );
+}
+
+/// Every file under `p` (links not followed).
+fn walk(p: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(p).unwrap().flatten() {
+        let path = e.path();
+        if e.file_type().unwrap().is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------- Unicode
 
 /// The Unicode host (`$FLASHTEX_HOST_UNICODE`, else the release build's)

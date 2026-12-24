@@ -8,7 +8,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case editorPreferences, checkForUpdates
     case openLaTeXFile, newProject, newWindow, newFile, moveFile, projectFonts, save, saveAs, showInFinder
     case compile, stopCompile
-    case exportPDF, printDocument, printSource
+    case exportPDF, printDocument, printSource, compareWith
     case pinInsertionPoint, openCaptureProposal, submitSampleCapture, convertCapture, nearbyCompanion
     case restoreDiscardedBuffer
     case undo
@@ -124,6 +124,11 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Prints the editor text with line numbers in a monospaced font from a copy of the buffer, so the live editor layout is untouched.",
                          requires: "an open document",
                          menuItem: "Print Source…")
+        case .compareWith:
+            return Entry(command: self, title: "Compare with an earlier version", shortcuts: ["File > Compare With…"], menu: "File",
+                         description: "Compares the document as it is in the editor, unsaved changes included, with the last commit, another commit that touched the project, or another file or folder: the changes are listed (added, removed, changed; renumbered and moved apart) beside the PDF with them marked, a click scrolls to one, and Save Marked PDF… keeps the PDF. Nothing in the project is written.",
+                         requires: "a saved document",
+                         menuItem: "Compare With…")
         case .pinInsertionPoint:
             return Entry(command: self, title: "Pin insertion point", shortcuts: ["⌘⌥P"], menu: "Edit",
                          description: "Records the caret as the destination anchor for capture proposals; the capture bar reads it back.",

@@ -9,7 +9,7 @@
 # Usage: apps/mac/scripts/make-app.sh [--debug] [--version <x.y.z>] [--helper-root <repo>]
 #          [--bridge <path>] [--ledger <path>] [--project-files <path>]
 #          [--engine-host <path>] [--require-engine-host]
-#          [--engine-host-unicode <path>]
+#          [--engine-host-unicode <path>] [--cli <path>]
 #          [--source-sha <key>=<sha>]
 #          [--sign <identity>] [--entitlements <file>] [--notarize <keychain-profile>]
 #          [--open] [--install] [--install-dir <dir>] [--dmg]
@@ -48,6 +48,13 @@
 # --require-engine-host (a release, .github/workflows/release.yml): a missing
 # host, or its pool or licence, fails the packaging before the build instead of
 # being skipped (app-parity row D5); without it the host stays optional.
+# The command line (flashtex, crates/flashtex-build, MIT), which File > Compare
+# With… runs as `flashtex diff` (CompareVersions.swift), is staged beside the
+# hosts as Contents/Helpers/flashtex and signed with them: --cli <path>, else
+# the crate's release build, built here (cargo build --release -p
+# flashtex-build --bin flashtex) when it is missing or older than the crate's
+# sources (release.yml builds it before packaging). It finds the hosts beside
+# itself. --require-engine-host requires it too.
 # Helpers default to <crate target dir>/release/<name> (scripts/crate-target-dir.sh);
 # --helper-root defaults to this repository (set it to the main checkout when
 # packaging from a worktree). No credential is ever printed by this script.
@@ -86,6 +93,7 @@ DO_DMG=0
 ENGINE_HOST=""
 ENGINE_HOST_UNICODE=""
 REQUIRE_ENGINE_HOST=0
+CLI_BIN=""
 
 # Bundled helpers, in components.json order. Fields: components.json key,
 # executable name, crate directory (relative to --helper-root), CLI flag.
@@ -161,6 +169,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --engine-host-unicode)
       ENGINE_HOST_UNICODE="${2:?--engine-host-unicode needs a path}"
+      shift 2
+      ;;
+    --cli)
+      CLI_BIN="${2:?--cli needs a path}"
       shift 2
       ;;
     --sign)
@@ -326,6 +338,29 @@ if [[ "$REQUIRE_ENGINE_HOST" -eq 1 ]]; then
   [[ -f "$ENGINE_CRATE/pdftex.pool" ]] || die "--require-engine-host: the host's string pool $ENGINE_CRATE/pdftex.pool is missing"
   [[ -f "$ENGINE_CRATE/LICENSE" ]] || die "--require-engine-host: the host's licence $ENGINE_CRATE/LICENSE is missing"
   echo "==> Engine host (required): $ENGINE_HOST"
+fi
+
+# --- Pre-flight: the command line (Compare With…) ----------------------------
+# --cli, else crates/flashtex-build's release build, (re)built here when it is
+# missing or older than the crate's sources. A release requires it.
+CLI_CRATE="$HELPER_ROOT/crates/flashtex-build"
+if [[ -n "$CLI_BIN" ]]; then
+  [[ -f "$CLI_BIN" ]] || die "--cli: no file at $CLI_BIN"
+elif [[ -f "$CLI_CRATE/Cargo.toml" ]]; then
+  cli_target="$("$REPO_ROOT/scripts/crate-target-dir.sh" "$CLI_CRATE" 2>/dev/null)" || cli_target="$HELPER_ROOT/target"
+  cli_default="$cli_target/release/flashtex"
+  if [[ ! -f "$cli_default" ]] \
+    || [[ -n "$(find "$CLI_CRATE" -path '*/target' -prune -o \( -name '*.rs' -o -name Cargo.toml \) -newer "$cli_default" -print -quit 2>/dev/null)" ]]; then
+    echo "==> flashtex (the command line) is missing or older than crates/flashtex-build; building it (cargo build --release -p flashtex-build --bin flashtex)…"
+    (cd "$HELPER_ROOT" && cargo build --release -p flashtex-build --bin flashtex) \
+      || echo "    warning: building flashtex failed" >&2
+  fi
+  [[ -f "$cli_default" ]] && CLI_BIN="$cli_default"
+fi
+if [[ -n "$CLI_BIN" ]]; then
+  echo "==> Command line: $CLI_BIN"
+elif [[ "$REQUIRE_ENGINE_HOST" -eq 1 ]]; then
+  die "--require-engine-host: no flashtex command line (cargo build --release -p flashtex-build --bin flashtex, or --cli <path>); File > Compare With… needs it"
 fi
 
 # Resolves the short git SHA of the repo that CONTAINS $1 (the resolved source
@@ -588,6 +623,19 @@ if [[ -n "$ENGINE_HOST_UNICODE" && -f "$ENGINE_HOST_UNICODE" ]]; then
 else
   echo "    no flashtex-host-unicode found (cd crates/flashtex-xetex && cargo build --release --bin flashtex-host-unicode, or --engine-host-unicode <path>); skipping"
 fi
+# The command line (MIT; File > Compare With… runs `flashtex diff`). It finds
+# the hosts beside itself; the app gives it the pool's path (FLASHTEX_POOL).
+CLI_BUNDLED=""
+if [[ -n "$CLI_BIN" && -f "$CLI_BIN" ]]; then
+  mkdir -p "$HELPERS_DIR"
+  cp "$CLI_BIN" "$HELPERS_DIR/flashtex"
+  chmod +x "$HELPERS_DIR/flashtex"
+  CLI_BUNDLED="$HELPERS_DIR/flashtex"
+  echo "    bundled flashtex from $CLI_BIN"
+else
+  [[ "$REQUIRE_ENGINE_HOST" -eq 0 ]] || die "--require-engine-host: flashtex was not staged into $HELPERS_DIR"
+  echo "    no flashtex found (cargo build --release -p flashtex-build --bin flashtex, or --cli <path>); skipping: File > Compare With… says it is not found"
+fi
 
 # --- Signing (helpers first, then the app) -----------------------------------
 # Nested code in Contents/MacOS is sealed into the app signature by its own
@@ -636,6 +684,15 @@ if command -v codesign >/dev/null 2>&1; then
       echo "    warning: ad-hoc codesign failed for flashtex-host-unicode" >&2
     fi
   fi
+  if [[ -n "$CLI_BUNDLED" ]]; then
+    if sign_helper "$CLI_BUNDLED" "$BUNDLE_ID.flashtex"; then
+      echo "    signed flashtex ($BUNDLE_ID.flashtex)"
+    elif [[ "$HARDENED" -eq 1 ]]; then
+      die "codesign failed for helper flashtex"
+    else
+      echo "    warning: ad-hoc codesign failed for flashtex" >&2
+    fi
+  fi
 else
   echo "    warning: codesign not available on this system; helpers left as built" >&2
 fi
@@ -651,6 +708,7 @@ done
 
 record_component "engine_host" "$ENGINE_HOST_BUNDLED" "$ENGINE_HOST"
 record_component "engine_host_unicode" "$ENGINE_HOST_UNICODE_BUNDLED" "$ENGINE_HOST_UNICODE"
+record_component "cli" "$CLI_BUNDLED" "$CLI_BIN"
 
 # Pinned resource hashes (fonts, rooted metrics, license) as verified above,
 # so the component report carries them before the app signature seals it.

@@ -207,6 +207,13 @@ else
   note "launched with open -n --env FLASHTEX_NO_ACTIVATE=$NO_ACTIVATE --env FLASHTEX_LOG=$LOG_FILE; no bundled flashtex-bridge in $APP_DIR/Contents/MacOS"
 fi
 [[ -x "$HOST_IN_BUNDLE" ]] || fail "no engine host at $HOST_IN_BUNDLE (make-app.sh --require-engine-host)"
+# The command line File > Compare With… runs (`flashtex diff`), beside the hosts.
+CLI_IN_BUNDLE="$APP_DIR/Contents/Helpers/flashtex"
+if [[ -x "$CLI_IN_BUNDLE" ]] && CLI_VERSION="$("$CLI_IN_BUNDLE" --version 2>&1)"; then
+  note "bundled command line: $CLI_VERSION"
+else
+  fail "no working command line at $CLI_IN_BUNDLE (make-app.sh --require-engine-host)"
+fi
 
 # The launched instance is the new FlashTeX pid whose executable lives inside
 # the bundle under test.

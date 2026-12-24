@@ -163,6 +163,9 @@ struct Opts {
     progress: Option<bool>,
     /// `--quiet`: no progress and no line for a successful build.
     quiet: bool,
+    /// The project itself, when it is not `target`'s (`diff --overlay`:
+    /// a private copy of the folder). Not an option.
+    project: Option<Project>,
 }
 
 impl Opts {
@@ -923,7 +926,10 @@ impl Session {
         p: &Progress,
         heartbeat: bool,
     ) -> Result<Session, String> {
-        let project = Project::resolve(o.target.as_deref())?;
+        let project = match &o.project {
+            Some(p) => p.clone(),
+            None => Project::resolve(o.target.as_deref())?,
+        };
         let mode = mode::resolve(
             o.mode.as_deref(),
             std::env::var("FLASHTEX_MODE").ok(),
