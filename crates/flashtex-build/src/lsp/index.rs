@@ -360,7 +360,7 @@ const LETTERS: [(&str, &str); 17] = [
 ];
 
 /// Text as it reads: without braces and commands, with its accents.
-fn plain(t: &str) -> String {
+pub(crate) fn plain(t: &str) -> String {
     let mut bare = String::new();
     let mut rest = t;
     while let Some(c) = rest.chars().next() {

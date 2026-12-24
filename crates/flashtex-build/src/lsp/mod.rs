@@ -32,6 +32,8 @@ mod rpc;
 mod text;
 mod words;
 
+use crate::count::{grouped, scan, with_inside};
+use crate::pack::strip::Rules;
 use crate::preview::{self, files, Job, Live, Message, Options, Shared};
 use crate::{declares_class, fmt, leftovers, usage, Opts, Project, WorkDir};
 use flashtex_display_list::json::{obj, s, Json};
@@ -1192,15 +1194,31 @@ impl Server {
                 Kind::Label => 20,
             }
         }
-        fn nested(t: &Lines, p: &Part) -> Json {
+        // Each section's words, those of its subsections with them.
+        let words: BTreeMap<usize, usize> = {
+            let found = scan::count("", open.text.as_bytes(), Rules::default(), None);
+            let all = with_inside(&found.sections);
+            (found.sections.iter().zip(all))
+                .map(|(s, c)| (s.at, c.words()))
+                .collect()
+        };
+        fn nested(t: &Lines, p: &Part, words: &BTreeMap<usize, usize>) -> Json {
+            let said = matches!(p.kind, Kind::Section(_))
+                .then(|| words.range(p.line.0..p.line.1).next())
+                .flatten();
+            let said = said.map_or(String::new(), |(_, n)| match n {
+                1 => "1 word".into(),
+                n => format!("{} words", grouped(*n)),
+            });
             obj([
                 ("name", s(shown(&p.name))),
+                ("detail", s(said)),
                 ("kind", Json::Int(kind(p.kind))),
                 ("range", t.range(p.line.0, p.end.max(p.line.1))),
                 ("selectionRange", t.range(p.line.0, p.line.1)),
                 (
                     "children",
-                    Json::Arr(p.inside.iter().map(|p| nested(t, p)).collect()),
+                    Json::Arr(p.inside.iter().map(|p| nested(t, p, words)).collect()),
                 ),
             ])
         }
@@ -1215,7 +1233,7 @@ impl Server {
         }
         let (parts, t) = (index::outline(&open.text), Lines::of(&open.text));
         Ok(Json::Arr(if self.nested {
-            parts.iter().map(|p| nested(&t, p)).collect()
+            parts.iter().map(|p| nested(&t, p, &words)).collect()
         } else {
             let mut out = Vec::new();
             parts
