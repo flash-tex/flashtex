@@ -105,6 +105,10 @@ enum DS {
         // not scaled: the split button's chevron is a small fixed glyph in
         // its own click region, not text a reader scales for legibility.
         static let toolbarChevron = Font.system(size: 9, weight: .semibold)
+        // not scaled: the speaker's window of a presentation is read from
+        // arm's length on a full display (Presentation.swift).
+        static let speakerNotes = Font.system(size: 22)
+        static let speakerClock = Font.system(size: 34, weight: .medium).monospacedDigit()
         /// The pairing code: 52 characters in groups of four, wrapped beside the
         /// QR image; the fallback when the companion cannot scan.
         static let pairingCode = Font.system(.title3, design: .monospaced).weight(.semibold)
