@@ -3,7 +3,7 @@
  "behind_tiers": [],
  "engines": {
   "new": {
-   "git_sha": "a34eeb9c5d4d3e5b0f13bf302fe2a1ce876a592c",
+   "git_sha": "9a253e80bfc79d6dc41697064847eebea2cd6899",
    "runs": [
     {
      "command": "python3 tools/parity/parity.py --tier arxiv --texbin /home/runner/work/_temp/texlive/2026/bin/x86_64-linux --oracle-pdftex /home/runner/work/_temp/texlive/2026/bin/x86_64-linux/pdftex --texmf /home/runner/work/_temp/texlive/2026/texmf-dist --raster none -j 4 --engine /home/runner/work/_temp/p5/work/eng/flashtex-initex --engine-env FLASHTEX_FORMATS=/home/runner/work/_temp/p5/work/fmt --engine-env FLASHTEX_POOL=/home/runner/work/_temp/p5/work/eng/pdftex.pool --out /home/runner/work/_temp/p5/parity-new --work /home/runner/work/_temp/p5/work/parity-new",
@@ -45,13 +45,13 @@
      "source": "parity"
     },
     {
-     "date": "2026-12-24T10:35:12Z",
+     "date": "2026-12-24T15:56:38Z",
      "documents_path": "/home/runner/work/_temp/t4-new/documents.json",
      "engine_kind": "tex",
      "engine_sha256": "3f0823ab87cebfd05ddd2516f252197eea826e0ec6f19f6bf49d9c3df99a04b9",
      "engine_version": "pdfTeX 3.141592653-2.6-1.40.29 (FlashTeX engine)",
-     "git_sha": "a34eeb9c5d4d3e5b0f13bf302fe2a1ce876a592c",
-     "host": "runnervmee2he",
+     "git_sha": "9a253e80bfc79d6dc41697064847eebea2cd6899",
+     "host": "ip-10-0-129-102",
      "host_label": "linux-55615096c892",
      "identity_problem": null,
      "ignored_tiers": [],
@@ -61,22 +61,22 @@
       "texlive_root": "/home/runner/work/_temp/texlive/2026",
       "tlpdb_sha256": "cd45bcfe3bf6513bceea3f6a3d0261b849d9c9dcd0e9055dbfca724d8b37f31f"
      },
-     "platform": "Linux 7.0.0-1024-azure x86_64",
+     "platform": "Linux 7.0.0-1021-aws x86_64",
      "records_git_sha": true,
      "source": "nightly"
     },
     {
-     "host": "runnervmee2he",
+     "host": "ip-10-0-129-102",
      "identity_problem": null,
      "source": "latex-suites"
     },
     {
-     "host": "runnervmee2he",
+     "host": "ip-10-0-129-102",
      "identity_problem": null,
      "source": "package-smoke"
     },
     {
-     "host": "runnervmee2he",
+     "host": "ip-10-0-129-102",
      "identity_problem": null,
      "source": "fonts"
     }
@@ -87,7 +87,7 @@
    "runs": []
   }
  },
- "host_label": "GitHub-hosted ubuntu26 (hosted; oracle pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026), LaTeX 2026-11-01, tlpdb cd45bcfe3bf6 (/home/runner/work/_temp/texlive/2026); tools a34eeb9c5)",
+ "host_label": "GitHub-hosted ubuntu26 (hosted; oracle pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026), LaTeX 2026-11-01, tlpdb cd45bcfe3bf6 (/home/runner/work/_temp/texlive/2026); tools 9a253e80b)",
  "oracle": {
   "latex_format": "2026-11-01",
   "pdftex_sha256": "1c5ff71156ee990c3a18402cf06d3671ecf748bd84fb3983dbd5d62b600bc40b",
@@ -1229,7 +1229,7 @@
      "P-T1 outside the --pt1-sample (by rule)": 3626,
      "oracle": 1179
     },
-    "host": "runnervmee2he",
+    "host": "ip-10-0-129-102",
     "invalid": null,
     "note": null,
     "of": 195,
@@ -1266,7 +1266,7 @@
     "excluded": {
      "oracle": 1179
     },
-    "host": "runnervmee2he",
+    "host": "ip-10-0-129-102",
     "invalid": null,
     "note": null,
     "of": 3821,
@@ -1309,7 +1309,7 @@
     "excluded": {
      "oracle": 1179
     },
-    "host": "runnervmee2he",
+    "host": "ip-10-0-129-102",
     "invalid": null,
     "note": null,
     "of": 3821,
@@ -1352,7 +1352,7 @@
     "excluded": {
      "oracle": 1179
     },
-    "host": "runnervmee2he",
+    "host": "ip-10-0-129-102",
     "invalid": null,
     "note": null,
     "of": 3821,
@@ -1395,7 +1395,7 @@
     "excluded": {
      "oracle": 1179
     },
-    "host": "runnervmee2he",
+    "host": "ip-10-0-129-102",
     "invalid": null,
     "note": null,
     "of": 3821,
@@ -1438,7 +1438,7 @@
     "excluded": {
      "oracle": 1179
     },
-    "host": "runnervmee2he",
+    "host": "ip-10-0-129-102",
     "invalid": null,
     "note": null,
     "of": 3821,
@@ -1481,7 +1481,7 @@
     "excluded": {
      "oracle": 1179
     },
-    "host": "runnervmee2he",
+    "host": "ip-10-0-129-102",
     "invalid": null,
     "note": null,
     "of": 3821,
@@ -1516,7 +1516,7 @@
    "metric": "tests",
    "new": {
     "excluded": {},
-    "host": "runnervmee2he",
+    "host": "ip-10-0-129-102",
     "invalid": null,
     "note": "39 failed, 0 unexpected against this host's pdfTeX (reference run); dirs: latex2e/base 822/822, latex2e/required/amsmath 45/45, latex2e/required/cyrillic 1/1, latex2e/required/firstaid 32/32, latex2e/required/graphics@etex 32/32, latex2e/required/latex-lab 379/417, latex2e/required/tools 143/143, latex3/l3kernel 211/212, latex3/l3kernel[config-backend]@etex-dvips 14/14, latex3/l3kernel[config-backend]@etex-dvisvgm 14/14",
     "of": 1732,
@@ -1554,7 +1554,7 @@
     "excluded": {
      "the reference does not compile it on this TeX Live; the candidate fails identically": 4
     },
-    "host": "runnervmee2he",
+    "host": "ip-10-0-129-102",
     "invalid": null,
     "note": "excluded: cancel, tabls, tabu, thmtools",
     "of": 480,
@@ -1591,7 +1591,7 @@
     "excluded": {
      "oracle fails too": 17
     },
-    "host": "runnervmee2he",
+    "host": "ip-10-0-129-102",
     "invalid": null,
     "note": "per kind: opentype 0/0, pk 71/71, truetype 4/4, type1 298/298, vf 74/74",
     "of": 447,
