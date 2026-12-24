@@ -22,6 +22,7 @@ use crate::{progress, relative, Opts, Session};
 use progress::Progress;
 use read::{Entry, File};
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -29,12 +30,14 @@ pub const USAGE: &str = "flashtex bib [<main.tex>|<dir>] [-o cited.bib] [--unuse
 
 /// One thing to look at.
 #[derive(Debug, PartialEq)]
-struct Finding {
+pub struct Finding {
     /// Its name in `--json`.
-    kind: &'static str,
-    message: String,
-    file: Option<String>,
-    line: Option<usize>,
+    pub kind: &'static str,
+    pub message: String,
+    pub file: Option<String>,
+    pub line: Option<usize>,
+    /// The bytes it is about, of a database.
+    pub at: Range<usize>,
 }
 
 impl Finding {
@@ -64,30 +67,34 @@ impl Finding {
 }
 
 /// A `.bib` file.
-struct Database {
-    path: PathBuf,
+pub struct Database {
+    pub path: PathBuf,
     /// As it is said to the person.
-    name: String,
-    text: Vec<u8>,
+    pub name: String,
+    pub text: Vec<u8>,
     file: File,
 }
 
 impl Database {
     fn open(path: &Path, name: String, biber: bool) -> Result<Database, String> {
         let text = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+        Ok(Database::of(path, name, text, biber))
+    }
+
+    pub fn of(path: &Path, name: String, text: Vec<u8>, biber: bool) -> Database {
         let file = read::read(&text, biber);
-        Ok(Database {
+        Database {
             path: path.to_path_buf(),
             name,
             text,
             file,
-        })
+        }
     }
 }
 
 /// The works a paper cites, as TeX wrote them down.
 #[derive(Debug, Default)]
-struct Cited {
+pub struct Cited {
     keys: BTreeSet<String>,
     /// The same as they are typed.
     typed: BTreeSet<String>,
@@ -96,7 +103,7 @@ struct Cited {
     /// The databases it names.
     files: Vec<String>,
     /// By biblatex with Biber, for which `Knuth` and `knuth` are two.
-    exact: bool,
+    pub exact: bool,
 }
 
 impl Cited {
@@ -108,7 +115,7 @@ impl Cited {
         }
     }
 
-    fn add(&mut self, key: &str) {
+    pub fn add(&mut self, key: &str) {
         let key = key.trim();
         if key == "*" {
             self.all = true;
@@ -164,7 +171,7 @@ impl Cited {
 
     /// Which entries are cited, and which those refer to. Of two with one
     /// key the first is.
-    fn of(&self, databases: &[Database]) -> Vec<Vec<bool>> {
+    pub fn of(&self, databases: &[Database]) -> Vec<Vec<bool>> {
         let mut at: HashMap<String, (usize, usize)> = HashMap::new();
         for (d, base) in databases.iter().enumerate() {
             for (n, e) in base.file.entries.iter().enumerate() {
@@ -254,8 +261,8 @@ const PRINTED: [&str; 18] = [
     "type",
 ];
 
-/// A character of a value that TeX does not print: `&` for `\&`.
-fn unprintable(value: &str) -> Option<char> {
+/// A character of a value that TeX does not print, `&` for `\&`, and where.
+fn unprintable(value: &str) -> Option<(usize, char)> {
     let (mut rest, mut formula) = (value, false);
     while let Some(c) = rest.chars().next() {
         if let Some(after) = rest.strip_prefix('\\') {
@@ -272,8 +279,8 @@ fn unprintable(value: &str) -> Option<char> {
         }
         match c {
             '$' => formula = !formula,
-            '&' | '%' | '#' => return Some(c),
-            '_' | '^' if !formula => return Some(c),
+            '&' | '%' | '#' => return Some((value.len() - rest.len(), c)),
+            '_' | '^' if !formula => return Some((value.len() - rest.len(), c)),
             _ => {}
         }
         rest = &rest[c.len_utf8()..];
@@ -342,45 +349,53 @@ fn far(a: &[char], b: &str, most: usize) -> usize {
 
 /// What is wrong with the databases. `used`: the entries a paper cites, the
 /// only ones whose fields matter to it; `exact` as in `Cited`.
-fn check(databases: &[Database], used: Option<&[Vec<bool>]>, exact: bool) -> Vec<Finding> {
+pub fn check(databases: &[Database], used: Option<&[Vec<bool>]>, exact: bool) -> Vec<Finding> {
     let mut out = Vec::new();
     let mut keys: HashMap<String, (&Database, &Entry)> = HashMap::new();
     let mut dois: HashMap<String, &Entry> = HashMap::new();
     let mut alike: HashMap<[String; 4], &Entry> = HashMap::new();
+    let name = |key: &str| {
+        if exact {
+            key.to_string()
+        } else {
+            key.to_lowercase()
+        }
+    };
+    let known: BTreeSet<String> = (databases.iter().flat_map(|d| &d.file.entries))
+        .flat_map(|e| self::keys(e, &["ids"]).chain([e.key.as_str()]))
+        .map(name)
+        .collect();
     for (d, base) in databases.iter().enumerate() {
         let from = out.len();
-        let mut add = |kind, line, message| {
+        let mut add = |kind, line, at: Range<usize>, message| {
             out.push(Finding {
                 kind,
                 message,
                 file: Some(base.name.clone()),
                 line: Some(line),
+                at,
             })
         };
-        for (line, why) in &base.file.broken {
-            add("syntax", *line, why.clone());
+        for b in &base.file.broken {
+            let kind = if b.comma { "missing-comma" } else { "syntax" };
+            add(kind, b.line, b.at.clone(), b.why.clone());
         }
-        for (line, key) in base.file.comments.iter().filter(|_| !exact) {
+        for (line, at, key) in base.file.comments.iter().filter(|_| !exact) {
             let message = format!("a comment is inside {key}: BibTeX reads no further in it");
-            add("syntax", *line, message);
+            add("syntax", *line, at.clone(), message);
         }
         for (n, e) in base.file.entries.iter().enumerate() {
-            let name = if exact {
-                e.key.clone()
-            } else {
-                e.key.to_lowercase()
-            };
-            if let Some((first, f)) = keys.get(&name) {
+            if let Some((first, f)) = keys.get(&name(&e.key)) {
                 let place = if first.name == base.name {
                     format!("line {}", f.line)
                 } else {
                     format!("{}, line {}", first.name, f.line)
                 };
                 let message = format!("{} is there already ({place}): only that one counts", e.key);
-                add("key-twice", e.line, message);
+                add("key-twice", e.line, e.at.clone(), message);
                 continue;
             }
-            keys.insert(name, (base, e));
+            keys.insert(name(&e.key), (base, e));
             let (doi, looks) = (read::doi(e), read::looks(e));
             let twin = (doi.as_ref().and_then(|d| dois.get(d))).or_else(|| {
                 let other = alike.get(looks.as_ref()?)?;
@@ -390,7 +405,7 @@ fn check(databases: &[Database], used: Option<&[Vec<bool>]>, exact: bool) -> Vec
             let refer = |a: &Entry, b: &Entry| self::keys(a, &REFERS).any(|k| k == b.key);
             if let Some(twin) = twin.filter(|t| !refer(e, t) && !refer(t, e)) {
                 let message = format!("{} and {} are the same work", twin.key, e.key);
-                add("same-work", e.line, message);
+                add("same-work", e.line, e.at.clone(), message);
             }
             if let Some(d) = doi {
                 dois.entry(d).or_insert(e);
@@ -400,6 +415,12 @@ fn check(databases: &[Database], used: Option<&[Vec<bool>]>, exact: bool) -> Vec
             }
             if used.is_some_and(|u| !u[d][n]) {
                 continue;
+            }
+            // (of a database alone they may be in another)
+            let gone = |k: &&str| used.is_some() && !known.contains(&name(k));
+            for k in self::keys(e, &REFERS).filter(gone) {
+                let message = format!("{} refers to {k}, which is in no database", e.key);
+                add("undefined", e.line, e.at.clone(), message);
             }
             let has = |f: &str| e.fields.get(f).is_some_and(|v| !v.trim().is_empty());
             // (another entry may have the rest)
@@ -417,19 +438,32 @@ fn check(databases: &[Database], used: Option<&[Vec<bool>]>, exact: bool) -> Vec
                     [] => last.clone(),
                     _ => format!("{} and no {last}", most.join(", no ")),
                 };
-                add("missing-field", e.line, format!("{} has no {list}", e.key));
+                let message = format!("{} has no {list}", e.key);
+                add("missing-field", e.line, e.at.clone(), message);
             }
             for f in PRINTED {
                 let Some(value) = e.fields.get(f) else {
                     continue;
                 };
                 let line = e.lines[f];
-                if let Some(c) = unprintable(value) {
+                // (where in a value of pieces is not known)
+                let at = |from: usize, len: usize| match e.starts.get(f) {
+                    Some(start) => start + from..start + from + len,
+                    None => e.at.clone(),
+                };
+                if let Some((from, c)) = unprintable(value) {
                     let message = format!("the {f} of {} has a bare {c}: write \\{c}", e.key);
-                    add("special-character", line, message);
+                    add("special-character", line, at(from, 1), message);
                 }
                 if let Some(why) = names(value).filter(|_| ["author", "editor"].contains(&f)) {
-                    add("names", line, format!("the {f} of {}: {why}", e.key));
+                    // (`, et al.` where it is the end)
+                    let end = value.trim_end();
+                    let last = (end.to_ascii_lowercase().rfind("et al"))
+                        .filter(|n| end[*n..].len() <= "et al.".len());
+                    let from =
+                        last.map_or(0, |n| end[..n].trim_end_matches([',', ' ', '\n']).len());
+                    let message = format!("the {f} of {}: {why}", e.key);
+                    add("names", line, at(from, end.len() - from), message);
                 }
             }
         }
@@ -630,6 +664,7 @@ fn paper(o: &Opts, unused: bool, p: &Progress) -> Result<Said, String> {
             message,
             file: d.file.as_deref().map(|f| relative(f, &project.root)),
             line: (d.lines.map(|l| l.0).or(d.line)).and_then(|l| usize::try_from(l).ok()),
+            at: 0..0,
         };
         if !found.contains(&f) {
             found.push(f);
@@ -646,22 +681,6 @@ fn paper(o: &Opts, unused: bool, p: &Progress) -> Result<Said, String> {
         ));
     }
     let used = cited.of(&databases);
-    let known: BTreeSet<String> = all()
-        .flat_map(|e| self::keys(e, &["ids"]).chain([e.key.as_str()]))
-        .map(|k| cited.name(k))
-        .collect();
-    for (d, used) in databases.iter().zip(&used) {
-        for (e, _) in d.file.entries.iter().zip(used).filter(|e| *e.1) {
-            for k in self::keys(e, &REFERS).filter(|k| !known.contains(&cited.name(k))) {
-                found.push(Finding {
-                    kind: "undefined",
-                    message: format!("{} refers to {k}, which is in no database", e.key),
-                    file: Some(d.name.clone()),
-                    line: Some(e.line),
-                });
-            }
-        }
-    }
     found.extend(check(&databases, Some(&used), cited.exact));
     let count = used.iter().flatten().filter(|u| **u).count();
     if let Some(target) = &o.out {
@@ -687,6 +706,7 @@ fn paper(o: &Opts, unused: bool, p: &Progress) -> Result<Said, String> {
                 message: format!("{} is not cited", e.key),
                 file: Some(d.name.clone()),
                 line: Some(e.line),
+                at: e.at.clone(),
             });
         }
     }
@@ -764,7 +784,9 @@ mod tests {
             ("\\é", None),
             ("\\url", None),
         ] {
-            assert_eq!(unprintable(t), c, "{t}");
+            let found = unprintable(t);
+            assert_eq!(found.map(|f| f.1), c, "{t}");
+            assert_eq!(found.and_then(|f| t[f.0..].chars().next()), c, "{t}");
         }
     }
 
