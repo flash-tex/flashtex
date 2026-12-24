@@ -599,8 +599,9 @@ pages 1, 2 and 5: “Knuth, 1984” is #00ff00 on white, a contrast of 1.3 to 1,
   English; `--lang en-GB` says another. A reader's voice depends on it.
 - **Colours**: text must stand out from what is behind it for people who see
   less well, or read in the sun. The contrast is counted as the web's rules
-  (WCAG 2, level AA) do, from 1 to 21: text needs 4.5, and from 14 points on 3.
-  Links are often the culprits: `\hypersetup{citecolor=…}`. Text on a picture or
+  (WCAG 2, level AA) do, from 1 to 21: text needs 4.5, and large text 3. All text
+  from 14 points on counts as large here; the rules say so of bold text only, and
+  of other text from 18 points on. Links are often the culprits: `\hypersetup{citecolor=…}`. Text on a picture or
   a shading is not judged, nor is a watermark.
 - It also names errors that only this PDF has (some packages do not know of tags
   yet), text or drawings left without a tag, and fonts that are not embedded or
