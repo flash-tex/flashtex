@@ -95,6 +95,14 @@ final class VersionCompareTests: XCTestCase {
                            "-old\nversion/main.tex", "/p/main.tex"])
     }
 
+    func testDiffArgumentsAgainstAnEarlierTimeNameTheProjectTwice() {
+        let a = VC.diffArguments(baseline: .earlier("Yesterday at 18:04"), newMain: "/p/main.tex", oldOverlayList: "/then",
+                                 overlayList: "/now", output: "/o.pdf", mode: nil, host: nil, tools: true)
+        XCTAssertEqual(a, ["diff", "--old-overlay", "/then", "--overlay", "/now", "-o", "/o.pdf", "--json", "--progress", "--",
+                           "/p/main.tex", "/p/main.tex"])
+        XCTAssertFalse(VC.Baseline.earlier("x").usesGit)
+    }
+
     func testOldTargetPrefersTheSameMainFile() {
         let exists: Set<String> = ["/v1/paper/main.tex"]
         XCTAssertEqual(VC.oldTarget(chosen: "/v1/paper", isDirectory: true, mainRelative: "main.tex", fileExists: exists.contains), "/v1/paper/main.tex")

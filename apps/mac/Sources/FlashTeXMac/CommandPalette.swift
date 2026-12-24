@@ -109,6 +109,9 @@ enum CommandPaletteModel {
         case .present: Presentation.shared.present(model)
         case .printSource: model.printSource()
         case .compareWith: model.compareWith() // CompareVersions.swift
+        case .versionHistory: model.showVersionHistory() // VersionHistorySheet.swift
+        case .checkBeforeSubmitting: model.checkBeforeSubmitting() // ProofreadSheet.swift
+        case .packageForSubmission: model.packageForSubmission() // PackageSubmission.swift
         case .pinInsertionPoint: model.pinAnchorAtCaret()
         case .openCaptureProposal: model.openProposalPanel()
         case .submitSampleCapture: model.submitSampleCapturePanel()

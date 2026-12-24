@@ -310,3 +310,59 @@ fn what_would_not_build_elsewhere_is_refused() {
     let (ok, _, err) = pack(&host, &d.join("b"), None, &[]);
     assert!(ok, "{err}");
 }
+
+/// As the Mac app runs it: the editor's text for one file, the project's
+/// folder untouched, the stages told.
+#[test]
+fn an_editors_unsaved_text_is_what_is_packed() {
+    let Some(host) = ready() else { return };
+    let d = dir("overlay");
+    let p = d.join("my paper");
+    paper(&p);
+    let out = d.join("out.zip");
+    put(&d, &[("buffer", &PAPER.replace("Hello", "Goodbye"))]);
+    let list = format!("main.tex\0{}\0", d.join("buffer").display());
+    put(&d, &[("list", &list)]);
+    let at = |f: &Path| f.to_string_lossy().into_owned();
+    let (ok, json, err) = pack(
+        &host,
+        &d,
+        None,
+        &[
+            "--overlay",
+            &at(&d.join("list")),
+            "--progress",
+            "--json",
+            "-o",
+            &at(&out),
+            &at(&p),
+        ],
+    );
+    assert!(ok, "{err}");
+    let z = unzip(&out);
+    assert_eq!(
+        names(&z),
+        [
+            "figs/box.pdf",
+            "main.bbl",
+            "main.tex",
+            "mymacros.sty",
+            "refs.bib",
+            "sections/one.tex"
+        ]
+    );
+    assert!(z[2].1.contains("Goodbye"), "{}", z[2].1);
+    assert!(
+        json.contains("\"left_out\":[\"figs/old.pdf\",\"notes.txt\"]"),
+        "{json}"
+    );
+    let stages: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("flashtex: pack: "))
+        .collect();
+    assert_eq!(
+        stages,
+        ["flashtex: pack: typesetting", "flashtex: pack: checking"]
+    );
+    assert_eq!(std::fs::read_to_string(p.join("main.tex")).unwrap(), PAPER);
+}

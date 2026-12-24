@@ -1214,6 +1214,7 @@ extension ShellModel {
         replaceProject(entryText: text, named: url.lastPathComponent)
         documentURL = url
         savedText = text
+        noteVersion(url: url, text: text) // what it was before any edit made here (VersionHistorySheet.swift)
         files.conflict = nil
         files.noteDiskState(.unchanged)
         watchOpenDocument() // DocumentWatcher.swift: live external-change detection

@@ -104,8 +104,13 @@ extension ShellModel {
         guard case .file(let url) = ProjectDocuments.rootedFile(plan.path, under: root) else { return "not a file under the project root" }
         guard let data = try? Data(contentsOf: url), let text = String(exactUTF8: data) else { return "no longer readable as UTF-8" }
         guard text.sameBytes(as: plan.text) else { return "changed on disk since the search" }
+        // No ⌘Z for a file that is not open: the text before and after are
+        // kept as versions (VersionHistorySheet.swift).
+        noteVersion(url: url, text: text)
         do {
-            try plan.applied().write(to: url, atomically: true, encoding: .utf8)
+            let new = plan.applied()
+            try new.write(to: url, atomically: true, encoding: .utf8)
+            noteVersion(url: url, text: new)
         } catch {
             return "could not be written: \(error.localizedDescription)"
         }

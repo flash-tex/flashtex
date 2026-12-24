@@ -457,6 +457,15 @@ struct ProjectCommands: Commands {
             // The editor's text against an earlier version, marked (CompareVersions.swift).
             Button("Compare With…") { model.compareWith() }
                 .disabled(!model.compareAvailable)
+            // The active file's earlier saved texts (VersionHistorySheet.swift).
+            Button("Version History…") { model.showVersionHistory() }
+                .disabled(model.historyURL == nil)
+            // What TeX does not say before a paper goes out (ProofreadSheet.swift).
+            Button("Check Before Submitting…") { model.checkBeforeSubmitting() }
+                .disabled(!model.proofreadAvailable)
+            // The paper's source as an archive for arXiv or a journal (PackageSubmission.swift).
+            Button("Package for Submission…") { model.packageForSubmission() }
+                .disabled(!model.packageAvailable)
             Divider()
             Button("Compile") { model.compileCommand() } // the engine (EngineV3Session)
                 .keyboardShortcut("b")

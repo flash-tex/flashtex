@@ -39,7 +39,7 @@ const MAX_CMAP: usize = 1 << 18;
 /// The most glyphs read from one page (far beyond any real page).
 const MAX_GLYPHS: usize = 1 << 20;
 
-fn mul(m: &M, n: &M) -> M {
+pub(crate) fn mul(m: &M, n: &M) -> M {
     [
         m[0] * n[0] + m[1] * n[2],
         m[0] * n[1] + m[1] * n[3],
@@ -58,7 +58,7 @@ fn apply(m: &M, x: f64, y: f64) -> (f64, f64) {
 
 /// A content stream's (or a CMap's) tokens.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Tok {
+pub(crate) enum Tok {
     Num(f64),
     Str(Vec<u8>),
     Name(String),
@@ -68,9 +68,9 @@ pub(super) enum Tok {
     Op(String),
 }
 
-pub(super) struct Lexer<'a> {
+pub(crate) struct Lexer<'a> {
     b: &'a [u8],
-    pub(super) pos: usize,
+    pub(crate) pos: usize,
 }
 
 fn is_ws(c: u8) -> bool {
@@ -85,7 +85,7 @@ fn is_delim(c: u8) -> bool {
 }
 
 impl<'a> Lexer<'a> {
-    pub(super) fn new(b: &'a [u8]) -> Lexer<'a> {
+    pub(crate) fn new(b: &'a [u8]) -> Lexer<'a> {
         Lexer { b, pos: 0 }
     }
 
@@ -109,7 +109,7 @@ impl<'a> Lexer<'a> {
 
     /// The next token, `None` at the end. Arrays nest (to a bounded
     /// depth); a dictionary is skipped and returned as [`Tok::Dict`].
-    pub(super) fn next(&mut self) -> Option<Tok> {
+    pub(crate) fn next(&mut self) -> Option<Tok> {
         self.token(0)
     }
 
@@ -296,7 +296,7 @@ impl<'a> Lexer<'a> {
     }
 
     /// After `ID`: past the inline image's data and its `EI`.
-    fn skip_inline_image(&mut self) {
+    pub(crate) fn skip_inline_image(&mut self) {
         // One white-space byte follows ID; the data ends at "EI" between
         // white space (or the stream's end).
         self.pos += 1;

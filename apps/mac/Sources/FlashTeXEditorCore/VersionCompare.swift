@@ -1,7 +1,8 @@
 import Foundation
 
 /// File › Compare With… as pure logic: what the open document is compared
-/// with (the last commit, another commit, another file or folder), the
+/// with (the last commit, another commit, the texts kept at an earlier time,
+/// another file or folder), the
 /// Git and `flashtex diff` command lines, the overlay list that carries the
 /// editor's unsaved text, and reading the answer (its change list, its
 /// stage lines, its error). Foundation only: the Mac's window
@@ -41,18 +42,24 @@ public enum VersionCompare {
         case commit(Commit)
         /// Another file or folder (an absolute path).
         case path(String)
+        /// The project's own files as they were kept at an earlier time
+        /// (VersionHistory), said in words ("Yesterday at 18:04").
+        case earlier(String)
 
         public var title: String {
             switch self {
             case .lastCommit: return "the last commit"
             case .commit(let c): return "commit \(c.shortHash)"
             case .path(let p): return (p as NSString).lastPathComponent
+            case .earlier(let when): return when
             }
         }
 
         public var usesGit: Bool {
-            if case .path = self { return false }
-            return true
+            switch self {
+            case .lastCommit, .commit: return true
+            case .path, .earlier: return false
+            }
         }
     }
 
@@ -233,7 +240,8 @@ public enum VersionCompare {
     /// `flashtex diff …` for `baseline` against `newMain` (the open
     /// document's main file, as the editor holds it through `overlayList`).
     /// `--json` and `--progress` always; `-o` into the private directory.
-    public static func diffArguments(baseline: Baseline, oldTarget: String? = nil, newMain: String,
+    /// `oldOverlayList`: the earlier texts, for `.earlier`.
+    public static func diffArguments(baseline: Baseline, oldTarget: String? = nil, newMain: String, oldOverlayList: String? = nil,
                                      overlayList: String?, output: String, mode: String?, host: String?,
                                      tools: Bool) -> [String] {
         var a = ["diff"]
@@ -241,6 +249,7 @@ public enum VersionCompare {
         case .lastCommit: a += ["--git", "HEAD"]
         case .commit(let c): a += ["--git", Git.isFullHash(c.hash) ? c.hash : "HEAD"]
         case .path: break
+        case .earlier: if let oldOverlayList { a += ["--old-overlay", oldOverlayList] }
         }
         if let overlayList { a += ["--overlay", overlayList] }
         a += ["-o", output, "--json", "--progress"]
@@ -248,7 +257,11 @@ public enum VersionCompare {
         if let host { a += ["--host", host] }
         if !tools { a.append("--no-tools") }
         a.append("--")
-        if case .path(let p) = baseline { a.append(oldTarget ?? p) }
+        switch baseline {
+        case .lastCommit, .commit: break
+        case .path(let p): a.append(oldTarget ?? p)
+        case .earlier: a.append(newMain)
+        }
         a.append(newMain)
         return a
     }

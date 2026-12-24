@@ -296,7 +296,10 @@ extension ShellModel {
     }
 
     /// A save of `url` that wrote exactly a snapshot's text consumes it.
+    /// Every save comes here: its text is also kept as a version
+    /// (VersionHistorySheet.swift).
     func snapshotSaved(url: URL, text: String) {
+        noteVersion(url: url, text: text)
         guard let s = dirtySnapshots.read(for: url) else { return }
         if s.text.sameBytes(as: text) {
             dirtySnapshots.remove(for: url)

@@ -284,6 +284,7 @@ flashtex diff old.tex new.tex           # what changed, marked on new.tex's PDF;
 flashtex diff --git HEAD~3 main.tex     # since a Git revision, the repository untouched
 flashtex web main.tex                   # the paper as one web page, a file to post anywhere
 flashtex pack main.tex                  # the source as a .zip for arXiv or a journal, typeset again to prove it
+flashtex proofread main.tex             # what TeX does not say: words twice, figures never mentioned, fonts not embedded
 flashtex fmt                            # indent and tidy the .tex files here, without changing the PDF (--check: only say)
 ```
 

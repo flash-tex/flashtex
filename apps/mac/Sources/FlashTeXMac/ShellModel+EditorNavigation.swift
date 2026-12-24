@@ -490,6 +490,9 @@ struct EditorNavigationSheets: ViewModifier {
             .sheet(isPresented: Binding(get: { model.projectSearch.shown }, set: { model.projectSearch.shown = $0 })) { ProjectSearchSheet().environment(model) } // Find in Project (ProjectSearchPanel.swift)
             .sheet(isPresented: Binding(get: { model.addCitation.shown }, set: { model.addCitation.shown = $0 })) { AddCitationSheet().environment(model) } // Editor > Add Citation… (AddCitation.swift)
             .sheet(isPresented: Binding(get: { model.compare.shown }, set: { if !$0 { model.compare.close() } })) { CompareSheet().environment(model) } // File > Compare With… (CompareVersions.swift)
+            .sheet(isPresented: Binding(get: { model.proofread.shown }, set: { if !$0 { model.proofread.close() } })) { ProofreadSheet().environment(model) } // File > Check Before Submitting… (ProofreadSheet.swift)
+            .sheet(isPresented: Binding(get: { model.submissionPackage.shown }, set: { if !$0 { model.submissionPackage.close() } })) { PackageSheet().environment(model) } // File > Package for Submission… (PackageSubmission.swift)
+            .sheet(isPresented: Binding(get: { model.versionHistory.shown }, set: { if !$0 { model.versionHistory.close() } })) { VersionHistorySheet().environment(model) } // File > Version History… (VersionHistorySheet.swift)
             .sheet(isPresented: $model.editorNavigation.wrapShown) { WrapEnvironmentSheet().environment(model) }
             .sheet(isPresented: $model.editorNavigation.wrapCommandShown) { WrapCommandSheet().environment(model) }
             .sheet(isPresented: $model.editorNavigation.changeShown) { ChangeEnvironmentSheet().environment(model) }

@@ -65,6 +65,7 @@ mod mode;
 mod pack;
 mod preview;
 mod progress;
+mod proofread;
 
 use flashtex_display_list::client::{Client, CompileRequest, Event};
 use flashtex_display_list::diag::Diag;
@@ -77,7 +78,7 @@ use std::time::{Duration, Instant, SystemTime};
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().cloned() else {
-        return usage("a command: build, check, watch, preview, web, diff, pack or fmt");
+        return usage("a command: build, check, watch, preview, web, diff, pack, proofread or fmt");
     };
     if matches!(cmd.as_str(), "-h" | "--help" | "help") {
         println!("{USAGE}");
@@ -104,6 +105,11 @@ fn main() -> ExitCode {
         leftovers::on_signal_clean_up();
         leftovers::sweep();
         return pack::run(&args[1..]);
+    }
+    if cmd == "proofread" {
+        leftovers::on_signal_clean_up();
+        leftovers::sweep();
+        return proofread::run(&args[1..]);
     }
     if cmd == "fmt" {
         return fmt::run(&args[1..]);
@@ -136,7 +142,7 @@ fn main() -> ExitCode {
         "watch" => watch(&opts, &p),
         other => {
             return usage(&format!(
-            "unknown command {other:?} (use build, check, watch, preview, web, lsp, diff, pack, fmt or licenses)"
+            "unknown command {other:?} (use build, check, watch, preview, web, lsp, diff, pack, proofread, fmt or licenses)"
         ))
         }
     };
@@ -150,7 +156,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex web [<main.tex>|<dir>] [-o paper.html] [--title TITLE] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (one web page, to put anywhere)\n       flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH] [--mode classic|unicode]   (a language server, for editors)\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex fmt [FILE|DIR]... [--check] [--indent N|tab] [-q]   (- : standard input to standard output)\n       flashtex licenses [--third-party]   (the licences and the GPL source offer)\n       flashtex --version";
+const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex web [<main.tex>|<dir>] [-o paper.html] [--title TITLE] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (one web page, to put anywhere)\n       flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH] [--mode classic|unicode]   (a language server, for editors)\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex proofread [<main.tex>|<dir>] [--dpi N] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (exit 0 nothing found, 1 something, 2 trouble)\n       flashtex fmt [FILE|DIR]... [--check] [--indent N|tab] [-q]   (- : standard input to standard output)\n       flashtex licenses [--third-party]   (the licences and the GPL source offer)\n       flashtex --version";
 
 fn usage(why: &str) -> ExitCode {
     eprintln!("flashtex: {why}\n{USAGE}");
@@ -173,7 +179,7 @@ struct Opts {
     progress: Option<bool>,
     /// `--quiet`: no progress and no line for a successful build.
     quiet: bool,
-    /// The project itself, when it is not `target`'s (`diff --overlay`:
+    /// The project itself, when it is not `target`'s (`--overlay`:
     /// a private copy of the folder). Not an option.
     project: Option<Project>,
 }

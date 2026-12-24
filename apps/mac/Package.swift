@@ -132,6 +132,12 @@ let package = Package(
             name: "EditorCoreCompareTests",
             dependencies: ["FlashTeXEditorCore"]
         ),
+        // File > Version History…'s store (VersionHistory): what is kept and
+        // for how long, the comparison, the restoring edit. Headless.
+        .testTarget(
+            name: "EditorCoreHistoryTests",
+            dependencies: ["FlashTeXEditorCore"]
+        ),
         // TeXpand (docs/texpand/): the abbreviation engine in
         // FlashTeXEditorCore, tested headlessly -- no app, no window, no
         // AppKit.

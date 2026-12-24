@@ -290,7 +290,8 @@ without leaving the app, or open an existing `.tex` file.
   group, `$&` (or `$0`) the whole match and `$$` a dollar sign; a backslash
   is always literal, so `\textit{$1}` means what it says. Open documents get
   one undoable edit each (⌘Z in that document undoes the whole replace);
-  files that are not open are rewritten on disk, which ⌘Z cannot undo. A file
+  files that are not open are rewritten on disk, which ⌘Z cannot undo: open
+  one and use *File › Version History…*, which has its text from before. A file
   that changed since the search — edited in the meantime, or on disk — is
   skipped and named, never overwritten; run the search again. In a Live Share
   session, files that are not open open as tabs so the change reaches the
@@ -632,6 +633,12 @@ compare with:
   that touched the project's folder (subject, short hash, date). Outside a Git
   repository, or without Git installed, these two are not offered and the
   sheet says why.
+- **An earlier time**: a list of the times you opened or saved one of the
+  project's files, by day. Every file is taken as it was then, from the
+  versions FlashTeX keeps (see *Going back to an earlier version*), so "what
+  have I changed since yesterday?" needs no Git. The end of the last day
+  before today is chosen at first. Figures, and files never opened in
+  FlashTeX, are taken as they are now.
 - **Another file or folder**: an older copy of the main file, or a folder
   holding a copy of the project (its file at the same path as your main file is
   used when there is one).
@@ -655,6 +662,80 @@ untrusted project or a Live Share session (the other version would be
 typeset without the read limits the editor's own compiles use; trust the
 project first). Only open files under the main file's folder are compared
 with their unsaved text; others are compared as saved.
+
+## Going back to an earlier version
+
+FlashTeX keeps a version of each file every time you open or save it
+(autosave included), so a paragraph deleted yesterday is not gone, with or
+without Git. *File › Version History…* (also in the command palette) lists
+the versions of the file you are editing, by day. Choose one to see what has
+changed since, line by line: − was in that version, + is in the editor now;
+*Whole text* shows the unchanged lines too, and any line can be selected and
+copied. **Restore This Version** puts the whole text back into the editor as
+one edit: ⌘Z takes it back, and the text it replaced is kept as a version.
+
+Fewer versions are kept as they get older: one every two minutes for the last
+hour, every quarter of an hour for the last day, hourly for a month, daily
+for a year, then weekly; and the first one. A file's versions take 64 MB at
+most.
+
+Versions stay on your Mac, readable by your account only, in
+`~/Library/Application Support/FlashTeX/version-history`; nothing is written
+in the project. The checkbox in the sheet stops keeping new ones, and *Delete
+Versions…* deletes the ones of that file. A file you rename or move starts a
+new history. Figures and other files that are not text are not kept, nor is
+what you edit as a guest in someone else's Live Share session.
+
+## Checking a paper before submitting it
+
+*File › Check Before Submitting…* (also in the command palette) typesets the
+paper as it is in the editor and lists what a reader, a referee or a
+publisher would trip over and TeX does not say:
+
+- words written twice in a row, notes and filler left in (`TODO`, `\todo`,
+  `\lipsum`), quotation marks that print the wrong way round;
+- figures and tables the text never refers to, and labels before their
+  caption, which refer to the section instead;
+- works in the bibliography with no journal, year or author, and works that
+  are in it twice;
+- fonts that are not embedded and Type 3 fonts, with the figure they come
+  from, and pictures with too few pixels for the size they are printed at;
+- references and citations that print as `?`, labels defined twice, and
+  lines that stick out into the margin.
+
+Click one to go to its line in the editor, or to its page in the preview.
+The list stays: open the sheet again for the next, whose line is found even
+if you have edited the file meanwhile, and choose *Check Again* when you are
+through.
+
+The checks stay silent where they cannot be sure, so an empty list is no
+proof, and they do not look at spelling (the editor does) or grammar.
+Nothing is written. It runs `flashtex proofread`; see
+[the command line](compiler.md#proofreading-a-paper) for every rule. Like
+Compare With…, it is not available for an unsaved new document, an untrusted
+project or a Live Share session.
+
+## Packaging a paper for submission
+
+*File › Package for Submission…* (also in the command palette) saves the
+paper's source as one archive, the way arXiv and journals ask for it. Choose
+a ZIP or a `.tar.gz`, and whether to **remove the comments** (anyone who
+downloads a paper's source can read them; your own files keep them), then
+where to save it.
+
+The archive holds the files the paper really reads, with the bibliography
+and index already made and any styles from your own TeX tree, and nothing
+else. Before it is saved, its files are typeset by themselves: if they do
+not give the same pages, or still need something from your Mac, nothing is
+saved and the sheet says why. Afterwards the sheet lists what went in, which
+files of the project were left out because the paper does not use them, and
+anything to know before submitting, such as file names arXiv refuses.
+
+The paper is packed as it is in the editor, unsaved changes included, and
+nothing in the project is written. It runs `flashtex pack`; see
+[the command line](compiler.md#packing-a-paper-for-submission) for the
+details. Like Compare With…, it is not available for an unsaved new
+document, an untrusted project or a Live Share session.
 
 ## Presenting slides
 
@@ -820,6 +901,9 @@ not shared** each one left out and why.
 | ⌘P | Print… (the same bytes) |
 | ⌃⌘P | Present: the PDF as slides (see *Presenting slides*) |
 | File › Compare With… | The editor's text against the last commit, another commit, or another file or folder, the changes listed beside the marked PDF (see *Comparing with an earlier version*) |
+| File › Version History… | Earlier saved versions of this file, what changed since, and restoring one (see *Going back to an earlier version*) |
+| File › Check Before Submitting… | What TeX does not say before a paper goes out: words twice, notes left in, figures never mentioned, fonts not embedded (see *Checking a paper before submitting it*) |
+| File › Package for Submission… | The paper's source as an archive for arXiv or a journal (see *Packaging a paper for submission*) |
 | ⌘Z | Undo (including an applied fix or capture insertion) |
 | Esc / ⌃Space | Open the completion list explicitly (it also opens on its own — see below) |
 | ↑ ↓ / Tab ⇧Tab / Return / Esc | While the list is open: choose / insert / close |
@@ -910,7 +994,8 @@ as you type it; the caret is a block outside insert mode.
 
 - Durable (ledger) undo history: it needed the preview-controller helper,
   which the app no longer runs. ⌘Z undoes within a session only, and a
-  Find in Project replace in files that were not open has no undo.
+  Find in Project replace in files that were not open is undone from
+  *File › Version History…*, a file at a time.
 - Notarization: the app is ad-hoc signed, hence the right-click › Open step on
   first launch of a browser download.
 - Capture-conversion providers other than xAI (the provider seam is documented

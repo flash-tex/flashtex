@@ -102,6 +102,7 @@ final class EditorIndentationTests: XCTestCase {
             XCTAssertEqual(bodyLines(out, env: env), bodyLines(src, env: env), env)
             XCTAssertTrue(out.contains("\n  keep  tabs\tand spaces\n"), env)
             XCTAssertTrue(out.contains("% \\end{\(env)} is text here"), env)
+            XCTAssertTrue(out.contains("\n\\end{\(env)}\n"), "spaces before it are typeset: \(env)")
             XCTAssertTrue(out.contains("\n  \\item after\n"), env)
         }
     }

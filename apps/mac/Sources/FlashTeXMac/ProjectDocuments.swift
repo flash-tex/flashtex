@@ -981,6 +981,10 @@ final class ProjectDocuments {
         if let root = projectRoot, let offered = model.offerDirtySnapshot(for: root.appendingPathComponent(path), currentText: text) {
             status = "opened \(path); unsaved text from before is available (\(offered.reason))"
         }
+        // What it was before any edit made here (VersionHistorySheet.swift).
+        if origin == .disk, let root = projectRoot, readOnlyNote(for: path) == nil {
+            model.noteVersion(url: root.appendingPathComponent(path), text: text)
+        }
         armMemberWatchers()
     }
 

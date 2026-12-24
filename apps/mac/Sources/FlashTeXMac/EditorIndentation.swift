@@ -11,7 +11,7 @@ import AppKit
 /// View ▸ Toggle Captures. Re-indent Document has no key equivalent.
 enum EditorIndentation {
     /// Bodies of these environments are copied byte-for-byte, including their
-    /// existing indentation. Canonical with the highlighter: starred / fancyvrb
+    /// existing indentation, and so is the line of their `\end`. Canonical with the highlighter: starred / fancyvrb
     /// / listings variants live on `SyntaxHighlighter.verbatimEnvironments`;
     /// `comment` is the same extra name `EditorNavigation` and `CaretContext`
     /// already treat as inert (Highlighter does not list it).
@@ -30,15 +30,12 @@ enum EditorIndentation {
         var depth: Int
         /// Environment whose body is currently frozen, if any.
         var preserved: String?
-        /// Depth of the `\begin` that opened `preserved` (used to indent `\end`).
-        var preserveDepth: Int
         /// Continuation lines under a preceding `\item` get one extra unit.
         var itemContinuation: Bool
 
-        init(depth: Int = 0, preserved: String? = nil, preserveDepth: Int = 0, itemContinuation: Bool = false) {
+        init(depth: Int = 0, preserved: String? = nil, itemContinuation: Bool = false) {
             self.depth = max(0, depth)
             self.preserved = preserved
-            self.preserveDepth = max(0, preserveDepth)
             self.itemContinuation = itemContinuation
         }
     }
@@ -173,11 +170,11 @@ enum EditorIndentation {
 
     private static func reindentLine(_ line: String, unit: String, state: inout State, rules: EnvironmentEditingRules) -> String {
         if let name = state.preserved {
+            // The closing line too: `verbatim` and `alltt` typeset the spaces
+            // before `\end` as one more, empty line.
             if isCloser(line, for: name) {
-                let rewritten = indent(line, depth: state.preserveDepth, unit: unit)
                 state.preserved = nil
                 state.itemContinuation = false
-                return rewritten
             }
             return line
         }
@@ -194,7 +191,6 @@ enum EditorIndentation {
         state.depth = max(0, state.depth + scan.indentOpens - scan.indentCloses)
         if let begin = scan.preservedBegin, scan.preservedEnd != begin {
             state.preserved = begin
-            state.preserveDepth = thisDepth
         }
         if scan.isItem {
             state.itemContinuation = true

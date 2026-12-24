@@ -309,6 +309,15 @@ final class CaretFollowController {
         cancel()
     }
 
+    /// Shows `target`, not the caret's (a page of a PDF check's finding):
+    /// the preview stays there, as after a scroll by hand.
+    func show(_ target: CaretFollow.Target) {
+        userDidScrollPreview()
+        tokens += 1
+        request = Request(token: tokens, target: target, reason: .explicit)
+        lastReason = .explicit
+    }
+
     func cancel() {
         pending?.cancel()
         pending = nil

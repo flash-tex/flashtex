@@ -66,6 +66,8 @@ subcommands, its `--font-dir`, `--v2`, `--timing` and `--strict` flags, its
   [Comparing two versions](#comparing-two-versions).
 - `pack` makes the archive to submit a paper with, and typesets it to prove
   it; see [Packing a paper for submission](#packing-a-paper-for-submission).
+- `proofread` lists what to look at before a paper goes out that TeX does
+  not say; see [Proofreading a paper](#proofreading-a-paper).
 - `fmt` indents and tidies `.tex` files in place; see
   [Formatting the source](#formatting-the-source).
 - `licenses` prints this program's licence, the hosts' licences and where
@@ -78,7 +80,8 @@ The target is a `.tex` file, a directory (its one file with
 
 Exit status: 0 on success, 1 on a TeX error or when no PDF was written, 2
 for a usage error. `diff` follows diff(1) instead: 0 when the versions are
-the same, 1 when they differ, 2 for trouble; so does `fmt --check`.
+the same, 1 when they differ, 2 for trouble; `fmt --check` and `proofread`
+likewise: 1 when a file would change, or when something was found.
 
 ### A live preview in the browser
 
@@ -353,7 +356,7 @@ file), `--json`, `--mode`, `--no-tools`, `--host` as for `build`, and
 versions must each build to a PDF; TeX errors in either are reported as
 warnings on stderr and the comparison goes ahead with what was typeset.
 
-For an editor (the Mac app's **File › Compare With…** uses both):
+For an editor (the Mac app's **File › Compare With…** uses them):
 
 - `--overlay LIST` compares the new version as an editor holds it, unsaved
   edits included. LIST is a file of pairs, each part ended by a NUL byte:
@@ -364,6 +367,9 @@ For an editor (the Mac app's **File › Compare With…** uses both):
   A path that is absolute, has `..` or names `.git` is an error (exit 2);
   one not on disk is added (a file not saved yet). With `--git`, REV still
   comes from the project's repository.
+- `--old-overlay LIST` does the same for the old version. Naming the project
+  twice, `flashtex diff paper.tex paper.tex --old-overlay LIST`, compares it
+  with earlier texts of its own files. Not with `--git`.
 - `--progress` prints a line on stderr as each stage starts or ends:
   `flashtex: diff: preparing`, `typesetting`, `typeset OLD` and
   `typeset NEW` (in the order they finish), `comparing`, `marking`.
@@ -431,6 +437,70 @@ says so, as some systems want it at the top.
 `path`, `bytes` and `from`: `project`, `tool`, `tree` or `added`),
 `left_out`, `comments`, `comments_removed` and `warnings`. The exit status
 is 0 when the archive was written, 1 when not, 2 for a usage error.
+
+For an editor, `--overlay LIST` packs the project with some files' unsaved
+text, as `diff` compares it, and `--progress` prints `flashtex: pack:
+typesetting` and `flashtex: pack: checking` on stderr as those start.
+
+### Proofreading a paper
+
+```sh
+flashtex proofread                # the paper in this folder
+flashtex proofread paper.tex --dpi 300
+```
+
+`proofread` typesets the paper as `build` does, writes nothing, and lists
+what a reader, a referee or a publisher would trip over:
+
+```text
+paper.tex:52: the reference fig:setup is not defined: it prints as ??
+paper.tex:31: the text never refers to this figure (fig:photo)
+sections/intro.tex:4: “the the”: the word is there twice
+page 3: photo.png has 640 × 480 pixels for 6.0 × 4.5 inches: 107 dots per inch
+page 4: plot.pdf: a Type 3 font (DejaVuSans): some publishers refuse them; in Matplotlib set pdf.fonttype to 42
+5 things to look at.
+```
+
+From TeX's own report:
+
+- errors;
+- references and citations that print as question marks, labels defined
+  twice;
+- lines that stick out into the margin by 5 pt or more.
+
+From the paper's own `.tex` files, comments, formulas and verbatim text left
+out:
+
+- a word written twice in a row, also over the end of a line;
+- notes and filler left in: `TODO`, `FIXME`, `XXX`, `TBD`, `???`, `\todo`,
+  `\lipsum`, `[citation needed]`, the `draft` option, `showkeys`;
+- figures and tables with a caption that the text never refers to, or that
+  have no label (not in Beamer slides);
+- a `\label` before its `\caption`, whose `\ref` gives the section's number;
+- in the bibliography: what BibTeX found missing (`knuth84 has no journal`,
+  a warning otherwise only in its log), and a work cited under two keys, so
+  that the list has it twice;
+- `"word"`, which prints two closing quotation marks (English only: `"` is
+  a shorthand in German and others).
+
+From the PDF:
+
+- fonts that are not embedded, and Type 3 fonts, with the figure they come
+  from;
+- pictures with fewer than 150 dots per inch at the size they are printed
+  (`--dpi N` for another limit).
+
+The rules stay silent where they cannot be sure, so an empty list does not
+prove there is nothing left; spelling and grammar are not looked at.
+
+`--json` prints one object a line: `kind`, `message`, and where it is known
+`file` and `line`, or `page`. The kinds are `error`, `undefined`,
+`label-twice`, `in-the-margin`, `repeated-word`, `leftover`, `unmentioned`,
+`label-before-caption`, `bibliography`, `quotation-mark`,
+`font-not-embedded`, `type-3-font` and `low-resolution`. `--overlay LIST`
+reads some files' unsaved text, as `diff` does, and `--progress` prints
+`flashtex: proofread: typesetting` and `flashtex: proofread: reading` on
+stderr.
 
 ### Formatting the source
 
