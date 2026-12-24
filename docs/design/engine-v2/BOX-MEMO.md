@@ -2563,6 +2563,11 @@ in 4,477, 188, 75 and 532 entries verified (40, 26, 54 and 0 of them spans).
   document, ra's included, even with the in-place block as a module written twice so that the code
   outside a recording was the old one's (the compiler keeps less of the loop in registers). With a
   test per token in [5] and [7] instead of a copy of the loop, later keys cost +0.6–0.9%.
+  Tried again on 2026-12-24 without a test in the loop: `pass_text` called a function of its own
+  before its `get_next`, during a recording only, that read ahead in place while the key held what
+  it met. Less noise, spans on: the first key −0.65% (DSP) and −1.0% (M3P21), every later key and
+  revert +0.05–0.16% (M3P21 spans off: +0.1–0.2%). Later keys are nearly all of typing, so it was
+  dropped too.
 - The read set as a bit set at every commit: ra's registered calls, many and small, paid 18.6 M a
   revert for clearing and reading it (+0.2%); hence the list below 4,096.
 - A unit test of the hook's predicate alone: it would restate the code; the integration test below
@@ -2573,8 +2578,8 @@ in 4,477, 188, 75 and 532 entries verified (40, 26, 54 and 0 of them spans).
   0.22 of M3P21's 0.75, 0.52 of tikz4n's 2.14: the touched sets and per-group maps of `net_of`.
   Making it cheaper means compressing as the log is made, the rewrite §19.20 dropped. (Halved
   without it: §19.22.)
-- What remains per token: skipped text through `get_next` (`pass_text` +0.30 G on DSP) and the
-  slow hook (0.35 G, K3's meanings 0.21 G of it).
+- What remains per token: the slow hook (0.35 G on DSP, K3's meanings 0.21 G of it). (Skipped
+  text through `get_next`, `pass_text` +0.30 G, was tried twice: see above.)
 - The registered calls' K3 meanings (`bm_meaning`'s vectors grown by push): about 1%.
 
 Tests:

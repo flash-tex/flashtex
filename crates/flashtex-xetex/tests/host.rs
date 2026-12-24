@@ -826,6 +826,57 @@ fn start_with(dir: &Path, envs: &[(&str, &str)], err: &Path) -> Host {
     Host { child, sock }
 }
 
+/// `--once`: a host whose starter goes while the formats are still made
+/// ready (seconds, without a cache) goes too. It asked for its parent's id
+/// only after that, so it took process 1 for its starter and stayed.
+#[test]
+fn a_host_goes_when_its_starter_went_before_it_listened() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("orphan");
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("h.sock");
+    let out = Command::new("sh")
+        .args([
+            "-c",
+            "\"$0\" --socket \"$1\" --once >/dev/null 2>&1 & echo $!; sleep 0.5",
+        ])
+        .arg(env!("CARGO_BIN_EXE_flashtex-host-unicode"))
+        .arg(&sock)
+        .env("FLASHTEX_FORMAT_CACHE_DIR", dir.join("formats"))
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    let pid = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    assert!(!sock.exists(), "the format was ready within half a second");
+    let alive = || {
+        Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let t = Instant::now();
+    let mut listened = None;
+    while alive() {
+        if sock.exists() {
+            listened.get_or_insert_with(Instant::now);
+        }
+        // (once it listens it looks every 20 ms)
+        let late = listened.is_some_and(|l| l.elapsed() > Duration::from_secs(20))
+            || t.elapsed() > Duration::from_secs(600);
+        if late {
+            let _ = Command::new("kill").args(["-9", &pid]).status();
+            panic!("the host outlived the process that started it");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!sock.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Hot spares (`host/spare.rs`): each run after the first takes the run
 /// started ahead for it and writes what a run started then writes (the PDF
 /// and the log, byte for byte, against a host without spares); a main file
