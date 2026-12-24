@@ -60,7 +60,7 @@ mod align;
 mod git;
 mod glyphs;
 pub(crate) mod overlay;
-mod pdfdoc;
+pub(crate) mod pdfdoc;
 pub(crate) mod pdftext;
 mod words;
 

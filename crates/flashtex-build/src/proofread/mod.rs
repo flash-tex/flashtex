@@ -19,7 +19,7 @@
 //! at, 2 trouble.
 
 mod bib;
-mod pdf;
+pub(crate) mod pdf;
 pub(crate) mod source;
 
 use crate::diff::overlay;
@@ -362,7 +362,7 @@ fn databases(root: &Path, report: &str) -> Vec<bib::Database> {
 
 /// The project's own files the paper read: its sources, in the order TeX
 /// came to them, and its pictures.
-fn files(root: &Path, paper: &Typeset) -> (Vec<Source>, Vec<pdf::Picture>) {
+pub(crate) fn files(root: &Path, paper: &Typeset) -> (Vec<Source>, Vec<pdf::Picture>) {
     let (mut sources, mut pictures) = (Vec::new(), Vec::new());
     // (TeX's record can have a file twice: `a.tex` and `./a.tex`)
     let mut seen = std::collections::BTreeSet::new();

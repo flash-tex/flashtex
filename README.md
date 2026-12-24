@@ -290,6 +290,7 @@ flashtex diff --git HEAD~3 main.tex     # since a Git revision, the repository u
 flashtex web main.tex                   # the paper as one web page, a file to post anywhere
 flashtex pack main.tex                  # the source as a .zip for arXiv or a journal, typeset again to prove it
 flashtex proofread main.tex             # what TeX does not say: words twice, figures never mentioned, fonts not embedded
+flashtex accessible main.tex            # a tagged PDF for screen readers (PDF/UA), and what only you can add
 flashtex bib main.tex -o cited.bib      # what is wrong with the works it cites, and a .bib of just those
 flashtex count main.tex                 # how many words, by section, and whether that is within --limit 8000
 flashtex fmt                            # indent and tidy the .tex files here, without changing the PDF (--check: only say)
