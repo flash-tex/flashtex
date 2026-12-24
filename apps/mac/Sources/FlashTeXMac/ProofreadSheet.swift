@@ -1,0 +1,360 @@
+import AppKit
+import ObjectiveC
+import Observation
+import SwiftUI
+import FlashTeXEditorCore
+
+/// File › Check Before Submitting… (also in the command palette): what to
+/// look at before a paper goes out that TeX does not say, found by
+/// `flashtex proofread` (the command line, Contents/Helpers/flashtex): words
+/// written twice, notes left in, figures the text never mentions, fonts not
+/// embedded and pictures too coarse, with TeX's undefined references. A
+/// click on one closes the sheet and goes to its line (or its page in the
+/// preview); the list is kept, so opening the sheet again goes on with the
+/// next, until Check Again or another document.
+///
+/// The rules are FlashTeXEditorCore's `Proofread`; the process is run as
+/// Compare With…'s is (`CompareRun`). The paper is read as the editor holds
+/// it (`--overlay`), and nothing is written.
+///
+/// Refused as Compare With… is: an unsaved new document, an untrusted
+/// project or a Live Share session.
+@Observable
+@MainActor
+final class ProofreadState {
+    enum Phase: Equatable {
+        /// Nothing checked yet (or cancelled).
+        case idle
+        case running(String)
+        case done([Proofread.Finding])
+        case failed(String)
+    }
+
+    var shown = false
+    private(set) var phase: Phase = .idle
+    /// The finding last gone to.
+    var selected: Proofread.Finding.ID?
+    /// Why the paper cannot be checked at all (nil: it can).
+    private(set) var refusal: String?
+
+    /// Tests: the command line and the host to run instead of the app's.
+    @ObservationIgnored var cliOverride: URL?
+    @ObservationIgnored var hostOverride: URL?
+    @ObservationIgnored private(set) var run: CompareRun?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private weak var model: ShellModel?
+    /// The paper the findings are of: its main file.
+    @ObservationIgnored private var checked: URL?
+    @ObservationIgnored private var mainDirectory = ""
+    /// The open documents as they were checked: a finding's line is found
+    /// again after edits.
+    @ObservationIgnored private var texts: [String: String] = [:]
+
+    init(model: ShellModel) {
+        self.model = model
+    }
+
+    var isRunning: Bool {
+        if case .running = phase { return true }
+        return false
+    }
+
+    // MARK: opening and closing
+
+    /// The sheet, with the last list of this paper; the first time it is
+    /// checked at once.
+    func open() {
+        guard let model else { return }
+        shown = true
+        if isRunning { return }
+        refusal = Self.refusalReason(for: model)
+        if refusal != nil { phase = .idle; return }
+        if case .done = phase, checked == mainURL(model) { return }
+        start()
+    }
+
+    /// The sheet closes: a run stops, a list stays.
+    func close() {
+        cancel()
+        shown = false
+    }
+
+    func cancel() {
+        generation += 1
+        run?.cancel()
+        run = nil
+        if isRunning { phase = .idle }
+    }
+
+    static func refusalReason(for model: ShellModel) -> String? {
+        guard model.documentURL != nil, model.project.projectRoot != nil else {
+            return "Save the document first: a paper is checked from its project folder."
+        }
+        if model.engineV3.confineRoots(for: model) != nil {
+            return "An untrusted project or a Live Share session cannot be checked: that typesets it without the read limits the editor's own compiles use. Trust the project first."
+        }
+        return nil
+    }
+
+    private func mainURL(_ model: ShellModel) -> URL? {
+        model.project.projectRoot?.appendingPathComponent(EngineV3Session.mainFile(model: model))
+    }
+
+    // MARK: running
+
+    func start() {
+        guard let model, !isRunning else { return }
+        refusal = Self.refusalReason(for: model)
+        guard refusal == nil, let paper = mainURL(model) else { return }
+        let main = EngineV3Session.mainFile(model: model)
+        let mode = EngineV3Session.mode(model, main: main).mode
+        guard let cli = cliOverride ?? EngineV3.locateCLI() else {
+            phase = .failed("The flashtex command line was not found (FlashTeX.app/Contents/Helpers/flashtex).")
+            return
+        }
+        guard let host = hostOverride ?? EngineV3.locateHost(mode: mode) else {
+            phase = .failed("The engine host was not found, so the paper cannot be typeset.")
+            return
+        }
+        var made: CompareRun?
+        do {
+            let run = try CompareRun()
+            made = run
+            let arguments = Proofread.arguments(main: paper.path, overlayList: try run.unsavedText(of: model, main: main),
+                                                mode: mode.rawValue, host: host.path)
+            checked = paper
+            mainDirectory = (main as NSString).deletingLastPathComponent
+            texts = Dictionary(model.documents.map { ($0.path, $0.text) }, uniquingKeysWith: { a, _ in a })
+            selected = nil
+            generation += 1
+            let generation = self.generation
+            phase = .running("Starting…")
+            self.run = run
+            try run.start(executable: cli, arguments: arguments, environment: EngineV3HostProcess.environment(host: host),
+                          output: run.directory.appendingPathComponent("none"), // (it writes no file)
+                          onLine: { line in
+                              Task { @MainActor [weak self] in self?.read(line, generation: generation) }
+                          },
+                          onExit: { result in
+                              Task { @MainActor [weak self] in self?.finish(result, generation: generation) }
+                          })
+        } catch {
+            made?.discard()
+            run = nil
+            phase = .failed("The paper could not be checked: \(error.localizedDescription)")
+        }
+    }
+
+    private func read(_ line: String, generation: Int) {
+        guard generation == self.generation, isRunning, let stage = Proofread.stage(line) else { return }
+        phase = .running(stage)
+    }
+
+    private func finish(_ result: CompareRun.Result, generation: Int) {
+        guard generation == self.generation else { return }
+        run = nil
+        if result.signaled {
+            phase = .failed("flashtex proofread stopped unexpectedly (signal \(result.status)).")
+        } else if result.status == 0 || result.status == 1, let found = Proofread.findings(stdout: result.stdout) {
+            phase = .done(found)
+        } else {
+            phase = .failed(SubmissionPack.message(stderr: result.stderr, status: result.status, command: "proofread"))
+        }
+    }
+
+    // MARK: going to one
+
+    /// The project's file `finding` is in and its line there now; nil for
+    /// one with no line of the project.
+    func place(of finding: Proofread.Finding) -> (path: String, line: Int)? {
+        guard let model, let file = finding.file, let line = finding.line,
+              let path = Proofread.projectPath(file, mainDirectory: mainDirectory) else { return nil }
+        guard let was = texts[path], let now = model.documents.first(where: { $0.path == path })?.text else { return (path, line) }
+        return (path, Proofread.line(line, of: was, in: now))
+    }
+
+    func canGo(to finding: Proofread.Finding) -> Bool {
+        finding.page != nil || place(of: finding) != nil
+    }
+
+    /// Closes the sheet and goes to `finding`: its line selected in the
+    /// editor (its file opened if it is not), or its page in the preview.
+    func go(to finding: Proofread.Finding) {
+        guard let model, let task = target(of: finding, in: model) else { return }
+        selected = finding.id
+        shown = false
+        task()
+    }
+
+    private func target(of finding: Proofread.Finding, in model: ShellModel) -> (() -> Void)? {
+        if let (path, line) = place(of: finding) {
+            return {
+                if model.documents.contains(where: { $0.path == path }) {
+                    model.revealLine(line, in: path, note: finding.message)
+                    return
+                }
+                Task { @MainActor in
+                    let opened = await model.openAndSwitch(path, role: .included(from: model.project.entryPath)) { model.navigationNote = $0 }
+                    guard opened, model.activePath == path else { return }
+                    model.revealLine(line, in: path, note: finding.message)
+                }
+            }
+        }
+        guard let page = finding.page else { return nil }
+        return {
+            if model.narrowLayout, !model.narrowPreviewShown { model.narrowPreviewShown = true }
+            model.caretFollow.show(CaretFollow.Target(page: page - 1, rect: CGRect(x: 0, y: 0, width: 1, height: 12)))
+            model.navigationNote = "Page \(page): \(finding.message)"
+        }
+    }
+}
+
+// MARK: - model attachment
+
+extension ShellModel {
+    private static var proofreadKey = 0
+    /// The Check Before Submitting… sheet's state (see `ProofreadState`).
+    var proofread: ProofreadState {
+        if let existing = objc_getAssociatedObject(self, &Self.proofreadKey) as? ProofreadState { return existing }
+        let state = ProofreadState(model: self)
+        objc_setAssociatedObject(self, &Self.proofreadKey, state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        return state
+    }
+
+    /// File › Check Before Submitting…: needs a saved document.
+    var proofreadAvailable: Bool { documentURL != nil }
+
+    func checkBeforeSubmitting() {
+        proofread.open()
+    }
+
+    /// Selects line `line` of the open document `path`.
+    fileprivate func revealLine(_ line: Int, in path: String, note: String) {
+        guard let text = documents.first(where: { $0.path == path })?.text else { return }
+        selectInEditor(Proofread.range(ofLine: line, in: text), path: path, selects: true)
+        if activePath == path { navigationNote = "\(path):\(line): \(note)" }
+    }
+}
+
+// MARK: - the sheet
+
+struct ProofreadSheet: View {
+    @Environment(ShellModel.self) var model
+    static let identifier = "proofread"
+
+    var body: some View {
+        let state = model.proofread
+        VStack(alignment: .leading, spacing: DS.Space.l) {
+            Text("Check Before Submitting").font(DS.Fonts.header)
+            if let refusal = state.refusal {
+                secondary(refusal)
+                buttons(state)
+            } else {
+                switch state.phase {
+                case .idle:
+                    secondary("Typesets the paper and lists what a reader or a publisher would trip over: words written twice, notes left in, figures the text never mentions, fonts that are not embedded.")
+                    buttons(state, check: "Check")
+                case .running(let stage): running(state, stage)
+                case .done(let found): done(state, found)
+                case .failed(let why): failed(state, why)
+                }
+            }
+        }
+        .padding(DS.Space.xl)
+        .frame(width: DS.Layout.proofreadSheetWidth, alignment: .leading)
+        .onDisappear { model.proofread.cancel() }
+        .accessibilityIdentifier(Self.identifier)
+    }
+
+    private func secondary(_ text: String) -> some View {
+        Text(text).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func buttons(_ state: ProofreadState, check: String? = nil) -> some View {
+        HStack {
+            if let check {
+                Button(check) { state.start() }
+                    .accessibilityIdentifier(Self.identifier + ".check")
+            }
+            Spacer()
+            Button("Done") { state.close() }.keyboardShortcut(.cancelAction)
+        }
+    }
+
+    private func running(_ state: ProofreadState, _ stage: String) -> some View {
+        VStack(alignment: .leading, spacing: DS.Space.l) {
+            ProgressView().progressViewStyle(.linear)
+                .accessibilityLabel("Checking")
+                .accessibilityValue(stage)
+            secondary(stage)
+            HStack {
+                Spacer()
+                Button("Cancel") { state.close() }.keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier(Self.identifier + ".cancel")
+            }
+        }
+    }
+
+    private func failed(_ state: ProofreadState, _ why: String) -> some View {
+        VStack(alignment: .leading, spacing: DS.Space.l) {
+            Label("The paper could not be checked", systemImage: "exclamationmark.triangle")
+            ScrollView {
+                Text(why).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: DS.Layout.sheetListMaxHeight)
+            .accessibilityIdentifier(Self.identifier + ".message")
+            buttons(state, check: "Check Again")
+        }
+    }
+
+    @ViewBuilder
+    private func done(_ state: ProofreadState, _ found: [Proofread.Finding]) -> some View {
+        Label(Proofread.summary(found), systemImage: found.isEmpty ? "checkmark.circle" : "text.magnifyingglass")
+        if found.isEmpty {
+            secondary("The checks stay silent where they cannot be sure, and do not look at spelling or grammar.")
+        } else {
+            List {
+                ForEach(Proofread.groups(found)) { group in
+                    Section {
+                        ForEach(group.findings) { row(state, $0) }
+                    } header: {
+                        Text("\(group.title) (\(group.findings.count))")
+                            .font(DS.Fonts.header).foregroundStyle(DS.Colors.textSecondary)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .frame(height: DS.Layout.proofreadListHeight)
+            .accessibilityLabel("What to look at")
+            .accessibilityIdentifier(Self.identifier + ".findings")
+        }
+        buttons(state, check: "Check Again")
+    }
+
+    private func row(_ state: ProofreadState, _ f: Proofread.Finding) -> some View {
+        Button { state.go(to: f) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: DS.Space.m) {
+                Image(systemName: "arrow.right").accessibilityHidden(true)
+                    .foregroundStyle(DS.Colors.textSecondary)
+                    .opacity(state.selected == f.id ? 1 : 0) // the one last gone to
+                VStack(alignment: .leading, spacing: DS.Space.xxs) {
+                    Text(f.message).fixedSize(horizontal: false, vertical: true)
+                    if !f.place.isEmpty {
+                        Text(f.place).font(DS.Fonts.secondary).foregroundStyle(DS.Colors.textSecondary)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!state.canGo(to: f))
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(state.selected == f.id ? [.isButton, .isSelected] : .isButton)
+        .accessibilityHint(f.page == nil ? "Goes to the line in the editor" : "Goes to the page in the preview")
+    }
+}

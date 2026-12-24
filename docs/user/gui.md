@@ -685,6 +685,33 @@ Versions…* deletes the ones of that file. A file you rename or move starts a
 new history. Figures and other files that are not text are not kept, nor is
 what you edit as a guest in someone else's Live Share session.
 
+## Checking a paper before submitting it
+
+*File › Check Before Submitting…* (also in the command palette) typesets the
+paper as it is in the editor and lists what a reader, a referee or a
+publisher would trip over and TeX does not say:
+
+- words written twice in a row, notes and filler left in (`TODO`, `\todo`,
+  `\lipsum`), quotation marks that print the wrong way round;
+- figures and tables the text never refers to, and labels before their
+  caption, which refer to the section instead;
+- fonts that are not embedded and Type 3 fonts, with the figure they come
+  from, and pictures with too few pixels for the size they are printed at;
+- references and citations that print as `?`, labels defined twice, and
+  lines that stick out into the margin.
+
+Click one to go to its line in the editor, or to its page in the preview.
+The list stays: open the sheet again for the next, whose line is found even
+if you have edited the file meanwhile, and choose *Check Again* when you are
+through.
+
+The checks stay silent where they cannot be sure, so an empty list is no
+proof, and they do not look at spelling (the editor does) or grammar.
+Nothing is written. It runs `flashtex proofread`; see
+[the command line](compiler.md#proofreading-a-paper) for every rule. Like
+Compare With…, it is not available for an unsaved new document, an untrusted
+project or a Live Share session.
+
 ## Packaging a paper for submission
 
 *File › Package for Submission…* (also in the command palette) saves the
@@ -850,6 +877,7 @@ you trust.
 | ⌃⌘P | Present: the PDF as slides (see *Presenting slides*) |
 | File › Compare With… | The editor's text against the last commit, another commit, or another file or folder, the changes listed beside the marked PDF (see *Comparing with an earlier version*) |
 | File › Version History… | Earlier saved versions of this file, what changed since, and restoring one (see *Going back to an earlier version*) |
+| File › Check Before Submitting… | What TeX does not say before a paper goes out: words twice, notes left in, figures never mentioned, fonts not embedded (see *Checking a paper before submitting it*) |
 | File › Package for Submission… | The paper's source as an archive for arXiv or a journal (see *Packaging a paper for submission*) |
 | ⌘Z | Undo (including an applied fix or capture insertion) |
 | Esc / ⌃Space | Open the completion list explicitly (it also opens on its own — see below) |

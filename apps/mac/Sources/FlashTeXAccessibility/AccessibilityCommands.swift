@@ -8,7 +8,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case editorPreferences, checkForUpdates
     case openLaTeXFile, newProject, newWindow, newFile, moveFile, projectFonts, save, saveAs, showInFinder
     case compile, stopCompile
-    case exportPDF, printDocument, printSource, compareWith, versionHistory, packageForSubmission
+    case exportPDF, printDocument, printSource, compareWith, versionHistory, checkBeforeSubmitting, packageForSubmission
     case pinInsertionPoint, openCaptureProposal, submitSampleCapture, convertCapture, nearbyCompanion
     case restoreDiscardedBuffer
     case undo
@@ -134,6 +134,11 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Lists the active file's earlier saved texts by day, kept on this Mac each time it is opened or saved, and shows line by line what the editor's text changed of the chosen one. Restore This Version puts it back as one undoable edit.",
                          requires: "a saved document",
                          menuItem: "Version History…")
+        case .checkBeforeSubmitting:
+            return Entry(command: self, title: "Check before submitting", shortcuts: ["File > Check Before Submitting…"], menu: "File",
+                         description: "Typesets the paper as it is in the editor and lists what TeX does not say: words written twice, notes and filler left in, figures and tables the text never refers to, labels before their caption, fonts that are not embedded, Type 3 fonts and pictures with too few pixels, with undefined references and lines that stick out. Return on one goes to its line, or its page in the preview; the list is kept for the next. Nothing is written.",
+                         requires: "a saved document",
+                         menuItem: "Check Before Submitting…")
         case .packageForSubmission:
             return Entry(command: self, title: "Package for submission", shortcuts: ["File > Package for Submission…"], menu: "File",
                          description: "Saves the paper's source as a ZIP or .tar.gz for arXiv or a journal: the files the paper reads as it is in the editor, the bibliography bibtex made and styles from your own TeX tree, without the comments if you like. The archive is typeset by itself first and saved only if it gives the same pages; the sheet then lists what went in, what was left out and anything to know before submitting.",

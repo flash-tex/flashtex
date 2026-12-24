@@ -508,6 +508,9 @@ enum DS {
         /// File > Package for Submission…: the sheet, and its list of files.
         static let packageSheetWidth: CGFloat = 520
         static let packageListHeight: CGFloat = 240
+        /// File > Check Before Submitting…: the sheet, and its list.
+        static let proofreadSheetWidth: CGFloat = 560
+        static let proofreadListHeight: CGFloat = 360
         /// The v2 pane's inline diagnostics strip.
         static let v2DiagnosticsMaxHeight: CGFloat = 160
     }

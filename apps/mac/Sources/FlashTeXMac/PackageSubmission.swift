@@ -135,21 +135,7 @@ final class PackageState {
         do {
             let run = try CompareRun()
             made = run
-            // The editor's text, where it is not what is on disk.
-            let mainDirectory = (main as NSString).deletingLastPathComponent
-            var entries: [VersionCompare.OverlayEntry] = []
-            for (i, doc) in model.documents.enumerated() where model.project.isDirty(doc.path) {
-                guard let rel = VersionCompare.path(doc.path, under: mainDirectory) else { continue }
-                let file = run.directory.appendingPathComponent("buffer-\(i)")
-                try Data(doc.text.utf8).write(to: file)
-                entries.append(.init(path: rel, file: file.path))
-            }
-            var list: String?
-            if !entries.isEmpty {
-                let url = run.directory.appendingPathComponent("overlay")
-                try VersionCompare.overlayList(entries).write(to: url)
-                list = url.path
-            }
+            let list = try run.unsavedText(of: model, main: main)
             let output = run.directory.appendingPathComponent("source.\(format.rawValue)")
             let arguments = SubmissionPack.arguments(
                 main: root.appendingPathComponent(main).path, output: output.path, stripComments: stripComments,
@@ -198,6 +184,27 @@ final class PackageState {
         } catch {
             phase = .failed("The archive could not be saved: \(error.localizedDescription)")
         }
+    }
+}
+
+extension CompareRun {
+    /// `--overlay`'s list: the editor's text of the open documents under the
+    /// main file's folder (the command line's project), where it is not what
+    /// is on disk; nil when all is saved.
+    @MainActor
+    func unsavedText(of model: ShellModel, main: String) throws -> String? {
+        let mainDirectory = (main as NSString).deletingLastPathComponent
+        var entries: [VersionCompare.OverlayEntry] = []
+        for (i, doc) in model.documents.enumerated() where model.project.isDirty(doc.path) {
+            guard let rel = VersionCompare.path(doc.path, under: mainDirectory) else { continue }
+            let file = directory.appendingPathComponent("buffer-\(i)")
+            try Data(doc.text.utf8).write(to: file)
+            entries.append(.init(path: rel, file: file.path))
+        }
+        guard !entries.isEmpty else { return nil }
+        let list = directory.appendingPathComponent("overlay")
+        try VersionCompare.overlayList(entries).write(to: list)
+        return list.path
     }
 }
 

@@ -96,19 +96,19 @@ public enum SubmissionPack {
             comments: int(o["comments"]), commentsRemoved: (o["comments_removed"] as? Bool) ?? false)
     }
 
-    /// Why nothing was packed: the command line's own message (`flashtex: …`
+    /// Why nothing was packed (or `command`'s failure): the command line's own message (`flashtex: …`
     /// that is no stage line or warning), else its last lines.
-    public static func message(stderr: Data, status: Int32) -> String {
+    public static func message(stderr: Data, status: Int32, command: String = "pack") -> String {
         let lines = String(decoding: stderr, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init)
         let errors = lines.compactMap { l -> String? in
-            guard l.hasPrefix("flashtex: "), !l.hasPrefix("flashtex: pack: "), !l.hasPrefix("flashtex: warning: ") else { return nil }
+            guard l.hasPrefix("flashtex: "), !l.hasPrefix("flashtex: \(command): "), !l.hasPrefix("flashtex: warning: ") else { return nil }
             let s = VersionCompare.display(String(l.dropFirst("flashtex: ".count)))
             return s.prefix(1).uppercased() + s.dropFirst()
         }
         if !errors.isEmpty { return errors.suffix(8).joined(separator: "\n") }
         let tail = lines.map(VersionCompare.display).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.suffix(5)
         if !tail.isEmpty { return tail.joined(separator: "\n") }
-        return "flashtex pack stopped (exit status \(status))."
+        return "flashtex \(command) stopped (exit status \(status))."
     }
 
     /// What a run is doing, from a `--progress` line; nil for another line.
