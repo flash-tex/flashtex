@@ -66,6 +66,24 @@ TYPST_NOTICE_SHA256 = "1778244777547c281b6f5fa9fc0c18ab21f8d4491c803f64e09046800
 FORBIDDEN_PACKAGES = {"flashtex-engine"}
 
 
+# Folders of a crate that nothing is compiled from.
+NOT_BUILT = {"tests", "test", "examples", "benches", "fuzz", "target", ".github"}
+
+
+def inner_licences(d):
+    """Licences of what a crate embeds (fonts, character maps, profiles), kept
+    beside it in a folder: hayro-interpret's assets/LICENSE_FOXIT, say. The
+    crate's own licence expression does not speak of them."""
+    out = []
+    for here, dirs, files in os.walk(d):
+        dirs[:] = sorted(x for x in dirs if x not in NOT_BUILT)
+        if here != d:
+            out += [os.path.relpath(os.path.join(here, f), d).replace(os.sep, "/")
+                    for f in sorted(files)
+                    if re.search(r"LICEN[CS]E|COPYING|NOTICE", f, re.I) and not f.endswith((".rs", ".py", ".sh"))]
+    return out
+
+
 def spdx_alternatives(expr):
     """The sets of licences that satisfy `expr` (OR of ANDs). `/` is the
     legacy spelling of OR; `WITH` binds to its licence."""
@@ -116,14 +134,14 @@ def choose(expr):
     return min(alts, key=lambda a: max(PREFER.index(l) for l in a))
 
 
-def graph():
+def graph(manifest=os.path.join(HOST, "Cargo.toml"), name="flashtex-typst-host"):
     out = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--locked", "--manifest-path", os.path.join(HOST, "Cargo.toml")],
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--manifest-path", manifest],
         check=True, capture_output=True, text=True).stdout
     meta = json.loads(out)
     pkgs = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-    root = next(i for i in meta["workspace_members"] if pkgs[i]["name"] == "flashtex-typst-host")
+    root = next(i for i in meta["workspace_members"] if pkgs[i]["name"] == name)
     seen, stack = {root}, [root]
     while stack:
         cur = stack.pop()
@@ -185,6 +203,8 @@ def main(argv):
             for l in chosen:
                 if STANDARD_TEXT[l]:
                     texts.append((l, open(os.path.join(HERE, STANDARD_TEXT[l]), encoding="utf-8").read()))
+        for f in inner_licences(d):
+            texts.append((f, open(os.path.join(d, f), encoding="utf-8", errors="replace").read()))
         for f in files:
             if NOTICE_FILE.match(f):
                 notices.append(("%s %s (%s)" % (name, ver, f), open(os.path.join(d, f), encoding="utf-8").read()))

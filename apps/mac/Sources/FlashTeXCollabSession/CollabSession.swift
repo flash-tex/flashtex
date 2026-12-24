@@ -203,6 +203,59 @@ public final class CollabSession {
         return id
     }
 
+    // MARK: Figures (collab-v1 §7.7)
+
+    /// Live figures as the file map announces them: id, materialised path
+    /// and blob (the host's manifest, as every participant holds it).
+    public var blobFiles: [(file: FileID, path: String, blob: BlobRef)] {
+        project.files.files.compactMap { e in e.kind == .blob ? e.blob.map { (e.file, e.path, $0) } : nil }
+    }
+
+    /// The hub's own figure entries, by the path it published them at.
+    private var blobIDs: [String: FileID] = [:]
+    private var blobRefs: [FileID: BlobRef] = [:]
+    private var blobLive: Set<FileID> = []
+
+    /// The hub announces exactly `figures` (path → blob): a new path is a
+    /// blob create plus its `set_blob`, a changed figure a `set_blob`, a
+    /// path no longer listed a `set_deleted` (a path listed again later
+    /// reuses its entry). Broadcast with the next flush. Returns the paths
+    /// the file map refused (its local cap, §2.4a); nothing else changes
+    /// for them.
+    @discardableResult
+    public func publishBlobs(_ figures: [(path: String, blob: BlobRef)]) throws -> [String] {
+        guard role == .hub else { throw ShareError.notHub }
+        var refused: [String] = []
+        var keep = Set<FileID>()
+        for (path, blob) in figures {
+            do {
+                if let id = blobIDs[path] {
+                    if !blobLive.contains(id) { enqueue(try project.fileOp { try $0.setDeleted(id, false) }) }
+                    if blobRefs[id] != blob { enqueue(try project.fileOp { try $0.setBlob(id, blob) }) }
+                    blobRefs[id] = blob
+                    blobLive.insert(id)
+                    keep.insert(id)
+                } else {
+                    let id = FileID.random()
+                    let create = try project.fileOp { try $0.create(id, kind: .blob, path: path) }
+                    enqueue(create)
+                    blobIDs[path] = id
+                    blobLive.insert(id)
+                    keep.insert(id)
+                    enqueue(try project.fileOp { try $0.setBlob(id, blob) })
+                    blobRefs[id] = blob
+                }
+            } catch {
+                refused.append(path)
+            }
+        }
+        for id in blobLive.subtracting(keep).sorted() {
+            enqueue(try project.fileOp { try $0.setDeleted(id, true) })
+            blobLive.remove(id)
+        }
+        return refused
+    }
+
     public func binding(for file: FileID) -> CollabTextBinding? {
         if let b = bindings[file] { return b }
         guard let doc = project.text(file) else { return nil }

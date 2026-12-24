@@ -95,6 +95,9 @@ pub struct FaceData {
     /// The `name` table's family (empty if none).
     pub family: String,
     pub memo: Mutex<super::pdf::FaceMemo>,
+    /// Its vertical metrics, read the first time a vertical font asks
+    /// ([`FaceData::vmetrics`]).
+    vmetrics: std::sync::OnceLock<Arc<super::vmetrics::VMetrics>>,
 }
 
 impl FaceData {
@@ -109,7 +112,31 @@ impl FaceData {
             advances: Arc::new(advances),
             family: family_name(program, index).unwrap_or_default(),
             memo: Mutex::default(),
+            vmetrics: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The vertical metrics of face `index` of `program` (this face's),
+    /// read once.
+    pub fn vmetrics(&self, program: &[u8], index: u32) -> Arc<super::vmetrics::VMetrics> {
+        self.vmetrics
+            .get_or_init(|| {
+                let (upm, cff) = match &self.font {
+                    Ok(f) => (
+                        f.units_per_em,
+                        f.outlines == flashtex_pdf::truetype::Outlines::Cff,
+                    ),
+                    Err(_) => (1000, true),
+                };
+                Arc::new(super::vmetrics::VMetrics::read(
+                    program,
+                    index,
+                    upm,
+                    &self.advances,
+                    cff,
+                ))
+            })
+            .clone()
     }
 }
 
@@ -323,7 +350,11 @@ pub struct Loaded {
     pub upm: u16,
     pub ascent: i16,
     pub descent: i16,
+    /// Each glyph's advance: along the line (`vmtx`'s, when it has one,
+    /// for a vertical font: `dvi_locate_native_font`).
     pub advances: Arc<Vec<u16>>,
+    /// A vertical native font: its face's vertical metrics.
+    pub vmetrics: Option<Arc<super::vmetrics::VMetrics>>,
 }
 
 impl Loaded {
@@ -494,6 +525,17 @@ pub struct Fonts {
     /// and its name's number.
     dev_variant: HashMap<u32, u16>,
     variants: Vec<(u16, u32)>,
+    /// The PDF fonts (resources or [`VARIANT`]s) of a vertical font map
+    /// key: Type 0 fonts with `/Identity-V` (`pdf_font_open_type0`'s
+    /// `wmode`).
+    vertical: HashSet<u16>,
+    /// The [`VARIANT`]s that are a CFF resource's Type 0 font of its other
+    /// writing mode: they share the resource's CIDFont (found again by
+    /// `pdf_font_cidfont_lookup_cache`), each a Type 0 font of its own.
+    shares_cid: HashSet<u16>,
+    /// The resources whose CIDFont a vertical Type 0 font was opened on
+    /// (`cid.need_vmetrics`): it has `/DW2` and `/W2`.
+    need_vmetrics: HashSet<u16>,
 }
 
 /// dvi.c's `VF_NESTING_MAX`: how deep a virtual font's character may be
@@ -631,10 +673,11 @@ impl Fonts {
         // `dvi_locate_native_font`'s font map key, or the TFM's name (a
         // PK font's at its size: `pdf_dev_locate_font` looks a bitmap font
         // up again at another size)
+        let vertical = matches!(&l.def, FontDef::Native(n) if n.flags & XDV_FLAG_VERTICAL != 0);
         let (ident, composite) = match &l.def {
             FontDef::Native(n) => {
                 let mut id = n.path.clone();
-                let v = n.flags & XDV_FLAG_VERTICAL != 0;
+                let v = vertical;
                 id.extend_from_slice(
                     format!(
                         "/{}/{}/{}/{}/{}",
@@ -675,11 +718,34 @@ impl Fonts {
         if !self.dpx_idents.insert(ident) {
             return;
         }
+        if vertical {
+            self.need_vmetrics.insert(res);
+        }
         if cff {
             // A CFF font differing in `extend`, `slant` or `embolden`:
             // `pdf_font_cidfont_lookup_cache` finds its CIDFont (it only
-            // tells TrueType ones apart), so the Type 0 font is an alias
-            // (one place, the first's name).
+            // tells TrueType ones apart), and `pdf_font_load_font` the
+            // Type 0 font of that CIDFont in the same writing mode, so the
+            // Type 0 font is an alias (one place, the first's name). In the
+            // other mode there is none yet: a new Type 0 font (one place,
+            // its own name) of the same CIDFont.
+            match self.mode_font(res, vertical) {
+                Some(id) => {
+                    if id != res {
+                        self.dev_variant.insert(dev, id);
+                    }
+                }
+                None if self.variants.len() < VARIANT as usize => {
+                    let id = VARIANT | self.variants.len() as u16;
+                    self.variants.push((res, self.dpx_count));
+                    self.dev_variant.insert(dev, id);
+                    self.shares_cid.insert(id);
+                    if vertical {
+                        self.vertical.insert(id);
+                    }
+                }
+                None => {}
+            }
             self.dpx_count += 1;
         } else if composite {
             // A new CIDFont and its Type 0 font. A TrueType font differing
@@ -693,8 +759,14 @@ impl Fonts {
                 let id = VARIANT | self.variants.len() as u16;
                 self.variants.push((res, self.dpx_count + 1));
                 self.dev_variant.insert(dev, id);
+                if vertical {
+                    self.vertical.insert(id);
+                }
             } else {
                 self.names.insert(res, self.dpx_count + 1);
+                if vertical {
+                    self.vertical.insert(res);
+                }
             }
             self.dpx_count += 2;
         } else if self.names.contains_key(&res) {
@@ -763,6 +835,43 @@ impl Fonts {
             return v;
         }
         self.pdf_alias.get(&res).copied().unwrap_or(res)
+    }
+
+    /// CFF resource `res`'s Type 0 font in writing mode `vertical`, if one
+    /// is open: the resource's own, or a [`VARIANT`] sharing its CIDFont.
+    fn mode_font(&self, res: u16, vertical: bool) -> Option<u16> {
+        if self.vertical.contains(&res) == vertical {
+            return Some(res);
+        }
+        (0..self.variants.len() as u16)
+            .map(|i| VARIANT | i)
+            .find(|id| {
+                self.shares_cid.contains(id)
+                    && self.variants[(id & !VARIANT) as usize].0 == res
+                    && self.vertical.contains(id) == vertical
+            })
+    }
+
+    /// PDF font `id` is a vertical font's (`/Identity-V`).
+    pub fn is_vertical(&self, id: u16) -> bool {
+        self.vertical.contains(&id)
+    }
+
+    /// The PDF font whose CIDFont PDF font `id` draws with: another's for
+    /// a CFF font's Type 0 font of its second writing mode (the
+    /// resource's), else its own.
+    pub fn cid_owner(&self, id: u16) -> u16 {
+        if self.shares_cid.contains(&id) {
+            self.pdf_base(id)
+        } else {
+            id
+        }
+    }
+
+    /// A vertical Type 0 font was opened on resource `res`'s CIDFont
+    /// (`cid.need_vmetrics`): the CIDFont has vertical metrics.
+    pub fn needs_vmetrics(&self, res: u16) -> bool {
+        self.need_vmetrics.contains(&res)
     }
 
     /// The resource whose program and kind PDF font `id` has.
@@ -855,6 +964,7 @@ impl Fonts {
             ascent: 0,
             descent: 0,
             advances: Arc::new(Vec::new()),
+            vmetrics: None,
         }
     }
 
@@ -937,7 +1047,11 @@ impl Fonts {
         };
         let cff = font.outlines == flashtex_pdf::truetype::Outlines::Cff;
         let upm = font.units_per_em;
-        let advances = data.advances.clone();
+        let mut advances = data.advances.clone();
+        let vmetrics = (n.flags & XDV_FLAG_VERTICAL != 0).then(|| data.vmetrics(&program, n.index));
+        if let Some(a) = vmetrics.as_ref().and_then(|v| v.dvi_advances()) {
+            advances = Arc::new(a);
+        }
         let key = flashtex_display_list::resource::opentype_font_key(&sha, n.index, &[]);
         let family = data.family.clone();
         let info = Json::Obj(vec![
@@ -983,6 +1097,7 @@ impl Fonts {
             ascent: font.ascender,
             descent: font.descender,
             advances,
+            vmetrics,
         }
     }
 
@@ -1062,6 +1177,7 @@ impl Fonts {
                     ascent: 0,
                     descent: 0,
                     advances: Arc::new(Vec::new()),
+                    vmetrics: None,
                 },
                 // pdf_font_findresource's last resort for a font with no
                 // map entry: its PK bitmaps (pdffont.c)
@@ -1140,6 +1256,7 @@ impl Fonts {
             ascent: 0,
             descent: 0,
             advances: Arc::new(Vec::new()),
+            vmetrics: None,
         });
         // "TFM must exist here."
         let loaded = match self.tfm_file(&d.name) {
@@ -1294,6 +1411,7 @@ impl Fonts {
             ascent: 0,
             descent: 0,
             advances: Arc::new(Vec::new()),
+            vmetrics: None,
         }
     }
 }
@@ -1413,6 +1531,7 @@ impl Fonts {
             ascent: 0,
             descent: 0,
             advances: Arc::new(Vec::new()),
+            vmetrics: None,
         }
     }
 
@@ -1497,6 +1616,7 @@ impl Fonts {
             ascent: 0,
             descent: 0,
             advances: Arc::new(Vec::new()),
+            vmetrics: None,
         }
     }
 
@@ -1611,6 +1731,7 @@ impl Fonts {
             ascent: 0,
             descent: 0,
             advances: Arc::new(Vec::new()),
+            vmetrics: None,
         }
     }
 }

@@ -2116,6 +2116,39 @@ fn an_export_leaves_the_next_keystroke_incremental() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A main file with a space in its name, as a person names one: its
+/// passes' files and PDF are `my paper.*` (they were `"my paper".*`, so the
+/// host reported a PDF that was not there), in a compile and an export.
+#[test]
+fn a_main_file_with_a_space_in_its_name() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("space");
+    let doc = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\n\
+               \\tableofcontents\\section{One}\\label{o}See \\ref{o}.\n\\end{document}\n";
+    let (proj, _) = project(&dir, doc);
+    std::fs::rename(proj.join("main.tex"), proj.join("my paper.tex")).unwrap();
+    let out = dir.join("the output");
+    let h = start_with(&dir, &[], &dir.join("host.err"));
+    let mut c = Client::connect(&h.sock).unwrap();
+    for (id, export) in [(1, false), (2, false), (3, true)] {
+        let mut r = request(id, &proj, &out.to_string_lossy());
+        r.main = "my paper.tex".into();
+        r.export = export;
+        c.compile(&r).unwrap();
+        let (_, done) = events(&mut c, id);
+        assert_eq!(done.str_field("status"), Some("ok"), "{done}");
+        if export {
+            let pdf = PathBuf::from(done.str_field("pdf").unwrap_or_default());
+            assert_eq!(pdf.file_name().unwrap(), "my paper.pdf", "{done}");
+            assert!(pdf.is_file(), "{done}");
+        }
+    }
+    assert!(out.join("my paper.toc").is_file());
+}
+
 /// An export of a document whose output directory is the project itself
 /// runs in place, as the Classic host's (#2700: a copy of the output
 /// directory would copy the project): DONE's `pdf` and `log` are the

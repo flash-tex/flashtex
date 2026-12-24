@@ -4,7 +4,10 @@
 //! flashtex build [<main.tex>|<dir>] [-o out.pdf] [--no-tools] [--host PATH] [--mode classic|unicode]
 //! flashtex check [<main.tex>|<dir>] [--json] [--no-tools] [--host PATH]
 //! flashtex watch [<main.tex>|<dir>] [-o out.pdf] [--interval MS] [--no-tools] [--host PATH]
-//! flashtex licenses
+//! flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH]
+//! flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH]
+//! flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]...
+//! flashtex licenses [--third-party]
 //! flashtex --version
 //! ```
 //!
@@ -17,6 +20,7 @@
 //! - `licenses` prints the licences and the GPL source offer (`licenses.rs`):
 //!   this program is MIT; the engine hosts it runs are GPL-2.0-or-later, and
 //!   their source is public in the repository, as the app's About panel says.
+//!   `--third-party` prints the licences of the crates this program links.
 //! - `--version` prints `flashtex <version> (<revision>)` (`build.rs`).
 //!
 //! - `build` compiles as latexmk would: a resident compile that runs
@@ -54,7 +58,10 @@
 
 mod diff;
 mod licenses;
+mod lsp;
 mod mode;
+mod pack;
+mod preview;
 mod progress;
 
 use flashtex_display_list::client::{Client, CompileRequest, Event};
@@ -68,7 +75,7 @@ use std::time::{Duration, Instant, SystemTime};
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().cloned() else {
-        return usage("a command: build, check, watch or diff");
+        return usage("a command: build, check, watch, preview, diff or pack");
     };
     if matches!(cmd.as_str(), "-h" | "--help" | "help") {
         println!("{USAGE}");
@@ -79,13 +86,32 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if matches!(cmd.as_str(), "licenses" | "--licenses" | "--source-offer") {
-        print!("{}", licenses::text());
+        match args.get(1).map(String::as_str) {
+            None => print!("{}", licenses::text()),
+            Some("--third-party") => print!("{}", licenses::THIRD_PARTY),
+            Some(other) => return usage(&format!("licenses: unknown argument {other:?}")),
+        }
         return ExitCode::SUCCESS;
     }
     if cmd == "diff" {
         leftovers::on_signal_clean_up();
         leftovers::sweep();
         return diff::run(&args[1..]);
+    }
+    if cmd == "pack" {
+        leftovers::on_signal_clean_up();
+        leftovers::sweep();
+        return pack::run(&args[1..]);
+    }
+    if cmd == "lsp" {
+        leftovers::on_signal_clean_up();
+        leftovers::sweep();
+        return lsp::run(&args[1..]);
+    }
+    if cmd == "preview" {
+        leftovers::on_signal_clean_up();
+        leftovers::sweep();
+        return preview::run(&args[1..]);
     }
     let opts = match Opts::parse(&args[1..]) {
         Ok(o) => o,
@@ -100,8 +126,8 @@ fn main() -> ExitCode {
         "watch" => watch(&opts, &p),
         other => {
             return usage(&format!(
-                "unknown command {other:?} (use build, check, watch, diff or licenses)"
-            ))
+            "unknown command {other:?} (use build, check, watch, preview, lsp, diff, pack or licenses)"
+        ))
         }
     };
     match result {
@@ -114,7 +140,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex licenses   (the licences and the GPL source offer)\n       flashtex --version";
+const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH] [--mode classic|unicode]   (a language server, for editors)\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex licenses [--third-party]   (the licences and the GPL source offer)\n       flashtex --version";
 
 fn usage(why: &str) -> ExitCode {
     eprintln!("flashtex: {why}\n{USAGE}");
@@ -122,7 +148,7 @@ fn usage(why: &str) -> ExitCode {
 }
 
 /// The parsed options.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Opts {
     target: Option<PathBuf>,
     out: Option<PathBuf>,
@@ -879,15 +905,27 @@ struct Session {
     project: Project,
     /// The mode, and so the host and the format.
     mode: mode::Resolved,
+    // Before the connection and the work directory: fields are dropped in
+    // this order, and a host that sees its connection close says so on
+    // stderr, if it is not stopped by then.
+    _host: Host,
     work: WorkDir,
     client: Client,
     next_id: i64,
-    // Last: the connection closes before the host is stopped.
-    _host: Host,
 }
 
 impl Session {
     fn open(o: &Opts, warm: bool, p: &Progress) -> Result<Session, String> {
+        Session::open_telling(o, warm, p, p.on())
+    }
+
+    /// `heartbeat`: the host says how far a compile is (`progress-v1`).
+    fn open_telling(
+        o: &Opts,
+        warm: bool,
+        p: &Progress,
+        heartbeat: bool,
+    ) -> Result<Session, String> {
         let project = match &o.project {
             Some(p) => p.clone(),
             None => Project::resolve(o.target.as_deref())?,
@@ -911,7 +949,7 @@ impl Session {
             let work = WorkDir::new()?;
             let exe = Host::locate(o.host.as_deref(), mode.mode)?;
             let mut host = Host::start(&exe, warm)?;
-            let client = host.connect(p.on())?;
+            let client = host.connect(heartbeat)?;
             Ok::<_, String>((work, host, client))
         })();
         let (work, host, client) = started.inspect_err(|_| {

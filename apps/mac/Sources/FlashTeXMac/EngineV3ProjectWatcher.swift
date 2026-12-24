@@ -19,19 +19,25 @@ final class EngineV3ProjectWatcher {
 
     private final class Box {
         let root: String
+        let flags: UInt32
         let onChange: ([String]) -> Void
-        init(root: String, onChange: @escaping ([String]) -> Void) { self.root = root; self.onChange = onChange }
+        init(root: String, flags: UInt32, onChange: @escaping ([String]) -> Void) {
+            self.root = root; self.flags = flags; self.onChange = onChange
+        }
     }
 
-    init?(root: URL, latency: TimeInterval = 0.2, onChange: @escaping ([String]) -> Void) {
+    /// `flags`: the events reported (`relevantFlags` by default;
+    /// `contentFlags` also reports files written in place).
+    init?(root: URL, latency: TimeInterval = 0.2, flags: UInt32 = EngineV3ProjectWatcher.relevantFlags,
+          onChange: @escaping ([String]) -> Void) {
         let path = root.standardizedFileURL.resolvingSymlinksInPath().path
-        box = Box(root: path, onChange: onChange)
+        box = Box(root: path, flags: flags, onChange: onChange)
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(box).toOpaque(),
                                            retain: nil, release: nil, copyDescription: nil)
-        let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents
+        let createFlags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents
                                              | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagWatchRoot)
         guard let s = FSEventStreamCreate(nil, Self.callback, &context, [path] as CFArray,
-                                          FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latency, flags) else { return nil }
+                                          FSEventStreamEventId(kFSEventStreamEventIdSinceNow), latency, createFlags) else { return nil }
         FSEventStreamSetDispatchQueue(s, .main)
         guard FSEventStreamStart(s) else {
             FSEventStreamInvalidate(s); FSEventStreamRelease(s)
@@ -55,6 +61,10 @@ final class EngineV3ProjectWatcher {
                                       | kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemXattrMod
                                       | kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged)
 
+    /// `relevantFlags` plus a file's content or metadata changing in place
+    /// (a figure re-exported over itself): Live Share's figure rescan.
+    static let contentFlags = relevantFlags | UInt32(kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemInodeMetaMod)
+
     /// Whether `path` (absolute, under `root`) is hidden: a component of it
     /// below the root starts with ".".
     static func isHidden(_ path: String, root: String) -> Bool {
@@ -67,7 +77,7 @@ final class EngineV3ProjectWatcher {
         let box = Unmanaged<Box>.fromOpaque(info).takeUnretainedValue()
         guard let list = unsafeBitCast(paths, to: NSArray.self) as? [String] else { return }
         var out: [String] = []
-        for i in 0 ..< count where flags[i] & relevantFlags != 0 {
+        for i in 0 ..< count where flags[i] & box.flags != 0 {
             let p = list[i]
             if isHidden(p, root: box.root) { continue }
             out.append(p)

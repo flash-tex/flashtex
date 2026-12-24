@@ -29,6 +29,80 @@ const LITERAL_ENVIRONMENTS: &[&str] = &[
     "filecontents*",
 ];
 
+/// Commands that refer to one label: LaTeX's, amsmath's, hyperref's, varioref's.
+const LABEL_REFERENCES: &[&str] = &[
+    "ref",
+    "eqref",
+    "pageref",
+    "autoref",
+    "Autoref",
+    "autopageref",
+    "nameref",
+    "Nameref",
+    "fullref",
+    "subref",
+    "vref",
+    "Vref",
+    "vpageref",
+    "titleref",
+];
+/// cleveref's, which take a list of labels.
+const LABEL_LISTS: &[&str] = &[
+    "cref",
+    "Cref",
+    "cpageref",
+    "Cpageref",
+    "labelcref",
+    "labelcpageref",
+    "namecref",
+    "nameCref",
+    "lcnamecref",
+    "namecrefs",
+    "nameCrefs",
+    "lcnamecrefs",
+];
+/// Commands that cite a list of keys: LaTeX's, natbib's, biblatex's.
+const CITATIONS: &[&str] = &[
+    "cite",
+    "Cite",
+    "nocite",
+    "citep",
+    "Citep",
+    "citet",
+    "Citet",
+    "citealt",
+    "Citealt",
+    "citealp",
+    "Citealp",
+    "citenum",
+    "citeauthor",
+    "Citeauthor",
+    "citefullauthor",
+    "Citefullauthor",
+    "citeyear",
+    "citeyearpar",
+    "citetitle",
+    "citedate",
+    "citeurl",
+    "parencite",
+    "Parencite",
+    "textcite",
+    "Textcite",
+    "autocite",
+    "Autocite",
+    "footcite",
+    "footcitetext",
+    "smartcite",
+    "Smartcite",
+    "supercite",
+    "fullcite",
+    "footfullcite",
+    "onlinecite",
+    "shortcite",
+    "citeA",
+    "shortciteA",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Category {
     Label,
@@ -1071,6 +1145,12 @@ fn scan(file: &str, revision: u64, source: &str) -> (Vec<Symbol>, Vec<Diagnostic
             "renewcommand",
             "providecommand",
             "DeclareRobustCommand",
+            "DeclareMathOperator",
+            "DeclarePairedDelimiter",
+            "NewDocumentCommand",
+            "RenewDocumentCommand",
+            "ProvideDocumentCommand",
+            "DeclareDocumentCommand",
             "def",
             "gdef",
             "edef",
@@ -1098,12 +1178,21 @@ fn scan(file: &str, revision: u64, source: &str) -> (Vec<Symbol>, Vec<Diagnostic
         }
         let kind = match name {
             "label" => Some(SymbolKind::LabelDefinition),
-            "ref" | "eqref" | "pageref" | "autoref" | "cref" | "Cref" | "nameref" => {
+            "hyperref" => {
+                // `\hyperref[label]{text}`; hyperref's other form names no label.
+                let at = trivia(source, cursor);
+                if let Some((start, end, after)) = group(source, at, b'[', b']') {
+                    let kind = SymbolKind::LabelReference;
+                    push_name(&mut symbols, file, revision, source, start, end, kind);
+                    cursor = after;
+                }
+                continue;
+            }
+            _ if LABEL_LISTS.contains(&name) || LABEL_REFERENCES.contains(&name) => {
                 Some(SymbolKind::LabelReference)
             }
             "bibitem" => Some(SymbolKind::CitationDefinition),
-            "cite" | "citep" | "citet" | "citeauthor" | "citeyear" | "parencite" | "textcite"
-            | "autocite" | "nocite" => Some(SymbolKind::CitationReference),
+            _ if CITATIONS.contains(&name) => Some(SymbolKind::CitationReference),
             _ => None,
         };
         if kind.is_none() && name != "begin" {
@@ -1145,7 +1234,7 @@ fn scan(file: &str, revision: u64, source: &str) -> (Vec<Symbol>, Vec<Diagnostic
         }
         let kind = kind.unwrap();
         let before = symbols.len();
-        if kind == SymbolKind::CitationReference || name == "cref" || name == "Cref" {
+        if kind == SymbolKind::CitationReference || LABEL_LISTS.contains(&name) {
             let mut offset = start;
             for item in source[start..end].split(',') {
                 if !(name == "nocite" && item.trim() == "*") {

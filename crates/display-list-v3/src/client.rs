@@ -117,6 +117,10 @@ pub struct CompileRequest {
     pub edits: Vec<Edit>,
     /// A one-shot export run (the compressed PDF as pdflatex writes it).
     pub export: bool,
+    /// Host capability `recorder`, with `export`: pdfTeX's `-recorder`, the
+    /// list of the files the run read and wrote, `JOBNAME.fls` beside the
+    /// log (`DONE.log`). Spec §6.3.
+    pub recorder: bool,
     /// 3.2: `"auto"` lets the host run bibtex, biber and makeindex when the
     /// document needs them, as latexmk would (a trusted project); `"off"`
     /// never; `None`: the host's default (`--external-tools`, off unless
@@ -157,6 +161,7 @@ impl CompileRequest {
             buffers: vec![],
             edits: vec![],
             export: false,
+            recorder: false,
             external_tools: None,
             includeonly: None,
             font_formats: vec![],
@@ -235,6 +240,9 @@ impl CompileRequest {
         }
         if self.export {
             kv.push(("export".into(), Json::Bool(true)));
+            if self.recorder {
+                kv.push(("recorder".into(), Json::Bool(true)));
+            }
         }
         Json::Obj(kv)
     }

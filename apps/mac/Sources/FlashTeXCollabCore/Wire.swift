@@ -184,7 +184,12 @@ public enum CollabControl {
     public struct ErrorMessage: Codable, Equatable, Sendable {
         public var code: String
         public var message: String
-        public init(code: String, message: String) { self.code = code; self.message = message }
+        /// The figure a `blob_unavailable` is about (collab-v1 §7.7); older
+        /// readers ignore the key.
+        public var sha256: String?
+        public init(code: String, message: String, sha256: String? = nil) {
+            self.code = code; self.message = message; self.sha256 = sha256
+        }
     }
 }
 

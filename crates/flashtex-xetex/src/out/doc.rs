@@ -306,6 +306,8 @@ pub struct DevGlyph {
     pub extend: f64,
     pub slant: f64,
     pub bold: f64,
+    /// A vertical font's (`wmode` 1).
+    pub vertical: bool,
     /// On a page (not in a form, at `\mag` 1000): the CTM relative to
     /// dvipdfmx's origin (the specials' and literal code's `cm`s), the
     /// positions being less `pdf:bcontent`'s origin (dvi.c's
@@ -314,6 +316,9 @@ pub struct DevGlyph {
     /// A special came since the glyph before (dvipdfmx ends the text
     /// object for every special, `dvi_do_special`'s `graphics_mode`).
     pub after_special: bool,
+    /// A DVI `pop` came, with dvipdfmx's text object ended, since the
+    /// glyph before (or the page began): `pdf_dev_set_dirmode(0)`.
+    pub angle_reset: bool,
 }
 
 /// A page or form as built.

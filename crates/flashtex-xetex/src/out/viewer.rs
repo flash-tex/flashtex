@@ -148,6 +148,13 @@ pub struct GlyphFont {
     /// display list into the font's resource (`font_matrix`, spec §5.1):
     /// the glyph matrix is the text rendering matrix without them.
     pub extend_slant: Option<(Fx, Fx)>,
+    /// A vertical font's glyph (`/Identity-V`, PDF 32000-1 §9.7.4.3): its
+    /// vertical displacement `w1y` and position vector (vx, vy), in
+    /// thousandths of text space at size 1 (its `/W2` entry, or `/DW2`
+    /// and half its `/W` width). It is drawn with its horizontal origin at
+    /// the text position less v, and moves the text position down by
+    /// `w1y` (and a `TJ` number down, not along the line).
+    pub vertical: Option<[Fx; 3]>,
 }
 
 #[derive(Clone, Debug)]
@@ -211,6 +218,9 @@ struct Reader<'a, W: FnMut(&Mark) -> GlyphFont> {
     path: Vec<Seg>,
     /// The last glyph matrix: its key and value.
     lin: Option<([Fx; 6], [f64; 4])>,
+    /// The font shown last is a vertical one (until the next `Tf`): a `TJ`
+    /// number then moves down.
+    vmode: bool,
     seen: Seen,
 }
 
@@ -243,6 +253,7 @@ pub fn read(s: &[u8], marks: &[Mark], ctm: Mat, width: impl FnMut(&Mark) -> Glyp
         tlm_f: F6_IDENTITY,
         path: Vec::new(),
         lin: None,
+        vmode: false,
         seen: Seen::default(),
     };
     r.run();
@@ -319,6 +330,7 @@ impl<W: FnMut(&Mark) -> GlyphFont> Reader<'_, W> {
                 if let Some([v]) = Self::nums::<1>(ops) {
                     self.gs.fs = v;
                 }
+                self.vmode = false;
             }
             b"Td" | b"TD" => {
                 if let Some([tx, ty]) = Self::nums::<2>(ops) {
@@ -372,7 +384,11 @@ impl<W: FnMut(&Mark) -> GlyphFont> Reader<'_, W> {
                             Operand::Num(n) => {
                                 let tx = fs.times(n).mul_div(-1, 1000);
                                 let tx_f = -n.to_f64() / 1000.0 * fs_f;
-                                self.advance(tx, tx_f, tz_f);
+                                if self.vmode {
+                                    self.advance_v(tx, tx_f);
+                                } else {
+                                    self.advance(tx, tx_f, tz_f);
+                                }
                             }
                             _ => {}
                         }
@@ -470,6 +486,14 @@ impl<W: FnMut(&Mark) -> GlyphFont> Reader<'_, W> {
         }
     }
 
+    /// `Tm = [1 0 0 1 0 ty] × Tm`: a vertical font's displacement.
+    fn advance_v(&mut self, ty: Fx, ty_f: f64) {
+        self.tm_f = f6_translate(&self.tm_f, 0.0, ty_f);
+        let [_, _, c, d, e, f] = self.tm.0;
+        self.tm.0[4] = e + ty.times(c);
+        self.tm.0[5] = f + ty.times(d);
+    }
+
     /// The string at `a..b` shown: the glyphs the writer marked in it.
     fn show(&mut self, a: usize, b: usize) {
         let gs = self.gs.clone();
@@ -481,12 +505,35 @@ impl<W: FnMut(&Mark) -> GlyphFont> Reader<'_, W> {
             gs.tz.viewer_f64(),
         );
         while let Some(m) = self.next_mark(a, b, MarkKind::Glyph) {
-            // the origin, as the viewer computes it
-            let trm_f = f6_then(&self.tm_f, &gs.ctm_f);
-            let origin = [ts_f * trm_f[2] + trm_f[4], ts_f * trm_f[3] + trm_f[5]];
-            let trm = self.tm.then(&gs.ctm);
-            let exact = trm.apply(Fx::ZERO, gs.ts);
             let font = (self.width)(&m);
+            self.vmode = font.vertical.is_some();
+            // the origin, as the viewer computes it: a vertical glyph's
+            // horizontal one, less its position vector
+            let trm_f = f6_then(&self.tm_f, &gs.ctm_f);
+            let trm = self.tm.then(&gs.ctm);
+            let (origin, exact) = match font.vertical {
+                None => (
+                    [ts_f * trm_f[2] + trm_f[4], ts_f * trm_f[3] + trm_f[5]],
+                    trm.apply(Fx::ZERO, gs.ts),
+                ),
+                Some([_, vx, vy]) => {
+                    // (v in glyph space: its x scaled by Th, as w0 is)
+                    let mut u = fs.times(vx).mul_div(-1, 1000);
+                    if gs.tz != Fx::from_int(100) {
+                        u = u.times(gs.tz).mul_div(1, 100);
+                    }
+                    let w = fs.times(vy).mul_div(-1, 1000);
+                    let u_f = -vx.to_f64() / 1000.0 * fs_f * tz_f / 100.0;
+                    let w_f = ts_f - vy.to_f64() / 1000.0 * fs_f;
+                    (
+                        [
+                            u_f * trm_f[0] + w_f * trm_f[2] + trm_f[4],
+                            u_f * trm_f[1] + w_f * trm_f[3] + trm_f[5],
+                        ],
+                        trm.apply(u, gs.ts + w),
+                    )
+                }
+            };
             // the glyph matrix, exact: without a map entry's extend and
             // slant where the text matrix is them
             let es = font.extend_slant;
@@ -547,6 +594,13 @@ impl<W: FnMut(&Mark) -> GlyphFont> Reader<'_, W> {
                 matrix,
                 line_width,
             });
+            if let Some([w1y, _, _]) = font.vertical {
+                // the displacement: w1y·Tfs + Tc (no Tw: two-byte codes)
+                let ty = fs.times(w1y).mul_div(1, 1000) + gs.tc;
+                let ty_f = w1y.to_f64() / 1000.0 * fs_f + tc_f;
+                self.advance_v(ty, ty_f);
+                continue;
+            }
             // the advance: (w0·Tfs + Tc [+ Tw]) · Th
             let (w, space) = font.width.unwrap_or((Fx::ZERO, false));
             let w_f = w.to_f64() / 1000.0 * fs_f;
@@ -744,6 +798,7 @@ mod tests {
         let seen = read(s, &marks, Mat::IDENTITY, |m| GlyphFont {
             width: Some((Fx::from_int(if m.code == 0x52 { 500 } else { 250 }), false)),
             extend_slant: None,
+            vertical: None,
         });
         assert_eq!(seen.glyphs.len(), 3);
         let x0 = 72.0 + 61.768;

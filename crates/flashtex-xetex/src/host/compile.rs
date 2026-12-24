@@ -56,6 +56,8 @@ pub struct Job {
     pub have_fonts: HashSet<[u8; 32]>,
     pub font_formats: HashSet<String>,
     pub export: bool,
+    /// An export's `-recorder`: JOBNAME.fls beside the log.
+    pub recorder: bool,
     pub external_tools: Option<String>,
     pub buffers: Vec<(String, String)>,
     pub edits: Vec<(String, u64, u64, String)>,
@@ -164,6 +166,7 @@ impl Job {
                 .collect(),
             font_formats: strs("font_formats").into_iter().collect(),
             export: j.get("export").and_then(Json::as_bool).unwrap_or(false),
+            recorder: j.get("recorder").and_then(Json::as_bool).unwrap_or(false),
             external_tools: j.str_field("external_tools").map(String::from),
             buffers,
             edits,
@@ -225,6 +228,9 @@ impl Job {
             "-interaction=nonstopmode".into(),
             "-file-line-error".into(),
         ];
+        if self.export && self.recorder {
+            a.push("-recorder".into());
+        }
         if self.halt_on_error {
             a.push("-halt-on-error".into());
         }
@@ -1452,6 +1458,16 @@ Overfull \\hbox (1.0pt too wide) in paragraph at lines 3--4
                 "main.tex"
             ]
         );
+        // `recorder` is an export's alone
+        for (export, asked, flag) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let mut job = job.clone();
+            (job.export, job.recorder) = (export, asked);
+            assert_eq!(job.argv().contains(&"-recorder".to_string()), flag);
+        }
         let bad = Json::parse(r#"{"id": 1, "root": "/p", "main": "../x.tex"}"#).unwrap();
         assert!(Job::parse(&bad, Path::new("/t")).is_err());
     }

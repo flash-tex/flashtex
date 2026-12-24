@@ -12,7 +12,7 @@
 //!   `-dirty` when the tree has local changes; `unknown` when neither is
 //!   available.
 //!
-//! Never fails the build. (The same scheme as the old engine's CLI,
+//! None of these fails the build. (The same scheme as the old engine's CLI,
 //! crates/flashtex-cli, which this program replaced in retirement stage S7.)
 
 use std::process::Command;
@@ -31,7 +31,51 @@ fn git(args: &[&str]) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+/// The words `flashtex lsp` completes: the app's vocabulary (measured with
+/// the engine: apps/mac/supported-latex), a line each. Without the file
+/// (the crate alone) there are none.
+fn vocabulary() -> String {
+    use flashtex_display_list::json::Json;
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../apps/mac/supported-latex/supported-latex.json"
+    );
+    println!("cargo:rerun-if-changed={file}");
+    let Ok(text) = std::fs::read_to_string(file) else {
+        println!("cargo:warning=no {file}: flashtex lsp completes no commands of LaTeX's");
+        return String::new();
+    };
+    let j = Json::parse(&text).unwrap_or(Json::Null);
+    let mut out = String::new();
+    for (list, kind) in [("commands", "c"), ("environments", "e"), ("packages", "p")] {
+        for w in j.get(list).and_then(Json::as_array).unwrap_or_default() {
+            let field = |k| w.str_field(k).unwrap_or("");
+            let rare = w.get("annotated") == Some(&Json::Bool(false));
+            let math = if field("mode") == "math" { "m" } else { "" };
+            let last = if rare { "r" } else { "" };
+            let line = [
+                kind,
+                field("name"),
+                field("arguments"),
+                field("glyph"),
+                field("source"),
+                math,
+                last,
+            ];
+            if line.iter().any(|f| f.contains(['\t', '\n'])) || line[1].contains('@') {
+                continue;
+            }
+            out.push_str(&line.join("\t"));
+            out.push('\n');
+        }
+    }
+    out
+}
+
 fn main() {
+    let out = std::env::var_os("OUT_DIR").expect("cargo names it");
+    std::fs::write(std::path::Path::new(&out).join("words.tsv"), vocabulary())
+        .expect("the vocabulary is written");
     println!("cargo:rerun-if-env-changed=FLASHTEX_VERSION");
     let released = std::env::var("FLASHTEX_VERSION")
         .ok()

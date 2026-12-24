@@ -1,0 +1,538 @@
+//! `flashtex lsp` end to end: an editor's messages to it, through a built
+//! `flashtex-host` and the user's TeX Live (skipped when either is missing,
+//! as tests/cli.rs does).
+
+use flashtex_display_list::json::{obj, s, Json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+
+fn bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_flashtex"))
+}
+
+fn host() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("FLASHTEX_HOST") {
+        return Some(PathBuf::from(p)).filter(|p| p.is_file());
+    }
+    let target = bin().parent()?.parent()?.to_path_buf();
+    let name = format!("flashtex-host{}", std::env::consts::EXE_SUFFIX);
+    Some(target.join("release").join(name)).filter(|p| p.is_file())
+}
+
+fn pdflatex() -> bool {
+    let mut dirs: Vec<PathBuf> =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    dirs.push("/Library/TeX/texbin".into());
+    dirs.iter().any(|d| d.join("pdflatex").is_file())
+}
+
+/// The host, when it and TeX Live are both there; else the test says it
+/// skipped (or fails, under `FLASHTEX_REQUIRE_TEXLIVE=1`, as tests/cli.rs).
+fn ready() -> Option<PathBuf> {
+    match host().filter(|_| pdflatex()) {
+        Some(h) => Some(h),
+        None if std::env::var_os("FLASHTEX_REQUIRE_TEXLIVE").is_some_and(|v| v == "1") => {
+            panic!("no flashtex-host or no TeX Live, and FLASHTEX_REQUIRE_TEXLIVE=1 says this run must have both")
+        }
+        None => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "SKIPPED {}: no flashtex-host or no TeX Live (build it: cargo build --release -p flashtex-engine --bin flashtex-host)",
+                std::thread::current().name().unwrap_or("?")
+            );
+            None
+        }
+    }
+}
+
+/// An editor with a project open.
+struct Editor {
+    dir: PathBuf,
+    child: Child,
+    to: Option<ChildStdin>,
+    from: Receiver<Json>,
+    count: i64,
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn read(from: &mut impl BufRead) -> Option<Json> {
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if from.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        match line.trim_end().split_once(": ") {
+            Some(("Content-Length", n)) => length = n.parse().ok()?,
+            None if line == "\r\n" => break,
+            _ => {}
+        }
+    }
+    let mut body = vec![0; length];
+    from.read_exact(&mut body).ok()?;
+    Some(Json::parse(std::str::from_utf8(&body).ok()?).expect("a message is JSON"))
+}
+
+fn json(text: &str) -> Json {
+    Json::parse(text).expect(text)
+}
+
+impl Editor {
+    /// With `files` in `doc/` (and next to it, for a name with `../`).
+    fn start(name: &str, host: Option<&Path>, files: &[(&str, &str)]) -> Editor {
+        let dir =
+            std::env::temp_dir().join(format!("flashtex-lsp-e2e-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("doc")).unwrap();
+        // (macOS: /var is a link)
+        let dir = std::fs::canonicalize(dir).unwrap();
+        for (f, t) in files {
+            let f = dir.join("doc").join(f);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, t).unwrap();
+        }
+        let formats = std::env::temp_dir().join("flashtex-build-e2e-formats");
+        let mut run = Command::new(bin());
+        run.env("FLASHTEX_FORMAT_CACHE_DIR", formats).arg("lsp");
+        if let Some(h) = host {
+            run.arg("--host").arg(h);
+        }
+        let run = run.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+        let mut child = run.unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let (told, from) = channel();
+        std::thread::spawn(move || {
+            while let Some(m) = read(&mut out) {
+                if told.send(m).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut e = Editor {
+            to: child.stdin.take(),
+            dir,
+            child,
+            from,
+            count: 0,
+        };
+        let root = e.uri("");
+        let root = root.trim_end_matches('/');
+        let can = e.ask(
+            "initialize",
+            json(&format!(
+                r#"{{"processId":null,"rootUri":"{root}","capabilities":{{"textDocument":{{"completion":{{"completionItem":{{"snippetSupport":true}}}},"documentSymbol":{{"hierarchicalDocumentSymbolSupport":true}}}},"window":{{"showDocument":{{"support":true}}}}}}}}"#
+            )),
+        );
+        assert!(can.get("capabilities").is_some());
+        e
+    }
+
+    fn uri(&self, file: &str) -> String {
+        let p = self.dir.join("doc").join(file);
+        let p = p.to_string_lossy().replace('\\', "/");
+        format!("file:///{}", p.trim_start_matches('/'))
+    }
+
+    fn send(&mut self, m: Json) {
+        let m = m.to_string();
+        let to = self.to.as_mut().unwrap();
+        write!(to, "Content-Length: {}\r\n\r\n{m}", m.len()).unwrap();
+        to.flush().unwrap();
+    }
+
+    fn tell(&mut self, method: &str, params: Json) {
+        self.send(obj([
+            ("jsonrpc", s("2.0")),
+            ("method", s(method)),
+            ("params", params),
+        ]));
+    }
+
+    fn next(&self, what: &str) -> Json {
+        self.from
+            .recv_timeout(Duration::from_secs(120))
+            .unwrap_or_else(|e| panic!("{what}: {e}"))
+    }
+
+    /// The whole answer to a request.
+    fn asked(&mut self, method: &str, params: Json) -> Json {
+        self.count += 1;
+        let id = self.count;
+        self.send(obj([
+            ("jsonrpc", s("2.0")),
+            ("id", Json::Int(id)),
+            ("method", s(method)),
+            ("params", params),
+        ]));
+        loop {
+            let m = self.next(method);
+            if m.get("method").is_none() && m.int_field("id") == Some(id) {
+                return m;
+            }
+        }
+    }
+
+    fn ask(&mut self, method: &str, params: Json) -> Json {
+        let m = self.asked(method, params);
+        m.get("result")
+            .cloned()
+            .unwrap_or_else(|| panic!("{method}: {m}"))
+    }
+
+    fn open(&mut self, file: &str) {
+        let text = std::fs::read_to_string(self.dir.join("doc").join(file)).unwrap();
+        let document = obj([
+            ("uri", s(self.uri(file))),
+            ("languageId", s("latex")),
+            ("version", Json::Int(1)),
+            ("text", s(text)),
+        ]);
+        self.tell("textDocument/didOpen", obj([("textDocument", document)]));
+    }
+
+    /// Puts `text` over the letters `from..to` of a line.
+    fn edit(&mut self, file: &str, line: usize, from: usize, to: usize, text: &str) {
+        let document = obj([("uri", s(self.uri(file))), ("version", Json::Int(2))]);
+        let change = json(&format!(
+            r#"{{"range":{{"start":{{"line":{line},"character":{from}}},"end":{{"line":{line},"character":{to}}}}},"text":{}}}"#,
+            s(text)
+        ));
+        self.tell(
+            "textDocument/didChange",
+            obj([
+                ("textDocument", document),
+                ("contentChanges", Json::Arr(vec![change])),
+            ]),
+        );
+    }
+
+    fn at(&self, file: &str, line: usize, letter: usize) -> Json {
+        json(&format!(
+            r#"{{"textDocument":{{"uri":"{}"}},"position":{{"line":{line},"character":{letter}}}}}"#,
+            self.uri(file)
+        ))
+    }
+
+    /// The names completed after `typed` in an empty line of `file`.
+    fn completed(&mut self, file: &str, line: usize, typed: &str) -> Vec<String> {
+        let n = typed.encode_utf16().count();
+        self.edit(file, line, 0, 0, typed);
+        let at = self.at(file, line, n);
+        let list = self.ask("textDocument/completion", at);
+        self.edit(file, line, 0, n, "");
+        let items = list
+            .get("items")
+            .and_then(Json::as_array)
+            .unwrap_or_default();
+        items
+            .iter()
+            .map(|i| i.str_field("label").unwrap().into())
+            .collect()
+    }
+
+    /// The next diagnostics of `file` that `is` what the test waits for:
+    /// `line:from-to message` each.
+    fn told(&self, file: &str, is: impl Fn(&[String]) -> bool) -> Vec<String> {
+        loop {
+            let m = self.next(file);
+            let p = m.get("params");
+            let Some(p) = p.filter(|p| p.str_field("uri") == Some(&self.uri(file))) else {
+                continue;
+            };
+            let list = p.get("diagnostics").and_then(Json::as_array).unwrap();
+            let list: Vec<String> = list
+                .iter()
+                .map(|d| {
+                    format!(
+                        "{} {}",
+                        span(d.get("range").unwrap()),
+                        d.str_field("message").unwrap()
+                    )
+                })
+                .collect();
+            if is(&list) {
+                return list;
+            }
+        }
+    }
+
+    fn end(mut self) {
+        self.asked("shutdown", Json::Null);
+        self.tell("exit", Json::Null);
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+/// `line:from-to` of a range on one line.
+fn span(r: &Json) -> String {
+    let n = |e: &str, k: &str| r.get(e).and_then(|p| p.int_field(k)).unwrap();
+    format!(
+        "{}:{}-{}",
+        n("start", "line"),
+        n("start", "character"),
+        n("end", "character")
+    )
+}
+
+/// `file:line:from-to` of locations.
+fn places(e: &Editor, j: &Json) -> Vec<String> {
+    let root = e.uri("");
+    let place = |l: &Json| {
+        let uri = l.str_field("uri").unwrap();
+        let file = uri.strip_prefix(&root).unwrap_or(uri);
+        format!("{file}:{}", span(l.get("range").unwrap()))
+    };
+    match j.as_array() {
+        Some(l) => l.iter().map(place).collect(),
+        None => vec![place(j)],
+    }
+}
+
+const FILES: [(&str, &str); 4] = [
+    (
+        "main.tex",
+        "\\documentclass{article}
+\\input{../shared/macros}
+\\newtheorem{claim}{Claim}
+\\begin{document}
+\\section{Start}\\label{sec:start}
+Words \\cite{knuth} \\shared.
+\\input{ch/two}
+\\bibliographystyle{plain}
+\\bibliography{refs}
+\\end{document}
+",
+    ),
+    (
+        "ch/two.tex",
+        "\\section{Two}\\label{sec:two}
+
+ÉÉÉ \\ref{sec:start} fine words.
+",
+    ),
+    (
+        "refs.bib",
+        "@book{knuth, author={Donald E. Knuth}, title={The {\\TeX}book}, publisher={A}, year=1984}\n",
+    ),
+    ("../shared/macros.tex", "\\newcommand{\\shared}{Shared text}\n"),
+];
+
+/// Names need no TeX: this runs everywhere.
+#[test]
+fn names_are_completed_found_and_renamed() {
+    let mut e = Editor::start("names", None, &FILES);
+    e.open("main.tex");
+    e.open("ch/two.tex");
+    assert_eq!(
+        e.completed("ch/two.tex", 1, "É𝒳 \\cref{a, "),
+        ["sec:start", "sec:two"]
+    );
+    assert_eq!(e.completed("ch/two.tex", 1, "\\cite{"), ["knuth"]);
+    assert_eq!(e.completed("ch/two.tex", 1, "\\shar")[0], "shared");
+    assert!(e
+        .completed("ch/two.tex", 1, "\\begin{")
+        .contains(&"claim".into()));
+    assert!(e
+        .completed("ch/two.tex", 1, "\\sect")
+        .contains(&"section".into()));
+    // (nothing loads booktabs)
+    assert!(!e
+        .completed("ch/two.tex", 1, "\\topr")
+        .contains(&"toprule".into()));
+    assert_eq!(e.completed("main.tex", 5, "\\input{"), ["ch/two"]);
+
+    // The label, from its use after letters of two bytes.
+    let at = e.at("ch/two.tex", 2, 12);
+    let found = e.ask("textDocument/definition", at.clone());
+    assert_eq!(places(&e, &found), ["main.tex:4:22-31"]);
+    let hover = e.ask("textDocument/hover", at.clone()).to_string();
+    assert!(hover.contains("Start (main.tex, line 5)"), "{hover}");
+    let mut refs = at.clone();
+    if let Json::Obj(o) = &mut refs {
+        o.push(("context".into(), json(r#"{"includeDeclaration":true}"#)));
+    }
+    let refs = e.ask("textDocument/references", refs);
+    assert_eq!(places(&e, &refs), ["ch/two.tex:2:9-18", "main.tex:4:22-31"]);
+    let to = |at: &Json, name: &str| {
+        let mut at = at.clone();
+        if let Json::Obj(o) = &mut at {
+            o.push(("newName".into(), s(name)));
+        }
+        at
+    };
+    let edits = e.ask("textDocument/rename", to(&at, "sec:begin"));
+    let Some(Json::Obj(files)) = edits.get("changes") else {
+        panic!("{edits}")
+    };
+    assert_eq!(files.len(), 2);
+    let no = e.asked("textDocument/rename", to(&at, "sec:two"));
+    let no = no.get("error").and_then(|e| e.str_field("message"));
+    assert_eq!(no, Some("sec:two is there already"));
+
+    let cite = e.at("main.tex", 5, 14);
+    let hover = e.ask("textDocument/hover", cite).to_string();
+    assert!(hover.contains("**The TeXbook**"), "{hover}");
+    // A command from the file outside the folder, and a file's name.
+    let at = e.at("main.tex", 5, 22);
+    let found = e.ask("textDocument/definition", at);
+    assert!(places(&e, &found)[0].ends_with("/shared/macros.tex:0:13-19"));
+    let at = e.at("main.tex", 6, 10);
+    let found = e.ask("textDocument/definition", at);
+    assert_eq!(places(&e, &found), ["ch/two.tex:0:0-0"]);
+    e.end();
+}
+
+#[test]
+fn what_is_typed_is_typeset_and_never_written() {
+    let Some(host) = ready() else { return };
+    let mut e = Editor::start("typed", Some(&host), &FILES);
+    e.open("main.tex");
+    e.open("ch/two.tex");
+    // (what starts wrong is told, then taken back)
+    e.edit("ch/two.tex", 2, 20, 24, "\\nosuch");
+    let bad = e.told("ch/two.tex", |l| !l.is_empty());
+    assert_eq!(bad, ["2:20-27 Undefined control sequence."]);
+    e.edit("ch/two.tex", 2, 20, 27, "altered");
+    e.told("ch/two.tex", <[_]>::is_empty);
+
+    // The preview has it, and the two know each other's places.
+    let args = format!(
+        r#"{{"command":"flashtex.preview","arguments":["{}",{{"open":false}}]}}"#,
+        e.uri("main.tex")
+    );
+    let url = e.ask("workspace/executeCommand", json(&args));
+    let url = url
+        .as_str()
+        .unwrap()
+        .strip_prefix("http://localhost:")
+        .unwrap();
+    let (port, key) = url.trim_end_matches('/').split_once('/').unwrap();
+    let ask = |request: &str| {
+        let mut s = TcpStream::connect(("127.0.0.1", port.parse().unwrap())).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(120))).unwrap();
+        let (method, path) = request.split_once(' ').unwrap();
+        write!(
+            s,
+            "{method} /{key}/{path} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+        )
+        .unwrap();
+        s
+    };
+    let mut news = BufReader::new(ask("GET news"));
+    let mut shown = |is: &dyn Fn(&Json) -> bool| loop {
+        let mut line = String::new();
+        assert!(news.read_line(&mut line).unwrap() > 0, "the news ended");
+        let j = line
+            .strip_prefix("data: ")
+            .and_then(|d| Json::parse(d.trim_end()).ok());
+        if let Some(j) = j.filter(|j| j.get("pages").is_some() && is(j)) {
+            return j;
+        }
+    };
+    shown(&|_| true);
+    let mut at = e.at("ch/two.tex", 2, 24);
+    if let Json::Obj(o) = &mut at {
+        *o = vec![
+            ("command".into(), s("flashtex.showInPreview")),
+            ("arguments".into(), Json::Arr(vec![Json::Obj(o.clone())])),
+        ];
+    }
+    assert_eq!(e.ask("workspace/executeCommand", at), Json::Bool(true));
+    let place = shown(&|j| j.get("asked") == Some(&Json::Bool(true)));
+    let place = place.get("edited").and_then(Json::as_array).unwrap();
+    let number = |v: &Json| match v {
+        Json::Num(n) => *n,
+        v => v.as_i64().unwrap() as f64,
+    };
+    let (x, y) = (number(&place[1]), number(&place[2]));
+    let mut answer = String::new();
+    ask(&format!("POST source/0?x={x}&y={y}"))
+        .read_to_string(&mut answer)
+        .unwrap();
+    assert!(answer.contains("altered words."), "{answer}");
+    let show = loop {
+        let m = e.next("showDocument");
+        if m.str_field("method") == Some("window/showDocument") {
+            break m;
+        }
+    };
+    let p = show.get("params").unwrap();
+    assert_eq!(p.str_field("uri"), Some(&*e.uri("ch/two.tex")));
+    let start = p.get("selection").and_then(|s| s.get("start")).unwrap();
+    assert_eq!(start.int_field("line"), Some(2));
+
+    // The files are as they were, and there are no others.
+    for (f, t) in FILES {
+        assert_eq!(
+            std::fs::read_to_string(e.dir.join("doc").join(f)).unwrap(),
+            t
+        );
+    }
+    let names = |d: &str| {
+        let list = std::fs::read_dir(e.dir.join(d)).unwrap().flatten();
+        let mut l: Vec<_> = list.map(|f| f.file_name().into_string().unwrap()).collect();
+        l.sort();
+        l
+    };
+    assert_eq!(names("doc"), ["ch", "main.tex", "refs.bib"]);
+    assert_eq!(
+        (names("doc/ch"), names("shared")),
+        (vec!["two.tex".into()], vec!["macros.tex".into()])
+    );
+    e.end();
+}
+
+/// Only a chapter is open, and its folder is all the editor knows of.
+#[test]
+fn a_chapter_finds_its_document() {
+    let Some(host) = ready() else { return };
+    let mut e = Editor::start("chapter", Some(&host), &FILES);
+    let folders = obj([(
+        "workspaceFolders",
+        Json::Arr(vec![obj([("uri", s(e.uri("ch")))])]),
+    )]);
+    e.ask("initialize", folders);
+    e.open("ch/two.tex");
+    e.edit("ch/two.tex", 2, 20, 24, "\\nosuch");
+    let bad = e.told("ch/two.tex", |l| !l.is_empty());
+    assert_eq!(bad, ["2:20-27 Undefined control sequence."]);
+    e.edit("ch/two.tex", 2, 20, 27, "altered");
+    e.told("ch/two.tex", <[_]>::is_empty);
+    e.end();
+}
+
+#[test]
+fn the_files_on_disk_are_followed() {
+    let Some(host) = ready() else { return };
+    let mut e = Editor::start("disk", Some(&host), &FILES);
+    e.open("main.tex");
+    let two = e.dir.join("doc/ch/two.tex");
+    // One that is not open in the editor is saved by another program.
+    std::thread::sleep(Duration::from_millis(1100));
+    std::fs::write(&two, "Broken \\nosuch\n").unwrap();
+    e.told("ch/two.tex", |l| {
+        l == ["0:7-14 Undefined control sequence."]
+    });
+    std::fs::write(&two, "Whole.\n").unwrap();
+    e.told("ch/two.tex", <[_]>::is_empty);
+    // A package that is not there is told where it is asked for.
+    e.edit("main.tex", 1, 0, 0, "\\usepackage{no-such-package}");
+    let l = e.told("main.tex", |l| !l.is_empty());
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert!(
+        l[0].starts_with("1:12-27 ") && l[0].contains("no-such-package.sty"),
+        "{l:?}"
+    );
+    e.end();
+}

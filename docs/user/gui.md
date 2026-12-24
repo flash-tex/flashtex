@@ -760,6 +760,28 @@ Pairings live in `~/Library/Application Support/FlashTeX/pairs.json`
 pre-shared key derived from the code; the code is short, so pair on a network
 you trust.
 
+## Live Share (preview)
+
+Off by default: turn it on in *Settings › Live Share*. *File › Start Live
+Share Session…* shares the open project with other Macs on the same network
+(or a second FlashTeX on this Mac); a guest pastes the single-use invitation
+into *File › Join Live Share Session…* and the host approves them for editing
+or viewing. Everyone edits the same text sources and each Mac compiles its own
+preview; a guest works in a copy of the project under Application Support.
+
+The host's figures (PDF, PNG, JPEG, JBIG2 and MetaPost `.mps` files in the
+project folder) go to every guest, and again whenever the host changes,
+adds or removes one. All of them go, used by the document or not: the
+host's panel names them under **Sharing 12 figures**, so move a private PDF
+out of the folder before you start. The guest's session panel shows **Receiving figures: 3
+of 12** while they arrive, and its preview compiles once when a batch is
+complete. Guests never send files to the host. Not shared: EPS and SVG
+(converting them needs shell escape, which is off in sessions), dotfiles,
+anything reached through a link, files in a top-level `build`, `out` or
+`output` folder, the document's own PDF, and figures over the limits (50 MB
+each, 500 figures, 512 MB in all). The host's panel lists under **Figures
+not shared** each one left out and why.
+
 ## Preferences (⌘,)
 
 | Setting | Default |
