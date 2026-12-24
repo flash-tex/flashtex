@@ -536,6 +536,38 @@ explanation where one is known, TeX's help text, and an "N places" menu.
 There is one export route: the engine's. The export is the light-mode PDF
 regardless of the dark-preview switch.
 
+## Presenting slides
+
+*View › Present* (⌃⌘P) shows the document's PDF full screen, one page at a
+time; *Present from This Page* starts where the preview is. It works for any
+document and is meant for beamer. The slides are the PDF *Export PDF…* would
+write at that moment: edits made during the show appear the next time.
+
+With two displays the slides go to the one FlashTeX is not on, and the
+speaker's window fills the other: the current slide, the next one, a clock,
+and the slide's notes. With one display the slides fill it, and S brings the
+speaker's window up and puts it away.
+
+| Key | |
+|---|---|
+| Space, →, ↓, Page Down, Return, click | Next |
+| ⇧Space, ←, ↑, Page Up, Delete, right click | Previous |
+| Home / End | First / last slide |
+| a number, then Return | Go to that slide |
+| B or . / W or , | Black / white screen; the next key brings the slide back |
+| T / R | Pause / reset the clock |
+| S | Swap the displays, or show and hide the speaker's window |
+| Esc | End the show |
+
+The notes are the frame's `\note{…}`s in the source, inside the frame or after
+it, so the document needs no setting for them. FlashTeX matches pages to frames
+by the source the slide's text comes from; where it cannot tell (a frame made
+by your own macro, for example) it shows no note rather than a wrong one. If
+the document uses `\setbeameroption{show notes on second screen=…}`, the
+audience sees only the slide half of the page and the speaker's window shows
+the notes half. Page transitions, embedded video and links on slides do
+nothing while presenting.
+
 ## Capture conversion (the only model-backed feature)
 
 FlashTeX has no built-in AI assistant: the editor stays unopinionated, and
@@ -644,6 +676,7 @@ you trust.
 | ⌘. | Stop compile |
 | ⌘⇧E | Export PDF… (the engine's PDF) |
 | ⌘P | Print… (the same bytes) |
+| ⌃⌘P | Present: the PDF as slides (see *Presenting slides*) |
 | ⌘Z | Undo (including an applied fix or capture insertion) |
 | Esc / ⌃Space | Open the completion list explicitly (it also opens on its own — see below) |
 | ↑ ↓ / Tab ⇧Tab / Return / Esc | While the list is open: choose / insert / close |
