@@ -2,41 +2,29 @@ import Foundation
 import Observation
 import FlashTeXProtocol
 
-/// A texcount-style word/statistics scan of one buffer: words in body text,
-/// in section/chapter headers, and in `\caption{…}` arguments, plus the
-/// number of inline and display math blocks. Pure and synchronous — callers
-/// that scan on every keystroke (`WordCountModel` below) do so off the main
-/// thread and debounced; this type itself has no threading opinion.
+/// The words of a LaTeX source, by what they are part of, and its formulas,
+/// read from the source alone. Pure and synchronous — callers that scan on
+/// every keystroke (`WordCountModel` below) do so off the main thread and
+/// debounced; this type itself has no threading opinion.
 ///
-/// Scope, matched to GH68: comments, verbatim-like environments (`verbatim`,
-/// `lstlisting`, `minted`, `alltt`, `comment`, `\verb`), math (`$…$`, `$$…$$`,
-/// `\(…\)`, `\[…\]`, and the standard math environments), the preamble
-/// (everything before `\begin{document}`), and the arguments of reference/
-/// citation/include-style commands (`\label`, `\ref`, `\cite`, `\input`,
-/// `\includegraphics`, …) are all excluded from every word count. A command
-/// not on that skip list is treated as typographic (`\textbf{…}`, `\emph{…}`,
-/// list/float environments, …): its name contributes no words, but text in
-/// its argument counts normally in whatever bucket was already active. This
-/// mirrors texcount's own default for unlisted commands; it does not expand
-/// user macros, so a custom macro's literal argument (e.g. a homework
-/// template's `\problem{1}{4}`) is counted as if it were prose, same as
-/// texcount without a supplied command list.
+/// The rules are `flashtex count`'s (`docs/user/compiler.md`, "Counting
+/// words"): what prints as prose counts. The preamble, comments, listings,
+/// drawings, the bibliography, formulas (counted as such) and what a command
+/// only sets (`\label`, `[htbp]`, `{lcc}`, `\textcolor{red}`) do not. A command
+/// not known here is taken to print its arguments, but not its options; user
+/// macros are not expanded. Included files count where they are read.
 enum DocumentStatistics {
     /// Word/block totals. `totalWords` is what the status bar shows.
     struct Counts: Equatable, Sendable {
+        /// In the text, outside tables, headings, captions and footnotes.
         var bodyWords = 0
+        var tableWords = 0
         var headerWords = 0
         var captionWords = 0
+        var footnoteWords = 0
         var inlineMath = 0
         var displayMath = 0
-        var totalWords: Int { bodyWords + headerWords + captionWords }
-
-        static func + (a: Counts, b: Counts) -> Counts {
-            Counts(bodyWords: a.bodyWords + b.bodyWords, headerWords: a.headerWords + b.headerWords,
-                   captionWords: a.captionWords + b.captionWords, inlineMath: a.inlineMath + b.inlineMath,
-                   displayMath: a.displayMath + b.displayMath)
-        }
-        static func += (a: inout Counts, b: Counts) { a = a + b }
+        var totalWords: Int { bodyWords + tableWords + headerWords + captionWords + footnoteWords }
     }
 
     /// One heading's span: everything from its title to the next heading (of
@@ -73,32 +61,28 @@ enum DocumentStatistics {
     /// Scans one document's full text.
     static func analyze(_ text: String) -> Result {
         guard text.utf8.count <= maxScannedBytes else { return Result(counts: Counts(), sections: [], truncated: true) }
-        let scanner = Scanner(text: text)
-        scanner.run()
+        let scanner = Scanner(files: [:])
+        scanner.run("", text)
         return Result(counts: scanner.total, sections: scanner.sections)
     }
 
-    /// Scans every document in the open set and sums the totals. Section
-    /// titles are tagged with their owning path only when there is more than
-    /// one document, so a single-file project's popover stays unlabeled.
-    static func analyze(documents: [(path: String, text: String)]) -> AggregateResult {
-        var total = Counts()
-        var sections: [SectionBreakdown] = []
-        var truncated = false
-        let multi = documents.count > 1
-        for doc in documents {
-            let r = analyze(doc.text)
-            truncated = truncated || r.truncated
-            total += r.counts
-            if multi {
-                sections.append(contentsOf: r.sections.map { s in
-                    var s = s; s.documentPath = doc.path; return s
-                })
-            } else {
-                sections.append(contentsOf: r.sections)
-            }
+    /// Scans the first document, with each of the others where it is read
+    /// (`\input`, `\include`, `\subfile`). Those that nothing reads are
+    /// scanned after it, unless the documents are a project's (`isProject`):
+    /// what the preamble or a comment names there is not text. Section titles
+    /// are tagged with their owning path only when there is more than one
+    /// document, so a single-file project's popover stays unlabeled.
+    static func analyze(documents: [(path: String, text: String)], isProject: Bool = false) -> AggregateResult {
+        let small = documents.filter { $0.text.utf8.count <= maxScannedBytes }
+        let scanner = Scanner(files: Dictionary(small.map { ($0.path, $0.text) }, uniquingKeysWith: { first, _ in first }))
+        for (n, document) in small.enumerated() where !scanner.read.contains(document.path) {
+            if isProject, n > 0 || document.path != documents[0].path { break }
+            scanner.run(document.path, document.text)
         }
-        return AggregateResult(total: total, sections: sections, documentCount: documents.count, truncated: truncated)
+        var sections = scanner.sections
+        if documents.count == 1 { for i in sections.indices { sections[i].documentPath = nil } }
+        return AggregateResult(total: scanner.total, sections: sections, documentCount: documents.count,
+                               truncated: small.count < documents.count)
     }
 
     /// Word count of one UTF-16 range of `text` (the editor selection), using
@@ -113,129 +97,211 @@ enum DocumentStatistics {
 
     // MARK: - Scanner
 
-    private enum Bucket { case body, header, caption }
+    /// What a command does with its arguments, one letter each: `x` it does
+    /// not print, `w` prints as one word, `h` is a heading, `c` a caption,
+    /// `f` a footnote, `t` text. Options in between do not print.
+    private static let arguments: [String: String] = {
+        let kinds: [(String, String)] = [
+            ("x", """
+            label ref eqref pageref cref Cref cpageref vref Vref vpageref autoref nameref subref labelcref url path \
+            nolinkurl includegraphics includepdf includesvg includestandalone bibliography addbibresource \
+            bibliographystyle printbibliography bibitem bibentry usepackage RequirePackage documentclass pagestyle \
+            thispagestyle pagenumbering graphicspath hypersetup geometry usetikzlibrary usepgfplotslibrary pgfplotsset \
+            tikzset tcbset tcbuselibrary lstset captionsetup sisetup hspace vspace phantom hphantom vphantom color \
+            pagecolor rowcolor columncolor cellcolor theoremstyle selectlanguage newcounter stepcounter refstepcounter \
+            newlength newsavebox usebox value linespread setstretch enlargethispage todo missingfigure index glossary \
+            hyphenation cline cmidrule includeonly newif lstinputlisting verbatiminput pdfbookmark setmainfont \
+            setsansfont setmonofont setmathfont special directlua usetheme usecolortheme usefonttheme arabic roman \
+            Roman alph Alph bookmarksetup setlist ccsdesc
+            """),
+            ("xx", """
+            setlength addtolength setcounter addtocounter settowidth settoheight rule sbox savebox addtocontents \
+            fontsize colorlet newcommand renewcommand providecommand DeclareRobustCommand DeclareMathOperator \
+            newcolumntype newtheorem newglossaryentry nomenclature inputminted pgfmathsetmacro setbeamertemplate \
+            setbeamercolor setbeamerfont setbeamersize
+            """),
+            ("xxx", """
+            newenvironment renewenvironment definecolor addcontentsline newacronym NewDocumentCommand \
+            RenewDocumentCommand ProvideDocumentCommand DeclareDocumentCommand DeclarePairedDelimiter
+            """),
+            ("xxxx", "NewDocumentEnvironment RenewDocumentEnvironment"),
+            ("xt", """
+            href hyperlink hypertarget textcolor colorbox foreignlanguage parbox raisebox scalebox rotatebox adjustbox \
+            ifthenelse
+            """),
+            ("xxt", "fcolorbox resizebox multicolumn multirow"),
+            ("tx", "texorpdfstring"),
+            ("w", "gls Gls glspl Glspl acrshort acrlong acrfull ac Ac acs acl acf acp num si unit ang"),
+            ("wx", "SI qty numrange"),
+            ("wxx", "SIrange qtyrange"),
+            ("f", "footnote footnotetext thanks endnote marginpar marginnote sidenote"),
+            ("c", "caption subcaption"),
+            ("xc", "captionof"),
+            ("ct", "subcaptionbox"),
+            ("h", "title subtitle frametitle framesubtitle"),
+        ]
+        var out: [String: String] = [:]
+        for (kind, names) in kinds { for name in names.split(separator: " ") { out[String(name)] = kind } }
+        return out
+    }()
+    private static func set(_ names: String) -> Set<String> { Set(names.split(separator: " ").map(String.init)) }
+    private static let verbatimEnvironments = set("""
+    verbatim Verbatim BVerbatim LVerbatim SaveVerbatim VerbatimOut alltt lstlisting minted tcblisting filecontents \
+    luacode asy comment
+    """)
+    /// Drawings, lists of works, a program's.
+    private static let passedOver = set("""
+    tikzpicture pgfpicture tikzcd circuitikz picture pspicture forest axis thebibliography CCSXML
+    """)
+    private static let mathEnvironments = set("""
+    equation align alignat flalign gather multline eqnarray IEEEeqnarray displaymath dmath xalignat math
+    """)
+    /// How many arguments an environment starts with that do not print.
+    private static let settings: [String: Int] = {
+        var out: [String: Int] = [:]
+        for name in set("""
+        tabular longtable tabu tblr longtblr minipage multicols multicols* adjustbox spacing subfigure subtable column \
+        otherlanguage otherlanguage* varwidth turn rotate supertabular mpsupertabular xtabular savenotes textblock
+        """) { out[name] = 1 }
+        for name in set("tabular* tabularx tabulary wrapfigure wraptable list adjustwidth xltabular CJK CJK*") { out[name] = 2 }
+        return out
+    }()
+    /// Environments of cells.
+    private static let tables = set("""
+    tabular tabularx tabulary tabu tblr longtable longtblr xltabular xtabular supertabular mpsupertabular NiceTabular
+    """)
+    /// Commands that change how a word looks, and accents: neither ends it.
+    private static let inWord = set("""
+    textbf textit textsl textsc texttt textsf textrm textmd textup textnormal textsuperscript textsubscript emph \
+    underline uline uppercase lowercase MakeUppercase MakeLowercase mbox text bf it em sl sc tt rm sf bfseries itshape \
+    slshape scshape ttfamily sffamily rmfamily normalfont c v H u k r b d t G U
+    """)
+    /// Commands that are a letter, or a name of letters, and how they read.
+    private static let letters: [String: String] = [
+        "ss": "ß", "ae": "æ", "AE": "Æ", "oe": "œ", "OE": "Œ", "aa": "å", "AA": "Å", "o": "ø", "O": "Ø", "l": "ł",
+        "L": "Ł", "i": "i", "j": "j", "dh": "ð", "DH": "Ð", "th": "þ", "TH": "Þ", "dj": "đ", "DJ": "Đ", "ng": "ŋ",
+        "NG": "Ŋ", "TeX": "TeX", "LaTeX": "LaTeX", "LaTeXe": "LaTeX2e", "BibTeX": "BibTeX", "XeTeX": "XeTeX",
+        "XeLaTeX": "XeLaTeX", "LuaTeX": "LuaTeX", "LuaLaTeX": "LuaLaTeX", "pdfTeX": "pdfTeX", "pdfLaTeX": "pdfLaTeX",
+        "TikZ": "TikZ",
+    ]
+    /// The accents as characters that go on the letter before.
+    private static let accents: [String: String] = [
+        "'": "\u{301}", "`": "\u{300}", "\"": "\u{308}", "^": "\u{302}", "~": "\u{303}", "=": "\u{304}", ".": "\u{307}",
+        "c": "\u{327}", "v": "\u{30C}", "H": "\u{30B}", "u": "\u{306}", "k": "\u{328}", "r": "\u{30A}", "b": "\u{331}",
+        "d": "\u{323}",
+    ]
 
-    /// Commands whose argument(s) are never prose: skip the command name and
-    /// every immediately-following `[…]`/`{…}` group (in the order LaTeX
-    /// reads them), greedily, so a two-argument `\newcommand{\foo}[1]{…}`
-    /// macro *definition* is skipped in full rather than counted as text.
-    private static let skipCommands: Set<String> = [
-        "label", "ref", "eqref", "pageref", "cref", "Cref", "vref", "autoref", "nameref",
-        "cite", "citep", "citet", "citeauthor", "citeyear", "citealt", "citealp",
-        "footcite", "textcite", "parencite", "Citep", "Citet",
-        "url", "path", "includegraphics", "input", "include", "subfile", "subimport", "import",
-        "bibliography", "addbibresource", "bibliographystyle", "printbibliography", "bibitem",
-        "usepackage", "RequirePackage", "documentclass",
-        "newcommand", "renewcommand", "providecommand", "DeclareRobustCommand",
-        "newenvironment", "renewenvironment", "DeclareMathOperator", "newcolumntype", "newtheorem",
-        "setlength", "addtolength", "newlength", "setcounter", "newcounter",
-        "pagestyle", "thispagestyle", "includepdf", "graphicspath",
-        "hypersetup", "definecolor", "geometry", "usetikzlibrary",
-        "hspace", "vspace", "hphantom", "vphantom", "phantom",
-    ]
-    private static let verbatimEnvironments: Set<String> = [
-        "verbatim", "verbatim*", "Verbatim", "BVerbatim", "lstlisting", "minted", "alltt", "comment",
-    ]
-    private static let mathEnvironments: Set<String> = [
-        "equation", "equation*", "align", "align*", "alignat", "alignat*", "flalign", "flalign*",
-        "gather", "gather*", "multline", "multline*", "eqnarray", "eqnarray*", "displaymath", "math",
-    ]
-    /// Escaped-special-character commands (`\%`, `\&`, …): resolved to the
-    /// literal glyph for section-title display only; never counted as a word
-    /// (see the type doc's note on chunk-boundary word splitting).
-    private static let symbolGlyph: [UInt8: Character] = [
-        0x25: "%", 0x24: "$", 0x26: "&", 0x23: "#", 0x5F: "_", 0x7B: "{", 0x7D: "}", 0x7E: "~", 0x5E: "^",
-    ]
-
-    /// One pass over `text`'s UTF-8 bytes. ASCII structural characters
-    /// (`\ % $ { }`) are matched a byte at a time; everything else (including
-    /// multibyte UTF-8 continuation/lead bytes) is treated as ordinary word
-    /// content, so accented text is counted without decoding scalars. Only
-    /// three- and four-byte sequences are decoded, to count Chinese and
-    /// Japanese per character (`wordsIn`).
+    /// A port of `crates/flashtex-build/src/count/scan.rs`, whose rules these
+    /// are: the two are held together by the cases in
+    /// `crates/flashtex-build/tests/word-count.json`.
     private final class Scanner {
-        private struct Scope { var restoreBucket: Bucket; var endsTitleCapture: Bool; var level: Int? = nil }
+        private enum Part { case text, heading, caption, footnote }
+        private struct Group { var before: Part; var skip: Int; var level: Int? }
 
-        private let bytes: [UInt8]
+        private let files: [String: String]
+        private var bytes: [UInt8] = []
         private var idx = 0
-        private var currentBucket: Bucket = .body
-        private var scopeStack: [Scope] = []
-        private var titleBuffer = ""
+        private var part: Part = .text
+        private var groups: [Group] = []
+        /// In a word; a mark that may be in one came after its last letter.
+        private var word = false
+        private var mark: UInt32?
+        private var lastIsDigit = false
+        private var over = false
+        /// How many tables are open.
+        private var inTables = 0
+        private var inside: [String] = []
+        /// The heading being read, and an accent for its next letter.
+        private var title: String?
+        private var accent: String?
         private(set) var total = Counts()
         private(set) var sections: [SectionBreakdown] = []
-        private var currentSectionIndex: Int?
+        private(set) var read: Set<String> = []
 
-        init(text: String) { bytes = Array(text.utf8) }
+        /// `files`: what `\input` and `\include` find, by path.
+        init(files: [String: String]) { self.files = files }
 
-        func run() {
-            let beginDocument: [UInt8] = Array("\\begin{document}".utf8)
-            idx = findLiteral(beginDocument, from: 0).map { $0 + beginDocument.count } ?? 0
-            while idx < bytes.count {
+        func run(_ path: String, _ text: String) {
+            let (outerBytes, outerIdx, depth) = (bytes, idx, groups.count)
+            if inside.isEmpty { endWord(); (over, inTables) = (false, 0) }
+            read.insert(path)
+            inside.append(path)
+            bytes = Array(text.utf8)
+            idx = textStart()
+            scan()
+            inside.removeLast()
+            // (`\subfile`'s files have an `\end{document}` of their own)
+            if !inside.isEmpty { over = false }
+            // (a group left open is the file's)
+            if groups.count > depth {
+                part = groups[depth].before
+                groups.removeSubrange(depth...)
+                finishTitle(level: 1)
+            }
+            (bytes, idx) = (outerBytes, outerIdx)
+        }
+
+        /// After the `\begin{document}` that no comment has; 0 without one.
+        private func textStart() -> Int {
+            let begin = Array("\\begin{document}".utf8)
+            var from = 0
+            while let at = find(begin, from: from) {
+                var start = at
+                while start > 0, bytes[start - 1] != 0x0A { start -= 1 }
+                var slash = false, comment = false
+                for b in bytes[start..<at] {
+                    if b == 0x25, !slash { comment = true }
+                    slash = b == 0x5C && !slash
+                }
+                if !comment { return at + begin.count }
+                from = at + begin.count
+            }
+            return 0
+        }
+
+        private func scan() {
+            while idx < bytes.count, !over {
                 let b = bytes[idx]
                 switch b {
-                case 0x5C: handleBackslash()
-                case 0x25: skipComment()
-                case 0x24: handleDollar()
-                case 0x7B: // '{'
-                    scopeStack.append(Scope(restoreBucket: currentBucket, endsTitleCapture: false))
+                case 0x5C: command()
+                case 0x25: // %: the line's end is in the comment, and what the next line starts with is no space
+                    skipLine()
+                    if idx < bytes.count { idx += 1 }
+                    while idx < bytes.count, bytes[idx] == 0x20 || bytes[idx] == 0x09 { idx += 1 }
+                case 0x24:
+                    if idx + 1 < bytes.count, bytes[idx + 1] == 0x24 { formula(displayed: true); idx += 2; past([0x24, 0x24]) }
+                    else { formula(displayed: false); idx += 1; past([0x24]) }
+                case 0x7B:
+                    if idx > 0, bytes[idx - 1] == 0x7D { endWord() } // two arguments are not one word
+                    open(part)
                     idx += 1
-                case 0x7D: // '}'
+                case 0x7D:
                     idx += 1
-                    if let top = scopeStack.popLast() {
-                        if top.endsTitleCapture { finalizeTitle(level: top.level ?? 1) }
-                        currentBucket = top.restoreBucket
-                    }
+                    guard let group = groups.popLast() else { break }
+                    if group.before != part { endWord() }
+                    part = group.before
+                    if let level = group.level { finishTitle(level: level) }
+                    for _ in 0..<group.skip { skipArgument() }
+                case ..<0x80:
+                    if isLetter(b) { letters(); continue }
+                    character(UInt32(b))
+                    idx += 1
                 default:
-                    let start = idx
-                    while idx < bytes.count, !isControl(bytes[idx]) { idx += 1 }
-                    addWords(wordsIn(start..<idx), bucket: currentBucket)
-                    if currentBucket == .header { titleBuffer += String(decoding: bytes[start..<idx], as: UTF8.self) }
+                    if let (scalar, length) = scalar(at: idx) { character(scalar); idx += length } else { letter(0xFFFD); idx += 1 }
                 }
             }
         }
 
-        // MARK: byte classification
+        // MARK: characters
 
-        private func isControl(_ b: UInt8) -> Bool { b == 0x5C || b == 0x25 || b == 0x24 || b == 0x7B || b == 0x7D }
         private func isLetter(_ b: UInt8) -> Bool { (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) }
-        private func isWhitespace(_ b: UInt8) -> Bool { b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D }
-        private func isWordByte(_ b: UInt8) -> Bool {
-            (b >= 0x30 && b <= 0x39) || isLetter(b) || b == 0x27 || b == 0x2D || b == 0x5F || b >= 0x80
-        }
+        private func isSpace(_ b: UInt8) -> Bool { b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D }
 
-        private func wordsIn(_ range: Range<Int>) -> Int {
-            var count = 0, inWord = false
-            var k = range.lowerBound
-            while k < range.upperBound {
-                let b = bytes[k]
-                // A three- or four-byte sequence may be Chinese, Japanese
-                // or Korean: each ideograph, kana, hangul letter and CJK
-                // punctuation mark is a word, as texcount counts them
-                // (#2701), since Chinese and Japanese are written without
-                // spaces.
-                if b >= 0xE0, let (scalar, length) = scalar(at: k, before: range.upperBound) {
-                    k += length
-                    switch Self.cjkClass(scalar) {
-                    case .character: count += 1; inWord = false
-                    case .punctuation: inWord = false
-                    case nil: if !inWord { count += 1 }; inWord = true
-                    }
-                    continue
-                }
-                let w = isWordByte(b)
-                if w, !inWord { count += 1 }
-                inWord = w
-                k += 1
-            }
-            return count
-        }
-
-        /// The scalar a three- or four-byte UTF-8 sequence at `k` encodes.
-        private func scalar(at k: Int, before end: Int) -> (UInt32, Int)? {
+        private func scalar(at k: Int) -> (UInt32, Int)? {
             let b = bytes[k]
-            let length = b >= 0xF0 ? 4 : 3
-            guard b < 0xF8, k + length <= end else { return nil }
-            var value = UInt32(b) & (length == 4 ? 0x07 : 0x0F)
+            let length = b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : 2
+            guard b >= 0xC2, b < 0xF8, k + length <= bytes.count else { return nil }
+            var value = UInt32(b) & (length == 4 ? 0x07 : length == 3 ? 0x0F : 0x1F)
             for j in 1..<length {
                 let c = bytes[k + j]
                 guard c & 0xC0 == 0x80 else { return nil }
@@ -244,203 +310,415 @@ enum DocumentStatistics {
             return (value, length)
         }
 
-        private enum CJKClass { case character, punctuation }
-
-        /// texcount's classes (`texcount -utf8`, checked against TeX Live
-        /// 2026's texcount): Han, kana, hangul and the CJK symbols block
-        /// count one word each; the ideographic space and full-width ASCII
-        /// punctuation (`！`, `（`) separate words without counting.
-        private static func cjkClass(_ v: UInt32) -> CJKClass? {
+        /// Characters that are a word each: Han, kana, hangul and the CJK
+        /// symbols, as `texcount -utf8` has them (#2701).
+        private static func isAlone(_ v: UInt32) -> Bool {
             switch v {
-            case 0x3000, 0xFF01...0xFF0F, 0xFF1A...0xFF20, 0xFF3B...0xFF40, 0xFF5B...0xFF65:
-                return .punctuation
-            case 0x1100...0x11FF, 0x3130...0x318F, 0xA960...0xA97F, 0xAC00...0xD7FF, // hangul jamo and syllables
-                 0x3001...0x303F, // CJK symbols and punctuation (、。「」〜〇)
-                 0x3040...0x30FF, 0x31F0...0x31FF, 0xFF66...0xFF9F, // hiragana, katakana, half-width katakana
-                 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x3FFFF: // Han ideographs
-                return .character
-            default:
-                return nil
+            case 0x1100...0x11FF, 0x3130...0x318F, 0xA960...0xA97F, 0xAC00...0xD7FF, 0x3001...0x303F, 0x3040...0x30FF,
+                 0x31F0...0x31FF, 0xFF66...0xFF9F, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x3FFFF: true
+            default: false
             }
         }
 
-        // MARK: counting
-
-        private func addWords(_ n: Int, bucket: Bucket) {
-            guard n > 0 else { return }
-            switch bucket {
-            case .body: total.bodyWords += n; if let i = currentSectionIndex { sections[i].counts.bodyWords += n }
-            case .header: total.headerWords += n; if let i = currentSectionIndex { sections[i].counts.headerWords += n }
-            case .caption: total.captionWords += n; if let i = currentSectionIndex { sections[i].counts.captionWords += n }
+        private static func isCombining(_ v: UInt32) -> Bool {
+            switch v {
+            case 0x300...0x36F, 0x483...0x487, 0x591...0x5C7, 0x610...0x61A, 0x64B...0x65F, 0x900...0x903, 0x93A...0x94F,
+                 0x200C...0x200D, 0xFE00...0xFE0F: true
+            default: false
             }
         }
 
-        private func addMath(inline: Int = 0, display: Int = 0) {
-            total.inlineMath += inline; total.displayMath += display
-            if let i = currentSectionIndex { sections[i].counts.inlineMath += inline; sections[i].counts.displayMath += display }
+        private static func isAlphanumeric(_ v: UInt32) -> Bool {
+            if v < 0x80 { return (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A) }
+            guard let s = Unicode.Scalar(v) else { return false }
+            if s.properties.isAlphabetic { return true }
+            switch s.properties.generalCategory {
+            case .decimalNumber, .letterNumber, .otherNumber: return true
+            default: return false
+            }
         }
 
-        private func finalizeTitle(level: Int) {
-            let cleaned = titleBuffer.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
-            sections.append(SectionBreakdown(documentPath: nil, level: level, title: cleaned.isEmpty ? "(untitled)" : cleaned, counts: Counts()))
-            currentSectionIndex = sections.count - 1
-            titleBuffer = ""
+        private func character(_ v: UInt32) {
+            if title != nil, let s = Unicode.Scalar(v) { append(String(s)) }
+            if Self.isAlone(v) {
+                endWord()
+                oneWord()
+            } else if Self.isAlphanumeric(v) {
+                letter(v)
+            } else if Self.isCombining(v) {
+                return
+            } else if word, mark == nil, Self.marks.contains(v) || (v == 0x2C && lastIsDigit) {
+                mark = v
+            } else {
+                endWord()
+            }
         }
 
-        // MARK: raw scanning helpers
+        /// ' ’ - ‐ ‑ _ . @
+        private static let marks: Set<UInt32> = [0x27, 0x2019, 0x2D, 0x2010, 0x2011, 0x5F, 0x2E, 0x40]
 
-        private func skipWhitespace() { while idx < bytes.count, isWhitespace(bytes[idx]) { idx += 1 } }
+        private func letter(_ v: UInt32) {
+            let digit = v >= 0x30 && v <= 0x39
+            if !(word && (mark != 0x2C || digit)) { oneWord() }
+            (word, mark, lastIsDigit) = (true, nil, digit)
+        }
 
-        private func findLiteral(_ pattern: [UInt8], from start: Int) -> Int? {
-            guard !pattern.isEmpty, start <= bytes.count - pattern.count else { return nil }
-            var i = start
-            while i <= bytes.count - pattern.count {
-                if bytes[i] == pattern[0] {
-                    var match = true
-                    var k = 1
-                    while k < pattern.count { if bytes[i + k] != pattern[k] { match = false; break }; k += 1 }
-                    if match { return i }
+        /// The ASCII letters from here on: most of any text.
+        private func letters() {
+            let bytes = bytes, start = idx
+            var i = idx + 1
+            while i < bytes.count, (bytes[i] | 0x20) &- 0x61 < 26 { i += 1 }
+            letter(UInt32(bytes[start]))
+            idx = i
+            if title != nil {
+                // (an accent is the first letter's)
+                append(String(Unicode.Scalar(bytes[start])))
+                append(string((start + 1)..<i))
+            }
+        }
+
+        private func endWord() { word = false; mark = nil }
+
+        private func each(_ change: (inout Counts) -> Void) {
+            change(&total)
+            if !sections.isEmpty { change(&sections[sections.count - 1].counts) }
+        }
+
+        private func oneWord() {
+            each {
+                switch part {
+                case .text: if inTables > 0 { $0.tableWords += 1 } else { $0.bodyWords += 1 }
+                case .heading: $0.headerWords += 1
+                case .caption: $0.captionWords += 1
+                case .footnote: $0.footnoteWords += 1
                 }
+            }
+        }
+
+        private func formula(displayed: Bool) {
+            endWord()
+            each { if displayed { $0.displayMath += 1 } else { $0.inlineMath += 1 } }
+        }
+
+        private func append(_ s: String) {
+            title? += s
+            if let a = accent, let first = s.unicodeScalars.first, first.properties.isAlphabetic { title? += a; accent = nil }
+        }
+
+        private func finishTitle(level: Int) {
+            guard let read = title else { return }
+            title = nil
+            accent = nil
+            let words = read.precomposedStringWithCanonicalMapping.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            sections[sections.count - 1].level = level
+            sections[sections.count - 1].title = words.isEmpty ? "(untitled)" : words
+        }
+
+        private func open(_ next: Part, skip: Int = 0, level: Int? = nil) {
+            groups.append(Group(before: part, skip: skip, level: level))
+            part = next
+        }
+
+        // MARK: passing over
+
+        private func find(_ pattern: [UInt8], from: Int) -> Int? {
+            guard pattern.count <= bytes.count, let first = pattern.first else { return nil }
+            var i = from
+            while i <= bytes.count - pattern.count {
+                if bytes[i] == first, bytes[i..<(i + pattern.count)].elementsEqual(pattern) { return i }
                 i += 1
             }
             return nil
         }
 
-        @discardableResult
-        private func advancePastLiteral(_ pattern: [UInt8]) -> Bool {
-            if let found = findLiteral(pattern, from: idx) { idx = found + pattern.count; return true }
-            idx = bytes.count
-            return false
-        }
+        private func toPast(_ pattern: [UInt8]) { idx = find(pattern, from: idx).map { $0 + pattern.count } ?? bytes.count }
 
-        private func skipBalanced(open: UInt8, close: UInt8) {
-            guard idx < bytes.count, bytes[idx] == open else { return }
-            var depth = 1
-            idx += 1
-            while idx < bytes.count, depth > 0 {
-                if bytes[idx] == open { depth += 1 } else if bytes[idx] == close { depth -= 1 }
-                idx += 1
-            }
-        }
-
-        private func skipArgumentsGreedy() {
-            while true {
-                skipWhitespace()
-                guard idx < bytes.count else { return }
-                if bytes[idx] == 0x5B { skipBalanced(open: 0x5B, close: 0x5D) } // [...]
-                else if bytes[idx] == 0x7B { skipBalanced(open: 0x7B, close: 0x7D) } // {...}
-                else { return }
-            }
-        }
-
-        /// Reads the raw `{name}` right after (whitespace-tolerant) the cursor,
-        /// consuming it, without treating its content as words or commands.
-        /// Used for `\begin{name}`/`\end{name}`.
-        private func readBraceGroupRaw() -> String {
-            skipWhitespace()
-            guard idx < bytes.count, bytes[idx] == 0x7B else { return "" }
-            idx += 1
-            let start = idx
-            var depth = 1
-            while idx < bytes.count, depth > 0 {
-                if bytes[idx] == 0x7B { depth += 1 } else if bytes[idx] == 0x7D { depth -= 1 }
-                if depth > 0 { idx += 1 }
-            }
-            let name = String(decoding: bytes[start..<idx], as: UTF8.self)
-            if idx < bytes.count { idx += 1 } // closing '}'
-            return name
-        }
-
-        private func skipComment() {
-            while idx < bytes.count, bytes[idx] != 0x0A { idx += 1 }
-            if idx < bytes.count { idx += 1 } // the newline itself is ordinary whitespace
-        }
-
-        private func handleDollar() {
-            if idx + 1 < bytes.count, bytes[idx + 1] == 0x24 {
-                idx += 2
-                advancePastLiteral([0x24, 0x24])
-                addMath(display: 1)
-            } else {
-                idx += 1
-                advancePastLiteral([0x24])
-                addMath(inline: 1)
-            }
-        }
-
-        private func handleBackslash() {
-            idx += 1
-            guard idx < bytes.count else { return }
-            let c = bytes[idx]
-            if c == 0x28 { idx += 1; advancePastLiteral([0x5C, 0x29]); addMath(inline: 1); return } // \( ... \)
-            if c == 0x5B { idx += 1; advancePastLiteral([0x5C, 0x5D]); addMath(display: 1); return } // \[ ... \]
-            if !isLetter(c) {
-                idx += 1 // one escaped symbol byte, e.g. \% \& \_ \\ \  \-
-                if currentBucket == .header, let glyph = DocumentStatistics.symbolGlyph[c] { titleBuffer.append(glyph) }
-                return
-            }
-            dispatch(command: readCommandName())
-        }
-
-        private func readCommandName() -> String {
-            let start = idx
-            while idx < bytes.count, isLetter(bytes[idx]) { idx += 1 }
-            let name = String(decoding: bytes[start..<idx], as: UTF8.self)
-            if idx < bytes.count, bytes[idx] == 0x2A { idx += 1 } // trailing '*', not part of the name
-            return name
-        }
-
-        private func dispatch(command name: String) {
-            if name == "begin" || name == "end" {
-                let env = readBraceGroupRaw()
-                if name == "end", env == "document" { idx = bytes.count; return }
-                guard name == "begin" else { return } // a lone \end{env} names nothing further to skip
-                if DocumentStatistics.verbatimEnvironments.contains(env) {
-                    skipArgumentsGreedy() // e.g. \begin{lstlisting}[language=Python]
-                    advancePastLiteral(Array("\\end{\(env)}".utf8))
-                } else if DocumentStatistics.mathEnvironments.contains(env) {
-                    advancePastLiteral(Array("\\end{\(env)}".utf8))
-                    addMath(display: 1)
+        /// Past `pattern`, that no backslash is before.
+        private func past(_ pattern: [UInt8]) {
+            while idx < bytes.count {
+                if bytes[idx] == pattern[0], idx + pattern.count <= bytes.count,
+                   bytes[idx..<(idx + pattern.count)].elementsEqual(pattern) {
+                    idx += pattern.count
+                    return
                 }
+                idx += bytes[idx] == 0x5C ? 2 : 1
+            }
+            idx = min(idx, bytes.count)
+        }
+
+        private func skipLine() { while idx < bytes.count, bytes[idx] != 0x0A { idx += 1 } }
+        private func skipBlanks() { while idx < bytes.count, bytes[idx] == 0x20 { idx += 1 } }
+
+        /// Goes to `what` if only spaces are before it, and no empty line.
+        private func next(is what: UInt8) -> Bool {
+            var i = idx, lines = 0
+            while i < bytes.count, isSpace(bytes[i]) { if bytes[i] == 0x0A { lines += 1 }; i += 1 }
+            guard lines < 2, i < bytes.count, bytes[i] == what else { return false }
+            idx = i
+            return true
+        }
+
+        /// Past the option that `[` starts here.
+        private func skipOption() {
+            var depth = 0
+            idx += 1
+            while idx < bytes.count {
+                switch bytes[idx] {
+                case 0x5C: idx += 1
+                case 0x7B: depth += 1
+                case 0x7D: if depth == 0 { return }; depth -= 1
+                case 0x5D where depth == 0: idx += 1; return
+                default: break
+                }
+                idx += 1
+            }
+            idx = min(idx, bytes.count)
+        }
+
+        private func skipOptions() { while next(is: 0x5B) { skipOption() } }
+
+        /// The group that `{` starts here: what is in it.
+        private func group() -> Range<Int> {
+            let start = idx + 1
+            var depth = 0
+            while idx < bytes.count {
+                switch bytes[idx] {
+                case 0x5C: idx += 1
+                case 0x7B: depth += 1
+                case 0x7D:
+                    depth -= 1
+                    if depth == 0 { idx += 1; return start..<(idx - 1) }
+                default: break
+                }
+                idx += 1
+            }
+            idx = bytes.count
+            return min(start, idx)..<idx
+        }
+
+        /// Past a group or a command's name, if one is next.
+        private func skipArgument() {
+            if next(is: 0x7B) { _ = group() } else if next(is: 0x5C) {
+                idx += 1
+                if readName().isEmpty { idx = min(idx + 1, bytes.count) }
+            }
+        }
+
+        private func readName() -> String {
+            let start = idx
+            while idx < bytes.count, isLetter(bytes[idx]) || bytes[idx] == 0x40 { idx += 1 }
+            return string(start..<idx)
+        }
+
+        private func string(_ range: Range<Int>) -> String { String(decoding: bytes[range], as: UTF8.self) }
+
+        /// Past the `\fi` of the `\iffalse` before, or its `\else`.
+        private func skipCondition() {
+            var depth = 0
+            while idx < bytes.count {
+                if bytes[idx] == 0x25 { skipLine(); continue }
+                guard bytes[idx] == 0x5C else { idx += 1; continue }
+                idx += 1
+                let name = readName()
+                if name.isEmpty { idx = min(idx + 1, bytes.count); continue }
+                if name == "fi" || name == "else" {
+                    if depth == 0 { return }
+                    if name == "fi" { depth -= 1 }
+                } else if name.hasPrefix("if"), name != "iff", name != "ifthenelse" {
+                    let at = idx
+                    if !next(is: 0x7B) { depth += 1 } // (etoolbox's take arguments)
+                    idx = at
+                }
+            }
+        }
+
+        /// Past a length: ` 3pt plus 1fil`.
+        private func skipLength() {
+            skipBlanks()
+            while true {
+                while idx < bytes.count, (bytes[idx] >= 0x30 && bytes[idx] <= 0x39) || [0x2D, 0x2B, 0x2E, 0x2C].contains(bytes[idx]) { idx += 1 }
+                let unit = idx
+                while idx < bytes.count, isLetter(bytes[idx]), idx - unit < 4 { idx += 1 }
+                if idx < bytes.count, bytes[idx] == 0x5C { idx += 1; _ = readName() }
+                let more = [" plus ", " minus ", " plus", " minus"].map { Array($0.utf8) }
+                    .first { idx + $0.count <= bytes.count && bytes[idx..<(idx + $0.count)].elementsEqual($0) }
+                guard let more else { return }
+                idx += more.count
+            }
+        }
+
+        // MARK: commands
+
+        private func command() {
+            idx += 1
+            let name = readName()
+            if name.isEmpty { symbol(); return }
+            if DocumentStatistics.inWord.contains(name) {
+                if title != nil { accent = DocumentStatistics.accents[name] ?? accent }
+                skipBlanks() // the space after a command's name is not one
                 return
             }
-            if name == "verb" { handleVerb(); return }
-            if name == "href" { handleHref(); return }
-            if name == "caption" { handleArgumentBucket(.caption, level: nil); return }
-            if let level = DocumentOutline.sectionLevels[name] { handleArgumentBucket(.header, level: level); return }
-            if DocumentStatistics.skipCommands.contains(name) { skipArgumentsGreedy() }
-            // else: transparent — the command name contributes no words; any
-            // following {…} is picked up by the generic brace handling above.
+            if let reads = DocumentStatistics.letters[name] {
+                letter(0x61)
+                if title != nil { append(reads) }
+                if idx + 1 < bytes.count, bytes[idx] == 0x7B, bytes[idx + 1] == 0x7D { idx += 2 } else { skipBlanks() }
+                return
+            }
+            endWord()
+            if idx < bytes.count, bytes[idx] == 0x2A { idx += 1 }
+            // (Beamer's `<2->`)
+            if idx < bytes.count, bytes[idx] == 0x3C, let end = bytes[idx..<min(idx + 24, bytes.count)].firstIndex(of: 0x3E) { idx = end + 1 }
+            if let level = DocumentOutline.sectionLevels[name] {
+                let at = idx
+                skipOptions()
+                guard next(is: 0x7B) else { idx = at; return }
+                finishTitle(level: level)
+                sections.append(SectionBreakdown(documentPath: inside.last, level: level, title: "", counts: Counts()))
+                title = ""
+                open(.heading, level: level)
+                idx += 1
+                return
+            }
+            switch name {
+            case "begin": begin(); return
+            case "end":
+                guard next(is: 0x7B) else { return }
+                let env = string(group())
+                if env == "document" { over = true }
+                if isTable(env) { inTables = max(0, inTables - 1) }
+                return
+            case "endinput": idx = bytes.count; return
+            // (`\else`: what is left of a condition that held)
+            case "iffalse", "else": skipCondition(); return
+            case "verb", "Verb", "lstinline", "mintinline": verb(name); return
+            case "ensuremath": formula(displayed: false); skipArgument(); return
+            case "tikz":
+                skipOptions()
+                if next(is: 0x7B) { _ = group() } else { past([0x3B]) }
+                return
+            case "def", "gdef", "edef", "xdef":
+                if let at = bytes[idx...].firstIndex(of: 0x7B) { idx = at; _ = group() }
+                return
+            case "let":
+                skipArgument()
+                if idx < bytes.count, bytes[idx] == 0x3D { idx += 1 }
+                skipArgument()
+                return
+            case "hskip", "vskip", "kern", "hrule", "vrule": skipLength(); return
+            case "input", "include", "subfile", "subfileinclude": another(); return
+            case "import", "subimport": skipArgument(); skipArgument(); return
+            case "cmidrule": if idx < bytes.count, bytes[idx] == 0x28 { past([0x29]) }
+            default: break
+            }
+            if idx < bytes.count, bytes[idx] == 0x3D { idx += 1; skipLength(); return } // `\parindent=0pt`
+            guard let how = DocumentStatistics.arguments[name]
+                    ?? (name != "citetext" && name.lowercased().contains("cite") ? "x" : nil) else {
+                // (what `\item[…]` has in brackets is printed)
+                if name != "item", idx < bytes.count, bytes[idx] == 0x5B { skipOption() }
+                return
+            }
+            for (n, kind) in how.enumerated() {
+                skipOptions()
+                let into: Part
+                switch kind {
+                case "x": skipArgument(); continue
+                case "w":
+                    let at = idx
+                    skipArgument()
+                    if idx > at { oneWord() }
+                    continue
+                case "h": into = .heading
+                case "c": into = .caption
+                case "f": into = .footnote
+                default: into = part
+                }
+                if next(is: 0x7B) { open(into, skip: how.dropFirst(n + 1).filter { $0 == "x" }.count); idx += 1 }
+                return
+            }
+            if name == "newtheorem" || name == "bibitem" { skipOptions() } // `\newtheorem{lemma}{Lemma}[section]`
         }
 
-        /// `\section{…}` / `\caption{…}`-style commands: an optional `[short]`
-        /// form is skipped, then the next `{…}` is captured into `bucket`
-        /// (and, for a heading, into a new `SectionBreakdown`) until its
-        /// matching close brace.
-        private func handleArgumentBucket(_ bucket: Bucket, level: Int?) {
-            skipWhitespace()
-            if idx < bytes.count, bytes[idx] == 0x5B { skipBalanced(open: 0x5B, close: 0x5D); skipWhitespace() }
-            guard idx < bytes.count, bytes[idx] == 0x7B else { return }
-            idx += 1
-            scopeStack.append(Scope(restoreBucket: currentBucket, endsTitleCapture: level != nil, level: level))
-            currentBucket = bucket
-            if level != nil { titleBuffer = "" }
-        }
-
-        /// `\href[…]{url}{text}`: the URL is never text; the display text
-        /// falls through to the generic brace handling right after.
-        private func handleHref() {
-            skipWhitespace()
-            if idx < bytes.count, bytes[idx] == 0x5B { skipBalanced(open: 0x5B, close: 0x5D); skipWhitespace() }
-            if idx < bytes.count, bytes[idx] == 0x7B { skipBalanced(open: 0x7B, close: 0x7D) }
-        }
-
-        private func handleVerb() {
+        /// `\` and one character that is no letter.
+        private func symbol() {
             guard idx < bytes.count else { return }
-            let delimiter = bytes[idx]
+            let b = bytes[idx]
+            guard b < 0x80 else { return }
             idx += 1
-            while idx < bytes.count, bytes[idx] != delimiter { idx += 1 }
-            if idx < bytes.count { idx += 1 }
+            switch b {
+            case 0x28: formula(displayed: false); toPast([0x5C, 0x29])
+            case 0x5B: formula(displayed: true); toPast([0x5C, 0x5D])
+            case 0x5C:
+                endWord()
+                if title != nil { append(" ") }
+                if idx < bytes.count, bytes[idx] == 0x2A { idx += 1 }
+                if idx < bytes.count, bytes[idx] == 0x5B { skipOption() } // `\\[2pt]`
+            case 0x27, 0x60, 0x22, 0x5E, 0x7E, 0x3D, 0x2E: // accents
+                if title != nil { accent = DocumentStatistics.accents[String(Unicode.Scalar(b))] }
+            case 0x2D, 0x2F: break // `\-`, `\/`
+            case 0x5F: character(0x5F)
+            // `2\,300`, and `R\&D`
+            case 0x2C where word && mark == nil && lastIsDigit: mark = 0x2C
+            case 0x26 where word && mark == nil:
+                mark = 0x26
+                if title != nil { append("&") }
+            default:
+                endWord()
+                if title != nil { append(b == 0x2C || b == 0x3B || b == 0x3A ? " " : String(Unicode.Scalar(b))) }
+            }
+        }
+
+        private func isTable(_ env: String) -> Bool {
+            DocumentStatistics.tables.contains(env.hasSuffix("*") ? String(env.dropLast()) : env)
+        }
+
+        private func begin() {
+            guard next(is: 0x7B) else { return }
+            let env = string(group())
+            let plain = env.hasSuffix("*") ? String(env.dropLast()) : env
+            let end = Array("\\end{\(env)}".utf8)
+            if DocumentStatistics.verbatimEnvironments.contains(plain) || DocumentStatistics.passedOver.contains(env) { toPast(end); return }
+            if DocumentStatistics.mathEnvironments.contains(plain) { formula(displayed: env != "math"); toPast(end); return }
+            if env == "frame", idx < bytes.count, bytes[idx] == 0x3C { past([0x3E]) }
+            if isTable(env) { inTables += 1 }
+            skipOptions()
+            for _ in 0..<(DocumentStatistics.settings[env] ?? 0) { skipArgument(); skipOptions() }
+            if env == "frame", next(is: 0x7B) { open(.heading); idx += 1 }
+        }
+
+        /// `\verb|…|`, `\lstinline[…]{…}`, `\mintinline{python}|…|`.
+        private func verb(_ name: String) {
+            let at = idx
+            if name != "verb" { skipBlanks(); if next(is: 0x5B) { skipOption() }; skipBlanks() }
+            if name == "mintinline", next(is: 0x7B) { _ = group(); skipBlanks() }
+            guard idx < bytes.count else { return }
+            let open = bytes[idx]
+            if open == 0x7B, name != "verb" { _ = group(); return }
+            guard !isLetter(open), !(open >= 0x30 && open <= 0x39), !isSpace(open) else { idx = at; return }
+            var end = idx + 1
+            while end < bytes.count, bytes[end] != open, bytes[end] != 0x0A { end += 1 }
+            idx = end < bytes.count && bytes[end] == open ? end + 1 : at
+        }
+
+        /// `\input` and its like: counts the file here, if it is known.
+        private func another() {
+            let name: String
+            if next(is: 0x7B) { name = string(group()) } else {
+                skipBlanks()
+                let start = idx
+                while idx < bytes.count, !isSpace(bytes[idx]), ![0x5C, 0x25, 0x7B, 0x7D].contains(bytes[idx]) { idx += 1 }
+                name = string(start..<idx)
+            }
+            let argument = name.trimmingCharacters(in: CharacterSet(charactersIn: "\" \t\r\n"))
+            guard inside.count < 16, let found = (try? ProjectIncludes.candidates(for: argument))?.first(where: { files[$0] != nil }),
+                  !inside.contains(found), let text = files[found] else { return }
+            // (drawings and bibliographies are no text)
+            let kind = found.split(separator: ".").last.map { $0.lowercased() } ?? ""
+            guard !["tikz", "pgf", "pdf_tex", "pdf_t", "eps_tex", "pstex_t", "bbl", "sty", "cls"].contains(kind) else {
+                read.insert(found)
+                return
+            }
+            run(found, text)
+            endWord()
         }
     }
 }
@@ -568,7 +846,7 @@ final class WordCountModel {
     /// document's and does not depend on which tabs are open. The closure is
     /// found and unopened files are read in the background scan.
     func scheduleUpdate(project inputs: @escaping @MainActor () -> ProjectDocuments.DiscoveryInputs?) {
-        schedule {
+        schedule(isProject: true) {
             guard let project = inputs() else { return nil }
             return { ProjectDocuments.closureTexts(project) }
         }
@@ -582,14 +860,14 @@ final class WordCountModel {
     /// a text a few keys old as the next one's buffer
     /// (`EditorTextShadow.Spares`) only if nothing else holds it: each held
     /// text cost a copy of the whole buffer on a later key.
-    private func schedule(_ source: @escaping @MainActor () -> (@Sendable () -> [(path: String, text: String)])?) {
+    private func schedule(isProject: Bool = false, _ source: @escaping @MainActor () -> (@Sendable () -> [(path: String, text: String)])?) {
         debounce?.cancel()
         generation += 1
         let gen = generation
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 guard let load = source() else { return }
-                self?.recompute(loading: load, generation: gen)
+                self?.recompute(loading: load, isProject: isProject, generation: gen)
             }
         }
         debounce = item
@@ -616,10 +894,10 @@ final class WordCountModel {
         recompute(loading: { documents }, generation: gen)
     }
 
-    func recompute(loading load: @escaping @Sendable () -> [(path: String, text: String)], generation gen: Int) {
+    func recompute(loading load: @escaping @Sendable () -> [(path: String, text: String)], isProject: Bool = false, generation gen: Int) {
         recomputeExecutor { [weak self] in
             let start = DispatchTime.now()
-            let result = DocumentStatistics.analyze(documents: load())
+            let result = DocumentStatistics.analyze(documents: load(), isProject: isProject)
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
             Task { @MainActor [weak self] in
                 defer { self?.onRecomputeSettled?() }
