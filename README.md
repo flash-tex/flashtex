@@ -280,6 +280,7 @@ flashtex check main.tex --json          # TeX's diagnostics; exit 1 on an error
 flashtex watch main.tex                 # rebuild on every change, one warm engine; Ctrl-C stops
 flashtex diff old.tex new.tex           # what changed, marked on new.tex's PDF; exit 1 when they differ
 flashtex diff --git HEAD~3 main.tex     # since a Git revision, the repository untouched
+flashtex pack main.tex                  # the source as a .zip for arXiv or a journal, typeset again to prove it
 ```
 
 Diagnostics are `file:line:col: severity: message` lines (one JSON object a

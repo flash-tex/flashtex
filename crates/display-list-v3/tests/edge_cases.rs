@@ -167,6 +167,7 @@ fn compile_request_json_defaults_and_options() {
         "buffers",
         "edits",
         "export",
+        "recorder",
     ] {
         assert!(d.get(absent).is_none(), "{absent} sent by default");
     }
@@ -186,8 +187,11 @@ fn compile_request_json_defaults_and_options() {
         delete: 4,
         insert: "x".into(),
     }];
+    r.recorder = true;
+    assert!(r.to_json().get("recorder").is_none(), "an export's alone");
     r.export = true;
     let j = r.to_json();
+    assert_eq!(j.get("recorder").and_then(Json::as_bool), Some(true));
     assert_eq!(j.str_field("output_dir"), Some("out"));
     assert_eq!(j.str_field("jobname"), Some("job"));
     assert_eq!(
