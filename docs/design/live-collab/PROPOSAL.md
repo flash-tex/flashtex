@@ -756,7 +756,7 @@ guest instance, invite by file, debug-only auto-approve) converged to disk.
 Deviations and follow-ups (not in P1):
 
 - P1 shares every text source of the project (not one file), but no binary files. Figures and blob
-  sync are P2.
+  sync are P2 (built: §10.4).
 - The outbox is in memory. An app crash loses unacknowledged edits; the durable outbox and the session
   op log of §2.4 are follow-ups.
 - Session pins (§5.3) are sent in `join_ack` but not yet applied to compiles. The engine host already
@@ -820,3 +820,54 @@ Security review of P1 (fixed before merge):
 - A guest takes at most 200 files and 32 MiB. Writes go through `O_CREAT | O_EXCL | O_NOFOLLOW`
   temporary files that are renamed into place. IPv6 peers count against the per-address cap by
   their /64.
+
+### 10.4 P2 figures: built (Mac), host to guests
+
+What is in (collab-v1 §7.7). The host scans its project folder for figures (PDF, PNG, JPEG, JBIG2,
+MetaPost `.mps`) off the main thread with the text sources' rules (no dotfiles, no links on the path,
+no case or normalisation twins, no top-level `build`/`out`/`output`/`node_modules`, not the main
+document's own PDF). It announces them as blob entries of the file map (path, size, SHA-256) and
+serves them by hash with `blob_want`/`blob_chunk`. It rescans when the project watcher (now also
+reporting writes in place) sees a figure or folder change, or when a figure changes under a transfer;
+the file map then carries the new hash, the deletion or the new entry. A guest fetches what its copy
+lacks, one figure at a time, smallest first, checks the hash and writes the figure atomically into
+its copy with the received mark. Its preview compiles once per batch. The session panel shows
+"Receiving figures: 3 of 12" on a guest and, on the host, the figures the caps left out and why.
+
+EPS and SVG are not shared: they need Ghostscript or Inkscape through shell escape, which sessions
+turn off, and both would put more converters in the attack surface. A converted
+`*-eps-converted-to.pdf` beside them is shared as a PDF.
+
+Limits: 50 MiB per figure, 500 figures, 512 MiB in all (a search of at most 20,000 entries, 16
+deep). Chunks are 32 KiB. A guest has at most 128 KiB asked for and not received, and the hub sends
+only while under 96 KiB is queued to that guest, so a text update waits behind at most that much
+figure data (about 1 ms at 1 Gbit/s, 10 ms at 100 Mbit/s). Per guest, the hub serves at most
+32 MiB/s, 8 queued wants and 2 GiB per session; a guest takes at most 2 GiB.
+
+Compatibility: no new frame kind. A P1 hub announces no blobs, so a P2 guest asks for nothing; a P1
+guest ignores blob entries and never asks. P1 peers ignore the new `sha256` key on `error` and the
+`blob_unavailable` code.
+
+Security: guests never send figures and never cause a host write (the hub drops `blob_chunk` from a
+guest and file-map operations as in P1). The hub serves only hashes on its current manifest, to
+joined participants (viewers too), within the rate and size limits. At every read it reopens the file
+link-free and checks the device, inode, size and modification time it hashed, so a file swapped for
+a link or another file is not served. Before join nothing changes (4 KiB frames, `not_joined`).
+A guest accepts a figure only at a path that passes the P1 path rules with an image extension (never
+`.tex`, `.toml` or anything else), not twinning a text source, within the caps. It takes only chunks
+that continue exactly what it asked for, verifies the SHA-256 before the file appears, and writes
+through `O_CREAT | O_EXCL | O_NOFOLLOW` temporaries opened under link-free folder descriptors inside
+its copy.
+
+Tests: 21 platform-free tests (rules, scan, server, fetcher, link-free writes; they pass on Linux
+with Swift 6.2), 10 session tests over loopback TLS (end to end, viewers, text not held behind a
+figure, a guest asking for hashes, paths or ranges off the manifest, nothing before approval, a hub
+sending wrong bytes, hostile paths in the manifest, a figure changing mid-transfer, older peers on
+each side) and 3 new controller tests (figures arrive and follow the host's changes, a rewrite in place
+noticed by the watcher, an oversized figure left out and listed; the join test now expects the
+figure). The session tests also pass on Linux
+against an in-process stand-in for Network.framework (no TLS); the controller tests need a Mac and
+had not been run when this was written.
+
+Not done: figures added by a guest, figures in a folder reached only through a link, and a
+per-figure progress bar. A large figure is held in memory while it arrives (at most 50 MiB).

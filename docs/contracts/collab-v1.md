@@ -224,7 +224,7 @@ over 2²⁴ is a corrupt stream. A binary body with bytes left over is an error.
 | `0x0B` | `preview_frame` | one display-list-v3 frame, verbatim | Mac → iPad |
 | `0x0C` | `compile_report` | JSON `{state_vector_digest, read_set_digest, page_hashes}` | Mac → all |
 | `0x0D` | `leave` | JSON `{reason?}` | both |
-| `0x0E` | `error` | JSON `{code, message}` | both |
+| `0x0E` | `error` | JSON `{code, message, sha256?}` | both |
 
 - `doc`: `u8 0` (the file map) or `u8 1` then a file-id (a text file).
 - `sections`: varint n, n × {doc, varint m, m × op}, where op is a file op for the file map and a
@@ -357,5 +357,52 @@ overwrites `participant_id`, `name` and `colour_index` with the values it assign
 `error.code` values the session layer sends: `invite_invalid`, `join_denied`, `token_invalid`,
 `session_full`, `join_timeout`, `removed`, `project_full`, `operation_refused` (each ends the guest's
 session for good), and `not_joined`,
-`already_joined`, `unknown_kind`, `bad_frame`, `unexpected`. `leave` from the hub ends the session for
-every guest.
+`already_joined`, `unknown_kind`, `bad_frame`, `unexpected`, `blob_unavailable` (with the figure's
+`sha256`, §7.7; not fatal). `leave` from the hub ends the session for every guest.
+
+### 7.7 Figures (P2)
+
+Status: **P2** (Mac). Product: `CollabBlobRules.swift`, `CollabBlobFiles.swift`, `CollabBlobServer.swift`,
+`CollabBlobFetcher.swift` (platform-free, Foundation and POSIX; tested on Linux too) and their wiring
+in `CollabHub`/`CollabGuest`. Host to guests only: a guest never sends a figure and never causes a
+write on the host.
+
+- **Manifest.** The hub announces each figure as a **blob** entry of the file map (§2.6: `create`
+  kind 1, `set_blob` sha256/bytes/media type; `set_deleted` when it goes, `set_blob` again when it
+  changes). Guests still make no file-map operations (§7.4). The hub shares regular files under the
+  project folder named `*.pdf`, `*.png`, `*.jpg`, `*.jpeg`, `*.jbig2`, `*.jb2`, `*.mps` (what
+  pdfTeX's `graphicx` driver includes directly), found as the text sources are: no dotfile or dot
+  folder, no symbolic link anywhere on the path, no top-level `build`, `out`, `output` or
+  `node_modules`, no bundle, nothing that collides case- or normalisation-insensitively with a text
+  source or another figure, and never the main document's own output (`<main stem>.pdf` beside the
+  main file or at the top, `<job name>.pdf`). EPS and SVG are not shared: they need Ghostscript or
+  Inkscape through shell escape, which sessions turn off. Caps: **50 MiB** per figure, **500**
+  figures, **512 MiB** in all, a search of at most 20,000 entries 16 folders deep; what is left out
+  is listed to the host user.
+- **`blob_want {sha256, offset, length}`** (guest → hub): `sha256` is 64 lowercase hex digits of a
+  figure on the hub's current manifest; `0 ≤ offset < bytes`, `1 ≤ length ≤ 1 MiB`, the range inside
+  the figure. The hub serves **only** by that hash, never by a path, and only to joined participants
+  (viewers included); before `join` a want is `not_joined` like any frame (§7.3). It queues at most
+  8 wants (1 MiB) per participant, serves at most 32 MiB/s per participant (burst 1 MiB) and at most
+  2 GiB per participant per session. Anything else is answered with `error {code:
+  "blob_unavailable", message, sha256}` and the session goes on.
+- **`blob_chunk`** (hub → guest): at most **32 KiB** of data each (a guest refuses more than 64 KiB),
+  in order, only for ranges asked for. The hub sends a chunk only while its send queue to that guest
+  holds under 96 KiB, so a text `update` waits behind at most that much figure data. At read time the
+  hub opens the file again link-free and checks it is the same regular file (device, inode, size,
+  modification time) it hashed; if not, it answers `blob_unavailable` and rescans.
+- **Guest.** Asks for one figure at a time, smallest first, in 64 KiB wants with at most **128 KiB**
+  asked for and not yet received; drops any chunk that is not the exact continuation of what it asked
+  for; checks the SHA-256 of the whole figure before it writes anything, then writes it at the
+  announced path (which must pass §2.6, have no dot segment, carry one of the extensions above and not
+  twin a text source) through a fresh `O_CREAT|O_EXCL|O_NOFOLLOW` temporary in the same folder
+  renamed into place, every folder opened without following a link, inside its session copy only. A
+  figure is fetched at most 3 times (a wrong hash, or 15 s without progress, each counts as one),
+  then given up until the host announces another version; a guest takes at most 2 GiB per session
+  and applies the same caps as the hub. After `blob_unavailable` it asks again 3 s
+  later or when the manifest changes. Its preview compiles once per batch of figures.
+- **Compatibility.** No new kind or key is required. A P1 hub never announces blob entries, so a P2
+  guest never asks; a P1 guest keeps blob entries in its file map without using them (text views
+  list text files only) and never asks, so a P2 hub never sends a chunk. P1 peers ignore `blob_want`
+  and `blob_chunk` (they were reserved), ignore the `sha256` key of `error` (§4) and the
+  `blob_unavailable` code.

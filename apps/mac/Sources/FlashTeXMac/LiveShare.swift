@@ -11,10 +11,11 @@ import Observation
 /// Share turns it on (or `FLASHTEX_LIVE_SHARE=1`).
 ///
 /// Hosting shares every text source under the project folder (the open
-/// buffers as they are, the rest as on disk). A guest's copy lives in its
-/// own folder under Application Support (per `FLASHTEX_INSTANCE`), opened
-/// as a normal project, so each Mac compiles the converged text locally
-/// (§5.2). Figures and other binary files are not shared yet (P2).
+/// buffers as they are, the rest as on disk) and its figures (PDF, PNG,
+/// JPEG, JBIG2, MetaPost; collab-v1 §7.7), host to guests only. A guest's
+/// copy lives in its own folder under Application Support (per
+/// `FLASHTEX_INSTANCE`), opened as a normal project, so each Mac compiles
+/// the converged text and the figures locally (§5.2).
 @MainActor
 @Observable
 final class LiveShareController {
@@ -95,6 +96,26 @@ final class LiveShareController {
     @ObservationIgnored private var pendingWrites: Set<FileID> = []
     @ObservationIgnored private var reconcileTimer: Timer?
     @ObservationIgnored private var guestDisposition: ShellModel.DirtyDisposition = .none
+
+    /// Figures (collab-v1 §7.7). On the host: "Sharing 12 figures."; on a
+    /// guest: "Receiving figures: 3 of 12" while they arrive. Nil when
+    /// there is nothing to say.
+    private(set) var figureStatus: String?
+    /// The host's figures that guests get, used by the document or not: the
+    /// panel lists them, so a private PDF in the folder is seen.
+    private(set) var figuresShared: [String] = []
+    /// The host's figures left out by the caps (each with why), shown in
+    /// the session panel.
+    private(set) var figuresLeftOut: [String] = []
+    @ObservationIgnored private var blobServer: CollabBlobServer?
+    @ObservationIgnored private var blobWatcher: EngineV3ProjectWatcher?
+    @ObservationIgnored private var blobScan = CollabBlobFiles.Scan()
+    @ObservationIgnored private var figureGeneration = 0
+    @ObservationIgnored private var figureScanScheduled = false
+    @ObservationIgnored private var figureScanInFlight = false
+    @ObservationIgnored private var figureScanAgain = false
+    /// Batches of figures that reached a guest's copy (each compiled once).
+    @ObservationIgnored private(set) var figureBatches = 0
 
     init(model: ShellModel?) {
         self.model = model
@@ -202,7 +223,147 @@ final class LiveShareController {
         phase = .hosting
         note = "Sharing \(shared) source file\(shared == 1 ? "" : "s") from \(root.lastPathComponent)."
         sheetShown = true
+        startSharingFigures(hub: hub, root: root)
         model.liveShareRebind()
+    }
+
+    // MARK: Figures (host)
+
+    /// Serves the project's figures (collab-v1 §7.7): found by a scan of the
+    /// folder (off the main thread), announced as blob entries of the file
+    /// map, served by SHA-256 to joined participants, and scanned again
+    /// when the folder's files change (the project watcher, writes in place
+    /// included) or a file changes under a transfer.
+    private func startSharingFigures(hub: CollabHub, root: URL) {
+        let server = CollabBlobServer { [weak self] e, offset, length in
+            // Re-checked at every read: a regular file inside the project,
+            // no link on its path, still the file that was hashed.
+            guard let self, self.isHost, self.rootFD >= 0 else { return .changed }
+            return CollabBlobFiles.read(rootFD: self.rootFD, path: e.path, offset: offset, length: length, expect: e.identity)
+        }
+        server.onStale = { [weak self] in self?.scheduleFigureScan() }
+        hub.blobServer = server
+        blobServer = server
+        blobWatcher = EngineV3ProjectWatcher(root: root, latency: 0.3, flags: EngineV3ProjectWatcher.contentFlags) { [weak self] paths in
+            MainActor.assumeIsolated { self?.projectFilesChanged(paths) }
+        }
+        scheduleFigureScan(after: 0)
+    }
+
+    /// Files changed in the shared folder: a figure, or a folder (no
+    /// extension), means a rescan. Text sources are the CRDT's business.
+    private func projectFilesChanged(_ paths: [String]) {
+        guard paths.contains(where: { let e = CollabBlobs.pathExtension($0); return e.isEmpty || CollabBlobs.mediaTypes[e] != nil })
+        else { return }
+        scheduleFigureScan()
+    }
+
+    /// Scans the host's folder for figures now (the watcher does it on its
+    /// own; tests and a manual refresh call this).
+    func rescanFigures() { scheduleFigureScan(after: 0) }
+
+    /// One scan at a time; changes during one make another after it.
+    private func scheduleFigureScan(after delay: TimeInterval = 0.3) {
+        guard isHost, rootFD >= 0 else { return }
+        if figureScanInFlight { figureScanAgain = true; return }
+        guard !figureScanScheduled else { return }
+        figureScanScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            MainActor.assumeIsolated { self?.runFigureScan() }
+        }
+    }
+
+    private func runFigureScan() {
+        figureScanScheduled = false
+        guard isHost, rootFD >= 0, let model else { return }
+        // Its own descriptor of the folder: the walk outlives nothing it uses.
+        let fd = openat(rootFD, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        figureScanInFlight = true
+        let generation = figureGeneration
+        let main = model.project.entryPath
+        let reserved = Set(allowed.values.map(Self.foldedKey))
+        let previous = Dictionary(blobScan.files.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let scan = CollabBlobFiles.scan(rootFD: fd, main: main, jobName: nil, reserved: reserved, previous: previous,
+                                            hash: CollabGuest.sha256)
+            close(fd)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.applyFigureScan(scan, generation: generation) }
+            }
+        }
+    }
+
+    private func applyFigureScan(_ scan: CollabBlobFiles.Scan, generation: Int) {
+        figureScanInFlight = false
+        guard generation == figureGeneration, isHost, let session, let server = blobServer else { return }
+        blobScan = scan
+        let refused = (try? session.publishBlobs(scan.files.map {
+            ($0.path, BlobRef(sha256: $0.sha256, bytes: UInt64($0.bytes), mediaType: $0.mediaType))
+        })) ?? scan.files.map(\.path)
+        let served = scan.files.filter { !refused.contains($0.path) }
+        server.publish(served.map { .init(path: $0.path, sha256: $0.sha256, bytes: $0.bytes, identity: $0.identity) })
+        var leftOut = scan.leftOut.map(\.description) + refused.map { "\($0) (over the session's file limit)" }
+        if scan.truncated { leftOut.append("Figures deeper in the folder (it is too large to search whole)") }
+        if leftOut != figuresLeftOut {
+            figuresLeftOut = leftOut
+            if !leftOut.isEmpty { FlashTeXLog.write("liveshare: figures not shared: \(leftOut.joined(separator: "; "))") }
+        }
+        let shared = served.map(\.path)
+        if shared != figuresShared { figuresShared = shared }
+        let status = served.isEmpty ? nil : "Sharing \(served.count) figure\(served.count == 1 ? "" : "s")."
+        if status != figureStatus { figureStatus = status }
+        if figureScanAgain {
+            figureScanAgain = false
+            scheduleFigureScan()
+        }
+    }
+
+    // MARK: Figures (guest)
+
+    /// Takes the host's figures into the copy once it is open: written
+    /// link-free (`CollabBlobFiles.write`) with the received mark, only at
+    /// paths the fetcher accepted (the P1 rules, an image extension, no
+    /// twin of a text source); the preview compiles once per batch.
+    private func startTakingFigures() {
+        guard let guest, !isHost, rootFD >= 0 else { return }
+        guest.storeBlob = { [weak self] path, data in self?.storeFigure(path, data) ?? false }
+        guest.removeBlob = { [weak self] path in self?.removeFigure(path) }
+        guest.onBlobsChanged = { [weak self] in self?.refreshFigureStatus() }
+        guest.onBlobBatch = { [weak self] in
+            self?.figureBatches += 1
+            self?.scheduleRemoteCompile()
+        }
+        guest.enableBlobs(reserved: Set(allowed.values.map(Self.foldedKey)))
+    }
+
+    private func storeFigure(_ path: String, _ data: [UInt8]) -> Bool {
+        guard !isHost, opened, rootFD >= 0 else { return false }
+        let mark = receivedMark
+        do {
+            return try CollabBlobFiles.write(data, rootFD: rootFD, path: path) { fd in
+                fsetxattr(fd, EngineV3Trust.quarantineAttribute, mark, mark.utf8.count, 0, 0) == 0
+            }
+        } catch {
+            FlashTeXLog.write("liveshare: could not write the figure \(path): \(error)")
+            return false
+        }
+    }
+
+    private func removeFigure(_ path: String) {
+        guard !isHost, opened, rootFD >= 0 else { return }
+        CollabBlobFiles.remove(rootFD: rootFD, path: path)
+    }
+
+    private func refreshFigureStatus() {
+        guard let blobs = guest?.blobs else { return }
+        let p = blobs.progress
+        var parts: [String] = []
+        if p.total > 0 { parts.append("Receiving figures: \(p.done) of \(p.total)") }
+        let missing = blobs.failedPaths.count + blobs.refused.count
+        if missing > 0 { parts.append("\(missing) figure\(missing == 1 ? "" : "s") could not be received") }
+        let status = parts.isEmpty ? nil : parts.joined(separator: ". ")
+        if status != figureStatus { figureStatus = status }
     }
 
     /// A fresh single-use invitation (each joiner needs their own).
@@ -230,6 +391,11 @@ final class LiveShareController {
         case let .forgedDropped(id, n), let .fileOpsDropped(id, n):
             let name = hub?.memberList.first { $0.id == id }?.name ?? "A collaborator"
             FlashTeXLog.write("liveshare: dropped \(n) operation(s) from \(name) that it may not make")
+        case let .blobRefused(id, reason):
+            // A guest asked for a figure the host does not serve (a stale
+            // request, or a hostile one): logged, the session goes on.
+            FlashTeXLog.write("liveshare: figure request from participant \(id) refused: \(reason)")
+            return
         case .reconnected, .refused:
             break
         }
@@ -384,6 +550,7 @@ final class LiveShareController {
         }
         opened = true
         model.liveShareRebind()
+        startTakingFigures()
         LiveShareAutomation.guestOpened(model: model)
     }
 
@@ -428,6 +595,17 @@ final class LiveShareController {
         participants = []
         reconcileTimer?.invalidate()
         reconcileTimer = nil
+        blobWatcher?.stop()
+        blobWatcher = nil
+        blobServer = nil
+        blobScan = .init()
+        figureGeneration &+= 1
+        figureScanScheduled = false
+        figureScanInFlight = false
+        figureScanAgain = false
+        figureStatus = nil
+        figuresShared = []
+        figuresLeftOut = []
         if !keepPhase { phase = .idle }
         canEdit = true
         model?.liveShareRebind()
