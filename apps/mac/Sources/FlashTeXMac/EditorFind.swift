@@ -82,6 +82,8 @@ enum EditorFindAction {
 /// (where Return / Shift-Return do the same). Convert Capture, which held
 /// ⇧⌘G, is ⌥⌘G; `CommandTableTests` keeps every documented shortcut unique.
 struct FindCommands: Commands {
+    var model: ShellModel
+
     var body: some Commands {
         CommandGroup(after: .textEditing) {
             Menu("Find") {
@@ -89,6 +91,9 @@ struct FindCommands: Commands {
                     .keyboardShortcut("f", modifiers: [.command])
                 Button("Find and Replace…") { EditorFindAction.send(.showReplaceInterface) }
                     .keyboardShortcut("f", modifiers: [.command, .option])
+                // Across the project's files (ProjectSearchPanel.swift).
+                Button("Find in Project…") { model.projectSearch.present() }
+                    .keyboardShortcut("f", modifiers: [.command, .shift])
                 Divider()
                 Button("Find Next") { EditorFindAction.send(.nextMatch) }
                     .keyboardShortcut("g", modifiers: [.command])

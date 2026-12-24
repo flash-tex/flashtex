@@ -783,6 +783,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌃⌘V | Toggle Vim keybindings (View; also the Settings switch, default off): modal editing in the source editor — a Vim status line at the bottom of the editor pane shows `-- NORMAL --` / `-- INSERT --` / `-- VISUAL --`; see *Vim keybindings* below |
 | ⌘F | Find… (opens the source editor's find bar; AppKit's built-in incremental search) |
 | ⌘⌥F | Find and Replace… (opens the find bar already showing its Replace row; a replacement is one undoable edit, so ⌘Z undoes it and the preview recompiles) |
+| ⌘⇧F | Find in Project… (every open document, unsaved text included, and the project's `.tex`/`.bib`/`.sty`/`.cls` files; Match Case, Whole Word and Regular Expression; results by file with line numbers, ↑/↓ and Return or a click open the match; Replace (⌘Return) changes the ticked matches, `$1` inserts a group: one undoable edit per open document, files that are not open rewritten on disk unless they changed since the search) |
 | ⌘G | Find Next (selects the next find-bar match, from the find bar's search field or from the text; Return in the find bar's search field does the same) |
 | ⌘⇧G | Find Previous (selects the previous find-bar match, from the find bar's search field or from the text; Shift-Return in the find bar's search field does the same) |
 | ⌘E | Use Selection for Find (sets the focused editor's selection as the find bar's search string) |
@@ -808,7 +809,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌘⌥⇧← | Fold All environments and sectioning blocks |
 | ⌘⌥⇧→ | Unfold All folded regions |
 | ⌘⇧D | Go to matching `\begin`/`\end` or `\label`/`\ref` |
-| ⌃⌘J | Go to definition of the command/environment under the caret (`\newcommand`, `\def`, `\DeclareMathOperator`, `\newenvironment`; ⌘-click does the same, hover peeks the body) |
+| ⌃⌘J | Go to definition of the command/environment under the caret (`\newcommand`, `\def`, `\DeclareMathOperator`, `\newenvironment`; ⌘-click does the same, hover peeks the body); on a citation key, its `.bib` entry |
 | ⌘⇧T | Go to symbol: fuzzy picker over every heading, environment and label of the open documents |
 | ⌘⇧A | Select environment: the innermost `\begin{X}`…`\end{X}` around the caret, again for the enclosing one (a caret on `\begin`/`\end` highlights its partner) |
 | ⌘⇧W | Wrap selection in environment… (whole lines as an indented block, otherwise inline; one undoable edit) |
@@ -818,7 +819,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌘⌥W | Wrap selection in command… (asks for a command name; common commands first, then the document's own macros) |
 | ⌃⌘E | Change environment… (innermost pair; rewrites both `\begin` and `\end` names as one undo step; typing in either name updates the partner) |
 | ⌃⌘T | Expand abbreviation or edit structure… (TeXpand: the grid editor inside a matrix/tabular/cases/align, the abbreviation prompt elsewhere; wraps a selection) |
-| ⌘⇧R | Rename symbol: the `\label` key or user command under the caret across the open documents (Plan → Apply; one undoable edit per document) |
+| ⌘⇧R | Rename symbol: the `\label` key or user command under the caret across the open documents (Plan → Apply; one undoable edit per document); on a citation key, the `.bib` entry and every `\cite`-family use across the project's files |
 | ⌘⇧] / ⌘⇧[ | Next / previous diagnostic (refused if its span was edited since the compile) |
 | ⌘⌥] / ⌘⌥[ | Next / previous occurrence within the diagnostics panel's selected group (wrapping; the row reads "k of n") |
 | ⌘⌥C | Copy diagnostics as text (`path:line: error/warning: message` lines for the selected row, all when none; ⌘C while the list has the keyboard) |
@@ -935,9 +936,10 @@ Worker Executable…* (⌘K) and *Detach Worker*; *Open Compile Result Fixture�
 (⌘⇧O) and *Reload Fixture*; *Open Display List (v2)…* and the v1 and v2
 preview panes; the negotiated layout capabilities (`rules-v1`,
 `font-hints-v1`, `display-list-v2`); the preview-controller (helper) route
-and what it powered (*Find in Project…* ⌘⇧F with ⌘G, *Edit › Rename
-Citation…*, *Edit › Durable History…*, `\cite`/macro navigation through the
-project index, ledger-grouped renames), the helper display candidates and the
+and what it powered (*Find in Project…* ⌘⇧F with ⌘G — rebuilt without the
+helper since, see the shortcuts table —, *Edit › Rename Citation…* — now
+Rename Symbol on a citation key —, *Edit › Durable History…*, `\cite`/macro
+navigation through the project index, ledger-grouped renames), the helper display candidates and the
 historical preview; the per-document engine choice (the status bar's engine
 item, *View › Engine for This Document*, *Settings › Compile › Engine for
 other documents*), its fallback rules and banners, and the Unicode-mode

@@ -314,7 +314,7 @@ struct ProjectCommands: Commands {
         NavigationCommands(model: model) // Navigation.swift: Navigate menu
         DiagnosticsCommands(model: model) // DiagnosticsPanel.swift: Edit > Copy Diagnostics as Text (⌘⌥C)
         Group {
-            FindCommands() // EditorFind.swift: Edit > Find submenu (⌘F, ⌥⌘F, ⌘G, ⇧⌘G, ⌘E, ⌘J)
+            FindCommands(model: model) // EditorFind.swift: Edit > Find submenu (⌘F, ⌥⌘F, ⇧⌘F, ⌘G, ⇧⌘G, ⌘E, ⌘J)
             EditorMenuCommands(model: model) // EditorMenu.swift: one Editor menu (line commands + Change Environment…)
         }
         CommandGroup(after: .toolbar) {

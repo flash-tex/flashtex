@@ -116,6 +116,7 @@ enum CommandPaletteModel {
         case .undo: NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
         case .find: EditorFindAction.send(.showFindInterface)
         case .findAndReplace: EditorFindAction.send(.showReplaceInterface)
+        case .findInProject: model.projectSearch.present() // ProjectSearchPanel.swift
         case .findNext: EditorFindAction.send(.nextMatch)
         case .findPrevious: EditorFindAction.send(.previousMatch)
         case .useSelectionForFind: EditorFindAction.send(.setSearchString)
