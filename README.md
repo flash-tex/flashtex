@@ -294,6 +294,7 @@ flashtex accessible main.tex            # a tagged PDF for screen readers (PDF/U
 flashtex bib main.tex -o cited.bib      # what is wrong with the works it cites, and a .bib of just those
 flashtex count main.tex                 # how many words, by section, and whether that is within --limit 8000
 flashtex fmt                            # indent and tidy the .tex files here, without changing the PDF (--check: only say)
+flashtex fmt refs.bib                   # and a bibliography: a field a line, the text as it is
 ```
 
 Diagnostics are `file:line:col: severity: message` lines (one JSON object a
