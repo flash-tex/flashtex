@@ -108,6 +108,10 @@ pub struct Program {
     pub without: &'static [&'static str],
     /// Options of its own, taken and ignored here (the caller reads them).
     pub with: &'static [(&'static str, u8)],
+    /// Whether `-jobname` goes through `normalize_quotes`. texmfmp.c leaves
+    /// XeTeX's as given: it writes `my paper.pdf` for `-jobname='my paper'`,
+    /// and the quotes would be part of the file's name.
+    pub quote_jobname: bool,
     /// `-help`'s text.
     pub help: &'static str,
     /// `-version`'s text.
@@ -118,6 +122,7 @@ pub struct Program {
 pub const PDFTEX: Program = Program {
     without: &[],
     with: &[],
+    quote_jobname: true,
     help: system::HELP,
     version: system::version_text,
 };
@@ -268,6 +273,7 @@ pub fn parse_as(argv: &[String], p: &Program) -> RunOptions {
             "shell-restricted" => o.shell = Shell::Restricted,
             "file-line-error-style" | "file-line-error" => o.file_line_error = 1,
             "no-file-line-error-style" | "no-file-line-error" => o.file_line_error = -1,
+            "jobname" if !p.quote_jobname => o.job_name = Some(v),
             "jobname" => match system::normalize_quotes(&v) {
                 Some(j) => o.job_name = Some(j),
                 None => {
