@@ -5470,3 +5470,136 @@ fn a_font_mktextfm_cannot_make_is_noted_as_a_run_of_its_own_notes_it() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A settled export's events up to its `DONE`: its `DIAG`s, its `TOOL`s'
+/// events, whether it sent a page, and its `PROGRESS` as (pass, page).
+type Settled = (
+    Json,
+    Vec<flashtex_display_list::diag::Diag>,
+    Vec<String>,
+    bool,
+    Vec<(i64, i64)>,
+);
+
+fn settled_export(c: &mut Client, mut r: CompileRequest) -> Settled {
+    (r.export, r.settle) = (true, true);
+    r.external_tools = Some("auto".into());
+    c.compile(&r).unwrap();
+    let (ev, done) = events(c, r.id);
+    let (mut diags, mut tools, mut page, mut beats) = (vec![], vec![], false, vec![]);
+    for e in ev {
+        match e {
+            Event::Diag(d) => diags.push(d),
+            Event::Tool(t) => tools.push(t.str_field("event").unwrap_or("").to_string()),
+            Event::Page(_) => page = true,
+            Event::Other(flashtex_display_list::kind::PROGRESS, b) => {
+                let p = Json::parse(std::str::from_utf8(&b).unwrap()).unwrap();
+                beats.push((p.int_field("pass").unwrap(), p.int_field("page").unwrap()));
+            }
+            _ => {}
+        }
+    }
+    (done, diags, tools, page, beats)
+}
+
+/// `settle` (spec §6.3): one compile runs the passes and bibtex, tells the
+/// last pass's diagnostics only, and leaves the PDF an export of the settled
+/// document makes, but for its `/ID`; errors do not stop it; a cancel does.
+#[test]
+fn a_settled_export_is_the_whole_build() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let dir = scratch("settled-export");
+    let doc = "\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\n\
+               See~\\ref{b} and~\\cite{k}.\\newpage\\section{B}\\label{b}\n\
+               \\bibliographystyle{plain}\\bibliography{refs}\n\\end{document}\n";
+    let bib = "@book{k, author={A. Author}, title={A Title}, publisher={P}, year={2020}}\n";
+    let (proj, out) = project(&dir, doc);
+    std::fs::write(proj.join("refs.bib"), bib).unwrap();
+    let h = start_with(&dir, &[], &dir.join("host.err"));
+    let mut c = Client::connect_accepting(
+        &h.sock,
+        &[
+            flashtex_display_list::diag::CAPABILITY,
+            flashtex_display_list::PROGRESS_CAPABILITY,
+        ],
+    )
+    .unwrap();
+    let caps = c.hello.get("capabilities").and_then(Json::as_array);
+    assert!(caps
+        .unwrap()
+        .iter()
+        .any(|x| x.as_str() == Some("settled-export")));
+
+    let (done, diags, tools, page, beats) = settled_export(&mut c, request(1, &proj, &out));
+    assert_eq!(done.str_field("status"), Some("ok"), "{done}");
+    assert_eq!(done.str_field("mode"), Some("settled-export"), "{done}");
+    // the .aux pass, bibtex, and the passes that read its .bbl
+    let passes = done.int_field("passes").unwrap();
+    assert!((3..=4).contains(&passes), "{done} {tools:?}");
+    assert_eq!(tools.iter().filter(|t| *t == "run").count(), 1, "{tools:?}");
+    assert!(!tools.iter().any(|t| t == "settled"), "{tools:?}");
+    assert!(!page);
+    // (the first pass's undefined reference is not the document's)
+    assert!(diags.is_empty(), "{diags:?}");
+    let of: Vec<i64> = beats.iter().filter(|b| b.1 == 0).map(|b| b.0).collect();
+    assert_eq!(of, (1..=passes).collect::<Vec<_>>(), "{beats:?}");
+    assert!(beats.iter().any(|b| b.1 > 0), "{beats:?}");
+    let pdf = Path::new(&out).join("main.pdf");
+    assert_eq!(done.str_field("pdf"), pdf.to_str(), "{done}");
+    let settled = std::fs::read(&pdf).unwrap();
+
+    // Again: nothing to do, one pass.
+    let (done, ..) = settled_export(&mut c, request(2, &proj, &out));
+    assert_eq!(done.int_field("passes"), Some(1), "{done}");
+    // The same document by a plain export.
+    let mut r = request(3, &proj, &out);
+    r.export = true;
+    c.compile(&r).unwrap();
+    let (_, done) = events(&mut c, 3);
+    let plain = std::fs::read(done.str_field("pdf").unwrap()).unwrap();
+    let no_id = |pdf: &[u8]| {
+        let at = pdf.windows(5).rposition(|w| w == b"/ID [").expect("an /ID");
+        let end = at + pdf[at..].iter().position(|&b| b == b']').unwrap();
+        [&pdf[..at], &pdf[end..]].concat()
+    };
+    assert!(no_id(&plain) == no_id(&settled), "the PDFs differ");
+
+    // An error: said once, from the last pass, where it is.
+    let bad = doc.replace("See~", "\\nosuchcommand See~");
+    std::fs::write(proj.join("main.tex"), bad).unwrap();
+    let (done, diags, ..) = settled_export(&mut c, request(4, &proj, &out));
+    assert_eq!(done.str_field("status"), Some("error"), "{done}");
+    assert_eq!(done.int_field("diagnostics"), Some(1), "{done}");
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(diags[0].id, 4);
+    assert!(diags[0].message.contains("Undefined"), "{diags:?}");
+
+    // A run that does not end by itself, cancelled.
+    let endless = "\\documentclass{article}\\begin{document}\
+                   \\loop x\\newpage\\iftrue\\repeat\\end{document}";
+    std::fs::write(proj.join("main.tex"), endless).unwrap();
+    let mut r = request(5, &proj, &out);
+    (r.export, r.settle) = (true, true);
+    let _bound = deadline(h.child.id(), 300);
+    c.compile(&r).unwrap();
+    loop {
+        match c.next_event().unwrap().expect("the host closed") {
+            Event::Other(flashtex_display_list::kind::PROGRESS, b)
+                if !String::from_utf8_lossy(&b).contains("\"page\":0") =>
+            {
+                c.cancel(5).unwrap();
+                break;
+            }
+            Event::Done(j) => panic!("ended by itself: {j}"),
+            _ => {}
+        }
+    }
+    let (_, done) = events(&mut c, 5);
+    assert_eq!(done.str_field("status"), Some("cancelled"), "{done}");
+    c.bye().unwrap();
+    drop(h);
+    let _ = std::fs::remove_dir_all(&dir);
+}

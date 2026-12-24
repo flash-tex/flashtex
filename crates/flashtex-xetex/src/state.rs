@@ -340,6 +340,9 @@ pub struct Host {
     /// What the host that started this run asked of it (`crate::host::spare`).
     #[cfg(unix)]
     pub child_env: crate::host::spare::ChildEnv,
+    /// A run of a settled export: what it tells the host
+    /// (`crate::passreport`). `None` for every other run.
+    pub pass_report: Option<crate::passreport::Reporting>,
     /// The clock pinned for the run (seconds, microseconds since the
     /// epoch): a resident engine's session clock, or `FLASHTEX_PIN_CLOCK`.
     /// `\time`, `\day`, `\month`, `\year`, the start time, the PDF's

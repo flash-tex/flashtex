@@ -1709,7 +1709,9 @@ newer compile only preempts it at a page or segment checkpoint) needs to
 tell such a pass from a loop.
 
 **Negotiation.** The host lists `"progress-v1"` in `HELLO.capabilities`; a
-client adds `"progress-v1"` to its `HELLO.accept`.
+client adds `"progress-v1"` to its `HELLO.accept`. A host may send it for a
+settled export (§6.3) only: the Unicode host does, to a client that accepts
+it, and does not list the capability, which speaks for every compile.
 
 **Message** (`0x70`, JSON): `{"id", "pass", "page", "file"?}`. `id` is the compile;
 `pass` is the run's pass (1, then 2, ... for further `.aux` passes); `page`

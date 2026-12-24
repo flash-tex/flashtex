@@ -295,6 +295,7 @@ impl page::Metrics for EngineMetrics<'_> {
 /// display list.
 pub fn page_done(g: &mut Globals, f: &mut ByteFile) {
     g.resident_poll();
+    crate::passreport::page_done(g);
     let Some(mut out) = g.host.out.take() else {
         return;
     };

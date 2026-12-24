@@ -601,12 +601,10 @@ on stderr, redrawn in place about ten times a second, and a summary at the end:
 
 - **pass**: the engine's passes over the document, counting a further pass
   for the `.aux` and the passes after bibtex, biber or makeindex (each tool
-  has a `Running` line of its own). Every pass writes the PDF. In Unicode
-  mode a run of its own does that at the end, with the line **Writing**.
+  has a `Running` line of its own). Every pass writes the PDF.
 - **pages**: the pages the pass has shipped out, out of the last build's
   count (`~541`, kept in `flashtex/progress/` in the user's cache
-  directory) or, for Unicode mode's **Writing**, the exact count. Without a last build, a
-  spinner and a count. The ETA is shown when the total is known.
+  directory). Without a last build, a spinner and a count. The ETA is shown when the total is known.
 - **the file**: the innermost `\input`, `\include` or package TeX is reading,
   relative to the project.
 - **Finished**: the pages, the passes and the time, and the number of
@@ -617,8 +615,7 @@ on stderr, redrawn in place about ten times a second, and a summary at the end:
 - **Not a terminal** (a pipe, CI, a script): no progress at all, so the
   output is byte for byte what it was without it (one `flashtex: wrote …`
   line). `--progress` asks for plain lines there instead (`flashtex:
-  pass 2`, at most one more every 5 s, the tools, and in Unicode mode the
-  writing of the PDF).
+  pass 2`, at most one more every 5 s, and the tools).
   `--no-progress` turns it off on a terminal; `-q`/`--quiet` turns it off and
   drops the line for a successful build (errors and warnings still print).
 - Progress never goes to stdout (where `check` prints its diagnostics) and
