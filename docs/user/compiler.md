@@ -326,6 +326,23 @@ file), `--json`, `--mode`, `--no-tools`, `--host` as for `build`, and
 versions must each build to a PDF; TeX errors in either are reported as
 warnings on stderr and the comparison goes ahead with what was typeset.
 
+For an editor (the Mac app's **File › Compare With…** uses both):
+
+- `--overlay LIST` compares the new version as an editor holds it, unsaved
+  edits included. LIST is a file of pairs, each part ended by a NUL byte:
+  a path relative to the new version's folder, then a file holding that
+  path's text. The new version is compiled from a private copy of its
+  folder (links to its files, and to the files beside it, with the listed
+  ones written in), removed at the end: nothing in the project is written.
+  A path that is absolute, has `..` or names `.git` is an error (exit 2);
+  one not on disk is added (a file not saved yet). With `--git`, REV still
+  comes from the project's repository.
+- `--progress` prints a line on stderr as each stage starts or ends:
+  `flashtex: diff: preparing`, `typesetting`, `typeset OLD` and
+  `typeset NEW` (in the order they finish), `comparing`, `marking`.
+- SIGINT, SIGTERM or SIGHUP end the run with its hosts, and remove its
+  private directories.
+
 The comparison costs little next to the two builds, which run in parallel:
 for two 510-page versions it took about 0.1–0.2 s of a 10 s run, against
 about 9.5 s for one `build`.
