@@ -28,7 +28,7 @@ pub(crate) mod files;
 mod http;
 mod svg;
 
-pub(crate) use svg::base64;
+pub(crate) use svg::{base64, look};
 
 pub(crate) use doc::Message;
 
