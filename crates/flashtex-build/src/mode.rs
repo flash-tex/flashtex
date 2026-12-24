@@ -8,7 +8,9 @@
 //!    file's leading comments, the TeXShop/TeXstudio/VS Code convention:
 //!    `xelatex` is Unicode, `xetex` Unicode with plain XeTeX's format,
 //!    `pdflatex` Classic;
-//! 5. Classic.
+//! 5. Unicode when the preamble needs it (fontspec, unicode-math, xeCJK, …;
+//!    `unicode_need.rs`), as the Mac app does;
+//! 6. Classic.
 //!
 //! Classic runs `flashtex-host` with the `pdflatex` format; Unicode runs
 //! `flashtex-host-unicode` with `xelatex` (owner, Q10: two programs). The
@@ -239,8 +241,16 @@ pub fn resolve(
             Ok(r)
         }
         Some(Program::Unsupported(p)) => {
-            let mut r = Resolved::of(Mode::Classic, "default");
-            r.warnings.push(if p.starts_with("lua") {
+            let need = crate::unicode_need::of(root, main);
+            let mut r = match &need {
+                Some(need) => Resolved::of(Mode::Unicode, need),
+                None => Resolved::of(Mode::Classic, "default"),
+            };
+            r.warnings.push(if need.is_some() {
+                format!(
+                    "{main}: `% !TEX program = {p}` is not a program FlashTeX has; using Unicode mode (XeTeX)"
+                )
+            } else if p.starts_with("lua") {
                 format!(
                     "{main}: `% !TEX program = {p}`: LuaTeX isn't supported; using Classic (pdfTeX). For OpenType fonts use Unicode mode (`% !TEX program = xelatex`)"
                 )
@@ -251,7 +261,10 @@ pub fn resolve(
             });
             Ok(r)
         }
-        None => Ok(Resolved::of(Mode::Classic, "default")),
+        None => Ok(match crate::unicode_need::of(root, main) {
+            Some(need) => Resolved::of(Mode::Unicode, need),
+            None => Resolved::of(Mode::Classic, "default"),
+        }),
     }
 }
 
@@ -314,6 +327,20 @@ mod tests {
             resolve(flag, env.map(String::from), &d, "main.tex")
         };
         assert_eq!(r(None, None).unwrap().mode, Mode::Unicode);
+        // What the preamble needs, when nothing says.
+        let fontspec = "\\documentclass{article}\\usepackage{fontspec}";
+        std::fs::write(d.join("main.tex"), fontspec).unwrap();
+        let x = r(None, None).unwrap();
+        assert_eq!((x.mode, x.format), (Mode::Unicode, "xelatex"));
+        assert_eq!(x.source, "fontspec in main.tex");
+        let lua = format!("% !TEX program = lualatex\n{fontspec}");
+        std::fs::write(d.join("main.tex"), lua).unwrap();
+        let x = r(None, None).unwrap();
+        assert_eq!((x.mode, x.warnings.len()), (Mode::Unicode, 1));
+        let classic = format!("% !TEX program = pdflatex\n{fontspec}");
+        std::fs::write(d.join("main.tex"), classic).unwrap();
+        assert_eq!(r(None, None).unwrap().mode, Mode::Classic);
+        std::fs::write(d.join("main.tex"), "% !TEX program = xelatex\n").unwrap();
         std::fs::write(d.join("flashtex.toml"), "[project]\nmode = \"classic\"\n").unwrap();
         assert_eq!(r(None, None).unwrap().mode, Mode::Classic);
         assert_eq!(r(None, Some("unicode")).unwrap().mode, Mode::Unicode);

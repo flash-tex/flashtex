@@ -760,7 +760,10 @@ The mode picks the host, highest first:
 4. a `% !TEX program = xelatex` (or `TS-program`) line among the main file's
    leading comments: `xelatex` is Unicode, `xetex` Unicode with plain
    XeTeX's format, `pdflatex` Classic;
-5. Classic.
+5. Unicode, when the preamble needs it: it loads fontspec, unicode-math,
+   polyglossia, xeCJK or another package that stops under pdfTeX, itself or in a
+   class, package or `\input` file of the project's own. This is the Mac app's rule;
+6. Classic.
 
 Classic runs `flashtex-host` with the `pdflatex` format; Unicode runs
 `flashtex-host-unicode` with `xelatex`. A program FlashTeX does not have

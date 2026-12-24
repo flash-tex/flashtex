@@ -47,7 +47,8 @@
 //! read is unchanged. `--no-progress`, `-q`/`--quiet` turn it off.
 //!
 //! The mode (`--mode classic|unicode`, `$FLASHTEX_MODE`, the manifest's
-//! `[project] mode`, a `% !TEX program = xelatex` line, else Classic;
+//! `[project] mode`, a `% !TEX program = xelatex` line, Unicode for a preamble
+//! that needs it, else Classic;
 //! `mode.rs`) picks the host: `flashtex-host` with `pdflatex` for Classic,
 //! `flashtex-host-unicode` with `xelatex` for Unicode (owner, Q10).
 //! The host: `--host`, else `$FLASHTEX_HOST` (Unicode:
@@ -70,6 +71,7 @@ mod pack;
 mod preview;
 mod progress;
 mod proofread;
+mod unicode_need;
 
 use flashtex_display_list::client::{Client, CompileRequest, Event};
 use flashtex_display_list::diag::Diag;
