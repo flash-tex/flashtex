@@ -1,3 +1,6 @@
+#if canImport(CoreGraphics)
+import CoreGraphics // CGRect's members; part of Foundation on Linux (the headless test run)
+#endif
 import Foundation
 
 /// View › Present as pure logic: which slide is on, what each key does, the
