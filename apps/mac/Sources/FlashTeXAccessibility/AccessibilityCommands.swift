@@ -18,7 +18,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case completion, completionList, toggleComment, duplicateLine, duplicateLineUp, moveLineUp, moveLineDown, deleteLine, joinLines, sortLinesAscending, sortLinesDescending, trimTrailingWhitespace, reindentLines, reindentDocument, signatureHelp, toggleVimKeybindings
     case fold, unfold, foldAll, unfoldAll
     case goToMatching, nextDiagnostic, previousDiagnostic, nextOccurrence, previousOccurrence, copyDiagnosticsAsText, revealCaretInPreview
-    case goToDefinition, goToSymbol, goToLine, selectEnvironment, wrapInEnvironment, changeEnvironment, renameSymbol
+    case goToDefinition, goToSymbol, goToLine, selectEnvironment, wrapInEnvironment, changeEnvironment, renameSymbol, addCitation
     case boldSelection, emphasizeSelection, underlineSelection, wrapInCommand
     case selectPreviewItemSource
     case accessibilityHelp
@@ -322,6 +322,10 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
             return Entry(command: self, title: "Rename symbol", shortcuts: ["⌘⇧R"], menu: "Navigate",
                          description: "Renames the \\label key (every \\ref/\\eqref/\\pageref/\\autoref/\\cref use) or the user command (every \\foo, word-boundary aware, comments and verbatim skipped) under the caret across the open documents: Plan shows the per-file counts, Apply is one undoable edit per document. On a citation key (any \\cite-family command, \\nocite, a \\bibitem or a .bib entry) it renames the entry and every use across the project's files, refusing a key that exists or that BibTeX does not allow.",
                          menuItem: "Rename Symbol…")
+        case .addCitation:
+            return Entry(command: self, title: "Add citation", shortcuts: ["⌃⌘C"], menu: "Editor",
+                         description: "Opens the Add Citation sheet, prefilled from the clipboard when it holds a DOI, an arXiv identifier or link, or a BibTeX entry (ordinary Paste is unchanged). Look Up (Return) sends only the identifier over HTTPS to doi.org or export.arxiv.org (a pasted BibTeX entry is read locally) and shows the cleaned entry with an editable key and the .bib it goes to; Add (Return) appends it to that file and puts \\cite{key} at the caret, or just the key when the caret is inside a cite command's braces. A work the project already has (same DOI or arXiv id) is cited with its existing key instead.",
+                         menuItem: "Add Citation…")
         case .nextDiagnostic:
             return Entry(command: self, title: "Next diagnostic", shortcuts: ["⌘⇧]"], menu: "Navigate",
                          description: "Selects the next diagnostic with a source in the active document (wrapping); refused if its span was edited since the compile.",

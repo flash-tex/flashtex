@@ -488,6 +488,7 @@ struct EditorNavigationSheets: ViewModifier {
             .sheet(isPresented: $model.editorNavigation.renameShown) { RenameSymbolSheet().environment(model) }
             .sheet(isPresented: Binding(get: { model.citationRename.shown }, set: { model.citationRename.shown = $0 })) { CitationRenameSheet().environment(model) } // ShellModel+ProjectEdits.swift
             .sheet(isPresented: Binding(get: { model.projectSearch.shown }, set: { model.projectSearch.shown = $0 })) { ProjectSearchSheet().environment(model) } // Find in Project (ProjectSearchPanel.swift)
+            .sheet(isPresented: Binding(get: { model.addCitation.shown }, set: { model.addCitation.shown = $0 })) { AddCitationSheet().environment(model) } // Editor > Add Citation… (AddCitation.swift)
             .sheet(isPresented: $model.editorNavigation.wrapShown) { WrapEnvironmentSheet().environment(model) }
             .sheet(isPresented: $model.editorNavigation.wrapCommandShown) { WrapCommandSheet().environment(model) }
             .sheet(isPresented: $model.editorNavigation.changeShown) { ChangeEnvironmentSheet().environment(model) }

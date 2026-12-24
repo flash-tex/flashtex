@@ -10,6 +10,8 @@ struct EditorMenuCommands: Commands {
             Divider()
             ChangeEnvironmentMenuItems(model: model)
             Divider()
+            AddCitationMenuItems(model: model)
+            Divider()
             FoldMenuItems()
             // Re-indent (EditorIndentation.swift) still lives under Edit; it
             // can join as another Divider()-separated section.
@@ -47,6 +49,17 @@ struct ChangeEnvironmentMenuItems: View {
         // the abbreviation prompt elsewhere. Off until Settings › Abbreviations.
         Button("Expand Abbreviation or Edit Structure…") { TeXpandCommandAction.run() }
             .keyboardShortcut("t", modifiers: [.control, .command])
+    }
+}
+
+/// Editor ▸ Add Citation… (⌃⌘C): a DOI, arXiv link or BibTeX entry looked up
+/// and added to the project's .bib with a \cite at the caret (AddCitation.swift).
+/// Ordinary Paste is unchanged.
+struct AddCitationMenuItems: View {
+    var model: ShellModel
+    var body: some View {
+        Button("Add Citation…") { model.addCitation.present() }
+            .keyboardShortcut("c", modifiers: [.control, .command])
     }
 }
 
