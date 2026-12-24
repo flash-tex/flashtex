@@ -490,6 +490,14 @@ fn pack(o: &PackOpts, p: &Progress) -> Result<(), String> {
         );
     }
     let project = s.project.clone();
+    if s.mode.format == "xelatex" {
+        if let Some(m) = fonts_in_manifest(&project.root) {
+            return Err(format!(
+                "the paper's fonts are set by [fonts] in {}, which other TeX systems do not read; set them in the paper (\\setmainfont and the like) and take them out there",
+                m.display()
+            ));
+        }
+    }
     let target = o
         .build
         .out
@@ -608,6 +616,14 @@ fn pack(o: &PackOpts, p: &Progress) -> Result<(), String> {
         paper.pages.len(),
     );
     Ok(())
+}
+
+/// The project's `flashtex.toml`, if it sets fonts: the Unicode host then
+/// typesets the paper with them, which no one else's TeX does.
+fn fonts_in_manifest(root: &Path) -> Option<PathBuf> {
+    let path = crate::mode::locate_manifest(root)?;
+    let m = flashtex_project_manifest::Manifest::load(&path).ok()?;
+    (!m.manifest.fonts.is_empty()).then_some(path)
 }
 
 /// Counts the comments in the project's `.tex` files and, with `strip`,
@@ -859,6 +875,16 @@ mod tests {
         ] {
             assert!(!of_the_distribution(Path::new(p)), "{p}");
         }
+    }
+
+    #[test]
+    fn only_a_manifest_with_fonts_counts() {
+        let d = WorkDir::new().unwrap();
+        let toml = d.0.join("flashtex.toml");
+        std::fs::write(&toml, "[project]\nmode = \"unicode\"\n").unwrap();
+        assert_eq!(fonts_in_manifest(&d.0), None);
+        std::fs::write(&toml, "[fonts]\ntext = \"TeX Gyre Pagella\"\n").unwrap();
+        assert_eq!(fonts_in_manifest(&d.0), Some(toml));
     }
 
     #[test]

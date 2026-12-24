@@ -231,6 +231,9 @@ run.
 Your own files are never changed. If the paper comes out different without
 its comments, nothing is written.
 
+In Unicode mode, fonts set in `flashtex.toml` are refused: only FlashTeX
+reads that file, so set them in the paper instead.
+
 Files above the paper's folder (`../figures/plot.pdf`) are packed with
 their paths, so the main file then sits in a folder of the archive; `pack`
 says so, as some systems want it at the top.

@@ -81,7 +81,7 @@ fn dos_time(unix: u64) -> (u16, u16) {
     }
     let y = (y - 1980).min(127);
     let date = (y << 9 | m << 5 | d) as u16;
-    let time = (secs / 3600) << 11 | (secs / 60 % 60) << 5 | (secs % 60) / 2;
+    let time = (secs / 3600) << 11 | (secs / 60 % 60) << 5 | ((secs % 60) / 2);
     (date, time as u16)
 }
 
