@@ -662,7 +662,7 @@ impl Message {
                 }),
             text: d.message.clone(),
             detail: d.detail.clone().unwrap_or_default(),
-            code: d.code.clone(),
+            code: crate::proofread::code(d).into(),
             place,
             until: d.range.and_then(|r| usize::try_from(r.1).ok()),
         })
