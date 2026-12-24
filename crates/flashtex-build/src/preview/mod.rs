@@ -17,6 +17,8 @@
 //!   opens it in the editor (`--editor`, else VS Code when this runs in its
 //!   terminal). After an edit the browser shows the place that was edited.
 //! - TeX's errors and warnings are listed; the last pages that worked stay.
+//! - A talk can be given from it, one slide at a time (`show.js`), with the
+//!   notes for the speaker (`talk.rs`); edits show there too.
 //! - "PDF" gives the file `flashtex build` writes (an `export` compile).
 //!
 //! It answers on 127.0.0.1 only, at an address with a random key in it
@@ -47,6 +49,7 @@ use flashtex_display_list::kind;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::ops::Range;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -56,6 +59,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const PAGE: &str = include_str!("page.html");
+
+/// A page of ours with what shows its pages as slides.
+fn with_show(page: &str) -> String {
+    page.replace("{SHOW.CSS}", include_str!("show.css"))
+        .replace("{SHOW.BAR}", include_str!("show.html"))
+        .replace("{SHOW.JS}", include_str!("show.js"))
+}
 
 /// How often the project's files are looked at, and how long they must have
 /// stayed the same (an editor's save in several writes).
@@ -115,6 +125,8 @@ pub(crate) struct State {
     pub messages: Vec<Message>,
     /// What references print (for `flashtex lsp`).
     pub numbers: Numbers,
+    /// The pages of each of beamer's frames.
+    frames: Vec<Range<usize>>,
     /// How many of the editor's changes (`Live::changes`) this is after.
     pub after: u64,
     /// The last compile made no pages: the ones shown are older.
@@ -601,6 +613,9 @@ fn typeset(
         if let Some(n) = numbers.filter(|_| made) {
             st.numbers = n;
         }
+        if made {
+            st.frames = talk::frame_pages(&s.work.out(), &s.project.jobname());
+        }
         for u in updates.drain(..) {
             st.doc.kept.apply(u);
         }
@@ -771,7 +786,9 @@ impl Shared {
             ("GET", [""]) => {
                 let nonce = http::secret();
                 let title = escaped(&self.project.main);
-                let body = PAGE.replace("{NONCE}", &nonce).replace("{TITLE}", &title);
+                let body = with_show(PAGE)
+                    .replace("{NONCE}", &nonce)
+                    .replace("{TITLE}", &title);
                 let policy = format!(
                     "Content-Security-Policy: default-src 'none'; img-src 'self' data:; \
                      connect-src 'self'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; \
@@ -799,6 +816,14 @@ impl Shared {
                     Some(j) => http::reply(&mut c, "200 OK", json, "", j.to_string().as_bytes()),
                     None => no("410 Gone", "That page has changed.\n"),
                 }
+            }
+            ("GET", ["notes"]) => {
+                let (marks, frames) = {
+                    let st = self.state();
+                    (st.doc.kept.marks(), st.frames.clone())
+                };
+                let notes = talk::json(&talk::of_pages(&marks, &frames, &self.project.root));
+                http::reply(&mut c, "200 OK", json, "", notes.to_string().as_bytes());
             }
             ("GET", ["link", ..]) => {
                 let to = (page(1).zip(page(2))).and_then(|(p, n)| self.state().doc.target(p, n));
@@ -1127,6 +1152,8 @@ mod tests {
     fn a_name_is_text_in_the_page() {
         assert_eq!(escaped("<b>&\"x"), "&lt;b&gt;&amp;&quot;x");
         // (nothing from anywhere else: the page is all there is)
-        assert!(!PAGE.contains("https://") && PAGE.matches("http://").count() == 1);
+        let page = with_show(PAGE);
+        assert!(!page.contains("https://") && page.matches("http://").count() == 1);
+        assert!(!page.contains("{SHOW"));
     }
 }

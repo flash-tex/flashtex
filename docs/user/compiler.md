@@ -121,6 +121,11 @@ in long documents too. Nothing is written into the project. Ctrl-C ends it.
 - **Errors and warnings** are listed with their file and line; click one to
   go there. While TeX cannot make a page, the last good pages stay.
 - **PDF** downloads the file `flashtex build` would write.
+- **Present**, for pages wider than high (as beamer makes them), shows them one
+  at a time, full screen, with the keys and the speaker's window of
+  [a talk on the web](#as-a-web-page). Your notes are in it, and what you save
+  shows on the slide it is on, so a talk can be put right while you rehearse
+  it, or a minute before.
 
 The preview answers only this computer (127.0.0.1), and only at the address
 it prints, which holds a random key; anyone who has that address on this
@@ -181,8 +186,8 @@ The speaker's window has this slide, the next one, a clock and your notes.
 With a projector: press S, drag the window with the slides to the projector
 and press F there; the keys work in both windows. The notes are the
 `\note{…}`s in the source, matched to slides as in the
-[Mac app](gui.md#presenting-slides), and are in the file only when you ask:
-whoever has the page could read them.
+[Mac app](gui.md#presenting-slides). `flashtex web` puts them in the file only
+when you ask: whoever has the page could read them.
 
 ```sh
 flashtex web talk.tex                  # to give away: no notes in it

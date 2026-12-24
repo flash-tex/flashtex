@@ -37,6 +37,11 @@
         "category": "FlashTeX"
       },
       {
+        "command": "flashtex.openInBrowser",
+        "title": "Open Preview in the Browser",
+        "category": "FlashTeX"
+      },
+      {
         "command": "flashtex.buildPdf",
         "title": "Build PDF",
         "category": "FlashTeX"
@@ -70,6 +75,10 @@
         {
           "command": "flashtex.goToPreview",
           "when": "editorLangId =~ /^(latex|tex)$/"
+        },
+        {
+          "command": "flashtex.openInBrowser",
+          "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
         },
         {
           "command": "flashtex.buildPdf",

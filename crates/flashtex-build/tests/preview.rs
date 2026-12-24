@@ -347,6 +347,37 @@ fn only_who_has_the_address_is_answered() {
     assert!(head.starts_with("HTTP/1.1 404"), "{head}");
 }
 
+/// Slides without beamer, which not every TeX Live has.
+const TALK: &str = "\\documentclass{article}
+\\usepackage[paperwidth=16cm,paperheight=9cm,margin=1cm]{geometry}
+\\let\\frame\\relax\\newenvironment{frame}{\\clearpage}{}\\newcommand\\note[1]{}
+\\begin{document}
+\\begin{frame} One \\note{Say \\emph{hello}.} \\end{frame}
+\\begin{frame} Two \\end{frame}
+\\note{After it.}
+\\end{document}
+";
+
+#[test]
+fn a_talks_notes_follow_the_edits() {
+    let Some(host) = ready() else { return };
+    let p = Preview::start("talk", &host, TALK);
+    let mut news = p.news();
+    let was = news.until("two slides", |j| arr(j, "pages").len() == 2);
+    let notes = || p.json("GET", "notes").to_string();
+    assert_eq!(notes(), r#"["Say hello.","After it."]"#);
+    p.save(&TALK.replace(" Two ", " Two, longer, \\note{In it.}"));
+    news.until("the edit", |j| looks(j, 1) != looks(&was, 1));
+    assert_eq!(notes(), "[\"Say hello.\",\"In it.\\n\\nAfter it.\"]");
+    // The page has all it takes to show them, under its own policy.
+    let (head, page) = p.ask("GET", "");
+    let page = String::from_utf8(page).unwrap();
+    assert!(page.contains("function presenting(") && page.contains("id=\"bar\""));
+    let nonce = head.split_once("script-src 'nonce-").unwrap().1;
+    let nonce = nonce.split_once('\'').unwrap().0;
+    assert_eq!(page.matches(&format!("nonce=\"{nonce}\"")).count(), 2);
+}
+
 #[test]
 fn the_pdf_is_the_one_a_build_writes() {
     let Some(host) = ready() else { return };

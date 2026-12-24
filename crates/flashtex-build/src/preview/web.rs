@@ -13,7 +13,7 @@
 //! they lie on, and show slides one at a time).
 
 use super::doc::{Doc, Kept};
-use super::{escaped, files, svg, talk};
+use super::{escaped, svg, talk, with_show};
 use crate::lsp::{index, words};
 use crate::{compile, progress, usage, Keep, Opts, Progress, Session};
 use flashtex_display_list::json::Json;
@@ -83,7 +83,12 @@ fn write(
         .or_else(|| index::title(&main))
         .unwrap_or_else(|| s.project.jobname());
     let lang = said_language(pdf).or_else(|| Some(language(&main)?.into()));
-    let notes = notes(s, &doc);
+    let job = s.project.jobname();
+    let notes = talk::of_pages(
+        &doc.kept.marks(),
+        &talk::frame_pages(&s.work.out(), &job),
+        &s.project.root,
+    );
     let some = notes.iter().any(|n| !n.is_empty());
     let html = page(
         &doc,
@@ -148,24 +153,6 @@ fn exported(s: &mut Session, told: Kept, p: &Progress) -> Result<Doc, String> {
         return Err("the PDF does not have the pages the host told of".into());
     }
     Ok(doc)
-}
-
-/// What `\note` says of each page.
-fn notes(s: &Session, doc: &Doc) -> Vec<Vec<String>> {
-    let marks = doc.kept.marks();
-    let mut paths: Vec<_> = marks.iter().flat_map(|m| m.keys().map(|k| &k.0)).collect();
-    paths.sort();
-    paths.dedup();
-    let sources: Vec<_> = (paths.into_iter())
-        .filter(|p| files::typed_in(p))
-        .filter_map(|p| Some((p.clone(), files::text(&s.project.root.join(p))?)))
-        .collect();
-    let job = s.project.jobname();
-    let job = job.rsplit('/').next().unwrap_or(&job);
-    let nav = s.work.out().join(format!("{job}.nav"));
-    let nav = std::fs::read(nav).unwrap_or_default();
-    let groups = talk::frame_pages(&String::from_utf8_lossy(&nav));
-    talk::notes(&marks, &groups, &sources)
 }
 
 fn number(j: &Json) -> f64 {
@@ -301,10 +288,11 @@ fn page(doc: &Doc, pdf: &Pdf, title: &str, lang: Option<&str>, notes: &[Vec<Stri
         1 => "1 page".into(),
         n => format!("{n} pages"),
     };
-    let notes = Json::Arr((notes.iter()).map(|n| Json::Str(n.join("\n\n"))).collect()).to_string();
+    let notes = talk::json(notes).to_string();
     // (the document's own words last: what they say is not looked at)
     let lang = lang.map_or(String::new(), |l| format!(" lang=\"{l}\""));
-    PAGE.replace("{LANG}", &lang)
+    with_show(PAGE)
+        .replace("{LANG}", &lang)
         .replace("{SIZE}", &format!("{w}pt {h}pt"))
         .replace("{COUNT}", &count)
         // (as good in JSON, and no end of the script)

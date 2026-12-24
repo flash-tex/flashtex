@@ -23,6 +23,7 @@ LaTeX typeset as you type, by [FlashTeX](https://github.com/flash-tex/flashtex)'
 | --- | --- |
 | **Open Preview to the Side** | <kbd>Ctrl/⌘</kbd> <kbd>K</kbd>, <kbd>V</kbd>, or the button above the editor |
 | **Show This Place in the Preview** | <kbd>Ctrl/⌘</kbd> <kbd>Alt/⌥</kbd> <kbd>J</kbd> |
+| **Open Preview in the Browser** | where **Present** gives a talk full screen, with the next slide, a clock and your notes in a window of their own |
 | **Build PDF** | writes it next to the main file |
 | **Restart** | after installing packages, for instance |
 

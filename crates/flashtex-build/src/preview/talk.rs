@@ -2,10 +2,12 @@
 //! slide, from the source, as beamer leaves them out of the PDF. The Mac
 //! app's `SlideNotes.swift` has the same rules (and tests).
 
+use super::files;
 use crate::lsp::{index, words};
+use flashtex_display_list::json::Json;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A frame of the source.
 #[derive(Debug, PartialEq)]
@@ -168,9 +170,15 @@ fn frames(t: &str) -> Vec<Frame> {
     out
 }
 
-/// The pages of each frame, as beamer's `.nav` file says:
-/// `\headcommand {\beamer@framepages {3}{4}}`.
-pub fn frame_pages(nav: &str) -> Vec<Range<usize>> {
+/// The pages of each frame, as the `.nav` file beamer wrote for `job` says.
+pub fn frame_pages(out: &Path, job: &str) -> Vec<Range<usize>> {
+    let job = job.rsplit('/').next().unwrap_or(job);
+    let nav = std::fs::read(out.join(format!("{job}.nav"))).unwrap_or_default();
+    pages_said(&String::from_utf8_lossy(&nav))
+}
+
+/// `\headcommand {\beamer@framepages {3}{4}}`: pages 3 and 4 are one frame.
+fn pages_said(nav: &str) -> Vec<Range<usize>> {
     let of = |l: &str| {
         let said = l.split_once("\\beamer@framepages")?.1;
         let mut n = (said.split(|c: char| !c.is_ascii_digit())).filter_map(|n| n.parse().ok());
@@ -180,12 +188,29 @@ pub fn frame_pages(nav: &str) -> Vec<Range<usize>> {
     nav.lines().filter_map(of).collect()
 }
 
+/// The notes of each page, from the project's files as they are now.
+pub fn of_pages(marks: &[Marks], groups: &[Range<usize>], root: &Path) -> Vec<Vec<String>> {
+    let mut paths: Vec<_> = marks.iter().flat_map(|m| m.keys().map(|k| &k.0)).collect();
+    paths.sort();
+    paths.dedup();
+    let sources: Vec<_> = (paths.into_iter())
+        .filter(|p| files::typed_in(p))
+        .filter_map(|p| Some((p.clone(), files::text(&root.join(p))?)))
+        .collect();
+    notes(marks, groups, &sources)
+}
+
+/// Each page's, as `show.js` wants them.
+pub fn json(notes: &[Vec<String>]) -> Json {
+    Json::Arr((notes.iter()).map(|n| Json::Str(n.join("\n\n"))).collect())
+}
+
 /// The notes of each page. A page shows the frame that most of its letters
 /// come from. Those of a fragile frame come from a file beamer writes: pages
 /// without a frame have the ones that must be there, when the pages around
 /// them leave as many frames of a file as pages. Else they have none: a guess
 /// would show the wrong notes.
-pub fn notes(
+fn notes(
     marks: &[Marks],
     groups: &[Range<usize>],
     sources: &[(PathBuf, String)],
@@ -444,8 +469,8 @@ mod tests {
     #[test]
     fn beamer_says_the_pages_of_a_frame() {
         let nav = "\\headcommand {\\slideentry {0}{0}{1}{1/1}{}{0}}\n\\headcommand {\\beamer@framepages {1}{1}}\r\n\\headcommand {\\beamer@framepages {2}{4}}\n\\headcommand {\\beamer@sectionpages {1}{4}}\n";
-        assert_eq!(frame_pages(nav), [0..1, 1..4]);
-        assert!(frame_pages("\\headcommand {\\beamer@framepages {4}{2}}").is_empty());
+        assert_eq!(pages_said(nav), [0..1, 1..4]);
+        assert!(pages_said("\\headcommand {\\beamer@framepages {4}{2}}").is_empty());
     }
 
     #[test]

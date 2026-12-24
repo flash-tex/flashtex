@@ -60,19 +60,19 @@ main { padding: 20px 0 40vh; }
   transform: translateY(-1.2em); opacity: 0; pointer-events: none; animation: mark 1.6s ease-out;
 }
 @keyframes mark { 0%, 40% { opacity: 1; } 100% { opacity: 0; } }
-aside {
+#list {
   position: fixed; right: 0; left: 0; bottom: 0; z-index: 2; max-height: 40vh; overflow: auto;
   background: var(--bar); border-top: 1px solid var(--line);
 }
-aside ol { list-style: none; margin: 0; padding: 6px 0; }
-aside li button {
+#list ol { list-style: none; margin: 0; padding: 6px 0; }
+#list button {
   display: grid; grid-template-columns: 16ch 1fr; gap: 12px; width: 100%; height: auto;
   padding: 5px 14px; border-radius: 0; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere;
 }
-aside li span { color: var(--soft); }
-aside li.error b { color: var(--bad); }
-aside b { font-weight: 500; }
-aside small { display: block; font: 12px/1.4 ui-monospace, monospace; color: var(--soft); }
+#list span { color: var(--soft); }
+#list .error b { color: var(--bad); }
+#list b { font-weight: 500; }
+#list small { display: block; font: 12px/1.4 ui-monospace, monospace; color: var(--soft); }
 #told {
   position: fixed; left: 50%; bottom: 24px; z-index: 4; transform: translateX(-50%); max-width: min(90vw, 720px);
   padding: 9px 14px; background: var(--ink); color: var(--back); border-radius: 8px; box-shadow: var(--shade);
@@ -80,9 +80,12 @@ aside small { display: block; font: 12px/1.4 ui-monospace, monospace; color: var
 #told code { display: block; opacity: .75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #empty { padding: 22vh 24px 0; text-align: center; color: var(--soft); font-size: 15px; }
 [hidden] { display: none !important; }
+{SHOW.CSS}
+.show .page { --z: var(--fit); }
+.show :is(#list, #told, #mark) { display: none; }
 @media (max-width: 720px) { .wide { display: none; } header { gap: 0; padding: 0 6px; } }
 @media (prefers-reduced-motion: reduce) { #mark { animation-timing-function: steps(1); } }
-@media print { header, aside, #told, #mark { display: none; } main { padding: 0; } .page { box-shadow: none; margin: 0; break-after: page; } }
+@media print { header, #list, #told, #mark { display: none; } main { padding: 0; } .page { box-shadow: none; margin: 0; break-after: page; } }
 </style>
 </head>
 <body>
@@ -95,17 +98,20 @@ aside small { display: block; font: 12px/1.4 ui-monospace, monospace; color: var
   <button id="size" class="wide" title="Fit the width (0)" aria-label="Fit the width"></button>
   <button id="more" class="wide" title="Larger (+)" aria-label="Larger">+</button>
   <button id="follow" aria-pressed="true" title="Show the place of each edit">Follow edits</button>
+  <button id="present" title="One slide at a time, full screen" hidden>Present</button>
   <button id="pdf" title="Download the PDF">PDF</button>
 </header>
 <p id="empty">Typesetting for the first time…</p>
 <main></main>
 <aside id="list" aria-label="Errors and warnings" hidden><ol></ol></aside>
 <div id="told" role="alert" hidden></div>
-<script nonce="{NONCE}">
+{SHOW.BAR}<script nonce="{NONCE}">
 "use strict";
+{SHOW.JS}
 const $ = id => document.getElementById(id);
 const main = document.querySelector("main");
 const pages = [];            // {el, over, w, h, looks, sent, shows, lies, near}
+const slides = [], notes = [];  // (each one's `el`, and what its speaker says)
 let zoom = 0, z = 1, first = true, busy = null, timer = 0, last = "";
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -152,6 +158,7 @@ async function fill(p) {
     p.shows = looks;
     p.el.querySelector("img")?.remove();
     p.el.prepend(img);
+    talk.tell();
   }
   if (p.near) await lay(p);
 }
@@ -215,10 +222,27 @@ function mark(n, y) {
   pages[n].el.append(m);
 }
 
+/* The pages as slides. An edit shows on the slide it is on; it turns none. */
+const talk = presenting({
+  slides, notes,
+  goal: async a => (await target(a))?.[0],
+  ready(n) {
+    const p = pages[n];
+    p.el.style.setProperty("--fit", Math.min(innerWidth / p.w, innerHeight / p.h));
+    fill(p);
+  },
+  began: read,
+  ended() { if (!zoom) size(); },
+});
+async function read() {
+  const r = await fetch("notes").catch(() => null);
+  if (r?.ok) { notes.splice(0, notes.length, ...await r.json()); talk.tell(); }
+}
+
 function shown(d) {
   // (as many boxes as pages; the ones that stay keep their pictures)
   while (pages.length > d.pages.length) {
-    const p = pages.pop(); seen.unobserve(p.el); p.el.remove();
+    const p = pages.pop(); slides.pop(); seen.unobserve(p.el); p.el.remove();
   }
   d.pages.forEach(([w, h, looks, sent], n) => {
     let p = pages[n];
@@ -226,7 +250,7 @@ function shown(d) {
       p = pages[n] = { el: document.createElement("section") };
       p.el.className = "page"; p.el.dataset.n = n;
       p.el.setAttribute("aria-label", `Page ${n + 1}`);
-      main.append(p.el); seen.observe(p.el);
+      main.append(p.el); slides.push(p.el); seen.observe(p.el);
     }
     if (p.w !== w || p.h !== h) {
       p.w = w; p.h = h;
@@ -239,7 +263,13 @@ function shown(d) {
   $("empty").hidden = pages.length > 0;
   if (!pages.length) $("empty").textContent = !d.version ? "Typesetting for the first time…" : d.messages.some(m => m.error) ? "TeX stopped before the first page." : "The document has no pages.";
   pages.filter(p => p.near).forEach(fill);
-  if (d.edited && (d.asked || !first && $("follow").ariaPressed === "true")) {
+  talk.offer();
+  if (first) talk.named();
+  talk.again();
+  if (talk.at >= 0) {
+    read();
+    if (d.asked && d.edited) talk.show(d.edited[0]);
+  } else if (d.edited && (d.asked || !first && $("follow").ariaPressed === "true")) {
     const [n, , y] = d.edited, p = pages[n];
     if (p) {
       const top = p.el.getBoundingClientRect().top + y * z;
@@ -309,17 +339,21 @@ async function source(path) {
 }
 
 main.addEventListener("dblclick", e => {
+  if (talk.at >= 0) return;
   const el = e.target.closest(".page");
   if (!el || e.target.closest("a")) return;
   const r = el.getBoundingClientRect();
   source(`source/${el.dataset.n}?x=${(e.clientX - r.left) / z}&y=${(e.clientY - r.top) / z}`);
 });
+async function target(a) {
+  const r = await fetch(`link/${a.closest(".page").dataset.n}/${a.dataset.to}`).catch(() => null);
+  return r?.ok ? r.json() : null;
+}
 main.addEventListener("click", async e => {
   const a = e.target.closest("a[data-to]");
-  if (!a) return;
+  if (!a || talk.at >= 0) return;
   e.preventDefault();
-  const r = await fetch(`link/${a.closest(".page").dataset.n}/${a.dataset.to}`).catch(() => null);
-  const to = r?.ok && await r.json();
+  const to = await target(a);
   if (to) go(to[0], to[1] - 24 / z); else tell("The place this link goes to is not in the document");
 });
 $("count").onclick = () => list($("list").hidden);
@@ -342,7 +376,7 @@ $("pdf").onclick = async e => {
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 };
 document.addEventListener("keydown", e => {
-  if (e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input")) return;
+  if (e.defaultPrevented || talk.at >= 0 || e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input")) return;
   const b = { "+": "more", "=": "more", "-": "less", "0": "size" }[e.key];
   if (b) $(b).click();
   if (e.key === "Escape") { list(false); $("told").hidden = true; }
@@ -350,7 +384,7 @@ document.addEventListener("keydown", e => {
 function at() { if (document.activeElement !== $("here")) $("here").value = pages.length ? here() + 1 : ""; }
 let due = 0;
 addEventListener("scroll", () => { if (!due) due = requestAnimationFrame(() => { due = 0; at(); }); }, { passive: true });
-addEventListener("resize", () => { if (!zoom) resize(0); });
+addEventListener("resize", () => { if (!zoom && talk.at < 0) resize(0); });
 
 const news = new EventSource("news");
 news.addEventListener("shown", e => { shown(JSON.parse(e.data)); at(); });
