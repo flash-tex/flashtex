@@ -843,8 +843,9 @@ impl Shared {
     fn stream(&self, mut c: TcpStream) {
         if self.clients.fetch_add(1, Ordering::SeqCst) < 32 {
             let _ = c.set_write_timeout(Some(Duration::from_secs(30)));
+            // (a proxy that packed this, as code-server's would, held it back)
             let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
-                        Cache-Control: no-store\r\nConnection: close\r\n\r\n";
+                        Cache-Control: no-store, no-transform\r\nConnection: close\r\n\r\n";
             let _ = c
                 .write_all(head.as_bytes())
                 .and_then(|()| self.tell(&mut c));

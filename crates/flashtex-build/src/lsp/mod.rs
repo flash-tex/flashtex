@@ -977,8 +977,10 @@ impl Server {
                     .and_then(|f| f.get("position"))
                     .or(after)
                     .ok_or("no position")?;
+                // (a client with its own panel opens no browser)
+                let open = after.and_then(|a| a.get("open")).and_then(Json::as_bool);
                 self.follow(&path);
-                self.preview(&path, true)?;
+                self.preview(&path, open != Some(false))?;
                 let t = self.open.get(&path).map(|o| o.text.as_str()).unwrap_or("");
                 let (line, column) = byte_place(t, text::at(t, position).ok_or("no position")?);
                 let work = self.works.last().and_then(|w| w.typeset.as_ref());

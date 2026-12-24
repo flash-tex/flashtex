@@ -1,0 +1,132 @@
+{
+  "name": "flashtex",
+  "displayName": "FlashTeX",
+  "description": "LaTeX typeset as you type: TeX's errors on their lines, completion, and a live preview beside the source.",
+  "version": "0.1.0",
+  "publisher": "flash-tex",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/flash-tex/flashtex.git",
+    "directory": "editors/vscode"
+  },
+  "icon": "icon.png",
+  "categories": ["Programming Languages", "Linters", "Visualization"],
+  "keywords": ["latex", "tex", "bibtex", "pdf", "preview"],
+  "engines": { "vscode": "^1.91.0" },
+  "main": "./dist/extension.js",
+  "activationEvents": ["onLanguage:latex", "onLanguage:tex", "onLanguage:bibtex"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "FlashTeX runs TeX and BibTeX on the files of the folder."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "flashtex.openPreview",
+        "title": "Open Preview to the Side",
+        "category": "FlashTeX",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "flashtex.goToPreview",
+        "title": "Show This Place in the Preview",
+        "category": "FlashTeX"
+      },
+      {
+        "command": "flashtex.buildPdf",
+        "title": "Build PDF",
+        "category": "FlashTeX"
+      },
+      {
+        "command": "flashtex.restart",
+        "title": "Restart",
+        "category": "FlashTeX"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "flashtex.openPreview",
+          "when": "resourceScheme == file && editorLangId =~ /^(latex|tex)$/",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "flashtex.goToPreview",
+          "when": "resourceScheme == file && editorLangId =~ /^(latex|tex)$/",
+          "group": "navigation@9"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "flashtex.openPreview",
+          "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
+        },
+        {
+          "command": "flashtex.goToPreview",
+          "when": "editorLangId =~ /^(latex|tex)$/"
+        },
+        {
+          "command": "flashtex.buildPdf",
+          "when": "editorLangId =~ /^(latex|tex|bibtex)$/"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "flashtex.openPreview",
+        "key": "ctrl+k v",
+        "mac": "cmd+k v",
+        "when": "editorTextFocus && editorLangId =~ /^(latex|tex)$/"
+      },
+      {
+        "command": "flashtex.goToPreview",
+        "key": "ctrl+alt+j",
+        "mac": "cmd+alt+j",
+        "when": "editorTextFocus && editorLangId =~ /^(latex|tex)$/"
+      }
+    ],
+    "configuration": {
+      "title": "FlashTeX",
+      "properties": {
+        "flashtex.path": {
+          "type": "string",
+          "default": "flashtex",
+          "scope": "machine-overridable",
+          "markdownDescription": "The `flashtex` program: its name on the `PATH`, or where it is."
+        },
+        "flashtex.mode": {
+          "type": "string",
+          "enum": ["auto", "classic", "unicode"],
+          "default": "auto",
+          "enumDescriptions": [
+            "As the document needs.",
+            "Like pdfLaTeX.",
+            "Like XeLaTeX: fontspec, unicode-math, system fonts."
+          ],
+          "description": "How documents are typeset."
+        },
+        "flashtex.tools": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run BibTeX, Biber and MakeIndex when the document needs them."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "vscode:prepublish": "npm run build",
+    "package": "vsce package"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "vscode-languageclient": "^12.0.0"
+  }
+}

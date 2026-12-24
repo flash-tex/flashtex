@@ -1,0 +1,43 @@
+# The VS Code extension (editors/vscode). Path-filtered and separate from CI
+# (ci.yml), like the Typst host's: never a required check, never in the merge
+# queue, and it runs only when the extension changes. It builds the .vsix,
+# whose build fails on a package without its licence or with one that has not
+# been looked at (editors/vscode/build.mjs), and keeps it to install.
+name: vscode
+
+on:
+  pull_request:
+    paths:
+      - 'editors/vscode/**'
+      - '.github/workflows/vscode.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'editors/vscode/**'
+      - '.github/workflows/vscode.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: vscode-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  vscode:
+    name: vscode (extension package)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+      - run: npm run package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flashtex-vscode
+          path: editors/vscode/*.vsix
+          if-no-files-found: error
