@@ -23,7 +23,7 @@
 //! (`http.rs`). From another machine: `ssh -L 8000:localhost:8000 host` and
 //! `--port 8000` there.
 
-mod doc;
+pub(crate) mod doc;
 pub(crate) mod files;
 mod http;
 mod svg;
@@ -35,7 +35,7 @@ pub(crate) use doc::Message;
 
 use crate::lsp::{mirror::Mirror, numbers::Numbers};
 use crate::{
-    compile, is_error, progress, relative, usage, Opts, Progress, Project, Session, HOST_LOST,
+    compile, is_error, progress, relative, usage, Keep, Opts, Progress, Project, Session, HOST_LOST,
 };
 use doc::{Doc, Update};
 use flashtex_display_list::client::Event;
@@ -586,7 +586,7 @@ fn typeset(
             Event::Done(j) if j.int_field("id") == Some(req.id) => Some(j.clone()),
             _ => None,
         };
-        updates.extend(Update::of(e, number));
+        updates.extend(Update::of(&e, number));
         let Some(j) = finished else { continue };
         done = true;
         let made = matches!(j.str_field("status"), Some("ok" | "error"));
@@ -628,7 +628,7 @@ fn typeset(
 /// The PDF as `flashtex build` makes it.
 fn export(s: &mut Session, p: &Progress) -> Result<Vec<u8>, String> {
     let req = s.request(false, true);
-    let out = compile(&mut s.client, &req, p, None)?;
+    let out = compile(&mut s.client, &req, p, Keep::Nothing)?;
     let pdf = out
         .pdf
         .filter(|_| matches!(out.status.as_str(), "ok" | "error"));

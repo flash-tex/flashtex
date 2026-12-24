@@ -146,8 +146,11 @@ the sections. Printing it gives the document's own pages.
 
 The file holds everything it needs: it loads nothing over the network, and
 it works where scripts are turned off. It is larger than the PDF (a page of
-text is 70 to 150 KB, a third of that as web servers send it). The title is
+text is 50 to 110 KB, a third of that as web servers send it). The title is
 the PDF's own (`pdftitle`), else what `\title` says, else the file's name.
+The page also says which language it is in, so that screen readers pronounce
+it right and browsers offer to translate it: hyperref's `pdflang`, else the
+main language you load with babel, polyglossia or ctex.
 
 To put a paper on GitHub Pages, for instance, run
 `flashtex web paper.tex -o docs/index.html` and commit the file.

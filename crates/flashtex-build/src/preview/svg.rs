@@ -3,7 +3,7 @@
 //!
 //! hayro reads the page and says what it draws; this file writes that with
 //! each letter's outline once and its places as `<use>`s (hayro's own SVG
-//! has an outline a place: 2.9 MB for a page of text, 200 KB here). What
+//! has an outline a place: 2.9 MB for a page of text, 120 KB here). What
 //! this file does not draw (shadings, patterns, soft masks, blend modes)
 //! makes the page hayro's own SVG instead, whole.
 
@@ -175,6 +175,8 @@ struct Writer {
     ids: HashMap<u128, usize>,
     /// The open group of letters: their matrix (but for the place) and paint.
     run: Option<([f64; 4], [u8; 4])>,
+    /// Its letters: which, and where in the group's own space.
+    letters: Vec<(usize, f64, f64)>,
     rows: Vec<Row>,
     /// Where the last letter ended, and its text matrix.
     pen: Option<(Point, [f64; 4])>,
@@ -204,27 +206,92 @@ fn places(t: Affine) -> usize {
     (scale.max(1e-9).log10().ceil() + 3.0).clamp(0.0, 9.0) as usize
 }
 
+/// An outline, each point from the one before it (letters are half as long
+/// so), at places rounded as if each were written whole.
 fn path_data(path: &BezPath, places: usize) -> String {
+    let k = 10f64.powi(places as i32);
+    let round = |p: Point| Point::new((p.x * k).round(), (p.y * k).round());
     let mut out = String::new();
-    let mut put = |c: char, points: &[Point]| {
-        out.push(c);
-        for (i, p) in points.iter().enumerate() {
-            if i > 0 {
-                out.push(' ');
+    let (mut at, mut start, mut last) = (Point::ZERO, Point::ZERO, ' ');
+    let mut put = |c: char, numbers: &[f64]| {
+        // (a command again needs no letter)
+        let mut apart = c == last && !numbers.is_empty();
+        if !apart {
+            out.push(c);
+        }
+        last = if c == 'm' { ' ' } else { c };
+        for v in numbers {
+            let from = out.len();
+            num(&mut out, v / k, places);
+            if out[from..].starts_with("0.") {
+                out.remove(from);
+            } else if out[from..].starts_with("-0.") {
+                out.remove(from + 1);
             }
-            num(&mut out, p.x, places);
-            out.push(' ');
-            num(&mut out, p.y, places);
+            if apart && !out[from..].starts_with('-') {
+                out.insert(from, ' ');
+            }
+            apart = true;
         }
     };
-    for e in path.elements() {
+    for (i, e) in path.elements().iter().enumerate() {
+        // Now and then whole: a browser adds in single precision, and a
+        // plot's line may have thousands of points.
+        let from = if i % 32 == 0 { Point::ZERO } else { at };
+        let case = |c: char| {
+            if i % 32 == 0 {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            }
+        };
+        let d = |p: Point| (p.x - from.x, p.y - from.y);
         match *e {
-            PathEl::MoveTo(p) => put('M', &[p]),
-            PathEl::LineTo(p) => put('L', &[p]),
-            PathEl::QuadTo(a, p) => put('Q', &[a, p]),
-            PathEl::CurveTo(a, b, p) => put('C', &[a, b, p]),
-            PathEl::ClosePath => put('Z', &[]),
+            PathEl::MoveTo(p) => {
+                let p = round(p);
+                let (x, y) = d(p);
+                put(case('m'), &[x, y]);
+                (at, start) = (p, p);
+            }
+            PathEl::LineTo(p) => {
+                let p = round(p);
+                let (x, y) = d(p);
+                match (p.x == at.x, p.y == at.y) {
+                    (false, true) => put(case('h'), &[x]),
+                    (true, false) => put(case('v'), &[y]),
+                    _ => put(case('l'), &[x, y]),
+                }
+                at = p;
+            }
+            PathEl::QuadTo(a, p) => {
+                let p = round(p);
+                let ((ax, ay), (x, y)) = (d(round(a)), d(p));
+                put(case('q'), &[ax, ay, x, y]);
+                at = p;
+            }
+            PathEl::CurveTo(a, b, p) => {
+                let p = round(p);
+                let ((ax, ay), (bx, by), (x, y)) = (d(round(a)), d(round(b)), d(p));
+                put(case('c'), &[ax, ay, bx, by, x, y]);
+                at = p;
+            }
+            PathEl::ClosePath => {
+                put('z', &[]);
+                at = start;
+            }
         }
+    }
+    out
+}
+
+/// What a letter's outline is called: `a` to `Z`, then two letters.
+fn name(id: usize) -> String {
+    const LETTERS: &[u8; 52] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let mut out = String::new();
+    let mut n = id + 1;
+    while n > 0 {
+        out.insert(0, LETTERS[(n - 1) % 52] as char);
+        n = (n - 1) / 52;
     }
     out
 }
@@ -259,10 +326,8 @@ impl Writer {
             n
         });
         let (wide, high) = (area.width() * scale, area.height() * scale);
-        // (`xlink:href`: what the outlines and images are named by in every
-        // browser an `<img>` may be shown in)
         format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" \
              viewBox=\"{x} {y} {w} {h}\" width=\"{wide}\" height=\"{high}\"><defs>{}</defs>\
              <rect x=\"{x}\" y=\"{y}\" width=\"100%\" height=\"100%\" fill=\"#fff\"/>{}</svg>",
             self.defs, self.body
@@ -280,9 +345,33 @@ impl Writer {
     }
 
     fn end_run(&mut self) {
-        if self.run.take().is_some() {
-            self.body.push_str("</g>");
+        if self.run.take().is_none() {
+            return;
         }
+        // (the letters of a line share its height)
+        for line in self.letters.chunk_by(|a, b| a.2 == b.2) {
+            let y = line[0].2;
+            let once = line.len() > 3 && y != 0.0;
+            if once {
+                self.body.push_str("<g transform=\"translate(0 ");
+                num(&mut self.body, y, 0);
+                self.body.push_str(")\">");
+            }
+            for (id, x, _) in line {
+                let _ = write!(self.body, "<use href=\"#{}\" x=\"", name(*id));
+                num(&mut self.body, *x, 0);
+                if !once && y != 0.0 {
+                    self.body.push_str("\" y=\"");
+                    num(&mut self.body, y, 0);
+                }
+                self.body.push_str("\"/>");
+            }
+            if once {
+                self.body.push_str("</g>");
+            }
+        }
+        self.letters.clear();
+        self.body.push_str("</g>");
     }
 
     /// The id of what `key` names, written into `defs` the first time.
@@ -406,14 +495,16 @@ impl Writer {
             };
             self.define(key, |id| {
                 format!(
-                    "<image id=\"g{id}\" width=\"{w}\" height=\"{h}\" preserveAspectRatio=\"none\"{how} xlink:href=\"{url}\"/>"
+                    "<image id=\"{}\" width=\"{w}\" height=\"{h}\" preserveAspectRatio=\"none\"{how} href=\"{url}\"/>",
+                    name(id)
                 )
             });
         }
         let id = self.ids[&key];
         let _ = write!(
             self.body,
-            "<use xlink:href=\"#g{id}\" transform=\"{}\"/>",
+            "<use href=\"#{}\" transform=\"{}\"/>",
+            name(id),
             matrix(t)
         );
     }
@@ -612,11 +703,12 @@ impl<'a> Device<'a> for Writer {
         };
         let id = self.define(clip.cache_key() ^ 0x2u128, |id| {
             format!(
-                "<clipPath id=\"g{id}\"><path d=\"{}\"{rule}/></clipPath>",
+                "<clipPath id=\"{}\"><path d=\"{}\"{rule}/></clipPath>",
+                name(id),
                 path_data(&clip.path, 3)
             )
         });
-        let _ = write!(self.body, "<g clip-path=\"url(#g{id})\">");
+        let _ = write!(self.body, "<g clip-path=\"url(#{})\">", name(id));
     }
 
     fn pop_clip_path(&mut self) {
@@ -712,7 +804,9 @@ impl Writer {
                             self.ids.insert(key, BLANK);
                             BLANK
                         } else {
-                            self.define(key, |id| format!("<path id=\"g{id}\" d=\"{path}\"/>"))
+                            self.define(key, |id| {
+                                format!("<path id=\"{}\" d=\"{path}\"/>", name(id))
+                            })
                         }
                     }
                 };
@@ -732,11 +826,7 @@ impl Writer {
                 // The place, in the group's own space (a thousandth of an em).
                 let at = Affine::new([c[0], c[1], c[2], c[3], 0.0, 0.0]).inverse()
                     * Point::new(c[4], c[5]);
-                let _ = write!(self.body, "<use xlink:href=\"#g{id}\" x=\"");
-                num(&mut self.body, at.x, 0);
-                self.body.push_str("\" y=\"");
-                num(&mut self.body, at.y, 0);
-                self.body.push_str("\"/>");
+                self.letters.push((id, at.x.round(), at.y.round()));
             }
             Glyph::Type3(g) => {
                 self.text(m, None, g.as_unicode());
@@ -953,6 +1043,72 @@ mod tests {
         );
         // …and the page's ink outside it is still there
         assert!(d.svg.contains("<path"), "{}", d.svg);
+    }
+
+    #[test]
+    fn letters_of_a_line_share_its_height() {
+        let d = page("BT /F 10 Tf 20 50 Td (abab) Tj 5 Ts (cc) Tj ET", HELV, &[]);
+        assert_eq!(d.svg.matches("<use").count(), 6, "{}", d.svg);
+        assert_eq!(
+            d.svg.matches("<g transform=\"translate(0 ").count(),
+            1,
+            "{}",
+            d.svg
+        );
+        assert_eq!(d.svg.matches("\" y=\"").count(), 1 + 2, "{}", d.svg);
+        assert_eq!(d.svg.matches("<g").count(), d.svg.matches("</g>").count());
+        assert_eq!(
+            [0, 25, 26, 51, 52, 53, 103, 104, 2755].map(name).join(" "),
+            "a z A Z aa ab aZ ba ZZ"
+        );
+    }
+
+    #[test]
+    fn an_outline_goes_from_point_to_point() {
+        let of = |t: &str, n| path_data(&BezPath::from_svg(t).unwrap(), n);
+        assert_eq!(
+            of("M10 10L20 10L20 5L22 7ZM1 1L2 3", 0),
+            "M10 10h10v-5l2 2zm-9-9l1 2"
+        );
+        assert_eq!(
+            of("M0 0C1 2 3 4 5 6C6 5 8 9 9 9Q1 1 0 0", 1),
+            "M0 0c1 2 3 4 5 6 1-1 3 3 4 3q-8-8-9-9"
+        );
+        // Rounded where it is, not step by step.
+        assert_eq!(of("M0 0L.4 0L.8 0L1.2 0L1.6 0", 0), "M0 0l0 0h1l0 0h1");
+        assert_eq!(
+            of("M.25 -.25L.5 .5", 2),
+            "M.25-.25l.25.75".replace(".25.75", ".25 .75")
+        );
+        // Whatever it is written as, it is the same outline.
+        let mut long = BezPath::new();
+        long.move_to((3.0, 4.0));
+        for i in 0..200 {
+            let f = i as f64;
+            match i % 5 {
+                0 => long.line_to((f * 1.37, f.sin() * 90.0)),
+                1 => long.quad_to((f, 2.0), (f.cos() * 7.0, -f)),
+                2 => long.curve_to((f, 1.0), (-f, 9.5), (f * 0.01, 0.01 * f)),
+                3 => long.close_path(),
+                _ => long.move_to((f, f)),
+            }
+        }
+        let back = BezPath::from_svg(&path_data(&long, 3)).unwrap();
+        assert_eq!(back.elements().len(), long.elements().len());
+        let near = |a: Point, b: Point| a.distance(b) < 1e-3;
+        for (a, b) in long.elements().iter().zip(back.elements()) {
+            let same = match (*a, *b) {
+                (PathEl::MoveTo(a), PathEl::MoveTo(b)) | (PathEl::LineTo(a), PathEl::LineTo(b)) => {
+                    near(a, b)
+                }
+                (PathEl::QuadTo(a, p), PathEl::QuadTo(b, q)) => near(a, b) && near(p, q),
+                (PathEl::CurveTo(a, p, c), PathEl::CurveTo(b, q, d)) => {
+                    near(a, b) && near(p, q) && near(c, d)
+                }
+                (a, b) => a == b,
+            };
+            assert!(same, "{a:?} {b:?}");
+        }
     }
 
     #[test]

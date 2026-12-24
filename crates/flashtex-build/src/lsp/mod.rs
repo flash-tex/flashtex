@@ -30,7 +30,7 @@ mod notes;
 pub(crate) mod numbers;
 mod rpc;
 mod text;
-mod words;
+pub(crate) mod words;
 
 use crate::count::{grouped, scan, with_inside};
 use crate::pack::strip::Rules;
