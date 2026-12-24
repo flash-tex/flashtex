@@ -125,13 +125,51 @@ extension ShellModel {
             self.captureNote = "Pinned insertion point \(destinationId) was dropped by an edit that overlapped it; pin again (Edit > Pin Insertion Point) before the next capture."
         }
         // Durable ledger first: the helper's document is the authoritative source.
+        let path = activePath
+        session.sourceOf = { [weak self, weak session] path in
+            guard let self else { return (text: "", revision: 0) }
+            return self.bridgeSource(path, session: session)
+        }
+        bridgeLedgerLaunch = ledger
+        bridgeLedgerStores = ledgerStore.map { [path: $0] } ?? [:]
         if let ledger {
-            let store = ledgerStore ?? EditLedgerClient.storeDirectory(under: storeDirectory, documentURL: documentURL)
+            guard await openBridgeLedger(session, ledger: ledger, path: path) else { return false }
+        } else {
+            captureNote = "No flashtex-edit-ledger helper found (build crates/edit-ledger or set FLASHTEX_EDIT_LEDGER); capture insertion is disabled."
+        }
+        guard await reconcileBridge(session, path: path) else { return false }
+        do {
+            try await session.open(path: activePath, revision: editorRevision, text: activeText)
+        } catch {
+            guard bridge === session else { return false }
+            captureNote = "Bridge could not open \(activePath): \((error as? BridgeClient.Failure)?.text ?? "\(error)")"
+            return false
+        }
+        return bridge === session
+    }
+
+    /// The text of the project's `path` as it is now and the editor's
+    /// revision, whichever tab is in front (the bridge's own copy once the
+    /// file is no longer in the project).
+    private func bridgeSource(_ path: String, session: BridgeSession?) -> (text: String, revision: Int) {
+        (documents.first { $0.path == path }?.text ?? session?.shadow[path]?.text ?? "", editorRevision)
+    }
+
+    /// Opens the edit ledger on the store of the project's file `path`
+    /// (`bridgeLedgerStores`: the one this attach used for it before), which
+    /// holds that file alone. False when `session` is no longer the bridge.
+    private func openBridgeLedger(_ session: BridgeSession, ledger: LedgerLaunch, path: String) async -> Bool {
+        let stores = bridgeLedgerStores[path].map { [$0] }
+            ?? EditLedgerClient.storeDirectories(under: session.storeDirectory, documentURL: documentURL, path: path, isEntry: path == project.entryPath)
+        for store in stores {
+            let source = bridgeSource(path, session: session)
             // The helper takes a while to answer: what is typed meanwhile is read again (`currentSource`).
             let outcome = await session.openLedger(executable: ledger.executable, arguments: ledger.arguments, store: store,
-                                                   path: activePath, currentText: activeText, currentRevision: editorRevision,
-                                                   currentSource: { (self.activeText, self.editorRevision) })
+                                                   path: path, currentText: source.text, currentRevision: source.revision,
+                                                   currentSource: { [weak self, weak session] in self?.bridgeSource(path, session: session) ?? source })
             guard bridge === session else { return false }
+            if session.ledgerHoldsAnotherFile, store != stores.last { continue }
+            bridgeLedgerStores[path] = store
             switch outcome {
             case .fresh(let r), .aligned(let r), .bufferReplacedStore(let r):
                 advanceEditorRevision(atLeast: r)
@@ -142,13 +180,43 @@ extension ShellModel {
             case .unavailable(let why):
                 captureNote = "Edit ledger unavailable: \(why). Capture insertion is disabled."
             }
-        } else {
-            captureNote = "No flashtex-edit-ledger helper found (build crates/edit-ledger or set FLASHTEX_EDIT_LEDGER); capture insertion is disabled."
+            break
         }
-        // Contract step 5: consult capture_status and the ledger before anything else.
-        // The source is re-read after every await so edits made meanwhile are honored.
-        let (actions, minimumRevision) = await session.reconcile(path: activePath,
-                                                                 currentSource: { [weak self] in (self?.activeText ?? "", self?.editorRevision ?? 0) },
+        return true
+    }
+
+    /// Before an insertion at the active document: the ledger is brought to
+    /// it (it holds one file at a time) and, with the bridge's copy, to the
+    /// editor's revision, which the edits of every file of the project move
+    /// (#2782). An insertion still being confirmed in another file keeps the
+    /// ledger there; false then, with `captureNote` saying so.
+    func bridgeFollowActiveDocument() async -> Bool {
+        guard let session = bridge, session.running else { return false }
+        let path = activePath
+        if let ledger = bridgeLedgerLaunch, let held = session.ledgerPath, held != path {
+            guard !session.hasUnsettledInsertion else {
+                captureNote = "An insertion in \(held) is still being confirmed; insert here once it is (or use Edit > Retry Bridge Receipt)."
+                return false
+            }
+            guard await openBridgeLedger(session, ledger: ledger, path: path),
+                  await reconcileBridge(session, path: path) else { return false }
+        }
+        guard activePath == path else { return false } // another tab came to the front meanwhile
+        session.followLedger(path: path, text: activeText, revision: editorRevision)
+        do { try await session.follow(path: path, text: activeText, revision: editorRevision) } catch {
+            captureNote = "Bridge could not open \(path): \((error as? BridgeClient.Failure)?.text ?? "\(error)")"
+            return false
+        }
+        return bridge === session
+    }
+
+    /// Contract step 5: consult capture_status and the ledger before anything else.
+    /// The source is re-read after every await so edits made meanwhile are honored.
+    /// False when `session` is no longer the bridge.
+    private func reconcileBridge(_ session: BridgeSession, path: String) async -> Bool {
+        let last = bridgeSource(path, session: session)
+        let (actions, minimumRevision) = await session.reconcile(path: path,
+                                                                 currentSource: { [weak self, weak session] in self?.bridgeSource(path, session: session) ?? last },
                                                                  statusTimeout: bridgeStatusTimeout)
         guard bridge === session else { return false }
         advanceEditorRevision(atLeast: minimumRevision)
@@ -163,20 +231,16 @@ extension ShellModel {
         if session.reconciliationIncomplete {
             captureNote = (captureNote.map { $0 + " " } ?? "") + "Reconciliation incomplete; use Edit > Retry Bridge Reconciliation."
         }
-        do {
-            try await session.open(path: activePath, revision: editorRevision, text: activeText)
-        } catch {
-            guard bridge === session else { return false }
-            captureNote = "Bridge could not open \(activePath): \((error as? BridgeClient.Failure)?.text ?? "\(error)")"
-            return false
-        }
-        return bridge === session
+        return true
     }
 
     /// Replaces the whole buffer with the durable document as one undoable
     /// editor operation. The change is flagged so it is not persisted again.
+    /// The ledger's file comes to the front first: another tab may be there.
     func adoptDurableDocument(_ text: String, session: BridgeSession) {
-        guard bridge === session, text != activeText else { return }
+        guard bridge === session else { return }
+        if let path = session.ledgerPath, path != activePath, documents.contains(where: { $0.path == path }) { activePath = path }
+        guard session.ledgerPath ?? activePath == activePath, text != activeText else { return }
         session.expectAdoption(of: text)
         let whole = NSRange(location: 0, length: (activeText as NSString).length)
         pendingEdit = .init(path: activePath, nsRange: whole, text: text, token: nextEditToken())
@@ -187,8 +251,10 @@ extension ShellModel {
     @discardableResult
     func retryBridgeReconciliation() async -> Bool {
         guard let session = bridge, session.running else { return false }
-        let (actions, minimumRevision) = await session.reconcile(path: activePath,
-                                                                 currentSource: { [weak self] in (self?.activeText ?? "", self?.editorRevision ?? 0) },
+        let path = session.ledgerPath ?? activePath // the ledger's file, whichever tab is in front
+        let last = bridgeSource(path, session: session)
+        let (actions, minimumRevision) = await session.reconcile(path: path,
+                                                                 currentSource: { [weak self, weak session] in self?.bridgeSource(path, session: session) ?? last },
                                                                  statusTimeout: bridgeStatusTimeout)
         guard bridge === session else { return false }
         advanceEditorRevision(atLeast: minimumRevision)
@@ -257,6 +323,10 @@ extension ShellModel {
                           mode: TransferV1.AnchorMode = .fixed) async -> TransferV1.Anchor? {
         guard let bridge, bridge.running else { return nil }
         do {
+            // The bridge takes a pin only at its own revision of a file it holds.
+            if path == activePath, revision == editorRevision {
+                try await bridge.follow(path: path, text: activeText, revision: revision)
+            }
             let a = try await bridge.pin(destinationId: destinationId, path: path, revision: revision, startByte: startByte, endByte: endByte, mode: mode)
             if mode == .fixed {
                 captureNote = "Pinned \(a.destinationId) on the bridge at \(a.path) bytes \(a.startByte)..<\(a.endByte) (revision \(a.pinnedRevision))."
@@ -421,6 +491,9 @@ extension ShellModel {
         guard bridge.expectedApplication == nil, bridge.pendingTransaction == nil else {
             captureNote = "Another prepared edit is still being applied or committed."
             return .refused("edit in progress")
+        }
+        guard await bridgeFollowActiveDocument(), self.bridge === bridge else {
+            return .refused("the bridge could not follow \(activePath)")
         }
         guard bridge.ledgerUsable else {
             captureNote = "Edit ledger unusable; not applying: \(bridge.ledgerError ?? bridge.ledgerStatus). Reattach to reconcile."

@@ -290,6 +290,33 @@ fn stale_ordinary_edit_and_initialization_cannot_discard_history() {
 }
 
 #[test]
+fn an_edit_can_take_the_document_past_the_next_revision_but_never_back() {
+    // (#2782) the editor's revision counts the edits of every file of the
+    // project: this file's next edit comes several revisions on
+    let (dir, mut store, edit) = setup();
+    let receipt = store.apply(edit.clone()).unwrap();
+    let current = store.document().unwrap().unwrap().clone();
+    let sha = &current.source_sha256;
+    for back in [0, 1, current.revision] {
+        let refused = store.replace_document_at(current.revision, sha, "typed".into(), Some(back));
+        assert_eq!(refused.unwrap_err().code, "document_conflict", "{back}");
+    }
+    store
+        .replace_document_at(current.revision, sha, "typed".into(), Some(9))
+        .unwrap();
+    drop(store);
+    let mut reopened = Store::open(dir.path()).unwrap();
+    let document = reopened.document().unwrap().unwrap().clone();
+    assert_eq!((document.revision, document.text.as_str()), (9, "typed"));
+    // the applied edit is still known, and the next edit is at 9
+    assert_eq!(reopened.apply(edit).unwrap(), receipt);
+    reopened
+        .replace_document(9, &document.source_sha256, "more".into())
+        .unwrap();
+    assert_eq!(reopened.document().unwrap().unwrap().revision, 10);
+}
+
+#[test]
 fn revision_overflow_and_document_size_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();

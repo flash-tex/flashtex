@@ -231,6 +231,10 @@ final class ShellModel {
     /// `attachBridge` has started an attach that has not finished yet (the
     /// session is made in a task): `prepareCaptureInbox` starts no second one.
     @ObservationIgnored var bridgeAttachPending = false
+    /// The edit-ledger helper this attach runs, and the store it used for each
+    /// of the project's files (`openBridgeLedger`).
+    @ObservationIgnored var bridgeLedgerLaunch: LedgerLaunch?
+    @ObservationIgnored var bridgeLedgerStores: [String: URL] = [:]
     /// Deadline for each `capture_status` during restart reconciliation.
     var bridgeStatusTimeout: TimeInterval = 15
 

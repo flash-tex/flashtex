@@ -542,6 +542,18 @@ impl Store {
         expected_sha256: &str,
         text: String,
     ) -> Result<()> {
+        self.replace_document_at(expected_revision, expected_sha256, text, None)
+    }
+    /// The same edit, taking the document to `revision` (`None`: the next one).
+    /// An editor's revision counts the edits of every file of its project, so
+    /// one file's next edit can be several revisions on; it never goes back.
+    pub fn replace_document_at(
+        &mut self,
+        expected_revision: u64,
+        expected_sha256: &str,
+        text: String,
+        revision: Option<u64>,
+    ) -> Result<()> {
         self.ready()?;
         let mut next = self
             .state
@@ -556,9 +568,16 @@ impl Store {
                 "ordinary edit snapshot is stale",
             ));
         }
-        let revision = expected_revision
+        let following = expected_revision
             .checked_add(1)
             .ok_or_else(|| Error::new("revision_overflow", "revision exhausted"))?;
+        let revision = revision.unwrap_or(following);
+        if revision < following {
+            return Err(Error::new(
+                "document_conflict",
+                "an edit must advance the document's revision",
+            ));
+        }
         next.document = Document::new(
             next.document.project_id.clone(),
             next.document.path.clone(),
