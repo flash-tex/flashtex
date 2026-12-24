@@ -282,6 +282,7 @@ flashtex preview main.tex --open        # the pages in a web browser, updated ea
 flashtex lsp                            # a language server: errors, completion and the live preview in VS Code, Neovim, Helix, Emacs…
 flashtex diff old.tex new.tex           # what changed, marked on new.tex's PDF; exit 1 when they differ
 flashtex diff --git HEAD~3 main.tex     # since a Git revision, the repository untouched
+flashtex web main.tex                   # the paper as one web page, a file to post anywhere
 flashtex pack main.tex                  # the source as a .zip for arXiv or a journal, typeset again to prove it
 flashtex fmt                            # indent and tidy the .tex files here, without changing the PDF (--check: only say)
 ```

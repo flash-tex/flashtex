@@ -1,0 +1,89 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="generator" content="FlashTeX">
+<title>{TITLE}</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --back: #e9e8e5; --bar: #f8f7f5; --ink: #25231f; --soft: #6d6960; --line: #d5d2cb;
+  --accent: #b45f10; --shade: 0 1px 2px #0002, 0 6px 20px #0001;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --back: #1c1b1a; --bar: #262422; --ink: #ece8e1; --soft: #a39d92; --line: #3a3733;
+    --accent: #efa04b; --shade: 0 1px 3px #0009;
+  }
+}
+@page { size: {SIZE}; margin: 0; }
+* { box-sizing: border-box; }
+html { background: var(--back); scroll-padding-top: 56px; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body { margin: 0; color: var(--ink); font: 14px/1.4 system-ui, sans-serif; }
+header {
+  position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 16px;
+  height: 44px; padding: 0 16px; background: var(--bar); border-bottom: 1px solid var(--line);
+}
+h1 { flex: 1; min-width: 0; margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+header > span { color: var(--soft); white-space: nowrap; }
+summary { list-style: none; cursor: pointer; padding: 4px 10px; border-radius: 6px; }
+summary::-webkit-details-marker { display: none; }
+summary:hover, details[open] summary { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+nav {
+  position: absolute; right: 12px; top: 43px; width: min(420px, 100vw - 24px); max-height: min(70vh, 640px);
+  overflow: auto; padding: 6px 0; background: var(--bar); border: 1px solid var(--line);
+  border-radius: 0 0 8px 8px; box-shadow: var(--shade);
+}
+nav ol { list-style: none; margin: 0; padding: 0; }
+nav ol ol a { padding-left: 32px; }
+nav ol ol ol a { padding-left: 48px; }
+nav ol ol ol ol a { padding-left: 64px; }
+nav a { display: block; padding: 5px 16px; color: inherit; text-decoration: none; }
+nav a:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+main { padding: 16px 12px; }
+section {
+  position: relative; margin: 0 auto 16px; background: #fff; box-shadow: var(--shade);
+  width: min(100%, calc(var(--w) * 1.5px)); aspect-ratio: var(--w) / var(--h);
+  container-type: inline-size; overflow: hidden;
+}
+section img { position: absolute; inset: 0; width: 100%; height: 100%; user-select: none; -webkit-user-select: none; pointer-events: none; }
+section p {
+  position: absolute; margin: 0; white-space: pre; line-height: 1; color: transparent; cursor: text;
+  font-family: serif; transform-origin: 0 80%;
+}
+section p::selection { background: #2b6fd64d; }
+section a { position: absolute; border-radius: 1px; }
+section a:hover { background: #2b6fd61f; }
+section i { position: absolute; left: 0; }
+@media print {
+  header { display: none; }
+  main { padding: 0; }
+  section { width: 100%; margin: 0; box-shadow: none; break-after: page; }
+  section:last-child { break-after: auto; }
+}
+</style>
+</head>
+<body>
+<header><h1>{TITLE}</h1><span>{COUNT}</span>{CONTENTS}</header>
+<main>
+{PAGES}</main>
+<script>
+"use strict";
+// The words lie over the letters of the drawing: made as wide as those.
+const pen = document.createElement("canvas").getContext("2d");
+pen.font = "100px serif";
+for (const p of document.querySelectorAll("section p")) {
+  const own = pen.measureText(p.textContent).width / 100;
+  if (own > 0) p.style.transform = `scaleX(${p.dataset.w / own})`;
+}
+const menu = document.querySelector("details");
+if (menu) {
+  document.addEventListener("click", e => { if (!e.target.closest("summary")) menu.open = false; });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") menu.open = false; });
+}
+</script>
+</body>
+</html>

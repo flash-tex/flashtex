@@ -315,28 +315,37 @@ impl Doc {
     /// Where link `n` of a page goes in the document: a page and a height on it.
     pub fn target(&self, page: usize, n: usize) -> Option<(usize, f64)> {
         let link = self.seen.pages.get(&(page as u32))?.links.get(n)?;
-        let (to, top) = match link.kind {
+        match link.kind {
             LinkKind::GotoName | LinkKind::GotoNum => {
-                let named = link.kind == LinkKind::GotoName;
-                (self.seen.pages.iter()).find_map(|(i, p)| {
-                    let d = p
-                        .dests
-                        .iter()
-                        .find(|d| d.named == named && d.name == link.data)?;
-                    // (a destination that says no height: the page's top)
-                    let top =
-                        matches!(d.kind, 0 | 2 | 5 | 7).then(|| p.area[3] - sp_to_bp(d.rect[1]));
-                    Some((*i as usize, top.unwrap_or(p.area[3])))
-                })?
+                self.destination(link.kind == LinkKind::GotoName, &link.data)
             }
             LinkKind::GotoPage => {
                 let data = String::from_utf8_lossy(&link.data).into_owned();
                 let n: usize = data.split_whitespace().next()?.parse().ok()?;
                 let p = n.checked_sub(1)?;
-                (p, self.seen.pages.get(&(p as u32))?.area[3])
+                self.height(p, self.seen.pages.get(&(p as u32))?.area[3])
             }
-            _ => return None,
-        };
+            _ => None,
+        }
+    }
+
+    /// Where the destination called `name` is.
+    pub fn named(&self, name: &[u8]) -> Option<(usize, f64)> {
+        self.destination(true, name)
+    }
+
+    fn destination(&self, named: bool, name: &[u8]) -> Option<(usize, f64)> {
+        let (to, top) = (self.seen.pages.iter()).find_map(|(i, p)| {
+            let d = (p.dests.iter()).find(|d| d.named == named && d.name == name)?;
+            // (a destination that says no height: the page's top)
+            let top = matches!(d.kind, 0 | 2 | 5 | 7).then(|| p.area[3] - sp_to_bp(d.rect[1]));
+            Some((*i as usize, top.unwrap_or(p.area[3])))
+        })?;
+        self.height(to, top)
+    }
+
+    /// A height on a page, from its top as shown.
+    fn height(&self, to: usize, top: f64) -> Option<(usize, f64)> {
         let to_page = self.pages.get(to)?.to_page;
         Some((to, (to_page * Point::new(0.0, top)).y.max(0.0)))
     }

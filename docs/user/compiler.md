@@ -16,6 +16,7 @@ flashtex preview main.tex --open        # the pages in a web browser, updated as
 flashtex lsp                            # a language server: FlashTeX in VS Code, Neovim, Helix, Emacs…
 flashtex diff old.tex new.tex [-o d.pdf] # what changed, marked on the new PDF; exit 0 same, 1 different
 flashtex diff --git HEAD~3 [main.tex]   # a revision against the working tree, the repository untouched
+flashtex web main.tex                   # the paper as one web page, main.html
 flashtex fmt [main.tex|dir] [--check]   # indent and tidy the source, without changing the PDF
 flashtex build main.tex --no-progress   # no progress line (also: --progress, -q/--quiet)
 flashtex licenses                       # the licences and the engine's GPL source offer
@@ -121,6 +122,28 @@ browser here.
 It shows what is saved, not what is typed and not yet saved: turning on your
 editor's auto-save makes it follow your typing, and so does running it from
 the editor itself:
+
+### As a web page
+
+```sh
+flashtex web                           # paper.html next to paper.tex
+flashtex web paper.tex -o site/index.html --title "My paper"
+```
+
+`flashtex web` writes the document as one web page: a single file to put on
+your site, send by e-mail or open on a phone. The pages look as in the PDF,
+since they are drawn from the one `flashtex build` writes, sharp at any zoom,
+and as wide as the screen allows. Their text can be selected, copied and
+found; links and references work; with `hyperref`, a **Contents** menu lists
+the sections. Printing it gives the document's own pages.
+
+The file holds everything it needs: it loads nothing over the network, and
+it works where scripts are turned off. It is larger than the PDF (a page of
+text is 70 to 150 KB, a third of that as web servers send it). The title is
+the PDF's own (`pdftitle`), else what `\title` says, else the file's name.
+
+To put a paper on GitHub Pages, for instance, run
+`flashtex web paper.tex -o docs/index.html` and commit the file.
 
 ### In your editor
 
