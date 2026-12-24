@@ -179,6 +179,9 @@ final class ShellModel {
         /// its last occurrence, and selecting that left thousands of
         /// characters selected (VISUAL in vim, #2726).
         var caretAfter: Int? = nil
+        /// The Edit menu's undo title ("Undo Edit Table"); nil keeps the
+        /// default ("Change Environment" for grouped edits, else "Insert Capture").
+        var actionName: String? = nil
     }
     struct CaptureRefund: Equatable { var proposal: RuntimeV1.CaptureProposal; var anchorBefore: InsertionAnchor }
     var caretUTF16: Int = 0 {
