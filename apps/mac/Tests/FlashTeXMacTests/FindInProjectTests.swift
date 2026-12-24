@@ -172,6 +172,24 @@ final class FindInProjectTests: XCTestCase {
         XCTAssertEqual(state.note, "Replaced “x” with “y”: 0 changes in 0 files. Skipped: main.tex (changed since the search); other.tex (changed on disk since the search).")
     }
 
+    func testReplaceWaitsForTheSearchOfAnEditedQuery() async throws {
+        let m = ShellModel()
+        m.documents = [.init(path: "main.tex", text: "one two")]
+        m.activePath = "main.tex"
+        let state = m.projectSearch
+        state.query = "one"
+        state.replacement = "x"
+        _ = await state.searchNow()
+        state.query = "two" // its search has not run: the list still shows "one"
+        await m.replaceInProject()
+        XCTAssertNil(m.pendingEdit)
+        XCTAssertEqual(m.documents[0].text, "one two")
+        XCTAssertEqual(state.note, "The search changed: check the new matches, then replace.")
+        _ = await state.searchNow()
+        await m.replaceInProject()
+        XCTAssertEqual(m.pendingEdit?.nsRange, NSRange(location: 4, length: 3))
+    }
+
     func testRegexTemplateAndUntickedMatches() async throws {
         let m = ShellModel()
         m.documents = [.init(path: "main.tex", text: "\\emph{a} \\emph{b}"), .init(path: "ch.tex", text: "\\emph{c}")]

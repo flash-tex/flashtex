@@ -72,7 +72,9 @@ final class ProjectSearchState {
 
     var replaceButtonTitle: String {
         let chosen = chosenCount
-        return chosen == hits.count ? "Replace All" : "Replace \(chosen) Ticked"
+        if chosen != hits.count { return "Replace \(chosen) Ticked" }
+        // A capped list is not every match: more are found after the replace.
+        return results?.truncated == true ? "Replace These \(chosen)" : "Replace All"
     }
 
     func isChosen(_ hit: ProjectSearch.Hit) -> Bool { !excluded.contains(hit.id) }

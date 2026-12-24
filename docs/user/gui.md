@@ -285,7 +285,8 @@ without leaving the app, or open an existing `.tex` file.
   The **Replace** toggle adds a replacement field and a checkbox on every
   match and file: each row then shows the change (the match tinted red,
   the new text in green), and **Replace All** / **Replace N Ticked** (⌘Return)
-  applies the ticked ones. In regular-expression mode `$1`…`$99` insert a
+  applies the ticked ones; when the list was cut at 2,000 matches the button
+  says **Replace These 2000**, and the rest are found again afterwards. In regular-expression mode `$1`…`$99` insert a
   group, `$&` (or `$0`) the whole match and `$$` a dollar sign; a backslash
   is always literal, so `\textit{$1}` means what it says. Open documents get
   one undoable edit each (⌘Z in that document undoes the whole replace);

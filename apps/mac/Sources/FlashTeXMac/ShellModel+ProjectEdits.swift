@@ -120,6 +120,13 @@ extension ShellModel {
     func replaceInProject() async {
         let state = projectSearch
         guard let results = state.results, !state.searching else { return }
+        // Until the search for a query just edited has run, the list still
+        // shows the matches of the one before.
+        guard results.query == state.currentQuery else {
+            state.note = "The search changed: check the new matches, then replace."
+            state.scheduleSearch(afterNanoseconds: 0)
+            return
+        }
         let excluded = state.excluded
         let plans = ProjectSearch.replacements(in: results, template: state.replacement, isChosen: { !excluded.contains($0.id) })
         guard !plans.isEmpty else {

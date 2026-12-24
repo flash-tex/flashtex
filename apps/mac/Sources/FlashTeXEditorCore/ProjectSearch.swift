@@ -513,7 +513,7 @@ public enum ProjectSearch {
             var edits: [Edit] = []
             for hit in file.hits where isChosen(hit) {
                 let new = hit.replacement(for: template, isRegex: results.query.isRegex)
-                if new == hit.matchedText { continue }
+                if new.utf16.elementsEqual(hit.matchedText.utf16) { continue } // exact, not canonical equivalence
                 edits.append(Edit(location: hit.location, length: hit.length, text: new))
             }
             guard !edits.isEmpty, let planned = FileEdits.make(path: file.path, text: file.text, edits: edits) else { continue }
