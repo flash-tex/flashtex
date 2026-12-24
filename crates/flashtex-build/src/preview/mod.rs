@@ -28,6 +28,8 @@ pub(crate) mod files;
 mod http;
 mod svg;
 
+pub(crate) use svg::base64;
+
 pub(crate) use doc::Message;
 
 use crate::lsp::mirror::Mirror;
@@ -275,6 +277,19 @@ impl Shared {
         drop(st);
         self.news.notify_all();
         true
+    }
+
+    /// What was typed between two places (a line and a byte column) of a
+    /// file, as it is on its page: an SVG of only that.
+    pub fn picture(&self, file: &Path, from: (u32, usize), to: (u32, usize)) -> Option<String> {
+        let file = self.here(file);
+        let (pdf, page, letters) = {
+            let st = self.state();
+            let (page, letters) = st.doc.letters(&file, from, to)?;
+            (st.doc.pdf.clone()?, page, letters)
+        };
+        let cut = || svg::cut(&pdf.pages()[page], &letters);
+        catch_unwind(AssertUnwindSafe(cut)).ok()?
     }
 
     /// Answers browsers from now on, at the address it returns.

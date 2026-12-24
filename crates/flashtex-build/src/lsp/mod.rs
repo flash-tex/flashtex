@@ -13,11 +13,13 @@
 //!   place in the editor, `flashtex.showInPreview` the other way.
 //! - Labels, citation keys, commands, environments, packages and files are
 //!   completed; labels and keys are found and renamed across the project
-//!   (`index.rs`, `words.rs`).
+//!   (`index.rs`, `words.rs`). What a message is about can often be put
+//!   right by itself (`fixes.rs`).
 //!
 //! TeX reads a mirror of the project (`mirror.rs`): nothing is written into
 //! the project but by `flashtex.build`, which writes the PDF.
 
+mod fixes;
 mod index;
 pub(crate) mod mirror;
 mod rpc;
@@ -133,6 +135,10 @@ struct Server {
     snippets: bool,
     show: bool,
     nested: bool,
+    /// It takes a fix whole, not only a command for one.
+    fixes: bool,
+    /// It shows a picture in what it shows of a place (`pictures`).
+    pictures: bool,
 }
 
 /// An answer, or why there is none.
@@ -150,6 +156,8 @@ impl Server {
             snippets: false,
             show: false,
             nested: false,
+            fixes: false,
+            pictures: false,
         }
     }
 
@@ -179,6 +187,19 @@ impl Server {
             "textDocument/rename" => {
                 let to = p.str_field("newName").unwrap_or("").to_string();
                 self.at(p, |v, w, n, at| v.rename(w, n, at, &to))
+            }
+            "textDocument/codeAction" => {
+                // (a list of messages, and no one place)
+                let q = p.get("range").and_then(|r| r.get("start"));
+                let p = obj([
+                    (
+                        "textDocument",
+                        p.get("textDocument").cloned().unwrap_or(Json::Null),
+                    ),
+                    ("position", q.cloned().unwrap_or(Json::Null)),
+                    ("context", p.get("context").cloned().unwrap_or(Json::Null)),
+                ]);
+                self.at(&p, |v, w, n, _| v.fixes(w, n, &p))
             }
             "textDocument/documentSymbol" => self.outline(p),
             "workspace/symbol" => Ok(self.find(p.str_field("query").unwrap_or(""))),
@@ -211,6 +232,13 @@ impl Server {
             "documentSymbol",
             "hierarchicalDocumentSymbolSupport",
         ]) == Some(true);
+        let literal = [
+            "capabilities",
+            document,
+            "codeAction",
+            "codeActionLiteralSupport",
+        ];
+        self.fixes = (literal.iter()).try_fold(p, |j, k| j.get(k)).is_some();
         let folders = p
             .get("workspaceFolders")
             .and_then(Json::as_array)
@@ -223,6 +251,7 @@ impl Server {
             let on = |k| o.get(k).and_then(Json::as_bool);
             self.options.open |= on("preview") == Some(true);
             self.options.build.tools &= on("tools") != Some(false);
+            self.pictures = on("pictures") == Some(true);
             if let Some(m) = o.str_field("mode") {
                 self.options.build.mode = Some(m.into());
             }
@@ -242,6 +271,10 @@ impl Server {
             ("definitionProvider", yes()),
             ("referencesProvider", yes()),
             ("documentHighlightProvider", yes()),
+            (
+                "codeActionProvider",
+                obj([("codeActionKinds", list(&["quickfix"]))]),
+            ),
             ("documentSymbolProvider", yes()),
             ("workspaceSymbolProvider", yes()),
             ("renameProvider", obj([("prepareProvider", yes())])),
@@ -685,11 +718,60 @@ impl Server {
         list.more |= typed.len() < 3;
     }
 
+    /// What is at a place, in words and as it is typeset.
     fn hover(&self, w: &Work, name: &str, at: usize) -> Answer {
         let t = w.index.text(name).ok_or("no text")?;
-        let Some(sym) = w.index.symbol_at(name, at) else {
+        let sym = w.index.symbol_at(name, at);
+        let mut told = sym.as_ref().and_then(|s| self.about(w, s));
+        let mut range = sym.map(|s| (s.source.start_byte, s.source.end_byte));
+        let picture = self.pictures.then(|| self.formula(w, name, at)).flatten();
+        match (&mut told, &picture) {
+            (None, Some((_, place))) => range = *place,
+            // (what a reference is to: its picture says what its source does)
+            (Some(t), Some((_, None))) => t.truncate(t.find("\n\n").unwrap_or(t.len())),
+            _ => {}
+        }
+        let all: Vec<String> = told.into_iter().chain(picture.map(|p| p.0)).collect();
+        let (false, Some((from, to))) = (all.is_empty(), range) else {
             return Ok(Json::Null);
         };
+        let told = obj([("kind", s("markdown")), ("value", s(all.join("\n\n")))]);
+        Ok(obj([
+            ("contents", told),
+            ("range", text::range(t, from, to)),
+        ]))
+    }
+
+    /// The formula at a place, or the one that a reference there is to, as
+    /// a picture; and where it is, when it is at the place.
+    fn formula(&self, w: &Work, name: &str, at: usize) -> Option<(String, Option<(usize, usize)>)> {
+        let shared = &w.typeset.as_ref()?.shared;
+        let of = |file: &str, at: usize| {
+            let t = w.index.text(file)?;
+            let (from, to) = words::formula(t, at)?;
+            let svg =
+                shared.picture(&w.index.path(file), byte_place(t, from), byte_place(t, to))?;
+            let picture = format!(
+                "![](data:image/svg+xml;base64,{})",
+                preview::base64(svg.as_bytes())
+            );
+            // (VS Code cuts what is longer)
+            (picture.len() < 90_000).then_some((picture, (from, to)))
+        };
+        if let Some((p, place)) = of(name, at) {
+            return Some((p, Some(place)));
+        }
+        let sym = w.index.symbol_at(name, at)?;
+        if sym.kind.category() != Category::Label {
+            return None;
+        }
+        let label = w.index.defined(Category::Label).remove(&sym.name)?;
+        let (p, _) = of(&label.source.file, label.source.start_byte)?;
+        Some((p, None))
+    }
+
+    /// What a name means.
+    fn about(&self, w: &Work, sym: &Symbol) -> Option<String> {
         let defined = w.index.defined(sym.kind.category());
         let source = |d: &Symbol| {
             w.index
@@ -697,7 +779,7 @@ impl Server {
                 .map(|t| (t, d.source.start_byte))
         };
         let found = defined.get(&sym.name).and_then(|d| Some((source(d)?, d)));
-        let told = match (sym.kind.category(), found) {
+        Some(match (sym.kind.category(), found) {
             (Category::Label, Some(((t, i), d))) => {
                 let (what, code) = about(t, i, &index::outline(t));
                 format!(
@@ -738,13 +820,10 @@ impl Server {
                 let mut named = words::all()
                     .iter()
                     .filter(|w| w.kind == b'c' && w.name == sym.name);
-                let Some(word) = named
+                let word = named
                     .clone()
                     .find(|w| has.contains(w.source))
-                    .or(named.next())
-                else {
-                    return Ok(Json::Null);
-                };
+                    .or(named.next())?;
                 let from = match word.source {
                     "latex" => "LaTeX".to_string(),
                     p if has.contains(p) => format!("the package {p}"),
@@ -758,17 +837,7 @@ impl Server {
                 };
                 format!("{}\n\n{glyph}{from}", fenced(&code))
             }
-        };
-        Ok(obj([
-            (
-                "contents",
-                obj([("kind", s("markdown")), ("value", s(told))]),
-            ),
-            (
-                "range",
-                text::range(t, sym.source.start_byte, sym.source.end_byte),
-            ),
-        ]))
+        })
     }
 
     fn location(&self, w: &Work, name: &str, from: usize, to: usize) -> Json {
@@ -869,6 +938,49 @@ impl Server {
         }
         let edits = edits.into_iter().map(|(f, e)| (f, Json::Arr(e))).collect();
         Ok(obj([("changes", Json::Obj(edits))]))
+    }
+
+    /// What can be done about the messages the editor names.
+    fn fixes(&self, w: &Work, name: &str, p: &Json) -> Answer {
+        let t = w.index.text(name).ok_or("no text")?;
+        let messages = p
+            .get("context")
+            .and_then(|c| c.get("diagnostics")?.as_array());
+        let main = w.main.as_deref().and_then(|m| w.index.name(m));
+        let mut out: Vec<(fixes::Fix, Json)> = Vec::new();
+        for m in messages.unwrap_or_default().iter().filter(|_| self.fixes) {
+            let place = |k| text::at(t, m.get("range")?.get(k)?);
+            let (Some(from), Some(to)) = (place("start"), place("end")) else {
+                continue;
+            };
+            let code = m.str_field("code").unwrap_or("");
+            for f in fixes::fixes(&w.index, main.as_deref(), name, code, (from, to)) {
+                if !out.iter().any(|(g, _)| *g == f) {
+                    out.push((f, m.clone()));
+                }
+            }
+        }
+        let one = out.len() == 1;
+        let fix = |(f, m): (fixes::Fix, Json)| {
+            let mut edits: BTreeMap<String, Vec<Json>> = BTreeMap::new();
+            for e in &f.edits {
+                let t = w.index.text(&e.file).unwrap_or("");
+                let range = text::range(t, e.from, e.to);
+                edits
+                    .entry(uri_of(&self.uris, &w.index.path(&e.file)))
+                    .or_default()
+                    .push(obj([("range", range), ("newText", s(e.new.as_str()))]));
+            }
+            let edits = edits.into_iter().map(|(f, e)| (f, Json::Arr(e))).collect();
+            obj([
+                ("title", s(f.title)),
+                ("kind", s("quickfix")),
+                ("diagnostics", Json::Arr(vec![m])),
+                ("isPreferred", Json::Bool(one)),
+                ("edit", obj([("changes", Json::Obj(edits))])),
+            ])
+        };
+        Ok(Json::Arr(out.into_iter().map(fix).collect()))
     }
 
     fn outline(&mut self, p: &Json) -> Answer {
