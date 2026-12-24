@@ -2216,7 +2216,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
         /// (a value from the state is the group's entry state's when nothing
         /// in the group assigned what it reads before it: it is then made
         /// where the group was, before what the group assigns after it)
-        fn from_entry(&self, v: &Val, b: usize, i: usize) -> bool {
+        fn is_from_entry(&self, v: &Val, b: usize, i: usize) -> bool {
             match v {
                 Val::LetCs(q) => !self.assigned(*q, b, i),
                 Val::GlueFrom(a, _) => *a > 0 && !self.assigned(*a, b, i),
@@ -2229,7 +2229,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
             let Op::Def { p, kind, v, .. } = o else {
                 return Some(o.clone());
             };
-            if self.from_entry(v, b, i) {
+            if self.is_from_entry(v, b, i) {
                 return Some(o.clone());
             }
             let Val::LetCs(q) = v else {
@@ -2239,7 +2239,7 @@ fn compress_groups_with(ops: &[Op], sparse: bool) -> Vec<Op> {
                 return None;
             }
             let (t, v) = cur.get(q)?;
-            self.from_entry(v, b, i).then(|| Op::Def {
+            self.is_from_entry(v, b, i).then(|| Op::Def {
                 p: *p,
                 t: *t,
                 v: v.clone(),
