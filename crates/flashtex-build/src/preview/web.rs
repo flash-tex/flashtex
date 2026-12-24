@@ -11,11 +11,10 @@
 //! the network and works without scripts (they only fit the words to the
 //! letters they lie on).
 
-use super::doc::{Doc, Update};
+use super::doc::{Doc, Kept};
 use super::{escaped, svg};
-use crate::lsp::index;
-use crate::{progress, usage, Opts, Progress, Session, HOST_LOST};
-use flashtex_display_list::client::Event;
+use crate::lsp::{index, words};
+use crate::{compile, progress, usage, Keep, Opts, Progress, Session};
 use flashtex_display_list::json::Json;
 use hayro_svg::hayro_interpret::hayro_syntax::object::{self, Dict, Object};
 use hayro_svg::hayro_interpret::hayro_syntax::Pdf;
@@ -69,18 +68,19 @@ fn write(
             target.display()
         ));
     }
-    let first = s.settle(o, p)?;
-    let doc = exported(s)?;
+    let mut told = Kept::default();
+    let first = s.settle(o, p, Keep::Pages(&mut told))?;
+    let doc = exported(s, told, p)?;
     let pdf = doc.pdf.as_ref().ok_or("TeX made no PDF")?;
+    let main = std::fs::read(s.project.root.join(&s.project.main)).unwrap_or_default();
+    let main = String::from_utf8_lossy(&main);
     let title = title
         .or_else(|| pdf.metadata().title.as_deref().map(text))
         .filter(|t| !t.trim().is_empty())
-        .or_else(|| {
-            let main = std::fs::read(s.project.root.join(&s.project.main)).ok()?;
-            index::title(&String::from_utf8_lossy(&main))
-        })
+        .or_else(|| index::title(&main))
         .unwrap_or_else(|| s.project.jobname());
-    let html = page(&doc, pdf, &title);
+    let lang = said_language(pdf).or_else(|| Some(language(&main)?.into()));
+    let html = page(&doc, pdf, &title, lang.as_deref());
     std::fs::write(&target, &html).map_err(|e| format!("{}: {e}", target.display()))?;
     p.end();
     let errors = first.errors();
@@ -114,36 +114,21 @@ fn ours(b: &[u8]) -> bool {
 }
 
 /// The PDF `build` writes, and what the host says of its pages.
-fn exported(s: &mut Session) -> Result<Doc, String> {
+fn exported(s: &mut Session, told: Kept, p: &Progress) -> Result<Doc, String> {
     let req = s.request(false, true);
-    let lost = |e: String| format!("{HOST_LOST}{e}");
-    s.client.compile(&req).map_err(|e| lost(e.to_string()))?;
     let mut doc = Doc::default();
-    loop {
-        let e = s.client.next_event().map_err(|e| lost(e.to_string()))?;
-        let e = e.ok_or_else(|| lost("the host closed the connection".into()))?;
-        let done = match &e {
-            Event::Done(j) if j.int_field("id") == Some(req.id) => Some(j.clone()),
-            Event::Error(j) if j.int_field("id").is_none_or(|i| i == req.id) => {
-                return Err(j.str_field("message").unwrap_or("the host failed").into());
-            }
-            _ => None,
-        };
-        if let Some(u) = Update::of(e, 1) {
-            doc.kept.apply(u);
-        }
-        let Some(j) = done else { continue };
-        let status = j.str_field("status").unwrap_or("?");
-        let pdf = j
-            .str_field("pdf")
-            .filter(|_| matches!(status, "ok" | "error"));
-        let bytes = pdf.and_then(|p| std::fs::read(p).ok());
-        let bytes = bytes.ok_or_else(|| format!("no PDF ({status})"))?;
-        if !doc.show(bytes) {
-            return Err("the PDF does not have the pages the host told of".into());
-        }
-        return Ok(doc);
+    let out = compile(&mut s.client, &req, p, Keep::Pages(&mut doc.kept))?;
+    let made = matches!(out.status.as_str(), "ok" | "error");
+    let bytes = out.pdf.filter(|_| made).and_then(|f| std::fs::read(f).ok());
+    let bytes = bytes.ok_or_else(|| format!("no PDF ({})", out.status))?;
+    // (Unicode mode's export says nothing of them)
+    if doc.kept.len() == 0 {
+        doc.kept = told;
     }
+    if !doc.show(bytes) {
+        return Err("the PDF does not have the pages the host told of".into());
+    }
+    Ok(doc)
 }
 
 fn number(j: &Json) -> f64 {
@@ -159,7 +144,7 @@ fn share(v: f64, all: f64) -> f64 {
     (v / all * 1e4).round() / 100.0
 }
 
-fn page(doc: &Doc, pdf: &Pdf, title: &str) -> String {
+fn page(doc: &Doc, pdf: &Pdf, title: &str, lang: Option<&str>) -> String {
     let pages = pdf.pages();
     let drawn: Vec<svg::Drawn> = pages.iter().map(svg::draw).collect();
     // What links and contents go to: a page, and a height on it.
@@ -271,14 +256,18 @@ fn page(doc: &Doc, pdf: &Pdf, title: &str) -> String {
     }
     let (w, h) = doc.pages.first().map_or((612.0, 792.0), |p| (p.w, p.h));
     if !contents.is_empty() {
-        contents = format!("<details><summary>Contents</summary><nav>{contents}</nav></details>");
+        contents = format!(
+            "<details><summary lang=\"en\">Contents</summary><nav>{contents}</nav></details>"
+        );
     }
     let count = match doc.pages.len() {
         1 => "1 page".into(),
         n => format!("{n} pages"),
     };
     // (the document's own words last: what they say is not looked at)
-    PAGE.replace("{SIZE}", &format!("{w}pt {h}pt"))
+    let lang = lang.map_or(String::new(), |l| format!(" lang=\"{l}\""));
+    PAGE.replace("{LANG}", &lang)
+        .replace("{SIZE}", &format!("{w}pt {h}pt"))
         .replace("{COUNT}", &count)
         .replace("{TITLE}", &escaped(title).replace('{', "&#123;"))
         .replace("{CONTENTS}", &contents.replace('{', "&#123;"))
@@ -295,8 +284,6 @@ fn quoted(svg: &str, out: &mut String) {
             '%' => out.push_str("%25"),
             '#' => out.push_str("%23"),
             '&' => out.push_str("%26"),
-            '<' => out.push_str("%3C"),
-            '>' => out.push_str("%3E"),
             '\n' | '\r' | '\t' => out.push(' '),
             c => out.push(c),
         }
@@ -325,13 +312,107 @@ fn outline(pdf: &Pdf) -> Vec<(usize, String, Vec<u8>)> {
         }
     }
     let mut out = Vec::new();
-    let x = pdf.xref();
-    let root = x.get::<Object<'_>>(x.root_id());
-    if let Some(Object::Dict(root)) = root {
+    if let Some(root) = catalog(pdf) {
         let top = root.get::<Dict<'_>>("Outlines");
         walk(top.and_then(|o| o.get("First")), 1, &mut out);
     }
     out
+}
+
+fn catalog(pdf: &Pdf) -> Option<Dict<'_>> {
+    let x = pdf.xref();
+    match x.get::<Object<'_>>(x.root_id())? {
+        Object::Dict(root) => Some(root),
+        _ => None,
+    }
+}
+
+/// The language the PDF says it is in (hyperref's `pdflang`).
+fn said_language(pdf: &Pdf) -> Option<String> {
+    let said = text(catalog(pdf)?.get::<object::String<'_>>("Lang")?.as_bytes());
+    let good = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    ((2..36).contains(&said.len()) && said.chars().all(good)).then_some(said)
+}
+
+/// Languages as babel and polyglossia name them, and as a web page does.
+const LANGUAGES: &str = "acadian fr-CA, afrikaans af, albanian sq, american en-US, arabic ar, \
+    armenian hy, australian en-AU, austrian de-AT, bahasa id, basque eu, belarusian be, \
+    bengali bn, bosnian bs, brazil pt-BR, brazilian pt-BR, breton br, british en-GB, \
+    bulgarian bg, canadian en-CA, canadien fr-CA, catalan ca, chinese zh, croatian hr, czech cs, \
+    danish da, dutch nl, english en, esperanto eo, estonian et, farsi fa, finnish fi, \
+    francais fr, french fr, frenchb fr, galician gl, georgian ka, german de, germanb de, \
+    greek el, hebrew he, hindi hi, hungarian hu, icelandic is, indonesian id, irish ga, \
+    italian it, japanese ja, kazakh kk, khmer km, korean ko, kurmanji ku, latin la, latvian lv, \
+    lithuanian lt, macedonian mk, magyar hu, malay ms, marathi mr, mongolian mn, naustrian de-AT, \
+    newzealand en-NZ, ngerman de, norsk nb, norwegian nb, nswissgerman de-CH, nynorsk nn, \
+    occitan oc, persian fa, polish pl, portuges pt-PT, portuguese pt-PT, romanian ro, russian ru, \
+    scottish gd, serbian sr-Latn, serbianc sr-Cyrl, slovak sk, slovene sl, slovenian sl, \
+    spanish es, swedish sv, swissgerman de-CH, tamil ta, telugu te, thai th, turkish tr, \
+    ukenglish en-GB, ukrainian uk, urdu ur, usenglish en-US, vietnamese vi, welsh cy";
+
+/// The language a document is mainly in, as its preamble says with babel,
+/// polyglossia or ctex. None: it does not say.
+fn language(source: &str) -> Option<&'static str> {
+    let code = |name: &str| {
+        let name = name.trim().to_ascii_lowercase();
+        let of = |l: &'static str| l.trim().split_once(' ').filter(|l| l.0 == name);
+        LANGUAGES.split(',').find_map(of).map(|l| l.1)
+    };
+    let preamble = source.split("\\begin{document}").next()?;
+    let plain: String = (preamble.lines())
+        .map(|l| &l[..words::comment(l).unwrap_or(l.len())])
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Each time a command is given: its options, and what is in its braces.
+    let given = |command: &str| -> Vec<(&str, &str)> {
+        let one = |(i, _): (usize, &str)| {
+            let t = plain[i + command.len()..].trim_start();
+            let (options, t) = match t.strip_prefix('[') {
+                Some(t) => t.split_once(']')?,
+                None => ("", t),
+            };
+            Some((
+                options,
+                t.trim_start().strip_prefix('{')?.split_once('}')?.0,
+            ))
+        };
+        plain.match_indices(command).filter_map(one).collect()
+    };
+    // The one that `main=` names, else the last.
+    let main = |options: &str| {
+        let named = |o: &str| {
+            code(
+                o.trim()
+                    .strip_prefix("main")?
+                    .trim_start()
+                    .strip_prefix('=')?,
+            )
+        };
+        (options.split(',').find_map(named)).or_else(|| options.split(',').rev().find_map(code))
+    };
+    for command in ["\\setdefaultlanguage", "\\setmainlanguage"] {
+        if let Some((_, name)) = given(command).first() {
+            return code(name);
+        }
+    }
+    let provided = given("\\babelprovide");
+    let provided = provided
+        .iter()
+        .find(|p| p.0.split(',').any(|o| o.trim() == "main"));
+    if let Some((_, name)) = provided {
+        return code(name);
+    }
+    let (packages, classes) = (given("\\usepackage"), given("\\documentclass"));
+    let load = |name: &str| {
+        packages
+            .iter()
+            .find(|p| p.1.split(',').any(|n| n.trim() == name))
+    };
+    if let Some((options, _)) = load("babel") {
+        return main(options).or_else(|| main(classes.first()?.0));
+    }
+    let chinese = load("ctex").is_some() || classes.iter().any(|c| c.1.starts_with("ctex"));
+    chinese.then_some("zh")
 }
 
 /// A PDF's text string.
@@ -375,9 +456,41 @@ mod tests {
     }
 
     #[test]
+    fn a_documents_language_is_known() {
+        let of = |t: &str| {
+            language(&format!(
+                "{t}\n\\begin{{document}}\n\\usepackage[thai]{{babel}}"
+            ))
+        };
+        for (t, l) in [
+            ("\\documentclass{article}", None),
+            ("\\usepackage[english, ngerman]{babel}", Some("de")),
+            ("\\usepackage[main=french,english]{babel}", Some("fr")),
+            ("\\usepackage[main = UKenglish, german]{babel}", Some("en-GB")),
+            ("\\documentclass[11pt,brazil,a4paper]{article}\n\\usepackage{babel}", Some("pt-BR")),
+            ("\\documentclass[ngerman]{article}", None),
+            ("\\usepackage[ngerman,\n  shorthands=off]{babel}", Some("de")),
+            ("%\\usepackage[ngerman]{babel}", None),
+            ("\\usepackage[klingon]{babel}", None),
+            ("\\usepackage[english]{babel}\n\\babelprovide[import, main]{hindi}", Some("hi")),
+            ("\\usepackage{polyglossia}\\setdefaultlanguage[variant=us]{english}\\setotherlanguage{greek}", Some("en")),
+            ("\\setmainlanguage{russian}", Some("ru")),
+            ("\\documentclass[UTF8]{ctexart}", Some("zh")),
+            ("\\usepackage[english", None),
+        ] {
+            assert_eq!(of(t), l, "{t}");
+        }
+        let names: Vec<_> = LANGUAGES
+            .split(',')
+            .map(|l| l.trim().split(' ').next())
+            .collect();
+        assert!(names.is_sorted() && names.iter().all(|n| n.is_some()));
+    }
+
+    #[test]
     fn a_drawing_is_an_address() {
         let mut out = String::new();
         quoted("<a b=\"#c\">&amp; 50%'\n</a>", &mut out);
-        assert_eq!(out, "%3Ca b='%23c'%3E%26amp; 50%25%27 %3C/a%3E");
+        assert_eq!(out, "<a b='%23c'>%26amp; 50%25%27 </a>");
     }
 }

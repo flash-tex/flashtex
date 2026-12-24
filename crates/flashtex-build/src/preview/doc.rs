@@ -57,12 +57,12 @@ pub enum Update {
 }
 
 impl Update {
-    pub fn of(e: Event, compile: u64) -> Option<Update> {
+    pub fn of(e: &Event, compile: u64) -> Option<Update> {
         match e {
             Event::Started(j) => {
                 (j.get("keep").and_then(Json::as_bool) != Some(true)).then_some(Update::Afresh)
             }
-            Event::Sources(sources) => Some(Update::Sources(sources)),
+            Event::Sources(sources) => Some(Update::Sources(sources.clone())),
             Event::Page(p) => Some(Update::Page(p.index, held(p, compile))),
             Event::Pages(j) if j.get("complete").and_then(Json::as_bool) == Some(true) => {
                 j.int_field("count").map(Update::Count)
@@ -153,7 +153,7 @@ impl Kept {
     }
 }
 
-fn held(p: Page, compile: u64) -> Held {
+fn held(p: &Page, compile: u64) -> Held {
     let [left, bottom, _, top] = p.pdf_box;
     let (mut span, mut forms) = (0, false);
     let mut spots = Vec::new();
@@ -196,9 +196,9 @@ fn held(p: Page, compile: u64) -> Held {
         sent: compile,
         area: p.pdf_box,
         spots,
-        links: p.links,
-        borders: p.link_borders,
-        dests: p.dests,
+        links: p.links.clone(),
+        borders: p.link_borders.clone(),
+        dests: p.dests.clone(),
     }
 }
 

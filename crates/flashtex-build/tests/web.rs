@@ -132,8 +132,10 @@ fn a_paper_is_one_page_that_needs_nothing() {
         ["A &lt;b&gt; &amp; c"]
     );
 
+    assert!(html.contains("<html>"), "it says no language");
+
     // Two drawings, and the words over them.
-    assert_eq!(html.matches("src=\"data:image/svg+xml,%3Csvg ").count(), 2);
+    assert_eq!(html.matches("src=\"data:image/svg+xml,<svg ").count(), 2);
     let words = between(&html, "\" data-w=\"", "</p>").join("\n");
     for w in ["First words", "&lt; y 100%", "Back to"] {
         assert!(words.contains(w), "{w}: {words}");
@@ -178,6 +180,59 @@ fn a_paper_is_one_page_that_needs_nothing() {
         between(&html, "<title>", "</title>"),
         ["&#123;PAGES} &lt;i&gt;"]
     );
+}
+
+/// Unicode mode's host, as `ready`.
+fn unicode_ready() -> Option<PathBuf> {
+    use std::io::Write;
+    let host = match std::env::var("FLASHTEX_HOST_UNICODE") {
+        Ok(p) => Some(PathBuf::from(p)),
+        Err(_) => bin().parent().and_then(Path::parent).map(|t| {
+            let name = format!("flashtex-host-unicode{}", std::env::consts::EXE_SUFFIX);
+            t.join("release").join(name)
+        }),
+    };
+    let xelatex = pdflatex().is_some_and(|p| p.with_file_name("xelatex").is_file());
+    let host = host.filter(|p| p.is_file() && xelatex);
+    if host.is_none() {
+        if std::env::var_os("FLASHTEX_REQUIRE_TEXLIVE").is_some_and(|v| v == "1") {
+            panic!("no flashtex-host-unicode or no xelatex, and FLASHTEX_REQUIRE_TEXLIVE=1 says this run must have both");
+        }
+        let _ = writeln!(
+            std::io::stderr(),
+            "SKIPPED {}: no flashtex-host-unicode or no xelatex",
+            std::thread::current().name().unwrap_or("?")
+        );
+    }
+    host
+}
+
+/// Its export says nothing of the pages: the compile before it does.
+#[test]
+fn a_paper_in_unicode_mode_has_its_words_and_links() {
+    let Some(host) = unicode_ready() else { return };
+    let d = dir("unicode");
+    let paper = PAPER.replace("Back to", "Zurück to").replace(
+        "\\begin{document}",
+        "\\hypersetup{pdflang=el-GR}\n\\begin{document}",
+    );
+    put(&d, &[("paper.tex", &paper)]);
+    let (code, said) = web(&host, &d, &["paper.tex", "--mode", "unicode"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("paper.html (2 pages, "), "{said}");
+    let html = std::fs::read_to_string(d.join("paper.html")).unwrap();
+    assert!(html.contains("<html lang=\"el-GR\">"), "{}", &html[..200]);
+    let words = between(&html, "\" data-w=\"", "</p>").join("\n");
+    for w in ["First words", "100%", "Zurück to"] {
+        assert!(words.contains(w), "{w}: {words}");
+    }
+    let to = between(&html, "href=\"", "\"");
+    let inside: Vec<_> = to.iter().filter_map(|t| t.strip_prefix('#')).collect();
+    assert_eq!(inside.len(), 4, "{to:?}");
+    for id in inside {
+        assert!(html.contains(&format!("<i id=\"{id}\"")), "{id}");
+    }
+    assert!(to.contains(&"https://example.org/?a=1&amp;b=2"), "{to:?}");
 }
 
 #[test]

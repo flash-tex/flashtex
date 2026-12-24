@@ -823,16 +823,24 @@ fn rerun_warned(log: Option<&Path>) -> bool {
         .is_some_and(|l| l.contains("Rerun to get") || l.contains("Rerun LaTeX"))
 }
 
+/// What `compile` keeps of what the host says of the pages.
+enum Keep<'a> {
+    Nothing,
+    /// `diff`: the fonts' encodings, the images, and the export's pages and
+    /// forms.
+    Words(&'a mut diff::Capture),
+    /// `web`: the pages' links and where they go.
+    Pages(&'a mut preview::doc::Kept),
+}
+
 /// Sends `req` and reads to its `DONE`; with external tools, on to the
 /// cycle's `settled` (the follow-up compiles report under the same id).
 /// `p` is told what the messages say (it shows them only when it is on).
-/// `cap`: `diff` keeps the fonts' encodings, the images, and the export's
-/// pages and forms.
 fn compile(
     c: &mut Client,
     req: &CompileRequest,
     p: &Progress,
-    mut cap: Option<&mut diff::Capture>,
+    mut keep: Keep,
 ) -> Result<Outcome, String> {
     c.compile(req).map_err(|e| format!("{HOST_LOST}{e}"))?;
     let mut out = Outcome::default();
@@ -843,6 +851,11 @@ fn compile(
         let Some(ev) = c.next_event().map_err(|e| format!("{HOST_LOST}{e}"))? else {
             return Err(format!("{HOST_LOST}the host closed the connection"));
         };
+        if let Keep::Pages(kept) = &mut keep {
+            if let Some(u) = preview::doc::Update::of(&ev, 1) {
+                kept.apply(u);
+            }
+        }
         match ev {
             Event::Started(j) if j.int_field("id") == Some(req.id) => {
                 let follow_up = j.str_field("cause") == Some("tools");
@@ -869,23 +882,23 @@ fn compile(
                 }
             }
             Event::Font(f) => {
-                if let Some(cap) = cap.as_deref_mut() {
+                if let Keep::Words(cap) = &mut keep {
                     cap.font(f);
                 }
             }
             Event::Image(j) => {
-                if let Some(cap) = cap.as_deref_mut() {
+                if let Keep::Words(cap) = &mut keep {
                     cap.image(j);
                 }
             }
             Event::Page(page) if req.export => {
                 p.export_page();
-                if let Some(cap) = cap.as_deref_mut() {
+                if let Keep::Words(cap) = &mut keep {
                     cap.page(page);
                 }
             }
             Event::Form(form) if req.export => {
-                if let Some(cap) = cap.as_deref_mut() {
+                if let Keep::Words(cap) = &mut keep {
                     cap.forms.insert(form.index, form);
                 }
             }
@@ -1068,13 +1081,13 @@ impl Session {
         let off = std::env::var("FLASHTEX_SETTLED_EXPORT").is_ok_and(|v| v == "off");
         if self.host_takes("settled-export") && !off {
             (r.export, r.settle) = (true, true);
-            return compile(&mut self.client, &r, p, None);
+            return compile(&mut self.client, &r, p, Keep::Nothing);
         }
-        let first = compile(&mut self.client, &r, p, None)?;
+        let first = compile(&mut self.client, &r, p, Keep::Nothing)?;
         r.id = self.next_id;
         self.next_id += 1;
         (r.export, r.external_tools) = (true, None);
-        let export = compile(&mut self.client, &r, p, None)?;
+        let export = compile(&mut self.client, &r, p, Keep::Nothing)?;
         Ok(Outcome {
             status: export.status,
             pdf: export.pdf,
@@ -1094,9 +1107,9 @@ impl Session {
 
     /// The resident compile, with the tools; what went wrong is printed.
     /// (`web` needs the pages, which a settled export does not send.)
-    fn settle(&mut self, o: &Opts, p: &Progress) -> Result<Outcome, String> {
+    fn settle(&mut self, o: &Opts, p: &Progress, keep: Keep) -> Result<Outcome, String> {
         let req = self.request(o.tools, false);
-        let first = compile(&mut self.client, &req, p, None)?;
+        let first = compile(&mut self.client, &req, p, keep)?;
         self.say_what_went_wrong(&first, p);
         Ok(first)
     }
@@ -1199,7 +1212,7 @@ impl Session {
     /// `check`: one resident compile, its diagnostics and tool failures printed.
     fn check(&mut self, o: &Opts, p: &Progress) -> Result<ExitCode, String> {
         let req = self.request(o.tools, false);
-        let out = compile(&mut self.client, &req, p, None);
+        let out = compile(&mut self.client, &req, p, Keep::Nothing);
         p.end();
         let out = out?;
         let mut errors = 0;
