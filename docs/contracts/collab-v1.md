@@ -331,8 +331,8 @@ the hub having 0, modulo 8.
   every other joined connection as an `update`. A guest has one connection, to the hub.
 - **No file-map operations from guests (P1).** Only the hub creates, renames or deletes files; the hub
   drops every file-map operation a guest sends, whatever its ids, before the CRDT, and relays none.
-  A host writes only the files it shared, at the paths it shared them under (never a path taken from
-  the CRDT), and never a dotfile, a path through a symbolic link, or a path that collides with another
+  A host writes only the files it shares, at the paths its own disk has them under (never a path taken
+  from the CRDT), and never a dotfile, a path through a symbolic link, or a path that collides with another
   case- or normalisation-insensitively.
 - **Outbox**: a guest numbers its `update`s from 1 and keeps them until an `ack {through}` covers them;
   on reconnect it resends them after `sync_request`. Duplicates are harmless (§2.4).
@@ -406,3 +406,21 @@ write on the host.
   list text files only) and never asks, so a P2 hub never sends a chunk. P1 peers ignore `blob_want`
   and `blob_chunk` (they were reserved), ignore the `sha256` key of `error` (§4) and the
   `blob_unavailable` code.
+
+### 7.8 Project files (P2)
+
+Status: **P2** (Mac). Product: `CollabSources.swift` (platform-free; tested on Linux too) and its
+wiring in the Mac app. Host to guests only (§7.4). No new kind or key: `create`, `set_path` and
+`set_deleted` of the file map (§2.6), and text operations.
+
+- **Host.** Its folder decides. A source it adds is a new text file; one that is renamed or moved keeps
+  its id (`set_path`); one that is gone for a second is deleted (`set_deleted`), and the same id is used
+  when the path is there again. A file changed on disk by another program is an edit by the host. The
+  same files are shared as at the start (§2.6, never `.toml`), within the same caps. Two files may
+  exchange paths in one `update`.
+- **Guest.** Applies a new name only if it passes the rules a session copy is opened with (§2.6, a
+  text-source extension, no dot segment, no link on the path, no case or normalisation twin of
+  another file of the copy, the caps); otherwise the file counts as deleted. It never deletes the main
+  file and never gives its name to another. A file of the guest's own is moved aside, never replaced.
+- **`pins.main`** in a `join_ack` (§7.3) names the main file as it is called at that moment.
+- **Compatibility.** An older guest keeps the files and paths it opened; their text still follows.

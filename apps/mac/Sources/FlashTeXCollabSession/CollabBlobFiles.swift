@@ -83,7 +83,12 @@ public enum CollabBlobFiles {
 
     /// Opens a figure for reading: regular, reached without a link.
     static func openFigure(_ rootFD: Int32, _ path: String) -> (fd: Int32, stat: stat)? {
-        guard let parts = CollabBlobs.safeParts(path), let name = parts.last,
+        CollabBlobs.safeParts(path).flatMap { openRegular(rootFD, $0) }
+    }
+
+    /// Opens the regular file at `parts` for reading, reached without a link.
+    static func openRegular(_ rootFD: Int32, _ parts: [String]) -> (fd: Int32, stat: stat)? {
+        guard let name = parts.last,
               let dir = try? folder(rootFD, parts, create: false) else { return nil }
         defer { close(dir) }
         // O_NONBLOCK: a FIFO swapped in never blocks the open.
@@ -129,11 +134,15 @@ public enum CollabBlobFiles {
     /// The whole figure and what it was while read, or nil (not a regular
     /// link-free file, over `maxBytes`, or changing while read).
     public static func readWhole(rootFD: Int32, path: String, maxBytes: Int) -> (bytes: [UInt8], identity: Identity)? {
-        guard let (fd, st) = openFigure(rootFD, path) else { return nil }
+        CollabBlobs.safeParts(path).flatMap { readWhole(rootFD: rootFD, parts: $0, maxBytes: maxBytes) }
+    }
+
+    static func readWhole(rootFD: Int32, parts: [String], maxBytes: Int) -> (bytes: [UInt8], identity: Identity)? {
+        guard let (fd, st) = openRegular(rootFD, parts) else { return nil }
         defer { close(fd) }
         let before = Identity(st)
         guard before.size >= 0, before.size <= Int64(maxBytes),
-              let data = readFully(fd, offset: 0, count: Int(before.size)) else { return nil }
+              let data = before.size == 0 ? [] : readFully(fd, offset: 0, count: Int(before.size)) else { return nil }
         var after = stat()
         guard fstat(fd, &after) == 0, Identity(after) == before else { return nil }
         return (data, before)
@@ -187,6 +196,54 @@ public enum CollabBlobFiles {
         guard fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { return errno == ENOENT }
         guard kind(st) == regular else { return false }
         return unlinkat(dir, name, 0) == 0
+    }
+
+    /// Every regular file a session may look at: a walk from `rootFD` that
+    /// never enters a dotfile or a link (file or folder) and skips the
+    /// top-level build and dependency folders and bundles. True when it
+    /// stopped at `scanMaxEntries` or `scanMaxDepth`.
+    static func walk(rootFD: Int32, limits: CollabBlobs.Limits, found: (String, stat) -> Void) -> Bool {
+        var truncated = false
+        var visited = 0
+        func walk(_ dir: Int32, _ prefix: String, _ depth: Int) {
+            guard depth <= limits.scanMaxDepth else { truncated = true; return }
+            let d = dupFolder(dir)
+            guard d >= 0, let stream = fdopendir(d) else { if d >= 0 { close(d) }; return }
+            defer { closedir(stream) }
+            var names: [String] = []
+            while let entry = readdir(stream) {
+                var raw = entry.pointee.d_name
+                let bytes = withUnsafeBytes(of: &raw) { Array($0.prefix { $0 != 0 }) }
+                // Hidden names (and "." and ".."), and names that are not UTF-8, are never shared.
+                guard let first = bytes.first, first != UInt8(ascii: ".") else { continue }
+                let name = String(decoding: bytes, as: UTF8.self)
+                guard name.utf8.elementsEqual(bytes) else { continue }
+                names.append(name)
+            }
+            names.sort { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) }
+            for name in names {
+                visited += 1
+                guard visited <= limits.scanMaxEntries else { truncated = true; return }
+                var st = stat()
+                guard fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
+                let path = prefix.isEmpty ? name : prefix + "/" + name
+                switch kind(st) {
+                case directory:
+                    if prefix.isEmpty, CollabBlobs.skippedTopFolders.contains(name) { continue }
+                    if CollabBlobs.packageExtensions.contains(CollabBlobs.pathExtension(name)) { continue }
+                    let sub = openat(dir, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                    guard sub >= 0 else { continue }
+                    walk(sub, path, depth + 1)
+                    close(sub)
+                case regular:
+                    found(path, st)
+                default:
+                    continue // links, FIFOs, sockets, devices
+                }
+            }
+        }
+        walk(rootFD, "", 0)
+        return truncated
     }
 
     // MARK: The host's scan
@@ -255,46 +312,10 @@ public enum CollabBlobFiles {
                             hash: ([UInt8]) -> [UInt8]) -> Scan {
         var out = Scan()
         var candidates: [(path: String, size: Int)] = []
-        var visited = 0
-        func walk(_ dir: Int32, _ prefix: String, _ depth: Int) {
-            guard depth <= limits.scanMaxDepth else { out.truncated = true; return }
-            let d = dupFolder(dir)
-            guard d >= 0, let stream = fdopendir(d) else { if d >= 0 { close(d) }; return }
-            defer { closedir(stream) }
-            var names: [String] = []
-            while let entry = readdir(stream) {
-                var raw = entry.pointee.d_name
-                let bytes = withUnsafeBytes(of: &raw) { Array($0.prefix { $0 != 0 }) }
-                // Hidden names (and "." and ".."), and names that are not UTF-8, are never shared.
-                guard let first = bytes.first, first != UInt8(ascii: ".") else { continue }
-                let name = String(decoding: bytes, as: UTF8.self)
-                guard name.utf8.elementsEqual(bytes) else { continue }
-                names.append(name)
-            }
-            names.sort { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) }
-            for name in names {
-                visited += 1
-                guard visited <= limits.scanMaxEntries else { out.truncated = true; return }
-                var st = stat()
-                guard fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
-                let path = prefix.isEmpty ? name : prefix + "/" + name
-                switch kind(st) {
-                case directory:
-                    if prefix.isEmpty, CollabBlobs.skippedTopFolders.contains(name) { continue }
-                    if CollabBlobs.packageExtensions.contains(CollabBlobs.pathExtension(name)) { continue }
-                    let sub = openat(dir, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-                    guard sub >= 0 else { continue }
-                    walk(sub, path, depth + 1)
-                    close(sub)
-                case regular:
-                    guard CollabBlobs.safeParts(path) != nil, !CollabBlobs.isBuildOutput(path, main: main, jobName: jobName) else { continue }
-                    candidates.append((path, Int(st.st_size)))
-                default:
-                    continue // links, FIFOs, sockets, devices
-                }
-            }
+        out.truncated = walk(rootFD: rootFD, limits: limits) { path, st in
+            guard CollabBlobs.safeParts(path) != nil, !CollabBlobs.isBuildOutput(path, main: main, jobName: jobName) else { return }
+            candidates.append((path, Int(st.st_size)))
         }
-        walk(rootFD, "", 0)
         func hashed(_ path: String) -> Found? {
             guard let (bytes, identity) = readWhole(rootFD: rootFD, path: path, maxBytes: limits.maxFileBytes), !bytes.isEmpty,
                   let type = CollabBlobs.mediaType(forPath: path) else { return nil }

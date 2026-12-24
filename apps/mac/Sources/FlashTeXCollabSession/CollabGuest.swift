@@ -99,6 +99,13 @@ public final class CollabGuest {
         refreshBlobs()
     }
 
+    /// The copy's text sources changed: which names no figure may take.
+    public func reserveBlobNames(_ reserved: Set<String>) {
+        guard blobsEnabled, reserved != blobReserved else { return }
+        blobReserved = reserved
+        refreshBlobs()
+    }
+
     /// The file map's figures changed: take the new manifest, delete what
     /// is no longer shared, ask for what is missing.
     private func refreshBlobs() {
