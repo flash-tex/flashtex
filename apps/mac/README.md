@@ -763,6 +763,7 @@ Navigation (`Navigation.swift`, `Navigate` menu):
 | ⌘. | Stop compile: ends a compile that runs too long |
 | ⌘⇧E | Export PDF… — the app's one export route: the PDF pdflatex would write for the editor's text, from the engine's export run. Progress and Cancel in the status bar; the file is written atomically, and a file changed on disk since you chose it is kept |
 | ⌘P | Print… (the same bytes Export PDF… writes; system print panel; page size follows the PDF) |
+| ⌃⌘P | Present (View): the PDF as slides on a full screen, the speaker's window (current and next slide, the slide's `\note`s, a clock) on the other display or with S (`Presentation.swift`) |
 | File > Print Source… | Print Source… (editor text with line numbers, monospaced, from a copy so the live editor is untouched) |
 | ⌘⌥P | Pin insertion point at caret (capture destination anchor) |
 | Edit > Open Capture Proposal… | Open capture proposal… file (review sheet; ⏎ approves, inserts one undoable edit; no shortcut since ⌘⇧I moved to the Captures inspector) |

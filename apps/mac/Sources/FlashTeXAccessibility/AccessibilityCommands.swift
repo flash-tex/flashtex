@@ -8,7 +8,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case editorPreferences, checkForUpdates
     case openLaTeXFile, newProject, newWindow, newFile, moveFile, projectFonts, save, saveAs, showInFinder
     case compile, stopCompile
-    case exportPDF, printDocument, printSource
+    case exportPDF, printDocument, printSource, present
     case pinInsertionPoint, openCaptureProposal, submitSampleCapture, convertCapture, nearbyCompanion
     case restoreDiscardedBuffer
     case undo
@@ -114,6 +114,11 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Prints the compiled document PDF — the same exact bytes Export PDF… writes — through the system print panel; page size follows the PDF.",
                          requires: "the engine ready with pages",
                          menuItem: "Print…")
+        case .present:
+            return Entry(command: self, title: "Present", shortcuts: ["⌃⌘P"], menu: "View",
+                         description: "Shows the document's PDF as slides on a full screen: the next slide with Space, → or a click, the previous with ←, a number and Return to go to a slide, B for a black screen, Esc to end. On a second display, or with S, the speaker's window shows the current and next slide, the \\note text of the slide and a clock.",
+                         requires: "the engine ready with pages",
+                         menuItem: "Present")
         case .printSource:
             return Entry(command: self, title: "Print Source", shortcuts: ["File > Print Source…"], menu: "File",
                          description: "Prints the editor text with line numbers in a monospaced font from a copy of the buffer, so the live editor layout is untouched.",

@@ -318,6 +318,13 @@ struct ProjectCommands: Commands {
             EditorMenuCommands(model: model) // EditorMenu.swift: one Editor menu (line commands + Change Environment…)
         }
         CommandGroup(after: .toolbar) {
+            // The PDF as slides, with a speaker's window (Presentation.swift).
+            Button("Present") { Presentation.shared.present(model) }
+                .keyboardShortcut("p", modifiers: [.command, .control])
+                .disabled(!model.exportAvailable || Presentation.shared.show != nil)
+            Button("Present from This Page") { Presentation.shared.present(model, at: model.engineV3.visiblePage) }
+                .disabled(!model.exportAvailable || Presentation.shared.show != nil)
+            Divider()
             Toggle("Show Preview Debug Status", isOn: Binding(get: { model.previewDebugStatus }, set: { model.previewDebugStatus = $0 }))
                 .help("Show the compile status word, provisional-rendering note, display-list identity line and display-list diagnostics in the preview pane (off by default).")
             // Classic or Unicode, kept in flashtex.toml (ProjectMode.swift).
