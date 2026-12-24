@@ -134,11 +134,16 @@ function told(what) {
   };
 }
 
-async function openPreview(uri) {
+/** Where the pages are shown. */
+async function address(uri) {
   if (!uri) {
     throw new Error("Open a LaTeX file first.");
   }
-  const url = await run("flashtex.preview", uri.toString(), { open: false });
+  return run("flashtex.preview", uri.toString(), { open: false });
+}
+
+async function openPreview(uri) {
+  const url = await address(uri);
   // (from a remote machine, the address it has here)
   const here = await vscode.env.asExternalUri(vscode.Uri.parse(url));
   shown = uri;
@@ -186,6 +191,11 @@ async function goToPreview() {
   await run("flashtex.showInPreview", place, { open: false });
 }
 
+/** To give a talk: a panel has no full screen, and opens no windows. */
+async function openInBrowser() {
+  await vscode.env.openExternal(vscode.Uri.parse(await address(current())));
+}
+
 async function buildPdf() {
   const uri = current();
   if (!uri) {
@@ -206,6 +216,7 @@ function activate(context) {
     vscode.window.onDidChangeActiveTextEditor(column),
     command("flashtex.openPreview", told(() => openPreview(current()))),
     command("flashtex.goToPreview", told(goToPreview)),
+    command("flashtex.openInBrowser", told(openInBrowser)),
     command("flashtex.buildPdf", told(buildPdf)),
     command("flashtex.restart", restart),
     vscode.workspace.onDidChangeConfiguration((e) => {
