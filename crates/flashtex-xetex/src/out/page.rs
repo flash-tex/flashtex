@@ -1711,9 +1711,6 @@ impl<'a, M: Metrics> Builder<'a, M> {
         });
     }
 
-    /// A `pop` that leaves the level where `pdf:bann` was ends the part of
-    /// the link on that line (dvipdfmx breaks a link at the end of the box
-    /// it began in).
     /// dvi.c's `pdf_dev_set_dirmode(0)` at a `pop` (`dvi_pop`, and a
     /// virtual font's): with no current font, the text matrix's angle is
     /// upright again (`TEXT_WMODE_HH`), so a vertical font's next text
@@ -1724,6 +1721,9 @@ impl<'a, M: Metrics> Builder<'a, M> {
         }
     }
 
+    /// A `pop` that leaves the level where `pdf:bann` was ends the part of
+    /// the link on that line (dvipdfmx breaks a link at the end of the box
+    /// it began in).
     fn after_pop(&mut self) {
         let depth = self.stack.len();
         if !self.doc.nolink
