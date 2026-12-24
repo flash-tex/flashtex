@@ -99,6 +99,20 @@ final class CitationKeysTests: XCTestCase {
         XCTAssertEqual(plan.files[1].applied(), "@article{knuth1984, title={T}}\n@book{lamport94, crossref={knuth1984}}\n")
     }
 
+    func testRenameNamesTheMentionsItLeavesAlone() {
+        let tex = "\\cite{knuth} \\citetalias{knuth}\n% \\cite{knuth}\n\\mycite{knuth}\n\\cite{knuth-b,knuth2}\nby knuth.\n"
+        guard case .success(let p) = CitationKeys.plan(renaming: "knuth", to: "dek", in: [.init(path: "a.tex", text: tex)]) else {
+            return XCTFail("no plan")
+        }
+        XCTAssertEqual(p.count, 2)
+        XCTAssertEqual(p.leftAlone, ["a.tex:2", "a.tex:3", "a.tex:5"], "the comment, the unknown command and the prose; not the longer keys")
+        XCTAssertEqual(p.leftAloneNote, "“knuth” also appears where it is not a known citation and is not changed: a.tex:2, a.tex:3, a.tex:5.")
+        guard case .success(let clean) = CitationKeys.plan(renaming: "knuth", to: "dek", in: [.init(path: "a.tex", text: "\\cite{knuth}")]) else {
+            return XCTFail("no plan")
+        }
+        XCTAssertNil(clean.leftAloneNote)
+    }
+
     func testRenameRefusals() {
         XCTAssertEqual(CK.plan(renaming: "knuth84", to: "Lamport94", in: sources).map(\.count), .failure(.exists(key: "lamport94", path: "main.tex")))
         XCTAssertEqual(CK.plan(renaming: "knuth84", to: "knuth84", in: sources).map(\.count), .failure(.unchanged))

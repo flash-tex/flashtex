@@ -196,7 +196,13 @@ final class CitationRenameState {
             let open = Set(model.documents.map(\.path))
             let closed = p.files.map(\.path).filter { !open.contains($0) }
             let disk = closed.isEmpty ? "" : "; \(closed.count) of the files \(closed.count == 1 ? "is" : "are") not open and will be rewritten on disk (\(closed.joined(separator: ", ")))"
-            status = "Proposal: \(p.summary) — one undoable edit per open document\(disk). Nothing is changed until you click Apply."
+            var parts = ["Proposal: \(p.summary) — one undoable edit per open document\(disk). Nothing is changed until you click Apply."]
+            if let note = p.leftAloneNote { parts.append(note) }
+            if !collected.unreadable.isEmpty {
+                parts.append("Not read (not UTF-8 text or over 8 MB), so not changed: " + collected.unreadable.joined(separator: ", ") + ".")
+            }
+            if collected.fileCapReached { parts.append("Only the first \(ProjectSearchSources.maxFiles) files were read.") }
+            status = parts.joined(separator: " ")
         case .failure(let problem):
             plan = nil
             status = problem == .unchanged ? "The new key is the current key." : "Refused: \(problem.message)."

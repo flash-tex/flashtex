@@ -345,7 +345,9 @@ without leaving the app, or open an existing `.tex` file.
   case, as BibTeX does) or that holds a space or one of
   `" # % ' ( ) , = { } \` is refused. Keys in `%` comments and verbatim are
   left as they are, as with labels, and so is a spelling that differs only in
-  case (`Knuth84` for `knuth84`).
+  case (`Knuth84` for `knuth84`); so is a key given to a command FlashTeX
+  does not know to be a citation, such as your own `\mycite`. *Plan Rename*
+  names the file and line of each of these, and any file it could not read.
 - **Outline** (sidebar): parts, chapters, sections and subsections nest by
   depth; theorem-like environments and figures/tables show their caption or
   first line; the row of the caret's section is highlighted and clicking any

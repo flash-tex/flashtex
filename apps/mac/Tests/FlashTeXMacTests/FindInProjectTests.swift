@@ -265,7 +265,7 @@ final class FindInProjectTests: XCTestCase {
         XCTAssertEqual(plan.files.map(\.path), ["main.tex", "ch2.tex", "refs.bib"], "open first, then every file of the project, included or not")
         XCTAssertEqual(plan.count, 5)
         XCTAssertEqual(plan.definitions, 1)
-        XCTAssertEqual(state.status, "Proposal: 5 occurrences in 3 files — one undoable edit per open document; 2 of the files are not open and will be rewritten on disk (ch2.tex, refs.bib). Nothing is changed until you click Apply.")
+        XCTAssertEqual(state.status, "Proposal: 5 occurrences in 3 files — one undoable edit per open document; 2 of the files are not open and will be rewritten on disk (ch2.tex, refs.bib). Nothing is changed until you click Apply. “knuth84” also appears where it is not a known citation and is not changed: main.tex:4.")
         XCTAssertTrue(state.planIsCurrent)
 
         await state.apply()

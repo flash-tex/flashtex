@@ -47,7 +47,7 @@ public enum CitationKeys {
     /// `*` is allowed on any of them): LaTeX, natbib, biblatex, apacite.
     public static let citeCommands: Set<String> = [
         "cite", "nocite", "citep", "citet", "citealt", "citealp", "citeauthor", "citefullauthor", "citeyear", "citeyearpar",
-        "citenum", "Citet", "Citep", "Citealt", "Citealp", "Citeauthor",
+        "citenum", "citetalias", "citepalias", "defcitealias", "Citet", "Citep", "Citealt", "Citealp", "Citeauthor",
         "Cite", "parencite", "Parencite", "footcite", "Footcite", "footcitetext", "textcite", "Textcite", "smartcite",
         "Smartcite", "autocite", "Autocite", "supercite", "citetitle", "Citetitle", "citedate", "citeurl", "citename",
         "citelist", "citefield", "fullcite", "footfullcite", "notecite", "Notecite", "pnotecite", "Pnotecite", "fnotecite",
@@ -388,6 +388,18 @@ public enum CitationKeys {
         public var definitions: Int
         /// Every occurrence renamed.
         public var count: Int
+        /// Places that spell the old key but are left alone, as "path:line":
+        /// comments, verbatim, prose, and commands not known to cite (a
+        /// `\newcommand` of the project's own, say), which the writer must check.
+        public var leftAlone: [String]
+
+        /// The sentence naming `leftAlone`, or nil when there is none.
+        public var leftAloneNote: String? {
+            guard !leftAlone.isEmpty else { return nil }
+            let n = leftAlone.count
+            let shown = leftAlone.prefix(5).joined(separator: ", ") + (n > 5 ? " and \(n - 5) more" : "")
+            return "“\(oldKey)” also appears where it is not a known citation and is not changed: \(shown)."
+        }
 
         public var summary: String {
             let f = files.count
@@ -425,12 +437,14 @@ public enum CitationKeys {
         var files: [ProjectSearch.FileEdits] = []
         var definitions = 0
         var count = 0
+        var leftAlone: [String] = []
         for source in sources {
             let found = occurrences(in: source.text, path: source.path)
             if let clash = found.first(where: { $0.key != oldKey && $0.key.lowercased() == folded }) {
                 return .failure(.exists(key: clash.key, path: source.path))
             }
             let mine = found.filter { $0.key == oldKey }
+            leftAlone += otherMentions(of: oldKey, in: source, besides: mine)
             guard !mine.isEmpty else { continue }
             let edits = mine.map { ProjectSearch.Edit(location: $0.location, length: $0.length, text: newKey) }
             guard let planned = ProjectSearch.FileEdits.make(path: source.path, text: source.text, edits: edits) else { continue }
@@ -439,6 +453,43 @@ public enum CitationKeys {
             count += mine.count
         }
         guard count > 0 else { return .failure(.notFound(oldKey)) }
-        return .success(RenamePlan(oldKey: oldKey, newKey: newKey, files: files, definitions: definitions, count: count))
+        return .success(RenamePlan(oldKey: oldKey, newKey: newKey, files: files, definitions: definitions, count: count, leftAlone: leftAlone))
+    }
+
+    /// Where `key` stands as a whole key in `source` outside `renamed`, as "path:line".
+    static func otherMentions(of key: String, in source: ProjectSearch.Source, besides renamed: [Occurrence]) -> [String] {
+        let ns = NSString(string: source.text)
+        let length = (key as NSString).length
+        let known = Set(renamed.map(\.location))
+        var out: [String] = []
+        var starts: [Int]?
+        var from = 0
+        while from < ns.length {
+            let r = ns.range(of: key, options: [.literal], range: NSRange(location: from, length: ns.length - from))
+            guard r.location != NSNotFound, length > 0 else { break }
+            from = NSMaxRange(r)
+            if known.contains(r.location) { continue }
+            if r.location > 0, continuesKey(ns, at: r.location - 1, towards: -1) { continue }
+            if from < ns.length, continuesKey(ns, at: from, towards: 1) { continue }
+            let lines = starts ?? ProjectSearch.lineStarts(of: source.text)
+            starts = lines
+            out.append("\(source.path):\(ProjectSearch.lineIndex(of: r.location, in: lines) + 1)")
+        }
+        return out
+    }
+
+    /// Whether the character at `i`, beside a spelling of a key, makes it part
+    /// of a longer key: a letter, a digit or `_`, or one of `- : . / + &`
+    /// with a letter or digit beyond it ("knuth-b", but not "knuth.").
+    private static func continuesKey(_ text: NSString, at i: Int, towards step: Int) -> Bool {
+        func isWord(_ c: unichar) -> Bool {
+            guard let scalar = Unicode.Scalar(c) else { return true } // half a pair: part of a word, as far as this check goes
+            return CharacterSet.alphanumerics.contains(scalar) || c == 0x5F
+        }
+        let c = text.character(at: i)
+        if isWord(c) { return true }
+        guard "-:./+&".utf16.contains(c) else { return false }
+        let beyond = i + step
+        return beyond >= 0 && beyond < text.length && isWord(text.character(at: beyond))
     }
 }
