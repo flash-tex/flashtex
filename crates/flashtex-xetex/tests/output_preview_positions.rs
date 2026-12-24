@@ -15,7 +15,8 @@
 //! each rule's `RULE_GEOMETRY` against the stream's numbers, each image's
 //! and form's matrix against the CTM of its `Do`. Native fonts
 //! (Latin Modern, TeX Gyre), TFM fonts (math, `cmr`), colour, rotation,
-//! fake bold, slant and extend, images, a `pdf:bxobj` form and an incremental
+//! fake bold, slant and extend, images, a `pdf:bxobj` form, vertical
+//! native fonts (`/Identity-V`: `/W2`, `/DW2`) and an incremental
 //! recompile in the Unicode host. Needs TeX Live (FlashTeX builds its
 //! format from it); skipped without.
 
@@ -160,7 +161,11 @@ struct Widths {
     two_byte: bool,
     by_code: BTreeMap<u32, f64>,
     default: f64,
+    /// An `/Identity-V` font's `/W2` (code to w1y, vx, vy) and `/DW2`.
+    vertical: Option<VerticalMetrics>,
 }
+
+type VerticalMetrics = (BTreeMap<u32, [f64; 3]>, [f64; 2]);
 
 fn num(o: &Obj) -> f64 {
     o.as_number().and_then(|s| s.parse().ok()).unwrap_or(0.0)
@@ -173,6 +178,7 @@ fn widths(pdf: &PdfFile, font: &Obj) -> Widths {
         two_byte: sub == "Type0",
         by_code: BTreeMap::new(),
         default: 0.0,
+        vertical: None,
     };
     if sub == "Type0" {
         let desc = pdf
@@ -181,6 +187,36 @@ fn widths(pdf: &PdfFile, font: &Obj) -> Widths {
             .unwrap();
         let cid = pdf.resolve(&desc[0]).as_dict().unwrap();
         w.default = pdf.get(cid, "DW").map_or(1000.0, num);
+        if pdf.get(d, "Encoding").and_then(Obj::as_name) == Some("Identity-V") {
+            let dw2 = match pdf.get(cid, "DW2").and_then(Obj::as_array) {
+                Some(a) => [num(&a[0]), num(&a[1])],
+                None => [880.0, -1000.0],
+            };
+            let mut w2 = BTreeMap::new();
+            if let Some(a) = pdf.get(cid, "W2").and_then(Obj::as_array) {
+                let mut i = 0;
+                while i < a.len() {
+                    let first = num(&a[i]) as u32;
+                    match pdf.resolve(&a[i + 1]) {
+                        Obj::Array(ws) => {
+                            for (k, v) in ws.chunks(3).enumerate() {
+                                w2.insert(first + k as u32, [num(&v[0]), num(&v[1]), num(&v[2])]);
+                            }
+                            i += 2;
+                        }
+                        _ => {
+                            let last = num(&a[i + 1]) as u32;
+                            let v = [num(&a[i + 2]), num(&a[i + 3]), num(&a[i + 4])];
+                            for c in first..=last {
+                                w2.insert(c, v);
+                            }
+                            i += 5;
+                        }
+                    }
+                }
+            }
+            w.vertical = Some((w2, dw2));
+        }
         if let Some(a) = pdf.get(cid, "W").and_then(Obj::as_array) {
             let mut i = 0;
             while i < a.len() {
@@ -395,6 +431,8 @@ fn read(pdf: &PdfFile, s: &[u8], fonts: &BTreeMap<String, Obj>) -> Drawn {
     let mut placed = Vec::new();
     let mut clip = false;
     let mut path: Vec<(String, Vec<f64>)> = Vec::new();
+    // the font shown last is a vertical one: a `TJ` number moves down
+    let vertical = std::cell::Cell::new(false);
     let nums = |o: &[Tok], n: usize| -> Vec<f64> {
         let mut v: Vec<f64> = o[o.len().saturating_sub(n)..]
             .iter()
@@ -432,6 +470,7 @@ fn read(pdf: &PdfFile, s: &[u8], fonts: &BTreeMap<String, Obj>) -> Drawn {
             let w = cache
                 .entry(name.clone())
                 .or_insert_with(|| widths(pdf, &fonts[&name]));
+            vertical.set(w.vertical.is_some());
             let codes: Vec<u32> = if w.two_byte {
                 bytes
                     .chunks(2)
@@ -443,8 +482,23 @@ fn read(pdf: &PdfFile, s: &[u8], fonts: &BTreeMap<String, Obj>) -> Drawn {
             for code in codes {
                 let trm = then(tm, &gs.ctm);
                 let th = gs.tz / 100.0;
+                let w0 = w.by_code.get(&code).copied().unwrap_or(w.default);
+                // a vertical font's glyph is drawn with its horizontal
+                // origin at the text position less its position vector
+                // (PDF 32000-1 §9.7.4.3), and moves down by w1y
+                let (u, v, w1y) = match &w.vertical {
+                    Some((w2, dw2)) => {
+                        let [w1y, vx, vy] =
+                            w2.get(&code).copied().unwrap_or([dw2[1], w0 / 2.0, dw2[0]]);
+                        (-vx / 1000.0 * gs.fs * th, -vy / 1000.0 * gs.fs, Some(w1y))
+                    }
+                    None => (0.0, 0.0, None),
+                };
                 shown.push(Shown {
-                    origin: [gs.ts * trm[2] + trm[4], gs.ts * trm[3] + trm[5]],
+                    origin: [
+                        u * trm[0] + (gs.ts + v) * trm[2] + trm[4],
+                        u * trm[1] + (gs.ts + v) * trm[3] + trm[5],
+                    ],
                     matrix: [
                         gs.fs * th * trm[0],
                         gs.fs * th * trm[1],
@@ -452,7 +506,10 @@ fn read(pdf: &PdfFile, s: &[u8], fonts: &BTreeMap<String, Obj>) -> Drawn {
                         gs.fs * trm[3],
                     ],
                 });
-                let w0 = w.by_code.get(&code).copied().unwrap_or(w.default);
+                if let Some(w1y) = w1y {
+                    *tm = translate(tm, 0.0, w1y / 1000.0 * gs.fs + gs.tc);
+                    continue;
+                }
                 let mut tx = w0 / 1000.0 * gs.fs + gs.tc;
                 if code == 32 && !w.two_byte {
                     tx += gs.tw;
@@ -510,6 +567,9 @@ fn read(pdf: &PdfFile, s: &[u8], fonts: &BTreeMap<String, Obj>) -> Drawn {
                 for t in std::mem::take(&mut last_array) {
                     match t {
                         Tok::Str(b) => show(&gs, &mut tm, &b),
+                        Tok::Num(n) if vertical.get() => {
+                            tm = translate(&tm, 0.0, -n / 1000.0 * gs.fs);
+                        }
                         Tok::Num(n) => {
                             tm = translate(&tm, -n / 1000.0 * gs.fs * gs.tz / 100.0, 0.0);
                         }
@@ -929,6 +989,30 @@ then \scalebox{2}[0.5]{scaled} and \reflectbox{reflected}.
 \end{document}
 "#;
 
+/// Vertical native fonts (`/Identity-V`): a CFF font with no `VORG`
+/// beside its own horizontal mode (one CIDFont, no `/W2`), a TrueType font
+/// with no `vmtx` (`/DW2`), extended, slanted, emboldened and coloured,
+/// kerned to the DVI's advances in `TJ`, rotated, in a form and between
+/// horizontal text.
+const VERTICAL: &str = r#"\documentclass{article}
+\usepackage{fontspec}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\newfontface\lmv{lmroman10-regular.otf}[RawFeature=vertical]
+\newfontface\djv{DejaVuSans.ttf}[RawFeature=vertical]
+\newfontface\djvx{DejaVuSans.ttf}[RawFeature=vertical, FakeStretch=0.9, FakeSlant=0.2]
+\newfontface\djvb{DejaVuSans.ttf}[RawFeature=vertical, FakeBold=1.5, Color=0000AA]
+\begin{document}
+Horizontal {\lmv vertical Latin Modern} horizontal {\djv vertical DejaVu} and
+{\djvx extended slanted} {\djvb bold blue} then {\color{red}\lmv red} done.
+
+\rotatebox{-90}{\lmv Rotated vertical, AVAT To Wa.} \rotatebox{90}{\djv The other way.}
+
+\setbox0\hbox{\djv In a form \lmv too.}\special{pdf:bxobj @v width 120pt height 12pt depth 3pt}\box0\special{pdf:exobj}%
+\special{pdf:uxobj @v} after the form.
+\end{document}
+"#;
+
 const TFM: &str = r#"\documentclass{article}
 \begin{document}
 Text and math: $\sum_{i=1}^n x_i^2 = \frac{a+b}{c-d} \int_0^\infty e^{-x^2}\,dx$,
@@ -1037,6 +1121,20 @@ fn native_fonts_colour_rotation_fake_fonts_and_rules() {
     }
     let (pages, forms, pdf) = compile("native", NATIVE);
     check("native", &pages, &forms, &pdf);
+}
+
+#[test]
+fn vertical_native_fonts() {
+    if !texlive() {
+        eprintln!("skipped: no TeX Live");
+        return;
+    }
+    let (pages, forms, pdf) = compile("vertical", VERTICAL);
+    assert!(
+        String::from_utf8_lossy(&pdf).contains("/Identity-V"),
+        "the fonts are written vertical"
+    );
+    check("vertical", &pages, &forms, &pdf);
 }
 
 #[test]

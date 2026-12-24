@@ -52,6 +52,7 @@ pub mod ttsubset;
 pub mod type1c;
 pub mod vf;
 pub mod viewer;
+pub mod vmetrics;
 
 use crate::generated::consts::{dvi_buf_size, font_base, int_base, mag_code};
 use crate::generated::Globals;
