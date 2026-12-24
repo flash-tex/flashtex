@@ -610,7 +610,10 @@ such as veraPDF or PAC says whether it keeps to the standard. This takes TeX Liv
 `file` and `line`, or `page`. The kinds are `error`, `no-title`,
 `no-description`, `heading-level`, `table-headings`, `untagged`,
 `font-not-embedded` and `font-without-text`. The exit status is 0 when nothing
-is left to do, 1 when something is, and 2 when no PDF was written.
+is left to do, 1 when something is, and 2 when no PDF was written. `--overlay
+LIST` reads some files' unsaved text, as `diff` does, and `--progress` prints
+`flashtex: accessible: typesetting` and `flashtex: accessible: reading` on
+stderr. In the Mac app this is *File › Export Accessible PDF…*.
 
 ### Checking the bibliography
 

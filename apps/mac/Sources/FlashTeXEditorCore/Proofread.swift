@@ -58,6 +58,10 @@ public enum Proofread {
     /// `findings` under their headings; a kind this version does not know
     /// comes last, as "Other".
     public static func groups(_ findings: [Finding]) -> [Group] {
+        groups(findings, titles: titles)
+    }
+
+    static func groups(_ findings: [Finding], titles: [(kind: String, title: String)]) -> [Group] {
         var out = titles.compactMap { t -> Group? in
             let of = findings.filter { $0.kind == t.kind }
             return of.isEmpty ? nil : Group(title: t.title, findings: of)

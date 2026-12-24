@@ -105,6 +105,7 @@ enum CommandPaletteModel {
         case .compile: model.compileCommand()
         case .stopCompile: model.engineV3.stopCompile()
         case .exportPDF: model.exportPDF()
+        case .exportAccessiblePDF: model.exportAccessiblePDF() // AccessiblePDFSheet.swift
         case .printDocument: model.printDocument()
         case .present: Presentation.shared.present(model)
         case .printSource: model.printSource()

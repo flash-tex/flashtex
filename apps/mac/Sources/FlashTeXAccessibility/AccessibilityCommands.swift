@@ -8,7 +8,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case editorPreferences, checkForUpdates
     case openLaTeXFile, newProject, newWindow, newFile, moveFile, projectFonts, save, saveAs, showInFinder
     case compile, stopCompile
-    case exportPDF, printDocument, printSource, compareWith, versionHistory, checkBeforeSubmitting, packageForSubmission
+    case exportPDF, exportAccessiblePDF, printDocument, printSource, compareWith, versionHistory, checkBeforeSubmitting, packageForSubmission
     case pinInsertionPoint, openCaptureProposal, submitSampleCapture, convertCapture, nearbyCompanion
     case restoreDiscardedBuffer
     case undo
@@ -109,6 +109,11 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Writes the PDF pdflatex would write for the editor's text, from the engine's export run; the destination is replaced atomically, and a file changed on disk since you chose it is kept.",
                          requires: "the engine ready with pages",
                          menuItem: "Export PDF…")
+        case .exportAccessiblePDF:
+            return Entry(command: self, title: "Export accessible PDF", shortcuts: ["File > Export Accessible PDF…"], menu: "File",
+                         description: "Saves the paper as it is in the editor as a tagged PDF (PDF/UA), which a screen reader can read in order and by headings, and lists what only its author can give: descriptions of the pictures, a title, tables' headings, headings that skip a level. Return on one goes to its line, or its page in the preview; the list is kept for the next. The paper is not changed.",
+                         requires: "a saved document",
+                         menuItem: "Export Accessible PDF…")
         case .printDocument:
             return Entry(command: self, title: "Print", shortcuts: ["⌘P"], menu: "File",
                          description: "Prints the compiled document PDF — the same exact bytes Export PDF… writes — through the system print panel; page size follows the PDF.",

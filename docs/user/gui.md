@@ -715,6 +715,37 @@ Nothing is written. It runs `flashtex proofread`; see
 Compare With…, it is not available for an unsaved new document, an untrusted
 project or a Live Share session.
 
+## An accessible PDF
+
+*File › Export Accessible PDF…* (also in the command palette) saves the paper
+as a *tagged* PDF, in which each heading, list, table, formula and picture is
+named as what it is, so that a screen reader can read it in order. Many
+universities, funders and public bodies ask for one, usually by the name of
+the standard, PDF/UA. The paper itself is not changed.
+
+The sheet asks for what the paper may not say: its title, its language (as a
+tag, like `en-GB`) and whether the first row or two of every table are its
+headings. A paper with a `\DocumentMetadata` of its own says these there, and
+is not asked.
+
+After saving, the sheet lists what only you can add:
+
+- pictures without a description: write one as `alt={…}`, for
+  `\includegraphics` and `tikzpicture` alike;
+- a missing title, tables without headings, headings that skip a level;
+- errors that only this PDF has, and fonts that are not embedded.
+
+Click one to go to its line in the editor, or to its page in the preview
+(where this PDF's page can begin a little earlier or later: LaTeX spaces some
+things differently with tags on). The list stays: open the sheet again for the
+next, and choose *Export Again…* when you are through.
+
+An empty list does not prove that a PDF is accessible: no program can tell
+whether a description is a good one. Beamer's slides cannot be tagged yet. It
+runs `flashtex accessible`; see [the command line](compiler.md#an-accessible-pdf).
+Like Compare With…, it is not available for an unsaved new document, an
+untrusted project or a Live Share session.
+
 ## Packaging a paper for submission
 
 *File › Package for Submission…* (also in the command palette) saves the
@@ -909,6 +940,7 @@ not shared** each one left out and why.
 | ⌘B | Compile now |
 | ⌘. | Stop compile |
 | ⌘⇧E | Export PDF… (the engine's PDF) |
+| File › Export Accessible PDF… | A tagged PDF for screen readers, and what is left for you to add (see *An accessible PDF*) |
 | ⌘P | Print… (the same bytes) |
 | ⌃⌘P | Present: the PDF as slides (see *Presenting slides*) |
 | File › Compare With… | The editor's text against the last commit, another commit, or another file or folder, the changes listed beside the marked PDF (see *Comparing with an earlier version*) |

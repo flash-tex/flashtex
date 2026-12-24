@@ -454,6 +454,9 @@ struct ProjectCommands: Commands {
             Button("Export PDF…") { model.exportPDF() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(!model.exportAvailable) // the engine's export (ShellModel.exportAvailable)
+            // The paper as a tagged PDF for screen readers (AccessiblePDFSheet.swift).
+            Button("Export Accessible PDF…") { model.exportAccessiblePDF() }
+                .disabled(!model.accessiblePDFAvailable)
             // The editor's text against an earlier version, marked (CompareVersions.swift).
             Button("Compare With…") { model.compareWith() }
                 .disabled(!model.compareAvailable)
