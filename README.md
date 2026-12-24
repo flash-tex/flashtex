@@ -279,7 +279,7 @@ flashtex build main.tex --mode unicode  # Unicode mode (XeTeX): fontspec, unicod
 flashtex check main.tex --json          # TeX's diagnostics; exit 1 on an error
 flashtex watch main.tex                 # rebuild on every change, one warm engine; Ctrl-C stops
 flashtex preview main.tex --open        # the pages in a web browser, updated each time you save; double-click to find the source
-flashtex lsp                            # a language server: errors, completion and the live preview in Neovim, Helix, Emacs…
+flashtex lsp                            # a language server: errors, completion and the live preview in VS Code, Neovim, Helix, Emacs…
 flashtex diff old.tex new.tex           # what changed, marked on new.tex's PDF; exit 1 when they differ
 flashtex diff --git HEAD~3 main.tex     # since a Git revision, the repository untouched
 flashtex pack main.tex                  # the source as a .zip for arXiv or a journal, typeset again to prove it

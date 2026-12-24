@@ -13,7 +13,7 @@ flashtex build main.tex --no-tools      # without bibtex, biber and makeindex
 flashtex check main.tex [--json]        # TeX's diagnostics: file:line:col: severity: message; exit 1 on an error
 flashtex watch main.tex [--interval MS] # rebuild on every change, one warm engine; Ctrl-C stops
 flashtex preview main.tex --open        # the pages in a web browser, updated as you save
-flashtex lsp                            # a language server: FlashTeX in Neovim, Helix, Emacs…
+flashtex lsp                            # a language server: FlashTeX in VS Code, Neovim, Helix, Emacs…
 flashtex diff old.tex new.tex [-o d.pdf] # what changed, marked on the new PDF; exit 0 same, 1 different
 flashtex diff --git HEAD~3 [main.tex]   # a revision against the working tree, the repository untouched
 flashtex build main.tex --no-progress   # no progress line (also: --progress, -q/--quiet)
@@ -189,8 +189,16 @@ file then starts it:
                '((latex-mode LaTeX-mode tex-mode bibtex-mode) . ("flashtex" "lsp" "--preview"))))
 ```
 
-**VS Code** starts language servers only from extensions, and there is none
-for FlashTeX yet: use `flashtex preview` in its terminal meanwhile.
+**VS Code** has an extension, [`editors/vscode`](../../editors/vscode/README.md),
+with the preview in a panel beside the source. It is not in the Marketplace
+yet; build and install it with:
+
+```sh
+cd editors/vscode
+npm ci
+npm run package
+code --install-extension flashtex-*.vsix
+```
 
 ### Comparing two versions
 

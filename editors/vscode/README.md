@@ -1,0 +1,41 @@
+# FlashTeX for VS Code
+
+LaTeX typeset as you type, by [FlashTeX](https://github.com/flash-tex/flashtex)'s engine.
+
+- **TeX's own errors and warnings** on the lines they are about, before you save.
+- **A live preview** beside the source, a moment behind your typing. Double-click a word on the page to go to its source.
+- **Completion** of labels, citation keys (with author, year and title), commands, environments, packages and files.
+- **Hover, go to definition, find references and rename** for labels and citation keys across the whole document, and an outline of its sections, figures, tables and slides.
+
+## What it needs
+
+- The `flashtex` command line, from the [releases](https://github.com/flash-tex/flashtex/releases) or [built from source](https://github.com/flash-tex/flashtex/blob/main/docs/user/compiler.md#building-from-source). If it is not on your `PATH`, set `flashtex.path`.
+- A TeX Live (MacTeX on a Mac) for the packages and fonts.
+
+## Commands
+
+| Command | Keys |
+| --- | --- |
+| **Open Preview to the Side** | <kbd>Ctrl/⌘</kbd> <kbd>K</kbd>, <kbd>V</kbd>, or the button above the editor |
+| **Show This Place in the Preview** | <kbd>Ctrl/⌘</kbd> <kbd>Alt/⌥</kbd> <kbd>J</kbd> |
+| **Build PDF** | writes it next to the main file |
+| **Restart** | after installing packages, for instance |
+
+The main file is the one with `\documentclass`: the file itself, or one in its folder or the four above it. If the wrong one is taken, start the file with a line such as `% !TEX root = ../main.tex`.
+
+Nothing is written into your project except the PDF, when you build it. The extension sends nothing anywhere: the preview is served to this computer only.
+
+## Settings
+
+- `flashtex.path`: where the `flashtex` program is.
+- `flashtex.mode`: `auto`, `classic` (like pdfLaTeX) or `unicode` (like XeLaTeX).
+- `flashtex.tools`: whether BibTeX, Biber and MakeIndex are run.
+
+## Building it
+
+```sh
+cd editors/vscode
+npm ci
+npm run package        # flashtex-<version>.vsix
+code --install-extension flashtex-*.vsix
+```
