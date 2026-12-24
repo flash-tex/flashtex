@@ -18,6 +18,10 @@ pub const SOURCE_URL: &str = "https://github.com/flash-tex/flashtex";
 pub const SOURCE_LINE: &str =
     "Source code for the FlashTeX engine (GPL-2.0-or-later): https://github.com/flash-tex/flashtex";
 
+/// The licences of the crates this program links, which whoever has the
+/// program is owed; `scripts/third-party-notices.py` writes the file.
+pub const THIRD_PARTY: &str = include_str!("../THIRD-PARTY-NOTICES");
+
 /// The version (`build.rs`: the release's, else the crate's).
 pub fn version() -> &'static str {
     env!("FLASHTEX_VERSION")
@@ -81,7 +85,8 @@ libraries they link are vendored under third_party/, each with a README that
 names its version and upstream pin. Every release also attaches the source of
 its tag (flashtex-<version>-source.tar.gz). The licence texts ship with this
 program: share/flashtex/LICENSE (this program's) and share/flashtex/engine/
-(the hosts' licences and the notices of what they link).
+(the hosts' licences and the notices of what they link). Those of the crates
+this program links: `flashtex licenses --third-party`.
 "
     )
 }
@@ -127,6 +132,64 @@ mod tests {
             "kpathsea", "zlib", "libpng", "xpdf", "HarfBuzz", "FreeType", "TECkit", "pplib",
         ] {
             assert!(t.contains(lib), "{lib}");
+        }
+    }
+
+    #[test]
+    fn the_notices_are_of_the_crates_in_the_lock() {
+        // Every crate reached from this one in Cargo.lock.
+        let lock = include_str!("../../../Cargo.lock").replace("\r\n", "\n");
+        let field = |p: &str, key: &str| {
+            let line = p.lines().find_map(|l| l.strip_prefix(key))?;
+            Some(line.trim_matches([' ', '=', '"']).to_string())
+        };
+        let all: Vec<(String, String, bool, &str)> = (lock.split("[[package]]").skip(1))
+            .map(|p| {
+                let get = |k| field(p, k).unwrap();
+                (get("name"), get("version"), p.contains("\nsource"), p)
+            })
+            .collect();
+        let mut reached = vec!["flashtex-build".to_string()];
+        let mut i = 0;
+        while i < reached.len() {
+            // (a dependency is named with its version when two are locked)
+            let mut words = reached[i].split(' ');
+            let (name, version) = (words.next().unwrap(), words.next());
+            let (_, _, _, p) = all
+                .iter()
+                .find(|(n, v, ..)| n == name && version.is_none_or(|w| w == v))
+                .unwrap();
+            let deps = p.split_once("dependencies = [").map_or("", |(_, d)| d);
+            let deps: Vec<String> = (deps.lines())
+                .filter_map(|l| Some(l.trim().strip_prefix('"')?.trim_end_matches("\",").into()))
+                .collect();
+            for d in deps {
+                if !reached.contains(&d) {
+                    reached.push(d);
+                }
+            }
+            i += 1;
+        }
+        let mut want: Vec<String> = (all.iter())
+            .filter(|(n, v, foreign, _)| {
+                *foreign && (reached.contains(n) || reached.contains(&format!("{n} {v}")))
+            })
+            .map(|(n, v, ..)| format!("{n} {v}"))
+            .collect();
+        let notices = THIRD_PARTY.replace("\r\n", "\n");
+        let bar = format!("{}\n", "=".repeat(78));
+        let mut told: Vec<String> = (notices.split(&bar).skip(1))
+            .map(|c| c.split(" -- ").next().unwrap().to_string())
+            .collect();
+        want.sort();
+        told.sort();
+        assert_eq!(
+            told, want,
+            "run crates/flashtex-build/scripts/third-party-notices.py"
+        );
+        // What the crates embed: fonts and character maps.
+        for has in ["PDFium Authors", "Adobe"] {
+            assert!(notices.contains(has), "{has}");
         }
     }
 

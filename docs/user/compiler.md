@@ -12,6 +12,7 @@ flashtex build main.tex --mode unicode  # Unicode mode (XeTeX): fontspec, unicod
 flashtex build main.tex --no-tools      # without bibtex, biber and makeindex
 flashtex check main.tex [--json]        # TeX's diagnostics: file:line:col: severity: message; exit 1 on an error
 flashtex watch main.tex [--interval MS] # rebuild on every change, one warm engine; Ctrl-C stops
+flashtex preview main.tex --open        # the pages in a web browser, updated as you save
 flashtex diff old.tex new.tex [-o d.pdf] # what changed, marked on the new PDF; exit 0 same, 1 different
 flashtex diff --git HEAD~3 [main.tex]   # a revision against the working tree, the repository untouched
 flashtex build main.tex --no-progress   # no progress line (also: --progress, -q/--quiet)
@@ -54,12 +55,15 @@ subcommands, its `--font-dir`, `--v2`, `--timing` and `--strict` flags, its
   source changes (checked every `--interval` ms, default 500, settled for
   200 ms); the PDF it writes is not a source. A save made while a build runs
   is built next, and a host that crashes is started again at the next build.
+- `preview` shows the document in a web browser and updates it as you save;
+  see [A live preview in the browser](#a-live-preview-in-the-browser).
 - `diff` typesets two versions and shows what changed on the pages; see
   [Comparing two versions](#comparing-two-versions).
 - `pack` makes the archive to submit a paper with, and typesets it to prove
   it; see [Packing a paper for submission](#packing-a-paper-for-submission).
 - `licenses` prints this program's licence, the hosts' licences and where
-  their source is.
+  their source is; `licenses --third-party` prints the licences of the Rust
+  crates `flashtex` links.
 - `--version` prints `flashtex <version> (<revision>)`.
 
 The target is a `.tex` file, a directory (its one file with
@@ -68,6 +72,48 @@ The target is a `.tex` file, a directory (its one file with
 Exit status: 0 on success, 1 on a TeX error or when no PDF was written, 2
 for a usage error. `diff` follows diff(1) instead: 0 when the versions are
 the same, 1 when they differ, 2 for trouble.
+
+### A live preview in the browser
+
+```sh
+flashtex preview                       # prints the address to open
+flashtex preview paper.tex --open      # and opens it in the default browser
+flashtex preview --editor "subl"       # a double click opens the place in Sublime Text
+flashtex preview --port 8000           # the same port each time, for an SSH tunnel
+```
+
+`preview` is the Mac app's preview for every other system: keep your own
+editor, save, and the page changes in the browser, on Linux, Windows and
+macOS and over SSH. It keeps one engine host for the session and typesets
+again from the page you edited, so most edits show in well under a second,
+in long documents too. Nothing is written into the project. Ctrl-C ends it.
+
+- **The pages** are drawn from the PDF the engine wrote, sharp at any zoom.
+  Their text can be selected, copied and found with the browser's own find,
+  and links and references work.
+- **Double-click a word** to see the file and line it was typed in, and to
+  open it in your editor. `--editor` takes a command: `code`, `cursor`,
+  `subl`, `zed`, `emacsclient`, `gvim`, `kate`, `texstudio` and JetBrains'
+  are given the line in their own way; any other gets `+LINE FILE`, or
+  whatever you write with `{file}`, `{line}` and `{column}`
+  (`--editor "my-open {file} {line}"`). Without `--editor`, a preview started
+  in VS Code's terminal opens VS Code. `--editor none` opens nothing.
+- **Follow edits** (on by default) scrolls to the place you just changed and
+  marks it.
+- **Errors and warnings** are listed with their file and line; click one to
+  go there. While TeX cannot make a page, the last good pages stay.
+- **PDF** downloads the file `flashtex build` would write.
+
+The preview answers only this computer (127.0.0.1), and only at the address
+it prints, which holds a random key; anyone who has that address on this
+computer can read the document, so do not share it. The address changes each
+time.
+From another machine, use a tunnel: `ssh -L 8000:localhost:8000 server`, run
+`flashtex preview --port 8000` there, and open the address it prints in the
+browser here.
+
+It shows what is saved, not what is typed and not yet saved: turning on your
+editor's auto-save makes it follow your typing.
 
 ### Comparing two versions
 
