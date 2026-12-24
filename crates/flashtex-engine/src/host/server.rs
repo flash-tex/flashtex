@@ -1567,7 +1567,7 @@ pub(crate) fn open_confined(
         } else {
             names(&to)
         };
-        next.extend(todo.drain(..));
+        next.append(&mut todo);
         todo = next;
     }
     // (the names ran out on a directory: a link to the root, or to `..`)

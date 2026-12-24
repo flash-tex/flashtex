@@ -33,7 +33,7 @@ fn control(l: &str) -> Option<char> {
     let b = l.as_bytes();
     if b.len() >= 2 && b[0] == b'@' {
         match b[1].to_ascii_lowercase() {
-            c @ (b'x' | b'y' | b'z') => Some(c as char),
+            c @ b'x'..=b'z' => Some(c as char),
             _ => None,
         }
     } else {
