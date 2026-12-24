@@ -186,6 +186,28 @@ fn body(text: &[u8]) -> usize {
 
 /// Everything the sources show, by file and line.
 pub fn check(files: &[Source], rules: &Rules) -> Vec<Finding> {
+    let lines: Vec<Lines> = files.iter().map(|f| Lines::of(&f.text)).collect();
+    let finding = |(n, spot): (usize, Spot)| Finding {
+        kind: spot.kind,
+        message: spot.message,
+        file: Some(files[n].name.clone()),
+        line: Some(lines[n].at(spot.at)),
+        page: None,
+    };
+    spots(files, rules).into_iter().map(finding).collect()
+}
+
+/// One of them: where it is, the bytes it is about, and what it is.
+pub struct Spot {
+    at: usize,
+    pub from: usize,
+    pub to: usize,
+    pub kind: Kind,
+    pub message: String,
+}
+
+/// Everything the sources show, each with the number of its file.
+pub fn spots(files: &[Source], rules: &Rules) -> Vec<(usize, Spot)> {
     let mut out = Vec::new();
     let masked: Vec<(Vec<u8>, Vec<u8>)> = files
         .iter()
@@ -202,8 +224,7 @@ pub fn check(files: &[Source], rules: &Rules) -> Vec<Finding> {
         mentions(text, &mut used);
         quotes &= !quotes_have_a_meaning(text);
     }
-    for (f, (text, prose)) in files.iter().zip(&masked) {
-        let lines = Lines::of(&f.text);
+    for (n, (text, prose)) in masked.iter().enumerate() {
         let mut found = Vec::new();
         let start = body(text);
         floats(text, start, &used, &mut found);
@@ -212,22 +233,25 @@ pub fn check(files: &[Source], rules: &Rules) -> Vec<Finding> {
         if quotes {
             straight_quotes(prose, start, &mut found);
         }
-        found.retain(|(_, k, _)| !(slides && *k == Kind::Unmentioned));
-        found.sort_by_key(|(at, ..)| *at);
-        for (at, kind, message) in found {
-            out.push(Finding {
-                kind,
-                message,
-                file: Some(f.name.clone()),
-                line: Some(lines.at(at)),
-                page: None,
-            });
-        }
+        found.retain(|s| !(slides && s.kind == Kind::Unmentioned));
+        found.sort_by_key(|s| s.at);
+        out.extend(found.into_iter().map(|s| (n, s)));
     }
     out
 }
 
-type Found = Vec<(usize, Kind, String)>;
+type Found = Vec<Spot>;
+
+/// What is about the bytes `at..to`.
+fn spot(at: usize, to: usize, kind: Kind, message: String) -> Spot {
+    Spot {
+        at,
+        from: at,
+        to,
+        kind,
+        message,
+    }
+}
 
 // ------------------------------------------------------------- words
 
@@ -242,7 +266,7 @@ fn repeated(prose: &[u8], start: usize, out: &mut Found) {
     let Ok(text) = std::str::from_utf8(prose) else {
         return;
     };
-    // (where it starts, the word, whether it may be the first of two)
+    // (where it starts, the word)
     let mut last: Option<(usize, &str)> = None;
     let mut chars = text[floor(text, start)..].char_indices().peekable();
     let base = floor(text, start);
@@ -285,10 +309,10 @@ fn repeated(prose: &[u8], start: usize, out: &mut Found) {
         let same = last.filter(|(_, w)| w.to_lowercase() == word.to_lowercase());
         run = if same.is_some() { run + 1 } else { 1 };
         // Three of them are there on purpose.
-        if run == 3 && out.last().map(|f| f.0) == last.map(|l| l.0) {
+        if run == 3 && out.last().map(|f| f.at) == last.map(|l| l.0) {
             out.pop();
         }
-        if let Some((_, w)) = same {
+        if let Some((from, w)) = same {
             // `Duran Duran`, `AA AA`: a name, or a pattern
             let name = w == word && word.starts_with(char::is_uppercase);
             // (`The the`, not an alphabet's `abc ABC`)
@@ -301,11 +325,13 @@ fn repeated(prose: &[u8], start: usize, out: &mut Found) {
                 && !TWICE.contains(&word.to_lowercase().as_str())
                 && !word.chars().all(|c| matches!(c, 'l' | 'r' | 'c'))
             {
-                out.push((
-                    i,
-                    Kind::Repeated,
-                    format!("\u{201c}{w} {word}\u{201d}: the word is there twice"),
-                ));
+                out.push(Spot {
+                    at: i,
+                    from,
+                    to: end,
+                    kind: Kind::Repeated,
+                    message: format!("\u{201c}{w} {word}\u{201d}: the word is there twice"),
+                });
             }
         }
         // (`\alpha alpha`: a command's name is not a word)
@@ -355,7 +381,8 @@ fn leftovers(text: &[u8], prose: &[u8], start: usize, out: &mut Found) {
         for at in find(&text[start..], name.as_bytes()) {
             let at = at + start;
             if letters(text, at + 1) == c.len() && !defines(at) {
-                out.push((at, Kind::Leftover, format!("{name} is still in the text")));
+                let said = format!("{name} is still in the text");
+                out.push(spot(at, at + name.len(), Kind::Leftover, said));
             }
         }
     }
@@ -369,8 +396,9 @@ fn leftovers(text: &[u8], prose: &[u8], start: usize, out: &mut Found) {
                 && edge(prose.get(at + w.len()))
                 && !defines(at)
             {
-                out.push((
+                out.push(spot(
                     at,
+                    at + w.len(),
                     Kind::Leftover,
                     format!("\u{201c}{w}\u{201d} is still in the text"),
                 ));
@@ -381,8 +409,9 @@ fn leftovers(text: &[u8], prose: &[u8], start: usize, out: &mut Found) {
         let mut end = 0;
         for at in find(&prose[start..], w.as_bytes()) {
             if at >= end && !defines(at + start) {
-                out.push((
+                out.push(spot(
                     at + start,
+                    at + start + w.len(),
                     Kind::Leftover,
                     format!("\u{201c}{w}\u{201d} is still in the text"),
                 ));
@@ -399,8 +428,9 @@ fn leftovers(text: &[u8], prose: &[u8], start: usize, out: &mut Found) {
     if start > 0 {
         for at in find(&text[..start], b"\\documentclass") {
             if options(text, at + 14).iter().any(|o| o == "draft") {
-                out.push((
+                out.push(spot(
                     at,
+                    bracket(text, at + 14).1,
                     Kind::Leftover,
                     "the class option draft is on: figures print as empty boxes".into(),
                 ));
@@ -409,9 +439,10 @@ fn leftovers(text: &[u8], prose: &[u8], start: usize, out: &mut Found) {
         for at in find(&text[..start], b"\\usepackage") {
             for p in ["showkeys", "showlabels"] {
                 let (_, i) = bracket(text, at + 11);
-                if braced(text, i).is_some_and(|(n, _)| n == p.as_bytes()) {
-                    out.push((
+                if let Some((_, end)) = braced(text, i).filter(|(n, _)| *n == p.as_bytes()) {
+                    out.push(spot(
                         at,
+                        end,
                         Kind::Leftover,
                         format!("the package {p} prints the labels' names in the paper"),
                     ));
@@ -549,13 +580,14 @@ fn floats(text: &[u8], start: usize, used: &BTreeSet<Vec<u8>>, out: &mut Found) 
         {
             continue;
         }
-        let labels: Vec<(usize, &[u8])> = named("label")
+        let labels: Vec<(usize, (&[u8], usize))> = named("label")
             .into_iter()
-            .filter_map(|p| Some((p, braced(inside, p + 6)?.0)))
+            .filter_map(|p| Some((p, braced(inside, p + 6)?)))
             .collect();
-        let Some(&(first, key)) = labels.first() else {
-            out.push((
+        let Some(&(first, (key, first_end))) = labels.first() else {
+            out.push(spot(
                 at,
+                body,
                 Kind::Unmentioned,
                 format!("this {what} has a caption but no \\label, so the text cannot refer to it"),
             ));
@@ -570,9 +602,10 @@ fn floats(text: &[u8], start: usize, used: &BTreeSet<Vec<u8>>, out: &mut Found) 
                     .rposition(|&b| b == b':')
                     .is_some_and(|n| used.contains(&key[n + 1..]))
         };
-        if !labels.iter().any(|(_, k)| mentioned(k)) {
-            out.push((
+        if !labels.iter().any(|(_, (k, _))| mentioned(k)) {
+            out.push(spot(
                 at,
+                body,
                 Kind::Unmentioned,
                 format!(
                     "the text never refers to this {what} ({})",
@@ -593,8 +626,9 @@ fn floats(text: &[u8], start: usize, used: &BTreeSet<Vec<u8>>, out: &mut Found) 
         let sub = find(inside, b"\\begin{sub").len()
             + parts.iter().map(|p| named(p).len()).sum::<usize>();
         if first < caption && sub == 0 {
-            out.push((
+            out.push(spot(
                 body + first,
+                body + first_end,
                 Kind::LabelFirst,
                 format!(
                     "\\label{{{}}} comes before \\caption, so \\ref gives the number of the section, not of the {what}",
@@ -680,8 +714,9 @@ fn straight_quotes(prose: &[u8], start: usize, out: &mut Found) {
             && rest[..n].iter().any(u8::is_ascii_lowercase)
             && !rest[n - 1].is_ascii_whitespace()
         {
-            out.push((
+            out.push(spot(
                 i - 1,
+                i + n + 1,
                 Kind::Quote,
                 "\" before a word prints as a closing quotation mark; write `` there and '' after it".into(),
             ));

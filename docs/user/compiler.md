@@ -163,6 +163,13 @@ also gives:
 - **quick fixes**: load the package a command or environment is of, change a
   misspelled command, environment, label or citation key to the one that was
   meant, write `\_` for a `_` in the text;
+- **proofreading as you write**: of what
+  [`flashtex proofread`](#proofreading-a-paper) finds, all that the text
+  itself shows. A word written twice, a `\label` before its `\caption` and
+  `"quotes"` that print the wrong way round are marked, each with a quick
+  fix; figures the text never mentions and notes left in are only hinted at,
+  as a paper being written has some. The initialization option
+  `"proofread": false` turns it off;
 - **hover** on a reference, a citation or a command to see what it is, and on
   a formula or a reference to one to see it typeset, or on a picture's file
   name or a reference to its figure to see the picture and its size, where
