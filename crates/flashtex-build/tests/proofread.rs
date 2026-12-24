@@ -235,6 +235,37 @@ fn what_a_paper_has_left_to_fix() {
 }
 
 #[test]
+fn the_bibliography() {
+    let Some(h) = ready() else { return };
+    let d = dir("bib");
+    put(
+        &d,
+        &[
+            (
+                "a.tex",
+                "\\documentclass{article}\\begin{document}\\cite{one,two}\\bibliographystyle{plain}\\bibliography{lib/refs}\\end{document}",
+            ),
+            (
+                "lib/refs.bib",
+                "@article{one, author={A. Knuth}, title={The {TeX}book}, journal={J}, year=1984}\n\
+                 @article{two, author={A. Knuth}, title={The TeXbook}, year=1984}\n\
+                 @article{unused, title={x}}\n",
+            ),
+        ],
+    );
+    let (code, lines, err) = proofread(&h, &d, &["a.tex", "-q"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(
+        lines,
+        [
+            "lib/refs.bib:2: two has no journal",
+            "lib/refs.bib:2: one and two are the same work: the list has it twice",
+        ],
+        "{err}"
+    );
+}
+
+#[test]
 fn a_clean_paper_and_one_that_does_not_typeset() {
     let Some(h) = ready() else { return };
     let d = dir("clean");

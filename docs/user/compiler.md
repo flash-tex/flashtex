@@ -305,6 +305,9 @@ out:
 - figures and tables with a caption that the text never refers to, or that
   have no label (not in Beamer slides);
 - a `\label` before its `\caption`, whose `\ref` gives the section's number;
+- in the bibliography: what BibTeX found missing (`knuth84 has no journal`,
+  a warning otherwise only in its log), and a work cited under two keys, so
+  that the list has it twice;
 - `"word"`, which prints two closing quotation marks (English only: `"` is
   a shorthand in German and others).
 
@@ -321,10 +324,11 @@ prove there is nothing left; spelling and grammar are not looked at.
 `--json` prints one object a line: `kind`, `message`, and where it is known
 `file` and `line`, or `page`. The kinds are `error`, `undefined`,
 `label-twice`, `in-the-margin`, `repeated-word`, `leftover`, `unmentioned`,
-`label-before-caption`, `quotation-mark`, `font-not-embedded`, `type-3-font`
-and `low-resolution`. `--overlay LIST` reads some files' unsaved text, as
-`diff` does, and `--progress` prints `flashtex: proofread: typesetting` and
-`flashtex: proofread: reading` on stderr.
+`label-before-caption`, `bibliography`, `quotation-mark`,
+`font-not-embedded`, `type-3-font` and `low-resolution`. `--overlay LIST`
+reads some files' unsaved text, as `diff` does, and `--progress` prints
+`flashtex: proofread: typesetting` and `flashtex: proofread: reading` on
+stderr.
 
 ### The mode
 

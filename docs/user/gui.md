@@ -695,6 +695,8 @@ publisher would trip over and TeX does not say:
   `\lipsum`), quotation marks that print the wrong way round;
 - figures and tables the text never refers to, and labels before their
   caption, which refer to the section instead;
+- works in the bibliography with no journal, year or author, and works that
+  are in it twice;
 - fonts that are not embedded and Type 3 fonts, with the figure they come
   from, and pictures with too few pixels for the size they are printed at;
 - references and citations that print as `?`, labels defined twice, and

@@ -47,6 +47,7 @@ public enum Proofread {
         ("leftover", "Notes and filler left in"),
         ("repeated-word", "Words written twice"),
         ("unmentioned", "Figures and tables the text does not refer to"),
+        ("bibliography", "The bibliography"),
         ("quotation-mark", "Quotation marks the wrong way round"),
         ("in-the-margin", "Lines sticking out into the margin"),
         ("font-not-embedded", "Fonts that are not embedded"),

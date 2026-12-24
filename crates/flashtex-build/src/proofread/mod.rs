@@ -12,16 +12,18 @@
 //!    citations that print as `?`, labels defined twice, text sticking out
 //!    into the margin;
 //! 2. the sources the paper read (`source`);
-//! 3. the PDF: fonts and pictures (`pdf`).
+//! 3. the bibliography (`bib`);
+//! 4. the PDF: fonts and pictures (`pdf`).
 //!
 //! Nothing is written. Exit status: 0 nothing found, 1 something to look
 //! at, 2 trouble.
 
+mod bib;
 mod pdf;
 mod source;
 
 use crate::diff::overlay;
-use crate::pack::{of_the_distribution, strip::Rules, tidy, typeset, Typeset};
+use crate::pack::{bibliography, of_the_distribution, strip::Rules, tidy, typeset, Typeset};
 use crate::{is_error, progress, relative, Opts, Project, Session, WorkDir};
 use progress::Progress;
 use source::Source;
@@ -44,6 +46,7 @@ pub enum Kind {
     Leftover,
     Repeated,
     Unmentioned,
+    Bibliography,
     Quote,
     Overfull,
     NotEmbedded,
@@ -62,6 +65,7 @@ impl Kind {
             Kind::Leftover => "leftover",
             Kind::Repeated => "repeated-word",
             Kind::Unmentioned => "unmentioned",
+            Kind::Bibliography => "bibliography",
             Kind::Quote => "quotation-mark",
             Kind::Overfull => "in-the-margin",
             Kind::NotEmbedded => "font-not-embedded",
@@ -240,6 +244,20 @@ fn proofread(o: &ProofOpts, p: &Progress) -> Result<Vec<Finding>, String> {
     }
     rules.comment_env = true;
     found.extend(source::check(&sources, &rules));
+    // (what bibtex made: with the log, or the document's own)
+    let made = |ext: &str| {
+        let name = format!("{}.{ext}", project.jobname());
+        [&paper.out, &out, &project.root]
+            .iter()
+            .find_map(|d| std::fs::read(d.join(&name)).ok())
+            .unwrap_or_default()
+    };
+    let report = String::from_utf8_lossy(&made("blg")).into_owned();
+    found.extend(bib::check(
+        &report,
+        &made("bbl"),
+        &databases(&project.root, &report),
+    ));
     found.extend(pdf::check(&paper.file, &pictures, o.dpi.unwrap_or(DPI))?);
     Ok(found)
 }
@@ -309,6 +327,24 @@ fn named(message: &str) -> Option<&str> {
     rest.split_once('\'')
         .map(|(n, _)| n)
         .filter(|n| !n.is_empty())
+}
+
+/// The project's `.bib` files, as the report names them.
+fn databases(root: &Path, report: &str) -> Vec<bib::Database> {
+    bibliography(report)
+        .into_iter()
+        .filter(|f| f.ends_with(".bib"))
+        .filter_map(|reported| {
+            let at = tidy(&root.join(&reported));
+            let name = at.strip_prefix(root).ok()?.to_string_lossy().into_owned();
+            let text = std::fs::read(&at).ok()?;
+            Some(bib::Database {
+                reported,
+                name,
+                text,
+            })
+        })
+        .collect()
 }
 
 /// The project's own files the paper read: its sources, in the order TeX

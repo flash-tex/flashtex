@@ -330,7 +330,7 @@ fn slashes(p: &Path) -> Result<String, String> {
 }
 
 /// The files bibtex or biber read, from their report (`JOB.blg`).
-fn bibliography(blg: &str) -> Vec<String> {
+pub(crate) fn bibliography(blg: &str) -> Vec<String> {
     let mut v = Vec::new();
     for l in blg.lines() {
         if let Some(s) = l.strip_prefix("The style file: ") {
