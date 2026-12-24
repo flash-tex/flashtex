@@ -58,6 +58,7 @@
 //! host notices its parent is gone, removes its socket and exits; once
 //! connected, the connection's end ends it.
 
+mod bib;
 mod count;
 mod diff;
 mod fmt;
@@ -81,7 +82,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().cloned() else {
         return usage(
-            "a command: build, check, watch, preview, web, diff, pack, proofread, count or fmt",
+            "a command: build, check, watch, preview, web, diff, pack, proofread, bib, count or fmt",
         );
     };
     if matches!(cmd.as_str(), "-h" | "--help" | "help") {
@@ -114,6 +115,11 @@ fn main() -> ExitCode {
         leftovers::on_signal_clean_up();
         leftovers::sweep();
         return proofread::run(&args[1..]);
+    }
+    if cmd == "bib" {
+        leftovers::on_signal_clean_up();
+        leftovers::sweep();
+        return bib::run(&args[1..]);
     }
     if cmd == "count" {
         return count::run(&args[1..]);
@@ -149,7 +155,7 @@ fn main() -> ExitCode {
         "watch" => watch(&opts, &p),
         other => {
             return usage(&format!(
-            "unknown command {other:?} (use build, check, watch, preview, web, lsp, diff, pack, proofread, count, fmt or licenses)"
+            "unknown command {other:?} (use build, check, watch, preview, web, lsp, diff, pack, proofread, bib, count, fmt or licenses)"
         ))
         }
     };
@@ -163,7 +169,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex web [<main.tex>|<dir>] [-o paper.html] [--title TITLE] [--notes] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (one web page, to put anywhere)\n       flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH] [--mode classic|unicode]   (a language server, for editors)\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex proofread [<main.tex>|<dir>] [--dpi N] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (exit 0 nothing found, 1 something, 2 trouble)\n       flashtex count [<main.tex>|<dir>] [--limit N] [--without headings,captions,footnotes,abstract,appendix] [--json] [-q]   (words, by section; exit 1 over the limit)\n       flashtex fmt [FILE|DIR]... [--check] [--indent N|tab] [-q]   (- : standard input to standard output)\n       flashtex licenses [--third-party]   (the licences and the GPL source offer)\n       flashtex --version";
+const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex web [<main.tex>|<dir>] [-o paper.html] [--title TITLE] [--notes] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (one web page, to put anywhere)\n       flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH] [--mode classic|unicode]   (a language server, for editors)\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex proofread [<main.tex>|<dir>] [--dpi N] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (exit 0 nothing found, 1 something, 2 trouble)\n       flashtex bib [<main.tex>|<dir>] [-o cited.bib] [--unused] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]   (what is wrong with the works cited; -o: a database of just those)\n       flashtex bib FILE.bib... [--json] [-q]\n       flashtex count [<main.tex>|<dir>] [--limit N] [--without headings,captions,footnotes,abstract,appendix] [--json] [-q]   (words, by section; exit 1 over the limit)\n       flashtex fmt [FILE|DIR]... [--check] [--indent N|tab] [-q]   (- : standard input to standard output)\n       flashtex licenses [--third-party]   (the licences and the GPL source offer)\n       flashtex --version";
 
 fn usage(why: &str) -> ExitCode {
     eprintln!("flashtex: {why}\n{USAGE}");
