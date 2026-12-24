@@ -7,6 +7,7 @@
 //! flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH]
 //! flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH]
 //! flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]...
+//! flashtex fmt [FILE|DIR]... [--check] [--indent N|tab]
 //! flashtex licenses [--third-party]
 //! flashtex --version
 //! ```
@@ -57,6 +58,7 @@
 //! connected, the connection's end ends it.
 
 mod diff;
+mod fmt;
 mod licenses;
 mod lsp;
 mod mode;
@@ -75,7 +77,7 @@ use std::time::{Duration, Instant, SystemTime};
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().cloned() else {
-        return usage("a command: build, check, watch, preview, diff or pack");
+        return usage("a command: build, check, watch, preview, diff, pack or fmt");
     };
     if matches!(cmd.as_str(), "-h" | "--help" | "help") {
         println!("{USAGE}");
@@ -103,6 +105,9 @@ fn main() -> ExitCode {
         leftovers::sweep();
         return pack::run(&args[1..]);
     }
+    if cmd == "fmt" {
+        return fmt::run(&args[1..]);
+    }
     if cmd == "lsp" {
         leftovers::on_signal_clean_up();
         leftovers::sweep();
@@ -126,7 +131,7 @@ fn main() -> ExitCode {
         "watch" => watch(&opts, &p),
         other => {
             return usage(&format!(
-            "unknown command {other:?} (use build, check, watch, preview, lsp, diff, pack or licenses)"
+            "unknown command {other:?} (use build, check, watch, preview, lsp, diff, pack, fmt or licenses)"
         ))
         }
     };
@@ -140,7 +145,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH] [--mode classic|unicode]   (a language server, for editors)\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex licenses [--third-party]   (the licences and the GPL source offer)\n       flashtex --version";
+const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex preview [<main.tex>|<dir>] [--open] [--port N] [--editor CMD] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex lsp [--preview] [--port N] [--no-tools] [--host PATH] [--mode classic|unicode]   (a language server, for editors)\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex fmt [FILE|DIR]... [--check] [--indent N|tab] [-q]   (- : standard input to standard output)\n       flashtex licenses [--third-party]   (the licences and the GPL source offer)\n       flashtex --version";
 
 fn usage(why: &str) -> ExitCode {
     eprintln!("flashtex: {why}\n{USAGE}");

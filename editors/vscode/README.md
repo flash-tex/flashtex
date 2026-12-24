@@ -5,6 +5,7 @@ LaTeX typeset as you type, by [FlashTeX](https://github.com/flash-tex/flashtex)'
 - **TeX's own errors and warnings** on the lines they are about, before you save.
 - **A live preview** beside the source, a moment behind your typing. Double-click a word on the page to go to its source.
 - **Completion** of labels, citation keys (with author, year and title), commands, environments, packages and files.
+- **Format Document**, which changes only white space that TeX does not read, so the PDF stays the same.
 - **Quick fixes** that load the package a command is of, or change a misspelled command, label or citation key to the one you meant.
 - **Hover over a formula**, or a reference to one, to see it typeset.
 - **Hover, go to definition, find references and rename** for labels and citation keys across the whole document, and an outline of its sections, figures, tables and slides.
