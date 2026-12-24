@@ -76,7 +76,7 @@ final class LiveShareControllerTests: XCTestCase {
         XCTAssertEqual(guest.activeText, Self.main)
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("chapters/one.tex"), encoding: .utf8), Self.chapter)
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(".flashtex/state.tex").path), "hidden folders are never shared")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("figure.png").path), "figures are P2")
+        try await waitUntil("figure") { (try? Data(contentsOf: root.appendingPathComponent("figure.png"))) == Data([0x89, 0x50, 0x4E, 0x47]) }
         XCTAssertNotNil(host.liveShare.link(for: "main.tex"))
         XCTAssertNotNil(guest.liveShare.link(for: "main.tex"))
         try await waitUntil("both listed") { host.liveShare.participants.count == 2 && guest.liveShare.participants.count == 2 }
@@ -119,6 +119,72 @@ final class LiveShareControllerTests: XCTestCase {
         XCTAssertFalse(guest.liveShare.isActive)
         XCTAssertNil(guest.liveShare.link(for: "main.tex"))
         XCTAssertEqual(guest.activeText, Self.main, "the guest keeps its copy")
+    }
+
+    // MARK: Figures (collab-v1 §7.7)
+
+    private func contents(_ root: URL, _ path: String) -> Data? { try? Data(contentsOf: root.appendingPathComponent(path)) }
+
+    private func figure(_ n: Int, seed: UInt8) -> Data { Data((0..<n).map { UInt8(truncatingIfNeeded: $0 &* 7 &+ Int(seed)) }) }
+
+    /// Figures reach the guest's copy and follow the host's folder:
+    /// regenerated, added and removed; the document's own PDF is never
+    /// shared; the guest's preview compiles once per batch.
+    func testFiguresReachTheGuestAndFollowTheHost() async throws {
+        let project = temp.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: project.appendingPathComponent("plots"), withIntermediateDirectories: true)
+        try figure(200_000, seed: 1).write(to: project.appendingPathComponent("plots/a.pdf"))
+        try figure(100, seed: 2).write(to: project.appendingPathComponent("main.pdf"))
+        let (host, guest) = try await hostAndGuest()
+        let root = try XCTUnwrap(guest.liveShare.root)
+        try await waitUntil("figures") { self.contents(root, "plots/a.pdf") == self.figure(200_000, seed: 1) && self.contents(root, "figure.png") != nil }
+        XCTAssertNil(contents(root, "main.pdf"), "the document's own output is not a figure")
+        XCTAssertEqual(host.liveShare.figureStatus, "Sharing 2 figures.")
+        XCTAssertEqual(host.liveShare.figuresLeftOut, [])
+        try await waitUntil("batch") { guest.liveShare.figureBatches == 1 }
+        XCTAssertNil(guest.liveShare.figureStatus, "nothing left to receive")
+
+        try figure(210_000, seed: 3).write(to: project.appendingPathComponent("plots/a.pdf"))
+        try figure(3_000, seed: 4).write(to: project.appendingPathComponent("plots/b.png"))
+        try FileManager.default.removeItem(at: project.appendingPathComponent("figure.png"))
+        host.liveShare.rescanFigures()
+        try await waitUntil("changes") {
+            self.contents(root, "plots/a.pdf") == self.figure(210_000, seed: 3) && self.contents(root, "plots/b.png") == self.figure(3_000, seed: 4)
+                && self.contents(root, "figure.png") == nil
+        }
+        try await waitUntil("second batch") { guest.liveShare.figureBatches == 2 }
+        XCTAssertEqual(host.liveShare.figureStatus, "Sharing 2 figures.")
+    }
+
+    /// A figure written over itself (an export to the same file) is noticed
+    /// by the project watcher with no other help.
+    func testAFigureRewrittenInPlaceIsNoticed() async throws {
+        let (_, guest) = try await hostAndGuest()
+        let root = try XCTUnwrap(guest.liveShare.root)
+        try await waitUntil("figure") { self.contents(root, "figure.png") != nil }
+        let h = try FileHandle(forWritingTo: temp.appendingPathComponent("project/figure.png"))
+        try h.truncate(atOffset: 0)
+        try h.write(contentsOf: figure(5_000, seed: 5))
+        try h.close()
+        try await waitUntil("rewritten", timeout: 15) { self.contents(root, "figure.png") == self.figure(5_000, seed: 5) }
+    }
+
+    /// A figure over the per-figure cap is left out, and the host's panel
+    /// says which and why; the others are shared.
+    func testOversizedFiguresAreLeftOutAndListed() async throws {
+        let project = temp.appendingPathComponent("project")
+        let big = project.appendingPathComponent("huge.pdf")
+        XCTAssertTrue(FileManager.default.createFile(atPath: big.path, contents: Data([1])))
+        let h = try FileHandle(forWritingTo: big)
+        try h.truncate(atOffset: UInt64(CollabBlobs.Limits().maxFileBytes + 1)) // sparse: no disk used
+        try h.close()
+        let (host, guest) = try await hostAndGuest()
+        let root = try XCTUnwrap(guest.liveShare.root)
+        try await waitUntil("left out") { !host.liveShare.figuresLeftOut.isEmpty }
+        XCTAssertEqual(host.liveShare.figuresLeftOut.count, 1)
+        XCTAssertTrue(host.liveShare.figuresLeftOut[0].hasPrefix("huge.pdf ("), host.liveShare.figuresLeftOut[0])
+        try await waitUntil("figure") { self.contents(root, "figure.png") != nil }
+        XCTAssertNil(contents(root, "huge.pdf"))
     }
 
     func testHostingNeedsASavedProject() {

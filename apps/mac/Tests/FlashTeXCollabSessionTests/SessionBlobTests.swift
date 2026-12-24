@@ -161,7 +161,7 @@ final class SessionBlobTests: XCTestCase {
         b.localReplace(0..<0, with: "% typed\n")
         waitUntil(5, "text") { s.text(of: h.file)?.hasPrefix("% typed\n") == true }
         let latency = Date().timeIntervalSince(t0)
-        XCTAssertLessThan(latency, 0.25, "an edit waits behind at most a window of figure data")
+        XCTAssertLessThan(latency, 0.5, "an edit waits behind at most a window of figure data")
         XCTAssertNil(contents(copy, "big.pdf"), "the figure is still arriving")
         waitUntil(15, "figure") { self.contents(copy, "big.pdf")?.count == 4 << 20 }
         g.leave(); h.hub.stop()

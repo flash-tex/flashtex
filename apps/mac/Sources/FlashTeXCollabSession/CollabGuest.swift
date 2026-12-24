@@ -71,7 +71,7 @@ public final class CollabGuest {
     private var blobTimer: Timer?
 
     /// SHA-256 (CryptoKit).
-    public static func sha256(_ bytes: [UInt8]) -> [UInt8] { Array(SHA256.hash(data: bytes)) }
+    nonisolated public static func sha256(_ bytes: [UInt8]) -> [UInt8] { Array(SHA256.hash(data: bytes)) }
 
     public init(invite: CollabInvite, displayName: String, deviceKind: String = "mac", blobLimits: CollabBlobs.Limits = .init()) {
         self.invite = invite
