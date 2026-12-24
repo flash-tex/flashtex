@@ -53,6 +53,9 @@ pub struct Host {
     /// answers given by the index, misses, entries stored
     pub hits: u64,
     pub misses: u64,
+    /// BOX-MEMO's recording state that `get_next`'s hook reads
+    /// (`crate::boxmemo::Fast`)
+    pub(crate) bm: crate::boxmemo::Fast,
 }
 
 impl Default for Host {
@@ -63,6 +66,7 @@ impl Default for Host {
             mode: None,
             hits: 0,
             misses: 0,
+            bm: Default::default(),
         }
     }
 }
