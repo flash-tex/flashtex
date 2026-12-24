@@ -171,7 +171,7 @@ constant memory: about 20 MiB whatever the log's size), and
   owed `Memory usage`, no block header or `Output written`, no blank line in
   an open box) goes to the hashes as one text. Every line still feeds them.
 - **No log reaches the disk.** The oracle's traced pass always writes its
-  log into a named pipe the harness reads while pdfTeX runs. The oracle
+  log into a pipe the harness reads while pdfTeX runs. The oracle
   cache keeps a small log's normalised text (`log.gz`, as before) or a big
   log's fingerprint (`fingerprint.json`); an entry cached before streaming,
   over the budget with neither, is made again. A candidate's traced pass

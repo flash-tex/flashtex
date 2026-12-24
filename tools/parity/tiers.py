@@ -206,7 +206,7 @@ def run_tex(doc, engine, workdir, trace=True, extra_env=None, seed=None, stream=
     `extra_env` (the candidate's alone; the oracle passes None). `seed`
     ({relative path: file}) is copied into the tree first, times kept: the
     oracle's conversions (GENERATED). `stream` and `timeout` go to the
-    capture (the traced pass's log as a named pipe; its time limit, default
+    capture (the traced pass's log as a pipe; its time limit, default
     capture.TIMEOUT). Before the traced pass, the times of the files the
     converged run wrote are recorded in `meta["written_mtimes"]`, and those
     that `times` (the oracle's record) also names are given the oracle's
@@ -492,7 +492,7 @@ def oracle(doc, pdftex, cache, trace, tree_hash, load_log=True):
     """The P-T reference, cached: (meta, Capture or None, reference PDF path or None).
     With `load_log=False` the traced log stays on disk (no Capture); its size
     is `meta["log_chars"]` either way (see `log_chars`). The traced pass's
-    log is a named pipe (`capture(stream="pipe")`), so it never reaches the
+    log is a pipe (`capture(stream="pipe")`), so it never reaches the
     disk; one over the budget is kept only as its fingerprint
     (`oracle_fingerprint`)."""
     version = engine_version(pdftex)
