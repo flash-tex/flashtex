@@ -1330,6 +1330,14 @@ mod kpse {
             ptrs.push(std::ptr::null());
             set_lsr_cache();
             super::record_resolver_env(env);
+            // `kpathsea_set_program_name` works the program's directory out in
+            // static buffers (progname.c's `StripFirst`, `StripLast`,
+            // `expand_symlinks`), and exits the process when it finds none:
+            // one at a time.
+            static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let starting = STARTING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let k = unsafe {
                 flashtex_kpse_new(
                     a.as_ptr(),
@@ -1339,6 +1347,7 @@ mod kpse {
                     mktextfm as c_int,
                 )
             };
+            drop(starting);
             let mut formats = HashMap::new();
             for f in Format::all() {
                 let n = CString::new(f.kpse_name()).unwrap();
@@ -2279,6 +2288,29 @@ mod tests {
         r.set_make_tex_discard_errors(false);
         assert!(!r.make_tex_discard_errors(), "the instance, set again");
         assert!(!super::kpathsea_make_tex_discard_errors(), "the next one");
+    }
+
+    /// Instances started at the same time in several threads (two documents
+    /// opened at once): each finds its own program's directory. It worked in
+    /// static buffers with no lock, and kpathsea ends the process when the
+    /// directory is not there.
+    #[cfg(feature = "kpathsea")]
+    #[test]
+    fn instances_start_in_several_threads_at_once() {
+        use super::{FileResolver, Format, KpathseaResolver};
+        let Some(bin) = super::find_texlive_bin() else {
+            return;
+        };
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..10 {
+                        let mut r = KpathseaResolver::for_texlive(&bin, "pdflatex", "pdftex");
+                        assert!(r.find("plain.tex", Format::Tex).is_some());
+                    }
+                });
+            }
+        });
     }
 
     /// kpathsea's case-insensitive search (pathsearch.c) knows it finds
