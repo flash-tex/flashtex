@@ -8,6 +8,7 @@ LaTeX typeset as you type, by [FlashTeX](https://github.com/flash-tex/flashtex)'
 - **Format Document**, which changes only white space that TeX does not read, so the PDF stays the same.
 - **Quick fixes** that load the package a command is of, or change a misspelled command, label or citation key to the one you meant.
 - **Proofreading as you write**: a word written twice, a label before its caption, quotation marks that print the wrong way round, figures the text never mentions, notes left in. Most are put right with a click.
+- **The printed numbers in the source**: a small 3 after `\ref{fig:growth}`, [4] after `\cite{knuth}`, up to date as you type.
 - **Hover over a formula**, or a reference to one, to see it typeset; over a picture's file name, or a reference to its figure, to see the picture and its size.
 - **Hover, go to definition, find references and rename** for labels and citation keys across the whole document, an outline of its sections, figures, tables and slides, folding, and links to the files it names.
 
@@ -35,6 +36,7 @@ Nothing is written into your project except the PDF, when you build it. The exte
 - `flashtex.mode`: `auto`, `classic` (like pdfLaTeX) or `unicode` (like XeLaTeX).
 - `flashtex.tools`: whether BibTeX, Biber and MakeIndex are run.
 - `flashtex.proofread`: whether the text is proofread as you write.
+- `flashtex.numbers`: whether the printed numbers are shown after references, citations and labels.
 
 ## Building it
 

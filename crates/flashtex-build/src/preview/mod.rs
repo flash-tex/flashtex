@@ -33,7 +33,7 @@ pub(crate) use svg::{base64, look};
 
 pub(crate) use doc::Message;
 
-use crate::lsp::mirror::Mirror;
+use crate::lsp::{mirror::Mirror, numbers::Numbers};
 use crate::{
     compile, is_error, progress, relative, usage, Opts, Progress, Project, Session, HOST_LOST,
 };
@@ -111,6 +111,8 @@ pub(crate) struct State {
     /// Counts up each time what is below changes.
     pub version: u64,
     pub messages: Vec<Message>,
+    /// What references print (for `flashtex lsp`).
+    pub numbers: Numbers,
     /// How many of the editor's changes (`Live::changes`) this is after.
     pub after: u64,
     /// The last compile made no pages: the ones shown are older.
@@ -589,8 +591,14 @@ fn typeset(
         done = true;
         let made = matches!(j.str_field("status"), Some("ok" | "error"));
         let pdf = (j.str_field("pdf").filter(|_| made)).and_then(|p| std::fs::read(p).ok());
+        let numbers =
+            (shared.live.as_ref()).map(|_| Numbers::read(&s.work.out(), &s.project.jobname()));
         let mut guard = shared.state();
         let st = &mut *guard;
+        // (TeX that failed leaves half of them)
+        if let Some(n) = numbers.filter(|_| made) {
+            st.numbers = n;
+        }
         for u in updates.drain(..) {
             st.doc.kept.apply(u);
         }

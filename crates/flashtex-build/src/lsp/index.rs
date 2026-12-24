@@ -232,6 +232,14 @@ impl Index {
         out
     }
 
+    /// The names in a file, defined and used.
+    pub fn symbols(&self, name: &str) -> Vec<Symbol> {
+        let mut all = (self.symbols.symbols(&self.symbols.snapshot())).unwrap_or_default();
+        all.retain(|s| s.source.file == name);
+        all.sort_by_key(|s| s.source.start_byte);
+        all
+    }
+
     pub fn symbol_at(&self, name: &str, at: usize) -> Option<Symbol> {
         let all = self.symbols.symbols(&self.symbols.snapshot()).ok()?;
         // (a name's end is still the name: the cursor stands after it)
