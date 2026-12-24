@@ -282,6 +282,7 @@ name = "flashtex-build"
 version = "0.1.0"
 dependencies = [
  "flashtex-display-list",
+ "flashtex-pdf",
  "flashtex-project-manifest",
  "libc",
 ]

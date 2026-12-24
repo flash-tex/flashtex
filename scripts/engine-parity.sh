@@ -12,7 +12,8 @@
 #             pdftex; fails unless EVERY measured fixture passes both
 #   tests     cargo test --release -p flashtex-engine with
 #             FLASHTEX_REQUIRE_TEXLIVE=1, so a test that would skip for want
-#             of TeX Live fails instead
+#             of TeX Live fails instead; then the `flashtex` command line's
+#             end-to-end tests (flashtex-build's cli and diff, Classic mode)
 #   replay    BOX-MEMO and D9 replay: tools/fuzz-replay's fixed seeds run off,
 #             on and verify under each system and must agree, and its D9
 #             fault injection must be seen (under 30 s; not in the default
@@ -45,7 +46,7 @@
 # --shard K/N (0 <= K < N, as tools/parity's) runs slice K of N of `parity`
 # (every N-th fixture, parity.py --shard) and of `tests` (every N-th test
 # target of flashtex-engine: the library, the binaries, each tests/*.rs; the
-# doc tests in slice 0). The N slices together are the whole step. CI's
+# doc tests and the command line's tests in slice 0). The N slices together are the whole step. CI's
 # merge-queue gate runs the steps as separate jobs: `build lockstep`, and
 # `build parity` and `tests` in two slices each (ci.yml, engine-parity-hosted).
 #
@@ -221,6 +222,14 @@ step_tests() {
   # A target selection leaves out the doc tests: slice 0 runs them.
   if (( SHARD_N > 1 && SHARD_K == 0 )); then
     FLASHTEX_REQUIRE_TEXLIVE=1 cargo test --release --locked -p flashtex-engine --doc || rc=$?
+  fi
+  # The command line end to end, through the release flashtex-host. The
+  # workspace's test job has no TeX Live, so these skip there. The Unicode
+  # tests need flashtex-xetex's host and are left out.
+  if (( SHARD_K == 0 )); then
+    { cargo build --release --locked -p flashtex-engine --bin flashtex-host &&
+      FLASHTEX_REQUIRE_TEXLIVE=1 cargo test --release --locked -p flashtex-build --no-fail-fast \
+        --test cli --test diff -- --skip unicode; } || rc=$?
   fi
   return "$rc"
 }
