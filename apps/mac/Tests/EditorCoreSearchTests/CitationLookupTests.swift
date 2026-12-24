@@ -320,4 +320,54 @@ final class CitationLookupTests: XCTestCase {
         XCTAssertEqual(lookup(Self.atom(title: "\\input{x}"), .arxiv("2101.00001")),
                        .failure(.unsafe("the arXiv record contains \\input, which could run commands or read files")))
     }
+
+    /// Random mixes of markup, specials and commands: whatever is not refused
+    /// comes out as balanced text whose commands are all listed ones, with
+    /// no `^^`, no bare special outside math, and cleaning it again keeps it so.
+    func testRandomFieldsNeverComeOutActive() throws {
+        let pieces = ["\\", "\\\\", "{", "}", "$", "$$", "^", "^^", "^\\\\^", "^\u{200B}^", "^\u{0}^", "&#94;", "&#x5e;", "&#92;", "&bsol;", "&lt;", "&gt;",
+                      "&amp;", "&", "%", "#", "_", "~", "<i>", "</i>", "<sub>", "</sub>", "<math>", "</math>", "<", ">", "|", "\"", "@", "=", ",",
+                      "\\input", "&#92;input", "\\in", "put", "<b></b>", "\\write18", "\\csname", "\\def", "\\foo", "\\foo@bar", "\\emph", "\\'", "\\alpha", "\\(",
+                      "\\)", "\\[", "\\%", "\\{", "\\}", "\\$", "\\verb", "\\sqrt", "a", "B", "é", "É", "DNA", " ", "\n", "%\n", "x^2", "\u{202E}"]
+        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+        func next(_ n: Int) -> Int {
+            state ^= state << 13; state ^= state >> 7; state ^= state << 17
+            return Int(state % UInt64(n))
+        }
+        func check(_ out: String, _ from: String) {
+            let context = "\(from.debugDescription) → \(out.debugDescription)"
+            XCTAssertFalse(out.contains("^^"), context)
+            XCTAssertFalse(out.contains("\n"), context)
+            var depth = 0
+            var inMath = false
+            for t in CitationLookup.tokens(out) {
+                switch t {
+                case .word(let w):
+                    XCTAssertTrue(CitationLookup.textCommands.contains(w) || (inMath && CitationLookup.mathCommands.contains(w)), context)
+                case .symbol(let c):
+                    XCTAssertTrue(CitationLookup.textSymbols.contains(c) || (inMath && CitationLookup.mathSymbols.contains(c)), context)
+                case .open: depth += 1
+                case .close: depth -= 1; XCTAssertGreaterThanOrEqual(depth, 0, context)
+                case .dollar: inMath.toggle()
+                case .char(let c):
+                    XCTAssertFalse("&%#\\".unicodeScalars.contains(c), context)
+                    if !inMath { XCTAssertFalse("_^<>|".unicodeScalars.contains(c), context) }
+                }
+            }
+            XCTAssertEqual(depth, 0, context)
+            XCTAssertFalse(inMath, context)
+        }
+        var kept = 0
+        for _ in 0 ..< 20_000 {
+            let text = (0 ..< 1 + next(9)).map { _ in pieces[next(pieces.count)] }.joined()
+            var names: [String] = []
+            guard let once = try? CitationLookup.cleanText(CitationLookup.collapseSpace(text), protectCase: next(2) == 0, neutralized: &names) else { continue }
+            kept += 1
+            check(once, text)
+            // What was written is what a later paste of the entry reads.
+            let twice = try CitationLookup.cleanText(once, protectCase: false, neutralized: &names)
+            check(twice, once)
+        }
+        XCTAssertGreaterThan(kept, 5_000)
+    }
 }

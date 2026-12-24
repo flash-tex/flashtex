@@ -97,6 +97,8 @@ final class AddCitationState {
         case lookingUp
         /// An entry is shown and can be added.
         case ready
+        /// Add or Cite Existing is running: a second Return or click does nothing.
+        case adding
         /// The project already has this work (`existing`).
         case existing
     }
@@ -122,7 +124,9 @@ final class AddCitationState {
     @ObservationIgnored var fetcher: any CitationFetching = URLSessionCitationFetcher.shared
     @ObservationIgnored private var job: Task<Void, Never>?
     @ObservationIgnored private var taken: Set<String> = []
-    @ObservationIgnored private var indent = "  "
+    /// The field indent of each `.bib` of `targets.files`, for the chosen one.
+    @ObservationIgnored private var indents: [String: String] = [:]
+    private var indent: String { indents[target] ?? "  " }
     @ObservationIgnored private unowned let model: ShellModel
 
     init(model: ShellModel) { self.model = model }
@@ -164,7 +168,7 @@ final class AddCitationState {
 
     /// The field changed: what was shown no longer belongs to it.
     func inputChanged() {
-        if phase != .idle { reset() }
+        if phase != .idle, phase != .adding { reset() }
     }
 
     var recognized: CitationLookup.Input? { CitationLookup.recognize(input) }
@@ -190,13 +194,13 @@ final class AddCitationState {
 
     /// The entry as it will be written.
     var preview: String? {
-        guard phase == .ready, let entry else { return nil }
+        guard phase == .ready || phase == .adding, let entry else { return nil }
         return entry.bibtex(key: key.trimmingCharacters(in: .whitespaces), indent: indent)
     }
 
     var primaryTitle: String {
         switch phase {
-        case .ready: return "Add"
+        case .ready, .adding: return "Add"
         case .existing: return "Cite Existing"
         case .idle, .lookingUp:
             if case .bibtex? = recognized { return "Read Entry" }
@@ -206,7 +210,7 @@ final class AddCitationState {
 
     var primaryEnabled: Bool {
         switch phase {
-        case .lookingUp: return false
+        case .lookingUp, .adding: return false
         case .ready: return keyIssue == nil && (!target.isEmpty || targets.toCreate != nil)
         case .existing: return true
         case .idle: return recognized != nil
@@ -219,7 +223,7 @@ final class AddCitationState {
         case .ready: await add()
         case .existing: await citeExisting()
         case .idle: await lookUp()
-        case .lookingUp: break
+        case .lookingUp, .adding: break
         }
     }
 
@@ -296,7 +300,8 @@ final class AddCitationState {
         } else {
             key = CitationAdd.makeKey(for: result, style: style, taken: taken)
         }
-        indent = sources.first { $0.path == target }.map { CitationAdd.fieldIndent(of: $0.text) } ?? "  "
+        indents = [:]
+        for source in sources where found.files.contains(source.path) { indents[source.path] = CitationAdd.fieldIndent(of: source.text) }
         phase = .ready
         setStatus(readyNote(result))
     }
@@ -346,7 +351,7 @@ final class AddCitationState {
     // MARK: add
 
     /// Appends the entry to the chosen `.bib` (or creates the file), then
-    /// puts the citation at the caret.
+    /// puts the citation at the caret. A failure leaves the entry shown.
     func add() async {
         guard phase == .ready, let entry else { return }
         let newKey = key.trimmingCharacters(in: .whitespaces)
@@ -358,6 +363,8 @@ final class AddCitationState {
             setStatus("A Live Share viewer cannot add citations.", problem: true)
             return
         }
+        phase = .adding
+        defer { if phase == .adding { phase = .ready } }
         // Where the citation goes, as it is now (adding to a .bib may open it as a tab).
         let citeAt = (path: model.activePath, text: model.activeText, caret: model.caretUTF16)
         let bibtex = entry.bibtex(key: newKey, indent: indent)
@@ -398,6 +405,7 @@ final class AddCitationState {
     /// Cites the key the project already has for this work.
     func citeExisting() async {
         guard phase == .existing, let hit = existing else { return }
+        phase = .adding
         let cite = await insertCitation(hit.key, at: (model.activePath, model.activeText, model.caretUTF16))
         let summary = "\(hit.key) is already in \(hit.path); nothing was added\(cite)."
         added.append(summary)

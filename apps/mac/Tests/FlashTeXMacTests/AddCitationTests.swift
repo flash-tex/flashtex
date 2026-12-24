@@ -148,6 +148,28 @@ final class AddCitationTests: XCTestCase {
         XCTAssertEqual(state.added.last, "Added knuth1984literate to refs.bib and added the key to the \\cite at the caret.")
     }
 
+    func testAddTwiceAtOnceAddsOnceInTheChosenFilesIndent() async throws {
+        let other = "@book{x,\n\ttitle = {X}\n}\n"
+        let (m, root) = try project(["main.tex": main, "refs.bib": refs, "zother.bib": other])
+        caretAtCitationPoint(m)
+        let state = m.addCitation
+        state.fetcher = canned()
+        state.input = "10.1093/comjnl/27.2.97"
+        await state.lookUp()
+        XCTAssertEqual(state.targets.files, ["refs.bib", "zother.bib"])
+        XCTAssertEqual(state.preview?.contains("\n    author"), true)
+        state.target = "zother.bib"
+        XCTAssertEqual(state.preview?.contains("\n\tauthor"), true, "the chosen file's own indent")
+        // Return in the field and the default button may both fire.
+        async let first: Void = state.primary()
+        async let second: Void = state.primary()
+        _ = await (first, second)
+        XCTAssertEqual(state.added.count, 1)
+        XCTAssertEqual(disk(root, "zother.bib")?.components(separatedBy: "knuth1984literate").count, 2, "one entry")
+        XCTAssertEqual(disk(root, "refs.bib"), refs)
+        XCTAssertFalse(state.shown)
+    }
+
     func testAWorkTheProjectHasIsCitedNotFetched() async throws {
         let bib = refs + "@article{knuth84, title={LP}, doi={10.1093/COMJNL/27.2.97}}\n"
         let (m, root) = try project(["main.tex": main, "refs.bib": bib])
