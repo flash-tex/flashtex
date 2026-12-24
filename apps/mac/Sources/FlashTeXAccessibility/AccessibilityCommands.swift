@@ -8,11 +8,11 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case editorPreferences, checkForUpdates
     case openLaTeXFile, newProject, newWindow, newFile, moveFile, projectFonts, save, saveAs, showInFinder
     case compile, stopCompile
-    case exportPDF, printDocument, printSource, present
+    case exportPDF, printDocument, printSource
     case pinInsertionPoint, openCaptureProposal, submitSampleCapture, convertCapture, nearbyCompanion
     case restoreDiscardedBuffer
     case undo
-    case commandPalette, toggleProblems, toggleCaptures
+    case commandPalette, toggleProblems, toggleCaptures, present
     case zoomIn, zoomOut, actualSize, fitWidth, fitPage, increaseEditorFontSize, decreaseEditorFontSize, resetEditorFontSize
     case texpandCommand
     case completion, completionList, toggleComment, duplicateLine, duplicateLineUp, moveLineUp, moveLineDown, deleteLine, joinLines, sortLinesAscending, sortLinesDescending, trimTrailingWhitespace, reindentLines, reindentDocument, signatureHelp, toggleVimKeybindings
