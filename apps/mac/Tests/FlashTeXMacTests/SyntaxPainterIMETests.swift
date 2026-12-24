@@ -34,8 +34,16 @@ final class SyntaxPainterIMETests: XCTestCase {
     }
 
     /// Lets the painter's queued `DispatchQueue.main.async` flushes run.
-    private func drain(_ seconds: TimeInterval = 0.3) {
+    private func drain(_ seconds: TimeInterval) {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
+    }
+
+    /// Runs the main loop until `done`. The first composition of a process can
+    /// hold the main thread for a second (AppKit loads its input methods), so
+    /// a fixed `drain` can be over before a queued flush has had its turn.
+    private func drain(until done: () -> Bool) {
+        let end = Date(timeIntervalSinceNow: 20)
+        while !done(), Date() < end { drain(0.02) }
     }
 
     private func text(of tv: NSTextView) -> NSString {
@@ -58,7 +66,7 @@ final class SyntaxPainterIMETests: XCTestCase {
         tv.setSelectedRange(NSRange(location: Self.insertAt, length: 0))
         compose(tv, "にほん")
         XCTAssertTrue(tv.hasMarkedText())
-        drain()
+        drain { painter.deferredFlushes > 0 }
         XCTAssertGreaterThan(painter.deferredFlushes, 0, "the scheduled flush ran and deferred on marked text")
         XCTAssertNotNil(painter.pendingDirty, "the dirty range is kept while marked text exists")
         XCTAssertEqual(painter.paints, paintsBefore, "nothing is painted while marked text exists")
@@ -78,14 +86,14 @@ final class SyntaxPainterIMETests: XCTestCase {
         let (tv, painter) = makePair()
         tv.setSelectedRange(NSRange(location: Self.insertAt, length: 0))
         compose(tv, "よみ")
-        drain()
+        drain { painter.deferredFlushes > 0 }
         XCTAssertNotNil(painter.pendingDirty)
 
         // Commit fresh command text (nothing like it existed at baseline, so
         // its colour can only come from a post-commit paint).
         tv.insertText("\\cite{key}", replacementRange: Self.noReplacement)
         XCTAssertFalse(tv.hasMarkedText())
-        drain()
+        drain { painter.pendingDirty == nil }
         XCTAssertNil(painter.pendingDirty, "the commit flushed the kept dirty range")
         XCTAssertTrue(painter.inSync(with: text(of: tv)), "the lexer describes the committed text")
         XCTAssertNotNil(paintedColor(at: Self.insertAt + 1, in: tv),
@@ -96,7 +104,7 @@ final class SyntaxPainterIMETests: XCTestCase {
         let (tv, painter) = makePair()
         tv.setSelectedRange(NSRange(location: Self.insertAt, length: 0))
         compose(tv, "漢")
-        drain()
+        drain { painter.deferredFlushes > 0 }
         XCTAssertTrue(tv.hasMarkedText())
 
         // Cancel as AppKit does: the empty `setMarkedText`
@@ -106,7 +114,7 @@ final class SyntaxPainterIMETests: XCTestCase {
         tv.unmarkText()
         XCTAssertFalse(tv.hasMarkedText())
         XCTAssertEqual(tv.string, Self.original, "the cancel reverted the text")
-        drain()
+        drain { painter.pendingDirty == nil }
         XCTAssertNil(painter.pendingDirty, "the cancel flushed the kept dirty range")
         XCTAssertTrue(painter.inSync(with: text(of: tv)),
                       "the lexer picked up the cancel's length-changing edit instead of going stale")
@@ -117,7 +125,7 @@ final class SyntaxPainterIMETests: XCTestCase {
         let (tv, painter) = makePair()
         tv.setSelectedRange(NSRange(location: Self.insertAt, length: 0))
         compose(tv, "にほん")
-        drain()
+        drain { painter.deferredFlushes > 0 }
         XCTAssertTrue(tv.hasMarkedText())
 
         // The composition ends with the text kept but unmarked and no further
@@ -127,7 +135,7 @@ final class SyntaxPainterIMETests: XCTestCase {
         XCTAssertFalse(tv.hasMarkedText())
         XCTAssertEqual(tv.string, (Self.original as NSString).replacingCharacters(
             in: NSRange(location: Self.insertAt, length: 0), with: "にほん"))
-        drain()
+        drain { painter.pendingDirty == nil }
         XCTAssertNil(painter.pendingDirty, "the unmark flushed the kept dirty range")
         XCTAssertTrue(painter.inSync(with: text(of: tv)), "the lexer describes the unmarked text")
         XCTAssertNotNil(paintedColor(at: 1, in: tv), "the commands are highlighted after the unmark")
