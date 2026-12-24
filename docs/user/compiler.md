@@ -207,7 +207,10 @@ also gives:
   `"quotes"` that print the wrong way round are marked, each with a quick
   fix; figures the text never mentions and notes left in are only hinted at,
   as a paper being written has some. The initialization option
-  `"proofread": false` turns it off;
+  `"proofread": false` turns it off, and this too:
+- **the bibliography checked as you write it**: in the `.bib` files, what
+  [`flashtex bib`](#checking-the-bibliography) finds, with quick fixes for a missing
+  comma, a bare `&` and `et al.`;
 - **hover** on a reference, a citation or a command to see what it is, and on
   a formula or a reference to one to see it typeset, or on a picture's file
   name or a reference to its figure to see the picture and its size, where
@@ -591,9 +594,10 @@ and a database it reads is refused as `FILE`. `--unused` lists the works that
 are not cited, which are no fault and do not count as one.
 
 `--json` prints one object a line: `kind`, `message`, and where it is known
-`file` and `line`. The kinds are `undefined`, `syntax`, `key-twice`,
-`same-work`, `missing-field`, `special-character`, `names` and `unused`. The exit status is 0
-when nothing was found, 1 when something was, and 2 in trouble.
+`file` and `line`. The kinds are `undefined`, `syntax`, `missing-comma`,
+`key-twice`, `same-work`, `missing-field`, `special-character`, `names` and
+`unused`. The exit status is 0 when nothing was found, 1 when something was, and
+2 in trouble.
 
 ### Counting words
 
