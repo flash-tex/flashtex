@@ -17,7 +17,11 @@
 //! is one more line on the page. What makes such text (`\lstnewenvironment`)
 //! is looked for in the files beside a file as well. A file that gives spaces
 //! another meaning is left alone.
+//!
+//! A `.bib` file is laid out too (`bib::layout`), when it is named: not with
+//! its folder, as Zotero and others write theirs anew in their own way.
 
+use crate::bib::layout;
 use crate::pack::strip::{braced, end_of, find_all, line_end, literal, Rules};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -281,6 +285,11 @@ pub fn is_latex(f: &Path) -> bool {
         .is_some_and(|e| ours.contains(&e.to_ascii_lowercase().as_str()))
 }
 
+/// Whether a file is a database of BibTeX's by its name.
+pub fn is_bib(f: &Path) -> bool {
+    f.extension().is_some_and(|e| e.eq_ignore_ascii_case("bib"))
+}
+
 /// What the files beside `f`, and in the folder above, say on text that is
 /// kept.
 pub fn learn_near(f: &Path) -> Rules {
@@ -399,10 +408,10 @@ fn files(o: &FmtOpts) -> Result<bool, String> {
         let kind = std::fs::metadata(w).map_err(|e| format!("{}: {e}", w.display()))?;
         if kind.is_dir() {
             gather(w, &mut all)?;
-        } else if is_latex(w) {
+        } else if is_latex(w) || is_bib(w) {
             all.push(w.clone());
         } else {
-            return Err(format!("{}: not a LaTeX file", w.display()));
+            return Err(format!("{}: not a LaTeX or .bib file", w.display()));
         }
     }
     all.sort();
@@ -417,6 +426,13 @@ fn files(o: &FmtOpts) -> Result<bool, String> {
     for f in &all {
         let at = |e| format!("{}: {e}", f.display());
         let src = std::fs::read(f).map_err(at)?;
+        if is_bib(f) {
+            let edits = layout::edits(&src, &o.step);
+            if !edits.is_empty() {
+                made.push((f, apply(&src, &edits)));
+            }
+            continue;
+        }
         let real = std::fs::canonicalize(f).map_err(at)?;
         let dir = real.parent().map(Path::to_path_buf).unwrap_or_default();
         let rules = near.entry(dir).or_insert_with(|| learn_near(&real));

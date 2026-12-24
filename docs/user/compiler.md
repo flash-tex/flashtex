@@ -20,7 +20,7 @@ flashtex web main.tex                   # the paper as one web page, main.html
 flashtex accessible main.tex            # a tagged PDF for screen readers, and what is left for you to do
 flashtex bib main.tex [-o cited.bib]     # what is wrong with the works it cites; a .bib of just those
 flashtex count [main.tex]               # how many words, by section; no TeX needed
-flashtex fmt [main.tex|dir] [--check]   # indent and tidy the source, without changing the PDF
+flashtex fmt [main.tex|refs.bib|dir] [--check]   # indent and tidy the source, without changing the PDF
 flashtex build main.tex --no-progress   # no progress line (also: --progress, -q/--quiet)
 flashtex licenses                       # the licences and the engine's GPL source offer
 flashtex --version
@@ -200,7 +200,7 @@ also gives:
   citation keys (with author, year and title), commands and environments of
   LaTeX, of the packages you load and of your own, files and packages;
 - **format document** (and selection): what `flashtex fmt` does, by the
-  editor's own indentation settings;
+  editor's own indentation settings, in `.bib` files too;
 - **quick fixes**: load the package a command or environment is of, change a
   misspelled command, environment, label or citation key to the one that was
   meant, write `\_` for a `_` in the text;
@@ -712,6 +712,7 @@ flashtex fmt main.tex chapters     # these files and folders
 flashtex fmt --check               # writes nothing; exit 1 if a file would change (for CI)
 flashtex fmt --indent 4            # 4 spaces a step, or `tab`; 2 unless said
 flashtex fmt - < in.tex > out.tex  # as a filter
+flashtex fmt refs.bib              # a bibliography
 ```
 
 It names each file it changes. Only white space that TeX does not read is
@@ -729,6 +730,14 @@ made of such ones (`\lstnewenvironment`, `\newtcblisting`,
 `.cls` file that makes them is in the file's folder or the one above. A file
 that changes what a space means (`\obeyspaces`, `\catcode`) is left as it is,
 and `fmt` says so. Files are UTF-8 or any other encoding that has ASCII in it.
+
+A `.bib` file is formatted when it is named, not with its folder, as Zotero
+and other programs write theirs anew in their own way. Each field gets a line
+of its own, `=` signs that are in line with one another stay so, and of
+several blank lines between two entries one stays. Only white space that
+BibTeX and Biber do not read is changed: the values stay as they stand, and so
+does an entry that cannot be read or has a `%` comment in it
+([`flashtex bib`](#checking-the-bibliography) says what is wrong with those).
 
 In an editor, [the language server](#in-your-editor) does the same for Format
 Document.
