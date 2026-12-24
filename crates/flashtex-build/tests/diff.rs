@@ -509,3 +509,225 @@ fn against_a_git_revision() {
     let out = diff(&host, &d, &["--git", "HEAD", "other.tex"]);
     assert_eq!(out.status.code(), Some(2));
 }
+
+// ---------------------------------------------------------------- Unicode
+
+/// The Unicode host (`$FLASHTEX_HOST_UNICODE`, else the release build's)
+/// when it and `xelatex` are both there; else the test says it skipped.
+fn unicode_ready() -> Option<PathBuf> {
+    use std::io::Write;
+    let host = match std::env::var("FLASHTEX_HOST_UNICODE") {
+        Ok(p) => Some(PathBuf::from(p)),
+        Err(_) => bin().parent().and_then(Path::parent).map(|t| {
+            t.join("release").join(format!(
+                "flashtex-host-unicode{}",
+                std::env::consts::EXE_SUFFIX
+            ))
+        }),
+    }
+    .filter(|p| p.is_file());
+    let mut dirs: Vec<PathBuf> =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    dirs.push("/Library/TeX/texbin".into());
+    let xelatex = dirs.into_iter().any(|d| d.join("xelatex").is_file());
+    match host {
+        Some(h) if xelatex => Some(h),
+        _ => {
+            if std::env::var_os("FLASHTEX_REQUIRE_TEXLIVE").is_some_and(|v| v == "1") {
+                panic!("no flashtex-host-unicode or no xelatex, and FLASHTEX_REQUIRE_TEXLIVE=1 says this run must have both");
+            }
+            let _ = writeln!(
+                std::io::stderr(),
+                "SKIPPED {}: no flashtex-host-unicode or no xelatex (build it: cargo build --release -p flashtex-xetex --bin flashtex-host-unicode)",
+                std::thread::current().name().unwrap_or("?")
+            );
+            None
+        }
+    }
+}
+
+/// Whether TeX Live has `file` (a font the test needs); a test without
+/// it says it skipped.
+fn has_font(file: &str) -> bool {
+    use std::io::Write;
+    let found = Command::new("kpsewhich")
+        .arg(file)
+        .output()
+        .is_ok_and(|o| o.status.success() && !o.stdout.is_empty());
+    if !found {
+        let _ = writeln!(
+            std::io::stderr(),
+            "SKIPPED {}: TeX Live has no {file}",
+            std::thread::current().name().unwrap_or("?")
+        );
+    }
+    found
+}
+
+/// As [`run`], in Unicode mode.
+fn run_unicode(name: &str, old: &str, new: &str) -> Option<(i32, String, Vec<Vec<String>>)> {
+    let host = unicode_ready()?;
+    let d = dir(name);
+    std::fs::write(d.join("old.tex"), old).unwrap();
+    std::fs::write(d.join("new.tex"), new).unwrap();
+    let out = diff(
+        &host,
+        &d,
+        &["old.tex", "new.tex", "-o", "out.pdf", "--mode", "unicode"],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let code = out.status.code().unwrap_or(-1);
+    assert!(
+        code != 2,
+        "trouble: {}\n{stdout}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Some((code, stdout, annots(&d.join("out.pdf"))))
+}
+
+fn unicode_doc(text: &str, eq: &str) -> String {
+    format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\setmainfont{{texgyrepagella-regular.otf}}\n\\begin{{document}}\n\\section{{Überschrift}}\n{text}\n\\[ \\int_0^1 f(x)\\,dx = {eq} \\]\n\\end{{document}}\n"
+    )
+}
+
+const UTEXT: &str = "The efficient office staff found a naïve café — “quoted” Ελληνικά words. AVATAR Type.\nA second sentence stays. This sentence goes away.";
+
+/// OpenType text (glyph ids, ToUnicode, ligatures, Greek, accents) and
+/// legacy TFM math in one Unicode document.
+#[test]
+fn unicode_mode_words_and_math() {
+    if !has_font("texgyrepagella-regular.otf") {
+        return;
+    }
+    let old = unicode_doc(UTEXT, "5");
+    let Some((code, out, annots)) = run_unicode("unicode-same", &old, &old) else {
+        return;
+    };
+    assert_eq!((code, out.trim()), (0, "no changes"));
+    assert!(annots.iter().all(Vec::is_empty));
+    let new = unicode_doc(
+        &UTEXT
+            .replace("café", "bistro")
+            .replace(" This sentence goes away.", ""),
+        "7",
+    );
+    let Some((code, out, annots)) = run_unicode("unicode-edit", &old, &new) else {
+        return;
+    };
+    assert_eq!(code, 1);
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "3 changes: 2 changed, 1 removed",
+            "page 1: changed: \"café\" → \"bistro\"",
+            "page 1: removed: \"This sentence goes away.\"",
+            "page 1: changed: \"5\" → \"7\"",
+        ]
+    );
+    assert_eq!(annots[0], ["Highlight", "Text", "Highlight"]);
+}
+
+/// unicode-math: a change inside a display is the symbols that changed.
+#[test]
+fn unicode_math() {
+    if !has_font("latinmodern-math.otf") {
+        return;
+    }
+    let doc = |op: &str| {
+        format!("\\documentclass{{article}}\n\\usepackage{{unicode-math}}\n\\begin{{document}}\nEuler: \\[ e^{{i\\pi}} + 1 = 0, \\quad \\sum_{{k=1}}^{{n}} k = \\frac{{n(n{op}1)}}{{2}}, \\quad α ≤ β. \\]\nText after.\n\\end{{document}}\n")
+    };
+    let Some((code, out, _)) = run_unicode("unicode-math", &doc("+"), &doc("-")) else {
+        return;
+    };
+    assert_eq!(code, 1);
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        ["1 change: 1 changed", "page 1: changed: \"+\" → \"−\""]
+    );
+}
+
+/// A right-to-left paragraph (XeTeX's `\beginR`, so no bidi package is
+/// needed) in DejaVu Sans, with `word` in it.
+fn rtl_doc(script: &str, text: &str) -> String {
+    format!(
+        "\\documentclass{{article}}\n\\usepackage{{fontspec}}\n\\newfontfamily\\rtlfont{{DejaVuSans.ttf}}[Script={script}]\n\\TeXXeTstate=1\n\\begin{{document}}\nA sentence:\n\n{{\\rtlfont\\beginR {text}\\endR}}\n\nThe end.\n\\end{{document}}\n"
+    )
+}
+
+/// Right to left: the changed word, in reading order (glyphs are painted
+/// left to right).
+#[test]
+fn unicode_right_to_left() {
+    if !has_font("DejaVuSans.ttf") {
+        return;
+    }
+    let he = "בראשית ברא אלהים את השמים ואת הארץ והארץ היתה תהו ובהו.";
+    let Some((code, out, _)) = run_unicode(
+        "unicode-hebrew",
+        &rtl_doc("Hebrew", he),
+        &rtl_doc("Hebrew", &he.replace("השמים", "הים")),
+    ) else {
+        return;
+    };
+    assert_eq!(code, 1);
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "1 change: 1 changed",
+            "page 1: changed: \"השמים\" → \"הים\""
+        ]
+    );
+    // Arabic: joined letters, whose PDF text may be their contextual
+    // forms, read as the letters.
+    let ar = "اللغة العربية هي أكثر اللغات السامية تحدثاً، وإحدى أكثر اللغات انتشاراً في العالم.";
+    let Some((code, out, _)) = run_unicode(
+        "unicode-arabic",
+        &rtl_doc("Arabic", ar),
+        &rtl_doc("Arabic", &ar.replace("السامية", "الحديثة")),
+    ) else {
+        return;
+    };
+    assert_eq!(code, 1);
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "1 change: 1 changed",
+            "page 1: changed: \"السامية\" → \"الحديثة\""
+        ]
+    );
+}
+
+/// Chinese and Japanese have no spaces: each ideograph is a word, so a
+/// changed character is that character, not its line.
+#[test]
+fn unicode_cjk_one_character() {
+    let font = Path::new("/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf");
+    if !font.is_file() {
+        eprintln!(
+            "SKIPPED unicode_cjk_one_character: no IPAGothic ({})",
+            font.display()
+        );
+        return;
+    }
+    let doc = |t: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\usepackage{{xeCJK}}\n\\setCJKmainfont{{ipag.ttf}}[Path={}/]\n\\begin{{document}}\n{t}\n\\end{{document}}\n",
+            font.parent().unwrap().display()
+        )
+    };
+    let t = "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。";
+    let Some((code, out, _)) =
+        run_unicode("unicode-cjk", &doc(t), &doc(&t.replace("薄暗い", "明るい")))
+    else {
+        return;
+    };
+    assert_eq!(code, 1);
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        [
+            "1 change: 1 changed",
+            "page 1: changed: \"薄暗\" → \"明る\""
+        ]
+    );
+}

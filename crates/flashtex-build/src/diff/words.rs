@@ -21,7 +21,14 @@
 //!   aside) — running heads, page numbers, a beamer footline — so a change
 //!   of pagination is no change of text;
 //! - an included image is one word of its own, `[image: file]`, compared by
-//!   the file's content (SHA-256), page and drawn size.
+//!   the file's content (SHA-256), page and drawn size;
+//! - an ideograph or kana (Chinese and Japanese have no spaces) is a word
+//!   of its own, glued to its neighbours, so a changed character is one;
+//! - a run of right-to-left words (painted in visual order, left to right)
+//!   is turned into reading order.
+//!
+//! In Unicode mode the glyphs come from the PDF instead (`pdftext`); from
+//! the glyphs on (`finish`) both modes are the same.
 
 use super::glyphs;
 use super::pdfdoc::FontMetrics;
@@ -121,6 +128,9 @@ pub struct Doc {
     pub furniture: usize,
     /// Glyphs whose font had no width in the PDF (an estimate was used).
     pub unmeasured: usize,
+    /// Glyphs with no Unicode text in the PDF (Unicode mode; compared by
+    /// font and code).
+    pub unmapped: usize,
     /// Words broken at a column's or a page's end whose rest is not on the
     /// next line: each one's index and the words that may be its rest.
     pub pending: Vec<(usize, Vec<usize>)>,
@@ -160,17 +170,17 @@ impl Doc {
 
 /// A glyph (or an image) placed on its page.
 #[derive(Clone, Debug)]
-struct G {
-    text: String,
+pub(super) struct G {
+    pub(super) text: String,
     /// An OT1 accent: its combining mark.
-    mark: Option<char>,
-    x0: f64,
-    x1: f64,
-    top: f64,
-    bot: f64,
-    base: f64,
-    em: f64,
-    image: Option<(String, String)>,
+    pub(super) mark: Option<char>,
+    pub(super) x0: f64,
+    pub(super) x1: f64,
+    pub(super) top: f64,
+    pub(super) bot: f64,
+    pub(super) base: f64,
+    pub(super) em: f64,
+    pub(super) image: Option<(String, String)>,
 }
 
 /// An affine map [a b c d e f] (PDF's order: x' = a x + c y + e).
@@ -480,6 +490,7 @@ fn lines_of(gs: &[G], page: u32) -> Vec<Line> {
         if cur.is_empty() {
             return;
         }
+        logical_order(cur);
         let words: Vec<Word> = cur
             .iter()
             .map(|(w, glued)| {
@@ -538,8 +549,117 @@ fn lines_of(gs: &[G], page: u32) -> Vec<Line> {
 }
 
 fn push_word(cur: &mut Vec<(Vec<G>, bool)>, w: Vec<G>, glued: bool) {
-    for (i, piece) in split_punctuation(w).into_iter().enumerate() {
-        cur.push((piece, glued || i > 0));
+    let mut first = true;
+    for piece in split_punctuation(w) {
+        for part in split_ideographs(piece) {
+            cur.push((part, glued || !first));
+            first = false;
+        }
+    }
+}
+
+/// Whether `c` is written without spaces between words: Han ideographs,
+/// kana, and CJK punctuation and full-width forms. Each is a word of its
+/// own (glued to its neighbours), so that a changed character in a long
+/// line of Chinese or Japanese is one change, not the whole line.
+fn ideographic(c: char) -> bool {
+    matches!(c as u32,
+        0x2E80..=0x2FDF // radicals
+        | 0x3000..=0x303F // CJK symbols and punctuation
+        | 0x3040..=0x30FF // hiragana, katakana
+        | 0x31F0..=0x31FF // katakana extensions
+        | 0x3400..=0x4DBF // extension A
+        | 0x4E00..=0x9FFF // unified ideographs
+        | 0xF900..=0xFAFF // compatibility ideographs
+        | 0xFE30..=0xFE4F // compatibility forms
+        | 0xFF00..=0xFF60 // full-width forms
+        | 0x20000..=0x3FFFF) // supplementary ideographs
+}
+
+fn split_ideographs(w: Vec<G>) -> Vec<Vec<G>> {
+    if !w
+        .iter()
+        .any(|g| g.image.is_none() && g.text.chars().any(ideographic))
+    {
+        return vec![w];
+    }
+    let mut out: Vec<Vec<G>> = Vec::new();
+    let mut run: Vec<G> = Vec::new();
+    for g in w {
+        if g.image.is_none() && g.text.chars().next().is_some_and(ideographic) {
+            if !run.is_empty() {
+                out.push(std::mem::take(&mut run));
+            }
+            out.push(vec![g]);
+        } else {
+            run.push(g);
+        }
+    }
+    if !run.is_empty() {
+        out.push(run);
+    }
+    out
+}
+
+/// Right-to-left scripts (Hebrew, Arabic, Syriac, Thaana, N'Ko and their
+/// presentation forms).
+fn rtl(c: char) -> bool {
+    matches!(c as u32,
+        0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
+}
+
+/// A word's direction, by its first strong character: `Some(true)` right
+/// to left, `Some(false)` left to right, `None` neither (digits,
+/// punctuation).
+fn direction(w: &[G]) -> Option<bool> {
+    w.iter()
+        .filter(|g| g.image.is_none())
+        .flat_map(|g| g.text.chars())
+        .find(|c| c.is_alphabetic())
+        .map(rtl)
+}
+
+/// A line's words in reading order: glyphs are painted in visual order,
+/// left to right, so a run of right-to-left words (with the digits and
+/// punctuation between them) is reversed, and so are each such word's
+/// glyphs (a glyph's own text, a ligature's, is already in logical
+/// order). The glue flags follow the gaps they stood for.
+fn logical_order(cur: &mut [(Vec<G>, bool)]) {
+    let dirs: Vec<Option<bool>> = cur.iter().map(|(w, _)| direction(w)).collect();
+    if !dirs.contains(&Some(true)) {
+        return;
+    }
+    let mut i = 0;
+    while i < cur.len() {
+        if dirs[i] != Some(true) {
+            i += 1;
+            continue;
+        }
+        // The run: from this right-to-left word to the last one before a
+        // left-to-right word.
+        let mut end = i;
+        let mut j = i + 1;
+        while j < cur.len() && dirs[j] != Some(false) {
+            if dirs[j] == Some(true) {
+                end = j;
+            }
+            j += 1;
+        }
+        // glued[k] is the gap before word k; reversed, the gap before the
+        // new k-th word is the one after it before.
+        let first_glue = cur[i].1;
+        let glues: Vec<bool> = cur[i..=end].iter().map(|(_, g)| *g).collect();
+        cur[i..=end].reverse();
+        let n = end - i + 1;
+        for k in 0..n {
+            cur[i + k].1 = if k == 0 { first_glue } else { glues[n - k] };
+        }
+        for (k, (w, _)) in cur[i..=end].iter_mut().enumerate() {
+            if dirs[end - k] == Some(true) {
+                w.reverse();
+            }
+        }
+        i = end + 1;
     }
 }
 
@@ -612,12 +732,11 @@ fn line_text(l: &Line) -> String {
 
 /// Extract the words of a compile, in reading order.
 pub fn extract(cap: &Capture, metrics: &HashMap<String, FontMetrics>, root: &Path) -> Doc {
-    let mut doc = Doc::default();
     let mut hashes = HashMap::new();
-    let mut pages: Vec<Vec<Line>> = Vec::with_capacity(cap.pages.len());
-    for (pi, p) in cap.pages.iter().enumerate() {
+    let mut unmeasured = 0;
+    let mut glyph_pages = Vec::with_capacity(cap.pages.len());
+    for p in &cap.pages {
         let h = p.pdf_box[3];
-        doc.heights.push(h);
         let mut ctx = Ctx {
             cap,
             metrics,
@@ -629,8 +748,36 @@ pub fn extract(cap: &Capture, metrics: &HashMap<String, FontMetrics>, root: &Pat
         let mut gs = Vec::new();
         let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         ctx.walk(p, &identity, &mut gs, 0);
-        doc.unmeasured += ctx.unmeasured;
-        pages.push(lines_of(&attach_accents(gs), pi as u32));
+        unmeasured += ctx.unmeasured;
+        glyph_pages.push(GlyphPage {
+            height: h,
+            number: p.counts[0],
+            glyphs: gs,
+        });
+    }
+    let mut doc = finish(glyph_pages);
+    doc.unmeasured = unmeasured;
+    doc
+}
+
+/// One page's glyphs in painting order, its box height and its number
+/// (`\count0`, for telling a page number from text).
+pub(super) struct GlyphPage {
+    pub height: f64,
+    pub number: i32,
+    pub glyphs: Vec<G>,
+}
+
+/// The words of pages of glyphs: lines, words, furniture left out,
+/// hyphenated words joined.
+pub(super) fn finish(glyph_pages: Vec<GlyphPage>) -> Doc {
+    let mut doc = Doc::default();
+    let mut numbers = Vec::with_capacity(glyph_pages.len());
+    let mut pages: Vec<Vec<Line>> = Vec::with_capacity(glyph_pages.len());
+    for (pi, gp) in glyph_pages.into_iter().enumerate() {
+        doc.heights.push(gp.height);
+        numbers.push(gp.number);
+        pages.push(lines_of(&attach_accents(gp.glyphs), pi as u32));
     }
     // Furniture: a page's first line if topmost, its last if lowest.
     // A line's text with its numbers (tokens without letters) as '#', so
@@ -737,7 +884,7 @@ pub fn extract(cap: &Capture, metrics: &HashMap<String, FontMetrics>, root: &Pat
         // repeats a passage may put the same line at a page's foot twice).
         let count = seen.get(&(n.as_str(), *y)).map(HashSet::len).unwrap_or(0);
         let repeated = count >= 2 && (n.contains('#') || count * 10 >= pages.len() * 3);
-        let num = cap.pages[*pi].counts[0];
+        let num = numbers[*pi];
         let numbers = [num.to_string(), roman(num, false), roman(num, true)];
         let line = &pages[*pi][*li];
         let has_number = line.words.iter().any(|w| {
@@ -874,6 +1021,54 @@ mod tests {
             .iter()
             .map(|l| l.words.iter().map(|w| w.text.clone()).collect())
             .collect()
+    }
+
+    /// Glyphs side by side on one baseline, a space where `text` has one.
+    fn run(text: &str) -> Vec<G> {
+        let mut x = 10.0;
+        let mut out = Vec::new();
+        for c in text.chars() {
+            if c == ' ' {
+                x += 4.0;
+                continue;
+            }
+            out.push(g(&c.to_string(), x, x + 5.0, 100.0));
+            x += 5.0;
+        }
+        out
+    }
+
+    #[test]
+    fn ideographs_are_words_of_their_own() {
+        let lines = lines_of(&run("吾輩は猫である。ABC 名"), 0);
+        assert_eq!(
+            texts(&lines),
+            vec![vec![
+                "吾", "輩", "は", "猫", "で", "あ", "る", "。", "ABC", "名"
+            ]]
+        );
+        let glued: Vec<bool> = lines[0].words.iter().map(|w| w.glued).collect();
+        assert_eq!(
+            glued,
+            [false, true, true, true, true, true, true, true, true, false]
+        );
+        assert_eq!(
+            join(&lines[0].words.iter().collect::<Vec<_>>()),
+            "吾輩は猫である。ABC 名"
+        );
+    }
+
+    #[test]
+    fn right_to_left_runs_read_in_logical_order() {
+        // Painted left to right: "The" then, visually, the Hebrew words
+        // "שלום עולם" reversed ("םלוע םולש"), a number, then "end".
+        let lines = lines_of(&run("The םלוע 42 םולש end"), 0);
+        assert_eq!(
+            texts(&lines),
+            vec![vec!["The", "שלום", "42", "עולם", "end"]]
+        );
+        let lines = lines_of(&run("abc"), 0);
+        assert_eq!(texts(&lines), vec![vec!["abc"]]);
     }
 
     #[test]

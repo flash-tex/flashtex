@@ -123,6 +123,10 @@ What is compared, and what is not:
   read by their glyph names. Hyphenated words are joined across lines,
   columns and pages, so a word hyphenated in one version and not the other
   is no change.
+- Chinese and Japanese, written without spaces, are compared character by
+  character, so one changed character is one change, not its line.
+  Right-to-left text (Hebrew, Arabic) is compared, and reported, in
+  reading order.
 - Running heads, feet and page numbers are recognised (a line at the top
   or bottom of the page set apart from the text that recurs or holds the
   page's number) and left out, so they never count as changes.
@@ -134,6 +138,28 @@ What is compared, and what is not:
   word), positions (a paragraph moved by a page is the same), vector
   graphics (TikZ drawings are compared by their text only), and
   annotations.
+
+**Unicode mode** (XeLaTeX documents: fontspec, unicode-math, polyglossia,
+xeCJK) is compared too, but the words are read differently: the engine's
+export there sends no display list, so `diff` reads them from the PDF
+itself, its pages' text operators, each glyph's text from its font's
+`/ToUnicode` map (a ligature's several letters; Arabic contextual forms as
+their letters) and its width from the font's `/W`. So in Unicode mode:
+
+- a glyph the PDF gives no Unicode text for is compared by its font and
+  glyph id (`⟨Font:123⟩`), and `diff` says how many there were;
+- an included image is named by its size (`an image 85×85 pt`), not its
+  file; an included PDF or drawing with no text is one image, and the text
+  of one with text is compared as text;
+- page numbers are told apart by the PDF's page labels (hyperref writes
+  them), else by position;
+- refused, with a message and exit 2: vertical writing (an `Identity-V`
+  font) and fonts with any encoding but `Identity-H`, which XeTeX does not
+  write but other producers may; Unicode is never guessed.
+
+Text TeX could not typeset (a missing font is a TeX error, its text left
+out of the PDF) is not there to compare; the TeX-errors warning on stderr
+says so.
 
 `--git REV` compares REV against the working tree. REV is anything
 `git rev-parse` reads (`HEAD`, `HEAD~3`, `v1.0`, a branch, a commit); it is

@@ -50,6 +50,11 @@ pub struct Pdf {
 }
 
 impl Pdf {
+    /// The parsed file.
+    pub fn file(&self) -> &PdfFile {
+        &self.file
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Pdf, String> {
         if !bytes.starts_with(b"%PDF-") {
             return Err("not a PDF".into());

@@ -18,6 +18,10 @@
 //!   compile's display list (display-list-v3 §4–5) and the PDF's widths:
 //!   re-wrapping, re-hyphenation, a move to another page, page numbers
 //!   and running heads are no change.
+//! - `pdftext`: in Unicode mode, whose export sends no display list (XeTeX
+//!   writes the PDF), the glyphs are read from the PDF's own content
+//!   streams, their text from the fonts' `/ToUnicode` maps and widths from
+//!   `/W`; from there on as in Classic mode.
 //! - `align`: which words are the same (a patience diff anchored on words,
 //!   never on numbers that renumbering moves; Myers' between anchors),
 //!   positions ignored.
@@ -47,6 +51,7 @@ mod align;
 mod git;
 mod glyphs;
 mod pdfdoc;
+mod pdftext;
 mod words;
 
 pub use words::Capture;
@@ -165,16 +170,19 @@ fn typeset(target: &Path, o: &DiffOpts, label: &str) -> Result<Version, String> 
     };
     let p = progress::Progress::new(progress::Mode::Off);
     let mut s = Session::open(&opts, false, &p).map_err(|e| format!("{label}: {e}"))?;
+    // Unicode mode's export is a run of XeTeX's own that sends no display
+    // list: its words are read from the PDF it writes (`pdftext`).
+    let from_pdf = s.mode.mode == crate::mode::Mode::Unicode;
     let mut cap = Capture::default();
     let req = s.request(o.tools, false);
-    let first =
-        compile(&mut s.client, &req, &p, Some(&mut cap)).map_err(|e| format!("{label}: {e}"))?;
+    let first = compile(&mut s.client, &req, &p, (!from_pdf).then_some(&mut cap))
+        .map_err(|e| format!("{label}: {e}"))?;
     let errors = first.diags.iter().filter(|d| crate::is_error(d)).count();
     cap.pages.clear();
     cap.forms.clear();
     let req = s.request(false, true);
-    let export =
-        compile(&mut s.client, &req, &p, Some(&mut cap)).map_err(|e| format!("{label}: {e}"))?;
+    let export = compile(&mut s.client, &req, &p, (!from_pdf).then_some(&mut cap))
+        .map_err(|e| format!("{label}: {e}"))?;
     let wrote = matches!(export.status.as_str(), "ok" | "error");
     let pdf_path = export.pdf.filter(|f| wrote && f.is_file()).ok_or_else(|| {
         let first_error = first
@@ -192,7 +200,16 @@ fn typeset(target: &Path, o: &DiffOpts, label: &str) -> Result<Version, String> 
     let pdf_bytes = std::fs::read(&pdf_path).map_err(|e| format!("{}: {e}", pdf_path.display()))?;
     let ms = t0.elapsed().as_millis();
     let pdf = Pdf::parse(&pdf_bytes).map_err(|e| format!("{label}: reading its PDF: {e}"))?;
-    let doc = words::extract(&cap, &pdf.fonts, &s.project.root);
+    let doc = if from_pdf {
+        let read = pdftext::read(pdf.file(), &pdf.pages)
+            .map_err(|e| format!("{label}: its PDF cannot be compared: {e}"))?;
+        let mut doc = words::finish(read.pages);
+        doc.unmeasured = read.unmeasured;
+        doc.unmapped = read.unmapped;
+        doc
+    } else {
+        words::extract(&cap, &pdf.fonts, &s.project.root)
+    };
     if doc.heights.len() != pdf.pages.len() {
         return Err(format!(
             "{label}: the display list has {} pages, the PDF {}",
@@ -884,6 +901,12 @@ fn diff(o: &DiffOpts) -> Result<bool, String> {
             eprintln!(
                 "flashtex: warning: {label}: {} glyph(s) of fonts without widths; word breaks there are estimated",
                 v.doc.unmeasured
+            );
+        }
+        if v.doc.unmapped > 0 {
+            eprintln!(
+                "flashtex: warning: {label}: {} glyph(s) with no Unicode text in the PDF are compared by font and glyph id",
+                v.doc.unmapped
             );
         }
     }
