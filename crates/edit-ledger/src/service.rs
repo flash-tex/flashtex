@@ -71,6 +71,8 @@ enum Operation {
         expected_revision: u64,
         expected_sha256: String,
         text: String,
+        #[serde(default)]
+        revision: Option<u64>,
     },
     Confirm {
         receipt: AppliedReceipt,
@@ -131,9 +133,11 @@ fn execute(store: &mut Store, operation: Operation) -> Result<Value> {
             expected_revision,
             expected_sha256,
             text,
-        } => Ok(
-            json!({"document": store.replace_document(expected_revision, &expected_sha256, text)?}),
-        ),
+            revision,
+        } => {
+            store.replace_document_at(expected_revision, &expected_sha256, text, revision)?;
+            Ok(json!({"document": store.document()?}))
+        }
         Operation::Confirm { receipt } => {
             store.confirm(&receipt)?;
             Ok(json!({"confirmed": receipt}))

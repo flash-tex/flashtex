@@ -152,6 +152,108 @@ final class BridgeRecoveryTests: XCTestCase {
         model.detachBridge()
     }
 
+    /// main.tex and chapter.tex open, main.tex in front.
+    private func openTwoFiles(in store: URL) async throws -> ShellModel {
+        let mainURL = store.appendingPathComponent("main.tex")
+        try "Main.\n\\input{chapter}\n".write(to: mainURL, atomically: true, encoding: .utf8)
+        try "Hello FlashTeX.\n".write(to: store.appendingPathComponent("chapter.tex"), atomically: true, encoding: .utf8)
+        let model = ShellModel()
+        model.autoCompile = false
+        model.files.policy = .disabled(reason: "test: no helper binary")
+        XCTAssertEqual(model.openTex(at: mainURL), .opened)
+        let opened = await model.project.openDocument("chapter.tex")
+        XCTAssertEqual(opened, .opened(path: "chapter.tex"))
+        model.project.switchDocument(to: "main.tex")
+        return model
+    }
+
+    /// #2782: revisions count the edits of every tab. An edit in a second tab,
+    /// then one in the ledger's file, used to stop the store as diverged and
+    /// disable capture insertion until a reattach; the pin stays, too.
+    func testEditsInAnotherTabKeepTheLedgerAndThePin() async throws {
+        let store = try BridgeClientTests.tempStore()
+        let model = try await openTwoFiles(in: store)
+        let proposal = try await stage(model, store: store) // pinned in main.tex at byte 5
+        let bridge = try XCTUnwrap(model.bridge)
+        let attachedAt = model.editorRevision
+        model.project.switchDocument(to: "chapter.tex")
+        for text in ["Hello, FlashTeX.\n", "Hello, my FlashTeX.\n", "Hello, my dear FlashTeX.\n"] { model.updateActiveText(text) }
+        XCTAssertEqual(bridge.durable?.revision, attachedAt, "chapter.tex is not the ledger's file")
+        model.project.switchDocument(to: "main.tex")
+        model.updateActiveText("Main.\n\\input{chapter}\nMore.\n")
+        XCTAssertEqual(model.editorRevision, attachedAt + 4)
+        XCTAssertNil(bridge.ledgerError)
+        XCTAssertEqual(bridge.durable?.revision, model.editorRevision)
+        let onDisk = try await bridge.ledger!.status()
+        XCTAssertEqual(onDisk.document?.text, model.activeText)
+        XCTAssertEqual(onDisk.document?.revision, model.editorRevision)
+        XCTAssertEqual(model.bridgeDestination?.valid, true)
+
+        // More typing in the other tab, and straight back to approve: nothing typed in main.tex since.
+        model.project.switchDocument(to: "chapter.tex")
+        model.updateActiveText("Hello.\n")
+        model.project.switchDocument(to: "main.tex")
+        let outcome = await model.approveBridgeProposal(proposal, latex: proposal.latex)
+        XCTAssertEqual(outcome, .inserted(byteOffset: 5), model.captureNote ?? "")
+        let pending = try XCTUnwrap(model.pendingEdit)
+        XCTAssertEqual(pending.path, "main.tex")
+        let after = "Main.\\fakecapture{fixture-capture-1}\n\\input{chapter}\nMore.\n"
+        model.editApplied(pending, newText: after)
+        XCTAssertEqual(model.activeText, after)
+        try await T.waitUntil { model.bridgeCaptures.last?.state == .confirmed }
+        XCTAssertNil(bridge.ledgerError)
+        model.detachBridge()
+    }
+
+    /// #2782: a capture can go into either tab of one attach, and attaching on
+    /// a member no longer takes the entry's store (nor fails on it).
+    func testAnInsertionInAnotherTabMovesTheLedgerToIt() async throws {
+        let store = try BridgeClientTests.tempStore()
+        let model = try await openTwoFiles(in: store)
+        let attached = await attach(model, store: store)
+        XCTAssertTrue(attached, model.captureNote ?? model.bridgeStatus)
+        let bridge = try XCTUnwrap(model.bridge)
+        XCTAssertEqual(bridge.ledgerPath, "main.tex")
+        model.updateActiveText("Main.\n\\input{chapter}\n% x\n")
+
+        model.project.switchDocument(to: "chapter.tex")
+        model.caretUTF16 = 5
+        model.pinAnchorAtCaret()
+        try await T.waitUntil { model.bridgeDestination != nil }
+        XCTAssertEqual(model.bridgeDestination?.path, "chapter.tex", model.captureNote ?? "")
+        let received = await model.submitCapture(image: try BridgeClientTests.fixtureCapture().image, captureId: "fixture-capture-1", instructions: "t")
+        XCTAssertNotNil(received, model.captureNote ?? "")
+        let converted = await model.convertCapture(captureId: "fixture-capture-1")
+        let proposal = try XCTUnwrap(converted, model.captureNote ?? "")
+        let outcome = await model.approveBridgeProposal(proposal, latex: proposal.latex)
+        XCTAssertEqual(outcome, .inserted(byteOffset: 5), model.captureNote ?? "")
+        XCTAssertEqual(bridge.ledgerPath, "chapter.tex")
+        let pending = try XCTUnwrap(model.pendingEdit)
+        let after = "Hello\\fakecapture{fixture-capture-1} FlashTeX.\n"
+        model.editApplied(pending, newText: after)
+        XCTAssertEqual(model.activeText, after)
+        try await T.waitUntil { model.bridgeCaptures.last?.state == .confirmed && !bridge.hasUnsettledInsertion }
+
+        // Back to main.tex: its own store, brought up to the buffer.
+        model.project.switchDocument(to: "main.tex")
+        let followed = await model.bridgeFollowActiveDocument()
+        XCTAssertTrue(followed, model.captureNote ?? "")
+        XCTAssertEqual(bridge.ledgerPath, "main.tex")
+        XCTAssertNil(bridge.ledgerError)
+        XCTAssertEqual(bridge.durable?.text, "Main.\n\\input{chapter}\n% x\n")
+        XCTAssertEqual(bridge.durable?.revision, model.editorRevision)
+        model.detachBridge()
+
+        // Attached while chapter.tex is in front: its own store again, not main.tex's.
+        model.project.switchDocument(to: "chapter.tex")
+        let again = await attach(model, store: store)
+        XCTAssertTrue(again, model.captureNote ?? model.bridgeStatus)
+        XCTAssertEqual(model.bridge?.ledgerPath, "chapter.tex")
+        XCTAssertEqual(model.bridge?.ledgerUsable, true, model.bridge?.ledgerStatus ?? "")
+        XCTAssertEqual(model.bridge?.durable?.text, after)
+        model.detachBridge()
+    }
+
     func testExportFailureWithholdsReceiptWhileTheDurableCommitStands() async throws {
         let store = try BridgeClientTests.tempStore()
         let model = ShellModel()
