@@ -67,7 +67,7 @@ cargo clippy --manifest-path crates/edit-ledger/Cargo.toml --all-targets --offli
 cargo build --manifest-path crates/edit-ledger/Cargo.toml --release --offline
 ```
 
-Validation: 55 library tests and nine integration tests pass on Linux, plus an
+Validation: 59 library tests and nine integration tests pass on Linux, plus an
 explicit opt-in release benchmark. See [measured costs](benchmarks/README.md) for
 5/50/500 KB persistent-disk results and exact restart checks. They
 exercise UTF-8 interiors and bad ranges, all snapshot guards, persisted replay,
@@ -230,7 +230,7 @@ the helper; startup errors arrive as service error replies. Request operations:
 | `initialize` | `document: {project_id,path,revision,text,source_sha256}` | `document` |
 | `status` | none | `document`, `pending_receipts` |
 | `apply` | `edit: PreparedEdit` | durable `receipt`, current `document` |
-| `replace_document` | `expected_revision`, `expected_sha256`, `text` | `document` |
+| `replace_document` | `expected_revision`, `expected_sha256`, `text`, optional `revision` (the document's new revision, past the expected one; the next one by default) | `document` |
 | `confirm` | `receipt: {capture_id,edit_id,new_revision}` | `confirmed` |
 | `recovery_export` | none | `snapshot_token`, `current_document`, `pending_receipts` |
 | `recovery_import` | `recovery: {snapshot_token,observations}` | `actions`, fresh `recovery` export |

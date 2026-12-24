@@ -236,17 +236,21 @@ class Store:
             hang_once(self.root, "apply-after:" + edit["edit_id"])
         return receipt
 
-    def replace_document(self, expected_revision, expected_sha256, text):
+    def replace_document(self, expected_revision, expected_sha256, text, revision=None):
         self.ready()
         if self.state is None:
             raise Err("document_missing", "initialize source first")
         doc = self.state["document"]
         if doc["revision"] != expected_revision or doc["source_sha256"] != expected_sha256:
             raise Err("document_conflict", "ordinary edit snapshot is stale")
+        if revision is None:
+            revision = expected_revision + 1
+        if revision <= expected_revision:
+            raise Err("document_conflict", "an edit must advance the document's revision")
         if "%ledger-crash-once" in text:
             crash_once(self.root, "replace:" + sha(text))
         state = json.loads(json.dumps(self.state))
-        state["document"] = {"project_id": doc["project_id"], "path": doc["path"], "revision": expected_revision + 1,
+        state["document"] = {"project_id": doc["project_id"], "path": doc["path"], "revision": revision,
                              "text": text, "source_sha256": sha(text)}
         self.commit(state)
         return state["document"]
@@ -322,7 +326,8 @@ def main():
                 receipt = store.apply(req["edit"])
                 payload = {"receipt": receipt, "document": store.document()}
             elif op == "replace_document":
-                payload = {"document": store.replace_document(req["expected_revision"], req["expected_sha256"], req["text"])}
+                payload = {"document": store.replace_document(req["expected_revision"], req["expected_sha256"], req["text"],
+                                                                req.get("revision"))}
             elif op == "confirm":
                 store.confirm(req["receipt"])
                 payload = {"confirmed": req["receipt"]}

@@ -103,6 +103,8 @@ final class BridgeSession {
         var statusTimeout: TimeInterval
     }
     private var documentContext: DocumentContext?
+    /// The shell's source of one of the project's files, whichever is in front.
+    var sourceOf: ((String) -> (text: String, revision: Int))?
     private(set) var destination: TransferV1.Anchor?
     private(set) var captures: [Capture] = []
     private(set) var log: [String] = []
@@ -132,6 +134,16 @@ final class BridgeSession {
     /// the helper until `resolveReconciliation` confirms them explicitly.
     private(set) var needsReconciliation: [String: String] = [:]
     var ledgerUsable: Bool { ledger?.isRunning == true && ledgerError == nil }
+    /// The file the edit ledger holds: one at a time (`openLedger`).
+    var ledgerPath: String? { durable?.path ?? ledgerFile }
+    private var ledgerFile: String?
+    /// `openLedger` found its store to be another file's, so it holds none.
+    private(set) var ledgerHoldsAnotherFile = false
+    /// The ledger's file has an insertion whose receipt is owed or in flight,
+    /// so the ledger stays on it.
+    var hasUnsettledInsertion: Bool {
+        pendingTransaction != nil || expectedApplication != nil || expectedAdoption != nil || transactions.values.contains { !$0.confirmed }
+    }
     private var ledgerLaunch: (executable: URL, arguments: [String], store: URL)?
 
     init(executable: URL, arguments: [String] = [], storeDirectory: URL, provider: ConversionProvider = .none, environment: [String: String]? = nil,
@@ -493,7 +505,10 @@ final class BridgeSession {
         ledgerError = nil
         transactions = [:]
         durable = nil
+        if ledgerLaunch?.store != store { needsReconciliation = [:] } // another file's
         ledgerLaunch = (executable, arguments, store)
+        ledgerFile = path
+        ledgerHoldsAnotherFile = false
         do {
             try FileManager.default.createDirectory(at: store.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
@@ -513,6 +528,7 @@ final class BridgeSession {
                 return .fresh(revision: doc.revision)
             }
             guard existing.projectId == projectId, existing.path == path else {
+                ledgerHoldsAnotherFile = true
                 ledgerError = "edit ledger store holds \(existing.projectId)/\(existing.path), not \(projectId)/\(path)"
                 ledgerStatus = ledgerError!
                 onChange()
@@ -644,11 +660,51 @@ final class BridgeSession {
                                          as: TransferV1.Empty.self)
             shadow[path] = (revision, text)
             openPaths.insert(path)
-            documentContext?.path = path
+            // (a relaunch reopens the ledger's file, when there is one)
+            if let context = documentContext, context.path != path, durable == nil || durable?.path == path {
+                documentContext = .init(path: path, currentSource: sourceOf.map { source in { source(path) } } ?? context.currentSource,
+                                        statusTimeout: context.statusTimeout)
+            }
             let relaunched = relaunchCount[.bridge].map { $0 > 0 ? " · relaunched \($0)×" : "" } ?? ""
             status = "attached: \(client.executable.lastPathComponent)\(relaunched) · \(path) open at revision \(revision)"
             onChange()
         } catch { throw fail("document_open", error) }
+    }
+
+    /// Brings the bridge's copy of `path` to the editor's, before a pin or a
+    /// prepared insertion there: both are refused at any other revision, and
+    /// the editor's revision counts the edits of every file of the project
+    /// (#2782). A file the bridge does not hold, or holds with another text,
+    /// is opened. One that only lags in revision is moved on by an edit that
+    /// changes nothing, which keeps the pins in it (`document_open` drops them).
+    func follow(path: String, text: String, revision: Int) async throws {
+        guard running else { return }
+        guard openPaths.contains(path), let held = shadow[path], held.text == text else {
+            return try await open(path: path, revision: revision, text: text)
+        }
+        guard held.revision < revision else { return }
+        // Not where it would touch the pin: an insertion exactly at one drops it.
+        var at = 0
+        if let d = destination, d.path == path, d.valid, d.startByte == 0 {
+            at = text.utf8.count
+            if d.endByte >= at { return try await open(path: path, revision: revision, text: text) }
+        }
+        let edit = TransferV1.DocumentEdit(projectId: projectId, path: path, baseRevision: held.revision, revision: revision,
+                                           startByte: at, endByte: at, replacement: "")
+        shadow[path] = (revision, text)
+        followDestination(path: path, region: .init(startByte: at, oldEndByte: at, newEndByte: at, replacement: ""), revision: revision)
+        if let tx = pendingTransaction, tx.edit.path == path { deferredEdits.append(edit) } else { sendEdit(edit) }
+        onChange()
+    }
+
+    /// The same for the durable store, when it holds `path`: an insertion is
+    /// committed only at the store's own revision. (The request goes down the
+    /// pipe before any later one, so nothing waits for its answer here.)
+    func followLedger(path: String, text: String, revision: Int) {
+        guard ledgerUsable, let l = ledger, let doc = durable, doc.path == path, doc.revision < revision,
+              pendingTransaction == nil, expectedApplication == nil, expectedAdoption == nil,
+              doc.text == text || !hasUnsettledInsertion else { return }
+        persist(l, from: doc, text: text, revision: revision)
     }
 
     /// Ordinary typing/undo: persisted through the helper (`replace_document`,
@@ -661,7 +717,11 @@ final class BridgeSession {
     func edited(path: String, oldText: String, newText: String, base: Int, revision: Int) {
         guard !detached else { return }
         let region = SourceMapping.changedRegion(from: oldText, to: newText)
-        let edit = TransferV1.DocumentEdit(projectId: projectId, path: path, baseRevision: base, revision: revision,
+        // The bridge's own revision of this file: edits to the project's other
+        // files moved the editor's past it (#2782).
+        var bridgeBase = base
+        if let held = shadow[path], held.revision < base, held.text == oldText { bridgeBase = held.revision }
+        let edit = TransferV1.DocumentEdit(projectId: projectId, path: path, baseRevision: bridgeBase, revision: revision,
                                            startByte: region.startByte, endByte: region.oldEndByte, replacement: region.replacement)
         shadow[path] = (revision, newText)
         followDestination(path: path, region: region, revision: revision)
@@ -669,25 +729,9 @@ final class BridgeSession {
             if consumeAdoption(newText) {
                 // The store already holds this text; only its revision number must catch up.
                 Task { [weak self] in try? await self?.alignStore(to: revision) }
-            } else if doc.revision == base, doc.text == oldText {
-                durable = .init(projectId: projectId, path: path, revision: revision, text: newText)
-                l.send({ EditLedgerV1.ReplaceRequest(id: $0, expectedRevision: base, expectedSha256: doc.sourceSha256, text: newText) },
-                       as: EditLedgerV1.DocumentReply.self) { [weak self] result in
-                    guard let self, self.ledger === l else { return } // a replaced helper's late reply is not ours
-                    if case .failure(let f) = result {
-                        if f.isTransient {
-                            // The helper did not answer (exited mid-request): the relaunch reopens the
-                            // store and realigns it with the buffer; nothing is concluded here.
-                            self.ledgerStatus = "edit ledger did not acknowledge replace_document (\(f.text)); realigning after relaunch"
-                            self.note(self.ledgerStatus)
-                        } else {
-                            self.ledgerError = "durable document diverged from the editor (\(f.text)); reattach to reconcile"
-                            self.ledgerStatus = self.ledgerError!
-                            self.note(self.ledgerStatus)
-                        }
-                        self.onChange()
-                    }
-                }
+            } else if doc.revision <= base, doc.text == oldText {
+                // Behind `base` when files other than this one were edited since: the text is what counts.
+                persist(l, from: doc, text: newText, revision: revision)
             } else {
                 ledgerError = "durable document diverged from the editor (store at revision \(doc.revision), edit based on \(base)); reattach to reconcile"
                 ledgerStatus = ledgerError!
@@ -702,6 +746,29 @@ final class BridgeSession {
             return
         }
         sendEdit(edit)
+    }
+
+    /// The editor's `text` at `revision`, past `doc`, made durable.
+    private func persist(_ l: EditLedgerClient, from doc: EditLedgerV1.Document, text: String, revision: Int) {
+        durable = .init(projectId: doc.projectId, path: doc.path, revision: revision, text: text)
+        l.send({ EditLedgerV1.ReplaceRequest(id: $0, expectedRevision: doc.revision, expectedSha256: doc.sourceSha256, text: text,
+                                             revision: revision == doc.revision + 1 ? nil : revision) },
+               as: EditLedgerV1.DocumentReply.self) { [weak self] result in
+            guard let self, self.ledger === l else { return } // a replaced helper's late reply is not ours
+            if case .failure(let f) = result {
+                if f.isTransient {
+                    // The helper did not answer (exited mid-request): the relaunch reopens the
+                    // store and realigns it with the buffer; nothing is concluded here.
+                    self.ledgerStatus = "edit ledger did not acknowledge replace_document (\(f.text)); realigning after relaunch"
+                    self.note(self.ledgerStatus)
+                } else {
+                    self.ledgerError = "durable document diverged from the editor (\(f.text)); reattach to reconcile"
+                    self.ledgerStatus = self.ledgerError!
+                    self.note(self.ledgerStatus)
+                }
+                self.onChange()
+            }
+        }
     }
 
     private func sendEdit(_ edit: TransferV1.DocumentEdit) {
