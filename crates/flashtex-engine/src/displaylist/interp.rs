@@ -3752,7 +3752,7 @@ mod tests {
             items(s)
                 .into_iter()
                 .filter_map(|i| match i {
-                    Item::LineState(p) => Some(p),
+                    Item::LineState(p) => Some(*p),
                     _ => None,
                 })
                 .collect()

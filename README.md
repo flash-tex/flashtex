@@ -173,7 +173,7 @@ identical to xelatex's, by the M3 export gate's check (`tools/xetex-pdfparity/co
 
 The factors are against latexmk -xelatex. These times too are from before 2026-12-24, when Unicode
 mode's build also became plain passes: the 500-page book above went from 17.7 s to 10.2 s on that
-Linux machine, and the peak memory from 1,403 to 445 MB.
+Linux machine, and the peak memory from 1,403 MB to about 290 MB.
 
 ### Opening a document, and memory
 
