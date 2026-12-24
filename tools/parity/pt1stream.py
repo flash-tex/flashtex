@@ -367,10 +367,9 @@ class LogPipe:
     its write end `wfd`, which the engine must inherit under that number
     (`run_engine(pass_fds=(pipe.wfd,))`). It was a FIFO: on hosted Macs,
     18 runs in 29 lost whole 4,096-byte blocks of a log, pdfTeX's as often
-    as the engine's, and P-T1 failed for it. Side by side on three of them,
-    six rounds each of the 91 fixtures, the FIFO failed 8 documents and this
-    pipe none. Why the FIFO loses them is not known; no other process was
-    seen with it open.
+    as the engine's, and P-T1 failed for it. Side by side, two
+    rounds each of the 91 fixtures on three of them, the FIFO failed 8 of
+    546 documents and this pipe none. Why a FIFO loses them is not known.
 
     The harness holds a write end of its own until the engine has exited
     (`__exit__`), so the reader sees the end of the log only then, whether
