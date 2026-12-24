@@ -91,8 +91,9 @@ they can be hidden, listed or removed like any reviewer's comments:
 - **yellow highlight**: an added or changed word; a changed one's note says
   what it was (`Was: …`);
 - **red caret**: something removed, the removed text in its note;
-- **blue highlight**: a number that changed only because others moved (an
-  equation, section, figure or page number shifted by an insertion);
+- **blue highlight**: a number that looks renumbered, not edited (an
+  equation, section, figure, citation or page number, as an insertion
+  shifts them);
 - **orange frame**: a figure added or changed (`Figure changed: a.png →
   b.png`), with a caret where one was removed.
 
@@ -139,7 +140,9 @@ What is compared, and what is not:
 never read as an option, so `--git --output=x` is an error. The revision's
 files are copied out with `git cat-file` into a private temporary directory
 and built there: the repository, its index, its working tree and its
-stashes are never touched, and nothing is written to `.git`. The target
+stashes are never touched, and nothing is written to `.git`. They are the
+files as Git stores them: submodules are left out, and a file kept in Git
+LFS is only its pointer. The target
 (default: the current directory) is resolved in the working tree and the
 same path is used in REV; a target missing in REV, a directory that is not
 in a Git repository, or an unknown revision is an error (exit 2).

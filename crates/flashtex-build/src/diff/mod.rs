@@ -54,7 +54,7 @@ pub use words::Capture;
 use crate::{compile, progress, Opts, Project, Session, WorkDir};
 use flashtex_display_list::json::{write_str, Json};
 use pdfdoc::{Mark, Pdf, Style};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -331,7 +331,8 @@ fn shift(old: &[&Word], new: &[&Word]) -> Option<i64> {
 }
 
 /// The words `new.words[lo..hi]` stand as a reference's number does: in
-/// brackets or parentheses, or after a word such as "Section" or "Fig.".
+/// brackets or parentheses (`[3, 12]`, `(4)`, not a function's argument,
+/// `f(4)`), or after a word such as "Section" or "Fig.".
 fn reference_like(new: &Doc, lo: usize, hi: usize) -> bool {
     const WORDS: [&str; 34] = [
         "section",
@@ -369,18 +370,31 @@ fn reference_like(new: &Doc, lo: usize, hi: usize) -> bool {
         "step",
         "item",
     ];
-    let before = lo.checked_sub(1).and_then(|i| new.words.get(i));
-    let after = new.words.get(hi);
-    let opens = before.is_some_and(|w| {
-        w.text == "("
-            || w.text == "["
-            || (w.text == "," && after.is_some_and(|a| a.text == "]" || a.text == ","))
+    let named = |i: Option<usize>| {
+        i.and_then(|i| new.words.get(i)).is_some_and(|w| {
+            let t = w.text.trim_end_matches(['.', '~', '\u{a0}']).to_lowercase();
+            WORDS.contains(&t.as_str())
+        })
+    };
+    // Back over a list's other numbers to its bracket.
+    let mut open = lo.checked_sub(1);
+    while let Some(i) = open.filter(|&i| lo - i <= 24) {
+        let t = new.words[i].text.as_str();
+        if t != "," && !t.chars().all(|c| c.is_ascii_digit()) {
+            break;
+        }
+        open = i.checked_sub(1);
+    }
+    let opens = open.is_some_and(|i| {
+        let w = &new.words[i];
+        // Glued to the word before it, it is that word's argument.
+        (w.text == "(" || w.text == "[") && (!w.glued || named(i.checked_sub(1)))
     });
-    let closes = after.is_some_and(|w| w.text == ")" || w.text == "]" || w.text == ",");
-    let named = before.is_some_and(|w| {
-        let t = w.text.trim_end_matches(['.', '~', '\u{a0}']).to_lowercase();
-        WORDS.contains(&t.as_str())
-    });
+    let closes = new
+        .words
+        .get(hi)
+        .is_some_and(|w| w.text == ")" || w.text == "]" || w.text == ",");
+    let named = named(lo.checked_sub(1));
     (opens && closes) || named
 }
 
@@ -544,14 +558,15 @@ fn changes(old: &Doc, new: &Doc) -> Vec<Change> {
     // A number that changed is a renumbering where it stands as a
     // reference does (in brackets, after "Section", …), or when the same
     // shift recurs (an insertion moved three or more numbers on by one).
-    let mut shifts: HashMap<i64, usize> = HashMap::new();
-    for (_, d, _) in &numbered {
+    // One number changed alike everywhere (a year, a count) was edited.
+    let mut shifts: HashMap<i64, HashSet<String>> = HashMap::new();
+    for &(i, d, _) in &numbered {
         if let Some(d) = d {
-            *shifts.entry(*d).or_default() += 1;
+            shifts.entry(d).or_default().insert(out[i].old.clone());
         }
     }
     for (i, d, reference) in numbered {
-        let recurs = d.is_some_and(|d| shifts.get(&d).copied().unwrap_or(0) >= 3);
+        let recurs = d.is_some_and(|d| shifts.get(&d).is_some_and(|s| s.len() >= 3));
         if !reference && !recurs {
             out[i].kind = Kind::Changed;
         }
@@ -817,7 +832,6 @@ fn summary(cs: &[Change]) -> String {
 
 /// Runs the comparison; `Ok(true)` when the versions differ.
 fn diff(o: &DiffOpts) -> Result<bool, String> {
-    let t0 = Instant::now();
     let new_target = match &o.git {
         Some(_) => o.targets.first().cloned(),
         None => o.targets.get(1).cloned(),
@@ -849,7 +863,7 @@ fn diff(o: &DiffOpts) -> Result<bool, String> {
     });
     let (mut old, mut new) = (old?, new?);
     let t1 = Instant::now();
-    let known: std::collections::HashSet<String> = old
+    let known: HashSet<String> = old
         .doc
         .words
         .iter()
@@ -901,7 +915,6 @@ fn diff(o: &DiffOpts) -> Result<bool, String> {
             t1.elapsed().as_millis()
         );
     }
-    let _ = t0;
     // Exit 1 for any difference, a passage that only moved included.
     Ok(!cs.is_empty())
 }
@@ -986,6 +999,40 @@ mod tests {
             j.starts_with("{\"kind\":\"changed\",\"page\":1,\"boxes\":[{\"page\":1,\"rect\":["),
             "{j}"
         );
+    }
+
+    #[test]
+    fn an_edited_number_is_not_a_renumbering() {
+        let kinds = |old: &str, new: &str, glue: &str| -> Vec<&str> {
+            let make = |s: &str| {
+                let mut d = doc(s);
+                for i in 1..d.words.len() {
+                    d.words[i].glued = d.words[i].text == "(" && d.words[i - 1].text == glue;
+                }
+                d
+            };
+            changes(&make(old), &make(new))
+                .iter()
+                .map(|c| c.kind.name())
+                .collect()
+        };
+        // A function's argument, and a reference written without a space.
+        let (a, b) = ("so f ( 5 ) holds", "so f ( 9 ) holds");
+        assert_eq!(kinds(a, b, "f"), ["changed"]);
+        let (a, b) = ("by Eq. ( 5 ) it holds", "by Eq. ( 6 ) it holds");
+        assert_eq!(kinds(a, b, "Eq."), ["renumbered"]);
+        // A list of citations, the last one moved on.
+        let (a, b) = ("shown in [ 3 , 12 ] too", "shown in [ 3 , 13 ] too");
+        assert_eq!(kinds(a, b, ""), ["renumbered"]);
+        // The same year three times is an edit, not three numbers moved on.
+        let (a, b) = (
+            "in 2023 we saw 2023 as every 2023 should be",
+            "in 2024 we saw 2024 as every 2024 should be",
+        );
+        assert_eq!(kinds(a, b, ""), ["changed"; 3]);
+        // Three numbers moved on by one.
+        let (a, b) = ("3 one two 4 red blue 5 end", "4 one two 5 red blue 6 end");
+        assert_eq!(kinds(a, b, ""), ["renumbered"; 3]);
     }
 
     #[test]
