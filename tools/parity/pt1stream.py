@@ -453,8 +453,14 @@ class LogPipe:
     def __enter__(self):
         if os.path.lexists(self.path):
             os.remove(self.path)
-        self._rfd, self.wfd = os.pipe()  # neither is inherited unless passed on
-        os.symlink(f"/dev/fd/{self.wfd}", self.path)
+        if os.environ.get("PT1_FIFO"):
+            os.mkfifo(self.path, 0o600)
+            self._rfd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
+            self.wfd = os.open(self.path, os.O_WRONLY | os.O_NONBLOCK)
+            os.set_blocking(self._rfd, True)
+        else:
+            self._rfd, self.wfd = os.pipe()
+            os.symlink(f"/dev/fd/{self.wfd}", self.path)
         self._thread = threading.Thread(target=self._read, name="pt1-log-pipe", daemon=True)
         self._thread.start()
         return self
@@ -497,7 +503,7 @@ class LogPipe:
         if self._thread.is_alive():
             self.error = self.error or f"the traced log was still open {JOIN_S} s after the engine exited"
         try:
-            self.replaced = not stat.S_ISLNK(os.lstat(self.path).st_mode)
+            self.replaced = stat.S_ISREG(os.lstat(self.path).st_mode)
         except FileNotFoundError:
             pass
         if not self.replaced and os.path.lexists(self.path):

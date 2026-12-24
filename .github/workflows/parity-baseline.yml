@@ -60,10 +60,21 @@ jobs:
           set -o pipefail
           W="$RUNNER_TEMP/W"
           mkdir -p "$RUNNER_TEMP/dump"
+          # who opens the FIFOs: every process that lsof shows holding one, but the harness and the engines
+          sudo mdutil -s / || true
+          ( while :; do sudo lsof -n 2>/dev/null | grep -E 'parity-work|pt-oracle' | grep -E '\.log' | awk '{print $1, $5}' ; sleep 1; done ) > "$RUNNER_TEMP/open.txt" &
+          LS=$!
+          run() {
+            PT1_DUMP="$RUNNER_TEMP/dump" python3 tools/parity/parity.py --tier fixtures --raster none -j 3 \
+              --engine "$W/eng/flashtex-initex" --engine-env "FLASHTEX_FORMATS=$W/fmt" \
+              --engine-env "FLASHTEX_POOL=$W/eng/pdftex.pool" --cache "$RUNNER_TEMP/cache$1" \
+              --out "$RUNNER_TEMP/out/parity$1" --work "$RUNNER_TEMP/parity-work$1" || true
+            rm -rf "$RUNNER_TEMP/parity-work$1" "$RUNNER_TEMP/cache$1"
+          }
           for i in 1 2; do
-          PT1_DUMP="$RUNNER_TEMP/dump" python3 tools/parity/parity.py --tier fixtures --raster none -j 3 \
-            --engine "$W/eng/flashtex-initex" --engine-env "FLASHTEX_FORMATS=$W/fmt" \
-            --engine-env "FLASHTEX_POOL=$W/eng/pdftex.pool" --cache "$RUNNER_TEMP/cache$i" \
-            --out "$RUNNER_TEMP/out/parity$i" --work "$RUNNER_TEMP/parity-work$i"
-          df -h / | tail -1; sysctl vm.swapusage
+            echo "ARM fifo $i $(date +%T)"; PT1_FIFO=1 run "f$i"
+            echo "ARM pipe $i $(date +%T)"; run "p$i"
           done
+          echo "ARM end $(date +%T)"
+          kill $LS || true
+          echo "OPENERS"; sort "$RUNNER_TEMP/open.txt" | uniq -c | sort -rn | head -30
