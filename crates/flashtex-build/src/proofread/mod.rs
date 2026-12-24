@@ -321,15 +321,11 @@ fn reported(paper: &Typeset, root: &Path) -> Vec<Finding> {
     out
 }
 
-/// A message's code. Of a citation that is not defined it is LaTeX's,
-/// whoever says so: natbib does under its own name, and biblatex between
-/// other quotation marks (`Citation 'a' on page 1 undefined`).
+/// A message's code. natbib says that a citation is not defined under its
+/// own name.
 pub(crate) fn code(d: &flashtex_display_list::diag::Diag) -> &str {
-    const CITATION: &str = "latex/undefined-citation";
-    let biblatex = || d.message.contains(" Citation '") && d.message.contains(" undefined");
     match d.code.as_str() {
-        "package/natbib/undefined-citation" => CITATION,
-        c if c.starts_with("latex/citation-") && biblatex() => CITATION,
+        "package/natbib/undefined-citation" => "latex/undefined-citation",
         c => c,
     }
 }
