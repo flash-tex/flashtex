@@ -106,6 +106,7 @@ final class VersionHistoryState {
     @ObservationIgnored private weak var model: ShellModel?
     @ObservationIgnored private var history: VersionHistory?
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var comparing: Task<Void, Never>?
 
     init(model: ShellModel) { self.model = model }
@@ -124,7 +125,7 @@ final class VersionHistoryState {
         summary = ""
         versions = []
         shown = true
-        Task { await load() }
+        reading = Task { await load() }
     }
 
     func close() {
@@ -136,8 +137,11 @@ final class VersionHistoryState {
         selected = nil
     }
 
-    /// Reads the list (tests await it).
-    func load() async {
+    /// Once the list is read and the chosen version compared (tests).
+    func loaded() async { await reading?.value }
+
+    /// Reads the list.
+    private func load() async {
         guard let history, let current = text else { return }
         generation += 1
         let mine = generation
