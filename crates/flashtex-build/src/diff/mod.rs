@@ -12,7 +12,10 @@
 //! breaks on math, tables and macros, while the PDF here is always the new
 //! version exactly as `build` writes it, with marks added. `--git REV`
 //! compares REV's files (copied into a private directory, `git.rs`) with
-//! the working tree.
+//! the working tree. `--overlay LIST` compiles the NEW version with some
+//! of its files' text replaced, as an editor holds them unsaved, from a
+//! private copy of its folder (`overlay.rs`): the app compares what the
+//! user sees without saving first.
 //!
 //! - `words`: each version's words in reading order, from the export
 //!   compile's display list (display-list-v3 §4–5) and the PDF's widths:
@@ -46,10 +49,17 @@
 //! `old_page`. The PDF goes to `-o`, else `<job>-diff.pdf` next to the new
 //! main file. Exit status as diff(1): 0 no difference, 1 differences, 2
 //! trouble (a usage error, a version that does not compile, Git).
+//!
+//! `--progress`: a line on stderr as each stage starts or ends, for a
+//! program that shows them (the app's Compare with…): `flashtex: diff:`
+//! then `preparing`, `typesetting`, `typeset OLD` and `typeset NEW` (each
+//! when that version is done, in either order), `comparing`, `marking`.
+//! Without it (the default, also on a terminal) nothing more is printed.
 
 mod align;
 mod git;
 mod glyphs;
+mod overlay;
 mod pdfdoc;
 mod pdftext;
 mod words;
@@ -65,7 +75,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 use words::{Doc, Rect, Word};
 
-pub const USAGE: &str = "flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]\n         (exit 0: no difference, 1: differences, 2: trouble)";
+pub const USAGE: &str = "flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [--overlay LIST] [--progress] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]\n         (exit 0: no difference, 1: differences, 2: trouble)";
 
 #[derive(Debug, Default)]
 struct DiffOpts {
@@ -77,6 +87,10 @@ struct DiffOpts {
     host: Option<PathBuf>,
     mode: Option<String>,
     quiet: bool,
+    /// `--overlay LIST`: files of NEW replaced (`overlay.rs`).
+    overlay: Option<PathBuf>,
+    /// `--progress` (Some(true)) or `--no-progress`: the stage lines.
+    progress: Option<bool>,
 }
 
 impl DiffOpts {
@@ -105,12 +119,13 @@ impl DiffOpts {
                 "--host" => o.host = Some(v.ok_or("--host needs a path")?.into()),
                 "--mode" => o.mode = Some(v.ok_or("--mode needs classic or unicode")?.clone()),
                 "--git" => o.git = Some(v.ok_or("--git needs a revision")?.clone()),
+                "--overlay" => o.overlay = Some(v.ok_or("--overlay needs a list file")?.into()),
                 "--json" | "--no-tools" | "-q" | "--quiet" | "--no-progress" | "--progress" => {
                     match s {
                         "--json" => o.json = true,
                         "--no-tools" => o.tools = false,
                         "-q" | "--quiet" => o.quiet = true,
-                        _ => {}
+                        _ => o.progress = Some(s == "--progress"),
                     }
                     i += 1;
                     continue;
@@ -123,6 +138,13 @@ impl DiffOpts {
             (None, 2) | (Some(_), 0) | (Some(_), 1) => Ok(o),
             (None, _) => Err("diff needs two versions: OLD NEW (or --git REV)".into()),
             (Some(_), _) => Err("diff --git REV takes one main file or directory".into()),
+        }
+    }
+
+    /// A `--progress` stage line.
+    fn stage(&self, what: &str) {
+        if self.progress == Some(true) && !self.quiet {
+            eprintln!("flashtex: diff: {what}");
         }
     }
 }
@@ -157,10 +179,18 @@ struct Version {
     ms: u128,
 }
 
-fn typeset(target: &Path, o: &DiffOpts, label: &str) -> Result<Version, String> {
+/// `target`: the version's main file as the user named it; `project`: where
+/// it is compiled from when that is not `target`'s folder (an overlay's copy).
+fn typeset(
+    target: &Path,
+    project: Option<Project>,
+    o: &DiffOpts,
+    label: &str,
+) -> Result<Version, String> {
     let t0 = Instant::now();
     let opts = Opts {
         target: Some(target.to_path_buf()),
+        project,
         tools: o.tools,
         host: o.host.clone(),
         mode: o.mode.clone(),
@@ -217,6 +247,7 @@ fn typeset(target: &Path, o: &DiffOpts, label: &str) -> Result<Version, String> 
             pdf.pages.len()
         ));
     }
+    o.stage(&format!("typeset {label}"));
     Ok(Version {
         project: s.project.clone(),
         pdf_bytes,
@@ -854,6 +885,7 @@ fn diff(o: &DiffOpts) -> Result<bool, String> {
         None => o.targets.get(1).cloned(),
     };
     let new_project = Project::resolve(new_target.as_deref())?;
+    o.stage("preparing");
     // --git: REV's files in a private directory, removed at the end.
     let rev_dir;
     let old_target = match &o.git {
@@ -869,9 +901,25 @@ fn diff(o: &DiffOpts) -> Result<bool, String> {
         None => o.targets[0].clone(),
     };
     let new_main = new_project.root.join(&new_project.main);
+    // --overlay: NEW from a private copy with the listed files replaced.
+    let overlay_dir;
+    let new_from = match &o.overlay {
+        Some(list) => {
+            let bytes = std::fs::read(list).map_err(|e| format!("{}: {e}", list.display()))?;
+            let entries = overlay::parse(&bytes)?;
+            overlay_dir = WorkDir::new()?;
+            let root = overlay::shadow(&new_project.root, &entries, &overlay_dir.0.join("new"))?;
+            Some(Project {
+                root,
+                main: new_project.main.clone(),
+            })
+        }
+        None => None,
+    };
+    o.stage("typesetting");
     let (old, new) = std::thread::scope(|sc| {
-        let old = sc.spawn(|| typeset(&old_target, o, "OLD"));
-        let new = typeset(&new_main, o, "NEW");
+        let old = sc.spawn(|| typeset(&old_target, None, o, "OLD"));
+        let new = typeset(&new_main, new_from, o, "NEW");
         (
             old.join()
                 .unwrap_or_else(|_| Err("OLD: the compile panicked".into())),
@@ -894,7 +942,12 @@ fn diff(o: &DiffOpts) -> Result<bool, String> {
             eprintln!(
                 "flashtex: warning: {label} has {} TeX error(s) (flashtex check {})",
                 v.errors,
-                v.project.root.join(&v.project.main).display()
+                if label == "NEW" {
+                    new_main.clone()
+                } else {
+                    v.project.root.join(&v.project.main)
+                }
+                .display()
             );
         }
         if v.doc.unmeasured > 0 {
@@ -910,14 +963,17 @@ fn diff(o: &DiffOpts) -> Result<bool, String> {
             );
         }
     }
+    o.stage("comparing");
     let cs = changes(&old.doc, &new.doc);
+    o.stage("marking");
     let ms = marks(&cs, &new.doc.heights);
     let annotated = pdfdoc::annotate(&new.pdf_bytes, &new.pdf, &ms)
         .map_err(|e| format!("annotating the PDF: {e}"))?;
+    // Next to the user's main file (never in an overlay's copy).
     let target = o.out.clone().unwrap_or_else(|| {
-        new.project
+        new_project
             .root
-            .join(format!("{}-diff.pdf", new.project.jobname()))
+            .join(format!("{}-diff.pdf", new_project.jobname()))
     });
     std::fs::write(&target, &annotated).map_err(|e| format!("{}: {e}", target.display()))?;
     if o.json {
@@ -968,6 +1024,17 @@ mod tests {
         assert!(DiffOpts::parse(&args("a b --frob")).is_err());
         let o = DiffOpts::parse(&args("-- -odd.tex b.tex")).unwrap();
         assert_eq!(o.targets[0], PathBuf::from("-odd.tex"));
+        let o = DiffOpts::parse(&args("--git HEAD --overlay l --progress -- -p.tex")).unwrap();
+        assert_eq!(o.overlay, Some(PathBuf::from("l")));
+        assert_eq!(o.progress, Some(true));
+        assert_eq!(o.targets, vec![PathBuf::from("-p.tex")]);
+        assert_eq!(
+            DiffOpts::parse(&args("a b --no-progress"))
+                .unwrap()
+                .progress,
+            Some(false)
+        );
+        assert!(DiffOpts::parse(&args("a b --overlay")).is_err());
     }
 
     fn word(t: &str, page: u32, x: f64) -> Word {

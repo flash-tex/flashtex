@@ -621,6 +621,40 @@ explanation where one is known, TeX's help text, and an "N places" menu.
 There is one export route: the engine's. The export is the light-mode PDF
 regardless of the dark-preview switch.
 
+## Comparing with an earlier version
+
+*File › Compare With…* (also in the command palette) shows what changed in
+the document since an earlier version, marked on its PDF. Choose what to
+compare with:
+
+- **The last commit**, or **another commit**: a list of the recent commits
+  that touched the project's folder (subject, short hash, date). Outside a Git
+  repository, or without Git installed, these two are not offered and the
+  sheet says why.
+- **Another file or folder**: an older copy of the main file, or a folder
+  holding a copy of the project (its file at the same path as your main file is
+  used when there is one).
+
+The document is compared as it is in the editor: unsaved changes count, and
+nothing in the project is written (the editor's text goes to the comparison
+as private copies, removed afterwards). It runs `flashtex diff` (see
+[the command line](compiler.md)), which typesets both versions; progress and
+Cancel show while it runs, and closing the sheet or quitting stops it.
+
+The answer is a list beside the PDF with the changes marked. Changes come by
+page: added, removed and changed text and figures, each with its page and,
+for a change, old → new. Renumbered labels (an equation that became (4)) and
+passages that only moved are listed lighter, grouped apart. Clicking a change
+scrolls the PDF to it and outlines it. *Save Marked PDF…* keeps the PDF. When
+nothing differs the sheet says *No differences*; when a version cannot be
+typeset it shows the command line's message.
+
+Compare With… is not available for an unsaved new document, nor for an
+untrusted project or a Live Share session (the other version would be
+typeset without the read limits the editor's own compiles use; trust the
+project first). Only open files under the main file's folder are compared
+with their unsaved text; others are compared as saved.
+
 ## Presenting slides
 
 *View › Present* (⌃⌘P) shows the document's PDF full screen, one page at a
@@ -762,6 +796,7 @@ you trust.
 | ⌘⇧E | Export PDF… (the engine's PDF) |
 | ⌘P | Print… (the same bytes) |
 | ⌃⌘P | Present: the PDF as slides (see *Presenting slides*) |
+| File › Compare With… | The editor's text against the last commit, another commit, or another file or folder, the changes listed beside the marked PDF (see *Comparing with an earlier version*) |
 | ⌘Z | Undo (including an applied fix or capture insertion) |
 | Esc / ⌃Space | Open the completion list explicitly (it also opens on its own — see below) |
 | ↑ ↓ / Tab ⇧Tab / Return / Esc | While the list is open: choose / insert / close |

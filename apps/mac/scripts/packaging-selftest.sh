@@ -12,7 +12,9 @@
 # runtime), then launch-check.sh on the resulting app and on a --dmg image.
 # Its builds pass --require-engine-host, as a release does: flashtex-host must
 # be built first (cargo build --release -p flashtex-engine --bin flashtex-host),
-# and the hardened app's Contents/Helpers/flashtex-host is verified with codesign.
+# and the hardened app's Contents/Helpers/flashtex-host is verified with codesign,
+# as is Contents/Helpers/flashtex, the command line File > Compare With… runs
+# (make-app.sh builds it when it is missing).
 # Every helper the app runs must be in the bundle, and none of the retired
 # old engine's (retirement stage S6, #1236): a missing helper FAILS, it is
 # never skipped. The fast part checks the same list in make-app.sh and
@@ -140,6 +142,14 @@ section "Engine host and the new CLI ship (app-parity row D5; no build)"
 # A release (release.yml: --require-engine-host) refuses an app without
 # flashtex-host before the build; the CLI tarball's checks are portable.
 expect_preflight_failure "--require-engine-host: no flashtex-host" --debug --require-engine-host --engine-host "$WORK/missing/flashtex-host"
+# The command line (Compare With…): a --cli that is not there is refused
+# before the build, and make-app.sh stages and signs it beside the hosts.
+expect_preflight_failure "--cli: no file at" --debug --cli "$WORK/missing/flashtex"
+if grep -q 'cp "$CLI_BIN" "$HELPERS_DIR/flashtex"' "$MAKE" && grep -q 'sign_helper "$CLI_BUNDLED" "$BUNDLE_ID.flashtex"' "$MAKE" && grep -q 'record_component "cli"' "$MAKE"; then
+  ok "make-app.sh stages, signs and records Contents/Helpers/flashtex"
+else
+  bad "make-app.sh does not stage, sign and record Contents/Helpers/flashtex"
+fi
 if "$MAC_DIR/../../scripts/tests/package-cli.test.sh" >"$WORK/package-cli-test.log" 2>&1; then
   ok "scripts/tests/package-cli.test.sh: $(grep -c '^  ok' "$WORK/package-cli-test.log") checks (flashtex, flashtex-host, its pool and licence in the CLI tarball; release.yml builds and requires them)"
 else
@@ -228,6 +238,22 @@ if [[ "$FULL" -eq 1 ]]; then
     ok "components.json: engine_host bundled"
   else
     bad "components.json: engine_host not bundled"
+  fi
+  section "Full: the command line is bundled and signed (File > Compare With…)"
+  CLI_IN_APP="$MAC_DIR/build/FlashTeX.app/Contents/Helpers/flashtex"
+  if [[ -x "$CLI_IN_APP" ]]; then ok "Contents/Helpers/flashtex: $(ls -l "$CLI_IN_APP" | awk '{print $5}') bytes"; else bad "Contents/Helpers/flashtex is missing"; fi
+  if codesign --verify --strict --verbose=2 "$CLI_IN_APP" >"$WORK/cli-verify.txt" 2>&1; then
+    ok "codesign --verify --strict flashtex: $(tr '\n' ' ' < "$WORK/cli-verify.txt")"
+  else
+    bad "codesign --verify --strict flashtex: $(tr '\n' ' ' < "$WORK/cli-verify.txt")"
+  fi
+  CLI_FLAGS="$(codesign -dvv "$CLI_IN_APP" 2>&1 | grep -E '^(Identifier|CodeDirectory)' | tr '\n' ' ' || true)"
+  if grep -q 'runtime' <<< "$CLI_FLAGS"; then ok "flashtex hardened-runtime signed: $CLI_FLAGS"; else bad "flashtex is not hardened-runtime signed: $CLI_FLAGS"; fi
+  if CLI_VERSION="$("$CLI_IN_APP" --version 2>&1)" && grep -q '^flashtex ' <<< "$CLI_VERSION"; then ok "flashtex --version: $CLI_VERSION"; else bad "flashtex --version: $CLI_VERSION"; fi
+  if python3 -c 'import json,sys; e=json.load(open(sys.argv[1]))["cli"]; sys.exit(0 if e["bundled"] else 1)' "$MAC_DIR/build/FlashTeX.app/Contents/Resources/components.json" 2>/dev/null; then
+    ok "components.json: cli bundled"
+  else
+    bad "components.json: cli not bundled"
   fi
   section "Full: launch-check (app, hardened)"
   if "$SCRIPT_DIR/launch-check.sh" --evidence "$WORK/launch-app.md" >"$WORK/launch-app.log" 2>&1 && ! grep -q '^- FAIL' "$WORK/launch-app.md"; then
