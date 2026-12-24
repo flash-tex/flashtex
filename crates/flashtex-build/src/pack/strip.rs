@@ -31,8 +31,20 @@ const MAKES_VERBATIM: &[&str] = &[
     "\\DefineVerbatimEnvironment",
     "\\newtcblisting",
     "\\DeclareTCBListing",
+    "\\NewTCBListing",
     "\\newminted",
     "\\newverbatim",
+];
+
+/// What an environment's beginning has when it is made of such another.
+const STARTS_VERBATIM: &[&str] = &[
+    "\\verbatim",
+    "\\Verbatim",
+    "\\alltt",
+    "\\lstlisting",
+    "\\minted",
+    "\\comment",
+    "\\obeylines",
 ];
 
 /// What the document's files say together about `%`.
@@ -47,6 +59,19 @@ pub struct Rules {
 impl Rules {
     /// Notes what `src`, one of the document's files, defines.
     pub fn learn(&mut self, src: &[u8]) {
+        // `\newenvironment{code}{\verbatim}{\endverbatim}`
+        for at in find_all(src, b"newenvironment") {
+            let Some((name, mut i)) = braced(src, at + "newenvironment".len()) else {
+                continue;
+            };
+            while src.get(i) == Some(&b'[') {
+                i = (src[i..].iter().position(|&b| b == b']')).map_or(src.len(), |n| i + n + 1);
+            }
+            let starts = braced(src, i).map_or(&b""[..], |(b, _)| b);
+            if (STARTS_VERBATIM.iter()).any(|c| !find_all(starts, c.as_bytes()).is_empty()) {
+                self.verbatim.push(name.to_vec());
+            }
+        }
         for c in MAKES_VERBATIM {
             for at in find_all(src, c.as_bytes()) {
                 let mut i = at + c.len();
@@ -67,7 +92,20 @@ impl Rules {
         }
     }
 
-    fn is_verbatim(&self, name: &[u8]) -> bool {
+    /// Whether `src` gives `%` another meaning.
+    pub(crate) fn changes_percent(src: &[u8]) -> bool {
+        [
+            "\\catcode`\\%",
+            "\\catcode`%",
+            "\\catcode37",
+            "\\@makeother\\%",
+            "\\MakePercentComment",
+        ]
+        .iter()
+        .any(|c| !find_all(src, c.as_bytes()).is_empty())
+    }
+
+    pub(crate) fn is_verbatim(&self, name: &[u8]) -> bool {
         let plain = name.strip_suffix(b"*").unwrap_or(name);
         VERBATIM.iter().any(|v| v.as_bytes() == plain)
             || self.verbatim.iter().any(|v| v == name || v == plain)
@@ -77,16 +115,8 @@ impl Rules {
 /// A file without its comments, and how many went; None: the file changes
 /// what `%` means, and is left alone.
 pub fn strip(src: &[u8], rules: &Rules) -> Option<(Vec<u8>, usize)> {
-    for c in [
-        "\\catcode`\\%",
-        "\\catcode`%",
-        "\\catcode37",
-        "\\@makeother\\%",
-        "\\MakePercentComment",
-    ] {
-        if !find_all(src, c.as_bytes()).is_empty() {
-            return None;
-        }
+    if Rules::changes_percent(src) {
+        return None;
     }
     let mut out = Vec::with_capacity(src.len());
     let (mut i, mut line, mut removed) = (0, 0, 0);
@@ -190,7 +220,7 @@ fn is_magic(text: &[u8]) -> bool {
 
 /// Past the text `\verb`, `\url` and their like take as it stands; `name`
 /// is where the command's name starts, `at` its end.
-fn literal(src: &[u8], name: usize, at: usize) -> Option<usize> {
+pub(crate) fn literal(src: &[u8], name: usize, at: usize) -> Option<usize> {
     let mut i = at;
     let spaces = |i: usize| i + src[i..].iter().take_while(|b| **b == b' ').count();
     if src.get(i) == Some(&b'*') {
@@ -219,7 +249,7 @@ fn literal(src: &[u8], name: usize, at: usize) -> Option<usize> {
 }
 
 /// The group at `i` (after spaces): what is in it, and where it ends.
-fn braced(src: &[u8], i: usize) -> Option<(&[u8], usize)> {
+pub(crate) fn braced(src: &[u8], i: usize) -> Option<(&[u8], usize)> {
     let i = i + src.get(i..)?.iter().take_while(|b| **b == b' ').count();
     if src.get(i) != Some(&b'{') {
         return None;
@@ -244,14 +274,14 @@ fn braced(src: &[u8], i: usize) -> Option<(&[u8], usize)> {
 }
 
 /// Past `\end{name}`, from `at` on.
-fn end_of(src: &[u8], at: usize, name: &[u8]) -> Option<usize> {
+pub(crate) fn end_of(src: &[u8], at: usize, name: &[u8]) -> Option<usize> {
     let close = [b"\\end{", name, b"}"].concat();
     let n = src[at..].windows(close.len()).position(|w| w == close)?;
     Some(at + n + close.len())
 }
 
 /// Where the line at `i` ends, before its `\n` or `\r\n`.
-fn line_end(src: &[u8], i: usize) -> usize {
+pub(crate) fn line_end(src: &[u8], i: usize) -> usize {
     let n = src[i..]
         .iter()
         .position(|&b| b == b'\n')
@@ -276,7 +306,7 @@ fn blank(b: &[u8]) -> bool {
     b.iter().all(u8::is_ascii_whitespace)
 }
 
-fn find_all(src: &[u8], what: &[u8]) -> Vec<usize> {
+pub(crate) fn find_all(src: &[u8], what: &[u8]) -> Vec<usize> {
     if src.len() < what.len() {
         return vec![];
     }

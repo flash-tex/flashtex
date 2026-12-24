@@ -27,7 +27,7 @@ mod text;
 mod words;
 
 use crate::preview::{self, files, Job, Live, Message, Options, Shared};
-use crate::{declares_class, leftovers, usage, Opts, Project, WorkDir};
+use crate::{declares_class, fmt, leftovers, usage, Opts, Project, WorkDir};
 use flashtex_display_list::json::{obj, s, Json};
 use flashtex_project_index::{Category, Symbol};
 use index::{Index, Kind, Part};
@@ -201,6 +201,7 @@ impl Server {
                 ]);
                 self.at(&p, |v, w, n, _| v.fixes(w, n, &p))
             }
+            "textDocument/formatting" | "textDocument/rangeFormatting" => self.format(p),
             "textDocument/documentSymbol" => self.outline(p),
             "workspace/symbol" => Ok(self.find(p.str_field("query").unwrap_or(""))),
             "workspace/executeCommand" => self.command(p),
@@ -276,6 +277,8 @@ impl Server {
                 obj([("codeActionKinds", list(&["quickfix"]))]),
             ),
             ("documentSymbolProvider", yes()),
+            ("documentFormattingProvider", yes()),
+            ("documentRangeFormattingProvider", yes()),
             ("workspaceSymbolProvider", yes()),
             ("renameProvider", obj([("prepareProvider", yes())])),
             (
@@ -981,6 +984,50 @@ impl Server {
             ])
         };
         Ok(Json::Arr(out.into_iter().map(fix).collect()))
+    }
+
+    /// The file laid out as `flashtex fmt` does, or the lines of `range`.
+    fn format(&mut self, p: &Json) -> Answer {
+        let uri = p.get("textDocument").and_then(|d| d.str_field("uri"));
+        let path = uri.and_then(named).ok_or("no file")?;
+        if !fmt::is_latex(&path) {
+            return Ok(Json::Null);
+        }
+        self.follow(&path);
+        let Some(open) = self.open.get(&path) else {
+            return Ok(Json::Null);
+        };
+        let t = &*open.text;
+        let step = p.get("options").map_or("  ".into(), |o| {
+            match o.get("insertSpaces").and_then(Json::as_bool) {
+                Some(false) => "\t".into(),
+                _ => " ".repeat(o.int_field("tabSize").unwrap_or(2).clamp(0, 16) as usize),
+            }
+        });
+        let mut rules = fmt::learn_near(&path);
+        for (_, t) in self.works.last().iter().flat_map(|w| w.index.sources()) {
+            rules.learn(t.as_bytes());
+        }
+        let why = "This file changes what a space or a % means, so it is left as it is.";
+        let mut edits = fmt::edits(t.as_bytes(), &rules, &step).ok_or(why)?;
+        if let Some(r) = p.get("range") {
+            let place = |k| text::at(t, r.get(k)?);
+            let (Some(from), Some(to)) = (place("start"), place("end")) else {
+                return Err("no such range".into());
+            };
+            let from = t[..from].rfind('\n').map_or(0, |n| n + 1);
+            // (a line of which nothing is chosen is not one of them)
+            let to = match to > from && t[..to].ends_with('\n') {
+                true => to,
+                false => t[to..].find('\n').map_or(t.len(), |n| to + n + 1),
+            };
+            let last = to == t.len();
+            edits.retain(|e| from <= e.from && e.to <= to && (last || e.from < to));
+        }
+        let lines = Lines::of(t);
+        let edit =
+            |e: fmt::Edit| obj([("range", lines.range(e.from, e.to)), ("newText", s(e.text))]);
+        Ok(Json::Arr(edits.into_iter().map(edit).collect()))
     }
 
     fn outline(&mut self, p: &Json) -> Answer {

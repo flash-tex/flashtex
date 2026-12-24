@@ -283,6 +283,7 @@ flashtex lsp                            # a language server: errors, completion 
 flashtex diff old.tex new.tex           # what changed, marked on new.tex's PDF; exit 1 when they differ
 flashtex diff --git HEAD~3 main.tex     # since a Git revision, the repository untouched
 flashtex pack main.tex                  # the source as a .zip for arXiv or a journal, typeset again to prove it
+flashtex fmt                            # indent and tidy the .tex files here, without changing the PDF (--check: only say)
 ```
 
 Diagnostics are `file:line:col: severity: message` lines (one JSON object a

@@ -29,7 +29,7 @@
 //!    TeX distribution.
 
 mod archive;
-mod strip;
+pub(crate) mod strip;
 
 use crate::{compile, is_error, line_of, progress, rerun_warned, Opts, Session, WorkDir};
 use archive::{Entry, Format};

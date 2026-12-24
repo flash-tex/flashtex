@@ -512,6 +512,41 @@ fn a_chapter_finds_its_document() {
     e.end();
 }
 
+#[test]
+fn a_file_is_laid_out_by_whitespace_alone() {
+    let main = "\\documentclass{article}
+\\newenvironment{code}{\\verbatim}{\\endverbatim}
+\\begin{document}
+\\input{ch/two}
+\\end{document}
+";
+    let two = "\\begin{quote}\r\n\u{1F600} a  \r\n\\begin{code}\r\n  x\r\n\\end{code}\r\n  \\end{quote}\r\n";
+    let mut e = Editor::start("format", None, &[("main.tex", main), ("ch/two.tex", two)]);
+    e.open("ch/two.tex");
+    let mut format = |method: &str, more: &str| {
+        let asked = format!(
+            r#"{{"textDocument":{{"uri":"{}"}},"options":{{"tabSize":4,"insertSpaces":true}}{more}}}"#,
+            e.uri("ch/two.tex")
+        );
+        let edits = e.ask(&format!("textDocument/{method}"), json(&asked));
+        let one = |j: &Json| {
+            let text = j.str_field("newText").unwrap();
+            format!("{} {text:?}", span(j.get("range").unwrap()))
+        };
+        (edits.as_array().unwrap().iter().map(one)).collect::<Vec<_>>()
+    };
+    let all = [
+        "1:0-0 \"    \"",
+        "1:4-6 \"\"",
+        "2:0-0 \"    \"",
+        "5:0-2 \"\"",
+    ];
+    assert_eq!(format("formatting", ""), all);
+    let range = r#","range":{"start":{"line":1,"character":3},"end":{"line":2,"character":0}}"#;
+    assert_eq!(format("rangeFormatting", range), all[..2]);
+    e.end();
+}
+
 /// A message that has a fix, and a formula as it is typeset.
 #[test]
 fn mistakes_are_put_right_and_formulas_shown() {
