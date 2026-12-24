@@ -755,7 +755,7 @@ struct CompareChooser: View {
 
     private var commitList: some View {
         List(selection: $state.selectedCommit) {
-            ForEach(state.commits) { c in commitRow(c).tag(Optional(c.hash)) }
+            ForEach(state.commits) { c in commitRow(c) } // selected by its id, the hash
         }
         .listStyle(.plain)
         .frame(minHeight: DS.Layout.sheetListMaxHeight)
@@ -816,7 +816,7 @@ struct CompareResults: View {
             ForEach(VersionCompare.groups(changes)) { group in
                 Section {
                     ForEach(group.changes) { c in
-                        CompareRow(change: c, secondary: group.secondary).tag(Optional(c.id))
+                        CompareRow(change: c, secondary: group.secondary) // selected by its id
                     }
                 } header: {
                     Text(group.title).font(DS.Fonts.header).foregroundStyle(DS.Colors.textSecondary)

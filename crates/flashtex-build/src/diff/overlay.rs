@@ -13,6 +13,12 @@
 //! removal never follows a link). A path that is absolute, has a `..`, or
 //! names `.git` is refused; one that does not exist on disk is created in
 //! the copy (a new file the editor has not saved yet).
+//!
+//! On a Mac's file system names that differ in case only, or in how an
+//! accent is stored, are one file, and which of them are is the file
+//! system's to say. So the overlaid files and folders are made first and
+//! the links after them, one whose name is taken left out; and nothing is
+//! ever written through a link (`own_dir`, `write_new`).
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
@@ -124,9 +130,16 @@ fn link(real: &Path, at: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(real, at)
 }
 
-/// Without symbolic links (Windows needs a privilege for them): a copy.
+/// Without symbolic links (Windows needs a privilege for them): a copy,
+/// but not of `.git`, nor over what is there.
 #[cfg(not(unix))]
 fn link(real: &Path, at: &Path) -> std::io::Result<()> {
+    if real.file_name() == Some(OsStr::new(".git")) {
+        return Ok(());
+    }
+    if at.exists() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
     if real.is_dir() {
         std::fs::create_dir_all(at)?;
         for e in std::fs::read_dir(real)? {
@@ -139,19 +152,44 @@ fn link(real: &Path, at: &Path) -> std::io::Result<()> {
     }
 }
 
-/// `shadow` (a new directory) as `real`, with `tree`'s files written over
-/// it. `real` may not exist (a folder only the overlay has).
-fn mirror(real: &Path, shadow: &Path, tree: &Tree) -> Result<(), String> {
-    std::fs::create_dir_all(shadow).map_err(|e| format!("{}: {e}", shadow.display()))?;
-    if let Ok(rd) = std::fs::read_dir(real) {
-        for e in rd.flatten() {
-            let name = e.file_name();
-            if tree.files.contains_key(&name) || tree.dirs.contains_key(&name) {
-                continue;
-            }
-            let at = shadow.join(&name);
-            link(&real.join(&name), &at).map_err(|e| format!("{}: {e}", at.display()))?;
+/// The directory `at`, made unless it is there already; a link to one (or
+/// anything else) in its place is an error, never followed.
+fn own_dir(at: &Path) -> Result<(), String> {
+    match std::fs::create_dir(at) {
+        Err(e)
+            if e.kind() == std::io::ErrorKind::AlreadyExists
+                && std::fs::symlink_metadata(at).is_ok_and(|m| m.is_dir()) =>
+        {
+            Ok(())
         }
+        r => r.map_err(|e| format!("{}: {e}", at.display())),
+    }
+}
+
+/// `text` as the file `at`. What has its name (a link, or an overlaid file
+/// whose name is the same to the file system) is removed first and the file
+/// made anew, so a link is never written through.
+fn write_new(at: &Path, text: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    match std::fs::remove_file(at) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(at)?
+        .write_all(text)
+}
+
+/// `shadow` (a new directory) as `real`, with `tree`'s files in place of
+/// its own. `real` may not exist (a folder only the overlay has).
+fn mirror(real: &Path, shadow: &Path, tree: &Tree) -> Result<(), String> {
+    own_dir(shadow)?;
+    for (name, from) in &tree.files {
+        let at = shadow.join(name);
+        let text = std::fs::read(from).map_err(|e| format!("overlay: {}: {e}", from.display()))?;
+        write_new(&at, &text).map_err(|e| format!("{}: {e}", at.display()))?;
     }
     for (name, sub) in &tree.dirs {
         let r = real.join(name);
@@ -160,10 +198,16 @@ fn mirror(real: &Path, shadow: &Path, tree: &Tree) -> Result<(), String> {
         }
         mirror(&r, &shadow.join(name), sub)?;
     }
-    for (name, from) in &tree.files {
-        let at = shadow.join(name);
-        let text = std::fs::read(from).map_err(|e| format!("overlay: {}: {e}", from.display()))?;
-        std::fs::write(&at, text).map_err(|e| format!("{}: {e}", at.display()))?;
+    if let Ok(rd) = std::fs::read_dir(real) {
+        for e in rd.flatten() {
+            let at = shadow.join(e.file_name());
+            match link(&e.path(), &at) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                    return Err(format!("{}: {e}", at.display()));
+                }
+                _ => {}
+            }
+        }
     }
     Ok(())
 }
@@ -177,21 +221,18 @@ pub fn shadow(root: &Path, entries: &[Entry], into: &Path) -> Result<PathBuf, St
         .map(OsStr::to_os_string)
         .unwrap_or_else(|| OsString::from("project"));
     let copy = into.join(&name);
-    std::fs::create_dir_all(into).map_err(|e| format!("{}: {e}", into.display()))?;
-    // The folder's neighbours, for `../` names.
-    if let Some(parent) = root.parent() {
-        if let Ok(rd) = std::fs::read_dir(parent) {
+    own_dir(into)?;
+    mirror(root, &copy, &tree)?;
+    // The folder's neighbours, for `../` names; the folder's own name is
+    // taken. Not where a link is a copy: they can be anything, of any size.
+    if cfg!(unix) {
+        if let Some(rd) = root.parent().and_then(|p| std::fs::read_dir(p).ok()) {
             for e in rd.flatten().take(SIBLINGS) {
-                let n = e.file_name();
-                if n == name {
-                    continue;
-                }
                 // Best effort: a neighbour that cannot be linked is left out.
-                let _ = link(&parent.join(&n), &into.join(&n));
+                let _ = link(&e.path(), &into.join(e.file_name()));
             }
         }
     }
-    mirror(root, &copy, &tree)?;
     Ok(copy)
 }
 
@@ -326,6 +367,68 @@ mod tests {
         assert!(root.join("ch/sub/c.tex").is_file());
         assert!(d.0.join("shared/defs.tex").is_file());
         assert!(!root.join("new").exists());
+    }
+
+    /// What a file system that takes `Main.tex` and `main.tex` for one file
+    /// (a Mac's) would meet: a link already where an overlaid file or folder
+    /// goes. The user's file behind it is never written.
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_written_through_a_link() {
+        let d = dir("link");
+        let real = d.0.join("real");
+        std::fs::create_dir_all(real.join("ch")).unwrap();
+        std::fs::write(real.join("main.tex"), "saved").unwrap();
+        let at = d.0.join("copy");
+        own_dir(&at).unwrap();
+        own_dir(&at).unwrap();
+        link(&real.join("main.tex"), &at.join("main.tex")).unwrap();
+        link(&real.join("ch"), &at.join("ch")).unwrap();
+        write_new(&at.join("main.tex"), b"edited").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(at.join("main.tex")).unwrap(),
+            "edited"
+        );
+        assert_eq!(
+            std::fs::read_to_string(real.join("main.tex")).unwrap(),
+            "saved"
+        );
+        assert!(own_dir(&at.join("ch")).is_err(), "a link to a folder");
+        // A link whose name is taken is left out.
+        assert_eq!(
+            link(&real.join("main.tex"), &at.join("main.tex"))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+    }
+
+    /// The overlaid name differs from the disk's in case, and in how its
+    /// accent is stored: one file on a Mac (then the copy holds the edited
+    /// text under either name), two elsewhere; the project keeps its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_the_file_system_takes_for_another() {
+        let d = dir("names");
+        let root = d.0.join("Paper");
+        std::fs::create_dir_all(root.join("Teil")).unwrap();
+        for f in ["main.tex", "cafe\u{301}.tex", "Teil/a.tex"] {
+            std::fs::write(root.join(f), "saved").unwrap();
+        }
+        std::fs::write(d.0.join("t"), "edited").unwrap();
+        let t = d.0.join("t").to_string_lossy().into_owned();
+        let names = ["Main.tex", "caf\u{e9}.tex", "teil/A.tex"];
+        let entries = parse(&list(&names.map(|n| (n, t.as_str())))).unwrap();
+        // The folder itself by another case, where that is one folder.
+        let by = d.0.join("paper");
+        let given = if by.is_dir() { by } else { root.clone() };
+        let copy = shadow(&given, &entries, &d.0.join("work")).unwrap();
+        for f in names {
+            assert_eq!(std::fs::read_to_string(copy.join(f)).unwrap(), "edited");
+        }
+        for f in ["main.tex", "cafe\u{301}.tex", "Teil/a.tex"] {
+            assert_eq!(std::fs::read_to_string(root.join(f)).unwrap(), "saved");
+        }
     }
 
     #[cfg(unix)]
