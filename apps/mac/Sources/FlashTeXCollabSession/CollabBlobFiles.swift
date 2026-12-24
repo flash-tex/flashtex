@@ -236,6 +236,9 @@ public enum CollabBlobFiles {
         public var leftOut: [LeftOut] = []
         /// The walk stopped at `scanMaxEntries` or `scanMaxDepth`.
         public var truncated = false
+
+        /// Nothing found yet.
+        public init() {}
     }
 
     /// The project's figures, found as its text sources are: a walk from
