@@ -59,7 +59,7 @@
 mod align;
 mod git;
 mod glyphs;
-mod overlay;
+pub(crate) mod overlay;
 mod pdfdoc;
 mod pdftext;
 mod words;

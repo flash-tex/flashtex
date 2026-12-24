@@ -31,7 +31,8 @@
 mod archive;
 mod strip;
 
-use crate::{compile, is_error, line_of, progress, rerun_warned, Opts, Session, WorkDir};
+use crate::diff::overlay;
+use crate::{compile, is_error, line_of, progress, rerun_warned, Opts, Project, Session, WorkDir};
 use archive::{Entry, Format};
 use flashtex_display_list::client::CompileRequest;
 use flashtex_display_list::json::Json;
@@ -41,13 +42,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
-pub const USAGE: &str = "flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]";
+pub const USAGE: &str = "flashtex pack [<main.tex>|<dir>] [-o source.zip|.tar.gz] [--strip-comments] [--add FILE]... [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [--overlay LIST] [--progress] [-q]";
 
 #[derive(Debug, Default)]
 struct PackOpts {
     build: Opts,
     strip: bool,
     add: Vec<PathBuf>,
+    /// `--overlay LIST`: files of the project replaced, as `diff` has it.
+    overlay: Option<PathBuf>,
+    /// `--progress`: a line on stderr as each stage starts, for a program.
+    stages: bool,
 }
 
 impl PackOpts {
@@ -62,6 +67,11 @@ impl PackOpts {
                     i += 1;
                     o.add.push(args.get(i).ok_or("--add needs a file")?.into());
                 }
+                "--overlay" => {
+                    i += 1;
+                    o.overlay = Some(args.get(i).ok_or("--overlay needs a list file")?.into());
+                }
+                "--progress" => o.stages = true,
                 "--interval" => return Err("unknown option --interval".into()),
                 a => {
                     rest.push(a.to_string());
@@ -75,7 +85,16 @@ impl PackOpts {
             i += 1;
         }
         o.build = Opts::parse(&rest)?;
+        if o.stages {
+            o.build.progress = Some(false);
+        }
         Ok(o)
+    }
+
+    fn stage(&self, what: &str) {
+        if self.stages && !self.build.quiet {
+            eprintln!("flashtex: pack: {what}");
+        }
     }
 }
 
@@ -324,9 +343,10 @@ fn bibliography(blg: &str) -> Vec<String> {
     v
 }
 
-/// Files of the project the paper does not read, but for its own PDF
-/// (`pdf`), what LaTeX makes, and hidden ones.
-fn unused(root: &Path, plan: &Plan, pdf: &str) -> Vec<String> {
+/// Files of the project in `root` the paper does not read, but for its own
+/// PDF (`pdf`), what LaTeX makes, and hidden ones. It was typeset in
+/// `copy`, `root` itself but with an overlay.
+fn unused(root: &Path, copy: &Path, plan: &Plan, pdf: &str) -> Vec<String> {
     const MADE: &[&str] = &[
         "aux",
         "log",
@@ -353,7 +373,11 @@ fn unused(root: &Path, plan: &Plan, pdf: &str) -> Vec<String> {
         "xdv",
         "dvi",
     ];
-    let used: BTreeSet<&Path> = plan.files.values().map(|(p, _)| p.as_path()).collect();
+    let used: BTreeSet<PathBuf> = plan
+        .files
+        .values()
+        .map(|(p, _)| p.strip_prefix(copy).map_or(p.clone(), |r| root.join(r)))
+        .collect();
     let mut out = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
     while let Some(d) = dirs.pop() {
@@ -371,7 +395,7 @@ fn unused(root: &Path, plan: &Plan, pdf: &str) -> Vec<String> {
             if kind.is_dir() {
                 dirs.push(p);
             } else if kind.is_file()
-                && !used.contains(p.as_path())
+                && !used.contains(&p)
                 && !p.extension().is_some_and(|x| MADE.iter().any(|m| x == *m))
             {
                 out.extend(p.strip_prefix(root).ok().and_then(|r| slashes(r).ok()));
@@ -476,7 +500,24 @@ fn plural(n: usize, what: &str) -> String {
 }
 
 fn pack(o: &PackOpts, p: &Progress) -> Result<(), String> {
-    let mut s = Session::open(&o.build, false, p)?;
+    // `mine`: the user's project; `project`: that, or its overlaid copy.
+    let mine = Project::resolve(o.build.target.as_deref())?;
+    let overlay_dir;
+    let mut build = o.build.clone();
+    if let Some(list) = &o.overlay {
+        let bytes = std::fs::read(list).map_err(|e| format!("{}: {e}", list.display()))?;
+        overlay_dir = WorkDir::new()?;
+        build.project = Some(Project {
+            root: overlay::shadow(
+                &mine.root,
+                &overlay::parse(&bytes)?,
+                &overlay_dir.0.join("p"),
+            )?,
+            main: mine.main.clone(),
+        });
+    }
+    o.stage("typesetting");
+    let mut s = Session::open(&build, false, p)?;
     let has_recorder = s
         .client
         .hello
@@ -491,7 +532,7 @@ fn pack(o: &PackOpts, p: &Progress) -> Result<(), String> {
     }
     let project = s.project.clone();
     if s.mode.format == "xelatex" {
-        if let Some(m) = fonts_in_manifest(&project.root) {
+        if let Some(m) = fonts_in_manifest(&mine.root) {
             return Err(format!(
                 "the paper's fonts are set by [fonts] in {}, which other TeX systems do not read; set them in the paper (\\setmainfont and the like) and take them out there",
                 m.display()
@@ -502,7 +543,7 @@ fn pack(o: &PackOpts, p: &Progress) -> Result<(), String> {
         .build
         .out
         .clone()
-        .unwrap_or_else(|| project.root.join(format!("{}.zip", project.jobname())));
+        .unwrap_or_else(|| mine.root.join(format!("{}.zip", project.jobname())));
     let format = Format::of(&target.to_string_lossy())?;
     let out = s.work.out();
     let paper = typeset(&mut s, p, &project.root, &project.main, &out, o.build.tools)?;
@@ -536,14 +577,19 @@ fn pack(o: &PackOpts, p: &Progress) -> Result<(), String> {
         }
         // one of the project's keeps its place
         let full = crate::simplified(std::fs::canonicalize(a).unwrap_or_else(|_| a.clone()));
-        let name = match full.strip_prefix(&project.root) {
+        let name = match full.strip_prefix(&mine.root) {
             Ok(rel) => format!("{}{}", plan.base, slashes(rel)?),
             Err(_) => name.to_string(),
         };
         plan.files.entry(name).or_insert((full, From::Added));
     }
 
-    let left_out = unused(&project.root, &plan, &format!("{}.pdf", project.jobname()));
+    let left_out = unused(
+        &mine.root,
+        &project.root,
+        &plan,
+        &format!("{}.pdf", project.jobname()),
+    );
 
     let mut entries = Vec::new();
     for (name, (at, from)) in &plan.files {
@@ -576,6 +622,7 @@ fn pack(o: &PackOpts, p: &Progress) -> Result<(), String> {
     }
 
     // The proof: the archive's files alone, typeset without the tools.
+    o.stage("checking");
     let work = WorkDir::new()?;
     let copy = work.0.join("copy");
     for (e, _) in &entries {

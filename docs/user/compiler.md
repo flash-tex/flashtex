@@ -260,6 +260,10 @@ says so, as some systems want it at the top.
 `left_out`, `comments`, `comments_removed` and `warnings`. The exit status
 is 0 when the archive was written, 1 when not, 2 for a usage error.
 
+For an editor, `--overlay LIST` packs the project with some files' unsaved
+text, as `diff` compares it, and `--progress` prints `flashtex: pack:
+typesetting` and `flashtex: pack: checking` on stderr as those start.
+
 ### The mode
 
 The mode picks the host, highest first:

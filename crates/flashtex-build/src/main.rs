@@ -129,7 +129,7 @@ fn usage(why: &str) -> ExitCode {
 }
 
 /// The parsed options.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Opts {
     target: Option<PathBuf>,
     out: Option<PathBuf>,
@@ -144,7 +144,7 @@ struct Opts {
     progress: Option<bool>,
     /// `--quiet`: no progress and no line for a successful build.
     quiet: bool,
-    /// The project itself, when it is not `target`'s (`diff --overlay`:
+    /// The project itself, when it is not `target`'s (`--overlay`:
     /// a private copy of the folder). Not an option.
     project: Option<Project>,
 }
