@@ -12,6 +12,8 @@ flashtex build main.tex --mode unicode  # Unicode mode (XeTeX): fontspec, unicod
 flashtex build main.tex --no-tools      # without bibtex, biber and makeindex
 flashtex check main.tex [--json]        # TeX's diagnostics: file:line:col: severity: message; exit 1 on an error
 flashtex watch main.tex [--interval MS] # rebuild on every change, one warm engine; Ctrl-C stops
+flashtex diff old.tex new.tex [-o d.pdf] # what changed, marked on the new PDF; exit 0 same, 1 different
+flashtex diff --git HEAD~3 [main.tex]   # a revision against the working tree, the repository untouched
 flashtex build main.tex --no-progress   # no progress line (also: --progress, -q/--quiet)
 flashtex licenses                       # the licences and the engine's GPL source offer
 flashtex --version
@@ -52,6 +54,8 @@ subcommands, its `--font-dir`, `--v2`, `--timing` and `--strict` flags, its
   source changes (checked every `--interval` ms, default 500, settled for
   200 ms); the PDF it writes is not a source. A save made while a build runs
   is built next, and a host that crashes is started again at the next build.
+- `diff` typesets two versions and shows what changed on the pages; see
+  [Comparing two versions](#comparing-two-versions).
 - `licenses` prints this program's licence, the hosts' licences and where
   their source is.
 - `--version` prints `flashtex <version> (<revision>)`.
@@ -60,7 +64,95 @@ The target is a `.tex` file, a directory (its one file with
 `\documentclass`, or `main.tex`), or nothing (the current directory).
 
 Exit status: 0 on success, 1 on a TeX error or when no PDF was written, 2
-for a usage error.
+for a usage error. `diff` follows diff(1) instead: 0 when the versions are
+the same, 1 when they differ, 2 for trouble.
+
+### Comparing two versions
+
+```sh
+flashtex diff old.tex new.tex             # two files: new-diff.pdf next to new.tex
+flashtex diff v1/ v2/ -o changes.pdf      # two project directories
+flashtex diff --git HEAD~3                # HEAD~3 against the working tree, in the current directory
+flashtex diff --git v1.0 paper/main.tex   # a tag against the working tree's paper/main.tex
+flashtex diff old.tex new.tex --json      # one JSON object a change, for scripts
+```
+
+`diff` builds both versions as `build` does (bibtex and the rest included;
+the two in parallel), then compares them **on the typeset pages**, word by
+word in reading order, so it sees what a reader sees: a sentence that
+reflows the next fifty pages is one change, not fifty pages of them.
+
+The output is the NEW version's PDF exactly as `build` writes it, with the
+changes appended as standard PDF annotations (an incremental update: the
+original bytes come first, untouched, and its links, outline and metadata
+keep working). Preview, Acrobat, browsers and other viewers show them, and
+they can be hidden, listed or removed like any reviewer's comments:
+
+- **yellow highlight**: an added or changed word; a changed one's note says
+  what it was (`Was: …`);
+- **red caret**: something removed, the removed text in its note;
+- **blue highlight**: a number that changed only because others moved (an
+  equation, section, figure or page number shifted by an insertion);
+- **orange frame**: a figure added or changed (`Figure changed: a.png →
+  b.png`), with a caret where one was removed.
+
+The summary on stdout gives the number of changes, then one line a change
+(its page, the old text and the new, shortened):
+
+```text
+4 changes: 2 changed, 1 removed, 1 figure changed
+page 1: removed: "This sentence will be deleted entirely from the text."
+page 1: changed: "+" → "−"
+page 1: changed: "7" → "9"
+page 1: figure changed: img-a.png → img-b.png
+```
+
+Renumbered lines come last, at most ten of them. Passages that only moved
+(a float or a footnote placed elsewhere, the same words) are counted in a
+note and not marked. `--json` prints one object a line instead:
+`{"kind","page","boxes":[{"page","rect":[x0,y0,x1,y1]}],"old","new","old_page"}`,
+with `kind` one of `added`, `removed`, `changed`, `renumbered`, `moved`,
+`figure added`, `figure removed`, `figure changed`. Boxes are in PDF points
+from the page's lower-left corner, the way annotation rectangles are.
+
+What is compared, and what is not:
+
+- The text as typeset, ligatures spelled out (ﬁ is `fi`), math symbols by
+  their names in the font, accents combined. Fonts with no Unicode map are
+  read by their glyph names. Hyphenated words are joined across lines,
+  columns and pages, so a word hyphenated in one version and not the other
+  is no change.
+- Running heads, feet and page numbers are recognised (a line at the top
+  or bottom of the page set apart from the text that recurs or holds the
+  page's number) and left out, so they never count as changes.
+- Images are compared by content (a hash of the file, and which page of a
+  PDF image) and by their size on the page, not by where they are or what
+  the file is called: a figure that floats to another page, or a file
+  renamed with the same content, is no change.
+- Not compared: colours, fonts and sizes (a word made bold is the same
+  word), positions (a paragraph moved by a page is the same), vector
+  graphics (TikZ drawings are compared by their text only), and
+  annotations.
+
+`--git REV` compares REV against the working tree. REV is anything
+`git rev-parse` reads (`HEAD`, `HEAD~3`, `v1.0`, a branch, a commit); it is
+never read as an option, so `--git --output=x` is an error. The revision's
+files are copied out with `git cat-file` into a private temporary directory
+and built there: the repository, its index, its working tree and its
+stashes are never touched, and nothing is written to `.git`. The target
+(default: the current directory) is resolved in the working tree and the
+same path is used in REV; a target missing in REV, a directory that is not
+in a Git repository, or an unknown revision is an error (exit 2).
+
+Options: `-o`/`--output` (default `<main>-diff.pdf` next to the new main
+file), `--json`, `--mode`, `--no-tools`, `--host` as for `build`, and
+`-q`/`--quiet` to drop the `flashtex: wrote …` line on stderr. The two
+versions must each build to a PDF; TeX errors in either are reported as
+warnings on stderr and the comparison goes ahead with what was typeset.
+
+The comparison costs little next to the two builds, which run in parallel:
+for two 510-page versions it took about 0.1–0.2 s of a 10 s run, against
+about 9.5 s for one `build`.
 
 ### The mode
 

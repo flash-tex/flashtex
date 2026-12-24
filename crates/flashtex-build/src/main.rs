@@ -52,6 +52,7 @@
 //! host notices its parent is gone, removes its socket and exits; once
 //! connected, the connection's end ends it.
 
+mod diff;
 mod licenses;
 mod mode;
 mod progress;
@@ -67,7 +68,7 @@ use std::time::{Duration, Instant, SystemTime};
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first().cloned() else {
-        return usage("a command: build, check or watch");
+        return usage("a command: build, check, watch or diff");
     };
     if matches!(cmd.as_str(), "-h" | "--help" | "help") {
         println!("{USAGE}");
@@ -80,6 +81,11 @@ fn main() -> ExitCode {
     if matches!(cmd.as_str(), "licenses" | "--licenses" | "--source-offer") {
         print!("{}", licenses::text());
         return ExitCode::SUCCESS;
+    }
+    if cmd == "diff" {
+        leftovers::on_signal_clean_up();
+        leftovers::sweep();
+        return diff::run(&args[1..]);
     }
     let opts = match Opts::parse(&args[1..]) {
         Ok(o) => o,
@@ -94,7 +100,7 @@ fn main() -> ExitCode {
         "watch" => watch(&opts, &p),
         other => {
             return usage(&format!(
-                "unknown command {other:?} (use build, check, watch or licenses)"
+                "unknown command {other:?} (use build, check, watch, diff or licenses)"
             ))
         }
     };
@@ -108,7 +114,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex licenses   (the licences and the GPL source offer)\n       flashtex --version";
+const USAGE: &str = "usage: flashtex build|check|watch [<main.tex>|<dir>] [-o out.pdf] [--json] [--no-tools] [--interval MS] [--host PATH] [--mode classic|unicode] [--progress|--no-progress] [-q|--quiet]\n       flashtex diff OLD NEW [-o diff.pdf] [--json] [--no-tools] [--host PATH] [--mode classic|unicode] [-q]\n       flashtex diff --git REV [<main.tex>|<dir>] [-o diff.pdf] [...]   (exit 0 same, 1 different, 2 trouble)\n       flashtex licenses   (the licences and the GPL source offer)\n       flashtex --version";
 
 fn usage(why: &str) -> ExitCode {
     eprintln!("flashtex: {why}\n{USAGE}");
@@ -718,7 +724,14 @@ fn rerun_warned(log: Option<&Path>) -> bool {
 /// Sends `req` and reads to its `DONE`; with external tools, on to the
 /// cycle's `settled` (the follow-up compiles report under the same id).
 /// `p` is told what the messages say (it shows them only when it is on).
-fn compile(c: &mut Client, req: &CompileRequest, p: &Progress) -> Result<Outcome, String> {
+/// `cap`: `diff` keeps the fonts' encodings, the images, and the export's
+/// pages and forms.
+fn compile(
+    c: &mut Client,
+    req: &CompileRequest,
+    p: &Progress,
+    mut cap: Option<&mut diff::Capture>,
+) -> Result<Outcome, String> {
     c.compile(req).map_err(|e| format!("{HOST_LOST}{e}"))?;
     let mut out = Outcome::default();
     let tools = req.external_tools.as_deref() == Some("auto");
@@ -752,7 +765,27 @@ fn compile(c: &mut Client, req: &CompileRequest, p: &Progress) -> Result<Outcome
                     );
                 }
             }
-            Event::Page(_) if req.export => p.export_page(),
+            Event::Font(f) => {
+                if let Some(cap) = cap.as_deref_mut() {
+                    cap.font(f);
+                }
+            }
+            Event::Image(j) => {
+                if let Some(cap) = cap.as_deref_mut() {
+                    cap.image(j);
+                }
+            }
+            Event::Page(page) if req.export => {
+                p.export_page();
+                if let Some(cap) = cap.as_deref_mut() {
+                    cap.page(page);
+                }
+            }
+            Event::Form(form) if req.export => {
+                if let Some(cap) = cap.as_deref_mut() {
+                    cap.forms.insert(form.index, form);
+                }
+            }
             Event::Done(j) if j.int_field("id") == Some(req.id) => {
                 done = true;
                 p.done(j.int_field("pages").map(|n| n.max(0) as usize));
@@ -919,7 +952,7 @@ impl Session {
             self.project.expected_pages(p),
         );
         let req = self.request(o.tools, false);
-        let first = compile(&mut self.client, &req, p)?;
+        let first = compile(&mut self.client, &req, p, None)?;
         for n in &first.tool_failures {
             p.eprintln(&format!("flashtex: {n}"));
         }
@@ -936,7 +969,7 @@ impl Session {
             .filter(|d| d.severity.is_some_and(|s| s.as_str() == "warning"))
             .count();
         let req = self.request(false, true);
-        let export = compile(&mut self.client, &req, p)?;
+        let export = compile(&mut self.client, &req, p, None)?;
         let (passes, elapsed) = p.end();
         let target = self.project.target(o.out.as_deref());
         // `ok`, or `error`: TeX reported errors and wrote its PDF anyway, as
@@ -1006,7 +1039,7 @@ impl Session {
     /// `check`: one resident compile, its diagnostics and tool failures printed.
     fn check(&mut self, o: &Opts, p: &Progress) -> Result<ExitCode, String> {
         let req = self.request(o.tools, false);
-        let out = compile(&mut self.client, &req, p);
+        let out = compile(&mut self.client, &req, p, None);
         p.end();
         let out = out?;
         let mut errors = 0;
