@@ -143,7 +143,7 @@ final class RenameSymbolTests: XCTestCase {
         m.caretUTF16 = 9 // inside "A"
         m.presentRenameSymbol()
         XCTAssertFalse(m.editorNavigation.renameShown)
-        XCTAssertEqual(m.navigationNote, "Caret is not on a \\label/\\ref key or a command.")
+        XCTAssertEqual(m.navigationNote, "Caret is not on a \\label/\\ref key, a citation key or a command.")
         m.caretUTF16 = 2 // \section
         m.presentRenameSymbol()
         XCTAssertEqual(m.navigationNote, "\\section has no \\newcommand/\\def definition in the project; only user-defined commands are renamed.")

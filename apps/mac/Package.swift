@@ -102,6 +102,27 @@ let package = Package(
             name: "FlashTeXProtocolTests",
             dependencies: ["FlashTeXProtocol"]
         ),
+        // Find in Project and citation-key rename (FlashTeXEditorCore's
+        // ProjectSearch and CitationKeys): the search, replacement templates,
+        // edit validation and the citation scanners, headless.
+        .testTarget(
+            name: "EditorCoreSearchTests",
+            dependencies: ["FlashTeXEditorCore"]
+        ),
+        // The table editor's model (FlashTeXEditorCore's TableModel,
+        // TableEditing, TableText): parsing, every operation, validation,
+        // paste and the property checks over generated tables and the
+        // repository's own (Corpus/, read by path).
+        .testTarget(
+            name: "EditorCoreTableTests",
+            dependencies: ["FlashTeXEditorCore"],
+            exclude: ["Corpus"]
+        ),
+        // View > Present's rules (SlideShow, SlideNotes), headless.
+        .testTarget(
+            name: "EditorCoreSlidesTests",
+            dependencies: ["FlashTeXEditorCore"]
+        ),
         // TeXpand (docs/texpand/): the abbreviation engine in
         // FlashTeXEditorCore, tested headlessly -- no app, no window, no
         // AppKit.

@@ -12,17 +12,17 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
     case pinInsertionPoint, openCaptureProposal, submitSampleCapture, convertCapture, nearbyCompanion
     case restoreDiscardedBuffer
     case undo
-    case commandPalette, toggleProblems, toggleCaptures
+    case commandPalette, toggleProblems, toggleCaptures, present
     case zoomIn, zoomOut, actualSize, fitWidth, fitPage, increaseEditorFontSize, decreaseEditorFontSize, resetEditorFontSize
     case texpandCommand
     case completion, completionList, toggleComment, duplicateLine, duplicateLineUp, moveLineUp, moveLineDown, deleteLine, joinLines, sortLinesAscending, sortLinesDescending, trimTrailingWhitespace, reindentLines, reindentDocument, signatureHelp, toggleVimKeybindings
     case fold, unfold, foldAll, unfoldAll
     case goToMatching, nextDiagnostic, previousDiagnostic, nextOccurrence, previousOccurrence, copyDiagnosticsAsText, revealCaretInPreview
-    case goToDefinition, goToSymbol, goToLine, selectEnvironment, wrapInEnvironment, changeEnvironment, renameSymbol
+    case goToDefinition, goToSymbol, goToLine, selectEnvironment, wrapInEnvironment, changeEnvironment, editTable, renameSymbol, addCitation
     case boldSelection, emphasizeSelection, underlineSelection, wrapInCommand
     case selectPreviewItemSource
     case accessibilityHelp
-    case find, findAndReplace, findNext, findPrevious, useSelectionForFind, jumpToSelection
+    case find, findAndReplace, findInProject, findNext, findPrevious, useSelectionForFind, jumpToSelection
 
     public struct Entry: Equatable {
         public var command: AccessibilityCommand
@@ -114,6 +114,11 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          description: "Prints the compiled document PDF — the same exact bytes Export PDF… writes — through the system print panel; page size follows the PDF.",
                          requires: "the engine ready with pages",
                          menuItem: "Print…")
+        case .present:
+            return Entry(command: self, title: "Present", shortcuts: ["⌃⌘P"], menu: "View",
+                         description: "Shows the document's PDF as slides on a full screen: the next slide with Space, → or a click, the previous with ←, a number and Return to go to a slide, B for a black screen, Esc to end. On a second display, or with S, the speaker's window shows the current and next slide, the \\note text of the slide and a clock.",
+                         requires: "the engine ready with pages",
+                         menuItem: "Present")
         case .printSource:
             return Entry(command: self, title: "Print Source", shortcuts: ["File > Print Source…"], menu: "File",
                          description: "Prints the editor text with line numbers in a monospaced font from a copy of the buffer, so the live editor layout is untouched.",
@@ -271,7 +276,7 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
                          menuItem: "Go to Matching \\begin/\\end or \\label/\\ref")
         case .goToDefinition:
             return Entry(command: self, title: "Go to definition", shortcuts: ["⌃⌘J"], menu: "Navigate",
-                         description: "Selects the \\newcommand/\\def/\\DeclareMathOperator/\\newenvironment definition of the command or environment under the caret (in any open document; ⌘-click does the same); labels, citations and files keep their Go to Matching routes.",
+                         description: "Selects the \\newcommand/\\def/\\DeclareMathOperator/\\newenvironment definition of the command or environment under the caret (in any open document; ⌘-click does the same); on a citation key, its .bib entry; labels and files keep their Go to Matching routes.",
                          menuItem: "Go to Definition")
         case .goToSymbol:
             return Entry(command: self, title: "Go to symbol", shortcuts: ["⌘⇧T"], menu: "Navigate",
@@ -309,14 +314,22 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
             return Entry(command: self, title: "Change environment", shortcuts: ["⌃⌘E"], menu: "Editor",
                          description: "Opens a field prefilled with the innermost environment name around the caret; Return rewrites both the \\begin{name} and matching \\end{name} as one undoable edit, preserving a trailing star, optional arguments and any following arguments. Typing inside either name updates the partner live. Refused (beep and VoiceOver) in a verbatim body or when the pair is unbalanced.",
                          menuItem: "Change Environment…")
+        case .editTable:
+            return Entry(command: self, title: "Edit table", shortcuts: ["⌃⌘B"], menu: "Editor",
+                         description: "Inside a tabular, tabular*, tabularx, tabulary, array or longtable, opens it as a grid: edit cells (Tab, Shift-Tab, Return and the up and down arrows move between cells), add, delete and move rows and columns, set a column's alignment, toggle the rule above or below a row, and paste tab- or comma-separated text. Text the grid does not understand (comments, \\multirow, \\rowcolor, \\cline, \\\\[2pt]) is kept as written. Apply is one undoable edit that changes only what you changed. Elsewhere it inserts a new table of the size you choose. Refused in a read-only file and for a Live Share viewer.",
+                         menuItem: "Edit Table…")
         case .texpandCommand:
             return Entry(command: self, title: "Expand abbreviation or edit structure", shortcuts: ["⌃⌘T"], menu: "Editor",
                          description: "Inside a matrix, tabular, cases or align environment, toggles TeXpand's grid editor over it; elsewhere opens the abbreviation prompt at the caret (type enum3 or fig>img+cap and press Return). With a selection the prompt wraps it; a bare * makes one item per selected line. Needs TeXpand on in Settings › Abbreviations.",
                          menuItem: "Expand Abbreviation or Edit Structure…")
         case .renameSymbol:
             return Entry(command: self, title: "Rename symbol", shortcuts: ["⌘⇧R"], menu: "Navigate",
-                         description: "Renames the \\label key (every \\ref/\\eqref/\\pageref/\\autoref/\\cref use) or the user command (every \\foo, word-boundary aware, comments and verbatim skipped) under the caret across the open documents: Plan shows the per-file counts, Apply is one undoable edit per document.",
+                         description: "Renames the \\label key (every \\ref/\\eqref/\\pageref/\\autoref/\\cref use) or the user command (every \\foo, word-boundary aware, comments and verbatim skipped) under the caret across the open documents: Plan shows the per-file counts, Apply is one undoable edit per document. On a citation key (any \\cite-family command, \\nocite, a \\bibitem or a .bib entry) it renames the entry and every use across the project's files, refusing a key that exists or that BibTeX does not allow.",
                          menuItem: "Rename Symbol…")
+        case .addCitation:
+            return Entry(command: self, title: "Add citation", shortcuts: ["⌃⌘C"], menu: "Editor",
+                         description: "Opens the Add Citation sheet, prefilled from the clipboard when it holds a DOI, an arXiv identifier or link, or a BibTeX entry (ordinary Paste is unchanged). Look Up (Return) sends only the identifier over HTTPS to doi.org or export.arxiv.org (a pasted BibTeX entry is read locally) and shows the cleaned entry with an editable key and the .bib it goes to; Add (Return) appends it to that file and puts \\cite{key} at the caret, or just the key when the caret is inside a cite command's braces. A work the project already has (same DOI or arXiv id) is cited with its existing key instead.",
+                         menuItem: "Add Citation…")
         case .nextDiagnostic:
             return Entry(command: self, title: "Next diagnostic", shortcuts: ["⌘⇧]"], menu: "Navigate",
                          description: "Selects the next diagnostic with a source in the active document (wrapping); refused if its span was edited since the compile.",
@@ -375,6 +388,10 @@ public enum AccessibilityCommand: String, CaseIterable, Equatable {
             return Entry(command: self, title: "Find and Replace", shortcuts: ["⌘⌥F"], menu: "Edit",
                          description: "Opens the find bar already showing its Replace row; a replacement goes through the editor's normal undoable edit path, so ⌘Z undoes it and the preview recompiles.",
                          menuItem: "Find and Replace…")
+        case .findInProject:
+            return Entry(command: self, title: "Find in project", shortcuts: ["⌘⇧F"], menu: "Edit",
+                         description: "Searches every open document (unsaved text included) and the project's .tex, .bib, .sty and .cls files, with Match Case, Whole Word and Regular Expression toggles; results are grouped by file with the line number and the line, ↑/↓ move, Return or a click opens the file at the match. Replace (⌘Return) changes every ticked match, previewed in its row ($1 inserts a regular-expression group): one undoable edit per open document; files that are not open are rewritten on disk, never when they changed since the search.",
+                         menuItem: "Find in Project…")
         case .findNext:
             return Entry(command: self, title: "Find Next", shortcuts: ["⌘G"], menu: "Edit",
                          description: "Selects the next find-bar match in the focused editor, from the text or from the find bar's search field (where Return does the same).",
