@@ -188,6 +188,19 @@ public enum VersionCompare {
         return parts.isEmpty ? nil : parts.joined(separator: "/")
     }
 
+    /// `path` (relative to the editor's project folder) as the command line
+    /// names it: relative to `directory`, the main file's folder (relative to
+    /// the same project folder; "" for the project folder itself), which is
+    /// the command line's project. Nil for a file outside that folder (it is
+    /// compared as saved) or a path `overlayPath` refuses.
+    public static func path(_ path: String, under directory: String) -> String? {
+        guard let p = overlayPath(path) else { return nil }
+        guard !directory.isEmpty, directory != "." else { return p }
+        guard let d = overlayPath(directory) else { return nil }
+        guard p.hasPrefix(d + "/") else { return nil }
+        return String(p.dropFirst(d.count + 1))
+    }
+
     /// One overlaid file: its project path and the file that holds its text.
     public struct OverlayEntry: Equatable, Sendable {
         public var path: String

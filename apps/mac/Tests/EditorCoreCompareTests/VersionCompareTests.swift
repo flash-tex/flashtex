@@ -40,6 +40,17 @@ final class VersionCompareTests: XCTestCase {
         }
     }
 
+    func testPathsAreTheMainFilesFolders() {
+        XCTAssertEqual(VC.path("main.tex", under: ""), "main.tex")
+        XCTAssertEqual(VC.path("ch/one.tex", under: "."), "ch/one.tex")
+        XCTAssertEqual(VC.path("src/ch/one.tex", under: "src"), "ch/one.tex")
+        XCTAssertEqual(VC.path("./src/main.tex", under: "src/"), "main.tex")
+        XCTAssertNil(VC.path("refs.bib", under: "src"), "outside the command line's project")
+        XCTAssertNil(VC.path("srcx/a.tex", under: "src"))
+        XCTAssertNil(VC.path("src/a.tex", under: "../src"))
+        XCTAssertNil(VC.path("/abs/a.tex", under: ""))
+    }
+
     func testOverlayListIsNULSeparatedPairs() {
         let data = VC.overlayList([
             .init(path: "main.tex", file: "/tmp/p/1"),
